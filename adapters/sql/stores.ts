@@ -336,7 +336,15 @@ export const ASSET_UPSERT_SQL =
                  COALESCE((SELECT password_version FROM assets WHERE id = ?1), 0),
                  COALESCE((SELECT spa FROM assets WHERE id = ?1), 0))`;
 
-export function assetUpsertArgs(asset: AssetMetadata, initialAccess: AssetMetadata["access"] | null = null): SqlValue[] {
+export function assetUpsertArgs(asset: Omit<AssetMetadata, "access">): SqlValue[] {
+  return [...assetRowArgs(asset), null];
+}
+
+export function assetCreateArgs(asset: AssetMetadata): SqlValue[] {
+  return [...assetRowArgs(asset), asset.access ?? null];
+}
+
+function assetRowArgs(asset: Omit<AssetMetadata, "access">): SqlValue[] {
   const { userMeta, currentVersion: _cv, versionCount: _vc, ...rest } =
     asset as AssetMetadata & Record<string, unknown>;
   const row = modelToRow(rest as Record<string, unknown>, ASSET_META_KEYS);
@@ -347,7 +355,6 @@ export function assetUpsertArgs(asset: AssetMetadata, initialAccess: AssetMetada
     row.session_id ?? null, row.project_id ?? null, row.meta ?? null,
     row.active_version_id ?? null, row.description ?? null,
     userMeta ? JSON.stringify(userMeta) : null,
-    initialAccess,
   ] as SqlValue[];
 }
 
