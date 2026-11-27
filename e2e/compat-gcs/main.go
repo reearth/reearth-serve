@@ -718,6 +718,39 @@ func signedHeaderRefusals(ctx context.Context, client *storage.Client, cfg confi
 		}
 		fmt.Printf("%s: %d %s\n", c.name, status, code)
 	}
+	return signedACLs(ctx, client, cfg)
+}
+
+// signedACLs checks that x-goog-acl counts only when the URL signs it, and that a new version cannot change an object's access.
+func signedACLs(ctx context.Context, client *storage.Client, cfg config) error {
+	unsigned, err := cmsSignedURL(client, cfg, "assets/ab/cdef/acl-unsigned.geojson", 15*time.Minute)
+	if err != nil {
+		return fmt.Errorf("sign: %w", err)
+	}
+	public := "x-goog-acl: public-read"
+	signed, err := cmsSignedURL(client, cfg, "assets/ab/cdef/acl-public.geojson", 15*time.Minute, public)
+	if err != nil {
+		return fmt.Errorf("sign: %w", err)
+	}
+	private := "x-goog-acl: private"
+	contradicting, err := cmsSignedURL(client, cfg, "assets/ab/cdef/acl-public.geojson", 15*time.Minute, private)
+	if err != nil {
+		return fmt.Errorf("sign: %w", err)
+	}
+	steps := []struct {
+		name, url, header string
+	}{
+		{"unsigned x-goog-acl", unsigned, public},
+		{"signed x-goog-acl public-read", signed, public},
+		{"signed x-goog-acl private on the public object", contradicting, private},
+	}
+	for _, step := range steps {
+		status, code, err := sendSigned(ctx, http.MethodPut, step.url, "application/geo+json", []byte("acl"), step.header)
+		if err != nil {
+			return fmt.Errorf("%s: %w", step.name, err)
+		}
+		fmt.Printf("%s: %d %s\n", step.name, status, code)
+	}
 	return nil
 }
 

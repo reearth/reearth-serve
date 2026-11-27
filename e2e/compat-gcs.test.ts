@@ -319,7 +319,7 @@ describe.runIf(COMPAT_HOST && GO)("Go storage client v1.69 (e2e/compat-gcs)", ()
   }, 60_000);
 
   test("signed-refusals: a tampered, expired, other-key, wrong-method or revoked use of a signed URL is refused, and so is a body its signed headers rule out", async () => {
-    const { admin, bucket, path, revokeUrl } = await keyFileOnDisk();
+    const { admin, bucket, path, revokeUrl, projectId } = await keyFileOnDisk();
     const { stdout } = await scenario("signed-refusals", {
       E2E_GCS_KEY_FILE: path, E2E_GCS_BUCKET: bucket, E2E_GCS_REVOKE_URL: revokeUrl, E2E_GCS_REVOKE_TOKEN: admin,
     });
@@ -332,8 +332,19 @@ describe.runIf(COMPAT_HOST && GO)("Go storage client v1.69 (e2e/compat-gcs)", ()
       "outside x-goog-content-length-range: 400 EntityTooLarge",
       "create-only over an existing object: 412 PreconditionFailed",
       "unsupported signed header: 501 NotImplemented",
+      "unsigned x-goog-acl: 400 InvalidArgument",
+      "signed x-goog-acl public-read: 200 ",
+      "signed x-goog-acl private on the public object: 400 InvalidArgument",
       "revoked: 403 AccessDenied",
     ]);
+    const listed = await api(admin, "GET", `/assets?projectId=${projectId}`);
+    const assets = (await listed.json() as { assets: { id: string; filename: string }[] }).assets;
+    expect(assets.some((a) => a.filename === "acl-unsigned.geojson")).toBe(false);
+    const pub = assets.find((a) => a.filename === "acl-public.geojson")!;
+    expect((await fetch(`${BASE}/files/${pub.id}/acl-public.geojson`)).status).toBe(200);
+    for (const a of assets.filter((x) => x.filename !== "acl-public.geojson")) {
+      expect((await fetch(`${BASE}/files/${a.id}/${a.filename}`)).status).toBe(401);
+    }
   }, 60_000);
 
   test("read: a full read with its CRC32C checked, a 5-byte range, gzip passthrough and decompression, and a missing key", async () => {
