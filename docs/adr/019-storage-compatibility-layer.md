@@ -165,6 +165,34 @@ longer resolves (its asset already gone) also answers success. Every
 order of the per-object deletes therefore ends with the asset deleted
 and no errors.
 
+**Visibility is the asset's access mode.** An object ACL holds exactly
+one grant Serve can enforce: `allUsers` with `READER`, which is ADR-014
+`public`. Setting it (`objectAccessControls.update` or `insert`, which
+is what `ACL().Set` sends) makes the asset `public`; deleting it makes
+the asset `restricted`. Both go through the same use case as the REST
+API's access change, so they need `update_asset` on the bucket. Reading
+the ACL needs `read_asset` and reports the grant exactly when the asset
+is `public`. CMS changes visibility with one call on the original's key
+(`publish`), so a call on an entry inside a folder mount does not touch
+the asset: it answers `404` until mounts are built, as a key that
+resolves to nothing does. Once mounts resolve entries, an ACL write on
+an entry still answers an error and never changes the asset, because
+the entries share the asset's single mode and a success would report a
+grant the entry does not have.
+
+Nothing else is stored or silently dropped. Another entity, another role
+for `allUsers`, a `generation` or a precondition answers `501`, since
+Serve keeps no ACL per entity or per generation. A password asset is
+never changed by an ACL: a grant answers `409`, because making it public
+would drop a password someone set on purpose, and a revoke answers
+success and keeps the password, because `allUsers` already cannot read
+it. Revoking a grant that is not there also answers success, so a
+repeated `ACL().Delete`, which the Go client does not retry, converges
+on the same state. Real GCS answers `404` there. Delivery reads the mode
+on every request (ADR-014 §5), so `/files` and the public delivery host
+(§6) follow the change at once, apart from copies of a version URL that
+caches already hold.
+
 **Hashes are either right or absent.** The Go GCS reader checks CRC32C
 against `x-goog-hash` after a full read, and some S3 tools compare a
 single-part ETag with MD5. The Node GCS client goes further and deletes
