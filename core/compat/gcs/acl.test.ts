@@ -121,7 +121,8 @@ describe("objectAccessControls for allUsers", () => {
   test("an object with no stored mode is public under ADR-014 and lists the entry", async () => {
     const { f, id, editor } = await seeded("public");
     const asset = (await f.metadata.find(id))!;
-    await f.metadata.save({ ...asset, access: undefined }, 3600);
+    const { access: _, ...unset } = asset;
+    await f.metadata.save(unset);
     expect((await call(f, editor, "GET", `${ACL}/allUsers`)).status).toBe(200);
   });
 });
