@@ -190,6 +190,25 @@ describe("what the ACL routes refuse", () => {
     },
   );
 
+  test.each([
+    "generation=&generation=GEN", "ifGenerationMatch=&ifGenerationMatch=999999", "ifMetagenerationMatch=&ifMetagenerationMatch=7",
+    "generation=", "ifGenerationNotMatch=", "ifMetagenerationNotMatch=&ifMetagenerationNotMatch=",
+  ])("?%s answers 501 on every ACL route however its values are spelled", async (template) => {
+    const { f, id, editor } = await seeded("restricted");
+    const query = template.replace("GEN", await generationOf(f, editor));
+    const entry = { entity: "allUsers", role: "READER" };
+    for (const [method, path, body] of [
+      ["PUT", `${ACL}/allUsers`, entry], ["POST", ACL, entry], ["PATCH", `${ACL}/allUsers`, { role: "READER" }],
+      ["DELETE", `${ACL}/allUsers`], ["GET", `${ACL}/allUsers`], ["GET", ACL],
+    ] as [string, string, unknown?][]) {
+      const res = await onApi(f, `${path}?${query}`, {
+        method, headers: { ...editor, ...(body ? { "Content-Type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined,
+      });
+      expect(res.status).toBe(501);
+    }
+    expect(await accessOf(f, id)).toBe("restricted");
+  });
+
   test("a password object is never flipped: set answers 409, delete answers 204 and keeps the password, and reads show no entry", async () => {
     const { f, id, editor } = await seeded("restricted");
     await protect(f.metadata, id, "pw");

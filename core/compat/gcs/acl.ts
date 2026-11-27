@@ -70,7 +70,7 @@ function targetOf(c: Context<GcsEnv>): Target | Response {
 function pathRefusal(c: Context<GcsEnv>): CompatError | null {
   const entity = c.req.param("entity");
   if (entity !== undefined && entity !== ALL_USERS) return notImplemented("ACL entities other than allUsers");
-  const unsupported = GENERATION_PARAMS.find((name) => (c.req.query(name) ?? "") !== "");
+  const unsupported = GENERATION_PARAMS.find((name) => c.req.queries(name) !== undefined);
   return unsupported ? notImplemented(`${unsupported} on an object ACL`) : null;
 }
 
