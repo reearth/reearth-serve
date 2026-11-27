@@ -320,8 +320,10 @@ export class SqlJobStore implements JobStore {
  * SQLite evaluates the `VALUES` expressions before the replace, so the
  * subqueries see the row being replaced.
  *
- * Protection is therefore written by exactly one statement,
- * `SqlMetadataStore.setProtection`, and nothing else can move it by accident.
+ * Protection is therefore written by `SqlMetadataStore.setProtection`, and by
+ * the create, which may name the mode a new row starts with (`?15`): an
+ * existing row's mode always wins, so no later upsert can move it, and a row
+ * created with a mode is never visible without it.
  */
 export const ASSET_UPSERT_SQL =
   `INSERT OR REPLACE INTO assets
@@ -330,13 +332,13 @@ export const ASSET_UPSERT_SQL =
           active_version_id, description, user_meta,
           access, password_hash, password_salt, password_version, spa)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                 (SELECT access FROM assets WHERE id = ?1),
+                 COALESCE((SELECT access FROM assets WHERE id = ?1), ?15),
                  (SELECT password_hash FROM assets WHERE id = ?1),
                  (SELECT password_salt FROM assets WHERE id = ?1),
                  COALESCE((SELECT password_version FROM assets WHERE id = ?1), 0),
                  COALESCE((SELECT spa FROM assets WHERE id = ?1), 0))`;
 
-export function assetUpsertArgs(asset: AssetMetadata): SqlValue[] {
+export function assetUpsertArgs(asset: AssetMetadata, initialAccess: AssetMetadata["access"] | null = null): SqlValue[] {
   const { userMeta, currentVersion: _cv, versionCount: _vc, ...rest } =
     asset as AssetMetadata & Record<string, unknown>;
   const row = modelToRow(rest as Record<string, unknown>, ASSET_META_KEYS);
@@ -347,6 +349,7 @@ export function assetUpsertArgs(asset: AssetMetadata): SqlValue[] {
     row.session_id ?? null, row.project_id ?? null, row.meta ?? null,
     row.active_version_id ?? null, row.description ?? null,
     userMeta ? JSON.stringify(userMeta) : null,
+    initialAccess,
   ] as SqlValue[];
 }
 

@@ -53,8 +53,10 @@ export class MemoryMetadataStore implements MetadataStore {
   /** How many times `findProtection` was called. */
   protectionCalls = 0;
 
+  /** Like the SQL upsert, a save never moves an existing row's access mode: only `setProtection` does. */
   async save(asset: AssetMetadata): Promise<void> {
-    this.assets.set(asset.id, asset);
+    const access = this.assets.get(asset.id)?.access;
+    this.assets.set(asset.id, access === undefined ? asset : { ...asset, access });
   }
   async find(id: string): Promise<AssetMetadata | null> {
     this.findCalls++;

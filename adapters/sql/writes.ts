@@ -36,7 +36,7 @@ export class SqlAtomicWrites implements AtomicWrites {
     const statements: SqlStatement[] = [];
     // The job row first: the asset's `jobId` points at it.
     if (job) statements.push({ sql: JOB_UPSERT_SQL, args: jobUpsertArgs(job) });
-    statements.push({ sql: ASSET_UPSERT_SQL, args: assetUpsertArgs(asset) });
+    statements.push({ sql: ASSET_UPSERT_SQL, args: assetUpsertArgs(asset, asset.access ?? null) });
     statements.push(...usageStatements(usageScopes, asset.size));
     const { generation } = await this.batchPublishing(statements, publish);
     return { generation };
