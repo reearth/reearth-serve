@@ -69,6 +69,17 @@ describe.each([
       expect(await s.listBuckets("p2")).toEqual([]);
     });
 
+    test("changing a bucket's default answers the value it replaced, and another project's bucket is not found", async () => {
+      const s = make();
+      await s.insertBucket(bucket());
+      expect(await s.updateBucket("p1", media, { defaultObjectAccess: "public" }))
+        .toMatchObject({ previous: "restricted", bucket: { name: media, defaultObjectAccess: "public" } });
+      expect(await s.updateBucket("p1", media, { defaultObjectAccess: "public" }))
+        .toMatchObject({ previous: "public", bucket: { defaultObjectAccess: "public" } });
+      expect(await s.updateBucket("p2", media, { defaultObjectAccess: "restricted" })).toBeNull();
+      expect(await s.findBucket(media)).toMatchObject({ defaultObjectAccess: "public" });
+    });
+
     test("deleting an empty bucket revokes its credentials and drops its uploads", async () => {
       const s = make();
       await s.insertBucket(bucket());
