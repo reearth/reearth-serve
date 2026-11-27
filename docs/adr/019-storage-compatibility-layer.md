@@ -169,19 +169,32 @@ creates or changes it as `public`. A write that names no ACL gets the
 bucket's default. `predefinedAcl=publicRead`, an `allUsers` `READER` entry
 in the object's `acl`, or `x-goog-acl: public-read` makes it `public`.
 `private`, `projectPrivate`, `bucketOwnerRead` and `bucketOwnerFullControl`
-keep it `restricted`. Every other value or entity, `authenticatedRead`
-included, answers 400 before anything is stored, because an ACL the layer
-ignored would leave the object more visible than its writer asked. On a V4
-signed `PUT`, `x-goog-acl` counts only when the URL signs it.
+keep it `restricted`, and so does an empty `acl`: it grants no reader, and
+it is the stricter of the two readings. Every other value or entity,
+`authenticatedRead` included, and a `predefinedAcl` given more than once,
+answers 400 before anything is stored, because an ACL the layer ignored
+would leave the object more visible than its writer asked. A V4 signature
+covers the method, path, query and signed headers, not the body. On a
+signed `PUT`, `x-goog-acl` therefore counts only when the URL signs it, and
+on a signed JSON upload an `acl` in the body answers 400 while a signed
+`predefinedAcl` applies.
 
 The mode is written with the asset row, in the same write, and reads never
 consult the bucket: changing a bucket's default never publishes or hides an
-existing object, and each object's ACL calls change that object alone. A
+existing object, and the object ACL routes, once they exist, change one
+object alone. Until then `ACL().Set` and `ACL().Delete` answer 501, so a CMS
+with `Asset_Public=false` can upload but cannot publish or unpublish. A
 new version keeps its asset's mode, so an overwrite never undoes a member's
 REST `restricted`. Its ACL may restate the mode, and one that contradicts it
 answers 400. This differs from Cloud Storage, where an overwrite is a new
 object that takes the write's ACL or the default; CMS deletes an object
 before it writes it, so it always takes the new-object path.
+
+Rollout: a bucket created before the default existed reads as
+`restricted`. Before or after the deploy, PATCH each bucket whose objects
+must stay public, such as one serving a CMS with `Asset_Public=true`, to
+`defaultObjectAccess: public`. Objects written in between keep the mode they
+were created with and are changed one by one over the REST API.
 
 **Deletes are idempotent.** CMS lists a folder and deletes each object,
 and the order is not defined. Deleting the original deletes the asset.
