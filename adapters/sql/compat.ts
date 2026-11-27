@@ -1,5 +1,5 @@
 import type {
-  Binding, BindingKind, BucketName, CompatBucket, CompatCredential, CredentialId, ObjectInfo,
+  Binding, BindingKind, BucketName, CompatBucket, CompatCredential, CredentialId, ObjectInfo, PutMeta,
   UploadId, UploadPhase, UploadSession,
 } from "../../core/compat/model";
 import { base64Of, fromBase64 } from "../../core/compat/hash";
@@ -428,11 +428,21 @@ function parseUpload(row: Row): UploadSession {
     bucket: row.bucket as BucketName,
     key: row.key as UploadSession["key"],
     credentialId: row.credential_id as CredentialId,
-    meta: JSON.parse(row.meta as string),
+    meta: parseUploadMeta(row.meta as string),
     expiresAt: row.expires_at as number,
     revision: row.revision as number,
     phase: decodePhase(row.phase as string),
   };
+}
+
+/**
+ * A session begun before writes carried an access mode has none, which means
+ * its write named no ACL. Any value other than the two modes fails closed.
+ */
+function parseUploadMeta(raw: string): PutMeta {
+  const meta = JSON.parse(raw) as Omit<PutMeta, "access"> & { access?: unknown };
+  const access = meta.access === undefined || meta.access === null ? null : meta.access === "public" ? "public" : "restricted";
+  return { ...meta, access };
 }
 
 type StoredInfo = Omit<ObjectInfo, "created" | "updated" | "hashes"> & {

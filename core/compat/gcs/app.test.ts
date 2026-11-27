@@ -738,7 +738,7 @@ describe("V4 signed URLs", () => {
       expect(await object(f, headers)).toMatchObject({ metadata: { owner: "alice", source: "cms upload" } });
     });
 
-    test.each(["x-goog-acl", "x-goog-if-generation-not-match", "x-goog-content-sha256"])("a URL that signs %s, which Serve does not apply, is 501 NotImplemented", async (name) => {
+    test.each(["x-goog-if-generation-not-match", "x-goog-content-sha256"])("a URL that signs %s, which Serve does not apply, is 501 NotImplemented", async (name) => {
       const { f, keyFile, headers } = await editor();
       const signed = { [name]: "1" };
       const res = await put(f, await signedUrl(keyFile, { headers: signed }), "x", signed);

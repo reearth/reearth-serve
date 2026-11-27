@@ -11,7 +11,7 @@ import { MemoryCompatStore } from "../../adapters/memory/compat";
 
 const BUCKET = "media";
 const NO_HASH: DeclaredHashes = { crc32c: null, md5: null };
-const meta = (m: Partial<PutMeta> = {}): PutMeta => ({ contentType: "text/plain", contentEncoding: null, userMeta: {}, ifGenerationMatch: null, ...m });
+const meta = (m: Partial<PutMeta> = {}): PutMeta => ({ contentType: "text/plain", contentEncoding: null, userMeta: {}, ifGenerationMatch: null, access: null, ...m });
 const fill = (n: number, ch: string) => new TextEncoder().encode(ch.repeat(n));
 const stream = (b: Uint8Array) => new Blob([new Uint8Array(b)]).stream();
 

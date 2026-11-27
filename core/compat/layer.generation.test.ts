@@ -9,7 +9,7 @@ import type { BucketName, CredentialId, ObjectInfo, ObjectKey, PutMeta, Result }
 import type { Deps } from "../types";
 
 const BUCKET = "media";
-const meta = (m: Partial<PutMeta> = {}): PutMeta => ({ contentType: "text/plain", contentEncoding: null, userMeta: {}, ifGenerationMatch: null, ...m });
+const meta = (m: Partial<PutMeta> = {}): PutMeta => ({ contentType: "text/plain", contentEncoding: null, userMeta: {}, ifGenerationMatch: null, access: null, ...m });
 const bytes = (text: string) => new TextEncoder().encode(text);
 const stream = (text: string) => new Blob([bytes(text)]).stream();
 

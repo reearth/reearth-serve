@@ -11,7 +11,7 @@ import type { Deps } from "../types";
 
 const BUCKET = "media";
 const NO_HASH: DeclaredHashes = { crc32c: null, md5: null };
-const meta = (m: Partial<PutMeta> = {}): PutMeta => ({ contentType: "text/plain", contentEncoding: null, userMeta: {}, ifGenerationMatch: null, ...m });
+const meta = (m: Partial<PutMeta> = {}): PutMeta => ({ contentType: "text/plain", contentEncoding: null, userMeta: {}, ifGenerationMatch: null, access: null, ...m });
 const fill = (n: number, ch: string) => new TextEncoder().encode(ch.repeat(n));
 const stream = (b: Uint8Array) => new Blob([new Uint8Array(b)]).stream();
 const md5Hex = (b: Uint8Array) => createHash("md5").update(b).digest("hex");
@@ -302,7 +302,7 @@ describe("terminal answers", () => {
     const deps = await memoryDeps();
     const c = client(deps);
     await c.layer.put(BUCKET, "p.bin" as ObjectKey, meta(), { stream: stream(fill(5, "o")), size: 5 });
-    const id = await begin(c, "p.bin", meta({ ifGenerationMatch: 0 }));
+    const id = await begin(c, "p.bin", meta({ ifGenerationMatch: 0, access: null }));
     await c.uploads.append(id, BUCKET, { start: 0, size: 10, total: null }, stream(fill(10, "a")), NO_HASH);
     const failed = { ok: false, error: { code: "precondition_failed" } };
     expect(await c.uploads.append(id, BUCKET, { start: 10, size: 10, total: 20 }, stream(fill(10, "b")), NO_HASH)).toEqual(failed);

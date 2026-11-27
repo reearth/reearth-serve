@@ -15,6 +15,7 @@ import { hashingStream, type HashingStream } from "./hash";
 import { listPage, type ListQuery } from "./list";
 import { generateId } from "../asset/usecase/shared";
 import { storedMediaType } from "../file/media-type";
+import { accessModeOf } from "../access/resolve";
 import { newLeaseToken, type ClaimToken, type CompatPublish, type LeaseToken, type RecordRef, type VersionRecord } from "./repository";
 import {
   parseBucketName,
@@ -69,6 +70,15 @@ type Resolved = { binding: Extract<Binding, { kind: "object" }>; asset: AssetMet
 const fail = (error: CompatError): { ok: false; error: CompatError } => ({ ok: false, error });
 
 const LENGTH_MISMATCH: CompatError = { code: "invalid", message: "The request body does not match its Content-Length." };
+
+export const ACCESS_CONTRADICTED: CompatError = {
+  code: "invalid", message: "The ACL differs from the object's current access; a new version keeps the object's access.",
+};
+
+/** A new version keeps its asset's mode: an ACL on the write may restate it, never change it. */
+export function contradictsAccess(asset: AssetMetadata, meta: Pick<PutMeta, "access">): boolean {
+  return meta.access !== null && meta.access !== accessModeOf(asset);
+}
 
 export async function authorizeBucket(
   deps: Pick<ObjectLayerDeps, "compat" | "serviceAuthorizer" | "projects">, service: ServicePrincipal, raw: string, action: ProjectAction,
@@ -175,6 +185,7 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
         usageScopes: scopes,
         siteHostSuffix: deps.siteHostSuffix,
         userMeta: meta.userMeta,
+        access: meta.access ?? "restricted",
         id,
         ...(commit
           ? {
@@ -214,6 +225,7 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
     return leased(bucket, key, async (lease) => {
       const live = await resolve(bucket, key);
       if (!live) return fail({ code: "busy" });
+      if (contradictsAccess(live.asset, meta)) return fail(ACCESS_CONTRADICTED);
       if (!commit) return preconditioned(bucket, meta, live, () => writeVersion(bucket, key, scopes, meta, body, live.asset));
       return commitVersion(bucket, key, scopes, meta, body, live, commit, lease);
     });

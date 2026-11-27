@@ -76,12 +76,17 @@ export function parseCompatHost(value: string | undefined, setting = "COMPAT_GCS
   return value;
 }
 
+/** The ADR-014 modes a GCS or S3 ACL can express. */
+export type ObjectAccess = "public" | "restricted";
+
 export type PutMeta = {
   contentType: string;
   contentEncoding: string | null;
   userMeta: Record<string, string>;
   /** ifGenerationMatch. 0 means "only if absent". */
   ifGenerationMatch: number | null;
+  /** The mode the write's ACL asks for; null when it names none. */
+  access: ObjectAccess | null;
 };
 
 export type StagedPart = { key: string; size: number };

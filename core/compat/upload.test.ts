@@ -18,7 +18,7 @@ const COMMITTING: UploadPhase = {
 function session(phase: UploadPhase = OPEN): UploadSession {
   return {
     id: "u1" as UploadId, bucket: BUCKET as BucketName, key: "k" as ObjectKey, credentialId: "c1" as CredentialId,
-    meta: { contentType: "text/plain", contentEncoding: null, userMeta: {}, ifGenerationMatch: null },
+    meta: { contentType: "text/plain", contentEncoding: null, userMeta: {}, ifGenerationMatch: null, access: null },
     expiresAt: 1000, revision: 0, phase,
   };
 }
@@ -100,7 +100,7 @@ async function uploadFixture() {
 }
 
 type Fixture = Awaited<ReturnType<typeof uploadFixture>>;
-const meta = (m: Partial<PutMeta> = {}): PutMeta => ({ contentType: "text/plain", contentEncoding: null, userMeta: {}, ifGenerationMatch: null, ...m });
+const meta = (m: Partial<PutMeta> = {}): PutMeta => ({ contentType: "text/plain", contentEncoding: null, userMeta: {}, ifGenerationMatch: null, access: null, ...m });
 
 async function begin(f: Fixture, key = "big.bin", m = meta()) {
   const begun = await f.as("cred-a").uploads.begin(BUCKET, key as ObjectKey, m);

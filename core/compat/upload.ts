@@ -5,7 +5,7 @@ import type { ServicePrincipal } from "../auth/types";
 import { deleteAllR2Objects, SubrequestBudget } from "../cleanup/usecase";
 import { createHasher, hashingStream, initialHashState, type HashState } from "./hash";
 import {
-  authorizeBucket, HOLD_STALE_MS, lengthChecked, type ObjectLayer, type ObjectLayerDeps, type UploadCommit,
+  ACCESS_CONTRADICTED, authorizeBucket, contradictsAccess, HOLD_STALE_MS, lengthChecked, type ObjectLayer, type ObjectLayerDeps, type UploadCommit,
 } from "./layer";
 import type {
   CommitIds, CommitOwner, CompatError, CredentialId, ExactHashes, ObjectInfo, ObjectKey, PutMeta, Result, StagedPart, UploadId,
@@ -291,6 +291,11 @@ export function resumableUploads(
     async begin(raw, key, meta) {
       const auth = await authorizeBucket(deps, service, raw, "create_asset");
       if (!auth.ok) return auth;
+      if (meta.access !== null) {
+        const binding = await compat.findBinding(auth.value.bucket.name, key);
+        const live = binding?.kind === "object" ? await deps.metadata.find(binding.assetId) : null;
+        if (live && live.projectId === auth.value.bucket.projectId && contradictsAccess(live, meta)) return fail(ACCESS_CONTRADICTED);
+      }
       const session: UploadSession = {
         id: crypto.randomUUID().replaceAll("-", "") as UploadId,
         bucket: auth.value.bucket.name,

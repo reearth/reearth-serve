@@ -47,7 +47,7 @@ function upload(over: Partial<UploadSession> = {}): UploadSession {
     bucket: media,
     key,
     credentialId: "c1" as CredentialId,
-    meta: { contentType: "image/jpeg", contentEncoding: null, userMeta: { a: "b" }, ifGenerationMatch: 0 },
+    meta: { contentType: "image/jpeg", contentEncoding: null, userMeta: { a: "b" }, ifGenerationMatch: 0, access: null },
     expiresAt: 5000,
     revision: 0,
     phase: { state: "open", received: 0, total: null, hashState: initialHashState, parts: [] },
@@ -397,5 +397,18 @@ describe("SqlCompatStore read cost", () => {
     expect((await s.records(media, refs)).size).toBe(2);
     expect(affected.length).toBeGreaterThan(0);
     expect(affected.reduce((a, b) => a + b, 0)).toBe(0);
+  });
+});
+
+describe("SqlCompatStore upload sessions stored before writes carried an access mode", () => {
+  test("read as naming no ACL, and an unknown mode reads as restricted", async () => {
+    const sql = createSqliteClient();
+    const store = new SqlCompatStore(sql);
+    await store.createUpload(upload());
+    const { access: _, ...older } = upload().meta;
+    await sql.execute("UPDATE compat_uploads SET meta = ?1 WHERE id = ?2", [JSON.stringify(older), "up1"]);
+    expect((await store.findUpload("up1" as UploadId))?.meta.access).toBeNull();
+    await sql.execute("UPDATE compat_uploads SET meta = ?1 WHERE id = ?2", [JSON.stringify({ ...older, access: "everyone" }), "up1"]);
+    expect((await store.findUpload("up1" as UploadId))?.meta.access).toBe("restricted");
   });
 });

@@ -52,7 +52,7 @@ const bump = (text: string) => text.slice(0, -1) + String.fromCharCode(text.char
 
 describe("a URL the Go client v1.69 signed with an application's options (content type, Content-Encoding, extra query parameters)", () => {
   test("verifies against the stored public key", async () => {
-    expect(await verifySignedUrl(store(), request(), cfg)).toEqual({ ok: true, credential, objectPath: `media/${fixture.key}` });
+    expect(await verifySignedUrl(store(), request(), cfg)).toEqual({ ok: true, credential, objectPath: `media/${fixture.key}`, signedHeaders: ["content-encoding", "content-type", "host"] });
   });
 
   test("verifies with the path escaped differently in transit", async () => {
@@ -158,14 +158,14 @@ describe("URLs the Go client signed for keys and query parameters with an easily
   const regular = fixture.cases.filter((c) => !/\/\.\.?(\/|$)/.test(c.key));
 
   test.each(regular.map((c) => [c.name, c] as const))("%s verifies, for the key it names", async (_, c) => {
-    expect(await verifySignedUrl(store(), get(c.url), at(c.url))).toEqual({ ok: true, credential, objectPath: `media/${c.key}` });
+    expect(await verifySignedUrl(store(), get(c.url), at(c.url))).toMatchObject({ ok: true, credential, objectPath: `media/${c.key}` });
   });
 
   test.each(fixture.cases.filter((c) => !regular.includes(c)).map((c) => [c.name, c] as const))(
     "%s verifies with its slashes sent as %%2F, and its dot segments resolved by the URL parser are a mismatch, never another key",
     async (_, c) => {
       const escaped = c.url.replace(`/media/${c.key}?`, `/media/${c.key.replaceAll("/", "%2F")}?`);
-      expect(await verifySignedUrl(store(), get(escaped), at(c.url))).toEqual({ ok: true, credential, objectPath: `media/${c.key}` });
+      expect(await verifySignedUrl(store(), get(escaped), at(c.url))).toMatchObject({ ok: true, credential, objectPath: `media/${c.key}` });
       expect(new URL(c.url).pathname).not.toContain(c.key);
       expect(await verifySignedUrl(store(), get(c.url), at(c.url))).toEqual({ ok: false, failure: { reason: "signature_mismatch" } });
     },

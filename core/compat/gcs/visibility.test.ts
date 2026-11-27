@@ -191,6 +191,16 @@ describe("a new version keeps the access the asset already has", () => {
     expect(await anonymousStatus(f, "assets/ab/v.txt")).toBe(401);
   });
 
+  test("a resumable upload whose ACL contradicts the existing object's mode is refused when it begins", async () => {
+    const { f, headers } = await editor();
+    await xmlPut(f, headers, "assets/ab/v.txt");
+    const res = await onApi(f, "/upload/storage/v1/b/media/o?uploadType=resumable&name=assets%2Fab%2Fv.txt&predefinedAcl=publicRead", {
+      method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify({ name: "assets/ab/v.txt" }),
+    });
+    expect(res.status).toBe(400);
+    expect(res.headers.get("Location")).toBeNull();
+  });
+
   test("a public asset stays public, even when the new version sends no ACL", async () => {
     const { f, headers } = await editor();
     await xmlPut(f, headers, "assets/ab/w.txt", "first bytes", { "x-goog-acl": "public-read" });
