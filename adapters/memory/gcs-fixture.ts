@@ -1,4 +1,3 @@
-/** The GCS front end over the memory fixture, for the compat suites (ADR-019). */
 import { expect } from "vitest";
 import { SignJWT, importPKCS8 } from "jose";
 import { fixture } from "./fixture";

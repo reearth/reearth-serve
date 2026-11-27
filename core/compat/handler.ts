@@ -16,7 +16,6 @@ import {
 } from "./model";
 import { issueCredential } from "./credential";
 
-/** A bucket's default decides who can read objects written later, so each setting of it is logged. */
 function logDefaultAccess(
   bucket: BucketName, projectId: string, from: ObjectAccess | null, to: ObjectAccess, userId: string,
 ): void {

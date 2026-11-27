@@ -38,11 +38,9 @@ export type CompatBucket = {
   projectId: string;
   mount: MountRule | null;
   createdAt: number;
-  /** What a new object gets when its write names no ACL. Applied when the object is created, never on read. */
   defaultObjectAccess: ObjectAccess;
 };
 
-/** Anything but an explicit `public` reads as `restricted`. */
 export function parseObjectAccess(value: unknown): ObjectAccess {
   return value === "public" ? "public" : "restricted";
 }
@@ -83,7 +81,6 @@ export function parseCompatHost(value: string | undefined, setting = "COMPAT_GCS
   return value;
 }
 
-/** The ADR-014 modes a GCS or S3 ACL can express. */
 export type ObjectAccess = "public" | "restricted";
 
 export type PutMeta = {
@@ -92,7 +89,6 @@ export type PutMeta = {
   userMeta: Record<string, string>;
   /** ifGenerationMatch. 0 means "only if absent". */
   ifGenerationMatch: number | null;
-  /** The mode the write's ACL asks for; null when it names none. */
   access: ObjectAccess | null;
 };
 

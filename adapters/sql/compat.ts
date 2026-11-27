@@ -450,10 +450,6 @@ function parseUpload(row: Row): UploadSession {
   };
 }
 
-/**
- * A session begun before writes carried an access mode has none, which means
- * its write named no ACL. Any value other than the two modes fails closed.
- */
 function parseUploadMeta(raw: string): PutMeta {
   const meta = JSON.parse(raw) as Omit<PutMeta, "access"> & { access?: unknown };
   const access = meta.access === undefined || meta.access === null ? null : meta.access === "public" ? "public" : "restricted";

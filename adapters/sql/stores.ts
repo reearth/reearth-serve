@@ -320,10 +320,8 @@ export class SqlJobStore implements JobStore {
  * SQLite evaluates the `VALUES` expressions before the replace, so the
  * subqueries see the row being replaced.
  *
- * Protection is therefore written by `SqlMetadataStore.setProtection`, and by
- * the create, which may name the mode a new row starts with (`?15`): an
- * existing row's mode always wins, so no later upsert can move it, and a row
- * created with a mode is never visible without it.
+ * Protection is therefore written by `SqlMetadataStore.setProtection`, and
+ * nothing else can move it by accident.
  */
 export const ASSET_UPSERT_SQL =
   `INSERT OR REPLACE INTO assets

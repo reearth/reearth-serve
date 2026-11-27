@@ -1,13 +1,5 @@
 import type { ObjectAccess } from "../model";
 
-/**
- * A write's ACL, read as the ADR-014 mode it asks for. `null` means the write
- * named no ACL, so the object takes its bucket's default (ADR-019 §3).
- *
- * Anything Serve cannot honour exactly is refused rather than dropped: an ACL
- * the layer ignored would leave the object more or less visible than its
- * writer asked for.
- */
 export type AclParse = { ok: true; access: ObjectAccess | null } | { ok: false; message: string };
 
 const NONE: AclParse = { ok: true, access: null };
@@ -38,21 +30,14 @@ function fromTable(table: Record<string, ObjectAccess>, value: string | null, na
   return access ? { ok: true, access } : refuse(`Unsupported ${name}: ${value}.`);
 }
 
-/** The JSON API's `predefinedAcl` query parameter. */
 export function predefinedAclOf(value: string | null): AclParse {
   return fromTable(PREDEFINED, value, "predefinedAcl");
 }
 
-/** The XML API's `x-goog-acl` header. */
 export function cannedAclOf(value: string | null): AclParse {
   return fromTable(CANNED, value === null ? null : value.trim().toLowerCase(), "x-goog-acl");
 }
 
-/**
- * The object resource's `acl` array. Only `allUsers` with `READER` can be
- * expressed; every other entity grants to someone Serve has no notion of, or
- * duplicates project membership, and is refused.
- */
 export function resourceAclOf(value: unknown): AclParse {
   if (value === undefined || value === null) return NONE;
   if (!Array.isArray(value)) return refuse("The object's acl must be a list.");
@@ -65,7 +50,6 @@ export function resourceAclOf(value: unknown): AclParse {
   return value.length > 0 ? PUBLIC : RESTRICTED;
 }
 
-/** Both forms on one write must agree. */
 export function combineAcl(a: AclParse, b: AclParse): AclParse {
   if (!a.ok) return a;
   if (!b.ok) return b;

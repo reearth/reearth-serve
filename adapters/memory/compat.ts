@@ -272,7 +272,6 @@ function cmp(a: string, b: string): number {
   return Buffer.compare(Buffer.from(a), Buffer.from(b));
 }
 
-/** Like the SQL reader: a bucket stored without a default reads as restricted. */
 function withAccess(bucket: CompatBucket): CompatBucket {
   return { ...bucket, defaultObjectAccess: parseObjectAccess(bucket.defaultObjectAccess) };
 }

@@ -721,7 +721,6 @@ func signedHeaderRefusals(ctx context.Context, client *storage.Client, cfg confi
 	return signedACLs(ctx, client, cfg)
 }
 
-// signedACLs checks that x-goog-acl counts only when the URL signs it, and that a new version cannot change an object's access.
 func signedACLs(ctx context.Context, client *storage.Client, cfg config) error {
 	unsigned, err := cmsSignedURL(client, cfg, "assets/ab/cdef/acl-unsigned.geojson", 15*time.Minute)
 	if err != nil {

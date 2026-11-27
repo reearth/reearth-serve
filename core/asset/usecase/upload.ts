@@ -24,7 +24,6 @@ export async function uploadAsset(
   ttlSeconds: number,
   baseUrl: string,
   options?: { sessionId?: string | null; projectId?: string | null; extractionQueue?: JobQueue<ExtractionMessage> | null; thumbnailQueue?: JobQueue<ThumbnailMessage> | null; skipExtraction?: boolean; usageScopes?: string[]; siteHostSuffix?: string; id?: string; userMeta?: Record<string, unknown>; publish?: Publishing<AssetMetadata>; written?: Written;
-    /** The mode the asset is created with, in the same write as its row. Unset ⇒ none, which reads as `public`. */
     access?: "public" | "restricted" },
 ): Promise<AssetUploadResult & { generation?: number }> {
   const id = options?.id ?? generateId();

@@ -75,7 +75,6 @@ export const ACCESS_CONTRADICTED: CompatError = {
   code: "invalid", message: "The ACL differs from the object's current access; a new version keeps the object's access.",
 };
 
-/** A new version keeps its asset's mode: an ACL on the write may restate it, never change it. */
 export function contradictsAccess(asset: AssetMetadata, meta: Pick<PutMeta, "access">): boolean {
   return meta.access !== null && meta.access !== accessModeOf(asset);
 }
