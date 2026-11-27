@@ -132,6 +132,70 @@ describe("on a V4 signed PUT the issuer picks the ACL, not the holder of the URL
   });
 });
 
+describe("on a V4 signed JSON upload the body cannot choose the ACL, because the signature does not cover it", () => {
+  const multipartPath = "/upload/storage/v1/b/media/o?uploadType=multipart&name=assets%2Fab%2Fsj.txt";
+  const related = "multipart/related; boundary=b88f";
+
+  async function signedMultipart(f: Fixture, url: string, resource: Record<string, unknown>) {
+    const up = multipart({ contentType: "text/plain", ...resource }, "private bytes");
+    return f.app.request(url, { method: "POST", headers: { Host: API_HOST, ...up.headers }, body: up.body });
+  }
+
+  test.each([
+    [[{ entity: "allUsers", role: "READER" }]],
+    [[]],
+  ])("a multipart body acl %j is 400 and stores nothing", async (acl) => {
+    const { f, keyFile } = await editor();
+    const url = await signedUrl(keyFile, { method: "POST", path: multipartPath, contentType: related });
+    const res = await signedMultipart(f, url, { acl });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: { code: 400 } });
+    expect(await f.compat.findBinding("media" as BucketName, "assets/ab/sj.txt" as ObjectKey)).toBeNull();
+  });
+
+  test("a resumable begin body acl is 400 and opens no session", async () => {
+    const { f, keyFile } = await editor();
+    const path = "/upload/storage/v1/b/media/o?uploadType=resumable&name=assets%2Fab%2Fsr.txt";
+    const url = await signedUrl(keyFile, { method: "POST", path, contentType: "application/json" });
+    const res = await f.app.request(url, {
+      method: "POST", headers: { Host: API_HOST, "Content-Type": "application/json" },
+      body: JSON.stringify({ acl: [{ entity: "allUsers", role: "READER" }] }),
+    });
+    expect(res.status).toBe(400);
+    expect(res.headers.get("Location")).toBeNull();
+    expect(f.compat.uploads.size).toBe(0);
+  });
+
+  test("a signed predefinedAcl=publicRead still makes the object public, and no acl leaves it private", async () => {
+    const { f, keyFile } = await editor();
+    const pub = await signedUrl(keyFile, { method: "POST", path: `${multipartPath}&predefinedAcl=publicRead`, contentType: related });
+    expect((await signedMultipart(f, pub, {})).status).toBe(200);
+    expect(await anonymousStatus(f, "assets/ab/sj.txt")).toBe(200);
+    const plain = await signedUrl(keyFile, {
+      method: "POST", path: multipartPath.replace("sj.txt", "sk.txt"), contentType: related,
+    });
+    expect((await signedMultipart(f, plain, { name: "assets/ab/sk.txt" })).status).toBe(200);
+    expect(await anonymousStatus(f, "assets/ab/sk.txt")).toBe(401);
+  });
+});
+
+describe("a repeated predefinedAcl is refused", () => {
+  test.each(["publicRead&predefinedAcl=private", "private&predefinedAcl=private"])("predefinedAcl=%s", async (query) => {
+    const { f, headers } = await editor();
+    const res = await multipartPost(f, headers, { name: "assets/ab/rep.txt" }, `&predefinedAcl=${query}`);
+    expect(res.status).toBe(400);
+    expect(await f.compat.findBinding("media" as BucketName, "assets/ab/rep.txt" as ObjectKey)).toBeNull();
+  });
+
+  test("on a media upload too", async () => {
+    const { f, headers } = await editor();
+    const res = await onApi(f, "/upload/storage/v1/b/media/o?uploadType=media&name=assets%2Fab%2Frep.txt&predefinedAcl=publicRead&predefinedAcl=publicRead", {
+      method: "POST", headers: { ...headers, "Content-Type": "text/plain", "Content-Length": "1" }, body: "x",
+    });
+    expect(res.status).toBe(400);
+  });
+});
+
 describe("an ACL the layer cannot honour is refused before anything is stored", () => {
   test.each(["authenticatedRead", "publicReadWrite", "bogus"])("predefinedAcl=%s", async (acl) => {
     const { f, headers } = await editor();
