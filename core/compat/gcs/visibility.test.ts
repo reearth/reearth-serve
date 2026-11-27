@@ -1,0 +1,202 @@
+import { describe, expect, test } from "vitest";
+import type { BucketName, ObjectKey } from "../model";
+import { accessToken, bearer, compatFixture, keyFor, multipart, onApi, signedUrl, API_HOST, type Fixture } from "../../../adapters/memory/gcs-fixture";
+
+async function editor() {
+  const f = await compatFixture();
+  const keyFile = await keyFor(f, "editor");
+  return { f, keyFile, headers: bearer(await accessToken(f, keyFile)) };
+}
+
+async function assetIdOf(f: Fixture, key: string): Promise<string> {
+  const binding = await f.compat.findBinding("media" as BucketName, key as ObjectKey);
+  if (binding?.kind !== "object") throw new Error(`no object at ${key}`);
+  return binding.assetId;
+}
+
+async function anonymousStatus(f: Fixture, key: string): Promise<number> {
+  const id = await assetIdOf(f, key);
+  return (await f.app.request(`http://localhost/files/${id}/${key.split("/").pop()}`)).status;
+}
+
+function xmlPut(f: Fixture, headers: Record<string, string>, key: string, body = "private bytes", extra: Record<string, string> = {}) {
+  return onApi(f, `/media/${key}`, {
+    method: "PUT", headers: { ...headers, "Content-Type": "text/plain", "Content-Length": String(body.length), ...extra }, body,
+  });
+}
+
+function multipartPost(f: Fixture, headers: Record<string, string>, resource: Record<string, unknown>, query = "") {
+  const upload = multipart({ contentType: "text/plain", ...resource }, "private bytes");
+  const name = encodeURIComponent(String(resource.name));
+  return onApi(f, `/upload/storage/v1/b/media/o?alt=json&name=${name}&prettyPrint=false&projection=full&uploadType=multipart${query}`, {
+    method: "POST", headers: { ...headers, ...upload.headers }, body: upload.body,
+  });
+}
+
+describe("a new object written with no ACL is private, as in Cloud Storage", () => {
+  test("XML PUT", async () => {
+    const { f, headers } = await editor();
+    expect((await xmlPut(f, headers, "assets/ab/x.txt")).status).toBe(200);
+    expect(await anonymousStatus(f, "assets/ab/x.txt")).toBe(401);
+  });
+
+  test("JSON multipart, the Go client's path under 16 MiB", async () => {
+    const { f, headers } = await editor();
+    expect((await multipartPost(f, headers, { name: "assets/ab/m.txt" })).status).toBe(200);
+    expect(await anonymousStatus(f, "assets/ab/m.txt")).toBe(401);
+  });
+
+  test("JSON media", async () => {
+    const { f, headers } = await editor();
+    const res = await onApi(f, "/upload/storage/v1/b/media/o?uploadType=media&name=assets%2Fab%2Fd.txt", {
+      method: "POST", headers: { ...headers, "Content-Type": "text/plain", "Content-Length": "13" }, body: "private bytes",
+    });
+    expect(res.status).toBe(200);
+    expect(await anonymousStatus(f, "assets/ab/d.txt")).toBe(401);
+  });
+
+  test("resumable", async () => {
+    const { f, headers } = await editor();
+    const begun = await onApi(f, "/upload/storage/v1/b/media/o?uploadType=resumable&name=assets%2Fab%2Fr.txt", {
+      method: "POST", headers: { ...headers, "Content-Type": "application/json", "X-Upload-Content-Type": "text/plain" },
+      body: JSON.stringify({ name: "assets/ab/r.txt" }),
+    });
+    expect(begun.status).toBe(200);
+    const session = new URL(begun.headers.get("Location")!);
+    const done = await onApi(f, `${session.pathname}${session.search}`, {
+      method: "PUT", headers: { ...headers, "Content-Range": "bytes 0-12/13" }, body: "private bytes",
+    });
+    expect(done.status).toBe(200);
+    expect(await anonymousStatus(f, "assets/ab/r.txt")).toBe(401);
+  });
+
+  test("V4 signed PUT, the CMS browser upload", async () => {
+    const { f, keyFile } = await editor();
+    const url = await signedUrl(keyFile, { contentType: "text/plain" });
+    const res = await f.app.request(url, {
+      method: "PUT", headers: { Host: API_HOST, "Content-Type": "text/plain", "Content-Length": "13" }, body: "private bytes",
+    });
+    expect(res.status).toBe(200);
+    expect(await anonymousStatus(f, "assets/ab/signed.txt")).toBe(401);
+  });
+
+  test("the service principal still reads its own private object through the API", async () => {
+    const { f, headers } = await editor();
+    await xmlPut(f, headers, "assets/ab/own.txt");
+    const res = await onApi(f, "/media/assets/ab/own.txt", { headers });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("private bytes");
+  });
+});
+
+describe("a public ACL on the write makes the object public", () => {
+  test("predefinedAcl=publicRead on a JSON upload", async () => {
+    const { f, headers } = await editor();
+    expect((await multipartPost(f, headers, { name: "assets/ab/p.txt" }, "&predefinedAcl=publicRead")).status).toBe(200);
+    expect(await anonymousStatus(f, "assets/ab/p.txt")).toBe(200);
+  });
+
+  test("an allUsers READER entry in the object resource", async () => {
+    const { f, headers } = await editor();
+    const res = await multipartPost(f, headers, { name: "assets/ab/e.txt", acl: [{ entity: "allUsers", role: "READER" }] });
+    expect(res.status).toBe(200);
+    expect(await anonymousStatus(f, "assets/ab/e.txt")).toBe(200);
+  });
+
+  test("x-goog-acl: public-read on an XML PUT", async () => {
+    const { f, headers } = await editor();
+    expect((await xmlPut(f, headers, "assets/ab/h.txt", "public bytes", { "x-goog-acl": "public-read" })).status).toBe(200);
+    expect(await anonymousStatus(f, "assets/ab/h.txt")).toBe(200);
+  });
+});
+
+describe("on a V4 signed PUT the issuer picks the ACL, not the holder of the URL", () => {
+  function signedPut(f: Fixture, url: string, headers: Record<string, string> = {}) {
+    return f.app.request(url, {
+      method: "PUT", headers: { Host: API_HOST, "Content-Type": "text/plain", "Content-Length": "13", ...headers }, body: "private bytes",
+    });
+  }
+
+  test("a signed x-goog-acl: public-read makes the object public", async () => {
+    const { f, keyFile } = await editor();
+    const url = await signedUrl(keyFile, { contentType: "text/plain", headers: { "x-goog-acl": "public-read" } });
+    expect((await signedPut(f, url, { "x-goog-acl": "public-read" })).status).toBe(200);
+    expect(await anonymousStatus(f, "assets/ab/signed.txt")).toBe(200);
+  });
+
+  test("an unsigned x-goog-acl is refused and nothing is stored", async () => {
+    const { f, keyFile } = await editor();
+    const url = await signedUrl(keyFile, { contentType: "text/plain" });
+    expect((await signedPut(f, url, { "x-goog-acl": "public-read" })).status).toBe(400);
+    expect(await f.compat.findBinding("media" as BucketName, "assets/ab/signed.txt" as ObjectKey)).toBeNull();
+  });
+});
+
+describe("an ACL the layer cannot honour is refused before anything is stored", () => {
+  test.each(["authenticatedRead", "publicReadWrite", "bogus"])("predefinedAcl=%s", async (acl) => {
+    const { f, headers } = await editor();
+    const res = await multipartPost(f, headers, { name: "assets/ab/n.txt" }, `&predefinedAcl=${acl}`);
+    expect(res.status).toBe(400);
+    expect(await f.compat.findBinding("media" as BucketName, "assets/ab/n.txt" as ObjectKey)).toBeNull();
+  });
+
+  test.each([
+    [[{ entity: "allAuthenticatedUsers", role: "READER" }]],
+    [[{ entity: "allUsers", role: "OWNER" }]],
+    [[{ entity: "user-someone@example.com", role: "READER" }]],
+    [[{ entity: "project-owners-123", role: "OWNER" }]],
+    ["not a list"],
+  ])("acl %j in the object resource", async (acl) => {
+    const { f, headers } = await editor();
+    const res = await multipartPost(f, headers, { name: "assets/ab/n.txt", acl });
+    expect(res.status).toBe(400);
+    expect(await f.compat.findBinding("media" as BucketName, "assets/ab/n.txt" as ObjectKey)).toBeNull();
+  });
+
+  test.each(["authenticated-read", "public-read-write", "bogus"])("x-goog-acl: %s", async (acl) => {
+    const { f, headers } = await editor();
+    expect((await xmlPut(f, headers, "assets/ab/n.txt", "x", { "x-goog-acl": acl })).status).toBe(400);
+    expect(await f.compat.findBinding("media" as BucketName, "assets/ab/n.txt" as ObjectKey)).toBeNull();
+  });
+});
+
+describe("a new version keeps the access the asset already has", () => {
+  test("a restricted asset stays restricted", async () => {
+    const { f, headers } = await editor();
+    await xmlPut(f, headers, "assets/ab/v.txt");
+    const id = await assetIdOf(f, "assets/ab/v.txt");
+    await f.metadata.setProtection(id, { access: "restricted" });
+    expect((await xmlPut(f, headers, "assets/ab/v.txt", "second bytes")).status).toBe(200);
+    expect(await anonymousStatus(f, "assets/ab/v.txt")).toBe(401);
+  });
+
+  test("a new version whose ACL names the current mode is accepted", async () => {
+    const { f, headers } = await editor();
+    await xmlPut(f, headers, "assets/ab/v.txt");
+    const id = await assetIdOf(f, "assets/ab/v.txt");
+    await f.metadata.setProtection(id, { access: "restricted" });
+    expect((await xmlPut(f, headers, "assets/ab/v.txt", "second bytes", { "x-goog-acl": "private" })).status).toBe(200);
+    expect(await anonymousStatus(f, "assets/ab/v.txt")).toBe(401);
+  });
+
+  test("a new version whose ACL contradicts the current mode is 400 and stores no version", async () => {
+    const { f, headers } = await editor();
+    await xmlPut(f, headers, "assets/ab/v.txt");
+    const id = await assetIdOf(f, "assets/ab/v.txt");
+    await f.metadata.setProtection(id, { access: "restricted" });
+    const versions = () => [...f.versions.versions.values()].filter((v) => v.assetId === id).length;
+    const before = versions();
+    expect((await xmlPut(f, headers, "assets/ab/v.txt", "second bytes", { "x-goog-acl": "public-read" })).status).toBe(400);
+    expect(versions()).toBe(before);
+    expect(await anonymousStatus(f, "assets/ab/v.txt")).toBe(401);
+  });
+
+  test("a public asset stays public, even when the new version sends no ACL", async () => {
+    const { f, headers } = await editor();
+    await xmlPut(f, headers, "assets/ab/w.txt", "first bytes", { "x-goog-acl": "public-read" });
+    const id = await assetIdOf(f, "assets/ab/w.txt");
+    await f.metadata.setProtection(id, { access: "public" });
+    expect((await xmlPut(f, headers, "assets/ab/w.txt", "second bytes")).status).toBe(200);
+    expect(await anonymousStatus(f, "assets/ab/w.txt")).toBe(200);
+  });
+});

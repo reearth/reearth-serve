@@ -1,0 +1,97 @@
+import { describe, expect, test } from "vitest";
+import { fixture } from "./memory/fixture";
+import { createSqliteClient } from "./memory/sqlite-node";
+import { SqlAtomicWrites } from "./sql/writes";
+import { SqlMetadataStore, SqlVersionStore } from "./sql/stores";
+import { SqlCompatStore } from "./sql/compat";
+import type { AssetMetadata, AssetVersion } from "../core/asset/model";
+import type { AtomicWrites, MetadataStore, VersionStore } from "../core/asset/repository";
+import type { CompatPublish, CompatStore } from "../core/compat/repository";
+import type { BucketName, CredentialId, ObjectKey, UploadId } from "../core/compat/model";
+
+type Stores = { writes: AtomicWrites; metadata: MetadataStore; versions: VersionStore; compat: CompatStore };
+
+const stores: [string, () => Promise<Stores>][] = [
+  ["memory", async () => {
+    const f = await fixture();
+    return { writes: f.deps.writes, metadata: f.deps.metadata, versions: f.deps.versions, compat: f.deps.compat };
+  }],
+  ["sql", async () => {
+    const sql = createSqliteClient();
+    return { writes: new SqlAtomicWrites(sql), metadata: new SqlMetadataStore(sql), versions: new SqlVersionStore(sql), compat: new SqlCompatStore(sql) };
+  }],
+];
+
+const base: AssetMetadata = {
+  id: "c0ffee00c0ffee00",
+  filename: "data.zip",
+  contentType: "application/zip",
+  size: 10,
+  createdAt: 1000,
+  expiresAt: 0,
+  projectId: "p1",
+  type: "archive",
+  status: "pending",
+  archiveFormat: "zip",
+};
+
+const version: AssetVersion = {
+  id: "v1", assetId: base.id, version: 0, filename: "data.zip", contentType: "application/zip", size: 10, createdAt: 2000,
+};
+
+const media = "media" as BucketName;
+const key = "assets/c0/data.zip" as ObjectKey;
+
+async function claimedPublish(s: Stores): Promise<CompatPublish> {
+  await s.compat.insertBucket({ name: media, projectId: "p1", mount: null, createdAt: 0 });
+  const claim = await s.compat.claim(media, key, "object", 1000, 0);
+  if (claim.kind !== "claimed") throw new Error(claim.kind);
+  await s.compat.createUpload({
+    id: "up1" as UploadId, bucket: media, key, credentialId: "c1" as CredentialId,
+    meta: { contentType: "application/zip", contentEncoding: null, userMeta: {}, ifGenerationMatch: null },
+    expiresAt: 10_000, revision: 1, phase: { state: "failed", error: { code: "busy" } },
+  });
+  const hashes = { md5: new Uint8Array(16), crc32c: 0 };
+  return {
+    upload: { id: "up1" as UploadId, revision: 1 },
+    hold: { kind: "claim", bucket: media, key, token: claim.token, assetId: base.id },
+    record: { objectRef: base.id, hashes },
+    result: {
+      bucket: media, key, size: 10, contentType: "application/zip", contentEncoding: null, metageneration: 1, etag: base.id,
+      created: new Date(1000), updated: new Date(1000), hashes, userMeta: {},
+    },
+    reclaim: [],
+  };
+}
+
+describe.each(stores)("an asset created restricted is never observable as public (%s)", (_, open) => {
+  const accessOf = async (s: Stores) => (await s.metadata.find(base.id))?.access;
+
+  test("through creation, a compat publish, job-status saves and a new version", async () => {
+    const s = await open();
+    await s.writes.createAsset({ asset: { ...base, access: "restricted" }, publish: await claimedPublish(s) });
+    expect(await accessOf(s)).toBe("restricted");
+
+    await s.metadata.save({ ...base, status: "ready" }, 0);
+    expect(await accessOf(s)).toBe("restricted");
+
+    await s.metadata.save({ ...base, status: "ready", access: "public" }, 0);
+    expect(await accessOf(s)).toBe("restricted");
+
+    await s.writes.createVersion({ version });
+    await s.metadata.update(base.id, { activeVersionId: null });
+    expect(await accessOf(s)).toBe("restricted");
+  });
+
+  test("created restricted without a compat publish", async () => {
+    const s = await open();
+    await s.writes.createAsset({ asset: { ...base, access: "restricted" } });
+    expect(await accessOf(s)).toBe("restricted");
+  });
+
+  test("an asset created with no mode reads public, as a REST upload always has", async () => {
+    const s = await open();
+    await s.writes.createAsset({ asset: base });
+    expect(await accessOf(s) ?? "public").toBe("public");
+  });
+});

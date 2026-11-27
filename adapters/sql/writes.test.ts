@@ -95,6 +95,14 @@ describe("SqlAtomicWrites.createAsset", () => {
     await viaStore.assets.save(asset, 3600);
     expect(await viaBatch.assets.find("a1")).toEqual(await viaStore.assets.find("a1"));
   });
+
+  test("creates the asset with the access mode it carries, and a later save keeps it", async () => {
+    const f = fixture();
+    await f.writes.createAsset({ asset: { ...asset, access: "restricted" } });
+    expect((await f.assets.find("a1"))?.access).toBe("restricted");
+    await f.assets.save({ ...asset, status: "ready" }, 3600);
+    expect((await f.assets.find("a1"))?.access).toBe("restricted");
+  });
 });
 
 describe("SqlAtomicWrites.createVersion", () => {
