@@ -205,6 +205,20 @@ describe("what the ACL routes refuse", () => {
   });
 });
 
+describe("the XML API's acl subresource", () => {
+  test.each(["acl", "uploadId", "retention", "legalHold"])("a PUT with ?%s answers 501 and leaves the object and its mode alone", async (name) => {
+    const { f, id, editor } = await seeded("restricted");
+    const body = "<AccessControlList/>";
+    const res = await onApi(f, `/media/${KEY}?${name}`, {
+      method: "PUT", headers: { ...editor, "Content-Type": "application/xml", "Content-Length": String(body.length) }, body,
+    });
+    expect(res.status).toBe(501);
+    const read = await onApi(f, `/media/${KEY}`, { headers: editor });
+    expect(await read.text()).toBe("png");
+    expect(await accessOf(f, id)).toBe("restricted");
+  });
+});
+
 describe("who may reach the ACL routes", () => {
   const routes: [string, string, unknown?][] = [
     ["GET", `${ACL}/allUsers`],

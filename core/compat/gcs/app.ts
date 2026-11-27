@@ -212,6 +212,7 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
 
   app.put("*", async (c) => {
     if (surfaceOf(c.req.path) === "json") return gcsError("json", "not_implemented");
+    if (XML_OBJECT_SUBRESOURCES.some((name) => c.req.query(name) !== undefined)) return gcsError("xml", "not_implemented");
     const target = xmlObjectOf(xmlPathOf(c));
     if (!target) return gcsError("xml", "invalid", "Invalid object name.");
     const length = c.req.header("Content-Length");
