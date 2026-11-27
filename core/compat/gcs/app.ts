@@ -63,8 +63,17 @@ type ObjectResource = {
   name?: unknown; contentType?: unknown; contentEncoding?: unknown; metadata?: unknown; crc32c?: unknown; md5Hash?: unknown; acl?: unknown;
 };
 
+function predefinedAclQuery(c: Context<GcsEnv>): AclParse {
+  const values = c.req.queries("predefinedAcl") ?? [];
+  if (values.length > 1) return { ok: false, message: "predefinedAcl may be given once." };
+  return predefinedAclOf(values[0] === undefined || values[0] === "" ? null : values[0]);
+}
+
 function jsonAclOf(c: Context<GcsEnv>, resource: ObjectResource): AclParse {
-  return combineAcl(predefinedAclOf(queryOf(c, "predefinedAcl")), resourceAclOf(resource.acl));
+  if (c.get("signedHeaders") !== undefined && resource.acl !== undefined) {
+    return { ok: false, message: "A signed URL does not cover the object's acl; sign predefinedAcl instead." };
+  }
+  return combineAcl(predefinedAclQuery(c), resourceAclOf(resource.acl));
 }
 
 function stringRecord(value: unknown): Record<string, string> | null {
@@ -428,7 +437,7 @@ function uploadStatusResponse(c: Context<GcsEnv>, status: UploadStatus, apiOrigi
 function mediaUpload(c: Context<GcsEnv>): Upload | Response {
   const length = c.req.header("Content-Length");
   if (length === undefined || !/^\d+$/.test(length)) return gcsError("json", "length_required");
-  const acl = predefinedAclOf(queryOf(c, "predefinedAcl"));
+  const acl = predefinedAclQuery(c);
   if (!acl.ok) return gcsError("json", "invalid", acl.message);
   return {
     name: queryOf(c, "name"),
