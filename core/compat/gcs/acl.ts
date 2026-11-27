@@ -14,7 +14,7 @@ const PREDEFINED: Record<string, ObjectAccess> = {
   bucketOwnerFullControl: "restricted",
 };
 
-const CANNED: Record<string, ObjectAccess> = {
+const X_GOOG_ACL: Record<string, ObjectAccess> = {
   "public-read": "public",
   private: "restricted",
   "project-private": "restricted",
@@ -34,8 +34,8 @@ export function predefinedAclOf(value: string | null): AclParse {
   return fromTable(PREDEFINED, value, "predefinedAcl");
 }
 
-export function cannedAclOf(value: string | null): AclParse {
-  return fromTable(CANNED, value === null ? null : value.trim().toLowerCase(), "x-goog-acl");
+export function xGoogAclOf(value: string | null): AclParse {
+  return fromTable(X_GOOG_ACL, value === null ? null : value.trim().toLowerCase(), "x-goog-acl");
 }
 
 export function resourceAclOf(value: unknown): AclParse {
@@ -76,11 +76,11 @@ if (import.meta.vitest) {
     [null, null], ["public-read", "public"], ["Public-Read", "public"], ["private", "restricted"],
     ["project-private", "restricted"], ["bucket-owner-read", "restricted"], ["bucket-owner-full-control", "restricted"],
   ])("x-goog-acl %s reads as %s", (value, access) => {
-    expect(cannedAclOf(value)).toEqual({ ok: true, access });
+    expect(xGoogAclOf(value)).toEqual({ ok: true, access });
   });
 
   test.each(["authenticated-read", "public-read-write", "publicRead", "__proto__"])("x-goog-acl %j is refused", (value) => {
-    expect(cannedAclOf(value).ok).toBe(false);
+    expect(xGoogAclOf(value).ok).toBe(false);
   });
 
   test("a resource acl of allUsers READER is public, an empty one restricted, an absent one the default", () => {

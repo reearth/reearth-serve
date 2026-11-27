@@ -6,7 +6,7 @@ import { objectLayer, type ObjectLayerDeps } from "../layer";
 import { MAX_LIST_RESULTS, type ListQuery } from "../list";
 import { parseObjectKey, type ExactHashes, type ObjectKey, type PutMeta, type SizedBody } from "../model";
 import { resumableUploads, type Chunk, type DeclaredHashes, type UploadStatus } from "../upload";
-import { cannedAclOf, combineAcl, predefinedAclOf, resourceAclOf, type AclParse } from "./acl";
+import { xGoogAclOf, combineAcl, predefinedAclOf, resourceAclOf, type AclParse } from "./acl";
 import { exchangeAssertion, gcsAuth, type GcsEnv, type TokenError } from "./auth";
 import { boundaryOf, MULTIPART_MAX_BYTES, parseRelated, readCapped } from "./multipart";
 import { objectPathOf, USER_META_PREFIX, WRITE_HEADERS } from "./signed-url";
@@ -287,7 +287,7 @@ function xmlWriteOf(headers: Headers, size: number, signedHeaders: readonly stri
   if (signedHeaders && headers.has(WRITE_HEADERS.acl) && !signedHeaders.includes(WRITE_HEADERS.acl)) {
     return gcsError("xml", "invalid", `${WRITE_HEADERS.acl} must be a signed header on a signed URL.`);
   }
-  const acl = cannedAclOf(headers.get(WRITE_HEADERS.acl));
+  const acl = xGoogAclOf(headers.get(WRITE_HEADERS.acl));
   if (!acl.ok) return gcsError("xml", "invalid", acl.message);
   const userMeta: Record<string, string> = {};
   for (const [name, value] of headers) {
