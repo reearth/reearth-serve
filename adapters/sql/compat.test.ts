@@ -16,7 +16,7 @@ const key = "assets/aa/bb/photo.jpg" as ObjectKey;
 const folder = "assets/aa/bb/" as FolderKey;
 
 function bucket(over: Partial<CompatBucket> = {}): CompatBucket {
-  return { name: media, projectId: "p1", mount: { prefix: "assets/", depth: 2, strip: "skip-top" }, createdAt: 1000, ...over };
+  return { name: media, projectId: "p1", mount: { prefix: "assets/", depth: 2, strip: "skip-top" }, createdAt: 1000, defaultObjectAccess: "restricted", ...over };
 }
 
 function credential(over: Partial<CompatCredential> = {}): CompatCredential {

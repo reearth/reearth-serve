@@ -17,7 +17,7 @@ export async function compatFixture(overrides: Partial<Deps> = {}) {
   await projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
   const f = await fixture({ projects, compatApiHost: API_HOST, compatObjectsHost: "objects.example.test", ...overrides });
   for (const name of ["media", "other"]) {
-    await f.compat.insertBucket({ name: name as BucketName, projectId: "p1", mount: null, createdAt: 0 });
+    await f.compat.insertBucket({ name: name as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
   }
   return f;
 }

@@ -8,11 +8,20 @@ import type { z } from "zod";
 import {
   compatBucketListSchema, compatBucketParamSchema, compatBucketResponseSchema, compatCredentialListSchema,
   compatCredentialParamSchema, compatCredentialSchema, compatKeyFileSchema, createCompatBucketBodySchema,
-  issueCompatCredentialBodySchema,
+  issueCompatCredentialBodySchema, updateCompatBucketBodySchema,
 } from "../../shared/compat";
 import { isServiceRole } from "../auth/types";
-import { parseBucketName, parseNewBucketName, type CompatCredential, type CredentialId } from "./model";
+import {
+  parseBucketName, parseNewBucketName, type BucketName, type CompatCredential, type CredentialId, type ObjectAccess,
+} from "./model";
 import { issueCredential } from "./credential";
+
+/** A bucket's default decides who can read objects written later, so each setting of it is logged. */
+function logDefaultAccess(
+  bucket: BucketName, projectId: string, from: ObjectAccess | null, to: ObjectAccess, userId: string,
+): void {
+  console.log(JSON.stringify({ event: "compat_bucket_default_access", bucket, projectId, from, to, by: userId }));
+}
 
 function toCredentialDto(c: CompatCredential): z.infer<typeof compatCredentialSchema> {
   return {
@@ -52,7 +61,8 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
       summary: "Create a compat bucket",
       description:
         "Creates a bucket name that the storage compatibility API (ADR-019) maps onto this project's assets. " +
-        "Names are unique across the server and follow GCS naming; `storage`, `upload`, `download` and `batch` are refused, because the API's own paths start with them. `mount` maps every key under a folder to one archive asset. Admin or above.",
+        "Names are unique across the server and follow GCS naming; `storage`, `upload`, `download` and `batch` are refused, because the API's own paths start with them. `mount` maps every key under a folder to one archive asset. " +
+        "`defaultObjectAccess` is the access a new object gets when its write names no ACL; it is `restricted` unless set to `public`. Admin or above.",
       responses: {
         201: jsonResponse("Bucket created", compatBucketResponseSchema),
         400: jsonError("Bad request"),
@@ -72,9 +82,47 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
       const body = c.req.valid("json");
       const name = parseNewBucketName(body.name);
       if (!name) return c.json({ error: "Invalid bucket name" }, 400);
-      const bucket = { name, projectId: access.value.id, mount: body.mount ?? null, createdAt: Date.now() };
+      const bucket = {
+        name, projectId: access.value.id, mount: body.mount ?? null, createdAt: Date.now(),
+        defaultObjectAccess: body.defaultObjectAccess ?? "restricted",
+      };
       if (!await c.get("compat").insertBucket(bucket)) return c.json({ error: "Bucket name is taken" }, 409);
+      logDefaultAccess(name, access.value.id, null, bucket.defaultObjectAccess, c.get("user")!.id);
       return c.json({ bucket }, 201);
+    },
+  );
+
+  app.patch("/:id/compat/buckets/:bucket",
+    describeRoute({
+      tags: ["Projects"],
+      summary: "Change a compat bucket's default access",
+      description:
+        "Sets the access a new object gets when its write names no ACL. It applies to objects created after the change; " +
+        "existing objects keep their access. Admin or above.",
+      responses: {
+        200: jsonResponse("Bucket updated", compatBucketResponseSchema),
+        400: jsonError("Bad request"),
+        401: jsonError("Authentication required"),
+        403: jsonError("Forbidden"),
+        404: jsonError("Project or bucket not found"),
+      },
+    }),
+    zValidator("param", compatBucketParamSchema),
+    zValidator("json", updateCompatBucketBodySchema),
+    async (c) => {
+      const user = c.get("user");
+      if (!user) return c.json({ error: "Authentication required" }, 401);
+      const { id, bucket } = c.req.valid("param");
+      const access = await authorizeProject(accessCtx(c), id, "manage_compat");
+      if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found", forbiddenAs: 403 });
+
+      const name = parseBucketName(bucket);
+      const before = name ? await c.get("compat").findBucket(name) : null;
+      const { defaultObjectAccess } = c.req.valid("json");
+      const updated = name && before ? await c.get("compat").updateBucket(access.value.id, name, { defaultObjectAccess }) : null;
+      if (!name || !before || !updated) return c.json({ error: "Bucket not found" }, 404);
+      logDefaultAccess(name, access.value.id, before.defaultObjectAccess, updated.defaultObjectAccess, user.id);
+      return c.json({ bucket: updated });
     },
   );
 

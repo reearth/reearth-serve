@@ -64,7 +64,7 @@ describe("objects.get before objects are served", () => {
   test("a bucket outside the grant, in another project or the same one, answers exactly like an unknown bucket", async () => {
     const f = await compatFixture();
     await f.deps.projects.save({ id: "p2", name: "P2", createdAt: 0, updatedAt: 0, ownerId: "u2", workspaceId: "ws2" });
-    await f.compat.insertBucket({ name: "tenant-b" as BucketName, projectId: "p2", mount: null, createdAt: 0 });
+    await f.compat.insertBucket({ name: "tenant-b" as BucketName, projectId: "p2", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
     const token = await accessToken(f, await keyFor(f));
     const answer = async (bucket: string) => {
       const res = await onApi(f, `/storage/v1/b/${bucket}/o/k`, { headers: bearer(token) });
@@ -767,7 +767,7 @@ describe("V4 signed URLs", () => {
   describe("COMPAT_SIGNED_PATH_PREFIX and a bucket named like its first segment", () => {
     async function uploadsBucket() {
       const f = await compatFixture({ compatSignedPathPrefix: "/uploads" });
-      await f.compat.insertBucket({ name: "uploads" as BucketName, projectId: "p1", mount: null, createdAt: 0 });
+      await f.compat.insertBucket({ name: "uploads" as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
       const { credential, keyFile } = await issueCredential({
         projectId: "p1", bucket: "uploads" as BucketName, role: "editor", label: null, createdBy: "u1", apiOrigin: API, now: Date.now(),
       });

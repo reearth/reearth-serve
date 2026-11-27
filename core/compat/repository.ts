@@ -6,7 +6,7 @@
  * racing on one key or one upload session cannot both win.
  */
 import type {
-  Binding, BindingKind, BucketName, CompatBucket, CompatCredential, CredentialId,
+  Binding, BindingKind, BucketName, CompatBucket, CompatCredential, CredentialId, ObjectAccess,
   ExactHashes, FolderKey, ObjectInfo, ObjectKey, UploadId, UploadPhase, UploadSession,
 } from "./model";
 
@@ -73,6 +73,8 @@ export interface CompatStore {
    * still binds a key is left alone.
    */
   deleteBucket(projectId: string, name: BucketName, revokedAt: number): Promise<DeleteBucketResult>;
+  /** Set a bucket's default for objects created after the call. Null when `projectId` has no such bucket. */
+  updateBucket(projectId: string, name: BucketName, patch: { defaultObjectAccess: ObjectAccess }): Promise<CompatBucket | null>;
   /**
    * Remove every bucket of `projectId` with its bindings and upload sessions,
    * and delete the project's credentials, all or nothing. The assets stay.

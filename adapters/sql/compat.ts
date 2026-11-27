@@ -1,7 +1,8 @@
 import type {
-  Binding, BindingKind, BucketName, CompatBucket, CompatCredential, CredentialId, ObjectInfo, PutMeta,
+  Binding, BindingKind, BucketName, CompatBucket, CompatCredential, CredentialId, ObjectAccess, ObjectInfo, PutMeta,
   UploadId, UploadPhase, UploadSession,
 } from "../../core/compat/model";
+import { parseObjectAccess } from "../../core/compat/model";
 import { base64Of, fromBase64 } from "../../core/compat/hash";
 import {
   generationSeed, newClaimToken, type BindingKey, type ClaimResult, type ClaimToken, type CompatPublish, type CompatStore,
@@ -11,7 +12,7 @@ import type { Row, SqlClient, SqlStatement, SqlValue } from "../../core/sql/port
 import { queryAll, queryFirst } from "./helpers";
 import { isServiceRole } from "../../core/auth/types";
 
-const BUCKET_COLUMNS = "name, project_id, mount_rule, created_at";
+const BUCKET_COLUMNS = "name, project_id, mount_rule, created_at, default_object_access";
 const BINDING_COLUMNS = "bucket, key, binding, asset_id";
 const CREDENTIAL_COLUMNS =
   "id, project_id, bucket, role, client_email, public_jwk, label, created_by, created_at, revoked_at";
@@ -39,10 +40,19 @@ export class SqlCompatStore implements CompatStore {
 
   async insertBucket(bucket: CompatBucket): Promise<boolean> {
     const result = await this.db.execute(
-      `INSERT OR IGNORE INTO compat_buckets (${BUCKET_COLUMNS}, last_generation) VALUES (?1, ?2, ?3, ?4, ?5)`,
-      [bucket.name, bucket.projectId, bucket.mount ? JSON.stringify(bucket.mount) : null, bucket.createdAt, generationSeed()],
+      `INSERT OR IGNORE INTO compat_buckets (${BUCKET_COLUMNS}, last_generation) VALUES (?1, ?2, ?3, ?4, ?5, ?6)`,
+      [bucket.name, bucket.projectId, bucket.mount ? JSON.stringify(bucket.mount) : null, bucket.createdAt, bucket.defaultObjectAccess, generationSeed()],
     );
     return result.rowsAffected > 0;
+  }
+
+  async updateBucket(projectId: string, name: BucketName, patch: { defaultObjectAccess: ObjectAccess }): Promise<CompatBucket | null> {
+    const row = await queryFirst(
+      this.db,
+      `UPDATE compat_buckets SET default_object_access = ?3 WHERE name = ?2 AND project_id = ?1 RETURNING ${BUCKET_COLUMNS}`,
+      [projectId, name, patch.defaultObjectAccess],
+    );
+    return row ? parseBucket(row) : null;
   }
 
   async deleteBucket(projectId: string, name: BucketName, revokedAt: number): Promise<DeleteBucketResult> {
@@ -395,6 +405,7 @@ function parseBucket(row: Row): CompatBucket {
     projectId: row.project_id as string,
     mount: row.mount_rule ? JSON.parse(row.mount_rule as string) : null,
     createdAt: row.created_at as number,
+    defaultObjectAccess: parseObjectAccess(row.default_object_access),
   };
 }
 

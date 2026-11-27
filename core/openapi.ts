@@ -3,6 +3,7 @@ import { generateSpecs, resolver, type DescribeRouteOptions, type GenerateSpecOp
 import type { z } from "zod";
 import type { AppEnv } from "./types";
 import { contentEncodingHeaderSchema, openApiComponentSchemas, skipExtractionHeaderSchema } from "../shared/api";
+import { compatBucketParamSchema } from "../shared/compat";
 import {
   errorResponseSchema, idParamSchema, scopedListQuerySchema, siteHostParamSchema, versionParamSchema,
   workspaceMemberParamSchema,
@@ -118,6 +119,7 @@ const sharedErrorResponses = {
   JobNotFound: "Job not found",
   MemberNotFound: "Member not found",
   ProjectNotFound: "Project not found",
+  ProjectOrBucketNotFound: "Project or bucket not found",
   WorkspaceNotFound: "Workspace not found",
   ScopeNotAccessible: "Scope not accessible",
   StorageCapacityExceeded: "Upload exceeds storage capacity",
@@ -233,6 +235,7 @@ async function sharedParameters(): Promise<Record<string, Parameter>> {
     ...await parametersFrom("path", versionParamSchema, { versionId: "VersionId" }),
     ...await parametersFrom("path", workspaceMemberParamSchema, { userId: "UserId" }),
     ...await parametersFrom("path", siteHostParamSchema, { hostname: "Hostname" }),
+    ...await parametersFrom("path", compatBucketParamSchema, { bucket: "Bucket" }),
     ...await parametersFrom("query", scopedListQuerySchema, {
       limit: "Limit", cursor: "Cursor", workspaceId: "WorkspaceFilter", projectId: "ProjectFilter",
     }),

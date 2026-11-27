@@ -1,7 +1,8 @@
 import type {
-  Binding, BindingKind, BucketName, CompatBucket, CompatCredential, CredentialId,
+  Binding, BindingKind, BucketName, CompatBucket, CompatCredential, CredentialId, ObjectAccess,
   UploadId, UploadPhase, UploadSession,
 } from "../../core/compat/model";
+import { parseObjectAccess } from "../../core/compat/model";
 import {
   generationSeed, newClaimToken, type BindingKey, type ClaimResult, type ClaimToken, type CompatPublish, type CompatStore,
   type DeleteBucketResult, type LeaseToken, type RecordRef, type VersionRecord,
@@ -26,10 +27,18 @@ export class MemoryCompatStore implements CompatStore {
   constructor(private readonly versionsOf: VersionsOf = () => []) {}
 
   async findBucket(name: BucketName): Promise<CompatBucket | null> {
-    return this.buckets.get(name) ?? null;
+    const bucket = this.buckets.get(name);
+    return bucket ? withAccess(bucket) : null;
   }
   async listBuckets(projectId: string): Promise<CompatBucket[]> {
-    return [...this.buckets.values()].filter((b) => b.projectId === projectId).sort((a, b) => cmp(a.name, b.name));
+    return [...this.buckets.values()].filter((b) => b.projectId === projectId).sort((a, b) => cmp(a.name, b.name)).map(withAccess);
+  }
+  async updateBucket(projectId: string, name: BucketName, patch: { defaultObjectAccess: ObjectAccess }): Promise<CompatBucket | null> {
+    const bucket = this.buckets.get(name);
+    if (bucket?.projectId !== projectId) return null;
+    const updated = { ...bucket, defaultObjectAccess: patch.defaultObjectAccess };
+    this.buckets.set(name, updated);
+    return withAccess(updated);
   }
   async insertBucket(bucket: CompatBucket): Promise<boolean> {
     if (this.buckets.has(bucket.name)) return false;
@@ -261,4 +270,9 @@ function toBinding(row: Row): Binding | null {
 /** SQLite's default BINARY collation, which orders by UTF-8 bytes, not UTF-16 code units. */
 function cmp(a: string, b: string): number {
   return Buffer.compare(Buffer.from(a), Buffer.from(b));
+}
+
+/** Like the SQL reader: a bucket stored without a default reads as restricted. */
+function withAccess(bucket: CompatBucket): CompatBucket {
+  return { ...bucket, defaultObjectAccess: parseObjectAccess(bucket.defaultObjectAccess) };
 }

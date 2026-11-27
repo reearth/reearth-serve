@@ -151,7 +151,7 @@ describe("SqlAtomicWrites with a compat publish", () => {
     vi.setSystemTime(NOW);
     const f = fixture();
     const compat = new SqlCompatStore(f.sql);
-    await compat.insertBucket({ name: media, projectId: "p1", mount: null, createdAt: 0 });
+    await compat.insertBucket({ name: media, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
     const claim = await compat.claim(media, key, "object", 1000, 0);
     if (claim.kind !== "claimed") throw new Error(claim.kind);
     await f.writes.createAsset({ asset: { ...asset, jobId: undefined, activeVersionId: "pinned" } });

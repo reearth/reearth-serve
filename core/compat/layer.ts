@@ -185,7 +185,7 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
         usageScopes: scopes,
         siteHostSuffix: deps.siteHostSuffix,
         userMeta: meta.userMeta,
-        access: meta.access ?? "restricted",
+        access: meta.access ?? bucket.defaultObjectAccess,
         id,
         ...(commit
           ? {

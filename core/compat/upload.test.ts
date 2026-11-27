@@ -83,7 +83,7 @@ async function uploadFixture() {
   const projects = new MemoryProjectStore();
   await projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
   const f = await fixture({ projects });
-  await f.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0 });
+  await f.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
   const pending: string[] = [];
   f.deps.pendingCleanup = { add: async (p) => { pending.push(p); }, list: async () => [], remove: async () => {} };
   let clock = 1_000_000;

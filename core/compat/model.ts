@@ -38,7 +38,14 @@ export type CompatBucket = {
   projectId: string;
   mount: MountRule | null;
   createdAt: number;
+  /** What a new object gets when its write names no ACL. Applied when the object is created, never on read. */
+  defaultObjectAccess: ObjectAccess;
 };
+
+/** Anything but an explicit `public` reads as `restricted`. */
+export function parseObjectAccess(value: unknown): ObjectAccess {
+  return value === "public" ? "public" : "restricted";
+}
 
 export type BindingKind = "object" | "folder";
 

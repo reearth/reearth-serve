@@ -58,7 +58,7 @@ describe("compat management routes", () => {
 
     expect(compat.buckets.size).toBe(0);
     expect(compat.credentials.size).toBe(0);
-    expect(await compat.insertBucket({ name: "media" as BucketName, projectId: "p2", mount: null, createdAt: 1 })).toBe(true);
+    expect(await compat.insertBucket({ name: "media" as BucketName, projectId: "p2", mount: null, createdAt: 1, defaultObjectAccess: "restricted" })).toBe(true);
   });
 
   test("an empty label is stored as no label", async () => {
