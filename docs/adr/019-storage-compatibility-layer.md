@@ -188,7 +188,10 @@ would drop a password someone set on purpose, and a revoke answers
 success and keeps the password, because `allUsers` already cannot read
 it. Revoking a grant that is not there also answers success, so a
 repeated `ACL().Delete`, which the Go client does not retry, converges
-on the same state. Real GCS answers `404` there. Delivery reads the mode
+on the same state. Real GCS answers `404` there. The write is a
+compare-and-set on the mode the decision read, so an access change that
+lands in between, a REST password above all, is never overwritten: the
+ACL call answers a retryable `503` instead. Delivery reads the mode
 on every request (ADR-014 §5), so `/files` and the public delivery host
 (§6) follow the change at once, apart from copies of a version URL that
 caches already hold.
