@@ -1,7 +1,7 @@
 import type { Context, Hono } from "hono";
 import type { GrantRequest } from "../acl";
 import type { ObjectGrant, ObjectLayer } from "../layer";
-import { parseObjectKey, type CompatError, type ObjectInfo, type ObjectKey, type Result } from "../model";
+import { parseObjectKey, type CompatError, type ObjectInfo, type ObjectKey } from "../model";
 import type { GcsEnv } from "./auth";
 import { readCapped } from "./multipart";
 import { compatErrorResponse, gcsError } from "./wire";

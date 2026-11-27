@@ -373,7 +373,7 @@ describe("SqlStorageUsageStore", () => {
 });
 
 describe("SqlMetadataStore access column", () => {
-  test("swapAccess applies only while the row reads as the expected mode, NULL and public alike", async () => {
+  test("setAccessIfStill applies only while the row reads as the expected mode, NULL and public alike", async () => {
     const sql = db();
     const store = new SqlMetadataStore(sql);
     await store.save(asset({ id: "a1" }), 3600);
@@ -381,17 +381,17 @@ describe("SqlMetadataStore access column", () => {
     await sql.execute("UPDATE assets SET access = NULL WHERE id = 'a1'");
     await sql.execute("UPDATE assets SET access = 'public' WHERE id = 'a2'");
     for (const id of ["a1", "a2"]) {
-      expect(await store.swapAccess(id, "restricted", "public")).toBe(false);
+      expect(await store.setAccessIfStill(id, "restricted", "public")).toBe(false);
       expect((await store.find(id))?.access).toBe("public");
-      expect(await store.swapAccess(id, "public", "restricted")).toBe(true);
+      expect(await store.setAccessIfStill(id, "public", "restricted")).toBe(true);
       expect((await store.find(id))?.access).toBe("restricted");
-      expect(await store.swapAccess(id, "restricted", "public")).toBe(true);
+      expect(await store.setAccessIfStill(id, "restricted", "public")).toBe(true);
       expect((await store.find(id))?.access).toBe("public");
     }
-    expect(await store.swapAccess("none", "public", "restricted")).toBe(false);
+    expect(await store.setAccessIfStill("none", "public", "restricted")).toBe(false);
   });
 
-  test("swapAccess never matches a password row or a mode it does not know, so their material stays", async () => {
+  test("setAccessIfStill never matches a password row or a mode it does not know, so their material stays", async () => {
     const sql = db();
     const store = new SqlMetadataStore(sql);
     await store.save(asset({ id: "a1" }), 3600);
@@ -400,7 +400,7 @@ describe("SqlMetadataStore access column", () => {
     await sql.execute("UPDATE assets SET access = 'members' WHERE id = 'a2'");
     for (const id of ["a1", "a2"]) {
       for (const from of ["public", "restricted"] as const) {
-        expect(await store.swapAccess(id, from, from === "public" ? "restricted" : "public")).toBe(false);
+        expect(await store.setAccessIfStill(id, from, from === "public" ? "restricted" : "public")).toBe(false);
       }
     }
     expect(await store.findProtection("a1")).toEqual({ hash: "h", salt: "s", version: 1 });

@@ -80,7 +80,7 @@ export class MemoryMetadataStore implements MetadataStore {
     }
     this.protection.set(id, { hash: value.hash, salt: value.salt, version: version + 1 });
   }
-  async swapAccess(id: string, from: OpenAccess, to: OpenAccess): Promise<boolean> {
+  async setAccessIfStill(id: string, from: OpenAccess, to: OpenAccess): Promise<boolean> {
     const asset = this.assets.get(id);
     if (!asset || (asset.access ?? "public") !== from) return false;
     await this.setProtection(id, { access: to });

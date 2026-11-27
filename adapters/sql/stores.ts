@@ -435,7 +435,7 @@ export class SqlMetadataStore implements MetadataStore {
     );
   }
 
-  async swapAccess(id: string, from: OpenAccess, to: OpenAccess): Promise<boolean> {
+  async setAccessIfStill(id: string, from: OpenAccess, to: OpenAccess): Promise<boolean> {
     const reads = from === "public" ? "(access IS NULL OR access = 'public')" : "access = 'restricted'";
     const result = await this.db.execute(
       `UPDATE assets SET access = ?1, password_hash = NULL, password_salt = NULL WHERE id = ?2 AND ${reads}`,

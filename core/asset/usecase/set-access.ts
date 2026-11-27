@@ -58,7 +58,7 @@ export async function setAssetAccess(
       await metadata.setProtection(asset.id, { access: input.access });
       return { ok: true };
     }
-    if (await metadata.swapAccess(asset.id, opts.from, input.access)) return { ok: true };
+    if (await metadata.setAccessIfStill(asset.id, opts.from, input.access)) return { ok: true };
     return { ok: false, status: 409, error: "the access mode changed while this change was decided" };
   }
 

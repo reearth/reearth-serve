@@ -32,7 +32,7 @@ export interface AssetProtection {
 export type OpenAccess = "public" | "restricted";
 
 export type AccessChange =
-  | { access: "public" | "restricted" }
+  | { access: OpenAccess }
   | { access: "password"; hash: string; salt: string };
 
 export type ListScope =
@@ -66,12 +66,7 @@ export interface MetadataStore {
     id: string,
     value: AccessChange,
   ): Promise<void>;
-  /**
-   * `setProtection(id, { access: to })`, applied only while the asset still
-   * reads as `from`, an unset mode reading as `public`. A password asset never
-   * matches, so its material survives a change decided before it was set.
-   */
-  swapAccess(id: string, from: OpenAccess, to: OpenAccess): Promise<boolean>;
+  setAccessIfStill(id: string, from: OpenAccess, to: OpenAccess): Promise<boolean>;
   /** `spa` is ADR-013 C1's SPA fallback flag; see `core/asset/usecase/set-spa.ts`. */
   update(id: string, patch: { activeVersionId?: string | null; expiresAt?: number; description?: string; userMeta?: Record<string, unknown>; spa?: boolean }): Promise<void>;
   delete(id: string): Promise<void>;
