@@ -53,14 +53,14 @@ export class MemoryMetadataStore implements MetadataStore {
   /** How many times `findProtection` was called. */
   protectionCalls = 0;
 
-  async save(asset: AssetMetadata): Promise<void> {
+  async save(asset: Omit<AssetMetadata, "access">): Promise<void> {
     this.upsert(asset, undefined);
   }
   create(asset: AssetMetadata): void {
     this.upsert(asset, asset.access);
   }
-  private upsert(asset: AssetMetadata, initial: AssetMetadata["access"]): void {
-    const { access: _, ...row } = asset;
+  private upsert(asset: Omit<AssetMetadata, "access">, initial: AssetMetadata["access"]): void {
+    const { access: _, ...row } = asset as AssetMetadata;
     const access = this.assets.get(asset.id)?.access ?? initial;
     this.assets.set(asset.id, access === undefined ? row : { ...row, access });
   }

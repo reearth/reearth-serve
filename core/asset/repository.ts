@@ -46,7 +46,7 @@ export interface ListOptions {
 }
 
 export interface MetadataStore {
-  save(asset: AssetMetadata, ttlSeconds: number): Promise<void>;
+  save(asset: Omit<AssetMetadata, "access">, ttlSeconds: number): Promise<void>;
   find(id: string): Promise<AssetMetadata | null>;
   /** Password material, or null when the asset is not password-protected. */
   findProtection(id: string): Promise<AssetProtection | null>;

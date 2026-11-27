@@ -354,7 +354,7 @@ export function assetUpsertArgs(asset: AssetMetadata, initialAccess: AssetMetada
 export class SqlMetadataStore implements MetadataStore {
   constructor(private db: SqlClient) {}
 
-  async save(asset: AssetMetadata, _ttlSeconds: number): Promise<void> {
+  async save(asset: Omit<AssetMetadata, "access">, _ttlSeconds: number): Promise<void> {
     await this.db.execute(ASSET_UPSERT_SQL, assetUpsertArgs(asset));
   }
 

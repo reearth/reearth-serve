@@ -75,7 +75,8 @@ describe.each(stores)("an asset created restricted is never observable as public
     await s.metadata.save({ ...base, status: "ready" }, 0);
     expect(await accessOf(s)).toBe("restricted");
 
-    await s.metadata.save({ ...base, status: "ready", access: "public" }, 0);
+    const stale: AssetMetadata = { ...base, status: "ready", access: "public" };
+    await s.metadata.save(stale, 0);
     expect(await accessOf(s)).toBe("restricted");
 
     await s.writes.createVersion({ version });
