@@ -46,7 +46,6 @@ export type UploadCommit = CommitIds & {
 
 declare const openedByTheLayer: unique symbol;
 
-/** Whether `allUsers` reads the object, which is ADR-014 `public`. */
 export type ObjectGrant = { info: ObjectInfo; public: boolean };
 
 export type OpenObject = { readonly resolved: ResolvedAsset; readonly info: ObjectInfo; readonly [openedByTheLayer]: true };

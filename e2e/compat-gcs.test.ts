@@ -268,7 +268,7 @@ describe.runIf(COMPAT_HOST && GO)("Go storage client v1.69 (e2e/compat-gcs)", ()
     const bases = [`http://${bucket}.${OBJECTS}`, `http://${OBJECTS}/${bucket}`];
     const { stdout } = await scenario("acl", { E2E_GCS_KEY_FILE: path, E2E_GCS_BUCKET: bucket, E2E_OBJECTS_PUBLIC_BASES: bases.join(",") });
     expect(stdout.trim().split("\n")).toEqual([
-      "delete: anonymous reads 404 on 2 bases, list empty",
+      "reset: anonymous reads 404 on 2 bases, list empty",
       "set: anonymous reads 200 on 2 bases, list allUsers READER",
       "delete again: anonymous reads 404 on 2 bases, list empty",
       "allAuthenticatedUsers refused: anonymous reads 404 on 2 bases, list empty",

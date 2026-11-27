@@ -840,10 +840,6 @@ func cmsURL(ctx context.Context, client *storage.Client, cfg config) error {
 	return nil
 }
 
-// acl toggles an object's visibility the way CMS's publish does, with
-// ACL().Delete and ACL().Set for allUsers, and reads it anonymously on the
-// objects host after each step. It starts with a Delete so the run does not
-// depend on the visibility a new object gets.
 func acl(ctx context.Context, client *storage.Client, cfg config) error {
 	bases, err := publicBases()
 	if err != nil {
@@ -889,9 +885,9 @@ func acl(ctx context.Context, client *storage.Client, cfg config) error {
 		return nil
 	}
 	if err := obj.ACL().Delete(ctx, storage.AllUsers); err != nil {
-		return fmt.Errorf("first delete: %w", err)
+		return fmt.Errorf("reset: %w", err)
 	}
-	if err := expectReads("delete", false); err != nil {
+	if err := expectReads("reset", false); err != nil {
 		return err
 	}
 	if err := obj.ACL().Set(ctx, storage.AllUsers, storage.RoleReader); err != nil {

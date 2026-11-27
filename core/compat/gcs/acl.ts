@@ -10,36 +10,30 @@ const ALL_USERS = "allUsers";
 
 const ACL_BODY_MAX_BYTES = 64 * 1024;
 
-/** A conditional or historical ACL call would need per-generation ACLs, which Serve does not keep. */
-const UNSUPPORTED_QUERY = ["generation", "ifGenerationMatch", "ifGenerationNotMatch", "ifMetagenerationMatch", "ifMetagenerationNotMatch"];
+const GENERATION_PARAMS = ["generation", "ifGenerationMatch", "ifGenerationNotMatch", "ifMetagenerationMatch", "ifMetagenerationNotMatch"];
 
 const GCS_ROLES = ["OWNER", "READER", "WRITER"];
 
-type BodyRule = { entity: "required" | "optional"; role: "required" | "optional" };
+type BodyRule = { entityFrom: "body" | "path"; role: "required" | "optional" };
 
 const BODY_RULES = {
-  insert: { entity: "required", role: "required" },
-  update: { entity: "optional", role: "required" },
-  patch: { entity: "optional", role: "optional" },
+  insert: { entityFrom: "body", role: "required" },
+  update: { entityFrom: "path", role: "required" },
+  patch: { entityFrom: "path", role: "optional" },
 } satisfies Record<string, BodyRule>;
 
 const notImplemented = (what: string): CompatError => ({ code: "not_implemented", what });
 const invalid = (message: string): CompatError => ({ code: "invalid", message });
 
-/**
- * Accept exactly a body that asks for allUsers READER. Every other entity and
- * role answers 501 rather than being stored or dropped, so a request can never
- * name a grant Serve does not enforce.
- */
-export function aclBodyError(value: unknown, bucket: string, rule: BodyRule): CompatError | null {
+function aclBodyError(value: unknown, bucket: string, rule: BodyRule): CompatError | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return invalid("The ACL entry is not a JSON object.");
   const { entity, role, bucket: named } = value as Record<string, unknown>;
   if (named !== undefined && named !== bucket) return invalid("The ACL entry names another bucket.");
-  if (entity === undefined && rule.entity === "required") return invalid("Required entity.");
-  if (entity !== undefined) {
-    if (typeof entity !== "string") return invalid("Invalid entity.");
-    if (rule.entity === "required" && entity !== ALL_USERS) return notImplemented("ACL entities other than allUsers");
-    if (entity !== ALL_USERS) return invalid("The ACL entry names another entity than the path.");
+  if (rule.entityFrom === "body") {
+    if (typeof entity !== "string") return invalid("Required entity.");
+    if (entity !== ALL_USERS) return notImplemented("ACL entities other than allUsers");
+  } else if (entity !== undefined && entity !== ALL_USERS) {
+    return invalid("The ACL entry names another entity than the path.");
   }
   if (role === undefined) return rule.role === "required" ? invalid("Required role.") : null;
   if (typeof role !== "string" || !GCS_ROLES.includes(role)) return invalid("Invalid role.");
@@ -68,7 +62,7 @@ function aclList(grant: ObjectGrant, apiOrigin: string) {
 type Target = { bucket: string; key: ObjectKey };
 
 function targetOf(c: Context<GcsEnv>): Target | Response {
-  const unsupported = UNSUPPORTED_QUERY.find((name) => (c.req.query(name) ?? "") !== "");
+  const unsupported = GENERATION_PARAMS.find((name) => (c.req.query(name) ?? "") !== "");
   if (unsupported) return compatErrorResponse("json", notImplemented(`${unsupported} on an object ACL`));
   const key = parseObjectKey(c.req.param("object") ?? "");
   if (!key) return gcsError("json", "invalid", "Invalid object name.");
@@ -93,10 +87,6 @@ async function bodyError(c: Context<GcsEnv>, bucket: string, rule: BodyRule): Pr
   return error && compatErrorResponse("json", error);
 }
 
-/**
- * objectAccessControls for the `allUsers` entity (ADR-019 §3, Visibility):
- * a grant makes the asset `public`, a revoke makes it `restricted`.
- */
 export function aclRoutes(app: Hono<GcsEnv>, layerOf: (c: Context<GcsEnv>) => ObjectLayer, apiOrigin: string): void {
   const OBJECT_ACL = "/storage/v1/b/:bucket/o/:object/acl";
   const ENTITY_ACL = `${OBJECT_ACL}/:entity`;
@@ -131,7 +121,7 @@ export function aclRoutes(app: Hono<GcsEnv>, layerOf: (c: Context<GcsEnv>) => Ob
 
   app.put(ENTITY_ACL, (c) => change(c, entityTarget(c), "grant", BODY_RULES.update));
 
-  app.patch(ENTITY_ACL, (c) => change(c, entityTarget(c), "touch", BODY_RULES.patch));
+  app.patch(ENTITY_ACL, (c) => change(c, entityTarget(c), "updateExisting", BODY_RULES.patch));
 
   app.delete(ENTITY_ACL, async (c) => {
     const target = entityTarget(c);
