@@ -334,6 +334,34 @@ describe("objects host", () => {
     }
   });
 
+  test("an allUsers ACL set opens a restricted object to anonymous reads, and its delete closes it again to the missing-key answer", async () => {
+    const { f, ids } = await written();
+    const id = ids["media/assets/ab/r.txt"];
+    await f.metadata.setProtection(id, { access: "restricted" });
+    const editor = bearer(await accessToken(f, await keyFor(f, "editor")));
+    const acl = `/storage/v1/b/media/o/${encodeURIComponent("assets/ab/r.txt")}/acl/allUsers?alt=json&prettyPrint=false`;
+    const files = () => f.app.request(`http://localhost/files/${id}/r.txt`);
+    const miss = await missingKey(f);
+    for (const read of [virtual, pathStyle]) expect(await answer(await read(f, "/assets/ab/r.txt"))).toEqual(miss);
+    expect((await files()).status).toBe(401);
+
+    const set = await onApi(f, acl, {
+      method: "PUT", headers: { ...editor, "Content-Type": "application/json" },
+      body: JSON.stringify({ bucket: "media", entity: "allUsers", role: "READER" }),
+    });
+    expect(set.status).toBe(200);
+    for (const read of [virtual, pathStyle]) {
+      const res = await read(f, "/assets/ab/r.txt");
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe(BODY);
+    }
+    expect((await files()).status).toBe(200);
+
+    expect((await onApi(f, acl, { method: "DELETE", headers: editor })).status).toBe(204);
+    for (const read of [virtual, pathStyle]) expect(await answer(await read(f, "/assets/ab/r.txt"))).toEqual(miss);
+    expect((await files()).status).toBe(401);
+  });
+
   test("an unauthorized lookup cannot be delivered as an object the layer opened", () => {
     const deliverLookup = (f: Fixture, located: UnauthorizedLookup) =>
       // @ts-expect-error a lookup made without a principal is not an OpenObject

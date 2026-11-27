@@ -6,6 +6,7 @@ import { objectLayer, type ObjectLayerDeps } from "../layer";
 import { MAX_LIST_RESULTS, type ListQuery } from "../list";
 import { parseObjectKey, type ExactHashes, type ObjectKey, type PutMeta, type SizedBody } from "../model";
 import { resumableUploads, type Chunk, type DeclaredHashes, type UploadStatus } from "../upload";
+import { aclRoutes } from "./acl";
 import { exchangeAssertion, gcsAuth, type GcsEnv, type TokenError } from "./auth";
 import { boundaryOf, MULTIPART_MAX_BYTES, parseRelated, readCapped } from "./multipart";
 import { objectPathOf, USER_META_PREFIX, WRITE_HEADERS } from "./signed-url";
@@ -147,6 +148,8 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
     if (!result.ok) return compatErrorResponse("json", result.error);
     return c.body(null, 204);
   });
+
+  aclRoutes(app, layerOf, apiOrigin);
 
   async function continueUpload(c: Context<GcsEnv>, id: string): Promise<Response> {
     const range = contentRangeOf(c.req.header("Content-Range"));

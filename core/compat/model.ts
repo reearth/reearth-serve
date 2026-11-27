@@ -140,6 +140,8 @@ export type CompatError =
   | { code: "no_such_bucket" }
   | { code: "no_such_key" }
   | { code: "no_such_upload" }
+  | { code: "no_such_grant" }
+  | { code: "password_protected" }
   | { code: "forbidden" }
   | { code: "precondition_failed" }
   | { code: "busy" }

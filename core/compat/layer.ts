@@ -10,6 +10,9 @@ import { uploadVersion, type UploadVersionResult } from "../asset/usecase/upload
 import { deleteAsset } from "../asset/usecase/delete";
 import { resolveAssetVersion, type ResolvedAsset } from "../asset/usecase/resolve-version";
 import { updateAsset } from "../asset/usecase/update-asset";
+import { setAssetAccess } from "../asset/usecase/set-access";
+import { accessModeOf } from "../access/resolve";
+import { decideGrant, type GrantRequest } from "./acl";
 import { siteHostDepsFrom } from "../site/handler";
 import { hashingStream, type HashingStream } from "./hash";
 import { listPage, type ListQuery } from "./list";
@@ -43,6 +46,9 @@ export type UploadCommit = CommitIds & {
 
 declare const openedByTheLayer: unique symbol;
 
+/** Whether `allUsers` reads the object, which is ADR-014 `public`. */
+export type ObjectGrant = { info: ObjectInfo; public: boolean };
+
 export type OpenObject = { readonly resolved: ResolvedAsset; readonly info: ObjectInfo; readonly [openedByTheLayer]: true };
 
 export interface ObjectLayer {
@@ -51,6 +57,8 @@ export interface ObjectLayer {
   list(bucket: string, query: ListQuery): Promise<Result<ListPage>>;
   put(bucket: string, key: ObjectKey, meta: PutMeta, body: SizedBody, commit?: UploadCommit): Promise<Result<ObjectInfo>>;
   delete(bucket: string, key: ObjectKey): Promise<Result<void>>;
+  grant(bucket: string, key: ObjectKey): Promise<Result<ObjectGrant>>;
+  changeGrant(bucket: string, key: ObjectKey, request: GrantRequest): Promise<Result<ObjectGrant>>;
 }
 
 export const HOLD_STALE_MS = 10 * 60 * 1000;
@@ -332,12 +340,19 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
     });
   }
 
-  async function open(raw: string, key: ObjectKey): Promise<Result<OpenObject>> {
-    const auth = await authorized(raw, "read_asset");
+  async function described(raw: string, key: ObjectKey, action: ProjectAction): Promise<Result<{ r: Resolved; info: ObjectInfo }>> {
+    const auth = await authorized(raw, action);
     if (!auth.ok) return auth;
     const r = await resolve(auth.value.bucket, key);
     const info = r && await describe(auth.value.bucket, r);
     if (!r || !info) return fail({ code: "no_such_key" });
+    return { ok: true, value: { r, info } };
+  }
+
+  async function open(raw: string, key: ObjectKey): Promise<Result<OpenObject>> {
+    const found = await described(raw, key, "read_asset");
+    if (!found.ok) return found;
+    const { r, info } = found.value;
     return { ok: true, value: { resolved: { asset: r.asset, version: r.version }, info } as OpenObject };
   }
 
@@ -400,6 +415,24 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
         await removeAsset(asset, scopesOf(project));
         return { ok: true, value: undefined };
       });
+    },
+
+    async grant(raw, key) {
+      const found = await described(raw, key, "read_asset");
+      if (!found.ok) return found;
+      return { ok: true, value: { info: found.value.info, public: accessModeOf(found.value.r.asset) === "public" } };
+    },
+
+    async changeGrant(raw, key, request) {
+      const found = await described(raw, key, "update_asset");
+      if (!found.ok) return found;
+      const { r, info } = found.value;
+      const decision = decideGrant(accessModeOf(r.asset), request);
+      if (decision.kind === "refuse") return fail({ code: decision.error });
+      if (decision.kind === "unchanged") return { ok: true, value: { info, public: decision.public } };
+      const set = await setAssetAccess(deps.metadata, r.asset, { access: decision.access }, { signingSecret: undefined });
+      if (!set.ok) throw new Error(`setting ${r.asset.id} ${decision.access}: ${set.error}`);
+      return { ok: true, value: { info, public: decision.access === "public" } };
     },
   };
 }
