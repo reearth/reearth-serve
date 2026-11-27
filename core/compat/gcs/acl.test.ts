@@ -251,6 +251,42 @@ describe("who may reach the ACL routes", () => {
     expect(await accessOf(f, id)).toBe("public");
   });
 
+  const refusable: [string, string, string, unknown?][] = [
+    ["a body that is not JSON", "PUT", `${ACL}/allUsers`, "{"],
+    ["a role that is no GCS role", "PUT", `${ACL}/allUsers`, { entity: "allUsers", role: "reader" }],
+    ["role OWNER", "POST", ACL, { entity: "allUsers", role: "OWNER" }],
+    ["another entity in the body", "POST", ACL, { entity: "user-a@example.com", role: "READER" }],
+    ["another entity in the path", "PUT", `${ACL}/allAuthenticatedUsers`, { role: "READER" }],
+    ["another entity on DELETE", "DELETE", `${ACL}/user-a@example.com`],
+    ["a generation", "PUT", `${ACL}/allUsers?generation=1&ifMetagenerationMatch=1`, { entity: "allUsers", role: "READER" }],
+  ];
+
+  const send = (f: Fixture, auth: Record<string, string>, method: string, path: string, body?: unknown) =>
+    onApi(f, path, {
+      method, headers: { ...auth, ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+      body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body),
+    });
+
+  test.each(refusable)("a viewer sending %s gets 403, never the refusal the body or path would earn", async (_, method, path, body) => {
+    const { f, id } = await seeded("restricted");
+    const viewer = bearer(await accessToken(f, await keyFor(f, "viewer")));
+    expect((await send(f, viewer, method, path, body)).status).toBe(403);
+    expect(await accessOf(f, id)).toBe("restricted");
+  });
+
+  test.each(refusable)("an editor of another bucket sending %s gets the unknown-bucket 404", async (_, method, path, body) => {
+    const { f } = await seeded("restricted");
+    const other = bearer(await accessToken(f, await keyFor(f, "editor", "other")));
+    const res = await send(f, other, method, path, body);
+    expect(res.status).toBe(404);
+    expect(await res.json()).toMatchObject({ error: { message: "The specified bucket does not exist." } });
+  });
+
+  test.each(refusable)("an editor sending %s for a missing key gets 404", async (_, method, path, body) => {
+    const { f, editor } = await seeded("restricted");
+    expect((await send(f, editor, method, path.replace(ESCAPED, encodeURIComponent("assets/zz/none.png")), body)).status).toBe(404);
+  });
+
   test("a bucket outside the credential's grant reads as unknown, the same 404 as a bucket that does not exist", async () => {
     const { f, id } = await seeded("restricted");
     const otherBucket = bearer(await accessToken(f, await keyFor(f, "editor", "other")));

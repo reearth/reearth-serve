@@ -57,7 +57,8 @@ export interface ObjectLayer {
   put(bucket: string, key: ObjectKey, meta: PutMeta, body: SizedBody, commit?: UploadCommit): Promise<Result<ObjectInfo>>;
   delete(bucket: string, key: ObjectKey): Promise<Result<void>>;
   grant(bucket: string, key: ObjectKey): Promise<Result<ObjectGrant>>;
-  changeGrant(bucket: string, key: ObjectKey, request: GrantRequest): Promise<Result<ObjectGrant>>;
+  /** `request` runs only once the credential may update the object and the key resolves. */
+  changeGrant(bucket: string, key: ObjectKey, request: () => Promise<Result<GrantRequest>>): Promise<Result<ObjectGrant>>;
 }
 
 export const HOLD_STALE_MS = 10 * 60 * 1000;
@@ -425,8 +426,10 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
     async changeGrant(raw, key, request) {
       const found = await described(raw, key, "update_asset");
       if (!found.ok) return found;
+      const asked = await request();
+      if (!asked.ok) return asked;
       const { r, info } = found.value;
-      const decision = decideGrant(accessModeOf(r.asset), request);
+      const decision = decideGrant(accessModeOf(r.asset), asked.value);
       if (decision.kind === "refuse") return fail({ code: decision.error });
       if (decision.kind === "unchanged") return { ok: true, value: { info, public: decision.public } };
       const set = await setAssetAccess(deps.metadata, r.asset, { access: decision.access }, { signingSecret: undefined, from: decision.from });

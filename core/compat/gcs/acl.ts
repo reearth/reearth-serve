@@ -1,7 +1,7 @@
 import type { Context, Hono } from "hono";
 import type { GrantRequest } from "../acl";
 import type { ObjectGrant, ObjectLayer } from "../layer";
-import { parseObjectKey, type CompatError, type ObjectInfo, type ObjectKey } from "../model";
+import { parseObjectKey, type CompatError, type ObjectInfo, type ObjectKey, type Result } from "../model";
 import type { GcsEnv } from "./auth";
 import { readCapped } from "./multipart";
 import { compatErrorResponse, gcsError } from "./wire";
@@ -62,72 +62,71 @@ function aclList(grant: ObjectGrant, apiOrigin: string) {
 type Target = { bucket: string; key: ObjectKey };
 
 function targetOf(c: Context<GcsEnv>): Target | Response {
-  const unsupported = GENERATION_PARAMS.find((name) => (c.req.query(name) ?? "") !== "");
-  if (unsupported) return compatErrorResponse("json", notImplemented(`${unsupported} on an object ACL`));
   const key = parseObjectKey(c.req.param("object") ?? "");
   if (!key) return gcsError("json", "invalid", "Invalid object name.");
   return { bucket: c.req.param("bucket")!, key };
 }
 
-function entityTarget(c: Context<GcsEnv>): Target | Response {
-  if (c.req.param("entity") !== ALL_USERS) return compatErrorResponse("json", notImplemented("ACL entities other than allUsers"));
-  return targetOf(c);
+function pathRefusal(c: Context<GcsEnv>): CompatError | null {
+  const entity = c.req.param("entity");
+  if (entity !== undefined && entity !== ALL_USERS) return notImplemented("ACL entities other than allUsers");
+  const unsupported = GENERATION_PARAMS.find((name) => (c.req.query(name) ?? "") !== "");
+  return unsupported ? notImplemented(`${unsupported} on an object ACL`) : null;
 }
 
-async function bodyError(c: Context<GcsEnv>, bucket: string, rule: BodyRule): Promise<Response | null> {
+async function bodyRefusal(c: Context<GcsEnv>, bucket: string, rule: BodyRule): Promise<CompatError | null> {
   const raw = await readCapped(c.req.raw.body, ACL_BODY_MAX_BYTES);
-  if (!raw) return gcsError("json", "too_large");
+  if (!raw) return { code: "too_large" };
   let value: unknown;
   try {
     value = JSON.parse(new TextDecoder().decode(raw));
   } catch {
-    return gcsError("json", "invalid", "The ACL entry is not JSON.");
+    return invalid("The ACL entry is not JSON.");
   }
-  const error = aclBodyError(value, bucket, rule);
-  return error && compatErrorResponse("json", error);
+  return aclBodyError(value, bucket, rule);
 }
 
 export function aclRoutes(app: Hono<GcsEnv>, layerOf: (c: Context<GcsEnv>) => ObjectLayer, apiOrigin: string): void {
   const OBJECT_ACL = "/storage/v1/b/:bucket/o/:object/acl";
   const ENTITY_ACL = `${OBJECT_ACL}/:entity`;
 
-  async function change(c: Context<GcsEnv>, target: Target | Response, request: GrantRequest, rule: BodyRule): Promise<Response> {
+  async function change(c: Context<GcsEnv>, request: GrantRequest, rule: BodyRule | null): Promise<Response | ObjectGrant> {
+    const target = targetOf(c);
     if (target instanceof Response) return target;
-    const refused = await bodyError(c, target.bucket, rule);
-    if (refused) return refused;
-    const result = await layerOf(c).changeGrant(target.bucket, target.key, request);
-    if (!result.ok) return compatErrorResponse("json", result.error, `${target.bucket}/${target.key}`);
-    return c.json(aclEntry(result.value.info, apiOrigin));
+    const result = await layerOf(c).changeGrant(target.bucket, target.key, async () => {
+      const refused = pathRefusal(c) ?? (rule && await bodyRefusal(c, target.bucket, rule));
+      return refused ? { ok: false, error: refused } : { ok: true, value: request };
+    });
+    return result.ok ? result.value : compatErrorResponse("json", result.error, `${target.bucket}/${target.key}`);
   }
 
-  app.get(OBJECT_ACL, async (c) => {
+  async function entry(c: Context<GcsEnv>, request: GrantRequest, rule: BodyRule): Promise<Response> {
+    const result = await change(c, request, rule);
+    return result instanceof Response ? result : c.json(aclEntry(result.info, apiOrigin));
+  }
+
+  async function read(c: Context<GcsEnv>, answer: (grant: ObjectGrant) => Response): Promise<Response> {
     const target = targetOf(c);
     if (target instanceof Response) return target;
     const result = await layerOf(c).grant(target.bucket, target.key);
     if (!result.ok) return compatErrorResponse("json", result.error, `${target.bucket}/${target.key}`);
-    return c.json(aclList(result.value, apiOrigin));
-  });
+    const refused = pathRefusal(c);
+    return refused ? compatErrorResponse("json", refused) : answer(result.value);
+  }
 
-  app.post(OBJECT_ACL, (c) => change(c, targetOf(c), "grant", BODY_RULES.insert));
+  app.get(OBJECT_ACL, (c) => read(c, (grant) => c.json(aclList(grant, apiOrigin))));
 
-  app.get(ENTITY_ACL, async (c) => {
-    const target = entityTarget(c);
-    if (target instanceof Response) return target;
-    const result = await layerOf(c).grant(target.bucket, target.key);
-    if (!result.ok) return compatErrorResponse("json", result.error, `${target.bucket}/${target.key}`);
-    if (!result.value.public) return compatErrorResponse("json", { code: "no_such_grant" });
-    return c.json(aclEntry(result.value.info, apiOrigin));
-  });
+  app.post(OBJECT_ACL, (c) => entry(c, "grant", BODY_RULES.insert));
 
-  app.put(ENTITY_ACL, (c) => change(c, entityTarget(c), "grant", BODY_RULES.update));
+  app.get(ENTITY_ACL, (c) => read(c, (grant) =>
+    grant.public ? c.json(aclEntry(grant.info, apiOrigin)) : compatErrorResponse("json", { code: "no_such_grant" })));
 
-  app.patch(ENTITY_ACL, (c) => change(c, entityTarget(c), "updateExisting", BODY_RULES.patch));
+  app.put(ENTITY_ACL, (c) => entry(c, "grant", BODY_RULES.update));
+
+  app.patch(ENTITY_ACL, (c) => entry(c, "updateExisting", BODY_RULES.patch));
 
   app.delete(ENTITY_ACL, async (c) => {
-    const target = entityTarget(c);
-    if (target instanceof Response) return target;
-    const result = await layerOf(c).changeGrant(target.bucket, target.key, "revoke");
-    if (!result.ok) return compatErrorResponse("json", result.error, `${target.bucket}/${target.key}`);
-    return c.body(null, 204);
+    const result = await change(c, "revoke", null);
+    return result instanceof Response ? result : c.body(null, 204);
   });
 }
