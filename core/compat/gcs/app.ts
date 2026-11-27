@@ -57,7 +57,7 @@ function generationQuery(c: Context<GcsEnv>, name: "ifGenerationMatch" | "genera
   return /^\d+$/.test(raw) ? { ok: true, value: Number(raw) } : { ok: false };
 }
 
-const XML_OBJECT_SUBRESOURCES = ["acl", "uploadId", "encryption", "retention", "legalHold"];
+const XML_OBJECT_SUBRESOURCES = ["acl", "uploadId", "upload_id", "compose", "encryption", "retention", "legalHold"];
 
 type ObjectResource = {
   name?: unknown; contentType?: unknown; contentEncoding?: unknown; metadata?: unknown; crc32c?: unknown; md5Hash?: unknown;

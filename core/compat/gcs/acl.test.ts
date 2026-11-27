@@ -206,17 +206,35 @@ describe("what the ACL routes refuse", () => {
   });
 });
 
-describe("the XML API's acl subresource", () => {
-  test.each(["acl", "uploadId", "retention", "legalHold"])("a PUT with ?%s answers 501 and leaves the object and its mode alone", async (name) => {
+describe("the XML API's object subresources", () => {
+  test.each([
+    ["?acl", false], ["?acl=", false], ["?uploadId=u&partNumber=1", false], ["?retention", false], ["?legalHold", false],
+    ["?encryption", false], ["?compose", false], ["?upload_id=abc", false],
+    ["", true], ["?userProject=p", true], ["?ACL", true],
+  ] as [string, boolean][])("a PUT with %s writes the object: %s", async (query, writes) => {
     const { f, id, editor } = await seeded("restricted");
     const body = "<AccessControlList/>";
-    const res = await onApi(f, `/media/${KEY}?${name}`, {
+    const res = await onApi(f, `/media/${KEY}${query}`, {
       method: "PUT", headers: { ...editor, "Content-Type": "application/xml", "Content-Length": String(body.length) }, body,
     });
-    expect(res.status).toBe(501);
+    expect(res.status).toBe(writes ? 200 : 501);
     const read = await onApi(f, `/media/${KEY}`, { headers: editor });
-    expect(await read.text()).toBe("png");
+    expect(await read.text()).toBe(writes ? body : "png");
     expect(await accessOf(f, id)).toBe("restricted");
+  });
+
+  test("the resumable upload_id flow on /upload/storage/v1 still takes chunks", async () => {
+    const { f, editor } = await seeded("restricted");
+    const begun = await onApi(f, "/upload/storage/v1/b/media/o?uploadType=resumable&name=r.bin", {
+      method: "POST", headers: { ...editor, "Content-Type": "application/json" }, body: JSON.stringify({ name: "r.bin" }),
+    });
+    expect(begun.status).toBe(200);
+    const location = new URL(begun.headers.get("Location")!);
+    const chunk = await onApi(f, `${location.pathname}${location.search}`, {
+      method: "PUT", headers: { ...editor, "Content-Range": "bytes 0-2/3", "Content-Length": "3" }, body: "abc",
+    });
+    expect(chunk.status).toBe(200);
+    expect(await chunk.json()).toMatchObject({ name: "r.bin", size: "3" });
   });
 });
 
