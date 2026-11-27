@@ -2,7 +2,6 @@ import type {
   Binding, BindingKind, BucketName, CompatBucket, CompatCredential, CredentialId, ObjectAccess,
   UploadId, UploadPhase, UploadSession,
 } from "../../core/compat/model";
-import { parseObjectAccess } from "../../core/compat/model";
 import {
   generationSeed, newClaimToken, type BindingKey, type ClaimResult, type ClaimToken, type CompatPublish, type CompatStore,
   type BucketUpdate, type DeleteBucketResult, type LeaseToken, type RecordRef, type VersionRecord,
@@ -27,11 +26,10 @@ export class MemoryCompatStore implements CompatStore {
   constructor(private readonly versionsOf: VersionsOf = () => []) {}
 
   async findBucket(name: BucketName): Promise<CompatBucket | null> {
-    const bucket = this.buckets.get(name);
-    return bucket ? withAccess(bucket) : null;
+    return this.buckets.get(name) ?? null;
   }
   async listBuckets(projectId: string): Promise<CompatBucket[]> {
-    return [...this.buckets.values()].filter((b) => b.projectId === projectId).sort((a, b) => cmp(a.name, b.name)).map(withAccess);
+    return [...this.buckets.values()].filter((b) => b.projectId === projectId).sort((a, b) => cmp(a.name, b.name));
   }
   async updateBucket(projectId: string, name: BucketName, patch: { defaultObjectAccess: ObjectAccess }): Promise<BucketUpdate | null> {
     const bucket = this.buckets.get(name);
@@ -270,8 +268,4 @@ function toBinding(row: Row): Binding | null {
 /** SQLite's default BINARY collation, which orders by UTF-8 bytes, not UTF-16 code units. */
 function cmp(a: string, b: string): number {
   return Buffer.compare(Buffer.from(a), Buffer.from(b));
-}
-
-function withAccess(bucket: CompatBucket): CompatBucket {
-  return { ...bucket, defaultObjectAccess: parseObjectAccess(bucket.defaultObjectAccess) };
 }
