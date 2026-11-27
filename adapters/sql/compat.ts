@@ -452,8 +452,7 @@ function parseUpload(row: Row): UploadSession {
 
 function parseUploadMeta(raw: string): PutMeta {
   const meta = JSON.parse(raw) as Omit<PutMeta, "access"> & { access?: unknown };
-  const access = meta.access === undefined || meta.access === null ? null : meta.access === "public" ? "public" : "restricted";
-  return { ...meta, access };
+  return { ...meta, access: meta.access === undefined || meta.access === null ? null : parseObjectAccess(meta.access) };
 }
 
 type StoredInfo = Omit<ObjectInfo, "created" | "updated" | "hashes"> & {
