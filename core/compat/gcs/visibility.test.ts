@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import type { BucketName, ObjectKey } from "../model";
+import type { BucketName, CompatBucket, ObjectKey } from "../model";
 import { accessToken, bearer, compatFixture, keyFor, multipart, onApi, signedUrl, API_HOST, type Fixture } from "../../../adapters/memory/gcs-fixture";
 
 async function editor() {
@@ -208,5 +208,59 @@ describe("a new version keeps the access the asset already has", () => {
     await f.metadata.setProtection(id, { access: "public" });
     expect((await xmlPut(f, headers, "assets/ab/w.txt", "second bytes")).status).toBe(200);
     expect(await anonymousStatus(f, "assets/ab/w.txt")).toBe(200);
+  });
+});
+
+describe("a bucket whose default is public", () => {
+  function setDefault(f: Fixture, defaultObjectAccess: "public" | "restricted") {
+    const bucket = f.compat.buckets.get("media")!;
+    f.compat.buckets.set("media", { ...bucket, defaultObjectAccess } as CompatBucket);
+  }
+
+  test("makes a write with no ACL public, and an explicit ACL still decides", async () => {
+    const { f, headers } = await editor();
+    setDefault(f, "public");
+    await xmlPut(f, headers, "assets/ab/none.txt");
+    await xmlPut(f, headers, "assets/ab/pub.txt", "bytes", { "x-goog-acl": "public-read" });
+    await xmlPut(f, headers, "assets/ab/priv.txt", "bytes", { "x-goog-acl": "private" });
+    await multipartPost(f, headers, { name: "assets/ab/pp.txt" }, "&predefinedAcl=projectPrivate");
+    expect(await anonymousStatus(f, "assets/ab/none.txt")).toBe(200);
+    expect(await anonymousStatus(f, "assets/ab/pub.txt")).toBe(200);
+    expect(await anonymousStatus(f, "assets/ab/priv.txt")).toBe(401);
+    expect(await anonymousStatus(f, "assets/ab/pp.txt")).toBe(401);
+    expect((await xmlPut(f, headers, "assets/ab/bad.txt", "bytes", { "x-goog-acl": "authenticated-read" })).status).toBe(400);
+  });
+
+  test("lets one object be restricted afterwards, as deleting allUsers from its ACL would", async () => {
+    const { f, headers } = await editor();
+    setDefault(f, "public");
+    await xmlPut(f, headers, "assets/ab/x.txt");
+    await f.metadata.setProtection(await assetIdOf(f, "assets/ab/x.txt"), { access: "restricted" });
+    expect(await anonymousStatus(f, "assets/ab/x.txt")).toBe(401);
+  });
+
+  test("applies to objects written after the change only", async () => {
+    const { f, headers } = await editor();
+    await xmlPut(f, headers, "assets/ab/before.txt");
+    setDefault(f, "public");
+    await xmlPut(f, headers, "assets/ab/after.txt");
+    expect(await anonymousStatus(f, "assets/ab/before.txt")).toBe(401);
+    expect(await anonymousStatus(f, "assets/ab/after.txt")).toBe(200);
+    setDefault(f, "restricted");
+    expect(await anonymousStatus(f, "assets/ab/after.txt")).toBe(200);
+  });
+
+  test("a resumable upload takes the default the bucket has when its object is created", async () => {
+    const { f, headers } = await editor();
+    const begun = await onApi(f, "/upload/storage/v1/b/media/o?uploadType=resumable&name=assets%2Fab%2Fr.txt", {
+      method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify({ name: "assets/ab/r.txt" }),
+    });
+    setDefault(f, "public");
+    const session = new URL(begun.headers.get("Location")!);
+    const done = await onApi(f, `${session.pathname}${session.search}`, {
+      method: "PUT", headers: { ...headers, "Content-Range": "bytes 0-12/13" }, body: "private bytes",
+    });
+    expect(done.status).toBe(200);
+    expect(await anonymousStatus(f, "assets/ab/r.txt")).toBe(200);
   });
 });

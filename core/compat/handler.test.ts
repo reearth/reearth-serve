@@ -76,4 +76,48 @@ describe("compat management routes", () => {
     }
     expect((await call("POST", "/compat/buckets", { name: "media", mount: { prefix: "assets/", depth: 1, strip: "none" } })).status).toBe(201);
   });
+
+  test("a bucket defaults new objects to restricted unless it is created or changed to public, and shows its default", async () => {
+    const { call } = await compatApp("admin");
+    const created = await call("POST", "/compat/buckets", { name: "media" });
+    expect((await created.json() as { bucket: unknown }).bucket).toMatchObject({ name: "media", defaultObjectAccess: "restricted" });
+    const pub = await call("POST", "/compat/buckets", { name: "site", defaultObjectAccess: "public" });
+    expect(pub.status).toBe(201);
+    expect((await pub.json() as { bucket: unknown }).bucket).toMatchObject({ name: "site", defaultObjectAccess: "public" });
+
+    const changed = await call("PATCH", "/compat/buckets/media", { defaultObjectAccess: "public" });
+    expect(changed.status).toBe(200);
+    expect((await changed.json() as { bucket: unknown }).bucket).toMatchObject({ name: "media", defaultObjectAccess: "public" });
+    const { buckets } = await (await call("GET", "/compat/buckets")).json() as { buckets: unknown[] };
+    expect(buckets).toEqual([
+      expect.objectContaining({ name: "media", defaultObjectAccess: "public" }),
+      expect.objectContaining({ name: "site", defaultObjectAccess: "public" }),
+    ]);
+    expect((await call("PATCH", "/compat/buckets/media", { defaultObjectAccess: "restricted" })).status).toBe(200);
+  });
+
+  test.each([["everyone"], ["password"], [null]])("a default of %j is refused", async (value) => {
+    const { call, compat } = await compatApp("admin");
+    expect((await call("POST", "/compat/buckets", { name: "media", defaultObjectAccess: value })).status).toBe(400);
+    expect(compat.buckets.size).toBe(0);
+    await call("POST", "/compat/buckets", { name: "media" });
+    expect((await call("PATCH", "/compat/buckets/media", { defaultObjectAccess: value })).status).toBe(400);
+  });
+
+  test("only a project admin may change a bucket's default", async () => {
+    const compat = new MemoryCompatStore();
+    const admin = await compatApp("admin", compat);
+    await admin.call("POST", "/compat/buckets", { name: "media" });
+    const editor = await compatApp("editor", compat);
+    expect((await editor.call("PATCH", "/compat/buckets/media", { defaultObjectAccess: "public" })).status).toBe(403);
+    expect((await editor.call("POST", "/compat/buckets", { name: "site", defaultObjectAccess: "public" })).status).toBe(403);
+    expect((await admin.call("GET", "/compat/buckets")).status).toBe(200);
+    expect((await (await admin.call("GET", "/compat/buckets")).json() as { buckets: unknown[] }).buckets)
+      .toEqual([expect.objectContaining({ name: "media", defaultObjectAccess: "restricted" })]);
+  });
+
+  test("changing the default of an unknown bucket is 404", async () => {
+    const { call } = await compatApp("admin");
+    expect((await call("PATCH", "/compat/buckets/missing", { defaultObjectAccess: "public" })).status).toBe(404);
+  });
 });

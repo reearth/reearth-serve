@@ -412,3 +412,18 @@ describe("SqlCompatStore upload sessions stored before writes carried an access 
     expect((await store.findUpload("up1" as UploadId))?.meta.access).toBe("restricted");
   });
 });
+
+describe("SqlCompatStore bucket default access", () => {
+  test("a bucket written without one, as every bucket before it existed, reads restricted, and only the two modes are stored", async () => {
+    const sql = createSqliteClient();
+    const store = new SqlCompatStore(sql);
+    await sql.execute(
+      "INSERT INTO compat_buckets (name, project_id, mount_rule, created_at, last_generation) VALUES ('older', 'p1', NULL, 0, 1)", [],
+    );
+    expect(await store.findBucket("older" as BucketName)).toMatchObject({ defaultObjectAccess: "restricted" });
+    await expect(sql.execute("UPDATE compat_buckets SET default_object_access = 'everyone' WHERE name = 'older'", [])).rejects.toThrow();
+    await expect(sql.execute("UPDATE compat_buckets SET default_object_access = NULL WHERE name = 'older'", [])).rejects.toThrow();
+    await sql.execute("UPDATE compat_buckets SET default_object_access = 'public' WHERE name = 'older'", []);
+    expect(await store.listBuckets("p1")).toEqual([expect.objectContaining({ name: "older", defaultObjectAccess: "public" })]);
+  });
+});

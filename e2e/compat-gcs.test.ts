@@ -174,6 +174,55 @@ describe.runIf(COMPAT_HOST)("GCS API object reads", () => {
   });
 });
 
+describe.runIf(COMPAT_HOST)("GCS API visibility", () => {
+  const EMPTY_ZIP = String.fromCharCode(0x50, 0x4b, 0x05, 0x06, ...new Array(18).fill(0));
+
+  async function put(issued: Awaited<ReturnType<typeof issuedKeyFile>>, name: string, body: string, headers: Record<string, string> = {}) {
+    const auth = { Authorization: await selfSignedBearer(issued.keyFile) };
+    const res = await onCompatHost(`/${issued.bucket}/vis/${name}`, { ...auth, "Content-Length": String(body.length), ...headers }, "PUT", body);
+    expect(res.status).toBe(200);
+    const listed = await api(issued.admin, "GET", `/assets?projectId=${issued.projectId}`);
+    const assets = (await listed.json() as { assets: { id: string; filename: string; status?: string }[] }).assets;
+    return assets.find((a) => a.filename === name)!.id;
+  }
+
+  const anonymous = async (id: string, name: string) => (await fetch(`${BASE}/files/${id}/${name}`)).status;
+
+  test("a write with no ACL is 401 on anonymous /files at once, and still after its archive is extracted", async () => {
+    const issued = await issuedKeyFile();
+    const text = await put(issued, "a.txt", "private", { "Content-Type": "text/plain" });
+    expect(await anonymous(text, "a.txt")).toBe(401);
+    const zip = await put(issued, "a.zip", EMPTY_ZIP, { "Content-Type": "application/zip" });
+    expect(await anonymous(zip, "a.zip")).toBe(401);
+    let status: string | undefined;
+    for (let i = 0; i < 50 && status !== "ready" && status !== "failed"; i++) {
+      await new Promise((r) => setTimeout(r, 200));
+      status = (await (await api(issued.admin, "GET", `/assets/${zip}`)).json() as { asset: { status?: string } }).asset.status;
+    }
+    expect(await anonymous(zip, "a.zip")).toBe(401);
+  });
+
+  test("a bucket made public by its admin makes later writes public, keeps earlier ones, and an explicit private ACL still wins", async () => {
+    const issued = await issuedKeyFile();
+    const before = await put(issued, "before.txt", "x", { "Content-Type": "text/plain" });
+    const patched = await api(issued.admin, "PATCH", `/projects/${issued.projectId}/compat/buckets/${issued.bucket}`, { defaultObjectAccess: "public" });
+    expect(patched.status).toBe(200);
+    expect(await patched.json()).toMatchObject({ bucket: { name: issued.bucket, defaultObjectAccess: "public" } });
+    const after = await put(issued, "after.txt", "y", { "Content-Type": "text/plain" });
+    const priv = await put(issued, "priv.txt", "z", { "Content-Type": "text/plain", "x-goog-acl": "private" });
+    expect(await anonymous(before, "before.txt")).toBe(401);
+    expect(await anonymous(after, "after.txt")).toBe(200);
+    expect(await anonymous(priv, "priv.txt")).toBe(401);
+  });
+
+  test("an ACL the layer cannot honour is 400", async () => {
+    const issued = await issuedKeyFile();
+    const auth = { Authorization: await selfSignedBearer(issued.keyFile) };
+    const res = await onCompatHost(`/${issued.bucket}/vis/n.txt`, { ...auth, "Content-Length": "1", "x-goog-acl": "authenticated-read" }, "PUT", "n");
+    expect(res.status).toBe(400);
+  });
+});
+
 describe.runIf(COMPAT_HOST && GO)("Go storage client v1.69 (e2e/compat-gcs)", () => {
   let dir: string;
   let binary: string;
