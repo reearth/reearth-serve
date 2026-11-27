@@ -9,7 +9,7 @@
  */
 import type { AssetMetadata, AssetVersion } from "../../core/asset/model";
 import type {
-  AccessChange, AssetProtection, ListOptions, ListResult, ListScope, MetadataStore, StorageUsage, StorageUsageStore, VersionStore,
+  AccessChange, AssetProtection, ListOptions, ListResult, ListScope, MetadataStore, OpenAccess, StorageUsage, StorageUsageStore, VersionStore,
 } from "../../core/asset/repository";
 import type { Job } from "../../core/job/model";
 import type { JobStore } from "../../core/job/repository";
@@ -433,6 +433,15 @@ export class SqlMetadataStore implements MetadataStore {
         WHERE id = ?3`,
       [value.hash, value.salt, id],
     );
+  }
+
+  async swapAccess(id: string, from: OpenAccess, to: OpenAccess): Promise<boolean> {
+    const reads = from === "public" ? "(access IS NULL OR access = 'public')" : "access = 'restricted'";
+    const result = await this.db.execute(
+      `UPDATE assets SET access = ?1, password_hash = NULL, password_salt = NULL WHERE id = ?2 AND ${reads}`,
+      [to, id],
+    );
+    return result.rowsAffected > 0;
   }
 
   async delete(id: string): Promise<void> {

@@ -8,12 +8,12 @@
  */
 
 import type { AssetMetadata } from "../model";
-import type { MetadataStore } from "../repository";
+import type { MetadataStore, OpenAccess } from "../repository";
 import { hashPassword } from "../../access/password";
 
 export type SetAccessResult =
   | { ok: true }
-  | { ok: false; status: 400 | 503; error: string };
+  | { ok: false; status: 400 | 409 | 503; error: string };
 
 export type SetAccessInput =
   | { access: "public" }
@@ -45,7 +45,7 @@ export async function setAssetAccess(
   metadata: MetadataStore,
   asset: AssetMetadata,
   input: SetAccessInput,
-  opts: { signingSecret: string | undefined; iterations?: number },
+  opts: { signingSecret: string | undefined; iterations?: number; from?: OpenAccess },
 ): Promise<SetAccessResult> {
   if (!asset.projectId) {
     return { ok: false, status: 400, error: "protection requires a project asset" };
@@ -54,8 +54,12 @@ export async function setAssetAccess(
   // Unprotecting is always allowed: a row that somehow became protected must
   // never be stuck that way because it fails a check the password path applies.
   if (input.access !== "password") {
-    await metadata.setProtection(asset.id, { access: input.access });
-    return { ok: true };
+    if (opts.from === undefined) {
+      await metadata.setProtection(asset.id, { access: input.access });
+      return { ok: true };
+    }
+    if (await metadata.swapAccess(asset.id, opts.from, input.access)) return { ok: true };
+    return { ok: false, status: 409, error: "the access mode changed while this change was decided" };
   }
 
   if (asset.type !== "archive") {

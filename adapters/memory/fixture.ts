@@ -13,7 +13,7 @@ import { createApp } from "../../core/app";
 import type { Deps } from "../../core/types";
 import type { AssetMetadata, AssetVersion } from "../../core/asset/model";
 import type { SiteHosting } from "../../shared/api";
-import { HoldLost, type AccessChange, type AssetProtection, type ListResult, type MetadataStore, type VersionStore } from "../../core/asset/repository";
+import { HoldLost, type AccessChange, type AssetProtection, type ListResult, type MetadataStore, type OpenAccess, type VersionStore } from "../../core/asset/repository";
 import { hashPassword } from "../../core/access/password";
 import type { Session, SessionStore } from "../../core/session/repository";
 import { CERTIFICATE_RELEASED, type SiteHost, type SiteHostPatch, type SiteHostStore } from "../../core/site/repository";
@@ -79,6 +79,12 @@ export class MemoryMetadataStore implements MetadataStore {
       return;
     }
     this.protection.set(id, { hash: value.hash, salt: value.salt, version: version + 1 });
+  }
+  async swapAccess(id: string, from: OpenAccess, to: OpenAccess): Promise<boolean> {
+    const asset = this.assets.get(id);
+    if (!asset || (asset.access ?? "public") !== from) return false;
+    await this.setProtection(id, { access: to });
+    return true;
   }
   /**
    * The patch the SQL store applies, applied here too.

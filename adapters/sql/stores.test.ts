@@ -373,6 +373,40 @@ describe("SqlStorageUsageStore", () => {
 });
 
 describe("SqlMetadataStore access column", () => {
+  test("swapAccess applies only while the row reads as the expected mode, NULL and public alike", async () => {
+    const sql = db();
+    const store = new SqlMetadataStore(sql);
+    await store.save(asset({ id: "a1" }), 3600);
+    await store.save(asset({ id: "a2" }), 3600);
+    await sql.execute("UPDATE assets SET access = NULL WHERE id = 'a1'");
+    await sql.execute("UPDATE assets SET access = 'public' WHERE id = 'a2'");
+    for (const id of ["a1", "a2"]) {
+      expect(await store.swapAccess(id, "restricted", "public")).toBe(false);
+      expect((await store.find(id))?.access).toBe("public");
+      expect(await store.swapAccess(id, "public", "restricted")).toBe(true);
+      expect((await store.find(id))?.access).toBe("restricted");
+      expect(await store.swapAccess(id, "restricted", "public")).toBe(true);
+      expect((await store.find(id))?.access).toBe("public");
+    }
+    expect(await store.swapAccess("none", "public", "restricted")).toBe(false);
+  });
+
+  test("swapAccess never matches a password row or a mode it does not know, so their material stays", async () => {
+    const sql = db();
+    const store = new SqlMetadataStore(sql);
+    await store.save(asset({ id: "a1" }), 3600);
+    await store.save(asset({ id: "a2" }), 3600);
+    await store.setProtection("a1", { access: "password", hash: "h", salt: "s" });
+    await sql.execute("UPDATE assets SET access = 'members' WHERE id = 'a2'");
+    for (const id of ["a1", "a2"]) {
+      for (const from of ["public", "restricted"] as const) {
+        expect(await store.swapAccess(id, from, from === "public" ? "restricted" : "public")).toBe(false);
+      }
+    }
+    expect(await store.findProtection("a1")).toEqual({ hash: "h", salt: "s", version: 1 });
+    expect((await sql.execute("SELECT access FROM assets WHERE id = 'a2'")).rows[0].access).toBe("members");
+  });
+
   test("NULL and public read as public, an unknown value fails closed as password", async () => {
     const sql = db();
     const store = new SqlMetadataStore(sql);

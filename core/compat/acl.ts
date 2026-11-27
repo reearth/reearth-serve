@@ -1,20 +1,21 @@
 import type { AccessMode } from "../access/resolve";
+import type { OpenAccess } from "../asset/repository";
 
 export type GrantRequest = "grant" | "revoke" | "updateExisting";
 
 export type GrantDecision =
   | { kind: "unchanged"; public: boolean }
-  | { kind: "write"; access: "public" | "restricted" }
+  | { kind: "write"; from: OpenAccess; access: OpenAccess }
   | { kind: "refuse"; error: "password_protected" | "no_such_grant" };
 
 const TABLE: Record<AccessMode, Record<GrantRequest, GrantDecision>> = {
   public: {
     grant: { kind: "unchanged", public: true },
-    revoke: { kind: "write", access: "restricted" },
+    revoke: { kind: "write", from: "public", access: "restricted" },
     updateExisting: { kind: "unchanged", public: true },
   },
   restricted: {
-    grant: { kind: "write", access: "public" },
+    grant: { kind: "write", from: "restricted", access: "public" },
     revoke: { kind: "unchanged", public: false },
     updateExisting: { kind: "refuse", error: "no_such_grant" },
   },

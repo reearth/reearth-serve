@@ -34,6 +34,9 @@ class MemoryMetadataStore implements MetadataStore {
     return null;
   }
   async setProtection(): Promise<void> {}
+  async swapAccess(): Promise<boolean> {
+    return false;
+  }
 }
 
 class MemorySessionStore implements SessionStore {

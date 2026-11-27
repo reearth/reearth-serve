@@ -429,7 +429,8 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
       const decision = decideGrant(accessModeOf(r.asset), request);
       if (decision.kind === "refuse") return fail({ code: decision.error });
       if (decision.kind === "unchanged") return { ok: true, value: { info, public: decision.public } };
-      const set = await setAssetAccess(deps.metadata, r.asset, { access: decision.access }, { signingSecret: undefined });
+      const set = await setAssetAccess(deps.metadata, r.asset, { access: decision.access }, { signingSecret: undefined, from: decision.from });
+      if (!set.ok && set.status === 409) return fail({ code: "busy" });
       if (!set.ok) throw new Error(`setting ${r.asset.id} ${decision.access}: ${set.error}`);
       return { ok: true, value: { info, public: decision.access === "public" } };
     },
