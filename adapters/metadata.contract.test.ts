@@ -89,6 +89,16 @@ describe.each(stores)("an asset created restricted is never observable as public
     expect(await accessOf(s)).toBe("restricted");
   });
 
+  test("a create of an id that already exists keeps the mode the row has", async () => {
+    const s = await open();
+    await s.writes.createAsset({ asset: base });
+    await s.metadata.setProtection(base.id, { access: "restricted" });
+    await s.writes.createAsset({ asset: base });
+    expect(await accessOf(s)).toBe("restricted");
+    await s.writes.createAsset({ asset: { ...base, access: "public" } });
+    expect(await accessOf(s)).toBe("restricted");
+  });
+
   test("an asset created with no mode reads public, as a REST upload always has", async () => {
     const s = await open();
     await s.writes.createAsset({ asset: base });
