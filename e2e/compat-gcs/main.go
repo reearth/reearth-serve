@@ -698,7 +698,7 @@ func signedHeaderRefusals(ctx context.Context, client *storage.Client, cfg confi
 		{"content-md5 of other bytes", "md5.geojson", "Content-MD5: " + base64.StdEncoding.EncodeToString(approved[:]), []byte("tampered")},
 		{"outside x-goog-content-length-range", "range.geojson", "x-goog-content-length-range: 0,1", []byte("xx")},
 		{"create-only over an existing object", "once.geojson", "x-goog-if-generation-match: 0", []byte("x")},
-		{"unsupported signed header", "acl.geojson", "x-goog-acl: private", []byte("x")},
+		{"unsupported signed header", "notmatch.geojson", "x-goog-if-generation-not-match: 1", []byte("x")},
 	}
 	for _, c := range cases {
 		signed := md5URL
