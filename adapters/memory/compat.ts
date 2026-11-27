@@ -5,7 +5,7 @@ import type {
 import { parseObjectAccess } from "../../core/compat/model";
 import {
   generationSeed, newClaimToken, type BindingKey, type ClaimResult, type ClaimToken, type CompatPublish, type CompatStore,
-  type DeleteBucketResult, type LeaseToken, type RecordRef, type VersionRecord,
+  type BucketUpdate, type DeleteBucketResult, type LeaseToken, type RecordRef, type VersionRecord,
 } from "../../core/compat/repository";
 import { isServiceRole } from "../../core/auth/types";
 
@@ -33,12 +33,12 @@ export class MemoryCompatStore implements CompatStore {
   async listBuckets(projectId: string): Promise<CompatBucket[]> {
     return [...this.buckets.values()].filter((b) => b.projectId === projectId).sort((a, b) => cmp(a.name, b.name)).map(withAccess);
   }
-  async updateBucket(projectId: string, name: BucketName, patch: { defaultObjectAccess: ObjectAccess }): Promise<CompatBucket | null> {
+  async updateBucket(projectId: string, name: BucketName, patch: { defaultObjectAccess: ObjectAccess }): Promise<BucketUpdate | null> {
     const bucket = this.buckets.get(name);
     if (bucket?.projectId !== projectId) return null;
     const updated = { ...bucket, defaultObjectAccess: patch.defaultObjectAccess };
     this.buckets.set(name, updated);
-    return withAccess(updated);
+    return { previous: bucket.defaultObjectAccess, bucket: updated };
   }
   async insertBucket(bucket: CompatBucket): Promise<boolean> {
     if (this.buckets.has(bucket.name)) return false;

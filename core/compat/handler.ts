@@ -117,12 +117,11 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
       if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found", forbiddenAs: 403 });
 
       const name = parseBucketName(bucket);
-      const before = name ? await c.get("compat").findBucket(name) : null;
       const { defaultObjectAccess } = c.req.valid("json");
-      const updated = name && before ? await c.get("compat").updateBucket(access.value.id, name, { defaultObjectAccess }) : null;
-      if (!name || !before || !updated) return c.json({ error: "Bucket not found" }, 404);
-      logDefaultAccess(name, access.value.id, before.defaultObjectAccess, updated.defaultObjectAccess, user.id);
-      return c.json({ bucket: updated });
+      const updated = name ? await c.get("compat").updateBucket(access.value.id, name, { defaultObjectAccess }) : null;
+      if (!name || !updated) return c.json({ error: "Bucket not found" }, 404);
+      logDefaultAccess(name, access.value.id, updated.previous, updated.bucket.defaultObjectAccess, user.id);
+      return c.json({ bucket: updated.bucket });
     },
   );
 

@@ -42,6 +42,8 @@ export type ClaimResult =
 
 export type DeleteBucketResult = "deleted" | "absent" | "not_empty";
 
+export type BucketUpdate = { previous: ObjectAccess; bucket: CompatBucket };
+
 /**
  * A resumable commit's publish (ADR-019 §3), applied by `AtomicWrites` in the
  * same atomic write as the asset or version row it names. The write applies
@@ -74,7 +76,7 @@ export interface CompatStore {
    */
   deleteBucket(projectId: string, name: BucketName, revokedAt: number): Promise<DeleteBucketResult>;
   /** Set a bucket's default for objects created after the call. Null when `projectId` has no such bucket. */
-  updateBucket(projectId: string, name: BucketName, patch: { defaultObjectAccess: ObjectAccess }): Promise<CompatBucket | null>;
+  updateBucket(projectId: string, name: BucketName, patch: { defaultObjectAccess: ObjectAccess }): Promise<BucketUpdate | null>;
   /**
    * Remove every bucket of `projectId` with its bindings and upload sessions,
    * and delete the project's credentials, all or nothing. The assets stay.

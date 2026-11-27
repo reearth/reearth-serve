@@ -6,7 +6,7 @@ import { parseObjectAccess } from "../../core/compat/model";
 import { base64Of, fromBase64 } from "../../core/compat/hash";
 import {
   generationSeed, newClaimToken, type BindingKey, type ClaimResult, type ClaimToken, type CompatPublish, type CompatStore,
-  type DeleteBucketResult, type LeaseToken, type RecordRef, type VersionRecord,
+  type BucketUpdate, type DeleteBucketResult, type LeaseToken, type RecordRef, type VersionRecord,
 } from "../../core/compat/repository";
 import type { Row, SqlClient, SqlStatement, SqlValue } from "../../core/sql/port";
 import { queryAll, queryFirst } from "./helpers";
@@ -46,13 +46,17 @@ export class SqlCompatStore implements CompatStore {
     return result.rowsAffected > 0;
   }
 
-  async updateBucket(projectId: string, name: BucketName, patch: { defaultObjectAccess: ObjectAccess }): Promise<CompatBucket | null> {
-    const row = await queryFirst(
-      this.db,
-      `UPDATE compat_buckets SET default_object_access = ?3 WHERE name = ?2 AND project_id = ?1 RETURNING ${BUCKET_COLUMNS}`,
-      [projectId, name, patch.defaultObjectAccess],
-    );
-    return row ? parseBucket(row) : null;
+  async updateBucket(projectId: string, name: BucketName, patch: { defaultObjectAccess: ObjectAccess }): Promise<BucketUpdate | null> {
+    const [before, after] = await this.db.batch([
+      { sql: "SELECT default_object_access FROM compat_buckets WHERE name = ?2 AND project_id = ?1", args: [projectId, name] },
+      {
+        sql: `UPDATE compat_buckets SET default_object_access = ?3 WHERE name = ?2 AND project_id = ?1 RETURNING ${BUCKET_COLUMNS}`,
+        args: [projectId, name, patch.defaultObjectAccess],
+      },
+    ]);
+    const [previous] = before.rows;
+    const [row] = after.rows;
+    return previous && row ? { previous: parseObjectAccess(previous.default_object_access), bucket: parseBucket(row) } : null;
   }
 
   async deleteBucket(projectId: string, name: BucketName, revokedAt: number): Promise<DeleteBucketResult> {
