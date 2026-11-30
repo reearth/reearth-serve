@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestNormalizeSeparators(t *testing.T) {
 	tests := []struct {
@@ -21,6 +24,48 @@ func TestNormalizeSeparators(t *testing.T) {
 			got := NormalizeSeparators(tt.input)
 			if got != tt.want {
 				t.Errorf("NormalizeSeparators(%q) = %q, want %q", tt.input, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestEntryKeyPath(t *testing.T) {
+	accepted := []struct {
+		raw, prefix, want string
+	}{
+		{"a/b.txt", "", "a/b.txt"},
+		{"a/../b.txt", "", "b.txt"},
+		{"..foo/bar", "", "..foo/bar"},
+		{"data/x", "data/", "x"},
+	}
+	for _, tt := range accepted {
+		t.Run(tt.raw, func(t *testing.T) {
+			got, err := EntryKeyPath(tt.raw, tt.prefix)
+			if err != nil || got != tt.want {
+				t.Errorf("EntryKeyPath(%q, %q) = %q, %v; want %q, nil", tt.raw, tt.prefix, got, err, tt.want)
+			}
+		})
+	}
+
+	rejected := []struct {
+		raw, prefix string
+	}{
+		{"../x", ""},
+		{"../../OTHER/files/index.html", ""},
+		{"a/../../x", ""},
+		{"/../x", ""},
+		{"//x", ""},
+		{"..\\x", ""},
+		{"..", ""},
+		{".", ""},
+		{"", ""},
+		{"data/../../x", "data/"},
+	}
+	for _, tt := range rejected {
+		t.Run(tt.raw, func(t *testing.T) {
+			got, err := EntryKeyPath(tt.raw, tt.prefix)
+			if !errors.Is(err, errEntryOutsideRoot) {
+				t.Errorf("EntryKeyPath(%q, %q) = %q, %v; want errEntryOutsideRoot", tt.raw, tt.prefix, got, err)
 			}
 		})
 	}
