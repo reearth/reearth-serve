@@ -11,7 +11,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 run_test() {
-  (cd "$1" && npm run --silent test -- "$2" -t "$3" 2>&1)
+  (cd "$1" && NO_COLOR=1 FORCE_COLOR=0 npm run --silent test -- "$2" -t "$3" 2>&1)
 }
 
 kills() {
