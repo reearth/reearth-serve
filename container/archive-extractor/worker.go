@@ -255,7 +255,16 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 		// Compute the normalized path on the fly so the JSONL can stay
 		// raw (smaller, simpler — see phaseA). The goroutine below uses
 		// e.NormalizedPath for storage keys and manifest entries.
-		entry.NormalizedPath = StripPrefix(NormalizeSeparators(entry.Path), rootPrefix)
+		keyPath, err := EntryKeyPath(entry.Path, rootPrefix)
+		if err != nil {
+			log.Printf("skipping entry %d: %v", entry.Index, err)
+			mu.Lock()
+			cp.Errors = append(cp.Errors, EntryError{Index: entry.Index, Path: entry.Path, Error: err.Error()})
+			settle(entry.Index)
+			mu.Unlock()
+			return nil
+		}
+		entry.NormalizedPath = keyPath
 
 		sem <- struct{}{}
 		wg.Add(1)
@@ -380,11 +389,7 @@ func (w *ExtractionWorker) phaseBSequential(ctx context.Context, cp *JobCheckpoi
 	lastStatusAt := time.Now()
 
 	err := ext.ExtractAllSequential(ctx, func(rawEntry ArchiveEntry, r io.Reader) error {
-		// Normalize the path from the tar header on the fly instead of
-		// looking it up in a pre-built map (phaseA no longer buffers the
-		// entry list).
 		e := rawEntry
-		e.NormalizedPath = StripPrefix(NormalizeSeparators(rawEntry.Path), rootPrefix)
 
 		if e.IsDirectory {
 			_, _ = io.Copy(io.Discard, r)
@@ -399,6 +404,13 @@ func (w *ExtractionWorker) phaseBSequential(ctx context.Context, cp *JobCheckpoi
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		keyPath, err := EntryKeyPath(rawEntry.Path, rootPrefix)
+		if err != nil {
+			log.Printf("skipping entry %d: %v", e.Index, err)
+			cp.Errors = append(cp.Errors, EntryError{Index: e.Index, Path: rawEntry.Path, Error: err.Error()})
+			return nil
+		}
+		e.NormalizedPath = keyPath
 
 		fileHash, err := w.uploadFromReader(ctx, e, r)
 		if err != nil {
