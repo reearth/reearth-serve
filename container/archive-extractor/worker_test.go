@@ -761,3 +761,49 @@ func TestExtractionWorker_EntriesOutsideFilesRootAreSkipped(t *testing.T) {
 		})
 	}
 }
+
+func TestPhaseB_SkippedEntryAdvancesResumeIndex(t *testing.T) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, name := range []string{"../bad", "a", "b", "c"} {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(w, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	ts := httptest.NewServer(&statusServer{})
+	defer ts.Close()
+	ctx := context.Background()
+	storage := NewMemoryStorage()
+	cfg := ExtractionConfig{
+		AssetID:         "A",
+		ArchiveFilename: "upload.zip",
+		ArchiveFormat:   "zip",
+		MaxConcurrency:  1,
+		CheckpointEvery: 100,
+		WorkerAPIURL:    ts.URL,
+	}
+	cfg.ArchiveKey = cfg.keyRoot() + "/" + cfg.ArchiveFilename
+	if err := storage.PutObject(ctx, cfg.ArchiveKey, bytes.NewReader(buf.Bytes()), int64(buf.Len()), "application/zip", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	w := NewExtractionWorker(storage, cfg)
+	cp := &JobCheckpoint{Phase: "entries_listing", LastProcessedIndex: -1}
+	if err := w.phaseA(ctx, cp); err != nil {
+		t.Fatalf("phaseA: %v", err)
+	}
+	if err := w.phaseB(ctx, cp); err != nil {
+		t.Fatalf("phaseB: %v", err)
+	}
+	if cp.LastProcessedIndex != 3 {
+		t.Errorf("LastProcessedIndex = %d, want 3", cp.LastProcessedIndex)
+	}
+}

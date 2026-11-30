@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"path"
+	"strings"
 	"testing"
 )
 
@@ -69,6 +71,23 @@ func TestEntryKeyPath(t *testing.T) {
 			}
 		})
 	}
+}
+
+func FuzzEntryKeyPath(f *testing.F) {
+	for _, seed := range [][2]string{{"a/b.txt", "a.zip"}, {"data/x", "data.zip"}, {"data/", "data.zip"}, {"../x", "x.zip"}, {"//x", "x.zip"}, {"", ""}} {
+		f.Add(seed[0], seed[1])
+	}
+	f.Fuzz(func(t *testing.T, raw, archiveFilename string) {
+		var d RootPrefixDetector
+		d.Observe(raw)
+		got, err := EntryKeyPath(raw, d.Result(archiveFilename))
+		if err != nil {
+			return
+		}
+		if got == "" || got == "." || got != path.Clean(got) || got == ".." || strings.HasPrefix(got, "../") || strings.HasPrefix(got, "/") {
+			t.Errorf("EntryKeyPath(%q) = %q, not a path below the root", raw, got)
+		}
+	})
 }
 
 func TestDetectRootPrefix(t *testing.T) {

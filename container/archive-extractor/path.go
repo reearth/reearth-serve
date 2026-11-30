@@ -24,7 +24,7 @@ var errEntryOutsideRoot = errors.New("entry path is outside the extraction root"
 func EntryKeyPath(rawPath, rootPrefix string) (string, error) {
 	p := StripPrefix(NormalizeSeparators(rawPath), rootPrefix)
 	// After Clean, ".." can only appear as a leading run of segments.
-	if p == "" || p == "." || p == ".." || strings.HasPrefix(p, "../") || strings.HasPrefix(p, "/") {
+	if p == "." || p == ".." || strings.HasPrefix(p, "../") || strings.HasPrefix(p, "/") {
 		return "", fmt.Errorf("%q: %w", rawPath, errEntryOutsideRoot)
 	}
 	return p, nil
