@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 )
@@ -14,6 +16,18 @@ func NormalizeSeparators(rawPath string) string {
 	// Clean double slashes, dot segments, etc.
 	p = filepath.ToSlash(filepath.Clean(p))
 	return p
+}
+
+var errEntryOutsideRoot = errors.New("entry path is outside the extraction root")
+
+// EntryKeyPath is the path an entry is stored under below <keyRoot>/files/.
+func EntryKeyPath(rawPath, rootPrefix string) (string, error) {
+	p := StripPrefix(NormalizeSeparators(rawPath), rootPrefix)
+	// After Clean, ".." can only appear as a leading run of segments.
+	if p == "" || p == "." || p == ".." || strings.HasPrefix(p, "../") || strings.HasPrefix(p, "/") {
+		return "", fmt.Errorf("%q: %w", rawPath, errEntryOutsideRoot)
+	}
+	return p, nil
 }
 
 // RootPrefixDetector computes the common root folder incrementally. Feeding
