@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Applies each patch here to a copy of the archive extractor and requires every
-# test named on its "kills:" lines to fail. A surviving mutant fails the run.
+# test named on its "kills:" lines to fail. A surviving mutant, or a patch with
+# no "kills:" lines, fails the run.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
@@ -17,6 +18,7 @@ done < <(sed -n 's/^kills: //p' scripts/mutants/*.patch | sort -u)
 status=0
 for patch in scripts/mutants/*.patch; do
   name=$(basename "$patch" .patch)
+  grep -q '^kills: ' "$patch" || { echo "NO KILLS $name: declares no kills: lines"; status=1; continue; }
   work="$tmp/$name"
   mkdir -p "$work/$(dirname "$module")"
   cp -R "$module" "$work/$module"

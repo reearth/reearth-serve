@@ -2,14 +2,14 @@ EntryKeyPath never rejects a path.
 kills: ^TestEntryKeyPath$
 kills: ^TestExtractionWorker_EntriesOutsideFilesRootAreSkipped$
 diff --git a/container/archive-extractor/path.go b/container/archive-extractor/path.go
-index 67fb5f5..b9e7aca 100644
+index a4f713a..b9e7aca 100644
 --- a/container/archive-extractor/path.go
 +++ b/container/archive-extractor/path.go
 @@ -24,9 +24,7 @@ var errEntryOutsideRoot = errors.New("entry path is outside the extraction root"
  func EntryKeyPath(rawPath, rootPrefix string) (string, error) {
  	p := StripPrefix(NormalizeSeparators(rawPath), rootPrefix)
  	// After Clean, ".." can only appear as a leading run of segments.
--	if p == "" || p == "." || p == ".." || strings.HasPrefix(p, "../") || strings.HasPrefix(p, "/") {
+-	if p == "." || p == ".." || strings.HasPrefix(p, "../") || strings.HasPrefix(p, "/") {
 -		return "", fmt.Errorf("%q: %w", rawPath, errEntryOutsideRoot)
 -	}
 +	_ = fmt.Errorf
