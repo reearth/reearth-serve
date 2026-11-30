@@ -24,6 +24,8 @@ jobs:
       - run: npm ci
       - run: npm run typegen
       - run: npm run check
+      - name: Route policy mutants
+        run: scripts/mutants/route-policy/run.sh
 
   build:
     name: Build
