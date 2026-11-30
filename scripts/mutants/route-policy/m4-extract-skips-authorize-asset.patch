@@ -1,5 +1,5 @@
 Extraction starts without checking who owns the asset.
-kills: core/route-policy.test.ts POST /api/v1/assets/:id/extract
+kills: core/route-policy.test.ts POST /api/v1/assets/:id/extract -- other tenant reached POST /api/v1/assets/:id/extract:
 
 diff --git a/core/asset/handler/extract.ts b/core/asset/handler/extract.ts
 index 445dacf..a5dfc3f 100644
