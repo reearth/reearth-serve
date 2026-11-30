@@ -133,6 +133,8 @@ jobs:
         run: go test -v -race -count=1 ./...
       - name: Build
         run: go build -o /dev/null .
+      - name: Mutants
+        run: ../../scripts/mutants/run.sh
 
   container-thumbnail:
     name: Container / thumbnail
