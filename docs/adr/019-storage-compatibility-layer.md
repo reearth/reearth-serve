@@ -190,8 +190,9 @@ answers 400. This differs from Cloud Storage, where an overwrite is a new
 object that takes the write's ACL or the default; CMS deletes an object
 before it writes it, so it always takes the new-object path.
 
-Rollout: a bucket created before the default existed reads as
-`restricted`. Before or after the deploy, PATCH each bucket whose objects
+Rollout: the default's column and its PATCH route ship in the same
+deploy, so every existing bucket reads as `restricted` from the first
+request after it. Right after the deploy, PATCH each bucket whose objects
 must stay public, such as one serving a CMS with `Asset_Public=true`, to
 `defaultObjectAccess: public`. Objects written in between keep the mode they
 were created with and are changed one by one over the REST API.
