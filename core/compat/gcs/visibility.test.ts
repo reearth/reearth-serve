@@ -275,6 +275,53 @@ describe("a new version keeps the access the asset already has", () => {
   });
 });
 
+describe("a failed generation precondition answers 412 even when the write names a contradicting ACL", () => {
+  async function restricted() {
+    const { f, headers } = await editor();
+    const first = await multipartPost(f, headers, { name: "assets/ab/g.txt" });
+    expect(first.status).toBe(200);
+    const stale = Number(((await first.json()) as { generation: string }).generation);
+    expect((await multipartPost(f, headers, { name: "assets/ab/g.txt" })).status).toBe(200);
+    const id = await assetIdOf(f, "assets/ab/g.txt");
+    const versions = () => [...f.versions.versions.values()].filter((v) => v.assetId === id).length;
+    return { f, headers, stale, versions, before: versions() };
+  }
+
+  test("XML PUT with x-goog-if-generation-match: 0 and x-goog-acl: public-read", async () => {
+    const { f, headers, versions, before } = await restricted();
+    const res = await xmlPut(f, headers, "assets/ab/g.txt", "third bytes", { "x-goog-if-generation-match": "0", "x-goog-acl": "public-read" });
+    expect(res.status).toBe(412);
+    expect(await res.text()).toContain("<Code>PreconditionFailed</Code>");
+    expect(versions()).toBe(before);
+    expect(await anonymousStatus(f, "assets/ab/g.txt")).toBe(401);
+  });
+
+  test.each([
+    ["ifGenerationMatch=0", () => 0],
+    ["a stale ifGenerationMatch", (stale: number) => stale],
+  ])("JSON multipart with %s and predefinedAcl=publicRead", async (_, generation) => {
+    const { f, headers, stale, versions, before } = await restricted();
+    const res = await multipartPost(f, headers, { name: "assets/ab/g.txt" }, `&ifGenerationMatch=${generation(stale)}&predefinedAcl=publicRead`);
+    expect(res.status).toBe(412);
+    expect(await res.json()).toMatchObject({ error: { code: 412, errors: [{ reason: "conditionNotMet" }] } });
+    expect(versions()).toBe(before);
+    expect(await anonymousStatus(f, "assets/ab/g.txt")).toBe(401);
+  });
+
+  test.each([
+    ["ifGenerationMatch=0", () => 0],
+    ["a stale ifGenerationMatch", (stale: number) => stale],
+  ])("resumable begin with %s and predefinedAcl=publicRead", async (_, generation) => {
+    const { f, headers, stale } = await restricted();
+    const res = await onApi(f, `/upload/storage/v1/b/media/o?uploadType=resumable&name=assets%2Fab%2Fg.txt&ifGenerationMatch=${generation(stale)}&predefinedAcl=publicRead`, {
+      method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify({ name: "assets/ab/g.txt" }),
+    });
+    expect(res.status).toBe(412);
+    expect(res.headers.get("Location")).toBeNull();
+    expect(f.compat.uploads.size).toBe(0);
+  });
+});
+
 describe("a bucket whose default is public", () => {
   function setDefault(f: Fixture, defaultObjectAccess: "public" | "restricted") {
     const bucket = f.compat.buckets.get("media")!;
