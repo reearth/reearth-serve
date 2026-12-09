@@ -38,6 +38,7 @@
     "PATCH /api/v1/assets/:id": "asset-role",
     "PATCH /api/v1/assets/:id/hosts/:hostname": "asset-role",
     "PATCH /api/v1/assets/:id/versions/:versionId": "asset-role",
+    "PATCH /api/v1/projects/:id/compat/buckets/:bucket": "project-role",
     "PATCH /api/v1/workspaces/:id/members/:userId": "workspace-role",
     "POST /api/internal/jobs/:id/status": "internal-secret",
     "POST /api/v1/assets": "project-role",
