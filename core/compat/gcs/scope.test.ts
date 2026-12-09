@@ -107,3 +107,53 @@ describe("a scope naming no storage scope", () => {
     expect(res.status).toBe(401);
   });
 });
+
+describe("a resumable upload begun with a write-scoped token", () => {
+  let s: Setup;
+  let write: string;
+  let read: string;
+  beforeAll(async () => {
+    s = await editorKey();
+    write = await exchanged(s, FULL_CONTROL);
+    read = await exchanged(s, READ_ONLY);
+  }, 60_000);
+
+  const session = (id: string) => `/upload/storage/v1/b/media/o?uploadType=resumable&upload_id=${id}`;
+
+  async function begun(name: string): Promise<string> {
+    const res = await onApi(s, `/upload/storage/v1/b/media/o?uploadType=resumable&name=${name}`, {
+      method: "POST", headers: { Authorization: `Bearer ${write}`, "Content-Type": "application/json" }, body: "{}",
+    });
+    expect(res.status).toBe(200);
+    return new URL(res.headers.get("Location")!).searchParams.get("upload_id")!;
+  }
+
+  function chunk(token: string, id: string, range: string, body: string) {
+    return onApi(s, session(id), {
+      method: "PUT", headers: { Authorization: `Bearer ${token}`, "Content-Range": range, "Content-Length": String(body.length) }, body,
+    });
+  }
+
+  test("takes no chunk from a read-only token, and the writer's bytes are what get stored", async () => {
+    const id = await begun("chunks.txt");
+    expect((await chunk(read, id, "bytes 0-3/*", "EVIL")).status).toBe(403);
+    expect((await chunk(read, id, "bytes 0-3/4", "EVIL")).status).toBe(403);
+    expect((await chunk(write, id, "bytes 0-3/4", "good")).status).toBe(200);
+    const res = await onApi(s, "/media/chunks.txt", { headers: { Authorization: `Bearer ${read}` } });
+    expect(await res.text()).toBe("good");
+  });
+
+  test("cannot be cancelled by a read-only token", async () => {
+    const id = await begun("cancel.txt");
+    expect((await onApi(s, session(id), { method: "DELETE", headers: { Authorization: `Bearer ${read}` } })).status).toBe(403);
+    expect((await chunk(write, id, "bytes 0-3/4", "good")).status).toBe(200);
+  });
+
+  test("still reports its progress to a read-only token", async () => {
+    const id = await begun("status.txt");
+    expect((await chunk(write, id, "bytes 0-262143/*", "x".repeat(262144))).status).toBe(308);
+    const res = await chunk(read, id, "bytes */*", "");
+    expect(res.status).toBe(308);
+    expect(res.headers.get("Range")).toBe("bytes=0-262143");
+  });
+});
