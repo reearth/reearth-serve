@@ -1,0 +1,24 @@
+The parallel (zip) path stores entries without EntryKeyPath.
+kills: ^TestExtractionWorker_EntriesOutsideFilesRootAreSkipped$/^zip$
+diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
+index 39f5c53..baf8e76 100644
+--- a/container/archive-extractor/worker.go
++++ b/container/archive-extractor/worker.go
+@@ -255,16 +255,7 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error
+ 		// Compute the normalized path on the fly so the JSONL can stay
+ 		// raw (smaller, simpler — see phaseA). The goroutine below uses
+ 		// e.NormalizedPath for storage keys and manifest entries.
+-		keyPath, err := EntryKeyPath(entry.Path, rootPrefix)
+-		if err != nil {
+-			log.Printf("skipping entry %d: %v", entry.Index, err)
+-			mu.Lock()
+-			cp.Errors = append(cp.Errors, EntryError{Index: entry.Index, Path: entry.Path, Error: err.Error()})
+-			settle(entry.Index)
+-			mu.Unlock()
+-			return nil
+-		}
+-		entry.NormalizedPath = keyPath
++		entry.NormalizedPath = StripPrefix(NormalizeSeparators(entry.Path), rootPrefix)
+ 
+ 		sem <- struct{}{}
+ 		wg.Add(1)

@@ -211,7 +211,7 @@ function declareTenancyUnavailable(spec: Spec): Spec {
  * app because "no API route can match here" is then a property of the router,
  * not of a rule someone has to remember when adding a route.
  */
-function siteApp(deps: Deps) {
+export function siteApp(deps: Deps) {
   const app = new Hono<AppEnv>();
   // No auth and no session middleware: a hosted page is capability-URL file
   // delivery, and the handlers below read neither `user` nor `sessionId`. No
