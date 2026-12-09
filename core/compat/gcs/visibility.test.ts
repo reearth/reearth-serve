@@ -19,6 +19,11 @@ async function anonymousStatus(f: Fixture, key: string): Promise<number> {
   return (await f.app.request(`http://localhost/files/${id}/${key.split("/").pop()}`)).status;
 }
 
+function setDefault(f: Fixture, defaultObjectAccess: "public" | "restricted") {
+  const bucket = f.compat.buckets.get("media")!;
+  f.compat.buckets.set("media", { ...bucket, defaultObjectAccess } as CompatBucket);
+}
+
 function xmlPut(f: Fixture, headers: Record<string, string>, key: string, body = "private bytes", extra: Record<string, string> = {}) {
   return onApi(f, `/media/${key}`, {
     method: "PUT", headers: { ...headers, "Content-Type": "text/plain", "Content-Length": String(body.length), ...extra }, body,
@@ -129,6 +134,35 @@ describe("on a V4 signed PUT the issuer picks the ACL, not the holder of the URL
     const url = await signedUrl(keyFile, { contentType: "text/plain" });
     expect((await signedPut(f, url, { "x-goog-acl": "public-read" })).status).toBe(400);
     expect(await f.compat.findBinding("media" as BucketName, "assets/ab/signed.txt" as ObjectKey)).toBeNull();
+  });
+});
+
+describe("x-goog-acl in the query string is refused, since Serve reads it only as a header", () => {
+  test.each(["x-goog-acl=private", "X-Goog-Acl=public-read"])("a V4 signed PUT whose signed query has %s is 400 and stores nothing", async (query) => {
+    const { f, keyFile } = await editor();
+    setDefault(f, "public");
+    const url = await signedUrl(keyFile, { contentType: "text/plain", path: `/media/assets/ab/signed.txt?${query}` });
+    const res = await f.app.request(url, {
+      method: "PUT", headers: { Host: API_HOST, "Content-Type": "text/plain", "Content-Length": "13" }, body: "private bytes",
+    });
+    expect(res.status).toBe(400);
+    expect(await f.compat.findBinding("media" as BucketName, "assets/ab/signed.txt" as ObjectKey)).toBeNull();
+  });
+
+  test("a bearer XML PUT is 400 and stores nothing", async () => {
+    const { f, headers } = await editor();
+    const res = await onApi(f, "/media/assets/ab/q.txt?x-goog-acl=public-read", {
+      method: "PUT", headers: { ...headers, "Content-Type": "text/plain", "Content-Length": "1" }, body: "x",
+    });
+    expect(res.status).toBe(400);
+    expect(await f.compat.findBinding("media" as BucketName, "assets/ab/q.txt" as ObjectKey)).toBeNull();
+  });
+
+  test("a JSON multipart upload is 400 and stores nothing", async () => {
+    const { f, headers } = await editor();
+    const res = await multipartPost(f, headers, { name: "assets/ab/q.txt" }, "&x-goog-acl=private");
+    expect(res.status).toBe(400);
+    expect(await f.compat.findBinding("media" as BucketName, "assets/ab/q.txt" as ObjectKey)).toBeNull();
   });
 });
 
@@ -323,11 +357,6 @@ describe("a failed generation precondition answers 412 even when the write names
 });
 
 describe("a bucket whose default is public", () => {
-  function setDefault(f: Fixture, defaultObjectAccess: "public" | "restricted") {
-    const bucket = f.compat.buckets.get("media")!;
-    f.compat.buckets.set("media", { ...bucket, defaultObjectAccess } as CompatBucket);
-  }
-
   test("makes a write with no ACL public, and an explicit ACL still decides", async () => {
     const { f, headers } = await editor();
     setDefault(f, "public");
