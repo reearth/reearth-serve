@@ -5,19 +5,30 @@ import { decompressStream } from "../asset/compression";
 import type { AssetMetadata, AssetVersion, StoredFile } from "../asset/model";
 import type { FileStorage } from "../asset/repository";
 import { resolveAssetVersion } from "../asset/usecase";
+import type { ResolvedAsset } from "../asset/usecase/resolve-version";
+import type { OpenObject } from "../compat/layer";
 import { legacyThumbKey, versionThumbKey } from "../asset/usecase/shared";
-import { cacheControlFor, etagMatches, representationEtag } from "./caching";
+import { cacheControlFor, etagMatches, representationEtag, thumbnailCacheControl, type CachePolicy } from "./caching";
 import { addVary, applyCors, preflightResponse, type CorsPolicy } from "./cors";
-import { dispositionHeaders } from "./disposition";
+import { contentHeaders } from "./disposition";
+import { readStoredType, sentMediaType, type StoredType } from "./media-type";
 import { handleAuthSubmit } from "../access/form";
 import { AUTH_PATH_SEGMENT, resolveAccess, type AccessDeps } from "../access/resolve";
+import type { BearerDecision } from "../access/restricted";
+import { deliveryPolicy, type ServiceGrant } from "../access/grant";
+import { readDeliveryRequest } from "../access/request";
+import { toUnixSeconds, type AssetPath } from "../access/token";
+import type { VerifiedCaller } from "../auth/types";
+import { accessCtx, authorizeAsset, deniedResponse } from "../auth/access";
+import { enterCaller, tenancyErrorResponse } from "../tenancy/middleware";
+import { UnknownAccountError } from "../tenancy/port";
 import { SITE_PREVIEW_HEADER, type SitePreview } from "../site/middleware";
 import { hostingFor, isControlFile } from "../site/hosting";
 import {
   applySiteHeaders, siteRedirect, siteRedirectResponse, targetFilePath,
 } from "./site-routing";
 import { errorResponseSchema } from "../../shared";
-import { parseRange, sliceStream } from "./stream";
+import { parseRange, resolveRange, sliceStream, type RangeRequest } from "./stream";
 import {
   THUMBNAIL_SIZES,
   isThumbnailSize,
@@ -117,11 +128,16 @@ function legacyLayout(asset: AssetMetadata): Layout {
 interface Located {
   key: string;
   file: StoredFile;
-  contentType: string;
+  mediaType: StoredType;
   contentEncoding?: string;
   displayName: string;
-  originalSize?: number;
+  originalSize: OriginalSize;
 }
+
+/** The decompressed size of a gzip-stored file, which a file extracted from an archive never records. */
+type OriginalSize = number | "unknown";
+
+const originalSizeOf = (recorded: number | undefined): OriginalSize => recorded || "unknown";
 
 /**
  * Map a request path onto an object in one layout.
@@ -143,10 +159,10 @@ async function locate(storage: FileStorage, layout: Layout, filePath: string): P
     return {
       key: layout.mainKey,
       file,
-      contentType: layout.contentType,
+      mediaType: readStoredType(layout.contentType),
       contentEncoding: layout.contentEncoding,
       displayName: layout.filename,
-      originalSize: layout.originalSize,
+      originalSize: originalSizeOf(layout.originalSize),
     };
   }
 
@@ -156,10 +172,10 @@ async function locate(storage: FileStorage, layout: Layout, filePath: string): P
     return {
       key: layout.mainKey,
       file,
-      contentType: layout.contentType,
+      mediaType: readStoredType(layout.contentType),
       contentEncoding: layout.contentEncoding,
       displayName: layout.filename,
-      originalSize: layout.originalSize,
+      originalSize: originalSizeOf(layout.originalSize),
     };
   }
 
@@ -170,10 +186,27 @@ async function locate(storage: FileStorage, layout: Layout, filePath: string): P
   return {
     key,
     file,
-    contentType: file.contentType,
+    mediaType: readStoredType(file.contentType),
     contentEncoding: file.contentEncoding,
     displayName: entryPath.split("/").pop() || entryPath,
+    originalSize: "unknown",
   };
+}
+
+function layoutsWithLegacyFallback({ asset, version }: ResolvedAsset): Layout[] {
+  return version ? [versionedLayout(asset, version), legacyLayout(asset)] : [legacyLayout(asset)];
+}
+
+function exactLayoutOf({ asset, version }: ResolvedAsset): Layout {
+  return version ? versionedLayout(asset, version) : legacyLayout(asset);
+}
+
+async function locateIn(storage: FileStorage, layouts: Layout[], path: string): Promise<Located | null> {
+  for (const layout of layouts) {
+    const located = await locate(storage, layout, path);
+    if (located) return located;
+  }
+  return null;
 }
 
 /** True when `path` names a directory that has an index file, in any layout. */
@@ -235,9 +268,8 @@ async function archiveFallback(
 function serve404Page(located: Located, siteHost: boolean): Response {
   const isGzipStored = located.contentEncoding === "gzip";
   const headers: Record<string, string> = {
-    "Content-Type": located.contentType,
     "Cache-Control": "no-store",
-    ...dispositionHeaders(located.contentType, located.displayName, siteHost),
+    ...contentHeaders(located.mediaType, located.displayName, siteHost),
   };
   if (!isGzipStored) headers["Content-Length"] = String(located.file.size);
   return new Response(
@@ -246,15 +278,13 @@ function serve404Page(located: Located, siteHost: boolean): Response {
   );
 }
 
-// File delivery is **capability by default, access mode when the asset asks
-// for it** (ADR-013 B7; ADR-014 §5 generalises it).
+// File delivery is capability by default; `resolveAccess` when the asset's
+// mode says so (ADR-013 B7, ADR-014 §5).
 //
-// For a `public` asset — every asset unless someone protects it — nothing has
-// changed: knowing the ID grants the download, confidentiality rests on ID
-// unguessability and on the list APIs being scoped to the caller, and
-// `resolveAccess` costs one string comparison on a row already in hand. An
-// asset whose `access` is `password` is checked here, before any storage I/O,
-// on every URL form that reaches this router. Any *further* access check
+// For a `public` asset, knowing the ID grants the download, and
+// `resolveAccess` costs one string comparison on a row already in hand. A
+// `password` or `restricted` asset is checked here, before any storage I/O,
+// on every URL form that reaches this router. Any further access check
 // belongs in `core/access/`, behind `resolveAccess`, not inline below.
 export const fileRoutes = new Hono<AppEnv>();
 
@@ -265,7 +295,7 @@ fileRoutes.use("*", async (c, next) => {
 });
 
 /** What `resolveAccess` and the auth form need, off the request context. */
-function accessDeps(c: Context<AppEnv>): AccessDeps {
+function accessDeps(c: Context<AppEnv>, asset: AssetMetadata): AccessDeps {
   return {
     metadata: c.get("metadata"),
     kv: c.get("cache"),
@@ -273,7 +303,37 @@ function accessDeps(c: Context<AppEnv>): AccessDeps {
     // Set by the composition root when it builds the file-only site router, not
     // read from a header: a visitor cannot claim to be on a site host.
     siteHost: c.get("siteHost"),
+    verifyBearer: c.get("bearerVerifier"),
+    tokens: c.get("deliveryTokens"),
+    authorize: (caller) => authorizeBearer(c, asset, caller),
   };
+}
+
+/**
+ * A verified bearer on a restricted asset (ADR-014 §5 step 3.2). The only
+ * place `/files` binds a caller, so public and password reads never reach the
+ * directory. Every refusal reads like a missing asset, as `deniedResponse`
+ * does, except an outage, which the client should retry.
+ */
+async function authorizeBearer(
+  c: Context<AppEnv>,
+  asset: AssetMetadata,
+  caller: VerifiedCaller,
+): Promise<BearerDecision> {
+  const refuse = (res: Response): BearerDecision => {
+    res.headers.set("Cache-Control", "no-store");
+    return { ok: false, response: res };
+  };
+  try {
+    await enterCaller(c, caller);
+    const decision = await authorizeAsset(accessCtx(c), asset, "read_asset");
+    return decision.ok ? { ok: true } : refuse(deniedResponse(c, decision, { notFound: "File not found" }));
+  } catch (err) {
+    if (err instanceof UnknownAccountError) return refuse(c.json({ error: "File not found" }, 404));
+    const outage = tenancyErrorResponse(err as Error, c);
+    if (outage) return refuse(outage);
+    throw err;
+  }
 }
 
 // POST …/_serve/auth — the password form's endpoint (ADR-013 B7).
@@ -286,7 +346,7 @@ function accessDeps(c: Context<AppEnv>): AccessDeps {
 fileRoutes.post(`/:id/${AUTH_PATH_SEGMENT}`, async (c) => {
   const asset = await c.get("metadata").find(c.req.param("id"));
   if (!asset) return c.json({ error: "File not found" }, 404);
-  const res = await handleAuthSubmit(asset, c.req.raw, accessDeps(c));
+  const res = await handleAuthSubmit(asset, c.req.raw, accessDeps(c, asset));
   // Null means the asset is not protected: there is no auth endpoint on a
   // public asset, and saying so would confirm the ID.
   return res ?? c.json({ error: "File not found" }, 404);
@@ -329,56 +389,60 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   const versions = c.get("versions");
   const storage = c.get("storage");
   const id = c.req.param("id");
-  const filePath = c.req.param("path") ?? "";
-  const rangeHeader = c.req.header("Range");
-  const acceptEncoding = c.req.header("Accept-Encoding") ?? "";
-  const clientAcceptsGzip = acceptEncoding.includes("gzip");
-  const range = parseRange(rangeHeader);
 
-  // Thumbnail dispatch (query parameter or _thumbs/ path).
-  const thumb = detectThumbRequest(filePath, c.req.query("thumb"));
+  // `serve_token` leaves the query here, before anything reads it, and the
+  // storage key is built from the same parsed path a token is matched on
+  // (ADR-014 §4).
+  const delivery = readDeliveryRequest(c.req.raw, id);
+
   // Errors raised before the asset is known carry no proof, so they take the
   // refusal policy, which discloses nothing about the asset's mode.
   const refusalCors = corsPolicy(c, null);
-  if (thumb === "invalid") {
-    const res = c.json({ error: "Invalid thumbnail size" }, 400);
+  const refuse = (res: Response): Response => {
     applyCors(res.headers, refusalCors);
     return res;
-  }
+  };
+  if (delivery.path === null) return refuse(c.json({ error: "Invalid path" }, 400));
+  const filePath: AssetPath = delivery.path;
+
+  // Thumbnail dispatch (query parameter or _thumbs/ path).
+  const thumb = detectThumbRequest(filePath, delivery.url.searchParams.get("thumb") ?? undefined);
+  if (thumb === "invalid") return refuse(c.json({ error: "Invalid thumbnail size" }, 400));
 
   // Resolve asset + version
   const resolved = await resolveAssetVersion(metadataStore, versions, id);
-  if (!resolved) {
-    const res = c.json({ error: "File not found" }, 404);
-    applyCors(res.headers, refusalCors);
-    return res;
-  }
+  if (!resolved) return refuse(c.json({ error: "File not found" }, 404));
 
   const { asset, version } = resolved;
 
-  // The access check (ADR-013 B7), before any storage I/O and before the
-  // thumbnail branch — a protected asset's thumbnail is as much of a leak as
-  // its index page. A challenge, a 429 or the fail-closed 503 all come back as
-  // the resolution's own response; only the CORS headers are added to it, so a
-  // browser fetch can read the 401 rather than seeing an opaque network error.
-  const access = await resolveAccess(asset, c.req.raw, accessDeps(c));
-  if (access.kind === "challenge") {
-    applyCors(access.response.headers, refusalCors);
-    return access.response;
-  }
-  const isProtected = access.proof !== "none";
-  const cors = corsPolicy(c, access.proof);
+  // The access check (ADR-013 B7, ADR-014 §5), before any storage I/O and
+  // before the thumbnail branch: a protected asset's thumbnail is as much of a
+  // leak as its index page. Every refusal comes back as the resolution's own
+  // response; only the CORS headers are added to it, so a browser fetch can
+  // read the 401 rather than seeing an opaque network error.
+  const access = await resolveAccess(asset, {
+    request: delivery.request,
+    carry: delivery.carry,
+    versionId: version?.id ?? null,
+    // Both thumbnail forms stand for the file they were made from. Filenames
+    // are single validated segments, so the name is already an asset path.
+    matchPath: thumb ? (version?.filename ?? asset.filename) as AssetPath : filePath,
+  }, accessDeps(c, asset));
+  if (access.kind === "challenge") return refuse(access.response);
+  const policy = deliveryPolicy(access.grant, toUnixSeconds(Date.now()));
+  const cors = corsPolicy(c, policy.proof);
+  // Redirects Serve builds inside the asset keep a query token, so the next
+  // request carries the same proof (ADR-014 §4 Response).
+  const redirectSearch = access.grant.proof === "token" ? delivery.sentSearch : delivery.url.search;
 
   /** Everything that leaves this route goes through here. */
   const decorate = (res: Response): Response => {
-    if (isProtected) addVary(res.headers, "Cookie", "Authorization");
+    addVary(res.headers, ...policy.vary);
+    if (policy.noStoreMisses && res.status >= 300 && res.status !== 304) res.headers.set("Cache-Control", "no-store");
+    if (policy.noReferrer) res.headers.set("Referrer-Policy", "no-referrer");
     applyCors(res.headers, cors);
     return res;
   };
-
-  if (thumb) {
-    return decorate(await serveThumbnail(storage, asset, version, thumb, isProtected));
-  }
 
   // A URL that names a version ID is pinned: its bytes can never change, so
   // the response may be cached forever. Asset-ID URLs follow the active
@@ -391,10 +455,11 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   const preview = sitePreview(c.req.header(SITE_PREVIEW_HEADER));
   const pinned = version !== null && id === version.id && preview !== "latest";
 
-  // Versioned layout first; assets from before ADR-005 have no version row and
-  // live under the legacy prefix, which is also the fallback when the
-  // versioned key is missing.
-  const layouts = version ? [versionedLayout(asset, version), legacyLayout(asset)] : [legacyLayout(asset)];
+  if (thumb) {
+    return decorate(await serveThumbnail(storage, asset, version, thumb, pinned, policy));
+  }
+
+  const layouts = layoutsWithLegacyFallback(resolved);
   const isArchive = layouts.some((l) => l.archive);
 
   // `_headers` / `_redirects` (ADR-013 C3). The rules were parsed once, at
@@ -411,7 +476,7 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   // A forced rule (`!`) is consulted before the lookup, so it can shadow a file
   // that exists. Ordering matters beyond that: `resolveAccess` already ran, so
   // a protected site's redirect map cannot be probed without the password.
-  let servePath = filePath;
+  let servePath: string = filePath;
   let rewritten = false;
   if (hosting) {
     const forced = siteRedirect(hosting, servePath, "force");
@@ -421,17 +486,13 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
         rewritten = true;
       } else {
         return decorate(siteRedirectResponse(forced, {
-          assetId: id, requestUrl: c.req.url, protected: isProtected,
+          assetId: id, search: redirectSearch, protected: policy.private,
         }));
       }
     }
   }
 
-  let located: Located | null = null;
-  for (const layout of layouts) {
-    located = await locate(storage, layout, servePath);
-    if (located) break;
-  }
+  let located = await locateIn(storage, layouts, servePath);
 
   // Plain rules apply only to a path that is not a file — Netlify's shadowing
   // semantics — so they are consulted here, after the lookup missed and before
@@ -440,7 +501,7 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
     const fallbackRule = siteRedirect(hosting, servePath, "fallback");
     if (fallbackRule && fallbackRule.status !== 200) {
       return decorate(siteRedirectResponse(fallbackRule, {
-        assetId: id, requestUrl: c.req.url, protected: isProtected,
+        assetId: id, search: redirectSearch, protected: policy.private,
       }));
     }
     // One rewrite, never a chain: a rule whose target is itself rewritten would
@@ -448,20 +509,16 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
     if (fallbackRule && !rewritten) {
       servePath = targetFilePath(fallbackRule.to);
       rewritten = true;
-      for (const layout of layouts) {
-        located = await locate(storage, layout, servePath);
-        if (located) break;
-      }
+      located = await locateIn(storage, layouts, servePath);
     }
   }
 
   if (!located) {
     // `/files/:id/docs` where `docs/index.html` exists: redirect to the slash
     // form so relative links inside the page resolve against the directory.
+    // Path-only, so it never names a scheme a TLS-terminating proxy hid.
     if (servePath !== "" && !servePath.endsWith("/") && (await hasIndex(storage, layouts, servePath))) {
-      const url = new URL(c.req.url);
-      url.pathname = `${url.pathname}/`;
-      return decorate(c.redirect(url.toString(), 301));
+      return decorate(c.redirect(`${delivery.url.pathname}/${redirectSearch}`, 301));
     }
 
     // SPA fallback and `404.html` (ADR-013 C1). Both sit here: after the access
@@ -482,22 +539,16 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
     located = fallback.located;
   }
 
-  const res = await serveFile(located, {
-    range,
-    rangeHeader,
-    clientAcceptsGzip,
-    ifNoneMatch: c.req.header("If-None-Match"),
-    cacheControl: cacheControlFor({
-      pinned,
-      contentType: located.contentType,
-      protected: isProtected,
-    }),
+  const res = await sendLocated(located, {
+    ...conditionsOf(c.req.raw),
+    cacheControl: cacheControlFor({ pinned, contentType: sentMediaType(located.mediaType) }, policy),
     storage,
     siteHost: c.get("siteHost"),
+    storedEncoding: "omit",
   });
 
   // `_headers` rules go on first, so everything the handler sets below — and
-  // everything `serveFile` already set — wins over a rule that named the same
+  // everything `sendLocated` already set — wins over a rule that named the same
   // header (ADR-013 C3).
   applySiteHeaders(res, hosting, servePath, c.get("siteHost"));
 
@@ -516,7 +567,8 @@ const nosniff = { "X-Content-Type-Options": stringHeader("`nosniff`, on every `/
 const corsHeaders = {
   "Access-Control-Allow-Origin": stringHeader("`*`, or the request's `Origin` for a cookie-authorized read from Serve's own origin or one listed in `CREDENTIALED_ORIGINS`"),
   "Access-Control-Allow-Credentials": stringHeader("`true`, only alongside an echoed `Origin`"),
-  Vary: stringHeader("`Accept-Encoding` for a gzip-stored file; `Cookie, Authorization, Origin` for a password-protected asset"),
+  "Access-Control-Expose-Headers": stringHeader("`WWW-Authenticate, Retry-After`, on every `/files` response"),
+  Vary: stringHeader("`Accept-Encoding` for a gzip-stored file; `Cookie, Authorization, Origin` for a password asset; `Authorization, X-Serve-Token, Origin` for a restricted asset"),
 };
 const fileHeaders = {
   ...nosniff,
@@ -528,8 +580,9 @@ const fileHeaders = {
   "Content-Security-Policy": stringHeader("`sandbox` on every `attachment` response"),
   ETag: stringHeader("The stored object's tag; weak (`W/`) when a gzip-stored file is decompressed. Not sent on thumbnails"),
   "Accept-Ranges": stringHeader("`bytes`. Not sent on gzip pass-through responses or thumbnails"),
-  "Cache-Control": stringHeader("`public, max-age=31536000, immutable` at a version-ID URL and for thumbnails; `public, max-age=0, must-revalidate` at an asset-ID URL. A password-protected asset gets `private` in place of `public`"),
+  "Cache-Control": stringHeader("`public, max-age=31536000, immutable` at a version-ID URL and for thumbnails; `public, max-age=0, must-revalidate` at an asset-ID URL. A password or restricted asset gets `private` in place of `public`. A delivery token caps `max-age` at its remaining life and keeps `immutable` only at a version-ID URL"),
   "Cross-Origin-Resource-Policy": stringHeader("`same-origin` on a cookie-authorized read"),
+  "Referrer-Policy": stringHeader("`no-referrer` on a read authorized by a delivery token"),
 };
 const jsonError = (description: string) => ({
   description,
@@ -552,20 +605,23 @@ fileRoutes.get("/:id/:path{.+}",
       "Gzip-stored files are sent as-is with `Content-Encoding: gzip` when the request has `Accept-Encoding: gzip` and no `Range`; otherwise they are decompressed on the fly.",
       "",
       "Conditional requests: every file carries an `ETag`, and an `If-None-Match` that matches it answers `304` with no body. `If-Modified-Since` is ignored: no `Last-Modified` is sent.",
-      "An unparseable `Range` header is ignored and the full file is returned with `200`.",
+      "`Range` takes one `bytes` range, `bytes=<first>-`, `bytes=<first>-<last>` or the suffix `bytes=-<n>`. A first byte at or past the end answers `416`; a malformed or inverted range, another unit or several ranges are ignored and the full file is returned with `200`, as is any range on a gzip-stored file whose original size is unknown.",
       "",
       "Here, on the shared origin, only types a browser shows without running script are `inline`; HTML, SVG, XML, JavaScript, PDF and every other type download as an `attachment` with `Content-Security-Policy: sandbox`. A hosted site renders on its site host only.",
       "",
       "A public asset needs no credentials. A password-protected asset accepts the viewer cookie the password form sets, or `Authorization: Basic` with the password (the username is ignored); without either it answers `401`, and repeated wrong passwords from one client answer `429`.",
+      "A restricted asset accepts a delivery token from `POST /api/v1/assets/{id}/signed-urls`, as the `serve_token` query parameter or the `X-Serve-Token` header, when it names this asset, its version is unset or the one served, and its prefix covers `path` (for a thumbnail, the source filename). Two different tokens answer `400`. A token that does not cover the read answers `403` unless a bearer is sent, which then decides.",
+      "It also accepts `Authorization: Bearer <OIDC access token>` from a project member who holds `read_asset`, on the apex host only. Without a valid proof it answers `401`; a caller who may not read it gets `404`, the same answer as a missing asset. Its misses and redirects are `no-store`. Public and password assets ignore delivery tokens.",
       "CORS: `Access-Control-Allow-Origin: *`, except that a cookie-authorized read from Serve's own origin or one in `CREDENTIALED_ORIGINS` gets its `Origin` echoed with `Access-Control-Allow-Credentials: true`.",
     ].join("\n"),
-    // Public assets need nothing; the password proofs are described above.
-    security: [],
+    // Public and password assets need none of these; a restricted asset needs
+    // one. The password proofs are described above.
+    security: [{}, { serveTokenQuery: [] }, { serveTokenHeader: [] }, { bearerAuth: [] }],
     parameters: [
       { name: "id", in: "path", required: true, schema: { type: "string" }, description: "Asset ID or version ID" },
-      { name: "path", in: "path", required: true, schema: { type: "string" }, description: "Filename, or a path inside an extracted archive (may contain `/`, sent raw or escaped as `%2F`)" },
+      { name: "path", in: "path", required: true, schema: { type: "string" }, description: "Filename, or a path inside an extracted archive (may contain `/`, sent raw or escaped as `%2F`). Decoded once; a `.` or `..` segment, a backslash, NUL, or a `%2F` left after decoding answers 400" },
       { name: "thumb", in: "query", required: false, schema: { type: "string", enum: [...THUMBNAIL_SIZES] }, description: "Serve the WebP thumbnail of this size instead of the file. Any other value → 400" },
-      { name: "Range", in: "header", required: false, schema: { type: "string", pattern: "^bytes=\\d+-\\d*$" }, description: "Single byte range, `bytes=<start>-` or `bytes=<start>-<end>`. Suffix (`bytes=-N`) and multi-range forms are ignored" },
+      { name: "Range", in: "header", required: false, schema: { type: "string", pattern: "^bytes=(\\d+-\\d*|-\\d+)$" }, description: "Single byte range, `bytes=<start>-`, `bytes=<start>-<end>` or `bytes=-<n>` for the last n bytes. Multi-range forms are ignored" },
       { name: "Accept-Encoding", in: "header", required: false, schema: { type: "string" }, description: "If it contains `gzip`, gzip-stored files are passed through compressed (non-Range requests only)" },
       { name: "If-None-Match", in: "header", required: false, schema: { type: "string" }, description: "One or more entity tags, or `*`. Compared weakly against the `ETag`; a match answers `304`" },
     ],
@@ -597,13 +653,17 @@ fileRoutes.get("/:id/:path{.+}",
           "Content-Disposition": fileHeaders["Content-Disposition"],
         },
       },
-      400: jsonError("Invalid thumbnail size"),
+      416: {
+        description: "The range starts at or past the end of the file. No body",
+        headers: { ...nosniff, ...corsHeaders, "Content-Range": stringHeader("`bytes */<size>`") },
+      },
+      400: jsonError("Invalid path or thumbnail size, or two different delivery tokens on a restricted asset"),
       401: {
-        description: "Password-protected asset and no valid cookie or Basic password. A browser navigation (`Accept: text/html`) gets the password page and no `WWW-Authenticate`; every other request gets JSON and the Basic challenge",
+        description: "Password-protected asset and no valid cookie or Basic password: a browser navigation (`Accept: text/html`) gets the password page and no `WWW-Authenticate`, every other request gets JSON and the Basic challenge. Restricted asset and no valid token or bearer: JSON for every request, browser navigations included",
         headers: {
           ...nosniff,
           ...corsHeaders,
-          "WWW-Authenticate": stringHeader("`Basic realm=\"reearth-serve\", charset=\"UTF-8\"`, on the JSON form only"),
+          "WWW-Authenticate": stringHeader("Password: `Basic realm=\"reearth-serve\", charset=\"UTF-8\"`, on the JSON form only. Restricted: `Bearer, ServeToken`, or `ServeToken` on a site host"),
           "Cache-Control": stringHeader("`no-store`"),
         },
         content: {
@@ -611,12 +671,16 @@ fileRoutes.get("/:id/:path{.+}",
           "text/html": { schema: { type: "string" } },
         },
       },
-      404: jsonError("Asset, file, or thumbnail not found. An archive with a root `404.html` answers with that page instead"),
+      403: jsonError("A delivery token for this restricted asset that does not cover the path or the version, and no bearer"),
+      404: jsonError("Asset, file, or thumbnail not found, or a restricted asset the bearer's caller may not read. An archive with a root `404.html` answers with that page instead"),
       429: {
         ...jsonError("Too many wrong passwords from this client for this asset; wait for `Retry-After`"),
         headers: { ...nosniff, ...corsHeaders, "Retry-After": stringHeader("Seconds until the window rolls over") },
       },
-      503: jsonError("The asset is password-protected but the deployment has no `SIGNING_SECRET`, or its protection is misconfigured"),
+      503: {
+        ...jsonError("The asset is password-protected but the deployment has no `SIGNING_SECRET`, or its protection is misconfigured; or the authorization service is unavailable for a restricted read"),
+        headers: { ...nosniff, ...corsHeaders, "Retry-After": stringHeader("`5`, when the authorization service is unavailable") },
+      },
     },
   }),
   serveRoute,
@@ -627,7 +691,8 @@ async function serveThumbnail(
   asset: { id: string },
   version: { id: string } | null,
   size: ThumbnailSize,
-  isProtected: boolean,
+  pinned: boolean,
+  policy: CachePolicy,
 ): Promise<Response> {
   const filename = thumbnailFilename(size);
   const key = version
@@ -636,7 +701,7 @@ async function serveThumbnail(
   const file = await storage.get(key, undefined);
   // A thumbnail is derived from the asset, so it follows the asset's mode
   // (ADR-014 §1): protected assets get `private` here too.
-  const scope = isProtected ? "private" : "public";
+  const scope = policy.private ? "private" : "public";
   if (!file) {
     return new Response(JSON.stringify({ error: "Thumbnail not available" }), {
       status: 404,
@@ -649,35 +714,76 @@ async function serveThumbnail(
     headers: {
       "Content-Type": THUMBNAIL_CONTENT_TYPE,
       "Content-Length": String(file.size),
-      "Cache-Control": `${scope}, max-age=31536000, immutable`,
+      "Cache-Control": thumbnailCacheControl(pinned, policy),
     },
   });
 }
 
-interface ServeOptions {
-  range: { offset: number; length: number } | null;
+interface ReadConditions {
+  range: RangeRequest | null;
   rangeHeader: string | undefined;
   clientAcceptsGzip: boolean;
   ifNoneMatch: string | undefined;
+}
+
+function conditionsOf(request: Request): ReadConditions {
+  const rangeHeader = request.headers.get("Range") ?? undefined;
+  return {
+    range: parseRange(rangeHeader),
+    rangeHeader,
+    clientAcceptsGzip: (request.headers.get("Accept-Encoding") ?? "").includes("gzip"),
+    ifNoneMatch: request.headers.get("If-None-Match") ?? undefined,
+  };
+}
+
+interface ServeOptions extends ReadConditions {
   cacheControl: string;
   storage: FileStorage;
   siteHost: boolean;
+  quotedEtag?: string;
+  storedEncoding: "label" | "omit";
 }
 
-async function serveFile(located: Located, opts: ServeOptions): Promise<Response> {
-  const { file, key, contentType, contentEncoding, displayName, originalSize } = located;
+const SERVICE_GRANT: ServiceGrant = { proof: "service" };
+
+export interface DeliveryTarget {
+  object: OpenObject;
+  quotedEtag: string;
+}
+
+export async function deliverAsset(storage: FileStorage, request: Request, { object, quotedEtag }: DeliveryTarget): Promise<Response | null> {
+  const layout = exactLayoutOf(object.resolved);
+  const located = await locate(storage, layout, layout.filename);
+  if (!located) return null;
+  const policy = deliveryPolicy(SERVICE_GRANT, toUnixSeconds(Date.now()));
+  const res = await sendLocated(located, {
+    ...conditionsOf(request),
+    // GCS answers a gzip object whole whatever the Range (decompressive transcoding), and its clients expect that.
+    ...(located.contentEncoding === "gzip" && { range: null, rangeHeader: undefined }),
+    cacheControl: cacheControlFor({ pinned: false, contentType: sentMediaType(located.mediaType) }, policy),
+    storage,
+    siteHost: false,
+    quotedEtag,
+    storedEncoding: "label",
+  });
+  if (res.status === 404) return null;
+  res.headers.set("X-Content-Type-Options", "nosniff");
+  return res;
+}
+
+async function sendLocated(located: Located, opts: ServeOptions): Promise<Response> {
+  const { file, key, mediaType, contentEncoding, displayName, originalSize } = located;
   const { range, rangeHeader, clientAcceptsGzip, storage } = opts;
   const isGzipStored = contentEncoding === "gzip";
   // Pass the stored gzip bytes through untouched when the client can take
   // them and asked for the whole file; every other path decodes.
   const passthrough = isGzipStored && clientAcceptsGzip && !rangeHeader;
 
-  const etag = representationEtag(file.etag, { transformed: isGzipStored && !passthrough });
+  const etag = opts.quotedEtag ?? representationEtag(file.etag, { transformed: isGzipStored && !passthrough });
 
   const common: Record<string, string> = {
-    "Content-Type": contentType,
     "Cache-Control": opts.cacheControl,
-    ...dispositionHeaders(contentType, displayName, opts.siteHost),
+    ...contentHeaders(mediaType, displayName, opts.siteHost),
   };
   if (etag) common["ETag"] = etag;
   // The body differs by Accept-Encoding whenever gzip is on disk.
@@ -688,14 +794,26 @@ async function serveFile(located: Located, opts: ServeOptions): Promise<Response
     return new Response(null, { status: 304, headers: common });
   }
 
+  const unsatisfiable = async (size: number) => {
+    await file.body.cancel().catch(() => {});
+    return new Response(null, { status: 416, headers: { ...common, "Content-Range": `bytes */${size}` } });
+  };
+
   // --- Non-gzip file ---
   if (!isGzipStored) {
     const headers: Record<string, string> = { ...common, "Accept-Ranges": "bytes" };
-    if (range) {
+    const labelled = opts.storedEncoding === "label" && contentEncoding !== undefined && contentEncoding !== "identity";
+    if (labelled) headers["Content-Encoding"] = contentEncoding;
+    // The body is already in that encoding; see the passthrough below.
+    const asStored = (body: ReadableStream<Uint8Array> | null, status: number) =>
+      new Response(body, { status, headers, ...(labelled && { encodeBody: "manual" }) } as ResponseInit);
+    const part = resolveRange(range, file.size);
+    if (part.kind === "unsatisfiable") return unsatisfiable(file.size);
+    if (part.kind === "part") {
       // The first read fetched the whole object to learn its metadata; the
       // range itself is a second, bounded read.
       await file.body.cancel().catch(() => {});
-      const rangedFile = await storage.get(key, range);
+      const rangedFile = await storage.get(key, { offset: part.offset, length: part.length });
       if (!rangedFile) {
         return new Response(JSON.stringify({ error: "File not found" }), {
           status: 404,
@@ -706,13 +824,13 @@ async function serveFile(located: Located, opts: ServeOptions): Promise<Response
         const { offset, length, totalSize } = rangedFile.range;
         headers["Content-Range"] = `bytes ${offset}-${offset + length - 1}/${totalSize}`;
         headers["Content-Length"] = String(length);
-        return new Response(rangedFile.body, { status: 206, headers });
+        return asStored(rangedFile.body, 206);
       }
-      return new Response(rangedFile.body, { status: 200, headers });
+      return asStored(rangedFile.body, 200);
     }
 
     headers["Content-Length"] = String(file.size);
-    return new Response(file.body, { status: 200, headers });
+    return asStored(file.body, 200);
   }
 
   // --- Gzip-stored + client accepts gzip + no range → pass through ---
@@ -735,22 +853,18 @@ async function serveFile(located: Located, opts: ServeOptions): Promise<Response
   }
 
   // --- Gzip-stored: decompress ---
-  const decompressed = decompressStream(file.body);
   const headers: Record<string, string> = { ...common, "Accept-Ranges": "bytes" };
+  if (originalSize === "unknown") return new Response(decompressStream(file.body), { status: 200, headers });
+  const part = resolveRange(range, originalSize);
+  if (part.kind === "unsatisfiable") return unsatisfiable(originalSize);
+  const decompressed = decompressStream(file.body);
 
-  if (!range) {
-    if (originalSize) headers["Content-Length"] = String(originalSize);
+  if (part.kind === "whole") {
+    headers["Content-Length"] = String(originalSize);
     return new Response(decompressed, { status: 200, headers });
   }
 
-  // Range on gzip: decompress, skip to offset, stream the range
-  const sliced = sliceStream(decompressed, range.offset, range.length, originalSize);
-  if (originalSize) {
-    const end = Math.min(range.offset + range.length, originalSize) - 1;
-    const length = end - range.offset + 1;
-    headers["Content-Range"] = `bytes ${range.offset}-${end}/${originalSize}`;
-    headers["Content-Length"] = String(length);
-  }
-
-  return new Response(sliced, { status: 206, headers });
+  headers["Content-Range"] = `bytes ${part.offset}-${part.offset + part.length - 1}/${originalSize}`;
+  headers["Content-Length"] = String(part.length);
+  return new Response(sliceStream(decompressed, part.offset, part.length, originalSize), { status: 206, headers });
 }

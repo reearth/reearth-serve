@@ -55,7 +55,7 @@ When calling with `Authorization: Bearer <jwt>`, add
 and the caller needs `create_asset` on that project (see [Authorization](#authorization)). Anonymous
 (demo-mode) uploads omit both headers and are tracked by `X-Session-Id`.
 
-The production endpoint is `https://serve.reearth.land`. Point the CLI at it via `REEARTH_SERVE_ENDPOINT=https://serve.reearth.land` (or `--endpoint` per command).
+Point the CLI at a deployment with `REEARTH_SERVE_ENDPOINT=https://api.example.com` (or `--endpoint` per command). Values for the Re:Earth deployment are in [docs/examples/reearth](./docs/examples/reearth/README.md).
 
 ## Architecture
 
@@ -103,7 +103,7 @@ The production endpoint is `https://serve.reearth.land`. Point the CLI at it via
 | KV | Key-Value | Sessions, Upload Sessions | TTL auto-expiration for ephemeral data |
 | R2 | Object Storage | File content | Zero egress cost, Range request support |
 
-See [ADR-003](./docs/adr/003-kv-to-d1-migration.md) for the D1 migration rationale, [ADR-005](./docs/adr/005-asset-versioning.md) for asset versioning, [ADR-006](./docs/adr/006-derived-asset-and-asset-edge.md) for derived assets and dependency graphs, and [ADR-007](./docs/adr/007-webhooks-and-event-log.md) for webhooks and event logging.
+See [ADR-003](./docs/adr/003-kv-to-d1-migration.md) for the D1 migration rationale, [ADR-005](./docs/adr/005-asset-versioning.md) for asset versioning, [ADR-006](./docs/adr/006-derived-asset-and-asset-edge.md) for derived assets and dependency graphs, [ADR-007](./docs/adr/007-webhooks-and-event-log.md) for webhooks and event logging, and [ADR-020](./docs/adr/020-atlas-migrations.md) for how migrations are checked.
 
 ### Running on Node (API only)
 
@@ -122,7 +122,7 @@ SSR on Node is out of scope, and any other path returns 404 saying so.
 |----------|---------|-------------|
 | `PORT` | `8788` | Listen port |
 | `BASE_URL` | `http://localhost:$PORT` | Public base URL used in generated file links |
-| `SQLITE_PATH` | `:memory:` | SQLite database file; in-memory by default |
+| `SQLITE_PATH` | `:memory:` | SQLite database file; in-memory by default. A file survives restarts: each boot applies only pending migrations and refuses to start if an applied one was edited (ADR-020). A file created before the ledger is refused; recreate it |
 | `INTERNAL_API_SECRET` | (unset) | Shared secret for `/api/internal/*` and `POST /internal/cron`; unset ⇒ both refuse every request |
 | `SIGNING_SECRET` | (unset) | HMAC key for the password cookie of protected sites (ADR-013 B7); unset ⇒ protected assets answer 503 and protecting one is refused |
 | `CREDENTIALED_ORIGINS` | (unset) | Comma-separated exact origins, besides Serve's own, whose pages may read a protected file with the visitor's cookie; an entry with a path, a wildcard or `null` fails at startup |
@@ -136,6 +136,9 @@ SSR on Node is out of scope, and any other path returns 404 saying so.
 | `SITE_DOMAIN_IS_PUBLIC_SUFFIX` | (unset) | `"true"` skips that check, for a domain on the Public Suffix List (and for `localhost`); logged at startup |
 | `SITE_DNS_RESOLVER_URL` | `https://cloudflare-dns.com/dns-query` | DNS-over-HTTPS endpoint the custom-domain TXT check is asked of |
 | `SITE_FALLBACK_ORIGIN` | (unset) | What a customer CNAMEs their domain at; unset ⇒ the host of `BASE_URL` |
+| `COMPAT_GCS_HOST` | (unset) | Host the GCS-compatible API answers on (ADR-019), e.g. `storage.example.com`; a bare `host[:port]`, and a scheme or path refuses to start; key files name `<scheme of BASE_URL>://<host>/token` as their token endpoint. Unset ⇒ the API is off and issuing a credential answers 503 |
+| `COMPAT_SIGNED_PATH_PREFIX` | (unset) | Path an application puts in front of a V4 signed URL's path after signing, such as `/uploads`. A signed request is checked against its path as received, then with the prefix removed (ADR-019 §4). Must start with `/`; anything else fails at startup |
+| `COMPAT_OBJECTS_HOST` | (unset) | Read-only public objects host of ADR-019 §6, e.g. `objects.example.com` (with `{bucket}.objects.example.com`); a bare `host[:port]` like `COMPAT_GCS_HOST`. Reserved: every request there answers 501 until it is built |
 | `CERBOS_ENDPOINT` | (unset) | Cerbos PDP base URL (http or https); unset ⇒ the built-in policy table decides (see [Authorization](#authorization)). Any other value fails at startup |
 | `OBJECT_STORE_*` | (unset) | Reserved for the future S3 adapter; until then storage is in-process |
 | `CONTAINER_LAUNCHER` | `none` | Only `none` is implemented; any other value fails at startup |
@@ -151,9 +154,8 @@ curl -X POST -H "Authorization: Bearer $INTERNAL_API_SECRET" \
 
 Not available on this runtime: presigned uploads (no S3 adapter), archive
 extraction (no container launcher), and thumbnail generation (the jSquash wasm
-codecs need a bundler). File storage is in-process, so everything is lost when
-the process exits unless `SQLITE_PATH` is set — and even then, the file bytes are
-not persisted.
+codecs need a bundler). File storage is in-process, so file bytes are lost when
+the process exits. Metadata is lost too unless `SQLITE_PATH` names a file.
 
 ## API
 
@@ -177,6 +179,7 @@ not persisted.
 | `POST` | `/api/v1/assets/uploads` | Create presigned upload session |
 | `POST` | `/api/v1/assets/uploads/:id/complete` | Complete upload session |
 | `POST` | `/api/v1/assets/:id/extract` | Start archive extraction |
+| `POST` | `/api/v1/assets/:id/signed-urls` | Mint a delivery token for a restricted asset (`{ prefix?, versionId?, expiresIn? }`) |
 | `GET` | `/api/v1/assets/:id/hosts` | List the asset's site hosts (named subdomains and custom domains) |
 | `GET` | `/api/v1/assets/:id/hosts/:hostname` | Get one host, with the DNS still to publish while a custom domain is unverified |
 | `POST` | `/api/v1/assets/:id/hosts` | Claim a name or register a custom domain (`{ hostname, kind? }`) |
@@ -192,6 +195,12 @@ not persisted.
 | `GET` | `/api/v1/projects/:id` | Get project |
 | `DELETE` | `/api/v1/projects/:id` | Delete project |
 | `GET` | `/api/v1/projects/:id/hosts` | List every site host in the project |
+| `GET` | `/api/v1/projects/:id/compat/buckets` | List the project's storage compatibility buckets (ADR-019) |
+| `POST` | `/api/v1/projects/:id/compat/buckets` | Create a bucket (`{ name, mount? }`); names are unique across the server, and `storage`, `upload`, `download` and `batch` are refused (400) because the GCS API's paths start with them |
+| `DELETE` | `/api/v1/projects/:id/compat/buckets/:bucket` | Delete an empty bucket and revoke its credentials (409 while it maps a key) |
+| `GET` | `/api/v1/projects/:id/compat/credentials` | List credentials, revoked ones included; never the private key |
+| `POST` | `/api/v1/projects/:id/compat/credentials` | Issue a key file for one bucket (`{ bucket, role, label? }`, role `viewer` or `editor`); shown once |
+| `DELETE` | `/api/v1/projects/:id/compat/credentials/:credentialId` | Revoke a credential |
 | `POST` | `/api/v1/workspaces` | Create workspace |
 | `GET` | `/api/v1/workspaces/:id` | Get workspace |
 | `DELETE` | `/api/v1/workspaces/:id` | Delete workspace |
@@ -212,6 +221,28 @@ The OpenAPI document also covers file delivery (`/files/{id}/{path}`, marked `se
 | `GET` | `/api/internal/assets/:id/exists` | Container → Worker asset existence check |
 
 These endpoints require `Authorization: Bearer $INTERNAL_API_SECRET` — set it via `wrangler secret put INTERNAL_API_SECRET` in production. Without the secret configured the Worker rejects every internal-API request and the extraction container will not be launched.
+
+### GCS compatibility API (ADR-019)
+
+With `COMPAT_GCS_HOST` set, Serve answers part of the Google Cloud Storage JSON and XML APIs on that host, over the assets of the project a bucket belongs to. An application points the Go client at it with `option.WithEndpoint("https://<host>/storage/v1/")` and a key file a project admin issues through `POST /api/v1/projects/{id}/compat/credentials`. The host is recognised before site hosts, and no other route answers on it.
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/token` | OAuth jwt-bearer grant: an RS256 assertion signed with the key file, `aud` the key file's `token_uri`, at most one hour long. Answers an access token valid for one hour |
+| `POST` | `/upload/storage/v1/b/{bucket}/o?uploadType=multipart` | Write an object from a `multipart/related` body (JSON metadata, then the bytes), buffered up to 32 MiB (413 above). A new key becomes a new asset; an existing key gets a new version of its asset, which becomes the live version even if the REST API pinned an older one. A declared `crc32c` or `md5Hash` that does not match the bytes answers 400 |
+| `POST` | `/upload/storage/v1/b/{bucket}/o?uploadType=media&name={key}` | Write an object from the raw body. `Content-Length` is required (411 without it), and a body longer or shorter than it answers 400 with nothing stored |
+| `POST` | `/upload/storage/v1/b/{bucket}/o?uploadType=resumable&name={key}` | Begin a resumable upload, the path the Go client takes for objects of 16 MiB and more. The body is the object's JSON metadata. Answers 200 with a `Location` that carries `upload_id`; the session lasts 7 days |
+| `POST` or `PUT` | the `Location` URL | Send one chunk with `Content-Range: bytes a-b/*`, or the last one with `bytes a-b/total` (`bytes */total` with no body when the size is a multiple of the chunk size). Each chunk is staged under its own key in `compat-staging/{upload_id}/` and the hashes advance with it. A chunk that does not start where the upload ends answers 400; a chunk already received is acknowledged again. The first total a chunk declares is kept, and a chunk that declares another answers 400. An incomplete upload answers 308 with `Range: bytes=0-N`, or 200 with `X-Http-Status-Code-Override: 308` when the request sends `X-GUploader-No-308: yes`. The last chunk checks `X-Goog-Hash` (400 with nothing stored on a mismatch), then writes the object the same way as `multipart` and answers its metadata. A precondition that fails at that write ends the session: it and every later request on it answer 412, and the staged chunks are dropped. `Content-Range: bytes */*` with no body asks for the status. Only the credential that began the session may continue it (403) |
+| `DELETE` | the `Location` URL | Cancel the upload: answers 499, drops the staged chunks, and the session then answers 404 |
+| `GET` | `/storage/v1/b/{bucket}/o/{key}` | Object metadata. `generation` comes from the bucket's high mark, so it is unique in the bucket, deleted keys included, and a newer live version always has a higher one. A version uploaded through the REST API gets the next generation when the layer first reads it, and a REST pin to an older version answers that version's generation; `md5Hash` and `crc32c` appear only when Serve hashed the stored bytes on write. A missing key answers 404, which the client reads as `ErrObjectNotExist` |
+| `GET`, `HEAD` | `/{bucket}/{key}`, `/storage/v1/b/{bucket}/o/{key}?alt=media`, `/download/storage/v1/b/{bucket}/o/{key}` | Read an object through `/files` delivery: `ETag` and `If-None-Match` (304), one `Range` (206, or 416 past the end), and a gzip-stored object sent whole, as stored to a client that accepts gzip and decompressed otherwise, whatever the `Range`, as GCS does. Another stored encoding is sent as stored with its `Content-Encoding`. The `ETag` is the one `PUT` answers. A credential with `read_asset` reads password and restricted assets too. Answers `x-goog-generation`, `x-goog-metageneration`, `x-goog-stored-content-length` and `x-goog-stored-content-encoding`, and `x-goog-hash` only on a 200 sent in the stored encoding. `Cache-Control` is `private`. A `generation` other than the live one, or a missing key, answers 404 |
+| `GET` | `/storage/v1/b/{bucket}/o` | List objects with `prefix`, `delimiter=/`, `startOffset`, `endOffset`, `maxResults` (decimal digits only) and `pageToken`. A page holds at most 200 items. `matchGlob`, `versions=true` and any other delimiter answer 501 |
+| `DELETE` | `/storage/v1/b/{bucket}/o/{key}` | Delete the asset the key names. Answers 204 for a key that names nothing, once the credential may delete in the bucket |
+| `PUT` | `/{bucket}/{key}` | XML API write from the raw body, with a bearer or a V4 signed URL. `Content-Length` is required (411 without it). `Content-Type` and `Content-Encoding` become the object's, and each `x-goog-meta-{name}` header its metadata entry `{name}`. A body whose MD5 differs from `Content-MD5` answers 400 `BadDigest` and writes nothing. A body outside `x-goog-content-length-range: {min},{max}` answers 400 `EntityTooSmall` or `EntityTooLarge`. `x-goog-if-generation-match` is a precondition (412), and the other `x-goog-if-*` preconditions answer 501. Answers 200 with `ETag`, `x-goog-generation` and `x-goog-hash` |
+
+Every call except `/token` takes `Authorization: Bearer` with that access token or with a self-signed RS256 JWT whose `kid` is the credential id. The credential is read on every request, so revoking it stops its tokens at once. A bucket that does not exist or lies outside the credential's grant answers 404, a call above the credential's role 403, and every operation not built yet 501 in the GCS error shape. Two writers on one new key cannot both create an asset, and an overwrite or delete of a key holds that key until it finishes. The second writer, or a delete that meets a write in progress, gets a retryable 503. One request at a time writes a resumable upload's object; a retry that meets that write answers 503, and takes it over only once it has stopped for 10 minutes. A retry after a crash finishes the one write, or answers what it wrote, and never writes the object again after a delete. The scheduled cleanup drops expired upload sessions with their staged chunks, and claims and leases left by a writer that stopped. The access token is signed with `SIGNING_SECRET`; without it `/token` answers 503.
+
+A V4 signed URL (`X-Goog-Algorithm=GOOG4-RSA-SHA256`) authorizes one request in place of the bearer, as the Go client's `bucket.SignedURL` writes it. Serve checks the signature with the signing credential's stored public key, so it covers the method, the path, every query parameter and each signed header, and a URL signed for a `PUT` of one key does nothing else (403 `SignatureDoesNotMatch`). The client signs the endpoint's hostname without its port, so Serve verifies against the `COMPAT_GCS_HOST` hostname, never the `Host` it received. A URL past `X-Goog-Date` plus `X-Goog-Expires` (at most 7 days) answers 400 `ExpiredToken`, and a revoked credential's URL 403. A URL with an impossible `X-Goog-Date` or more than 64 query parameters answers 400. The `PUT` applies the signed headers as it applies a bearer request's headers, so a URL signed for a `Content-MD5`, a length range or `x-goog-if-generation-match: 0` takes only that body or that first write. A URL that signs any other `x-goog-*` header answers 501 `NotImplemented`. When an application rewrites a signed URL onto another base path before handing it to a browser, set `COMPAT_SIGNED_PATH_PREFIX` to that path. Serve checks the signature against the path as received, then against the path with the prefix removed, and writes the object the verified path names. The signature covers the path, so a bucket named like the prefix's first segment keeps working, and no URL reaches the object of the other reading. The rewritten host must still reach `COMPAT_GCS_HOST`. Only path-style URLs work: a virtual-hosted-style URL on `{bucket}.{COMPAT_GCS_HOST}` answers 501 `NotImplemented`. Both runtimes resolve `.` and `..` path segments before Serve reads the path, so a URL for a key with such a segment verifies only when its slashes are sent as `%2F`. A browser `PUT` from an origin listed in `CREDENTIALED_ORIGINS` gets a CORS preflight answer and a readable response; other origins get no CORS headers.
 
 ### File Delivery
 
@@ -282,8 +313,36 @@ reearth-serve asset protect <assetId> --off        # remove it
 - **It is a property of the asset, not of one hostname.** Every URL form is protected at once: `/files/<id>/…`, `<id>.serve…`, the named host, `v<n>--`/`latest--` previews, custom domains, thumbnails, `Range` requests and `HEAD`. Protecting only the pretty hostname would be theatre — the asset ID is printed in every `siteUrl`.
 - **CORS caveat.** A cookie read is answered with credentialed CORS (the echoed `Origin` plus `Access-Control-Allow-Credentials: true`) only when the `Origin` is Serve's own or is listed in `CREDENTIALED_ORIGINS`. Every other read, Basic included, gets `Access-Control-Allow-Origin: *` without credentials. So a page on another origin embeds a protected tileset by sending Basic, or by being listed. Public assets keep `*`. This is the one place protection changes how an asset is consumed, which is why `access` is visible in the API response.
 - **Caching.** Responses keep their usual lifetimes but become `private`, with `Vary: Cookie, Authorization`, so no shared cache stores them.
-- **Limits.** Site (archive) assets in a project only — demo assets are always public, and protecting a plain dataset is [ADR-014](./docs/adr/014-asset-access-control.md)'s job. Ten wrong passwords from one IP in 15 minutes gets `429`. And it does not hide the asset's *existence*: a protected URL answers `401`, not `404`. A shared password is a speed bump for staging, not a control for sensitive data.
+- **Limits.** Site (archive) assets in a project only. Demo assets are always public, and a plain dataset is restricted to members instead (below). Ten wrong passwords from one IP in 15 minutes gets `429`. And it does not hide the asset's *existence*: a protected URL answers `401`, not `404`. A shared password is a speed bump for staging, not a control for sensitive data.
 - **Operator setup.** Set `SIGNING_SECRET` (`wrangler secret put SIGNING_SECRET`, or the env var on Node). Until it is set, protecting an asset is refused with `503` and an already-protected asset answers `503` rather than serving its bytes.
+
+**Member-only assets.** Any project asset, a single file or an archive, can be limited to the members of its project ([ADR-014](./docs/adr/014-asset-access-control.md)):
+
+```bash
+reearth-serve asset protect <assetId> --restricted   # or PATCH {"access":"restricted"}
+reearth-serve file cp <assetId>:data.geojson .       # members download with their login token
+```
+
+- **Proof.** A delivery token (below), or `Authorization: Bearer <OIDC access token>` on the apex `/files/…` path from a member whose role holds `read_asset`. A site host ignores bearers and accepts only a token.
+- **Answers.** No valid proof: `401` JSON with `WWW-Authenticate: Bearer, ServeToken` (`ServeToken` alone on a site host), browser navigations included. A signed-in caller who may not read it: `404`, the same as a missing asset. A token that verifies but does not cover the path or version: `403`, unless a bearer is also sent, which then decides. Two different tokens: `400`. Directory or Cerbos outage: `503` with `Retry-After: 5`. All refusals are `no-store`, and the bytes are never read before the decision.
+- **Caching and CORS.** A member's read is `private` with `Vary: Authorization, X-Serve-Token` and `Access-Control-Allow-Origin: *` without credentials. Misses and redirects are `no-store`. Every `/files` response exposes `WWW-Authenticate` and `Retry-After` to cross-origin scripts.
+- **No secret needed.** Restricting does not need `SIGNING_SECRET`. Bearer reads need an OIDC issuer, and tokens need `DELIVERY_TOKEN_KEYS`; with neither, a restricted asset answers `401` to everyone.
+- **Not a recall.** Restricting does not take back what shared caches already hold from when the asset was public, so restrict before sharing URLs.
+
+**Delivery tokens.** A browser viewer cannot attach a bearer to an `<img>` or a tile request, so a member mints a token that covers a path prefix and hands it to the viewer ([ADR-014 §4](./docs/adr/014-asset-access-control.md)). They are the recommended integration for browser viewers, because CORS stays `*`.
+
+```bash
+reearth-serve asset sign <assetId> tiles/ --expires 24h   # prints the token, its expiry and a URL template
+curl -X POST -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"prefix":"tiles/","expiresIn":86400}' https://api.example.com/api/v1/assets/<assetId>/signed-urls
+# → {"token":"…","expiresAt":1767312000000,"urlTemplate":"https://api.example.com/files/<assetId>/{path}?serve_token=…"}
+```
+
+- **Mint.** `POST /api/v1/assets/:id/signed-urls` with `{ prefix?, versionId?, expiresIn? }`. `id` is an asset ID or a version ID; a version ID, or `versionId` in the body, pins the token and the template to that version. `expiresIn` is 60 to 604 800 seconds, 3 600 by default, and `expiresAt` is Unix milliseconds. `prefix` is a decoded path (one leading `/` is stripped; `.`, `..`, backslashes and NUL are refused). The caller needs `read_asset`. Answers: `501` when `DELIVERY_TOKEN_KEYS` is unset, `400` for a bad body, `404` without access, `400` for a password-protected asset or a `versionId` of another asset. Every response, preflights and auth refusals included, carries `Access-Control-Allow-Origin: *`.
+- **Carry.** The `serve_token` query parameter (no preflight, and Cesium and PMTiles copy it to every child request) or the `X-Serve-Token` header (kept out of URLs and logs). Tokens open restricted assets only; a public or password asset ignores them.
+- **Match.** A prefix covers a path at a segment boundary: `tiles` covers `tiles` and `tiles/a`, `tiles/` covers `tiles/a` but not `tiles`, and neither covers `tiles-old/a`. The path is the request path decoded once, the same string the storage key is built from; `..`, a backslash or a double-encoded `%252F` answer `400`. A thumbnail is matched on its source file's name. Redirects Serve builds inside the asset (a directory's trailing slash, `_redirects`) keep a query token.
+- **Response.** `Access-Control-Allow-Origin: *` without credentials, `Cache-Control: private` with `max-age` no longer than the token's remaining life (`immutable` only at a version-ID URL), and `Referrer-Policy: no-referrer`.
+- **Key rotation, in two deploys.** `DELIVERY_TOKEN_KEYS` holds at most two keys. Add the new key as the inactive one and deploy, so every instance can verify it. Then make it active and deploy. Wait the longest token life (7 days at most) and remove the old key. To revoke a leaked key, remove it at once; every token it signed stops working, and clients mint again.
 
 **Named sites.** An ID-shaped host is correct but not printable, so an archive asset in a project can also be given a name:
 
@@ -309,7 +368,7 @@ steps, and the domain does not resolve until the second one passes:
 reearth-serve asset host add <assetId> map.city.example.jp --custom
 #   prints the two DNS records to publish:
 #     _reearth-serve-verify.map.city.example.jp  TXT    reearth-serve-verify=<token>
-#     map.city.example.jp                        CNAME  serve.reearth.land
+#     map.city.example.jp                        CNAME  api.example.com
 reearth-serve asset host verify <assetId> map.city.example.jp
 reearth-serve asset host show <assetId> map.city.example.jp   # certificate: pending | active
 ```
@@ -362,8 +421,9 @@ One policy table, `POLICY` in `core/auth/permissions.ts`, gives each action on a
 | `project` | `read_job` | ✓ | ✓ | ✓ | ✓ |
 | `project` | `retry_job` |  | ✓ | ✓ | ✓ |
 | `project` | `manage_webhooks` |  |  | ✓ | ✓ |
+| `project` | `manage_compat` |  |  | ✓ | ✓ |
 
-A denied caller gets 404 on asset, job, upload and project routes, so the answer does not confirm that the target exists. Project create, workspace delete and the member routes answer 403 to a member who lacks the role. Nobody can grant, change or remove a role above their own. Deleting a workspace that still has projects answers 409. Delete its projects first. No route uses `manage_webhooks` yet.
+A denied caller gets 404 on asset, job, upload and project routes, so the answer does not confirm that the target exists. Project create, workspace delete, the member routes and the storage compatibility routes that change state answer 403 to a member who lacks the role. Nobody can grant, change or remove a role above their own. Deleting a workspace that still has projects answers 409. Delete its projects first. No route uses `manage_webhooks` yet.
 
 Set `CERBOS_ENDPOINT` to send each decision to your own Cerbos PDP. Serve sends resource kind `workspace` or `project`, the workspace or project id as the resource id, `attr.workspaceId`, and the caller's workspace role as its one principal role. Serve refuses a role below the table's minimum without asking Cerbos, so a policy can deny more than the table but never allow more. A policy that denies one project does not hide that project's rows from the workspace-scoped or unscoped lists. [`docs/examples/cerbos/`](./docs/examples/cerbos/) holds policies that mirror the table, and `npm run check` fails if they drift from it. To run them:
 
@@ -375,7 +435,7 @@ CERBOS_ENDPOINT=http://localhost:3592 npm run start:node
 
 Serve fails closed when Cerbos cannot decide. A timeout, a refused connection or a non-2xx answer returns `503 {"error":"Authorization service unavailable"}` with `Retry-After: 5`, never an allow.
 
-Workspaces and memberships live in Serve's own D1 or SQLite directory, and Serve binds them to the caller once per request, after token verification. Health, the OpenAPI routes, `/files` and `/api/internal/*` skip that step, so a token there costs no directory lookup.
+Workspaces and memberships live in Serve's own D1 or SQLite directory, and Serve binds them to the caller once per request, after token verification. Health, the OpenAPI routes, `/files` and `/api/internal/*` skip that step, so a token there costs no directory lookup. The one exception is a read of a restricted asset with a bearer: the file handler verifies the token, binds the caller and checks `read_asset` itself, and a caller the directory does not know gets `404` there, not `401`.
 
 **Upgrade note.** Earlier releases sent Cerbos the kinds `asset`, `job`, `project` and `workspace`, with actions such as `create` and `read`. A policy written for those names denies every check after this release. Replace it with the policies in `docs/examples/cerbos/`.
 
@@ -400,6 +460,8 @@ npm run cli -- asset update <id> --description "My dataset" --user-meta '{"tag":
 npm run cli -- asset update <id> --spa on       # SPA fallback: unknown routes get index.html
 npm run cli -- asset delete <id>
 npm run cli -- asset protect <id> --password    # prompts twice; protects a site
+npm run cli -- asset protect <id> --restricted  # project members only (bearer or delivery token)
+npm run cli -- asset sign <id> [prefix] --expires 24h [--version-id <vid>]  # mint a delivery token
 npm run cli -- asset protect <id> --off         # public again
 
 # Versioning
@@ -424,6 +486,7 @@ npm run cli -- file thumb <id> --size xs        # download xs thumbnail (default
 npm run cli -- file thumb <id> --size md --url  # print URL without downloading
 npm run cli -- file cp -r <id>:. ./out --password   # protected asset: prompts, then sends Basic
 REEARTH_SERVE_SITE_PASSWORD=… npm run cli -- file sync <id> ./local   # same, non-interactive
+# Without a password, `file cp` and `file sync` send your login token, which opens a restricted asset
 
 # Job management
 npm run cli -- job list

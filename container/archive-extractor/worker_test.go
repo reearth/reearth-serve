@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http/httptest"
+	"path"
 	"strings"
 	"testing"
 )
@@ -686,5 +688,122 @@ func TestExtractionWorker_ZipTransmuxStoredFallback(t *testing.T) {
 	_ = gr.Close()
 	if string(decompressed) != content {
 		t.Error("decompressed content mismatch")
+	}
+}
+
+func TestExtractionWorker_EntriesOutsideFilesRootAreSkipped(t *testing.T) {
+	files := map[string]string{
+		"ok.txt":                       "ok",
+		"../../OTHER/files/index.html": "other",
+		"/../escape.txt":               "escape",
+		"//abs.txt":                    "abs",
+	}
+	tests := []struct {
+		format    string
+		versionID string
+		build     func(map[string]string) []byte
+	}{
+		{"zip", "", buildZipArchive},
+		{"tar", "", buildTarArchive},
+		{"tar.gz", "", buildTarGzArchive},
+		{"zip", "V", buildZipArchive},
+	}
+	for _, tt := range tests {
+		t.Run(tt.format+"/version="+tt.versionID, func(t *testing.T) {
+			srv := &statusServer{}
+			ts := httptest.NewServer(srv)
+			defer ts.Close()
+
+			ctx := context.Background()
+			storage := NewMemoryStorage()
+			cfg := ExtractionConfig{
+				AssetID:         "A",
+				VersionID:       tt.versionID,
+				ArchiveFilename: "upload." + tt.format,
+				ArchiveFormat:   tt.format,
+				MaxConcurrency:  4,
+				CheckpointEvery: 100,
+				WorkerAPIURL:    ts.URL,
+			}
+			root := cfg.keyRoot()
+			cfg.ArchiveKey = root + "/" + cfg.ArchiveFilename
+			data := tt.build(files)
+			if err := storage.PutObject(ctx, cfg.ArchiveKey, bytes.NewReader(data), int64(len(data)), "application/octet-stream", nil); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := NewExtractionWorker(storage, cfg).Run(ctx); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+
+			for _, key := range storage.Keys() {
+				if key == cfg.ArchiveKey || strings.HasPrefix(key, root+"/_archive/") {
+					continue
+				}
+				if key != path.Clean(key) || !strings.HasPrefix(key, root+"/files/") {
+					t.Errorf("stored key %q is outside %s/files/", key, root)
+				}
+			}
+			if got, _ := storage.GetData(root + "/files/ok.txt"); string(got) != "ok" {
+				t.Errorf("ok.txt content = %q, want %q", got, "ok")
+			}
+			manifest := readManifest(t, storage, strings.TrimPrefix(root, "assets/"))
+			if len(manifest) != 1 || manifest[0].Path != "ok.txt" {
+				t.Errorf("manifest = %+v, want only ok.txt", manifest)
+			}
+
+			srv.mu.Lock()
+			last := srv.bodies[len(srv.bodies)-1]
+			srv.mu.Unlock()
+			if msg, _ := last["error"].(string); last["status"] != "completed" || !strings.HasPrefix(msg, "3 of 4 entries failed") {
+				t.Errorf("final status = %v, want completed with 3 of 4 entries failed", last)
+			}
+		})
+	}
+}
+
+func TestPhaseB_SkippedEntryAdvancesResumeIndex(t *testing.T) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, name := range []string{"../bad", "a", "b", "c"} {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(w, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	ts := httptest.NewServer(&statusServer{})
+	defer ts.Close()
+	ctx := context.Background()
+	storage := NewMemoryStorage()
+	cfg := ExtractionConfig{
+		AssetID:         "A",
+		ArchiveFilename: "upload.zip",
+		ArchiveFormat:   "zip",
+		MaxConcurrency:  1,
+		CheckpointEvery: 100,
+		WorkerAPIURL:    ts.URL,
+	}
+	cfg.ArchiveKey = cfg.keyRoot() + "/" + cfg.ArchiveFilename
+	if err := storage.PutObject(ctx, cfg.ArchiveKey, bytes.NewReader(buf.Bytes()), int64(buf.Len()), "application/zip", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	w := NewExtractionWorker(storage, cfg)
+	cp := &JobCheckpoint{Phase: "entries_listing", LastProcessedIndex: -1}
+	if err := w.phaseA(ctx, cp); err != nil {
+		t.Fatalf("phaseA: %v", err)
+	}
+	if err := w.phaseB(ctx, cp); err != nil {
+		t.Fatalf("phaseB: %v", err)
+	}
+	if cp.LastProcessedIndex != 3 {
+		t.Errorf("LastProcessedIndex = %d, want 3", cp.LastProcessedIndex)
 	}
 }

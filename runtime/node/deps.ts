@@ -6,9 +6,10 @@ import {
   SqlCleanupPendingStore, SqlJobStore, SqlMetadataStore,
   SqlProjectStore, SqlStorageUsageStore, SqlVersionStore,
 } from "../../adapters/sql/stores";
-import { buildTenancy } from "../../adapters/tenancy";
+import { buildTenancy, serviceAuthorizer } from "../../adapters/tenancy";
 import { SqlAtomicWrites } from "../../adapters/sql/writes";
 import { SqlSiteHostStore } from "../../adapters/sql/site-hosts";
+import { SqlCompatStore } from "../../adapters/sql/compat";
 import { DohDnsResolver } from "../../adapters/doh/dns";
 import { NoopProvisioner } from "../../core/site/provisioner";
 import { apexHost } from "../../core/site/middleware";
@@ -17,8 +18,8 @@ import { SqlKeyValue } from "../../adapters/sql/kv";
 import { MemoryFileStorage } from "../../adapters/memory/storage";
 import {
   createSqliteClient,
-  DOMAIN_MIGRATIONS_DIR,
-  SQL_ADAPTER_MIGRATIONS_DIR,
+  DOMAIN_MIGRATIONS,
+  NODE_MIGRATIONS,
 } from "../../adapters/memory/sqlite-node";
 import { WebCryptoDeliveryTokenCodec } from "../../adapters/webcrypto/delivery-token";
 import { UnavailableContainerLauncher } from "./container";
@@ -55,10 +56,7 @@ export function buildNodeRuntime(env: Env = process.env): NodeRuntime {
   const config = loadConfig(env);
 
   // The domain schema plus the queue/kv tables that only exist off Cloudflare.
-  const sql = createSqliteClient(config.sqlitePath, [
-    DOMAIN_MIGRATIONS_DIR,
-    SQL_ADAPTER_MIGRATIONS_DIR,
-  ]);
+  const sql = createSqliteClient(config.sqlitePath, [DOMAIN_MIGRATIONS, NODE_MIGRATIONS]);
 
   if (config.objectStore) {
     console.warn(
@@ -107,6 +105,11 @@ export function buildNodeRuntime(env: Env = process.env): NodeRuntime {
     internalApiSecret: config.internalApiSecret,
     signingSecret: config.signingSecret,
     credentialedOrigins: config.credentialedOrigins,
+    compat: new SqlCompatStore(sql),
+    compatApiHost: config.compatApiHost,
+    compatObjectsHost: config.compatObjectsHost,
+    compatSignedPathPrefix: config.compatSignedPathPrefix,
+    serviceAuthorizer: serviceAuthorizer(config.tenancy),
     auth: {
       issuer: config.oidcIssuerUrl,
       audience: config.oidcAudience,

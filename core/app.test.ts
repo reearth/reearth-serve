@@ -108,6 +108,8 @@ function fakeDeps(overrides: Partial<Deps> = {}): Deps {
     cache: strictFake("cache"),
     signingSecret: undefined,
     credentialedOrigins: [],
+    compat: strictFake("compat"),
+    compatApiHost: undefined,
     sessions: new MemorySessionStore(),
     sessionTtlSeconds: 60,
     internalApiSecret: undefined,
@@ -117,6 +119,9 @@ function fakeDeps(overrides: Partial<Deps> = {}): Deps {
     extractionStuckThresholdMs: 1000,
     limits: { subrequestBudget: 700 },
     deliveryTokens: null,
+    compatObjectsHost: undefined,
+    compatSignedPathPrefix: null,
+    serviceAuthorizer: strictFake("serviceAuthorizer"),
     ...overrides,
   };
 }

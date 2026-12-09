@@ -13,11 +13,13 @@ import { createApp } from "../../core/app";
 import type { Deps } from "../../core/types";
 import type { AssetMetadata, AssetVersion } from "../../core/asset/model";
 import type { SiteHosting } from "../../shared/api";
-import type { AssetProtection, ListResult, MetadataStore, VersionStore } from "../../core/asset/repository";
+import { HoldLost, type AccessChange, type AssetProtection, type ListResult, type MetadataStore, type VersionStore } from "../../core/asset/repository";
 import { hashPassword } from "../../core/access/password";
 import type { Session, SessionStore } from "../../core/session/repository";
 import { CERTIFICATE_RELEASED, type SiteHost, type SiteHostPatch, type SiteHostStore } from "../../core/site/repository";
 import { MemoryFileStorage } from "./storage";
+import { MemoryCompatStore } from "./compat";
+import type { CompatPublish } from "../../core/compat/repository";
 import { MemoryKeyValue } from "./memory-kv";
 import { MemoryDnsResolver } from "./dns";
 import { MemoryCustomHostnames } from "./custom-hostnames";
@@ -65,13 +67,13 @@ export class MemoryMetadataStore implements MetadataStore {
   }
   async setProtection(
     id: string,
-    value: { access: "public" } | { access: "password"; hash: string; salt: string },
+    value: AccessChange,
   ): Promise<void> {
     const asset = this.assets.get(id);
     if (!asset) return;
     this.assets.set(id, { ...asset, access: value.access });
     const version = this.protection.get(id)?.version ?? 0;
-    if (value.access === "public") {
+    if (value.access !== "password") {
       // The counter outlives the hash, as it does in SQL.
       this.protection.set(id, { hash: "", salt: "", version });
       return;
@@ -361,6 +363,7 @@ export async function fixture(overrides?: Partial<Deps>) {
   const storage = new MemoryFileStorage();
   const siteHosts = new MemorySiteHostStore((id) => metadata.assets.has(id));
   const cache = new MemoryKeyValue();
+  const compat = new MemoryCompatStore((assetId) => [...versions.versions.values()].filter((v) => v.assetId === assetId));
   // Custom domains (ADR-013 B5): a resolver with no records — a test publishes
   // the one it wants found — and a provisioner that issues instantly.
   const dns = new MemoryDnsResolver();
@@ -408,18 +411,51 @@ export async function fixture(overrides?: Partial<Deps>) {
   });
   await storage.put(`assets/${SINGLE_FILE_ID}/data.geojson`, stream(bytes(geojson)), "application/geo+json", geojson.length);
 
+  /**
+   * The memory side of `SqlAtomicWrites`' publish batch; see `compatPublish`.
+   * The caller writes its rows before it awaits `reclaim`, so a failing queue
+   * never leaves a committed session without its row, and the publish stands
+   * once its rows apply.
+   */
+  function published(publish: CompatPublish): { generation: number; reclaim: () => Promise<void> } {
+    const generation = compat.publish(publish);
+    if (generation === null) throw new HoldLost();
+    return {
+      generation,
+      reclaim: async () => {
+        for (const prefix of publish.reclaim) {
+          await deps.pendingCleanup.add(prefix).catch((e: unknown) => console.warn(`Failed to queue ${prefix} for cleanup:`, e));
+        }
+      },
+    };
+  }
+
   const deps: Deps = {
     metadata,
     versions,
     storage,
-    // Only delete is exercised through the app; uploads have their own tests.
     writes: {
-      createAsset: () => { throw new Error('fake dependency "writes.createAsset" was called unexpectedly'); },
-      createVersion: () => { throw new Error('fake dependency "writes.createVersion" was called unexpectedly'); },
+      async createAsset({ asset, publish }) {
+        const done = publish ? published(publish) : null;
+        metadata.assets.set(asset.id, asset);
+        await done?.reclaim();
+        return { generation: done?.generation ?? null };
+      },
+      async createVersion({ version, publish }) {
+        const done = publish ? published(publish) : null;
+        const parent = publish && metadata.assets.get(version.assetId);
+        if (parent) metadata.assets.set(parent.id, { ...parent, activeVersionId: undefined });
+        const numbers = [...versions.versions.values()].filter((v) => v.assetId === version.assetId).map((v) => v.version);
+        const saved = { ...version, version: Math.max(0, ...numbers) + 1 };
+        versions.versions.set(saved.id, saved);
+        await done?.reclaim();
+        return { ...saved, generation: done?.generation ?? null };
+      },
       saveJob: () => { throw new Error('fake dependency "writes.saveJob" was called unexpectedly'); },
       async deleteAsset({ asset, releasedAt }) {
         metadata.assets.delete(asset.id);
         for (const [id, v] of versions.versions) if (v.assetId === asset.id) versions.versions.delete(id);
+        compat.dropAsset(asset.id);
         return { releasedSiteHosts: siteHosts.releaseByAsset(asset.id, releasedAt ?? Date.now()) };
       },
     },
@@ -443,6 +479,8 @@ export async function fixture(overrides?: Partial<Deps>) {
     cache,
     signingSecret: SIGNING_SECRET,
     credentialedOrigins: [],
+    compat,
+    compatApiHost: undefined,
     sessions: new MemorySessionStore(),
     sessionTtlSeconds: 60,
     internalApiSecret: undefined,
@@ -451,10 +489,13 @@ export async function fixture(overrides?: Partial<Deps>) {
     extractionStuckThresholdMs: 1000,
     limits: { subrequestBudget: 700 },
     deliveryTokens: null,
+    compatObjectsHost: undefined,
+    compatSignedPathPrefix: null,
+    serviceAuthorizer: new SimpleAuthorizer(),
     ...overrides,
   };
   return {
-    app: createApp(deps), deps, metadata, versions, storage, siteHosts, cache, geojson,
+    app: createApp(deps), deps, metadata, versions, storage, siteHosts, cache, geojson, compat,
     // The overridden instances when a test supplied its own, so a test can
     // always assert against the ones the app actually uses.
     dns: (deps.dns as MemoryDnsResolver),

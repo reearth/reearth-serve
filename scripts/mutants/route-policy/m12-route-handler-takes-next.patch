@@ -1,0 +1,15 @@
+A route whose handler declares a next parameter.
+kills: core/route-policy.test.ts route policy snapshot -- routes changed; rerun with UPDATE_ROUTE_POLICY=1
+
+diff --git a/core/app.ts b/core/app.ts
+index 214b804..36b0542 100644
+--- a/core/app.ts
++++ b/core/app.ts
+@@ -150,6 +150,7 @@ export function createApp(deps: Deps) {
+   app.route("/files", fileRoutes);
+ 
+   // OpenAPI spec + Scalar UI
++  app.get("/api/v1/extra", (c, _next) => c.json({}));
+   app.get("/api/v1/doc", async (c) => c.json(await openApiSpec(app)));
+ 
+   app.get("/api/v1/docs", Scalar({ url: "/api/v1/doc" }));

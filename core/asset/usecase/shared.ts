@@ -1,9 +1,20 @@
+import type { ProjectStore } from "../../project/repository";
+import { HoldLost, type FileStorage, type Publishing } from "../repository";
+
 export function generateId(): string {
   return crypto.randomUUID().replace(/-/g, "").slice(0, 16);
 }
 
 export function storageKey(id: string, filename: string): string {
   return `assets/${id}/${filename}`;
+}
+
+export function assetPrefix(id: string): string {
+  return `assets/${id}/`;
+}
+
+export function versionPrefix(assetId: string, versionId: string): string {
+  return `assets/${assetId}/v/${versionId}/`;
 }
 
 export function versionStorageKey(assetId: string, versionId: string, filename: string): string {
@@ -35,4 +46,32 @@ export function legacyThumbsPrefix(assetId: string): string {
 
 export function legacyThumbKey(assetId: string, filename: string): string {
   return `assets/${assetId}/_thumbs/${filename}`;
+}
+
+export async function usageScopesFor(
+  projects: Pick<ProjectStore, "find">,
+  projectId: string | null | undefined,
+): Promise<string[]> {
+  if (!projectId) return [];
+  const scopes = [`project:${projectId}`];
+  const project = await projects.find(projectId);
+  if (project?.workspaceId) scopes.push(`workspace:${project.workspaceId}`);
+  return scopes;
+}
+
+export type Written = { applied(): Promise<boolean> };
+
+/**
+ * After a create write threw, delete the bytes it was to point at, unless the
+ * write may have applied: one that failed other than by `HoldLost` and whose
+ * row `written` finds, or cannot rule out, keeps its bytes. A leak is cheaper
+ * than a live object without bytes.
+ */
+export async function dropUnwrittenBytes(storage: FileStorage, key: string, error: unknown, written?: Written): Promise<void> {
+  if (written && !(error instanceof HoldLost) && (await written.applied().catch(() => true))) return;
+  try {
+    await storage.delete(key);
+  } catch (e) {
+    console.error(`Failed to clean up ${key} after its metadata write failed:`, e);
+  }
 }
