@@ -73,7 +73,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      ACCOUNTS_SHA: ede96ba38b666b6be1e009ec9d14e1764d9948e7
+      ACCOUNTS_SHA: 01a6c5878b1461a0ec606479ba101d54a963850c
     steps:
       - name: Harden Runner
         uses: step-security/harden-runner@v2.22.3
