@@ -31,9 +31,8 @@ export type TokenError = {
 };
 
 const invalidGrant: TokenError = { error: "invalid_grant", error_description: "Invalid JWT assertion." };
-const invalidScope: TokenError = { error: "invalid_scope", error_description: "The assertion grants no storage scope." };
+const invalidScope: TokenError = { error: "invalid_scope", error_description: "The assertion must carry a storage scope." };
 
-/** What a token's OAuth scopes allow on storage, within its credential's role. */
 export type TokenScope = "read" | "write";
 
 export type BearerGrant = { credential: CompatCredential; scope: TokenScope };
@@ -46,21 +45,11 @@ const STORAGE_SCOPES = new Map<string, TokenScope>([
   ["https://www.googleapis.com/auth/cloud-platform", "write"],
 ]);
 
-/**
- * The widest storage scope in a space-separated `scope` claim, or null when it
- * names none. No claim at all keeps the credential's role, as Google does for
- * an audience-bound self-signed JWT.
- */
 function scopeOf(claim: unknown): TokenScope | null {
-  if (claim === undefined) return "write";
   if (typeof claim !== "string") return null;
   const granted = claim.split(/\s+/).map((name) => STORAGE_SCOPES.get(name));
   if (granted.includes("write")) return "write";
   return granted.includes("read") ? "read" : null;
-}
-
-function isTokenScope(value: unknown): value is TokenScope {
-  return value === "read" || value === "write";
 }
 
 function secretKey(secret: string): Uint8Array {
@@ -161,7 +150,7 @@ async function verifyAccessToken(store: CredentialLookup, token: string, cfg: To
       currentDate: new Date(cfg.now),
     });
     const scope = payload.scope === undefined ? "write" : payload.scope;
-    if (!isTokenScope(scope)) return null;
+    if (scope !== "read" && scope !== "write") return null;
     const credential = await store.findCredential(payload.sub as CredentialId);
     return usable(credential) ? { credential, scope } : null;
   } catch {
@@ -182,7 +171,9 @@ async function verifySelfSigned(store: CredentialLookup, token: string, kid: str
   const audience = payload.aud === undefined ? undefined : [cfg.apiOrigin, `${cfg.apiOrigin}/`, ...SELF_SIGNED_AUDIENCES];
   if (!audience && typeof payload.scope !== "string") return null;
   const verified = await verifiedByCredential(token, credential, cfg.now, audience);
-  const scope = verified && scopeOf(verified.scope);
+  if (!verified) return null;
+  // Google gives an audience-bound self-signed JWT without a scope the key's full access.
+  const scope = verified.scope === undefined ? "write" : scopeOf(verified.scope);
   return scope ? { credential, scope } : null;
 }
 
@@ -193,7 +184,7 @@ export async function verifyBearer(store: CredentialLookup, token: string, cfg: 
   return null;
 }
 
-export function servicePrincipal(credential: CompatCredential, scope: TokenScope = "write"): ServicePrincipal {
+export function servicePrincipal(credential: CompatCredential, scope: TokenScope): ServicePrincipal {
   return {
     kind: "service",
     id: credential.id,
@@ -226,7 +217,7 @@ export function gcsAuth(store: CredentialLookup, cfg: GcsAuthConfig): Middleware
         { apiHost, pathPrefix: cfg.signedPathPrefix, now: Date.now() },
       );
       if (!result.ok) return gcsError(surfaceOf(c.req.path), ...signedUrlError(result.failure));
-      c.set("service", servicePrincipal(result.credential));
+      c.set("service", servicePrincipal(result.credential, "write"));
       c.set("signedObjectPath", result.objectPath);
       return next();
     }
@@ -291,7 +282,7 @@ if (import.meta.vitest) {
   describe("exchangeAssertion", () => {
     test("a valid assertion buys an access token that verifies to the same credential", async () => {
       const k = await issued();
-      const res = await exchangeAssertion(k.store, grant(await assertion(k)), cfg);
+      const res = await exchangeAssertion(k.store, grant(await assertion(k, { scope: FULL_CONTROL })), cfg);
       if (!res.ok) throw new Error(res.value.error);
       expect(res.value).toMatchObject({ token_type: "Bearer", expires_in: 3600 });
       expect(decodeJwt(res.value.access_token)).toEqual({ scope: "write", sub: k.credential.id, aud: API, iat: NOW / 1000, exp: NOW / 1000 + 3600 });
@@ -299,38 +290,39 @@ if (import.meta.vitest) {
     });
 
     describe("with one key", () => {
-    let k: Awaited<ReturnType<typeof issued>>;
-    beforeAll(async () => {
-      k = await issued();
-    }, 60_000);
+      let k: Awaited<ReturnType<typeof issued>>;
+      beforeAll(async () => {
+        k = await issued();
+      }, 60_000);
 
-    test.each<[string, TokenScope]>([
-      [READ_ONLY, "read"],
-      [CLOUD_READ_ONLY, "read"],
-      [READ_WRITE, "write"],
-      [FULL_CONTROL, "write"],
-      ["https://www.googleapis.com/auth/cloud-platform", "write"],
-      [`${READ_ONLY} ${READ_WRITE}`, "write"],
-      [`https://www.googleapis.com/auth/userinfo.email ${READ_ONLY}`, "read"],
-    ])("an assertion scoped %s buys a %s access token", async (scope, want) => {
-      const res = await exchangeAssertion(k.store, grant(await assertion(k, { scope })), cfg);
-      if (!res.ok) throw new Error(res.value.error);
-      expect(await verifyBearer(k.store, res.value.access_token, cfg)).toEqual({ credential: k.credential, scope: want });
-    });
+      test.each<[string, TokenScope]>([
+        [READ_ONLY, "read"],
+        [CLOUD_READ_ONLY, "read"],
+        [READ_WRITE, "write"],
+        [FULL_CONTROL, "write"],
+        ["https://www.googleapis.com/auth/cloud-platform", "write"],
+        [`${READ_ONLY} ${READ_WRITE}`, "write"],
+        [`https://www.googleapis.com/auth/userinfo.email ${READ_ONLY}`, "read"],
+      ])("an assertion scoped %s buys a %s access token", async (scope, want) => {
+        const res = await exchangeAssertion(k.store, grant(await assertion(k, { scope })), cfg);
+        if (!res.ok) throw new Error(res.value.error);
+        expect(await verifyBearer(k.store, res.value.access_token, cfg)).toEqual({ credential: k.credential, scope: want });
+      });
 
-    test.each([
-      "https://www.googleapis.com/auth/userinfo.email",
-      "devstorage.read_only",
-      "constructor",
-    ])("an assertion scoped %s, which names no storage scope, is invalid_scope", async (scope) => {
-      expect(await exchangeAssertion(k.store, grant(await assertion(k, { scope })), cfg))
-        .toEqual({ ok: false, status: 400, value: invalidScope });
-    });
+      test.each([
+        undefined,
+        "https://www.googleapis.com/auth/userinfo.email",
+        "devstorage.read_only",
+        "constructor",
+      ])("an assertion scoped %s, which names no storage scope, is invalid_scope", async (scope) => {
+        expect(await exchangeAssertion(k.store, grant(await assertion(k, { scope })), cfg))
+          .toEqual({ ok: false, status: 400, value: invalidScope });
+      });
     });
 
     test("an iat a little ahead, inside the clock tolerance, is accepted", async () => {
       const k = await issued();
-      const a = await assertion(k, { iat: NOW / 1000 + 60, exp: NOW / 1000 + 60 + 3600 });
+      const a = await assertion(k, { iat: NOW / 1000 + 60, exp: NOW / 1000 + 60 + 3600, scope: FULL_CONTROL });
       expect((await exchangeAssertion(k.store, grant(a), cfg)).ok).toBe(true);
     });
 
@@ -383,7 +375,7 @@ if (import.meta.vitest) {
   });
 
   describe("verifyBearer", () => {
-    async function accessToken(k: Awaited<ReturnType<typeof issued>>, at = cfg, scope?: string) {
+    async function accessToken(k: Awaited<ReturnType<typeof issued>>, at = cfg, scope = FULL_CONTROL) {
       const res = await exchangeAssertion(k.store, grant(await assertion(k, { iat: at.now / 1000, exp: at.now / 1000 + 3600, scope })), at);
       if (!res.ok) throw new Error(res.value.error);
       return res.value.access_token;
@@ -473,10 +465,9 @@ if (import.meta.vitest) {
 
   test("the service principal carries the credential's project, bucket and role, narrowed to viewer by a read scope", async () => {
     const { credential } = await issued();
-    expect(servicePrincipal(credential)).toEqual({
+    expect(servicePrincipal(credential, "write")).toEqual({
       kind: "service", id: credential.id, grant: { projectId: "p1", bucket: "media", role: "editor" }, revokedAt: null,
     });
-    expect(servicePrincipal(credential, "write").grant.role).toBe("editor");
     expect(servicePrincipal(credential, "read").grant.role).toBe("viewer");
   });
 }

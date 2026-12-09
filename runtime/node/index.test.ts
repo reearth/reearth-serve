@@ -90,7 +90,7 @@ describe("the Node runtime's compat host gate (ADR-019 §5)", () => {
       apiOrigin: "http://storage.localhost:8788", now: Date.now(),
     });
     await runtime.deps.compat.insertCredential(credential);
-    const assertion = await new SignJWT({})
+    const assertion = await new SignJWT({ scope: "https://www.googleapis.com/auth/devstorage.full_control" })
       .setProtectedHeader({ alg: "RS256", kid: keyFile.private_key_id })
       .setIssuer(keyFile.client_email).setAudience(keyFile.token_uri).setIssuedAt().setExpirationTime("1h")
       .sign(await importPKCS8(keyFile.private_key, "RS256"));

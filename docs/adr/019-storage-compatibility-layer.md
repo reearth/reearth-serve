@@ -330,12 +330,15 @@ A bearer token is also capped by its OAuth scope, as Google caps it.
 `devstorage.read_only` and `cloud-platform.read-only` narrow the
 credential's role to `viewer` for that token, so a read-only token from
 an `editor` key cannot write or delete. `read_write`,
-`full_control` and `cloud-platform` keep the credential's role. A
-`scope` claim that names none of these is refused: `invalid_scope` at
-`token_uri`, 401 as a self-signed bearer. A self-signed JWT bound to an
-audience and carrying no `scope` claim keeps the credential's role. A
-V4 signed URL carries no scope; its signature fixes the method and
-path.
+`full_control` and `cloud-platform` keep the credential's role. The
+narrowed role applies to every request the token makes, a resumable
+upload session's chunks and cancel included. An assertion at
+`token_uri` must carry a `scope` claim naming one of these, as Google
+requires, or it gets `invalid_scope`. A self-signed bearer whose
+`scope` names none of these gets 401; one bound to an audience and
+carrying no `scope` claim keeps the credential's role, as Google gives
+it. A V4 signed URL carries no scope; its signature fixes the method
+and path.
 
 **S3.** Access key pairs for SigV4, header and query forms. SigV4 is a
 shared-secret scheme, so the secret is stored encrypted, not hashed.
