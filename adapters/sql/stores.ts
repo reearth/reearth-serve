@@ -311,7 +311,7 @@ export class SqlJobStore implements JobStore {
 /**
  * The `INSERT OR REPLACE INTO assets` statement, shared with the batch writer.
  *
- * The four access columns (ADR-013 B7) and `spa` (ADR-013 C1) are carried over
+ * The password columns (ADR-013 B7) and `spa` (ADR-013 C1) are carried over
  * from the existing row
  * by subquery rather than bound from the model. `INSERT OR REPLACE` deletes and
  * re-inserts, so any column the statement does not name would be reset to its
@@ -320,8 +320,9 @@ export class SqlJobStore implements JobStore {
  * SQLite evaluates the `VALUES` expressions before the replace, so the
  * subqueries see the row being replaced.
  *
- * Protection is therefore written by `SqlMetadataStore.setProtection`, and
- * nothing else can move it by accident.
+ * `access` is `COALESCE(existing, ?15)`, so an existing row's mode always
+ * wins. Only a create sets it (`assetCreateArgs` binds ?15), and only
+ * `SqlMetadataStore.setProtection` changes it later.
  */
 export const ASSET_UPSERT_SQL =
   `INSERT OR REPLACE INTO assets
