@@ -10,6 +10,7 @@ import { parseCredentialedOrigins } from "../../core/file/cors";
 import { parseCompatHosts } from "../../core/compat/hosts";
 import { parseSignedPathPrefix } from "../../core/compat/gcs/signed-url";
 import { checkSiteIsolation } from "../../core/site/isolation";
+import { anonymousUploadEnabled } from "../../core/auth/anonymous-upload";
 
 export type ContainerLauncherKind = "none";
 
@@ -102,8 +103,7 @@ export function loadConfig(env: Env): NodeConfig {
     internalApiSecret: env.INTERNAL_API_SECRET || undefined,
     signingSecret: env.SIGNING_SECRET || undefined,
     credentialedOrigins: parseCredentialedOrigins(env.CREDENTIALED_ORIGINS),
-    // Same fail-closed rule as Cloudflare: off unless explicitly "true".
-    anonymousUploadEnabled: env.ANONYMOUS_UPLOAD_ENABLED === "true",
+    anonymousUploadEnabled: anonymousUploadEnabled(env, baseUrl),
     trustProxy: env.TRUST_PROXY === "true",
     assetTtlSeconds: intOr(env.ASSET_TTL_SECONDS, DEFAULT_ASSET_TTL_SECONDS),
     oidcIssuerUrl: env.OIDC_ISSUER_URL || undefined,

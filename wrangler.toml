@@ -26,8 +26,12 @@ BASE_URL = "https://serve.reearth.land"
 # as a wrangler secret so it can be flipped without a redeploy and survives
 # deploys: `wrangler secret put ANONYMOUS_UPLOAD_ENABLED` ("true" enables),
 # `wrangler secret delete ANONYMOUS_UPLOAD_ENABLED` disables (fail-closed
-# default in core/app.ts). Defining it here would clobber the secret on
-# every deploy.
+# default in core/auth/anonymous-upload.ts). Defining it here would clobber
+# the secret on every deploy.
+# Because BASE_URL above is not loopback, "true" alone makes every invocation
+# fail with "Server misconfigured": anonymous upload here also needs the
+# secret ANONYMOUS_UPLOAD_IN_PRODUCTION = "true", a second key so one flag
+# cannot open uploads to the internet. Never put it in [vars] either.
 # DELIVERY_TOKEN_KEYS is a wrangler secret for the same reason:
 # `wrangler secret put DELIVERY_TOKEN_KEYS`.
 # The extractor heartbeats job status every ~2 minutes (statusUpdateInterval
