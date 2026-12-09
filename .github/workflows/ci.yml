@@ -7,6 +7,9 @@ on:
     # Stacked PRs target the branch below them, not main; run CI for those too.
     branches: [main, "stack/**"]
 
+permissions:
+  contents: read
+
 jobs:
   check:
     name: Type Check & Unit Tests
@@ -211,6 +214,7 @@ jobs:
     needs: [check, build, e2e-node, e2e-accounts, container-archive-extractor, container-thumbnail, migrations]
     if: always()
     runs-on: ubuntu-latest
+    permissions: {}
     steps:
       - name: Harden Runner
         uses: step-security/harden-runner@v2.22.3
@@ -233,7 +237,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      deployments: write
     steps:
       - name: Harden Runner
         uses: step-security/harden-runner@v2.22.3
