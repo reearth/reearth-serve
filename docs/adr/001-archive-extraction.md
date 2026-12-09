@@ -97,6 +97,7 @@ The internal API endpoints are reachable from the public internet (asset IDs dou
 
 - Backslash separators are converted to forward slashes
 - Root folder auto-stripping: if all entries share a single root folder matching the archive name (with or without extension), that prefix is removed
+- Entries whose normalized path leaves the extraction root (a leading `..` segment, a path that is still absolute after the leading `/` is trimmed, or an empty name) are skipped and reported as entry errors on the completed job
 
 ```
 data.zip containing data/tileset.json → tileset.json

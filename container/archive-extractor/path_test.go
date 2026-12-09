@@ -1,6 +1,11 @@
 package main
 
-import "testing"
+import (
+	"errors"
+	"path"
+	"strings"
+	"testing"
+)
 
 func TestNormalizeSeparators(t *testing.T) {
 	tests := []struct {
@@ -24,6 +29,65 @@ func TestNormalizeSeparators(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEntryKeyPath(t *testing.T) {
+	accepted := []struct {
+		raw, prefix, want string
+	}{
+		{"a/b.txt", "", "a/b.txt"},
+		{"a/../b.txt", "", "b.txt"},
+		{"..foo/bar", "", "..foo/bar"},
+		{"data/x", "data/", "x"},
+	}
+	for _, tt := range accepted {
+		t.Run(tt.raw, func(t *testing.T) {
+			got, err := EntryKeyPath(tt.raw, tt.prefix)
+			if err != nil || got != tt.want {
+				t.Errorf("EntryKeyPath(%q, %q) = %q, %v; want %q, nil", tt.raw, tt.prefix, got, err, tt.want)
+			}
+		})
+	}
+
+	rejected := []struct {
+		raw, prefix string
+	}{
+		{"../x", ""},
+		{"../../OTHER/files/index.html", ""},
+		{"a/../../x", ""},
+		{"/../x", ""},
+		{"//x", ""},
+		{"..\\x", ""},
+		{"..", ""},
+		{".", ""},
+		{"", ""},
+		{"data/../../x", "data/"},
+	}
+	for _, tt := range rejected {
+		t.Run(tt.raw, func(t *testing.T) {
+			got, err := EntryKeyPath(tt.raw, tt.prefix)
+			if !errors.Is(err, errEntryOutsideRoot) {
+				t.Errorf("EntryKeyPath(%q, %q) = %q, %v; want errEntryOutsideRoot", tt.raw, tt.prefix, got, err)
+			}
+		})
+	}
+}
+
+func FuzzEntryKeyPath(f *testing.F) {
+	for _, seed := range [][2]string{{"a/b.txt", "a.zip"}, {"data/x", "data.zip"}, {"data/", "data.zip"}, {"../x", "x.zip"}, {"//x", "x.zip"}, {"", ""}} {
+		f.Add(seed[0], seed[1])
+	}
+	f.Fuzz(func(t *testing.T, raw, archiveFilename string) {
+		var d RootPrefixDetector
+		d.Observe(raw)
+		got, err := EntryKeyPath(raw, d.Result(archiveFilename))
+		if err != nil {
+			return
+		}
+		if got == "" || got == "." || got != path.Clean(got) || got == ".." || strings.HasPrefix(got, "../") || strings.HasPrefix(got, "/") {
+			t.Errorf("EntryKeyPath(%q) = %q, not a path below the root", raw, got)
+		}
+	})
 }
 
 func TestDetectRootPrefix(t *testing.T) {

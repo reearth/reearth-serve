@@ -1,0 +1,16 @@
+Deleting a project needs only read access.
+kills: core/route-policy.test.ts DELETE /api/v1/projects/:id -- viewer reached DELETE /api/v1/projects/:id:
+
+diff --git a/core/project/handler.ts b/core/project/handler.ts
+index 7fe9a8c..2124584 100644
+--- a/core/project/handler.ts
++++ b/core/project/handler.ts
+@@ -123,7 +123,7 @@ projectRoutes.delete("/:id",
+       return c.json({ error: "Authentication required" }, 401);
+     }
+ 
+-    const access = await authorizeProject(accessCtx(c), c.req.valid("param").id, "delete");
++    const access = await authorizeProject(accessCtx(c), c.req.valid("param").id, "read");
+     if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found or not authorized" });
+     await deleteProject(c.get("projects"), c.get("compat"), access.value.id);
+     return c.body(null, 204);
