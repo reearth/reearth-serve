@@ -6,6 +6,7 @@ import { getAssetMetadata, deleteVersion } from "../usecase";
 import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
 import { versionParamSchema } from "../../../shared/openapi";
 import { jsonError } from "../../openapi";
+import { usageScopes } from "./shared";
 
 export function registerDeleteVersionRoute(app: Hono<AppEnv>) {
   app.delete("/:id/versions/:versionId",
@@ -34,15 +35,9 @@ export function registerDeleteVersionRoute(app: Hono<AppEnv>) {
         return c.json({ error: "Version not found" }, 404);
       }
 
-      // Update storage usage
-      if (asset.projectId) {
-        const storageUsage = c.get("storageUsage");
-        const projects = c.get("projects");
-        await storageUsage.decrement(`project:${asset.projectId}`, deleted.size);
-        const project = await projects.find(asset.projectId);
-        if (project?.workspaceId) {
-          await storageUsage.decrement(`workspace:${project.workspaceId}`, deleted.size);
-        }
+      const storageUsage = c.get("storageUsage");
+      for (const scope of await usageScopes(c, asset.projectId)) {
+        await storageUsage.decrement(scope, deleted.size);
       }
 
       return c.body(null, 204);

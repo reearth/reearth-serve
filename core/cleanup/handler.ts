@@ -27,6 +27,7 @@ export async function handleScheduled(deps: Deps): Promise<void> {
     maxAssets: 100,
     versions,
     budget,
+    usage: deps,
   });
 
   if (result.deletedAssets.length > 0 || result.budgetExhausted) {

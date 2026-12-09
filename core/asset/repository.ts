@@ -123,7 +123,7 @@ export type Publishing<Row> = { of(row: Row): CompatPublish; applied(): Promise<
  * transaction — D1 offers only an atomic `batch()` — so each composite write is
  * one method here, and the adapter turns it into one batch.
  *
- * `usageScopes` are `project:<id>` / `workspace:<id>` counters incremented by
+ * `usageScopes` are `project:<id>` / `workspace:<id>` / `anonymous` counters incremented by
  * the size of the asset or version being written.
  */
 export interface AtomicWrites {
@@ -167,7 +167,8 @@ export interface AtomicWrites {
 }
 
 /**
- * Per-scope storage counters (ADR-004): `project:<id>` / `workspace:<id>`.
+ * Per-scope storage counters (ADR-004): `project:<id>` / `workspace:<id>`,
+ * and `anonymous` for every asset without a project.
  *
  * Incremented in the same atomic write as the asset row (see `AtomicWrites`),
  * decremented on delete.
@@ -182,6 +183,11 @@ export interface StorageUsageStore {
   get(scope: string): Promise<StorageUsage | null>;
   increment(scope: string, sizeBytes: number): Promise<void>;
   decrement(scope: string, sizeBytes: number): Promise<void>;
+  /**
+   * Decrements each scope by the asset's size plus its versions' sizes, only
+   * while the asset row exists. Call it before the version rows are deleted.
+   */
+  decrementForAsset(scopes: string[], asset: { id: string; size: number }): Promise<void>;
   recalculate(scope: string, totalSize: number, assetCount: number): Promise<void>;
 }
 

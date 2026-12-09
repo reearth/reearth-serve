@@ -67,7 +67,7 @@ Each mutation point:
 1. Updates the project counter using `asset.projectId`
 2. Looks up the project to find `workspaceId`, then updates the workspace counter
 
-**Skipped for anonymous assets:** Demo-mode assets without `projectId` are excluded from tracking.
+**Anonymous assets:** Demo-mode assets without `projectId` all count under one scope, `anonymous`, on upload, version upload and presigned upload completion, and come off it on delete, version delete and expiry. Without it, a public anonymous endpoint consumed storage that no counter showed.
 
 ### Handling KV Eventual Consistency
 
@@ -96,7 +96,7 @@ This runs on an existing Cloudflare Cron Trigger (e.g., every 6 hours), added to
 
 ### Cleanup of Expired Assets
 
-When the cleanup job deletes orphaned R2 objects for expired assets, the asset's KV metadata (including `projectId` and `size`) has already expired. Rather than adding complexity to recover this information, the reconciliation job handles the correction — expired assets are simply absent from the asset list, so the next reconciliation produces the correct total.
+When the cleanup job deletes an expired asset, it decrements the asset's scopes (`anonymous`, or the project and workspace of a project asset given an expiry) by the asset's size plus its versions' sizes, before the rows are deleted. The decrement applies only while the asset row exists.
 
 ### Project/Workspace Deletion
 
@@ -123,6 +123,10 @@ Embed `storageUsage` in existing GET responses (no new endpoints needed initiall
 
 If `storageUsage` has not been calculated yet (pre-reconciliation), the field is `null`.
 
+## Changes
+
+- 2026-12-09: Anonymous assets count under the `anonymous` scope instead of being skipped, and expiry cleanup decrements the asset's scopes. Previously expiry decremented nothing and left it to a reconciliation job that was never built.
+
 ## Alternatives Considered
 
 ### Embed counters in project/workspace KV records
@@ -146,7 +150,7 @@ Rejected because: Durable Objects provide strong consistency and atomic operatio
 - Storage usage is visible per project and per workspace via existing GET endpoints
 - Counters may drift slightly between reconciliation runs under concurrent cross-location writes, but this is acceptable for display and soft quotas
 - The reconciliation job doubles as a migration mechanism — no manual data backfill needed
-- Anonymous/demo-mode assets are excluded from tracking
+- Anonymous/demo-mode assets count under the `anonymous` scope, and expiry takes them off it. Anonymous assets that were live when this shipped were never counted, yet their delete or expiry still subtracts their size, so the scope can under-count, floored at 0. No backfill: those decrements stop once the last of those assets expires, within one `ASSET_TTL_SECONDS`; the shortfall they left shrinks each time a later decrement is floored, and is gone by the first moment no anonymous asset is live
 - Future quota enforcement can read the counter and reject uploads that would exceed the limit
 - `extractedSize` tracking can be added later by incrementing counters in the extraction job handler
 

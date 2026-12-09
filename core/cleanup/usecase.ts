@@ -1,5 +1,7 @@
-import type { FileStorage, MetadataStore, VersionStore } from "../asset/repository";
+import type { FileStorage, MetadataStore, StorageUsageStore, VersionStore } from "../asset/repository";
+import { usageScopesFor } from "../asset/usecase/shared";
 import type { JobStore } from "../job/repository";
+import type { ProjectStore } from "../project/repository";
 import type { CleanupPendingStore } from "./repository";
 
 export interface CleanupResult {
@@ -32,9 +34,10 @@ export class SubrequestBudget {
 
 // Reserve enough budget for the post-R2 bookkeeping so we don't delete R2
 // objects and then fail to remove the D1 row (which would leave the asset
-// perpetually expired). versions.deleteByAssetId + metadata.delete +
-// jobs.find + jobs.delete = 4 D1 subrequests.
-const PER_ASSET_TAIL_BUDGET = 4;
+// perpetually expired). projects.find + the usage decrement +
+// versions.deleteByAssetId + metadata.delete + jobs.find + jobs.delete =
+// 6 D1 subrequests.
+const PER_ASSET_TAIL_BUDGET = 6;
 
 /**
  * Find expired assets via D1 query and delete their R2 objects + metadata + jobs.
@@ -46,7 +49,12 @@ export async function cleanupExpiredAssets(
   metadata: MetadataStore & { listExpired?: (now: number, limit: number) => Promise<import("../asset/model").AssetMetadata[]> },
   storage: FileStorage,
   jobs: JobStore,
-  options?: { maxAssets?: number; versions?: VersionStore; budget?: SubrequestBudget },
+  options?: {
+    maxAssets?: number;
+    versions?: VersionStore;
+    budget?: SubrequestBudget;
+    usage?: { storageUsage: StorageUsageStore; projects: Pick<ProjectStore, "find"> };
+  },
 ): Promise<CleanupResult> {
   const maxAssets = options?.maxAssets ?? 100;
   // Default cap leaves headroom for the listExpired call itself and the
@@ -89,6 +97,13 @@ export async function cleanupExpiredAssets(
       if (!r2Result.done) {
         budgetExhausted = true;
         break;
+      }
+
+      if (options?.usage) {
+        const scopes = await usageScopesFor(options.usage.projects, asset.projectId);
+        if (asset.projectId) budget.charge();
+        await options.usage.storageUsage.decrementForAsset(scopes, asset);
+        budget.charge();
       }
 
       // Delete all versions from D1
@@ -365,7 +380,7 @@ if (import.meta.vitest) {
     // Mock storage whose list() returns one page at a time with keys and
     // a cursor, so cleanup will keep looping until budget runs out. Four
     // pages means we need 4 list+deleteMany cycles (8 subreqs) plus the
-    // tail bookkeeping — not fundable with an 8-subreq budget.
+    // tail bookkeeping, not fundable with a 9-subreq budget.
     const pages = [
       { keys: Array.from({ length: 1000 }, (_, i) => `assets/big-archive/tile-${i}.pbf`), cursor: "c1" },
       { keys: Array.from({ length: 1000 }, (_, i) => `assets/big-archive/tile-${1000 + i}.pbf`), cursor: "c2" },
@@ -385,7 +400,7 @@ if (import.meta.vitest) {
     const md = mockMetadataWithExpired(new Set(), [expiredAsset]);
     const jb = mockJobs(new Set());
 
-    const budget = new SubrequestBudget(8);
+    const budget = new SubrequestBudget(9);
     const result = await cleanupExpiredAssets(md, storage, jb, { budget });
 
     expect(result.budgetExhausted).toBe(true);

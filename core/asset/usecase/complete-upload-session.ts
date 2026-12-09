@@ -102,7 +102,7 @@ export async function completeUploadSession(
   // leave rows pointing at nothing when the batch committed but reported an error.
   // ponytail: an upload whose client never retries leaves an object with no
   // row; sweep keys with no asset row from cron if that ever shows up in R2 usage.
-  await writes.createAsset({ asset, job, usageScopes: projectId ? options?.usageScopes : [] });
+  await writes.createAsset({ asset, job, usageScopes: options?.usageScopes });
 
   // Enqueue only after the rows are committed: the consumer reads them.
   if (job && archiveFormat && options?.extractionQueue) {

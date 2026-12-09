@@ -737,6 +737,16 @@ export function usageIncrementArgs(scope: string, sizeBytes: number, now = Date.
   return [scope, sizeBytes, 1, now];
 }
 
+// Runs before the asset's version and asset rows are deleted: it reads their
+// sizes, and the EXISTS guard skips it once the asset is gone.
+export const USAGE_DECREMENT_FOR_ASSET_SQL =
+  `UPDATE storage_usage
+     SET total_size = MAX(0, total_size - ?2
+           - (SELECT COALESCE(SUM(size), 0) FROM asset_versions WHERE asset_id = ?3)),
+         asset_count = MAX(0, asset_count - 1),
+         updated_at = ?4
+     WHERE scope = ?1 AND EXISTS (SELECT 1 FROM assets WHERE id = ?3)`;
+
 export class SqlStorageUsageStore implements StorageUsageStore {
   constructor(private db: SqlClient) {}
 
@@ -759,6 +769,15 @@ export class SqlStorageUsageStore implements StorageUsageStore {
          WHERE scope = ?1`,
       [scope, sizeBytes, Date.now()],
     );
+  }
+
+  async decrementForAsset(scopes: string[], asset: { id: string; size: number }): Promise<void> {
+    if (scopes.length === 0) return;
+    const now = Date.now();
+    await this.db.batch(scopes.map((scope) => ({
+      sql: USAGE_DECREMENT_FOR_ASSET_SQL,
+      args: [scope, asset.size, asset.id, now],
+    })));
   }
 
   async recalculate(scope: string, totalSize: number, assetCount: number): Promise<void> {

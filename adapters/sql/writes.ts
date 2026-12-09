@@ -7,20 +7,11 @@ import {
   VERSION_INSERT_SQL, versionInsertArgs, assignedVersion,
   VERSION_EXTRACTION_UPDATE_SQL, versionExtractionUpdateArgs,
   USAGE_INCREMENT_SQL, usageIncrementArgs,
+  USAGE_DECREMENT_FOR_ASSET_SQL,
   CLEANUP_PENDING_ADD_SQL,
 } from "./stores";
 import { parseSiteHost, SITE_HOSTS_RELEASE_BY_ASSET_SQL } from "./site-hosts";
 import { compatDeleteByAsset, compatHolds, compatPublish } from "./compat";
-
-// Runs before the version and asset rows are deleted in the same batch: it
-// reads their sizes, and the EXISTS guard skips it once the asset is gone.
-const USAGE_DECREMENT_FOR_ASSET_SQL =
-  `UPDATE storage_usage
-     SET total_size = MAX(0, total_size - ?2
-           - (SELECT COALESCE(SUM(size), 0) FROM asset_versions WHERE asset_id = ?3)),
-         asset_count = MAX(0, asset_count - 1),
-         updated_at = ?4
-     WHERE scope = ?1 AND EXISTS (SELECT 1 FROM assets WHERE id = ?3)`;
 
 /**
  * `AtomicWrites` over the SQL port: every composite write is one `batch()`,
