@@ -51,6 +51,8 @@ export interface ObjectLayer {
   open(bucket: string, key: ObjectKey): Promise<Result<OpenObject>>;
   list(bucket: string, query: ListQuery): Promise<Result<ListPage>>;
   put(bucket: string, key: ObjectKey, meta: PutMeta, body: SizedBody, commit?: UploadCommit): Promise<Result<ObjectInfo>>;
+  /** Refuses `meta` over the object now at `key` as `put` would, generation precondition first, before any byte is sent. */
+  admits(bucket: string, key: ObjectKey, meta: PutMeta): Promise<Result<void>>;
   delete(bucket: string, key: ObjectKey): Promise<Result<void>>;
 }
 
@@ -71,13 +73,9 @@ const fail = (error: CompatError): { ok: false; error: CompatError } => ({ ok: f
 
 const LENGTH_MISMATCH: CompatError = { code: "invalid", message: "The request body does not match its Content-Length." };
 
-export const ACCESS_CONTRADICTED: CompatError = {
+const ACCESS_CONTRADICTED: CompatError = {
   code: "invalid", message: "The ACL differs from the object's current access; a new version keeps the object's access.",
 };
-
-export function contradictsAccess(asset: AssetMetadata, meta: Pick<PutMeta, "access">): boolean {
-  return meta.access !== null && meta.access !== accessModeOf(asset);
-}
 
 export async function authorizeBucket(
   deps: Pick<ObjectLayerDeps, "compat" | "serviceAuthorizer" | "projects">, service: ServicePrincipal, raw: string, action: ProjectAction,
@@ -224,19 +222,23 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
     return leased(bucket, key, async (lease) => {
       const live = await resolve(bucket, key);
       if (!live) return fail({ code: "busy" });
-      if (contradictsAccess(live.asset, meta)) return fail(ACCESS_CONTRADICTED);
       if (!commit) return preconditioned(bucket, meta, live, () => writeVersion(bucket, key, scopes, meta, body, live.asset));
       return commitVersion(bucket, key, scopes, meta, body, live, commit, lease);
     });
   }
 
+  async function refusal(bucket: CompatBucket, meta: PutMeta, live: Resolved): Promise<CompatError | null> {
+    if (meta.ifGenerationMatch !== null && meta.ifGenerationMatch !== (await describe(bucket, live))?.generation) {
+      return { code: "precondition_failed" };
+    }
+    return meta.access !== null && meta.access !== accessModeOf(live.asset) ? ACCESS_CONTRADICTED : null;
+  }
+
   async function preconditioned(
     bucket: CompatBucket, meta: PutMeta, live: Resolved, write: () => Promise<Result<ObjectInfo>>,
   ): Promise<Result<ObjectInfo>> {
-    if (meta.ifGenerationMatch !== null && meta.ifGenerationMatch !== (await describe(bucket, live))?.generation) {
-      return fail({ code: "precondition_failed" });
-    }
-    return write();
+    const refused = await refusal(bucket, meta, live);
+    return refused ? fail(refused) : write();
   }
 
   async function commitVersion(
@@ -370,6 +372,14 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
         }
       }
       return fail({ code: "busy" });
+    },
+
+    async admits(raw, key, meta) {
+      const auth = await authorized(raw, "create_asset");
+      if (!auth.ok) return auth;
+      const live = await resolve(auth.value.bucket, key);
+      const refused = live && await refusal(auth.value.bucket, meta, live);
+      return refused ? fail(refused) : { ok: true, value: undefined };
     },
 
     async delete(raw, key) {
