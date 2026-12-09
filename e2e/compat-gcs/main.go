@@ -68,11 +68,12 @@ var scenarios = map[string]func(context.Context, *storage.Client, config) error{
 	"signed-put":              signedPut,
 	"signed-refusals":         signedRefusals,
 	"read":                    read,
+	"read-only-scope":         readOnlyScope,
 }
 
 func main() {
 	if len(os.Args) != 2 || scenarios[os.Args[1]] == nil {
-		fmt.Fprintln(os.Stderr, "usage: compat-gcs <attrs-missing|revoked|write-attrs-list-delete|paging|race|resumable-40m|resumable-16m|signed-put|signed-refusals|read>")
+		fmt.Fprintln(os.Stderr, "usage: compat-gcs <attrs-missing|revoked|write-attrs-list-delete|paging|race|resumable-40m|resumable-16m|signed-put|signed-refusals|read|read-only-scope>")
 		os.Exit(2)
 	}
 	cfg, err := loadConfig()
@@ -85,10 +86,7 @@ func main() {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	client, err := storage.NewClient(ctx,
-		option.WithEndpoint("http://"+cfg.compatHost+"/storage/v1/"),
-		option.WithCredentialsFile(cfg.keyFile),
-	)
+	client, err := newClient(ctx, cfg)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "new client:", err)
 		os.Exit(1)
@@ -99,6 +97,13 @@ func main() {
 		fmt.Fprintln(os.Stderr, "FAIL:", err)
 		os.Exit(1)
 	}
+}
+
+func newClient(ctx context.Context, cfg config, opts ...option.ClientOption) (*storage.Client, error) {
+	return storage.NewClient(ctx, append([]option.ClientOption{
+		option.WithEndpoint("http://" + cfg.compatHost + "/storage/v1/"),
+		option.WithCredentialsFile(cfg.keyFile),
+	}, opts...)...)
 }
 
 func loadConfig() (config, error) {
@@ -761,5 +766,40 @@ func signedRefusals(ctx context.Context, client *storage.Client, cfg config) err
 		return fmt.Errorf("revoked: %w", err)
 	}
 	fmt.Printf("revoked: %d %s\n", status, code)
+	return nil
+}
+
+func readOnlyScope(ctx context.Context, client *storage.Client, cfg config) error {
+	const key = "scope/read-only.txt"
+	if _, err := write(ctx, client.Bucket(cfg.bucket).Object(key), "text/plain", "", nil, []byte("written")); err != nil {
+		return fmt.Errorf("write with the default scope: %w", err)
+	}
+	defer func() { _ = client.Bucket(cfg.bucket).Object(key).Delete(ctx) }()
+
+	readOnly, err := newClient(ctx, cfg, option.WithScopes(storage.ScopeReadOnly))
+	if err != nil {
+		return fmt.Errorf("new read-only client: %w", err)
+	}
+	defer func() { _ = readOnly.Close() }()
+	obj := readOnly.Bucket(cfg.bucket).Object(key)
+
+	got, _, err := readAll(obj.NewReader(ctx))
+	if err != nil || string(got) != "written" {
+		return fmt.Errorf("read with a read-only token: got %q, %v", got, err)
+	}
+	fmt.Println("read-only read:", string(got))
+
+	_, err = write(ctx, obj, "text/plain", "", nil, []byte("overwritten"))
+	var apiErr *googleapi.Error
+	if !errors.As(err, &apiErr) || apiErr.Code != http.StatusForbidden {
+		return fmt.Errorf("write with a read-only token: want a 403, got %v", err)
+	}
+	fmt.Println("read-only write:", apiErr.Code)
+
+	err = obj.Delete(ctx)
+	if !errors.As(err, &apiErr) || apiErr.Code != http.StatusForbidden {
+		return fmt.Errorf("delete with a read-only token: want a 403, got %v", err)
+	}
+	fmt.Println("read-only delete:", apiErr.Code)
 	return nil
 }

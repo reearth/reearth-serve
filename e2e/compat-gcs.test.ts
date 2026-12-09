@@ -304,6 +304,16 @@ describe.runIf(COMPAT_HOST && GO)("Go storage client v1.69 (e2e/compat-gcs)", ()
     ]);
   }, 120_000);
 
+  test("read-only-scope: a client scoped devstorage.read_only reads, and its write and delete get 403", async () => {
+    const { bucket, path } = await keyFileOnDisk();
+    const { stdout } = await scenario("read-only-scope", { E2E_GCS_KEY_FILE: path, E2E_GCS_BUCKET: bucket });
+    expect(stdout.trim().split("\n")).toEqual([
+      "read-only read: written",
+      "read-only write: 403",
+      "read-only delete: 403",
+    ]);
+  }, 120_000);
+
   test("race: two writers on one new key make one asset and both succeed", async () => {
     const { admin, bucket, path, projectId } = await keyFileOnDisk();
     const { stdout } = await scenario("race", { E2E_GCS_KEY_FILE: path, E2E_GCS_BUCKET: bucket });

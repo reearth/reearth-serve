@@ -322,9 +322,20 @@ produce:
   versions send and which costs the same verifier;
 - a V4 signed URL (`GOOG4-RSA-SHA256`).
 
-The access token carries only the credential id. Serve reloads the
-credential on every request, so a revoked credential stops working at
-once, cached tokens included.
+The access token carries the credential id and what its OAuth scope
+allows. Serve reloads the credential on every request, so a revoked
+credential stops working at once, cached tokens included.
+
+A bearer token is also capped by its OAuth scope, as Google caps it.
+`devstorage.read_only` and `cloud-platform.read-only` narrow the
+credential's role to `viewer` for that token, so a read-only token from
+an `editor` key cannot write or delete. `read_write`,
+`full_control` and `cloud-platform` keep the credential's role. A
+`scope` claim that names none of these is refused: `invalid_scope` at
+`token_uri`, 401 as a self-signed bearer. A self-signed JWT bound to an
+audience and carrying no `scope` claim keeps the credential's role. A
+V4 signed URL carries no scope; its signature fixes the method and
+path.
 
 **S3.** Access key pairs for SigV4, header and query forms. SigV4 is a
 shared-secret scheme, so the secret is stored encrypted, not hashed.
