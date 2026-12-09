@@ -51,8 +51,7 @@ export interface ObjectLayer {
   open(bucket: string, key: ObjectKey): Promise<Result<OpenObject>>;
   list(bucket: string, query: ListQuery): Promise<Result<ListPage>>;
   put(bucket: string, key: ObjectKey, meta: PutMeta, body: SizedBody, commit?: UploadCommit): Promise<Result<ObjectInfo>>;
-  /** Refuses `meta` over the object now at `key` as `put` would, generation precondition first, before any byte is sent. */
-  admits(bucket: string, key: ObjectKey, meta: PutMeta): Promise<Result<void>>;
+  admitsOverwrite(bucket: string, key: ObjectKey, meta: PutMeta): Promise<Result<void>>;
   delete(bucket: string, key: ObjectKey): Promise<Result<void>>;
 }
 
@@ -374,7 +373,7 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
       return fail({ code: "busy" });
     },
 
-    async admits(raw, key, meta) {
+    async admitsOverwrite(raw, key, meta) {
       const auth = await authorized(raw, "create_asset");
       if (!auth.ok) return auth;
       const live = await resolve(auth.value.bucket, key);

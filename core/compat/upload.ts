@@ -292,7 +292,7 @@ export function resumableUploads(
       const auth = await authorizeBucket(deps, service, raw, "create_asset");
       if (!auth.ok) return auth;
       if (meta.access !== null) {
-        const admitted = await layer.admits(raw, key, meta);
+        const admitted = await layer.admitsOverwrite(raw, key, meta);
         if (!admitted.ok) return admitted;
       }
       const session: UploadSession = {
