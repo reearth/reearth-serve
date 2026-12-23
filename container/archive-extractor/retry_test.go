@@ -261,6 +261,47 @@ func TestRetriesStopAtTheRunLimit(t *testing.T) {
 	}
 }
 
+func TestEntryThatSucceedsGivesItsRetriesBack(t *testing.T) {
+	const entries, every, retryLimit = 20_000, 16, 1000
+	captureLog(t)
+	srv := &statusServer{}
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+	storage := &hookStorage{MemoryStorage: NewMemoryStorage()}
+	cfg := storeArchive(t, storage, "zip", buildArchive(t, "zip", entryNames(entries)))
+	cfg.WorkerAPIURL = ts.URL
+	clock := &fakeClock{}
+	var mu sync.Mutex
+	seen := make(map[string]bool, entries)
+	storage.onPut = func(_ context.Context, name string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if seen[name] {
+			return nil
+		}
+		seen[name] = true
+		if len(seen)%every == 0 {
+			return errors.New("injected dropped connection")
+		}
+		return nil
+	}
+
+	w := clock.use(NewExtractionWorker(storage, cfg))
+	w.retryLimit = retryLimit
+	if err := w.Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := len(clock.delays); got != entries/every {
+		t.Errorf("retried %d times, want %d", got, entries/every)
+	}
+	if msg, ok := srv.last()["error"]; ok {
+		t.Errorf("completion error = %v, want none", msg)
+	}
+	if got := len(readManifest(t, storage.MemoryStorage, "A")); got != entries {
+		t.Errorf("manifest has %d entries, want %d", got, entries)
+	}
+}
+
 func TestRetryDelayStopsWhenContextEnds(t *testing.T) {
 	storage := &hookStorage{MemoryStorage: NewMemoryStorage()}
 	cfg := storeArchive(t, storage, "zip", buildUnsupportedZip(t, 1))

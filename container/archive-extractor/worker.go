@@ -68,7 +68,7 @@ type ExtractionWorker struct {
 	now   func() time.Time
 	sleep func(ctx context.Context, d time.Duration) error
 
-	retries atomic.Int64
+	retryLimit int
 }
 
 // NewExtractionWorker creates a new ExtractionWorker.
@@ -88,6 +88,7 @@ func NewExtractionWorker(storage ObjectStorage, cfg ExtractionConfig) *Extractio
 		httpClient: &http.Client{Timeout: workerAPITimeout},
 		now:        time.Now,
 		sleep:      sleepContext,
+		retryLimit: extractRetryLimit,
 	}
 }
 
@@ -233,6 +234,7 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 	resumeAfter := cp.LastProcessedIndex
 	rootPrefix := cp.RootPrefix
 	progress := newRunProgress(w, cp, false)
+	retries := &retryBudget{limit: w.retryLimit}
 
 	err = w.streamEntryList(ctx, func(entry ArchiveEntry) error {
 		if entry.IsDirectory {
@@ -266,7 +268,7 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 			defer wg.Done()
 			defer func() { <-sem }()
 
-			fileHash, err := w.extractAndUpload(ctx, extractor, e)
+			fileHash, err := w.extractAndUpload(ctx, extractor, e, retries)
 			if err != nil && ctx.Err() != nil {
 				return // the run was stopped, so the entry did not get its attempts
 			}
@@ -441,27 +443,7 @@ func (w *ExtractionWorker) phaseC(ctx context.Context, cp *JobCheckpoint) error 
 // heartbeats let the stuck threshold be minutes instead of a day.
 const statusUpdateInterval = 2 * time.Minute
 
-// extractEntryAttempts bounds per-entry retries. Multi-GB entries hold their
-// archive range-GET open for however long the decompress+reupload pipeline
-// takes; R2 occasionally drops those long-lived connections mid-stream
-// ("unexpected EOF" from flate), and without a retry the entry was recorded
-// as a permanent error and silently missing from the extracted asset.
-const extractEntryAttempts = 3
-
-// extractRetryLimit bounds the retries of a whole run, shared by all workers.
-// A dropped connection and a truncated entry fail alike, so errors are counted
-// and not classified. See ADR-010, follow-up 2026-12-24.
-const extractRetryLimit = 10_000
-
-func (w *ExtractionWorker) takeRetry() bool {
-	n := w.retries.Add(1)
-	if n == extractRetryLimit {
-		log.Printf("retry limit of %d reached: later failures in this run are not retried", extractRetryLimit)
-	}
-	return n <= extractRetryLimit
-}
-
-func (w *ExtractionWorker) extractAndUpload(ctx context.Context, extractor ArchiveExtractor, entry ArchiveEntry) (string, error) {
+func (w *ExtractionWorker) extractAndUpload(ctx context.Context, extractor ArchiveExtractor, entry ArchiveEntry, retries *retryBudget) (string, error) {
 	rde, transmuxable := extractor.(RawDeflateExtractor)
 	transmuxable = transmuxable && ShouldCompress(entry.NormalizedPath, entry.Size)
 
@@ -488,11 +470,12 @@ func (w *ExtractionWorker) extractAndUpload(ctx context.Context, extractor Archi
 			return w.uploadFromReader(ctx, entry, rc)
 		}()
 		if err == nil {
+			retries.giveBack(attempt - 1)
 			return hash, nil
 		}
 		lastErr = err
 		if attempt < extractEntryAttempts {
-			if !w.takeRetry() {
+			if !retries.take() {
 				break
 			}
 			log.Printf("retrying %q (attempt %d/%d) after error: %v", entry.NormalizedPath, attempt+1, extractEntryAttempts, err)
