@@ -15,6 +15,8 @@ import { crc32, type Directory } from "./zip/directory";
  */
 export const INDEX_HEAD_BYTES = 64 * 1024;
 export const PAGE_ENTRIES = 256;
+/** A page is read and held whole, so an index with a longer one is neither written nor read. */
+export const MAX_PAGE_BYTES = 2 * 1024 * 1024;
 
 const MAGIC = new TextEncoder().encode("SRVCIDX1");
 const VERSION = 1;
@@ -43,7 +45,7 @@ const H_ETAG_LENGTH = 76;
 
 const LEGACY: LegacyEncoding[] = ["cp437", "shift_jis"];
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 export interface IndexInputs {
   table: EntryTable;
@@ -90,6 +92,16 @@ export interface IndexExpectation {
 }
 
 export type IndexRejection = "truncated" | "magic" | "version" | "format" | "header-crc" | "fence-crc" | "size" | "etag";
+
+export function pagesFit(table: EntryTable): boolean {
+  for (let start = 0; start < table.count; start += PAGE_ENTRIES) {
+    const end = Math.min(start + PAGE_ENTRIES, table.count);
+    let bytes = (end - start) * RECORD;
+    for (let i = start; i < end; i++) bytes += nameAt(table, i).byteLength;
+    if (bytes > MAX_PAGE_BYTES) return false;
+  }
+  return true;
+}
 
 export function encodeIndex({ table, rules, directory, directoryRecordCount, sourceSize }: IndexInputs): Uint8Array | null {
   const etag = encoder.encode(directory.etag ?? "");
@@ -201,7 +213,7 @@ export function readFence(bytes: Uint8Array, header: IndexHeader, objectSize: nu
       firstName: bytes.slice(nameCursor, nameCursor + firstLength),
       nextFirstName: null,
     };
-    if (page.offset !== pageEnd || page.length < page.count * RECORD) return { ok: false, reason: "format" };
+    if (page.offset !== pageEnd || page.length < page.count * RECORD || page.length > MAX_PAGE_BYTES) return { ok: false, reason: "format" };
     const previous = pages[p - 1];
     if (previous) {
       if (compare(previous.firstName, page.firstName) >= 0) return { ok: false, reason: "format" };

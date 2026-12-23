@@ -1,5 +1,6 @@
 import type { FileStorage } from "../asset/repository";
-import { INDEX_HEAD_BYTES, readFence, readHeader, readPage, type IndexFence, type IndexRejection } from "./index-format";
+import { createSingleFlight } from "./single-flight";
+import { INDEX_HEAD_BYTES, MAX_PAGE_BYTES, readFence, readHeader, readPage, type IndexFence, type IndexRejection } from "./index-format";
 import type { Locator } from "./locator";
 import { parseRecord, readAll, readRecordBytes, readRecords, type CdRecord, type Directory } from "./zip/directory";
 import { compare, entryAt, lowerBound, upperBound, listedPath, nameAt, toEntry, type EntryTable, type NameRules, type TableEntry } from "./table";
@@ -35,7 +36,7 @@ export interface TableView {
 }
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 const MAX_CANDIDATE_READS = 8;
 const PAGE_NAME_BYTES = 8 * 1024 * 1024;
@@ -102,29 +103,30 @@ export function memoryView(table: EntryTable, entryCount: number, rootPrefix: st
   );
 }
 
-const PAGE_BUDGET = 2 * 1024 * 1024;
+const PAGE_SILENCE_MS = 2_000;
 
 export class IndexUnusable extends Error {}
 
 export type IndexedOpen = { ok: true; view: TableView; bytes: number } | { ok: false; reason: IndexRejection | "missing" | "unreadable" };
 
-export async function openIndexedView(storage: FileStorage, key: string, source: { key: string; size: number }, pageBudget = PAGE_BUDGET): Promise<IndexedOpen> {
+export async function openIndexedView(storage: FileStorage, key: string, source: { key: string; size: number }, { alive = () => {} }: { alive?: () => void } = {}): Promise<IndexedOpen> {
   let opened: Awaited<ReturnType<typeof readIndexHead>>;
   try {
-    opened = await readIndexHead(storage, key, source);
+    opened = await readIndexHead(storage, key, source, alive);
   } catch {
     return { ok: false, reason: "unreadable" };
   }
   if (!opened.ok) return opened;
-  return { ok: true, view: indexedView(storage, key, opened.fence, pageBudget), bytes: opened.fence.header.fenceEnd + pageBudget };
+  return { ok: true, view: indexedView(storage, key, opened.fence), bytes: opened.fence.header.fenceEnd + MAX_PAGE_BYTES };
 }
 
 async function readIndexHead(
   storage: FileStorage,
   key: string,
   source: { key: string; size: number },
+  alive: () => void,
 ): Promise<{ ok: true; fence: IndexFence } | { ok: false; reason: IndexRejection | "missing" }> {
-  const [original, first] = await Promise.all([storage.head(source.key), readObject(storage, key, 0, INDEX_HEAD_BYTES)]);
+  const [original, first] = await Promise.all([storage.head(source.key), readObject(storage, key, 0, INDEX_HEAD_BYTES, alive)]);
   if (!first) return { ok: false, reason: "missing" };
   if (!original || original.size !== source.size) return { ok: false, reason: "size" };
   const { objectSize } = first;
@@ -133,7 +135,7 @@ async function readIndexHead(
   const { fenceEnd } = head.header;
   if (fenceEnd <= first.bytes.byteLength) return readFence(first.bytes, head.header, objectSize);
   if (first.bytes.byteLength < INDEX_HEAD_BYTES) return { ok: false, reason: "truncated" };
-  const rest = await readObject(storage, key, first.bytes.byteLength, fenceEnd - first.bytes.byteLength);
+  const rest = await readObject(storage, key, first.bytes.byteLength, fenceEnd - first.bytes.byteLength, alive);
   if (!rest) return { ok: false, reason: "missing" };
   const bytes = new Uint8Array(first.bytes.byteLength + rest.bytes.byteLength);
   bytes.set(first.bytes);
@@ -141,24 +143,24 @@ async function readIndexHead(
   return readFence(bytes, head.header, objectSize);
 }
 
-async function readObject(storage: FileStorage, key: string, offset: number, length: number): Promise<{ bytes: Uint8Array; objectSize: number } | null> {
+async function readObject(storage: FileStorage, key: string, offset: number, length: number, alive: () => void): Promise<{ bytes: Uint8Array; objectSize: number } | null> {
   const file = await storage.get(key, { offset, length });
-  return file && { bytes: await readAll(file.body, length), objectSize: file.range?.totalSize ?? file.size };
+  return file && { bytes: await readAll(file.body, length, alive), objectSize: file.range?.totalSize ?? file.size };
 }
 
-function indexedView(storage: FileStorage, key: string, fence: IndexFence, pageBudget: number): TableView {
+function indexedView(storage: FileStorage, key: string, fence: IndexFence): TableView {
   const { header, pages } = fence;
-  // Only pages already read are shared: a request must not wait on a read another request started.
+  const reads = createSingleFlight<number, EntryTable>(PAGE_SILENCE_MS);
   const loaded = new Map<number, EntryTable>();
   let held = 0;
 
   const forget = (p: number) => {
     if (loaded.delete(p)) held -= pages[p].length;
   };
-  const load = async (p: number): Promise<EntryTable> => {
+  const load = async (p: number, alive: () => void): Promise<EntryTable> => {
     let table: EntryTable | null;
     try {
-      const read = await readObject(storage, key, pages[p].offset, pages[p].length);
+      const read = await readObject(storage, key, pages[p].offset, pages[p].length, alive);
       table = read && readPage(read.bytes, pages[p], header.directory.offset);
     } catch (e) {
       throw new IndexUnusable(`index ${key} page ${p} is unreadable: ${e instanceof Error ? e.message : String(e)}`);
@@ -166,22 +168,23 @@ function indexedView(storage: FileStorage, key: string, fence: IndexFence, pageB
     if (!table) throw new IndexUnusable(`index ${key} page ${p} is missing or fails its CRC-32 or its structure checks`);
     return table;
   };
-  const page = async (p: number): Promise<EntryTable> => {
+  const known = (p: number): EntryTable | null => {
     const hit = loaded.get(p);
-    if (hit) {
-      loaded.delete(p);
-      loaded.set(p, hit);
-      return hit;
-    }
-    const table = await load(p);
+    if (!hit) return null;
+    loaded.delete(p);
+    loaded.set(p, hit);
+    return hit;
+  };
+  const keep = (p: number, table: EntryTable) => {
     if (!loaded.has(p)) held += pages[p].length;
     loaded.set(p, table);
     for (const oldest of loaded.keys()) {
-      if (held <= pageBudget || oldest === p) break;
+      if (held <= MAX_PAGE_BYTES || oldest === p) break;
       forget(oldest);
     }
-    return table;
   };
+  const page = (p: number): Promise<EntryTable> =>
+    reads.run(p, { known: () => known(p), work: (alive) => load(p, alive), keep: (table) => keep(p, table) });
   const pageOf = (key: Uint8Array): number => {
     let lo = 0;
     let hi = pages.length;

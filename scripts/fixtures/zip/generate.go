@@ -166,6 +166,11 @@ func smallFixtures() []fixture {
 			{raw: grusseRaw, want: "Grüße.txt", data: []byte("hello"), nonUTF8: true, extra: unicodePathExtra("Grüße.txt", grusseRaw)},
 			{raw: string([]byte("caf\x82.txt")), want: "café.txt", data: []byte("stale extra"), nonUTF8: true, extra: unicodePathExtra("wrong.txt", "not the raw name")},
 		}},
+		{filename: "byte-order-mark.zip", entries: []entry{
+			{raw: "\ufeffa.txt", want: "a.txt", data: []byte("one mark")},
+			{raw: "\ufeff\ufeffb.txt", want: "\ufeffb.txt", data: []byte("two marks")},
+			{raw: "d/\ufeffc.txt", want: "d/\ufeffc.txt", data: []byte("inside")},
+		}},
 		{filename: "duplicates.zip", entries: []entry{
 			{raw: "dup.txt", want: "", data: []byte("first")},
 			file("other.txt", "other"),

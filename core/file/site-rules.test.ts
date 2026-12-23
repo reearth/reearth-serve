@@ -323,6 +323,35 @@ describe("_headers cannot undo the delivery's own safety headers (ADR-013 C3)", 
     for (const name of ["Strict-Transport-Security", "NEL", "Refresh"]) expect(apex.headers.get(name)).toBeNull();
   });
 
+  test("a rule cannot tell a cache or a proxy to keep a response Serve marked otherwise", async () => {
+    const f = await siteFixture();
+    const names = [
+      "CDN-Cache-Control", "Cloudflare-CDN-Cache-Control", "Surrogate-Control", "Expires", "Pragma",
+      "X-Accel-Expires", "X-Accel-Redirect", "X-Sendfile", "Location",
+    ];
+    seedHosting(f.versions, stored(Object.fromEntries(names.map((name) => [name.toLowerCase(), "x"]))));
+    const host = `${ASSET_ID}${SUFFIX}`;
+    const site = await f.app.request(`http://${host}/`, { headers: { Host: host } });
+    const apex = await f.app.request(`/files/${ASSET_ID}/index.html`);
+    for (const res of [site, apex]) for (const name of names) expect(res.headers.get(name), name).toBeNull();
+  });
+
+  test("a header a browser remembers for the origin, or acts on elsewhere, stays off the shared apex", async () => {
+    const f = await siteFixture();
+    const names = [
+      "Accept-CH", "Critical-CH", "Origin-Agent-Cluster", "Set-Login", "Use-As-Dictionary",
+      "Reporting-Endpoints", "Content-Security-Policy-Report-Only", "Link",
+    ];
+    seedHosting(f.versions, stored(Object.fromEntries(names.map((name) => [name.toLowerCase(), "x"]))));
+    const host = `${ASSET_ID}${SUFFIX}`;
+    const site = await f.app.request(`http://${host}/`, { headers: { Host: host } });
+    const apex = await f.app.request(`/files/${ASSET_ID}/index.html`);
+    for (const name of names) {
+      expect(site.headers.get(name), name).toBe("x");
+      expect(apex.headers.get(name), name).toBeNull();
+    }
+  });
+
   test("on a site host, the site's own CSP still applies, and disposition stays inline", async () => {
     const f = await siteFixture();
     seedHosting(f.versions, stored({

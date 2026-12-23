@@ -1,19 +1,18 @@
+import { createSingleFlight } from "./single-flight";
 import type { TableView } from "./views";
 import type { DirectoryRefusal } from "./zip/directory";
 
 export type Built = { ok: true; view: TableView; bytes: number } | { ok: false; reason: DirectoryRefusal };
 
 /**
- * Concurrent cold requests for one archive share a single build, but no
- * request depends on another to finish it: a Worker drops the work of a
- * request that ended, and with it any promise that request had started. A
- * waiter that sees nothing in `waitMs` builds for itself.
+ * Concurrent cold requests for one archive share a single build. A build that
+ * reports nothing for `silenceMs` is taken over by a request that waits on it.
  *
  * A refusal is remembered for `refusalMs`, so an unreadable archive is not
  * parsed again for every lookup. A missing original is never remembered.
  */
 export interface ArchiveCache {
-  load(key: string, build: () => Promise<Built>): Promise<Built>;
+  load(key: string, build: (alive: () => void) => Promise<Built>): Promise<Built>;
   evict(key: string): void;
   distrust(key: string): void;
   distrusted(key: string): boolean;
@@ -21,20 +20,20 @@ export interface ArchiveCache {
 
 export interface ArchiveCacheLimits {
   maxBytes: number;
-  waitMs: number;
+  silenceMs: number;
   refusalMs: number;
 }
 
-const DEFAULT_LIMITS: ArchiveCacheLimits = { maxBytes: 48 * 1024 * 1024, waitMs: 2_000, refusalMs: 60_000 };
+const DEFAULT_LIMITS: ArchiveCacheLimits = { maxBytes: 48 * 1024 * 1024, silenceMs: 2_000, refusalMs: 60_000 };
 const MAX_REFUSALS = 1024;
 const MAX_DISTRUSTED = 1024;
 
 export function createArchiveCache(limits: Partial<ArchiveCacheLimits> = {}): ArchiveCache {
-  const { maxBytes, waitMs, refusalMs } = { ...DEFAULT_LIMITS, ...limits };
+  const { maxBytes, silenceMs, refusalMs } = { ...DEFAULT_LIMITS, ...limits };
   const entries = new Map<string, { view: TableView; bytes: number }>();
   const refusals = new Map<string, { reason: DirectoryRefusal; until: number }>();
-  const building = new Map<string, Promise<Built>>();
   const untrusted = new Set<string>();
+  const flights = createSingleFlight<string, Built>(silenceMs);
   let total = 0;
 
   const evict = (key: string) => {
@@ -80,19 +79,6 @@ export function createArchiveCache(limits: Partial<ArchiveCacheLimits> = {}): Ar
     }
   };
 
-  const start = (key: string, build: () => Promise<Built>): Promise<Built> => {
-    const started = build().then((built) => {
-      keep(key, built);
-      return built;
-    });
-    building.set(key, started);
-    const forget = () => {
-      if (building.get(key) === started) building.delete(key);
-    };
-    started.then(forget, forget);
-    return started;
-  };
-
   return {
     evict,
     distrust(key) {
@@ -102,29 +88,11 @@ export function createArchiveCache(limits: Partial<ArchiveCacheLimits> = {}): Ar
         if (untrusted.size <= MAX_DISTRUSTED) break;
         untrusted.delete(oldest);
       }
-      building.delete(key);
+      flights.forget(key);
       evict(key);
     },
     distrusted: (key) => untrusted.has(key),
-    async load(key, build) {
-      const hit = known(key);
-      if (hit) return hit;
-      const pending = building.get(key);
-      if (!pending) return start(key, build);
-      const shared = await settledWithin(pending, waitMs);
-      return shared ?? known(key) ?? start(key, build);
-    },
+    load: (key, build) =>
+      flights.run(key, { known: () => known(key), work: build, keep: (built) => keep(key, built) }),
   };
-}
-
-async function settledWithin(pending: Promise<Built>, ms: number): Promise<Built | null> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<null>((resolve) => {
-    timer = setTimeout(() => resolve(null), ms);
-  });
-  try {
-    return await Promise.race([pending, timeout]);
-  } finally {
-    clearTimeout(timer);
-  }
 }
