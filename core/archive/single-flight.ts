@@ -3,42 +3,76 @@
  *
  * A Worker drops the work of a request that ended, so a shared promise may
  * never settle. The work therefore reports that it is alive, and a waiter
- * takes over only when it has been silent for `silenceMs`. Slow work that
- * still makes progress is never started twice.
+ * takes over when it has been silent for too long. Work that still makes
+ * progress is never started twice. Work that was taken over stops at its next
+ * report, and what it produced is not kept.
  */
+export interface Flight<T> {
+  /** Asked before any work starts, and again whenever a waiter looks up. */
+  known: () => T | null;
+  work: (alive: () => void) => Promise<T>;
+  keep: (value: T) => void;
+}
+
 export interface SingleFlight<K, T> {
-  /** `known` is asked first, and again whenever a waiter looks up. */
-  run(key: K, known: () => T | null, work: (alive: () => void) => Promise<T>): Promise<T>;
-  /** Work already running is no longer shared with anyone who asks from now on. */
+  run(key: K, flight: Flight<T>): Promise<T>;
+  /** Work already running is no longer shared with anyone who asks from now on, and is not kept. */
   forget(key: K): void;
 }
 
-export function createSingleFlight<K, T>(silenceMs: number): SingleFlight<K, T> {
-  const flights = new Map<K, { promise: Promise<T>; heardAt: number }>();
+interface Running<T> {
+  landed: Promise<T>;
+  heardAt: number;
+  patienceMs: number;
+  takenOver: boolean;
+}
 
-  const start = (key: K, work: (alive: () => void) => Promise<T>): Promise<T> => {
-    const flight = { heardAt: Date.now() } as { promise: Promise<T>; heardAt: number };
-    flights.set(key, flight);
-    flight.promise = work(() => {
-      flight.heardAt = Date.now();
-    });
-    const land = () => {
-      if (flights.get(key) === flight) flights.delete(key);
+export function createSingleFlight<K, T>(silenceMs: number): SingleFlight<K, T> {
+  const running = new Map<K, Running<T>>();
+
+  const start = (key: K, { work, keep }: Flight<T>, silent: Running<T> | undefined): Running<T> => {
+    if (silent) silent.takenOver = true;
+    const run: Running<T> = {
+      landed: Promise.resolve() as Promise<never>,
+      heardAt: Date.now(),
+      // Storage that stalls every attempt gets fewer and fewer of them.
+      patienceMs: silent ? silent.patienceMs * 2 : silenceMs,
+      takenOver: false,
     };
-    flight.promise.then(land, land);
-    return flight.promise;
+    const alive = () => {
+      if (run.takenOver) throw new Error("another request took this work over");
+      run.heardAt = Date.now();
+    };
+    const land = async () => {
+      try {
+        const value = await work(alive);
+        if (running.get(key) === run) keep(value);
+        return value;
+      } finally {
+        if (running.get(key) === run) running.delete(key);
+      }
+    };
+    running.set(key, run);
+    run.landed = land();
+    run.landed.catch(() => {});
+    return run;
   };
 
   return {
-    forget: (key) => void flights.delete(key),
-    async run(key, known, work) {
+    forget: (key) => void running.delete(key),
+    async run(key, flight) {
       for (;;) {
-        const hit = known();
+        const hit = flight.known();
         if (hit !== null) return hit;
-        const flight = flights.get(key);
-        if (!flight || Date.now() - flight.heardAt >= silenceMs) return start(key, work);
-        const landed = await settledWithin(flight.promise, silenceMs / 4);
-        if (landed) return landed.value;
+        const current = running.get(key);
+        const silent = current && Date.now() - current.heardAt >= current.patienceMs;
+        const run = current && !silent ? current : start(key, flight, current);
+        try {
+          const landed = run === current ? await settledWithin(run.landed, silenceMs / 4) : { value: await run.landed };
+          if (landed) return landed.value;
+        } catch (e) {
+          if (!run.takenOver) throw e;
+        }
       }
     },
   };

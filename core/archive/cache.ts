@@ -93,10 +93,6 @@ export function createArchiveCache(limits: Partial<ArchiveCacheLimits> = {}): Ar
     },
     distrusted: (key) => untrusted.has(key),
     load: (key, build) =>
-      flights.run(key, () => known(key), async (alive) => {
-        const built = await build(alive);
-        keep(key, built);
-        return built;
-      }),
+      flights.run(key, { known: () => known(key), work: build, keep: (built) => keep(key, built) }),
   };
 }

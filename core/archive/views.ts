@@ -184,11 +184,7 @@ function indexedView(storage: FileStorage, key: string, fence: IndexFence): Tabl
     }
   };
   const page = (p: number): Promise<EntryTable> =>
-    reads.run(p, () => known(p), async (alive) => {
-      const table = await load(p, alive);
-      keep(p, table);
-      return table;
-    });
+    reads.run(p, { known: () => known(p), work: (alive) => load(p, alive), keep: (table) => keep(p, table) });
   const pageOf = (key: Uint8Array): number => {
     let lo = 0;
     let hi = pages.length;

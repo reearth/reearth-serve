@@ -110,6 +110,7 @@ const CD_INDEX = 40;
 const NAME_LENGTH = 44;
 const CD_NAME_CRC = 48;
 const encoder = new TextEncoder();
+// Names are decoded already, so a byte order mark still in one is part of it.
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 export function tableBytes(survey: Survey): number {

@@ -174,8 +174,7 @@ export async function buildView(
     console.warn(`archive: index ${source.index} for ${source.key} not used (${indexed.reason})`);
   }
 
-  const located = await locateDirectory(storage, source.key, source.size);
-  alive();
+  const located = await locateDirectory(storage, source.key, source.size, alive);
   if (!located.ok) return located;
   if (located.directory.size > MAX_DIRECTORY) return { ok: false, reason: "too-large" };
   const directory = await holdDirectory(storage, source.key, located.directory, alive);
@@ -238,9 +237,10 @@ function refusal(read: Extract<RecordsRead, { ok: false }>): Refusal {
   return { ok: false, reason: read.reason === "changed" ? "missing" : read.reason };
 }
 
-export async function holdDirectory(storage: FileStorage, key: string, directory: Directory, alive?: () => void): Promise<Directory | null> {
+export async function holdDirectory(storage: FileStorage, key: string, directory: Directory, alive: () => void = () => {}): Promise<Directory | null> {
   if (directory.bytesFromTail || directory.size > HELD_DIRECTORY_LIMIT) return directory;
   const file = await storage.get(key, { offset: directory.offset, length: directory.size });
+  alive();
   return file && { ...directory, bytesFromTail: await readAll(file.body, directory.size, alive) };
 }
 

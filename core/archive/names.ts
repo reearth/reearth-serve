@@ -2,8 +2,7 @@ const UTF8_FLAG = 0x0800;
 const CP437_HIGH = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ ";
 const ROOT_EXTENSIONS = [".tar.gz", ".tar.bz2", ".tgz", ".zip", ".tar"];
 
-// A byte order mark is part of a name: the extractor keeps it, and dropping it would break the sort order.
-const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
 const strictShiftJis = new TextDecoder("shift_jis", { fatal: true });
 
 export type LegacyEncoding = "shift_jis" | "cp437";

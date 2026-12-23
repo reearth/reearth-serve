@@ -136,10 +136,10 @@ describe("hostile end records answer what Go's archive/zip answers", () => {
     expect(await open(bytes)).toEqual({ ok: false, reason: "corrupt" });
   }, 30_000);
 
-  test("names that start with byte order marks keep them, and paging through them ends", async () => {
+  test("a name keeps every byte order mark but its first, and paging through such names ends", async () => {
     const mark = "\ufeff";
-    const names = [`${mark}${mark}a`, `${mark}b`, "c", `${mark}`];
-    const opened = await open(zipRaw(names.map((name) => ({ name: enc.encode(name) }))));
+    const names = [`${mark}a`, "b", "c", `${mark}d/x`];
+    const opened = await open(zipRaw(names.map((name) => ({ name: enc.encode(`${mark}${name}`) }))));
     if (!opened.ok) throw new Error(opened.reason);
     const seen: string[] = [];
     let after: string | undefined;
@@ -150,6 +150,8 @@ describe("hostile end records answer what Go's archive/zip answers", () => {
     } while (after !== undefined && seen.length < 10);
     expect(new Set(seen)).toEqual(new Set(names));
     expect(seen).toHaveLength(4);
+    const folders = await opened.reader.list({ limit: 10, delimiter: "/" });
+    expect(folders.commonPrefixes).toEqual([`${mark}d/`]);
   });
 
   test("an EOCD whose entry count disagrees with the directory is refused as corrupt", async () => {
