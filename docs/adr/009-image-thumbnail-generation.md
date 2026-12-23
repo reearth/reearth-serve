@@ -4,6 +4,46 @@
 - **Date:** 2026-05-19
 - **Deciders:** @rot1024
 
+## State of the code (2026-12-24)
+
+Generation and delivery are built and running. The sections below describe
+what is built. Anything marked "Not built" is still open.
+
+| Part | State |
+|---|---|
+| Storage layout, four sizes, WebP (§1, §2) | Built |
+| Queue, in-process path and container path (§4) | Built |
+| Delivery by path and by `?thumb=`, 404 when missing (§5) | Built, and in the CLI as `file thumb` |
+| Small GIF sources (§2) | Gap: a GIF within the in-process limits fails, because that path has no GIF decoder |
+| `hasThumbnails` marker (§3) | Not built |
+| Regeneration endpoint (§7) | Not built, so a failed generation is not repaired |
+| Thumbnails in storage usage (§6) | Not built |
+| Thumbnails on the Node runtime | Not built. The WebP codecs need a bundler |
+| Web UI, metrics, AVIF, HEIC (phases 5 to 7) | Not built |
+
+### What accepting this ADR commits us to
+
+1. Every uploaded JPEG, PNG, WebP or GIF gets up to four WebP files at upload
+   time, whether or not anyone looks at them. No thumbnails on first request.
+2. The names `xs`, `sm`, `md`, `lg`, their pixel sizes, `_thumbs/{size}.webp`
+   and `?thumb=` are a public contract. Changing a size means regenerating.
+3. A missing thumbnail is a 404. The original is never sent in its place.
+4. Two generators, one in the Worker and one in a container with libvips, kept
+   in step.
+5. Fixing the GIF gap and building the regeneration endpoint (§7). Until it
+   exists, there is no repair for a failed or outdated thumbnail.
+
+It does not commit us to the marker, the web UI, metrics, AVIF or HEIC. Each
+can be dropped or decided later.
+
+**One choice to make while accepting.** A thumbnail at an asset-ID URL is sent
+as `immutable` for a year, except under a delivery token. After an overwrite
+or a change of active version, a browser that has the old thumbnail keeps it.
+Files at the same kind of URL are revalidated on each use. The options are to
+keep the long cache and ask callers to pin the version ID, or to revalidate at
+asset-ID URLs and keep `immutable` at version-ID URLs. **Recommended:**
+revalidate. It matches how every other file behaves.
+
 ## Context
 
 Re:Earth Serve hosts user-uploaded image assets (photographs, screenshots, map captures, orthophoto previews, user-supplied icons for Cesium billboards, etc.). Consumers — the Web UI asset browser, the Re:Earth Visualizer asset picker, CesiumJS billboard rendering, and external integrations — need lightweight previews. Returning the full-resolution original for every grid tile or every billboard is wasteful at best and a hard correctness problem at worst (see "Cesium billboard constraints" below).
@@ -52,7 +92,7 @@ At 128 px per image the corresponding numbers are ~200 and ~700. User-generated 
 
 ### Where to put thumbnails: storage layout
 
-The repository already has a precedent for "files derived from a parent version, stored under that version" — archive extraction writes entries under `assets/{id}/v/{vid}/_archive/...` (see `worker/asset/usecase/shared.ts`, `versionArchivePrefix`). Treating thumbnails the same way avoids:
+The repository already has a precedent for "files derived from a parent version, stored under that version" — archive extraction writes entries under `assets/{id}/v/{vid}/_archive/...` (see `core/asset/usecase/shared.ts`, `versionArchivePrefix`). Treating thumbnails the same way avoids:
 
 - A new `Asset` record per parent (no ID reservation needed, no listing filter needed).
 - An extension to the `AssetType` enum (currently `"file" | "archive"`, which is on a different axis from ADR-006's `uploaded | derived | composite | external`).
@@ -68,7 +108,7 @@ Workers' 128 MiB memory limit handles small images comfortably; a 30 MB DSLR JPE
 
 ### Event trigger
 
-ADR-007 (webhooks and event log) is currently proposed and not yet implemented (`grep "asset.version.created"` returns no results in the worker code). Rather than block on that, thumbnail generation will be enqueued directly from the version-creation code paths (`upload.ts`, `upload-version.ts`, `complete-upload-session.ts`), mirroring how archive extraction is enqueued today. When ADR-007 lands, the trigger can migrate to event subscription without changing the generation pipeline itself.
+ADR-007 (webhooks and event log) is proposed and not built. Rather than block on that, thumbnail generation is enqueued directly from the upload code paths (`upload.ts`, `upload-version.ts`, `complete-upload-session.ts`), mirroring how archive extraction is enqueued. When ADR-007 lands, the trigger can migrate to event subscription without changing the generation pipeline itself.
 
 ## Decision
 
@@ -83,13 +123,13 @@ assets/{parentId}/v/{versionId}/_thumbs/md.webp   (512 px)
 assets/{parentId}/v/{versionId}/_thumbs/lg.webp   (1280 px)
 ```
 
-A new `versionThumbsPrefix(assetId, versionId)` helper is added to `worker/asset/usecase/shared.ts` alongside `versionArchivePrefix`.
+A first upload has no version row (ADR-005), so its thumbnails are under `assets/{parentId}/_thumbs/`. The key helpers are `versionThumbKey` and `legacyThumbKey` in `core/asset/usecase/shared.ts`.
 
-No `AssetType` enum change. No new asset records. No ID reservation. The presence of `_thumbs/` files is detected by R2 listing or by metadata flag on the version (see §3).
+No `AssetType` enum change. No new asset records. No ID reservation. Delivery finds out whether a thumbnail exists by reading the object.
 
 ### 2. Sizes and format
 
-Four fixed sizes, long-edge basis, aspect ratio preserved, never upscaled. Originals smaller than a given size simply skip that size.
+Four fixed sizes, long-edge basis, aspect ratio preserved, never upscaled. A size is skipped when the original's long edge is not larger than it. `xs` is the exception: it is always written, at the original's own dimensions when the original is 64 px or smaller, so every supported image has at least one thumbnail.
 
 | Name | Long edge | Primary use | Cesium billboard suitability |
 |---|---|---|---|
@@ -100,17 +140,17 @@ Four fixed sizes, long-edge basis, aspect ratio preserved, never upscaled. Origi
 
 WebP only in the initial release. Quality target: 80 (Cesium-billboard sizes `xs`/`sm`) and 85 (`md`/`lg`).
 
-Source formats supported in v1: JPEG, PNG, WebP, GIF (first frame only). Unsupported source formats (HEIC, AVIF as input, RAW, TIFF) produce no thumbnails and emit a warning to the job log — the UI falls back to the parent file or a generic placeholder. AVIF *output* and HEIC *input* are deferred to a later phase.
+Source formats: JPEG, PNG, WebP, and GIF (first frame only, and today only for a GIF large enough to go to the container, see §4). The uploaded file's content type decides. Images inside an archive get no thumbnails. Other formats (HEIC, AVIF as input, RAW, TIFF) are not enqueued, so they produce no thumbnails and no log entry. The client falls back to the parent file or a placeholder. AVIF *output* and HEIC *input* are deferred to a later phase.
 
 ### 3. Marker on version metadata
 
-A boolean `hasThumbnails` (or equivalent `thumbnails: { generatedAt, sizes }`) is set on the version record when generation succeeds. This avoids an R2 HEAD per request to determine availability. The exact shape lives in `userMeta` initially (no schema migration), and may be promoted to a top-level field if usage justifies it.
+**Not built.** The proposal is a `thumbnails: { generatedAt, sizes }` field on the version record, set when generation succeeds, so that a client holding the metadata can skip a request that would be a 404. It belongs in the system-owned `meta`, not in `userMeta`: a caller replaces `userMeta` as a whole (ADR-005) and would erase it.
 
 ### 4. Generation pipeline
 
-New Queue `reearth-serve-thumbnail` (producer + consumer in `wrangler.toml`).
+Queue `reearth-serve-thumbnail` (producer and consumer in `wrangler.toml`), three retries, then a dead-letter queue.
 
-Enqueue trigger: version creation in `worker/asset/usecase/{upload,upload-version,complete-upload-session}.ts` when `contentType` matches `image/(jpeg|png|webp|gif)`.
+Enqueue trigger: the uploads in `core/asset/usecase/{upload,upload-version,complete-upload-session}.ts` when `contentType` is `image/jpeg`, `image/png`, `image/webp` or `image/gif`. Enqueueing is best effort: a queue error is logged and the upload succeeds.
 
 Consumer dispatch logic:
 
@@ -121,15 +161,15 @@ otherwise                                → Cloudflare Container (Go + libvips)
 
 Decode memory follows pixel count, not file size. RGBA costs 4 bytes per pixel and the Worker pipeline holds about three copies at peak (decoder WASM heap, JS `ImageData`, resize WASM heap). The original rule assumed a 20 MiB file decodes to under 120 MiB; in practice a 4 MB, 12 MP phone JPEG peaks near 150 MiB and exceeds the 128 MiB isolate limit. The consumer therefore reads the dimensions from the image header (`core/thumbnail/dimensions.ts`) and sends anything over 6 MP, or with an unreadable header, to the container. Both thresholds are constants in `core/thumbnail/handler.ts`. The pixel limit applies only when `ContainerLauncher.thumbnailGeneratorAvailable` is true; a runtime without the container (Node, or a Worker missing the binding or R2 credentials) keeps every image under 20 MiB in-process rather than failing it.
 
-**Worker path** (`worker/thumbnail/`):
+**Worker path** (`core/thumbnail/`):
 - Packages: `@jsquash/jpeg`, `@jsquash/png`, `@jsquash/webp`, `@jsquash/resize`.
-- Decode once → resize 4× (xs/sm/md/lg) → encode each to WebP → write to R2 under `_thumbs/`.
-- Mark version with `hasThumbnails` on completion.
+- Decode once, then resize from the largest size down, each step from the previous result, encode each to WebP and write it under `_thumbs/`.
+- No GIF decoder. A GIF of at most 20 MiB and 6 MP is sent to this path, fails, and ends in the dead-letter queue. It needs to go to the container instead.
 
 **Container path** (`container/thumbnail/`):
-- Go + libvips (via `govips` or `bimg`). libvips streams JPEG/PNG decode with bounded memory.
-- Follows `archive-extractor`'s shape: Dockerfile, `wrangler.toml` `[[containers]]` binding, `instance_type` per ADR-008 (likely `standard-2`).
-- R2 read → resize 4× → R2 write. The Worker dispatches to the container via Durable Object fetch and writes the version metadata after the container reports success.
+- Go and libvips through `govips`. libvips streams JPEG/PNG decode with bounded memory.
+- Follows `archive-extractor`'s shape: Dockerfile and a `[[containers]]` binding in `wrangler.toml`, on `standard-1` with at most 20 instances.
+- The queue consumer calls the container through a Durable Object and waits for the answer. The container reads the source and writes the thumbnails itself.
 
 ### 5. Delivery
 
@@ -139,29 +179,29 @@ Two access patterns are supported, both resolving to the same R2 objects under `
 
 ```
 GET /files/:assetId/_thumbs/:size.webp
-GET /files/:assetId/v/:versionId/_thumbs/:size.webp
+GET /files/:versionId/_thumbs/:size.webp
 ```
 
-`:size` ∈ `xs | sm | md | lg`. The path is intentionally part of the file tree so existing access control, Range support, and caching logic in `worker/file/handler.ts` apply unchanged.
+`:size` is `xs`, `sm`, `md` or `lg`. The first form follows the active version, the second pins one version, as for any file. The route in `core/file/handler.ts` applies the asset's access mode (ADR-014) before it reads the thumbnail. A thumbnail response is a whole small file: it carries no `ETag` and does not answer `Range`.
 
 #### 5b. Query-parameter override on the original asset URL
 
 ```
 GET /files/:assetId/:filename?thumb=xs
-GET /files/:assetId/v/:versionId/:filename?thumb=md
+GET /files/:versionId/:filename?thumb=md
 ```
 
 Adding `?thumb=xs|sm|md|lg` to *any* existing file URL returns the thumbnail instead of the original. This lets consumers that already hold an asset URL (Re:Earth Visualizer scene definitions, embedded references in external systems, hardcoded URLs in user content) opt into thumbnails without URL rewriting.
 
 Behavior:
-- The query parameter is parsed in `fileRoutes.get("/:id/:path{.+}")` before storage-key resolution. When present, the storage key is rewritten to `assets/{id}/v/{vid}/_thumbs/{size}.webp` and `Content-Type` is overridden to `image/webp`.
+- The query parameter is read before the file path. When present, it wins over the path, the thumbnail of the resolved version is served, and `Content-Type` is `image/webp`.
 - Invalid values (`?thumb=foo`, `?thumb=2xl`) → 400.
-- Unknown filename in the original URL is still validated — the query parameter does not bypass version resolution, so the caller cannot use it to probe arbitrary assets.
+- The filename in the URL is not checked. The ID is resolved and the access mode applied as for the original, so the parameter reaches nothing the caller could not already read.
 - Query string is included in the CDN cache key (Cloudflare default behavior, no extra config needed).
 
 #### Cache headers
 
-`Cache-Control: public, max-age=31536000, immutable` when the URL is version-pinned (`/v/:versionId/...` or content keyed by an immutable version). The unversioned path resolves to the active version and gets a shorter TTL (`max-age=300`) so active-version changes propagate.
+`Cache-Control: public, max-age=31536000, immutable` at both URL forms (`thumbnailCacheControl` in `core/file/caching.ts`). A protected asset gets `private` in place of `public`. Under a delivery token, an asset-ID URL revalidates and the lifetime never exceeds the token's. The long cache at asset-ID URLs is the choice raised at the top of this ADR.
 
 #### Fallback policy
 
@@ -169,19 +209,19 @@ When a thumbnail does not exist (generation pending, in flight, source format un
 
 Rationale for strict 404 over silent fallback to the original:
 - A caller asking for a 64 px thumbnail does not want a 30 MB original served as the response — that defeats the point.
-- 404 is cacheable for a short TTL (e.g. 30 s) so retries during generation don't hammer the origin.
-- The `hasThumbnails` marker on version metadata (§3) lets clients avoid the round trip entirely when they have the metadata.
+- The 404 is cacheable for 30 seconds, so retries during generation don't hammer the origin.
+- The marker of §3, once built, would let clients avoid the round trip when they have the metadata.
 
 ### 6. Lifecycle
 
 - **Parent version created** → enqueue generation for matching content types.
 - **Parent version deleted** → `_thumbs/` prefix is deleted with the rest of the version's R2 prefix (existing behavior, no change needed).
 - **Parent asset deleted** → entire asset prefix removed, including thumbnails.
-- **Storage usage** (ADR-004) accrues thumbnails to the same workspace as the parent.
+- **Storage usage** (ADR-004) counts the size of the uploaded file only. Thumbnails are not counted.
 
 ### 7. Regeneration
 
-`POST /api/v1/assets/:id/versions/:vid/thumbnails` (re-)generates thumbnails for a specific version, idempotent. Useful when:
+**Not built.** `POST /api/v1/assets/:id/versions/:vid/thumbnails` generates the thumbnails of one version again, idempotently. It starts work on demand, so it needs the `update_asset` permission. A first upload has no version ID to put in this URL until the ADR-005 amendment on version 0 is built. Useful when:
 
 - Source format support is added (HEIC, AVIF input).
 - A new size is introduced and needs backfill.
@@ -194,7 +234,7 @@ A bulk regeneration mode (across all versions / all image assets) is deferred un
 ### Positive
 
 - Per-thumbnail cost is bounded: one generation per uploaded version, regardless of subsequent traffic.
-- Delivery hot path has zero CPU cost — plain R2 reads through the existing file pipeline.
+- Delivery does no image work: a request is a plain storage read.
 - Worker / Container split keeps small images fast (no cold start) while large images get the memory they need.
 - No new `Asset` records, no enum changes, no ID reservation — minimal blast radius on existing code.
 - `_thumbs/` mirrors `_archive/` — pattern consistency with the existing codebase.
@@ -209,15 +249,15 @@ A bulk regeneration mode (across all versions / all image assets) is deferred un
 
 ## Implementation Plan
 
-| Phase | Deliverable |
-|---|---|
-| 1 | `versionThumbsPrefix` helper. Delivery: canonical path + `?thumb=` query parameter in `worker/file/handler.ts`. 404 path. |
-| 2 | `reearth-serve-thumbnail` queue. Producer wired into the three version-creation paths. |
-| 3 | Worker generator (`worker/thumbnail/`) with jSquash, all four sizes, version metadata marker. |
-| 4 | Container generator (`container/thumbnail/`) with libvips. ≥20 MiB dispatch. |
-| 5 | Web UI integration in `app/`: thumbnail in asset list/detail, fallback handling. |
-| 6 | Regeneration endpoint. Metrics: success rate, generation latency, size distribution. |
-| 7 | AVIF output, HEIC input. Re-evaluate sizes against real corpus. |
+| Phase | Deliverable | State |
+|---|---|---|
+| 1 | Key helpers. Delivery by path and by `?thumb=` in `core/file/handler.ts`, and the 404 | Built |
+| 2 | `reearth-serve-thumbnail` queue, with a producer in the three upload paths | Built |
+| 3 | In-process generator (`core/thumbnail/`) with jSquash, all four sizes | Built, except GIF and the marker |
+| 4 | Container generator (`container/thumbnail/`) with libvips, for sources over 20 MiB or 6 MP | Built |
+| 5 | Web UI: thumbnails in the asset list and detail, with fallback | Not built |
+| 6 | Regeneration endpoint. Metrics: success rate, generation latency, size distribution | Not built |
+| 7 | AVIF output, HEIC input. Re-evaluate sizes against real corpus | Not built |
 
 ## Notes on local development
 
@@ -232,8 +272,8 @@ In `wrangler dev`, JPEG/WebP source decode currently works end-to-end but
 the PNG codec throws inside the WASM runtime on first decode. The same
 code path works in production builds; the dev breakage appears to be
 specific to Vite's WASM handling for that one codec. The E2E test uses a
-JPEG source to keep dev verification reliable. PNG is exercised in
-production-equivalent paths via the regeneration endpoint.
+JPEG source to keep dev verification reliable, so no automated test covers
+PNG decoding.
 
 ## Related ADRs
 
