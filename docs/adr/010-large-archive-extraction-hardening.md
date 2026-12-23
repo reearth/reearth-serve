@@ -143,3 +143,31 @@ threshold as `running`, so the cron only takes over after the queue stops
 touching the job (DLQ). Layering: queue handles capacity waits without
 spending job retries; the cron's `MAX_RETRIES` budget only meters actual
 container deaths.
+
+## Follow-up (2026-12-24): retry limit and checkpointed failures
+
+The per-entry retries above had no limit for the run as a whole. Progress was
+saved only after an entry was stored, so a run in which every entry failed
+saved none and started again from the first entry after a restart.
+
+- **One retry limit per run.** All workers share 10,000 retries. After that a
+  failing entry is recorded on its first failure, without a delay, and the run
+  logs once that the limit is reached. An entry still gets up to 3 attempts
+  until then. A delay also ends when the run is stopped.
+- **Why 10,000.** It leaves room for a large archive on a poor connection: 20,000
+  entries with one dropped connection on every third entry need about 6,700
+  retries. It also keeps the total delay short: retries wait 2 or 4 seconds, so
+  10,000 of them add at most about 14 minutes across 48 workers.
+- **Errors are not classified.** A truncated entry and a dropped connection
+  look the same to the extractor, so the limit counts retries of any kind.
+- **Failures are checkpointed.** Once the status interval (2 minutes) has
+  passed, a failed or skipped entry triggers the same checkpoint, status update
+  and asset check as a stored one, in the parallel and the sequential path. A
+  resumed run continues after it. Failures never trigger a checkpoint by count,
+  because each checkpoint holds the whole error list. They do not raise the
+  reported file count or size, which the cleanup cron reads as progress.
+- **Tar archives.** A failed entry settles only after the archive has been read
+  past it. If the archive's own connection drops, the run ends and the next run
+  extracts that entry again.
+
+A resumed run starts with a new retry limit.
