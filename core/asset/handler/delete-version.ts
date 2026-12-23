@@ -37,7 +37,7 @@ export function registerDeleteVersionRoute(app: Hono<AppEnv>) {
 
       const storageUsage = c.get("storageUsage");
       for (const scope of await usageScopes(c, asset.projectId)) {
-        await storageUsage.decrement(scope, deleted.size);
+        await storageUsage.decrement(scope, deleted.size, 0);
       }
 
       return c.body(null, 204);

@@ -98,7 +98,7 @@ describe("SqlAtomicWrites.createAsset", () => {
 });
 
 describe("SqlAtomicWrites.createVersion", () => {
-  test("returns the assigned version number and increments the counters", async () => {
+  test("returns the assigned version number and adds its size, not an asset, to the counters", async () => {
     const f = fixture();
     const first = await f.writes.createVersion({ version, job, usageScopes: ["project:p1"] });
     const second = await f.writes.createVersion({ version: { ...version, id: "v2" } });
@@ -106,7 +106,7 @@ describe("SqlAtomicWrites.createVersion", () => {
     expect(first.version).toBe(1);
     expect(second.version).toBe(2);
     expect((await f.jobs.find("a1"))?.status).toBe("pending");
-    expect(await f.usage.get("project:p1")).toMatchObject({ totalSize: 500, assetCount: 1 });
+    expect(await f.usage.get("project:p1")).toMatchObject({ totalSize: 500, assetCount: 0 });
   });
 
   test("a failing statement rolls the whole batch back", async () => {
@@ -124,7 +124,7 @@ describe("SqlAtomicWrites.createVersion", () => {
     ).rejects.toThrow();
 
     expect(await f.jobs.find("should-not-exist")).toBeNull();
-    expect(await f.usage.get("project:p1")).toMatchObject({ totalSize: 500, assetCount: 1 });
+    expect(await f.usage.get("project:p1")).toMatchObject({ totalSize: 500, assetCount: 0 });
     expect(await f.versions.count("a1")).toBe(1);
   });
 });

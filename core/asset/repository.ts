@@ -182,8 +182,9 @@ export interface StorageUsage {
 
 export interface StorageUsageStore {
   get(scope: string): Promise<StorageUsage | null>;
-  increment(scope: string, sizeBytes: number): Promise<void>;
-  decrement(scope: string, sizeBytes: number): Promise<void>;
+  /** `assetCount` is the number of assets added or removed: 0 for a version. */
+  increment(scope: string, sizeBytes: number, assetCount: number): Promise<void>;
+  decrement(scope: string, sizeBytes: number, assetCount: number): Promise<void>;
   recalculate(scope: string, totalSize: number, assetCount: number): Promise<void>;
 }
 

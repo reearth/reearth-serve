@@ -28,7 +28,7 @@ export class SqlAtomicWrites implements AtomicWrites {
     // The job row first: the asset's `jobId` points at it.
     if (job) statements.push({ sql: JOB_UPSERT_SQL, args: jobUpsertArgs(job) });
     statements.push({ sql: ASSET_UPSERT_SQL, args: assetUpsertArgs(asset) });
-    statements.push(...usageStatements(usageScopes, asset.size));
+    statements.push(...usageStatements(usageScopes, asset.size, 1));
     const { generation } = await this.batchPublishing(statements, publish);
     return { generation };
   }
@@ -38,7 +38,7 @@ export class SqlAtomicWrites implements AtomicWrites {
     if (job) statements.push({ sql: JOB_UPSERT_SQL, args: jobUpsertArgs(job) });
     const versionIndex = statements.length;
     statements.push({ sql: VERSION_INSERT_SQL, args: versionInsertArgs(version) });
-    statements.push(...usageStatements(usageScopes, version.size));
+    statements.push(...usageStatements(usageScopes, version.size, 0));
     const { results, generation } = await this.batchPublishing(statements, publish);
     return { ...version, version: assignedVersion(results[versionIndex].rows), generation };
   }
@@ -93,10 +93,10 @@ function guarded({ sql, args = [] }: SqlStatement, publish: CompatPublish): SqlS
   };
 }
 
-function usageStatements(scopes: string[] | undefined, sizeBytes: number): SqlStatement[] {
+function usageStatements(scopes: string[] | undefined, sizeBytes: number, assetCount: number): SqlStatement[] {
   const now = Date.now();
   return (scopes ?? []).map((scope) => ({
     sql: USAGE_INCREMENT_SQL,
-    args: usageIncrementArgs(scope, sizeBytes, now),
+    args: usageIncrementArgs(scope, sizeBytes, assetCount, now),
   }));
 }

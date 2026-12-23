@@ -117,7 +117,7 @@ describe("anonymous storage usage", () => {
   test("a version uploaded onto an anonymous asset counts under the anonymous scope", async () => {
     const id = await uploadAsset(10);
     await uploadVersion(id, 7);
-    expect((await anonymousUsage())?.totalSize).toBe(17);
+    expect(await anonymousUsage()).toEqual({ totalSize: 17, assetCount: 1 });
   });
 
   test("a completed anonymous presigned upload counts under the anonymous scope", async () => {
@@ -141,12 +141,12 @@ describe("anonymous storage usage", () => {
     const versioned = await uploadAsset(20);
     await uploadVersion(versioned, 5);
     await presignedUpload(25);
-    expect((await anonymousUsage())?.totalSize).toBe(60);
+    expect(await anonymousUsage()).toEqual({ totalSize: 60, assetCount: 3 });
 
     await expireEverything();
 
     expect(await runtime.deps.metadata.find(versioned)).toBeNull();
-    expect((await anonymousUsage())?.totalSize).toBe(0);
+    expect(await anonymousUsage()).toEqual({ totalSize: 0, assetCount: 0 });
   });
 
   test("expiry cleanup takes an expired project asset off its project and workspace scopes", async () => {
@@ -191,7 +191,7 @@ describe("anonymous storage usage", () => {
     );
     for (let tick = 0; tick < 2; tick++) {
       await expect(handleScheduled(runtime.deps)).rejects.toThrow("row delete failed");
-      expect((await anonymousUsage())?.totalSize).toBe(145);
+      expect(await anonymousUsage()).toEqual({ totalSize: 145, assetCount: 2 });
     }
 
     await database.client!.execute("DROP TRIGGER fail_asset_delete");
@@ -199,7 +199,7 @@ describe("anonymous storage usage", () => {
 
     expect(await runtime.deps.metadata.find(expired)).toBeNull();
     expect(await runtime.deps.metadata.find(live)).not.toBeNull();
-    expect((await anonymousUsage())?.totalSize).toBe(100);
+    expect(await anonymousUsage()).toEqual({ totalSize: 100, assetCount: 1 });
   });
 
   test.each(["while expiry empties storage", "right after expiry's first batch"])(
@@ -233,7 +233,7 @@ describe("anonymous storage usage", () => {
 
       expect(raced).toBe(true);
       expect(await runtime.deps.metadata.find(expired)).toBeNull();
-      expect((await anonymousUsage())?.totalSize).toBe(100);
+      expect(await anonymousUsage()).toEqual({ totalSize: 100, assetCount: 1 });
     },
   );
 });
