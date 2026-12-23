@@ -6,7 +6,7 @@ import type { CompatStore } from "../repository";
 import { isSignedRequest, verifySignedUrl, type SignedUrlFailure } from "./signed-url";
 import { gcsError, surfaceOf, type GcsErrorCode } from "./wire";
 
-export type GcsEnv = { Variables: { service: ServicePrincipal; signedObjectPath?: string } };
+export type GcsEnv = { Variables: { service: ServicePrincipal; signedObjectPath?: string; signedHeaders?: readonly string[] } };
 
 export type CredentialLookup = Pick<CompatStore, "findCredential" | "findCredentialByEmail">;
 
@@ -192,6 +192,7 @@ export function gcsAuth(store: CredentialLookup, cfg: GcsAuthConfig): Middleware
       if (!result.ok) return gcsError(surfaceOf(c.req.path), ...signedUrlError(result.failure));
       c.set("service", servicePrincipal(result.credential));
       c.set("signedObjectPath", result.objectPath);
+      c.set("signedHeaders", result.signedHeaders);
       return next();
     }
     const bearer = /^Bearer\s+(\S+)$/i.exec(c.req.header("Authorization") ?? "")?.[1];

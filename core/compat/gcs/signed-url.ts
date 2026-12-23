@@ -33,7 +33,9 @@ const MAX_EXPIRES_SECONDS = 7 * 24 * 3600;
 const CLOCK_TOLERANCE_MS = 60_000;
 const MAX_QUERY_PARAMS = 64;
 
-export const WRITE_HEADERS = { lengthRange: "x-goog-content-length-range", generationMatch: "x-goog-if-generation-match" } as const;
+export const WRITE_HEADERS = {
+  lengthRange: "x-goog-content-length-range", generationMatch: "x-goog-if-generation-match", acl: "x-goog-acl",
+} as const;
 export const USER_META_PREFIX = "x-goog-meta-";
 
 function supportedSignedHeader(name: string): boolean {
@@ -172,7 +174,7 @@ export async function verifySignedUrl(
   store: CredentialLookup,
   req: SignedRequest,
   cfg: SignedUrlConfig,
-): Promise<{ ok: true; credential: CompatCredential; objectPath: string } | { ok: false; failure: SignedUrlFailure }> {
+): Promise<{ ok: true; credential: CompatCredential; objectPath: string; signedHeaders: string[] } | { ok: false; failure: SignedUrlFailure }> {
   const fail = (reason: Exclude<SignedUrlFailure["reason"], "unsupported">) => ({ ok: false as const, failure: { reason } });
   const claim = parseSignedUrl(req.url);
   if (!claim) return fail("malformed");
@@ -186,7 +188,7 @@ export async function verifySignedUrl(
   if (!credential || credential.revokedAt !== null) return fail("unknown_credential");
   for (const objectPath of readings) {
     if (await signatureValid(credential, claim, canonicalRequest(req, claim, { apiHost: cfg.apiHost, objectPath }))) {
-      return { ok: true, credential, objectPath };
+      return { ok: true, credential, objectPath, signedHeaders: claim.signedHeaders };
     }
   }
   return fail("signature_mismatch");

@@ -14,11 +14,11 @@ const GO = await run("go", ["version"]).then(() => true, () => false);
 const BODY = "hello, public objects host";
 const EMPTY_ZIP = String.fromCharCode(0x50, 0x4b, 0x05, 0x06, ...new Array(18).fill(0));
 
-async function written(key = "assets/ab/cdef/r.txt", body = BODY, contentType = "text/plain") {
+async function written(key = "assets/ab/cdef/r.txt", body = BODY, contentType = "text/plain", acl: Record<string, string> = { "x-goog-acl": "public-read" }) {
   const issued = await issuedKeyFile();
   const auth = { Authorization: await selfSignedBearer(issued.keyFile) };
   const put = await onHost(COMPAT_HOST!, `/${issued.bucket}/${key}`, {
-    ...auth, "Content-Type": contentType, "Content-Length": String(body.length),
+    ...auth, ...acl, "Content-Type": contentType, "Content-Length": String(body.length),
   }, "PUT", body);
   expect(put.status).toBe(200);
   const listed = await api(issued.admin, "GET", `/assets?projectId=${issued.projectId}`);
@@ -119,6 +119,14 @@ describe.runIf(COMPAT_HOST && OBJECTS)("public objects host", () => {
     expect((await onHost(virtualHost(bucket), `/${key}`, {})).body).toBe(BODY);
   });
 
+  test("an object written with no ACL answers exactly as a missing key", async () => {
+    const { bucket, key } = await written(undefined, undefined, undefined, {});
+    const miss = await onHost(virtualHost(bucket), "/assets/none.txt", {});
+    expect(miss.status).toBe(404);
+    expect(sameAnswer(await onHost(virtualHost(bucket), `/${key}`, {}), miss)).toBe(true);
+    expect(sameAnswer(await onHost(OBJECTS!, `/${bucket}/${key}`, {}), miss)).toBe(true);
+  });
+
   test("an unknown bucket label and an unknown key answer the same 404", async () => {
     const { bucket, key } = await written();
     const unknownBucket = await onHost(virtualHost("no-such-bucket-e2e"), `/${key}`, {});
@@ -144,6 +152,8 @@ describe.runIf(COMPAT_HOST && OBJECTS && GO)("CMS public URLs on the objects hos
 
   test("cms-url: an object the Go client writes reads at publicBase + key, built as CMS getURL builds it", async () => {
     const issued = await issuedKeyFile();
+    const publicDefault = await api(issued.admin, "PATCH", `/projects/${issued.projectId}/compat/buckets/${issued.bucket}`, { defaultObjectAccess: "public" });
+    expect(publicDefault.status).toBe(200);
     const keyPath = join(dir, `${issued.keyFile.private_key_id}.json`);
     await writeFile(keyPath, JSON.stringify(issued.keyFile), { mode: 0o600 });
     const bases = [`http://${virtualHost(issued.bucket)}`, `http://${OBJECTS}/${issued.bucket}`];
