@@ -440,7 +440,9 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
 
   // Resolve asset + version
   const resolved = await resolveAssetVersion(metadataStore, versions, id);
-  if (!resolved) return refuse(c.json({ error: "File not found" }, 404));
+  if (!resolved) {
+    return rules.refusals === "missing-object" ? missingObject(c) : refuse(c.json({ error: "File not found" }, 404));
+  }
 
   const { asset, version } = resolved;
   const filePath: AssetPath = rules.path === "own-file" ? (version?.filename ?? asset.filename) as AssetPath : delivery.path;
@@ -614,12 +616,20 @@ async function grantOrMissingObject(
     return null;
   });
   if (access?.kind === "allow") return access.grant;
-  if (!passwordCheckRan(asset, access)) await decoyPasswordCheck(c.req.header("Authorization") ?? null);
+  if (accessModeOf(asset) !== "password") return missingObject(c);
+  if (!passwordCheckRan(access)) await decoyPasswordCheck(c.req.header("Authorization") ?? null);
   return missingObjectResponse();
 }
 
-function passwordCheckRan(asset: AssetMetadata, access: AccessResolution | null): boolean {
-  return accessModeOf(asset) === "password" && access?.kind === "challenge" && access.response.status === 401;
+/** Does the work of refusing a password asset, so response time does not tell the cases apart. */
+async function missingObject(c: Context<AppEnv>): Promise<Response> {
+  await c.get("metadata").findProtection(c.req.param("id")!).catch((err: unknown) => console.error(err));
+  await decoyPasswordCheck(c.req.header("Authorization") ?? null);
+  return missingObjectResponse();
+}
+
+function passwordCheckRan(access: AccessResolution | null): boolean {
+  return access?.kind === "challenge" && access.response.status === 401;
 }
 
 const stringHeader = (description: string) => ({ description, schema: { type: "string" as const } });

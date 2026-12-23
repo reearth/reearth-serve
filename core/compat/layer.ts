@@ -19,7 +19,7 @@ import { accessModeOf } from "../access/resolve";
 import { newLeaseToken, type ClaimToken, type CompatPublish, type LeaseToken, type RecordRef, type VersionRecord } from "./repository";
 import {
   parseBucketName,
-  type Binding, type CommitIds, type CompatBucket, type CompatError, type ExactHashes, type ObjectInfo, type ObjectKey,
+  type Binding, type BucketName, type CommitIds, type CompatBucket, type CompatError, type ExactHashes, type ObjectInfo, type ObjectKey,
   type PutMeta, type Result, type SizedBody,
 } from "./model";
 
@@ -109,17 +109,22 @@ declare const locatedWithoutAuthorization: unique symbol;
 
 export type UnauthorizedLookup = { readonly assetId: string; readonly [locatedWithoutAuthorization]: true };
 
+const NO_ASSET_ID = "no-such-asset";
+
 export interface ObjectReader {
-  locate(bucket: string, key: ObjectKey): Promise<UnauthorizedLookup | null>;
+  /** A key that names no object locates an asset ID that does not exist, so a miss does a refusal's reads. */
+  locate(bucket: BucketName, key: ObjectKey): Promise<UnauthorizedLookup>;
 }
 
 export function objectReader(deps: BindingDeps): ObjectReader {
   return {
-    async locate(raw, key) {
-      const name = parseBucketName(raw);
-      const bucket = name ? await deps.compat.findBucket(name) : null;
-      const r = bucket && await resolveBound(deps, bucket, key);
-      return r ? { assetId: r.asset.id } as UnauthorizedLookup : null;
+    async locate(name, key) {
+      const bucket = await deps.compat.findBucket(name);
+      const binding = await deps.compat.findBinding(name, key);
+      const assetId = bucket && binding?.kind === "object" ? binding.assetId : NO_ASSET_ID;
+      const found = await resolveAssetVersion(deps.metadata, deps.versions, assetId);
+      const bound = found?.asset.id === assetId && found.asset.projectId === bucket?.projectId;
+      return { assetId: bound ? assetId : NO_ASSET_ID } as UnauthorizedLookup;
     },
   };
 }
