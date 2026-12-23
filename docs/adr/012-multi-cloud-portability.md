@@ -19,7 +19,7 @@ yet: file bytes live in process memory and are lost on restart.
 | `KeyValue`, `Limits`, DNS and custom-hostname ports (§2) | Built |
 | Node runtime with `POST /internal/cron` (§5, step 7) | Built for `/api/*` and `/files/*`. The UI is not served |
 | S3 storage and presigned URLs off Cloudflare (§2) | Not built. `OBJECT_STORE_*` is parsed, and the runtime warns and uses memory |
-| Container launcher off Cloudflare (§2) | Not built. No archive extraction or large thumbnails on Node |
+| Container launcher off Cloudflare (§2) | Not built. No archive extraction on Node. Thumbnails do not run there either, small ones included |
 | Dropping the old `R2_*` container variables (§5, step 2) | Not done. Both sets are still sent |
 | AWS and GCP adapters, Terraform (§5, step 8) | Not built |
 
@@ -33,6 +33,7 @@ yet: file bytes live in process memory and are lost on restart.
 3. **Hrana over HTTP is the off-Cloudflare database**, with self-hosted sqld
    first. One primary instance, run by the operator.
 4. **Multi-row writes are one atomic `batch()`.** No interactive transactions.
+   Version delete does not follow this yet and has to.
 5. **Off Cloudflare, queues are a table drained by a cron call.** Managed
    queues come later, behind the same port.
 6. **The Node runtime stays working.** Its e2e suite runs in CI on every
@@ -68,7 +69,7 @@ What is *not* portable is Cloudflare's value proposition itself: zero-egress R2 
 core/                    domain models, use cases, port interfaces
 adapters/
   cloudflare/            R2, D1, KV, Queues, Containers
-  sql/                   repositories, queue and KV over SqlClient, on every runtime
+  sql/                   repositories on every runtime; queue and KV off Cloudflare
   memory/                in-memory storage and local SQLite, for Node and tests
   doh/  webcrypto/       DNS-over-HTTPS, delivery-token signing, on every runtime
   aws/                   S3, ECS RunTask (not built)
@@ -140,7 +141,7 @@ Off Cloudflare the implementation is a `queue_messages` table drained by the cro
 7. Add `adapters/memory/` and `runtime/node` (Hono on Node, `POST /internal/cron`, SQL-backed queue and key-value), and run the e2e suite against them. API and file delivery first; React Router SSR on Node follows.
 8. Add `adapters/aws/`, `adapters/gcp/`, and Terraform per cloud.
 
-Steps 1 to 7 are done, except that step 2 still sends the old names, and that the UI on Node is out of scope. Step 8 is open. The S3 adapter, the launcher and the Hrana client come before it, because every cloud needs them.
+Steps 1 to 7 are done, except that step 2 still sends the old names, and that the UI on Node (end of step 7) was dropped: it is out of scope. Step 8 is open. The S3 adapter, the launcher and the Hrana client come before it, because every cloud needs them.
 
 ## Alternatives Considered
 
@@ -158,7 +159,7 @@ Keep the SQL strings and translate at the driver (`?` → `$1`, `INSERT OR REPLA
 
 ### C. Query builder / ORM (Kysely, Drizzle) with per-cloud dialects
 
-Rewrite `infra/d1.ts` against a builder that emits SQLite or Postgres.
+Rewrite `infra/d1.ts` (now `adapters/sql/stores.ts`) against a builder that emits SQLite or Postgres.
 
 **Rejected for now.** It is a rewrite of the largest file in the codebase to solve a problem §3 solves with a transport change, and builders still leak dialect differences for upserts and JSON. Revisit if a Postgres-only requirement appears (for example a customer mandating RDS). The `SqlClient` port does not preclude this; a builder would sit above it.
 
@@ -197,7 +198,7 @@ Run the SQL server on `localhost` next to each Serve instance (the usual sidecar
 - Provider code is confined to `adapters/<cloud>/` and `runtime/<cloud>/`; `core/` compiles without `@cloudflare/workers-types`.
 - The e2e suite runs against `runtime/node` + `adapters/memory/` with no cloud credentials, in CI on every change. Presigned upload, container and thumbnail tests are skipped there.
 - SQL stays a single dialect. The off-Cloudflare database backend can change (any Hrana server) without a Serve release.
-- Multi-statement writes are atomic on every runtime, including D1 (`AtomicWrites`, `adapters/sql/writes.ts`).
+- Asset create, version create, job status and asset delete are atomic on every runtime, including D1 (`AtomicWrites`, `adapters/sql/writes.ts`). Version delete still runs as separate statements.
 
 **Negative**
 

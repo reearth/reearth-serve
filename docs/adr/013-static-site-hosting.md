@@ -700,7 +700,7 @@ is the kind of thing an audit asks about.
   is C2.
 - The API shows a row without `verified_at` (B5) or `created_by`, plus the
   site `url`; `POST` answers `201 { host, siteUrl }`.
-- No events: `core/` has no event store yet. The two emit points are marked
+- No events: `core/` has no event store yet. The five emit points are marked
   with `// ADR-007:` comments in `core/site/usecase.ts`.
 
 ### B7. Viewer authentication: password-protected sites (`password` implemented; `members` deferred)

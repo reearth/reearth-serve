@@ -30,19 +30,25 @@ what is built. Anything marked "Not built" is still open.
 3. A missing thumbnail is a 404. The original is never sent in its place.
 4. Two generators, one in the Worker and one in a container with libvips, kept
    in step.
-5. Fixing the GIF gap and building the regeneration endpoint (§7). Until it
+5. Counting thumbnails in the workspace's storage usage (§6).
+6. Fixing the GIF gap and building the regeneration endpoint (§7). Until it
    exists, there is no repair for a failed or outdated thumbnail.
 
 It does not commit us to the marker, the web UI, metrics, AVIF or HEIC. Each
 can be dropped or decided later.
 
-**One choice to make while accepting.** A thumbnail at an asset-ID URL is sent
-as `immutable` for a year, except under a delivery token. After an overwrite
+**One choice to make while accepting.** This ADR first gave an asset-ID URL a
+five-minute lifetime for thumbnails. The code does not do that: it sends
+`immutable` for a year, except under a delivery token, and ADR-013 A2 records
+that as the rule. After an overwrite
 or a change of active version, a browser that has the old thumbnail keeps it.
 Files at the same kind of URL are revalidated on each use. The options are to
 keep the long cache and ask callers to pin the version ID, or to revalidate at
 asset-ID URLs and keep `immutable` at version-ID URLs. **Recommended:**
-revalidate. It matches how every other file behaves.
+revalidate, and add an `ETag` so that an unchanged thumbnail answers `304`.
+Other files work this way. Thumbnails have no `ETag` today, so without one each
+use would download the image again. The thumbnail row in ADR-013 A2 changes
+with it.
 
 ## Context
 
@@ -217,7 +223,7 @@ Rationale for strict 404 over silent fallback to the original:
 - **Parent version created** → enqueue generation for matching content types.
 - **Parent version deleted** → `_thumbs/` prefix is deleted with the rest of the version's R2 prefix (existing behavior, no change needed).
 - **Parent asset deleted** → entire asset prefix removed, including thumbnails.
-- **Storage usage** (ADR-004) counts the size of the uploaded file only. Thumbnails are not counted.
+- **Storage usage** (ADR-004) accrues thumbnails to the same workspace as the parent. **Not built:** today only the uploaded file is counted.
 
 ### 7. Regeneration
 

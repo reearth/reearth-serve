@@ -73,7 +73,7 @@ untiled is the **transformation and tile serving** engine. It is meant to subscr
 - External tile service proxy & cache
 - Terrain tile composition (geoid–ellipsoid height)
 
-**Integration pattern (planned, as ADR-006 and ADR-007 describe it; nothing in Serve emits events or accepts a status change yet, and ADR-015 would replace steps 2 to 6 with a slot registration):**
+**Integration pattern (planned, as ADR-006 and ADR-007 describe it; nothing in Serve emits events or accepts a status change yet, and ADR-015 would replace steps 2 to 6 with a slot registration and change the event in step 8):**
 1. User uploads source data to serve → serve emits `asset.version.created` webhook
 2. untiled receives webhook → picks up transformation job via serve's status API
 3. untiled transitions status: `dirty → pending` (optimistic lock)
@@ -89,9 +89,9 @@ untiled is the **transformation and tile serving** engine. It is meant to subscr
 │                                                  │
 │  Assets ─→ Versions ─→ Files (R2)               │
 │    │                                             │
-│    ├── Asset Edges (DAG)                         │
-│    ├── Status State Machine                      │
-│    ├── Webhooks & Event Log                      │
+│    ├── Asset Edges (DAG)          (undecided)    │
+│    ├── Status State Machine       (undecided)    │
+│    ├── Webhooks & Event Log       (planned)      │
 │    ├── Access Control                            │
 │    └── File Serving (/files/:id/:filename)       │
 │                                                  │
@@ -211,7 +211,7 @@ Municipal and enterprise users increasingly generate frontend apps with AI but h
 **Part B — site hosts**
 
 - [x] B1 Per-asset origin — `https://<id>.sites.example.net/` so root-relative paths resolve and hosted pages are origin-isolated from the API and from each other; site hosts serve nothing but files. Enabled by `SITE_HOST_SUFFIX`; the zone-side wildcard DNS record, certificate and Worker route are an ops step, so the variable stays commented out in `wrangler.toml` until they exist
-- [x] B2 Named sites — `https://<name>.sites.example.net/` via a `site_hosts` table: DNS-label validation, no `--`, not ID-shaped, reserved list, editor-only, project assets only (archives only), per-project quota of 20. `custom` (B5) is rejected with 400 until that lands
+- [x] B2 Named sites — `https://<name>.sites.example.net/` via a `site_hosts` table: DNS-label validation, no `--`, not ID-shaped, reserved list, editor-only, project assets only (archives only), per-project quota of 20.
 - [x] B3 Publish state — enabled / disabled / released. Disable answers `503` with a "temporarily unavailable" page (`no-store`, `noindex`, `Retry-After: 3600`) and keeps the name held; release answers `410` for 30 days against takeover, is purged by the cleanup cron, and asset deletion releases rather than cascades. `PATCH …/hosts/:hostname` and `asset host disable|enable <id> <name>|--all`; a released name cannot be patched (409)
 - [x] B4 Preview hosts — `v<n>--<name>` (resolves to the version ID: pinned, immutable) and `latest--<name>` (newest version, but revalidating because the host moves), both `noindex`; per-name `previews` flag, **off by default**, toggled with `PATCH …/hosts/:hostname {previews}` / `asset host update <id> <name> --previews on|off`
 - [x] B5 Custom domains — the `custom` kind of `site_hosts`. Registration issues a token and returns the `TXT _reearth-serve-verify.<host>` record plus the CNAME target; the hostname answers `404` until `POST …/hosts/:hostname/verify` finds the record over DNS-over-HTTPS, which then starts certificate issuance and makes it resolve. No previews (`PATCH {previews: true}` is a `400`); authorization, quota, disable and the 30-day release cooldown are shared with B2–B3, and releasing a verified domain deprovisions its certificate. `asset host add --custom|verify|show`. **Ops:** Cloudflare for SaaS must be enabled on the zone and `CF_API_TOKEN` + `CF_ZONE_ID` set (both or neither) for certificates to be issued at all, with `SITE_FALLBACK_ORIGIN` set to the zone's fallback origin so customers CNAME somewhere stable; without them the no-op provisioner treats a verified hostname as live and the operator terminates TLS — which is what the Node runtime always does. Migration `0005_site_hosts_verification.sql` must be applied
@@ -257,7 +257,7 @@ Introduce user identity, project scoping, and persistent assets.
 
 Full version management — upload new content as a new Version, rollback to previous Versions, set an active version. File URLs remain stable across version updates.
 
-- [x] **Version entity**: files belong to Versions, not directly to Assets (ADR-005)
+- [x] **Version entity**: files belong to Versions, not directly to Assets (ADR-005), except the original upload (see below)
 - [x] **Overwrite upload**: `POST /api/v1/assets/:id` creates a new version under an existing asset
 - [x] **Active version**: per-asset configurable; defaults to latest
 - [x] **Version resolution**: `/files/:id/:filename` resolves asset ID → active/latest version → file
@@ -362,7 +362,7 @@ Terrain tile delivery with geoid–ellipsoid height composition:
 
 ### untiled Phase 3 — Format Conversion
 
-Automated format conversion triggered by serve's webhook events:
+Automated format conversion triggered by serve's webhook events. How results are stored and invalidated depends on the choice between ADR-006 and ADR-015; the last two items follow ADR-006:
 
 - GeoPackage / Shapefile → FlatGeobuf (FGB)
 - GeoJSON → FGB and GeoTIFF → COG are candidates for Serve's built-in set ([ADR-015](./docs/adr/015-engine-boundary-and-built-in-derivations.md)); they stay here until admitted
@@ -464,7 +464,7 @@ classDiagram
 
 ## CLI Design
 
-This is a design sketch, not a reference. The commands that exist are in the [README](./README.md). Not built: `asset create`, `job wait`, `file cat`, and the edge, webhook and event commands. File commands are `file ls`, `file cp` and `file sync`, with `<asset-id>:<path>` in place of `serve://` paths.
+This is a design sketch, not a reference. The commands that exist are in the [README](./README.md). Not built: `asset create`, `asset list --type`, `job wait`, `file cat`, `login --token`, `--quiet`, and the edge, webhook and event commands. File commands are `file ls`, `file cp`, `file sync` and `file thumb`, with `<asset-id>:<path>` in place of `serve://` paths.
 
 > **CLI binary name is TBD.** `reearth-serve` is too long for frequent use; `serve` conflicts with an existing npm package. Needs a short, memorable name. Candidates welcome.
 
