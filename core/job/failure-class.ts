@@ -34,7 +34,8 @@ export interface JobRows {
  */
 export async function failMirror(deps: ArchiveDeps, job: Job, rows: JobRows, reason: string): Promise<void> {
   const mirror = job.versionId ? rows.version : rows.asset;
-  classify(job, mirror);
+  // Looked at afresh each time, so one bad read of the original does not settle it.
+  if (mirror) job.failureClass = failureClassOf(job.type, mirror.archiveFormat);
   if (mirror && job.failureClass === "slower-reads" && !(await opensInPlace(deps, rows))) job.failureClass = "missing-feature";
   if (mirror) mirror.status = job.failureClass === "slower-reads" ? "ready" : "failed";
   console.log(`job ${job.id} (asset ${job.assetId}) failed, failure class ${job.failureClass ?? "unknown"}: ${reason}`);

@@ -160,6 +160,23 @@ describe.each(finalFailures)("when %s", (_, fail) => {
     expect(await assetStatus(id)).toBe("ready");
   });
 
+  test("a zip the store answered wrongly for once is ready again at the next report", async () => {
+    const id = await uploadAsset("a.zip");
+    const freshCache = () => {
+      runtime.deps.archives = createArchiveCache();
+      app = createApp(runtime.deps);
+    };
+    freshCache();
+    const get = vi.spyOn(runtime.deps.storage, "get").mockResolvedValue(null);
+    await fail(id);
+    expect(await assetStatus(id)).toBe("failed");
+    get.mockRestore();
+    freshCache();
+    await fail(id);
+    expect(await job(id)).toMatchObject({ status: "failed", failureClass: "slower-reads" });
+    expect(await assetStatus(id)).toBe("ready");
+  });
+
   test("a job written before failure classes gets one stamped from its mirror", async () => {
     const zip = await uploadAsset("a.zip");
     const tar = await uploadAsset("a.tar.gz");
