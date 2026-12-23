@@ -2,7 +2,7 @@ import type { FileStorage } from "../asset/repository";
 import { createSingleFlight } from "./single-flight";
 import { INDEX_HEAD_BYTES, MAX_PAGE_BYTES, readFence, readHeader, readPage, type IndexFence, type IndexRejection } from "./index-format";
 import type { Locator } from "./locator";
-import { parseRecord, readAll, readRecordBytes, readRecords, type CdRecord, type Directory } from "./zip/directory";
+import { openRange, parseRecord, readAll, readRecordBytes, readRecords, type CdRecord, type Directory } from "./zip/directory";
 import { compare, entryAt, lowerBound, upperBound, listedPath, nameAt, toEntry, type EntryTable, type NameRules, type TableEntry } from "./table";
 
 export interface ListQuery {
@@ -144,7 +144,7 @@ async function readIndexHead(
 }
 
 async function readObject(storage: FileStorage, key: string, offset: number, length: number, alive: () => void): Promise<{ bytes: Uint8Array; objectSize: number } | null> {
-  const file = await storage.get(key, { offset, length });
+  const file = await openRange(storage, key, offset, length, alive);
   return file && { bytes: await readAll(file.body, length, alive), objectSize: file.range?.totalSize ?? file.size };
 }
 
