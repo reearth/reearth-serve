@@ -1,0 +1,15 @@
+The retry limit is too low for a slow archive with many dropped connections.
+kills: ^TestSlowArchiveWithDroppedConnectionsStoresEveryFile$
+diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
+index 2888ea7..a6dea24 100644
+--- a/container/archive-extractor/worker.go
++++ b/container/archive-extractor/worker.go
+@@ -448,7 +448,7 @@ const extractEntryAttempts = 3
+ // extractRetryLimit bounds the retries of a whole run, shared by all workers.
+ // A dropped connection and a truncated entry fail alike, so errors are counted
+ // and not classified. See ADR-010, follow-up 2026-12-24.
+-const extractRetryLimit = 10_000
++const extractRetryLimit = 1_000
+ 
+ func (w *ExtractionWorker) takeRetry() bool {
+ 	n := w.retries.Add(1)

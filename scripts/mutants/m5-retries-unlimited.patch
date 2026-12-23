@@ -1,0 +1,15 @@
+Retries have no limit for the whole run.
+kills: ^TestRetriesStopAtTheRunLimit$
+diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
+index 2888ea7..40c3bf6 100644
+--- a/container/archive-extractor/worker.go
++++ b/container/archive-extractor/worker.go
+@@ -455,7 +455,7 @@ func (w *ExtractionWorker) takeRetry() bool {
+ 	if n == extractRetryLimit {
+ 		log.Printf("retry limit of %d reached: later failures in this run are not retried", extractRetryLimit)
+ 	}
+-	return n <= extractRetryLimit
++	return true
+ }
+ 
+ func (w *ExtractionWorker) extractAndUpload(ctx context.Context, extractor ArchiveExtractor, entry ArchiveEntry) (string, error) {
