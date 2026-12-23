@@ -113,3 +113,11 @@ func TestCheckpointWithoutAnErrorCountKeepsItsTotal(t *testing.T) {
 		t.Errorf("job error = %q, want %q", msg, want)
 	}
 }
+
+func entryErrors(s *checkpointStorage) []string {
+	var out []string
+	for _, e := range s.checkpoints[len(s.checkpoints)-1].Errors {
+		out = append(out, e.Error)
+	}
+	return out
+}
