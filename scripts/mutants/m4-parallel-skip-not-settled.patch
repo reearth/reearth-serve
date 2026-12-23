@@ -7,7 +7,7 @@ index 39f5c53..745d90c 100644
 @@ -260,7 +260,6 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error
  			log.Printf("skipping entry %d: %v", entry.Index, err)
  			mu.Lock()
- 			cp.Errors = append(cp.Errors, EntryError{Index: entry.Index, Path: entry.Path, Error: err.Error()})
+ 			cp.addError(EntryError{Index: entry.Index, Path: entry.Path, Error: err.Error()})
 -			settle(entry.Index)
  			mu.Unlock()
  			return nil

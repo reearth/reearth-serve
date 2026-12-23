@@ -12,7 +12,7 @@ index 39f5c53..baf8e76 100644
 -		if err != nil {
 -			log.Printf("skipping entry %d: %v", entry.Index, err)
 -			mu.Lock()
--			cp.Errors = append(cp.Errors, EntryError{Index: entry.Index, Path: entry.Path, Error: err.Error()})
+-			cp.addError(EntryError{Index: entry.Index, Path: entry.Path, Error: err.Error()})
 -			settle(entry.Index)
 -			mu.Unlock()
 -			return nil
