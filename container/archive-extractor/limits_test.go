@@ -285,23 +285,76 @@ func TestEntryLargerThanDeclaredIsNotStored(t *testing.T) {
 }
 
 func TestTooManyEntriesIsRefused(t *testing.T) {
-	files := map[string]string{
-		"d1/": "", "d2/": "", "d3/": "",
-		"d1/a.txt": "a", "d2/b.txt": "b", "d3/c.txt": "c",
+	names := []string{"d1/", "d2/", "d3/", "d1/a.txt", "d2/b.txt", "d3/c.txt"}
+	files := map[string]string{}
+	var headers []*tar.Header
+	for _, name := range names {
+		files[name] = ""
+		headers = append(headers, &tar.Header{Name: name})
+	}
+	for filename, archive := range map[string][]byte{
+		"a.zip": buildZipArchive(files),
+		"a.tar": zerosTar(t, headers...),
+	} {
+		t.Run(filename, func(t *testing.T) {
+			mem := NewMemoryStorage()
+			err := runArchive(t, mem, "above", filename, archive, ExtractionConfig{
+				Limits: ExtractionLimits{MaxEntries: len(names) - 1},
+			})
+			assertRefused(t, err, mem, "above", "MAX_ARCHIVE_ENTRIES")
+
+			mem = NewMemoryStorage()
+			err = runArchive(t, mem, "at", filename, archive, ExtractionConfig{
+				Limits: ExtractionLimits{MaxEntries: len(names)},
+			})
+			assertExtracted(t, err, mem, "at", 3)
+		})
+	}
+}
+
+// readerAtStorage counts the reads made through its io.ReaderAt, each of which
+// is one request to a real store.
+type readerAtStorage struct {
+	*MemoryStorage
+	reads *atomic.Int64
+}
+
+type countingReaderAt struct {
+	r     io.ReaderAt
+	reads *atomic.Int64
+}
+
+func (r countingReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	r.reads.Add(1)
+	return r.r.ReadAt(p, off)
+}
+
+func (s readerAtStorage) NewReaderAt(_ context.Context, key string) (io.ReaderAt, error) {
+	data, ok := s.GetData(key)
+	if !ok {
+		return nil, ErrObjectNotFound
+	}
+	return countingReaderAt{r: newBytesReaderAt(data), reads: s.reads}, nil
+}
+
+func TestTooManyZipEntriesIsRefusedBeforeReadingAny(t *testing.T) {
+	files := map[string]string{}
+	for i := range 50 {
+		files[fmt.Sprintf("%d.txt", i)] = "x"
 	}
 	archive := buildZipArchive(files)
 
-	mem := NewMemoryStorage()
-	err := runArchive(t, mem, "above", "a.zip", archive, ExtractionConfig{
-		Limits: ExtractionLimits{MaxEntries: len(files) - 1},
-	})
-	assertRefused(t, err, mem, "above", "MAX_ARCHIVE_ENTRIES")
+	var directoryReads atomic.Int64
+	if _, err := zip.NewReader(countingReaderAt{r: bytes.NewReader(archive), reads: &directoryReads}, int64(len(archive))); err != nil {
+		t.Fatal(err)
+	}
 
-	mem = NewMemoryStorage()
-	err = runArchive(t, mem, "at", "a.zip", archive, ExtractionConfig{
-		Limits: ExtractionLimits{MaxEntries: len(files)},
-	})
-	assertExtracted(t, err, mem, "at", 3)
+	storage := readerAtStorage{MemoryStorage: NewMemoryStorage(), reads: new(atomic.Int64)}
+	err := runArchive(t, storage, "a", "a.zip", archive, ExtractionConfig{Limits: ExtractionLimits{MaxEntries: 40}})
+	assertRefused(t, err, storage.MemoryStorage, "a", "MAX_ARCHIVE_ENTRIES")
+	if got, want := storage.reads.Load(), directoryReads.Load(); got != want {
+		t.Errorf("made %d reads, want only the %d of the central directory", got, want)
+	}
 }
 
 // countingStorage counts the archive bytes callers read through GetObject.
