@@ -124,8 +124,7 @@ export async function buildView(
   onStale: () => void,
   { memoryLimit = MEMORY_TABLE_LIMIT, alive = () => {} }: BuildOptions = {},
 ): Promise<Built> {
-  const located = await locateDirectory(storage, source.key, source.size);
-  alive();
+  const located = await locateDirectory(storage, source.key, source.size, alive);
   if (!located.ok) return located;
   if (located.directory.size > MAX_DIRECTORY) return { ok: false, reason: "too-large" };
   const directory = await holdDirectory(storage, source.key, located.directory, alive);
@@ -163,6 +162,7 @@ function refusal(read: Extract<RecordsRead, { ok: false }>): Built {
 async function holdDirectory(storage: FileStorage, key: string, directory: Directory, alive: () => void): Promise<Directory | null> {
   if (directory.bytesFromTail || directory.size > HELD_DIRECTORY_LIMIT) return directory;
   const file = await storage.get(key, { offset: directory.offset, length: directory.size });
+  alive();
   return file && { ...directory, bytesFromTail: await readAll(file.body, directory.size, alive) };
 }
 

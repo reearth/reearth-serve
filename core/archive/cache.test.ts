@@ -64,6 +64,55 @@ describe("createArchiveCache", () => {
     }
   });
 
+  test("a build that was taken over neither replaces the newer result nor fails the requests that wait", async () => {
+    vi.useFakeTimers();
+    try {
+      const archives = createArchiveCache({ silenceMs: 50 });
+      let refuse!: () => void;
+      const late = archives.load("a", () => new Promise((resolve) => (refuse = () => resolve({ ok: false, reason: "corrupt" }))));
+      let fail!: (e: Error) => void;
+      void late;
+      await vi.advanceTimersByTimeAsync(60);
+      const second = archives.load("a", () => new Promise((_, reject) => (fail = reject)));
+      await vi.advanceTimersByTimeAsync(101);
+      const third = archives.load("a", async () => {
+        await new Promise((r) => setTimeout(r, 20));
+        return built();
+      });
+      fail(new Error("storage went away"));
+      await vi.advanceTimersByTimeAsync(100);
+      expect((await second).ok).toBe(true);
+      expect((await third).ok).toBe(true);
+      refuse();
+      await late;
+      expect((await archives.load("a", () => Promise.reject(new Error("rebuilt")))).ok).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a build that was taken over stops at its next report", async () => {
+    vi.useFakeTimers();
+    try {
+      const archives = createArchiveCache({ silenceMs: 50 });
+      let wentOn = false;
+      const first = archives.load("a", async (alive) => {
+        await new Promise((r) => setTimeout(r, 200));
+        alive();
+        wentOn = true;
+        return built();
+      });
+      await vi.advanceTimersByTimeAsync(60);
+      const second = archives.load("a", async () => built());
+      await vi.advanceTimersByTimeAsync(200);
+      expect((await first).ok).toBe(true);
+      expect((await second).ok).toBe(true);
+      expect(wentOn).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("a failed build fails the requests that shared it and is not kept", async () => {
     const archives = createArchiveCache();
     let fail: (e: Error) => void = () => {};

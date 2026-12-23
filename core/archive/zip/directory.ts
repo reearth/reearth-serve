@@ -46,10 +46,10 @@ export interface CdRecord {
 
 type Located = { ok: true; directory: Directory } | { ok: false; reason: DirectoryRefusal };
 
-export async function locateDirectory(storage: FileStorage, key: string, size: number): Promise<Located> {
+export async function locateDirectory(storage: FileStorage, key: string, size: number, alive: () => void = () => {}): Promise<Located> {
   if (size < EOCD_SIZE) return { ok: false, reason: "not-zip" };
   const tailStart = Math.max(0, size - TAIL_BYTES);
-  const read = await readRange(storage, key, tailStart, size - tailStart);
+  const read = await readRange(storage, key, tailStart, size - tailStart, alive);
   if (!read.ok) return read;
   const { bytes: tail, etag } = read;
   const view = viewOf(tail);
@@ -65,7 +65,7 @@ export async function locateDirectory(storage: FileStorage, key: string, size: n
 
   const locator = zip64Locator(view, eocd, { recordedCount16, cdSize, cdOffset });
   if (locator !== null) {
-    const record = await readZip64Eocd(storage, key, size, tail, tailStart, locator);
+    const record = await readZip64Eocd(storage, key, size, tail, tailStart, locator, alive);
     if (!record.ok) return record;
     disk = record.view.getUint32(16, true);
     cdDisk = record.view.getUint32(20, true);
@@ -77,7 +77,7 @@ export async function locateDirectory(storage: FileStorage, key: string, size: n
   if (disk !== 0 || cdDisk !== 0) return { ok: false, reason: "multi-disk" };
 
   const recordAt = async (at: number) =>
-    parseRecord(at >= tailStart ? tail.subarray(at - tailStart) : (await readRecordBytes(storage, key, at, size)).bytes, 0, 0);
+    parseRecord(at >= tailStart ? tail.subarray(at - tailStart) : (await readRecordBytes(storage, key, at, size, alive)).bytes, 0, 0);
 
   let baseOffset = end - cdSize - cdOffset;
   if (baseOffset < 0) return { ok: false, reason: "corrupt" };
@@ -131,13 +131,14 @@ async function readZip64Eocd(
   tail: Uint8Array,
   tailStart: number,
   position: number,
+  alive: () => void,
 ): Promise<{ ok: true; view: DataView } | { ok: false; reason: DirectoryRefusal }> {
   if (position + ZIP64_EOCD_SIZE > size) return { ok: false, reason: "corrupt" };
   let bytes: Uint8Array;
   if (position >= tailStart) {
     bytes = tail.subarray(position - tailStart, position - tailStart + ZIP64_EOCD_SIZE);
   } else {
-    const read = await readRange(storage, key, position, ZIP64_EOCD_SIZE);
+    const read = await readRange(storage, key, position, ZIP64_EOCD_SIZE, alive);
     if (!read.ok) return read;
     bytes = read.bytes;
   }
@@ -152,12 +153,13 @@ export async function readRecordBytes(
   key: string,
   at: number,
   end: number,
+  alive: () => void = () => {},
 ): Promise<{ bytes: Uint8Array; etag: string | undefined }> {
   let length = Math.min(RECORD_READ_BYTES, end - at);
   for (;;) {
     const file = length > 0 ? await storage.get(key, { offset: at, length }) : null;
     if (!file) return { bytes: new Uint8Array(0), etag: undefined };
-    const bytes = await readAll(file.body, length);
+    const bytes = await readAll(file.body, length, alive);
     const needed = bytes.byteLength < CD_RECORD_SIZE ? 0 : Math.min(recordLength(viewOf(bytes), 0), end - at);
     if (needed <= bytes.byteLength || length >= needed) return { bytes, etag: file.etag };
     length = needed;
@@ -179,6 +181,7 @@ export async function readRecords(
     parser.push(directory.bytesFromTail);
   } else {
     const file = await storage.get(key, { offset: directory.offset, length: directory.size });
+    alive();
     if (!file) return { ok: false, reason: "missing" };
     if (directory.etag && file.etag && file.etag !== directory.etag) {
       await file.body.cancel();
@@ -195,14 +198,15 @@ export async function readRecords(
 
 type RangeRead = { ok: true; bytes: Uint8Array; etag: string | undefined } | { ok: false; reason: DirectoryRefusal };
 
-async function readRange(storage: FileStorage, key: string, offset: number, length: number): Promise<RangeRead> {
+async function readRange(storage: FileStorage, key: string, offset: number, length: number, alive: () => void): Promise<RangeRead> {
   const file = await storage.get(key, { offset, length });
+  alive();
   if (!file) return { ok: false, reason: "missing" };
   if (file.contentEncoding) {
     await file.body.cancel();
     return { ok: false, reason: "encoded-original" };
   }
-  return { ok: true, bytes: await readAll(file.body, length), etag: file.etag };
+  return { ok: true, bytes: await readAll(file.body, length, alive), etag: file.etag };
 }
 
 export async function readAll(body: ReadableStream<Uint8Array>, expected: number, alive: () => void = () => {}): Promise<Uint8Array> {
