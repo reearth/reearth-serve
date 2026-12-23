@@ -102,6 +102,16 @@ describe("loadConfig", () => {
       .anonymousUploadEnabled).toBe(false);
   });
 
+  test.each([
+    ["anonymous upload on, BASE_URL unset", { ANONYMOUS_UPLOAD_ENABLED: "true" }, true],
+    ["anonymous upload on, BASE_URL loopback", { ANONYMOUS_UPLOAD_ENABLED: "true", BASE_URL: "http://localhost:8788" }, true],
+    ["both settings, BASE_URL unset", { ANONYMOUS_UPLOAD_ENABLED: "true", ANONYMOUS_UPLOAD_IN_PRODUCTION: "true" }, false],
+    ["anonymous upload off", {}, false],
+    ["anonymous upload off with the opt-in", { ANONYMOUS_UPLOAD_IN_PRODUCTION: "true" }, false],
+  ])("whether the server listens on loopback only: %s", (_, env, loopbackOnly) => {
+    expect(loadConfig(env).loopbackOnly).toBe(loopbackOnly);
+  });
+
   test("a non-numeric or zero TTL falls back to the default", () => {
     expect(loadConfig({ ASSET_TTL_SECONDS: "60" }).assetTtlSeconds).toBe(60);
     expect(loadConfig({ ASSET_TTL_SECONDS: "nope" }).assetTtlSeconds).toBe(3600);

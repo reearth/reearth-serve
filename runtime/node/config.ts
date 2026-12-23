@@ -39,6 +39,12 @@ export type NodeConfig = {
   credentialedOrigins: string[];
   anonymousUploadEnabled: boolean;
   /**
+   * Listen on loopback addresses only: anonymous upload is on without
+   * `ANONYMOUS_UPLOAD_IN_PRODUCTION=true`. `BASE_URL` alone cannot tell, since
+   * unset it defaults to localhost on a public host too.
+   */
+  loopbackOnly: boolean;
+  /**
    * `TRUST_PROXY=true`: a reverse proxy in front sets `X-Forwarded-For` (or
    * `CF-Connecting-IP`). Otherwise the runtime replaces both with the socket
    * address before the app runs.
@@ -93,6 +99,7 @@ export function loadConfig(env: Env): NodeConfig {
   const isolation = checkSiteIsolation(env);
   const baseUrl = env.BASE_URL || `http://localhost:${port}`;
   const compatHosts = parseCompatHosts({ api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST }, baseUrl);
+  const anonymousUpload = anonymousUploadEnabled(env, baseUrl);
   return {
     port,
     baseUrl,
@@ -103,7 +110,8 @@ export function loadConfig(env: Env): NodeConfig {
     internalApiSecret: env.INTERNAL_API_SECRET || undefined,
     signingSecret: env.SIGNING_SECRET || undefined,
     credentialedOrigins: parseCredentialedOrigins(env.CREDENTIALED_ORIGINS),
-    anonymousUploadEnabled: anonymousUploadEnabled(env, baseUrl),
+    anonymousUploadEnabled: anonymousUpload,
+    loopbackOnly: anonymousUpload && env.ANONYMOUS_UPLOAD_IN_PRODUCTION !== "true",
     trustProxy: env.TRUST_PROXY === "true",
     assetTtlSeconds: intOr(env.ASSET_TTL_SECONDS, DEFAULT_ASSET_TTL_SECONDS),
     oidcIssuerUrl: env.OIDC_ISSUER_URL || undefined,

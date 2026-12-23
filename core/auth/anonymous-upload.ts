@@ -3,10 +3,15 @@
  * is a deliberate choice.
  *
  * `ANONYMOUS_UPLOAD_ENABLED=true` alone turns it on only when `BASE_URL` is a
- * loopback host, which hands out URLs no remote client can use, so it cannot
- * be a public deployment. Anywhere else it also needs
+ * loopback host. Anywhere else it also needs
  * `ANONYMOUS_UPLOAD_IN_PRODUCTION=true`, and Serve refuses to start without
  * it rather than open uploads to the internet on one flag.
+ *
+ * `BASE_URL` is what the operator says, not where the server is reachable, so
+ * the check relies on it being right on Workers. On Node, where it defaults to
+ * localhost, the server also listens on loopback only without the second
+ * setting (`NodeConfig.loopbackOnly`). A proxy on the same host still reaches
+ * it there, so behind one the check relies on `BASE_URL` too.
  */
 
 export type AnonymousUploadEnv = Partial<Record<
