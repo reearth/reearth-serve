@@ -194,7 +194,8 @@ entry list is kept, and the job reports `failed` with a message that names the
 variable, for example `archive exceeds extraction limits: more than 1000000
 entries (MAX_ARCHIVE_ENTRIES)`. A cron retry stops at the same cap. When the
 retries run out, the job's error becomes `Max retries (5) exceeded; last
-error: ` followed by that message.
+reported error: ` followed by that message. A later run may have ended without
+reporting an error, so the message can describe an earlier run.
 
 Extracting a tar or tar.gz reads the archive's headers again, so each pass
 admits every entry against a new budget. An archive that changed after it was
@@ -218,8 +219,20 @@ An archive listed before this change keeps its entry list. If it is a zip, only
 the entry size checks above apply to it. If it is a tar or tar.gz, the caps
 apply too, because extraction reads its headers again.
 
-A checkpoint keeps the first 100 entry errors and a total count, so it does not
-grow with the number of failures. The job's error reports the total.
+A checkpoint keeps the first 100 entry errors and a total count. The path and
+the message of each error are cut to 1 KiB. The cut removes the middle, because
+a message names the path first and the reason last, and leaves a mark with the
+number of bytes removed. The size of a checkpoint therefore depends on neither
+the number of failures nor the length of the paths. The job's error reports the
+total and the first entry error, so it is bounded too.
+
+The log that is stored next to the archive keeps its first and last 1 MiB, with
+a line between them that gives the number of bytes dropped. Lines about single
+entries cut long paths and messages in the same way. The container's standard
+error still receives every line.
+
+When the upload of a compressed entry fails, the extractor stops compressing it
+and waits for the last read of the entry to end before it moves on.
 
 Not bounded by these caps:
 
@@ -229,7 +242,13 @@ Not bounded by these caps:
 - A failing entry is read up to three times, and a failed job is retried, so
   the work for one archive can be several times the byte cap. Each run also has
   its own allowance for bytes beyond the declared sizes.
-- The 100 entry errors in a checkpoint keep their full paths, so its size still
-  depends on how long those paths are.
+- The entry cap and the byte cap apply to each run on its own. When an archive
+  changes between two runs of a job, the later run gets the full caps again, and
+  files that an earlier run wrote stay.
+- Bytes that a failed attempt decoded beyond an entry's declared size are not
+  given back to the run's allowance. An archive that relies on wrapped sizes and
+  meets repeated storage failures can use up the allowance and lose entries.
+- Refusing a zip for its entry count still costs the ranged reads of its whole
+  central directory.
 - The caps are per archive. The total across a user's archives is a quota
   matter (ADR-004).
