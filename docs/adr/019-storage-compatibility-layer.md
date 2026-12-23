@@ -154,8 +154,53 @@ normalization.
 | List | `objects.list` (`prefix`, `delimiter=/`, `pageToken`, `startOffset`, `endOffset`) | `ListObjectsV2` | Range scan on `(bucket, key)`, merged with each mounted folder's entry table |
 | Delete | `objects.delete` | `DeleteObject`, `DeleteObjects` | See below |
 | Copy | `objects.copy`, `rewrite` | `CopyObject` | Metadata-only when the source has a blob key (ADR-017 §3) |
-| Visibility | ACL `allUsers:READER` set / delete | `x-amz-acl: public-read` / private | ADR-014 `public` / `restricted` |
+| Visibility | `predefinedAcl`, object `acl`, `x-goog-acl`; ACL `allUsers:READER` set / delete | `x-amz-acl: public-read` / private | ADR-014 `public` / `restricted`, stamped on the asset when it is created (see below) |
 | Custom metadata | `metadata` | `x-amz-meta-*` | Version `userMeta` |
+
+**A new object is private unless someone asked otherwise.** Cloud Storage
+gives a new object its bucket's default: a fine-grained bucket's
+`defaultObjectAcl` (private unless changed), or bucket-level IAM that makes
+every object public. CMS relies on both. With `Asset_Public=false` it writes
+with no ACL and publishes through `ACL().Set(AllUsers, RoleReader)`. With
+`Asset_Public=true`, its default, it never sends an ACL and serves every
+asset from `publicBase`, because its bucket is public. Each compat bucket
+therefore has a `defaultObjectAccess`, `restricted` unless a project admin
+creates or changes it as `public`. A write that names no ACL gets the
+bucket's default. `predefinedAcl=publicRead`, an `allUsers` `READER` entry
+in the object's `acl`, or `x-goog-acl: public-read` makes it `public`.
+`private`, `projectPrivate`, `bucketOwnerRead` and `bucketOwnerFullControl`
+keep it `restricted`, and so does an empty `acl`: it grants no reader, and
+it is the stricter of the two readings. Every other value or entity,
+`authenticatedRead` included, and a `predefinedAcl` given more than once,
+answers 400 before anything is stored, because an ACL the layer ignored
+would leave the object more visible than its writer asked. For the same
+reason an ACL in the other API's form, `x-goog-acl` on a JSON upload or
+`predefinedAcl` on an XML `PUT`, answers 400. A V4 signature
+covers the method, path, query and signed headers, not the body. On a
+signed `PUT`, `x-goog-acl` therefore counts only when the URL signs it, and
+on a signed JSON upload an `acl` in the body answers 400 while a signed
+`predefinedAcl` applies.
+
+The mode is written with the asset row, in the same write, and reads never
+consult the bucket: changing a bucket's default never publishes or hides an
+existing object, and the object ACL routes (see **Visibility** below)
+change one object alone. A new version keeps its asset's mode, so an overwrite never undoes a member's
+REST `restricted`. Its ACL may restate the mode, and one that contradicts it
+answers 400. This differs from Cloud Storage, where an overwrite is a new
+object that takes the write's ACL or the default; CMS deletes an object
+before it writes it, so it always takes the new-object path.
+
+Rollout: the default's column and its PATCH route ship in the same
+deploy, so every existing bucket reads as `restricted` from the first
+request after it. Right after the deploy, PATCH each bucket whose objects
+must stay public, such as one serving a CMS with `Asset_Public=true`, to
+`defaultObjectAccess: public`. Objects written in between keep the mode they
+were created with and are changed one by one over the REST API. An object
+written through this layer before the deploy has no stored mode, which
+reads as `public`, and a new version keeps it. Before `COMPAT_GCS_HOST` is
+set on a deployment that already ran the layer, list the assets bound in
+`compat_bindings` whose `access` is NULL and set each one that must be
+private to `restricted` over the REST API.
 
 **Deletes are idempotent.** CMS lists a folder and deletes each object,
 and the order is not defined. Deleting the original deletes the asset.
@@ -164,6 +209,37 @@ because an entry is part of an immutable version. Deleting a key that no
 longer resolves (its asset already gone) also answers success. Every
 order of the per-object deletes therefore ends with the asset deleted
 and no errors.
+
+**Visibility is the asset's access mode.** An object ACL holds exactly
+one grant Serve can enforce: `allUsers` with `READER`, which is ADR-014
+`public`. Setting it (`objectAccessControls.update` or `insert`, which
+is what `ACL().Set` sends) makes the asset `public`; deleting it makes
+the asset `restricted`. Both go through the same use case as the REST
+API's access change, so they need `update_asset` on the bucket. Reading
+the ACL needs `read_asset` and reports the grant exactly when the asset
+is `public`. CMS changes visibility with one call on the original's key
+(`publish`), so a call on an entry inside a folder mount does not touch
+the asset: it answers `404` until mounts are built, as a key that
+resolves to nothing does. Once mounts resolve entries, an ACL write on
+an entry still answers an error and never changes the asset, because
+the entries share the asset's single mode and a success would report a
+grant the entry does not have.
+
+Nothing else is stored or silently dropped. Another entity, another role
+for `allUsers`, a `generation` or a precondition answers `501`, since
+Serve keeps no ACL per entity or per generation. A password asset is
+never changed by an ACL: a grant answers `409`, because making it public
+would drop a password someone set on purpose, and a revoke answers
+success and keeps the password, because `allUsers` already cannot read
+it. Revoking a grant that is not there also answers success, so a
+repeated `ACL().Delete`, which the Go client does not retry, converges
+on the same state. Real GCS answers `404` there. The write is a
+compare-and-set on the mode the decision read, so an access change that
+lands in between, a REST password above all, is never overwritten: the
+ACL call answers a retryable `503` instead. Delivery reads the mode
+on every request (ADR-014 §5), so `/files` and the public delivery host
+(§6) follow the change at once, apart from copies of a version URL that
+caches already hold.
 
 **Hashes are either right or absent.** The Go GCS reader checks CRC32C
 against `x-goog-hash` after a full read, and some S3 tools compare a

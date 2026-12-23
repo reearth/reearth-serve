@@ -84,7 +84,7 @@ describe("the Node runtime's compat host gate (ADR-019 §5)", () => {
       OIDC_ISSUER_URL: "https://issuer.example.test/",
     });
     await runtime.deps.projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
-    await runtime.deps.compat.insertBucket({ name: "media" as BucketName, projectId: "p1", mount: null, createdAt: 0 });
+    await runtime.deps.compat.insertBucket({ name: "media" as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
     const { credential, keyFile } = await issueCredential({
       projectId: "p1", bucket: "media" as BucketName, role: "viewer", label: null, createdBy: "u1",
       apiOrigin: "http://storage.localhost:8788", now: Date.now(),

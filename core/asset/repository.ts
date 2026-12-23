@@ -29,8 +29,10 @@ export interface AssetProtection {
   version: number;
 }
 
+export type OpenAccess = "public" | "restricted";
+
 export type AccessChange =
-  | { access: "public" | "restricted" }
+  | { access: OpenAccess }
   | { access: "password"; hash: string; salt: string };
 
 export type ListScope =
@@ -46,7 +48,7 @@ export interface ListOptions {
 }
 
 export interface MetadataStore {
-  save(asset: AssetMetadata, ttlSeconds: number): Promise<void>;
+  save(asset: Omit<AssetMetadata, "access">, ttlSeconds: number): Promise<void>;
   find(id: string): Promise<AssetMetadata | null>;
   /** Password material, or null when the asset is not password-protected. */
   findProtection(id: string): Promise<AssetProtection | null>;
@@ -64,6 +66,7 @@ export interface MetadataStore {
     id: string,
     value: AccessChange,
   ): Promise<void>;
+  setAccessIfStill(id: string, from: OpenAccess, to: OpenAccess): Promise<boolean>;
   /** `spa` is ADR-013 C1's SPA fallback flag; see `core/asset/usecase/set-spa.ts`. */
   update(id: string, patch: { activeVersionId?: string | null; expiresAt?: number; description?: string; userMeta?: Record<string, unknown>; spa?: boolean }): Promise<void>;
   delete(id: string): Promise<void>;

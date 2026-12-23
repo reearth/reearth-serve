@@ -269,6 +269,7 @@ if (import.meta.vitest) {
       list: vi.fn(async () => ({ items: [], cursor: undefined })),
       findProtection: vi.fn(async () => null),
       setProtection: vi.fn(async () => {}),
+      setAccessIfStill: vi.fn(async () => false),
       listExpired: vi.fn(async (_now: number, _limit: number) => []),
     };
   }

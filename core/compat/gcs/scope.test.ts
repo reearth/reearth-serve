@@ -17,7 +17,7 @@ async function editorKey() {
   const projects = new MemoryProjectStore();
   await projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
   const f = await fixture({ projects, compatApiHost: API_HOST, compatObjectsHost: "objects.example.test" });
-  await f.compat.insertBucket({ name: "media" as BucketName, projectId: "p1", mount: null, createdAt: 0 });
+  await f.compat.insertBucket({ name: "media" as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
   const { credential, keyFile } = await issueCredential({
     projectId: "p1", bucket: "media" as BucketName, role: "editor", label: null, createdBy: "u1", apiOrigin: API, now: Date.now(),
   });
@@ -81,6 +81,18 @@ describe.each(Object.entries(bearers))("%s from an editor key", (_, bearerFor) =
 
   test.each([READ_WRITE, FULL_CONTROL, `${READ_ONLY} ${READ_WRITE}`])("scoped %s can write", async (scope) => {
     expect((await put(s, await bearerFor(s, scope), "allowed.txt")).status).toBe(200);
+  });
+
+  test("scoped read_only can read an object's ACL and not change it", async () => {
+    expect((await put(s, await bearerFor(s, FULL_CONTROL), "acl.txt")).status).toBe(200);
+    const acl = async (method: string, path: string, body?: Record<string, string>) => (await onApi(s, `/storage/v1/b/media/o/acl.txt/acl${path}`, {
+      method, body: body && JSON.stringify(body), headers: { Authorization: `Bearer ${await bearerFor(s, READ_ONLY)}`, "Content-Type": "application/json" },
+    })).status;
+    const allUsers = { entity: "allUsers", role: "READER" };
+    expect(await acl("PUT", "/allUsers", allUsers)).toBe(403);
+    expect(await acl("POST", "", allUsers)).toBe(403);
+    expect(await acl("DELETE", "/allUsers")).toBe(403);
+    expect(await acl("GET", "")).toBe(200);
   });
 
   test("scoped read_only can still read", async () => {

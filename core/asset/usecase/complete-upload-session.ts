@@ -148,7 +148,7 @@ if (import.meta.vitest) {
 
   const noAssets: MetadataStore = {
     save: vi.fn(), find: vi.fn(async () => null), update: vi.fn(), delete: vi.fn(), list: vi.fn(),
-    findProtection: vi.fn(async () => null), setProtection: vi.fn(),
+    findProtection: vi.fn(async () => null), setProtection: vi.fn(), setAccessIfStill: vi.fn(async () => false),
   };
 
   function mockStorage(headResult: { size: number; contentEncoding?: string } | null = null): FileStorage {
