@@ -270,7 +270,9 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   // `_headers` / `_redirects` (ADR-013 C3).
   const parsedAtUpload = (version ?? asset).container !== undefined;
   const hosting = isArchive
-    ? hostingFor(asset, version) ?? (src.inPlace && !parsedAtUpload ? await readSiteHostingInPlace(src, src.inPlace) : null)
+    ? src.inPlace
+      ? (version ?? asset).hosting ?? (parsedAtUpload ? null : await readSiteHostingInPlace(src, src.inPlace))
+      : hostingFor(asset, version)
     : null;
 
   // The control files are the site's configuration, not its content. They are

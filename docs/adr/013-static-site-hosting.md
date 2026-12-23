@@ -1149,7 +1149,8 @@ the handler; bounded in size and rule count. Rules cannot set
   because it is a redirect, `Clear-Site-Data` because it reaches beyond the
   site's own host, and the connection headers because the server frames the
   response. Every other header that steers a cache or a proxy (`Expires`,
-  `Pragma`, any `*-Cache-Control`, `Surrogate-Control`, `X-Accel-*`) is
+  `Pragma`, any `*-Cache-Control`, `Surrogate-Control`, `Cache-Tag`,
+  `X-Accel-*`) is
   denied for the reason `Cache-Control` is. `X-Robots-Tag` is
   deliberately *allowed*: a production site may set its own robots policy,
   and a preview host still wins because `noindex` goes on afterwards.

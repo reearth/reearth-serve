@@ -57,6 +57,16 @@ describe("GET /api/v1/assets/:id/files on a zip nobody extracted", () => {
     expect((await listing(f)).map((e) => e.path)).toEqual(golden("store.zip").map((e) => e.path));
   });
 
+  test("does not list an earlier upload's files in place of a zip it cannot read", async () => {
+    const f = await unextracted("deflate.zip");
+    await put(f.storage, `assets/${ASSET_ID}/v/${VERSION_ID}/deflate.zip`, new TextEncoder().encode("not a zip"));
+    const line = `${JSON.stringify({ path: "first-only.txt", size: 1, contentType: "text/plain" })}\n`;
+    await put(f.storage, `assets/${ASSET_ID}/_archive/_manifest.jsonl`, new TextEncoder().encode(line));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(await listing(f)).toEqual([]);
+    warn.mockRestore();
+  });
+
   test("answers an empty listing, and says why in the log, when the original is not a zip", async () => {
     const f = await unextracted("deflate.zip");
     await put(f.storage, `assets/${ASSET_ID}/v/${VERSION_ID}/deflate.zip`, new Uint8Array(zipBytes("deflate.zip").byteLength));
