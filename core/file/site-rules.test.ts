@@ -328,6 +328,9 @@ describe("_headers cannot undo the delivery's own safety headers (ADR-013 C3)", 
     const names = [
       "CDN-Cache-Control", "Cloudflare-CDN-Cache-Control", "Surrogate-Control", "Expires", "Pragma",
       "X-Accel-Expires", "X-Accel-Redirect", "X-Sendfile", "Location",
+      "Age", "Edge-Control", "TE", "Proxy-Connection", "Proxy-Authenticate", "Set-Cookie2", "Date",
+      "Cache-Tag", "Surrogate-Key", "No-Vary-Search", "X-LIGHTTPD-send-file", "X-LiteSpeed-Tag",
+      "X-Reproxy-URL", "X-Envoy-Upstream-Service-Time",
     ];
     seedHosting(f.versions, stored(Object.fromEntries(names.map((name) => [name.toLowerCase(), "x"]))));
     const host = `${ASSET_ID}${SUFFIX}`;
@@ -340,7 +343,8 @@ describe("_headers cannot undo the delivery's own safety headers (ADR-013 C3)", 
     const f = await siteFixture();
     const names = [
       "Accept-CH", "Critical-CH", "Origin-Agent-Cluster", "Set-Login", "Use-As-Dictionary",
-      "Reporting-Endpoints", "Content-Security-Policy-Report-Only", "Link",
+      "Reporting-Endpoints", "Content-Security-Policy-Report-Only", "Link", "Speculation-Rules",
+      "Public-Key-Pins", "Public-Key-Pins-Report-Only",
     ];
     seedHosting(f.versions, stored(Object.fromEntries(names.map((name) => [name.toLowerCase(), "x"]))));
     const host = `${ASSET_ID}${SUFFIX}`;

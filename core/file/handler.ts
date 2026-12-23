@@ -270,7 +270,9 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   // `_headers` / `_redirects` (ADR-013 C3). The rules were parsed once, at
   // extraction time; this is all the request pays for them.
   const hosting = isArchive
-    ? hostingFor(asset, version) ?? (src.inPlace ? await readSiteHostingInPlace(src, src.inPlace) : null)
+    ? src.inPlace
+      ? (version ?? asset).hosting ?? await readSiteHostingInPlace(src, src.inPlace)
+      : hostingFor(asset, version)
     : null;
 
   // The control files are the site's configuration, not its content. They are

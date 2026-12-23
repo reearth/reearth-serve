@@ -107,6 +107,11 @@ const DENIED_HEADERS = new Set([
   "surrogate-control",
   "edge-control",
   "x-sendfile",
+  "x-lighttpd-send-file",
+  "cache-tag",
+  "surrogate-key",
+  "no-vary-search",
+  "date",
 ]);
 
 /** Headers that speak for a whole origin, so they apply only where the site has one to itself. */
@@ -127,14 +132,15 @@ const OWN_ORIGIN_HEADERS = new Set([
   "set-login",
   "use-as-dictionary",
   "link",
+  "speculation-rules",
 ]);
 
 export function needsOwnOrigin(name: string): boolean {
   return OWN_ORIGIN_HEADERS.has(name);
 }
 
-/** Families on the denylist: CORS belongs to B7, and `x-accel-*` steers a reverse proxy. */
-const DENIED_HEADER_PREFIXES = ["access-control-", "x-accel-"];
+/** Families on the denylist: CORS belongs to B7, and the rest steer a reverse proxy. */
+const DENIED_HEADER_PREFIXES = ["access-control-", "x-accel-", "x-envoy-", "x-litespeed-", "x-reproxy-"];
 
 /** `CDN-Cache-Control` and each vendor's own form of it. */
 const DENIED_HEADER_SUFFIX = "-cache-control";
