@@ -195,7 +195,8 @@ deploy, so every existing bucket reads as `restricted` from the first
 request after it. Right after the deploy, PATCH each bucket whose objects
 must stay public, such as one serving a CMS with `Asset_Public=true`, to
 `defaultObjectAccess: public`. Objects written in between keep the mode they
-were created with and are changed one by one over the REST API. An object
+were created with and are changed one by one, with an object ACL or over
+the REST API. An object
 written through this layer before the deploy has no stored mode, which
 reads as `public`, and a new version keeps it. On a deployment that
 already ran the layer, also list the assets bound in `compat_bindings`
@@ -240,7 +241,8 @@ repeated `ACL().Delete`, which the Go client does not retry, converges
 on the same state. Real GCS answers `404` there. The write is a
 compare-and-set on the mode the decision read, so an access change that
 lands in between, a REST password above all, is never overwritten: the
-ACL call answers a retryable `503` instead. Delivery reads the mode
+ACL call answers `503` instead, and the Go client leaves the retry to the
+application. Delivery reads the mode
 on every request (ADR-014 §5), so `/files` and the public delivery host
 (§6) follow the change at once, apart from copies of a version URL or a
 thumbnail that caches already hold.
