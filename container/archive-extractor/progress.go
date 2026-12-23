@@ -37,7 +37,7 @@ type outcome struct {
 
 func newRunProgress(w *ExtractionWorker, cp *JobCheckpoint, inOrder bool) *runProgress {
 	// This run extracts every entry above the resume index again, so an error
-	// recorded for one of them would be counted twice.
+	// recorded for one of them may no longer hold.
 	cp.Errors = slices.DeleteFunc(cp.Errors, func(e EntryError) bool {
 		return e.Index > cp.LastProcessedIndex
 	})
