@@ -108,6 +108,13 @@ async function expiredBesideLive(): Promise<{ expired: string; live: string }> {
   return { expired, live };
 }
 
+async function bindSiteName(hostname: string, assetId: string): Promise<void> {
+  await runtime.deps.siteHosts.insert({
+    hostname, assetId, projectId: "p1", kind: "custom", verifiedAt: 1, disabledAt: null, previews: false,
+    releasedAt: null, createdAt: 0, createdBy: null, verificationToken: null, certificateStatus: null,
+  });
+}
+
 describe("anonymous storage usage", () => {
   test("an anonymous upload counts under the anonymous scope", async () => {
     await uploadAsset(10);
@@ -170,10 +177,7 @@ describe("anonymous storage usage", () => {
   test("expiry releases the asset's site names, gives up their certificates and queues no storage cleanup", async () => {
     const { expired } = await expiredBesideLive();
     const hostname = "maps.example.com";
-    await runtime.deps.siteHosts.insert({
-      hostname, assetId: expired, projectId: "p1", kind: "custom", verifiedAt: 1, disabledAt: null, previews: false,
-      releasedAt: null, createdAt: 0, createdBy: null, verificationToken: null, certificateStatus: null,
-    });
+    await bindSiteName(hostname, expired);
     const queued = vi.spyOn(database.client!, "batch");
 
     await handleScheduled(runtime.deps);
@@ -182,6 +186,45 @@ describe("anonymous storage usage", () => {
       assetId: null, releasedAt: expect.any(Number), certificateStatus: "released",
     });
     expect(queued.mock.calls.flat(2).map((s) => s.sql).filter((sql) => sql.includes("cleanup_pending"))).toEqual([]);
+  });
+
+  test.each([
+    ["extended", () => Date.now() + 10 * 86_400_000],
+    ["made permanent", () => 0],
+  ])("an asset %s while expiry works on an earlier one is kept whole", async (_change, newExpiry) => {
+    const ids = [await uploadAsset(40), await uploadAsset(40)];
+    for (const id of ids) {
+      await bindSiteName(`${id}.example.com`, id);
+      await runtime.deps.metadata.update(id, { expiresAt: Date.now() - 1 });
+    }
+    const { storage, metadata, siteHosts } = runtime.deps;
+    const list = storage.list.bind(storage);
+    let earlier = "";
+    let kept = "";
+    vi.spyOn(storage, "list").mockImplementation(async (prefix, options) => {
+      if (!kept) {
+        [earlier, kept] = prefix === `assets/${ids[0]}/` ? ids : [ids[1], ids[0]];
+        await metadata.update(kept, { expiresAt: newExpiry() });
+      }
+      return list(prefix, options);
+    });
+
+    await handleScheduled(runtime.deps);
+
+    const remains = async (id: string) => {
+      const siteName = await siteHosts.find(`${id}.example.com`);
+      return {
+        row: (await metadata.find(id)) !== null,
+        files: (await list(`assets/${id}/`)).keys.length,
+        siteNameOf: siteName?.assetId,
+        certificate: siteName?.certificateStatus,
+      };
+    };
+    expect({ earlier: await remains(earlier), kept: await remains(kept), usage: await anonymousUsage() }).toEqual({
+      earlier: { row: false, files: 0, siteNameOf: null, certificate: "released" },
+      kept: { row: true, files: 1, siteNameOf: kept, certificate: null },
+      usage: { totalSize: 40, assetCount: 1 },
+    });
   });
 
   test("an expiry whose row delete fails on two ticks takes the asset off the scope once", async () => {

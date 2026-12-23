@@ -1,3 +1,4 @@
+import type { AssetMetadata } from "../asset/model";
 import type { AtomicWrites, FileStorage, MetadataStore, VersionStore } from "../asset/repository";
 import { usageScopesFor } from "../asset/usecase/shared";
 import type { JobStore } from "../job/repository";
@@ -38,6 +39,11 @@ export class SubrequestBudget {
 // jobs.find + jobs.delete = 4 D1 subrequests.
 const PER_ASSET_TAIL_BUDGET = 4;
 
+/** The rule of the `listExpired` query; an `expiresAt` of 0 never expires. */
+function isExpired({ expiresAt }: Pick<AssetMetadata, "expiresAt">, now: number): boolean {
+  return expiresAt > 0 && expiresAt < now;
+}
+
 /**
  * Find expired assets via D1 query and delete their R2 objects + metadata + jobs.
  *
@@ -68,10 +74,11 @@ export async function cleanupExpiredAssets(
     const expired = await metadata.listExpired(Date.now(), maxAssets);
     budget.charge();
 
-    for (const asset of expired) {
-      // Ensure we have enough budget for at least one list+deleteMany cycle
-      // plus the post-cleanup D1 operations; otherwise bail and resume later.
-      if (!budget.canAfford(2 + PER_ASSET_TAIL_BUDGET)) {
+    for (const { id } of expired) {
+      // Ensure we have enough budget for the job lookup, the asset reread and
+      // at least one list+deleteMany cycle, plus the post-cleanup D1
+      // operations; otherwise bail and resume later.
+      if (!budget.canAfford(4 + PER_ASSET_TAIL_BUDGET)) {
         budgetExhausted = true;
         break;
       }
@@ -83,11 +90,17 @@ export async function cleanupExpiredAssets(
       // a race with a status update; skip and let a later tick decide. A
       // genuinely hung job is eventually failed by retriggerPendingJobs
       // (stuck threshold), after which this guard no longer applies.
-      const activeJob = await jobs.find(asset.id);
+      const activeJob = await jobs.find(id);
       budget.charge();
       if (activeJob && (activeJob.status === "pending" || activeJob.status === "running")) {
         continue;
       }
+
+      // The owner may have extended the asset, or deleted it, since it was
+      // listed: earlier assets in this run can take a while to empty.
+      const asset = await metadata.find(id);
+      budget.charge();
+      if (!asset || !isExpired(asset, Date.now())) continue;
 
       // Delete R2 objects (covers both legacy and versioned layouts). If
       // we run out of budget partway through, we leave the D1 row alone
@@ -284,6 +297,7 @@ if (import.meta.vitest) {
   ): MetadataStore & { listExpired: (now: number, limit: number) => Promise<import("../asset/model").AssetMetadata[]> } {
     const base = mockMetadata(existing);
     base.listExpired = vi.fn(async () => expired);
+    base.find = vi.fn(async (id: string) => expired.find((asset) => asset.id === id) ?? null);
     return base;
   }
 
