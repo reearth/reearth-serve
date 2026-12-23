@@ -4,7 +4,7 @@ import { contentTypeOf } from "./content-type";
 import { createLocatorBuilder } from "./locator";
 import { createSurvey, createTableBuilder, listedPath, tableBytes, type TableEntry } from "./table";
 import { memoryView, scanView, type TableView } from "./views";
-import { locateDirectory, readAll, readRecords, type Directory, type DirectoryRefusal, type RecordsRead } from "./zip/directory";
+import { locateDirectory, openRange, readAll, readRecords, type Directory, type DirectoryRefusal, type RecordsRead } from "./zip/directory";
 
 const MIB = 1024 * 1024;
 /** Held as a sorted table up to this size, and as a locator above it. A Worker isolate has 128 MiB for everything. */
@@ -144,8 +144,7 @@ function refusal(read: Extract<RecordsRead, { ok: false }>): Built {
 
 async function holdDirectory(storage: FileStorage, key: string, directory: Directory, alive: () => void): Promise<Directory | null> {
   if (directory.bytesFromTail || directory.size > HELD_DIRECTORY_LIMIT) return directory;
-  const file = await storage.get(key, { offset: directory.offset, length: directory.size });
-  alive();
+  const file = await openRange(storage, key, directory.offset, directory.size, alive);
   return file && { ...directory, bytesFromTail: await readAll(file.body, directory.size, alive) };
 }
 
