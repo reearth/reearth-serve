@@ -3,6 +3,44 @@
 - **Status:** Proposed
 - **Date:** 2026-03-25
 - **Deciders:** @rot1024
+- **Related:** [ADR-015](015-engine-boundary-and-built-in-derivations.md),
+  which would replace this ADR (see below)
+
+## Decision needed: does ADR-015 replace this ADR? (2026-12-24)
+
+Nothing in this ADR is built: there is no `asset_edges` table, no `dirty`
+status and no asset subtype. The two ADRs answer the same question, where a
+converted or combined result lives and who tracks it, in different ways. Both
+are Proposed, so only one should be built.
+
+| Topic | This ADR | ADR-015 |
+|---|---|---|
+| Result made from one source | Its own asset of type `derived` | A slot on the source version, with the source's access and lifetime |
+| Result made from several sources | Its own asset of type `composite` | An ordinary asset with a `derivedFrom` list |
+| Tracking dependencies | `asset_edges`, a graph Serve walks | A recorded link Serve never walks |
+| Source changes | Serve marks every descendant `dirty` | A new version starts with empty slots. The application reacts to an event |
+| Claiming work | `dirty` to `pending`, checked against the expected status | A `pending` claim on the slot that expires |
+| Write-back | Internal routes behind one shared secret | One registration call, with the permission needed to upload a version |
+| Cache of an external source (`external`, with TTL and license) | Defined in §1 | Not mentioned |
+
+**ADR-015 replaces all of this ADR except the external asset**, which it does
+not cover.
+
+| Option | Result |
+|---|---|
+| **1. Accept 015 and mark 006 superseded (recommended)** | One model. External assets are dropped until someone needs them, and then get their own ADR |
+| 2. Accept both | Two ways to store a conversion, and two owners of invalidation |
+| 3. Accept 006 and drop 015 | Serve owns graph traversal, cycle checks and propagation on every upload path |
+
+**Why option 1.** It is the smaller system, thumbnails and extraction already
+have its shape, and applications can still build a graph above Serve. What is
+given up is automatic invalidation: if an application misses an event, nothing
+in Serve says that its output is stale. ADR-015 names the signal to
+reconsider, which is two applications building the same graph.
+
+If option 1 is chosen, the status here becomes "Superseded by ADR-015", and
+Phase 4 and the domain model in `ROADMAP.md`, the event list in ADR-007 and the
+note on derived assets in ADR-014 §1 follow.
 
 ## Context
 
