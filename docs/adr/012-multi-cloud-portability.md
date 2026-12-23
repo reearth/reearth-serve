@@ -4,11 +4,54 @@
 - **Date:** 2026-09-09
 - **Deciders:** @rot1024
 
+## State of the code (2026-12-24)
+
+Steps 1 to 7 of the migration order (§5) are built. The Node runtime runs the
+API and file delivery without Cloudflare, but it cannot hold production data
+yet: file bytes live in process memory and are lost on restart.
+
+| Part | State |
+|---|---|
+| Ports, one composition root per runtime, provider code outside `core/` (§1) | Built. `tsc -p tsconfig.core.json` compiles `core/` without Workers types |
+| `SqlClient` on D1 and on `node:sqlite` (§3) | Built |
+| Hrana client and sqld as the off-Cloudflare database (§3) | Not built. Node opens one local SQLite file |
+| `JobQueue` on Cloudflare Queues and on a SQL table (§4) | Built |
+| `KeyValue`, `Limits`, DNS and custom-hostname ports (§2) | Built |
+| Node runtime with `POST /internal/cron` (§5, step 7) | Built for `/api/*` and `/files/*`. The UI is not served |
+| S3 storage and presigned URLs off Cloudflare (§2) | Not built. `OBJECT_STORE_*` is parsed, and the runtime warns and uses memory |
+| Container launcher off Cloudflare (§2) | Not built. No archive extraction or large thumbnails on Node |
+| Dropping the old `R2_*` container variables (§5, step 2) | Not done. Both sets are still sent |
+| AWS and GCP adapters, Terraform (§5, step 8) | Not built |
+
+### What accepting this ADR commits us to
+
+1. **No provider code in `core/`.** A new feature reaches a cloud service
+   through a port, with an implementation for Cloudflare and an answer for
+   Node: a real one, or a clear "not available".
+2. **SQLite is the only SQL dialect.** No Postgres. A customer who requires a
+   managed Postgres would need a new decision.
+3. **Hrana over HTTP is the off-Cloudflare database**, with self-hosted sqld
+   first. One primary instance, run by the operator.
+4. **Multi-row writes are one atomic `batch()`.** No interactive transactions.
+5. **Off Cloudflare, queues are a table drained by a cron call.** Managed
+   queues come later, behind the same port.
+6. **The Node runtime stays working.** Its e2e suite runs in CI on every
+   change.
+7. **The next work is S3 storage, then a container launcher, then the Hrana
+   client**, in that order, because file bytes are what is lost today.
+
+It does not commit us to a date, to AWS or GCP deployments, to Terraform, or
+to serving the UI from Node. Those are steps 8 and later.
+
+**One gap to accept or close.** CI does not run the e2e suite against the
+Cloudflare runtime. It runs unit tests, the build and the Node suite, and the
+Cloudflare suite is run by hand (`npm run test:e2e:dev`).
+
 ## Context
 
 Re:Earth Serve is built on Cloudflare (Workers, R2, D1, KV, Queues, Containers). Some target customers, notably government and enterprise procurement, require deployment on AWS or Google Cloud. We want to support that without maintaining a second implementation.
 
-Two things about the current code shape the decision:
+Two things about the code at the time of writing (2026-09-09) shaped the decision. The paths are from before the move to `core/`:
 
 1. **The domain layer is already provider-agnostic.** Use cases depend on interfaces (`MetadataStore`, `VersionStore`, `FileStorage`, `JobStore`, `ContainerLauncher`, ...) declared in each module's `repository.ts`. Cloudflare types (`R2Bucket`, `D1Database`, `KVNamespace`, `MessageBatch`, `Queue`) appear only in `worker/infra/*`, the composition root `worker/app.ts`, the entrypoint `worker/index.ts`, the queue/cron handlers (`extraction/handler.ts`, `thumbnail/handler.ts`, `cleanup/handler.ts`), and the JWKS cache in `auth/middleware.ts`.
 2. **The D1 layer uses a very small API surface.** `infra/d1.ts` (about 1,100 lines of SQL) uses only `prepare().bind().first()/all()/run()`. No `batch()`, no D1-specific metadata. The SQL itself is plain SQLite (`INSERT OR REPLACE`, `ON CONFLICT`, `RETURNING`, `json_extract`).
@@ -25,17 +68,22 @@ What is *not* portable is Cloudflare's value proposition itself: zero-egress R2 
 core/                    domain models, use cases, port interfaces
 adapters/
   cloudflare/            R2, D1, KV, Queues, Containers
-  aws/                   S3, Hrana SQL, SQL-backed queue/KV, ECS RunTask
-  gcp/                   GCS, Hrana SQL, SQL-backed queue/KV, Cloud Run Jobs
-  memory/                in-memory / local SQLite for unit and e2e tests
+  sql/                   repositories, queue and KV over SqlClient, on every runtime
+  memory/                in-memory storage and local SQLite, for Node and tests
+  doh/  webcrypto/       DNS-over-HTTPS, delivery-token signing, on every runtime
+  aws/                   S3, ECS RunTask (not built)
+  gcp/                   GCS, Cloud Run Jobs (not built)
 runtime/
   cloudflare/index.ts    fetch / scheduled / queue  → createApp(buildDeps(env))
   node/index.ts          @hono/node-server, POST /internal/cron, queue poller
 ```
 
-`createApp(env: Env)` becomes `createApp(deps: Deps)`, where `Deps` is the object already described by `AppEnv.Variables`. Queue and cron handlers receive the same `Deps` instead of constructing adapters from `env`. Only `runtime/<cloud>/` and `adapters/<cloud>/` may import provider SDKs or provider types.
+`createApp(deps: Deps)` takes its dependencies as one object (`core/types.ts`). Queue and cron handlers receive the same `Deps` instead of constructing adapters from `env`. Only `runtime/<cloud>/` and `adapters/<cloud>/` may import provider SDKs or provider types.
 
 ### 2. Ports and their implementations
+
+The AWS / GCP column is the target. What runs off Cloudflare today is in the
+table at the top.
 
 | Port | Cloudflare | AWS / GCP | Notes |
 |---|---|---|---|
@@ -49,7 +97,7 @@ runtime/
 | `DnsResolver` (new) | DNS-over-HTTPS (`adapters/doh/`) | the same adapter | One `fetch`, so one implementation runs everywhere; `node:dns` would have been Node-only (ADR-013 B5) |
 | `CustomHostnameProvisioner` (new) | Cloudflare for SaaS custom hostnames | ACM / a Let's Encrypt companion, or `NoopProvisioner` where the operator terminates TLS | Certificates for customers' own domains — the most platform-specific thing in ADR-013 (B5) |
 | `Limits` (new) | `SubrequestBudget` = 1000 | effectively unbounded | Cloudflare-only constraint becomes configuration |
-| HTTP runtime | Workers | Hono on Node (Cloud Run / ECS / Lambda) | React Router SSR runs on Node unchanged |
+| HTTP runtime | Workers | Hono on Node (Cloud Run / ECS / Lambda) | API and files only. The UI is not served on Node |
 
 ### 3. `SqlClient`: SQLite dialect, Hrana on the wire
 
@@ -63,8 +111,8 @@ export interface SqlClient {
 
 - The SQL dialect is **SQLite, and only SQLite**. The existing SQL strings are not rewritten.
 - On Cloudflare the implementation wraps D1.
-- Off Cloudflare the implementation is `@libsql/client` speaking **Hrana over HTTP**. The initial server is self-hosted `libsql-server` (sqld, MIT); sqld has a single primary, so it runs as its own service with one instance. Any server that implements Hrana can replace it later without touching Serve, and the single-instance constraint belongs to sqld, not to the port. The migration path at every step (D1 → sqld → a later Hrana server) is a SQLite file: `wrangler d1 export` produces one, and sqld's database file is one.
-- The adapter uses only `execute` and `batch`. Hrana extensions such as cursors and `store_sql` are avoided so that a server implementing the core subset is sufficient.
+- Off Cloudflare the target is `@libsql/client` speaking **Hrana over HTTP**. The initial server is self-hosted `libsql-server` (sqld, MIT); sqld has a single primary, so it runs as its own service with one instance. Any server that implements Hrana can replace it later without touching Serve, and the single-instance constraint belongs to sqld, not to the port. The migration path at every step (D1 → sqld → a later Hrana server) is a SQLite file: `wrangler d1 export` produces one, and sqld's database file is one.
+- That adapter will use only `execute` and `batch`. Hrana extensions such as cursors and `store_sql` are avoided so that a server implementing the core subset is sufficient.
 - `batch` is part of the port from day one, and it is deliberately non-interactive: D1 has no `BEGIN`/`COMMIT` across requests, only an atomic `batch()`, and Hrana's `batch` matches it. Use cases already avoid read-then-write atomicity (version numbers are assigned inside the `INSERT`, storage usage is updated with `total_size + ?`), so a statement list is enough. Multi-statement writes (asset + version + storage usage on upload, job + version on completion) go through `batch`. On D1 this makes them atomic; on a Hrana server whose commit is a durable round trip, it turns N round trips into one.
 
 ### 4. `JobQueue`: outbox first, managed queues as an adapter slot
@@ -79,7 +127,7 @@ export interface QueueMessage<T> {
 }
 ```
 
-Off Cloudflare the first implementation is a `queue_messages` table drained by the cron endpoint. The extraction and thumbnail queues carry only "launch a container / generate thumbnails, with retry and backoff", and the cleanup cron already re-enqueues stuck extraction jobs, so an outbox reuses existing recovery logic. SQS / Pub/Sub adapters fit the same port and are added when throughput demands it.
+Off Cloudflare the implementation is a `queue_messages` table drained by the cron endpoint (`adapters/sql/queue.ts`). A drain claims a message by deleting its row, so a process that dies in the middle of a batch loses what it had claimed. The cleanup cron recovers extraction jobs. Thumbnail messages have no such recovery, and neither would a webhook delivery (ADR-007), which needs its own row to be reliable. The extraction and thumbnail queues carry only "launch a container / generate thumbnails, with retry and backoff", and the cleanup cron already re-enqueues stuck extraction jobs, so an outbox reuses existing recovery logic. SQS / Pub/Sub adapters fit the same port and are added when throughput demands it.
 
 ### 5. Migration order
 
@@ -92,7 +140,7 @@ Off Cloudflare the first implementation is a `queue_messages` table drained by t
 7. Add `adapters/memory/` and `runtime/node` (Hono on Node, `POST /internal/cron`, SQL-backed queue and key-value), and run the e2e suite against them. API and file delivery first; React Router SSR on Node follows.
 8. Add `adapters/aws/`, `adapters/gcp/`, and Terraform per cloud.
 
-Steps 1–6 ship independently and leave the Cloudflare deployment unchanged.
+Steps 1 to 7 are done, except that step 2 still sends the old names, and that the UI on Node is out of scope. Step 8 is open. The S3 adapter, the launcher and the Hrana client come before it, because every cloud needs them.
 
 ## Alternatives Considered
 
@@ -147,9 +195,9 @@ Run the SQL server on `localhost` next to each Serve instance (the usual sidecar
 **Positive**
 
 - Provider code is confined to `adapters/<cloud>/` and `runtime/<cloud>/`; `core/` compiles without `@cloudflare/workers-types`.
-- The e2e suite runs against `runtime/node` + `adapters/memory/` with no cloud credentials, which is faster and cheaper than the current Cloudflare-bound e2e path.
+- The e2e suite runs against `runtime/node` + `adapters/memory/` with no cloud credentials, in CI on every change. Presigned upload, container and thumbnail tests are skipped there.
 - SQL stays a single dialect. The off-Cloudflare database backend can change (any Hrana server) without a Serve release.
-- Multi-statement writes become atomic on every cloud, including D1.
+- Multi-statement writes are atomic on every runtime, including D1 (`AtomicWrites`, `adapters/sql/writes.ts`).
 
 **Negative**
 
@@ -160,10 +208,10 @@ Run the SQL server on `localhost` next to each Serve instance (the usual sidecar
 
 **Neutral**
 
-- Cloudflare remains the primary deployment and the one exercised in CI on every change. AWS/GCP adapters need their own periodic e2e runs against real infrastructure.
+- Cloudflare remains the primary deployment. Its e2e suite is run by hand, and CI runs the Node suite. AWS/GCP adapters need their own periodic e2e runs against real infrastructure.
 - Terraform (or equivalent) per cloud is new operational surface and is out of scope for this ADR.
 
 ## Follow-ups
 
-- Per-tenant databases (one SQLite database per workspace) would map cleanly onto the existing scope clause in `infra/d1.ts` and onto Hrana's path-per-database addressing, but cross-workspace listing (`accessibleByUser`) and anonymous-session assets need a directory database. Decide in a separate ADR once the Hrana backend is in place.
-- Webhook delivery (ADR-007) will use `JobQueue` when implemented.
+- Per-tenant databases (one SQLite database per workspace) would map cleanly onto the existing scope clause in `adapters/sql/stores.ts` and onto Hrana's path-per-database addressing, but cross-workspace listing (`accessibleByUser`) and anonymous-session assets need a directory database. Decide in a separate ADR once the Hrana backend is in place.
+- Webhook delivery (ADR-007) uses `JobQueue` to start work, with the delivery row as the record of what is still owed (§4).
