@@ -96,6 +96,17 @@ describe("serving a zip entry in place, before extraction", () => {
     expect(await res.text()).toBe(DEFLATED.slice(10, 30));
   });
 
+  test("a suffix Range returns the last bytes of a stored and of a deflate entry", async () => {
+    const f = await arrived();
+    const stored = await f.get("tile.bin", { Range: "bytes=-100" });
+    expect(stored.status).toBe(206);
+    expect(stored.headers.get("Content-Range")).toBe("bytes 3900-3999/4000");
+    expect(new Uint8Array(await stored.arrayBuffer())).toEqual(STORED.subarray(3900));
+    const deflated = await f.get("dir/a.geojson", { Range: "bytes=-5" });
+    expect(deflated.status).toBe(206);
+    expect(await deflated.text()).toBe(DEFLATED.slice(-5));
+  });
+
   test("If-None-Match with the returned ETag is 304 with no body", async () => {
     const f = await arrived();
     const etag = (await f.get("tile.bin")).headers.get("ETag")!;
@@ -134,7 +145,7 @@ describe("serving a zip entry in place, before extraction", () => {
     expect(await (await f.get("docs/")).text()).toBe("<!doctype html><title>docs</title>");
     const redirect = await f.app.request(`http://localhost/files/${ASSET_ID}/docs`);
     expect(redirect.status).toBe(301);
-    expect(redirect.headers.get("Location")).toBe(`http://localhost/files/${ASSET_ID}/docs/`);
+    expect(redirect.headers.get("Location")).toBe(`/files/${ASSET_ID}/docs/`);
     const missing = await f.get("nope.js");
     expect(missing.status).toBe(404);
     expect(await missing.text()).toBe("<!doctype html><title>gone</title>");
@@ -251,7 +262,7 @@ describe("a Range an in-place entry cannot satisfy", () => {
   test.each([
     ["starts at the end", `bytes=${BIG.byteLength}-`],
     ["starts past the end", `bytes=${BIG.byteLength + 10}-${BIG.byteLength + 20}`],
-    ["ends before it starts", "bytes=2000000-100"],
+    ["is an empty suffix", "bytes=-0"],
   ])("%s answers 416 with the entry size, never reading the entry or rebuilding the directory", async (_, range) => {
     const f = await arrived([{ name: "big.bin", data: BIG }]);
     await (await f.get("big.bin", { Range: "bytes=0-9" })).arrayBuffer();
@@ -260,11 +271,19 @@ describe("a Range an in-place entry cannot satisfy", () => {
       const res = await f.get("big.bin", { Range: range });
       expect(res.status).toBe(416);
       expect(res.headers.get("Content-Range")).toBe(`bytes */${BIG.byteLength}`);
+      expect(await res.text()).toBe("");
     }
     expect(get).not.toHaveBeenCalled();
     const ok = await f.get("big.bin", { Range: "bytes=0-9" });
     expect(new Uint8Array(await ok.arrayBuffer())).toEqual(BIG.subarray(0, 10));
     expect(get.mock.calls).toHaveLength(1);
+  });
+
+  test("an inverted range is ignored, as it is on an extracted file", async () => {
+    const f = await arrived([{ name: "big.bin", data: BIG }]);
+    const res = await f.get("big.bin", { Range: "bytes=2000000-100" });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Length")).toBe(String(BIG.byteLength));
   });
 
   test("a deflate entry answers 416 past its decoded size", async () => {

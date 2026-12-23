@@ -2,6 +2,7 @@ import { deflateRawSync } from "node:zlib";
 import { describe, expect, test } from "vitest";
 import { MemoryFileStorage } from "../../adapters/memory/storage";
 import { writeZip, type SyntheticEntry } from "../../adapters/memory/zip";
+import type { RangeRequest } from "../file/stream";
 import type { FileStorage } from "../asset/repository";
 import { createArchiveCache, openArchive, toArchivePath, type ArchiveOpenResult } from "./index";
 
@@ -41,7 +42,7 @@ async function harness(bytes: Uint8Array) {
   const source = { key: "assets/x/a.zip", size: bytes.byteLength, filename: "a.zip" };
   await memory.put(source.key, new Blob([bytes as BlobPart]).stream(), "application/zip", bytes.byteLength);
   const archives = createArchiveCache();
-  const open = async (name: string, range?: { offset: number; length: number }): Promise<ArchiveOpenResult> => {
+  const open = async (name: string, range?: RangeRequest): Promise<ArchiveOpenResult> => {
     const opened = await openArchive({ storage, archives }, source);
     if (!opened.ok) throw new Error(`open refused: ${opened.reason}`);
     return opened.reader.open(toArchivePath(name)!, { range });
@@ -151,21 +152,21 @@ describe("a Range a stored entry cannot satisfy", () => {
   const BIG = new Uint8Array(3 << 20).map((_, i) => (i * 13) & 0xff);
 
   test.each([
-    ["starts at the end", { offset: BIG.byteLength, length: Number.MAX_SAFE_INTEGER }],
-    ["starts past the end", { offset: BIG.byteLength + 10, length: 11 }],
-    ["ends before it starts", { offset: 2_000_000, length: 100 - 2_000_000 + 1 }],
-  ])("%s answers unsatisfiable with the entry size, reading nothing and keeping the directory", async (_, range) => {
+    ["starts at the end", { kind: "from", first: BIG.byteLength, last: null }],
+    ["starts past the end", { kind: "from", first: BIG.byteLength + 10, last: BIG.byteLength + 20 }],
+    ["is an empty suffix", { kind: "suffix", length: 0 }],
+  ] as const)("%s answers unsatisfiable with the entry size, reading nothing and keeping the directory", async (_, range) => {
     const h = await harness(writeZip([{ name: "big.bin", data: BIG }]));
-    await served(await h.open("big.bin", { offset: 0, length: 10 }));
+    await served(await h.open("big.bin", { kind: "from", first: 0, last: 9 }));
     const before = h.reads.length;
     for (let i = 0; i < 3; i++) expect(await h.open("big.bin", range)).toEqual({ ok: false, reason: "unsatisfiable", size: BIG.byteLength });
     expect(h.reads.length).toBe(before);
-    expect(await served(await h.open("big.bin", { offset: 0, length: 10 }))).toEqual(BIG.subarray(0, 10));
+    expect(await served(await h.open("big.bin", { kind: "from", first: 0, last: 9 }))).toEqual(BIG.subarray(0, 10));
     expect(h.reads.length - before).toBe(1);
   });
 
   test("an empty entry cannot satisfy bytes=0-", async () => {
     const h = await harness(writeZip([{ name: "empty.txt", data: new Uint8Array(0) }]));
-    expect(await h.open("empty.txt", { offset: 0, length: Number.MAX_SAFE_INTEGER })).toEqual({ ok: false, reason: "unsatisfiable", size: 0 });
+    expect(await h.open("empty.txt", { kind: "from", first: 0, last: null })).toEqual({ ok: false, reason: "unsatisfiable", size: 0 });
   });
 });
