@@ -123,7 +123,7 @@ export function effectiveRetryCount(
 function retriesExceededError(lastError?: string): string {
   const message = `Max retries (${MAX_RETRIES}) exceeded`;
   if (!lastError) return message;
-  return lastError.startsWith(message) ? lastError : `${message}; last error: ${lastError}`;
+  return lastError.startsWith(message) ? lastError : `${message}; last reported error: ${lastError}`;
 }
 
 async function retriggerPendingJobs(
