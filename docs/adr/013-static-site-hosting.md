@@ -63,8 +63,9 @@ at the slash-less URL would make the page's relative links resolve one
 directory too high; the redirect is what nginx, Apache and every static
 host do.
 
-Resolution runs against the versioned layout first and the pre-ADR-005
-legacy layout second, exactly as file lookup did before.
+Resolution runs against the version's own files only, with one exception for
+archives extracted before versions had their own prefix (ADR-005, Version
+Resolution).
 
 **Directory listing is deliberately not provided.** Hosted sites should not
 expose their file tree, and the file list already exists as an API
@@ -82,7 +83,7 @@ Two kinds of URL reach the same bytes and get different policies
 
 | URL | `Cache-Control` | Why |
 |-----|-----------------|-----|
-| `/files/{versionId}/…` (pinned) | `public, max-age=31536000, immutable` | A version never changes. |
+| `/files/{versionId}/…` (pinned) | `public, max-age=31536000, immutable` | A version never changes. The exception in ADR-005, Version Resolution, revalidates instead. |
 | `/files/{assetId}/…`, `text/html` or `application/xhtml+xml` | `public, max-age=0, must-revalidate` | HTML is the entry point; a redeploy must show on the next load. |
 | `/files/{assetId}/…`, anything else | `public, max-age=0, must-revalidate` | Switching the active version is a blue/green cut-over only if every file moves with the HTML. A one-hour lifetime (the first draft of this row) let a non-hashed `app.js` keep running against the new `index.html`; Netlify's default for a whole deploy is exactly this revalidate-always policy. The cost is a conditional request per file per use, answered with `304` on the ETag. |
 | Thumbnails | unchanged (`immutable`, 1 year) | Derived, keyed by version. |
@@ -1125,9 +1126,8 @@ the handler; bounded in size and rule count. Rules cannot set
   no version row — versions start at the second (`POST /api/v1/assets/:id`)
   — and that first upload is precisely the `upload ./dist` path C3 exists
   for. So the hook writes to the version when the job names one and to the
-  asset otherwise, and `hostingFor(asset, version)` reads
-  `version.hosting ?? asset.hosting`: the same "versioned first, legacy
-  second" order `locate()` already uses for the bytes. The asset-row case
+  asset otherwise. `hostingFor(asset, version)` reads the version's rules,
+  and the asset's only under the exception in ADR-005, Version Resolution. The asset-row case
   rides the same atomic write as the status mirror; the version case is a
   second statement immediately after, since `saveJob` carries a job and an
   asset and nothing else.
