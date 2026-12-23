@@ -1,3 +1,4 @@
+import type { StoredFile } from "../../asset/model";
 import type { FileStorage } from "../../asset/repository";
 
 const EOCD_SIGNATURE = 0x06054b50;
@@ -157,7 +158,7 @@ export async function readRecordBytes(
 ): Promise<{ bytes: Uint8Array; etag: string | undefined }> {
   let length = Math.min(RECORD_READ_BYTES, end - at);
   for (;;) {
-    const file = length > 0 ? await storage.get(key, { offset: at, length }) : null;
+    const file = length > 0 ? await openRange(storage, key, at, length, alive) : null;
     if (!file) return { bytes: new Uint8Array(0), etag: undefined };
     const bytes = await readAll(file.body, length, alive);
     const needed = bytes.byteLength < CD_RECORD_SIZE ? 0 : Math.min(recordLength(viewOf(bytes), 0), end - at);
@@ -180,8 +181,7 @@ export async function readRecords(
   if (directory.bytesFromTail) {
     parser.push(directory.bytesFromTail);
   } else {
-    const file = await storage.get(key, { offset: directory.offset, length: directory.size });
-    alive();
+    const file = await openRange(storage, key, directory.offset, directory.size, alive);
     if (!file) return { ok: false, reason: "missing" };
     if (directory.etag && file.etag && file.etag !== directory.etag) {
       await file.body.cancel();
@@ -198,9 +198,20 @@ export async function readRecords(
 
 type RangeRead = { ok: true; bytes: Uint8Array; etag: string | undefined } | { ok: false; reason: DirectoryRefusal };
 
-async function readRange(storage: FileStorage, key: string, offset: number, length: number, alive: () => void): Promise<RangeRead> {
+/** A ranged read that reports the answer, and lets go of it when the work was taken over meanwhile. */
+export async function openRange(storage: FileStorage, key: string, offset: number, length: number, alive: () => void): Promise<StoredFile | null> {
   const file = await storage.get(key, { offset, length });
-  alive();
+  try {
+    alive();
+  } catch (e) {
+    await file?.body.cancel().catch(() => {});
+    throw e;
+  }
+  return file;
+}
+
+async function readRange(storage: FileStorage, key: string, offset: number, length: number, alive: () => void): Promise<RangeRead> {
+  const file = await openRange(storage, key, offset, length, alive);
   if (!file) return { ok: false, reason: "missing" };
   if (file.contentEncoding) {
     await file.body.cancel();

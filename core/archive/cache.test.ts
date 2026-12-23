@@ -113,6 +113,42 @@ describe("createArchiveCache", () => {
     }
   });
 
+  test("requests that end mid-build leave the next one a short wait, however many there were", async () => {
+    vi.useFakeTimers();
+    try {
+      const archives = createArchiveCache({ silenceMs: 50 });
+      const abandoned = () => new Promise<never>(() => {});
+      for (let i = 0; i < 20; i++) {
+        void archives.load("a", abandoned);
+        await vi.advanceTimersByTimeAsync(220);
+        // The timers of a request end with it. Clearing them also rewinds the clock.
+        const now = Date.now();
+        vi.clearAllTimers();
+        vi.setSystemTime(now);
+      }
+      let answered = false;
+      void archives.load("a", async () => built()).then(() => (answered = true));
+      await vi.advanceTimersByTimeAsync(220);
+      expect(answered).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a request whose own build hangs is answered by the build that took over", async () => {
+    vi.useFakeTimers();
+    try {
+      const archives = createArchiveCache({ silenceMs: 50 });
+      const first = archives.load("a", () => new Promise<never>(() => {}));
+      await vi.advanceTimersByTimeAsync(60);
+      expect((await archives.load("a", async () => built())).ok).toBe(true);
+      await vi.advanceTimersByTimeAsync(20);
+      expect((await first).ok).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("a failed build fails the requests that shared it and is not kept", async () => {
     const archives = createArchiveCache();
     let fail: (e: Error) => void = () => {};
