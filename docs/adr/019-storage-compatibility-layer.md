@@ -430,8 +430,9 @@ requires, or it gets `invalid_scope`. A self-signed bearer whose
 `scope` names none of these gets 401; one bound to an audience and
 carrying no `scope` claim keeps the credential's role, as Google gives
 it. An access token minted before scopes were recorded keeps the role
-until it expires, an hour at most. Cloud Storage asks for `full_control`
-on every ACL call; here an ACL read needs any storage scope and an ACL
+until it expires, an hour at most. ACL calls are the one place the cap
+is looser than Google's, which asks for `full_control` or
+`cloud-platform`: here an ACL read needs any storage scope and an ACL
 change any writing one. A V4 signed URL carries no scope; its signature fixes the method
 and path.
 
