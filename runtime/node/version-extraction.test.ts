@@ -124,10 +124,10 @@ describe("version extraction jobs", () => {
   });
 
   test.each([
-    ["archive exceeds extraction limits", "Max retries (5) exceeded; last error: archive exceeds extraction limits"],
+    ["archive exceeds extraction limits", "Max retries (5) exceeded; last reported error: archive exceeds extraction limits"],
     [undefined, "Max retries (5) exceeded"],
-    ["Max retries (5) exceeded; last error: boom", "Max retries (5) exceeded; last error: boom"],
-  ])("exhausting the retry budget keeps the last error: %s", async (error, expected) => {
+    ["Max retries (5) exceeded; last reported error: boom", "Max retries (5) exceeded; last reported error: boom"],
+  ])("exhausting the retry budget keeps the last reported error: %s", async (error, expected) => {
     const job = (await runtime.deps.jobs.find(versionJobId))!;
     await runtime.deps.jobs.save({ ...job, status: "failed", retryCount: 5, error });
 
