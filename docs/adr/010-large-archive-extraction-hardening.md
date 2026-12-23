@@ -208,10 +208,20 @@ If the whole store is down, the stop cannot be saved either. The run still ends
 with an error, and the next one repeats the entries since the last good
 checkpoint.
 
-Two limits remain, both for outages of more than about an hour:
+These limits remain:
 
-- If only uploads fail, the fourth run can fall into the outage. It then records
-  failures without delay and loses more files than unlimited retries would.
-  With 60,000 entries and 75 minutes these were 56,167 against 34,272.
-- If the whole store fails, the cron can use up its retries. The job then ends as
-  failed. A manual retry continues from the last checkpoint.
+- The three stops count for the whole job and are not reset by progress, so that
+  the number of runs stays bounded. The run after them records failures without
+  delay and can lose more files than unlimited retries would. One outage of
+  uploads for 75 minutes cost 56,167 files against 34,272, of 60,000. Four
+  outages of 12 minutes each cost 50,449 against 16,416, of 150,000. About 20,000
+  entries that can never be extracted use up the stops as well, and entries after
+  them then get no retries.
+- If the whole store fails for more than about an hour, the cron can use up its
+  retries. The job then ends as failed. A manual retry continues from the last
+  checkpoint, unless the asset has an expiry that passed in the meantime: a
+  failed job does not extend it.
+- A job shows `failed` between a stop and the next run, up to about 10 minutes, and
+  then `running` again.
+- A slow entry near the start holds back the reported count, because the count
+  covers only the entries before the first unfinished one.
