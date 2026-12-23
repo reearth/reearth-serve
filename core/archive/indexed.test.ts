@@ -176,12 +176,16 @@ describe("storage reads with an index", () => {
     expect(h.reads.map((r) => r.key)).toEqual([h.source.key]);
   });
 
-  test("a page read that never settles does not hold up another lookup on the same page", async () => {
+  test("a page read left behind by an ended request does not hold up another lookup on the same page", async () => {
     const h = await harness(writeZip(nested));
     const reader = await h.open();
     const get = h.storage.get;
     h.storage.get = () => new Promise(() => {});
+    const ticking = vi.spyOn(globalThis, "setInterval");
     void reader.stat(toArchivePath("a1/b1/c/f00001.txt")!);
+    await Promise.resolve();
+    clearInterval(ticking.mock.results[0].value);
+    ticking.mockRestore();
     h.storage.get = get;
     expect((await reader.stat(toArchivePath("a1/b1/c/f00001.txt")!))?.path).toBe("a1/b1/c/f00001.txt");
   });

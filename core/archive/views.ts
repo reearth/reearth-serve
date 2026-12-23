@@ -2,7 +2,7 @@ import type { FileStorage } from "../asset/repository";
 import { createSingleFlight } from "./single-flight";
 import { INDEX_HEAD_BYTES, MAX_PAGE_BYTES, readFence, readHeader, readPage, type IndexFence, type IndexRejection } from "./index-format";
 import type { Locator } from "./locator";
-import { openRange, parseRecord, readAll, readRecordBytes, readRecords, type CdRecord, type Directory } from "./zip/directory";
+import { parseRecord, readAll, readRecordBytes, readRecords, type CdRecord, type Directory } from "./zip/directory";
 import { compare, entryAt, lowerBound, upperBound, listedPath, nameAt, toEntry, type EntryTable, type NameRules, type TableEntry } from "./table";
 
 export interface ListQuery {
@@ -109,10 +109,10 @@ export class IndexUnusable extends Error {}
 
 export type IndexedOpen = { ok: true; view: TableView; bytes: number } | { ok: false; reason: IndexRejection | "missing" | "unreadable" };
 
-export async function openIndexedView(storage: FileStorage, key: string, source: { key: string; size: number }, { alive = () => {} }: { alive?: () => void } = {}): Promise<IndexedOpen> {
+export async function openIndexedView(storage: FileStorage, key: string, source: { key: string; size: number }): Promise<IndexedOpen> {
   let opened: Awaited<ReturnType<typeof readIndexHead>>;
   try {
-    opened = await readIndexHead(storage, key, source, alive);
+    opened = await readIndexHead(storage, key, source);
   } catch {
     return { ok: false, reason: "unreadable" };
   }
@@ -124,9 +124,8 @@ async function readIndexHead(
   storage: FileStorage,
   key: string,
   source: { key: string; size: number },
-  alive: () => void,
 ): Promise<{ ok: true; fence: IndexFence } | { ok: false; reason: IndexRejection | "missing" }> {
-  const [original, first] = await Promise.all([storage.head(source.key), readObject(storage, key, 0, INDEX_HEAD_BYTES, alive)]);
+  const [original, first] = await Promise.all([storage.head(source.key), readObject(storage, key, 0, INDEX_HEAD_BYTES)]);
   if (!first) return { ok: false, reason: "missing" };
   if (!original || original.size !== source.size) return { ok: false, reason: "size" };
   const { objectSize } = first;
@@ -135,7 +134,7 @@ async function readIndexHead(
   const { fenceEnd } = head.header;
   if (fenceEnd <= first.bytes.byteLength) return readFence(first.bytes, head.header, objectSize);
   if (first.bytes.byteLength < INDEX_HEAD_BYTES) return { ok: false, reason: "truncated" };
-  const rest = await readObject(storage, key, first.bytes.byteLength, fenceEnd - first.bytes.byteLength, alive);
+  const rest = await readObject(storage, key, first.bytes.byteLength, fenceEnd - first.bytes.byteLength);
   if (!rest) return { ok: false, reason: "missing" };
   const bytes = new Uint8Array(first.bytes.byteLength + rest.bytes.byteLength);
   bytes.set(first.bytes);
@@ -143,9 +142,9 @@ async function readIndexHead(
   return readFence(bytes, head.header, objectSize);
 }
 
-async function readObject(storage: FileStorage, key: string, offset: number, length: number, alive: () => void): Promise<{ bytes: Uint8Array; objectSize: number } | null> {
-  const file = await openRange(storage, key, offset, length, alive);
-  return file && { bytes: await readAll(file.body, length, alive), objectSize: file.range?.totalSize ?? file.size };
+async function readObject(storage: FileStorage, key: string, offset: number, length: number): Promise<{ bytes: Uint8Array; objectSize: number } | null> {
+  const file = await storage.get(key, { offset, length });
+  return file && { bytes: await readAll(file.body, length), objectSize: file.range?.totalSize ?? file.size };
 }
 
 function indexedView(storage: FileStorage, key: string, fence: IndexFence): TableView {
@@ -157,10 +156,10 @@ function indexedView(storage: FileStorage, key: string, fence: IndexFence): Tabl
   const forget = (p: number) => {
     if (loaded.delete(p)) held -= pages[p].length;
   };
-  const load = async (p: number, alive: () => void): Promise<EntryTable> => {
+  const load = async (p: number): Promise<EntryTable> => {
     let table: EntryTable | null;
     try {
-      const read = await readObject(storage, key, pages[p].offset, pages[p].length, alive);
+      const read = await readObject(storage, key, pages[p].offset, pages[p].length);
       table = read && readPage(read.bytes, pages[p], header.directory.offset);
     } catch (e) {
       throw new IndexUnusable(`index ${key} page ${p} is unreadable: ${e instanceof Error ? e.message : String(e)}`);
@@ -184,7 +183,7 @@ function indexedView(storage: FileStorage, key: string, fence: IndexFence): Tabl
     }
   };
   const page = (p: number): Promise<EntryTable> =>
-    reads.run(p, { known: () => known(p), work: (alive) => load(p, alive), keep: (table) => keep(p, table) });
+    reads.run(p, { known: () => known(p), work: () => load(p), keep: (table) => keep(p, table) });
   const pageOf = (key: Uint8Array): number => {
     let lo = 0;
     let hi = pages.length;

@@ -134,7 +134,7 @@ describe("listing semantics", () => {
 async function streamed(bytes: Uint8Array) {
   const deps = await stored(bytes);
   const stale = vi.fn();
-  const built = await buildView(deps.storage, deps.source, stale, { memoryLimit: 0 });
+  const built = await buildView(deps.storage, deps.source, stale, 0);
   if (!built.ok) throw new Error(`build refused: ${built.reason}`);
   return { ...deps, stale, view: built.view };
 }

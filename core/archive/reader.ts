@@ -7,7 +7,7 @@ import { createLocatorBuilder } from "./locator";
 import { createSurvey, createTableBuilder, listedPath, tableBytes, type EntryTable, type NameRules, type Survey, type TableEntry } from "./table";
 import { gzipMember, GZIP_HEADER_BYTES, GZIP_TRAILER_BYTES } from "./transmux";
 import { IndexUnusable, memoryView, openIndexedView, scanView, type TableView } from "./views";
-import { locateDirectory, openRange, readAll, readRecords, type Directory, type DirectoryRefusal, type RecordsRead } from "./zip/directory";
+import { locateDirectory, readAll, readRecords, type Directory, type DirectoryRefusal, type RecordsRead } from "./zip/directory";
 import { readEntryBytes, type ArchiveObject } from "./zip/entry";
 
 const MIB = 1024 * 1024;
@@ -106,9 +106,9 @@ export async function openArchive(deps: ArchiveDeps, source: ArchiveSource): Pro
   const evict = () => deps.archives.evict(cacheKey);
   const trusted = source.index && !deps.archives.distrusted(cacheKey) ? source : { ...source, index: undefined };
   let builtThisRequest = false;
-  const built = await deps.archives.load(cacheKey, (alive) => {
+  const built = await deps.archives.load(cacheKey, () => {
     builtThisRequest = true;
-    return buildView(deps.storage, trusted, evict, { alive });
+    return buildView(deps.storage, trusted, evict);
   });
   if (!built.ok) return built;
   const archive: ArchiveObject = { storage: deps.storage, key: source.key, dataEnd: built.view.dataEnd, etag: built.view.etag };
@@ -156,31 +156,25 @@ function fallingBack(indexed: ArchiveReader, reopen: (reason: string) => Promise
   };
 }
 
-interface BuildOptions {
-  memoryLimit?: number;
-  /** Called whenever storage answers, so that waiters know the build still runs. */
-  alive?: () => void;
-}
-
 export async function buildView(
   storage: FileStorage,
   source: ArchiveSource,
   onStale: () => void,
-  { memoryLimit = MEMORY_TABLE_LIMIT, alive = () => {} }: BuildOptions = {},
+  memoryLimit = MEMORY_TABLE_LIMIT,
 ): Promise<Built> {
   if (source.index) {
-    const indexed = await openIndexedView(storage, source.index, source, { alive });
+    const indexed = await openIndexedView(storage, source.index, source);
     if (indexed.ok) return indexed;
     console.warn(`archive: index ${source.index} for ${source.key} not used (${indexed.reason})`);
   }
 
-  const located = await locateDirectory(storage, source.key, source.size, alive);
+  const located = await locateDirectory(storage, source.key, source.size);
   if (!located.ok) return located;
   if (located.directory.size > MAX_DIRECTORY) return { ok: false, reason: "too-large" };
-  const directory = await holdDirectory(storage, source.key, located.directory, alive);
+  const directory = await holdDirectory(storage, source.key, located.directory);
   if (!directory) return { ok: false, reason: "missing" };
 
-  const surveyed = await surveyDirectory(storage, source, directory, alive);
+  const surveyed = await surveyDirectory(storage, source, directory);
   if (!surveyed.ok) return surveyed;
   const { plan } = surveyed;
   const { rules } = plan;
@@ -190,14 +184,14 @@ export async function buildView(
     const read = await readRecords(storage, source.key, directory, (record) => {
       const path = listedPath(record, rules);
       if (path !== null) builder.add(path, record.directoryOffset);
-    }, alive);
+    });
     if (!read.ok) return refusal(read);
     const locator = builder.build();
     const streamed = { ...directory, bytesFromTail: null };
     return { ok: true, view: scanView(storage, source.key, streamed, rules, read.count, locator, onStale), bytes: locator.bytes };
   }
 
-  const read = await directoryTable(storage, source, directory, surveyed, alive);
+  const read = await directoryTable(storage, source, directory, surveyed);
   if (!read.ok) return read;
   return { ok: true, view: memoryView(read.table, read.directoryRecordCount, rules.rootPrefix, directory), bytes: tableBytes(plan) };
 }
@@ -210,10 +204,9 @@ export async function surveyDirectory(
   storage: FileStorage,
   source: ArchiveSource,
   directory: Directory,
-  alive?: () => void,
 ): Promise<Surveyed | Refusal> {
   const survey = createSurvey(source.filename);
-  const read = await readRecords(storage, source.key, directory, survey.observe, alive);
+  const read = await readRecords(storage, source.key, directory, survey.observe);
   return read.ok ? { ok: true, plan: survey.result(), count: read.count } : refusal(read);
 }
 
@@ -222,12 +215,11 @@ export async function directoryTable(
   source: ArchiveSource,
   directory: Directory,
   known?: Surveyed,
-  alive?: () => void,
 ): Promise<{ ok: true; table: EntryTable; rules: NameRules; directoryRecordCount: number } | Refusal> {
   const surveyed = known ?? (await surveyDirectory(storage, source, directory));
   if (!surveyed.ok) return surveyed;
   const builder = createTableBuilder(surveyed.plan);
-  const read = await readRecords(storage, source.key, directory, builder.add, alive);
+  const read = await readRecords(storage, source.key, directory, builder.add);
   if (!read.ok) return refusal(read);
   return { ok: true, table: builder.build(), rules: surveyed.plan.rules, directoryRecordCount: read.count };
 }
@@ -237,10 +229,10 @@ function refusal(read: Extract<RecordsRead, { ok: false }>): Refusal {
   return { ok: false, reason: read.reason === "changed" ? "missing" : read.reason };
 }
 
-export async function holdDirectory(storage: FileStorage, key: string, directory: Directory, alive: () => void = () => {}): Promise<Directory | null> {
+export async function holdDirectory(storage: FileStorage, key: string, directory: Directory): Promise<Directory | null> {
   if (directory.bytesFromTail || directory.size > HELD_DIRECTORY_LIMIT) return directory;
-  const file = await openRange(storage, key, directory.offset, directory.size, alive);
-  return file && { ...directory, bytesFromTail: await readAll(file.body, directory.size, alive) };
+  const file = await storage.get(key, { offset: directory.offset, length: directory.size });
+  return file && { ...directory, bytesFromTail: await readAll(file.body, directory.size) };
 }
 
 function readerOver(view: TableView, archive: ArchiveObject, cached: { builtThisRequest: boolean; evict: () => void }): ArchiveReader {
