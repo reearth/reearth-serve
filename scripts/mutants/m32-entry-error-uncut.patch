@@ -2,15 +2,14 @@ A checkpoint keeps long paths and messages in full.
 kills: ^TestCheckpointCutsLongErrorText$/^skipped$
 kills: ^TestCheckpointCutsLongErrorText$/^failed$
 diff --git a/container/archive-extractor/checkpoint.go b/container/archive-extractor/checkpoint.go
-index d6dcd0a..8a018fe 100644
 --- a/container/archive-extractor/checkpoint.go
 +++ b/container/archive-extractor/checkpoint.go
-@@ -29,7 +29,7 @@ type JobCheckpoint struct {
- func (cp *JobCheckpoint) addError(e EntryError) {
- 	cp.ErrorCount++
- 	if len(cp.Errors) < maxCheckpointErrors {
--		cp.Errors = append(cp.Errors, e.cut())
-+		cp.Errors = append(cp.Errors, e)
- 	}
+@@ -33,7 +33,7 @@
+ // passes those first. It does not count e.
+ func (cp *JobCheckpoint) keepError(e EntryError) {
+ 	i, _ := slices.BinarySearchFunc(cp.Errors, e, compareIndex)
+-	cp.Errors = slices.Insert(cp.Errors, i, e.cut())
++	cp.Errors = slices.Insert(cp.Errors, i, e)
+ 	cp.Errors = cp.Errors[:min(len(cp.Errors), maxCheckpointErrors)]
  }
  

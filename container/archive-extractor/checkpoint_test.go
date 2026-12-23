@@ -1,123 +1,254 @@
 package main
 
 import (
-	"archive/tar"
-	"bytes"
 	"context"
-	"encoding/json"
-	"fmt"
-	"io"
+	"errors"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
-// checkpointStorage keeps every checkpoint the run writes.
-type checkpointStorage struct {
-	*MemoryStorage
-	checkpoints []JobCheckpoint
-}
+var errInjected = errors.New("injected storage failure")
 
-func (s *checkpointStorage) PutObject(ctx context.Context, key string, body io.Reader, size int64, contentType string, opts *PutOptions) error {
-	if strings.HasSuffix(key, "/_checkpoint.json") {
-		data, err := io.ReadAll(body)
-		if err != nil {
-			return err
+func isManifestChunk(key string) bool { return strings.Contains(key, "/_manifest_chunks/") }
+
+// The cleanup cron reads a higher file count as progress and gives the job its
+// retries back, so runs that repeat the same entries must not raise it.
+func TestStoredEntriesAboveTheResumeIndexAreNotCounted(t *testing.T) {
+	const entries, stoppedRuns = 152, 3
+	names := entryNames(entries)
+	srv := &statusServer{}
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+	storage := &hookStorage{MemoryStorage: NewMemoryStorage()}
+	cfg := storeArchive(t, storage, "zip", buildArchive(t, "zip", names))
+	cfg.WorkerAPIURL = ts.URL
+	cfg.MaxConcurrency = 2
+
+	for range stoppedRuns {
+		ctx, stop := context.WithCancel(context.Background())
+		storage.onPut = func(ctx context.Context, name string) error {
+			switch name {
+			case names[0]:
+				<-ctx.Done()
+			case names[entries-1]:
+				stop()
+			}
+			return ctx.Err()
 		}
-		var cp JobCheckpoint
-		if err := json.Unmarshal(data, &cp); err != nil {
-			return err
+		if err := NewExtractionWorker(storage, cfg).Run(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Run error = %v, want context.Canceled", err)
 		}
-		s.checkpoints = append(s.checkpoints, cp)
-		body = bytes.NewReader(data)
 	}
-	return s.MemoryStorage.PutObject(ctx, key, body, size, contentType, opts)
+	if got := len(storage.checkpoints); got != stoppedRuns {
+		t.Fatalf("%d checkpoints from %d stopped runs", got, stoppedRuns)
+	}
+	for _, cp := range storage.checkpoints {
+		if cp.LastProcessedIndex != -1 || cp.ProcessedCount != 0 || cp.ProcessedBytes != 0 {
+			t.Errorf("checkpoint at index %d has %d files and %d bytes, want none below the resume index",
+				cp.LastProcessedIndex, cp.ProcessedCount, cp.ProcessedBytes)
+		}
+	}
+	for _, body := range srv.bodies {
+		if n, ok := body["fileCount"]; ok {
+			t.Errorf("status reported %v files although entry 0 never finished", n)
+		}
+	}
+
+	storage.onPut = nil
+	if err := NewExtractionWorker(storage, cfg).Run(context.Background()); err != nil {
+		t.Fatalf("resumed Run: %v", err)
+	}
+	last := srv.last()
+	if n, _ := last["fileCount"].(float64); n != entries {
+		t.Errorf("completed with %v files, want %d", n, entries)
+	}
+	if n, _ := last["extractedSize"].(float64); int(n) != entries*len(names[0]) {
+		t.Errorf("completed with %v bytes, want %d", n, entries*len(names[0]))
+	}
 }
 
-func lastJobError(srv *statusServer) string {
-	srv.mu.Lock()
-	defer srv.mu.Unlock()
-	msg, _ := srv.bodies[len(srv.bodies)-1]["error"].(string)
-	return msg
-}
-
-func TestCheckpointKeepsTheFirstErrorsAndTheTotal(t *testing.T) {
-	const skipped = 250
-	files := map[string]string{"ok.txt": "ok"}
-	var headers []*tar.Header
-	for i := range skipped {
-		name := fmt.Sprintf("../%03d.txt", i)
-		files[name] = "x"
-		headers = append(headers, &tar.Header{Name: name, Size: 1})
-	}
-	headers = append(headers, &tar.Header{Name: "ok.txt", Size: 1})
-
-	for name, archive := range map[string][]byte{
-		"a.zip": buildZipArchive(files),
-		"a.tar": zerosTar(t, headers...),
-	} {
-		t.Run(name, func(t *testing.T) {
+func TestNoCheckpointWhenTheManifestChunkIsNotWritten(t *testing.T) {
+	names := entryNames(10)
+	for _, format := range []string{"zip", "tar"} {
+		t.Run(format, func(t *testing.T) {
 			srv := &statusServer{}
 			ts := httptest.NewServer(srv)
 			defer ts.Close()
+			storage := &hookStorage{MemoryStorage: NewMemoryStorage()}
+			cfg := storeArchive(t, storage, format, buildArchive(t, format, names))
+			cfg.WorkerAPIURL = ts.URL
+			cfg.MaxConcurrency = 1
+			clock := &fakeClock{}
+			storage.onPut = func(context.Context, string) error {
+				clock.advance(statusUpdateInterval)
+				return nil
+			}
+			storage.onAccess = func(key string) error {
+				if isManifestChunk(key) {
+					return errInjected
+				}
+				return nil
+			}
 
-			storage := &checkpointStorage{MemoryStorage: NewMemoryStorage()}
-			err := runArchive(t, storage, "a", name, archive, ExtractionConfig{WorkerAPIURL: ts.URL})
-			assertExtracted(t, err, storage.MemoryStorage, "a", 1)
-
-			for _, cp := range storage.checkpoints {
-				if len(cp.Errors) > 100 {
-					t.Fatalf("%s checkpoint holds %d errors, want at most 100", cp.Phase, len(cp.Errors))
+			if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); !errors.Is(err, errInjected) {
+				t.Fatalf("first Run error = %v, want the injected failure", err)
+			}
+			const beforeExtraction = 2
+			if got := len(srv.statuses()) - beforeExtraction; got < 1 {
+				t.Error("no status update while the manifest could not be written")
+			}
+			for _, body := range srv.bodies {
+				if n, ok := body["fileCount"]; ok {
+					t.Errorf("status reported %v files that no checkpoint holds", n)
 				}
 			}
-			if msg := lastJobError(srv); !strings.HasPrefix(msg, "250 of 251 entries failed to extract; first: ../") {
-				t.Errorf("job error = %q, want all 250 failures counted", msg)
+
+			storage.onAccess = nil
+			if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); err != nil {
+				t.Fatalf("resumed Run: %v", err)
+			}
+			if got := len(readManifest(t, storage.MemoryStorage, "A")); got != len(names) {
+				t.Errorf("manifest has %d entries, want %d", got, len(names))
 			}
 		})
 	}
 }
 
-func TestCheckpointWithoutAnErrorCountKeepsItsTotal(t *testing.T) {
-	var errs []EntryError
-	for i := range 250 {
-		errs = append(errs, EntryError{Index: i, Path: fmt.Sprintf("%d.txt", i), Error: "boom"})
-	}
-	old, err := json.Marshal(map[string]any{
-		"phase": "reporting", "totalEntries": 300, "processedCount": 50, "errors": errs,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestCountsAreReportedOnlyOnceSaved(t *testing.T) {
+	names := entryNames(10)
 	srv := &statusServer{}
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
-
-	storage := NewMemoryStorage()
-	ctx := context.Background()
-	if err := storage.PutObject(ctx, "assets/a/_archive/_checkpoint.json", bytes.NewReader(old), int64(len(old)), "application/json", nil); err != nil {
-		t.Fatal(err)
+	storage := &hookStorage{MemoryStorage: NewMemoryStorage()}
+	cfg := storeArchive(t, storage, "zip", buildArchive(t, "zip", names))
+	cfg.WorkerAPIURL = ts.URL
+	cfg.MaxConcurrency = 1
+	clock := &fakeClock{}
+	down := false
+	storage.onPut = func(context.Context, string) error {
+		down = true
+		clock.advance(statusUpdateInterval)
+		return nil
 	}
-	cp, err := NewCheckpointManager(storage, "assets/a").Load(ctx)
-	if err != nil {
-		t.Fatal(err)
+	storage.onAccess = func(key string) error {
+		if down && strings.HasSuffix(key, "/_checkpoint.json") {
+			return errInjected
+		}
+		return nil
 	}
-	if len(cp.Errors) > 100 {
-		t.Errorf("loaded checkpoint holds %d errors, want at most 100", len(cp.Errors))
+	if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); !errors.Is(err, errInjected) {
+		t.Fatalf("Run error = %v, want the injected failure", err)
 	}
-
-	w := NewExtractionWorker(storage, ExtractionConfig{AssetID: "a", WorkerAPIURL: ts.URL})
-	if err := w.Run(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if msg, want := lastJobError(srv), "250 of 300 entries failed to extract; first: 0.txt: boom"; msg != want {
-		t.Errorf("job error = %q, want %q", msg, want)
+	for _, body := range srv.bodies {
+		if n, ok := body["fileCount"]; ok {
+			t.Errorf("status reported %v files that no checkpoint holds", n)
+		}
 	}
 }
 
-func entryErrors(s *checkpointStorage) []string {
-	var out []string
-	for _, e := range s.checkpoints[len(s.checkpoints)-1].Errors {
-		out = append(out, e.Error)
+func TestStalledManifestWriteIsNotRepeatedAtOnce(t *testing.T) {
+	const entries = 97
+	names := entryNames(entries)
+	storage := &hookStorage{MemoryStorage: NewMemoryStorage()}
+	cfg := storeArchive(t, storage, "zip", buildArchive(t, "zip", names))
+	cfg.MaxConcurrency = 1
+	clock := &fakeClock{}
+	storage.onPut = func(_ context.Context, name string) error {
+		if name == names[0] {
+			clock.advance(statusUpdateInterval)
+			return nil
+		}
+		return errInjected
 	}
-	return out
+	stalls := 0
+	storage.onAccess = func(key string) error {
+		if isManifestChunk(key) {
+			stalls++
+			clock.advance(3 * statusUpdateInterval)
+			return errInjected
+		}
+		return nil
+	}
+
+	if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); !errors.Is(err, errInjected) {
+		t.Fatalf("Run error = %v, want the injected failure", err)
+	}
+	const atCheckpoint, atEnd = 1, 1
+	if stalls != atCheckpoint+atEnd {
+		t.Errorf("manifest chunk written %d times, want %d", stalls, atCheckpoint+atEnd)
+	}
+}
+
+// The status update is what tells the cleanup cron that the run is alive.
+func TestStatusIsUpdatedWhileEntriesFail(t *testing.T) {
+	const entries, perUpload = 60, 20 * time.Second
+	for _, format := range []string{"zip", "tar"} {
+		t.Run(format, func(t *testing.T) {
+			srv := &statusServer{}
+			ts := httptest.NewServer(srv)
+			defer ts.Close()
+			storage := &hookStorage{MemoryStorage: NewMemoryStorage()}
+			cfg := storeArchive(t, storage, format, buildArchive(t, format, entryNames(entries)))
+			cfg.WorkerAPIURL = ts.URL
+			cfg.MaxConcurrency = 1
+			clock := &fakeClock{}
+			storage.onPut = func(context.Context, string) error {
+				clock.advance(perUpload)
+				return errInjected
+			}
+			if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			const beforeExtraction, completed = 2, 1
+			want := int(entries * perUpload / (statusUpdateInterval + perUpload))
+			if got := len(srv.statuses()) - beforeExtraction - completed; got < want {
+				t.Errorf("%d status updates while entries failed, want at least %d", got, want)
+			}
+		})
+	}
+}
+
+func runWithin(t *testing.T, limit time.Duration, w *ExtractionWorker) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- w.Run(context.Background()) }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(limit):
+		t.Fatalf("Run did not end within %s", limit)
+		return nil
+	}
+}
+
+func TestEntryListThatCannotBeStoredEndsTheRun(t *testing.T) {
+	storage := &hookStorage{MemoryStorage: NewMemoryStorage()}
+	cfg := storeArchive(t, storage, "zip", buildArchive(t, "zip", entryNames(3)))
+	uploads := errors.New("uploads are down")
+	missing := true
+	storage.onAccess = func(key string) error {
+		if !strings.HasSuffix(key, "/_entry_list.jsonl") {
+			return nil
+		}
+		if missing {
+			missing = false
+			return ErrObjectNotFound
+		}
+		return uploads
+	}
+	if err := runWithin(t, 5*time.Second, NewExtractionWorker(storage, cfg)); !errors.Is(err, uploads) {
+		t.Errorf("Run error = %v, want %v", err, uploads)
+	}
+}
+
+func TestListingErrorIsReportedOverTheFailedUpload(t *testing.T) {
+	storage := &hookStorage{MemoryStorage: NewMemoryStorage()}
+	data := buildArchive(t, "tar", entryNames(3))
+	cfg := storeArchive(t, storage, "tar", data[:1024+100])
+	err := runWithin(t, 5*time.Second, NewExtractionWorker(storage, cfg))
+	if err == nil || !strings.Contains(err.Error(), "failed to list entries: failed to read tar header at index 1") {
+		t.Errorf("Run error = %v, want the listing error", err)
+	}
 }

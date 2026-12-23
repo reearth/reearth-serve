@@ -1,11 +1,10 @@
 Loading a checkpoint keeps its long paths and messages in full.
 kills: ^TestLoadingACheckpointCutsLongErrorText$
 diff --git a/container/archive-extractor/checkpoint.go b/container/archive-extractor/checkpoint.go
-index d6dcd0a..5482588 100644
 --- a/container/archive-extractor/checkpoint.go
 +++ b/container/archive-extractor/checkpoint.go
-@@ -88,7 +88,7 @@ func (cm *CheckpointManager) Load(ctx context.Context) (*JobCheckpoint, error) {
- 	cp.ErrorCount = max(cp.ErrorCount, len(cp.Errors))
+@@ -109,7 +109,7 @@
+ 	}
  	cp.Errors = cp.Errors[:min(len(cp.Errors), maxCheckpointErrors)]
  	for i, e := range cp.Errors {
 -		cp.Errors[i] = e.cut()

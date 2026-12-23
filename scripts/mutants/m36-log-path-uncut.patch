@@ -1,15 +1,14 @@
 The parallel (zip) path logs a failed entry with its full path.
 kills: ^TestLogLinesCutLongPaths$/^a.zip$
 diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
-index d5ee62b..c223736 100644
 --- a/container/archive-extractor/worker.go
 +++ b/container/archive-extractor/worker.go
-@@ -300,7 +300,7 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error
- 
- 			fileHash, err := w.extractAndUpload(ctx, extractor, e, overage)
+@@ -305,7 +305,7 @@
+ 				return // the next run extracts the entry again
+ 			}
  			if err != nil {
 -				log.Printf("error extracting %q: %v", cutText(e.NormalizedPath), cutText(err.Error()))
-+				log.Printf("error extracting %q: %v", (e.NormalizedPath), cutText(err.Error()))
- 				mu.Lock()
- 				cp.addError(EntryError{
- 					Index: e.Index,
++				log.Printf("error extracting %q: %v", e.NormalizedPath, cutText(err.Error()))
+ 				err = progress.failed(ctx, EntryError{Index: e.Index, Path: e.NormalizedPath, Error: err.Error()})
+ 			} else {
+ 				err = progress.stored(ctx, e, fileHash)

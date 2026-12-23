@@ -1,0 +1,15 @@
+A checkpoint does not update the job status.
+kills: ^TestStatusIsUpdatedWhileEntriesFail$/^zip$
+kills: ^TestStatusIsUpdatedWhileEntriesFail$/^tar$
+diff --git a/container/archive-extractor/progress.go b/container/archive-extractor/progress.go
+--- a/container/archive-extractor/progress.go
++++ b/container/archive-extractor/progress.go
+@@ -183,7 +183,7 @@
+ 			log.Printf("checkpoint: %d/%d files processed, %d errors", cp.ProcessedCount, cp.TotalEntries, cp.ErrorCount)
+ 		}
+ 	}
+-	_ = p.w.updateJobStatus(ctx, "running", saved.files, saved.bytes)
++	_ = saved
+ 	if !p.w.checkAssetExists(ctx) {
+ 		log.Printf("asset %s no longer exists (TTL expired), aborting extraction", p.w.cfg.AssetID)
+ 		return errAssetExpired

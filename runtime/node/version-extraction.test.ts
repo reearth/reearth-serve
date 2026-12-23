@@ -109,6 +109,21 @@ describe("version extraction jobs", () => {
     expect(asset.fileCount).toBeUndefined();
   });
 
+  test("a job that completes on a later run no longer shows the error of an earlier one", async () => {
+    await postStatus(versionJobId, { status: "failed", error: "retry limit reached" });
+    await postStatus(versionJobId, { status: "running" });
+    expect((await runtime.deps.jobs.find(versionJobId))!.error).toBe("retry limit reached");
+
+    await postStatus(versionJobId, { status: "completed", fileCount: 2 });
+    expect((await runtime.deps.jobs.find(versionJobId))!.error).toBeUndefined();
+  });
+
+  test("a job that completes with entry errors reports them", async () => {
+    await postStatus(versionJobId, { status: "failed", error: "retry limit reached" });
+    await postStatus(versionJobId, { status: "completed", fileCount: 2, error: "1 of 3 entries failed" });
+    expect((await runtime.deps.jobs.find(versionJobId))!.error).toBe("1 of 3 entries failed");
+  });
+
   test("exhausting the retry budget fails the version, not the asset", async () => {
     runtime.deps.extractionStuckThresholdMs = -1000;
     const rootJob = (await runtime.deps.jobs.find(assetId))!;
