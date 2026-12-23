@@ -158,9 +158,16 @@ archive, before it extracts any file:
 
 The byte cap for an archive of size `s` is
 `min(MAX_EXTRACTED_BYTES, max(1 GiB, MAX_COMPRESSION_RATIO * s))`. The 1 GiB
-floor lets a small archive of compressible data extract. The largest ratio
-observed in production is 12.3x (higashiizu-cho above), and the extractor
-targets 500,000 entries.
+floor lets a small archive of compressible data extract. The extractor targets
+500,000 entries.
+
+The largest ratio measured in production is higashiizu-cho's: 159.2 GB from
+12.9 GiB. That is 12.3x with the units as recorded, and 11.5x if GB is decimal.
+It is the only archive above with an exact extracted size, and that run lost 3
+entries, so the true ratio is slightly higher. The 4 TiB cap leaves the largest
+archive less room than the ratio cap does. hamamatsu-shi (250.8 GiB, extracted
+size not recorded) comes to about 3 TiB at 12.3x and would be refused above
+16.3x.
 
 The defaults belong to the container image. The Cloudflare launcher passes a
 fixed list of variables to the container and does not forward these three, so
@@ -181,16 +188,38 @@ What counts:
   part of any entry's size, so the sum of sizes does not bound them. This cap
   applies on every pass over the archive.
 
-The first violation aborts listing. No entry list is kept, and the job reports
-`failed` with a message that names the variable, for example `archive exceeds
-extraction limits: more than 1000000 entries (MAX_ARCHIVE_ENTRIES)`. A cron
-retry stops at the same cap.
+A zip's entry count is checked from its central directory, before any entry is
+read. Every other violation aborts listing at the entry that causes it. No
+entry list is kept, and the job reports `failed` with a message that names the
+variable, for example `archive exceeds extraction limits: more than 1000000
+entries (MAX_ARCHIVE_ENTRIES)`. A cron retry stops at the same cap. When the
+retries run out, the job's error becomes `Max retries (5) exceeded; last
+error: ` followed by that message.
 
-Listed sizes also bind extraction. A zip entry that holds more data than its
-declared size fails, and a transmuxed entry must decode to exactly its
-declared size. Such an entry is retried, recorded in the job's error, and
-leaves no object. An archive listed before this change keeps its entry list,
-so only the entry size check and the tar.gz stream cap apply to it.
+Extracting a tar or tar.gz reads the archive's headers again, so each pass
+admits every entry against a new budget. An archive that changed after it was
+listed is refused at the entry that passes a cap. Files already written before
+that entry stay.
+
+Listed sizes also bind the extraction of zip entries. An entry that is decoded
+before upload fails when it holds more data than its declared size, including
+data in an entry declared as 0 bytes. A transmuxed entry must decode to its
+declared size modulo 2^32, because writers without zip64 store the size of an
+entry over 4 GiB that way. Its CRC-32 must match too. What transmuxed entries
+decode to beyond their declared sizes comes out of one allowance for the whole
+run, which starts at the archive's byte cap. Once it is used up, such entries
+fail with an error that names the variable. An entry that fails one of these
+checks is retried, recorded in the job's error, and leaves no object. The job
+still completes with its other entries.
+
+The manifest lists a wrapped entry at its declared size, not its real one.
+
+An archive listed before this change keeps its entry list. If it is a zip, only
+the entry size checks above apply to it. If it is a tar or tar.gz, the caps
+apply too, because extraction reads its headers again.
+
+A checkpoint keeps the first 100 entry errors and a total count, so it does not
+grow with the number of failures. The job's error reports the total.
 
 Not bounded by these caps:
 
@@ -198,6 +227,9 @@ Not bounded by these caps:
   applies. Its memory grows with the directory's size, which only the archive
   size bounds.
 - A failing entry is read up to three times, and a failed job is retried, so
-  the work for one archive can be several times the byte cap.
+  the work for one archive can be several times the byte cap. Each run also has
+  its own allowance for bytes beyond the declared sizes.
+- The 100 entry errors in a checkpoint keep their full paths, so its size still
+  depends on how long those paths are.
 - The caps are per archive. The total across a user's archives is a quota
   matter (ADR-004).
