@@ -4,6 +4,121 @@
 - **Date:** 2026-03-25
 - **Deciders:** @rot1024
 
+## To settle before building (2026-12-24)
+
+Nothing in this ADR is built. The code has only the `manage_webhooks`
+permission (workspace admin) and five `ADR-007` comments in
+`core/site/usecase.ts` where site-host events would be written. The text below
+this section is the design of 2026-03-25. Where the two differ, the
+recommendations here replace it once they are accepted.
+
+### 1. Event schema
+
+| Question | Recommendation |
+|---|---|
+| How does a payload change over time? | Add `schemaVersion` to every event. New fields may be added within a version; removing or changing one needs a new version |
+| Which actors exist? | `user`, `service`, `session` (anonymous upload) and `system`. Add `api_key` when ADR-014 adds keys. Today's `user \| system \| api_key` leaves out two callers that exist |
+| Which events exist? | If ADR-015 is accepted, drop `asset.dirty`, `asset.edge.*` and the `dirty` status, and add `asset.derivation.ready`. Add `asset.access.changed` (ADR-014) and `site_host.*` (ADR-013) |
+| What about demo assets? | They have no project, and `project_id` is required. Write no events for them |
+| What does an event carry? | IDs, version number, size, content type and status. A receiver that needs more reads it through the API with its own permission |
+| How is an event found by asset? | A plain `asset_id` column with an index, in place of an index on `json_extract` |
+
+**Writing the event with the change.** An event must be written in the same
+atomic batch as the change it records, or a crash loses it. The atomic writes
+port (ADR-012) covers only some changes today. Asset update, version delete and
+access change are not in it, so they have to move there first.
+
+**Sending after the write.** The queue message is sent after the commit and can
+be lost. The Node queue also drops a message if the process dies while handling
+it. The delivery rows must therefore be the record of what is owed: write one
+`pending` row per endpoint, and let a scheduled sweep pick up rows that are
+overdue.
+
+### 2. Retention
+
+| Option | Cost |
+|---|---|
+| A. 30 days in SQL, then Parquet files kept forever (the text below) | An archive job, a Parquet library, and files that must be rewritten to erase one person |
+| **B. SQL only, with a configurable window, 30 days by default (recommended for v1)** | No history past the window |
+
+With B, `webhook_deliveries` uses the same window (the text below sets none),
+replay works only inside it, and events of a deleted project stay until the
+window ends. An archive can come later in its own ADR.
+
+One fact decides between them: whether any user has a contract or a rule that
+requires audit history for longer than the window. If so, that length has to be
+known before v1.
+
+### 3. Personal data in the log
+
+- Record the actor by internal ID only. No email, name or IP address.
+- Do not copy filenames, descriptions, `userMeta` or old and new values into
+  the event. `asset.updated` lists the names of the changed fields, not their
+  values. This replaces the `{ asset, changes }` payload below.
+- Reading the log needs the same permission as managing webhooks
+  (`manage_webhooks`), because it shows who did what.
+- An internal ID still points to a person while the user record exists. With
+  option B the log clears itself. With option A, erasure needs its own design.
+
+### 4. Webhook signing
+
+Recommended: follow the [Standard Webhooks](https://www.standardwebhooks.com/)
+specification in place of the `X-Reearth-Signature` header, so receivers can use
+existing libraries.
+
+- Headers `webhook-id`, `webhook-timestamp` and `webhook-signature`.
+- HMAC-SHA256 over `{id}.{timestamp}.{raw body}`, sent as `v1,<base64>`.
+- `webhook-id` is the event ID and stays the same on every retry.
+- `webhook-timestamp` is the time of the attempt, and each retry is signed
+  again. The retries below run up to two hours later, so a signature made once
+  would fail the five-minute tolerance.
+- One random secret per endpoint, shown once. During rotation the header
+  carries a signature from the old and the new secret, for a limited time.
+- Secrets are encrypted in the database with a key kept outside it. The schema
+  below stores them in plain text. HMAC needs the secret itself, so a hash is
+  not enough.
+- "5 attempts" and `max_retries = 5` below disagree: the second gives six.
+  Recommended: five attempts in total, counted in the delivery row.
+
+### 5. Webhook URLs that point at internal addresses
+
+Serve will send requests to a URL that a user typed. Without limits, that lets a
+user reach systems only the server can reach. These rules are part of v1, not a
+later hardening step.
+
+- `https` only, default port, no user name or password in the URL, and a host
+  name rather than an IP address.
+- Refuse a host that resolves to a private, loopback, link-local, shared
+  (CGNAT), multicast or otherwise reserved address, in IPv4, IPv6 and
+  IPv4-mapped IPv6. One refused address refuses the host.
+- Refuse the deployment's own hosts: the API, the site suffix, custom domains
+  and compatibility hosts.
+- Check at registration and again at every delivery, since DNS can change.
+- On Node, connect to the address that was checked, not to a second lookup.
+- On Workers, the connecting address cannot be pinned this way. The design
+  relies on the platform not routing `fetch` to private networks. Confirm that
+  with a test, including requests to hosts in the deployment's own zone, before
+  webhooks are enabled there.
+- Do not follow redirects. A 3xx response is a failed delivery.
+- Do not store or show the response body. Keep the status code, the duration
+  and an error category. This replaces `response_body` below.
+- Ten second timeout and a limit on bytes read.
+- Limit endpoints per project, and rate-limit the test and replay routes.
+
+An operator who needs to reach an internal receiver sets an allow list in the
+deployment's configuration. A project cannot set it.
+
+### 6. Scope of the first version
+
+Recommended for v1: event log, query API, endpoints, signed delivery, retries,
+delivery log, test and replay. Later: Parquet archive, `listen` and `trigger`
+in the CLI, and the `EVENT_QUEUE_*` system queues of §5, which work only on
+Cloudflare while ADR-012 asks for one port on every platform.
+
+**Order.** ADR-015 or ADR-006 is decided first, because it fixes the list of
+events. The ADR-005 amendment on version 0 comes next, because events name a
+version number.
+
 ## Context
 
 ADR-006 introduced Derived Assets, Asset Edges, and dirty propagation. External systems (e.g., reearth-untiled for tile generation, CI/CD pipelines, monitoring dashboards) need to react to asset lifecycle events — new versions uploaded, dirty propagation, status transitions, etc.
