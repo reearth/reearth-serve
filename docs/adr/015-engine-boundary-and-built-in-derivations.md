@@ -36,15 +36,18 @@ and recommends accepting this ADR in its place.
   `restricted` means the members of the asset's own project. Recommended: a
   result with any source that is not public is `restricted`, and all sources
   are in the result's project. Serve checks this on every write that carries
-  `derivedFrom`, later versions included, and refuses a public result. A later
-  change to a source is not propagated.
+  `derivedFrom`, later versions included, and on every change of the result's
+  access. It refuses to make the result public unless the caller uses the
+  explicit, logged override that ADR-014 §1 allows. A later change to a source
+  is not propagated.
 - **Who may name a source.** §3a checks only that the source exists.
   Recommended: also require that the caller may read it, and answer the same
   way for "missing" and "not readable". The version must belong to the named
   asset. Metadata shows a source only to callers who may read that source.
 - **What ADR-006 has and this ADR does not**: progress, error and retry of a
-  conversion, a claim for a multi-source result, and serving the last good
-  result during a rebuild. The slot ADR takes each one or drops it by name.
+  conversion, a claim for a multi-source result, data on each source, waiting
+  until all sources are ready, listing what depends on an asset, and serving the
+  last good result during a rebuild. The slot ADR takes each one or drops it by name.
 - **External assets** (ADR-006 §1) are not covered here. Recommended: drop
   them until there is a need.
 

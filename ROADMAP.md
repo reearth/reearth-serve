@@ -464,7 +464,7 @@ classDiagram
 
 ## CLI Design
 
-This is a design sketch, not a reference. The commands that exist are in the [README](./README.md). Not built: `asset create`, `asset list --type`, `job wait`, `file cat`, `login --token`, `--quiet`, and the edge, webhook and event commands. File commands are `file ls`, `file cp`, `file sync` and `file thumb`, with `<asset-id>:<path>` in place of `serve://` paths.
+This is a design sketch, not a reference. The commands that exist are in the [README](./README.md). Not built: `asset create` from a URL or with `--type`, `asset list --type`, `job wait`, `file cat`, `login --token`, `--quiet`, and the edge, webhook and event commands. File commands are `file ls`, `file cp`, `file sync` and `file thumb`, with `<asset-id>:<path>` in place of `serve://` paths.
 
 > **CLI binary name is TBD.** `reearth-serve` is too long for frequent use; `serve` conflicts with an existing npm package. Needs a short, memorable name. Candidates welcome.
 

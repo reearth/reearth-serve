@@ -36,15 +36,18 @@ be lost. The Node queue also drops a message if the process dies while handling
 it. The database must therefore be the record of what is owed:
 
 - The delivery rows are written in the same batch as the event, one per
-  matching endpoint, unique on event and endpoint. The fan-out queue of §6 is
-  not needed.
-- The queue message only says "look now". A scheduled sweep picks up every row
-  that is due.
+  matching endpoint, unique on event, endpoint and replay number (0 for the
+  first delivery). The fan-out queue of §6 is not needed.
+- The queue message only says "look now", and a retry sends a delayed one. A
+  scheduled sweep picks up every row that is overdue. The sweep alone is too
+  slow for the short retries, since the scheduled job runs every ten minutes.
 - A sender claims the row before it sends, in one conditional update that also
   adds one to the attempt count and sets a lease that expires. Two senders
-  cannot hold one row, and a crash after sending still uses up an attempt.
-- After the last attempt the row is `dead`, and nothing sends it again except a
-  replay.
+  cannot hold one row, and a crash after sending still uses up an attempt. The
+  lease is longer than the request timeout, and the result is saved only while
+  the sender still holds it.
+- When the fifth attempt fails, or its lease runs out with no result, the row is
+  `dead`, and nothing sends it again except a replay.
 - One row covers all attempts. If a history of attempts is wanted, it is a
   second table. The schema below has one row per attempt and no final state.
 
@@ -97,9 +100,10 @@ existing libraries.
   not enough.
 - "5 attempts" and `max_retries = 5` below disagree: the second gives six.
   Recommended: five attempts in total, counted in the delivery row.
-- Two values differ from the specification's advice, which is a timeout of 15 to
-  30 seconds and retries over several days. Recommended: 15 seconds, and keep
-  five attempts for v1. Disable an endpoint that answers `410`.
+- The specification also advises a timeout of 15 to 30 seconds, retries over
+  several days with some random delay, respect for `retry-after`, and an ISO
+  8601 `timestamp` in the body. Recommended: follow all of it except the number
+  of days, and keep five attempts for v1. Disable an endpoint that answers `410`.
 
 ### 5. Webhook URLs that point at internal addresses
 

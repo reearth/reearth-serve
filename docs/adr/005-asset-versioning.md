@@ -384,10 +384,13 @@ version row. It is the fallback if the backfill turns out too risky.
 2. **The row has its own ID.** It cannot reuse the asset ID: `/files/{id}`
    tries the asset first, so an ID shared with the asset would follow the
    active version and never pin the original.
-3. **The row is a copy of the original's facts.** Filename, content type,
-   size, encoding, status, hosting rules, `user_meta` and `created_at` come
-   from the asset row, read inside the inserting statement
-   (`INSERT ... SELECT`). A stale read cannot be written, and an asset deleted
+3. **The row is a copy of the original's facts.** Every column the two tables
+   share comes from the asset row: filename, content type, sizes, encoding,
+   type, archive format, status, file count, job, hosting rules, `user_meta`
+   and `created_at`. They are read inside the inserting statement
+   (`INSERT ... SELECT`). After that the two are separate: a change to the
+   asset's `userMeta` does not reach version 0, as it does not reach any other
+   version. A stale read cannot be written, and an asset deleted
    in between gets no row. `created_at` matters: the version list pages by it.
 4. **Version 0 lives under the asset root.** No bytes are copied, for old or
    new uploads. This amends "new uploads always use the versioned layout",
@@ -400,11 +403,13 @@ version row. It is the fallback if the backfill turns out too risky.
    new generation at the next read, and a client's `ifGenerationMatch` fails
    with nothing changed. From then on the compat statements turn an asset ID
    into its version 0 row themselves, for reads and for new uploads, so a
-   request that started before the move finds the same record. The compat ETag
+   request that started before the move finds the same record. Once version 0 is
+   deleted, an asset ID names no compat object. The compat ETag
    of version 0 stays the asset ID, because it is the ETag clients hold.
 6. **The size is counted once.** Writing a version 0 row adds no usage.
-   Deleting an asset subtracts the sum over its version rows, and adds
-   `assets.size` only for an asset the backfill has not reached.
+   Deleting an asset subtracts the sum over its version rows. For an asset the
+   backfill has not reached, it also subtracts `assets.size`. Deleting version 0
+   alone subtracts its size and leaves the asset count as it is.
 7. **Deleting version 0 deletes its own keys only**: the original's file by
    exact key, then `files/`, `_archive/` and `_thumbs/`. The prefix
    `assets/{id}/` holds every version. Deletion of version 0 stays off until
@@ -420,7 +425,8 @@ version row. It is the fallback if the backfill turns out too risky.
    previews on before this change did not agree to publish the original, so
    its original stays 404 until previews are turned on again. The same holds
    for `latest--{name}` on a site that was never overwritten, which is 404
-   today.
+   today. The `previews` flag cannot tell an old "on" from a new one, so the
+   opt-in is stored on its own.
 
 API clients will see `versionCount` of at least 1 and a `currentVersion` on
 every asset, and one more entry in the version list. That is a visible change
@@ -431,19 +437,29 @@ and belongs in the release notes.
 1. **Repair old archives first.** Before 7 November 2026 the extractor wrote
    the files of an overwritten archive to the asset root. On such an asset the
    root may hold a later version's files, and the asset row may describe them.
-   For each archive version without its own manifest, extract it again into
-   its own prefix. Then extract the original again into the root. Without this,
-   version 0 would show the wrong files, and deleting it would delete the only
-   extracted copy of a later version.
-2. Release code that can read a version 0 row and still handles an asset
-   without one. It writes none.
+   Find these assets by a missing manifest, not by date: an archive version
+   that was extracted but has no manifest under its own prefix, or a job row
+   that names a version since deleted. Versions uploaded with extraction
+   skipped do not count. For each asset, in this order: extract every such
+   version into its own prefix and check it, clear `files/` and `_archive/`
+   under the root and the asset row's hosting rules, then extract the original
+   again if it is an archive. Without this, version 0 would show the wrong
+   files, and deleting it could delete the only extracted copy of a later
+   version.
+2. Release code that handles an asset with or without a version 0 row, and
+   already follows rules 4 to 8 for a row it finds. It creates none. Instances
+   of this release and the next run side by side, so either may finish a job
+   the other started.
 3. Release the code that writes version 0 for new uploads.
 4. Backfill the rest from the scheduled job, a bounded batch per run, one
    atomic write per asset. It skips an asset that already has the row, so it
    can stop and resume. It is not a schema migration file, because those run
    in full before a deploy.
-5. When no asset is left without a row, remove the code for assets without
-   one, and turn on deletion of version 0.
+5. When no asset is left without a row, release code without the backfill and
+   without the handling of assets that have no row.
+6. In a later release, turn on deletion of version 0. In the same release as
+   step 5, an instance still on the old code would take a deleted version 0 for
+   an asset the backfill missed, and restore it.
 
 Before step 5 the change can be undone, in this order: stop the backfill,
 release the code of step 2 and wait until it runs everywhere, so nothing

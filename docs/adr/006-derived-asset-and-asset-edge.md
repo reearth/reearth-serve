@@ -41,8 +41,8 @@ registration.
 have its shape, and applications can still build a graph above Serve. What is
 given up, first, is automatic invalidation: if an application misses an event,
 nothing in Serve says that its output is stale. Second, a result goes missing
-while it is rebuilt, unless the application keeps the old version active until
-the new one has its slots filled. ADR-015 names the signal to reconsider, which
+while it is rebuilt, unless the application pins the old version before the
+upload and activates the new one when its slots are filled. ADR-015 names the signal to reconsider, which
 is two applications building the same graph.
 
 If option 1 is chosen, the status here becomes "Superseded by ADR-015", and
