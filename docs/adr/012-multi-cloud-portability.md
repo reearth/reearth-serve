@@ -37,11 +37,11 @@ yet: file bytes live in process memory and are lost on restart.
    queues come later, behind the same port.
 6. **The Node runtime stays working.** Its e2e suite runs in CI on every
    change.
-7. **The next work is S3 storage, then a container launcher, then the Hrana
-   client**, in that order, because file bytes are what is lost today.
 
-It does not commit us to a date, to AWS or GCP deployments, to Terraform, or
-to serving the UI from Node. Those are steps 8 and later.
+It does not commit us to a date, to AWS or GCP deployments, to Terraform (out
+of scope below), or to serving the UI from Node. Suggested order for what is
+left: S3 storage first, because file bytes are what a restart loses today, then
+a container launcher, then the Hrana client.
 
 **One gap to accept or close.** CI does not run the e2e suite against the
 Cloudflare runtime. It runs unit tests, the build and the Node suite, and the
