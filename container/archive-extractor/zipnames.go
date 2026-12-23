@@ -128,11 +128,3 @@ func isASCII(raw []byte) bool {
 	}
 	return true
 }
-
-func ServedPath(name, rootPrefix string) (string, bool) {
-	p := StripPrefix(NormalizeSeparators(name), rootPrefix)
-	if p == "." || p == ".." || strings.HasPrefix(p, "../") || strings.HasPrefix(p, "/") {
-		return "", false
-	}
-	return p, true
-}

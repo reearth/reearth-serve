@@ -1,12 +1,13 @@
 import type { StoredFile } from "../asset/model";
 import type { FileStorage } from "../asset/repository";
+import { resolveRange, type RangeRequest } from "../file/stream";
 import type { ArchiveCache, Built } from "./cache";
 import { contentTypeOf } from "./content-type";
 import { buildTable, createSurvey, type EntryTable, type NameRules, type TableEntry } from "./table";
 import { gzipMember, GZIP_HEADER_BYTES, GZIP_TRAILER_BYTES } from "./transmux";
 import { IndexUnusable, memoryView, openIndexedView, scanView, type TableView } from "./views";
 import { chunks, createDirectoryParser, locateDirectory, readAll, type Directory, type DirectoryRefusal } from "./zip/directory";
-import { readEntryBytes, type ArchiveObject, type Span } from "./zip/entry";
+import { readEntryBytes, type ArchiveObject } from "./zip/entry";
 
 const MEMORY_DIRECTORY_LIMIT = 32 * 1024 * 1024;
 const DEFAULT_LIMIT = 1000;
@@ -83,7 +84,7 @@ export interface ArchiveReader {
   readonly entryCount: number;
   stat(path: ArchivePath): Promise<ArchiveEntryInfo | null>;
   list(query: ArchiveListQuery): Promise<ArchiveListPage>;
-  open(path: ArchivePath, options?: { range?: Span | null }): Promise<ArchiveOpenResult>;
+  open(path: ArchivePath, options?: { range?: RangeRequest | null }): Promise<ArchiveOpenResult>;
 }
 
 /**
@@ -242,13 +243,13 @@ function readerOver(view: TableView, archive: ArchiveObject, cached: { builtThis
       const info = toInfo(entry);
       if (!info.readable) return { ok: false, reason: info.unreadableReason === "encrypted" ? "encrypted" : "unsupported-method" };
       if (!sizesAgree(entry)) return { ok: false, reason: "corrupt" };
-      const requested = options?.range;
-      if (requested && (requested.offset >= entry.size || requested.length <= 0)) return { ok: false, reason: "unsatisfiable", size: entry.size };
+      const part = resolveRange(options?.range ?? null, entry.size);
+      if (part.kind === "unsatisfiable") return { ok: false, reason: "unsatisfiable", size: entry.size };
       if (entry.size === 0) {
         return { ok: true, file: { body: new Blob([]).stream(), size: 0, contentType: info.contentType, etag: entryEtag(view.etag, entry) }, originalSize: 0 };
       }
 
-      const range = entry.method === STORED && requested ? clamp(requested, entry.size) : null;
+      const range = entry.method === STORED && part.kind === "part" ? { offset: part.offset, length: part.length } : null;
       const read = await readEntryBytes(archive, entry, range ?? undefined);
       if (!read.ok) {
         if (read.reason === "corrupt" || (read.reason === "mismatch" && cached.builtThisRequest)) return { ok: false, reason: "corrupt" };
@@ -274,11 +275,6 @@ function readerOver(view: TableView, archive: ArchiveObject, cached: { builtThis
 function sizesAgree(entry: TableEntry): boolean {
   if (entry.method === STORED) return entry.compressedSize === entry.size;
   return entry.compressedSize > 0 || entry.size === 0;
-}
-
-function clamp(range: Span, size: number): Span {
-  const offset = Math.min(range.offset, size);
-  return { offset, length: Math.min(range.length, size - offset) };
 }
 
 function entryEtag(archiveEtag: string | undefined, entry: TableEntry): string {

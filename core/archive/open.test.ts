@@ -1,6 +1,7 @@
 import { deflateRawSync } from "node:zlib";
 import { describe, expect, test } from "vitest";
 import { MemoryFileStorage } from "../../adapters/memory/storage";
+import type { RangeRequest } from "../file/stream";
 import type { FileStorage } from "../asset/repository";
 import { createArchiveCache, openArchive, toArchivePath, type ArchiveOpenResult, type ArchiveSource } from "./index";
 import { writeZip, type SyntheticEntry } from "../../adapters/memory/zip";
@@ -31,7 +32,7 @@ async function harness(entries: SyntheticEntry[], options: { etags?: boolean } =
   const source: ArchiveSource = { key: "assets/x/a.zip", size: bytes.byteLength, filename: "a.zip" };
   const replace = (next: Uint8Array) => memory.put(source.key, new Blob([next as BlobPart]).stream(), "application/zip", next.byteLength);
   await replace(bytes);
-  const open = async (p: string, range?: { offset: number; length: number }) => {
+  const open = async (p: string, range?: RangeRequest) => {
     const opened = await openArchive({ storage, archives }, source);
     if (!opened.ok) throw new Error(opened.reason);
     return opened.reader.open(path(p), { range });
@@ -63,7 +64,7 @@ describe("ArchiveReader.open", () => {
     const h = await harness([{ name: "tile.bin", data }]);
     await h.open("tile.bin");
     const before = h.reads.length;
-    const read = await h.open("tile.bin", { offset: 1000, length: 1000 });
+    const read = await h.open("tile.bin", { kind: "from", first: 1000, last: 1999 });
     expect(await body(read)).toEqual(data.subarray(1000, 2000));
     expect(read.ok && read.file.range).toEqual({ offset: 1000, length: 1000, totalSize: 5000 });
     const directoryStart = new DataView(h.bytes.buffer).getUint32(h.bytes.byteLength - 6, true);
@@ -73,9 +74,9 @@ describe("ArchiveReader.open", () => {
   test("a range deep in a stored entry probes the local header, then reads only the range", async () => {
     const data = patterned(3 << 20);
     const h = await harness([{ name: "big.bin", data, localExtra: new Uint8Array(12) }]);
-    await h.open("big.bin", { offset: 0, length: 1 });
+    await h.open("big.bin", { kind: "from", first: 0, last: 0 });
     const before = h.reads.length;
-    const read = await h.open("big.bin", { offset: 2 << 20, length: 4096 });
+    const read = await h.open("big.bin", { kind: "from", first: 2 << 20, last: (2 << 20) + 4095 });
     expect(await body(read)).toEqual(data.subarray(2 << 20, (2 << 20) + 4096));
     expect(h.reads.slice(before)).toEqual([
       { offset: 0, length: 30 + 7 },
@@ -91,7 +92,7 @@ describe("ArchiveReader.open", () => {
   test("a deflate entry is one gzip member sized from the central directory, and a range is not applied", async () => {
     const plain = text("deflated ".repeat(500));
     const h = await harness([deflated("d.txt", plain)]);
-    const read = await h.open("d.txt", { offset: 10, length: 10 });
+    const read = await h.open("d.txt", { kind: "from", first: 10, last: 19 });
     if (!read.ok) throw new Error(read.reason);
     expect(read.file.contentEncoding).toBe("gzip");
     expect(read.file.range).toBeUndefined();

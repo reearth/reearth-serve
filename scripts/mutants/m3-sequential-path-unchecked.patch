@@ -1,0 +1,22 @@
+The sequential (tar, tar.gz) path stores entries without EntryKeyPath.
+kills: ^TestExtractionWorker_EntriesOutsideFilesRootAreSkipped$/^tar$
+kills: ^TestExtractionWorker_EntriesOutsideFilesRootAreSkipped$/^tar\.gz$
+diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
+index 39f5c53..f9229df 100644
+--- a/container/archive-extractor/worker.go
++++ b/container/archive-extractor/worker.go
+@@ -404,13 +404,7 @@ func (w *ExtractionWorker) phaseBSequential(ctx context.Context, cp *JobCheckpoi
+ 		if err := ctx.Err(); err != nil {
+ 			return err
+ 		}
+-		keyPath, err := EntryKeyPath(rawEntry.Path, rootPrefix)
+-		if err != nil {
+-			log.Printf("skipping entry %d: %v", e.Index, err)
+-			cp.Errors = append(cp.Errors, EntryError{Index: e.Index, Path: rawEntry.Path, Error: err.Error()})
+-			return nil
+-		}
+-		e.NormalizedPath = keyPath
++		e.NormalizedPath = StripPrefix(NormalizeSeparators(rawEntry.Path), rootPrefix)
+ 
+ 		fileHash, err := w.uploadFromReader(ctx, e, r)
+ 		if err != nil {

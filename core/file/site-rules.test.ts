@@ -102,7 +102,7 @@ describe("_redirects", () => {
     const plain = await rulesFixture({ redirects: "/nothing /elsewhere 301" });
     const res = await plain.app.request(`http://localhost/files/${ASSET_ID}/docs`);
     expect(res.status).toBe(301);
-    expect(res.headers.get("Location")).toBe(`http://localhost/files/${ASSET_ID}/docs/`);
+    expect(res.headers.get("Location")).toBe(`/files/${ASSET_ID}/docs/`);
   });
 
   test("the site host gets a Location without the /files/{id} prefix", async () => {
@@ -146,7 +146,7 @@ describe("_headers", () => {
 
   test("and on a 206", async () => {
     const { app } = await rulesFixture({ headers });
-    const res = await app.request(`http://localhost/files/${ASSET_ID}/assets/app.js`, {
+    const res = await app.request(`http://localhost/files/${ASSET_ID}/about.html`, {
       headers: { Range: "bytes=0-9" },
     });
     expect(res.status).toBe(206);

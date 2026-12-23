@@ -2,19 +2,23 @@ import { openArchive, toArchivePath, type ArchiveCache, type ArchiveOpenFailure,
 import { archiveSource, assetLayouts, entryKey, mainKey, type Layout } from "../asset/layout";
 import type { AssetMetadata, AssetVersion, StoredFile } from "../asset/model";
 import type { FileStorage } from "../asset/repository";
-import { withLength } from "./stream";
+import { readStoredType, type StoredType } from "./media-type";
+import { withLength, type RangeRequest } from "./stream";
 
 export const INDEX_FILE = "index.html";
 const NOT_FOUND_FILE = "404.html";
 
 type Span = { offset: number; length: number };
 
+/** The decompressed size of a gzip-stored file, which a file extracted from an archive never records. */
+type OriginalSize = number | "unknown";
+
 export interface Located {
   file: StoredFile;
-  contentType: string;
+  mediaType: StoredType;
   contentEncoding?: string;
   displayName: string;
-  originalSize?: number;
+  originalSize: OriginalSize;
   rangeRead?: (range: Span) => Promise<StoredFile | null>;
 }
 
@@ -59,7 +63,7 @@ export function fileSource(
  *   the ID has never been checked for single-file assets, and links in the
  *   wild depend on that.
  */
-export async function locate(src: FileSource, filePath: string, range: Span | null): Promise<Lookup> {
+export async function locate(src: FileSource, filePath: string, range: RangeRequest | null): Promise<Lookup> {
   const wantsDirectory = filePath === "" || filePath.endsWith("/");
   const entryPath = wantsDirectory ? `${filePath}${INDEX_FILE}` : filePath;
   let wantsEntry = false;
@@ -76,16 +80,17 @@ export async function locate(src: FileSource, filePath: string, range: Span | nu
   return wantsEntry ? locateInPlace(src, entryPath, range) : null;
 }
 
-async function locateMain(storage: FileStorage, layout: Layout): Promise<Located | null> {
+/** The uploaded object itself, whatever the asset's type. */
+export async function locateMain(storage: FileStorage, layout: Layout): Promise<Located | null> {
   const key = mainKey(layout);
   const file = await storage.get(key);
   if (!file) return null;
   return {
     file,
-    contentType: layout.contentType,
+    mediaType: readStoredType(layout.contentType),
     contentEncoding: layout.contentEncoding,
     displayName: layout.filename,
-    originalSize: layout.originalSize,
+    originalSize: layout.originalSize || "unknown",
     rangeRead: (range) => storage.get(key, range),
   };
 }
@@ -96,9 +101,10 @@ async function locateExtracted(storage: FileStorage, layout: Layout, entryPath: 
   if (!file) return null;
   return {
     file,
-    contentType: file.contentType,
+    mediaType: readStoredType(file.contentType),
     contentEncoding: file.contentEncoding,
     displayName: displayName(entryPath),
+    originalSize: "unknown",
     rangeRead: (range) => storage.get(key, range),
   };
 }
@@ -109,7 +115,7 @@ const REFUSALS: Record<Exclude<ArchiveOpenFailure, "not-found" | "changed">, Ref
   corrupt: { refused: 502, error: "The archive's entry does not match its central directory" },
 };
 
-async function locateInPlace(src: FileSource, entryPath: string, range: Span | null): Promise<Lookup> {
+async function locateInPlace(src: FileSource, entryPath: string, range: RangeRequest | null): Promise<Lookup> {
   const path = toArchivePath(entryPath);
   if (!src.inPlace || !path) return null;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -123,7 +129,7 @@ async function locateInPlace(src: FileSource, entryPath: string, range: Span | n
       const length = read.file.range?.length ?? read.file.size;
       return {
         file: { ...read.file, body: withLength(read.file.body, length) },
-        contentType: read.file.contentType,
+        mediaType: readStoredType(read.file.contentType),
         contentEncoding: read.file.contentEncoding,
         displayName: displayName(path),
         originalSize: read.originalSize,

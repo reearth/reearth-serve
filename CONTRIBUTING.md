@@ -28,6 +28,8 @@ npm run dev        # Start dev server with HMR (port 5173)
 | `npm run start:node` | Start the Node runtime (API only, port 8788) |
 | `npm run test:e2e` | E2E tests (requires running dev server) |
 | `npm run typecheck` | TypeScript type check |
+| `npm run db:check` | Check migration files against `origin/main` (see Schema Migrations) |
+| `npm run db:hash` | Rewrite both `atlas.sum` files after adding a migration |
 | `npm run typegen` | Generate Wrangler + React Router types |
 | `npm run cli -- <command>` | Run CLI commands |
 
@@ -54,6 +56,8 @@ E2E_ENDPOINT=http://localhost:5173 npm run test:e2e
 | `E2E_CONTAINER` | (unset) | Set to `true` to enable container extraction tests (requires Docker) |
 | `E2E_THUMBNAILS` | (unset) | Set to `false` to skip thumbnail tests on a runtime without the jSquash wasm codecs |
 | `E2E_SITE_HOST_SUFFIX` | (unset) | The suffix the server was started with; unset ⇒ the site-host suite is skipped |
+| `E2E_COMPAT_GCS_HOST` | (unset) | The `COMPAT_GCS_HOST` the server was started with; unset ⇒ the compat credential and GCS API tests are skipped. The Go client scenarios (`e2e/compat-gcs/`) also need `go` 1.26 on `PATH`, and are skipped with a warning without it |
+| `E2E_COMPAT_SIGNED_PATH_PREFIX` | (unset) | The `COMPAT_SIGNED_PATH_PREFIX` the server was started with; set, the `signed-put` scenario also writes through a URL rewritten under it |
 | `E2E_MOCK_DOH` | (unset) | Base URL of the mock DoH resolver (`e2e/mock-doh.ts`); unset ⇒ the custom-domain verification tests are skipped |
 
 `npm run test:e2e:node` starts `runtime/node` instead of wrangler and sets
@@ -76,35 +80,82 @@ Metadata is stored in Cloudflare D1 (SQLite). Sessions and upload sessions use K
 
 ### Schema Migrations
 
-The domain schema lives in `adapters/cloudflare/migrations/` and is managed by
-wrangler. `adapters/sql/migrations/` holds the `kv` and `queue_messages` tables,
-which stand in for Cloudflare KV and Queues — the Node runtime applies both
-directories, and D1 must never get the second one.
+The domain schema lives in `adapters/cloudflare/migrations/`. wrangler applies
+it to D1 and records each applied file in D1's `d1_migrations` table.
+`adapters/sql/migrations/` holds the `kv` and `queue_messages` tables, which
+stand in for Cloudflare KV and Queues. The Node runtime and the unit tests
+apply both directories. D1 must never get the second one.
+
+[Atlas](https://github.com/ariga/atlas) checks the files but never applies
+them (see [ADR-020](./docs/adr/020-atlas-migrations.md)). Each directory has an
+`atlas.sum`, and `npm run db:check` runs these checks against `origin/main`
+(set `DB_CHECK_BASE` to compare with another ref):
+
+- every entry except `atlas.sum`, dotfiles and subdirectories included, is a
+  file named `NNNN_name.sql`, and no two files share a prefix;
+- a file on the base branch is unchanged;
+- a new file sorts after the base branch's highest prefix;
+- `atlas.sum` matches the files, and the files replay on SQLite;
+- the new files contain no destructive change.
+
+CI runs the same command, and deploy waits for it. The first run downloads the
+Atlas binary pinned in `tools/atlas.lock`, so it needs network access. It needs
+no Atlas account.
+
+Upstream may remove old Atlas builds. CI caches the binary, but GitHub evicts
+a cache that no run used for 7 days. If the pinned binary is gone upstream and
+the cache is gone too, the `migrations` job fails and blocks deploy. Fix it
+with a PR that bumps `tools/atlas.lock`: the version and all four sha256 lines,
+each checked against a download of that binary.
+
+To add a domain migration:
 
 ```bash
-# Create a new migration
 npx wrangler d1 migrations create reearth-serve <description>
+# edit the new file, then:
+npm run db:hash
+npm run db:check
+```
 
+A Node-only migration goes in `adapters/sql/migrations/`, created by hand with
+the next free prefix and a name that no domain migration uses.
+
+Rules:
+
+- **Never edit a merged migration.** Add a new one. A changed file replays
+  differently on a fresh database, and `db:check` fails on it.
+- **Renumber on a collision.** If another PR merged the same prefix first,
+  rename your file to the next free prefix and rerun `npm run db:hash`.
+- **Do not use `atlas migrate diff`.** Its output for this schema fails on D1,
+  and its timestamp file names break the `NNNN` order.
+- **Waive a destructive change only on purpose.** A table rebuild (create a new
+  table, copy, drop the old one) trips the lint. Put a
+  `-- atlas:nolint <code>` line that names each analyzer it waives, such as
+  `DS102` for a dropped table, directly above the statement with no blank line
+  between, and a comment line above it that says why. That waives the one
+  statement. The same directive at the top of the file, followed by a blank
+  line, waives the whole file; do not use that form. A bare
+  `-- atlas:nolint` waives every analyzer and fails `db:check`.
+
+```sql
+-- Rebuild assets to change a column type; the data is copied above.
+-- atlas:nolint DS102
+DROP TABLE assets_old;
+```
+
+Other commands:
+
+```bash
 # Apply locally (development)
 npx wrangler d1 migrations apply reearth-serve --local
-
-# Apply to production
-npx wrangler d1 migrations apply reearth-serve --remote
 
 # List pending migrations
 npx wrangler d1 migrations list reearth-serve --remote
 ```
 
-Migrations are automatically applied before deployment in `scripts/deploy.sh`.
-
-The latest domain migration is `0004_add_site_hosts.sql` (ADR-013 B2). It adds
-a table only, so it is backward-compatible and can be applied before the deploy:
-`npx wrangler d1 migrations apply reearth-serve --remote`. The Node runtime and
-the unit tests pick it up automatically — both apply
-`adapters/cloudflare/migrations/` wholesale — so nothing outside D1 needs a
-manual step.
-
-When developing locally, the E2E test script (`scripts/e2e.sh`) automatically applies migrations after clearing miniflare state.
+`scripts/deploy.sh` applies pending migrations to remote D1 before each
+deploy. The E2E script (`scripts/e2e.sh`) clears the local state and applies
+them to a local D1.
 
 ### Schema Changes
 
@@ -119,8 +170,9 @@ CI runs on push/PR to `main`:
 - TypeScript type check + unit tests
 - Production build
 - Go lint + tests for containers
+- Migration checks (`npm run db:check`)
 
-Deployment is triggered on push to `main` via `scripts/deploy.sh`:
+Deployment is triggered on push to `main`, once the type check, build and migration checks pass, via `scripts/deploy.sh`:
 1. D1 migrations are applied (`--remote`)
 2. Code is built and deployed to Cloudflare Workers
 
@@ -160,6 +212,9 @@ Set via `npx wrangler secret put <NAME>`:
 | `CF_ZONE_ID` | No† | The zone the custom hostnames are registered on (ADR-013 B5) |
 | `SITE_FALLBACK_ORIGIN` | No | What a customer CNAMEs their domain at — Cloudflare for SaaS's fallback origin. Unset ⇒ the host of `BASE_URL` |
 | `SITE_DNS_RESOLVER_URL` | No | DNS-over-HTTPS endpoint used for the custom-domain TXT check. Default `https://cloudflare-dns.com/dns-query` |
+| `COMPAT_GCS_HOST` | No | Host the GCS-compatible API answers on (ADR-019), e.g. `storage.example.com`. A bare `host[:port]`; a scheme or path refuses to start. Key files name it as their token endpoint. Unset ⇒ the API is off and issuing a compat credential answers 503 |
+| `COMPAT_SIGNED_PATH_PREFIX` | No | Path an application puts in front of a V4 signed URL's path after signing. A signed request is checked against its path as received, then with the prefix removed (ADR-019 §4). Must start with `/` |
+| `COMPAT_OBJECTS_HOST` | No | Read-only public objects host (ADR-019 §6). A bare `host[:port]`. Reserved: answers 501 until it is built |
 | `ACCOUNTS_URL` | No | Optional adapter setting. Takes workspaces, members and decisions from an external accounts service; see [`adapters/accounts/README.md`](./adapters/accounts/README.md). Excludes `CERBOS_ENDPOINT` and needs `OIDC_ISSUER_URL`. An invalid value stops Node at startup; on Workers every `/api/` and `/files` request answers `500`. |
 
 \* Required for presigned URL uploads and archive extraction containers.
