@@ -117,7 +117,7 @@ func (w *ExtractionWorker) Run(ctx context.Context) error {
 		if err := w.phaseB(ctx, cp); err != nil {
 			return fmt.Errorf("phase B (extract): %w", err)
 		}
-		log.Printf("phase B complete: processedCount=%d processedBytes=%d errors=%d", cp.ProcessedCount, cp.ProcessedBytes, len(cp.Errors))
+		log.Printf("phase B complete: processedCount=%d processedBytes=%d errors=%d", cp.ProcessedCount, cp.ProcessedBytes, cp.ErrorCount)
 	}
 
 	if cp.Phase == "completing" || cp.Phase == "reporting" {
@@ -270,7 +270,7 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 		if err != nil {
 			log.Printf("skipping entry %d: %v", entry.Index, err)
 			mu.Lock()
-			cp.Errors = append(cp.Errors, EntryError{Index: entry.Index, Path: entry.Path, Error: err.Error()})
+			cp.addError(EntryError{Index: entry.Index, Path: entry.Path, Error: err.Error()})
 			settle(entry.Index)
 			mu.Unlock()
 			return nil
@@ -288,7 +288,7 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 			if err != nil {
 				log.Printf("error extracting %q: %v", e.NormalizedPath, err)
 				mu.Lock()
-				cp.Errors = append(cp.Errors, EntryError{
+				cp.addError(EntryError{
 					Index: e.Index,
 					Path:  e.NormalizedPath,
 					Error: err.Error(),
@@ -385,7 +385,7 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 		return errVal.(error)
 	}
 
-	log.Printf("phase B: extracted %d files, %d errors", cp.ProcessedCount, len(cp.Errors))
+	log.Printf("phase B: extracted %d files, %d errors", cp.ProcessedCount, cp.ErrorCount)
 	return nil
 }
 
@@ -429,7 +429,7 @@ func (w *ExtractionWorker) phaseBSequential(ctx context.Context, cp *JobCheckpoi
 		keyPath, err := EntryKeyPath(rawEntry.Path, rootPrefix)
 		if err != nil {
 			log.Printf("skipping entry %d: %v", e.Index, err)
-			cp.Errors = append(cp.Errors, EntryError{Index: e.Index, Path: rawEntry.Path, Error: err.Error()})
+			cp.addError(EntryError{Index: e.Index, Path: rawEntry.Path, Error: err.Error()})
 			return nil
 		}
 		e.NormalizedPath = keyPath
@@ -437,7 +437,7 @@ func (w *ExtractionWorker) phaseBSequential(ctx context.Context, cp *JobCheckpoi
 		fileHash, err := w.uploadFromReader(ctx, e, r)
 		if err != nil {
 			log.Printf("error extracting %q: %v", e.NormalizedPath, err)
-			cp.Errors = append(cp.Errors, EntryError{
+			cp.addError(EntryError{
 				Index: e.Index,
 				Path:  e.NormalizedPath,
 				Error: err.Error(),
@@ -496,7 +496,7 @@ func (w *ExtractionWorker) phaseBSequential(ctx context.Context, cp *JobCheckpoi
 		return fmt.Errorf("failed to save checkpoint: %w", err)
 	}
 
-	log.Printf("phase B (sequential): extracted %d files, %d errors", cp.ProcessedCount, len(cp.Errors))
+	log.Printf("phase B (sequential): extracted %d files, %d errors", cp.ProcessedCount, cp.ErrorCount)
 	return nil
 }
 
@@ -525,7 +525,7 @@ func (w *ExtractionWorker) phaseC(ctx context.Context, cp *JobCheckpoint) error 
 	// entries that exhausted their retries were only visible in the R2 log —
 	// the job reported plain "completed" and the missing files went unnoticed.
 	var opts []jobStatusOption
-	if n := len(cp.Errors); n > 0 {
+	if n := cp.ErrorCount; n > 0 {
 		first := cp.Errors[0]
 		opts = append(opts, withError(fmt.Sprintf("%d of %d entries failed to extract; first: %s: %s", n, cp.TotalEntries, first.Path, first.Error)))
 	}

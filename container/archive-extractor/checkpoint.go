@@ -9,6 +9,10 @@ import (
 	"io"
 )
 
+// maxCheckpointErrors bounds the entry errors a checkpoint keeps. Every
+// checkpoint rewrites the whole list.
+const maxCheckpointErrors = 100
+
 // JobCheckpoint tracks extraction progress for resume support.
 type JobCheckpoint struct {
 	Phase                 string       `json:"phase"`
@@ -18,7 +22,15 @@ type JobCheckpoint struct {
 	TotalEntries          int          `json:"totalEntries"`
 	ManifestChunksWritten int          `json:"manifestChunksWritten"`
 	RootPrefix            string       `json:"rootPrefix"`
-	Errors                []EntryError `json:"errors,omitempty"`
+	Errors                []EntryError `json:"errors,omitempty"` // the first maxCheckpointErrors
+	ErrorCount            int          `json:"errorCount,omitempty"`
+}
+
+func (cp *JobCheckpoint) addError(e EntryError) {
+	cp.ErrorCount++
+	if len(cp.Errors) < maxCheckpointErrors {
+		cp.Errors = append(cp.Errors, e)
+	}
 }
 
 // EntryError records an error for a specific archive entry.
@@ -67,6 +79,9 @@ func (cm *CheckpointManager) Load(ctx context.Context) (*JobCheckpoint, error) {
 	if err := json.Unmarshal(data, &cp); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal checkpoint: %w", err)
 	}
+	// Checkpoints written before ErrorCount existed keep every error.
+	cp.ErrorCount = max(cp.ErrorCount, len(cp.Errors))
+	cp.Errors = cp.Errors[:min(len(cp.Errors), maxCheckpointErrors)]
 	return &cp, nil
 }
 
