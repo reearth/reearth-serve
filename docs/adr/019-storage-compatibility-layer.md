@@ -174,8 +174,8 @@ it is the stricter of the two readings. Every other value or entity,
 `authenticatedRead` included, and a `predefinedAcl` given more than once,
 answers 400 before anything is stored, because an ACL the layer ignored
 would leave the object more visible than its writer asked. For the same
-reason an ACL in the other API's form, `x-goog-acl` on a JSON upload or
-`predefinedAcl` on an XML `PUT`, answers 400. A V4 signature
+reason an ACL in the other API's form, `x-goog-acl` on the request that
+starts a JSON upload or `predefinedAcl` on an XML `PUT`, answers 400. A V4 signature
 covers the method, path, query and signed headers, not the body. On a
 signed `PUT`, `x-goog-acl` therefore counts only when the URL signs it, and
 on a signed JSON upload an `acl` in the body answers 400 while a signed
@@ -199,10 +199,12 @@ must stay public, such as one serving a CMS with `Asset_Public=true`, to
 `defaultObjectAccess: public`. Objects written in between keep the mode they
 were created with and are changed one by one over the REST API. An object
 written through this layer before the deploy has no stored mode, which
-reads as `public`, and a new version keeps it. Before `COMPAT_GCS_HOST` is
-set on a deployment that already ran the layer, list the assets bound in
-`compat_bindings` whose `access` is NULL and set each one that must be
-private to `restricted` over the REST API.
+reads as `public`, and a new version keeps it. On a deployment that
+already ran the layer, also list the assets bound in `compat_bindings`
+whose `access` is NULL right after the deploy, whether or not
+`COMPAT_GCS_HOST` is still set, and set each one that must be private to
+`restricted` over the REST API. Then purge shared caches, which may hold
+copies served before the change.
 
 **Deletes are idempotent.** CMS lists a folder and deletes each object,
 and the order is not defined. Deleting the original deletes the asset.
