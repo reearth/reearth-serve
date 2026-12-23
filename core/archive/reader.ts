@@ -9,6 +9,13 @@ import { gzipMember, GZIP_HEADER_BYTES, GZIP_TRAILER_BYTES } from "./transmux";
 import { memoryView, scanView, type TableView } from "./views";
 import { locateDirectory, readAll, readRecords, type Directory, type DirectoryRefusal, type RecordsRead } from "./zip/directory";
 import { readEntryBytes, type ArchiveObject } from "./zip/entry";
+
+const MIB = 1024 * 1024;
+/** Held as a sorted table up to this size, and as a locator above it. A Worker isolate has 128 MiB for everything. */
+const MEMORY_TABLE_LIMIT = 32 * MIB;
+/** Kept between the two passes of a build up to this size, and read twice above it. */
+const HELD_DIRECTORY_LIMIT = 8 * MIB;
+const MAX_DIRECTORY = 128 * MIB;
 const DEFAULT_LIMIT = 1000;
 const MAX_LIMIT = 10_000;
 const STORED = 0;
@@ -73,7 +80,8 @@ export type ArchiveOpenFailure = "not-found" | "unsupported-method" | "encrypted
 export type ArchiveOpenResult =
   | { ok: true; file: StoredFile; originalSize: number }
   | { ok: false; reason: ArchiveOpenFailure }
-  | { ok: false; reason: "unsatisfiable"; size: number };
+  /** The range starts past the entry. `file` describes the entry, for the headers of a 304 or a 416, and has no bytes. */
+  | { ok: false; reason: "unsatisfiable"; file: StoredFile; originalSize: number };
 
 export interface ArchiveReader {
   /** The lone root folder stripped from every path, "" when none. */
@@ -179,10 +187,20 @@ function readerOver(view: TableView, archive: ArchiveObject, cached: { builtThis
       if (!info.readable) return { ok: false, reason: info.unreadableReason === "encrypted" ? "encrypted" : "unsupported-method" };
       if (!sizesAgree(entry)) return { ok: false, reason: "corrupt" };
       const part = resolveRange(options?.range ?? null, entry.size);
-      if (part.kind === "unsatisfiable") return { ok: false, reason: "unsatisfiable", size: entry.size };
-      if (entry.size === 0) {
-        return { ok: true, file: { body: new Blob([]).stream(), size: 0, contentType: info.contentType, etag: entryEtag(view.etag, entry) }, originalSize: 0 };
+      const etag = entryEtag(view.etag, entry);
+      const describe = (body: ReadableStream<Uint8Array>): StoredFile => entry.method === STORED || entry.size === 0
+        ? { body, size: entry.size, contentType: info.contentType, etag }
+        : {
+            body,
+            size: GZIP_HEADER_BYTES + entry.compressedSize + GZIP_TRAILER_BYTES,
+            contentType: info.contentType,
+            contentEncoding: "gzip",
+            etag,
+          };
+      if (part.kind === "unsatisfiable") {
+        return { ok: false, reason: "unsatisfiable", file: describe(new Blob([]).stream()), originalSize: entry.size };
       }
+      if (entry.size === 0) return { ok: true, file: describe(new Blob([]).stream()), originalSize: 0 };
 
       const range = entry.method === STORED && part.kind === "part" ? { offset: part.offset, length: part.length } : null;
       const read = await readEntryBytes(archive, entry, range ?? undefined);
@@ -191,16 +209,9 @@ function readerOver(view: TableView, archive: ArchiveObject, cached: { builtThis
         return stale();
       }
 
-      const etag = entryEtag(view.etag, entry);
-      const file: StoredFile = entry.method === STORED
-        ? { body: read.body, size: entry.size, contentType: info.contentType, etag, ...(range && { range: { ...range, totalSize: entry.size } }) }
-        : {
-            body: gzipMember(read.body, entry.crc32, entry.size),
-            size: GZIP_HEADER_BYTES + entry.compressedSize + GZIP_TRAILER_BYTES,
-            contentType: info.contentType,
-            contentEncoding: "gzip",
-            etag,
-          };
+      const file = entry.method === STORED
+        ? { ...describe(read.body), ...(range && { range: { ...range, totalSize: entry.size } }) }
+        : describe(gzipMember(read.body, entry.crc32, entry.size));
       return { ok: true, file, originalSize: entry.size };
     },
   };

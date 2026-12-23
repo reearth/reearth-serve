@@ -58,6 +58,10 @@ export const REDIRECT_STATUSES = [200, 301, 302, 307, 308] as const;
  * a site mint cookies on its own origin or stack a credential dialog on the
  * password page.
  *
+ * `refresh` is a redirect, and may not do what `_redirects` may not.
+ * `clear-site-data` reaches cookies beyond the site's own host. The
+ * connection headers belong to the server that frames the response.
+ *
  * `content-disposition` and `x-content-type-options` decide whether the apex
  * renders a file at all (ADR-013 A4 and C3). `content-security-policy`
  * is not here because a site host may set its own; the apex drops it when the
@@ -81,7 +85,28 @@ const DENIED_HEADERS = new Set([
   "www-authenticate",
   "content-disposition",
   "x-content-type-options",
+  "refresh",
+  "clear-site-data",
+  "transfer-encoding",
+  "connection",
+  "keep-alive",
+  "upgrade",
+  "trailer",
 ]);
+
+/** Headers that speak for a whole origin, so they apply only where the site has one to itself. */
+const OWN_ORIGIN_HEADERS = new Set([
+  "content-security-policy",
+  "strict-transport-security",
+  "alt-svc",
+  "nel",
+  "report-to",
+  "service-worker-allowed",
+]);
+
+export function needsOwnOrigin(name: string): boolean {
+  return OWN_ORIGIN_HEADERS.has(name);
+}
 
 /** Prefix form of the denylist: the whole CORS family belongs to B7. */
 const DENIED_HEADER_PREFIXES = ["access-control-"];

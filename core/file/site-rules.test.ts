@@ -312,6 +312,17 @@ describe("_headers cannot undo the delivery's own safety headers (ADR-013 C3)", 
     expect(text.headers.get("Content-Security-Policy")).toBeNull();
   });
 
+  test("a header that speaks for a whole origin applies on a site host and not on the shared apex", async () => {
+    const f = await siteFixture();
+    seedHosting(f.versions, stored({ "strict-transport-security": "max-age=60", nel: "{}", refresh: "0; url=/elsewhere" }));
+    const host = `${ASSET_ID}${SUFFIX}`;
+    const site = await f.app.request(`http://${host}/`, { headers: { Host: host } });
+    expect(site.headers.get("Strict-Transport-Security")).toBe("max-age=60");
+    expect(site.headers.get("Refresh")).toBeNull();
+    const apex = await f.app.request(`/files/${ASSET_ID}/index.html`);
+    for (const name of ["Strict-Transport-Security", "NEL", "Refresh"]) expect(apex.headers.get(name)).toBeNull();
+  });
+
   test("on a site host, the site's own CSP still applies, and disposition stays inline", async () => {
     const f = await siteFixture();
     seedHosting(f.versions, stored({
