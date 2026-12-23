@@ -1,6 +1,6 @@
 # External directory adapter
 
-An optional adapter that takes workspaces, memberships and decisions from an external directory service. The design is [ADR-016](../../docs/adr/016-accounts-authorization.md). A deployment without a directory setting never loads this directory. `adapters/tenancy.ts` imports it dynamically on the first request when the setting is present, and rule 6 of `scripts/boundaries.test.ts` fails on any static import from shipped code.
+An optional adapter that takes workspaces, memberships and decisions from an external directory service. [`docs/external-directory/README.md`](../../docs/external-directory/README.md) says what the service must do, and [ADR-016](../../docs/adr/016-accounts-authorization.md) gives the design. A deployment without a directory setting never loads this directory. `adapters/tenancy.ts` imports it dynamically on the first request when the setting is present, and rule 6 of `scripts/boundaries.test.ts` fails on any static import from shipped code.
 
 Other code imports it only through `index.ts`, which exports:
 

@@ -73,7 +73,7 @@ Point the CLI at a deployment with `REEARTH_SERVE_ENDPOINT=https://api.example.c
 
 ### Optional adapters
 
-- [External directory](./adapters/external-directory/README.md). Set `EXTERNAL_DIRECTORY_URL` to take workspaces, members and decisions from an external directory.
+- [External directory](./adapters/external-directory/README.md). Set `EXTERNAL_DIRECTORY_URL` to take workspaces, members and decisions from an external directory. The [contract](./docs/external-directory/README.md) says what the directory must do.
 
 ### Project Structure
 

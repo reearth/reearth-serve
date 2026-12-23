@@ -25,8 +25,17 @@ export default defineConfig({
         test: {
           name: "e2e",
           include: ["e2e/**/*.test.ts"],
+          exclude: ["e2e/directory*.test.ts"],
           testTimeout: 15000,
           hookTimeout: 10000,
+        },
+      },
+      {
+        test: {
+          // Needs a directory and its fixture file, so it fails without one instead of skipping.
+          name: "directory",
+          include: ["e2e/directory*.test.ts"],
+          testTimeout: 15000,
         },
       },
     ],
