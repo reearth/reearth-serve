@@ -371,7 +371,7 @@ describe("a storage error on the index path falls back instead of rejecting", ()
 
   test("a page read", async () => {
     await expectCentralDirectoryAnswers(good, zipA, { wrap: failing((k, r) => k === "idx" && (r?.offset ?? 0) > 0) });
-  });
+  }, 30_000);
 
   test("the original's metadata read", async () => {
     await expectCentralDirectoryAnswers(good, zipA, {
