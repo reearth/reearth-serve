@@ -120,6 +120,12 @@ export function effectiveRetryCount(
   return progressed ? 0 : (job.retryCount ?? 0);
 }
 
+function retriesExceededError(lastError?: string): string {
+  const message = `Max retries (${MAX_RETRIES}) exceeded`;
+  if (!lastError) return message;
+  return lastError.startsWith(message) ? lastError : `${message}; last error: ${lastError}`;
+}
+
 async function retriggerPendingJobs(
   metadata: MetadataStore,
   versions: VersionStore,
@@ -142,7 +148,7 @@ async function retriggerPendingJobs(
         ...job,
         status: "failed",
         retryCount: MAX_RETRIES + 1,
-        error: `Max retries (${MAX_RETRIES}) exceeded`,
+        error: retriesExceededError(job.error),
         updatedAt: Date.now(),
         completedAt: Date.now(),
       };
