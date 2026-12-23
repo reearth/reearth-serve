@@ -3,7 +3,7 @@ import { describeRoute } from "hono-openapi";
 import { resolver, validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../../types";
 import { activeVersion, getAssetMetadata } from "../usecase";
-import { archiveSource, assetLayouts, mainKey, manifestKey } from "../layout";
+import { archiveSource, mainKey, manifestKey, servedLayouts } from "../layout";
 import { openArchive, type ArchiveReader } from "../../archive";
 import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
 import { fileListExamples } from "../../openapi-examples";
@@ -33,7 +33,7 @@ export function registerListFilesRoute(app: Hono<AppEnv>) {
     const access = await authorizeAsset(accessCtx(c), await getAssetMetadata(metadata, id), "read_asset");
     if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
     const asset = access.value;
-    const layouts = assetLayouts(asset, await activeVersion(c.get("versions"), asset));
+    const { layouts } = servedLayouts(asset, await activeVersion(c.get("versions"), asset));
 
     // Body framing is the runtime's business, not ours: an explicit
     // `Transfer-Encoding: chunked` next to the empty-string bodies below makes

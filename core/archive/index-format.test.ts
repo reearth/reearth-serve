@@ -51,6 +51,7 @@ describe("container index encoding", () => {
     ["257 entries", numbered(257), "a.zip"],
     ["1,200 entries", numbered(1200), "a.zip"],
     ["a root prefix", numbered(300).map((n) => `site/${n}`), "site.zip"],
+    ["a root prefix that begins with a byte order mark", ["\uFEFF\uFEFFsite/a.txt", "\uFEFF\uFEFFsite/\uFEFFb.txt"], "\uFEFFsite.zip"],
     ["non-ASCII names", ["日本語/ファイル.txt", "Ａ.txt", "\u{1F600}/x.txt", "café.geojson", "z.txt"], "a.zip"],
   ])("round trips %s", async (_, names, filename) => {
     const input = await inputs(names, filename);

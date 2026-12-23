@@ -1,5 +1,5 @@
 import type { ArchiveSource } from "../archive";
-import type { AssetMetadata, AssetVersion, ContainerMeta } from "./model";
+import { extractionCompleted, type AssetMetadata, type AssetVersion, type ContainerMeta } from "./model";
 
 /**
  * One storage layout an asset's bytes may live under. Versioned assets use
@@ -23,6 +23,19 @@ export interface Layout {
 export function assetLayouts(asset: AssetMetadata, version: AssetVersion | null): Layout[] {
   const legacy = layoutOf(`assets/${asset.id}`, asset);
   return version ? [layoutOf(`assets/${asset.id}/v/${version.id}`, version), legacy] : [legacy];
+}
+
+export interface ServedLayouts {
+  layouts: Layout[];
+  /** The original to read entries from until extraction finishes, or null. */
+  inPlace: ArchiveSource | null;
+}
+
+/** A zip read in place holds every file of its version, so nothing stored for another upload may answer for it. */
+export function servedLayouts(asset: AssetMetadata, version: AssetVersion | null): ServedLayouts {
+  const layouts = assetLayouts(asset, version);
+  const inPlace = layouts[0].archive && !extractionCompleted(version ?? asset) ? archiveSource(layouts[0]) : null;
+  return { layouts: inPlace ? [layouts[0]] : layouts, inPlace };
 }
 
 function layoutOf(root: string, row: AssetMetadata | AssetVersion): Layout {

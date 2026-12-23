@@ -56,6 +56,16 @@ describe("buildContainerIndex", () => {
     expect((await listAll(storage, source)).paths).toHaveLength(100);
   });
 
+  test.each([
+    [8140, false],
+    [8141, true],
+  ])("counts a page's records as well as its names: 256 names of %i bytes, skipped: %s", async (length, skipped) => {
+    const names = Array.from({ length: 256 }, (_, i) => ({ name: `${String(i).padStart(3, "0")}${"n".repeat(length - 3)}`, data: new Uint8Array(1) }));
+    const { storage, source, target } = await stored(writeZip(names), "pages.zip");
+    expect("skipped" in (await buildContainerIndex(storage, source, target))).toBe(skipped);
+    expect((await storage.head(target)) === null).toBe(skipped);
+  });
+
   test("skips an archive whose central directory came with the tail read", async () => {
     const { storage, source, target } = await stored(writeZip([{ name: "site/a.txt", data: new Uint8Array(1) }]), "site.zip");
     const outcome = await buildContainerIndex(storage, source, target);

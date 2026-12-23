@@ -1,6 +1,6 @@
-import { openArchive, toArchivePath, type ArchiveCache, type ArchiveOpenFailure, type ArchiveSource } from "../archive";
-import { archiveSource, assetLayouts, entryKey, mainKey, type Layout } from "../asset/layout";
-import { extractionCompleted, type AssetMetadata, type AssetVersion, type StoredFile } from "../asset/model";
+import { openArchive, toArchivePath, type ArchiveCache, type ArchiveOpenFailure } from "../archive";
+import { entryKey, mainKey, servedLayouts, type Layout, type ServedLayouts } from "../asset/layout";
+import type { AssetMetadata, AssetVersion, StoredFile } from "../asset/model";
 import type { FileStorage } from "../asset/repository";
 import { readStoredType, type StoredType } from "./media-type";
 import { withLength, type RangeRequest } from "./stream";
@@ -30,11 +30,9 @@ export function isRefused(lookup: Lookup): lookup is Refused {
   return lookup !== null && "refused" in lookup;
 }
 
-export interface FileSource {
+export interface FileSource extends ServedLayouts {
   storage: FileStorage;
   archives: ArchiveCache;
-  layouts: Layout[];
-  inPlace: ArchiveSource | null;
 }
 
 export function fileSource(
@@ -42,9 +40,7 @@ export function fileSource(
   asset: AssetMetadata,
   version: AssetVersion | null,
 ): FileSource {
-  const layouts = assetLayouts(asset, version);
-  const inPlace = layouts[0].archive && !extractionCompleted(version ?? asset) ? archiveSource(layouts[0]) : null;
-  return { ...deps, layouts, inPlace };
+  return { ...deps, ...servedLayouts(asset, version) };
 }
 
 /**

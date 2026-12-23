@@ -2,6 +2,7 @@ import { deflateRawSync } from "node:zlib";
 import { describe, expect, test, vi } from "vitest";
 import { ASSET_ID, fixture, protect, VERSION_ID } from "../../adapters/memory/fixture";
 import { writeZip, type SyntheticEntry } from "../../adapters/memory/zip";
+import { parseRedirects } from "../site/rules";
 
 const ZIP = "site.zip";
 const ORIGINAL = `assets/${ASSET_ID}/v/${VERSION_ID}/${ZIP}`;
@@ -189,6 +190,26 @@ describe("serving a zip entry in place, before extraction", () => {
     expect(get).not.toHaveBeenCalled();
     const ok = await f.get("index.html", { Authorization: `Basic ${btoa("x:hunter2")}` });
     expect(ok.status).toBe(200);
+  });
+});
+
+describe("a zip uploaded over an earlier upload", () => {
+  const FIRST = `assets/${ASSET_ID}`;
+  const redirects = (rules: string) => ({ headers: [], redirects: parseRedirects(rules).rules, warnings: [] });
+
+  test.each(["pending", "failed", undefined] as const)("answers 404 for a path it lacks, not the first upload's file, when its status is %s", async (status) => {
+    const f = await arrived(SITE.filter((e) => e.name !== "404.html"), status);
+    f.metadata.assets.set(ASSET_ID, { ...f.metadata.assets.get(ASSET_ID)!, type: undefined, filename: "first.txt", contentType: "text/plain" });
+    await f.storage.put(`${FIRST}/first.txt`, new Blob([text("first") as BlobPart]).stream(), "text/plain", 5);
+    expect(await (await f.get("index.html")).text()).toContain("in place");
+    for (const path of ["missing.txt", "first.txt", "missing/"]) expect((await f.get(path)).status, path).toBe(404);
+  });
+
+  test("does not take the first upload's rules", async () => {
+    const f = await arrived([...SITE, { name: "_redirects", data: text("/new /index.html 302\n") }]);
+    f.metadata.assets.set(ASSET_ID, { ...f.metadata.assets.get(ASSET_ID)!, hosting: redirects("/old /index.html 301") });
+    expect((await f.get("old")).status).toBe(404);
+    expect((await f.get("new")).status).toBe(302);
   });
 });
 
