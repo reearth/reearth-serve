@@ -437,15 +437,17 @@ and belongs in the release notes.
 1. **Repair old archives first.** Before 7 November 2026 the extractor wrote
    the files of an overwritten archive to the asset root. On such an asset the
    root may hold a later version's files, and the asset row may describe them.
-   Find these assets by a missing manifest, not by date: an archive version
-   that was extracted but has no manifest under its own prefix, or a job row
-   that names a version since deleted. Versions uploaded with extraction
-   skipped do not count. For each asset, in this order: extract every such
-   version into its own prefix and check it, clear `files/` and `_archive/`
-   under the root and the asset row's hosting rules, then extract the original
-   again if it is an archive. Without this, version 0 would show the wrong
-   files, and deleting it could delete the only extracted copy of a later
-   version.
+   Find them by content, not by date: an archive version that was extracted
+   but has no manifest under its own prefix, or, where later versions were
+   deleted, a root that holds files the original archive does not. Versions
+   uploaded with extraction skipped do not count. For each asset, in this
+   order: extract every such version into its own prefix and check it, clear
+   the root's `_archive/` and the asset row's hosting rules, extract the
+   original again over the root and check it, and only then delete the files
+   under `files/` that its new manifest does not list. A single-file original
+   needs only that last deletion. The site keeps serving throughout. Without
+   this repair, version 0 would show the wrong files, and deleting it could
+   delete the only extracted copy of a later version.
 2. Release code that handles an asset with or without a version 0 row, and
    already follows rules 4 to 8 for a row it finds. It creates none. Instances
    of this release and the next run side by side, so either may finish a job
