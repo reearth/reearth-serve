@@ -143,3 +143,61 @@ threshold as `running`, so the cron only takes over after the queue stops
 touching the job (DLQ). Layering: queue handles capacity waits without
 spending job retries; the cron's `MAX_RETRIES` budget only meters actual
 container deaths.
+
+## Follow-up (2026-12-24): extraction caps
+
+One archive must not expand into unbounded storage writes, CPU or object
+count. The extractor admits each entry against these limits while it lists the
+archive, before it extracts any file:
+
+| Limit | Container variable | Default |
+|---|---|---|
+| Entries, directories included | `MAX_ARCHIVE_ENTRIES` | 1,000,000 |
+| Bytes the entries may write | `MAX_EXTRACTED_BYTES` | 4 TiB |
+| Bytes written per archive byte | `MAX_COMPRESSION_RATIO` | 100 |
+
+The byte cap for an archive of size `s` is
+`min(MAX_EXTRACTED_BYTES, max(1 GiB, MAX_COMPRESSION_RATIO * s))`. The 1 GiB
+floor lets a small archive of compressible data extract. The largest ratio
+observed in production is 12.3x (higashiizu-cho above), and the extractor
+targets 500,000 entries.
+
+The defaults belong to the container image. The Cloudflare launcher passes a
+fixed list of variables to the container and does not forward these three, so
+setting them on the Worker has no effect. An invalid or non-positive value is
+a configuration error.
+
+What counts:
+
+- An entry counts for the larger of its uncompressed and compressed sizes,
+  because a transmuxed entry is written at its compressed size (ADR-011). Two
+  entries that point at the same data count twice.
+- A directory, and a zip entry superseded by a later entry with the same path,
+  counts toward the entry cap only. Listing it costs work, but nothing is
+  written for it.
+- A size that does not fit in a signed 64-bit integer is refused.
+- A tar.gz stream is also capped as a whole, at the byte cap plus 4 KiB for
+  each entry the entry cap allows. Tar headers and extended attributes are not
+  part of any entry's size, so the sum of sizes does not bound them. This cap
+  applies on every pass over the archive.
+
+The first violation aborts listing. No entry list is kept, and the job reports
+`failed` with a message that names the variable, for example `archive exceeds
+extraction limits: more than 1000000 entries (MAX_ARCHIVE_ENTRIES)`. A cron
+retry stops at the same cap.
+
+Listed sizes also bind extraction. A zip entry that holds more data than its
+declared size fails, and a transmuxed entry must decode to exactly its
+declared size. Such an entry is retried, recorded in the job's error, and
+leaves no object. An archive listed before this change keeps its entry list,
+so only the entry size check and the tar.gz stream cap apply to it.
+
+Not bounded by these caps:
+
+- `zip.NewReader` parses the whole central directory before the entry cap
+  applies. Its memory grows with the directory's size, which only the archive
+  size bounds.
+- A failing entry is read up to three times, and a failed job is retried, so
+  the work for one archive can be several times the byte cap.
+- The caps are per archive. The total across a user's archives is a quota
+  matter (ADR-004).

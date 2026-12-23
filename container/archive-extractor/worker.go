@@ -75,6 +75,7 @@ func NewExtractionWorker(storage ObjectStorage, cfg ExtractionConfig) *Extractio
 	if cfg.CheckpointEvery <= 0 {
 		cfg.CheckpointEvery = 100
 	}
+	cfg.Limits = cfg.Limits.withDefaults()
 
 	return &ExtractionWorker{
 		cfg:        cfg,
@@ -139,6 +140,12 @@ func (w *ExtractionWorker) phaseA(ctx context.Context, cp *JobCheckpoint) error 
 
 	log.Println("phase A: listing entries...")
 
+	archiveSize, err := w.storage.HeadObject(ctx, w.cfg.ArchiveKey)
+	if err != nil {
+		return fmt.Errorf("failed to get archive size: %w", err)
+	}
+	budget := newExtractionBudget(w.cfg.Limits, archiveSize)
+
 	extractor, err := w.createExtractor(ctx)
 	if err != nil {
 		return err
@@ -157,6 +164,9 @@ func (w *ExtractionWorker) phaseA(ctx context.Context, cp *JobCheckpoint) error 
 	go func() {
 		enc := json.NewEncoder(pw)
 		err := extractor.ListEntries(ctx, func(entry ArchiveEntry) error {
+			if err := budget.admit(entry); err != nil {
+				return err
+			}
 			detector.Observe(entry.Path)
 			if !entry.IsDirectory && !entry.Superseded {
 				fileCount++
@@ -561,7 +571,7 @@ func (w *ExtractionWorker) extractAndUpload(ctx context.Context, extractor Archi
 				return "", fmt.Errorf("extract: %w", err)
 			}
 			defer func() { _ = rc.Close() }()
-			return w.uploadFromReader(ctx, entry, rc)
+			return w.uploadFromReader(ctx, entry, newEntryReader(rc, entry))
 		}()
 		if err == nil {
 			return hash, nil
@@ -614,11 +624,15 @@ func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExt
 		h := md5.New()
 		c := crc32.NewIEEE()
 		fr := flate.NewReader(pr)
-		_, err := io.Copy(io.MultiWriter(h, c), fr)
+		n, err := io.Copy(io.MultiWriter(h, c), newEntryReader(fr, entry))
 		if cerr := fr.Close(); err == nil {
 			err = cerr
 		}
-		if err == nil && c.Sum32() != wantCRC {
+		switch {
+		case err != nil:
+		case n < entry.Size:
+			err = fmt.Errorf("entry decodes to %d bytes, central directory declares %d", n, entry.Size)
+		case c.Sum32() != wantCRC:
 			err = fmt.Errorf("crc32 mismatch: central directory %08x, decoded %08x", wantCRC, c.Sum32())
 		}
 		_, _ = io.Copy(io.Discard, pr)
@@ -723,9 +737,9 @@ func (w *ExtractionWorker) createExtractor(ctx context.Context) (ArchiveExtracto
 	case "zip":
 		return NewZipExtractor(ctx, w.storage, w.cfg.ArchiveKey)
 	case "tar":
-		return NewTarExtractor(w.storage, w.cfg.ArchiveKey, false), nil
+		return NewTarExtractor(w.storage, w.cfg.ArchiveKey, false, w.cfg.Limits), nil
 	case "tar.gz", "tgz":
-		return NewTarExtractor(w.storage, w.cfg.ArchiveKey, true), nil
+		return NewTarExtractor(w.storage, w.cfg.ArchiveKey, true, w.cfg.Limits), nil
 	default:
 		return nil, fmt.Errorf("unsupported archive format: %s", w.cfg.ArchiveFormat)
 	}

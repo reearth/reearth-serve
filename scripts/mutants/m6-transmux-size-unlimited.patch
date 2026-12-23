@@ -1,0 +1,15 @@
+The transmux decoder reads past the declared size.
+kills: ^TestEntryLargerThanDeclaredIsNotStored$/^a.gml$
+diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
+index 8a47319..0d67073 100644
+--- a/container/archive-extractor/worker.go
++++ b/container/archive-extractor/worker.go
+@@ -624,7 +624,7 @@ func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExt
+ 		h := md5.New()
+ 		c := crc32.NewIEEE()
+ 		fr := flate.NewReader(pr)
+-		n, err := io.Copy(io.MultiWriter(h, c), newEntryReader(fr, entry))
++		n, err := io.Copy(io.MultiWriter(h, c), fr)
+ 		if cerr := fr.Close(); err == nil {
+ 			err = cerr
+ 		}

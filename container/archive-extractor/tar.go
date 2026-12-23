@@ -14,12 +14,13 @@ type TarExtractor struct {
 	storage   ObjectStorage
 	key       string
 	isGzipped bool
+	limits    ExtractionLimits
 }
 
 // NewTarExtractor creates a TarExtractor.
 // Set isGzipped to true for .tar.gz / .tgz files.
-func NewTarExtractor(storage ObjectStorage, key string, isGzipped bool) *TarExtractor {
-	return &TarExtractor{storage: storage, key: key, isGzipped: isGzipped}
+func NewTarExtractor(storage ObjectStorage, key string, isGzipped bool, limits ExtractionLimits) *TarExtractor {
+	return &TarExtractor{storage: storage, key: key, isGzipped: isGzipped, limits: limits}
 }
 
 // ListEntries streams tar headers through the callback one at a time.
@@ -143,6 +144,10 @@ func (t *TarExtractor) ExtractAllSequential(ctx context.Context, fn func(entry A
 }
 
 func (t *TarExtractor) openTarReader(ctx context.Context) (*tar.Reader, func(), error) {
+	size, err := t.storage.HeadObject(ctx, t.key)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to get archive size: %w", err)
+	}
 	body, err := t.storage.GetObject(ctx, t.key)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to get tar archive: %w", err)
@@ -158,7 +163,7 @@ func (t *TarExtractor) openTarReader(ctx context.Context) (*tar.Reader, func(), 
 			_ = body.Close()
 			return nil, nil, fmt.Errorf("failed to create gzip reader: %w", err)
 		}
-		reader = gz
+		reader = t.limits.capTarStream(gz, size)
 		closers = append(closers, gz)
 	}
 

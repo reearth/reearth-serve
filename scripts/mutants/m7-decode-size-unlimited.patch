@@ -1,0 +1,15 @@
+The decode path uploads past the declared size.
+kills: ^TestEntryLargerThanDeclaredIsNotStored$/^a.png$
+diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
+index 8a47319..36b89c7 100644
+--- a/container/archive-extractor/worker.go
++++ b/container/archive-extractor/worker.go
+@@ -571,7 +571,7 @@ func (w *ExtractionWorker) extractAndUpload(ctx context.Context, extractor Archi
+ 				return "", fmt.Errorf("extract: %w", err)
+ 			}
+ 			defer func() { _ = rc.Close() }()
+-			return w.uploadFromReader(ctx, entry, newEntryReader(rc, entry))
++			return w.uploadFromReader(ctx, entry, rc)
+ 		}()
+ 		if err == nil {
+ 			return hash, nil

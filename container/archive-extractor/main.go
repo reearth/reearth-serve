@@ -54,6 +54,7 @@ func main() {
 		InternalAPISecret: cfg.InternalAPISecret,
 		MaxConcurrency:    cfg.MaxConcurrency,
 		CheckpointEvery:   cfg.CheckpointEvery,
+		Limits:            cfg.Limits,
 	}
 
 	// Set up log writer that captures output for R2
@@ -162,6 +163,7 @@ func loadConfig(env getenv) (*envConfig, error) {
 		// to avoid OOM kills. See docs/adr/008-extractor-capacity.md.
 		MaxConcurrency:  48,
 		CheckpointEvery: 100,
+		Limits:          defaultExtractionLimits,
 	}
 
 	// Required fields
@@ -191,8 +193,31 @@ func loadConfig(env getenv) (*envConfig, error) {
 		}
 		cfg.CheckpointEvery = n
 	}
+	if err := errors.Join(
+		setPositive(env, envMaxArchiveEntries, &cfg.Limits.MaxEntries),
+		setPositive(env, envMaxExtractedBytes, &cfg.Limits.MaxTotalBytes),
+		setPositive(env, envMaxCompressionRatio, &cfg.Limits.MaxRatio),
+	); err != nil {
+		return nil, err
+	}
 
 	return cfg, nil
+}
+
+func setPositive[T int | int64](env getenv, name string, dst *T) error {
+	v := env(name)
+	if v == "" {
+		return nil
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		return fmt.Errorf("invalid %s: %w", name, err)
+	}
+	if n <= 0 {
+		return fmt.Errorf("invalid %s: must be positive, got %d", name, n)
+	}
+	*dst = T(n)
+	return nil
 }
 
 // logBuffer is a thread-safe buffer that captures log output for writing to R2.
