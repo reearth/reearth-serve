@@ -204,7 +204,8 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
     }
     const generationMatch = generationQuery(c, "ifGenerationMatch");
     if (!generationMatch.ok) return gcsError("json", "invalid", "Invalid ifGenerationMatch.");
-    if (aclInQuery(c)) return gcsError("json", "invalid", ACL_IN_QUERY);
+    const unreadAcl = unreadJsonAcl(c);
+    if (unreadAcl) return gcsError("json", "invalid", unreadAcl);
     if (uploadType === "resumable") {
       const begun = await beginUpload(c);
       if (begun instanceof Response) return begun;
@@ -232,7 +233,8 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
     if (!target) return gcsError("xml", "invalid", "Invalid object name.");
     const length = c.req.header("Content-Length");
     if (length === undefined || !/^\d+$/.test(length)) return gcsError("xml", "length_required");
-    if (aclInQuery(c)) return gcsError("xml", "invalid", ACL_IN_QUERY);
+    const unreadAcl = unreadXmlAcl(c);
+    if (unreadAcl) return gcsError("xml", "invalid", unreadAcl);
     const write = xmlWriteOf(c.req.raw.headers, Number(length), c.get("signedHeaders") ?? null);
     if (write instanceof Response) return write;
     const stream = c.req.raw.body ?? streamOf(new Uint8Array(0));
@@ -273,10 +275,18 @@ function xmlObjectOf(path: string | null): { bucket: string; key: ObjectKey } | 
   return key ? { bucket: path.slice(0, slash), key } : null;
 }
 
-const ACL_IN_QUERY = `${WRITE_HEADERS.acl} is read only as a header, not as a query parameter.`;
+function hasQueryParam(c: Context<GcsEnv>, lowerCaseName: string): boolean {
+  return [...new URL(c.req.url).searchParams.keys()].some((name) => name.toLowerCase() === lowerCaseName);
+}
 
-function aclInQuery(c: Context<GcsEnv>): boolean {
-  return [...new URL(c.req.url).searchParams.keys()].some((name) => name.toLowerCase() === WRITE_HEADERS.acl);
+function unreadJsonAcl(c: Context<GcsEnv>): string | null {
+  return c.req.header(WRITE_HEADERS.acl) !== undefined || hasQueryParam(c, WRITE_HEADERS.acl)
+    ? `${WRITE_HEADERS.acl} is read only on the XML API; use predefinedAcl.` : null;
+}
+
+function unreadXmlAcl(c: Context<GcsEnv>): string | null {
+  if (hasQueryParam(c, WRITE_HEADERS.acl)) return `${WRITE_HEADERS.acl} is read only as a header, not as a query parameter.`;
+  return hasQueryParam(c, "predefinedacl") ? `predefinedAcl is read only on the JSON API; use the ${WRITE_HEADERS.acl} header.` : null;
 }
 
 const UNSUPPORTED_XML_PRECONDITIONS = ["x-goog-if-generation-not-match", "x-goog-if-metageneration-match", "x-goog-if-metageneration-not-match"];
