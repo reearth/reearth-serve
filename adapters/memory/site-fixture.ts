@@ -84,7 +84,6 @@ export async function siteFixture(options: SiteFixtureOptions = {}) {
       async get() { return null; },
       async increment() {},
       async decrement() {},
-      async decrementForAsset() {},
       async recalculate() {},
     },
     auth: {

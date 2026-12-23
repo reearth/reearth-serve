@@ -1,4 +1,4 @@
-import type { FileStorage, MetadataStore, StorageUsageStore, VersionStore } from "../asset/repository";
+import type { AtomicWrites, FileStorage, MetadataStore, VersionStore } from "../asset/repository";
 import { usageScopesFor } from "../asset/usecase/shared";
 import type { JobStore } from "../job/repository";
 import type { ProjectStore } from "../project/repository";
@@ -34,10 +34,9 @@ export class SubrequestBudget {
 
 // Reserve enough budget for the post-R2 bookkeeping so we don't delete R2
 // objects and then fail to remove the D1 row (which would leave the asset
-// perpetually expired). projects.find + the usage decrement +
-// versions.deleteByAssetId + metadata.delete + jobs.find + jobs.delete =
-// 6 D1 subrequests.
-const PER_ASSET_TAIL_BUDGET = 6;
+// perpetually expired). projects.find + the writes.deleteAsset batch +
+// jobs.find + jobs.delete = 4 D1 subrequests.
+const PER_ASSET_TAIL_BUDGET = 4;
 
 /**
  * Find expired assets via D1 query and delete their R2 objects + metadata + jobs.
@@ -49,11 +48,11 @@ export async function cleanupExpiredAssets(
   metadata: MetadataStore & { listExpired?: (now: number, limit: number) => Promise<import("../asset/model").AssetMetadata[]> },
   storage: FileStorage,
   jobs: JobStore,
+  { writes, projects }: { writes: Pick<AtomicWrites, "deleteAsset">; projects: Pick<ProjectStore, "find"> },
   options?: {
     maxAssets?: number;
     versions?: VersionStore;
     budget?: SubrequestBudget;
-    usage?: { storageUsage: StorageUsageStore; projects: Pick<ProjectStore, "find"> };
   },
 ): Promise<CleanupResult> {
   const maxAssets = options?.maxAssets ?? 100;
@@ -99,21 +98,12 @@ export async function cleanupExpiredAssets(
         break;
       }
 
-      if (options?.usage) {
-        const scopes = await usageScopesFor(options.usage.projects, asset.projectId);
-        if (asset.projectId) budget.charge();
-        await options.usage.storageUsage.decrementForAsset(scopes, asset);
-        budget.charge();
-      }
-
-      // Delete all versions from D1
-      if (options?.versions) {
-        await options.versions.deleteByAssetId(asset.id);
-        budget.charge();
-      }
-
-      // Delete metadata from D1
-      await metadata.delete(asset.id);
+      // Storage is already empty, so no `cleanupPrefix`. The site hosts this
+      // releases need no settling here: `releaseOutstandingCertificates` runs
+      // later in the same tick, and cached names expire within a minute.
+      const usageScopes = await usageScopesFor(projects, asset.projectId);
+      if (asset.projectId) budget.charge();
+      await writes.deleteAsset({ asset, usageScopes });
       budget.charge();
       deletedAssets.push(asset.id);
 
@@ -311,6 +301,13 @@ if (import.meta.vitest) {
     };
   }
 
+  function mockRows() {
+    return {
+      writes: { deleteAsset: vi.fn(async () => ({ releasedSiteHosts: [] })) },
+      projects: { find: vi.fn(async () => null) },
+    };
+  }
+
   function mockJobs(existing: Set<string>): import("../job/repository").JobStore {
     return {
       save: vi.fn(),
@@ -332,12 +329,13 @@ if (import.meta.vitest) {
       "assets/expired-id/files/data.json",
     ]);
     const jb = mockJobs(new Set(["expired-id"]));
+    const rows = mockRows();
 
-    const result = await cleanupExpiredAssets(md, st, jb);
+    const result = await cleanupExpiredAssets(md, st, jb, rows);
 
     expect(result.deletedAssets).toEqual(["expired-id"]);
     expect(result.deletedJobs).toEqual(["expired-id"]);
-    expect(md.delete).toHaveBeenCalledWith("expired-id");
+    expect(rows.writes.deleteAsset).toHaveBeenCalledWith({ asset: expiredAsset, usageScopes: ["anonymous"] });
     expect(st.delete).toHaveBeenCalledWith("assets/expired-id/file.zip");
     expect(st.delete).toHaveBeenCalledWith("assets/expired-id/files/data.json");
   });
@@ -346,8 +344,9 @@ if (import.meta.vitest) {
     const md = mockMetadataWithExpired(new Set(["alive-id"]), []);
     const st = mockStorage(["assets/alive-id/file.txt"]);
     const jb = mockJobs(new Set());
+    const rows = mockRows();
 
-    const result = await cleanupExpiredAssets(md, st, jb);
+    const result = await cleanupExpiredAssets(md, st, jb, rows);
 
     expect(result.deletedAssets).toEqual([]);
     expect(st.delete).not.toHaveBeenCalled();
@@ -399,14 +398,15 @@ if (import.meta.vitest) {
 
     const md = mockMetadataWithExpired(new Set(), [expiredAsset]);
     const jb = mockJobs(new Set());
+    const rows = mockRows();
 
     const budget = new SubrequestBudget(9);
-    const result = await cleanupExpiredAssets(md, storage, jb, { budget });
+    const result = await cleanupExpiredAssets(md, storage, jb, rows, { budget });
 
     expect(result.budgetExhausted).toBe(true);
     expect(result.deletedAssets).toEqual([]);
     // The asset's D1 row must survive so listExpired returns it again next tick.
-    expect(md.delete).not.toHaveBeenCalled();
+    expect(rows.writes.deleteAsset).not.toHaveBeenCalled();
     // But we should have made forward progress on R2.
     expect(storage.deleteMany).toHaveBeenCalled();
   });
@@ -420,13 +420,14 @@ if (import.meta.vitest) {
     const md = mockMetadataWithExpired(new Set(), [expiredAsset]);
     const st = mockStorage(["assets/small-archive/x.zip"]);
     const jb = mockJobs(new Set());
+    const rows = mockRows();
 
-    const result = await cleanupExpiredAssets(md, st, jb, {
+    const result = await cleanupExpiredAssets(md, st, jb, rows, {
       budget: new SubrequestBudget(100),
     });
 
     expect(result.budgetExhausted).toBe(false);
     expect(result.deletedAssets).toEqual(["small-archive"]);
-    expect(md.delete).toHaveBeenCalledWith("small-archive");
+    expect(rows.writes.deleteAsset).toHaveBeenCalledWith({ asset: expiredAsset, usageScopes: ["anonymous"] });
   });
 }

@@ -148,8 +148,9 @@ export interface AtomicWrites {
    * Removes the asset row and all its version rows, decrements each usage
    * scope by the asset's size plus its versions' sizes, and records
    * `cleanupPrefix` in `cleanup_pending`, so the R2 objects are always
-   * reclaimed even if the inline delete that follows fails. Decrements apply
-   * only while the asset row still exists, so a repeated delete is a no-op.
+   * reclaimed even if the inline delete that follows fails. Omit it when the
+   * objects are already gone. Decrements apply only while the asset row still
+   * exists, so a repeated delete is a no-op.
    *
    * The asset's active site hosts are released (ADR-013 B3) in the same write,
    * stamped `releasedAt` (default now). Releasing them in a write of their own
@@ -161,7 +162,7 @@ export interface AtomicWrites {
   deleteAsset(input: {
     asset: AssetMetadata;
     usageScopes?: string[];
-    cleanupPrefix: string;
+    cleanupPrefix?: string;
     releasedAt?: number;
   }): Promise<{ releasedSiteHosts: SiteHost[] }>;
 }
@@ -183,11 +184,6 @@ export interface StorageUsageStore {
   get(scope: string): Promise<StorageUsage | null>;
   increment(scope: string, sizeBytes: number): Promise<void>;
   decrement(scope: string, sizeBytes: number): Promise<void>;
-  /**
-   * Decrements each scope by the asset's size plus its versions' sizes, only
-   * while the asset row exists. Call it before the version rows are deleted.
-   */
-  decrementForAsset(scopes: string[], asset: { id: string; size: number }): Promise<void>;
   recalculate(scope: string, totalSize: number, assetCount: number): Promise<void>;
 }
 

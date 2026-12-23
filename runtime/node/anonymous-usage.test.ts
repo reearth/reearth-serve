@@ -3,8 +3,21 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createApp } from "../../core/app";
 import { handleScheduled } from "../../core/cleanup/handler";
+import { deleteAsset } from "../../core/asset/usecase";
 import type { PresignedUrlGenerator } from "../../core/asset/repository";
+import type { SqlClient } from "../../core/sql/port";
 import { buildNodeRuntime, type NodeRuntime } from "./deps";
+
+// The runtime keeps its database client private; these tests make it fail.
+const database = vi.hoisted((): { client?: SqlClient } => ({}));
+vi.mock("../../adapters/memory/sqlite-node", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../adapters/memory/sqlite-node")>();
+  return {
+    ...original,
+    createSqliteClient: (...args: Parameters<typeof original.createSqliteClient>) =>
+      (database.client = original.createSqliteClient(...args)),
+  };
+});
 
 let runtime: NodeRuntime;
 let app: ReturnType<typeof createApp>;
@@ -86,6 +99,15 @@ async function expireEverything(): Promise<void> {
   await handleScheduled(runtime.deps);
 }
 
+/** An asset of 40 bytes with a 5-byte version that has expired, beside a live one of 100. */
+async function expiredBesideLive(): Promise<{ expired: string; live: string }> {
+  const live = await uploadAsset(100);
+  const expired = await uploadAsset(40);
+  await uploadVersion(expired, 5);
+  await runtime.deps.metadata.update(expired, { expiresAt: Date.now() - 1 });
+  return { expired, live };
+}
+
 describe("anonymous storage usage", () => {
   test("an anonymous upload counts under the anonymous scope", async () => {
     await uploadAsset(10);
@@ -144,4 +166,74 @@ describe("anonymous storage usage", () => {
       expect(await runtime.deps.storageUsage.get(scope)).toMatchObject({ totalSize: 0, assetCount: 0 });
     }
   });
+
+  test("expiry releases the asset's site names, gives up their certificates and queues no storage cleanup", async () => {
+    const { expired } = await expiredBesideLive();
+    const hostname = "maps.example.com";
+    await runtime.deps.siteHosts.insert({
+      hostname, assetId: expired, projectId: "p1", kind: "custom", verifiedAt: 1, disabledAt: null, previews: false,
+      releasedAt: null, createdAt: 0, createdBy: null, verificationToken: null, certificateStatus: null,
+    });
+    const queued = vi.spyOn(database.client!, "batch");
+
+    await handleScheduled(runtime.deps);
+
+    expect(await runtime.deps.siteHosts.find(hostname)).toMatchObject({
+      assetId: null, releasedAt: expect.any(Number), certificateStatus: "released",
+    });
+    expect(queued.mock.calls.flat(2).map((s) => s.sql).filter((sql) => sql.includes("cleanup_pending"))).toEqual([]);
+  });
+
+  test("an expiry whose row delete fails on two ticks takes the asset off the scope once", async () => {
+    const { expired, live } = await expiredBesideLive();
+    await database.client!.execute(
+      "CREATE TRIGGER fail_asset_delete BEFORE DELETE ON assets BEGIN SELECT RAISE(ABORT, 'row delete failed'); END",
+    );
+    for (let tick = 0; tick < 2; tick++) {
+      await expect(handleScheduled(runtime.deps)).rejects.toThrow("row delete failed");
+      expect((await anonymousUsage())?.totalSize).toBe(145);
+    }
+
+    await database.client!.execute("DROP TRIGGER fail_asset_delete");
+    await handleScheduled(runtime.deps);
+
+    expect(await runtime.deps.metadata.find(expired)).toBeNull();
+    expect(await runtime.deps.metadata.find(live)).not.toBeNull();
+    expect((await anonymousUsage())?.totalSize).toBe(100);
+  });
+
+  test.each(["while expiry empties storage", "right after expiry's first batch"])(
+    "a user delete landing %s takes the asset off the scope once",
+    async (moment) => {
+      const { expired } = await expiredBesideLive();
+      const asset = (await runtime.deps.metadata.find(expired))!;
+      const { storage, writes } = runtime.deps;
+      let raced = false;
+      const userDelete = async () => {
+        if (raced) return;
+        raced = true;
+        await deleteAsset(writes, storage, asset, { usageScopes: ["anonymous"] });
+      };
+      if (moment === "while expiry empties storage") {
+        const list = storage.list.bind(storage);
+        vi.spyOn(storage, "list").mockImplementation(async (...args) => {
+          await userDelete();
+          return list(...args);
+        });
+      } else {
+        const batch = database.client!.batch.bind(database.client!);
+        vi.spyOn(database.client!, "batch").mockImplementation(async (statements) => {
+          const results = await batch(statements);
+          await userDelete();
+          return results;
+        });
+      }
+
+      await handleScheduled(runtime.deps);
+
+      expect(raced).toBe(true);
+      expect(await runtime.deps.metadata.find(expired)).toBeNull();
+      expect((await anonymousUsage())?.totalSize).toBe(100);
+    },
+  );
 });

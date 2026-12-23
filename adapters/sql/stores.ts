@@ -771,15 +771,6 @@ export class SqlStorageUsageStore implements StorageUsageStore {
     );
   }
 
-  async decrementForAsset(scopes: string[], asset: { id: string; size: number }): Promise<void> {
-    if (scopes.length === 0) return;
-    const now = Date.now();
-    await this.db.batch(scopes.map((scope) => ({
-      sql: USAGE_DECREMENT_FOR_ASSET_SQL,
-      args: [scope, asset.size, asset.id, now],
-    })));
-  }
-
   async recalculate(scope: string, totalSize: number, assetCount: number): Promise<void> {
     await this.db.execute(
       `INSERT OR REPLACE INTO storage_usage (scope, total_size, asset_count, updated_at)

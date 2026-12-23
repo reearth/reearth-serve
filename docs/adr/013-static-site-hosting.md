@@ -456,7 +456,9 @@ states: they are capability URLs and stay reachable while the asset exists.
   own before the batch: a batch that then failed left the asset alive and
   its names answering 410, unrecoverable for 30 days (compliance#258
   REL-11). The cache drops and the certificate deprovisioning of verified
-  custom domains run only after the batch commits.
+  custom domains run only after the batch commits. Expiry removes an asset through
+  the same batch, so it releases the names too, and the certificate retry in
+  the same cron tick gives up their certificates.
 - **A claim cannot outlive its asset.** The claim reads the asset, then
   inserts; a delete can commit in between. The insert is
   `INSERT … SELECT … WHERE EXISTS (asset)`, one statement, so it serialises

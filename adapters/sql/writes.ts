@@ -64,8 +64,8 @@ export class SqlAtomicWrites implements AtomicWrites {
       ...compatDeleteByAsset(asset.id),
       { sql: "DELETE FROM asset_versions WHERE asset_id = ?1", args: [asset.id] },
       { sql: "DELETE FROM assets WHERE id = ?1", args: [asset.id] },
-      { sql: CLEANUP_PENDING_ADD_SQL, args: [cleanupPrefix, now] },
     );
+    if (cleanupPrefix) statements.push({ sql: CLEANUP_PENDING_ADD_SQL, args: [cleanupPrefix, now] });
     const results = await this.db.batch(statements);
     return { releasedSiteHosts: results[releaseIndex].rows.map(parseSiteHost) };
   }
