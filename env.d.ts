@@ -37,8 +37,9 @@ interface Env {
   EXTRACTION_STUCK_THRESHOLD_SECONDS?: string;
   // Anonymous (demo-mode) upload: "true" to allow uploads without a token.
   // Unset ⇒ off. On a BASE_URL that is not loopback it also needs
-  // ANONYMOUS_UPLOAD_IN_PRODUCTION="true", or every invocation fails. Both are
-  // wrangler secrets.
+  // ANONYMOUS_UPLOAD_IN_PRODUCTION="true", or everything but the UI pages
+  // fails. Both are wrangler secrets. Set ANONYMOUS_UPLOAD_IN_PRODUCTION first
+  // to turn it on; delete ANONYMOUS_UPLOAD_ENABLED first to turn it off.
   ANONYMOUS_UPLOAD_ENABLED?: string;
   ANONYMOUS_UPLOAD_IN_PRODUCTION?: string;
   // Wildcard suffix that per-asset site hosts live under, e.g.
