@@ -29,7 +29,7 @@ type JobCheckpoint struct {
 func (cp *JobCheckpoint) addError(e EntryError) {
 	cp.ErrorCount++
 	if len(cp.Errors) < maxCheckpointErrors {
-		cp.Errors = append(cp.Errors, e)
+		cp.Errors = append(cp.Errors, e.cut())
 	}
 }
 
@@ -38,6 +38,11 @@ type EntryError struct {
 	Index int    `json:"index"`
 	Path  string `json:"path"`
 	Error string `json:"error"`
+}
+
+func (e EntryError) cut() EntryError {
+	e.Path, e.Error = cutText(e.Path), cutText(e.Error)
+	return e
 }
 
 // CheckpointManager reads and writes checkpoints to object storage.
@@ -79,9 +84,12 @@ func (cm *CheckpointManager) Load(ctx context.Context) (*JobCheckpoint, error) {
 	if err := json.Unmarshal(data, &cp); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal checkpoint: %w", err)
 	}
-	// Checkpoints written before ErrorCount existed keep every error.
+	// Older checkpoints keep every error, uncut and without a count.
 	cp.ErrorCount = max(cp.ErrorCount, len(cp.Errors))
 	cp.Errors = cp.Errors[:min(len(cp.Errors), maxCheckpointErrors)]
+	for i, e := range cp.Errors {
+		cp.Errors[i] = e.cut()
+	}
 	return &cp, nil
 }
 
