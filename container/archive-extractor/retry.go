@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"log"
 	"sync"
 )
@@ -17,24 +18,37 @@ const extractEntryAttempts = 3
 // errors are counted and not classified. See ADR-010, follow-up 2026-12-24.
 const extractRetryLimit = 10_000
 
+// maxRetryLimitStops is how many runs of a job may stop at the retry limit.
+// The run after them goes on without retries, so an archive with many bad
+// entries still completes. It must stay below MAX_RETRIES in
+// core/cleanup/handler.ts, or the cron gives up before that run.
+const maxRetryLimitStops = 3
+
+var errRetryLimitReached = errors.New("retry limit reached")
+
 // retryBudget holds the retries that all workers of a run share.
 type retryBudget struct {
-	limit int
+	limit       int
+	stopAtLimit bool
 
-	mu      sync.Mutex
-	taken   int
-	reached bool
+	mu    sync.Mutex
+	taken int
+	// deniedFor is the failure that was denied a retry first.
+	deniedFor error
 }
 
-func (b *retryBudget) take() bool {
+// take reports whether an entry that failed with err may be retried. Once the
+// run is stopping it stays false, whatever is given back.
+func (b *retryBudget) take(err error) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.taken < b.limit {
+	stopping := b.stopAtLimit && b.deniedFor != nil
+	if b.taken < b.limit && !stopping {
 		b.taken++
 		return true
 	}
-	if !b.reached {
-		b.reached = true
+	if b.deniedFor == nil {
+		b.deniedFor = err
 		log.Printf("retry limit of %d reached", b.limit)
 	}
 	return false
@@ -46,4 +60,14 @@ func (b *retryBudget) giveBack(n int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.taken -= n
+}
+
+// stopCause returns the failure that made the run stop, or nil.
+func (b *retryBudget) stopCause() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.stopAtLimit {
+		return nil
+	}
+	return b.deniedFor
 }

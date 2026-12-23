@@ -231,7 +231,7 @@ func captureLog(t *testing.T) *logBuffer {
 	return buf
 }
 
-func TestRetriesStopAtTheRunLimit(t *testing.T) {
+func TestRunStopsAtTheRetryLimit(t *testing.T) {
 	const entries, wantRetries = 6000, 10_000
 	logs := captureLog(t)
 	srv := &statusServer{}
@@ -242,22 +242,27 @@ func TestRetriesStopAtTheRunLimit(t *testing.T) {
 	cfg := storeArchive(t, storage, "zip", buildUnsupportedZip(t, entries))
 	cfg.WorkerAPIURL = ts.URL
 	clock := &fakeClock{}
-	if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); err != nil {
-		t.Fatalf("Run: %v", err)
+	err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "retry limit reached: 10000 retries used") {
+		t.Fatalf("Run error = %v, want the retry limit", err)
 	}
-
 	if got := len(clock.delays); got != wantRetries {
 		t.Errorf("retry delays = %d, want %d", got, wantRetries)
 	}
 	if got := strings.Count(logs.String(), "retry limit"); got != 1 {
 		t.Errorf("retry limit logged %d times, want 1", got)
 	}
+	const atTheStop = 1
+	if got := len(storage.checkpoints); got != atTheStop {
+		t.Errorf("%d checkpoints although no time passed, want only the one at the stop", got)
+	}
+
+	if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); err != nil {
+		t.Fatalf("resumed Run: %v", err)
+	}
 	want := fmt.Sprintf("%d of %d entries failed", entries, entries)
 	if msg, _ := srv.last()["error"].(string); !strings.HasPrefix(msg, want) {
 		t.Errorf("completion error = %q, want prefix %q", msg, want)
-	}
-	if got := len(storage.checkpoints); got != 0 {
-		t.Errorf("failures wrote %d checkpoints although no time passed", got)
 	}
 }
 

@@ -131,6 +131,15 @@ func (p *runProgress) failed(ctx context.Context, e EntryError) error {
 	return p.publish(ctx, cp)
 }
 
+// stopAtRetryLimit saves the progress of a run that stops at the retry limit.
+func (p *runProgress) stopAtRetryLimit(ctx context.Context) error {
+	p.mu.Lock()
+	p.cp.RetryLimitStops++
+	cp, _ := p.takeCheckpoint(ctx, true)
+	p.mu.Unlock()
+	return p.publish(ctx, cp)
+}
+
 // takeCheckpoint returns a copy of the checkpoint when one is due. The copy is
 // nil when the manifest chunk it would point to could not be written.
 // The caller holds mu and releases it before the slow I/O in publish. Holding

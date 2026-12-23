@@ -234,7 +234,7 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 	resumeAfter := cp.LastProcessedIndex
 	rootPrefix := cp.RootPrefix
 	progress := newRunProgress(w, cp, false)
-	retries := &retryBudget{limit: w.retryLimit}
+	retries := &retryBudget{limit: w.retryLimit, stopAtLimit: cp.RetryLimitStops < maxRetryLimitStops}
 
 	err = w.streamEntryList(ctx, func(entry ArchiveEntry) error {
 		if entry.IsDirectory {
@@ -262,6 +262,10 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 		entry.NormalizedPath = keyPath
 
 		sem <- struct{}{}
+		if retries.stopCause() != nil {
+			<-sem
+			return errRetryLimitReached
+		}
 		wg.Add(1)
 
 		go func(e ArchiveEntry) {
@@ -271,6 +275,9 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 			fileHash, err := w.extractAndUpload(ctx, extractor, e, retries)
 			if err != nil && ctx.Err() != nil {
 				return // the run was stopped, so the entry did not get its attempts
+			}
+			if errors.Is(err, errRetryLimitReached) {
+				return // the next run extracts the entry again
 			}
 			if err != nil {
 				log.Printf("error extracting %q: %v", e.NormalizedPath, err)
@@ -287,6 +294,12 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 
 	// Wait for all in-flight uploads before reporting list-time errors.
 	wg.Wait()
+	if cause := retries.stopCause(); cause != nil && ctx.Err() == nil {
+		if err := progress.stopAtRetryLimit(ctx); err != nil {
+			return err
+		}
+		return fmt.Errorf("%w: %d retries used, the next run continues from the checkpoint; stopped on: %v", errRetryLimitReached, w.retryLimit, cause)
+	}
 	if err != nil {
 		return fmt.Errorf("failed to stream entry list: %w", err)
 	}
@@ -475,7 +488,10 @@ func (w *ExtractionWorker) extractAndUpload(ctx context.Context, extractor Archi
 		}
 		lastErr = err
 		if attempt < extractEntryAttempts {
-			if !retries.take() {
+			if !retries.take(err) {
+				if retries.stopAtLimit {
+					return "", errRetryLimitReached
+				}
 				break
 			}
 			log.Printf("retrying %q (attempt %d/%d) after error: %v", entry.NormalizedPath, attempt+1, extractEntryAttempts, err)

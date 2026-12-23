@@ -18,6 +18,7 @@ type JobCheckpoint struct {
 	TotalEntries          int          `json:"totalEntries"`
 	ManifestChunksWritten int          `json:"manifestChunksWritten"`
 	RootPrefix            string       `json:"rootPrefix"`
+	RetryLimitStops       int          `json:"retryLimitStops,omitempty"` // runs that stopped at the retry limit
 	Errors                []EntryError `json:"errors,omitempty"`
 }
 
