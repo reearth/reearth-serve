@@ -282,7 +282,7 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 		// e.NormalizedPath for storage keys and manifest entries.
 		keyPath, err := EntryKeyPath(entry.Path, rootPrefix)
 		if err != nil {
-			log.Printf("skipping entry %d: %v", entry.Index, err)
+			log.Printf("skipping entry %d: %v", entry.Index, cutText(err.Error()))
 			mu.Lock()
 			cp.addError(EntryError{Index: entry.Index, Path: entry.Path, Error: err.Error()})
 			settle(entry.Index)
@@ -300,7 +300,7 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 
 			fileHash, err := w.extractAndUpload(ctx, extractor, e, overage)
 			if err != nil {
-				log.Printf("error extracting %q: %v", e.NormalizedPath, err)
+				log.Printf("error extracting %q: %v", cutText(e.NormalizedPath), cutText(err.Error()))
 				mu.Lock()
 				cp.addError(EntryError{
 					Index: e.Index,
@@ -438,7 +438,7 @@ func (w *ExtractionWorker) phaseBSequential(ctx context.Context, cp *JobCheckpoi
 		}
 		keyPath, err := EntryKeyPath(rawEntry.Path, rootPrefix)
 		if err != nil {
-			log.Printf("skipping entry %d: %v", e.Index, err)
+			log.Printf("skipping entry %d: %v", e.Index, cutText(err.Error()))
 			cp.addError(EntryError{Index: e.Index, Path: rawEntry.Path, Error: err.Error()})
 			return nil
 		}
@@ -446,7 +446,7 @@ func (w *ExtractionWorker) phaseBSequential(ctx context.Context, cp *JobCheckpoi
 
 		fileHash, err := w.uploadFromReader(ctx, e, r)
 		if err != nil {
-			log.Printf("error extracting %q: %v", e.NormalizedPath, err)
+			log.Printf("error extracting %q: %v", cutText(e.NormalizedPath), cutText(err.Error()))
 			cp.addError(EntryError{
 				Index: e.Index,
 				Path:  e.NormalizedPath,
@@ -605,7 +605,7 @@ func (w *ExtractionWorker) extractAndUpload(ctx context.Context, extractor Archi
 		}
 		lastErr = err
 		if attempt < extractEntryAttempts {
-			log.Printf("retrying %q (attempt %d/%d) after error: %v", entry.NormalizedPath, attempt+1, extractEntryAttempts, err)
+			log.Printf("retrying %q (attempt %d/%d) after error: %v", cutText(entry.NormalizedPath), attempt+1, extractEntryAttempts, cutText(err.Error()))
 			time.Sleep(time.Duration(attempt) * 2 * time.Second)
 		}
 	}
@@ -695,7 +695,7 @@ func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExt
 		// through the manifest, so leaving it would serve a gzip body that
 		// fails its CRC. A missing file 404s cleanly instead.
 		if delErr := w.storage.DeleteObject(ctx, r2Key); delErr != nil {
-			log.Printf("warning: failed to delete unverified object %s: %v", r2Key, delErr)
+			log.Printf("warning: failed to delete unverified object %s: %v", cutText(r2Key), cutText(delErr.Error()))
 		}
 		return "", true, fmt.Errorf("verify deflate stream: %w", res.err)
 	}
