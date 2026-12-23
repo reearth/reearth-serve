@@ -23,7 +23,15 @@ type runProgress struct {
 	cp           *JobCheckpoint
 	chunkIndex   int
 	lastStatusAt time.Time
-	settled      map[int]struct{} // settled indexes above cp.LastProcessedIndex
+	storedCount  int             // files stored by this run
+	settled      map[int]outcome // settled indexes above cp.LastProcessedIndex
+}
+
+// outcome is what a settled entry adds to the checkpoint's counts. It is zero
+// for a directory and for a failed or skipped entry.
+type outcome struct {
+	files int
+	bytes int64
 }
 
 func newRunProgress(w *ExtractionWorker, cp *JobCheckpoint, inOrder bool) *runProgress {
@@ -38,7 +46,7 @@ func newRunProgress(w *ExtractionWorker, cp *JobCheckpoint, inOrder bool) *runPr
 		cp:           cp,
 		chunkIndex:   cp.ManifestChunksWritten,
 		lastStatusAt: w.now(),
-		settled:      make(map[int]struct{}),
+		settled:      make(map[int]outcome),
 	}
 }
 
@@ -46,30 +54,39 @@ func newRunProgress(w *ExtractionWorker, cp *JobCheckpoint, inOrder bool) *runPr
 // the highest finished index is NOT safe to persist as LastProcessedIndex: a
 // crash would make resume skip lower-indexed entries that were still in
 // flight (observed as files missing after a deploy-rollout resume). Only the
-// contiguous prefix of settled indexes is persisted. The caller holds mu.
-func (p *runProgress) settle(idx int) {
+// contiguous prefix of settled indexes is persisted. The counts cover the same
+// prefix, because the next run stores and counts the entries above it again.
+// The caller holds mu.
+func (p *runProgress) settle(idx int, o outcome) {
 	if p.inOrder {
-		p.cp.LastProcessedIndex = idx
+		p.advance(idx, o)
 		return
 	}
 	if idx <= p.cp.LastProcessedIndex {
 		return
 	}
-	p.settled[idx] = struct{}{}
+	p.settled[idx] = o
 	for {
 		next := p.cp.LastProcessedIndex + 1
-		if _, ok := p.settled[next]; !ok {
+		o, ok := p.settled[next]
+		if !ok {
 			return
 		}
 		delete(p.settled, next)
-		p.cp.LastProcessedIndex = next
+		p.advance(next, o)
 	}
+}
+
+func (p *runProgress) advance(idx int, o outcome) {
+	p.cp.LastProcessedIndex = idx
+	p.cp.ProcessedCount += o.files
+	p.cp.ProcessedBytes += o.bytes
 }
 
 func (p *runProgress) directory(idx int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.settle(idx)
+	p.settle(idx, outcome{})
 }
 
 // stored records an uploaded entry. The error is errAssetExpired when the run
@@ -86,13 +103,12 @@ func (p *runProgress) stored(ctx context.Context, e ArchiveEntry, hash string) e
 	}
 
 	p.mu.Lock()
-	p.cp.ProcessedCount++
-	p.cp.ProcessedBytes += e.Size
-	p.settle(e.Index)
+	p.storedCount++
+	p.settle(e.Index, outcome{files: 1, bytes: e.Size})
 	if err := p.w.manifest.Add(ctx, fe, &p.chunkIndex); err != nil {
 		log.Printf("failed to add manifest entry: %v", err)
 	}
-	due := p.takeCheckpoint(ctx, p.cp.ProcessedCount%p.w.cfg.CheckpointEvery == 0)
+	due := p.takeCheckpoint(ctx, p.storedCount%p.w.cfg.CheckpointEvery == 0)
 	p.mu.Unlock()
 	return p.publish(ctx, due)
 }
@@ -103,7 +119,7 @@ func (p *runProgress) stored(ctx context.Context, e ArchiveEntry, hash string) e
 func (p *runProgress) failed(ctx context.Context, e EntryError) error {
 	p.mu.Lock()
 	p.cp.Errors = append(p.cp.Errors, e)
-	p.settle(e.Index)
+	p.settle(e.Index, outcome{})
 	due := p.takeCheckpoint(ctx, false)
 	p.mu.Unlock()
 	return p.publish(ctx, due)

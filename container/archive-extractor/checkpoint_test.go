@@ -3,10 +3,24 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 )
+
+func runWithin(t *testing.T, limit time.Duration, w *ExtractionWorker) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- w.Run(context.Background()) }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(limit):
+		t.Fatalf("Run did not end within %s", limit)
+		return nil
+	}
+}
 
 func TestEntryListThatCannotBeStoredEndsTheRun(t *testing.T) {
 	storage := &hookStorage{MemoryStorage: NewMemoryStorage()}
