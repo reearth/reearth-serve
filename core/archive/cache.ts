@@ -83,7 +83,8 @@ export function createArchiveCache(limits: Partial<ArchiveCacheLimits> = {}): Ar
   return {
     evict,
     distrust(key) {
-      untrusted.delete(key);
+      // Another reader of the same index reported it first, and its replacement may be in the making.
+      if (untrusted.has(key)) return;
       untrusted.add(key);
       for (const oldest of untrusted) {
         if (untrusted.size <= MAX_DISTRUSTED) break;

@@ -297,3 +297,62 @@ test("requests that want the same page at once share one read of it", async () =
   await Promise.all(Array.from({ length: 8 }, () => reader.stat(toArchivePath("f0000.txt")!)));
   expect(h.indexReads() - before).toBe(1);
 });
+
+test("a page stays in memory until newer ones need its room", async () => {
+  const pageOf = (length: number) => Array.from({ length: 4 * 256 }, (_, i) => ({ name: `${String(i).padStart(4, "0")}${"n".repeat(length)}`, data: new Uint8Array(0) }));
+  const visit = async (length: number) => {
+    const entries = pageOf(length);
+    const h = await harness(writeZip(entries));
+    const reader = await h.open();
+    const before = h.indexReads();
+    for (const p of [0, 1, 2, 3, 0]) await reader.stat(toArchivePath(entries[p * 256].name)!);
+    return h.indexReads() - before;
+  };
+  expect(await visit(100)).toBe(4);
+  expect(await visit(4000)).toBe(5);
+});
+
+describe("many requests that find the index unusable at once", () => {
+  async function broken(corrupt: (h: Awaited<ReturnType<typeof harness>>) => Promise<void>) {
+    const entries = Array.from({ length: 600 }, (_, i) => ({ name: `f${String(i).padStart(4, "0")}.txt`, data: text(`${i}`) }));
+    const bytes = writeZip(entries);
+    const h = await harness(bytes);
+    await h.open();
+    await corrupt(h);
+    const get = h.storage.get;
+    h.storage.get = async (key, range) => {
+      const file = await get(key, range);
+      await new Promise((r) => setTimeout(r, 5));
+      return file;
+    };
+    h.reads.length = 0;
+    const directoryReads = () => h.reads.filter((r) => r.key === h.source.key && r.offset! + r.length! === bytes.byteLength).length;
+    return { h, directoryReads };
+  }
+
+  test("share one read of the central directory when a page fails", async () => {
+    const { h, directoryReads } = await broken((h) => h.memory.delete(h.source.index!));
+    const infos = await Promise.all(Array.from({ length: 20 }, async () => (await h.open()).stat(toArchivePath("f0001.txt")!)));
+    expect(infos.map((i) => i?.path)).toEqual(Array(20).fill("f0001.txt"));
+    expect(directoryReads()).toBe(1);
+  });
+
+  test("do not each read the central directory when an entry contradicts it", async () => {
+    const { h, directoryReads } = await broken(async (h) => {
+      const zip = new Uint8Array(await new Response((await h.memory.get(h.source.key))!.body).arrayBuffer());
+      zip[0] ^= 0xff;
+      vi.spyOn(h.memory, "get").mockImplementation(async (key, range) => {
+        const file = await MemoryFileStorage.prototype.get.call(h.memory, key, range);
+        if (key !== h.source.key || !file || !range || !("offset" in range)) return file;
+        const part = zip.slice(range.offset, range.offset + range.length!);
+        return { ...file, body: new Blob([part]).stream() };
+      });
+    });
+    const reasons = await Promise.all(Array.from({ length: 20 }, async () => {
+      const read = await (await h.open()).open(toArchivePath("f0000.txt")!);
+      return read.ok ? "ok" : read.reason;
+    }));
+    expect(new Set(reasons).has("ok")).toBe(false);
+    expect(directoryReads()).toBeLessThanOrEqual(2);
+  });
+});
