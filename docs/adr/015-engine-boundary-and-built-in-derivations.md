@@ -21,7 +21,8 @@ and recommends accepting this ADR in its place.
 2. Serve builds no dependency graph and no invalidation.
 3. Slot registration and `derivedFrom` get their own ADR before any code.
 4. Thumbnails move to the slot rules in time: a processor hash, `Range` and
-   `ETag`, and `Retry-After` on a pending 404. They have none of these today.
+   `ETag`, storage counted against the parent, and `Retry-After` on a pending
+   404. They have none of these today.
 
 **What must be settled before building**
 
@@ -31,11 +32,19 @@ and recommends accepting this ADR in its place.
   keys (ADR-014, deferred). Neither is built.
 - **Access of a multi-source result.** §3a gives it its own access mode.
   ADR-014 §1 says a derived asset starts with the most restrictive mode of its
-  sources. Recommended: keep ADR-014's rule at creation, with no later
-  propagation.
+  sources, but the modes have no order: `password` fits archives only, and
+  `restricted` means the members of the asset's own project. Recommended: a
+  result with any source that is not public is `restricted`, and all sources
+  are in the result's project. Serve checks this on every write that carries
+  `derivedFrom`, later versions included, and refuses a public result. A later
+  change to a source is not propagated.
 - **Who may name a source.** §3a checks only that the source exists.
   Recommended: also require that the caller may read it, and answer the same
-  way for "missing" and "not readable".
+  way for "missing" and "not readable". The version must belong to the named
+  asset. Metadata shows a source only to callers who may read that source.
+- **What ADR-006 has and this ADR does not**: progress, error and retry of a
+  conversion, a claim for a multi-source result, and serving the last good
+  result during a rebuild. The slot ADR takes each one or drops it by name.
 - **External assets** (ADR-006 §1) are not covered here. Recommended: drop
   them until there is a need.
 
@@ -203,7 +212,7 @@ another form".
 - **The original is always servable.** A derivation never gates delivery
   of its source. While a slot is absent, pending or failed, requests for
   the slot answer with a defined status (404 with `Retry-After` during a
-  known generation window, as ADR-009 does) and requests for the original
+  known generation window; ADR-009 sends a plain 404 today) and requests for the original
   are unaffected. A built-in derivation that could make an upload
   unreadable does not meet condition 2.
 - **A new version has empty slots.** When a version is created, no slot

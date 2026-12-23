@@ -19,8 +19,8 @@ Context describe the repository before this ADR.
    file.
 2. **A branch whose migration number is not above the highest on the base
    renumbers** and runs `npm run db:hash` again. Of two branches with the same
-   number, that is the one that merges second. This applies to every open branch that carries a
-   migration.
+   number, that is the one that merges second. This applies to every open
+   branch that carries a migration.
 3. **A destructive statement carries a named waiver** (`-- atlas:nolint DS102`)
    that a reviewer sees.
 4. **Deploys depend on the check.** If upstream removes the pinned build and

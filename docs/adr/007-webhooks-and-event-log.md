@@ -17,7 +17,7 @@ recommendations here replace it once they are accepted.
 | Question | Recommendation |
 |---|---|
 | How does a payload change over time? | Add `schemaVersion` to every event. New fields may be added within a version; removing or changing one needs a new version |
-| Which actors exist? | `user`, `service`, `session` (anonymous upload) and `system`. Add `api_key` when ADR-014 adds keys. Today's `user \| system \| api_key` leaves out two callers that exist |
+| Which actors exist? | `user`, `service` and `system`. Add `api_key` when ADR-014 adds keys. The list below leaves out `service`, which exists. Anonymous sessions need no kind, because they own demo assets only |
 | Which events exist? | If ADR-015 is accepted, drop `asset.dirty`, `asset.edge.*` and the `dirty` status, and add `asset.derivation.ready`. Add `asset.access.changed` (ADR-014) and `site_host.*` (ADR-013) |
 | What about demo assets? | They have no project, and `project_id` is required. Write no events for them |
 | What does an event carry? | IDs, version number, size, content type and status. A receiver that needs more reads it through the API with its own permission |
@@ -25,14 +25,28 @@ recommendations here replace it once they are accepted.
 
 **Writing the event with the change.** An event must be written in the same
 atomic batch as the change it records, or a crash loses it. The atomic writes
-port (ADR-012) covers only some changes today. Asset update, version delete and
-access change are not in it, so they have to move there first.
+port (ADR-012) covers only asset create, version create, job status and asset
+delete today. Asset update, version delete, access change, the site-host changes
+and the expiry of assets are not in it, so they have to move there first. The
+event insert carries the same condition as the change, so a repeated delete
+writes no second event.
 
 **Sending after the write.** The queue message is sent after the commit and can
 be lost. The Node queue also drops a message if the process dies while handling
-it. The delivery rows must therefore be the record of what is owed: write one
-`pending` row per endpoint, and let a scheduled sweep pick up rows that are
-overdue.
+it. The database must therefore be the record of what is owed:
+
+- The delivery rows are written in the same batch as the event, one per
+  matching endpoint, unique on event and endpoint. The fan-out queue of §6 is
+  not needed.
+- The queue message only says "look now". A scheduled sweep picks up every row
+  that is due.
+- A sender claims the row before it sends, in one conditional update that also
+  adds one to the attempt count and sets a lease that expires. Two senders
+  cannot hold one row, and a crash after sending still uses up an attempt.
+- After the last attempt the row is `dead`, and nothing sends it again except a
+  replay.
+- One row covers all attempts. If a history of attempts is wanted, it is a
+  second table. The schema below has one row per attempt and no final state.
 
 ### 2. Retention
 
@@ -68,17 +82,24 @@ existing libraries.
 
 - Headers `webhook-id`, `webhook-timestamp` and `webhook-signature`.
 - HMAC-SHA256 over `{id}.{timestamp}.{raw body}`, sent as `v1,<base64>`.
-- `webhook-id` is the event ID and stays the same on every retry.
-- `webhook-timestamp` is the time of the attempt, and each retry is signed
-  again. The retries below run up to two hours later, so a signature made once
+- `webhook-id` is the delivery ID. It stays the same on every retry, so a
+  receiver can drop duplicates. A replay is a new delivery with a new ID, or
+  receivers would drop it too. The event ID is in the body.
+- `webhook-timestamp` is the time of the attempt in seconds, and each retry is
+  signed again. The last retry below comes more than two and a half hours after
+  the first attempt, so a signature made once
   would fail the five-minute tolerance.
-- One random secret per endpoint, shown once. During rotation the header
+- One random secret of 24 to 64 bytes per endpoint, written as `whsec_` and
+  base64, and shown once. The HMAC key is the decoded bytes. During rotation the header
   carries a signature from the old and the new secret, for a limited time.
 - Secrets are encrypted in the database with a key kept outside it. The schema
   below stores them in plain text. HMAC needs the secret itself, so a hash is
   not enough.
 - "5 attempts" and `max_retries = 5` below disagree: the second gives six.
   Recommended: five attempts in total, counted in the delivery row.
+- Two values differ from the specification's advice, which is a timeout of 15 to
+  30 seconds and retries over several days. Recommended: 15 seconds, and keep
+  five attempts for v1. Disable an endpoint that answers `410`.
 
 ### 5. Webhook URLs that point at internal addresses
 
@@ -95,18 +116,24 @@ later hardening step.
   and compatibility hosts.
 - Check at registration and again at every delivery, since DNS can change.
 - On Node, connect to the address that was checked, not to a second lookup.
-- On Workers, the connecting address cannot be pinned this way. The design
-  relies on the platform not routing `fetch` to private networks. Confirm that
-  with a test, including requests to hosts in the deployment's own zone, before
+- On Workers, the connecting address cannot be pinned this way. Cloudflare
+  [documents](https://developers.cloudflare.com/workers/runtime-apis/fetch/)
+  which address ranges `fetch` refuses. The list is shorter than the one above,
+  so the rest depends on Serve's own check, which a DNS change can race.
+- On Workers, a `fetch` to a host in the deployment's own zone goes straight to
+  the origin by default. Set the `global_fetch_strictly_public` compatibility
+  flag, or refuse every host in the zone. Confirm both points with a test before
   webhooks are enabled there.
-- Do not follow redirects. A 3xx response is a failed delivery.
+- Do not follow redirects (`redirect: "manual"`, since `fetch` follows them by
+  default). A 3xx response is a failed delivery.
 - Do not store or show the response body. Keep the status code, the duration
   and an error category. This replaces `response_body` below.
-- Ten second timeout and a limit on bytes read.
+- A timeout (§4) and a limit on bytes read.
 - Limit endpoints per project, and rate-limit the test and replay routes.
 
 An operator who needs to reach an internal receiver sets an allow list in the
-deployment's configuration. A project cannot set it.
+deployment's configuration. It lifts the address check for the named host and
+nothing else. A project cannot set it.
 
 ### 6. Scope of the first version
 

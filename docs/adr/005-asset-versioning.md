@@ -346,11 +346,11 @@ later version is the only way back to it.
 
 | | A. Original is version 0 | B. Renumber, original is 1 | C. Backfill only assets never overwritten, as 1 |
 |---|---|---|---|
-| Existing `v{n}--{name}` preview URLs | Keep their meaning. `v0--` answers 404 today, so no live URL changes | Every one shifts: `v1--` shows the original where it showed the first overwrite. Preview responses are `immutable` for a year, so browsers keep the old page | Keep their meaning |
+| Existing `v{n}--{name}` preview URLs | Keep their meaning. `v0--` answers 404 today, so no live URL changes. It would publish the original on a site with previews on, so it needs a new opt-in (rule 9) | Every one shifts: `v1--` shows the original where it showed the first overwrite. Preview responses are `immutable` for a year, so browsers keep the old page | Keep their meaning |
 | Compat generation records (ADR-019) | Kept, if the original's record moves to the new row's ID (below) | Same move needed. Generations are stored per version ID, so renumbering does not change them | Same move needed for the backfilled assets. Overwritten assets keep the record under the asset ID, so both forms stay for good |
 | New uploads | Create a row numbered 0. The `INSERT` for overwrites is unchanged: with a row at 0 it assigns 1 | Create a row numbered 1. The first overwrite is 2 | Create a row numbered 1. The first overwrite is 2, but it is 1 on an asset overwritten before the change |
 | A user goes back to the original | Possible for every asset | Possible for every asset | Not possible for assets already overwritten, which are the ones that need it |
-| Undoing the change | Remove the rows numbered 0 and move the records back. No bytes move | Shift the numbers back. Links made in between break a second time | Backfilled rows look like overwrites, so they need a marker to be found again |
+| Undoing the change | Remove the rows numbered 0 and move the records back. No bytes move, but links pinned to a version 0 row stop working | Shift the numbers back. Links made in between break a second time | Backfilled rows look like overwrites, so they need a marker to be found again |
 | Matches the text above | No, numbers start at 0 | Yes | In part |
 
 These were checked by running the repository's own `INSERT` and compat
@@ -361,44 +361,66 @@ steps per asset.
 
 #### Recommendation: A
 
-Version 0 is the only option that changes no existing URL and still gives
+Of the three, version 0 is the only option that changes no existing URL and still gives
 every asset its original back. It is also the order the compat layer already
 uses: it records the original upload at 0, before every version row. B breaks
 links that people have shared, and cached copies make that impossible to
 undo. C is the smallest change, but the same number would mean different
 things on two assets for good.
 
+**Version 0 without a row.** The original could also be shown as version 0 by
+building it from the asset row on each read. That needs no backfill, no moved
+record and no undo step. It is not recommended because every reader keeps a
+special case for good: the original needs a marker to be made active, another
+to be deleted alone, and cannot carry a slot (ADR-015), which hangs from a
+version row. It is the fallback if the backfill turns out too risky.
+
 #### Rules if A is accepted
 
 1. **0 is the original upload, on every asset.** Creating an asset writes its
    version 0 row in the same atomic write. Overwrites count from 1. There is
-   no second rule for new uploads.
+   no second rule for new uploads. The `version: 0` that `uploadVersion` uses
+   as a placeholder before the insert goes away, so 0 has one meaning.
 2. **The row has its own ID.** It cannot reuse the asset ID: `/files/{id}`
    tries the asset first, so an ID shared with the asset would follow the
    active version and never pin the original.
-3. **Version 0 lives under the asset root.** No bytes are copied, for old or
+3. **The row is a copy of the original's facts.** Filename, content type,
+   size, encoding, status, hosting rules, `user_meta` and `created_at` come
+   from the asset row, read inside the inserting statement
+   (`INSERT ... SELECT`). A stale read cannot be written, and an asset deleted
+   in between gets no row. `created_at` matters: the version list pages by it.
+4. **Version 0 lives under the asset root.** No bytes are copied, for old or
    new uploads. This amends "new uploads always use the versioned layout",
-   which holds for versions from 1. Delivery, thumbnails, extraction and
-   deletion pick the layout from the number.
-4. **The compat record moves in the same atomic write.** The record of the
+   which holds for versions from 1. Delivery, file listing, hosting rules,
+   thumbnails, extraction and deletion pick the layout from the number. Queue
+   messages for version 0 carry no `versionId`, as for an original today.
+5. **The compat record moves in the same atomic write.** The record of the
    original is keyed by asset ID today. The write that inserts the row also
    sets `object_ref` to the new row's ID. Without this, the same bytes get a
    new generation at the next read, and a client's `ifGenerationMatch` fails
-   with nothing changed. The compat statement that adds a record under the
-   asset ID must skip assets that have a version 0 row, or it adds a second
-   record for the original.
-5. **The size is counted once.** Asset deletion subtracts `assets.size` plus
-   the sum over version rows, so it must leave one of the two out.
-6. **Deleting version 0 deletes its own keys only.** The prefix
+   with nothing changed. From then on the compat statements turn an asset ID
+   into its version 0 row themselves, for reads and for new uploads, so a
+   request that started before the move finds the same record. The compat ETag
+   of version 0 stays the asset ID, because it is the ETag clients hold.
+6. **The size is counted once.** Writing a version 0 row adds no usage.
+   Deleting an asset subtracts the sum over its version rows, and adds
+   `assets.size` only for an asset the backfill has not reached.
+7. **Deleting version 0 deletes its own keys only**: the original's file by
+   exact key, then `files/`, `_archive/` and `_thumbs/`. The prefix
    `assets/{id}/` holds every version. Deletion of version 0 stays off until
-   the backfill has finished, or the backfill would restore the row. The last
-   remaining version cannot be deleted. Delete the asset instead.
-7. **The original's extraction job reports to both rows** until readers no
-   longer use the asset row for status, `fileCount`, `extractedSize` and
-   `hosting`.
-8. **`v0--{name}` resolves.** The preview pattern of ADR-013 B4 accepts `0`.
-   `v01` stays 404. `latest--{name}` starts to work on a site that was never
-   overwritten, where it is 404 today.
+   the backfill has finished, and is refused while the original's extraction
+   job runs. The last remaining version cannot be deleted, checked in the
+   deleting statement. Delete the asset instead.
+8. **Every write of the original's job also updates its version 0 row**, by
+   asset ID and number in SQL, until readers no longer use the asset row for
+   status, `fileCount`, `extractedSize` and `hosting`. That covers the status
+   callback, manual extraction, exhausted retries and the reconcile pass.
+9. **`v0--{name}` resolves, and only after a new opt-in.** The preview pattern
+   of ADR-013 B4 accepts `0`, and `v01` stays 404. A site whose owner turned
+   previews on before this change did not agree to publish the original, so
+   its original stays 404 until previews are turned on again. The same holds
+   for `latest--{name}` on a site that was never overwritten, which is 404
+   today.
 
 API clients will see `versionCount` of at least 1 and a `currentVersion` on
 every asset, and one more entry in the version list. That is a visible change
@@ -406,22 +428,33 @@ and belongs in the release notes.
 
 #### Rollout and rollback
 
-1. Release code that can read a version 0 row and still handles an asset
-   without one.
-2. Release the code that writes version 0 for new uploads.
-3. Backfill the rest from the scheduled job, a bounded batch per run, one
+1. **Repair old archives first.** Before 7 November 2026 the extractor wrote
+   the files of an overwritten archive to the asset root. On such an asset the
+   root may hold a later version's files, and the asset row may describe them.
+   For each archive version without its own manifest, extract it again into
+   its own prefix. Then extract the original again into the root. Without this,
+   version 0 would show the wrong files, and deleting it would delete the only
+   extracted copy of a later version.
+2. Release code that can read a version 0 row and still handles an asset
+   without one. It writes none.
+3. Release the code that writes version 0 for new uploads.
+4. Backfill the rest from the scheduled job, a bounded batch per run, one
    atomic write per asset. It skips an asset that already has the row, so it
    can stop and resume. It is not a schema migration file, because those run
    in full before a deploy.
-4. When no asset is left without a row, remove the fallback and turn on
-   deletion of version 0.
+5. When no asset is left without a row, remove the code for assets without
+   one, and turn on deletion of version 0.
 
-Before step 4, rollback is SQL only: clear `active_version_id` where it names
-a version 0 row, move the compat records back to the asset ID, delete the rows
-numbered 0, then release the older code. The order matters. Code from before
-step 1 looks for a version row's bytes under `v/{versionId}/`, so it does not
-find the original's thumbnails, and the compat layer answers "not found" for
-the object.
+Before step 5 the change can be undone, in this order: stop the backfill,
+release the code of step 2 and wait until it runs everywhere, so nothing
+writes new rows. Then clear `active_version_id` where it names a version 0
+row, move the compat records back to the asset ID and delete the rows numbered
+0. Only then release older code, which looks for a version row's bytes under
+`v/{versionId}/` and would not find the original's.
+
+Undoing it loses three things: an asset set to version 0 serves its latest
+version again, links and delivery tokens pinned to a version 0 ID stop
+working, and metadata edited on version 0 is gone. No bytes are lost.
 
 If ADR-017 lands first, its `sha256`, `integrity` and `blob_key` columns are
 copied to the row and the blob is still referenced once.
@@ -429,7 +462,8 @@ copied to the row and the blob is still referenced once.
 #### Not decided here
 
 - **How many assets are affected.** Counting assets with and without version
-  rows needs a read-only query on production. It sets the length of the
+  rows, and archive versions that need the repair of step 1, needs read-only
+  access to production. It sets the length of the
   backfill, not the choice between options.
 - **Reuse of a number.** `MAX(version) + 1` gives the number of a deleted
   newest version to the next upload, so `v{n}--` can name two contents over

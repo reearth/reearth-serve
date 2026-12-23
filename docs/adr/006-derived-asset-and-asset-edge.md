@@ -22,9 +22,14 @@ are Proposed, so only one should be built.
 | Claiming work | `dirty` to `pending`, checked against the expected status | A `pending` claim on the slot that expires |
 | Write-back | Internal routes behind one shared secret | One registration call, with the permission needed to upload a version |
 | Cache of an external source (`external`, with TTL and license) | Defined in §1 | Not mentioned |
+| Availability during a rebuild | The derived asset keeps serving its last good version | The new source version has no result until the conversion ends, so an asset-ID URL to it answers 404 |
+| Progress, error message and retry of a conversion | The job API (§9) | Not covered. A slot can be `failed`, with no reason or progress |
+| Two workers building the same multi-source result | One claims it | Not covered. Both can create an asset |
+| Extra data on a dependency, waiting for all sources, listing dependents | Defined in §2, §3 and §6 | Not covered |
 
-**ADR-015 replaces all of this ADR except the external asset**, which it does
-not cover.
+**ADR-015 replaces the core of this ADR, and leaves out what the last rows of
+the table list.** Those are given up, or become input to the ADR on slot
+registration.
 
 | Option | Result |
 |---|---|
@@ -34,9 +39,11 @@ not cover.
 
 **Why option 1.** It is the smaller system, thumbnails and extraction already
 have its shape, and applications can still build a graph above Serve. What is
-given up is automatic invalidation: if an application misses an event, nothing
-in Serve says that its output is stale. ADR-015 names the signal to
-reconsider, which is two applications building the same graph.
+given up, first, is automatic invalidation: if an application misses an event,
+nothing in Serve says that its output is stale. Second, a result goes missing
+while it is rebuilt, unless the application keeps the old version active until
+the new one has its slots filled. ADR-015 names the signal to reconsider, which
+is two applications building the same graph.
 
 If option 1 is chosen, the status here becomes "Superseded by ADR-015", and
 Phase 4 and the domain model in `ROADMAP.md`, the event list in ADR-007 and the
