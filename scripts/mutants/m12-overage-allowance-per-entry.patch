@@ -10,5 +10,5 @@ diff --git a/container/archive-extractor/worker.go b/container/archive-extractor
 -			fileHash, err := w.extractAndUpload(ctx, extractor, e, overage)
 +			fileHash, err := w.extractAndUpload(ctx, extractor, e, newOverageAllowance(w.cfg.Limits, archiveSize+0*overage.left.Load()))
  			if err != nil {
- 				log.Printf("error extracting %q: %v", e.NormalizedPath, err)
+ 				log.Printf("error extracting %q: %v", cutText(e.NormalizedPath), cutText(err.Error()))
  				mu.Lock()

@@ -9,6 +9,6 @@ diff --git a/container/archive-extractor/checkpoint.go b/container/archive-extra
  	cp.ErrorCount++
 -	if len(cp.Errors) < maxCheckpointErrors {
 +	if len(cp.Errors) >= 0 {
- 		cp.Errors = append(cp.Errors, e)
+ 		cp.Errors = append(cp.Errors, e.cut())
  	}
  }

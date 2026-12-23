@@ -10,7 +10,7 @@ index 39f5c53..baf8e76 100644
  		// e.NormalizedPath for storage keys and manifest entries.
 -		keyPath, err := EntryKeyPath(entry.Path, rootPrefix)
 -		if err != nil {
--			log.Printf("skipping entry %d: %v", entry.Index, err)
+-			log.Printf("skipping entry %d: %v", entry.Index, cutText(err.Error()))
 -			mu.Lock()
 -			cp.addError(EntryError{Index: entry.Index, Path: entry.Path, Error: err.Error()})
 -			settle(entry.Index)

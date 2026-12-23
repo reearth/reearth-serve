@@ -11,7 +11,7 @@ index 39f5c53..f9229df 100644
  		}
 -		keyPath, err := EntryKeyPath(rawEntry.Path, rootPrefix)
 -		if err != nil {
--			log.Printf("skipping entry %d: %v", e.Index, err)
+-			log.Printf("skipping entry %d: %v", e.Index, cutText(err.Error()))
 -			cp.addError(EntryError{Index: e.Index, Path: rawEntry.Path, Error: err.Error()})
 -			return nil
 -		}

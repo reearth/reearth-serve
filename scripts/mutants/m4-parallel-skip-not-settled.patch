@@ -5,7 +5,7 @@ index 39f5c53..745d90c 100644
 --- a/container/archive-extractor/worker.go
 +++ b/container/archive-extractor/worker.go
 @@ -260,7 +260,6 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error
- 			log.Printf("skipping entry %d: %v", entry.Index, err)
+ 			log.Printf("skipping entry %d: %v", entry.Index, cutText(err.Error()))
  			mu.Lock()
  			cp.addError(EntryError{Index: entry.Index, Path: entry.Path, Error: err.Error()})
 -			settle(entry.Index)
