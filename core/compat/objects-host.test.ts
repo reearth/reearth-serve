@@ -7,7 +7,7 @@ import { parseDeliveryTokenKeys, toUnixSeconds, type AssetPath, type UnixSeconds
 import type { BucketName, ObjectKey } from "./model";
 import type { UnauthorizedLookup } from "./layer";
 import { deliverAsset } from "../file/handler";
-import { accessToken, bearer, compatFixture, keyFor, onApi, type Fixture } from "../../adapters/memory/compat-fixture";
+import { accessToken, bearer, compatFixture, keyFor, onApi, type Fixture } from "../../adapters/memory/gcs-fixture";
 
 const OBJECTS = "objects.example.test";
 const BODY = "hello, public reader";
@@ -22,7 +22,7 @@ async function written(keys: Record<string, string[]> = { media: ["assets/ab/r.t
     const auth = bearer(await accessToken(f, await keyFor(f, "editor", bucket)));
     for (const key of names) {
       const put = await onApi(f, `/${bucket}/${key.split("/").map(encodeURIComponent).join("/")}`, {
-        method: "PUT", headers: { ...auth, "Content-Type": contentType, "Content-Length": String(body.length) }, body,
+        method: "PUT", headers: { ...auth, "Content-Type": contentType, "Content-Length": String(body.length), "x-goog-acl": "public-read" }, body,
       });
       expect(put.status).toBe(200);
       const binding = await f.compat.findBinding(bucket as BucketName, key as ObjectKey);
@@ -289,6 +289,20 @@ describe("objects host", () => {
     expect((await onObjects(f, OBJECTS, `/files/${ids["media/assets/ab/r.txt"]}/r.txt`)).status).toBe(404);
   });
 
+  test("an object written with no ACL answers exactly as a missing key in both URL forms", async () => {
+    const { f } = await written();
+    const auth = bearer(await accessToken(f, await keyFor(f, "editor")));
+    const put = await onApi(f, "/media/assets/ab/private.txt", {
+      method: "PUT", headers: { ...auth, "Content-Type": "text/plain", "Content-Length": String(BODY.length) }, body: BODY,
+    });
+    expect(put.status).toBe(200);
+    const missing = await missingKey(f);
+    expect(missing.status).toBe(404);
+    for (const read of [virtual, pathStyle]) {
+      expect(await answer(await read(f, "/assets/ab/private.txt"))).toEqual(missing);
+    }
+  });
+
   test("only a delivery token rides into delivery from the query", async () => {
     const { f } = await written();
     const res = await virtual(f, "/assets/ab/r.txt?thumb=xs");
@@ -319,7 +333,7 @@ describe("objects host", () => {
     const metadata = { name: "typed/crlf.txt", contentType: "text/plain\r\nSet-Cookie: pwn=1" };
     const body = `--${boundary}\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(metadata)}\n\r\n`
       + `--${boundary}\r\nContent-Type: text/plain\r\n\r\n${BODY}\r\n--${boundary}--\r\n`;
-    const written = await onApi(f, "/upload/storage/v1/b/media/o?uploadType=multipart", {
+    const written = await onApi(f, "/upload/storage/v1/b/media/o?uploadType=multipart&predefinedAcl=publicRead", {
       method: "POST", headers: { ...auth, "Content-Type": `multipart/related; boundary=${boundary}` }, body,
     });
     expect(written.status).toBe(200);

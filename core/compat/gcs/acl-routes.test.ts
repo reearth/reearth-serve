@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { protect } from "../../../adapters/memory/fixture";
 import type { BucketName, CredentialId, ObjectKey } from "../model";
-import { API, accessToken, bearer, compatFixture, keyFor, onApi, type Fixture } from "../../../adapters/memory/compat-fixture";
+import { API, accessToken, bearer, compatFixture, keyFor, onApi, type Fixture } from "../../../adapters/memory/gcs-fixture";
 
 const KEY = "assets/ab/cdef/a.png";
 const ESCAPED = encodeURIComponent(KEY);

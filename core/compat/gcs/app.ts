@@ -6,7 +6,8 @@ import { objectLayer, type ObjectLayerDeps } from "../layer";
 import { MAX_LIST_RESULTS, type ListQuery } from "../list";
 import { parseObjectKey, type ExactHashes, type ObjectKey, type PutMeta, type SizedBody } from "../model";
 import { resumableUploads, type Chunk, type DeclaredHashes, type UploadStatus } from "../upload";
-import { aclRoutes } from "./acl";
+import { aclRoutes } from "./acl-routes";
+import { xGoogAclOf, combineAcl, predefinedAclOf, resourceAclOf, type AclParse } from "./acl";
 import { exchangeAssertion, gcsAuth, type GcsEnv, type TokenError } from "./auth";
 import { boundaryOf, MULTIPART_MAX_BYTES, parseRelated, readCapped } from "./multipart";
 import { objectPathOf, USER_META_PREFIX, WRITE_HEADERS } from "./signed-url";
@@ -60,8 +61,21 @@ function generationQuery(c: Context<GcsEnv>, name: "ifGenerationMatch" | "genera
 const XML_OBJECT_SUBRESOURCES = ["acl", "uploadId", "upload_id", "compose", "encryption", "retention", "legalHold"];
 
 type ObjectResource = {
-  name?: unknown; contentType?: unknown; contentEncoding?: unknown; metadata?: unknown; crc32c?: unknown; md5Hash?: unknown;
+  name?: unknown; contentType?: unknown; contentEncoding?: unknown; metadata?: unknown; crc32c?: unknown; md5Hash?: unknown; acl?: unknown;
 };
+
+function predefinedAclQuery(c: Context<GcsEnv>): AclParse {
+  const values = c.req.queries("predefinedAcl") ?? [];
+  if (values.length > 1) return { ok: false, message: "predefinedAcl may be given once." };
+  return predefinedAclOf(values[0] === undefined || values[0] === "" ? null : values[0]);
+}
+
+function jsonAclOf(c: Context<GcsEnv>, resource: ObjectResource): AclParse {
+  if (c.get("signedHeaders") !== undefined && resource.acl !== undefined) {
+    return { ok: false, message: "A signed URL does not cover the object's acl; sign predefinedAcl instead." };
+  }
+  return combineAcl(predefinedAclQuery(c), resourceAclOf(resource.acl));
+}
 
 function stringRecord(value: unknown): Record<string, string> | null {
   if (value === undefined || value === null) return {};
@@ -190,6 +204,7 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
     }
     const generationMatch = generationQuery(c, "ifGenerationMatch");
     if (!generationMatch.ok) return gcsError("json", "invalid", "Invalid ifGenerationMatch.");
+    if (aclInQuery(c)) return gcsError("json", "invalid", ACL_IN_QUERY);
     if (uploadType === "resumable") {
       const begun = await beginUpload(c);
       if (begun instanceof Response) return begun;
@@ -217,7 +232,8 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
     if (!target) return gcsError("xml", "invalid", "Invalid object name.");
     const length = c.req.header("Content-Length");
     if (length === undefined || !/^\d+$/.test(length)) return gcsError("xml", "length_required");
-    const write = xmlWriteOf(c.req.raw.headers, Number(length));
+    if (aclInQuery(c)) return gcsError("xml", "invalid", ACL_IN_QUERY);
+    const write = xmlWriteOf(c.req.raw.headers, Number(length), c.get("signedHeaders") ?? null);
     if (write instanceof Response) return write;
     const stream = c.req.raw.body ?? streamOf(new Uint8Array(0));
     const checked = write.md5 ? md5Checked(stream, write.md5) : { stream, mismatched: () => false };
@@ -257,9 +273,15 @@ function xmlObjectOf(path: string | null): { bucket: string; key: ObjectKey } | 
   return key ? { bucket: path.slice(0, slash), key } : null;
 }
 
+const ACL_IN_QUERY = `${WRITE_HEADERS.acl} is read only as a header, not as a query parameter.`;
+
+function aclInQuery(c: Context<GcsEnv>): boolean {
+  return [...new URL(c.req.url).searchParams.keys()].some((name) => name.toLowerCase() === WRITE_HEADERS.acl);
+}
+
 const UNSUPPORTED_XML_PRECONDITIONS = ["x-goog-if-generation-not-match", "x-goog-if-metageneration-match", "x-goog-if-metageneration-not-match"];
 
-function xmlWriteOf(headers: Headers, size: number): { meta: PutMeta; md5: Uint8Array | null } | Response {
+function xmlWriteOf(headers: Headers, size: number, signedHeaders: readonly string[] | null): { meta: PutMeta; md5: Uint8Array | null } | Response {
   const unsupported = UNSUPPORTED_XML_PRECONDITIONS.find((name) => headers.has(name));
   if (unsupported) return gcsError("xml", "not_implemented", `Not implemented: ${unsupported}.`);
   const declaredMd5 = headers.get("Content-MD5");
@@ -274,6 +296,11 @@ function xmlWriteOf(headers: Headers, size: number): { meta: PutMeta; md5: Uint8
   }
   const generation = headers.get(WRITE_HEADERS.generationMatch);
   if (generation !== null && !/^\d+$/.test(generation)) return gcsError("xml", "invalid", `Invalid ${WRITE_HEADERS.generationMatch}.`);
+  if (signedHeaders && headers.has(WRITE_HEADERS.acl) && !signedHeaders.includes(WRITE_HEADERS.acl)) {
+    return gcsError("xml", "invalid", `${WRITE_HEADERS.acl} must be a signed header on a signed URL.`);
+  }
+  const acl = xGoogAclOf(headers.get(WRITE_HEADERS.acl));
+  if (!acl.ok) return gcsError("xml", "invalid", acl.message);
   const userMeta: Record<string, string> = {};
   for (const [name, value] of headers) {
     if (name.startsWith(USER_META_PREFIX)) userMeta[name.slice(USER_META_PREFIX.length)] = value;
@@ -284,6 +311,7 @@ function xmlWriteOf(headers: Headers, size: number): { meta: PutMeta; md5: Uint8
       contentEncoding: headers.get("Content-Encoding"),
       userMeta,
       ifGenerationMatch: generation === null ? null : Number(generation),
+      access: acl.access,
     },
     md5,
   };
@@ -355,12 +383,15 @@ async function beginUpload(c: Context<GcsEnv>): Promise<Omit<Upload, "body"> | R
   }
   const userMeta = resource && typeof resource === "object" ? stringRecord(resource.metadata) : null;
   if (!userMeta) return gcsError("json", "invalid", "Invalid object metadata.");
+  const acl = jsonAclOf(c, resource);
+  if (!acl.ok) return gcsError("json", "invalid", acl.message);
   return {
     name: queryOf(c, "name") ?? optionalString(resource.name),
     meta: {
       contentType: optionalString(resource.contentType) ?? c.req.header("X-Upload-Content-Type") ?? "application/octet-stream",
       contentEncoding: optionalString(resource.contentEncoding),
       userMeta,
+      access: acl.access,
     },
   };
 }
@@ -418,12 +449,15 @@ function uploadStatusResponse(c: Context<GcsEnv>, status: UploadStatus, apiOrigi
 function mediaUpload(c: Context<GcsEnv>): Upload | Response {
   const length = c.req.header("Content-Length");
   if (length === undefined || !/^\d+$/.test(length)) return gcsError("json", "length_required");
+  const acl = predefinedAclQuery(c);
+  if (!acl.ok) return gcsError("json", "invalid", acl.message);
   return {
     name: queryOf(c, "name"),
     meta: {
       contentType: c.req.header("Content-Type") ?? "application/octet-stream",
       contentEncoding: queryOf(c, "contentEncoding"),
       userMeta: {},
+      access: acl.access,
     },
     body: { stream: c.req.raw.body ?? streamOf(new Uint8Array(0)), size: Number(length) },
   };
@@ -449,12 +483,15 @@ async function multipartUpload(c: Context<GcsEnv>): Promise<Upload | Response> {
   const hashes = hasher.digest();
   const mismatch = declaredHashMismatch(resource, hashes);
   if (mismatch) return gcsError("json", "invalid", mismatch);
+  const acl = jsonAclOf(c, resource);
+  if (!acl.ok) return gcsError("json", "invalid", acl.message);
   return {
     name: queryOf(c, "name") ?? optionalString(resource.name),
     meta: {
       contentType: optionalString(resource.contentType) ?? parts.mediaType ?? "application/octet-stream",
       contentEncoding: optionalString(resource.contentEncoding),
       userMeta,
+      access: acl.access,
     },
     body: { stream: streamOf(parts.media), size: parts.media.length, hashes },
   };

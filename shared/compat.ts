@@ -11,16 +11,27 @@ export const compatMountRuleSchema = component("CompatMountRule", z.object({
   strip: compatStripRuleSchema,
 }).describe("How a key maps to the folder that names one asset: `depth` path segments after `prefix`."));
 
+export const compatObjectAccessSchema = enumComponent("CompatObjectAccess", z.enum(["public", "restricted"]).describe(
+  "The access a new object in the bucket gets when its write names no ACL. Applied when the object is created: " +
+  "changing it never changes an existing object.",
+));
+
 export const compatBucketSchema = component("CompatBucket", z.object({
   name: z.string(),
   projectId: z.string(),
   mount: compatMountRuleSchema.nullable(),
   createdAt: z.number(),
+  defaultObjectAccess: compatObjectAccessSchema,
 }));
 
 export const createCompatBucketBodySchema = component("CreateCompatBucketRequest", z.object({
   name: z.string().describe("GCS bucket name rules: 3 to 63 lowercase letters, digits, '-', '_' and '.'. Unique across the server."),
   mount: compatMountRuleSchema.optional(),
+  defaultObjectAccess: compatObjectAccessSchema.optional().describe("Defaults to `restricted`."),
+}));
+
+export const updateCompatBucketBodySchema = component("UpdateCompatBucketRequest", z.object({
+  defaultObjectAccess: compatObjectAccessSchema,
 }));
 
 export const compatBucketResponseSchema = component("CompatBucketResponse", z.object({ bucket: compatBucketSchema }));

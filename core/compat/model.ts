@@ -38,7 +38,12 @@ export type CompatBucket = {
   projectId: string;
   mount: MountRule | null;
   createdAt: number;
+  defaultObjectAccess: ObjectAccess;
 };
+
+export function parseObjectAccess(value: unknown): ObjectAccess {
+  return value === "public" ? "public" : "restricted";
+}
 
 export type BindingKind = "object" | "folder";
 
@@ -76,12 +81,15 @@ export function parseCompatHost(value: string | undefined, setting = "COMPAT_GCS
   return value;
 }
 
+export type ObjectAccess = "public" | "restricted";
+
 export type PutMeta = {
   contentType: string;
   contentEncoding: string | null;
   userMeta: Record<string, string>;
   /** ifGenerationMatch. 0 means "only if absent". */
   ifGenerationMatch: number | null;
+  access: ObjectAccess | null;
 };
 
 export type StagedPart = { key: string; size: number };

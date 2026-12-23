@@ -55,6 +55,7 @@ export interface ObjectLayer {
   open(bucket: string, key: ObjectKey): Promise<Result<OpenObject>>;
   list(bucket: string, query: ListQuery): Promise<Result<ListPage>>;
   put(bucket: string, key: ObjectKey, meta: PutMeta, body: SizedBody, commit?: UploadCommit): Promise<Result<ObjectInfo>>;
+  admitsOverwrite(bucket: string, key: ObjectKey, meta: PutMeta): Promise<Result<void>>;
   delete(bucket: string, key: ObjectKey): Promise<Result<void>>;
   grant(bucket: string, key: ObjectKey): Promise<Result<ObjectGrant>>;
   changeGrant(bucket: string, key: ObjectKey, authorizedRequest: () => Promise<Result<GrantRequest>>): Promise<Result<ObjectGrant>>;
@@ -76,6 +77,10 @@ type Resolved = { binding: Extract<Binding, { kind: "object" }>; asset: AssetMet
 const fail = (error: CompatError): { ok: false; error: CompatError } => ({ ok: false, error });
 
 const LENGTH_MISMATCH: CompatError = { code: "invalid", message: "The request body does not match its Content-Length." };
+
+const ACCESS_CONTRADICTED: CompatError = {
+  code: "invalid", message: "The ACL differs from the object's current access; a new version keeps the object's access.",
+};
 
 export async function authorizeBucket(
   deps: Pick<ObjectLayerDeps, "compat" | "serviceAuthorizer" | "projects">, service: ServicePrincipal, raw: string, action: ProjectAction,
@@ -205,6 +210,7 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
         usageScopes: scopes,
         siteHostSuffix: deps.siteHostSuffix,
         userMeta: meta.userMeta,
+        access: meta.access ?? bucket.defaultObjectAccess,
         id,
         ...(commit
           ? {
@@ -249,13 +255,18 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
     });
   }
 
+  async function refusal(bucket: CompatBucket, meta: PutMeta, live: Resolved): Promise<CompatError | null> {
+    if (meta.ifGenerationMatch !== null && meta.ifGenerationMatch !== (await describe(bucket, live))?.generation) {
+      return { code: "precondition_failed" };
+    }
+    return meta.access !== null && meta.access !== accessModeOf(live.asset) ? ACCESS_CONTRADICTED : null;
+  }
+
   async function preconditioned(
     bucket: CompatBucket, meta: PutMeta, live: Resolved, write: () => Promise<Result<ObjectInfo>>,
   ): Promise<Result<ObjectInfo>> {
-    if (meta.ifGenerationMatch !== null && meta.ifGenerationMatch !== (await describe(bucket, live))?.generation) {
-      return fail({ code: "precondition_failed" });
-    }
-    return write();
+    const refused = await refusal(bucket, meta, live);
+    return refused ? fail(refused) : write();
   }
 
   async function commitVersion(
@@ -396,6 +407,14 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
         }
       }
       return fail({ code: "busy" });
+    },
+
+    async admitsOverwrite(raw, key, meta) {
+      const auth = await authorized(raw, "create_asset");
+      if (!auth.ok) return auth;
+      const live = await resolve(auth.value.bucket, key);
+      const refused = live && await refusal(auth.value.bucket, meta, live);
+      return refused ? fail(refused) : { ok: true, value: undefined };
     },
 
     async delete(raw, key) {

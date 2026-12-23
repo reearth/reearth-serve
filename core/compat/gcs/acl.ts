@@ -1,132 +1,111 @@
-import type { Context, Hono } from "hono";
-import type { GrantRequest } from "../acl";
-import type { ObjectGrant, ObjectLayer } from "../layer";
-import { parseObjectKey, type CompatError, type ObjectInfo, type ObjectKey } from "../model";
-import type { GcsEnv } from "./auth";
-import { readCapped } from "./multipart";
-import { compatErrorResponse, gcsError } from "./wire";
+import type { ObjectAccess } from "../model";
 
-const ALL_USERS = "allUsers";
+export type AclParse = { ok: true; access: ObjectAccess | null } | { ok: false; message: string };
 
-const ACL_BODY_MAX_BYTES = 64 * 1024;
+const NONE: AclParse = { ok: true, access: null };
+const PUBLIC: AclParse = { ok: true, access: "public" };
+const RESTRICTED: AclParse = { ok: true, access: "restricted" };
 
-const GENERATION_PARAMS = ["generation", "ifGenerationMatch", "ifGenerationNotMatch", "ifMetagenerationMatch", "ifMetagenerationNotMatch"];
+const PREDEFINED: Record<string, ObjectAccess> = {
+  publicRead: "public",
+  private: "restricted",
+  projectPrivate: "restricted",
+  bucketOwnerRead: "restricted",
+  bucketOwnerFullControl: "restricted",
+};
 
-const GCS_ROLES = ["OWNER", "READER", "WRITER"];
+const X_GOOG_ACL: Record<string, ObjectAccess> = {
+  "public-read": "public",
+  private: "restricted",
+  "project-private": "restricted",
+  "bucket-owner-read": "restricted",
+  "bucket-owner-full-control": "restricted",
+};
 
-type BodyRule = { entityFrom: "body" | "path"; role: "required" | "optional" };
+const refuse = (message: string): AclParse => ({ ok: false, message });
 
-const BODY_RULES = {
-  insert: { entityFrom: "body", role: "required" },
-  update: { entityFrom: "path", role: "required" },
-  patch: { entityFrom: "path", role: "optional" },
-} satisfies Record<string, BodyRule>;
+function fromTable(table: Record<string, ObjectAccess>, value: string | null, name: string): AclParse {
+  if (value === null) return NONE;
+  const access = Object.hasOwn(table, value) ? table[value] : undefined;
+  return access ? { ok: true, access } : refuse(`Unsupported ${name}: ${value}.`);
+}
 
-const notImplemented = (what: string): CompatError => ({ code: "not_implemented", what });
-const invalid = (message: string): CompatError => ({ code: "invalid", message });
+export function predefinedAclOf(value: string | null): AclParse {
+  return fromTable(PREDEFINED, value, "predefinedAcl");
+}
 
-function aclBodyError(value: unknown, bucket: string, rule: BodyRule): CompatError | null {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return invalid("The ACL entry is not a JSON object.");
-  const { entity, role, bucket: named } = value as Record<string, unknown>;
-  if (named !== undefined && named !== bucket) return invalid("The ACL entry names another bucket.");
-  if (rule.entityFrom === "body") {
-    if (typeof entity !== "string") return invalid("Required entity.");
-    if (entity !== ALL_USERS) return notImplemented("ACL entities other than allUsers");
-  } else if (entity !== undefined && entity !== ALL_USERS) {
-    return invalid("The ACL entry names another entity than the path.");
+export function xGoogAclOf(value: string | null): AclParse {
+  return fromTable(X_GOOG_ACL, value === null ? null : value.trim().toLowerCase(), "x-goog-acl");
+}
+
+export function resourceAclOf(value: unknown): AclParse {
+  if (value === undefined || value === null) return NONE;
+  if (!Array.isArray(value)) return refuse("The object's acl must be a list.");
+  for (const entry of value) {
+    const { entity, role } = (entry ?? {}) as { entity?: unknown; role?: unknown };
+    if (entity !== "allUsers" || role !== "READER") {
+      return refuse(`Unsupported acl entry: ${JSON.stringify({ entity, role })}.`);
+    }
   }
-  if (role === undefined) return rule.role === "required" ? invalid("Required role.") : null;
-  if (typeof role !== "string" || !GCS_ROLES.includes(role)) return invalid("Invalid role.");
-  return role === "READER" ? null : notImplemented(`allUsers role ${role}`);
+  return value.length > 0 ? PUBLIC : RESTRICTED;
 }
 
-function aclEntry(info: ObjectInfo, apiOrigin: string) {
-  const name = encodeURIComponent(info.key);
-  return {
-    kind: "storage#objectAccessControl",
-    id: `${info.bucket}/${info.key}/${info.generation}/${ALL_USERS}`,
-    selfLink: `${apiOrigin}/storage/v1/b/${info.bucket}/o/${name}/acl/${ALL_USERS}`,
-    bucket: info.bucket,
-    object: info.key,
-    generation: String(info.generation),
-    entity: ALL_USERS,
-    role: "READER",
-    etag: info.etag,
-  };
+export function combineAcl(a: AclParse, b: AclParse): AclParse {
+  if (!a.ok) return a;
+  if (!b.ok) return b;
+  if (a.access === null) return b;
+  if (b.access === null || a.access === b.access) return a;
+  return refuse("predefinedAcl and the object's acl disagree.");
 }
 
-function aclList(grant: ObjectGrant, apiOrigin: string) {
-  return { kind: "storage#objectAccessControls", items: grant.public ? [aclEntry(grant.info, apiOrigin)] : [] };
-}
+if (import.meta.vitest) {
+  const { test, expect } = import.meta.vitest;
 
-type Target = { bucket: string; key: ObjectKey };
+  test.each([
+    [null, null], ["publicRead", "public"], ["private", "restricted"], ["projectPrivate", "restricted"],
+    ["bucketOwnerRead", "restricted"], ["bucketOwnerFullControl", "restricted"],
+  ])("predefinedAcl %s reads as %s", (value, access) => {
+    expect(predefinedAclOf(value)).toEqual({ ok: true, access });
+  });
 
-function targetOf(c: Context<GcsEnv>): Target | Response {
-  const key = parseObjectKey(c.req.param("object") ?? "");
-  if (!key) return gcsError("json", "invalid", "Invalid object name.");
-  return { bucket: c.req.param("bucket")!, key };
-}
+  test.each(["authenticatedRead", "publicReadWrite", "public-read", "toString", "constructor", ""])("predefinedAcl %j is refused", (value) => {
+    expect(predefinedAclOf(value).ok).toBe(false);
+  });
 
-function pathRefusal(c: Context<GcsEnv>): CompatError | null {
-  const entity = c.req.param("entity");
-  if (entity !== undefined && entity !== ALL_USERS) return notImplemented("ACL entities other than allUsers");
-  const unsupported = GENERATION_PARAMS.find((name) => c.req.queries(name) !== undefined);
-  return unsupported ? notImplemented(`${unsupported} on an object ACL`) : null;
-}
+  test.each([
+    [null, null], ["public-read", "public"], ["Public-Read", "public"], ["private", "restricted"],
+    ["project-private", "restricted"], ["bucket-owner-read", "restricted"], ["bucket-owner-full-control", "restricted"],
+  ])("x-goog-acl %s reads as %s", (value, access) => {
+    expect(xGoogAclOf(value)).toEqual({ ok: true, access });
+  });
 
-async function bodyRefusal(c: Context<GcsEnv>, bucket: string, rule: BodyRule): Promise<CompatError | null> {
-  const raw = await readCapped(c.req.raw.body, ACL_BODY_MAX_BYTES);
-  if (!raw) return { code: "too_large" };
-  let value: unknown;
-  try {
-    value = JSON.parse(new TextDecoder().decode(raw));
-  } catch {
-    return invalid("The ACL entry is not JSON.");
-  }
-  return aclBodyError(value, bucket, rule);
-}
+  test.each(["authenticated-read", "public-read-write", "publicRead", "__proto__"])("x-goog-acl %j is refused", (value) => {
+    expect(xGoogAclOf(value).ok).toBe(false);
+  });
 
-export function aclRoutes(app: Hono<GcsEnv>, layerOf: (c: Context<GcsEnv>) => ObjectLayer, apiOrigin: string): void {
-  const OBJECT_ACL = "/storage/v1/b/:bucket/o/:object/acl";
-  const ENTITY_ACL = `${OBJECT_ACL}/:entity`;
+  test("a resource acl of allUsers READER is public, an empty one restricted, an absent one the default", () => {
+    expect(resourceAclOf([{ entity: "allUsers", role: "READER" }])).toEqual(PUBLIC);
+    expect(resourceAclOf([])).toEqual(RESTRICTED);
+    expect(resourceAclOf(undefined)).toEqual(NONE);
+  });
 
-  async function change(c: Context<GcsEnv>, request: GrantRequest, rule: BodyRule | null): Promise<Response | ObjectGrant> {
-    const target = targetOf(c);
-    if (target instanceof Response) return target;
-    const result = await layerOf(c).changeGrant(target.bucket, target.key, async () => {
-      const refused = pathRefusal(c) ?? (rule && await bodyRefusal(c, target.bucket, rule));
-      return refused ? { ok: false, error: refused } : { ok: true, value: request };
-    });
-    return result.ok ? result.value : compatErrorResponse("json", result.error, `${target.bucket}/${target.key}`);
-  }
+  test.each([
+    [[{ entity: "allAuthenticatedUsers", role: "READER" }]],
+    [[{ entity: "allUsers", role: "OWNER" }]],
+    [[{ entity: "allUsers", role: "READER" }, { entity: "project-owners-1", role: "OWNER" }]],
+    [[{ entity: "user-a@example.com", role: "READER" }]],
+    [[null]],
+    ["allUsers"],
+    [{ entity: "allUsers", role: "READER" }],
+  ])("a resource acl %j is refused", (value) => {
+    expect(resourceAclOf(value).ok).toBe(false);
+  });
 
-  async function entry(c: Context<GcsEnv>, request: GrantRequest, rule: BodyRule): Promise<Response> {
-    const result = await change(c, request, rule);
-    return result instanceof Response ? result : c.json(aclEntry(result.info, apiOrigin));
-  }
-
-  async function read(c: Context<GcsEnv>, answer: (grant: ObjectGrant) => Response): Promise<Response> {
-    const target = targetOf(c);
-    if (target instanceof Response) return target;
-    const result = await layerOf(c).grant(target.bucket, target.key);
-    if (!result.ok) return compatErrorResponse("json", result.error, `${target.bucket}/${target.key}`);
-    const refused = pathRefusal(c);
-    return refused ? compatErrorResponse("json", refused) : answer(result.value);
-  }
-
-  app.get(OBJECT_ACL, (c) => read(c, (grant) => c.json(aclList(grant, apiOrigin))));
-
-  app.post(OBJECT_ACL, (c) => entry(c, "grant", BODY_RULES.insert));
-
-  app.get(ENTITY_ACL, (c) => read(c, (grant) =>
-    grant.public ? c.json(aclEntry(grant.info, apiOrigin)) : compatErrorResponse("json", { code: "no_such_grant" })));
-
-  app.put(ENTITY_ACL, (c) => entry(c, "grant", BODY_RULES.update));
-
-  app.patch(ENTITY_ACL, (c) => entry(c, "updateExisting", BODY_RULES.patch));
-
-  app.delete(ENTITY_ACL, async (c) => {
-    const result = await change(c, "revoke", null);
-    return result instanceof Response ? result : c.body(null, 204);
+  test("two forms that agree, or one absent, combine; two that disagree are refused", () => {
+    expect(combineAcl(PUBLIC, NONE)).toEqual(PUBLIC);
+    expect(combineAcl(NONE, RESTRICTED)).toEqual(RESTRICTED);
+    expect(combineAcl(PUBLIC, PUBLIC)).toEqual(PUBLIC);
+    expect(combineAcl(PUBLIC, RESTRICTED).ok).toBe(false);
+    expect(combineAcl(refuse("x"), PUBLIC)).toEqual(refuse("x"));
   });
 }

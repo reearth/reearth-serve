@@ -16,7 +16,7 @@ const key = "assets/aa/bb/photo.jpg" as ObjectKey;
 const folder = "assets/aa/bb/" as FolderKey;
 
 function bucket(over: Partial<CompatBucket> = {}): CompatBucket {
-  return { name: media, projectId: "p1", mount: { prefix: "assets/", depth: 2, strip: "skip-top" }, createdAt: 1000, ...over };
+  return { name: media, projectId: "p1", mount: { prefix: "assets/", depth: 2, strip: "skip-top" }, createdAt: 1000, defaultObjectAccess: "restricted", ...over };
 }
 
 function credential(over: Partial<CompatCredential> = {}): CompatCredential {
@@ -47,7 +47,7 @@ function upload(over: Partial<UploadSession> = {}): UploadSession {
     bucket: media,
     key,
     credentialId: "c1" as CredentialId,
-    meta: { contentType: "image/jpeg", contentEncoding: null, userMeta: { a: "b" }, ifGenerationMatch: 0 },
+    meta: { contentType: "image/jpeg", contentEncoding: null, userMeta: { a: "b" }, ifGenerationMatch: 0, access: null },
     expiresAt: 5000,
     revision: 0,
     phase: { state: "open", received: 0, total: null, hashState: initialHashState, parts: [] },
@@ -67,6 +67,17 @@ describe.each([
       expect(await s.findBucket(media)).toEqual(bucket());
       expect(await s.listBuckets("p1")).toEqual([bucket()]);
       expect(await s.listBuckets("p2")).toEqual([]);
+    });
+
+    test("changing a bucket's default answers the value it replaced, and another project's bucket is not found", async () => {
+      const s = make();
+      await s.insertBucket(bucket());
+      expect(await s.updateBucket("p1", media, { defaultObjectAccess: "public" }))
+        .toMatchObject({ previous: "restricted", bucket: { name: media, defaultObjectAccess: "public" } });
+      expect(await s.updateBucket("p1", media, { defaultObjectAccess: "public" }))
+        .toMatchObject({ previous: "public", bucket: { defaultObjectAccess: "public" } });
+      expect(await s.updateBucket("p2", media, { defaultObjectAccess: "restricted" })).toBeNull();
+      expect(await s.findBucket(media)).toMatchObject({ defaultObjectAccess: "public" });
     });
 
     test("deleting an empty bucket revokes its credentials and drops its uploads", async () => {
@@ -397,5 +408,33 @@ describe("SqlCompatStore read cost", () => {
     expect((await s.records(media, refs)).size).toBe(2);
     expect(affected.length).toBeGreaterThan(0);
     expect(affected.reduce((a, b) => a + b, 0)).toBe(0);
+  });
+});
+
+describe("SqlCompatStore upload sessions stored before writes carried an access mode", () => {
+  test("read as naming no ACL, and an unknown mode reads as restricted", async () => {
+    const sql = createSqliteClient();
+    const store = new SqlCompatStore(sql);
+    await store.createUpload(upload());
+    const { access: _, ...older } = upload().meta;
+    await sql.execute("UPDATE compat_uploads SET meta = ?1 WHERE id = ?2", [JSON.stringify(older), "up1"]);
+    expect((await store.findUpload("up1" as UploadId))?.meta.access).toBeNull();
+    await sql.execute("UPDATE compat_uploads SET meta = ?1 WHERE id = ?2", [JSON.stringify({ ...older, access: "everyone" }), "up1"]);
+    expect((await store.findUpload("up1" as UploadId))?.meta.access).toBe("restricted");
+  });
+});
+
+describe("SqlCompatStore bucket default access", () => {
+  test("a bucket written without one, as every bucket before it existed, reads restricted, and only the two modes are stored", async () => {
+    const sql = createSqliteClient();
+    const store = new SqlCompatStore(sql);
+    await sql.execute(
+      "INSERT INTO compat_buckets (name, project_id, mount_rule, created_at, last_generation) VALUES ('older', 'p1', NULL, 0, 1)", [],
+    );
+    expect(await store.findBucket("older" as BucketName)).toMatchObject({ defaultObjectAccess: "restricted" });
+    await expect(sql.execute("UPDATE compat_buckets SET default_object_access = 'everyone' WHERE name = 'older'", [])).rejects.toThrow();
+    await expect(sql.execute("UPDATE compat_buckets SET default_object_access = NULL WHERE name = 'older'", [])).rejects.toThrow();
+    await sql.execute("UPDATE compat_buckets SET default_object_access = 'public' WHERE name = 'older'", []);
+    expect(await store.listBuckets("p1")).toEqual([expect.objectContaining({ name: "older", defaultObjectAccess: "public" })]);
   });
 });

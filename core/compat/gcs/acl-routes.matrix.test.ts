@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { protect } from "../../../adapters/memory/fixture";
 import type { BucketName, ObjectKey } from "../model";
-import { accessToken, bearer, compatFixture, keyFor, onApi, type Fixture } from "../../../adapters/memory/compat-fixture";
+import { accessToken, bearer, compatFixture, keyFor, onApi, type Fixture } from "../../../adapters/memory/gcs-fixture";
 
 const KEY = "assets/ab/p.txt";
 const ACL = `/storage/v1/b/media/o/${encodeURIComponent(KEY)}/acl`;
