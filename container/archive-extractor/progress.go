@@ -108,9 +108,12 @@ func (p *runProgress) stored(ctx context.Context, e ArchiveEntry, hash string) e
 	if err := p.w.manifest.Add(ctx, fe, &p.chunkIndex); err != nil {
 		log.Printf("failed to add manifest entry: %v", err)
 	}
-	due := p.takeCheckpoint(ctx, p.storedCount%p.w.cfg.CheckpointEvery == 0)
+	cp, due := p.takeCheckpoint(ctx, p.storedCount%p.w.cfg.CheckpointEvery == 0)
 	p.mu.Unlock()
-	return p.publish(ctx, due)
+	if !due {
+		return nil
+	}
+	return p.publish(ctx, cp)
 }
 
 // failed records a failed or skipped entry. It never counts toward
@@ -120,42 +123,55 @@ func (p *runProgress) failed(ctx context.Context, e EntryError) error {
 	p.mu.Lock()
 	p.cp.Errors = append(p.cp.Errors, e)
 	p.settle(e.Index, outcome{})
-	due := p.takeCheckpoint(ctx, false)
+	cp, due := p.takeCheckpoint(ctx, false)
 	p.mu.Unlock()
-	return p.publish(ctx, due)
-}
-
-// takeCheckpoint returns a copy of the checkpoint when one is due, else nil.
-// The caller holds mu and releases it before the slow I/O in publish. Holding
-// the mutex across those calls previously froze every other upload goroutine
-// when the Worker API hung.
-func (p *runProgress) takeCheckpoint(ctx context.Context, countDue bool) *JobCheckpoint {
-	if !countDue && p.w.now().Sub(p.lastStatusAt) < statusUpdateInterval {
+	if !due {
 		return nil
 	}
-	p.lastStatusAt = p.w.now()
+	return p.publish(ctx, cp)
+}
+
+// takeCheckpoint returns a copy of the checkpoint when one is due. The copy is
+// nil when the manifest chunk it would point to could not be written.
+// The caller holds mu and releases it before the slow I/O in publish. Holding
+// the mutex across those calls previously froze every other upload goroutine
+// when the Worker API hung. The chunk write does happen under mu.
+func (p *runProgress) takeCheckpoint(ctx context.Context, countDue bool) (cp *JobCheckpoint, due bool) {
+	if !countDue && p.w.now().Sub(p.lastStatusAt) < statusUpdateInterval {
+		return nil, false
+	}
 	// Flush the in-memory manifest buffer (even partially full) before the
 	// checkpoint records ManifestChunksWritten. A checkpoint that claims more
 	// progress than the persisted manifest chunks loses every buffered entry
 	// on restart (observed: a resumed 595-file extraction finished with a
 	// 406-line manifest).
-	if err := p.w.manifest.FlushChunk(ctx, &p.chunkIndex); err != nil {
-		log.Printf("failed to flush manifest chunk at checkpoint: %v", err)
+	err := p.w.manifest.FlushChunk(ctx, &p.chunkIndex)
+	// Taken after the write: a write that stalls past the interval would
+	// otherwise leave the next entry with a checkpoint due at once.
+	p.lastStatusAt = p.w.now()
+	if err != nil {
+		log.Printf("no checkpoint saved: %v", err)
+		return nil, true
 	}
 	p.cp.ManifestChunksWritten = p.chunkIndex
 	snapshot := *p.cp
-	return &snapshot
+	return &snapshot, true
 }
 
+// publish saves cp, if there is one, and updates the job's status. It reports
+// counts only once they are saved: a run that resumes from an older checkpoint
+// would otherwise raise them again without new files.
 func (p *runProgress) publish(ctx context.Context, cp *JobCheckpoint) error {
-	if cp == nil {
-		return nil
+	var saved outcome
+	if cp != nil {
+		if err := p.w.checkpoint.Save(ctx, cp); err != nil {
+			log.Printf("no checkpoint saved: %v", err)
+		} else {
+			saved = outcome{files: cp.ProcessedCount, bytes: cp.ProcessedBytes}
+			log.Printf("checkpoint: %d/%d files processed, %d errors", cp.ProcessedCount, cp.TotalEntries, len(cp.Errors))
+		}
 	}
-	if err := p.w.checkpoint.Save(ctx, cp); err != nil {
-		log.Printf("failed to save checkpoint: %v", err)
-	}
-	log.Printf("checkpoint: %d/%d files processed, %d errors", cp.ProcessedCount, cp.TotalEntries, len(cp.Errors))
-	_ = p.w.updateJobStatus(ctx, "running", cp.ProcessedCount, cp.ProcessedBytes)
+	_ = p.w.updateJobStatus(ctx, "running", saved.files, saved.bytes)
 	if !p.w.checkAssetExists(ctx) {
 		log.Printf("asset %s no longer exists (TTL expired), aborting extraction", p.w.cfg.AssetID)
 		return errAssetExpired
