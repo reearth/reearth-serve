@@ -229,7 +229,9 @@ grant the entry does not have.
 
 Nothing else is stored or silently dropped. Another entity, another role
 for `allUsers`, a `generation` or a precondition answers `501`, since
-Serve keeps no ACL per entity or per generation. A password asset is
+Serve keeps no ACL per entity or per generation. A V4 signed URL on an
+ACL route answers `501` too: Cloud Storage signs URLs for the XML API
+only. A password asset is
 never changed by an ACL: a grant answers `409`, because making it public
 would drop a password someone set on purpose, and a revoke answers
 success and keeps the password, because `allUsers` already cannot read
@@ -240,8 +242,8 @@ compare-and-set on the mode the decision read, so an access change that
 lands in between, a REST password above all, is never overwritten: the
 ACL call answers a retryable `503` instead. Delivery reads the mode
 on every request (ADR-014 §5), so `/files` and the public delivery host
-(§6) follow the change at once, apart from copies of a version URL that
-caches already hold.
+(§6) follow the change at once, apart from copies of a version URL or a
+thumbnail that caches already hold.
 
 **Hashes are either right or absent.** The Go GCS reader checks CRC32C
 against `x-goog-hash` after a full read, and some S3 tools compare a
