@@ -1148,7 +1148,9 @@ the handler; bounded in size and rule count. Rules cannot set
   the whole `access-control-*` family (B7 owns CORS). `Refresh` is there
   because it is a redirect, `Clear-Site-Data` because it reaches beyond the
   site's own host, and the connection headers because the server frames the
-  response. `X-Robots-Tag` is
+  response. Every other header that steers a cache or a proxy (`Expires`,
+  `Pragma`, any `*-Cache-Control`, `Surrogate-Control`, `X-Accel-*`) is
+  denied for the reason `Cache-Control` is. `X-Robots-Tag` is
   deliberately *allowed*: a production site may set its own robots policy,
   and a preview host still wins because `noindex` goes on afterwards.
   `Content-Type` is denied too — the extractor assigned it from the entry's
@@ -1157,8 +1159,10 @@ the handler; bounded in size and rule count. Rules cannot set
   because they decide whether the apex renders a file (A4). A rule's
   `Content-Security-Policy` is allowed on a site host and dropped on the
   apex, where it would replace the sandbox. `Strict-Transport-Security`,
-  `Alt-Svc`, `NEL`, `Report-To` and `Service-Worker-Allowed` are dropped on
-  the apex too, because every asset shares that origin. The denylist is checked again
+  `Alt-Svc`, `NEL`, `Report-To`, `Reporting-Endpoints`,
+  `Service-Worker-Allowed`, `Accept-CH`, `Origin-Agent-Cluster` and the other
+  headers a browser remembers for an origin are dropped on the apex too, and
+  so is `Link`, because every asset shares that origin. The denylist is checked again
   when rules are applied, so rules stored before a header joined it are
   ignored too.
 - **Redirect targets are internal only.** Netlify allows an external

@@ -278,3 +278,18 @@ describe("an index that does not match falls back to the central directory", () 
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("CRC-32"));
   });
 });
+
+test("an index with a page too large to hold is not used", async () => {
+  const names = Array.from({ length: 100 }, (_, i) => ({ name: `${"n".repeat(30_000)}${i}`, data: new Uint8Array(1) }));
+  const h = await harness(writeZip(names));
+  const built = await buildView(h.storage, h.source, () => {});
+  expect(built.ok && built.view.from).toBe("directory");
+});
+
+test("requests that want the same page at once share one read of it", async () => {
+  const h = await harness(writeZip(Array.from({ length: 600 }, (_, i) => `f${String(i).padStart(4, "0")}.txt`).map((name) => ({ name, data: new Uint8Array(1) }))));
+  const reader = await h.open();
+  const before = h.indexReads();
+  await Promise.all(Array.from({ length: 8 }, () => reader.stat(toArchivePath("f0000.txt")!)));
+  expect(h.indexReads() - before).toBe(1);
+});

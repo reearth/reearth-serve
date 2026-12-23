@@ -88,9 +88,14 @@ export async function locateMain(storage: FileStorage, layout: Layout): Promise<
     mediaType: readStoredType(layout.contentType),
     contentEncoding: layout.contentEncoding,
     displayName: layout.filename,
-    originalSize: layout.originalSize || "unknown",
+    originalSize: declaredSize(layout.originalSize),
     rangeRead: (range) => storage.get(key, range),
   };
+}
+
+/** The uploader declares this size, so it may be anything. */
+function declaredSize(size: number | undefined): OriginalSize {
+  return size !== undefined && Number.isSafeInteger(size) && size > 0 ? size : "unknown";
 }
 
 async function locateExtracted(storage: FileStorage, layout: Layout, entryPath: string): Promise<Located | null> {

@@ -62,6 +62,10 @@ export const REDIRECT_STATUSES = [200, 301, 302, 307, 308] as const;
  * `clear-site-data` reaches cookies beyond the site's own host. The
  * connection headers belong to the server that frames the response.
  *
+ * Any other name that tells a cache or a proxy how to treat the response is
+ * here for the reason `cache-control` is: a protected file must stay out of
+ * shared caches whatever the upload says.
+ *
  * `content-disposition` and `x-content-type-options` decide whether the apex
  * renders a file at all (ADR-013 A4 and C3). `content-security-policy`
  * is not here because a site host may set its own; the apex drops it when the
@@ -92,6 +96,17 @@ const DENIED_HEADERS = new Set([
   "keep-alive",
   "upgrade",
   "trailer",
+  "te",
+  "proxy-connection",
+  "proxy-authenticate",
+  "location",
+  "set-cookie2",
+  "expires",
+  "pragma",
+  "age",
+  "surrogate-control",
+  "edge-control",
+  "x-sendfile",
 ]);
 
 /** Headers that speak for a whole origin, so they apply only where the site has one to itself. */
@@ -102,17 +117,30 @@ const OWN_ORIGIN_HEADERS = new Set([
   "nel",
   "report-to",
   "service-worker-allowed",
+  "content-security-policy-report-only",
+  "reporting-endpoints",
+  "public-key-pins",
+  "public-key-pins-report-only",
+  "accept-ch",
+  "critical-ch",
+  "origin-agent-cluster",
+  "set-login",
+  "use-as-dictionary",
+  "link",
 ]);
 
 export function needsOwnOrigin(name: string): boolean {
   return OWN_ORIGIN_HEADERS.has(name);
 }
 
-/** Prefix form of the denylist: the whole CORS family belongs to B7. */
-const DENIED_HEADER_PREFIXES = ["access-control-"];
+/** Families on the denylist: CORS belongs to B7, and `x-accel-*` steers a reverse proxy. */
+const DENIED_HEADER_PREFIXES = ["access-control-", "x-accel-"];
+
+/** `CDN-Cache-Control` and each vendor's own form of it. */
+const DENIED_HEADER_SUFFIX = "-cache-control";
 
 export function isDeniedHeader(name: string): boolean {
-  return DENIED_HEADERS.has(name) || DENIED_HEADER_PREFIXES.some((p) => name.startsWith(p));
+  return DENIED_HEADERS.has(name) || DENIED_HEADER_PREFIXES.some((p) => name.startsWith(p)) || name.endsWith(DENIED_HEADER_SUFFIX);
 }
 
 // RFC 9110 token, lowercased.

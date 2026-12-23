@@ -48,6 +48,14 @@ describe("buildContainerIndex", () => {
     expect(again.etag).toBe(first.etag);
   });
 
+  test("skips an archive whose names would make one page of the index too large to hold", async () => {
+    const longNames = Array.from({ length: 100 }, (_, i) => ({ name: `${"n".repeat(30_000)}${i}`, data: new Uint8Array(1) }));
+    const { storage, source, target } = await stored(writeZip(longNames), "long.zip");
+    expect(await buildContainerIndex(storage, source, target)).toMatchObject({ ok: true, skipped: "too-large" });
+    expect(await storage.head(target)).toBeNull();
+    expect((await listAll(storage, source)).paths).toHaveLength(100);
+  });
+
   test("skips an archive whose central directory came with the tail read", async () => {
     const { storage, source, target } = await stored(writeZip([{ name: "site/a.txt", data: new Uint8Array(1) }]), "site.zip");
     const outcome = await buildContainerIndex(storage, source, target);
