@@ -64,6 +64,9 @@ type ExtractionWorker struct {
 	checkpoint *CheckpointManager
 	manifest   *ManifestWriter
 	httpClient *http.Client
+
+	now   func() time.Time
+	sleep func(ctx context.Context, d time.Duration) error
 }
 
 // NewExtractionWorker creates a new ExtractionWorker.
@@ -81,7 +84,14 @@ func NewExtractionWorker(storage ObjectStorage, cfg ExtractionConfig) *Extractio
 		checkpoint: NewCheckpointManager(storage, cfg.keyRoot()),
 		manifest:   NewManifestWriter(storage, cfg.keyRoot()),
 		httpClient: &http.Client{Timeout: workerAPITimeout},
+		now:        time.Now,
+		sleep:      sleepContext,
 	}
+}
+
+func sleepContext(_ context.Context, d time.Duration) error {
+	time.Sleep(d)
+	return nil
 }
 
 // Run executes the extraction with resume support.
@@ -213,7 +223,7 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 	chunkIndex := cp.ManifestChunksWritten
 	resumeAfter := cp.LastProcessedIndex
 	rootPrefix := cp.RootPrefix
-	lastStatusAt := time.Now()
+	lastStatusAt := w.now()
 
 	// Resume low-water mark. Goroutines complete out of index order, so the
 	// highest finished index is NOT safe to persist as LastProcessedIndex: a
@@ -315,9 +325,9 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 			// the mutex across those calls previously froze every other
 			// upload goroutine when the Worker API hung.
 			doCheckpoint := cp.ProcessedCount%w.cfg.CheckpointEvery == 0 ||
-				time.Since(lastStatusAt) >= statusUpdateInterval
+				w.now().Sub(lastStatusAt) >= statusUpdateInterval
 			if doCheckpoint {
-				lastStatusAt = time.Now()
+				lastStatusAt = w.now()
 				// Flush the in-memory manifest buffer (even partially full)
 				// before the checkpoint records ManifestChunksWritten — a
 				// checkpoint that claims more progress than the persisted
@@ -386,7 +396,7 @@ func (w *ExtractionWorker) phaseBSequential(ctx context.Context, cp *JobCheckpoi
 	chunkIndex := cp.ManifestChunksWritten
 	resumeAfter := cp.LastProcessedIndex
 	rootPrefix := cp.RootPrefix
-	lastStatusAt := time.Now()
+	lastStatusAt := w.now()
 
 	err := ext.ExtractAllSequential(ctx, func(rawEntry ArchiveEntry, r io.Reader) error {
 		e := rawEntry
@@ -441,8 +451,8 @@ func (w *ExtractionWorker) phaseBSequential(ctx context.Context, cp *JobCheckpoi
 		}
 
 		if cp.ProcessedCount%w.cfg.CheckpointEvery == 0 ||
-			time.Since(lastStatusAt) >= statusUpdateInterval {
-			lastStatusAt = time.Now()
+			w.now().Sub(lastStatusAt) >= statusUpdateInterval {
+			lastStatusAt = w.now()
 			// Persist buffered manifest entries before the checkpoint claims
 			// them as written (see the parallel path for the failure mode).
 			if err := w.manifest.FlushChunk(ctx, &chunkIndex); err != nil {
@@ -568,7 +578,9 @@ func (w *ExtractionWorker) extractAndUpload(ctx context.Context, extractor Archi
 		lastErr = err
 		if attempt < extractEntryAttempts {
 			log.Printf("retrying %q (attempt %d/%d) after error: %v", entry.NormalizedPath, attempt+1, extractEntryAttempts, err)
-			time.Sleep(time.Duration(attempt) * 2 * time.Second)
+			if err := w.sleep(ctx, time.Duration(attempt)*2*time.Second); err != nil {
+				return "", err
+			}
 		}
 	}
 	return "", lastErr
