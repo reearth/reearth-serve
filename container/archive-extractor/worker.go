@@ -209,13 +209,20 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 		return err
 	}
 
+	archiveSize, err := w.storage.HeadObject(ctx, w.cfg.ArchiveKey)
+	if err != nil {
+		return fmt.Errorf("failed to get archive size: %w", err)
+	}
+
 	// Formats without random access (tar, tar.gz) take a sequential path so
 	// we open and decompress the archive once instead of N times. Both
 	// paths stream the entry list from R2 so we never hold the full
 	// []ArchiveEntry in memory.
 	if seq, ok := extractor.(SequentialExtractor); ok {
-		return w.phaseBSequential(ctx, cp, seq)
+		return w.phaseBSequential(ctx, cp, seq, archiveSize)
 	}
+
+	overage := newOverageAllowance(w.cfg.Limits, archiveSize)
 
 	sem := make(chan struct{}, w.cfg.MaxConcurrency)
 	var mu sync.Mutex
@@ -284,7 +291,7 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 			defer wg.Done()
 			defer func() { <-sem }()
 
-			fileHash, err := w.extractAndUpload(ctx, extractor, e)
+			fileHash, err := w.extractAndUpload(ctx, extractor, e, overage)
 			if err != nil {
 				log.Printf("error extracting %q: %v", e.NormalizedPath, err)
 				mu.Lock()
@@ -393,21 +400,17 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 // The archive is opened once; uploads happen synchronously per entry.
 // This is slower than the parallel path but avoids the O(N²) re-scan that
 // the random-access ExtractEntry path would force on tar formats.
-func (w *ExtractionWorker) phaseBSequential(ctx context.Context, cp *JobCheckpoint, ext SequentialExtractor) error {
+func (w *ExtractionWorker) phaseBSequential(ctx context.Context, cp *JobCheckpoint, ext SequentialExtractor, archiveSize int64) error {
 	chunkIndex := cp.ManifestChunksWritten
 	resumeAfter := cp.LastProcessedIndex
 	rootPrefix := cp.RootPrefix
 	lastStatusAt := time.Now()
 
-	archiveSize, err := w.storage.HeadObject(ctx, w.cfg.ArchiveKey)
-	if err != nil {
-		return fmt.Errorf("failed to get archive size: %w", err)
-	}
 	// This pass reads the archive's own headers, not the entry list, and the
 	// archive may have been replaced since it was listed.
 	budget := newExtractionBudget(w.cfg.Limits, archiveSize)
 
-	err = ext.ExtractAllSequential(ctx, func(rawEntry ArchiveEntry, r io.Reader) error {
+	err := ext.ExtractAllSequential(ctx, func(rawEntry ArchiveEntry, r io.Reader) error {
 		e := rawEntry
 
 		if err := budget.admit(e); err != nil {
@@ -558,7 +561,7 @@ const statusUpdateInterval = 2 * time.Minute
 // as a permanent error and silently missing from the extracted asset.
 const extractEntryAttempts = 3
 
-func (w *ExtractionWorker) extractAndUpload(ctx context.Context, extractor ArchiveExtractor, entry ArchiveEntry) (string, error) {
+func (w *ExtractionWorker) extractAndUpload(ctx context.Context, extractor ArchiveExtractor, entry ArchiveEntry, overage *overageAllowance) (string, error) {
 	rde, transmuxable := extractor.(RawDeflateExtractor)
 	transmuxable = transmuxable && ShouldCompress(entry.NormalizedPath, entry.Size)
 
@@ -569,7 +572,7 @@ func (w *ExtractionWorker) extractAndUpload(ctx context.Context, extractor Archi
 		}
 		hash, err := func() (string, error) {
 			if transmuxable {
-				hash, handled, err := w.transmuxUpload(ctx, rde, entry)
+				hash, handled, err := w.transmuxUpload(ctx, rde, entry, overage)
 				if handled {
 					return hash, err
 				}
@@ -612,9 +615,13 @@ const singlePutMaxBytes = 4 << 30
 // compute the manifest MD5 and to verify the central-directory CRC-32, which
 // covers the integrity check that skipping archive/zip's reader gave up.
 //
+// Writers without zip64 store the size of an entry over 4 GiB modulo 2^32, so
+// the decoded length has to match the declared one only to that extent. The
+// gzip trailer holds the length modulo 2^32 as well.
+//
 // handled=false means the entry isn't raw-deflate-accessible and the caller
 // must extract it the normal way.
-func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExtractor, entry ArchiveEntry) (hash string, handled bool, err error) {
+func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExtractor, entry ArchiveEntry, overage *overageAllowance) (hash string, handled bool, err error) {
 	rc, wantCRC, ok, err := rde.OpenRawDeflate(ctx, entry)
 	if !ok || err != nil {
 		return "", ok, err
@@ -635,13 +642,16 @@ func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExt
 		h := md5.New()
 		c := crc32.NewIEEE()
 		fr := flate.NewReader(pr)
-		n, err := io.Copy(io.MultiWriter(h, c), newEntryReader(fr, entry))
+		n, err := io.Copy(io.MultiWriter(h, c), &overageReader{r: fr, declared: entry.Size, allowance: overage})
 		if cerr := fr.Close(); err == nil {
 			err = cerr
 		}
+		lengthDiffers := uint32(n) != uint32(entry.Size)
 		switch {
 		case err != nil:
-		case n < entry.Size:
+		case lengthDiffers && n > entry.Size:
+			err = errLargerThanDeclared(entry)
+		case lengthDiffers:
 			err = fmt.Errorf("entry decodes to %d bytes, central directory declares %d", n, entry.Size)
 		case c.Sum32() != wantCRC:
 			err = fmt.Errorf("crc32 mismatch: central directory %08x, decoded %08x", wantCRC, c.Sum32())

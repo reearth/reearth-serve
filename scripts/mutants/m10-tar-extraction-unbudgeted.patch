@@ -4,8 +4,8 @@ kills: ^TestTarReplacedAfterListingStaysWithinTheCaps$/^entries$
 diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
 --- a/container/archive-extractor/worker.go
 +++ b/container/archive-extractor/worker.go
-@@ -410,9 +410,7 @@
- 	err = ext.ExtractAllSequential(ctx, func(rawEntry ArchiveEntry, r io.Reader) error {
+@@ -413,9 +413,7 @@
+ 	err := ext.ExtractAllSequential(ctx, func(rawEntry ArchiveEntry, r io.Reader) error {
  		e := rawEntry
  
 -		if err := budget.admit(e); err != nil {

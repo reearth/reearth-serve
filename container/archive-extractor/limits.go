@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"sync/atomic"
 )
 
 // ExtractionLimits caps what one archive may expand to.
@@ -139,8 +140,47 @@ func newCappedReader(r io.Reader, limit int64, overflow error) *cappedReader {
 	return &cappedReader{r: r, left: max(limit, 0), overflow: overflow}
 }
 
+// overageAllowance is what the entries of one run may together decode to
+// beyond their declared sizes. The budget has counted only the declared ones.
+type overageAllowance struct {
+	left      atomic.Int64
+	exhausted error
+}
+
+func newOverageAllowance(limits ExtractionLimits, archiveSize int64) *overageAllowance {
+	maxBytes, envVar := limits.byteCap(archiveSize)
+	a := &overageAllowance{exhausted: fmt.Errorf("%w: entries decode to more than %d bytes beyond their declared sizes (%s)",
+		errArchiveLimit, maxBytes, envVar)}
+	a.left.Store(maxBytes)
+	return a
+}
+
+// overageReader takes every byte past an entry's declared size from the run's
+// allowance.
+type overageReader struct {
+	r         io.Reader
+	declared  int64
+	allowance *overageAllowance
+}
+
+func (o *overageReader) Read(p []byte) (int, error) {
+	n, err := o.r.Read(p)
+	o.declared -= int64(n)
+	if o.declared < 0 {
+		if o.allowance.left.Add(o.declared) < 0 {
+			return n, o.allowance.exhausted
+		}
+		o.declared = 0
+	}
+	return n, err
+}
+
+func errLargerThanDeclared(e ArchiveEntry) error {
+	return fmt.Errorf("entry is larger than its declared %d bytes", e.Size)
+}
+
 func newEntryReader(r io.Reader, e ArchiveEntry) *cappedReader {
-	return newCappedReader(r, e.Size, fmt.Errorf("entry is larger than its declared %d bytes", e.Size))
+	return newCappedReader(r, e.Size, errLargerThanDeclared(e))
 }
 
 func (c *cappedReader) Read(p []byte) (int, error) {
