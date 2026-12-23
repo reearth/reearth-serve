@@ -1,3 +1,4 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer, type AddressInfo } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { inspect } from "node:util";
@@ -5,6 +6,7 @@ import { describe, expect, test, vi } from "vitest";
 import { bytes, readText, streamOf } from "../contract/bytes";
 import { S3Client } from "./client";
 import { ACCESS_KEY_ID, errorXml, fakeStore, SECRET } from "./fake-store";
+import { S3Error } from "./error";
 import { S3FileStorage } from "./storage";
 
 const UNSTORABLE = ["", ".", "..", "a/../b", "../other/a", "a/./b", "a/..", "a\0b", "a\ud800b", "k".repeat(1025)];
@@ -22,6 +24,13 @@ function endless(): { body: ReadableStream<Uint8Array>; cancelled: () => boolean
     },
   });
   return { body, cancelled: () => cancelled };
+}
+
+/** Refuse without closing: a connection closed on unread data can lose the answer. */
+function refuse(req: IncomingMessage, res: ServerResponse): void {
+  req.resume();
+  const answer = errorXml("AccessDenied");
+  res.writeHead(403, { "Content-Length": answer.length }).write(answer);
 }
 
 describe("keys no object can have", () => {
@@ -301,7 +310,7 @@ describe("writing", () => {
   });
 
   test("5 GiB, the most S3 takes in one request, is the default limit for one", async () => {
-    const store = await fakeStore((_, res) => void res.writeHead(403).end());
+    const store = await fakeStore(refuse);
     const storage = new S3FileStorage(store.client);
     for (const size of [5 * 1024 ** 3, 5 * 1024 ** 3 + 1]) {
       await expect(storage.put("a", endless().body, "text/plain", size)).rejects.toMatchObject({ status: 403 });
@@ -324,12 +333,22 @@ describe("writing", () => {
   });
 
   test("a refusal in the middle of an upload is reported, and the caller's stream is cancelled", async () => {
-    const store = await fakeStore((_, res) => void res.writeHead(403).end(errorXml("AccessDenied")));
+    const store = await fakeStore(refuse);
     const { body, cancelled } = endless();
     const put = new S3FileStorage(store.client).put("a", body, "text/plain", 1024 ** 3);
     await expect(put).rejects.toMatchObject({ status: 403, code: "AccessDenied" });
     expect(cancelled()).toBe(true);
     await vi.waitFor(async () => expect(await store.openConnections()).toBe(0));
+  });
+
+  test("a refusal that also closes the connection fails the upload, whether or not its status arrives", async () => {
+    const store = await fakeStore((req, res) => void res.writeHead(403).end(() => req.socket.destroy()));
+    const { body, cancelled } = endless();
+    const put = new S3FileStorage(store.client).put("a", body, "text/plain", 1024 ** 3);
+    const error = await put.then(() => null, (e: unknown) => e);
+    expect(error).toBeInstanceOf(S3Error);
+    expect([403, null]).toContain((error as S3Error).status);
+    expect(cancelled()).toBe(true);
   });
 
   test("a success before the body was read does not count as stored", async () => {
