@@ -27,6 +27,9 @@ interface Running<T> {
   takenOver: boolean;
 }
 
+/** Requests that end mid-work look like stalled storage, so the wait they cause must stay short. */
+const MAX_PATIENCE = 4;
+
 export function createSingleFlight<K, T>(silenceMs: number): SingleFlight<K, T> {
   const running = new Map<K, Running<T>>();
 
@@ -35,8 +38,7 @@ export function createSingleFlight<K, T>(silenceMs: number): SingleFlight<K, T> 
     const run: Running<T> = {
       landed: Promise.resolve() as Promise<never>,
       heardAt: Date.now(),
-      // Storage that stalls every attempt gets fewer and fewer of them.
-      patienceMs: silent ? silent.patienceMs * 2 : silenceMs,
+      patienceMs: silent ? Math.min(silent.patienceMs * 2, silenceMs * MAX_PATIENCE) : silenceMs,
       takenOver: false,
     };
     const alive = () => {
@@ -61,14 +63,15 @@ export function createSingleFlight<K, T>(silenceMs: number): SingleFlight<K, T> 
   return {
     forget: (key) => void running.delete(key),
     async run(key, flight) {
+      let own: Running<T> | undefined;
       for (;;) {
         const hit = flight.known();
         if (hit !== null) return hit;
         const current = running.get(key);
         const silent = current && Date.now() - current.heardAt >= current.patienceMs;
-        const run = current && !silent ? current : start(key, flight, current);
+        const run = own && !own.takenOver ? own : current && !silent ? current : (own = start(key, flight, current));
         try {
-          const landed = run === current ? await settledWithin(run.landed, silenceMs / 4) : { value: await run.landed };
+          const landed = await settledWithin(run.landed, silenceMs / 4);
           if (landed) return landed.value;
         } catch (e) {
           if (!run.takenOver) throw e;

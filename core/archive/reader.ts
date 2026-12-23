@@ -7,7 +7,7 @@ import { createLocatorBuilder } from "./locator";
 import { createSurvey, createTableBuilder, listedPath, tableBytes, type EntryTable, type NameRules, type Survey, type TableEntry } from "./table";
 import { gzipMember, GZIP_HEADER_BYTES, GZIP_TRAILER_BYTES } from "./transmux";
 import { IndexUnusable, memoryView, openIndexedView, scanView, type TableView } from "./views";
-import { locateDirectory, readAll, readRecords, type Directory, type DirectoryRefusal, type RecordsRead } from "./zip/directory";
+import { locateDirectory, openRange, readAll, readRecords, type Directory, type DirectoryRefusal, type RecordsRead } from "./zip/directory";
 import { readEntryBytes, type ArchiveObject } from "./zip/entry";
 
 const MIB = 1024 * 1024;
@@ -239,8 +239,7 @@ function refusal(read: Extract<RecordsRead, { ok: false }>): Refusal {
 
 export async function holdDirectory(storage: FileStorage, key: string, directory: Directory, alive: () => void = () => {}): Promise<Directory | null> {
   if (directory.bytesFromTail || directory.size > HELD_DIRECTORY_LIMIT) return directory;
-  const file = await storage.get(key, { offset: directory.offset, length: directory.size });
-  alive();
+  const file = await openRange(storage, key, directory.offset, directory.size, alive);
   return file && { ...directory, bytesFromTail: await readAll(file.body, directory.size, alive) };
 }
 
