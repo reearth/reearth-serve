@@ -20,7 +20,10 @@ interface Env {
   JWKS_CACHE_TTL_SECONDS?: string;
   // Authorization
   CERBOS_ENDPOINT?: string;
+  EXTERNAL_DIRECTORY_URL?: string;
+  // Old name of EXTERNAL_DIRECTORY_URL
   ACCOUNTS_URL?: string;
+  REQUIRE_EXTERNAL_DIRECTORY?: string;
   // Shared secret for /api/internal/* (container ↔ worker callbacks).
   // Required in production; without it the internal API rejects every request.
   INTERNAL_API_SECRET?: string;

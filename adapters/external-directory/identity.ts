@@ -19,10 +19,15 @@ export function identityMemory(): IdentityMemory {
 
 const isolateMemory = identityMemory();
 
-type IdentityDeps = { client: Pick<DirectoryClient, "me">; kv: KeyValue; memory?: IdentityMemory };
+/** A `sub` is unique only within its issuer, and a user id only within its directory. */
+export type IdentityRealm = { issuer: string; origin: string };
 
-function kvKey(sub: string): string {
-  return `accounts:user-id:${sub}`;
+type IdentityDeps = { client: Pick<DirectoryClient, "me">; kv: KeyValue; realm: IdentityRealm; memory?: IdentityMemory };
+
+async function cacheKey(sub: string, { issuer, origin }: IdentityRealm): Promise<string> {
+  const input = new TextEncoder().encode(JSON.stringify([issuer, origin, sub]));
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", input));
+  return `directory:user-id:${Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
 }
 
 function parseCached(raw: string | null): CachedId | null {
@@ -42,47 +47,48 @@ function parseCached(raw: string | null): CachedId | null {
   return null;
 }
 
-function remember(ids: IdentityMemory["ids"], sub: string, cached: CachedId): void {
-  ids.delete(sub);
-  ids.set(sub, cached);
+function remember(ids: IdentityMemory["ids"], key: string, cached: CachedId): void {
+  ids.delete(key);
+  ids.set(key, cached);
   if (ids.size > MEMORY_MAX_ENTRIES) {
     const oldest = ids.keys().next().value;
     if (oldest !== undefined) ids.delete(oldest);
   }
 }
 
-async function lookUp(caller: VerifiedCaller, deps: IdentityDeps, memory: IdentityMemory): Promise<string> {
+async function lookUp(caller: VerifiedCaller, key: string, deps: IdentityDeps, memory: IdentityMemory): Promise<string> {
   const now = Date.now();
-  const inKv = parseCached(await deps.kv.get(kvKey(caller.sub)).catch(() => null));
+  const inKv = parseCached(await deps.kv.get(key).catch(() => null));
   if (inKv && inKv.expiresAt > now) {
-    remember(memory.ids, caller.sub, inKv);
+    remember(memory.ids, key, inKv);
     return inKv.id;
   }
 
   const id = await deps.client.me(caller.credential);
   const cached = { id, expiresAt: now + KV_TTL_SECONDS * 1000 };
-  remember(memory.ids, caller.sub, cached);
+  remember(memory.ids, key, cached);
   await deps.kv
-    .put(kvKey(caller.sub), JSON.stringify(cached), { ttlSeconds: KV_TTL_SECONDS })
+    .put(key, JSON.stringify(cached), { ttlSeconds: KV_TTL_SECONDS })
     .catch((e: unknown) => console.warn("Failed to cache the directory user id:", e));
   return id;
 }
 
 export async function resolveDirectoryUserId(caller: VerifiedCaller, deps: IdentityDeps): Promise<string> {
   const memory = deps.memory ?? isolateMemory;
-  const inMemory = memory.ids.get(caller.sub);
+  const key = await cacheKey(caller.sub, deps.realm);
+  const inMemory = memory.ids.get(key);
   if (inMemory && inMemory.expiresAt > Date.now()) return inMemory.id;
 
-  const shared = memory.inflight.get(caller.sub);
-  if (shared) return join(shared, () => evict(memory, caller.sub, shared));
+  const shared = memory.inflight.get(key);
+  if (shared) return join(shared, () => evict(memory, key, shared));
 
-  const pending: Promise<string> = lookUp(caller, deps, memory).finally(() => evict(memory, caller.sub, pending));
-  memory.inflight.set(caller.sub, pending);
+  const pending: Promise<string> = lookUp(caller, key, deps, memory).finally(() => evict(memory, key, pending));
+  memory.inflight.set(key, pending);
   return pending;
 }
 
-function evict(memory: IdentityMemory, sub: string, pending: Promise<string>): void {
-  if (memory.inflight.get(sub) === pending) memory.inflight.delete(sub);
+function evict(memory: IdentityMemory, key: string, pending: Promise<string>): void {
+  if (memory.inflight.get(key) === pending) memory.inflight.delete(key);
 }
 
 /** The lookup belongs to another request, which a Worker may cancel before it settles. */
@@ -102,8 +108,9 @@ async function join(shared: Promise<string>, onExpiry: () => void): Promise<stri
 }
 
 export async function forgetDirectoryUserId(sub: string, deps: Omit<IdentityDeps, "client">): Promise<void> {
-  (deps.memory ?? isolateMemory).ids.delete(sub);
-  await deps.kv.delete(kvKey(sub)).catch((e: unknown) => console.warn("Failed to evict the directory user id:", e));
+  const key = await cacheKey(sub, deps.realm);
+  (deps.memory ?? isolateMemory).ids.delete(key);
+  await deps.kv.delete(key).catch((e: unknown) => console.warn("Failed to evict the directory user id:", e));
 }
 
 if (import.meta.vitest) {
@@ -113,15 +120,22 @@ if (import.meta.vitest) {
   const { UnknownAccountError } = await import("../../core/tenancy/port");
 
   const caller: VerifiedCaller = { kind: "user", sub: "idp|alice", credential: new BearerCredential("t") };
+  const realm = { issuer: "https://idp.example.test/", origin: "https://directory.example.test" };
+  const KEY = await cacheKey(caller.sub, realm);
   const ONE_HOUR_MS = 3_600_000;
   const NOW = 1_000_000;
 
   function setup(me: () => Promise<string> = async () => "acc-1") {
-    return { client: { me: vi.fn(me) }, kv: new MemoryKeyValue(), memory: identityMemory() };
+    return { client: { me: vi.fn(me) }, kv: new MemoryKeyValue(), realm, memory: identityMemory() };
+  }
+
+  /** Hashing the cache key settles outside the fake clock. */
+  async function until(ready: () => boolean): Promise<void> {
+    while (!ready()) await new Promise((resolve) => setImmediate(resolve));
   }
 
   describe("resolveDirectoryUserId", () => {
-    beforeEach(() => vi.useFakeTimers({ now: NOW }));
+    beforeEach(() => vi.useFakeTimers({ now: NOW, toFake: ["setTimeout", "clearTimeout", "Date"] }));
     afterEach(() => {
       vi.useRealTimers();
       vi.restoreAllMocks();
@@ -140,7 +154,7 @@ if (import.meta.vitest) {
       const freshIsolate = { ...deps, memory: identityMemory() };
       expect(await resolveDirectoryUserId(caller, freshIsolate)).toBe("acc-1");
       expect(deps.client.me).toHaveBeenCalledOnce();
-      expect(freshIsolate.memory.ids.get(caller.sub)?.id).toBe("acc-1");
+      expect(freshIsolate.memory.ids.get(KEY)?.id).toBe("acc-1");
     });
 
     test("a fetch is cached for exactly one hour in KV and in memory", async () => {
@@ -148,7 +162,7 @@ if (import.meta.vitest) {
       const put = vi.spyOn(deps.kv, "put");
       await resolveDirectoryUserId(caller, deps);
       expect(put).toHaveBeenCalledExactlyOnceWith(
-        "accounts:user-id:idp|alice",
+        KEY,
         JSON.stringify({ id: "acc-1", expiresAt: NOW + ONE_HOUR_MS }),
         { ttlSeconds: 3600 },
       );
@@ -163,11 +177,11 @@ if (import.meta.vitest) {
 
     test("a KV hit keeps the KV expiry in memory instead of extending it", async () => {
       const deps = setup();
-      await deps.kv.put(kvKey(caller.sub), JSON.stringify({ id: "acc-1", expiresAt: NOW + 60_000 }));
+      await deps.kv.put(KEY, JSON.stringify({ id: "acc-1", expiresAt: NOW + 60_000 }));
       expect(await resolveDirectoryUserId(caller, deps)).toBe("acc-1");
       expect(deps.client.me).not.toHaveBeenCalled();
-      expect(deps.memory.ids.get(caller.sub)?.expiresAt).toBe(NOW + 60_000);
-      await deps.kv.delete(kvKey(caller.sub));
+      expect(deps.memory.ids.get(KEY)?.expiresAt).toBe(NOW + 60_000);
+      await deps.kv.delete(KEY);
       vi.advanceTimersByTime(60_000);
       await resolveDirectoryUserId(caller, deps);
       expect(deps.client.me).toHaveBeenCalledOnce();
@@ -175,12 +189,12 @@ if (import.meta.vitest) {
 
     test("memory holds at most 10,000 subs and drops the oldest first", async () => {
       const deps = setup();
-      const user = (n: number): VerifiedCaller => ({ ...caller, sub: `idp|${n}` });
-      for (let n = 0; n <= 10_000; n++) await resolveDirectoryUserId(user(n), deps);
+      for (let n = 0; n < 10_000; n++) deps.memory.ids.set(`key-${n}`, { id: `acc-${n}`, expiresAt: NOW + ONE_HOUR_MS });
+      await resolveDirectoryUserId(caller, deps);
       expect(deps.memory.ids.size).toBe(10_000);
-      expect(deps.memory.ids.has("idp|0")).toBe(false);
-      expect(deps.memory.ids.has("idp|1")).toBe(true);
-      expect(deps.memory.ids.has("idp|10000")).toBe(true);
+      expect(deps.memory.ids.has("key-0")).toBe(false);
+      expect(deps.memory.ids.has("key-1")).toBe(true);
+      expect(deps.memory.ids.has(KEY)).toBe(true);
     });
 
     test("a 401 is not cached, so the next request asks again", async () => {
@@ -195,7 +209,7 @@ if (import.meta.vitest) {
 
     test("an unreadable KV value counts as a miss", async () => {
       const deps = setup();
-      await deps.kv.put(kvKey(caller.sub), "not json");
+      await deps.kv.put(KEY, "not json");
       expect(await resolveDirectoryUserId(caller, deps)).toBe("acc-1");
       expect(deps.client.me).toHaveBeenCalledOnce();
     });
@@ -228,7 +242,9 @@ if (import.meta.vitest) {
     test("a joiner whose shared lookup never settles fails closed after the directory timeout", async () => {
       const deps = setup(() => new Promise<string>(() => {}));
       void resolveDirectoryUserId(caller, deps);
+      await until(() => deps.memory.inflight.size === 1);
       const joiner = resolveDirectoryUserId(caller, deps).catch((e: unknown) => e);
+      await until(() => vi.getTimerCount() === 1);
       await vi.advanceTimersByTimeAsync(2999);
       expect(deps.memory.inflight.size).toBe(1);
       await vi.advanceTimersByTimeAsync(1);
@@ -240,15 +256,32 @@ if (import.meta.vitest) {
       let settleStale = (_: string) => {};
       const deps = setup(() => new Promise<string>((resolve) => { settleStale = resolve; }));
       const stale = resolveDirectoryUserId(caller, deps);
+      await until(() => deps.memory.inflight.size === 1);
       const joiner = resolveDirectoryUserId(caller, deps).catch(() => {});
+      await until(() => vi.getTimerCount() === 1);
       await vi.advanceTimersByTimeAsync(3000);
       await joiner;
       deps.client.me.mockImplementation(() => new Promise<string>(() => {}));
       void resolveDirectoryUserId(caller, deps);
-      const newer = deps.memory.inflight.get(caller.sub);
+      await until(() => deps.memory.inflight.size === 1);
+      const newer = deps.memory.inflight.get(KEY);
       settleStale("acc-1");
       expect(await stale).toBe("acc-1");
-      expect(deps.memory.inflight.get(caller.sub)).toBe(newer);
+      expect(deps.memory.inflight.get(KEY)).toBe(newer);
+    });
+
+    test.each([
+      ["issuer", { issuer: "https://other-idp.example.test/" }],
+      ["directory", { origin: "https://other-directory.example.test" }],
+    ])("a mapping cached under one %s is not used under another", async (_, change) => {
+      const deps = setup();
+      await resolveDirectoryUserId(caller, deps);
+      deps.client.me.mockResolvedValue("acc-2");
+      const moved = { ...deps, realm: { ...realm, ...change } };
+      expect(await resolveDirectoryUserId(caller, moved)).toBe("acc-2");
+      await forgetDirectoryUserId(caller.sub, moved);
+      expect(await resolveDirectoryUserId(caller, deps)).toBe("acc-1");
+      expect(deps.client.me).toHaveBeenCalledTimes(2);
     });
 
     test("forgetting a sub drops it from both tiers", async () => {

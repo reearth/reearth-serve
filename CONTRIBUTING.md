@@ -215,7 +215,9 @@ Set via `npx wrangler secret put <NAME>`:
 | `COMPAT_GCS_HOST` | No | Host the GCS-compatible API answers on (ADR-019), e.g. `storage.example.com`. A bare `host[:port]`; a scheme or path refuses to start. Key files name it as their token endpoint. Unset ⇒ the API is off and issuing a compat credential answers 503 |
 | `COMPAT_SIGNED_PATH_PREFIX` | No | Path an application puts in front of a V4 signed URL's path after signing. A signed request is checked against its path as received, then with the prefix removed (ADR-019 §4). Must start with `/` |
 | `COMPAT_OBJECTS_HOST` | No | Read-only public objects host (ADR-019 §6). A bare `host[:port]`. Reserved: answers 501 until it is built |
-| `ACCOUNTS_URL` | No | Optional adapter setting. Takes workspaces, members and decisions from an external directory; see [`adapters/external-directory/README.md`](./adapters/external-directory/README.md). Excludes `CERBOS_ENDPOINT` and needs `OIDC_ISSUER_URL`. An invalid value stops Node at startup; on Workers every `/api/` and `/files` request answers `500`. |
+| `EXTERNAL_DIRECTORY_URL` | No | Optional adapter setting. Takes workspaces, members and decisions from an external directory; see [`adapters/external-directory/README.md`](./adapters/external-directory/README.md). Excludes `CERBOS_ENDPOINT` and needs `OIDC_ISSUER_URL` and `OIDC_AUDIENCE`. An invalid or blank value stops Node at startup; on Workers every `/api/` and `/files` request answers `500`. |
+| `ACCOUNTS_URL` | No | Old name of `EXTERNAL_DIRECTORY_URL`, still accepted with a warning. See [Renaming `ACCOUNTS_URL`](./adapters/external-directory/README.md#renaming-accounts_url) |
+| `REQUIRE_EXTERNAL_DIRECTORY` | No | `"true"` makes a missing external directory setting a config error, so a lost secret does not select the local directory. Releases that do not know this setting ignore it |
 
 \* Required for presigned URL uploads and archive extraction containers.
 
