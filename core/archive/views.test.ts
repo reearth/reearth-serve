@@ -12,7 +12,7 @@ async function bothViews(bytes: Uint8Array, filename: string): Promise<[TableVie
   const source: ArchiveSource = { key: filename, size: bytes.byteLength, filename };
   await storage.put(source.key, new Blob([bytes as BlobPart]).stream(), "application/zip", bytes.byteLength);
   const memory = await buildView(storage, source, () => {});
-  const scan = await buildView(storage, source, () => {}, 0);
+  const scan = await buildView(storage, source, () => {}, { memoryLimit: 0 });
   if (!memory.ok || !scan.ok) throw new Error("fixture did not open");
   return [memory.view, scan.view];
 }

@@ -107,7 +107,7 @@ const LOCAL_HEADER_OFFSET = 32;
 const CD_INDEX = 40;
 const NAME_LENGTH = 44;
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 export function tableBytes(survey: Survey): number {
   return survey.entries * RECORD + survey.nameBytes;

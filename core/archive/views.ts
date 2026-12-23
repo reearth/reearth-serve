@@ -31,7 +31,7 @@ export interface TableView {
 }
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 const MAX_CANDIDATE_READS = 8;
 const PAGE_NAME_BYTES = 8 * 1024 * 1024;

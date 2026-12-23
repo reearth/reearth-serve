@@ -8,15 +8,57 @@ describe("createArchiveCache", () => {
   test("a build that never settles holds a later request up only for the wait, and does not stay in the way", async () => {
     vi.useFakeTimers();
     try {
-      const archives = createArchiveCache({ waitMs: 50 });
+      const archives = createArchiveCache({ silenceMs: 50 });
       void archives.load("a", () => new Promise(() => {}));
       const second = archives.load("a", async () => built());
-      await vi.advanceTimersByTimeAsync(50);
+      await vi.advanceTimersByTimeAsync(100);
       expect((await second).ok).toBe(true);
 
       const unused = vi.fn(async () => built());
       expect((await archives.load("a", unused)).ok).toBe(true);
       expect(unused).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a slow build that keeps reporting is never started twice, however many wait on it", async () => {
+    vi.useFakeTimers();
+    try {
+      const archives = createArchiveCache({ silenceMs: 50 });
+      let builds = 0;
+      const slow = async (alive: () => void) => {
+        builds++;
+        for (let i = 0; i < 20; i++) {
+          await new Promise((r) => setTimeout(r, 40));
+          alive();
+        }
+        return built();
+      };
+      const all = Promise.all(Array.from({ length: 10 }, () => archives.load("a", slow)));
+      await vi.advanceTimersByTimeAsync(900);
+      expect((await all).every((b) => b.ok)).toBe(true);
+      expect(builds).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("when a build goes silent one waiter takes over and the rest wait on it", async () => {
+    vi.useFakeTimers();
+    try {
+      const archives = createArchiveCache({ silenceMs: 50 });
+      void archives.load("a", () => new Promise(() => {}));
+      let builds = 0;
+      const next = async () => {
+        builds++;
+        await new Promise((r) => setTimeout(r, 30));
+        return built();
+      };
+      const all = Promise.all(Array.from({ length: 10 }, () => archives.load("a", next)));
+      await vi.advanceTimersByTimeAsync(200);
+      expect((await all).every((b) => b.ok)).toBe(true);
+      expect(builds).toBe(1);
     } finally {
       vi.useRealTimers();
     }
