@@ -186,8 +186,11 @@ func (w *ExtractionWorker) phaseA(ctx context.Context, cp *JobCheckpoint) error 
 	}()
 
 	putErr := w.storage.PutObject(ctx, entryListKey, pr, -1, "application/x-ndjson", nil)
+	// Unblocks a listing whose upload ended before it read everything.
+	_ = pr.Close()
 	listErr := <-listDone
-	if listErr != nil {
+	uploadFailedFirst := putErr != nil && errors.Is(listErr, io.ErrClosedPipe)
+	if listErr != nil && !uploadFailedFirst {
 		// Abandon any partial object — phaseA re-runs will start clean.
 		_ = w.storage.DeleteObject(ctx, entryListKey)
 		return fmt.Errorf("failed to list entries: %w", listErr)

@@ -59,12 +59,38 @@ type hookStorage struct {
 	onPut   func(ctx context.Context, name string) error
 	onRange func(offset int64, body io.ReadCloser) io.ReadCloser
 	onGet   func(key string, body io.ReadCloser) io.ReadCloser
+	// onAccess runs before every operation, and its error fails the operation.
+	onAccess func(key string) error
 
 	mu          sync.Mutex
 	checkpoints []JobCheckpoint
 }
 
+func (s *hookStorage) access(key string) error {
+	if s.onAccess == nil {
+		return nil
+	}
+	return s.onAccess(key)
+}
+
+func (s *hookStorage) HeadObject(ctx context.Context, key string) (int64, error) {
+	if err := s.access(key); err != nil {
+		return 0, err
+	}
+	return s.MemoryStorage.HeadObject(ctx, key)
+}
+
+func (s *hookStorage) DeleteObject(ctx context.Context, key string) error {
+	if err := s.access(key); err != nil {
+		return err
+	}
+	return s.MemoryStorage.DeleteObject(ctx, key)
+}
+
 func (s *hookStorage) GetObject(ctx context.Context, key string) (io.ReadCloser, error) {
+	if err := s.access(key); err != nil {
+		return nil, err
+	}
 	body, err := s.MemoryStorage.GetObject(ctx, key)
 	if err == nil && s.onGet != nil {
 		body = s.onGet(key, body)
@@ -73,6 +99,9 @@ func (s *hookStorage) GetObject(ctx context.Context, key string) (io.ReadCloser,
 }
 
 func (s *hookStorage) GetObjectRange(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error) {
+	if err := s.access(key); err != nil {
+		return nil, err
+	}
 	body, err := s.MemoryStorage.GetObjectRange(ctx, key, offset, length)
 	if err == nil && s.onRange != nil {
 		body = s.onRange(offset, body)
@@ -81,6 +110,9 @@ func (s *hookStorage) GetObjectRange(ctx context.Context, key string, offset, le
 }
 
 func (s *hookStorage) PutObject(ctx context.Context, key string, body io.Reader, size int64, contentType string, opts *PutOptions) error {
+	if err := s.access(key); err != nil {
+		return err
+	}
 	if _, name, ok := strings.Cut(key, "/files/"); ok && s.onPut != nil {
 		if err := s.onPut(ctx, name); err != nil {
 			return err
