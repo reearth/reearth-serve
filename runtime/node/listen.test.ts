@@ -34,7 +34,8 @@ async function freePort(): Promise<number> {
 async function start(env: Record<string, string>): Promise<number> {
   const port = await freePort();
   servers = listen(buildNodeRuntime({ PORT: String(port), ...env }), () => {});
-  await Promise.all(servers.map((server) => server.listening || once(server, "listening")));
+  // Settled, not all: the ::1 server fails on a machine without IPv6 loopback.
+  await Promise.allSettled(servers.map((server) => server.listening || once(server, "listening")));
   return port;
 }
 
