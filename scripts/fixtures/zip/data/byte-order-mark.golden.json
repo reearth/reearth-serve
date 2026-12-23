@@ -1,0 +1,20 @@
+{
+  "archive": "byte-order-mark.zip",
+  "entries": [
+    {
+      "path": "a.txt",
+      "size": 8,
+      "crc32": "69a8c646"
+    },
+    {
+      "path": "d/﻿c.txt",
+      "size": 6,
+      "crc32": "bafef2b4"
+    },
+    {
+      "path": "﻿b.txt",
+      "size": 9,
+      "crc32": "6dc92a8a"
+    }
+  ]
+}
