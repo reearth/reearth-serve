@@ -151,6 +151,13 @@ func (w *ExtractionWorker) phaseA(ctx context.Context, cp *JobCheckpoint) error 
 		return err
 	}
 
+	// Listing a zip costs one ranged GET per entry, but its count is known.
+	if z, ok := extractor.(*ZipExtractor); ok {
+		if err := budget.checkEntryCount(len(z.reader.File)); err != nil {
+			return err
+		}
+	}
+
 	// Stream entries straight into R2 via io.Pipe instead of materializing a
 	// []ArchiveEntry + JSON bytes.Buffer in memory. A 500k-entry archive
 	// previously allocated ~100 MB for each, enough to OOM the default
@@ -585,7 +592,13 @@ func (w *ExtractionWorker) extractAndUpload(ctx context.Context, extractor Archi
 				return "", fmt.Errorf("extract: %w", err)
 			}
 			defer func() { _ = rc.Close() }()
-			return w.uploadFromReader(ctx, entry, newEntryReader(rc, entry))
+			body := newEntryReader(rc, entry)
+			hash, err := w.uploadFromReader(ctx, entry, body)
+			if err != nil && body.overflowed.Load() {
+				// The S3 client reports that it cannot rewind the body instead.
+				return "", fmt.Errorf("upload: %w", body.overflow)
+			}
+			return hash, err
 		}()
 		if err == nil {
 			return hash, nil
@@ -710,6 +723,13 @@ func (w *ExtractionWorker) uploadFromReader(ctx context.Context, entry ArchiveEn
 	} else {
 		// Uncompressed: use size from archive metadata
 		contentLength = entry.Size
+	}
+	if contentLength == 0 {
+		// The S3 client never reads the body of an empty upload, so data in an
+		// entry declared empty would go unnoticed.
+		if _, err := io.Copy(io.Discard, body); err != nil {
+			return "", fmt.Errorf("upload: %w", err)
+		}
 	}
 
 	if err := w.storage.PutObject(ctx, r2Key, body, contentLength, contentType, opts); err != nil {

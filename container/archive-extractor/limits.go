@@ -90,10 +90,17 @@ func newExtractionBudget(limits ExtractionLimits, archiveSize int64) *extraction
 	}
 }
 
+func (b *extractionBudget) checkEntryCount(n int) error {
+	if n > b.maxEntries {
+		return fmt.Errorf("%w: more than %d entries (%s)", errArchiveLimit, b.maxEntries, envMaxArchiveEntries)
+	}
+	return nil
+}
+
 func (b *extractionBudget) admit(e ArchiveEntry) error {
 	b.entries++
-	if b.entries > b.maxEntries {
-		return fmt.Errorf("%w: more than %d entries (%s)", errArchiveLimit, b.maxEntries, envMaxArchiveEntries)
+	if err := b.checkEntryCount(b.entries); err != nil {
+		return err
 	}
 	if e.IsDirectory || e.Superseded {
 		return nil
@@ -134,6 +141,9 @@ type cappedReader struct {
 	left     int64
 	overflow error
 	err      error
+
+	// An upload can fail while its transport still reads the body.
+	overflowed atomic.Bool
 }
 
 func newCappedReader(r io.Reader, limit int64, overflow error) *cappedReader {
@@ -203,6 +213,7 @@ func (c *cappedReader) Read(p []byte) (int, error) {
 		c.err = err
 		return n, err
 	}
+	c.overflowed.Store(true)
 	c.err = c.overflow
 	return 0, c.err
 }
