@@ -103,12 +103,11 @@ func shareEntryData(t *testing.T, archive []byte, names ...string) []byte {
 	return append(out, end...)
 }
 
-// zerosTarGz holds hdr.Size zero bytes under each header.
-func zerosTarGz(t *testing.T, headers ...*tar.Header) []byte {
+// zerosTar holds hdr.Size zero bytes under each header.
+func zerosTar(t *testing.T, headers ...*tar.Header) []byte {
 	t.Helper()
 	var buf bytes.Buffer
-	gw := gzip.NewWriter(&buf)
-	tw := tar.NewWriter(gw)
+	tw := tar.NewWriter(&buf)
 	for _, hdr := range headers {
 		hdr.Mode = 0o644
 		if err := tw.WriteHeader(hdr); err != nil {
@@ -119,6 +118,16 @@ func zerosTarGz(t *testing.T, headers ...*tar.Header) []byte {
 		}
 	}
 	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func zerosTarGz(t *testing.T, headers ...*tar.Header) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	if _, err := gw.Write(zerosTar(t, headers...)); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.Close(); err != nil {
