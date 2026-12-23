@@ -303,6 +303,34 @@ describe("objects host", () => {
     }
   });
 
+  test("a refusal costs the same store reads whether the object is missing, in no bucket, private or password protected", async () => {
+    const { f, ids } = await written({ media: ["noacl.txt", "restricted.txt", "pw.txt"] });
+    await f.metadata.setProtection(ids["media/noacl.txt"], { access: "restricted" });
+    await f.metadata.setProtection(ids["media/restricted.txt"], { access: "restricted" });
+    await protect(f.metadata, ids["media/pw.txt"], "pw");
+    const token = await f.compat.claim("media" as BucketName, "folder/" as ObjectKey, "folder", Date.now(), 0);
+    if (token.kind !== "claimed") throw new Error("claim failed");
+    await f.compat.bind("media" as BucketName, "folder/" as ObjectKey, token.token, ids["media/pw.txt"]);
+
+    const spies = [
+      vi.spyOn(f.compat, "findBucket"), vi.spyOn(f.compat, "findBinding"),
+      vi.spyOn(f.metadata, "find"), vi.spyOn(f.metadata, "findProtection"),
+      vi.spyOn(f.versions, "find"), vi.spyOn(f.versions, "findLatest"),
+    ];
+    const reads = async (host: string, path: string, headers: Record<string, string>) => {
+      for (const spy of spies) spy.mockClear();
+      expect((await onObjects(f, host, path, { headers })).status).toBe(404);
+      return spies.reduce((sum, spy) => sum + spy.mock.calls.length, 0);
+    };
+    for (const headers of [{}, { Authorization: `Basic ${btoa("x:wrong")}` }] as Record<string, string>[]) {
+      const missing = await reads(`media.${OBJECTS}`, "/none.txt", headers);
+      for (const path of ["/noacl.txt", "/restricted.txt", "/pw.txt", "/folder/"]) {
+        expect({ path, reads: await reads(`media.${OBJECTS}`, path, headers) }).toEqual({ path, reads: missing });
+      }
+      expect(await reads(`nobucket.${OBJECTS}`, "/none.txt", headers)).toBe(missing);
+    }
+  });
+
   test("only a delivery token rides into delivery from the query", async () => {
     const { f } = await written();
     const res = await virtual(f, "/assets/ab/r.txt?thumb=xs");
