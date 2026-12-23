@@ -166,6 +166,53 @@ describe("x-goog-acl in the query string is refused, since Serve reads it only a
   });
 });
 
+describe("an ACL in the form the other API reads is refused, since ignoring it would apply the bucket default", () => {
+  const uploads = "/upload/storage/v1/b/media/o?name=assets%2Fab%2Fw.txt&uploadType=";
+  const KEY = "assets/ab/w.txt" as ObjectKey;
+
+  test.each([
+    ["media", "text/plain", "private bytes"],
+    ["multipart", "multipart/related; boundary=b88f", multipart({ contentType: "text/plain" }, "private bytes").body],
+    ["resumable", "application/json", "{}"],
+  ])("a signed x-goog-acl: private header on a JSON %s upload is 400 and stores nothing", async (uploadType, contentType, body) => {
+    const { f, keyFile } = await editor();
+    setDefault(f, "public");
+    const url = await signedUrl(keyFile, { method: "POST", path: `${uploads}${uploadType}`, contentType, headers: { "x-goog-acl": "private" } });
+    const res = await f.app.request(url, {
+      method: "POST", headers: { Host: API_HOST, "Content-Type": contentType, "Content-Length": String(body.length), "x-goog-acl": "private" }, body,
+    });
+    expect(res.status).toBe(400);
+    expect(f.compat.uploads.size).toBe(0);
+    expect(await f.compat.findBinding("media" as BucketName, KEY)).toBeNull();
+  });
+
+  test("an x-goog-acl header on a bearer JSON upload is 400 and stores nothing", async () => {
+    const { f, headers } = await editor();
+    setDefault(f, "public");
+    const res = await multipartPost(f, { ...headers, "x-goog-acl": "private" }, { name: KEY });
+    expect(res.status).toBe(400);
+    expect(await f.compat.findBinding("media" as BucketName, KEY)).toBeNull();
+  });
+
+  test("predefinedAcl on a bearer XML PUT is 400 and stores nothing", async () => {
+    const { f, headers } = await editor();
+    setDefault(f, "public");
+    expect((await xmlPut(f, headers, `${KEY}?predefinedAcl=private`)).status).toBe(400);
+    expect(await f.compat.findBinding("media" as BucketName, KEY)).toBeNull();
+  });
+
+  test("predefinedAcl in the signed query of an XML PUT is 400 and stores nothing", async () => {
+    const { f, keyFile } = await editor();
+    setDefault(f, "public");
+    const url = await signedUrl(keyFile, { contentType: "text/plain", path: `/media/${KEY}?predefinedAcl=private` });
+    const res = await f.app.request(url, {
+      method: "PUT", headers: { Host: API_HOST, "Content-Type": "text/plain", "Content-Length": "13" }, body: "private bytes",
+    });
+    expect(res.status).toBe(400);
+    expect(await f.compat.findBinding("media" as BucketName, KEY)).toBeNull();
+  });
+});
+
 describe("on a V4 signed JSON upload the body cannot choose the ACL, because the signature does not cover it", () => {
   const multipartPath = "/upload/storage/v1/b/media/o?uploadType=multipart&name=assets%2Fab%2Fsj.txt";
   const related = "multipart/related; boundary=b88f";
