@@ -38,6 +38,7 @@ type ExtractionConfig struct {
 	InternalAPISecret string // shared bearer secret for /api/internal/* callbacks
 	MaxConcurrency    int    // max parallel uploads (default: 48)
 	CheckpointEvery   int    // checkpoint interval in entries (default: 100)
+	Limits            ExtractionLimits
 }
 
 // keyRoot is the prefix a run reads and writes under: the version's for a

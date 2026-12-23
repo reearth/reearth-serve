@@ -126,6 +126,7 @@ type envConfig struct {
 	// Tuning
 	MaxConcurrency  int
 	CheckpointEvery int
+	Limits          ExtractionLimits
 }
 
 func loadConfigFromEnv() (*envConfig, error) {
