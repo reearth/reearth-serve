@@ -1,11 +1,17 @@
 import type { FileStorage } from "../asset/repository";
 import type { ArchiveCache, Built } from "./cache";
 import { contentTypeOf } from "./content-type";
-import { buildTable, createSurvey, type TableEntry } from "./table";
+import { createLocatorBuilder } from "./locator";
+import { createSurvey, createTableBuilder, listedPath, tableBytes, type TableEntry } from "./table";
 import { memoryView, scanView, type TableView } from "./views";
-import { chunks, createDirectoryParser, locateDirectory, readAll, type Directory, type DirectoryRefusal } from "./zip/directory";
+import { locateDirectory, readAll, readRecords, type Directory, type DirectoryRefusal, type RecordsRead } from "./zip/directory";
 
-const MEMORY_DIRECTORY_LIMIT = 32 * 1024 * 1024;
+const MIB = 1024 * 1024;
+/** Held as a sorted table up to this size, and as a locator above it. A Worker isolate has 128 MiB for everything. */
+const MEMORY_TABLE_LIMIT = 32 * MIB;
+/** Kept between the two passes of a build up to this size, and read twice above it. */
+const HELD_DIRECTORY_LIMIT = 8 * MIB;
+const MAX_DIRECTORY = 128 * MIB;
 const DEFAULT_LIMIT = 1000;
 const MAX_LIMIT = 10_000;
 const STORED = 0;
@@ -77,8 +83,8 @@ export interface ArchiveReader {
 /**
  * Open a zip original for in-place reads. A warm open costs no storage reads.
  * A cold one costs one tail read, plus one central directory read when the
- * directory lies outside the last MiB. It never reads extracted objects or
- * the manifest.
+ * directory lies outside the last MiB, or two when it is over 8 MiB. It never
+ * reads extracted objects or the manifest.
  */
 export async function openArchive(deps: ArchiveDeps, source: ArchiveSource): Promise<OpenResult> {
   const cacheKey = `${source.key}#${source.size}`;
@@ -93,49 +99,47 @@ export async function buildView(
   storage: FileStorage,
   source: ArchiveSource,
   onStale: () => void,
-  memoryLimit = MEMORY_DIRECTORY_LIMIT,
+  memoryLimit = MEMORY_TABLE_LIMIT,
 ): Promise<Built> {
   const located = await locateDirectory(storage, source.key, source.size);
   if (!located.ok) return located;
-  const directory = located.directory;
+  if (located.directory.size > MAX_DIRECTORY) return { ok: false, reason: "too-large" };
+  const directory = await holdDirectory(storage, source.key, located.directory);
+  if (!directory) return { ok: false, reason: "missing" };
 
-  if (directory.size > memoryLimit) {
-    const survey = await surveyStream(storage, source, directory);
-    if (!survey) return { ok: false, reason: "corrupt" };
-    return { ok: true, view: scanView(storage, source.key, directory, survey.rules, survey.directoryRecordCount, onStale), bytes: 256 };
+  const survey = createSurvey(source.filename);
+  const surveyed = await readRecords(storage, source.key, directory, survey.observe);
+  if (!surveyed.ok) return refusal(surveyed);
+  const plan = survey.result();
+  const { rules } = plan;
+
+  if (tableBytes(plan) > memoryLimit) {
+    const builder = createLocatorBuilder(plan.entries);
+    const read = await readRecords(storage, source.key, directory, (record) => {
+      const path = listedPath(record, rules);
+      if (path !== null) builder.add(path, record.directoryOffset);
+    });
+    if (!read.ok) return refusal(read);
+    const locator = builder.build();
+    const streamed = { ...directory, bytesFromTail: null };
+    return { ok: true, view: scanView(storage, source.key, streamed, rules, read.count, locator, onStale), bytes: locator.bytes };
   }
 
-  const cd = directory.bytesFromTail ?? (await readDirectory(storage, source.key, directory));
-  if (!cd) return { ok: false, reason: "missing" };
-  const survey = createSurvey(source.filename);
-  const parser = createDirectoryParser(directory, survey.observe);
-  if (!parser.push(cd) || parser.end() === null) return { ok: false, reason: "corrupt" };
-  const rules = survey.result();
-  const built = buildTable(cd, directory, rules);
-  if (!built) return { ok: false, reason: "corrupt" };
-  const { table, directoryRecordCount } = built;
-  return {
-    ok: true,
-    view: memoryView(table, directoryRecordCount, rules.rootPrefix),
-    bytes: table.records.byteLength + table.names.byteLength,
-  };
+  const builder = createTableBuilder(plan);
+  const read = await readRecords(storage, source.key, directory, builder.add);
+  if (!read.ok) return refusal(read);
+  return { ok: true, view: memoryView(builder.build(), read.count, rules.rootPrefix), bytes: tableBytes(plan) };
 }
 
-async function readDirectory(storage: FileStorage, key: string, directory: Directory): Promise<Uint8Array | null> {
+/** An original replaced under the read is as good as gone for this view, and like a missing one is looked at afresh next time. */
+function refusal(read: Extract<RecordsRead, { ok: false }>): Built {
+  return { ok: false, reason: read.reason === "changed" ? "missing" : read.reason };
+}
+
+async function holdDirectory(storage: FileStorage, key: string, directory: Directory): Promise<Directory | null> {
+  if (directory.bytesFromTail || directory.size > HELD_DIRECTORY_LIMIT) return directory;
   const file = await storage.get(key, { offset: directory.offset, length: directory.size });
-  return file && readAll(file.body, directory.size);
-}
-
-async function surveyStream(storage: FileStorage, source: ArchiveSource, directory: Directory) {
-  const file = await storage.get(source.key, { offset: directory.offset, length: directory.size });
-  if (!file) return null;
-  const survey = createSurvey(source.filename);
-  const parser = createDirectoryParser(directory, survey.observe);
-  for await (const chunk of chunks(file.body)) {
-    if (!parser.push(chunk)) return null;
-  }
-  const directoryRecordCount = parser.end();
-  return directoryRecordCount === null ? null : { rules: survey.result(), directoryRecordCount };
+  return file && { ...directory, bytesFromTail: await readAll(file.body, directory.size) };
 }
 
 function readerOver(view: TableView): ArchiveReader {

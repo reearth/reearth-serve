@@ -4,55 +4,111 @@ import type { DirectoryRefusal } from "./zip/directory";
 export type Built = { ok: true; view: TableView; bytes: number } | { ok: false; reason: DirectoryRefusal };
 
 /**
- * Concurrent cold requests for one archive share a single build; a build that
- * fails or refuses is not kept.
+ * Concurrent cold requests for one archive share a single build, but no
+ * request depends on another to finish it: a Worker drops the work of a
+ * request that ended, and with it any promise that request had started. A
+ * waiter that sees nothing in `waitMs` builds for itself.
+ *
+ * A refusal is remembered for `refusalMs`, so an unreadable archive is not
+ * parsed again for every lookup. A missing original is never remembered.
  */
 export interface ArchiveCache {
   load(key: string, build: () => Promise<Built>): Promise<Built>;
   evict(key: string): void;
 }
 
-const DEFAULT_ARCHIVE_CACHE_BYTES = 48 * 1024 * 1024;
+export interface ArchiveCacheLimits {
+  maxBytes: number;
+  waitMs: number;
+  refusalMs: number;
+}
 
-export function createArchiveCache(maxBytes = DEFAULT_ARCHIVE_CACHE_BYTES): ArchiveCache {
+const DEFAULT_LIMITS: ArchiveCacheLimits = { maxBytes: 48 * 1024 * 1024, waitMs: 2_000, refusalMs: 60_000 };
+const MAX_REFUSALS = 1024;
+
+export function createArchiveCache(limits: Partial<ArchiveCacheLimits> = {}): ArchiveCache {
+  const { maxBytes, waitMs, refusalMs } = { ...DEFAULT_LIMITS, ...limits };
   const entries = new Map<string, { view: TableView; bytes: number }>();
+  const refusals = new Map<string, { reason: DirectoryRefusal; until: number }>();
   const building = new Map<string, Promise<Built>>();
   let total = 0;
 
   const evict = (key: string) => {
+    refusals.delete(key);
     const entry = entries.get(key);
     if (!entry) return;
     entries.delete(key);
     total -= entry.bytes;
   };
 
+  const known = (key: string): Built | null => {
+    const hit = entries.get(key);
+    if (hit) {
+      entries.delete(key);
+      entries.set(key, hit);
+      return { ok: true, ...hit };
+    }
+    const refusal = refusals.get(key);
+    if (!refusal) return null;
+    if (refusal.until > Date.now()) return { ok: false, reason: refusal.reason };
+    refusals.delete(key);
+    return null;
+  };
+
+  const keep = (key: string, built: Built) => {
+    evict(key);
+    if (!built.ok) {
+      if (built.reason === "missing") return;
+      refusals.set(key, { reason: built.reason, until: Date.now() + refusalMs });
+      for (const oldest of refusals.keys()) {
+        if (refusals.size <= MAX_REFUSALS) break;
+        refusals.delete(oldest);
+      }
+      return;
+    }
+    if (built.bytes > maxBytes) return;
+    entries.set(key, { view: built.view, bytes: built.bytes });
+    total += built.bytes;
+    for (const oldest of entries.keys()) {
+      if (total <= maxBytes) break;
+      evict(oldest);
+    }
+  };
+
+  const start = (key: string, build: () => Promise<Built>): Promise<Built> => {
+    const started = build().then((built) => {
+      keep(key, built);
+      return built;
+    });
+    building.set(key, started);
+    const forget = () => {
+      if (building.get(key) === started) building.delete(key);
+    };
+    started.then(forget, forget);
+    return started;
+  };
+
   return {
     evict,
-    load(key, build) {
-      const hit = entries.get(key);
-      if (hit) {
-        entries.delete(key);
-        entries.set(key, hit);
-        return Promise.resolve({ ok: true, ...hit });
-      }
+    async load(key, build) {
+      const hit = known(key);
+      if (hit) return hit;
       const pending = building.get(key);
-      if (pending) return pending;
-
-      const started = build().then((built) => {
-        if (built.ok && built.bytes <= maxBytes) {
-          entries.set(key, { view: built.view, bytes: built.bytes });
-          total += built.bytes;
-          for (const oldest of entries.keys()) {
-            if (total <= maxBytes) break;
-            evict(oldest);
-          }
-        }
-        return built;
-      });
-      building.set(key, started);
-      const forget = () => building.delete(key);
-      started.then(forget, forget);
-      return started;
+      if (!pending) return start(key, build);
+      const shared = await settledWithin(pending, waitMs);
+      return shared ?? known(key) ?? start(key, build);
     },
   };
+}
+
+async function settledWithin(pending: Promise<Built>, ms: number): Promise<Built | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), ms);
+  });
+  try {
+    return await Promise.race([pending, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }

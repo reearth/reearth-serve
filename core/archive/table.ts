@@ -1,4 +1,4 @@
-import { createDirectoryParser, type CdRecord, type Directory } from "./zip/directory";
+import type { CdRecord } from "./zip/directory";
 import { classifyName, decodeLegacy, decodeShiftJis, entryPath, normalize, RootDetector, type LegacyEncoding } from "./names";
 
 export interface NameRules {
@@ -18,28 +18,54 @@ export interface TableEntry {
   cdExtraLength: number;
 }
 
+export interface Survey {
+  rules: NameRules;
+  /** Records that may become entries, duplicates included. */
+  entries: number;
+  /** No less than the UTF-8 bytes of every entry's path. */
+  nameBytes: number;
+}
+
 export function createSurvey(filename: string) {
   let allShiftJis = true;
+  let entries = 0;
   const roots: Record<LegacyEncoding, RootDetector> = { shift_jis: new RootDetector(), cp437: new RootDetector() };
+  const nameBytes: Record<LegacyEncoding, number> = { shift_jis: 0, cp437: 0 };
+  const observe = (encoding: LegacyEncoding, record: CdRecord, normalized: string) => {
+    roots[encoding].observe(normalized);
+    if (!record.directory) nameBytes[encoding] += utf8Length(normalized);
+  };
   return {
     observe(record: CdRecord): void {
+      if (!record.directory) entries++;
       const name = classifyName(record.rawName, record.flags, record.unicodePath);
       if (name.kind === "utf8") {
         const normalized = normalize(name.name);
-        roots.shift_jis.observe(normalized);
-        roots.cp437.observe(normalized);
+        observe("shift_jis", record, normalized);
+        observe("cp437", record, normalized);
         return;
       }
-      const shiftJis = decodeShiftJis(name.raw);
+      const shiftJis = allShiftJis ? decodeShiftJis(name.raw) : null;
       if (shiftJis === null) allShiftJis = false;
-      else roots.shift_jis.observe(normalize(shiftJis));
-      roots.cp437.observe(normalize(decodeLegacy(name.raw, "cp437")));
+      else observe("shift_jis", record, normalize(shiftJis));
+      observe("cp437", record, normalize(decodeLegacy(name.raw, "cp437")));
     },
-    result(): NameRules {
+    result(): Survey {
       const legacy: LegacyEncoding = allShiftJis ? "shift_jis" : "cp437";
-      return { legacy, rootPrefix: roots[legacy].result(filename) };
+      return { rules: { legacy, rootPrefix: roots[legacy].result(filename) }, entries, nameBytes: nameBytes[legacy] };
     },
   };
+}
+
+function utf8Length(text: string): number {
+  let bytes = text.length;
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i);
+    if (unit < 0x80) continue;
+    // A surrogate pair is two units and four bytes; every other unit up to U+FFFF is two or three.
+    bytes += unit < 0x800 || (unit >= 0xd800 && unit < 0xe000) ? 1 : 2;
+  }
+  return bytes;
 }
 
 export function listedPath(record: CdRecord, rules: NameRules): string | null {
@@ -69,7 +95,6 @@ export interface EntryTable {
 }
 
 const RECORD = 48;
-const CD_RECORD_SIZE = 46;
 const NAME_OFFSET = 0;
 const CD_EXTRA_LENGTH = 4;
 const METHOD = 6;
@@ -84,52 +109,71 @@ const NAME_LENGTH = 44;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-export interface BuiltTable {
-  table: EntryTable;
-  directoryRecordCount: number;
+export function tableBytes(survey: Survey): number {
+  return survey.entries * RECORD + survey.nameBytes;
 }
 
-export function buildTable(cd: Uint8Array, directory: Directory, rules: NameRules): BuiltTable | null {
-  const records = new DataView(new ArrayBuffer(Math.floor(cd.byteLength / CD_RECORD_SIZE) * RECORD));
-  let names = new Uint8Array(Math.max(cd.byteLength, 1024));
+/** Sized once from the survey and sorted in place, so building a table never needs a second one's worth of memory. */
+export function createTableBuilder(survey: Survey) {
+  const records = new DataView(new ArrayBuffer(survey.entries * RECORD));
+  const names = new Uint8Array(survey.nameBytes);
   let count = 0;
   let heap = 0;
+  return {
+    add(record: CdRecord): void {
+      const path = listedPath(record, survey.rules);
+      if (path === null) return;
+      const { read, written } = encoder.encodeInto(path, names.subarray(heap));
+      if (count === survey.entries || read < path.length) throw new Error("the central directory changed between two reads");
+      writeRecord(records, count, heap, written, record);
+      heap += written;
+      count++;
+    },
+    build(): EntryTable {
+      const kept = sortKeepingLast(records, names, count);
+      return { count: kept, records: new DataView(records.buffer, 0, kept * RECORD), names: names.subarray(0, heap) };
+    },
+  };
+}
 
-  const parser = createDirectoryParser(directory, (record) => {
-    const path = listedPath(record, rules);
-    if (path === null) return;
-    const bytes = encoder.encode(path);
-    while (heap + bytes.byteLength > names.byteLength) names = growBytes(names);
-    names.set(bytes, heap);
-    writeRecord(records, count, heap, bytes.byteLength, record);
-    heap += bytes.byteLength;
-    count++;
-  });
-  const directoryRecordCount = parser.push(cd) ? parser.end() : null;
-  if (directoryRecordCount === null) return null;
-
+/** Sort records by path, keep the last of equal paths, and return how many were kept. */
+function sortKeepingLast(records: DataView, names: Uint8Array, count: number): number {
   const offsets = new Uint32Array(count);
   const lengths = new Uint32Array(count);
   for (let i = 0; i < count; i++) {
     offsets[i] = records.getUint32(i * RECORD + NAME_OFFSET, true);
     lengths[i] = records.getUint32(i * RECORD + NAME_LENGTH, true);
   }
+  const compareNames = (a: number, b: number) => compareBytes(names, offsets[a], lengths[a], names, offsets[b], lengths[b]);
   const order = new Uint32Array(count).map((_, i) => i);
-  order.sort((a, b) => compareBytes(names, offsets[a], lengths[a], names, offsets[b], lengths[b]) || a - b);
+  order.sort((a, b) => compareNames(a, b) || a - b);
 
-  const kept: number[] = [];
-  for (let k = 0; k < order.length; k++) {
-    const next = order[k + 1];
-    const i = order[k];
-    if (next !== undefined && compareBytes(names, offsets[i], lengths[i], names, offsets[next], lengths[next]) === 0) continue;
-    kept.push(i);
+  const dropped: number[] = [];
+  let kept = 0;
+  for (let k = 0; k < count; k++) {
+    if (k + 1 < count && compareNames(order[k], order[k + 1]) === 0) dropped.push(order[k]);
+    else order[kept++] = order[k];
   }
+  order.set(dropped, kept);
+  permute(new Uint8Array(records.buffer), order);
+  return kept;
+}
 
-  const sorted = new DataView(new ArrayBuffer(kept.length * RECORD));
-  const from = new Uint8Array(records.buffer);
-  const to = new Uint8Array(sorted.buffer);
-  kept.forEach((i, k) => to.set(from.subarray(i * RECORD, (i + 1) * RECORD), k * RECORD));
-  return { table: { count: kept.length, records: sorted, names: names.slice(0, heap) }, directoryRecordCount };
+/** Move record `order[k]` to place `k`, following each cycle once. Overwrites `order`. */
+function permute(bytes: Uint8Array, order: Uint32Array): void {
+  const spare = new Uint8Array(RECORD);
+  for (let start = 0; start < order.length; start++) {
+    if (order[start] === start) continue;
+    spare.set(bytes.subarray(start * RECORD, (start + 1) * RECORD));
+    let to = start;
+    for (let from = order[to]; from !== start; from = order[to]) {
+      bytes.copyWithin(to * RECORD, from * RECORD, (from + 1) * RECORD);
+      order[to] = to;
+      to = from;
+    }
+    bytes.set(spare, to * RECORD);
+    order[to] = to;
+  }
 }
 
 function writeRecord(records: DataView, i: number, nameOffset: number, nameLength: number, record: CdRecord): void {
@@ -145,12 +189,6 @@ function writeRecord(records: DataView, i: number, nameOffset: number, nameLengt
   records.setFloat64(at + LOCAL_HEADER_OFFSET, record.localHeaderOffset, true);
   records.setUint32(at + CD_INDEX, record.index, true);
   records.setUint16(at + CD_EXTRA_LENGTH, record.extraLength, true);
-}
-
-function growBytes(bytes: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
-  const next = new Uint8Array(bytes.byteLength * 2);
-  next.set(bytes);
-  return next;
 }
 
 export function nameAt(table: EntryTable, i: number): Uint8Array {
