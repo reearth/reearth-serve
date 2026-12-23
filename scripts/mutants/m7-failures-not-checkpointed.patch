@@ -6,17 +6,20 @@ kills: ^TestDeletedAssetStopsARunOfFailures$/^zip$/^skipped$
 kills: ^TestDeletedAssetStopsARunOfFailures$/^tar$/^failed$
 kills: ^TestDeletedAssetStopsARunOfFailures$/^tar$/^skipped$
 diff --git a/container/archive-extractor/progress.go b/container/archive-extractor/progress.go
-index 28b3b71..e0477d2 100644
+index 8742e2b..d99f52e 100644
 --- a/container/archive-extractor/progress.go
 +++ b/container/archive-extractor/progress.go
-@@ -104,9 +104,8 @@ func (p *runProgress) failed(ctx context.Context, e EntryError) error {
+@@ -123,12 +123,8 @@ func (p *runProgress) failed(ctx context.Context, e EntryError) error {
  	p.mu.Lock()
  	p.cp.Errors = append(p.cp.Errors, e)
- 	p.settle(e.Index)
--	due := p.takeCheckpoint(ctx, false)
+ 	p.settle(e.Index, outcome{})
+-	cp, due := p.takeCheckpoint(ctx, false)
  	p.mu.Unlock()
--	return p.publish(ctx, due)
+-	if !due {
+-		return nil
+-	}
+-	return p.publish(ctx, cp)
 +	return nil
  }
  
- // takeCheckpoint returns a copy of the checkpoint when one is due, else nil.
+ // stopAtRetryLimit saves the progress of a run that stops at the retry limit.
