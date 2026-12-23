@@ -328,14 +328,16 @@ describe("terminal answers", () => {
     const c = client(deps);
     const id = await begin(c, "m.bin");
     await c.uploads.append(id, BUCKET, { start: 0, size: 10, total: null }, stream(fill(10, "m")), NO_HASH);
+    const assembling = gate();
     const hang = gate();
     const get = deps.storage.get.bind(deps.storage);
     vi.spyOn(deps.storage, "get").mockImplementationOnce(async (key) => {
+      assembling.open();
       await hang.opened;
       return get(key);
     });
     const stalled = c.uploads.append(id, BUCKET, { start: null, size: 0, total: 10 }, null, NO_HASH);
-    await tick();
+    await assembling.opened;
     expect(await c.uploads.append(id, BUCKET, { start: 0, size: 10, total: null }, stream(fill(10, "m")), NO_HASH))
       .toEqual({ ok: false, error: { code: "invalid", message: "The upload holds 10 bytes, but the request declares no total." } });
     hang.open();
