@@ -123,6 +123,19 @@ describe("version extraction jobs", () => {
     expect((await runtime.deps.metadata.find(assetId))!.status).not.toBe("failed");
   });
 
+  test.each([
+    ["archive exceeds extraction limits", "Max retries (5) exceeded; last error: archive exceeds extraction limits"],
+    [undefined, "Max retries (5) exceeded"],
+    ["Max retries (5) exceeded; last error: boom", "Max retries (5) exceeded; last error: boom"],
+  ])("exhausting the retry budget keeps the last error: %s", async (error, expected) => {
+    const job = (await runtime.deps.jobs.find(versionJobId))!;
+    await runtime.deps.jobs.save({ ...job, status: "failed", retryCount: 5, error });
+
+    await handleScheduled(runtime.deps);
+
+    expect((await runtime.deps.jobs.find(versionJobId))!.error).toBe(expected);
+  });
+
   test("a completed version job does not mark the extracting asset ready", async () => {
     expect((await postStatus(assetId, { status: "running" })).status).toBe(200);
     const job = (await runtime.deps.jobs.find(versionJobId))!;
