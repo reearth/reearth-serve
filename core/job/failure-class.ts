@@ -1,4 +1,7 @@
-import type { ArchiveFormat, AssetStatus, FailureClass, Job } from "../../shared/api";
+import type { ArchiveFormat, FailureClass, Job } from "../../shared/api";
+import { openArchive, type ArchiveDeps } from "../archive";
+import { archiveSource, assetLayouts } from "../asset/layout";
+import type { AssetMetadata, AssetVersion } from "../asset/model";
 
 const FAILURE_CLASS = new Map<Job["type"], Map<string, FailureClass>>([
   ["archive-extraction", new Map<string, FailureClass>([
@@ -13,20 +16,41 @@ export function failureClassOf(type: Job["type"], archiveFormat: ArchiveFormat |
   return FAILURE_CLASS.get(type)?.get(archiveFormat ?? "") ?? "missing-feature";
 }
 
-interface Mirror {
-  status?: AssetStatus;
-  archiveFormat?: ArchiveFormat;
-}
-
-export function classify(job: Job, mirror: Mirror | null): FailureClass | undefined {
+export function classify(job: Job, mirror: { archiveFormat?: ArchiveFormat } | null): FailureClass | undefined {
   if (mirror) job.failureClass ??= failureClassOf(job.type, mirror.archiveFormat);
   return job.failureClass;
 }
 
-export function failMirror(job: Job, mirror: Mirror | null, reason: string): void {
-  const failureClass = classify(job, mirror);
-  if (mirror) mirror.status = failureClass === "slower-reads" ? "ready" : "failed";
-  console.log(`job ${job.id} (asset ${job.assetId}) failed, failure class ${failureClass ?? "unknown"}: ${reason}`);
+/** The rows a job reports to: a version's job reports to the version, any other to the asset. */
+export interface JobRows {
+  asset: AssetMetadata | null;
+  version: AssetVersion | null;
+}
+
+/**
+ * Fail a job and put what that means on its row. A zip stays `ready` only
+ * while its entries can be read from the original: the format alone does not
+ * say so, since anything can be named .zip.
+ */
+export async function failMirror(deps: ArchiveDeps, job: Job, rows: JobRows, reason: string): Promise<void> {
+  const mirror = job.versionId ? rows.version : rows.asset;
+  classify(job, mirror);
+  if (mirror && job.failureClass === "slower-reads" && !(await opensInPlace(deps, rows))) job.failureClass = "missing-feature";
+  if (mirror) mirror.status = job.failureClass === "slower-reads" ? "ready" : "failed";
+  console.log(`job ${job.id} (asset ${job.assetId}) failed, failure class ${job.failureClass ?? "unknown"}: ${reason}`);
+}
+
+/** Only an original that was read and refused counts against it: a store that is down says nothing about the zip. */
+async function opensInPlace(deps: ArchiveDeps, { asset, version }: JobRows): Promise<boolean> {
+  if (!asset) return true;
+  const source = archiveSource(assetLayouts(asset, version)[0]);
+  if (!source) return false;
+  try {
+    return (await openArchive(deps, source)).ok;
+  } catch (e) {
+    console.warn(`archive: ${source.key} could not be checked after its extraction failed:`, e);
+    return true;
+  }
 }
 
 if (import.meta.vitest) {
@@ -46,26 +70,5 @@ if (import.meta.vitest) {
         expect(failureClassOf("archive-extraction", format as ArchiveFormat | undefined)).toBe("missing-feature");
       },
     );
-  });
-
-  describe("failMirror", () => {
-    const job = { id: "j1", assetId: "a1", type: "archive-extraction", status: "running", createdAt: 0, updatedAt: 0 } as Job;
-    const failedMirror = (archiveFormat: string) => {
-      const mirror: Mirror = { status: "extracting", archiveFormat: archiveFormat as ArchiveFormat };
-      failMirror({ ...job }, mirror, "boom");
-      return mirror.status;
-    };
-
-    test("a zip mirror stays ready", () => {
-      expect(failedMirror("zip")).toBe("ready");
-    });
-
-    test.each(["tar.gz", "rar", "__proto__", "constructor"])("a %j mirror is failed", (format) => {
-      expect(failedMirror(format)).toBe("failed");
-    });
-
-    test("no mirror is not an error", () => {
-      expect(() => failMirror({ ...job }, null, "boom")).not.toThrow();
-    });
   });
 }

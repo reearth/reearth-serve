@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, test } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
+import { createArchiveCache } from "../../core/archive";
 import { createApp } from "../../core/app";
 import { handleScheduled } from "../../core/cleanup/handler";
 import type { Job } from "../../shared/api";
@@ -18,8 +19,7 @@ async function post(path: string, body: BodyInit, headers: Record<string, string
 const text = (s: string) => new TextEncoder().encode(s);
 const ZIP = new Uint8Array(writeZip([{ name: "a.txt", data: text("in place") }, { name: "b.txt", data: text("also in place") }]));
 
-async function upload(path: string, filename: string): Promise<Record<string, unknown>> {
-  const bytes = filename.endsWith(".zip") ? ZIP : text(`archive ${filename}`);
+async function upload(path: string, filename: string, bytes = filename.endsWith(".zip") ? ZIP : text(`archive ${filename}`)): Promise<Record<string, unknown>> {
   const res = await post(path, bytes, {
     "Content-Type": "application/octet-stream",
     "Content-Length": String(bytes.byteLength),
@@ -31,13 +31,13 @@ async function upload(path: string, filename: string): Promise<Record<string, un
   return (await res.json()) as Record<string, unknown>;
 }
 
-async function uploadAsset(filename: string): Promise<string> {
-  const { asset } = (await upload("/api/v1/assets", filename)) as { asset: { id: string } };
+async function uploadAsset(filename: string, bytes?: Uint8Array<ArrayBuffer>): Promise<string> {
+  const { asset } = (await upload("/api/v1/assets", filename, bytes)) as { asset: { id: string } };
   return asset.id;
 }
 
-async function uploadVersion(assetId: string, filename: string): Promise<{ id: string; jobId: string }> {
-  const { version } = (await upload(`/api/v1/assets/${assetId}`, filename)) as { version: { id: string; jobId: string } };
+async function uploadVersion(assetId: string, filename: string, bytes?: Uint8Array<ArrayBuffer>): Promise<{ id: string; jobId: string }> {
+  const { version } = (await upload(`/api/v1/assets/${assetId}`, filename, bytes)) as { version: { id: string; jobId: string } };
   return version;
 }
 
@@ -137,6 +137,27 @@ describe.each(finalFailures)("when %s", (_, fail) => {
     expect(await job(tar.jobId)).toMatchObject({ status: "failed", failureClass: "missing-feature" });
     expect(await versionStatus(tar.id)).toBe("failed");
     expect(await assetStatus(assetId)).not.toBe("failed");
+  });
+
+  test("a zip that cannot be read in place is failed with missing-feature, as an asset and as a version", async () => {
+    const id = await uploadAsset("broken.zip", text("plain text"));
+    await fail(id);
+    expect(await job(id)).toMatchObject({ status: "failed", failureClass: "missing-feature" });
+    expect(await assetStatus(id)).toBe("failed");
+
+    const version = await uploadVersion(id, "v2.zip", text("plain text too"));
+    await fail(version.jobId);
+    expect(await job(version.jobId)).toMatchObject({ status: "failed", failureClass: "missing-feature" });
+    expect(await versionStatus(version.id)).toBe("failed");
+  });
+
+  test("a zip whose original cannot be checked right now stays ready", async () => {
+    const id = await uploadAsset("a.zip");
+    runtime.deps.archives = createArchiveCache();
+    app = createApp(runtime.deps);
+    vi.spyOn(runtime.deps.storage, "get").mockRejectedValue(new Error("storage down"));
+    await fail(id);
+    expect(await assetStatus(id)).toBe("ready");
   });
 
   test("a job written before failure classes gets one stamped from its mirror", async () => {

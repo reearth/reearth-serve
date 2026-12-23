@@ -2,7 +2,7 @@ import { cleanupExpiredAssets, drainPendingCleanups, SubrequestBudget } from "./
 import { purgeReleasedSiteHosts, releaseOutstandingCertificates } from "../site/usecase";
 import type { Job } from "../job/model";
 import type { JobStore } from "../job/repository";
-import type { AtomicWrites, MetadataStore, VersionStore } from "../asset/repository";
+import type { MetadataStore } from "../asset/repository";
 import type { Deps } from "../types";
 import { extractionMessageForJob, type ExtractionMessage } from "../extraction/handler";
 import type { JobQueue } from "../queue/port";
@@ -76,7 +76,7 @@ export async function handleScheduled(deps: Deps): Promise<void> {
 
   // Re-trigger pending/failed/stuck extraction jobs via queue
   if (deps.extractionQueue) {
-    await retriggerPendingJobs(metadata, versions, jobs, deps.writes, deps.extractionQueue, deps.extractionStuckThresholdMs);
+    await retriggerPendingJobs(deps, deps.extractionQueue);
   }
 }
 
@@ -121,14 +121,8 @@ export function effectiveRetryCount(
   return progressed ? 0 : (job.retryCount ?? 0);
 }
 
-async function retriggerPendingJobs(
-  metadata: MetadataStore,
-  versions: VersionStore,
-  jobs: JobStore,
-  writes: AtomicWrites,
-  queue: JobQueue<ExtractionMessage>,
-  stuckThresholdMs: number,
-): Promise<void> {
+async function retriggerPendingJobs(deps: Deps, queue: JobQueue<ExtractionMessage>): Promise<void> {
+  const { metadata, versions, jobs, writes, extractionStuckThresholdMs: stuckThresholdMs } = deps;
   if (!jobs.listRetriable) return;
   const retriableJobs = await jobs.listRetriable(stuckThresholdMs, MAX_RETRIES, MAX_RETRIABLE_PER_TICK);
 
@@ -147,16 +141,11 @@ async function retriggerPendingJobs(
         updatedAt: Date.now(),
         completedAt: Date.now(),
       };
+      const asset = await metadata.find(job.assetId);
+      const version = job.versionId ? await versions.find(job.versionId) : null;
+      await failMirror(deps, updatedJob, { asset, version }, "max retries exceeded");
       // Job and its mirror in one atomic write (ADR-012 §3).
-      if (job.versionId) {
-        const version = await versions.find(job.versionId);
-        failMirror(updatedJob, version, "max retries exceeded");
-        await writes.saveJob({ job: updatedJob, version: version ?? undefined });
-      } else {
-        const asset = await metadata.find(job.assetId);
-        failMirror(updatedJob, asset, "max retries exceeded");
-        await writes.saveJob({ job: updatedJob, asset: asset ?? undefined });
-      }
+      await writes.saveJob({ job: updatedJob, ...(job.versionId ? { version: version ?? undefined } : { asset: asset ?? undefined }) });
       continue;
     }
 
