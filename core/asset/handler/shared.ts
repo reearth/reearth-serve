@@ -1,6 +1,29 @@
 import type { Context } from "hono";
 import type { AppEnv } from "../../types";
 import { accessCtx, authorizeProject } from "../../auth/access";
+import { usageScopesFor } from "../usecase/shared";
+import { storedMediaType, type MediaType } from "../../file/media-type";
+import type { AssetMetadata, AssetVersion } from "../model";
+
+export type VersionView = Omit<AssetVersion, "contentType"> & { contentType: MediaType };
+
+export type AssetView = Omit<AssetMetadata, "contentType" | "currentVersion"> & {
+  contentType: MediaType;
+  currentVersion?: VersionView;
+};
+
+export function versionView(version: AssetVersion): VersionView {
+  return { ...version, contentType: storedMediaType(version.contentType) };
+}
+
+export function assetView(asset: AssetMetadata): AssetView {
+  const { currentVersion, ...rest } = asset;
+  return {
+    ...rest,
+    contentType: storedMediaType(asset.contentType),
+    ...(currentVersion && { currentVersion: versionView(currentVersion) }),
+  };
+}
 
 /**
  * Block uploads from unauthenticated callers when anonymous uploads are
@@ -68,9 +91,5 @@ export async function usageScopes(
   c: Context<AppEnv>,
   projectId: string | null | undefined,
 ): Promise<string[]> {
-  if (!projectId) return [];
-  const scopes = [`project:${projectId}`];
-  const project = await c.get("projects").find(projectId);
-  if (project?.workspaceId) scopes.push(`workspace:${project.workspaceId}`);
-  return scopes;
+  return usageScopesFor(c.get("projects"), projectId);
 }

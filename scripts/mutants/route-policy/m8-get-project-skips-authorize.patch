@@ -1,0 +1,18 @@
+Reading a project skips the membership check.
+kills: core/route-policy.test.ts GET /api/v1/projects/:id -- other tenant reached GET /api/v1/projects/:id:
+
+diff --git a/core/project/handler.ts b/core/project/handler.ts
+index 7fe9a8c..1216691 100644
+--- a/core/project/handler.ts
++++ b/core/project/handler.ts
+@@ -101,8 +101,8 @@ projectRoutes.get("/:id",
+     }
+ 
+     const access = await authorizeProject(accessCtx(c), c.req.valid("param").id, "read");
+-    if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found" });
+-    return c.json({ project: access.value });
++    void access;
++    return c.json({ project: await c.get("projects").find(c.req.valid("param").id) });
+   },
+ );
+ 

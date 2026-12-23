@@ -11,6 +11,7 @@ import type { ThumbnailMessage } from "../../thumbnail/queue";
 import type { JobQueue } from "../../queue/port";
 import type { ExtractionMessage } from "../../extraction/handler";
 import { failureClassOf } from "../../job/failure-class";
+import { storedMediaType } from "../../file/media-type";
 
 export async function completeUploadSession(
   sessions: UploadSessionStore,
@@ -70,7 +71,7 @@ export async function completeUploadSession(
   const asset: AssetMetadata = {
     id,
     filename: session.filename,
-    contentType: session.contentType,
+    contentType: storedMediaType(session.contentType),
     size: head.size,
     createdAt: session.createdAt,
     expiresAt: projectId ? 0 : now + ttlSeconds * 1000,
@@ -146,7 +147,7 @@ if (import.meta.vitest) {
   function mockWrites() {
     const calls: CreateAssetInput[] = [];
     const writes: AtomicWrites = {
-      createAsset: vi.fn(async (input: CreateAssetInput) => { calls.push(input); }),
+      createAsset: vi.fn(async (input: CreateAssetInput) => { calls.push(input); return { generation: null }; }),
       createVersion: vi.fn(async () => { throw new Error("not used"); }),
       saveJob: vi.fn(async () => { throw new Error("not used"); }),
       deleteAsset: vi.fn(async () => { throw new Error("not used"); }),

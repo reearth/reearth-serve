@@ -1,0 +1,382 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import { describe, expect, test, vi } from "vitest";
+import type { Hono } from "hono";
+import { findTargetHandler } from "hono/utils/handler";
+import { SignJWT, type JWTVerifyGetKey } from "jose";
+import { createApp, siteApp } from "./app";
+import { gcsApp } from "./compat/gcs/app";
+import type { Deps } from "./types";
+import type { PresignedUrlGenerator } from "./asset/repository";
+import { storageKey } from "./asset/usecase/shared";
+import { buildNodeRuntime } from "../runtime/node/deps";
+import { MemoryDnsResolver } from "../adapters/memory/dns";
+import { SIGNING_SECRET } from "../adapters/memory/fixture";
+
+// hono keeps app.use and route handlers in one list; only the use() calls tell them apart.
+const useHandlers = vi.hoisted(() => new WeakSet<object>());
+vi.mock("hono", async (importOriginal) => {
+  const hono = await importOriginal<typeof import("hono")>();
+  class RecordingHono extends hono.Hono {
+    constructor(...args: ConstructorParameters<typeof hono.Hono>) {
+      super(...args);
+      const use = this.use;
+      this.use = ((...handlers: unknown[]) => {
+        for (const h of handlers) if (typeof h === "function") useHandlers.add(h);
+        return use(...(handlers as Parameters<typeof use>));
+      }) as typeof use;
+    }
+  }
+  return { ...hono, Hono: RecordingHono };
+});
+
+type Caller = "anonymous" | "other tenant" | "token for another asset";
+type Expectation = "refused" | "scoped";
+type ClassRule = { callers: Partial<Record<Caller, Expectation>>; viewer: boolean } | null;
+
+const CLASSES = {
+  public: null,
+  "internal-secret": null,
+  session: { callers: { anonymous: "scoped", "other tenant": "scoped" }, viewer: false },
+  "signed-in": { callers: { anonymous: "refused", "other tenant": "scoped" }, viewer: false },
+  "asset-role": { callers: { anonymous: "refused", "other tenant": "refused" }, viewer: true },
+  "project-role": { callers: { anonymous: "refused", "other tenant": "refused" }, viewer: true },
+  "workspace-role": { callers: { anonymous: "refused", "other tenant": "refused" }, viewer: true },
+  delivery: {
+    callers: { anonymous: "refused", "other tenant": "refused", "token for another asset": "refused" },
+    viewer: true,
+  },
+  "compat-credential": { callers: { anonymous: "refused", "other tenant": "refused" }, viewer: false },
+} as const satisfies Record<string, ClassRule>;
+type RouteClass = keyof typeof CLASSES;
+const isRouteClass = (value: string): value is RouteClass => Object.hasOwn(CLASSES, value);
+
+type Surface = "api" | "site" | "gcs";
+type Policy = Record<Surface, Record<string, RouteClass>>;
+
+const SNAPSHOT = new URL("./route-policy.snapshot.json", import.meta.url);
+const UNCLASSIFIED = "unclassified";
+
+const ISSUER = "https://issuer.example.test/";
+const TOKEN_SECRET = new TextEncoder().encode("a-test-secret-that-is-long-enough-32");
+const BASE_URL = "https://serve.example.test";
+const SITE_SUFFIX = ".sites.example.net";
+const GCS_HOST = "gcs.example.test";
+const INTERNAL_SECRET = "internal-api-secret";
+
+const presignedUrls: PresignedUrlGenerator = {
+  generatePutUrl: async (key) => `https://uploads.example.test/${key}`,
+  createMultipartUpload: async () => "multipart-upload",
+  generateUploadPartUrl: async (key, _uploadId, part) => `https://uploads.example.test/${key}?part=${part}`,
+  completeMultipartUpload: async () => {},
+  abortMultipartUpload: async () => {},
+};
+
+function runtimeDeps(): Deps {
+  const { deps } = buildNodeRuntime({
+    BASE_URL,
+    SIGNING_SECRET,
+    COMPAT_GCS_HOST: GCS_HOST,
+    INTERNAL_API_SECRET: INTERNAL_SECRET,
+    DELIVERY_TOKEN_KEYS: JSON.stringify({ active: "k1", keys: { k1: Buffer.alloc(32, 7).toString("base64") } }),
+  });
+  return {
+    ...deps,
+    auth: { issuer: ISSUER, jwks: (async () => TOKEN_SECRET) as unknown as JWTVerifyGetKey },
+    dns: new MemoryDnsResolver(),
+    siteHostSuffix: SITE_SUFFIX,
+    presignedUrls,
+  };
+}
+
+function routesOf(app: Hono<never>): string[] {
+  const keys = app.routes
+    .filter((r) => !useHandlers.has(findTargetHandler(r.handler)))
+    .map((r) => `${r.method} ${r.path}`);
+  return [...new Set(keys)].sort();
+}
+
+function registeredRoutes(): Record<Surface, string[]> {
+  const deps = runtimeDeps();
+  return {
+    api: routesOf(createApp(deps) as unknown as Hono<never>),
+    site: routesOf(siteApp(deps) as unknown as Hono<never>),
+    gcs: routesOf(gcsApp(deps, `https://${GCS_HOST}`) as unknown as Hono<never>),
+  };
+}
+
+function readPolicy(): Policy {
+  return JSON.parse(readFileSync(SNAPSHOT, "utf8")) as Policy;
+}
+
+if (process.env.UPDATE_ROUTE_POLICY === "1") {
+  const current = readPolicy();
+  const next = Object.fromEntries(Object.entries(registeredRoutes()).map(([surface, routes]) => [
+    surface,
+    Object.fromEntries(routes.map((r) => [r, current[surface as Surface]?.[r] ?? UNCLASSIFIED])),
+  ]));
+  writeFileSync(SNAPSHOT, `${JSON.stringify(next, null, 2)}\n`);
+}
+
+const policy = readPolicy();
+
+describe("route policy snapshot", () => {
+  const registered = registeredRoutes();
+  for (const surface of Object.keys(registered) as Surface[]) {
+    test(`${surface}: every registered route has a class, and every class a route`, () => {
+      const declared = Object.keys(policy[surface] ?? {}).sort();
+      expect(registered[surface], "routes changed; rerun with UPDATE_ROUTE_POLICY=1 and classify the new ones")
+        .toEqual(declared);
+      const unclassified = declared.filter((r) => !isRouteClass(policy[surface][r]));
+      expect(unclassified, "set a class from CLASSES for each").toEqual([]);
+    });
+  }
+});
+
+type Headers = Record<string, string>;
+
+async function bearer(sub: string): Promise<Headers> {
+  const jwt = await new SignJWT({})
+    .setProtectedHeader({ alg: "HS256" })
+    .setIssuer(ISSUER).setSubject(sub)
+    .setExpirationTime("1h")
+    .sign(TOKEN_SECRET);
+  return { Authorization: `Bearer ${jwt}` };
+}
+
+type Call = { method: string; path: string; headers?: Headers; body?: unknown; host?: string };
+type Response = { status: number; text: string };
+
+async function send(app: Hono<never>, call: Call): Promise<Response> {
+  const json = call.body !== undefined && typeof call.body !== "string";
+  const res = await app.request(`https://${call.host ?? "serve.example.test"}${call.path}`, {
+    method: call.method,
+    headers: { ...(json && { "Content-Type": "application/json" }), ...(call.host && { Host: call.host }), ...call.headers },
+    body: call.body === undefined ? undefined : json ? JSON.stringify(call.body) : call.body as string,
+  });
+  return { status: res.status, text: await res.text() };
+}
+
+async function world() {
+  const deps = runtimeDeps();
+  const app = createApp(deps) as unknown as Hono<never>;
+  const owner = await bearer("owner");
+  const other = await bearer("other-tenant");
+  const viewer = await bearer("viewer");
+  const as = async (headers: Headers, call: Call, expected: number) => {
+    const res = await send(app, { ...call, headers: { ...headers, ...call.headers } });
+    if (res.status !== expected) throw new Error(`seed ${call.method} ${call.path}: ${res.status} ${res.text}`);
+    return JSON.parse(res.text);
+  };
+  const upload = (filename: string, contentType: string, body: string, extra: Headers = {}) => ({
+    "X-Filename": filename, "Content-Length": String(body.length), "Content-Type": contentType, ...extra,
+  });
+
+  const workspace = (await as(owner, { method: "POST", path: "/api/v1/workspaces", body: { name: "W" } }, 201)).workspace.id as string;
+  await as(other, { method: "POST", path: "/api/v1/workspaces", body: { name: "Other" } }, 201);
+  const project = (await as(owner, { method: "POST", path: "/api/v1/projects", body: { name: "P", workspaceId: workspace } }, 201)).project.id as string;
+  const archive = (await as(owner, {
+    method: "POST", path: "/api/v1/assets", body: "PK\x03\x04",
+    headers: upload("site.zip", "application/zip", "PK\x03\x04", { "X-Project-Id": project, "X-Skip-Extraction": "true" }),
+  }, 201)).asset.id as string;
+  const file = (await as(owner, {
+    method: "POST", path: "/api/v1/assets", body: "hello",
+    headers: upload("data.txt", "text/plain", "hello", { "X-Project-Id": project }),
+  }, 201)).asset.id as string;
+  await as(owner, { method: "PATCH", path: `/api/v1/assets/${file}`, body: { access: "restricted" } }, 200);
+  await as(owner, {
+    method: "POST", path: `/api/v1/assets/${file}`, body: "world",
+    headers: upload("data.txt", "text/plain", "world"),
+  }, 201);
+  const versions = (await as(owner, { method: "GET", path: `/api/v1/assets/${file}/versions` }, 200)).versions as { id: string }[];
+  const version = versions[0].id;
+  const job = (await as(owner, { method: "POST", path: `/api/v1/assets/${archive}/extract` }, 201)).job.id as string;
+  const host = (await as(owner, { method: "POST", path: `/api/v1/assets/${archive}/hosts`, body: { hostname: "flood-map" } }, 201)).host.hostname as string;
+  const bucket = (await as(owner, { method: "POST", path: `/api/v1/projects/${project}/compat/buckets`, body: { name: "probe-bucket" } }, 201)).bucket.name as string;
+  const credential = (await as(owner, {
+    method: "POST", path: `/api/v1/projects/${project}/compat/credentials`, body: { bucket, role: "editor" },
+  }, 201)).private_key_id as string;
+  await as(owner, { method: "POST", path: `/api/v1/workspaces/${workspace}/members`, body: { userId: "member", role: "viewer" } }, 201);
+  await as(owner, { method: "POST", path: `/api/v1/workspaces/${workspace}/members`, body: { userId: "viewer", role: "viewer" } }, 201);
+  const archiveToken = (await as(owner, { method: "POST", path: `/api/v1/assets/${archive}/signed-urls`, body: {} }, 200)).token as string;
+  const uploadSession = (await as(owner, {
+    method: "POST", path: "/api/v1/assets/uploads", body: { filename: "up.txt", size: 5, contentType: "text/plain" },
+    headers: { "X-Project-Id": project },
+  }, 201)).uploadId as string;
+  const bytes = new Blob(["bytes"]).stream();
+  await deps.storage.put(storageKey(uploadSession, "up.txt"), bytes, "text/plain", 5);
+
+  const credentials: Record<Caller | "owner" | "viewer", Headers> = {
+    anonymous: {},
+    "other tenant": other,
+    "token for another asset": { "X-Serve-Token": archiveToken },
+    owner,
+    viewer,
+  };
+  return {
+    credentials,
+    apps: { api: app, site: siteApp(deps) as unknown as Hono<never>, gcs: app } satisfies Record<Surface, Hono<never>>,
+    ids: { workspace, project, archive, file, version, job, host, bucket, credential, uploadSession, member: "member" },
+  };
+}
+
+type World = Awaited<ReturnType<typeof world>>;
+type Ids = World["ids"];
+
+type OwnerControl =
+  | { kind: "succeeds" }
+  | { kind: "answers"; status: number }
+  | { kind: "no-credential" };
+type Probe = { call: (ids: Ids) => Call; owner: OwnerControl; viewer: "reaches" | "refused" };
+
+const answers = (status: number): OwnerControl => ({ kind: "answers", status });
+const noCredential: OwnerControl = { kind: "no-credential" };
+const get = (path: (ids: Ids) => string): Probe => ({
+  call: (ids) => ({ method: "GET", path: path(ids) }), owner: { kind: "succeeds" }, viewer: "reaches",
+});
+const req = (method: string, path: (ids: Ids) => string, body?: (ids: Ids) => unknown, headers?: (ids: Ids) => Headers): Probe => ({
+  call: (ids) => ({ method, path: path(ids), body: body?.(ids), headers: headers?.(ids) }), owner: { kind: "succeeds" }, viewer: "refused",
+});
+
+const PROBES: Record<Surface, Record<string, Probe>> = {
+  api: {
+    "GET /api/v1/me": get(() => "/api/v1/me"),
+    "GET /api/v1/projects": get(() => "/api/v1/projects"),
+    "POST /api/v1/workspaces": req("POST", () => "/api/v1/workspaces", () => ({ name: "Mine" })),
+    "GET /api/v1/assets": get((i) => `/api/v1/assets?projectId=${i.project}`),
+    "POST /api/v1/assets": req("POST", () => "/api/v1/assets", () => "bytes",
+      (i) => ({ "X-Filename": "x.txt", "Content-Length": "5", "Content-Type": "text/plain", "X-Project-Id": i.project })),
+    "POST /api/v1/assets/uploads": req("POST", () => "/api/v1/assets/uploads", () => ({ filename: "x.txt", size: 5 }), (i) => ({ "X-Project-Id": i.project })),
+    "POST /api/v1/assets/uploads/:id/complete": req("POST", (i) => `/api/v1/assets/uploads/${i.uploadSession}/complete`),
+    "GET /api/v1/assets/:id": get((i) => `/api/v1/assets/${i.file}`),
+    "PATCH /api/v1/assets/:id": req("PATCH", (i) => `/api/v1/assets/${i.file}`, () => ({ description: "changed" })),
+    "DELETE /api/v1/assets/:id": req("DELETE", (i) => `/api/v1/assets/${i.file}`),
+    "POST /api/v1/assets/:id": req("POST", (i) => `/api/v1/assets/${i.file}`, () => "again",
+      () => ({ "X-Filename": "data.txt", "Content-Length": "5", "Content-Type": "text/plain" })),
+    "POST /api/v1/assets/:id/extract": req("POST", (i) => `/api/v1/assets/${i.archive}/extract`),
+    "GET /api/v1/assets/:id/files": get((i) => `/api/v1/assets/${i.archive}/files`),
+    "GET /api/v1/assets/:id/versions": get((i) => `/api/v1/assets/${i.file}/versions`),
+    "GET /api/v1/assets/:id/versions/:versionId": get((i) => `/api/v1/assets/${i.file}/versions/${i.version}`),
+    "PATCH /api/v1/assets/:id/versions/:versionId": req("PATCH", (i) => `/api/v1/assets/${i.file}/versions/${i.version}`, () => ({ userMeta: { k: "v" } })),
+    "DELETE /api/v1/assets/:id/versions/:versionId": req("DELETE", (i) => `/api/v1/assets/${i.file}/versions/${i.version}`),
+    "PUT /api/v1/assets/:id/active-version": req("PUT", (i) => `/api/v1/assets/${i.file}/active-version`, (i) => ({ versionId: i.version })),
+    "POST /api/v1/assets/:id/signed-urls": { ...req("POST", (i) => `/api/v1/assets/${i.file}/signed-urls`, () => ({})), viewer: "reaches" },
+    "GET /api/v1/assets/:id/hosts": get((i) => `/api/v1/assets/${i.archive}/hosts`),
+    "POST /api/v1/assets/:id/hosts": req("POST", (i) => `/api/v1/assets/${i.archive}/hosts`, () => ({ hostname: "second-name" })),
+    "GET /api/v1/assets/:id/hosts/:hostname": get((i) => `/api/v1/assets/${i.archive}/hosts/${i.host}`),
+    "PATCH /api/v1/assets/:id/hosts/:hostname": req("PATCH", (i) => `/api/v1/assets/${i.archive}/hosts/${i.host}`, () => ({ disabled: true })),
+    "DELETE /api/v1/assets/:id/hosts/:hostname": req("DELETE", (i) => `/api/v1/assets/${i.archive}/hosts/${i.host}`),
+    "POST /api/v1/assets/:id/hosts/:hostname/verify": {
+      ...req("POST", (i) => `/api/v1/assets/${i.archive}/hosts/${i.host}/verify`), owner: answers(400),
+    },
+    "GET /api/v1/jobs": get((i) => `/api/v1/jobs?projectId=${i.project}`),
+    "GET /api/v1/jobs/:id": get((i) => `/api/v1/jobs/${i.job}`),
+    "POST /api/v1/jobs/:id/retry": req("POST", (i) => `/api/v1/jobs/${i.job}/retry`),
+    "POST /api/v1/projects": req("POST", () => "/api/v1/projects", (i) => ({ name: "Q", workspaceId: i.workspace })),
+    "GET /api/v1/projects/:id": get((i) => `/api/v1/projects/${i.project}`),
+    "DELETE /api/v1/projects/:id": req("DELETE", (i) => `/api/v1/projects/${i.project}`),
+    "GET /api/v1/projects/:id/hosts": get((i) => `/api/v1/projects/${i.project}/hosts`),
+    "GET /api/v1/projects/:id/compat/buckets": get((i) => `/api/v1/projects/${i.project}/compat/buckets`),
+    "POST /api/v1/projects/:id/compat/buckets": req("POST", (i) => `/api/v1/projects/${i.project}/compat/buckets`, () => ({ name: "second-bucket" })),
+    "DELETE /api/v1/projects/:id/compat/buckets/:bucket": req("DELETE", (i) => `/api/v1/projects/${i.project}/compat/buckets/${i.bucket}`),
+    "GET /api/v1/projects/:id/compat/credentials": { ...get((i) => `/api/v1/projects/${i.project}/compat/credentials`), viewer: "refused" },
+    "POST /api/v1/projects/:id/compat/credentials": req("POST", (i) => `/api/v1/projects/${i.project}/compat/credentials`, (i) => ({ bucket: i.bucket, role: "viewer" })),
+    "DELETE /api/v1/projects/:id/compat/credentials/:credentialId": req("DELETE", (i) => `/api/v1/projects/${i.project}/compat/credentials/${i.credential}`),
+    "GET /api/v1/workspaces/:id": get((i) => `/api/v1/workspaces/${i.workspace}`),
+    "DELETE /api/v1/workspaces/:id": { ...req("DELETE", (i) => `/api/v1/workspaces/${i.workspace}`), owner: answers(409) },
+    "GET /api/v1/workspaces/:id/members": get((i) => `/api/v1/workspaces/${i.workspace}/members`),
+    "POST /api/v1/workspaces/:id/members": req("POST", (i) => `/api/v1/workspaces/${i.workspace}/members`, () => ({ userId: "newcomer", role: "viewer" })),
+    "PATCH /api/v1/workspaces/:id/members/:userId": req("PATCH", (i) => `/api/v1/workspaces/${i.workspace}/members/${i.member}`, () => ({ role: "editor" })),
+    "DELETE /api/v1/workspaces/:id/members/:userId": req("DELETE", (i) => `/api/v1/workspaces/${i.workspace}/members/${i.member}`),
+    "GET /files/:id": get((i) => `/files/${i.file}`),
+    "GET /files/:id/": get((i) => `/files/${i.file}/`),
+    "GET /files/:id/:path{.+}": get((i) => `/files/${i.file}/data.txt`),
+  },
+  site: {
+    "GET /files/:id": { ...get((i) => `/files/${i.file}`), owner: noCredential },
+    "GET /files/:id/": { ...get((i) => `/files/${i.file}/`), owner: noCredential },
+    "GET /files/:id/:path{.+}": { ...get((i) => `/files/${i.file}/data.txt`), owner: noCredential },
+  },
+  gcs: Object.fromEntries(Object.entries({
+    "ALL /*": (i: Ids) => ({ method: "PATCH", path: `/storage/v1/b/${i.bucket}/o/data.txt` }),
+    "DELETE /storage/v1/b/:bucket/o/:object": (i: Ids) => ({ method: "DELETE", path: `/storage/v1/b/${i.bucket}/o/data.txt` }),
+    "DELETE /upload/storage/v1/b/:bucket/o": (i: Ids) => ({ method: "DELETE", path: `/upload/storage/v1/b/${i.bucket}/o?upload_id=x` }),
+    "GET /*": (i: Ids) => ({ method: "GET", path: `/${i.bucket}/data.txt` }),
+    "GET /download/storage/v1/b/:bucket/o/:object": (i: Ids) => ({ method: "GET", path: `/download/storage/v1/b/${i.bucket}/o/data.txt?alt=media` }),
+    "GET /storage/v1/b/:bucket/o": (i: Ids) => ({ method: "GET", path: `/storage/v1/b/${i.bucket}/o` }),
+    "GET /storage/v1/b/:bucket/o/:object": (i: Ids) => ({ method: "GET", path: `/storage/v1/b/${i.bucket}/o/data.txt` }),
+    "POST /upload/storage/v1/b/:bucket/o": (i: Ids) => ({ method: "POST", path: `/upload/storage/v1/b/${i.bucket}/o?uploadType=media&name=x.txt`, body: "bytes" }),
+    "PUT /*": (i: Ids) => ({ method: "PUT", path: `/${i.bucket}/x.txt`, body: "bytes" }),
+    "PUT /upload/storage/v1/b/:bucket/o": (i: Ids) => ({ method: "PUT", path: `/upload/storage/v1/b/${i.bucket}/o?upload_id=x`, body: "bytes" }),
+  }).map(([route, call]): [string, Probe] => [
+    route, { call: (i: Ids) => ({ ...call(i), host: GCS_HOST }), owner: noCredential, viewer: "refused" },
+  ])),
+};
+
+const TODAY = new Date().toISOString().slice(0, 10);
+
+// A gap stays visible while the suite stays green; the entry fails once it expires or the route is fixed.
+const KNOWN_GAPS: Record<string, { caller: Caller | "viewer"; until: string }> = {};
+
+const REFUSALS = [401, 403, 404];
+const BROKEN: Record<Expectation, string> = { refused: "reached", scoped: "saw seeded rows from" };
+
+function seededIds(ids: Ids): string[] {
+  return [ids.workspace, ids.project, ids.archive, ids.file, ids.version];
+}
+
+function meets(expectation: Expectation, res: Response, ids: Ids): boolean {
+  if (expectation === "refused") return REFUSALS.includes(res.status);
+  const reached = res.status >= 200 && res.status < 300;
+  return !(reached && seededIds(ids).some((id) => res.text.includes(id)));
+}
+
+function meetsControl(control: Exclude<OwnerControl, { kind: "no-credential" }>, status: number): boolean {
+  return control.kind === "succeeds" ? status >= 200 && status < 300 : status === control.status;
+}
+
+describe("route policy probe", () => {
+  const routes = (["api", "site", "gcs"] as const).flatMap((surface) =>
+    Object.entries(policy[surface]).flatMap(([route, cls]) => {
+      const rule: ClassRule = CLASSES[cls];
+      return rule ? [{ surface, route, cls, rule }] : [];
+    }));
+
+  for (const { surface, route, cls, rule } of routes) test(`${surface} ${route} (${cls})`, async () => {
+    const probe = PROBES[surface][route];
+    expect(probe, `add a probe for ${surface} ${route}`).toBeDefined();
+    const w = await world();
+    const app = w.apps[surface];
+    const call = probe.call(w.ids);
+    const as = (headers: Headers) => send(app, { ...call, headers: { ...headers, ...call.headers } });
+
+    const checks: { caller: Caller | "viewer"; broke: string; met: boolean; res: Response }[] = [];
+    for (const [caller, expectation] of Object.entries(rule.callers) as [Caller, Expectation][]) {
+      const res = await as(w.credentials[caller]);
+      checks.push({ caller, broke: BROKEN[expectation], met: meets(expectation, res, w.ids), res });
+    }
+    const control = probe.owner;
+    if (rule.viewer && control.kind !== "no-credential") {
+      const res = await as(w.credentials.viewer);
+      const met = probe.viewer === "refused" ? REFUSALS.includes(res.status) : meetsControl(control, res.status);
+      checks.push({ caller: "viewer", broke: probe.viewer === "refused" ? BROKEN.refused : "was refused by", met, res });
+    }
+
+    const gap = KNOWN_GAPS[`${surface} ${route}`];
+    for (const { caller, broke, met, res } of checks) {
+      if (gap?.caller === caller) {
+        expect(TODAY <= gap.until, `known gap on ${route} expired ${gap.until}`).toBe(true);
+        expect(met, `${route} now holds for ${caller}; drop its KNOWN_GAPS entry`).toBe(false);
+        continue;
+      }
+      expect(met, `${caller} ${broke} ${route}: ${res.status} ${res.text.slice(0, 200)}`).toBe(true);
+    }
+
+    if (control.kind === "no-credential") {
+      const anonymous = checks.find((check) => check.caller === "anonymous");
+      expect(anonymous?.res.status, `${route} never reached its credential check`).toBe(401);
+      return;
+    }
+    const owner = await as(w.credentials.owner);
+    expect(meetsControl(control, owner.status), `owner control for ${route}: ${owner.status} ${owner.text.slice(0, 200)}`).toBe(true);
+  });
+});
