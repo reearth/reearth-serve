@@ -69,7 +69,7 @@ describe("an entry whose central directory claims do not fit its bytes", () => {
   });
 
   test("a stored entry claiming 4 GiB in a tiny file is corrupt", async () => {
-    const h = await harness(patchCd(writeZip([{ name: "a.txt", data: PLAIN }]), 0, { compressedSize: 0xffffffff, size: 0xffffffff }));
+    const h = await harness(patchCd(writeZip([{ name: "a.txt", data: PLAIN }]), 0, { compressedSize: 0xfffffffe, size: 0xfffffffe }));
     expect(await h.open("a.txt")).toMatchObject(corrupt);
   });
 
@@ -159,7 +159,7 @@ describe("a Range a stored entry cannot satisfy", () => {
     const h = await harness(writeZip([{ name: "big.bin", data: BIG }]));
     await served(await h.open("big.bin", { kind: "from", first: 0, last: 9 }));
     const before = h.reads.length;
-    for (let i = 0; i < 3; i++) expect(await h.open("big.bin", range)).toEqual({ ok: false, reason: "unsatisfiable", size: BIG.byteLength });
+    for (let i = 0; i < 3; i++) expect(await h.open("big.bin", range)).toMatchObject({ ok: false, reason: "unsatisfiable", originalSize: BIG.byteLength });
     expect(h.reads.length).toBe(before);
     expect(await served(await h.open("big.bin", { kind: "from", first: 0, last: 9 }))).toEqual(BIG.subarray(0, 10));
     expect(h.reads.length - before).toBe(1);
@@ -167,6 +167,6 @@ describe("a Range a stored entry cannot satisfy", () => {
 
   test("an empty entry cannot satisfy bytes=0-", async () => {
     const h = await harness(writeZip([{ name: "empty.txt", data: new Uint8Array(0) }]));
-    expect(await h.open("empty.txt", { kind: "from", first: 0, last: null })).toEqual({ ok: false, reason: "unsatisfiable", size: 0 });
+    expect(await h.open("empty.txt", { kind: "from", first: 0, last: null })).toMatchObject({ ok: false, reason: "unsatisfiable", originalSize: 0 });
   });
 });

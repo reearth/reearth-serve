@@ -3,13 +3,19 @@ import type { FileStorage } from "../asset/repository";
 import { resolveRange, type RangeRequest } from "../file/stream";
 import type { ArchiveCache, Built } from "./cache";
 import { contentTypeOf } from "./content-type";
-import { buildTable, createSurvey, type EntryTable, type NameRules, type TableEntry } from "./table";
+import { createLocatorBuilder } from "./locator";
+import { createSurvey, createTableBuilder, listedPath, tableBytes, type EntryTable, type NameRules, type Survey, type TableEntry } from "./table";
 import { gzipMember, GZIP_HEADER_BYTES, GZIP_TRAILER_BYTES } from "./transmux";
 import { IndexUnusable, memoryView, openIndexedView, scanView, type TableView } from "./views";
-import { chunks, createDirectoryParser, locateDirectory, readAll, type Directory, type DirectoryRefusal } from "./zip/directory";
+import { locateDirectory, readAll, readRecords, type Directory, type DirectoryRefusal, type RecordsRead } from "./zip/directory";
 import { readEntryBytes, type ArchiveObject } from "./zip/entry";
 
-const MEMORY_DIRECTORY_LIMIT = 32 * 1024 * 1024;
+const MIB = 1024 * 1024;
+/** Held as a sorted table up to this size, and as a locator above it. A Worker isolate has 128 MiB for everything. */
+export const MEMORY_TABLE_LIMIT = 32 * MIB;
+/** Kept between the two passes of a build up to this size, and read twice above it. */
+const HELD_DIRECTORY_LIMIT = 8 * MIB;
+export const MAX_DIRECTORY = 128 * MIB;
 const DEFAULT_LIMIT = 1000;
 const MAX_LIMIT = 10_000;
 const STORED = 0;
@@ -75,7 +81,8 @@ export type ArchiveOpenFailure = "not-found" | "unsupported-method" | "encrypted
 export type ArchiveOpenResult =
   | { ok: true; file: StoredFile; originalSize: number }
   | { ok: false; reason: ArchiveOpenFailure }
-  | { ok: false; reason: "unsatisfiable"; size: number };
+  /** The range starts past the entry. `file` describes the entry, for the headers of a 304 or a 416, and has no bytes. */
+  | { ok: false; reason: "unsatisfiable"; file: StoredFile; originalSize: number };
 
 export interface ArchiveReader {
   /** The lone root folder stripped from every path, "" when none. */
@@ -91,8 +98,8 @@ export interface ArchiveReader {
  * Open a zip original for in-place reads. A warm open costs no storage reads.
  * A cold one with a container index reads the index head and then a page per
  * lookup. Without one it costs one tail read, plus one central directory read
- * when the directory lies outside the last MiB. It never reads extracted
- * objects or the manifest.
+ * when the directory lies outside the last MiB, or two when it is over 8 MiB.
+ * It never reads extracted objects or the manifest.
  */
 export async function openArchive(deps: ArchiveDeps, source: ArchiveSource): Promise<OpenResult> {
   const cacheKey = `${source.key}#${source.size}`;
@@ -153,7 +160,7 @@ export async function buildView(
   storage: FileStorage,
   source: ArchiveSource,
   onStale: () => void,
-  memoryLimit = MEMORY_DIRECTORY_LIMIT,
+  memoryLimit = MEMORY_TABLE_LIMIT,
 ): Promise<Built> {
   if (source.index) {
     const indexed = await openIndexedView(storage, source.index, source);
@@ -163,57 +170,69 @@ export async function buildView(
 
   const located = await locateDirectory(storage, source.key, source.size);
   if (!located.ok) return located;
-  const directory = located.directory;
+  if (located.directory.size > MAX_DIRECTORY) return { ok: false, reason: "too-large" };
+  const directory = await holdDirectory(storage, source.key, located.directory);
+  if (!directory) return { ok: false, reason: "missing" };
 
-  if (directory.size > memoryLimit) {
-    const survey = await surveyStream(storage, source, directory);
-    if (!survey) return { ok: false, reason: "corrupt" };
-    return { ok: true, view: scanView(storage, source.key, directory, survey.rules, survey.directoryRecordCount, onStale), bytes: 256 };
+  const surveyed = await surveyDirectory(storage, source, directory);
+  if (!surveyed.ok) return surveyed;
+  const { plan } = surveyed;
+  const { rules } = plan;
+
+  if (tableBytes(plan) > memoryLimit) {
+    const builder = createLocatorBuilder(plan.entries);
+    const read = await readRecords(storage, source.key, directory, (record) => {
+      const path = listedPath(record, rules);
+      if (path !== null) builder.add(path, record.directoryOffset);
+    });
+    if (!read.ok) return refusal(read);
+    const locator = builder.build();
+    const streamed = { ...directory, bytesFromTail: null };
+    return { ok: true, view: scanView(storage, source.key, streamed, rules, read.count, locator, onStale), bytes: locator.bytes };
   }
 
-  const read = await directoryTable(storage, source, directory);
+  const read = await directoryTable(storage, source, directory, surveyed);
   if (!read.ok) return read;
-  const { table, rules, directoryRecordCount } = read;
-  return {
-    ok: true,
-    view: memoryView(table, directoryRecordCount, rules.rootPrefix, directory),
-    bytes: table.records.byteLength + table.names.byteLength,
-  };
+  return { ok: true, view: memoryView(read.table, read.directoryRecordCount, rules.rootPrefix, directory), bytes: tableBytes(plan) };
+}
+
+type Refusal = { ok: false; reason: DirectoryRefusal };
+type Surveyed = { ok: true; plan: Survey; count: number };
+
+/** The first pass of every read of a directory: how its names decode, and how much its table will take. */
+export async function surveyDirectory(
+  storage: FileStorage,
+  source: ArchiveSource,
+  directory: Directory,
+): Promise<Surveyed | Refusal> {
+  const survey = createSurvey(source.filename);
+  const read = await readRecords(storage, source.key, directory, survey.observe);
+  return read.ok ? { ok: true, plan: survey.result(), count: read.count } : refusal(read);
 }
 
 export async function directoryTable(
   storage: FileStorage,
   source: ArchiveSource,
   directory: Directory,
-): Promise<{ ok: true; table: EntryTable; rules: NameRules; directoryRecordCount: number } | { ok: false; reason: DirectoryRefusal }> {
-  const cd = directory.bytesFromTail ?? (await readDirectory(storage, source.key, directory));
-  if (!cd) return { ok: false, reason: "missing" };
-  const rules = surveyBytes(cd, directory, source.filename);
-  const built = rules && buildTable(cd, directory, rules);
-  return built && rules ? { ok: true, rules, ...built } : { ok: false, reason: "corrupt" };
+  known?: Surveyed,
+): Promise<{ ok: true; table: EntryTable; rules: NameRules; directoryRecordCount: number } | Refusal> {
+  const surveyed = known ?? (await surveyDirectory(storage, source, directory));
+  if (!surveyed.ok) return surveyed;
+  const builder = createTableBuilder(surveyed.plan);
+  const read = await readRecords(storage, source.key, directory, builder.add);
+  if (!read.ok) return refusal(read);
+  return { ok: true, table: builder.build(), rules: surveyed.plan.rules, directoryRecordCount: read.count };
 }
 
-export function surveyBytes(cd: Uint8Array, directory: Directory, filename: string): NameRules | null {
-  const survey = createSurvey(filename);
-  const parser = createDirectoryParser(directory, survey.observe);
-  return parser.push(cd) && parser.end() !== null ? survey.result() : null;
+/** An original replaced under the read is as good as gone for this view, and like a missing one is looked at afresh next time. */
+function refusal(read: Extract<RecordsRead, { ok: false }>): Refusal {
+  return { ok: false, reason: read.reason === "changed" ? "missing" : read.reason };
 }
 
-async function readDirectory(storage: FileStorage, key: string, directory: Directory): Promise<Uint8Array | null> {
+export async function holdDirectory(storage: FileStorage, key: string, directory: Directory): Promise<Directory | null> {
+  if (directory.bytesFromTail || directory.size > HELD_DIRECTORY_LIMIT) return directory;
   const file = await storage.get(key, { offset: directory.offset, length: directory.size });
-  return file && readAll(file.body, directory.size);
-}
-
-export async function surveyStream(storage: FileStorage, source: ArchiveSource, directory: Directory) {
-  const file = await storage.get(source.key, { offset: directory.offset, length: directory.size });
-  if (!file) return null;
-  const survey = createSurvey(source.filename);
-  const parser = createDirectoryParser(directory, survey.observe);
-  for await (const chunk of chunks(file.body)) {
-    if (!parser.push(chunk)) return null;
-  }
-  const directoryRecordCount = parser.end();
-  return directoryRecordCount === null ? null : { rules: survey.result(), directoryRecordCount };
+  return file && { ...directory, bytesFromTail: await readAll(file.body, directory.size) };
 }
 
 function readerOver(view: TableView, archive: ArchiveObject, cached: { builtThisRequest: boolean; evict: () => void }): ArchiveReader {
@@ -244,10 +263,20 @@ function readerOver(view: TableView, archive: ArchiveObject, cached: { builtThis
       if (!info.readable) return { ok: false, reason: info.unreadableReason === "encrypted" ? "encrypted" : "unsupported-method" };
       if (!sizesAgree(entry)) return { ok: false, reason: "corrupt" };
       const part = resolveRange(options?.range ?? null, entry.size);
-      if (part.kind === "unsatisfiable") return { ok: false, reason: "unsatisfiable", size: entry.size };
-      if (entry.size === 0) {
-        return { ok: true, file: { body: new Blob([]).stream(), size: 0, contentType: info.contentType, etag: entryEtag(view.etag, entry) }, originalSize: 0 };
+      const etag = entryEtag(view.etag, entry);
+      const describe = (body: ReadableStream<Uint8Array>): StoredFile => entry.method === STORED || entry.size === 0
+        ? { body, size: entry.size, contentType: info.contentType, etag }
+        : {
+            body,
+            size: GZIP_HEADER_BYTES + entry.compressedSize + GZIP_TRAILER_BYTES,
+            contentType: info.contentType,
+            contentEncoding: "gzip",
+            etag,
+          };
+      if (part.kind === "unsatisfiable") {
+        return { ok: false, reason: "unsatisfiable", file: describe(new Blob([]).stream()), originalSize: entry.size };
       }
+      if (entry.size === 0) return { ok: true, file: describe(new Blob([]).stream()), originalSize: 0 };
 
       const range = entry.method === STORED && part.kind === "part" ? { offset: part.offset, length: part.length } : null;
       const read = await readEntryBytes(archive, entry, range ?? undefined);
@@ -256,16 +285,9 @@ function readerOver(view: TableView, archive: ArchiveObject, cached: { builtThis
         return stale();
       }
 
-      const etag = entryEtag(view.etag, entry);
-      const file: StoredFile = entry.method === STORED
-        ? { body: read.body, size: entry.size, contentType: info.contentType, etag, ...(range && { range: { ...range, totalSize: entry.size } }) }
-        : {
-            body: gzipMember(read.body, entry.crc32, entry.size),
-            size: GZIP_HEADER_BYTES + entry.compressedSize + GZIP_TRAILER_BYTES,
-            contentType: info.contentType,
-            contentEncoding: "gzip",
-            etag,
-          };
+      const file = entry.method === STORED
+        ? { ...describe(read.body), ...(range && { range: { ...range, totalSize: entry.size } }) }
+        : describe(gzipMember(read.body, entry.crc32, entry.size));
       return { ok: true, file, originalSize: entry.size };
     },
   };

@@ -22,9 +22,7 @@ export interface Located {
   rangeRead?: (range: Span) => Promise<StoredFile | null>;
 }
 
-export type Refused =
-  | { refused: 501 | 502; error: string }
-  | { refused: 416; error: string; size: number };
+export type Refused = { refused: 501 | 502; error: string };
 
 export type Lookup = Located | Refused | null;
 
@@ -124,10 +122,10 @@ async function locateInPlace(src: FileSource, entryPath: string, range: RangeReq
       return null;
     }
     const read = await opened.reader.open(path, { range });
-    if (read.ok) {
+    if (read.ok || read.reason === "unsatisfiable") {
       const length = read.file.range?.length ?? read.file.size;
       return {
-        file: { ...read.file, body: withLength(read.file.body, length) },
+        file: read.ok ? { ...read.file, body: withLength(read.file.body, length) } : read.file,
         mediaType: readStoredType(read.file.contentType),
         contentEncoding: read.file.contentEncoding,
         displayName: displayName(path),
@@ -135,7 +133,6 @@ async function locateInPlace(src: FileSource, entryPath: string, range: RangeReq
       };
     }
     if (read.reason === "not-found") return null;
-    if (read.reason === "unsatisfiable") return { refused: 416, error: "The requested range is not satisfiable", size: read.size };
     if (read.reason !== "changed") return REFUSALS[read.reason];
   }
   return { refused: 502, error: "The archive changed while it was being read" };
@@ -159,8 +156,8 @@ export async function hasIndex(src: FileSource, path: string): Promise<boolean> 
   return opened.ok && (await opened.reader.stat(archivePath)) !== null;
 }
 
-async function locateRootFile(src: FileSource, name: string): Promise<Located | null> {
-  const found = await locate({ ...src, layouts: src.layouts.filter((l) => l.archive) }, name, null);
+async function locateRootFile(src: FileSource, name: string, range: RangeRequest | null): Promise<Located | null> {
+  const found = await locate({ ...src, layouts: src.layouts.filter((l) => l.archive) }, name, range);
   return isRefused(found) ? null : found;
 }
 
@@ -194,14 +191,15 @@ export async function archiveFallback(
   src: FileSource,
   filePath: string,
   spa: boolean,
+  range: RangeRequest | null,
 ): Promise<{ kind: "spa" | "notFound"; located: Located } | null> {
   if (!src.layouts.some((l) => l.archive)) return null;
 
   if (spa && !looksLikeAssetPath(filePath)) {
-    const index = await locateRootFile(src, INDEX_FILE);
+    const index = await locateRootFile(src, INDEX_FILE, range);
     return index ? { kind: "spa", located: index } : null;
   }
 
-  const page = await locateRootFile(src, NOT_FOUND_FILE);
+  const page = await locateRootFile(src, NOT_FOUND_FILE, null);
   return page ? { kind: "notFound", located: page } : null;
 }

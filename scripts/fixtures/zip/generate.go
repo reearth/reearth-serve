@@ -35,6 +35,7 @@ type fixture struct {
 	filename string
 	prefix   []byte
 	entries  []entry
+	rewrite  func([]byte) []byte
 }
 
 type goldenEntry struct {
@@ -74,6 +75,61 @@ func unicodePathExtra(utf8Name string, crcOf string) []byte {
 	_ = binary.Write(&b, binary.LittleEndian, uint16(len(body)))
 	b.Write(body)
 	return b.Bytes()
+}
+
+const (
+	endRecordLen     = 22
+	zip64EndLen      = 56
+	zip64LocatorLen  = 20
+	endSizeAt        = 12
+	endOffsetAt      = 16
+	recordedPageHTML = "<!doctype html><title>recorded</title>"
+	appendedPageHTML = "<!doctype html><title>appended</title>"
+)
+
+func mustZip(entries []entry) []byte {
+	var b bytes.Buffer
+	zw := zip.NewWriter(&b)
+	for _, e := range entries {
+		if err := writeEntry(zw, e); err != nil {
+			log.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		log.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+func endOf(b []byte) (at int, size, offset uint32) {
+	at = len(b) - endRecordLen
+	return at, binary.LittleEndian.Uint32(b[at+endSizeAt:]), binary.LittleEndian.Uint32(b[at+endOffsetAt:])
+}
+
+// withSecondDirectory appends another archive of the same shape without
+// shifting its offsets, so its end record names the first archive's directory
+// while the sizes imply the second's.
+func withSecondDirectory(first []byte) []byte {
+	second := mustZip([]entry{{raw: "index.html", data: []byte(appendedPageHTML), store: true}})
+	return append(append([]byte{}, first...), second...)
+}
+
+// withUnusedZip64End puts a Zip64 end record and locator that describe an
+// empty directory before an end record whose own values all fit.
+func withUnusedZip64End(b []byte) []byte {
+	at, _, _ := endOf(b)
+	record := make([]byte, zip64EndLen)
+	binary.LittleEndian.PutUint32(record, 0x06064b50)
+	binary.LittleEndian.PutUint64(record[4:], zip64EndLen-12)
+	binary.LittleEndian.PutUint64(record[48:], uint64(at))
+	locator := make([]byte, zip64LocatorLen)
+	binary.LittleEndian.PutUint32(locator, 0x07064b50)
+	binary.LittleEndian.PutUint64(locator[8:], uint64(at))
+	binary.LittleEndian.PutUint32(locator[16:], 1)
+	out := append([]byte{}, b[:at]...)
+	out = append(out, record...)
+	out = append(out, locator...)
+	return append(out, b[at:]...)
 }
 
 func smallFixtures() []fixture {
@@ -136,6 +192,12 @@ func smallFixtures() []fixture {
 		{filename: "prepended.zip", prefix: bytes.Repeat([]byte("#!/bin/sh\nexit 0\n"), 64), entries: []entry{
 			{raw: "a.txt", want: "a.txt", data: text},
 			{raw: "b/c.txt", want: "b/c.txt", data: []byte("c"), store: true},
+		}},
+		{filename: "second-directory.zip", rewrite: withSecondDirectory, entries: []entry{
+			{raw: "index.html", want: "index.html", data: []byte(recordedPageHTML), store: true},
+		}},
+		{filename: "unused-zip64-end.zip", rewrite: withUnusedZip64End, entries: []entry{
+			{raw: "a.txt", want: "a.txt", data: []byte("a"), store: true},
 		}},
 	}
 }
@@ -213,7 +275,11 @@ func writeFixture(out string, f fixture) error {
 	if err := zw.Close(); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(out, f.filename), b.Bytes(), 0o644); err != nil {
+	archive := b.Bytes()
+	if f.rewrite != nil {
+		archive = f.rewrite(archive)
+	}
+	if err := os.WriteFile(filepath.Join(out, f.filename), archive, 0o644); err != nil {
 		return err
 	}
 

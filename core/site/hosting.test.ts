@@ -7,6 +7,7 @@
  * the ordering the ADR specifies — rules on the row in the same breath as the
  * status mirror — is what is actually tested.
  */
+import { gzipSync } from "node:zlib";
 import { describe, expect, test } from "vitest";
 import { ASSET_ID, fixture, seedEntry, VERSION_ID } from "../../adapters/memory/fixture";
 import type { AssetMetadata } from "../asset/model";
@@ -161,6 +162,23 @@ describe("readSiteHosting", () => {
 
     const hosting = await readSiteHosting(f.storage, { assetId: ASSET_ID, versionId: VERSION_ID });
     expect(hosting!.headers).toEqual([]);
+    expect(hosting!.warnings[0]).toContain("larger than");
+  });
+
+  test("a control file that decodes past the limit is rejected, however small it is stored", async () => {
+    const f = await fixture();
+    const stored = gzipSync(new Uint8Array(MAX_CONTROL_FILE_BYTES + 1).fill(0x61));
+    expect(stored.byteLength).toBeLessThan(MAX_CONTROL_FILE_BYTES);
+    await f.storage.put(
+      `assets/${ASSET_ID}/v/${VERSION_ID}/files/_redirects`,
+      new Blob([stored]).stream(),
+      "text/plain",
+      stored.byteLength,
+      { contentEncoding: "gzip" },
+    );
+
+    const hosting = await readSiteHosting(f.storage, { assetId: ASSET_ID, versionId: VERSION_ID });
+    expect(hosting!.redirects).toEqual([]);
     expect(hosting!.warnings[0]).toContain("larger than");
   });
 

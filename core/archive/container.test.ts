@@ -65,6 +65,14 @@ describe("buildContainerIndex", () => {
     expect(await storage.head(target)).toBeNull();
   });
 
+  test("skips an archive whose entry table would not fit in memory", async () => {
+    const names = Array.from({ length: 540 }, (_, i) => `${String(i).padStart(5, "0")}${"ア".repeat(21_000)}`);
+    const { storage, source, target } = await stored(writeZip(names.map((name) => ({ name, data: new Uint8Array(1) }))));
+    const roomy = { maxEntries: 100_000, maxDirectoryBytes: 64 << 20 };
+    expect(await buildContainerIndex(storage, source, target, roomy)).toMatchObject({ ok: true, skipped: "too-large" });
+    expect(await storage.head(target)).toBeNull();
+  });
+
   test("refuses a file that is not a zip", async () => {
     const { storage, source, target } = await stored(new TextEncoder().encode("not an archive at all, just text"));
     expect(await buildContainerIndex(storage, source, target)).toEqual({ ok: false, reason: "not-zip" });

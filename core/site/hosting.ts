@@ -72,8 +72,27 @@ async function controlFileText(file: StoredFile): Promise<ControlFile> {
     await file.body.cancel().catch(() => {});
     return { kind: "tooLarge" };
   }
+  // The decoded size is bounded as well: a few compressed bytes can stand for many.
   const body = file.contentEncoding === "gzip" ? decompressStream(file.body) : file.body;
-  return { kind: "text", text: await new Response(body).text() };
+  const text = await textUpTo(body, MAX_CONTROL_FILE_BYTES);
+  return text === null ? { kind: "tooLarge" } : { kind: "text", text };
+}
+
+async function textUpTo(body: ReadableStream<Uint8Array>, maxBytes: number): Promise<string | null> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    bytes += value.byteLength;
+    if (bytes > maxBytes) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    text += decoder.decode(value, { stream: true });
+  }
 }
 
 /**
