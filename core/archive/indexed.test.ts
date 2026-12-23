@@ -176,6 +176,16 @@ describe("storage reads with an index", () => {
     expect(h.reads.map((r) => r.key)).toEqual([h.source.key]);
   });
 
+  test("a page read that never settles does not hold up another lookup on the same page", async () => {
+    const h = await harness(writeZip(nested));
+    const reader = await h.open();
+    const get = h.storage.get;
+    h.storage.get = () => new Promise(() => {});
+    void reader.stat(toArchivePath("a1/b1/c/f00001.txt")!);
+    h.storage.get = get;
+    expect((await reader.stat(toArchivePath("a1/b1/c/f00001.txt")!))?.path).toBe("a1/b1/c/f00001.txt");
+  });
+
   test("a fence past the first 64 KiB costs one more read, once", async () => {
     const page = (k: number, j: number) => `${String(k).padStart(4, "0")}/${j === 0 ? "0".repeat(4000) : `${String(j).padStart(3, "0")}x`}`;
     const names = Array.from({ length: 20 * 256 }, (_, i) => page(Math.floor(i / 256), i % 256));

@@ -1,6 +1,7 @@
 import type { FileStorage } from "../asset/repository";
 import { INDEX_HEAD_BYTES, readFence, readHeader, readPage, type IndexFence, type IndexRejection } from "./index-format";
-import { chunks, createDirectoryParser, readAll, type CdRecord, type Directory } from "./zip/directory";
+import type { Locator } from "./locator";
+import { parseRecord, readAll, readRecordBytes, readRecords, type CdRecord, type Directory } from "./zip/directory";
 import { compare, entryAt, lowerBound, upperBound, listedPath, nameAt, toEntry, type EntryTable, type NameRules, type TableEntry } from "./table";
 
 export interface ListQuery {
@@ -17,7 +18,8 @@ export interface ListResult {
 }
 
 /**
- * What both views answer, identically. A listing is in UTF-8 byte order with
+ * What both views answer, identically, except that a page of the scan view
+ * may end early when its names are long. A listing is in UTF-8 byte order with
  * S3 ListObjectsV2 semantics: `after` is exclusive, a common prefix equal to
  * `after` was already returned, and `next` is the last key or common prefix
  * of a page when more remain.
@@ -34,6 +36,9 @@ export interface TableView {
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+
+const MAX_CANDIDATE_READS = 8;
+const PAGE_NAME_BYTES = 8 * 1024 * 1024;
 
 interface SortedEntries {
   readonly count: number;
@@ -143,7 +148,8 @@ async function readObject(storage: FileStorage, key: string, offset: number, len
 
 function indexedView(storage: FileStorage, key: string, fence: IndexFence, pageBudget: number): TableView {
   const { header, pages } = fence;
-  const loaded = new Map<number, Promise<EntryTable>>();
+  // Only pages already read are shared: a request must not wait on a read another request started.
+  const loaded = new Map<number, EntryTable>();
   let held = 0;
 
   const forget = (p: number) => {
@@ -160,24 +166,21 @@ function indexedView(storage: FileStorage, key: string, fence: IndexFence, pageB
     if (!table) throw new IndexUnusable(`index ${key} page ${p} is missing or fails its CRC-32 or its structure checks`);
     return table;
   };
-  const page = (p: number): Promise<EntryTable> => {
+  const page = async (p: number): Promise<EntryTable> => {
     const hit = loaded.get(p);
     if (hit) {
       loaded.delete(p);
       loaded.set(p, hit);
       return hit;
     }
-    const loading = load(p);
-    loaded.set(p, loading);
-    held += pages[p].length;
-    loading.catch(() => {
-      if (loaded.get(p) === loading) forget(p);
-    });
+    const table = await load(p);
+    if (!loaded.has(p)) held += pages[p].length;
+    loaded.set(p, table);
     for (const oldest of loaded.keys()) {
       if (held <= pageBudget || oldest === p) break;
       forget(oldest);
     }
-    return loading;
+    return table;
   };
   const pageOf = (key: Uint8Array): number => {
     let lo = 0;
@@ -215,26 +218,27 @@ export function scanView(
   directory: Directory,
   rules: NameRules,
   entryCount: number,
+  locator: Locator,
   onStale: () => void,
 ): TableView {
+  const changed = () => {
+    onStale();
+    return new Error(`archive ${key} changed after its central directory was read`);
+  };
   const pass = async (visit: (path: string, record: CdRecord) => void): Promise<void> => {
-    const file = await storage.get(key, { offset: directory.offset, length: directory.size });
-    if (!file || (directory.etag && file.etag && file.etag !== directory.etag)) {
-      await file?.body.cancel();
-      onStale();
-      throw new Error(`archive ${key} changed after its central directory was read`);
-    }
-    const parser = createDirectoryParser(directory, (record) => {
+    const read = await readRecords(storage, key, directory, (record) => {
       const path = listedPath(record, rules);
       if (path !== null) visit(path, record);
     });
-    for await (const chunk of chunks(file.body)) {
-      if (!parser.push(chunk)) break;
-    }
-    if (parser.end() === null) {
-      onStale();
-      throw new Error(`archive ${key} has a corrupt central directory`);
-    }
+    if (!read.ok) throw changed();
+  };
+
+  const scanFor = async (path: string): Promise<TableEntry | null> => {
+    let found: TableEntry | null = null;
+    await pass((p, record) => {
+      if (p === path) found = toEntry(p, record);
+    });
+    return found;
   };
 
   return {
@@ -244,21 +248,37 @@ export function scanView(
     rootPrefix: rules.rootPrefix,
     from: "directory",
     async find(path) {
-      let found: TableEntry | null = null;
-      await pass((p, record) => {
-        if (p === path) found = toEntry(p, record);
-      });
-      return found;
+      let reads = 0;
+      for (const at of locator.candidates(path)) {
+        if (++reads > MAX_CANDIDATE_READS) return scanFor(path);
+        const { bytes, etag } = await readRecordBytes(storage, key, directory.offset + at, directory.offset + directory.size);
+        const record = parseRecord(bytes, at, directory.baseOffset);
+        if (!record || (directory.etag && etag && etag !== directory.etag)) throw changed();
+        if (listedPath(record, rules) === path) return toEntry(path, record);
+      }
+      return null;
     },
     async list(query) {
       const after = query.after ? encoder.encode(query.after) : null;
       const items = new Map<string, { key: Uint8Array; entry: TableEntry | null }>();
       let ceiling: Uint8Array | null = null;
       let more = false;
+      let held = 0;
+      const pageOf = () => {
+        const sorted = [...items.entries()].sort(([, a], [, b]) => compare(a.key, b.key));
+        let bytes = 0;
+        let end = 0;
+        while (end < sorted.length && end < query.limit && (end === 0 || bytes < PAGE_NAME_BYTES)) bytes += sorted[end++][1].key.byteLength;
+        return sorted.slice(0, end);
+      };
       const prune = () => {
-        const kept = [...items.entries()].sort(([, a], [, b]) => compare(a.key, b.key)).slice(0, query.limit);
+        const kept = pageOf();
         items.clear();
-        for (const [k, v] of kept) items.set(k, v);
+        held = 0;
+        for (const [k, v] of kept) {
+          items.set(k, v);
+          held += v.key.byteLength;
+        }
         ceiling = kept[kept.length - 1][1].key;
         more = true;
       };
@@ -275,13 +295,13 @@ export function scanView(
           more = true;
           return;
         }
+        if (!items.has(id)) held += key.byteLength;
         items.set(id, { key, entry: common === null ? toEntry(path, record) : null });
-        if (items.size > query.limit * 2 + 1024) prune();
+        if (items.size > query.limit * 2 + 1024 || held > PAGE_NAME_BYTES * 2) prune();
       });
 
-      const sorted = [...items.entries()].sort(([, a], [, b]) => compare(a.key, b.key));
-      if (sorted.length > query.limit) more = true;
-      const page = sorted.slice(0, query.limit);
+      const page = pageOf();
+      if (page.length < items.size) more = true;
       const result: ListResult = { entries: [], commonPrefixes: [] };
       for (const [id, { entry }] of page) {
         if (entry) result.entries.push(entry);

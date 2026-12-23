@@ -61,7 +61,6 @@ function detectThumbRequest(
 }
 
 /**
-/**
  * The archive's own `404.html`, served with status 404 (ADR-013 C1).
  *
  * No `ETag` and no `Cache-Control` but `no-store`: a 404 body is not a
@@ -323,9 +322,6 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   }
 
   if (isRefused(found)) {
-    if (found.refused === 416) {
-      return decorate(new Response(null, { status: 416, headers: { "Content-Range": `bytes */${found.size}` } }));
-    }
     return decorate(c.json({ error: found.error }, found.refused));
   }
 
@@ -342,7 +338,7 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
     // check, after the A1 lookup and after the directory-redirect probe, so a
     // protected asset is challenged before anything is served and a real
     // directory still redirects rather than rendering the app shell.
-    const fallback = await archiveFallback(src, servePath, asset.spa === true);
+    const fallback = await archiveFallback(src, servePath, asset.spa === true, conditions.range);
     if (!fallback) return decorate(c.json({ error: "File not found" }, 404));
     if (fallback.kind === "notFound") {
       return decorate(applySiteHeaders(
@@ -686,5 +682,5 @@ async function sendLocated(located: Located, opts: ServeOptions): Promise<Respon
 
   headers["Content-Range"] = `bytes ${part.offset}-${part.offset + part.length - 1}/${originalSize}`;
   headers["Content-Length"] = String(part.length);
-  return new Response(sliceStream(decompressed, part.offset, part.length, originalSize), { status: 206, headers });
+  return new Response(withLength(sliceStream(decompressed, part.offset, part.length, originalSize), part.length), { status: 206, headers });
 }

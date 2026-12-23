@@ -15,7 +15,7 @@
 
 import { ENTRY_CACHE_CONTROL } from "./caching";
 import {
-  isDeniedHeader, matchHeaders, matchRedirect, type RedirectMatch, type SiteHosting,
+  isDeniedHeader, matchHeaders, matchRedirect, needsOwnOrigin, type RedirectMatch, type SiteHosting,
 } from "../site/rules";
 
 /** The request path a rule matches against: always rooted, never empty. */
@@ -87,8 +87,9 @@ export function siteRedirectResponse(
  *
  * The denylist is checked again here because rules are stored at extraction
  * time, and a version extracted before a name joined the list still carries
- * it. On the apex a rule's `Content-Security-Policy` is dropped too, so it
- * cannot replace the attachment sandbox.
+ * it. The apex is shared by every asset, so a header that speaks for the whole
+ * origin is dropped there. That includes `Content-Security-Policy`, which
+ * would otherwise replace the attachment sandbox.
  */
 export function applySiteHeaders(
   res: Response,
@@ -99,7 +100,7 @@ export function applySiteHeaders(
   if (!hosting || hosting.headers.length === 0) return res;
   for (const [name, value] of Object.entries(matchHeaders(hosting.headers, rulePath(filePath)))) {
     if (isDeniedHeader(name)) continue;
-    if (!siteHost && name === "content-security-policy") continue;
+    if (!siteHost && needsOwnOrigin(name)) continue;
     res.headers.set(name, value);
   }
   return res;

@@ -256,6 +256,13 @@ describe("an entry whose central directory claims do not fit the original", () =
   });
 });
 
+test("a deflate entry that decodes past its recorded size fails instead of sending more than its Content-Length", async () => {
+  const f = await arrivedBytes(writeZip([{ ...deflated("a.txt", "abc ".repeat(40)), data: text("abc a") }]));
+  const res = await f.get("a.txt");
+  expect(res.headers.get("Content-Length")).toBe("5");
+  await expect(res.text()).rejects.toThrow();
+});
+
 describe("a Range an in-place entry cannot satisfy", () => {
   const BIG = new Uint8Array(3 << 20).map((_, i) => (i * 13) & 0xff);
 
@@ -284,6 +291,29 @@ describe("a Range an in-place entry cannot satisfy", () => {
     const res = await f.get("big.bin", { Range: "bytes=2000000-100" });
     expect(res.status).toBe(200);
     expect(res.headers.get("Content-Length")).toBe(String(BIG.byteLength));
+  });
+
+  test.each(["big.bin", "dir/a.geojson"])("on %s, If-None-Match is answered first, and the 416 carries the entry's headers", async (path) => {
+    const f = await arrived([{ name: "big.bin", data: BIG }, deflated("dir/a.geojson", DEFLATED)]);
+    const past = `bytes=${BIG.byteLength + 10}-`;
+    const refused = await f.get(path, { Range: past });
+    expect(refused.status).toBe(416);
+    expect(refused.headers.get("Cache-Control")).toBe("public, max-age=0, must-revalidate");
+    expect(refused.headers.get("Content-Disposition")).toContain("filename=");
+    const etag = refused.headers.get("ETag")!;
+    expect(etag).toBeTruthy();
+    for (const tag of [etag, "*"]) {
+      expect((await f.get(path, { Range: past, "If-None-Match": tag })).status).toBe(304);
+    }
+  });
+
+  test("a Range on a path the SPA fallback answers is 206 of the index, as it is once extracted", async () => {
+    const f = await arrived();
+    const asset = f.metadata.assets.get(ASSET_ID)!;
+    f.metadata.assets.set(ASSET_ID, { ...asset, spa: true });
+    const res = await f.get("about", { Range: "bytes=0-8" });
+    expect(res.status).toBe(206);
+    expect(await res.text()).toBe("<!doctype");
   });
 
   test("a deflate entry answers 416 past its decoded size", async () => {

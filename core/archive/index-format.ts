@@ -96,33 +96,30 @@ export function encodeIndex({ table, rules, directory, directoryRecordCount, sou
   const root = encoder.encode(rules.rootPrefix);
   if (etag.byteLength > MAX_ETAG || root.byteLength > 0xffff) return null;
 
-  const pages: Uint8Array[] = [];
-  const firsts: Uint8Array[] = [];
-  for (let start = 0; start < table.count; start += PAGE_ENTRIES) {
-    const page = sliceTable(table, start, Math.min(start + PAGE_ENTRIES, table.count));
-    const bytes = new Uint8Array(page.records.byteLength + page.names.byteLength);
-    bytes.set(new Uint8Array(page.records.buffer, page.records.byteOffset, page.records.byteLength));
-    bytes.set(page.names, page.records.byteLength);
-    pages.push(bytes);
-    firsts.push(nameAt(table, start));
-  }
+  const starts = Array.from({ length: Math.ceil(table.count / PAGE_ENTRIES) }, (_, p) => p * PAGE_ENTRIES);
+  const firsts = starts.map((start) => nameAt(table, start));
+  let namesTotal = 0;
+  for (let i = 0; i < table.count; i++) namesTotal += nameAt(table, i).byteLength;
 
   const fenceStart = HEADER + root.byteLength;
-  const namesStart = fenceStart + pages.length * FENCE_RECORD;
+  const namesStart = fenceStart + starts.length * FENCE_RECORD;
   const fenceEnd = namesStart + sum(firsts);
-  const out = new Uint8Array(fenceEnd + sum(pages));
+  const out = new Uint8Array(fenceEnd + table.count * RECORD + namesTotal);
   const view = new DataView(out.buffer);
 
   out.set(root, HEADER);
   let pageAt = fenceEnd;
   let nameAtFence = namesStart;
-  pages.forEach((page, p) => {
+  starts.forEach((start, p) => {
+    const { records, names } = sliceTable(table, start, Math.min(start + PAGE_ENTRIES, table.count));
+    const page = out.subarray(pageAt, pageAt + records.byteLength + names.byteLength);
+    page.set(new Uint8Array(records.buffer, records.byteOffset, records.byteLength));
+    page.set(names, records.byteLength);
     const at = fenceStart + p * FENCE_RECORD;
     view.setFloat64(at, pageAt, true);
     view.setUint32(at + 8, page.byteLength, true);
     view.setUint32(at + 12, crc32(page), true);
     view.setUint32(at + 16, firsts[p].byteLength, true);
-    out.set(page, pageAt);
     out.set(firsts[p], nameAtFence);
     pageAt += page.byteLength;
     nameAtFence += firsts[p].byteLength;
@@ -135,7 +132,7 @@ export function encodeIndex({ table, rules, directory, directoryRecordCount, sou
   view.setUint16(H_PAGE_ENTRIES, PAGE_ENTRIES, true);
   view.setUint16(H_ROOT_LENGTH, root.byteLength, true);
   view.setUint32(H_COUNT, table.count, true);
-  view.setUint32(H_PAGE_COUNT, pages.length, true);
+  view.setUint32(H_PAGE_COUNT, starts.length, true);
   view.setFloat64(H_CD_ENTRIES, directoryRecordCount, true);
   view.setFloat64(H_SOURCE_SIZE, sourceSize, true);
   view.setFloat64(H_CD_OFFSET, directory.offset, true);
