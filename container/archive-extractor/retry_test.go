@@ -21,7 +21,7 @@ import (
 )
 
 // fakeClock stands in for a worker's clock and retry delay. A delay is
-// recorded and moves the clock instead of waiting.
+// recorded instead of waited for.
 type fakeClock struct {
 	mu     sync.Mutex
 	t      time.Time
@@ -424,12 +424,12 @@ func TestDeletedAssetStopsARunOfFailures(t *testing.T) {
 	}
 }
 
-// droppedBody returns one byte and then fails like a dropped connection.
 type droppedBody struct {
 	io.Reader
 	io.Closer
 }
 
+// dropConnection fails like a dropped connection after the given bytes.
 func dropConnection(body io.ReadCloser, after int64) io.ReadCloser {
 	return droppedBody{io.MultiReader(io.LimitReader(body, after), errReader{}), body}
 }
