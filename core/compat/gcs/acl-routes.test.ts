@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { protect } from "../../../adapters/memory/fixture";
 import type { BucketName, CredentialId, ObjectKey } from "../model";
-import { API, accessToken, bearer, compatFixture, keyFor, onApi, type Fixture } from "../../../adapters/memory/gcs-fixture";
+import { API, accessToken, bearer, compatFixture, keyFor, onApi, signedUrl, type Fixture } from "../../../adapters/memory/gcs-fixture";
 
 const KEY = "assets/ab/cdef/a.png";
 const ESCAPED = encodeURIComponent(KEY);
@@ -405,5 +405,23 @@ describe("an access change that lands while an ACL call is in flight", () => {
     };
     expect((await deleteAllUsers(f, editor)).status).toBe(503);
     expect(await accessOf(f, id)).toBe("restricted");
+  });
+});
+
+describe("a V4 signed URL on an object ACL", () => {
+  test.each([
+    ["GET", ACL, "restricted"],
+    ["GET", `${ACL}/allUsers`, "public"],
+    ["POST", ACL, "restricted"],
+    ["PUT", `${ACL}/allUsers`, "restricted"],
+    ["PATCH", `${ACL}/allUsers`, "public"],
+    ["DELETE", `${ACL}/allUsers`, "public"],
+  ] as const)("%s %s answers 501 and keeps the asset %s", async (method, path, access) => {
+    const { f, id } = await seeded(access);
+    const url = await signedUrl(await keyFor(f, "editor"), { method, path });
+    const body = method === "GET" || method === "DELETE" ? undefined : JSON.stringify({ entity: "allUsers", role: "READER" });
+    const res = await f.app.request(url, { method, headers: { Host: new URL(API).host }, body });
+    expect(res.status).toBe(501);
+    expect(await accessOf(f, id)).toBe(access);
   });
 });

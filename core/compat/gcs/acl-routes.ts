@@ -114,6 +114,10 @@ export function aclRoutes(app: Hono<GcsEnv>, layerOf: (c: Context<GcsEnv>) => Ob
     return refused ? compatErrorResponse("json", refused) : answer(result.value);
   }
 
+  for (const path of [OBJECT_ACL, ENTITY_ACL]) {
+    app.use(path, async (c, next) => c.get("signedHeaders") === undefined ? next() : gcsError("json", "not_implemented", "Not implemented: a signed URL on an object ACL."));
+  }
+
   app.get(OBJECT_ACL, (c) => read(c, (grant) => c.json(aclList(grant, apiOrigin))));
 
   app.post(OBJECT_ACL, (c) => entry(c, "grant", BODY_RULES.insert));
