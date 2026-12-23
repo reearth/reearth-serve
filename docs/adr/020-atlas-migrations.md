@@ -5,6 +5,34 @@
 - **Deciders:** @rot1024
 - **Related:** ADR-003 (KV to D1), ADR-012 (portability)
 
+## State of the code (2026-12-24)
+
+All four parts of the decision are built: the two `atlas.sum` files with
+`npm run db:hash` and `npm run db:check`, the `migrations` job that `deploy`
+waits for, the pinned binary (`tools/atlas.lock`, `scripts/atlas.sh`), and the
+Node ledger (`adapters/memory/sqlite-node.ts`). The three gaps listed under
+Context describe the repository before this ADR.
+
+### What accepting this ADR commits us to
+
+1. **A merged migration is never edited, renamed or deleted.** A fix is a new
+   file.
+2. **The second of two branches with the same number renumbers** and runs
+   `npm run db:hash` again. This applies to every open branch that carries a
+   migration.
+3. **A destructive statement carries a named waiver** (`-- atlas:nolint DS102`)
+   that a reviewer sees.
+4. **Deploys depend on the check.** If upstream removes the pinned build and
+   the CI cache is gone, nothing deploys until a PR bumps
+   `tools/atlas.lock`.
+5. **Someone maintains the pin**: one version and four checksums.
+6. **wrangler applies D1 migrations, and the Node runtime applies its own.**
+   Atlas never touches a deployed database. No Atlas account.
+7. **A Node database file from before the ledger is recreated**, not upgraded.
+
+It does not cover data changes (`UPDATE`, `DELETE`) or changes made to the
+production database by hand. Review stays the only control for those.
+
 ## Context
 
 The schema lives in hand-written SQL files. `adapters/cloudflare/migrations/`
@@ -100,7 +128,8 @@ so no Docker is needed.
 The sequence check covers the collision Atlas does not catch. It fails the
 second of two PRs that both add `0008`, which then renumbers.
 
-A `migrations` CI job runs `npm run db:check` with the PR's base branch. It
+A `migrations` CI job runs `npm run db:check` against the PR's base branch,
+and on a push to `main` against the commit before the push. It
 has `contents: read` and no secrets. `deploy` needs it, so a failing gate
 blocks a deploy. The deploy job itself never downloads Atlas.
 
