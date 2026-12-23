@@ -76,16 +76,19 @@ export async function locateDirectory(storage: FileStorage, key: string, size: n
   }
   if (disk !== 0 || cdDisk !== 0) return { ok: false, reason: "multi-disk" };
 
+  const recordAt = async (at: number) =>
+    parseRecord(at >= tailStart ? tail.subarray(at - tailStart) : (await readRecordBytes(storage, key, at, size)).bytes, 0, 0);
+
   let baseOffset = end - cdSize - cdOffset;
   if (baseOffset < 0) return { ok: false, reason: "corrupt" };
   // Go trusts a record sitting at the recorded offset over the offset the sizes imply.
   if (baseOffset > 0) {
-    const bytes = cdOffset >= tailStart
-      ? tail.subarray(cdOffset - tailStart)
-      : (await readRecordBytes(storage, key, cdOffset, size)).bytes;
-    if (parseRecord(bytes, 0, 0)) baseOffset = 0;
+    if (await recordAt(cdOffset)) baseOffset = 0;
   }
   const offset = baseOffset + cdOffset;
+  // Go ignores the recorded size and reads on while records follow, so an
+  // archive with more of them than it admits to has two readings.
+  if (offset + cdSize < size && (await recordAt(offset + cdSize))) return { ok: false, reason: "corrupt" };
   const bytesFromTail = offset >= tailStart ? tail.subarray(offset - tailStart, offset - tailStart + cdSize) : null;
   return { ok: true, directory: { offset, size: cdSize, recordedCount16, baseOffset, etag, bytesFromTail } };
 }
@@ -169,6 +172,7 @@ export async function readRecords(
   key: string,
   directory: Directory,
   onRecord: (record: CdRecord) => void,
+  alive: () => void = () => {},
 ): Promise<RecordsRead> {
   const parser = createDirectoryParser(directory, onRecord);
   if (directory.bytesFromTail) {
@@ -181,6 +185,7 @@ export async function readRecords(
       return { ok: false, reason: "changed" };
     }
     for await (const chunk of chunks(file.body)) {
+      alive();
       if (!parser.push(chunk)) break;
     }
   }
@@ -200,10 +205,11 @@ async function readRange(storage: FileStorage, key: string, offset: number, leng
   return { ok: true, bytes: await readAll(file.body, length), etag: file.etag };
 }
 
-export async function readAll(body: ReadableStream<Uint8Array>, expected: number): Promise<Uint8Array> {
+export async function readAll(body: ReadableStream<Uint8Array>, expected: number, alive: () => void = () => {}): Promise<Uint8Array> {
   const out = new Uint8Array(expected);
   let filled = 0;
   for await (const chunk of chunks(body)) {
+    alive();
     if (filled + chunk.byteLength > expected) throw new Error("storage returned more bytes than requested");
     out.set(chunk, filled);
     filled += chunk.byteLength;

@@ -127,6 +127,31 @@ describe("hostile end records answer what Go's archive/zip answers", () => {
     expect(await open(bytes)).toEqual({ ok: false, reason: "not-zip" });
   });
 
+  test("65,536 records after the ones the end record admits to are refused, though the count agrees modulo 65,536", async () => {
+    const entries = Array.from({ length: 65_537 }, (_, i) => ({ name: enc.encode(i === 0 ? "a.txt" : "b.txt") }));
+    const bytes = zipRaw(entries, { recordedCount: 1 });
+    const end = new DataView(bytes.buffer, bytes.byteLength - 22);
+    const recordBytes = 46 + 5;
+    end.setUint32(12, recordBytes, true);
+    expect(await open(bytes)).toEqual({ ok: false, reason: "corrupt" });
+  }, 30_000);
+
+  test("names that start with byte order marks keep them, and paging through them ends", async () => {
+    const mark = "\ufeff";
+    const names = [`${mark}${mark}a`, `${mark}b`, "c", `${mark}`];
+    const opened = await open(zipRaw(names.map((name) => ({ name: enc.encode(name) }))));
+    if (!opened.ok) throw new Error(opened.reason);
+    const seen: string[] = [];
+    let after: string | undefined;
+    do {
+      const page = await opened.reader.list({ limit: 1, after });
+      seen.push(...page.entries.map((e) => e.path));
+      after = page.next;
+    } while (after !== undefined && seen.length < 10);
+    expect(new Set(seen)).toEqual(new Set(names));
+    expect(seen).toHaveLength(4);
+  });
+
   test("an EOCD whose entry count disagrees with the directory is refused as corrupt", async () => {
     const bytes = zipRaw(
       [
@@ -176,7 +201,7 @@ describe("a name whose UTF-8 form outgrows 65,535 bytes (25,000 half-width katak
   test("is listed the same by the scan view and the memory view", async () => {
     const { storage, source } = await stored(bytes());
     const memory = await buildView(storage, source, () => {});
-    const scan = await buildView(storage, source, () => {}, 0);
+    const scan = await buildView(storage, source, () => {}, { memoryLimit: 0 });
     if (!memory.ok || !scan.ok) throw new Error("refused");
     const list = async (built: typeof memory) =>
       built.ok ? (await built.view.list({ prefix: "", delimiter: "", after: "", limit: 10_000 })).entries.map((e) => e.path) : [];
