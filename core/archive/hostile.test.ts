@@ -203,7 +203,7 @@ describe("a name whose UTF-8 form outgrows 65,535 bytes (25,000 half-width katak
   test("is listed the same by the scan view and the memory view", async () => {
     const { storage, source } = await stored(bytes());
     const memory = await buildView(storage, source, () => {});
-    const scan = await buildView(storage, source, () => {}, { memoryLimit: 0 });
+    const scan = await buildView(storage, source, () => {}, 0);
     if (!memory.ok || !scan.ok) throw new Error("refused");
     const list = async (built: typeof memory) =>
       built.ok ? (await built.view.list({ prefix: "", delimiter: "", after: "", limit: 10_000 })).entries.map((e) => e.path) : [];

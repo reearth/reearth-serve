@@ -5,14 +5,15 @@ import type { DirectoryRefusal } from "./zip/directory";
 export type Built = { ok: true; view: TableView; bytes: number } | { ok: false; reason: DirectoryRefusal };
 
 /**
- * Concurrent cold requests for one archive share a single build. A build that
- * reports nothing for `silenceMs` is taken over by a request that waits on it.
+ * Concurrent cold requests for one archive share a single build. When the
+ * request that builds has ended, one that waits on it takes over within
+ * about `silenceMs`.
  *
  * A refusal is remembered for `refusalMs`, so an unreadable archive is not
  * parsed again for every lookup. A missing original is never remembered.
  */
 export interface ArchiveCache {
-  load(key: string, build: (alive: () => void) => Promise<Built>): Promise<Built>;
+  load(key: string, build: () => Promise<Built>): Promise<Built>;
   evict(key: string): void;
 }
 
