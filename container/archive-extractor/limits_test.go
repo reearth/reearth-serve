@@ -171,6 +171,9 @@ func assertRefused(t *testing.T, err error, mem *MemoryStorage, assetID, envVar 
 	if got := extractedFiles(mem, assetID); len(got) > 0 {
 		t.Errorf("refused archive still wrote files: %v", got)
 	}
+	if _, ok := mem.GetData("assets/" + assetID + "/_archive/_entry_list.jsonl"); ok {
+		t.Error("refused archive kept its entry list")
+	}
 }
 
 func assertExtracted(t *testing.T, err error, mem *MemoryStorage, assetID string, want int) {

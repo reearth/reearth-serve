@@ -99,7 +99,7 @@ func (t *TarExtractor) ExtractEntry(ctx context.Context, entry ArchiveEntry) (io
 }
 
 // ExtractAllSequential opens the tar archive once and invokes fn for every
-// non-directory entry in archive order. This avoids the O(N²) re-scan that
+// entry in archive order. This avoids the O(N²) re-scan that
 // per-entry ExtractEntry would incur for tar/tar.gz.
 func (t *TarExtractor) ExtractAllSequential(ctx context.Context, fn func(entry ArchiveEntry, r io.Reader) error) error {
 	tr, cleanup, err := t.openTarReader(ctx)
@@ -131,10 +131,6 @@ func (t *TarExtractor) ExtractAllSequential(ctx context.Context, fn func(entry A
 			IsDirectory:    hdr.Typeflag == tar.TypeDir,
 		}
 		index++
-
-		if entry.IsDirectory {
-			continue
-		}
 
 		// io.LimitReader keeps fn from over-reading into the next header.
 		if err := fn(entry, io.LimitReader(tr, hdr.Size)); err != nil {

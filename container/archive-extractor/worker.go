@@ -399,9 +399,20 @@ func (w *ExtractionWorker) phaseBSequential(ctx context.Context, cp *JobCheckpoi
 	rootPrefix := cp.RootPrefix
 	lastStatusAt := time.Now()
 
-	err := ext.ExtractAllSequential(ctx, func(rawEntry ArchiveEntry, r io.Reader) error {
+	archiveSize, err := w.storage.HeadObject(ctx, w.cfg.ArchiveKey)
+	if err != nil {
+		return fmt.Errorf("failed to get archive size: %w", err)
+	}
+	// This pass reads the archive's own headers, not the entry list, and the
+	// archive may have been replaced since it was listed.
+	budget := newExtractionBudget(w.cfg.Limits, archiveSize)
+
+	err = ext.ExtractAllSequential(ctx, func(rawEntry ArchiveEntry, r io.Reader) error {
 		e := rawEntry
 
+		if err := budget.admit(e); err != nil {
+			return err
+		}
 		if e.IsDirectory {
 			_, _ = io.Copy(io.Discard, r)
 			return nil
