@@ -213,7 +213,7 @@ JOIN assets a ON a.id = b.asset_id WHERE a.access IS NULL;
 Then purge shared caches, which may hold copies served before the change.
 Keep `COMPAT_OBJECTS_HOST` unset until this is done: that host (§6) serves
 an object by its key. A deployment that already sets it unsets it before
-the deploy.
+the deploy. Run the query once more just before setting it.
 
 **Deletes are idempotent.** CMS lists a folder and deletes each object,
 and the order is not defined. Deleting the original deletes the asset.
@@ -532,7 +532,8 @@ deployments without a wildcard certificate). It resolves keys through
 (ADR-013 A2) and ADR-014 access modes apply to its anonymous visitors.
 Two things differ, because a key is a name and not a capability. Every
 refusal answers the missing key's `404` with no challenge and does the
-same store reads as a missing key, and only a delivery token or a password
+same store reads as a missing key (a wrong password also updates the
+object's failed-attempt counter), and only a delivery token or a password
 counts as proof, never an OIDC bearer. A read through the GCS API is different: its service
 principal is authorized for `read_asset` first, and delivery then skips
 the visitor checks, so the application reads its own `restricted` and
