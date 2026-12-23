@@ -1,19 +1,21 @@
 import type { AssetVersion } from "../model";
 import { detectArchiveFormat } from "../model";
-import type { AtomicWrites, FileStorage, MetadataStore } from "../repository";
+import type { AtomicWrites, FileStorage, MetadataStore, Publishing } from "../repository";
 import type { Job } from "../../job/model";
-import { generateId, versionStorageKey } from "./shared";
+import { dropUnwrittenBytes, generateId, versionStorageKey, type Written } from "./shared";
 import { siteUrlFor } from "../../site/url";
 import { enqueueThumbnail } from "../../thumbnail/queue";
 import type { ThumbnailMessage } from "../../thumbnail/queue";
 import type { JobQueue } from "../../queue/port";
 import type { ExtractionMessage } from "../../extraction/handler";
+import { storedMediaType } from "../../file/media-type";
 
 export interface UploadVersionResult {
   version: AssetVersion;
   url: string;
   /** Site host of the asset when it is an archive (ADR-013 B1). */
   siteUrl?: string;
+  generation?: number;
 }
 
 export async function uploadVersion(
@@ -23,21 +25,21 @@ export async function uploadVersion(
   assetId: string,
   file: {
     name: string;
-    type: string;
+    type?: string;
     body: ReadableStream<Uint8Array>;
     size: number;
     contentEncoding?: string;
     originalSize?: number;
   },
   baseUrl: string,
-  options?: { extractionQueue?: JobQueue<ExtractionMessage> | null; thumbnailQueue?: JobQueue<ThumbnailMessage> | null; skipExtraction?: boolean; usageScopes?: string[]; siteHostSuffix?: string },
+  options?: { extractionQueue?: JobQueue<ExtractionMessage> | null; thumbnailQueue?: JobQueue<ThumbnailMessage> | null; skipExtraction?: boolean; usageScopes?: string[]; siteHostSuffix?: string; versionId?: string; userMeta?: Record<string, unknown>; publish?: Publishing<AssetVersion>; written?: Written },
 ): Promise<UploadVersionResult | null> {
   const asset = await metadata.find(assetId);
   if (!asset) return null;
 
-  const versionId = generateId();
+  const versionId = options?.versionId ?? generateId();
   const now = Date.now();
-  const contentType = file.type || "application/octet-stream";
+  const contentType = storedMediaType(file.type);
   const key = versionStorageKey(assetId, versionId, file.name);
 
   await storage.put(key, file.body, contentType, file.size,
@@ -64,6 +66,7 @@ export async function uploadVersion(
       ...(!options?.skipExtraction && { status: "pending" as const }),
       archiveFormat,
     }),
+    ...(options?.userMeta && { userMeta: options.userMeta }),
   };
 
   // Create extraction job for archives
@@ -85,14 +88,16 @@ export async function uploadVersion(
   }
 
   let savedVersion: AssetVersion;
+  let generation: number | null;
   try {
     // Job row, version row and storage-usage counters in one atomic write
     // (ADR-012 §3). The version number is assigned inside that batch.
-    savedVersion = await writes.createVersion({
+    ({ generation, ...savedVersion } = await writes.createVersion({
       version: versionInput,
       job,
       usageScopes: asset.projectId ? options?.usageScopes : [],
-    });
+      publish: options?.publish?.of(versionInput),
+    }));
 
     // Enqueue only after the rows are committed: the consumer reads them.
     if (job && archiveFormat && options?.extractionQueue) {
@@ -118,13 +123,7 @@ export async function uploadVersion(
       size: file.size,
     });
   } catch (e) {
-    // Compensation: drop the orphaned R2 object so it doesn't leak forever
-    // if the D1 version row failed to persist.
-    try {
-      await storage.delete(key);
-    } catch (delErr) {
-      console.error("Failed to clean up R2 object after version save failure:", delErr);
-    }
+    await dropUnwrittenBytes(storage, key, e, options?.publish ?? options?.written);
     throw e;
   }
 
@@ -141,5 +140,6 @@ export async function uploadVersion(
     version: savedVersion,
     url: `${baseUrl}/files/${assetId}/${encodeURIComponent(file.name)}`,
     ...(siteUrl && { siteUrl }),
+    ...(generation !== null && { generation }),
   };
 }

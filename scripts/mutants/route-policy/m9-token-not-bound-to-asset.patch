@@ -1,0 +1,16 @@
+A delivery token is accepted for an asset it was not minted for.
+kills: core/route-policy.test.ts files -- token for another asset reached GET /files/:id
+
+diff --git a/core/access/restricted.ts b/core/access/restricted.ts
+index 3a78e31..a4dc7ea 100644
+--- a/core/access/restricted.ts
++++ b/core/access/restricted.ts
+@@ -64,7 +64,7 @@ type TokenOutcome = { kind: "absent" } | { kind: "covers"; grant: VisitorGrant }
+ async function checkToken(read: RestrictedRead, tokens: DeliveryTokenCodec | null): Promise<TokenOutcome> {
+   if (!tokens || read.carry.kind !== "one") return { kind: "absent" };
+   const verified = await tokens.verify(read.carry.token, read.now);
+-  if (!verified.ok || verified.claims.assetId !== read.assetId) return { kind: "absent" };
++  if (!verified.ok) return { kind: "absent" };
+   const { versionId, prefix, exp } = verified.claims;
+   const inScope = (versionId === null || versionId === read.versionId) && covers(prefix, read.matchPath);
+   return inScope ? { kind: "covers", grant: { proof: "token", exp } } : { kind: "out_of_scope" };

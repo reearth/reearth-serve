@@ -1,20 +1,21 @@
 import type { AssetMetadata, AssetUploadResult } from "../model";
 import { detectArchiveFormat } from "../model";
-import type { AtomicWrites, FileStorage } from "../repository";
+import type { AtomicWrites, FileStorage, Publishing } from "../repository";
 import type { Job } from "../../job/model";
-import { generateId, storageKey } from "./shared";
+import { dropUnwrittenBytes, generateId, storageKey, type Written } from "./shared";
 import { siteUrlFor } from "../../site/url";
 import { enqueueThumbnail } from "../../thumbnail/queue";
 import type { ThumbnailMessage } from "../../thumbnail/queue";
 import type { JobQueue } from "../../queue/port";
 import type { ExtractionMessage } from "../../extraction/handler";
+import { storedMediaType } from "../../file/media-type";
 
 export async function uploadAsset(
   writes: AtomicWrites,
   storage: FileStorage,
   file: {
     name: string;
-    type: string;
+    type?: string;
     body: ReadableStream<Uint8Array>;
     size: number;
     contentEncoding?: string;
@@ -22,11 +23,11 @@ export async function uploadAsset(
   },
   ttlSeconds: number,
   baseUrl: string,
-  options?: { sessionId?: string | null; projectId?: string | null; extractionQueue?: JobQueue<ExtractionMessage> | null; thumbnailQueue?: JobQueue<ThumbnailMessage> | null; skipExtraction?: boolean; usageScopes?: string[]; siteHostSuffix?: string },
-): Promise<AssetUploadResult> {
-  const id = generateId();
+  options?: { sessionId?: string | null; projectId?: string | null; extractionQueue?: JobQueue<ExtractionMessage> | null; thumbnailQueue?: JobQueue<ThumbnailMessage> | null; skipExtraction?: boolean; usageScopes?: string[]; siteHostSuffix?: string; id?: string; userMeta?: Record<string, unknown>; publish?: Publishing<AssetMetadata>; written?: Written },
+): Promise<AssetUploadResult & { generation?: number }> {
+  const id = options?.id ?? generateId();
   const now = Date.now();
-  const contentType = file.type || "application/octet-stream";
+  const contentType = storedMediaType(file.type);
   const key = storageKey(id, file.name);
 
   await storage.put(key, file.body, contentType, file.size,
@@ -51,6 +52,7 @@ export async function uploadAsset(
     }),
     ...(options?.sessionId && { sessionId: options.sessionId }),
     ...(options?.projectId && { projectId: options.projectId }),
+    ...(options?.userMeta && { userMeta: options.userMeta }),
   };
 
   // Create extraction job for archives (unless skipped)
@@ -69,11 +71,12 @@ export async function uploadAsset(
     asset.jobId = id;
   }
 
+  let generation: number | null;
   try {
     // Job row, asset row and storage-usage counters in one atomic write, so a
     // failure never leaves an asset without its job or the counters short
     // (ADR-012 §3).
-    await writes.createAsset({ asset, job, usageScopes: options?.usageScopes });
+    ({ generation } = await writes.createAsset({ asset, job, usageScopes: options?.usageScopes, publish: options?.publish?.of(asset) }));
 
     // Enqueue only after the rows are committed: the consumer reads them.
     if (job && options?.extractionQueue) {
@@ -98,15 +101,7 @@ export async function uploadAsset(
       size: file.size,
     });
   } catch (e) {
-    // R2 put already succeeded but D1 metadata write failed. Without
-    // compensation the R2 object is orphaned (cleanup drives off D1 rows),
-    // so try to delete it. Best-effort: a delete failure here is logged
-    // but the original error is what the caller cares about.
-    try {
-      await storage.delete(key);
-    } catch (delErr) {
-      console.error("Failed to clean up R2 object after metadata save failure:", delErr);
-    }
+    await dropUnwrittenBytes(storage, key, e, options?.publish ?? options?.written);
     throw e;
   }
 
@@ -121,6 +116,7 @@ export async function uploadAsset(
     asset,
     url: `${baseUrl}/files/${id}/${encodeURIComponent(file.name)}`,
     ...(siteUrl && { siteUrl }),
+    ...(generation !== null && { generation }),
   };
 }
 
@@ -136,7 +132,7 @@ if (import.meta.vitest) {
   function mockWrites() {
     const calls: CreateAssetInput[] = [];
     const writes: AtomicWrites = {
-      createAsset: vi.fn(async (input: CreateAssetInput) => { calls.push(input); }),
+      createAsset: vi.fn(async (input: CreateAssetInput) => { calls.push(input); return { generation: null }; }),
       createVersion: vi.fn(async () => { throw new Error("not used"); }),
       saveJob: vi.fn(async () => { throw new Error("not used"); }),
       deleteAsset: vi.fn(async () => { throw new Error("not used"); }),
@@ -250,7 +246,7 @@ if (import.meta.vitest) {
   test("uploadAsset enqueues extraction only after the rows are committed", async () => {
     const { writes } = mockWrites();
     const order: string[] = [];
-    (writes.createAsset as ReturnType<typeof vi.fn>).mockImplementation(async () => { order.push("write"); });
+    (writes.createAsset as ReturnType<typeof vi.fn>).mockImplementation(async () => { order.push("write"); return { generation: null }; });
     const extractionQueue = { send: vi.fn(async () => { order.push("enqueue"); }) };
 
     await uploadAsset(

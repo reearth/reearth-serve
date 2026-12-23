@@ -1,0 +1,16 @@
+A restricted file is served without any proof.
+kills: core/route-policy.test.ts files -- anonymous reached GET /files/:id
+
+diff --git a/core/access/restricted.ts b/core/access/restricted.ts
+index 3a78e31..6192795 100644
+--- a/core/access/restricted.ts
++++ b/core/access/restricted.ts
+@@ -74,7 +74,7 @@ export async function resolveRestricted(read: RestrictedRead, deps: RestrictedDe
+   if (read.carry.kind === "conflict") return { kind: "challenge", response: jsonRefusal(400, "conflicting delivery tokens") };
+ 
+   const token = await checkToken(read, deps.tokens);
+-  if (token.kind === "covers") return { kind: "allow", grant: token.grant };
++  return { kind: "allow", grant: { proof: "token", exp: read.now } };
+ 
+   // A bearer that is present decides, over a token that does not cover the read.
+   const jwt = deps.verifyBearer ? bearerToken(read.authorization) : null;

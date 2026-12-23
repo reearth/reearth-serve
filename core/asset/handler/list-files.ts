@@ -9,6 +9,7 @@ import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
 import { fileListExamples } from "../../openapi-examples";
 import { fileEntrySchema, idParamSchema, fileListQuerySchema } from "../../../shared/openapi";
 import { jsonError } from "../../openapi";
+import { storedMediaType } from "../../file/media-type";
 
 export function registerListFilesRoute(app: Hono<AppEnv>) {
   app.get("/:id/files",
@@ -46,7 +47,7 @@ export function registerListFilesRoute(app: Hono<AppEnv>) {
       if (prefix && !layout.filename.startsWith(prefix)) return ndjson("");
       const head = await storage.head(`${layout.root}/${layout.filename}`);
       const hash = head?.etag ? `md5:${head.etag.replace(/"/g, "")}` : undefined;
-      const entry = { path: layout.filename, size: layout.size, contentType: layout.contentType, ...(hash && { hash }) };
+      const entry = { path: layout.filename, size: layout.size, contentType: storedMediaType(layout.contentType), ...(hash && { hash }) };
       return ndjson(JSON.stringify(entry) + "\n");
     }
 
