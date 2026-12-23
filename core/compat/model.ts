@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import type { OpenAccess } from "../asset/repository";
 import type { ServicePrincipal, ServiceRole } from "../auth/types";
 import type { compatMountRuleSchema } from "../../shared/compat";
 import type { HashState } from "./hash";
@@ -81,7 +82,7 @@ export function parseCompatHost(value: string | undefined, setting = "COMPAT_GCS
   return value;
 }
 
-export type ObjectAccess = "public" | "restricted";
+export type ObjectAccess = OpenAccess;
 
 export type PutMeta = {
   contentType: string;
