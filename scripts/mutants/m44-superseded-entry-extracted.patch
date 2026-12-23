@@ -1,0 +1,14 @@
+An entry that a later one supersedes is extracted too.
+kills: ^TestSupersededEntryAdvancesTheResumeIndex$
+diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
+--- a/container/archive-extractor/worker.go
++++ b/container/archive-extractor/worker.go
+@@ -262,7 +262,7 @@
+ 	retries := &retryBudget{limit: w.retryLimit, stopAtLimit: cp.RetryLimitStops < maxRetryLimitStops}
+ 
+ 	err = w.streamEntryList(ctx, func(entry ArchiveEntry) error {
+-		if entry.IsDirectory || entry.Superseded {
++		if entry.IsDirectory {
+ 			progress.directory(entry.Index)
+ 			return nil
+ 		}

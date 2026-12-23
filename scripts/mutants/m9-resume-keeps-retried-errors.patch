@@ -1,5 +1,5 @@
 A resumed run keeps the errors of entries that it extracts again.
-kills: ^TestResumeCountsAnErrorAboveTheResumeIndexOnce$
+kills: ^TestErrorOfAnEntryStoredByTheNextRunIsDropped$
 diff --git a/container/archive-extractor/progress.go b/container/archive-extractor/progress.go
 index 28b3b71..7cef423 100644
 --- a/container/archive-extractor/progress.go

@@ -1,0 +1,15 @@
+The total taken from an older checkpoint includes entries that the run extracts again.
+kills: ^TestResumeFromACheckpointWithoutAnErrorCount$/^zip$
+kills: ^TestResumeFromACheckpointWithoutAnErrorCount$/^tar$
+diff --git a/container/archive-extractor/checkpoint.go b/container/archive-extractor/checkpoint.go
+--- a/container/archive-extractor/checkpoint.go
++++ b/container/archive-extractor/checkpoint.go
+@@ -45,7 +45,7 @@
+ 	cp.Errors = slices.CompactFunc(cp.Errors, func(a, b EntryError) bool { return a.Index == b.Index })
+ 	for _, e := range cp.Errors {
+ 		// A run that is still extracting reaches later entries again.
+-		if cp.Phase != "extracting" || e.Index <= cp.LastProcessedIndex {
++		if e.Index >= 0 {
+ 			cp.ErrorCount++
+ 		}
+ 	}
