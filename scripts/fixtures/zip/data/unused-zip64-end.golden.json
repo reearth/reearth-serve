@@ -1,0 +1,10 @@
+{
+  "archive": "unused-zip64-end.zip",
+  "entries": [
+    {
+      "path": "a.txt",
+      "size": 1,
+      "crc32": "e8b7be43"
+    }
+  ]
+}

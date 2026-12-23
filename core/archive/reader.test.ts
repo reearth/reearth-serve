@@ -1,8 +1,9 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { MemoryFileStorage } from "../../adapters/memory/storage";
 import type { FileStorage } from "../asset/repository";
 import { createArchiveCache, openArchive, toArchivePath, type ArchiveReader, type ArchiveSource } from "./index";
+import { buildView } from "./reader";
 import { writeZip, type SyntheticEntry } from "../../adapters/memory/zip";
 
 const FIXTURES = new URL("../../scripts/fixtures/zip/data/", import.meta.url);
@@ -130,6 +131,14 @@ describe("listing semantics", () => {
   });
 });
 
+async function streamed(bytes: Uint8Array) {
+  const deps = await stored(bytes);
+  const stale = vi.fn();
+  const built = await buildView(deps.storage, deps.source, stale, 0);
+  if (!built.ok) throw new Error(`build refused: ${built.reason}`);
+  return { ...deps, stale, view: built.view };
+}
+
 describe("storage reads", () => {
   test("a Zip64 archive of 70,000 entries lists every entry in two cold reads and none warm", async () => {
     const deps = await stored(writeZip(many(70_000)));
@@ -152,15 +161,72 @@ describe("storage reads", () => {
     expect(deps.reads).toHaveLength(1);
   });
 
-  test("a central directory above 32 MiB is streamed per query instead of held, and still lists exactly", async () => {
+  test("long comments in a directory above 32 MiB do not stop its few entries from being held", async () => {
     const entries = many(520).map((e) => ({ ...e, commentPadding: 0xffff }));
     const deps = await stored(writeZip(entries));
     const reader = await open(deps, deps.source);
     deps.reads.length = 0;
 
-    const listed = await listAll(reader, 1000);
-    expect(listed.map((e) => e.path)).toEqual(entries.map((e) => e.name));
+    expect((await listAll(reader, 1000)).map((e) => e.path)).toEqual(entries.map((e) => e.name));
+    expect(deps.reads).toHaveLength(0);
+  });
+
+  test("an entry table above 32 MiB is streamed instead of held, and lists and finds the same", async () => {
+    const entries = many(520, (i) => `${String(i).padStart(6, "0")}${"x".repeat(65_000)}`);
+    const deps = await stored(writeZip(entries));
+    const reader = await open(deps, deps.source);
+    deps.reads.length = 0;
+
+    const page = await reader.list({ limit: 2 });
+    expect(page.entries.map((e) => e.path)).toEqual([entries[0].name, entries[1].name]);
+    expect(await reader.stat(toArchivePath(entries[7].name)!)).toMatchObject({ path: entries[7].name });
     expect(deps.reads.length).toBeGreaterThan(0);
+
+    deps.reads.length = 0;
+    await open(deps, deps.source);
+    expect(deps.reads).toHaveLength(0);
+  }, 60_000);
+
+  test("a page of long names ends early, and the pages together list every entry", async () => {
+    const entries = many(300, (i) => `${String(i).padStart(6, "0")}${"x".repeat(60_000)}`);
+    const { view } = await streamed(writeZip(entries));
+    const first = await view.list({ prefix: "", delimiter: "", after: "", limit: 1000 });
+    expect(first.entries.length).toBeLessThan(300);
+    const rest = await view.list({ prefix: "", delimiter: "", after: first.next!, limit: 1000 });
+    const last = await view.list({ prefix: "", delimiter: "", after: rest.next!, limit: 1000 });
+    expect([first, rest, last].flatMap((p) => p.entries).map((e) => e.path)).toEqual(entries.map((e) => e.name));
+    expect(last.next).toBeUndefined();
+  }, 60_000);
+
+  test("a streamed directory answers a lookup with one small read, and a miss with none", async () => {
+    const { view, reads } = await streamed(writeZip(many(3000)));
+    reads.length = 0;
+    expect(await view.find("d002/f002999.txt")).toMatchObject({ path: "d002/f002999.txt", size: 4 });
+    expect(reads).toHaveLength(1);
+    expect(reads[0].length).toBeLessThanOrEqual(4096);
+    reads.length = 0;
+    for (const missing of ["index.html", "404.html", "_headers", "_redirects"]) expect(await view.find(missing)).toBeNull();
+    expect(reads).toHaveLength(0);
+  });
+
+  test("a central directory above 128 MiB is refused after the tail read, and only once", async () => {
+    const reads: number[] = [];
+    const size = 200 * 1024 * 1024;
+    const storage = new MemoryFileStorage();
+    storage.get = async (_key, range) => {
+      reads.push(range!.length);
+      const tail = new Uint8Array(range!.length);
+      const view = new DataView(tail.buffer);
+      view.setUint32(tail.byteLength - 22, 0x06054b50, true);
+      view.setUint16(tail.byteLength - 22 + 10, 1, true);
+      view.setUint32(tail.byteLength - 22 + 12, size - 22, true);
+      return { body: new Blob([tail]).stream(), size, contentType: "application/zip" };
+    };
+    const deps = { storage, archives: createArchiveCache() };
+    const source = { key: "big.zip", size, filename: "big.zip" };
+    expect(await openArchive(deps, source)).toEqual({ ok: false, reason: "too-large" });
+    expect(await openArchive(deps, source)).toEqual({ ok: false, reason: "too-large" });
+    expect(reads).toEqual([1 << 20]);
   });
 });
 
@@ -174,17 +240,13 @@ describe("staleness", () => {
     expect(await listAll(await open(deps, { ...deps.source, size: bigger.byteLength }), 10)).toHaveLength(5);
   });
 
-  test("a streamed central directory that changed under the same size evicts the cache, and the next open sees the new entries", async () => {
-    const before = many(520, (i) => `old/${String(i).padStart(6, "0")}`).map((e) => ({ ...e, commentPadding: 0xffff }));
-    const after = many(520, (i) => `new/${String(i).padStart(6, "0")}`).map((e) => ({ ...e, commentPadding: 0xffff }));
-    const deps = await stored(writeZip(before));
-    const reader = await open(deps, deps.source);
+  test("a streamed central directory that changed under the same size is reported stale by a listing and by a lookup", async () => {
+    const { view, storage, source, stale } = await streamed(writeZip(many(5, (i) => `old/${i}`)));
+    await put(storage, source.key, writeZip(many(5, (i) => `new/${i}`)));
 
-    await put(deps.storage, deps.source.key, writeZip(after));
-    await expect(reader.list({ limit: 1 })).rejects.toThrow(/changed/);
-
-    const page = await (await open(deps, deps.source)).list({ limit: 1 });
-    expect(page.entries.map((e) => e.path)).toEqual(["new/000000"]);
+    await expect(view.list({ prefix: "", delimiter: "", after: "", limit: 1 })).rejects.toThrow(/changed/);
+    await expect(view.find("old/1")).rejects.toThrow(/changed/);
+    expect(stale).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -221,7 +283,26 @@ describe("refusals", () => {
       .toEqual({ ok: false, reason: "encoded-original" });
   });
 
-  test("a refusal is not cached: the archive opens once its bytes exist", async () => {
+  test("a refusal is remembered for a minute, then the original is looked at again", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const good = writeZip(many(3));
+      const bad = good.slice();
+      bad.fill(0, bad.byteLength - 22);
+      const deps = await stored(bad);
+      expect(await openArchive(deps, deps.source)).toEqual({ ok: false, reason: "not-zip" });
+      await put(deps.storage, deps.source.key, good);
+      deps.reads.length = 0;
+      expect(await openArchive(deps, deps.source)).toEqual({ ok: false, reason: "not-zip" });
+      expect(deps.reads).toHaveLength(0);
+      vi.advanceTimersByTime(60_000);
+      expect((await openArchive(deps, deps.source)).ok).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a missing original is not remembered: the archive opens once its bytes exist", async () => {
     const deps = await stored(writeZip(many(1)));
     const later = { ...deps.source, key: "assets/x/later.zip" };
     expect(await openArchive(deps, later)).toEqual({ ok: false, reason: "missing" });
