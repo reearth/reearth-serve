@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { toAccountsRole } from "../adapters/accounts";
+import { toDirectoryRole } from "../adapters/external-directory";
 import { allows, policyEntries, type PolicyEntry } from "../core/auth/permissions";
 import { roleSchema, type Role } from "../shared/api";
 import { PHASE, accountsCheck, accountsReachable, seedWorkspace, signupUser, subOf } from "./accounts-helpers";
@@ -17,7 +17,7 @@ function checkOf(entry: PolicyEntry) {
 
 const cells = roleSchema.options.flatMap((serveRole) =>
   policyEntries().map((entry) => ({
-    role: toAccountsRole(serveRole),
+    role: toDirectoryRole(serveRole),
     serveRole,
     rule: `${entry.kind}.${entry.action}`,
     entry,
