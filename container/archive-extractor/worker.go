@@ -717,7 +717,9 @@ func (w *ExtractionWorker) uploadFromReader(ctx context.Context, entry ArchiveEn
 
 	if ShouldCompress(entry.NormalizedPath, entry.Size) {
 		// Gzip compressed: size unknown upfront, use -1 to trigger multipart upload
-		body = GzipReader(body)
+		gz := GzipReader(body)
+		defer func() { _ = gz.Close() }()
+		body = gz
 		opts = &PutOptions{ContentEncoding: "gzip"}
 		contentLength = -1
 	} else {
