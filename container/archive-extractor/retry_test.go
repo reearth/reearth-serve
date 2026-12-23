@@ -266,6 +266,43 @@ func TestRunStopsAtTheRetryLimit(t *testing.T) {
 	}
 }
 
+func TestEntryDeniedARetryIsExtractedByTheNextRun(t *testing.T) {
+	names := entryNames(4)
+	srv := &statusServer{}
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+	storage := &hookStorage{MemoryStorage: NewMemoryStorage()}
+	cfg := storeArchive(t, storage, "zip", buildArchive(t, "zip", names))
+	cfg.WorkerAPIURL = ts.URL
+	cfg.MaxConcurrency = 1
+	clock := &fakeClock{}
+	var attempted []string
+	storage.onPut = func(_ context.Context, name string) error {
+		attempted = append(attempted, name)
+		return errInjected
+	}
+	w := clock.use(NewExtractionWorker(storage, cfg))
+	w.retryLimit = extractEntryAttempts - 1
+	if err := w.Run(context.Background()); !errors.Is(err, errRetryLimitReached) {
+		t.Fatalf("first Run error = %v, want the retry limit", err)
+	}
+	if want := []string{names[0], names[0], names[0], names[1]}; !slices.Equal(attempted, want) {
+		t.Errorf("first run attempted %v, want %v", attempted, want)
+	}
+
+	storage.onPut = nil
+	if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); err != nil {
+		t.Fatalf("resumed Run: %v", err)
+	}
+	want := fmt.Sprintf("1 of %d entries failed to extract; first: %s", len(names), names[0])
+	if msg, _ := srv.last()["error"].(string); !strings.HasPrefix(msg, want) {
+		t.Errorf("completion error = %q, want prefix %q", msg, want)
+	}
+	if got := len(readManifest(t, storage.MemoryStorage, "A")); got != len(names)-1 {
+		t.Errorf("manifest has %d entries, want %d", got, len(names)-1)
+	}
+}
+
 func TestEntryThatSucceedsGivesItsRetriesBack(t *testing.T) {
 	const entries, every, retryLimit = 20_000, 16, 1000
 	captureLog(t)

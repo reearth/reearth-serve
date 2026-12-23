@@ -171,8 +171,8 @@ func TestOutageLosesNoMoreFilesThanUnlimitedRetries(t *testing.T) {
 					if !job.run() {
 						t.Fatalf("cron gave up, run errors: %v", job.runErrs)
 					}
-					if retryLimit == extractRetryLimit && !errors.Is(job.runErrs[0], errRetryLimitReached) {
-						t.Errorf("first run error = %v, want the retry limit", job.runErrs[0])
+					if retryLimit == extractRetryLimit && !errors.Is(errors.Join(job.runErrs...), errRetryLimitReached) {
+						t.Errorf("run errors = %v, want one at the retry limit", job.runErrs)
 					}
 					lost = job.lost(t, entries)
 					if got := len(readManifest(t, storage.MemoryStorage, "A")); got != entries-lost {
