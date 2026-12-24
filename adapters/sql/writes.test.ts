@@ -95,6 +95,14 @@ describe("SqlAtomicWrites.createAsset", () => {
     await viaStore.assets.save(asset, 3600);
     expect(await viaBatch.assets.find("a1")).toEqual(await viaStore.assets.find("a1"));
   });
+
+  test("creates the asset with the access mode it carries, and a later save keeps it", async () => {
+    const f = fixture();
+    await f.writes.createAsset({ asset: { ...asset, access: "restricted" } });
+    expect((await f.assets.find("a1"))?.access).toBe("restricted");
+    await f.assets.save({ ...asset, status: "ready" }, 3600);
+    expect((await f.assets.find("a1"))?.access).toBe("restricted");
+  });
 });
 
 describe("SqlAtomicWrites.createVersion", () => {
@@ -143,7 +151,7 @@ describe("SqlAtomicWrites with a compat publish", () => {
     vi.setSystemTime(NOW);
     const f = fixture();
     const compat = new SqlCompatStore(f.sql);
-    await compat.insertBucket({ name: media, projectId: "p1", mount: null, createdAt: 0 });
+    await compat.insertBucket({ name: media, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
     const claim = await compat.claim(media, key, "object", 1000, 0);
     if (claim.kind !== "claimed") throw new Error(claim.kind);
     await f.writes.createAsset({ asset: { ...asset, jobId: undefined, activeVersionId: "pinned" } });
@@ -151,7 +159,7 @@ describe("SqlAtomicWrites with a compat publish", () => {
     await compat.lease(media, key, "lease-1" as LeaseToken, 1000, 0);
     await compat.createUpload({
       id: "up1" as UploadId, bucket: media, key, credentialId: "c1" as CredentialId,
-      meta: { contentType: "application/zip", contentEncoding: null, userMeta: {}, ifGenerationMatch: null },
+      meta: { contentType: "application/zip", contentEncoding: null, userMeta: {}, ifGenerationMatch: null, access: null },
       expiresAt: 10_000, revision: 3, phase: { state: "failed", error: { code: "busy" } },
     });
     const publish = (revision: number, token: string, reclaim: string[] = []): CompatPublish => ({

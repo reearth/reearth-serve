@@ -8,7 +8,7 @@ test("when the project row fails to go, its compat rows are already gone and a r
   const projects = new MemoryProjectStore();
   const compat = new MemoryCompatStore();
   await projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
-  await compat.insertBucket({ name: "media" as BucketName, projectId: "p1", mount: null, createdAt: 0 });
+  await compat.insertBucket({ name: "media" as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
   const remove = projects.delete.bind(projects);
   projects.delete = async () => { throw new Error("db down"); };
 

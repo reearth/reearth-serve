@@ -2,7 +2,7 @@ import { HoldLost, type AtomicWrites, type Published } from "../../core/asset/re
 import type { CompatPublish } from "../../core/compat/repository";
 import type { SqlClient, SqlResult, SqlStatement } from "../../core/sql/port";
 import {
-  ASSET_UPSERT_SQL, assetUpsertArgs,
+  ASSET_UPSERT_SQL, assetCreateArgs,
   ASSET_EXTRACTION_UPDATE_SQL, assetExtractionUpdateArgs,
   JOB_UPSERT_SQL, jobUpsertArgs,
   VERSION_INSERT_SQL, versionInsertArgs, assignedVersion,
@@ -28,7 +28,7 @@ export class SqlAtomicWrites implements AtomicWrites {
     const statements: SqlStatement[] = [];
     // The job row first: the asset's `jobId` points at it.
     if (job) statements.push({ sql: JOB_UPSERT_SQL, args: jobUpsertArgs(job) });
-    statements.push({ sql: ASSET_UPSERT_SQL, args: assetUpsertArgs(asset) });
+    statements.push({ sql: ASSET_UPSERT_SQL, args: assetCreateArgs(asset) });
     statements.push(...usageStatements(usageScopes, asset.size, 1));
     const { generation } = await this.batchPublishing(statements, publish);
     return { generation };

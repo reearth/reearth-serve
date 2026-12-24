@@ -154,8 +154,57 @@ normalization.
 | List | `objects.list` (`prefix`, `delimiter=/`, `pageToken`, `startOffset`, `endOffset`) | `ListObjectsV2` | Range scan on `(bucket, key)`, merged with each mounted folder's entry table |
 | Delete | `objects.delete` | `DeleteObject`, `DeleteObjects` | See below |
 | Copy | `objects.copy`, `rewrite` | `CopyObject` | Metadata-only when the source has a blob key (ADR-017 §3) |
-| Visibility | ACL `allUsers:READER` set / delete | `x-amz-acl: public-read` / private | ADR-014 `public` / `restricted` |
+| Visibility | `predefinedAcl`, object `acl`, `x-goog-acl`; ACL `allUsers:READER` set / delete | `x-amz-acl: public-read` / private | ADR-014 `public` / `restricted`, stamped on the asset when it is created (see below) |
 | Custom metadata | `metadata` | `x-amz-meta-*` | Version `userMeta` |
+
+**A new object is private unless someone asked otherwise.** Cloud Storage
+gives a new object its bucket's default: a fine-grained bucket's
+`defaultObjectAcl` (private unless changed), or bucket-level IAM that makes
+every object public. CMS relies on both. With `Asset_Public=false` it writes
+with no ACL and publishes through `ACL().Set(AllUsers, RoleReader)`. With
+`Asset_Public=true`, its default, it never sends an ACL and serves every
+asset from `publicBase`, because its bucket is public. Each compat bucket
+therefore has a `defaultObjectAccess`, `restricted` unless a project admin
+creates or changes it as `public`. A write that names no ACL gets the
+bucket's default. `predefinedAcl=publicRead`, an `allUsers` `READER` entry
+in the object's `acl`, or `x-goog-acl: public-read` makes it `public`.
+`private`, `projectPrivate`, `bucketOwnerRead` and `bucketOwnerFullControl`
+keep it `restricted`, and so does an empty `acl`: it grants no reader, and
+it is the stricter of the two readings. Every other value or entity,
+`authenticatedRead` included, and a `predefinedAcl` given more than once,
+answers 400 before anything is stored, because an ACL the layer ignored
+would leave the object more visible than its writer asked. For the same
+reason an ACL in the other API's form, `x-goog-acl` on the request that
+starts a JSON upload or `predefinedAcl` on an XML `PUT`, answers 400. A V4 signature
+covers the method, path, query and signed headers, not the body. On a
+signed `PUT`, `x-goog-acl` therefore counts only when the URL signs it, and
+on a signed JSON upload an `acl` in the body answers 400 while a signed
+`predefinedAcl` applies.
+
+The mode is written with the asset row, in the same write, and reads never
+consult the bucket: changing a bucket's default never publishes or hides an
+existing object, and the object ACL routes, once they exist, change one
+object alone. Until then `ACL().Set` and `ACL().Delete` answer 501, so a CMS
+with `Asset_Public=false` can upload but cannot publish or unpublish. A
+new version keeps its asset's mode, so an overwrite never undoes a member's
+REST `restricted`. Its ACL may restate the mode, and one that contradicts it
+answers 400. This differs from Cloud Storage, where an overwrite is a new
+object that takes the write's ACL or the default; CMS deletes an object
+before it writes it, so it always takes the new-object path.
+
+Rollout: the default's column and its PATCH route ship in the same
+deploy, so every existing bucket reads as `restricted` from the first
+request after it. Right after the deploy, PATCH each bucket whose objects
+must stay public, such as one serving a CMS with `Asset_Public=true`, to
+`defaultObjectAccess: public`. Objects written in between keep the mode they
+were created with and are changed one by one over the REST API. An object
+written through this layer before the deploy has no stored mode, which
+reads as `public`, and a new version keeps it. On a deployment that
+already ran the layer, also list the assets bound in `compat_bindings`
+whose `access` is NULL right after the deploy, whether or not
+`COMPAT_GCS_HOST` is still set, and set each one that must be private to
+`restricted` over the REST API. Then purge shared caches, which may hold
+copies served before the change.
 
 **Deletes are idempotent.** CMS lists a folder and deletes each object,
 and the order is not defined. Deleting the original deletes the asset.
