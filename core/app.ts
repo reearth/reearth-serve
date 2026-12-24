@@ -15,6 +15,7 @@ import { composeSiteHostResolver } from "./site/resolver";
 import { bindsCaller, tenancyErrorResponse, tenancyMiddleware, TENANCY_RETRY_AFTER_SECONDS } from "./tenancy/middleware";
 import type { AppEnv, DeliveryHost, Deps } from "./types";
 import type { BearerVerifier } from "./access/restricted";
+import { isGrantedCallback } from "./container/grant";
 import { buildSpec, jsonError, jsonResponse } from "./openapi";
 import { compatHostMiddleware, type CompatHost } from "./compat/hosts";
 import { compatApiOrigin } from "./compat/handler";
@@ -140,7 +141,7 @@ export function createApp(deps: Deps) {
   // Asset IDs are embedded in public file URLs, so without auth an attacker
   // who sees a permalink could mark the victim's job failed or "complete"
   // with bogus metadata.
-  app.use("/api/internal/*", internalApiAuth(deps.internalApiSecret));
+  app.use("/api/internal/*", internalApiAuth(deps.internalApiSecret, deps.jobs));
   app.route("/api/internal/jobs", jobInternalRoutes);
 
   // Internal asset existence check (for container TTL checks). An extractor
@@ -352,7 +353,7 @@ function exceptFileDelivery(mw: MiddlewareHandler<AppEnv>): MiddlewareHandler<Ap
   };
 }
 
-function internalApiAuth(expected: string | undefined): MiddlewareHandler {
+function internalApiAuth(expected: string | undefined, jobs: Deps["jobs"]): MiddlewareHandler {
   return async (c: Context, next) => {
     if (!expected) {
       // Fail closed: without a configured secret the internal API is unsafe
@@ -362,7 +363,7 @@ function internalApiAuth(expected: string | undefined): MiddlewareHandler {
     }
     const header = c.req.header("Authorization") ?? "";
     const m = header.match(/^Bearer\s+(.+)$/);
-    if (!m || !timingSafeEqual(m[1], expected)) {
+    if (!m || !(timingSafeEqual(m[1], expected) || (await isGrantedCallback({ secret: expected, jobs }, m[1], c.req.method, c.req.path)))) {
       return c.json({ error: "Unauthorized" }, 401);
     }
     await next();
