@@ -56,11 +56,18 @@ async function version(assetId: string, name: string, data: Uint8Array): Promise
 
 /** A presigned upload of `data`, `declared` or with its true hash. */
 async function presigned(name: string, data: Uint8Array, partCount: number, declared = sha256(data)): Promise<{ id: string; res: Response }> {
+  const id = await begin(name, data, partCount, declared);
+  return { id, res: await complete(id) };
+}
+
+const complete = (id: string) => call("POST", `/api/v1/assets/uploads/${id}/complete`, { parts: [{ partNumber: 1, etag: "e" }] });
+
+async function begin(name: string, data: Uint8Array, partCount: number, declared = sha256(data)): Promise<string> {
   const created = await call("POST", "/api/v1/assets/uploads", { filename: name, size: data.byteLength, partCount, sha256: declared, contentEncoding: "identity" });
   expect(created.status).toBe(201);
   const { uploadId: id } = (await created.json()) as { uploadId: string };
   await storage().put(`assets/${id}/${name}`, new Blob([data as BlobPart]).stream(), "application/octet-stream", data.byteLength);
-  return { id, res: await call("POST", `/api/v1/assets/uploads/${id}/complete`, { parts: [{ partNumber: 1, etag: "e" }] }) };
+  return id;
 }
 
 async function read(id: string, path: string): Promise<string> {
@@ -192,14 +199,22 @@ test("on, then off again: rows of both kinds are read, verified, deleted and swe
   const duplicate = await direct("f.txt", text("direct same2"));
   expect(await blobKeyOf(during.plain)).toMatch(/^blobs\//);
   expect(await blobKeyOf(duplicate)).toBe(await blobKeyOf(during.plain));
-  // Still to be hashed when the setting goes off.
+  // Still to be hashed or completed when the setting goes off, with a blob to switch to.
   expect(await newJobs()).toHaveLength(1);
+  await direct("held.txt", text("multipart same2"));
+  const open = await begin("f.txt", text("direct same2"), 1);
 
   blobStorage(false);
+  vouched = true;
+  expect((await complete(open)).status).toBe(201);
+  vouched = false;
+  expect(await runtime.deps.metadata.find(open)).toMatchObject({ integrity: "verified" });
+  expect(await blobKeyOf(open)).toBeUndefined();
   const stored = await keys("blobs/");
   const after = await uploadAll("same2".slice(0, 5));
   await runCron(runtime);
   expect(await runtime.deps.metadata.find(during.multipart)).toMatchObject({ integrity: "verified", sha256: sha256(text("multipart same2")) });
+  expect(await blobKeyOf(during.multipart)).toBeUndefined();
   await expectNothingNew(after);
   expect(await keys("blobs/")).toEqual(stored);
   for (const ids of [before, during, after]) await readAll(ids);
@@ -210,7 +225,7 @@ test("on, then off again: rows of both kinds are read, verified, deleted and swe
   await runtime.deps.metadata.update(after.single, { expiresAt: Date.now() - 1000 });
   await runCron(runtime);
   await sweep(Date.now() + 3 * BLOB_GRACE_MS);
-  expect(await keys("blobs/")).toEqual([await blobKeyOf(duplicate)]);
+  expect(await keys("blobs/")).toHaveLength(2);
   expect(await read(duplicate, "f.txt")).toBe("direct same2");
   expect(await read(after.plain, "f.txt")).toBe("direct same2");
   expect(await runtime.deps.metadata.find(after.single)).toBeNull();

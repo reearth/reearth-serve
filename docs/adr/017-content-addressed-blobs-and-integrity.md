@@ -1,6 +1,7 @@
 # ADR-017: Content-Addressed Blobs, Upload Integrity, and the Scope of Deduplication
 
-- **Status:** Accepted; P1a to P5 implemented (see Implementation status)
+- **Status:** Accepted; P1a to P5 implemented (see Implementation status),
+  storage by hash off by default (see §7, Rollout)
 - **Date:** 2026-09-16
 - **Deciders:** @rot1024
 - **Related:** ADR-000 (upload paths), ADR-005 (versions), ADR-010 (large
@@ -258,8 +259,8 @@ uses. Five rules hold at every moment:
    or from a `ready` blob. The check is part of the batch that writes the row;
    when it fails, nothing of the batch is written.
 4. The only way out of `ready` is `deleting`, at zero references, in one
-   conditional statement. `deleting` never goes back. The object is deleted
-   after that, and the record last.
+   conditional statement. No row can use a `deleting` key again. The object
+   is deleted after that, and the record last.
 5. After every batch, `ref_count` equals the number of asset and version rows
    that name the key.
 
@@ -299,7 +300,12 @@ otherwise have the sweep delete an object in use.
   been applied or may still arrive. The upload gives its keys up instead: the
   ledger refuses while the row exists, and once the keys are given up the row
   can no longer be written. If the ledger cannot be reached either, the
-  reservation simply stays and is swept.
+  reservation simply stays and is swept. A key given up while a sweep is
+  deleting its object goes back to `retired`, since the late write may have
+  landed after that delete.
+- **A session whose hash turns out wrong** is given up in the same way, and
+  the sweep deletes the object. A multipart upload is not finished once its
+  session has expired, because its reservation may be gone.
 - **A rejected verification, an expired asset and a deleted version** remove
   rows first, with the prefix of their files queued for cleanup in the same
   batch, and bytes second.
@@ -311,7 +317,9 @@ fixed share of each state per run, so that many abandoned uploads never hold
 up the deletion of unreferenced blobs.
 
 **A count that is wrong must cost storage, not data.** The transition to
-`deleting` also checks that no row names the key. The same holds for the
+`deleting` also checks that no row names the key, and that no row without a
+`blob_key` resolves to it as its classic key. If one does, the record is
+dropped and the object stays. The same holds for the
 second line of defence, a listing of `blobs/` compared with the ledger one
 page at a time: it deletes an object only if there is no record of it, no row
 names it, and it is older than the grace period. It finds bytes that a write
@@ -334,7 +342,9 @@ uploads, deletes, expiry, verification and up to three overlapping sweeps
 against SQLite and the in-memory store. Calls stall, fail before or after
 taking effect, run twice, or arrive late, and the clock jumps. After every
 step it checks that each row has its bytes and that the counts are right, and
-at the end that nothing is left over.
+at the end that nothing is left over. It does so with storage by hash on,
+switched on and off at random, and off with the previous release serving at
+times (`core/blob/previous-version.testing.ts`, §7).
 
 ### 6. What this gives ADR-015
 
@@ -346,6 +356,57 @@ derivation is deterministic by admission; the *storage* of its output is
 still per version, per §3). Slot registration by an application records
 the output's `sha256` the same way, so a slot is as verifiable as an
 upload.
+
+### 7. Rollout
+
+One setting, `BLOB_STORAGE_ENABLED`, decides whether anything is stored by
+hash. It is off by default on both runtimes. The release that brings this
+ADR is deployed with it off, and an operator turns it on later.
+
+| | Off | On |
+|---|---|---|
+| Direct upload, declared | classic key, hash verified and recorded | blob, or a reference to one the scope holds |
+| Presigned upload, hash confirmed by the store | classic key, hash recorded | as off, or switched to a blob the scope holds |
+| Presigned upload, hash not confirmed | classic key, `sha256` and `integrity` omitted | `pending`, with an `integrity-verification` job |
+| Wrong declared hash that the store reports | refused | refused |
+| `INTEGRITY_BACKFILL_ENABLED` | no effect | hashes rows without a hash |
+| Ledger records for classic keys, sweep | yes | yes |
+| Rows that have a `blob_key` | read, extracted, verified, deleted, swept | the same |
+
+**Off, a rollback to the release before this ADR is safe**, and so are the
+minutes in which both serve. That release sees rows and objects laid out as
+it writes them itself, and gets no job or queue message that it would take
+for an extraction. Migrations 0012 to 0014 only add nullable columns, a
+table and indexes that are not unique, so none of its statements can fail on
+them.
+
+It does not know the ledger, however:
+
+- It completes a session without using up the reservation, or writes a row
+  for a key that was given up. The sweep finds that a row uses the key and
+  drops the record instead of the object (§5).
+- A session it created has no reservation and is completed under the weaker
+  check for unmarked sessions (§5).
+- It can leave an object that no row uses, as it always could: when a row
+  write of its own or a cleanup of its own fails, when a session it created
+  is never completed, when a version arrives for an asset that was just
+  deleted, and when a client uses a URL that is still valid after it deleted
+  the asset. The ledger has no record of these.
+- A completion by one release that overlaps a completion and a deletion by
+  the other can write the row again after its bytes are gone. Two
+  overlapping completions can count usage twice. Two instances of the
+  previous release have the same races between them.
+
+**To turn it on**, set `BLOB_STORAGE_ENABLED` to `"true"` once every
+instance runs this release and no rollback to an earlier one is planned.
+**From then on, only a release that reads blobs can be rolled back to.** An
+earlier one answers 404 for a file stored by hash, and does not release the
+reference when it deletes the asset, so the bytes stay for good.
+
+**Turning it off again** stops new blobs, switches to blobs and new hash
+jobs. It does not move anything: blobs stay readable, are deleted when their
+last reference goes, and verification jobs that exist already run to their
+end. It does not make a rollback to an earlier release safe.
 
 ## Alternatives Considered
 
@@ -452,8 +513,10 @@ before; there is no `blobs/` layer yet.
   store-side verification there is not confirmed. Completion therefore
   trusts only what the store itself reports: when `head` returns a SHA-256
   for the object (R2 `checksums.sha256`), the row is `verified` (a
-  different hash from the declared one deletes the object and answers 422);
-  when it does not, the declared hash is recorded as `pending`.
+  different hash from the declared one is answered with 422 and the object is
+  left to the sweep);
+  when it does not, the declared hash is recorded as `pending`, or not at
+  all while storage by hash is off (§7).
 - Reads: `/files` sends `X-Content-SHA256` (CORS-exposed) only when the body
   is the upload's own stored bytes — whole, ranged, or gzip passed through —
   and never for extracted entries, decompressed bodies, thumbnails or
@@ -630,8 +693,9 @@ usage accounting do not change, and nothing moves into the blob layer.
   the Negative consequences above put it; nothing depends on the order. The
   batch size bounds open jobs, not only new ones per tick, so a few
   multi-hour reads cannot pile up and take the extractor's `max_instances`
-  from extraction. `INTEGRITY_BACKFILL_ENABLED=true` turns the step on; it is
-  off by default, because turning it on is a capacity decision. Migration
+  from extraction. `INTEGRITY_BACKFILL_ENABLED=true` turns the step on, together with
+  `BLOB_STORAGE_ENABLED` (§7); it is off by default, because turning it on
+  is a capacity decision. Migration
   `0014_integrity_backfill.sql` adds partial indexes over the unhashed rows,
   so the page does not scan every asset every tick and the index is empty
   once the backfill is over.
