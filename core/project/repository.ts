@@ -5,7 +5,8 @@ export type ProjectListScope =
   | { kind: "created"; ownerId: string; memberOf: readonly string[] };
 
 export interface ProjectStore {
-  save(project: Project): Promise<void>;
+  /** With `workspaceMustExist`, throws `WorkspaceGone` and writes nothing when the project's workspace has no row. */
+  save(project: Project, options?: { workspaceMustExist?: boolean }): Promise<void>;
   find(id: string): Promise<Project | null>;
   list(scope: ProjectListScope): Promise<Project[]>;
   delete(id: string): Promise<void>;

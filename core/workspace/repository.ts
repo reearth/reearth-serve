@@ -4,8 +4,18 @@ export interface WorkspaceStore {
   find(id: string): Promise<Workspace | null>;
 }
 
+/** The workspace of the project being created does not exist: nothing was written. */
+export class WorkspaceGone extends Error {
+  constructor() {
+    super("the project's workspace no longer exists");
+  }
+}
+
+export type DeleteWorkspaceResult = "deleted" | "has_projects";
+
 export interface WorkspaceAdmin {
   find(id: string): Promise<Workspace | null>;
   save(workspace: Workspace): Promise<void>;
-  delete(id: string): Promise<void>;
+  /** Remove the workspace and its members, all or nothing. A workspace that still has a project is left alone. */
+  delete(id: string): Promise<DeleteWorkspaceResult>;
 }

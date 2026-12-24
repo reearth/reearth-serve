@@ -4,6 +4,7 @@ import { validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../types";
 import { createProject, listProjects, deleteProject } from "./usecase";
 import { accessCtx, authorizeProject, authorizeWorkspace, deniedResponse } from "../auth/access";
+import { WorkspaceGone } from "../workspace/repository";
 import {
   projectResponseSchema, projectListResponseSchema, idParamSchema, projectListQuerySchema, createProjectBodySchema,
 } from "../../shared/openapi";
@@ -78,8 +79,15 @@ projectRoutes.post("/",
     }
 
     const projects = c.get("projects");
-    const project = await createProject(projects, body.name, user.id, body.workspaceId);
-    return c.json({ project }, 201);
+    // An external directory's workspaces have no row here.
+    const workspaceMustExist = Boolean(body.workspaceId && c.get("tenancy").admin);
+    try {
+      const project = await createProject(projects, body.name, user.id, body.workspaceId, { workspaceMustExist });
+      return c.json({ project }, 201);
+    } catch (e) {
+      if (e instanceof WorkspaceGone) return c.json({ error: "Workspace not found" }, 404);
+      throw e;
+    }
   },
 );
 
