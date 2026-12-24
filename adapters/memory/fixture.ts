@@ -225,9 +225,9 @@ export class MemorySiteHostStore implements SiteHostStore {
     this.hosts.set(host.hostname, { ...host });
     return true;
   }
-  async update(hostname: string, patch: SiteHostPatch): Promise<void> {
+  async update(hostname: string, assetId: string, patch: SiteHostPatch): Promise<boolean> {
     const host = this.hosts.get(hostname);
-    if (!host || host.releasedAt !== null) return;
+    if (!host || host.assetId !== assetId || host.releasedAt !== null) return false;
     this.hosts.set(hostname, {
       ...host,
       ...(patch.disabledAt !== undefined && { disabledAt: patch.disabledAt }),
@@ -235,14 +235,19 @@ export class MemorySiteHostStore implements SiteHostStore {
       ...(patch.verifiedAt !== undefined && { verifiedAt: patch.verifiedAt }),
       ...(patch.certificateStatus !== undefined && { certificateStatus: patch.certificateStatus }),
     });
+    return true;
   }
-  async remove(hostname: string): Promise<void> {
-    this.hosts.delete(hostname);
+  async remove(seen: SiteHost): Promise<void> {
+    const host = this.hosts.get(seen.hostname);
+    const same = host && (["assetId", "projectId", "createdAt", "verifiedAt", "releasedAt"] as const)
+      .every((key) => host[key] === seen[key]);
+    if (same) this.hosts.delete(seen.hostname);
   }
-  async release(hostname: string, releasedAt: number): Promise<void> {
+  async release(hostname: string, assetId: string, releasedAt: number): Promise<boolean> {
     const host = this.hosts.get(hostname);
-    if (!host || host.releasedAt !== null) return;
+    if (!host || host.assetId !== assetId || host.releasedAt !== null) return false;
     this.hosts.set(hostname, { ...host, releasedAt, assetId: null });
+    return true;
   }
   /** What `SqlAtomicWrites.deleteAsset` does to `site_hosts`; not on the port. */
   releaseByAsset(assetId: string, releasedAt: number): SiteHost[] {
