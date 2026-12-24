@@ -192,10 +192,19 @@ A zip's entry count is checked from its central directory, before any entry is
 read. Every other violation aborts listing at the entry that causes it. No
 entry list is kept, and the job reports `failed` with a message that names the
 variable, for example `archive exceeds extraction limits: more than 1000000
-entries (MAX_ARCHIVE_ENTRIES)`. A cron retry stops at the same cap. When the
-retries run out, the job's error becomes `Max retries (5) exceeded; last
-reported error: ` followed by that message. A later run may have ended without
-reporting an error, so the message can describe an earlier run.
+entries (MAX_ARCHIVE_ENTRIES)`. The status update also
+carries `permanent: true`, because another run would stop at the same cap. The
+cleanup cron does not run such a job again. A manual retry
+(`POST /api/v1/jobs/:id/retry`) still does, with a full set of retries, for use
+after a cap is raised. The failure class is unchanged (ADR-018 §6): a refused
+zip stays `ready` and is served in place, unless its central directory is too
+large to read in place (over 128 MiB). That zip is `failed`, and so is a refused
+tar.
+
+When a job runs out of cron retries for another reason, its error becomes
+`Max retries (5) exceeded; last reported error: ` followed by the last message
+it reported. A later run may have ended without reporting an error, so the
+message can describe an earlier run.
 
 Extracting a tar or tar.gz reads the archive's headers again, so each pass
 admits every entry against a new budget. An archive that changed after it was

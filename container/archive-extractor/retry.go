@@ -21,7 +21,7 @@ const extractRetryLimit = 10_000
 // maxRetryLimitStops is how many runs of a job may stop at the retry limit.
 // The run after them goes on without retries, so an archive with many bad
 // entries still completes. It must stay below MAX_RETRIES in
-// core/cleanup/handler.ts, or the cron gives up before that run.
+// core/job/retry-budget.ts, or the cron gives up before that run.
 const maxRetryLimitStops = 3
 
 var errRetryLimitReached = errors.New("retry limit reached")

@@ -7,7 +7,8 @@ export type ProjectListScope =
 export type DeleteProjectResult = "deleted" | "has_assets";
 
 export interface ProjectStore {
-  save(project: Project): Promise<void>;
+  /** With `workspaceMustExist`, throws `WorkspaceGone` and writes nothing when the project's workspace has no row. */
+  save(project: Project, options?: { workspaceMustExist?: boolean }): Promise<void>;
   find(id: string): Promise<Project | null>;
   list(scope: ProjectListScope): Promise<Project[]>;
   /**
