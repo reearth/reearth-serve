@@ -7,7 +7,7 @@ export type Built = { ok: true; view: TableView; bytes: number } | { ok: false; 
 /**
  * Concurrent cold requests for one archive share a single build. When the
  * request that builds has ended, one that waits on it takes over within
- * about `silenceMs`.
+ * about `silenceMs`. On a Worker, `buildingBeyondRequest` keeps that rare.
  *
  * A refusal is remembered for `refusalMs`, so an unreadable archive is not
  * parsed again for every lookup. A missing original is never remembered.
@@ -96,5 +96,21 @@ export function createArchiveCache(limits: Partial<ArchiveCacheLimits> = {}): Ar
     distrusted: (key) => untrusted.has(key),
     load: (key, build) =>
       flights.run(key, { known: () => known(key), work: build, keep: (built) => keep(key, built) }),
+  };
+}
+
+/**
+ * The same cache for one request of a runtime that drops a request's work when
+ * its client leaves. A build it starts goes on, so whoever shares it is served.
+ */
+export function buildingBeyondRequest(cache: ArchiveCache, waitUntil: (work: Promise<unknown>) => void): ArchiveCache {
+  return {
+    ...cache,
+    load: (key, build) =>
+      cache.load(key, () => {
+        const building = build();
+        waitUntil(building.catch(() => {}));
+        return building;
+      }),
   };
 }
