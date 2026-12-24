@@ -42,10 +42,20 @@ function isWebp(bytes: Uint8Array): boolean {
   );
 }
 
+/** On Node a scheduler, not a queue service, starts the work. */
+async function runCron(): Promise<void> {
+  const res = await fetch(`${BASE}/internal/cron`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${process.env.E2E_INTERNAL_API_SECRET}` },
+  });
+  if (!res.ok) throw new Error(`the cron answered ${res.status}`);
+}
+
 async function pollThumbnail(url: string, timeoutMs = 30000): Promise<Response> {
   const start = Date.now();
   let lastStatus = 0;
   while (Date.now() - start < timeoutMs) {
+    if (process.env.E2E_NODE_RUNTIME === "true") await runCron();
     const res = await fetch(url);
     if (res.status === 200) return res;
     lastStatus = res.status;
@@ -54,9 +64,7 @@ async function pollThumbnail(url: string, timeoutMs = 30000): Promise<Response> 
   throw new Error(`Thumbnail did not become available within ${timeoutMs}ms (last status: ${lastStatus}): ${url}`);
 }
 
-// Thumbnail generation needs the bundled jSquash wasm codecs, which only a
-// bundler (wrangler/vite) can resolve. Runtimes without them set
-// E2E_THUMBNAILS=false; everywhere else the suite runs as before.
+// A runtime that makes no thumbnails sets E2E_THUMBNAILS=false.
 const thumbnailsAvailable = process.env.E2E_THUMBNAILS !== "false";
 
 describe.skipIf(!thumbnailsAvailable)("Thumbnail generation and delivery", () => {

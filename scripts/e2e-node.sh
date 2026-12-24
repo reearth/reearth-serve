@@ -128,9 +128,9 @@ if ! curl -sf "${ENDPOINT}/api/v1/health" > /dev/null 2>&1; then
 fi
 
 echo "Running E2E tests against the Node runtime..."
-# Features this runtime does not have: presigned uploads need an S3-compatible
-# store, archive extraction needs a container launcher, and thumbnail
-# generation needs the bundled jSquash wasm. Each is skipped by its own flag.
+# Features this run does not have: presigned uploads need an S3-compatible
+# store, and archive extraction needs a container launcher. Each is skipped by
+# its own flag.
 # E2E_NODE_RUNTIME marks what only this runtime shows end to end: under
 # wrangler dev the Vite dev server answers preflights itself, and a
 # client-sent CF-Connecting-IP passes through where the edge would overwrite it.
@@ -144,6 +144,5 @@ E2E_COMPAT_OBJECTS_HOST="${COMPAT_OBJECTS_HOST}" \
 E2E_MOCK_DOH="http://localhost:${MOCK_DOH_PORT}" \
 E2E_PRESIGNED="${E2E_PRESIGNED:-false}" \
 E2E_CONTAINER="false" \
-E2E_THUMBNAILS="false" \
 E2E_NODE_RUNTIME="true" \
   npm run test:e2e -- "$@"
