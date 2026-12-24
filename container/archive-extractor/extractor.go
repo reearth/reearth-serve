@@ -53,9 +53,9 @@ type RawDeflateExtractor interface {
 // decompressions. Implementations of this interface let phaseB iterate
 // the archive once and visit every entry in order.
 //
-// fn is called for each non-directory entry, in archive order. The reader
-// is only valid for the duration of the call; consumers must read it to
-// EOF (or discard it) before fn returns. Returning a non-nil error from
+// fn is called for each entry, directories included, in archive order. The
+// reader is only valid for the duration of the call; consumers must read it
+// to EOF (or discard it) before fn returns. Returning a non-nil error from
 // fn aborts iteration and propagates the error out of ExtractAllSequential.
 type SequentialExtractor interface {
 	ExtractAllSequential(ctx context.Context, fn func(entry ArchiveEntry, r io.Reader) error) error

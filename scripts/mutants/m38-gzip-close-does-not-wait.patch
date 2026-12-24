@@ -1,0 +1,14 @@
+Closing the gzip reader does not wait for the last read of the entry.
+kills: ^TestFailedGzipUploadStopsReadingTheEntry$
+diff --git a/container/archive-extractor/compress.go b/container/archive-extractor/compress.go
+index 18772be..73d2374 100644
+--- a/container/archive-extractor/compress.go
++++ b/container/archive-extractor/compress.go
+@@ -50,7 +50,6 @@ type gzipReader struct {
+ 
+ func (g *gzipReader) Close() error {
+ 	err := g.PipeReader.Close()
+-	<-g.done
+ 	return err
+ }
+ 
