@@ -93,13 +93,14 @@ func (p *runProgress) directory(idx int) {
 
 // stored records an uploaded entry. The error is errAssetExpired when the run
 // must stop.
-func (p *runProgress) stored(ctx context.Context, e ArchiveEntry, hash string) error {
+func (p *runProgress) stored(ctx context.Context, e ArchiveEntry, hashes entryHashes) error {
 	fe := FileEntry{
 		Path:        e.NormalizedPath,
 		Size:        e.Size,
 		ContentType: DetectContentType(e.NormalizedPath),
-		Hash:        hash,
+		Hash:        hashes.md5,
 	}
+	fe.setSHA256(hashes.sha256)
 	if ShouldCompress(e.NormalizedPath, e.Size) {
 		fe.ContentEncoding = "gzip"
 	}
@@ -125,6 +126,7 @@ func (p *runProgress) failed(ctx context.Context, e EntryError) error {
 	p.mu.Lock()
 	p.cp.keepError(e)
 	p.settle(e.Index, outcome{errors: 1})
+	p.w.manifest.AddFailed(ctx, e.Path, &p.chunkIndex)
 	cp, due := p.takeCheckpoint(ctx, false)
 	p.mu.Unlock()
 	if !due {

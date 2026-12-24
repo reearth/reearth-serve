@@ -297,7 +297,7 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 			defer wg.Done()
 			defer func() { <-sem }()
 
-			fileHash, err := w.extractAndUpload(ctx, extractor, e, overage, retries)
+			hashes, err := w.extractAndUpload(ctx, extractor, e, overage, retries)
 			if err != nil && ctx.Err() != nil {
 				return // the run was stopped, so the entry did not get its attempts
 			}
@@ -308,7 +308,7 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 				log.Printf("error extracting %q: %v", cutText(e.NormalizedPath), w.errorText(err))
 				err = progress.failed(ctx, EntryError{Index: e.Index, Path: e.NormalizedPath, Error: w.withoutArchiveKey(err.Error())})
 			} else {
-				err = progress.stored(ctx, e, fileHash)
+				err = progress.stored(ctx, e, hashes)
 			}
 			if err != nil {
 				extractErr.Store(err)
@@ -405,7 +405,7 @@ func (w *ExtractionWorker) phaseBSequential(ctx context.Context, cp *JobCheckpoi
 		}
 		e.NormalizedPath = keyPath
 
-		fileHash, err := w.uploadFromReader(ctx, e, r)
+		hashes, err := w.uploadFromReader(ctx, e, r)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -414,7 +414,7 @@ func (w *ExtractionWorker) phaseBSequential(ctx context.Context, cp *JobCheckpoi
 			failed = &EntryError{Index: e.Index, Path: e.NormalizedPath, Error: w.withoutArchiveKey(err.Error())}
 			return nil // continue with the next entry
 		}
-		return progress.stored(ctx, e, fileHash)
+		return progress.stored(ctx, e, hashes)
 	})
 	if err != nil {
 		return err
@@ -488,20 +488,20 @@ func (w *ExtractionWorker) phaseC(ctx context.Context, cp *JobCheckpoint) error 
 // heartbeats let the stuck threshold be minutes instead of a day.
 const statusUpdateInterval = 2 * time.Minute
 
-func (w *ExtractionWorker) extractAndUpload(ctx context.Context, extractor ArchiveExtractor, entry ArchiveEntry, overage *overageAllowance, retries *retryBudget) (string, error) {
+func (w *ExtractionWorker) extractAndUpload(ctx context.Context, extractor ArchiveExtractor, entry ArchiveEntry, overage *overageAllowance, retries *retryBudget) (entryHashes, error) {
 	rde, transmuxable := extractor.(RawDeflateExtractor)
 	transmuxable = transmuxable && ShouldCompress(entry.NormalizedPath, entry.Size)
 
 	var lastErr error
 	for attempt := 1; attempt <= extractEntryAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
-			return "", err
+			return entryHashes{}, err
 		}
-		hash, err := func() (string, error) {
+		hashes, err := func() (entryHashes, error) {
 			if transmuxable {
-				hash, handled, err := w.transmuxUpload(ctx, rde, entry, overage)
+				hashes, handled, err := w.transmuxUpload(ctx, rde, entry, overage)
 				if handled {
-					return hash, err
+					return hashes, err
 				}
 				// Entry turned out not to be raw-deflate (stored, exotic
 				// method) — take the decompress path below from now on.
@@ -509,36 +509,36 @@ func (w *ExtractionWorker) extractAndUpload(ctx context.Context, extractor Archi
 			}
 			rc, err := extractor.ExtractEntry(ctx, entry)
 			if err != nil {
-				return "", fmt.Errorf("extract: %w", err)
+				return entryHashes{}, fmt.Errorf("extract: %w", err)
 			}
 			defer func() { _ = rc.Close() }()
 			body := newEntryReader(rc, entry)
-			hash, err := w.uploadFromReader(ctx, entry, body)
+			hashes, err := w.uploadFromReader(ctx, entry, body)
 			if err != nil && body.overflowed.Load() {
 				// The S3 client reports that it cannot rewind the body instead.
-				return "", fmt.Errorf("upload: %w", body.overflow)
+				return entryHashes{}, fmt.Errorf("upload: %w", body.overflow)
 			}
-			return hash, err
+			return hashes, err
 		}()
 		if err == nil {
 			retries.giveBack(attempt - 1)
-			return hash, nil
+			return hashes, nil
 		}
 		lastErr = err
 		if attempt < extractEntryAttempts {
 			if !retries.take(err) {
 				if retries.stopAtLimit {
-					return "", errRetryLimitReached
+					return entryHashes{}, errRetryLimitReached
 				}
 				break
 			}
 			log.Printf("retrying %q (attempt %d/%d) after error: %v", cutText(entry.NormalizedPath), attempt+1, extractEntryAttempts, w.errorText(err))
 			if err := w.sleep(ctx, time.Duration(attempt)*2*time.Second); err != nil {
-				return "", err
+				return entryHashes{}, err
 			}
 		}
 	}
-	return "", lastErr
+	return entryHashes{}, lastErr
 }
 
 // singlePutMaxBytes is the largest object we upload with one PutObject call.
@@ -563,10 +563,10 @@ const singlePutMaxBytes = 4 << 30
 //
 // handled=false means the entry isn't raw-deflate-accessible and the caller
 // must extract it the normal way.
-func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExtractor, entry ArchiveEntry, overage *overageAllowance) (hash string, handled bool, err error) {
+func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExtractor, entry ArchiveEntry, overage *overageAllowance) (hashes entryHashes, handled bool, err error) {
 	rc, wantCRC, ok, err := rde.OpenRawDeflate(ctx, entry)
 	if !ok || err != nil {
-		return "", ok, err
+		return entryHashes{}, ok, err
 	}
 	defer func() { _ = rc.Close() }()
 
@@ -607,11 +607,11 @@ func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExt
 	if size >= singlePutMaxBytes {
 		size = -1
 	}
-	body := io.MultiReader(
+	body := newStoredReader(io.MultiReader(
 		bytes.NewReader(gzipMemberHeader),
 		io.TeeReader(rc, pw),
 		bytes.NewReader(gzipTrailer(wantCRC, entry.Size)),
-	)
+	))
 
 	r2Key := w.cfg.keyRoot() + "/files/" + entry.NormalizedPath
 	putErr := w.storage.PutObject(ctx, r2Key, body, size, DetectContentType(entry.NormalizedPath), &PutOptions{ContentEncoding: "gzip", OriginalSize: entry.Size})
@@ -628,7 +628,7 @@ func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExt
 		}
 	}
 	if putErr != nil {
-		return "", true, fmt.Errorf("upload: %w", putErr)
+		return entryHashes{}, true, fmt.Errorf("upload: %w", putErr)
 	}
 	if res.err != nil {
 		// The object is already committed. File serving resolves by key, not
@@ -637,22 +637,22 @@ func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExt
 		if delErr := w.storage.DeleteObject(ctx, r2Key); delErr != nil {
 			log.Printf("warning: failed to delete unverified object %s: %v", cutText(r2Key), w.errorText(delErr))
 		}
-		return "", true, fmt.Errorf("verify deflate stream: %w", res.err)
+		return entryHashes{}, true, fmt.Errorf("verify deflate stream: %w", res.err)
 	}
 	if wrapped {
 		if delErr != nil {
-			return "", true, fmt.Errorf("replace object: %w", delErr)
+			return entryHashes{}, true, fmt.Errorf("replace object: %w", delErr)
 		}
 		entry.Size = res.size
 		return w.transmuxUpload(ctx, rde, entry, overage)
 	}
-	return res.sum, true, nil
+	return entryHashes{md5: res.sum, sha256: body.sum(size)}, true, nil
 }
 
 // uploadFromReader uploads a single entry's bytes to storage. Caller owns
 // the reader's lifetime; this function only consumes from it. Used by both
 // the parallel ExtractEntry path and the sequential ExtractAllSequential path.
-func (w *ExtractionWorker) uploadFromReader(ctx context.Context, entry ArchiveEntry, rc io.Reader) (string, error) {
+func (w *ExtractionWorker) uploadFromReader(ctx context.Context, entry ArchiveEntry, rc io.Reader) (entryHashes, error) {
 	r2Key := w.cfg.keyRoot() + "/files/" + entry.NormalizedPath
 	contentType := DetectContentType(entry.NormalizedPath)
 
@@ -677,15 +677,16 @@ func (w *ExtractionWorker) uploadFromReader(ctx context.Context, entry ArchiveEn
 		// The S3 client never reads the body of an empty upload, so data in an
 		// entry declared empty would go unnoticed.
 		if _, err := io.Copy(io.Discard, body); err != nil {
-			return "", fmt.Errorf("upload: %w", err)
+			return entryHashes{}, fmt.Errorf("upload: %w", err)
 		}
 	}
 
-	if err := w.storage.PutObject(ctx, r2Key, body, contentLength, contentType, opts); err != nil {
-		return "", fmt.Errorf("upload: %w", err)
+	stored := newStoredReader(body)
+	if err := w.storage.PutObject(ctx, r2Key, stored, contentLength, contentType, opts); err != nil {
+		return entryHashes{}, fmt.Errorf("upload: %w", err)
 	}
 
-	return fmt.Sprintf("md5:%x", hash.Sum(nil)), nil
+	return entryHashes{md5: fmt.Sprintf("md5:%x", hash.Sum(nil)), sha256: stored.sum(contentLength)}, nil
 }
 
 // streamEntryList reads the JSONL entry list from R2 and yields each entry

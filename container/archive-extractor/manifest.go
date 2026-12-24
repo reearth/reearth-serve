@@ -18,7 +18,10 @@ type FileEntry struct {
 	Size            int64  `json:"size"`
 	ContentType     string `json:"contentType"`
 	ContentEncoding string `json:"contentEncoding,omitempty"`
-	Hash            string `json:"hash,omitempty"` // "md5:<hex>"
+	Hash            string `json:"hash,omitempty"`      // "md5:<hex>"
+	SHA256          string `json:"sha256,omitempty"`    // of the stored bytes, after gzip
+	Integrity       string `json:"integrity,omitempty"` // set together with SHA256
+	Failed          bool   `json:"failed,omitempty"`    // chunks only, see AddFailed
 }
 
 // ManifestWriter manages writing manifest chunks and the final manifest to storage.
@@ -63,7 +66,7 @@ func (mw *ManifestWriter) FlushChunk(ctx context.Context, chunkIndex *int) error
 	return nil
 }
 
-// Finalize combines all manifest chunks into the final _manifest.jsonl.
+// writeFinal streams the chunk lines that merge keeps into _manifest.jsonl.
 //
 // Chunks are streamed sequentially through an io.Pipe into a single
 // PutObject with an unknown content length (size=-1 → multipart). The
@@ -76,14 +79,13 @@ func (mw *ManifestWriter) FlushChunk(ctx context.Context, chunkIndex *int) error
 // Lines are deduplicated by path while streaming: a resumed extraction
 // re-processes entries between the checkpoint's low-water mark and the
 // indexes that had already completed, so the same path can appear in two
-// chunks. The seen-set costs ~50 bytes per file (25 MB for a 500k-file
-// archive), well within the standard-2 container.
-func (mw *ManifestWriter) Finalize(ctx context.Context, totalChunks int) error {
+// chunks. The set of seen paths costs about 100 bytes per file (100 MB at the
+// default cap of a million entries), well within the container.
+func (mw *ManifestWriter) writeFinal(ctx context.Context, totalChunks int, merge *manifestMerge) error {
 	finalKey := mw.root + "/_archive/_manifest.jsonl"
 
 	pr, pw := io.Pipe()
 	go func() {
-		seen := make(map[string]struct{})
 		for i := range totalChunks {
 			if err := ctx.Err(); err != nil {
 				_ = pw.CloseWithError(err)
@@ -99,15 +101,9 @@ func (mw *ManifestWriter) Finalize(ctx context.Context, totalChunks int) error {
 			scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 			var copyErr error
 			for scanner.Scan() {
-				line := scanner.Bytes()
-				var e struct {
-					Path string `json:"path"`
-				}
-				if err := json.Unmarshal(line, &e); err == nil && e.Path != "" {
-					if _, dup := seen[e.Path]; dup {
-						continue
-					}
-					seen[e.Path] = struct{}{}
+				line := merge.keep(scanner.Bytes())
+				if line == nil {
+					continue
 				}
 				if _, err := pw.Write(append(line, '\n')); err != nil {
 					copyErr = err
@@ -123,7 +119,7 @@ func (mw *ManifestWriter) Finalize(ctx context.Context, totalChunks int) error {
 				return
 			}
 		}
-		_ = pw.Close()
+		_ = pw.CloseWithError(merge.finish())
 	}()
 
 	if err := mw.storage.PutObject(ctx, finalKey, pr, -1, "application/x-ndjson", nil); err != nil {
