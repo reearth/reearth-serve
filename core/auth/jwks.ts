@@ -184,7 +184,11 @@ async function requestKeys(issuer: string, opts: ResolveOptions, held: KeySet | 
   lastRefresh = { issuer, at };
   // Discovery and the key fetch share one timeout budget.
   const signal = AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS);
-  const uri = await discoverJwksUri(issuer, signal, held ? new URL(held.uri) : undefined);
+  // With a known key URL, discovery may use half of it, so that the keys can
+  // still be fetched when discovery hangs.
+  const uri = held
+    ? await discoverJwksUri(issuer, AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS / 2), new URL(held.uri))
+    : await discoverJwksUri(issuer, signal);
   let res: Response;
   try {
     res = await fetch(uri.toString(), { signal });

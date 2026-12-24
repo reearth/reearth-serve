@@ -279,6 +279,20 @@ test.each([
   expect(await signIn(keyC)).toBe(204);
 });
 
+test("a discovery endpoint that never answers leaves time to fetch the keys", async () => {
+  expect(await signIn(keyA)).toBe(204);
+  const answer = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation((input, init) => {
+    init!.signal!.throwIfAborted();
+    if (String(input) === KEYS_URL) return answer(input, init);
+    return new Promise((_, reject) => init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason)));
+  });
+  publish(keyB);
+  vi.setSystemTime(START + 2 * HOUR);
+  expect(await signIn(keyA)).toBe(401);
+  expect(await signIn(keyB)).toBe(204);
+});
+
 test("a provider without discovery is refreshed from the conventional location", async () => {
   discovery = () => new Response("not found", { status: 404 });
   expect(await signIn(keyB)).toBe(204);
