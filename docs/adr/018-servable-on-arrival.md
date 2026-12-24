@@ -1,8 +1,8 @@
 # ADR-018: Servable on Arrival — Derived Artifacts Never Gate Correctness
 
 - **Status:** Accepted (2026-12-24, with [two limits](#limits-accepted-with-this-adr);
-  built on `main` for zip only, and the items under [Decisions](#decisions)
-  are still open)
+  in-place listing and serving are built for zip only, and the items under
+  [Decisions](#decisions) are still open)
 - **Date:** 2026-11-09
 - **Deciders:** @rot1024
 - **Related:** ADR-001 (archive extraction), ADR-009 (thumbnails),
@@ -13,7 +13,8 @@
 ## State of the code (2026-12-25)
 
 On `main`, a zip is listed and its entries are served from the original as
-soon as the upload completes. An archive of any other format is listed only
+soon as the upload completes, unless its central directory is over 128 MiB
+(§1). An archive of any other format is listed only
 after its extraction finishes, and an entry of it can be read only once the
 extractor has written it.
 
@@ -29,17 +30,17 @@ extractor has written it.
 
 ## Context
 
-An archive upload today is unusable until its extraction job finishes.
-`GET /api/v1/assets/:id/files` streams `_manifest.jsonl`, and that file
-exists only after Phase C of ADR-001; before then the listing is empty and
-`/files/:id/<path>` has no object to serve. The asset is either `ready` or
-it is not. For a 250 GiB PLATEAU zip that state lasts about an hour even
+Before this ADR, an archive upload was unusable until its extraction job
+finished. `GET /api/v1/assets/:id/files` streamed `_manifest.jsonl`, and that
+file exists only after Phase C of ADR-001; before then the listing was empty and
+`/files/:id/<path>` had no object to serve. The asset was either `ready` or
+it was not. For a 250 GiB PLATEAU zip that state lasted about an hour even
 after ADR-011.
 
-The job doing this work has two properties that do not belong together.
-Its cost is proportional to the size of the input, and the asset cannot be
-used without its output. A failure is therefore an availability failure,
-and the job needs the full apparatus that ADR-010 built around it:
+The job doing this work had two properties that do not belong together.
+Its cost is proportional to the size of the input, and the asset could not be
+used without its output. A failure was therefore an availability failure,
+and the job needed the full apparatus that ADR-010 built around it:
 checkpoints, stuck-job reconciliation, capacity backoff and partial-failure
 reporting.
 
@@ -537,7 +538,7 @@ repacked objects and would keep the index out of finalisation.
   finishes and answers `404` afterwards (§1, limit 2).
 - Serve gains format-specific read paths in the Worker (zip central
   directory, tar entry tables, gzip access points, bz2 block boundaries,
-  full-flush segments) where today it serves only whole objects.
+  full-flush segments) where before it served only whole objects.
 - Every gzip body Serve emits, and every object it passes through as
   gzip, must be a single member. An object stored as concatenated members
   must be decoded in the Worker with a decoder that continues past the
