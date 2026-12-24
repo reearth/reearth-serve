@@ -39,6 +39,8 @@ export function imageDimensions(buffer: ArrayBuffer): { width: number; height: n
       if (b[i] !== 0xff) return null;
       const marker = b[i + 1];
       if (marker === 0xff) { i++; continue; }
+      // These have no length. A decoder steps over them differently and would find another frame.
+      if (marker <= 0x01 || (marker >= 0xd0 && marker <= 0xd9)) return null;
       const isSof = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
       if (isSof) return { width: v.getUint16(i + 7), height: v.getUint16(i + 5) };
       i += 2 + v.getUint16(i + 2);
@@ -69,6 +71,11 @@ if (import.meta.vitest) {
       [0xff, 0xc0, 0x00, 0x11, 0x08, 0x0b, 0xb8, 0x0f, 0xa0, 0x03],
     );
     expect(imageDimensions(jpeg)).toEqual({ width: 4000, height: 3000 });
+  });
+
+  test.each([0x01, 0xd0, 0xd7])("refuses a JPEG that hides its frame behind the marker %i, which has no length", (marker) => {
+    const frame = [0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x64, 0x00, 0x64, 0x03];
+    expect(imageDimensions(bytes([0xff, 0xd8, 0xff, marker, 0x00, 0x04, 0xaa, 0xbb], frame))).toBeNull();
   });
 
   test("reads WebP VP8X canvas size", () => {

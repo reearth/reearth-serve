@@ -17,6 +17,7 @@ import { isSha256Hex } from "../asset/integrity";
 import type { Context } from "hono";
 import { jsonError, jsonResponse } from "../openapi";
 import { classify, failMirror } from "./failure-class";
+import { readStatusReport } from "./report";
 import { outOfRetries } from "./retry-budget";
 
 // --- Public API routes (mounted at /api/v1/jobs) ---
@@ -160,16 +161,9 @@ jobInternalRoutes.post("/:id/status", async (c) => {
     return c.json({ error: "Job not found" }, 404);
   }
 
-  const body = await c.req.json<{
-    status: "running" | "completed" | "failed";
-    totalFiles?: number;
-    fileCount?: number;
-    extractedSize?: number;
-    error?: string;
-    /** The archive itself is refused, so the cron must not run it again. */
-    permanent?: boolean;
-    sha256?: string;
-  }>();
+  const report = await readStatusReport(c.req.raw.body);
+  if (!report) return c.json({ error: "Invalid status report" }, 400);
+  let body = report;
 
   // Hash verification (ADR-017 §2) and the hash backfill (P4) run the same
   // container mode: it reports the hash it computed, and what it means —
@@ -190,13 +184,22 @@ jobInternalRoutes.post("/:id/status", async (c) => {
     return c.json({ ok: true, outcome });
   }
 
+  // An end is final until Serve starts the job again. Otherwise a container
+  // could reopen its job, and with it its access to the files, at any time.
+  const again = body.status !== "running" && job.status === body.status;
+  if ((job.status === "completed" && !again) || (job.status === "failed" && body.status === "running")) {
+    return c.json({ error: `The job has already ${job.status}` }, 409);
+  }
+  // Its last steps may have failed the first time, so they run again. The numbers stay.
+  if (again && body.status === "completed") body = { status: "completed", error: job.error };
+
   job.status = body.status;
   job.updatedAt = Date.now();
 
   if (body.status === "running" && !job.startedAt) {
     job.startedAt = Date.now();
   }
-  if (body.status === "completed" || body.status === "failed") {
+  if (body.status !== "running" && !again) {
     job.completedAt = Date.now();
   }
   if (body.totalFiles !== undefined) {
@@ -267,7 +270,7 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   if (body.status === "failed") {
     await failMirror({ storage: c.get("storage"), archives: c.get("archives") }, job, { asset, version }, body.error ?? "reported by the extractor");
   }
-  if (asset && body.status !== "failed") {
+  if (asset && body.status !== "failed" && !again) {
     extendDemoExpiry(asset, ttl);
   }
 
@@ -284,6 +287,12 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   // Only together with its row: the cron's next run is what repairs a row that
   // was not read or not saved.
   const permanent = body.status === "failed" && body.permanent === true && mirror !== null;
+
+  // The end may have been reported while this request was handled.
+  if (body.status === "running") {
+    const now = await jobs.find(job.id);
+    if (now?.status === "completed" || now?.status === "failed") return c.json({ error: `The job has already ${now.status}` }, 409);
+  }
 
   const writes = c.get("writes");
   if (!asset && !version) {
