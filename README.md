@@ -65,7 +65,7 @@ Point the CLI at a deployment with `REEARTH_SERVE_ENDPOINT=https://api.example.c
 | Storage | Cloudflare R2 (zero egress) |
 | Metadata | Cloudflare D1 (SQLite) |
 | Sessions | Cloudflare KV (TTL auto-expiry) |
-| Queues | Cloudflare Queues (extraction, webhooks) |
+| Queues | Cloudflare Queues (extraction, thumbnails) |
 | Containers | Cloudflare Containers (Go) |
 | API | Hono |
 | UI | React Router (SSR) + Tailwind CSS |
@@ -127,7 +127,8 @@ SSR on Node is out of scope, and any other path returns 404 saying so.
 | `SIGNING_SECRET` | (unset) | HMAC key for the password cookie of protected sites (ADR-013 B7); unset ⇒ protected assets answer 503 and protecting one is refused |
 | `CREDENTIALED_ORIGINS` | (unset) | Comma-separated exact origins, besides Serve's own, whose pages may read a protected file with the visitor's cookie; an entry with a path, a wildcard or `null` fails at startup |
 | `DELIVERY_TOKEN_KEYS` | (unset) | Delivery token key ring, `{"active":"<kid>","keys":{"<kid>":"<base64 secret>"}}`: at most two keys of 32 bytes or more. Unset ⇒ delivery tokens are off; an invalid value fails at startup |
-| `ANONYMOUS_UPLOAD_ENABLED` | (unset) | `"true"` to allow uploads without a token |
+| `ANONYMOUS_UPLOAD_ENABLED` | (unset) | `"true"` to allow uploads without a token. Alone it works only when `BASE_URL` is loopback (`localhost`, `*.localhost`, `127.0.0.0/8`, `[::1]`); on any other host startup fails unless `ANONYMOUS_UPLOAD_IN_PRODUCTION` is set too. Alone it also makes the server listen on loopback only (`127.0.0.1` and `::1`, not the rest of `127.0.0.0/8`), so other machines, and clients outside a container, cannot connect. Behind a proxy on the same host, set `BASE_URL` to the public URL: the proxy still reaches a loopback server |
+| `ANONYMOUS_UPLOAD_IN_PRODUCTION` | (unset) | `"true"` keeps anonymous upload on when `BASE_URL` is not loopback, and keeps the server listening on every interface while it is on |
 | `TRUST_PROXY` | (unset) | `"true"` when a reverse proxy in front sets `X-Forwarded-For`; otherwise an incoming `CF-Connecting-IP` is dropped and `X-Forwarded-For` is set to the socket address, so a client cannot pick its own rate-limit bucket |
 | `ASSET_TTL_SECONDS` | `3600` | TTL for assets that belong to no project |
 | `OIDC_ISSUER_URL` / `OIDC_AUDIENCE` | (unset) | JWT verification (JWKS from discovery `jwks_uri`, fallback `{issuer}/.well-known/jwks.json`); unset ⇒ demo mode |

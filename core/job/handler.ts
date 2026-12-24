@@ -151,7 +151,9 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   if (body.extractedSize !== undefined) {
     job.extractedSize = body.extractedSize;
   }
-  if (body.error) {
+  // A completed job shows only what its last run reported, not why an earlier
+  // run stopped.
+  if (body.error || body.status === "completed") {
     job.error = body.error;
   }
   // The container omits zero counters so a failure report cannot wipe real

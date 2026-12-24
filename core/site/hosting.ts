@@ -16,7 +16,9 @@
  */
 
 import { decompressStream } from "../asset/compression";
+import type { AssetVersion } from "../asset/model";
 import type { FileStorage } from "../asset/repository";
+import { mayShareAssetPrefix } from "../asset/usecase/resolve-version";
 import {
   boundHosting,
   MAX_CONTROL_FILE_BYTES,
@@ -35,19 +37,11 @@ export function isControlFile(filePath: string): boolean {
 }
 
 /**
- * Where an extracted entry may live.
- *
- * Both layouts, in the same order the file handler tries them: the versioned
- * one first, the pre-ADR-005 one second. The Cloudflare launcher still passes
- * only the asset ID to the container, so a version's files land in the legacy
- * prefix in production; a probe that only knew the versioned key would find
- * nothing there.
+ * Where the completed extraction wrote an entry: under the version for a
+ * version's job, under the asset otherwise, and never both (ADR-005).
  */
 function candidateKeys(assetId: string, versionId: string | undefined, name: string): string[] {
-  const keys: string[] = [];
-  if (versionId) keys.push(`assets/${assetId}/v/${versionId}/files/${name}`);
-  keys.push(`assets/${assetId}/files/${name}`);
-  return keys;
+  return [versionId ? `assets/${assetId}/v/${versionId}/files/${name}` : `assets/${assetId}/files/${name}`];
 }
 
 type ControlFile = { kind: "text"; text: string } | { kind: "tooLarge" } | { kind: "missing" };
@@ -153,15 +147,15 @@ export async function hostingOnExtractionComplete(
 /**
  * The rules in force for one delivered request.
  *
- * The version's rules win when it has any, and the asset's stand in otherwise —
- * the same "versioned first, legacy second" order `locate()` uses for the bytes
- * themselves, so the rules and the files a request sees always come from the
- * same upload. A preview host resolves to a version before it reaches here, so
- * `v3--name` gets version 3's rules for free.
+ * The version's rules, or the asset's where `mayShareAssetPrefix` lets its
+ * files stand in too, so an upload's rules never outlive its files. A preview
+ * host resolves to a version before it reaches here, so `v3--name` gets version
+ * 3's rules for free.
  */
 export function hostingFor(
   asset: { hosting?: SiteHosting },
-  version: { hosting?: SiteHosting } | null,
+  version: Pick<AssetVersion, "hosting" | "type" | "status" | "createdAt"> | null,
 ): SiteHosting | null {
+  if (version && !mayShareAssetPrefix(version)) return version.hosting ?? null;
   return version?.hosting ?? asset.hosting ?? null;
 }

@@ -13,6 +13,11 @@ npm install
 npm run dev        # Start dev server with HMR (port 5173)
 ```
 
+`npm run dev` uses the public `BASE_URL` from `wrangler.toml`. To allow uploads
+without a token locally, `.dev.vars` therefore needs both
+`ANONYMOUS_UPLOAD_ENABLED="true"` and `ANONYMOUS_UPLOAD_IN_PRODUCTION="true"`;
+with only the first, every API request answers 500.
+
 ### Scripts
 
 | Command | Description |
