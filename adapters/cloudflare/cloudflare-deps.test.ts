@@ -1,4 +1,5 @@
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { BearerCredential } from "../../core/auth/types";
 import { buildDeps } from "./cloudflare-deps";
 
 // The real launcher imports `cloudflare:workers`, which only exists inside workerd.
@@ -7,6 +8,24 @@ vi.mock("./container", () => ({ CloudflareContainerLauncher: class {} }));
 const env = { BASE_URL: "https://api.example.test", ASSET_TTL_SECONDS: "3600" } as unknown as Env;
 
 describe("buildDeps", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  test.each(["ACCOUNTS_URL", "EXTERNAL_DIRECTORY_URL"])("with only %s set, the external directory identifies a signed-in caller", async (setting) => {
+    const asked = vi.fn(async (_url: string) => Response.json({ id: "dir-user" }));
+    vi.stubGlobal("fetch", asked);
+    const { tenancy } = buildDeps({
+      ...env, OIDC_ISSUER_URL: "https://idp.example.test/", OIDC_AUDIENCE: "serve", [setting]: "https://directory.example.test",
+      KV: { get: async () => null, put: async () => {} },
+    } as unknown as Env);
+    const { user } = await tenancy.enter({ kind: "user", sub: `idp|${setting}`, credential: new BearerCredential("t") });
+    expect(user?.id).toBe("dir-user");
+    expect(asked.mock.calls.map(([url]) => url)).toEqual(["https://directory.example.test/api/users/me"]);
+  });
+
+  test.each(["ACCOUNTS_URL", "EXTERNAL_DIRECTORY_URL"])("a binding named %s that is not a string is a config error naming it", (setting) => {
+    expect(() => buildDeps({ ...env, [setting]: { get() {} } } as unknown as Env)).toThrow(`${setting} must be a string`);
+  });
+
   test("COMPAT_GCS_HOST takes a bare host[:port]", () => {
     expect(buildDeps(env).compatApiHost).toBeUndefined();
     expect(buildDeps({ ...env, COMPAT_GCS_HOST: "storage.example.test:8443" }).compatApiHost).toBe("storage.example.test:8443");
@@ -23,5 +42,14 @@ describe("buildDeps", () => {
     expect(() => buildDeps({ ...env, COMPAT_OBJECTS_HOST: "example.test" })).toThrow(/COMPAT_OBJECTS_HOST/);
     expect(() => buildDeps({ ...env, COMPAT_GCS_HOST: "storage.example.test", COMPAT_OBJECTS_HOST: "storage.example.test" }))
       .toThrow(/COMPAT_OBJECTS_HOST/);
+  });
+
+  test("anonymous upload on a public BASE_URL is a config error unless ANONYMOUS_UPLOAD_IN_PRODUCTION is \"true\"", () => {
+    expect(buildDeps(env).anonymousUploadEnabled).toBe(false);
+    expect(() => buildDeps({ ...env, ANONYMOUS_UPLOAD_ENABLED: "true" })).toThrow(/ANONYMOUS_UPLOAD_IN_PRODUCTION/);
+    expect(buildDeps({ ...env, ANONYMOUS_UPLOAD_ENABLED: "true", ANONYMOUS_UPLOAD_IN_PRODUCTION: "true" })
+      .anonymousUploadEnabled).toBe(true);
+    expect(buildDeps({ ...env, BASE_URL: "http://localhost:8787", ANONYMOUS_UPLOAD_ENABLED: "true" })
+      .anonymousUploadEnabled).toBe(true);
   });
 });

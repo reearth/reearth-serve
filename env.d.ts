@@ -20,7 +20,10 @@ interface Env {
   JWKS_CACHE_TTL_SECONDS?: string;
   // Authorization
   CERBOS_ENDPOINT?: string;
+  EXTERNAL_DIRECTORY_URL?: string;
+  // Old name of EXTERNAL_DIRECTORY_URL
   ACCOUNTS_URL?: string;
+  REQUIRE_EXTERNAL_DIRECTORY?: string;
   // Shared secret for /api/internal/* (container ↔ worker callbacks).
   // Required in production; without it the internal API rejects every request.
   INTERNAL_API_SECRET?: string;
@@ -35,9 +38,13 @@ interface Env {
   CREDENTIALED_ORIGINS?: string;
   // Extraction settings
   EXTRACTION_STUCK_THRESHOLD_SECONDS?: string;
-  // Anonymous (demo-mode) upload toggle. Set to "false" to require login for uploads.
-  // Defaults to "true" — read & non-upload operations are not affected.
+  // Anonymous (demo-mode) upload: "true" to allow uploads without a token.
+  // Unset ⇒ off. On a BASE_URL that is not loopback it also needs
+  // ANONYMOUS_UPLOAD_IN_PRODUCTION="true", or everything but the UI pages
+  // fails. Both are wrangler secrets. Set ANONYMOUS_UPLOAD_IN_PRODUCTION first
+  // to turn it on; delete ANONYMOUS_UPLOAD_ENABLED first to turn it off.
   ANONYMOUS_UPLOAD_ENABLED?: string;
+  ANONYMOUS_UPLOAD_IN_PRODUCTION?: string;
   // Wildcard suffix that per-asset site hosts live under, e.g.
   // ".sites.example.net" (ADR-013 B1). Unset ⇒ site hosts are off.
   SITE_HOST_SUFFIX?: string;
