@@ -12,6 +12,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -795,13 +796,28 @@ func withError(msg string) jobStatusOption {
 
 // reportFailure sends runErr with the end of the log. An archive over a limit
 // is a permanent failure, because another run would meet the same limit.
+//
+// The report ends up in a job its owner can read, so it does not say where the
+// archive is stored. The key is replaced before the text is cut, or its length
+// would show in what is left.
 func (w *ExtractionWorker) reportFailure(ctx context.Context, runErr error, logText string) error {
+	errText := w.withoutArchiveKey(runErr.Error())
+	logText = w.withoutArchiveKey(logText)
 	if len(logText) > 500 {
 		logText = logText[len(logText)-500:]
 	}
 	return w.updateJobStatusWithRetry(ctx, "failed", 0, 0,
-		withError(runErr.Error()+"\n---LOG---\n"+logText),
+		withError(errText+"\n---LOG---\n"+logText),
 		func(p *jobStatusPayload) { p.Permanent = errors.Is(runErr, errArchiveLimit) })
+}
+
+func (w *ExtractionWorker) withoutArchiveKey(text string) string {
+	key := w.cfg.ArchiveKey
+	if key == "" {
+		return text
+	}
+	escaped := (&url.URL{Path: key}).EscapedPath() // as it appears in a request URL
+	return strings.NewReplacer(key, "(archive)", escaped, "(archive)").Replace(text)
 }
 
 func (w *ExtractionWorker) updateJobStatus(ctx context.Context, status string, fileCount int, extractedBytes int64, opts ...jobStatusOption) error {
@@ -820,8 +836,8 @@ func (w *ExtractionWorker) updateJobStatus(ctx context.Context, status string, f
 
 	payload, _ := json.Marshal(p)
 
-	url := strings.TrimRight(w.cfg.WorkerAPIURL, "/") + fmt.Sprintf("/api/internal/jobs/%s/status", w.cfg.jobID())
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+	endpoint := strings.TrimRight(w.cfg.WorkerAPIURL, "/") + fmt.Sprintf("/api/internal/jobs/%s/status", w.cfg.jobID())
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}

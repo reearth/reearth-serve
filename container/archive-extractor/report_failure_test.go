@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -51,5 +53,33 @@ func TestOnlyAnArchiveOverALimitIsReportedAsPermanent(t *testing.T) {
 				t.Errorf("error %q lacks the log", msg)
 			}
 		})
+	}
+}
+
+func TestAFailureReportDoesNotSayWhereTheArchiveIsStored(t *testing.T) {
+	report := func(key string) string {
+		srv := &statusServer{}
+		ts := httptest.NewServer(srv)
+		defer ts.Close()
+		w := NewExtractionWorker(NewMemoryStorage(), ExtractionConfig{
+			JobID: "j", AssetID: "a", ArchiveKey: key, ArchiveFormat: "zip", WorkerAPIURL: ts.URL,
+		})
+		escaped := (&url.URL{Path: key}).EscapedPath()
+		err := fmt.Errorf("head object %s: Head \"https://store.example/bucket/%s\": refused", key, escaped)
+		logText := strings.Repeat("an earlier line\n", 40) + "zip: archive key=" + key + " size=20\nextraction failed: " + err.Error()
+		if err := w.reportFailure(context.Background(), err, logText); err != nil {
+			t.Fatal(err)
+		}
+		msg, _ := srv.bodies[len(srv.bodies)-1]["error"].(string)
+		return msg
+	}
+
+	own := report("assets/a/my site.zip")
+	shared := report("blobs/w1/" + strings.Repeat("ab", 32) + "/0123456789abcdef0123456789abcdef")
+	if own != shared {
+		t.Errorf("the report depends on the key:\n%q\n%q", own, shared)
+	}
+	if !strings.Contains(own, "size=20") || strings.Contains(own, "assets/") || strings.Contains(shared, "blobs/") {
+		t.Errorf("report = %q", own)
 	}
 }
