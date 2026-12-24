@@ -286,7 +286,7 @@ describe("SqlAtomicWrites.saveJob", () => {
   });
 
   test("a job status update keeps the container record on the asset and the version", async () => {
-    const f = fixture();
+    const f = await fixture();
     const container = { index: "assets/a1/_archive/container.v1", directory: { offset: 10, size: 20 }, rootPrefix: "" };
     const versionContainer = { ...container, index: "assets/a1/v/v1/_archive/container.v1" };
     await f.writes.createAsset({ asset: { ...asset, container } });
