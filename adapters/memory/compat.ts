@@ -75,6 +75,12 @@ export class MemoryCompatStore implements CompatStore {
     const row = this.bindings.get(rowKey(bucket, key));
     return row ? toBinding(row) : null;
   }
+  async findBindings(bucket: BucketName, keys: BindingKey[]): Promise<Binding[]> {
+    return keys.flatMap((key) => {
+      const row = this.bindings.get(rowKey(bucket, key));
+      return (row && toBinding(row)) ?? [];
+    });
+  }
   async claim(bucket: BucketName, key: BindingKey, kind: BindingKind, now: number, staleBefore: number): Promise<ClaimResult> {
     const id = rowKey(bucket, key);
     const row = this.bindings.get(id);

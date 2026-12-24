@@ -58,7 +58,7 @@ export type BucketUpdate = { previous: ObjectAccess; bucket: CompatBucket };
  */
 export type CompatPublish = {
   upload: { id: UploadId; revision: number };
-  hold: { kind: "claim" | "lease"; bucket: BucketName; key: ObjectKey; token: string; assetId: string };
+  hold: { kind: "claim" | "lease"; bucket: BucketName; key: BindingKey; token: string; assetId: string };
   record: { objectRef: string; hashes: ExactHashes };
   result: Omit<ObjectInfo, "generation">;
   reclaim: string[];
@@ -82,6 +82,8 @@ export interface CompatStore {
 
   /** Bound rows only; a claim with no asset yet reads as absent. */
   findBinding(bucket: BucketName, key: BindingKey): Promise<Binding | null>;
+  /** The bound rows among `keys`, in one read. */
+  findBindings(bucket: BucketName, keys: BindingKey[]): Promise<Binding[]>;
   /** Claim `key` at `now`. A claim older than `staleBefore` is abandoned and may be taken over. */
   claim(bucket: BucketName, key: BindingKey, kind: BindingKind, now: number, staleBefore: number): Promise<ClaimResult>;
   /**

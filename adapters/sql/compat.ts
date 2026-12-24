@@ -92,6 +92,16 @@ export class SqlCompatStore implements CompatStore {
     return row ? parseBinding(row) : null;
   }
 
+  async findBindings(bucket: BucketName, keys: BindingKey[]): Promise<Binding[]> {
+    const rows = await queryAll(
+      this.db,
+      `SELECT ${BINDING_COLUMNS} FROM compat_bindings
+         WHERE bucket = ?1 AND key IN (${keys.map((_, i) => `?${i + 2}`).join(", ")}) AND asset_id IS NOT NULL`,
+      [bucket, ...keys],
+    );
+    return rows.map(parseBinding);
+  }
+
   async claim(bucket: BucketName, key: BindingKey, kind: BindingKind, now: number, staleBefore: number): Promise<ClaimResult> {
     const token = newClaimToken();
     const claimed = await queryFirst(

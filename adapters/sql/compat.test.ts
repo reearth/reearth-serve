@@ -192,6 +192,9 @@ describe.each([
       expect(await s.bind(media, folder, token, "a1")).toBe(true);
       expect(await s.bind(media, folder, token, "a2")).toBe(false);
       expect(await s.findBinding(media, folder)).toEqual({ kind: "folder", bucket: media, key: folder, assetId: "a1" });
+      await claimed(s, key, 1000);
+      expect(await s.findBindings(media, [key, folder])).toEqual([{ kind: "folder", bucket: media, key: folder, assetId: "a1" }]);
+      expect(await s.findBindings("other" as BucketName, [folder])).toEqual([]);
     });
 
     test("a bound key is reported as bound, never taken over however old", async () => {
