@@ -28,7 +28,12 @@ export async function timed<T extends { ok: true } | Denial>(
     outcome = decision.ok ? "allowed" : decision.reason;
     return decision;
   } finally {
-    onDecision({ kind, action, outcome, ms: Date.now() - start });
+    try {
+      onDecision({ kind, action, outcome, ms: Date.now() - start });
+    } catch (e) {
+      // A report must never change the decision or hide why there is none.
+      console.error("Failed to report an authorization decision:", e);
+    }
   }
 }
 
