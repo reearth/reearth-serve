@@ -119,6 +119,7 @@ describe("SqlAtomicWrites.createAsset", () => {
 describe("SqlAtomicWrites.createVersion", () => {
   test("returns the assigned version number and adds its size, not an asset, to the counters", async () => {
     const f = fixture();
+    await f.writes.createAsset({ asset });
     const first = await f.writes.createVersion({ version, job, usageScopes: ["project:p1"] });
     const second = await f.writes.createVersion({ version: { ...version, id: "v2" } });
 
@@ -139,6 +140,7 @@ describe("SqlAtomicWrites.createVersion", () => {
 
   test("a failing statement rolls the whole batch back", async () => {
     const f = fixture();
+    await f.writes.createAsset({ asset });
     await f.writes.createVersion({ version, usageScopes: ["project:p1"] });
 
     // Same version id: the INSERT violates the primary key, so the job row and

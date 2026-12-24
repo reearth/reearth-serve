@@ -89,7 +89,7 @@ When the cleanup job deletes an expired asset, it decrements the asset's scopes 
 
 ### Project/Workspace Deletion
 
-A project is deleted only when it has no asset left. While it has one, expired or not, `DELETE /api/v1/projects/:id` answers `409 {"error":"Project still has assets"}` and changes nothing. The check and the deletes are one atomic write, and an asset is created only while its project exists, checked in the same atomic write as its row. An upload that ends after its project was deleted fails and creates no asset, job or usage.
+A project is deleted only when it has no asset left. While it has one, expired or not, `DELETE /api/v1/projects/:id` answers `409 {"error":"Project still has assets"}` and changes nothing. The check and the deletes are one atomic write, and an asset is created only while its project exists, checked in the same atomic write as its row. An upload that ends after its project was deleted fails and creates no asset, job or usage. A version is written the same way, only while its asset exists, so a version upload that ends after its asset was deleted fails and adds no version, job or usage. A storage compatibility bucket is created only while its project exists.
 
 What happens to the rest of the project:
 
@@ -128,7 +128,7 @@ If `storageUsage` has no counter yet, the field is `null`.
 
 - 2026-12-09: Anonymous assets count under the `anonymous` scope instead of being skipped, and expiry cleanup decrements the asset's scopes. Previously expiry decremented nothing and left it to a reconciliation job that was never built.
 - 2026-12-24: Expiry removes the asset and its usage in one atomic write, and `assetCount` counts assets only: a version upload or delete changes `totalSize` alone. The claims that a reconciliation job corrects drift or backfills counters are removed.
-- 2026-12-24: A project that still has assets cannot be deleted, and its counter is deleted with it. The workspace counter is no longer said to change then, nor the workspace counter row to be deleted with its workspace.
+- 2026-12-24: A project that still has assets cannot be deleted, and its counter is deleted with it. The workspace counter is no longer said to change then, nor the workspace counter row to be deleted with its workspace. A version adds to the counters only while its asset exists.
 
 ## Alternatives Considered
 

@@ -12,7 +12,7 @@ import { createApp } from "../../core/app";
 import type { Deps } from "../../core/types";
 import type { AssetMetadata, AssetVersion } from "../../core/asset/model";
 import type { SiteHosting } from "../../shared/api";
-import { HoldLost, ProjectGone, type AccessChange, type AssetProtection, type ListResult, type MetadataStore, type OpenAccess, type VersionStore } from "../../core/asset/repository";
+import { AssetGone, HoldLost, ProjectGone, type AccessChange, type AssetProtection, type ListResult, type MetadataStore, type OpenAccess, type VersionStore } from "../../core/asset/repository";
 import { hashPassword } from "../../core/access/password";
 import type { Session, SessionStore } from "../../core/session/repository";
 import { CERTIFICATE_RELEASED, type SiteHost, type SiteHostPatch, type SiteHostStore } from "../../core/site/repository";
@@ -477,6 +477,7 @@ export async function fixture(overrides?: Partial<Deps>) {
       },
       async createVersion({ version, publish }) {
         const done = publish ? published(publish) : null;
+        if (!metadata.assets.has(version.assetId)) throw new AssetGone();
         const parent = publish && metadata.assets.get(version.assetId);
         if (parent) metadata.assets.set(parent.id, { ...parent, activeVersionId: undefined });
         const numbers = [...versions.versions.values()].filter((v) => v.assetId === version.assetId).map((v) => v.version);

@@ -123,6 +123,13 @@ export class ProjectGone extends Error {
   }
 }
 
+/** The asset of the version being created does not exist: nothing was written. */
+export class AssetGone extends Error {
+  constructor() {
+    super("the asset no longer exists");
+  }
+}
+
 /**
  * The `CompatPublish` a create write applies for `row`, and a re-read that
  * tells whether a write that failed some other way than `HoldLost` (a lost
@@ -153,6 +160,7 @@ export interface AtomicWrites {
    * A new version, its optional extraction job, and storage-usage increments.
    * Returns the version with the number the store assigned (see `VersionStore.save`).
    * With `publish`, also that publish, and the generation it issued.
+   * Throws `AssetGone` when the version's asset does not exist.
    */
   createVersion(input: { version: AssetVersion; job?: Job; usageScopes?: string[]; publish?: CompatPublish }): Promise<AssetVersion & Published>;
   /**

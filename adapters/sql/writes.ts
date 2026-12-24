@@ -1,4 +1,4 @@
-import { HoldLost, ProjectGone, type AtomicWrites, type Published } from "../../core/asset/repository";
+import { AssetGone, HoldLost, ProjectGone, type AtomicWrites, type Published } from "../../core/asset/repository";
 import type { CompatPublish } from "../../core/compat/repository";
 import type { SqlClient, SqlResult, SqlStatement, SqlValue } from "../../core/sql/port";
 import {
@@ -33,9 +33,7 @@ export class SqlAtomicWrites implements AtomicWrites {
     statements.push(...usageStatements(usageScopes, asset.size, 1));
     // A publish holds an upload session, which is deleted with its project.
     const { projectId } = asset;
-    const inProject = projectId && !publish
-      ? statements.map((s) => guarded(s, (param) => ({ sql: `EXISTS (SELECT 1 FROM projects WHERE id = ?${param})`, args: [projectId] })))
-      : statements;
+    const inProject = projectId && !publish ? whileExists("projects", projectId, statements) : statements;
     const { results, generation } = await this.batchPublishing(inProject, publish);
     if (results[assetIndex].rowsAffected === 0) throw new ProjectGone();
     return { generation };
@@ -47,7 +45,10 @@ export class SqlAtomicWrites implements AtomicWrites {
     const versionIndex = statements.length;
     statements.push({ sql: VERSION_INSERT_SQL, args: versionInsertArgs(version) });
     statements.push(...usageStatements(usageScopes, version.size, 0));
-    const { results, generation } = await this.batchPublishing(statements, publish);
+    // A publish holds a lease on the asset's binding, which is deleted with the asset.
+    const ofAsset = publish ? statements : whileExists("assets", version.assetId, statements);
+    const { results, generation } = await this.batchPublishing(ofAsset, publish);
+    if (results[versionIndex].rows.length === 0) throw new AssetGone();
     return { ...version, version: assignedVersion(results[versionIndex].rows), generation };
   }
 
@@ -84,6 +85,10 @@ export class SqlAtomicWrites implements AtomicWrites {
     if (version) statements.push({ sql: VERSION_EXTRACTION_UPDATE_SQL, args: versionExtractionUpdateArgs(version) });
     await this.db.batch(statements);
   }
+}
+
+function whileExists(table: "projects" | "assets", id: string, statements: SqlStatement[]): SqlStatement[] {
+  return statements.map((s) => guarded(s, (param) => ({ sql: `EXISTS (SELECT 1 FROM ${table} WHERE id = ?${param})`, args: [id] })));
 }
 
 function guarded(

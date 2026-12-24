@@ -183,7 +183,7 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
       if (checked.lengthMismatched()) return fail(LENGTH_MISMATCH);
       throw e;
     }
-    if (!result) return fail({ code: "busy" });
+    if (!result) return fail({ code: (await compat.findBucket(bucket.name)) ? "busy" : "no_such_bucket" });
     const hashes = await checked.digest();
     if (result.generation !== undefined) return { ok: true, value: infoOf(bucket, key, asset, result.version, { generation: result.generation, hashes }) };
     return activate(bucket, key, asset, result.version, hashes);
