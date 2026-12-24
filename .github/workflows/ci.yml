@@ -7,6 +7,9 @@ on:
     # Stacked PRs target the branch below them, not main; run CI for those too.
     branches: [main, "stack/**"]
 
+permissions:
+  contents: read
+
 jobs:
   check:
     name: Type Check & Unit Tests
@@ -94,7 +97,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      ACCOUNTS_SHA: ede96ba38b666b6be1e009ec9d14e1764d9948e7
+      ACCOUNTS_SHA: 01a6c5878b1461a0ec606479ba101d54a963850c
     steps:
       - name: Harden Runner
         uses: step-security/harden-runner@v2.22.3
@@ -232,6 +235,7 @@ jobs:
     needs: [check, build, e2e-node, e2e-directory, e2e-accounts, container-archive-extractor, container-thumbnail, migrations]
     if: always()
     runs-on: ubuntu-latest
+    permissions: {}
     steps:
       - name: Harden Runner
         uses: step-security/harden-runner@v2.22.3
@@ -251,10 +255,15 @@ jobs:
     name: Deploy
     needs: [check, build, migrations]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+      # The default keeps one waiting deploy and would drop the others.
+      queue: max
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
-      deployments: write
     steps:
       - name: Harden Runner
         uses: step-security/harden-runner@v2.22.3

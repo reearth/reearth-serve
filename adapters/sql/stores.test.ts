@@ -357,14 +357,14 @@ describe("SqlStorageUsageStore", () => {
     const store = new SqlStorageUsageStore(db());
     expect(await store.get("project:p1")).toBeNull();
 
-    await store.increment("project:p1", 1000);
-    await store.increment("project:p1", 500);
+    await store.increment("project:p1", 1000, 1);
+    await store.increment("project:p1", 500, 1);
     expect(await store.get("project:p1")).toMatchObject({ totalSize: 1500, assetCount: 2 });
 
-    await store.decrement("project:p1", 400);
+    await store.decrement("project:p1", 400, 1);
     expect(await store.get("project:p1")).toMatchObject({ totalSize: 1100, assetCount: 1 });
 
-    await store.decrement("project:p1", 99_999);
+    await store.decrement("project:p1", 99_999, 2);
     expect(await store.get("project:p1")).toMatchObject({ totalSize: 0, assetCount: 0 });
 
     await store.recalculate("project:p1", 42, 3);

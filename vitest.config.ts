@@ -9,10 +9,7 @@ export default defineConfig({
     // (adapters/memory/sqlite-node.ts). Node 22 — the version CI runs — only
     // exposes that module behind a flag; Node 24+ accepts the flag as a no-op,
     // so one setting covers both.
-    poolOptions: {
-      forks: { execArgv: ["--experimental-sqlite"] },
-      threads: { execArgv: ["--experimental-sqlite"] },
-    },
+    execArgv: ["--experimental-sqlite"],
     projects: [
       {
         test: {

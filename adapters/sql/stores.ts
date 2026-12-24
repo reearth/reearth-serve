@@ -315,8 +315,8 @@ export class SqlJobStore implements JobStore {
  * from the existing row
  * by subquery rather than bound from the model. `INSERT OR REPLACE` deletes and
  * re-inserts, so any column the statement does not name would be reset to its
- * default — and this statement runs again on every job-status change, which
- * would have quietly unprotected an asset the moment its extraction finished.
+ * default, which would quietly unprotect an asset saved again. A job-status
+ * change does not come through here: see `ASSET_EXTRACTION_UPDATE_SQL`.
  * SQLite evaluates the `VALUES` expressions before the replace, so the
  * subqueries see the row being replaced.
  *
@@ -439,6 +439,10 @@ export class SqlMetadataStore implements MetadataStore {
     await this.db.execute("DELETE FROM assets WHERE id = ?1", [id]);
   }
 
+  async updateExtraction(asset: AssetMetadata): Promise<void> {
+    await this.db.execute(ASSET_EXTRACTION_UPDATE_SQL, assetExtractionUpdateArgs(asset));
+  }
+
   async list(options: ListOptions): Promise<ListResult<AssetMetadata>> {
     const limit = options.limit ?? 20;
     const { clause, binds } = buildScopeClause(options.scope);
@@ -542,6 +546,21 @@ export function assignedVersion(rows: Record<string, unknown>[]): number {
     throw new Error("versions.save: no version returned from INSERT RETURNING");
   }
   return value;
+}
+
+/**
+ * The fields an extraction job mirrors onto its asset: `status`, the job's
+ * results in `meta`, and `expires_at` for a demo asset's extended expiry.
+ * An UPDATE, never an upsert: a mirror read before a delete and written after
+ * it must leave the asset deleted. Naming only these columns also keeps an
+ * edit to the asset's other fields that landed after the mirror's read.
+ */
+export const ASSET_EXTRACTION_UPDATE_SQL =
+  `UPDATE assets SET status = ?2, meta = ?3, expires_at = ?4 WHERE id = ?1`;
+
+export function assetExtractionUpdateArgs(asset: AssetMetadata): SqlValue[] {
+  const row = modelToRow(asset as unknown as Record<string, unknown>, ASSET_META_KEYS);
+  return [row.id, row.status ?? null, row.meta ?? null, row.expires_at] as SqlValue[];
 }
 
 /** The fields a version's extraction job mirrors onto it. */
@@ -730,12 +749,22 @@ export const USAGE_INCREMENT_SQL =
          VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT(scope) DO UPDATE SET
            total_size = total_size + ?2,
-           asset_count = asset_count + 1,
+           asset_count = asset_count + ?3,
            updated_at = ?4`;
 
-export function usageIncrementArgs(scope: string, sizeBytes: number, now = Date.now()): SqlValue[] {
-  return [scope, sizeBytes, 1, now];
+export function usageIncrementArgs(scope: string, sizeBytes: number, assetCount: number, now = Date.now()): SqlValue[] {
+  return [scope, sizeBytes, assetCount, now];
 }
+
+// Runs before the asset's version and asset rows are deleted: it reads their
+// sizes, and the EXISTS guard skips it once the asset is gone.
+export const USAGE_DECREMENT_FOR_ASSET_SQL =
+  `UPDATE storage_usage
+     SET total_size = MAX(0, total_size - ?2
+           - (SELECT COALESCE(SUM(size), 0) FROM asset_versions WHERE asset_id = ?3)),
+         asset_count = MAX(0, asset_count - 1),
+         updated_at = ?4
+     WHERE scope = ?1 AND EXISTS (SELECT 1 FROM assets WHERE id = ?3)`;
 
 export class SqlStorageUsageStore implements StorageUsageStore {
   constructor(private db: SqlClient) {}
@@ -746,18 +775,18 @@ export class SqlStorageUsageStore implements StorageUsageStore {
     return rowToModel<StorageUsage>(row);
   }
 
-  async increment(scope: string, sizeBytes: number): Promise<void> {
-    await this.db.execute(USAGE_INCREMENT_SQL, usageIncrementArgs(scope, sizeBytes));
+  async increment(scope: string, sizeBytes: number, assetCount: number): Promise<void> {
+    await this.db.execute(USAGE_INCREMENT_SQL, usageIncrementArgs(scope, sizeBytes, assetCount));
   }
 
-  async decrement(scope: string, sizeBytes: number): Promise<void> {
+  async decrement(scope: string, sizeBytes: number, assetCount: number): Promise<void> {
     await this.db.execute(
       `UPDATE storage_usage
          SET total_size = MAX(0, total_size - ?2),
-             asset_count = MAX(0, asset_count - 1),
-             updated_at = ?3
+             asset_count = MAX(0, asset_count - ?3),
+             updated_at = ?4
          WHERE scope = ?1`,
-      [scope, sizeBytes, Date.now()],
+      [scope, sizeBytes, assetCount, Date.now()],
     );
   }
 

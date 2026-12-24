@@ -243,10 +243,10 @@ describe("a commit that crashed, then the object was deleted", () => {
   const CRASH = new Error("simulated crash");
   const after = <K extends string>(target: Record<K, (...a: never[]) => Promise<unknown>>, method: K) => {
     const original = (target[method] as (...a: unknown[]) => Promise<unknown>).bind(target);
-    vi.spyOn(target as never, method as never).mockImplementationOnce((async (...a: unknown[]) => {
+    vi.spyOn(target as Record<string, (...a: unknown[]) => Promise<unknown>>, method as string).mockImplementationOnce(async (...a: unknown[]) => {
       await original(...a);
       throw CRASH;
-    }) as never);
+    });
   };
   const crashes: Crash[] = [
     { name: "after the asset row", overwrite: false, arm: (d) => { vi.spyOn(d.compat, "records").mockRejectedValueOnce(CRASH); } },

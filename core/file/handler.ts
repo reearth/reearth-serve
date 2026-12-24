@@ -5,7 +5,7 @@ import { decompressStream } from "../asset/compression";
 import type { AssetMetadata, AssetVersion, StoredFile } from "../asset/model";
 import type { FileStorage } from "../asset/repository";
 import { resolveAssetVersion } from "../asset/usecase";
-import type { ResolvedAsset } from "../asset/usecase/resolve-version";
+import { mayShareAssetPrefix, type ResolvedAsset } from "../asset/usecase/resolve-version";
 import type { OpenObject } from "../compat/layer";
 import { legacyThumbKey, versionThumbKey } from "../asset/usecase/shared";
 import { cacheControlFor, etagMatches, representationEtag, thumbnailCacheControl, type CachePolicy } from "./caching";
@@ -193,8 +193,10 @@ async function locate(storage: FileStorage, layout: Layout, filePath: string): P
   };
 }
 
-function layoutsWithLegacyFallback({ asset, version }: ResolvedAsset): Layout[] {
-  return version ? [versionedLayout(asset, version), legacyLayout(asset)] : [legacyLayout(asset)];
+function layoutsWithLegacyFallback(resolved: ResolvedAsset): Layout[] {
+  const { asset, version } = resolved;
+  const own = exactLayoutOf(resolved);
+  return version && mayShareAssetPrefix(version) ? [own, legacyLayout(asset)] : [own];
 }
 
 function exactLayoutOf({ asset, version }: ResolvedAsset): Layout {
@@ -454,6 +456,8 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   // preview header, and the response stays revalidatable (ADR-013 B4).
   const preview = sitePreview(c.req.header(SITE_PREVIEW_HEADER));
   const pinned = version !== null && id === version.id && preview !== "latest";
+  // Extracting such a version again changes what its URL answers.
+  const immutable = pinned && !mayShareAssetPrefix(version);
 
   if (thumb) {
     return decorate(await serveThumbnail(storage, asset, version, thumb, pinned, policy));
@@ -541,7 +545,7 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
 
   const res = await sendLocated(located, {
     ...conditionsOf(c.req.raw),
-    cacheControl: cacheControlFor({ pinned, contentType: sentMediaType(located.mediaType) }, policy),
+    cacheControl: cacheControlFor({ pinned: immutable, contentType: sentMediaType(located.mediaType) }, policy),
     storage,
     siteHost: c.get("siteHost"),
     storedEncoding: "omit",
