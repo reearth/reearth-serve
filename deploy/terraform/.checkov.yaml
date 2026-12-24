@@ -1,0 +1,31 @@
+# uvx checkov --directory deploy/terraform --config-file deploy/terraform/.checkov.yaml
+framework: [terraform]
+quiet: true
+compact: true
+skip-check:
+  # Data at rest is encrypted with the provider's keys. Keys of your own cost
+  # money and can be lost.
+  - CKV_AWS_136
+  - CKV_AWS_145
+  - CKV_AWS_149
+  - CKV_AWS_158
+  - CKV_GCP_38
+  - CKV_GCP_84
+  # The load balancer speaks HTTP to the server inside the private network.
+  - CKV_AWS_378
+  # A firewall for web requests is yours to choose when public = true.
+  - CKV2_AWS_28
+  # Rotating these by schedule would break the sessions and links signed with them.
+  - CKV2_AWS_57
+  # Cost money, or need another region or bucket that this module does not know.
+  - CKV_AWS_18
+  - CKV_AWS_65
+  - CKV_AWS_144
+  - CKV_GCP_62
+  - CKV2_AWS_62
+  # Only the launcher uses the group of the jobs, when it starts one.
+  - CKV2_AWS_5
+  # Soft delete keeps deleted files instead of versions.
+  - CKV_GCP_78
+  # Only the database's subnet has it. Jobs would reach strangers' services by it.
+  - CKV_GCP_74
