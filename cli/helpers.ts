@@ -151,12 +151,15 @@ async function apiError(res: Response): Promise<ApiError> {
 const TOKEN_REFRESH_BUFFER_MS = 60 * 1000; // refresh 60s before expiry
 
 let warnedExpired = false;
+// One command makes many requests, and each would wait for a provider that does not answer.
+let failedRefreshToken: string | undefined;
 
 /** The stored login, refreshed first when it is expired or about to be. */
 export async function freshCredentials(): Promise<ReturnType<typeof loadCredentials>> {
   const creds = loadStoredCredentials();
-  if (creds?.expiresAt && creds.expiresAt - Date.now() < TOKEN_REFRESH_BUFFER_MS) {
-    await refreshAccessToken();
+  const due = creds?.expiresAt && creds.expiresAt - Date.now() < TOKEN_REFRESH_BUFFER_MS;
+  if (due && creds.refreshToken !== failedRefreshToken) {
+    if (!(await refreshAccessToken())) failedRefreshToken = creds.refreshToken;
   }
   const usable = loadCredentials();
   if (creds && !usable && !warnedExpired) {

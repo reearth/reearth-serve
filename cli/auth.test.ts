@@ -28,6 +28,7 @@ let issuer: string;
 let scopesSupported: string[] | undefined;
 let authorizeRequest: URLSearchParams | undefined;
 let tokenRequests: URLSearchParams[];
+let issuedRefreshTokens = 0;
 let refreshReply: Record<string, unknown>;
 let authorizationEndpoint: string | undefined;
 
@@ -64,7 +65,7 @@ beforeEach(async () => {
     json({
       access_token: authorizeRequest?.get("audience") ? jwt("user") : "opaque-token",
       expires_in: 3600,
-      ...(offline ? { refresh_token: "refresh-1" } : {}),
+      ...(offline ? { refresh_token: `refresh-${++issuedRefreshTokens}` } : {}),
     });
   });
   await new Promise<void>((done) => provider.listen(0, "127.0.0.1", done));
@@ -137,7 +138,7 @@ test("offline_access is requested only when the provider lists it", async () => 
   scopesSupported = ["openid", "offline_access"];
   await logIn({ audience: "api" });
   expect(authorizeRequest!.get("scope")).toBe("openid email profile offline_access");
-  expect(loadCredentials()?.refreshToken).toBe("refresh-1");
+  expect(loadCredentials()?.refreshToken).toBe(`refresh-${issuedRefreshTokens}`);
 });
 
 /** Log in with a refresh token, then let the access token expire. */
@@ -150,18 +151,18 @@ async function expiredLogin() {
 }
 
 test("an expired login is renewed with its refresh token", async () => {
-  await expiredLogin();
+  const expired = await expiredLogin();
 
   expect((await commonHeaders()).Authorization).toBe(`Bearer ${jwt("renewed")}`);
-  expect(tokenRequests.at(-1)!.get("refresh_token")).toBe("refresh-1");
-  expect(loadCredentials()?.refreshToken).toBe("refresh-1");
+  expect(tokenRequests.at(-1)!.get("refresh_token")).toBe(expired.refreshToken);
+  expect(loadCredentials()).toMatchObject({ refreshToken: expired.refreshToken, issuer, clientId: "cli" });
 });
 
 test("a rotated refresh token replaces the old one", async () => {
   await expiredLogin();
-  refreshReply.refresh_token = "refresh-2";
+  refreshReply.refresh_token = "rotated";
   await commonHeaders();
-  expect(loadCredentials()?.refreshToken).toBe("refresh-2");
+  expect(loadCredentials()?.refreshToken).toBe("rotated");
 });
 
 test("a refresh token goes only to the provider that issued it", async () => {
@@ -182,14 +183,23 @@ test("a refresh token goes only to the provider that issued it", async () => {
 });
 
 test("a refresh reply without a JWT keeps the stored login and says that the command runs without it", async () => {
-  const expired = await expiredLogin();
   const warn = vi.spyOn(console, "error").mockImplementation(() => {});
   for (const reply of [{}, { access_token: "opaque-token" }]) {
+    const expired = await expiredLogin();
     refreshReply = reply;
     expect((await commonHeaders()).Authorization).toBeUndefined();
     expect(JSON.parse(readFileSync(CREDENTIALS, "utf-8"))).toEqual(expired);
   }
   expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("login has expired"));
+});
+
+test("a failed renewal is tried once in a command", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  await expiredLogin();
+  refreshReply = {};
+  await commonHeaders();
+  await commonHeaders();
+  expect(tokenRequests.filter((r) => r.get("grant_type") === "refresh_token")).toHaveLength(1);
 });
 
 test("each login has its own state, and the callback closes with it", async () => {
