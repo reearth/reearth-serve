@@ -244,6 +244,9 @@ error still receives every line.
 When the upload of a compressed entry fails, the extractor stops compressing it
 and waits for the last read of the entry to end before it moves on.
 
+A version without the error count, after a rollback, sees only the kept errors. If
+a newer version then finishes the job, the reported total can be too low.
+
 Not bounded by these caps:
 
 - `zip.NewReader` parses the whole central directory before the entry cap
@@ -263,6 +266,8 @@ Not bounded by these caps:
   with a new allowance.
 - Refusing a zip for its entry count still costs the ranged reads of its whole
   central directory.
+- Listing a zip within the caps makes one ranged read per entry, one after
+  another, and sends no status update until it ends.
 - The caps are per archive. The total across a user's archives is a quota
   matter (ADR-004).
 
