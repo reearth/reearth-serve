@@ -25,12 +25,17 @@ async function protectedHandler(env: Record<string, string> = {}) {
 }
 
 /** One wrong Basic attempt from the socket, claiming a different client each time. */
-function wrongAttempt(handler: Awaited<ReturnType<typeof protectedHandler>>, i: number) {
+function wrongAttempt(
+  handler: Awaited<ReturnType<typeof protectedHandler>>,
+  i: number,
+  headers: Record<string, string> = {},
+) {
   const request = new Request(`http://localhost:8788/files/${ASSET_ID}`, {
     headers: {
       Authorization: `Basic ${btoa(":wrong-password")}`,
       "CF-Connecting-IP": `198.51.100.${i}`,
       "X-Forwarded-For": `203.0.113.${i}`,
+      ...headers,
     },
   });
   const env = { incoming: { socket: { remoteAddress: SOCKET } } } as unknown as HttpBindings;
@@ -44,6 +49,19 @@ describe("the Node runtime's client IP (ADR-013 B7)", () => {
       expect((await wrongAttempt(handler, i)).status).toBe(401);
     }
     expect((await wrongAttempt(handler, RATE_LIMIT_PER_IP)).status).toBe(429);
+  });
+
+  test("with TRUSTED_PROXY_HOPS, only what the proxies appended counts", async () => {
+    const handler = await protectedHandler({ TRUSTED_PROXY_HOPS: "2" });
+    const attempt = (forged: number, client: string) =>
+      wrongAttempt(handler, forged, { "X-Forwarded-For": `203.0.113.${forged}, ${client}, 10.0.0.1` });
+    for (let i = 0; i < RATE_LIMIT_PER_IP; i++) expect((await attempt(i, "198.51.100.1")).status).toBe(401);
+    expect((await attempt(99, "198.51.100.1")).status).toBe(429);
+    expect((await attempt(99, "198.51.100.2")).status).toBe(401);
+  });
+
+  test.each([{ TRUSTED_PROXY_HOPS: "-1" }, { TRUSTED_PROXY_HOPS: "true" }, { TRUSTED_PROXY_HOPS: "1", TRUST_PROXY: "true" }])("%o is refused", (env) => {
+    expect(() => buildNodeRuntime(env)).toThrow("TRUSTED_PROXY_HOPS");
   });
 
   test("TRUST_PROXY=true keeps the forwarded headers", async () => {

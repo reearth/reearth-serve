@@ -56,6 +56,8 @@ export type NodeConfig = {
    * address before the app runs.
    */
   trustProxy: boolean;
+  /** `TRUSTED_PROXY_HOPS`: how many proxies in front append to `X-Forwarded-For`, whatever a client sends in it. */
+  trustedProxyHops: number;
   assetTtlSeconds: number;
   oidcIssuerUrl: string | undefined;
   oidcAudience: string | undefined;
@@ -134,6 +136,7 @@ export const settingParsers = (platform: Platform): ((env: Env) => unknown)[] =>
   (env) => parseCredentialedOrigins(env.CREDENTIALED_ORIGINS),
   (env) => env.DELIVERY_TOKEN_KEYS && parseDeliveryTokenKeys(env.DELIVERY_TOKEN_KEYS),
   (env) => parseSignedPathPrefix(env.COMPAT_SIGNED_PATH_PREFIX),
+  proxyHops,
   (env) => thumbnailMegapixels(env.THUMBNAIL_MAX_MEGAPIXELS),
 ];
 
@@ -168,6 +171,7 @@ export function loadConfig(env: Env, platform: Platform = PLAIN_NODE): NodeConfi
     loopbackOnly,
     http2: env.HTTP2 === "true",
     trustProxy: env.TRUST_PROXY === "true",
+    trustedProxyHops: proxyHops(env),
     assetTtlSeconds: intOr(env.ASSET_TTL_SECONDS, DEFAULT_ASSET_TTL_SECONDS),
     oidcIssuerUrl: env.OIDC_ISSUER_URL || undefined,
     oidcAudience: env.OIDC_AUDIENCE || undefined,
@@ -242,6 +246,14 @@ function requireLauncherSettings(settings: {
   if (settings.loopbackOnly) {
     throw new Error(`${required} a server that listens beyond loopback: set ANONYMOUS_UPLOAD_IN_PRODUCTION="true" or turn ANONYMOUS_UPLOAD_ENABLED off`);
   }
+}
+
+function proxyHops(env: Env): number {
+  const value = env.TRUSTED_PROXY_HOPS;
+  if (!value) return 0;
+  if (!/^\d$/.test(value)) throw new Error("TRUSTED_PROXY_HOPS must be a whole number from 0 to 9");
+  if (value !== "0" && env.TRUST_PROXY === "true") throw new Error("set only one of TRUST_PROXY and TRUSTED_PROXY_HOPS");
+  return Number(value);
 }
 
 function thumbnailMegapixels(value: string | undefined): number {

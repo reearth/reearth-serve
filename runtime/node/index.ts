@@ -30,10 +30,15 @@ import type { NodeConfig } from "./config";
  * Workers the edge overwrites the first; a Node process reachable directly
  * would take either from the client. So unless `TRUST_PROXY=true` says a proxy
  * in front sets them, both are replaced by the socket's own address.
+ *
+ * Most proxies append to `X-Forwarded-For` what they saw and keep what the client
+ * sent. With `TRUSTED_PROXY_HOPS`, the entry that the outermost trusted proxy
+ * appended is the client, counted from the end.
  */
-function pinClientIp(request: Request, env: HttpBindings | undefined): void {
+function pinClientIp(request: Request, env: HttpBindings | undefined, hops: number): void {
   request.headers.delete("CF-Connecting-IP");
-  const address = env?.incoming.socket.remoteAddress;
+  const forwarded = request.headers.get("X-Forwarded-For")?.split(",").map((entry) => entry.trim()) ?? [];
+  const address = (hops > 0 && forwarded.at(-hops)) || env?.incoming.socket.remoteAddress;
   if (address) request.headers.set("X-Forwarded-For", address);
   else request.headers.delete("X-Forwarded-For");
 }
@@ -58,7 +63,7 @@ export function createNodeHandler(
   };
 
   return async (request: Request, env?: HttpBindings): Promise<Response> => {
-    if (!runtime.config.trustProxy) pinClientIp(request, env);
+    if (!runtime.config.trustProxy) pinClientIp(request, env, runtime.config.trustedProxyHops);
     const url = new URL(request.url);
 
     if (callbackHost && request.headers.get("Host")?.toLowerCase() === callbackHost) {
