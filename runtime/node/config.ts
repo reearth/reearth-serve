@@ -10,6 +10,7 @@ import { parseCredentialedOrigins } from "../../core/file/cors";
 import { parseCompatHosts } from "../../core/compat/hosts";
 import { parseSignedPathPrefix } from "../../core/compat/gcs/signed-url";
 import { checkSiteIsolation } from "../../core/site/isolation";
+import { anonymousUploadEnabled } from "../../core/auth/anonymous-upload";
 
 export type ContainerLauncherKind = "none";
 
@@ -37,6 +38,12 @@ export type NodeConfig = {
   /** `CREDENTIALED_ORIGINS`, parsed; a malformed entry fails `loadConfig`. */
   credentialedOrigins: string[];
   anonymousUploadEnabled: boolean;
+  /**
+   * Listen on loopback addresses only: anonymous upload is on without
+   * `ANONYMOUS_UPLOAD_IN_PRODUCTION=true`. `BASE_URL` alone cannot tell, since
+   * unset it defaults to localhost on a public host too.
+   */
+  loopbackOnly: boolean;
   /**
    * `TRUST_PROXY=true`: a reverse proxy in front sets `X-Forwarded-For` (or
    * `CF-Connecting-IP`). Otherwise the runtime replaces both with the socket
@@ -92,6 +99,7 @@ export function loadConfig(env: Env): NodeConfig {
   const isolation = checkSiteIsolation(env);
   const baseUrl = env.BASE_URL || `http://localhost:${port}`;
   const compatHosts = parseCompatHosts({ api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST }, { baseUrl, siteHostSuffix: env.SITE_HOST_SUFFIX });
+  const anonymousUpload = anonymousUploadEnabled(env, baseUrl);
   return {
     port,
     baseUrl,
@@ -102,8 +110,8 @@ export function loadConfig(env: Env): NodeConfig {
     internalApiSecret: env.INTERNAL_API_SECRET || undefined,
     signingSecret: env.SIGNING_SECRET || undefined,
     credentialedOrigins: parseCredentialedOrigins(env.CREDENTIALED_ORIGINS),
-    // Same fail-closed rule as Cloudflare: off unless explicitly "true".
-    anonymousUploadEnabled: env.ANONYMOUS_UPLOAD_ENABLED === "true",
+    anonymousUploadEnabled: anonymousUpload,
+    loopbackOnly: anonymousUpload && env.ANONYMOUS_UPLOAD_IN_PRODUCTION !== "true",
     trustProxy: env.TRUST_PROXY === "true",
     assetTtlSeconds: intOr(env.ASSET_TTL_SECONDS, DEFAULT_ASSET_TTL_SECONDS),
     oidcIssuerUrl: env.OIDC_ISSUER_URL || undefined,

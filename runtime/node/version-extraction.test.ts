@@ -1,6 +1,6 @@
 // Version extraction jobs end to end through the real routes, cron and SQLite
 // stores (ADR-005 amendment 2026-11-05, eukarya-inc/compliance#258 REL-09).
-import { beforeEach, describe, expect, test } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import { createApp } from "../../core/app";
 import { handleScheduled } from "../../core/cleanup/handler";
 import type { ExtractionMessage } from "../../core/extraction/handler";
@@ -42,6 +42,11 @@ async function drainQueue(): Promise<ExtractionMessage[]> {
   await runtime.extractionQueue.flush();
   return messages.map((m) => m.body);
 }
+
+const seedFile = (key: string) => runtime.deps.storage.put(key, new Response("x").body!, "text/plain", 1);
+
+const statusOf = async (path: string) =>
+  (await app.fetch(new Request(`http://localhost/files/${assetId}/${path}`))).status;
 
 beforeEach(async () => {
   runtime = buildNodeRuntime({ INTERNAL_API_SECRET: SECRET, ANONYMOUS_UPLOAD_ENABLED: "true" });
@@ -107,6 +112,57 @@ describe("version extraction jobs", () => {
     const asset = (await runtime.deps.metadata.find(assetId))!;
     expect(asset.status).toBe("pending");
     expect(asset.fileCount).toBeUndefined();
+  });
+
+  test("a version serves only its own files, through a lost status write and a repeated callback", async () => {
+    await seedFile(`assets/${assetId}/files/first-only.txt`);
+    expect(await statusOf("first-only.txt")).toBe(404);
+
+    await postStatus(versionJobId, { status: "running" });
+    await seedFile(`assets/${assetId}/v/${versionId}/files/kept.txt`);
+    const find = vi.spyOn(runtime.deps.versions, "find").mockRejectedValueOnce(new Error("database unavailable"));
+    await postStatus(versionJobId, { status: "completed", fileCount: 1, extractedSize: 1 });
+    find.mockRestore();
+    expect((await runtime.deps.versions.find(versionId))!.status).toBe("extracting");
+    expect([await statusOf("kept.txt"), await statusOf("first-only.txt")]).toEqual([200, 404]);
+
+    await postStatus(versionJobId, { status: "completed", fileCount: 1, extractedSize: 1 });
+    await postStatus(versionJobId, { status: "running" });
+    expect([await statusOf("kept.txt"), await statusOf("first-only.txt")]).toEqual([200, 404]);
+  });
+
+  test("retrying the job of a version extracted under the asset's prefix keeps it readable, then ends the sharing", async () => {
+    const version = (await runtime.deps.versions.find(versionId))!;
+    vi.spyOn(runtime.deps.versions, "find").mockResolvedValue({ ...version, createdAt: Date.UTC(2026, 10, 7) });
+    vi.spyOn(runtime.deps.versions, "findLatest").mockImplementation(() => runtime.deps.versions.find(versionId));
+    await seedFile(`assets/${assetId}/files/kept.txt`);
+    await seedFile(`assets/${assetId}/files/first-only.txt`);
+    const job = (await runtime.deps.jobs.find(versionJobId))!;
+    await runtime.deps.jobs.save({ ...job, status: "failed", retryCount: 6 });
+
+    expect((await post(`/api/v1/jobs/${versionJobId}/retry`, "", { "X-Session-Id": sessionId })).status).toBe(200);
+    expect(await drainQueue()).toEqual([versionMessage()]);
+    expect((await postStatus(versionJobId, { status: "running" })).status).toBe(200);
+    expect([await statusOf("kept.txt"), await statusOf("first-only.txt")]).toEqual([200, 200]);
+
+    await seedFile(`assets/${assetId}/v/${versionId}/files/kept.txt`);
+    expect((await postStatus(versionJobId, { status: "completed", fileCount: 1, extractedSize: 1 })).status).toBe(200);
+    expect([await statusOf("kept.txt"), await statusOf("first-only.txt")]).toEqual([200, 404]);
+  });
+
+  test("a job that completes on a later run no longer shows the error of an earlier one", async () => {
+    await postStatus(versionJobId, { status: "failed", error: "retry limit reached" });
+    await postStatus(versionJobId, { status: "running" });
+    expect((await runtime.deps.jobs.find(versionJobId))!.error).toBe("retry limit reached");
+
+    await postStatus(versionJobId, { status: "completed", fileCount: 2 });
+    expect((await runtime.deps.jobs.find(versionJobId))!.error).toBeUndefined();
+  });
+
+  test("a job that completes with entry errors reports them", async () => {
+    await postStatus(versionJobId, { status: "failed", error: "retry limit reached" });
+    await postStatus(versionJobId, { status: "completed", fileCount: 2, error: "1 of 3 entries failed" });
+    expect((await runtime.deps.jobs.find(versionJobId))!.error).toBe("1 of 3 entries failed");
   });
 
   test("exhausting the retry budget fails the version, not the asset", async () => {
