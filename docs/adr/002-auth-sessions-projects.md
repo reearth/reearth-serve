@@ -83,10 +83,10 @@ Authentication is handled by validating OIDC-compliant JWTs in a Hono middleware
 **Key design decisions:**
 - **OIDC not required**: When `OIDC_ISSUER_URL` is not configured, all requests proceed as demo mode. This preserves backward compatibility and allows local development without an IdP.
 - **JWKS caching**: keys are cached in memory and in the shared `KeyValue` cache (Cloudflare KV, or the SQL table on Node), together with the time the provider sent them. The rules (`core/auth/jwks.ts`):
-  - A cached set is used for `JWKS_CACHE_TTL_SECONDS` (default one hour) from that time, in every instance. While the provider answers, a withdrawn key therefore stops working within one TTL.
-  - A token that names a key ID the set lacks refreshes the set, so a new key works before the TTL ends. An instance does this at most once a minute, and not at all when the shared cache holds a set less than a minute old. A key that comes into use right after a refresh can therefore be refused for up to a minute.
-  - A response without a public key counts as a failure and is never stored.
-  - When the provider cannot be read, the last good keys stay in use for up to 24 hours after they were fetched, and the provider is asked again once a minute. A key withdrawn during an outage works until the provider answers or the 24 hours end.
+  - A cached set is used for `JWKS_CACHE_TTL_SECONDS` (default one hour) from that time, in every instance (the Node runtime always uses the default). While the provider answers, a withdrawn key therefore stops working within one TTL.
+  - A token that names a key ID the set lacks refreshes the set, so a new key works before the TTL ends. An instance does this at most once a minute, and not at all when the shared cache holds a set less than a minute old. A key that comes into use right after a refresh can therefore be refused for about two minutes. On Workers a refresh runs under `waitUntil`, so it finishes when the request that started it is cancelled.
+  - A response without a public key is never stored and counts as a failure. An empty key set is an answer: the provider stands behind no key, so sign-in ends when the TTL does.
+  - When the provider cannot be read, the last good keys stay in use for up to 24 hours after they were fetched (or for the TTL, when that is longer), and the provider is asked again once a minute. A key withdrawn during an outage works until the provider answers or the 24 hours end. The conventional key location is not tried in place of a discovery document that cannot be read while keys are held.
 - **An expiry is required**: a token without `exp` is refused, because nothing else would end its use.
 - **No session cookies**: The Worker is stateless. Authentication state is carried entirely in the JWT.
 

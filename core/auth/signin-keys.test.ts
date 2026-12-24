@@ -7,6 +7,8 @@ import { authMiddleware, resetJWKSCache } from "./middleware";
 
 const ISSUER = "https://issuer.example.com/";
 const KEYS_URL = `${ISSUER}keys`;
+const FALLBACK_URL = `${ISSUER}.well-known/jwks.json`;
+const SHARED_KEY = `jwks:v2:${ISSUER}`;
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const START = Date.UTC(2026, 0, 1);
@@ -17,7 +19,10 @@ let keyA: TestKey;
 let keyB: TestKey;
 let published: () => Response;
 let keyFetches: number;
-let cache: MemoryKeyValue;
+let ttl: number | undefined;
+let waitUntil: ((work: Promise<unknown>) => void) | undefined;
+let discovery: () => Response;
+let cache: MemoryKeyValue | undefined;
 
 async function makeKey(kid: string): Promise<TestKey> {
   const pair = await generateKeyPair("RS256");
@@ -40,7 +45,7 @@ function token(key: TestKey, claims: { exp?: boolean } = {}): Promise<string> {
 
 async function signIn(key: TestKey, claims?: { exp?: boolean }): Promise<number> {
   const app = new Hono<AppEnv>();
-  app.use("*", authMiddleware({ issuer: ISSUER, jwksCache: cache }));
+  app.use("*", authMiddleware({ issuer: ISSUER, jwksCache: cache, jwksCacheTtlSeconds: ttl, waitUntil }));
   app.get("/", (c) => c.body(null, 204));
   return (await app.request("/", { headers: { Authorization: `Bearer ${await token(key, claims)}` } })).status;
 }
@@ -59,13 +64,16 @@ beforeEach(() => {
   resetJWKSCache();
   cache = new MemoryKeyValue();
   keyFetches = 0;
+  ttl = waitUntil = undefined;
   publish(keyA);
+  discovery = () => Response.json({ issuer: ISSUER, jwks_uri: KEYS_URL });
   vi.stubGlobal("fetch", vi.fn(async (input: string | URL) => {
     if (String(input) === KEYS_URL) {
       keyFetches++;
       return published();
     }
-    return Response.json({ issuer: ISSUER, jwks_uri: KEYS_URL });
+    if (String(input) === FALLBACK_URL) return Response.json({ keys: [keyB.jwk] });
+    return discovery();
   }));
 });
 
@@ -138,7 +146,6 @@ test("sign-in keeps working through a provider outage, for a day at most, and as
 
 test.each([
   ["an empty object", {}],
-  ["no keys", { keys: [] }],
   ["keys without key material", { keys: [{ kty: "RSA", kid: "a" }] }],
   ["a symmetric key", { keys: [{ kty: "oct", k: "c2VjcmV0", kid: "a" }] }],
 ])("a key response with %s is not kept", async (_name, body) => {
@@ -155,21 +162,115 @@ test.each([
   expect(await signIn(keyA)).toBe(204);
 });
 
-test("a shared cache entry without a fetch time, or that does not parse, is fetched again", async () => {
-  for (const entry of [JSON.stringify({ keys: [keyB.jwk] }), "not json", "null", JSON.stringify({ fetchedAt: START })]) {
+test("a shared cache entry without a usable fetch time, or that does not parse, is fetched again", async () => {
+  for (const entry of [JSON.stringify({ keys: [keyB.jwk] }), "not json", "null", JSON.stringify({ fetchedAt: START }), JSON.stringify({ keys: [keyB.jwk], fetchedAt: START + HOUR })]) {
     restart();
-    await cache.put(`jwks:${ISSUER}`, entry);
+    await cache!.put(SHARED_KEY, entry);
     expect(await signIn(keyA)).toBe(204);
   }
 });
 
 test("a shared cache that fails does not stop sign-in", async () => {
-  vi.spyOn(cache, "get").mockRejectedValue(new Error("cache down"));
-  vi.spyOn(cache, "put").mockRejectedValue(new Error("cache down"));
+  vi.spyOn(cache!, "get").mockRejectedValue(new Error("cache down"));
+  vi.spyOn(cache!, "put").mockRejectedValue(new Error("cache down"));
   expect(await signIn(keyA)).toBe(204);
 });
 
 test("a token without an expiry is refused", async () => {
   expect(await signIn(keyA, { exp: false })).toBe(401);
   expect(await signIn(keyA)).toBe(204);
+});
+
+test("a provider that withdraws every key ends sign-in when the cached keys expire", async () => {
+  expect(await signIn(keyA)).toBe(204);
+  publish();
+  vi.setSystemTime(START + 59 * MINUTE);
+  expect(await signIn(keyA)).toBe(204);
+  vi.setSystemTime(START + 61 * MINUTE);
+  expect(await signIn(keyA)).toBe(401);
+  publish(keyB);
+  expect(await signIn(keyB)).toBe(204);
+});
+
+test("a refresh that never finishes does not keep expired keys in use for others", async () => {
+  expect(await signIn(keyA)).toBe(204);
+  publish(keyB);
+  vi.setSystemTime(START + 61 * MINUTE);
+  const answer = published;
+  published = () => new Promise<Response>(() => {}) as never;
+  void signIn(keyA);
+  await vi.waitFor(() => expect(keyFetches).toBe(2));
+
+  published = answer;
+  expect(await signIn(keyA)).toBe(401);
+  expect(await signIn(keyB)).toBe(204);
+});
+
+test("a refresh is handed to waitUntil, so that it outlives its request", async () => {
+  let kept: Promise<unknown>[] = [];
+  waitUntil = (work) => void kept.push(work);
+  const handedOver = async (key: TestKey, status: number) => {
+    kept = [];
+    expect(await signIn(key)).toBe(status);
+    expect(kept).not.toHaveLength(0);
+    await expect(Promise.all(kept)).resolves.toBeDefined();
+  };
+  await handedOver(keyA, 204);
+  outage();
+  vi.setSystemTime(START + 5 * MINUTE);
+  await handedOver(keyB, 401);
+  vi.setSystemTime(START + 2 * HOUR);
+  await handedOver(keyA, 204);
+});
+
+test("without a shared cache an instance still limits its fetches for unknown key IDs", async () => {
+  cache = undefined;
+  expect(await signIn(keyA)).toBe(204);
+  vi.setSystemTime(START + 5 * MINUTE);
+  for (let i = 0; i < 5; i++) await signIn({ ...keyB, kid: `unknown-${i}` });
+  expect(keyFetches).toBe(2);
+});
+
+test("a clock that steps back does not extend a key", async () => {
+  expect(await signIn(keyA)).toBe(204);
+  publish(keyB);
+  vi.setSystemTime(START - 6 * HOUR);
+  expect(await signIn(keyA)).toBe(401);
+});
+
+test("unusable members of a key set do not spoil the usable ones", async () => {
+  published = () => Response.json({ keys: [null, "x", { kty: "oct", k: "c2VjcmV0", kid: "a" }, keyA.jwk] });
+  expect(await signIn(keyA)).toBe(204);
+});
+
+test("a discovery outage does not swap held keys for the conventional location's", async () => {
+  expect(await signIn(keyA)).toBe(204);
+  discovery = () => new Response("unavailable", { status: 503 });
+  vi.setSystemTime(START + 2 * HOUR);
+  expect(await signIn(keyB)).toBe(401);
+  expect(await signIn(keyA)).toBe(204);
+});
+
+test("a provider without discovery is refreshed from the conventional location", async () => {
+  discovery = () => new Response("not found", { status: 404 });
+  expect(await signIn(keyB)).toBe(204);
+  vi.setSystemTime(START + 2 * HOUR);
+  expect(await signIn(keyB)).toBe(204);
+  expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url) === FALLBACK_URL)).toHaveLength(2);
+});
+
+test("a TTL that is not a positive number is the default", async () => {
+  for (const ttlSeconds of [NaN, 0, -5]) {
+    restart();
+    cache = undefined;
+    vi.setSystemTime(START);
+    publish(keyA);
+    ttl = ttlSeconds;
+    expect(await signIn(keyA)).toBe(204);
+    publish(keyB);
+    vi.setSystemTime(START + 59 * MINUTE);
+    expect(await signIn(keyA)).toBe(204);
+    vi.setSystemTime(START + 61 * MINUTE);
+    expect(await signIn(keyA)).toBe(401);
+  }
 });
