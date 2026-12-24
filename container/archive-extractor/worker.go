@@ -176,7 +176,7 @@ func (w *ExtractionWorker) phaseA(ctx context.Context, cp *JobCheckpoint) error 
 		enc := json.NewEncoder(pw)
 		err := extractor.ListEntries(ctx, func(entry ArchiveEntry) error {
 			detector.Observe(entry.Path)
-			if !entry.IsDirectory {
+			if !entry.IsDirectory && !entry.Superseded {
 				fileCount++
 			}
 			return enc.Encode(entry)
@@ -237,7 +237,7 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 	retries := &retryBudget{limit: w.retryLimit, stopAtLimit: cp.RetryLimitStops < maxRetryLimitStops}
 
 	err = w.streamEntryList(ctx, func(entry ArchiveEntry) error {
-		if entry.IsDirectory {
+		if entry.IsDirectory || entry.Superseded {
 			progress.directory(entry.Index)
 			return nil
 		}
