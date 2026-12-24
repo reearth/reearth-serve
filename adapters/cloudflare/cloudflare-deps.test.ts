@@ -43,4 +43,13 @@ describe("buildDeps", () => {
     expect(() => buildDeps({ ...env, COMPAT_GCS_HOST: "storage.example.test", COMPAT_OBJECTS_HOST: "storage.example.test" }))
       .toThrow(/COMPAT_OBJECTS_HOST/);
   });
+
+  test("anonymous upload on a public BASE_URL is a config error unless ANONYMOUS_UPLOAD_IN_PRODUCTION is \"true\"", () => {
+    expect(buildDeps(env).anonymousUploadEnabled).toBe(false);
+    expect(() => buildDeps({ ...env, ANONYMOUS_UPLOAD_ENABLED: "true" })).toThrow(/ANONYMOUS_UPLOAD_IN_PRODUCTION/);
+    expect(buildDeps({ ...env, ANONYMOUS_UPLOAD_ENABLED: "true", ANONYMOUS_UPLOAD_IN_PRODUCTION: "true" })
+      .anonymousUploadEnabled).toBe(true);
+    expect(buildDeps({ ...env, BASE_URL: "http://localhost:8787", ANONYMOUS_UPLOAD_ENABLED: "true" })
+      .anonymousUploadEnabled).toBe(true);
+  });
 });

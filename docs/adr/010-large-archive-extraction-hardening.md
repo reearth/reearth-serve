@@ -143,3 +143,85 @@ threshold as `running`, so the cron only takes over after the queue stops
 touching the job (DLQ). Layering: queue handles capacity waits without
 spending job retries; the cron's `MAX_RETRIES` budget only meters actual
 container deaths.
+
+## Follow-up (2026-12-24): retry limit and checkpointed failures
+
+The per-entry retries above had no limit for the run as a whole. Progress was
+saved only after an entry was stored, so a run in which every entry failed
+saved none and started again from the first entry after a restart.
+
+- **One retry limit per run.** All workers share 10,000 retries. A zip entry
+  still gets up to 3 attempts. A tar entry gets one attempt per run, as before,
+  because its archive is read in a single pass. A delay also ends when the run is
+  stopped.
+- **A stored entry gives its retries back.** Only entries that never succeed use
+  up the limit, so it does not have to grow with the archive. Ordinary dropped
+  connections do not exhaust it.
+- **At the limit the run stops.** Workers take no new entries and in-flight ones
+  finish. An entry that was denied a retry is left for the next run. The run
+  saves its checkpoint and ends with an error that names the limit. The cleanup
+  cron resumes it with a new limit.
+- **At most three stops per job.** The checkpoint counts them, and a checkpoint
+  without the count has 0. The run after the third stop goes on without retries
+  once its limit is used up and records each failure at once. An archive with
+  many bad entries therefore still completes with an error summary. Even if no
+  file is stored, that is the fourth run, and the cron allows six.
+- **Why 10,000.** Retries wait 2 or 4 seconds, so 10,000 of them add at most about
+  14 minutes across 48 workers, and four runs at most about 56 minutes. This
+  covers only these delays. The storage client also makes up to 3 attempts per
+  request, waits up to 20 seconds between them, and gives up on a connection
+  that stalls for 2 minutes.
+- **Errors are not classified.** A truncated entry and a dropped connection
+  look the same to the extractor, so the limit counts retries of any kind.
+- **Failures are checkpointed.** Once the status interval (2 minutes) has
+  passed, a failed or skipped entry triggers the same checkpoint, status update
+  and asset check as a stored one, in the parallel and the sequential path. A
+  resumed run continues after it. Failures never trigger a checkpoint by count,
+  because each checkpoint holds the whole error list.
+- **Counts cover the resume index only.** The next run extracts stored entries
+  above that index again, so the saved and reported file count and size leave
+  them out. A status update carries counts only if the checkpoint that holds
+  them was saved. The cron reads a higher count as progress, and a resumed run
+  can no longer raise it without new files.
+- **No checkpoint without its manifest chunk.** If the chunk cannot be written,
+  only the status update goes out, and the next run starts from the last good
+  checkpoint.
+- **Tar archives.** A failed entry settles only after the archive has been read
+  past it. If the archive's own connection drops, the run ends and the next run
+  extracts that entry again.
+
+### Outages of the object store
+
+An entry that fails all its attempts during an outage is recorded as failed. At
+the limit the run stops, and the wait for the cron can outlast the outage. In a
+simulation with 30,000 entries, 48 workers and 50 ms per request, these files were
+lost:
+
+| Outage | Unlimited retries | Stop at the limit |
+|---|---|---|
+| Uploads fail for 12 minutes | 5,472 | 4,992 |
+| Uploads fail for 40 minutes | 18,247 | 10,033 |
+| Whole store fails for 12 minutes | 5,616 | 0 |
+| Whole store fails for 40 minutes | 18,720 | 0 |
+
+If the whole store is down, the stop cannot be saved either. The run still ends
+with an error, and the next one repeats the entries since the last good
+checkpoint.
+
+These limits remain:
+
+- The three stops count for the whole job and are not reset by progress, so that
+  the number of runs stays bounded. The run after them records failures without
+  delay and can lose more files than unlimited retries would. One outage of
+  uploads for 75 minutes cost 56,167 files against 34,272, of 60,000. Four
+  outages of 12 minutes each cost 50,449 against 16,416, of 150,000. About 20,000
+  entries that can never be extracted use up the stops as well, and entries after
+  them then get no retries.
+- If the whole store fails for more than about an hour, the cron can use up its
+  retries. The job then ends as failed. A manual retry continues from the last
+  checkpoint, unless the asset has an expiry that passed in the meantime: a
+  failed job does not extend it.
+- A job shows `failed` between a stop and the next run, up to about 10 minutes, and
+  then `running` again.
+- A slow entry near the start holds back the reported count, because the count
+  covers only the entries before the first unfinished one.

@@ -3,24 +3,16 @@ import type { CompatPublish } from "../../core/compat/repository";
 import type { SqlClient, SqlResult, SqlStatement } from "../../core/sql/port";
 import {
   ASSET_UPSERT_SQL, assetUpsertArgs,
+  ASSET_EXTRACTION_UPDATE_SQL, assetExtractionUpdateArgs,
   JOB_UPSERT_SQL, jobUpsertArgs,
   VERSION_INSERT_SQL, versionInsertArgs, assignedVersion,
   VERSION_EXTRACTION_UPDATE_SQL, versionExtractionUpdateArgs,
   USAGE_INCREMENT_SQL, usageIncrementArgs,
+  USAGE_DECREMENT_FOR_ASSET_SQL,
   CLEANUP_PENDING_ADD_SQL,
 } from "./stores";
 import { parseSiteHost, SITE_HOSTS_RELEASE_BY_ASSET_SQL } from "./site-hosts";
 import { compatDeleteByAsset, compatHolds, compatPublish } from "./compat";
-
-// Runs before the version and asset rows are deleted in the same batch: it
-// reads their sizes, and the EXISTS guard skips it once the asset is gone.
-const USAGE_DECREMENT_FOR_ASSET_SQL =
-  `UPDATE storage_usage
-     SET total_size = MAX(0, total_size - ?2
-           - (SELECT COALESCE(SUM(size), 0) FROM asset_versions WHERE asset_id = ?3)),
-         asset_count = MAX(0, asset_count - 1),
-         updated_at = ?4
-     WHERE scope = ?1 AND EXISTS (SELECT 1 FROM assets WHERE id = ?3)`;
 
 /**
  * `AtomicWrites` over the SQL port: every composite write is one `batch()`,
@@ -37,7 +29,7 @@ export class SqlAtomicWrites implements AtomicWrites {
     // The job row first: the asset's `jobId` points at it.
     if (job) statements.push({ sql: JOB_UPSERT_SQL, args: jobUpsertArgs(job) });
     statements.push({ sql: ASSET_UPSERT_SQL, args: assetUpsertArgs(asset) });
-    statements.push(...usageStatements(usageScopes, asset.size));
+    statements.push(...usageStatements(usageScopes, asset.size, 1));
     const { generation } = await this.batchPublishing(statements, publish);
     return { generation };
   }
@@ -47,7 +39,7 @@ export class SqlAtomicWrites implements AtomicWrites {
     if (job) statements.push({ sql: JOB_UPSERT_SQL, args: jobUpsertArgs(job) });
     const versionIndex = statements.length;
     statements.push({ sql: VERSION_INSERT_SQL, args: versionInsertArgs(version) });
-    statements.push(...usageStatements(usageScopes, version.size));
+    statements.push(...usageStatements(usageScopes, version.size, 0));
     const { results, generation } = await this.batchPublishing(statements, publish);
     return { ...version, version: assignedVersion(results[versionIndex].rows), generation };
   }
@@ -73,15 +65,15 @@ export class SqlAtomicWrites implements AtomicWrites {
       ...compatDeleteByAsset(asset.id),
       { sql: "DELETE FROM asset_versions WHERE asset_id = ?1", args: [asset.id] },
       { sql: "DELETE FROM assets WHERE id = ?1", args: [asset.id] },
-      { sql: CLEANUP_PENDING_ADD_SQL, args: [cleanupPrefix, now] },
     );
+    if (cleanupPrefix) statements.push({ sql: CLEANUP_PENDING_ADD_SQL, args: [cleanupPrefix, now] });
     const results = await this.db.batch(statements);
     return { releasedSiteHosts: results[releaseIndex].rows.map(parseSiteHost) };
   }
 
   async saveJob({ job, asset, version }: Parameters<AtomicWrites["saveJob"]>[0]): Promise<void> {
     const statements: SqlStatement[] = [{ sql: JOB_UPSERT_SQL, args: jobUpsertArgs(job) }];
-    if (asset) statements.push({ sql: ASSET_UPSERT_SQL, args: assetUpsertArgs(asset) });
+    if (asset) statements.push({ sql: ASSET_EXTRACTION_UPDATE_SQL, args: assetExtractionUpdateArgs(asset) });
     if (version) statements.push({ sql: VERSION_EXTRACTION_UPDATE_SQL, args: versionExtractionUpdateArgs(version) });
     await this.db.batch(statements);
   }
@@ -102,10 +94,10 @@ function guarded({ sql, args = [] }: SqlStatement, publish: CompatPublish): SqlS
   };
 }
 
-function usageStatements(scopes: string[] | undefined, sizeBytes: number): SqlStatement[] {
+function usageStatements(scopes: string[] | undefined, sizeBytes: number, assetCount: number): SqlStatement[] {
   const now = Date.now();
   return (scopes ?? []).map((scope) => ({
     sql: USAGE_INCREMENT_SQL,
-    args: usageIncrementArgs(scope, sizeBytes, now),
+    args: usageIncrementArgs(scope, sizeBytes, assetCount, now),
   }));
 }

@@ -6,6 +6,19 @@ export interface ResolvedAsset {
   version: AssetVersion | null;
 }
 
+/** Versions uploaded since then are extracted under their own prefix (ADR-005, amendment 2026-11-05). */
+const OWN_PREFIX_SINCE = Date.UTC(2026, 10, 8);
+
+/**
+ * True for an archive version whose files may still lie under the asset's
+ * prefix, mixed with the first upload's. Extracting it again ends that. For
+ * any other version a missing file is a missing file, whatever its status.
+ */
+export function mayShareAssetPrefix(version: Pick<AssetVersion, "type" | "status" | "createdAt">): boolean {
+  return version.type === "archive" && version.createdAt < OWN_PREFIX_SINCE
+    && version.status !== undefined && version.status !== "ready";
+}
+
 /**
  * Resolve an ID (asset or version) to an asset + its active/latest version.
  * Returns null if not found.
