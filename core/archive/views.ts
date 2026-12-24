@@ -1,4 +1,5 @@
 import type { FileStorage } from "../asset/repository";
+import type { IndexFault } from "./cache";
 import { createSingleFlight } from "./single-flight";
 import { INDEX_HEAD_BYTES, MAX_PAGE_BYTES, readFence, readHeader, readPage, type IndexFence, type IndexRejection } from "./index-format";
 import type { Locator } from "./locator";
@@ -129,7 +130,14 @@ export function memoryView(table: EntryTable, entryCount: number, rootPrefix: st
 
 const PAGE_SILENCE_MS = 2_000;
 
-export class IndexUnusable extends Error {}
+export class IndexUnusable extends Error {
+  constructor(
+    message: string,
+    readonly fault: IndexFault,
+  ) {
+    super(message);
+  }
+}
 
 export type IndexedOpen = { ok: true; view: TableView; bytes: number } | { ok: false; reason: IndexRejection | "missing" | "unreadable" };
 
@@ -181,14 +189,14 @@ function indexedView(storage: FileStorage, key: string, fence: IndexFence): Tabl
     if (loaded.delete(p)) held -= pages[p].length;
   };
   const load = async (p: number): Promise<EntryTable> => {
-    let table: EntryTable | null;
+    let read: Awaited<ReturnType<typeof readObject>>;
     try {
-      const read = await readObject(storage, key, pages[p].offset, pages[p].length);
-      table = read && readPage(read.bytes, pages[p], header.directory.offset);
+      read = await readObject(storage, key, pages[p].offset, pages[p].length);
     } catch (e) {
-      throw new IndexUnusable(`index ${key} page ${p} is unreadable: ${e instanceof Error ? e.message : String(e)}`);
+      throw new IndexUnusable(`index ${key} page ${p} is unreadable: ${e instanceof Error ? e.message : String(e)}`, "unread");
     }
-    if (!table) throw new IndexUnusable(`index ${key} page ${p} is missing or fails its CRC-32 or its structure checks`);
+    const table = read && readPage(read.bytes, pages[p], header.directory.offset);
+    if (!table) throw new IndexUnusable(`index ${key} page ${p} is missing or fails its CRC-32 or its structure checks`, "damaged");
     return table;
   };
   const known = (p: number): EntryTable | null => {
