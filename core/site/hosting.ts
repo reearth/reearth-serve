@@ -249,7 +249,7 @@ export async function hostingOnExtractionComplete(
  */
 export function hostingFor(
   asset: { hosting?: SiteHosting },
-  version: Pick<AssetVersion, "hosting" | "type" | "status" | "createdAt"> | null,
+  version: Pick<AssetVersion, "version" | "hosting" | "type" | "status" | "createdAt"> | null,
 ): SiteHosting | null {
   if (version && !mayShareAssetPrefix(version)) return version.hosting ?? null;
   return version?.hosting ?? asset.hosting ?? null;

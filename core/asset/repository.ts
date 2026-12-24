@@ -114,6 +114,10 @@ export interface MetadataStore {
   list(options: ListOptions): Promise<ListResult<AssetMetadata>>;
 }
 
+/**
+ * An asset's versions. Its original upload is version 0 once it has an ID
+ * (ADR-005); until then, or after it was deleted, no method returns it.
+ */
 export interface VersionStore {
   /**
    * Insert a new version. The `version` field on the input is ignored —
@@ -149,6 +153,20 @@ export interface VersionStore {
 }
 
 export type Published = { generation: number | null };
+
+/** A version that cannot be deleted because nothing would be left for the asset to serve. Nothing was written. */
+export class LastVersionError extends Error {
+  constructor(versionId: string) {
+    super(`version ${versionId} is the asset's last one`);
+  }
+}
+
+/** Version 0 cannot be deleted while its archive is being extracted. Nothing was written. */
+export class OriginalInUseError extends Error {
+  constructor(versionId: string) {
+    super(`version ${versionId} is being extracted`);
+  }
+}
 
 /** A `CompatPublish` whose session revision or key hold no longer holds: nothing was written. */
 export class HoldLost extends Error {
@@ -203,8 +221,9 @@ export interface AtomicWrites {
   createAsset(input: { asset: AssetMetadata; job?: Job; verificationJob?: Job; usageScopes?: string[]; original?: OriginalSource; publish?: CompatPublish }): Promise<Published>;
   /**
    * A new version, its optional extraction job, its optional hash
-   * verification job, storage-usage increments, and its claim on its bytes. Fails without writing anything when the asset is
-   * gone, or when `original` no longer holds.
+   * verification job, storage-usage increments, and its claim on its bytes.
+   * Fails without writing anything when the asset is gone, or when `original`
+   * no longer holds.
    * Returns the version with the number the store assigned (see `VersionStore.save`).
    * With `publish`, also that publish, and the generation it issued.
    * Throws `AssetGone` when the version's asset does not exist.
@@ -214,11 +233,19 @@ export interface AtomicWrites {
    * Removes one version row, releases its blob reference (a blob at zero
    * starts its grace period; the object is never deleted here), retires its
    * classic key so that its reservation cannot be made again, and decrements
-   * each usage scope by the version's size. `cleanupPrefix` is recorded in
-   * `cleanup_pending`, as for `deleteAsset`. Returns false when the row was
-   * already gone, in which case nothing changed.
+   * each usage scope by the version's size. `cleanupPrefixes` are recorded in
+   * `cleanup_pending` in the same write. Returns false when the row was
+   * already gone, in which case nothing changed. The version's number is not
+   * given out again.
+   *
+   * Version 0 is part of the asset's row, which stays and records that its
+   * original is gone.
+   *
+   * Throws `LastVersionError` or `OriginalInUseError`, writing nothing.
+   * `rejected` is for a version whose bytes are not the declared ones: it goes
+   * even when it is the last, because it must not be served.
    */
-  deleteVersion(input: { version: AssetVersion; usageScopes?: string[]; cleanupPrefix?: string }): Promise<boolean>;
+  deleteVersion(input: { version: AssetVersion; usageScopes?: string[]; cleanupPrefixes?: string[]; rejected?: boolean }): Promise<boolean>;
   /**
    * A job row plus the row that mirrors its status: the version for a
    * version's job, the asset otherwise. A version's job may still pass the

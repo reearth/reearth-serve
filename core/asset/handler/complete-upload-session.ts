@@ -5,6 +5,7 @@ import type { AppEnv } from "../../types";
 import type { Context } from "hono";
 import type { UploadPart } from "../model";
 import { toUploadResponse, toVersionResponse } from "../response";
+import { isOriginal } from "../usecase/shared";
 import { versionUploadResult } from "../usecase/version-row";
 import {
   abandonVersionUpload, completeUploadSession, completeVersionUpload, getAssetMetadata, isVersionUploadSession, type VersionUploadSession,
@@ -64,7 +65,7 @@ async function completeVersion(c: Context<AppEnv>, session: VersionUploadSession
 async function completedVersion(c: Context<AppEnv>, uploadId: string): Promise<Response> {
   if (denyAnonymousUpload(c)) return c.json(NOTHING_TO_COMPLETE, 404);
   const version = await c.get("versions").find(uploadId);
-  const asset = version && await getAssetMetadata(c.get("metadata"), version.assetId);
+  const asset = version && !isOriginal(version) && await getAssetMetadata(c.get("metadata"), version.assetId);
   if (!asset || !(await authorizeAsset(accessCtx(c), asset, "create_asset")).ok) return c.json(NOTHING_TO_COMPLETE, 404);
   const result = versionUploadResult(version, c.get("baseUrl"), c.get("siteHostSuffix"));
   return c.json({ ...result, version: toVersionResponse(result.version) }, 201);
