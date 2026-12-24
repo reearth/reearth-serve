@@ -446,6 +446,48 @@ describe("SqlBlobRefStore", () => {
     expect(await f.refs.find(REF.key)).not.toBeNull();
   });
 
+  test("a classic key that an asset or a version uses is never taken, and its record is dropped", async () => {
+    const f = fixture();
+    await f.assets.save(asset("a1"), 0);
+    await f.versions.save(version("v1", "a1"));
+    for (const [key, rowId] of [["assets/a1/data.bin", "x"], ["assets/a1/v/v1/data.bin", "y"]]) {
+      await f.refs.reserve({ key, rowId }, 1);
+      expect(await f.refs.markDeleting(key, 0, 1)).toBe(false);
+      expect(await f.refs.find(key)).toMatchObject({ state: "uploading" });
+      expect(await f.refs.markDeleting(key, 1, 1)).toBe(false);
+      expect(await f.refs.find(key)).toBeNull();
+
+      await f.refs.giveUp([key], "x", 1);
+      expect(await f.refs.find(key)).toMatchObject({ state: "retired" });
+      expect(await f.refs.markDeleting(key, 1, 1)).toBe(false);
+      expect(await f.refs.find(key)).toBeNull();
+    }
+  });
+
+  test("a classic key that no row resolves to is taken: other names, other ids, and rows that use a blob", async () => {
+    const f = fixture();
+    await store(f, "a1");
+    await f.assets.save(asset("a2"), 0);
+    await f.versions.save(version("v2", "a2"));
+    await f.sql.execute("UPDATE asset_versions SET blob_key = ?1 WHERE id = 'v2'", [REF.key]);
+    for (const key of [
+      "assets/a1/data.bin", "assets/a2/v/v2/data.bin", "assets/a2/other.bin", "assets/a3/data.bin",
+      "assets/a2/v/v9/data.bin", "assets/a1/v/v2/data.bin", "assets/a2/_archive/container.v1",
+    ]) {
+      await f.refs.reserve({ key, rowId: "x" }, 1);
+      expect(await f.refs.markDeleting(key, 1, 1), key).toBe(true);
+    }
+  });
+
+  test("a key given up while a sweep deletes its object is swept once more: a late write may have landed", async () => {
+    const f = fixture();
+    await f.refs.reserve({ key: "assets/a1/data.bin", rowId: "a1" }, 1);
+    expect(await f.refs.markDeleting("assets/a1/data.bin", 1, 1)).toBe(true);
+    await f.refs.giveUp(["assets/a1/data.bin"], "a1", 5);
+    await f.refs.removeDeleted("assets/a1/data.bin");
+    expect(await f.refs.listSweepable(5, 10)).toEqual(["assets/a1/data.bin"]);
+  });
+
   test("listSweepable: what markDeleting would accept, plus what a sweep left unfinished", async () => {
     const f = fixture();
     await f.refs.reserve(ref("old"), 1000);

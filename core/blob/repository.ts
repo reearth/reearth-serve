@@ -63,7 +63,8 @@ export interface BlobRefStore {
   /**
    * Take an object nothing references out of use: a row at zero references
    * since `zeroBefore` or earlier becomes `deleting`. False when it does not
-   * qualify.
+   * qualify. A classic key that a row uses after all does not, and its record
+   * is dropped: a release from before the ledger wrote that row.
    */
   markDeleting(key: string, zeroBefore: number, now: number): Promise<boolean>;
   /** Drop a `deleting` row once its object is gone. */

@@ -72,8 +72,9 @@ function useUp(key: string, now: number, guard: SqlGuard): SqlStatement[] {
 
 /**
  * Record an object no row uses for deletion after its grace period. A
- * reservation for the key ends here. A row that is `retired` or `deleting`
- * already stays as it is.
+ * reservation for the key ends here. A sweep that is deleting the object may be
+ * done with it before a late write lands, so its row starts over; one that is
+ * `retired` already stays as it is.
  */
 function retire({ key, since }: Retirement, now: number, guard: SqlGuard): SqlStatement {
   const g = guard(4);
@@ -82,7 +83,7 @@ function retire({ key, since }: Retirement, now: number, guard: SqlGuard): SqlSt
             SELECT ?1, 0, 'retired', ?2, ?3, ?3 WHERE ${g.sql}
           ON CONFLICT(key) DO UPDATE SET
             state = 'retired', zero_since = MAX(zero_since, excluded.zero_since), updated_at = excluded.updated_at
-          WHERE state = 'uploading'`,
+          WHERE state IN ('uploading', 'deleting')`,
     args: [key, since, now, ...g.args],
   };
 }
@@ -185,6 +186,22 @@ export function blobReleaseForVersionStatements(versionId: string, now: number):
   ];
 }
 
+/**
+ * An asset or version row uses `key` as its classic original: the rule of
+ * `originalKey` (core/blob/model.ts) for a row with no `blob_key`. A release
+ * that does not know the ledger writes such rows without telling it.
+ */
+const usedAsClassic = (key: string): SqlGuard => (first) => {
+  const [, assetId = "", , versionId = ""] = key.split("/");
+  return {
+    sql: `(EXISTS (SELECT 1 FROM assets WHERE id = ?${first} AND COALESCE(blob_key, '') = ''
+                     AND ?1 = 'assets/' || id || '/' || filename)
+        OR EXISTS (SELECT 1 FROM asset_versions WHERE id = ?${first + 1} AND COALESCE(blob_key, '') = ''
+                     AND ?1 = 'assets/' || asset_id || '/v/' || id || '/' || filename))`,
+    args: [assetId, versionId],
+  };
+};
+
 // ---------------------------------------------------------------------------
 // SqlBlobRefStore
 // ---------------------------------------------------------------------------
@@ -225,19 +242,28 @@ export class SqlBlobRefStore implements BlobRefStore {
   }
 
   /**
-   * The count alone decides by design (it moves with the rows). The two
-   * lookups are there because this step cannot be undone: a count that is
-   * wrong must cost storage, never a row its bytes.
+   * The count alone decides by design (it moves with the rows). The lookups
+   * are there because this step cannot be undone: a count that is wrong, or a
+   * row the ledger was not told of, must cost storage, never a row its bytes.
    */
   async markDeleting(key: string, zeroBefore: number, now: number): Promise<boolean> {
-    const result = await this.db.execute(
-      `UPDATE blob_refs SET state = 'deleting', updated_at = ?3
-         WHERE key = ?1 AND ref_count = 0 AND state <> 'deleting' AND zero_since <= ?2
-           AND NOT EXISTS (SELECT 1 FROM assets WHERE blob_key = ?1)
-           AND NOT EXISTS (SELECT 1 FROM asset_versions WHERE blob_key = ?1)`,
-      [key, zeroBefore, now],
-    );
-    return result.rowsAffected > 0;
+    const used = usedAsClassic(key);
+    const [taken] = await this.db.batch([
+      {
+        sql: `UPDATE blob_refs SET state = 'deleting', updated_at = ?3
+                WHERE key = ?1 AND ref_count = 0 AND state <> 'deleting' AND zero_since <= ?2
+                  AND NOT EXISTS (SELECT 1 FROM assets WHERE blob_key = ?1)
+                  AND NOT EXISTS (SELECT 1 FROM asset_versions WHERE blob_key = ?1)
+                  AND NOT ${used(4).sql}`,
+        args: [key, zeroBefore, now, ...used(4).args],
+      },
+      {
+        sql: `DELETE FROM blob_refs
+                WHERE key = ?1 AND state IN ('uploading', 'retired') AND zero_since <= ?2 AND ${used(3).sql}`,
+        args: [key, zeroBefore, ...used(3).args],
+      },
+    ]);
+    return taken.rowsAffected > 0;
   }
 
   async removeDeleted(key: string): Promise<void> {

@@ -25,7 +25,7 @@
 --   state       'uploading'  reserved by one upload, not used by a row
 --               'ready'      a blob whose bytes are stored and hash confirmed
 --               'retired'    no row uses the object or can come to use it
---               'deleting'   a sweep is removing the object; final
+--               'deleting'   a sweep is removing the object; no row can use it any more
 --   zero_since  since when nothing references the row; NULL while something
 --               does. The cleanup cron deletes the object a grace period later.
 --               In the future while an upload URL for the key is still valid
