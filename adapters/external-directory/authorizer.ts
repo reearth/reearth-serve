@@ -1,10 +1,10 @@
 import { isWorkspaceRequest, type Authorizer, type AuthzRequest } from "../../core/auth/authorizer";
 import type { ResourceCheck } from "./client";
-import type { AccountsSession } from "./session";
+import type { DirectorySession } from "./session";
 
-/** Accounts resolves the caller's roles from the token, so `principal.role` is not sent. */
-export class AccountsAuthorizer implements Authorizer {
-  constructor(private readonly session: AccountsSession) {}
+/** The directory resolves the caller's roles from the token, so `principal.role` is not sent. */
+export class DirectoryAuthorizer implements Authorizer {
+  constructor(private readonly session: DirectorySession) {}
 
   async check(req: AuthzRequest): Promise<boolean> {
     if (req.principal.id !== this.session.userId) return false;
@@ -20,7 +20,7 @@ export class AccountsAuthorizer implements Authorizer {
 if (import.meta.vitest) {
   const { test, expect, vi, describe } = import.meta.vitest;
   const { BearerCredential } = await import("../../core/auth/types");
-  const { AccountsSession } = await import("./session");
+  const { DirectorySession } = await import("./session");
   type WorkspaceAlias = import("./client").WorkspaceAlias;
 
   function decider(principalId = "me") {
@@ -28,13 +28,13 @@ if (import.meta.vitest) {
       workspacesOf: vi.fn(async () => [{ id: "ws1", name: "Team", alias: "team-now" as WorkspaceAlias, deactivated: false, members: [{ userId: "me", role: "writer" }] }]),
       checkPermission: vi.fn(async () => true),
     };
-    const pdp = new AccountsAuthorizer(new AccountsSession(client, new BearerCredential("t"), "me", async () => {}));
+    const pdp = new DirectoryAuthorizer(new DirectorySession(client, new BearerCredential("t"), "me", async () => {}));
     const principal = { id: principalId, role: "editor" as const };
     return { client, pdp, principal };
   }
 
-  describe("AccountsAuthorizer", () => {
-    test("asks accounts with the alias from this request's snapshot and the project id", async () => {
+  describe("DirectoryAuthorizer", () => {
+    test("asks the directory with the alias from this request's snapshot and the project id", async () => {
       const { client, pdp, principal } = decider();
       expect(await pdp.check({ principal, workspaceId: "ws1", resource: { kind: "project", projectId: "p1" }, action: "create_asset" })).toBe(true);
       expect(client.checkPermission).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
@@ -48,7 +48,7 @@ if (import.meta.vitest) {
       expect(client.checkPermission).toHaveBeenCalledWith(expect.anything(), { kind: "workspace", action: "read", workspaceAlias: "team-now" });
     });
 
-    test("denies a principal other than the session's user without asking accounts", async () => {
+    test("denies a principal other than the session's user without asking the directory", async () => {
       const { client, pdp, principal } = decider("someone-else");
       expect(await pdp.check({ principal, workspaceId: "ws1", resource: { kind: "workspace" }, action: "read" })).toBe(false);
       expect(client.workspacesOf).not.toHaveBeenCalled();

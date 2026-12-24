@@ -9,10 +9,7 @@ export default defineConfig({
     // (adapters/memory/sqlite-node.ts). Node 22 — the version CI runs — only
     // exposes that module behind a flag; Node 24+ accepts the flag as a no-op,
     // so one setting covers both.
-    poolOptions: {
-      forks: { execArgv: ["--experimental-sqlite"] },
-      threads: { execArgv: ["--experimental-sqlite"] },
-    },
+    execArgv: ["--experimental-sqlite"],
     projects: [
       {
         test: {
@@ -33,8 +30,17 @@ export default defineConfig({
         test: {
           name: "e2e",
           include: ["e2e/**/*.test.ts"],
+          exclude: ["e2e/directory*.test.ts"],
           testTimeout: 15000,
           hookTimeout: 10000,
+        },
+      },
+      {
+        test: {
+          // Needs a directory and its fixture file, so it fails without one instead of skipping.
+          name: "directory",
+          include: ["e2e/directory*.test.ts"],
+          testTimeout: 15000,
         },
       },
     ],

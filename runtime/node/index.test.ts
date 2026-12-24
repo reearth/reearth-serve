@@ -1,5 +1,6 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import type { HttpBindings } from "@hono/node-server";
+import { BearerCredential } from "../../core/auth/types";
 import { hashPassword } from "../../core/access/password";
 import { RATE_LIMIT_PER_IP } from "../../core/access/ratelimit";
 import { SignJWT, importPKCS8 } from "jose";
@@ -76,12 +77,28 @@ describe("the Node runtime's compat host gate (ADR-019 §5)", () => {
     expect(res.headers.get("Content-Type")).toBe("application/xml; charset=UTF-8");
   });
 
-  test("in accounts mode a service credential is decided without the accounts directory", async () => {
+  test.each(["ACCOUNTS_URL", "EXTERNAL_DIRECTORY_URL"])("with only %s set, the external directory identifies a signed-in caller", async (setting) => {
+    const asked = vi.fn(async (_url: string) => Response.json({ id: "dir-user" }));
+    vi.stubGlobal("fetch", asked);
+    try {
+      const { tenancy } = buildNodeRuntime({
+        OIDC_ISSUER_URL: "https://issuer.example.test/", OIDC_AUDIENCE: "serve", [setting]: "https://directory.example.test",
+      }).deps;
+      const { user } = await tenancy.enter({ kind: "user", sub: `idp|${setting}`, credential: new BearerCredential("t") });
+      expect(user?.id).toBe("dir-user");
+      expect(asked.mock.calls.map(([url]) => url)).toEqual(["https://directory.example.test/api/users/me"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test("with an external directory a service credential is decided without calling it", async () => {
     const runtime = buildNodeRuntime({
       COMPAT_GCS_HOST: "storage.localhost:8788",
       SIGNING_SECRET: "node-test-signing-secret",
-      ACCOUNTS_URL: "http://127.0.0.1:1",
+      EXTERNAL_DIRECTORY_URL: "http://127.0.0.1:1",
       OIDC_ISSUER_URL: "https://issuer.example.test/",
+      OIDC_AUDIENCE: "serve",
     });
     await runtime.deps.projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
     await runtime.deps.compat.insertBucket({ name: "media" as BucketName, projectId: "p1", mount: null, createdAt: 0 });

@@ -68,7 +68,9 @@ OIDC_AUDIENCE = \"e2e-audience\"
 
 # Anonymous uploads and the internal-API secret are fail-closed wrangler
 # secrets in production (see core/app.ts). Supply them for the local dev
-# server via .dev.vars, which the cleanup trap removes.
+# server via .dev.vars, which the cleanup trap removes. BASE_URL is the
+# production host from wrangler.toml, so anonymous upload also needs
+# ANONYMOUS_UPLOAD_IN_PRODUCTION.
 if [ -f .dev.vars ]; then
   echo "Error: .dev.vars already exists; refusing to overwrite it." >&2
   exit 1
@@ -78,6 +80,7 @@ fi
 # exercise the feature rather than its fail-closed 503.
 {
   echo 'ANONYMOUS_UPLOAD_ENABLED = "true"'
+  echo 'ANONYMOUS_UPLOAD_IN_PRODUCTION = "true"'
   echo "INTERNAL_API_SECRET = \"${INTERNAL_API_SECRET}\""
   echo 'SIGNING_SECRET = "e2e-signing-secret"'
   echo 'DELIVERY_TOKEN_KEYS = '"'"'{"active":"e2e","keys":{"e2e":"ZTJlLWRlbGl2ZXJ5LXRva2VuLWtleS0zMi1ieXRlcyE="}}'"'"''
