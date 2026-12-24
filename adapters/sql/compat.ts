@@ -8,6 +8,7 @@ import {
   generationSeed, newClaimToken, type BindingKey, type ClaimResult, type ClaimToken, type CompatPublish, type CompatStore,
   type BucketUpdate, type DeleteBucketResult, type LeaseToken, type RecordRef, type VersionRecord,
 } from "../../core/compat/repository";
+import { ProjectGone } from "../../core/asset/repository";
 import type { Row, SqlClient, SqlStatement, SqlValue } from "../../core/sql/port";
 import { queryAll, queryFirst } from "./helpers";
 import { isServiceRole } from "../../core/auth/types";
@@ -39,11 +40,16 @@ export class SqlCompatStore implements CompatStore {
   }
 
   async insertBucket(bucket: CompatBucket): Promise<boolean> {
-    const result = await this.db.execute(
-      `INSERT OR IGNORE INTO compat_buckets (${BUCKET_COLUMNS}, last_generation) VALUES (?1, ?2, ?3, ?4, ?5, ?6)`,
-      [bucket.name, bucket.projectId, bucket.mount ? JSON.stringify(bucket.mount) : null, bucket.createdAt, bucket.defaultObjectAccess, generationSeed()],
-    );
-    return result.rowsAffected > 0;
+    const [inserted, project] = await this.db.batch([
+      {
+        sql: `INSERT OR IGNORE INTO compat_buckets (${BUCKET_COLUMNS}, last_generation)
+              SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE EXISTS (SELECT 1 FROM projects WHERE id = ?2)`,
+        args: [bucket.name, bucket.projectId, bucket.mount ? JSON.stringify(bucket.mount) : null, bucket.createdAt, bucket.defaultObjectAccess, generationSeed()],
+      },
+      { sql: "SELECT 1 FROM projects WHERE id = ?1", args: [bucket.projectId] },
+    ]);
+    if (project.rows.length === 0) throw new ProjectGone();
+    return inserted.rowsAffected > 0;
   }
 
   async updateBucket(projectId: string, name: BucketName, patch: { defaultObjectAccess: ObjectAccess }): Promise<BucketUpdate | null> {

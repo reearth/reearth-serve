@@ -6,6 +6,7 @@ import {
   generationSeed, newClaimToken, type BindingKey, type ClaimResult, type ClaimToken, type CompatPublish, type CompatStore,
   type BucketUpdate, type DeleteBucketResult, type LeaseToken, type RecordRef, type VersionRecord,
 } from "../../core/compat/repository";
+import { ProjectGone } from "../../core/asset/repository";
 import { isServiceRole } from "../../core/auth/types";
 
 export type VersionsOf = (assetId: string) => { id: string; version: number }[];
@@ -23,7 +24,10 @@ export class MemoryCompatStore implements CompatStore {
   readonly credentials = new Map<string, CompatCredential>();
   readonly uploads = new Map<string, UploadSession>();
 
-  constructor(private readonly versionsOf: VersionsOf = () => []) {}
+  constructor(
+    private readonly versionsOf: VersionsOf = () => [],
+    private readonly projectExists: (id: string) => Promise<boolean> = async () => true,
+  ) {}
 
   async findBucket(name: BucketName): Promise<CompatBucket | null> {
     return this.buckets.get(name) ?? null;
@@ -39,6 +43,7 @@ export class MemoryCompatStore implements CompatStore {
     return { previous: bucket.defaultObjectAccess, bucket: updated };
   }
   async insertBucket(bucket: CompatBucket): Promise<boolean> {
+    if (!(await this.projectExists(bucket.projectId))) throw new ProjectGone();
     if (this.buckets.has(bucket.name)) return false;
     this.buckets.set(bucket.name, { ...bucket });
     this.generations.set(bucket.name, generationSeed());

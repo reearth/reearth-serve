@@ -67,7 +67,10 @@ export type CompatPublish = {
 export interface CompatStore {
   findBucket(name: BucketName): Promise<CompatBucket | null>;
   listBuckets(projectId: string): Promise<CompatBucket[]>;
-  /** False when the name is taken, in any project. A new bucket's high mark starts at `generationSeed()`. */
+  /**
+   * False when the name is taken, in any project. Throws `ProjectGone` when the
+   * bucket's project does not exist. A new bucket's high mark starts at `generationSeed()`.
+   */
   insertBucket(bucket: CompatBucket): Promise<boolean>;
   /**
    * Remove an empty bucket of `projectId`, revoke its credentials at

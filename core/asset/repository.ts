@@ -116,10 +116,10 @@ export class HoldLost extends Error {
   }
 }
 
-/** The project of the asset being created was deleted: nothing was written. */
+/** The project of the asset or bucket being created does not exist: nothing was written. */
 export class ProjectGone extends Error {
   constructor() {
-    super("the asset's project no longer exists");
+    super("the project no longer exists");
   }
 }
 
