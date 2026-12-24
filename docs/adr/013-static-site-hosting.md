@@ -1323,8 +1323,8 @@ case: tile viewers and data consumers rely on `404` for missing entries.
   call that returns metadata and body together. A `HEAD`-first path for
   conditional requests would add a round-trip on every miss and was not
   taken.
-- `StoredFile` grows an optional `etag`. Both `FileStorage` adapters set
-  it; a future S3 adapter (ADR-012) should map `ETag` through.
+- `StoredFile` grows an optional `etag`. Every `FileStorage` adapter sets
+  it; the S3 adapter (ADR-012) maps `ETag` through.
 - The extractor image is non-root and scanner-readable; no runtime change.
 - No directory listing, by design.
 
