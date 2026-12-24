@@ -68,7 +68,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
     const thumbnailQueue = c.get("thumbnailQueue");
     // Resolved up front so the counters ride along in the asset's batch.
     const scopes = await usageScopes(c, session.projectId);
-    const result = await completeUploadSession(sessions, writes, c.get("metadata"), storage, presignedUrls, id, ttlSeconds, baseUrl, parts, { sessionId, extractionQueue, thumbnailQueue, usageScopes: scopes, siteHostSuffix: c.get("siteHostSuffix") })
+    const result = await completeUploadSession(sessions, writes, c.get("metadata"), storage, presignedUrls, id, ttlSeconds, baseUrl, parts, { sessionId, extractionQueue, thumbnailQueue, usageScopes: scopes, siteHostSuffix: c.get("siteHostSuffix"), archives: c.get("archives") })
       .catch((e: unknown) => {
         if (e instanceof NotGzipError) return e;
         throw e;

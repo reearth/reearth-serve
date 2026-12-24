@@ -40,3 +40,5 @@ github.com/klauspost/compress v1.20.2 h1:v5tiZvm1KGLyg5d5oXdXe3lsSPrbEUiKoXGia//
 github.com/klauspost/compress v1.20.2/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 github.com/reearth/compressible/go v0.1.0 h1:6ccQtDPXpTtXF4OOfwUmVxwa7yz2coR7d96tV4LBYLo=
 github.com/reearth/compressible/go v0.1.0/go.mod h1:xi9lbnuC33o/T8AFyJiHII7VAKFW77ELazYROLqhVCI=
+golang.org/x/text v0.31.0 h1:aC8ghyu4JhP8VojJ2lEHBnochRno1sgL6nEi9WGFGMM=
+golang.org/x/text v0.31.0/go.mod h1:tKRAlv61yKIjGGHX/4tP1LTbc13YSec1pxVEWXzfoeM=

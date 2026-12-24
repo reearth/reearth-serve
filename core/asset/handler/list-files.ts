@@ -2,10 +2,9 @@ import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { resolver, validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../../types";
-import type { StoredFile } from "../model";
-import { getAssetMetadata, resolveAssetVersion } from "../usecase";
-import { mayShareAssetPrefix } from "../usecase/resolve-version";
-import { assetPrefix, versionPrefix } from "../usecase/shared";
+import { activeVersion, getAssetMetadata } from "../usecase";
+import { archiveSource, mainKey, manifestKey, servedLayouts } from "../layout";
+import { openArchive, type ArchiveReader } from "../../archive";
 import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
 import { fileListExamples } from "../../openapi-examples";
 import { fileEntrySchema, idParamSchema, fileListQuerySchema } from "../../../shared/openapi";
@@ -29,61 +28,65 @@ export function registerListFilesRoute(app: Hono<AppEnv>) {
       const metadata = c.get("metadata");
       const storage = c.get("storage");
       const { id } = c.req.valid("param");
-      const { prefix: prefixParam } = c.req.valid("query");
-      const prefix = prefixParam || "";
+      const prefix = c.req.valid("query").prefix || "";
 
     const access = await authorizeAsset(accessCtx(c), await getAssetMetadata(metadata, id), "read_asset");
     if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
-    const version = (await resolveAssetVersion(metadata, c.get("versions"), access.value.id))?.version ?? null;
-    const served = version ?? access.value;
-    const prefixes = [version ? versionPrefix(id, version.id) : assetPrefix(id)];
-    if (version && mayShareAssetPrefix(version)) prefixes.push(assetPrefix(id));
+    const asset = access.value;
+    const { layouts } = servedLayouts(asset, await activeVersion(c.get("versions"), asset));
 
     // Body framing is the runtime's business, not ours: an explicit
     // `Transfer-Encoding: chunked` next to the empty-string bodies below makes
     // Node emit both that header and `Content-Length: 0`, which is not valid
     // HTTP/1.1 and undici refuses to parse. Workers already chunks a streaming
     // body on its own, so dropping the header changes nothing there.
-    const ndjsonHeaders = {
-      "Content-Type": "application/x-ndjson",
-    };
-    const encoder = new TextEncoder();
+    const ndjson = (body: BodyInit) => new Response(body, { status: 200, headers: { "Content-Type": "application/x-ndjson" } });
 
-    // Non-archive asset: emit single entry
-    if (served.type !== "archive") {
-      if (!prefix || served.filename.startsWith(prefix)) {
-        // Get ETag from storage for hash
-        const head = await storage.head(`${prefixes[0]}${served.filename}`);
-        const hash = head?.etag ? `md5:${head.etag.replace(/"/g, "")}` : undefined;
-        const entry = { path: served.filename, size: served.size, contentType: storedMediaType(served.contentType), ...(hash && { hash }) };
-        const body = new ReadableStream({
-          start(controller) {
-            controller.enqueue(encoder.encode(JSON.stringify(entry) + "\n"));
-            controller.close();
-          },
-        });
-        return new Response(body, { status: 200, headers: ndjsonHeaders });
+    if (!layouts[0].archive) {
+      const layout = layouts[0];
+      if (prefix && !layout.filename.startsWith(prefix)) return ndjson("");
+      const head = await storage.head(mainKey(layout));
+      const hash = head?.etag ? `md5:${head.etag.replace(/"/g, "")}` : undefined;
+      const entry = { path: layout.filename, size: layout.size, contentType: storedMediaType(layout.contentType), ...(hash && { hash }) };
+      return ndjson(JSON.stringify(entry) + "\n");
+    }
+
+    for (const layout of layouts.filter((l) => l.archive)) {
+      const manifest = await storage.get(manifestKey(layout));
+      if (manifest) {
+        return ndjson(manifest.body
+          .pipeThrough(new TextDecoderStream())
+          .pipeThrough(filterNdjsonByPrefix(prefix))
+          .pipeThrough(new TextEncoderStream()));
       }
-      // No match
-      return new Response("", { status: 200, headers: ndjsonHeaders });
+      const source = layout === layouts[0] ? archiveSource(layout) : null;
+      if (!source) continue;
+      const opened = await openArchive({ storage, archives: c.get("archives") }, source);
+      if (opened.ok) return ndjson(entryLines(opened.reader, prefix));
+      console.warn(`list-files: ${source.key} is not listable in place (${opened.reason})`);
     }
+    return ndjson("");
+  });
+}
 
-    // Archive: stream manifest from R2, filtering by prefix
-    let manifestFile: StoredFile | null = null;
-    for (const root of prefixes) {
-      manifestFile ??= await storage.get(`${root}_archive/_manifest.jsonl`);
-    }
-    if (!manifestFile) {
-      return new Response("", { status: 200, headers: ndjsonHeaders });
-    }
-
-    // Stream-transform: read manifest line by line, filter by prefix, forward
-    const body = manifestFile.body
-      .pipeThrough(new TextDecoderStream())
-      .pipeThrough(filterNdjsonByPrefix(prefix))
-      .pipeThrough(new TextEncoderStream());
-
-    return new Response(body, { status: 200, headers: ndjsonHeaders });
+export function entryLines(reader: Pick<ArchiveReader, "entries">, prefix: string): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  const batches = reader.entries(prefix)[Symbol.asyncIterator]();
+  return new ReadableStream({
+    async pull(controller) {
+      for (;;) {
+        const { done, value } = await batches.next();
+        if (done) return controller.close();
+        if (value.length === 0) continue;
+        const lines = value
+          .map((e) => JSON.stringify({ path: e.path, size: e.size, contentType: e.contentType, hash: `crc32:${e.crc32.toString(16).padStart(8, "0")}` }) + "\n")
+          .join("");
+        return controller.enqueue(encoder.encode(lines));
+      }
+    },
+    async cancel() {
+      await batches.return?.();
+    },
   });
 }
 

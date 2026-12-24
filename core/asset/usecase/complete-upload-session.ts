@@ -1,13 +1,16 @@
 import type { AssetMetadata, AssetUploadResult, UploadPart, UploadSession } from "../model";
 import { detectArchiveFormat } from "../model";
-import type { AtomicWrites, FileStorage, MetadataStore, PresignedUrlGenerator, UploadSessionStore } from "../repository";
+import { ProjectGone, type AtomicWrites, type FileStorage, type MetadataStore, type PresignedUrlGenerator, type UploadSessionStore } from "../repository";
 import type { Job } from "../../job/model";
-import { storageKey } from "./shared";
+import { assetRoot, dropUnwrittenBytes, storageKey } from "./shared";
+import { finaliseArchive, writtenKeys } from "./finalise-archive";
+import type { ArchiveCache } from "../../archive";
 import { siteUrlFor } from "../../site/url";
 import { enqueueThumbnail } from "../../thumbnail/queue";
 import type { ThumbnailMessage } from "../../thumbnail/queue";
 import type { JobQueue } from "../../queue/port";
 import type { ExtractionMessage } from "../../extraction/handler";
+import { failureClassOf } from "../../job/failure-class";
 import { storedMediaType } from "../../file/media-type";
 import { GZIP_SIGNATURE_LENGTH, NotGzipError, peek, startsLikeGzip } from "../compression";
 
@@ -21,7 +24,7 @@ export async function completeUploadSession(
   ttlSeconds: number,
   baseUrl: string,
   parts?: UploadPart[],
-  options?: { sessionId?: string | null; projectId?: string | null; extractionQueue?: JobQueue<ExtractionMessage> | null; thumbnailQueue?: JobQueue<ThumbnailMessage> | null; skipExtraction?: boolean; usageScopes?: string[]; siteHostSuffix?: string },
+  options?: { sessionId?: string | null; projectId?: string | null; extractionQueue?: JobQueue<ExtractionMessage> | null; thumbnailQueue?: JobQueue<ThumbnailMessage> | null; skipExtraction?: boolean; usageScopes?: string[]; siteHostSuffix?: string; archives?: ArchiveCache },
 ): Promise<AssetUploadResult | null> {
   const session = await sessions.find(id);
   if (!session) return null;
@@ -66,6 +69,10 @@ export async function completeUploadSession(
     throw new NotGzipError();
   }
 
+  const finalised = await finaliseArchive(
+    { storage, archives: options?.archives },
+    { root: assetRoot(id), filename: session.filename, size: head.size, archiveFormat },
+  );
   const now = Date.now();
 
   // projectId is bound at createUploadSession time (after membership check)
@@ -89,6 +96,7 @@ export async function completeUploadSession(
     }),
     ...(options?.sessionId && { sessionId: options.sessionId }),
     ...(projectId && { projectId }),
+    ...finalised,
   };
 
   // Create extraction job for archives (unless skipped)
@@ -99,6 +107,7 @@ export async function completeUploadSession(
       assetId: id,
       type: "archive-extraction",
       status: "pending",
+      failureClass: failureClassOf("archive-extraction", archiveFormat),
       createdAt: now,
       updatedAt: now,
       ...(options?.sessionId && { sessionId: options.sessionId }),
@@ -114,7 +123,15 @@ export async function completeUploadSession(
   // leave rows pointing at nothing when the batch committed but reported an error.
   // ponytail: an upload whose client never retries leaves an object with no
   // row; sweep keys with no asset row from cron if that ever shows up in R2 usage.
-  await writes.createAsset({ asset, job, usageScopes: options?.usageScopes });
+  // Once the project is gone no retry can succeed, so then both are deleted.
+  try {
+    await writes.createAsset({ asset, job, usageScopes: options?.usageScopes });
+  } catch (e) {
+    if (!(e instanceof ProjectGone)) throw e;
+    await dropUnwrittenBytes(storage, [key, ...writtenKeys(finalised)], e);
+    await sessions.delete(id);
+    return null;
+  }
 
   // Enqueue only after the rows are committed: the consumer reads them.
   if (job && archiveFormat && options?.extractionQueue) {

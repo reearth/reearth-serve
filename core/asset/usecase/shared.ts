@@ -5,8 +5,16 @@ export function generateId(): string {
   return crypto.randomUUID().replace(/-/g, "").slice(0, 16);
 }
 
+export function assetRoot(id: string): string {
+  return `assets/${id}`;
+}
+
+export function versionRoot(assetId: string, versionId: string): string {
+  return `assets/${assetId}/v/${versionId}`;
+}
+
 export function storageKey(id: string, filename: string): string {
-  return `assets/${id}/${filename}`;
+  return `${assetRoot(id)}/${filename}`;
 }
 
 export function assetPrefix(id: string): string {
@@ -18,7 +26,7 @@ export function versionPrefix(assetId: string, versionId: string): string {
 }
 
 export function versionStorageKey(assetId: string, versionId: string, filename: string): string {
-  return `assets/${assetId}/v/${versionId}/${filename}`;
+  return `${versionRoot(assetId, versionId)}/${filename}`;
 }
 
 export function versionFilesPrefix(assetId: string, versionId: string): string {
@@ -70,11 +78,13 @@ export type Written = { applied(): Promise<boolean> };
  * row `written` finds, or cannot rule out, keeps its bytes. A leak is cheaper
  * than a live object without bytes.
  */
-export async function dropUnwrittenBytes(storage: FileStorage, key: string, error: unknown, written?: Written): Promise<void> {
+export async function dropUnwrittenBytes(storage: FileStorage, keys: string[], error: unknown, written?: Written): Promise<void> {
   if (written && !(error instanceof HoldLost) && (await written.applied().catch(() => true))) return;
-  try {
-    await storage.delete(key);
-  } catch (e) {
-    console.error(`Failed to clean up ${key} after its metadata write failed:`, e);
+  for (const key of keys) {
+    try {
+      await storage.delete(key);
+    } catch (e) {
+      console.error(`Failed to clean up ${key} after its metadata write failed:`, e);
+    }
   }
 }

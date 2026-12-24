@@ -312,6 +312,50 @@ describe("_headers cannot undo the delivery's own safety headers (ADR-013 C3)", 
     expect(text.headers.get("Content-Security-Policy")).toBeNull();
   });
 
+  test("a header that speaks for a whole origin applies on a site host and not on the shared apex", async () => {
+    const f = await siteFixture();
+    seedHosting(f.versions, stored({ "strict-transport-security": "max-age=60", nel: "{}", refresh: "0; url=/elsewhere" }));
+    const host = `${ASSET_ID}${SUFFIX}`;
+    const site = await f.app.request(`http://${host}/`, { headers: { Host: host } });
+    expect(site.headers.get("Strict-Transport-Security")).toBe("max-age=60");
+    expect(site.headers.get("Refresh")).toBeNull();
+    const apex = await f.app.request(`/files/${ASSET_ID}/index.html`);
+    for (const name of ["Strict-Transport-Security", "NEL", "Refresh"]) expect(apex.headers.get(name)).toBeNull();
+  });
+
+  test("a rule cannot tell a cache or a proxy to keep a response Serve marked otherwise", async () => {
+    const f = await siteFixture();
+    const names = [
+      "CDN-Cache-Control", "Cloudflare-CDN-Cache-Control", "Surrogate-Control", "Expires", "Pragma",
+      "X-Accel-Expires", "X-Accel-Redirect", "X-Sendfile", "Location",
+      "Age", "Edge-Control", "TE", "Proxy-Connection", "Proxy-Authenticate", "Set-Cookie2", "Date",
+      "Cache-Tag", "Edge-Cache-Tag", "Netlify-Vary", "Surrogate-Key", "No-Vary-Search", "X-LIGHTTPD-send-file", "X-LiteSpeed-Tag",
+      "X-Reproxy-URL", "X-Envoy-Upstream-Service-Time",
+    ];
+    seedHosting(f.versions, stored(Object.fromEntries(names.map((name) => [name.toLowerCase(), "x"]))));
+    const host = `${ASSET_ID}${SUFFIX}`;
+    const site = await f.app.request(`http://${host}/`, { headers: { Host: host } });
+    const apex = await f.app.request(`/files/${ASSET_ID}/index.html`);
+    for (const res of [site, apex]) for (const name of names) expect(res.headers.get(name), name).toBeNull();
+  });
+
+  test("a header a browser remembers for the origin, or acts on elsewhere, stays off the shared apex", async () => {
+    const f = await siteFixture();
+    const names = [
+      "Accept-CH", "Critical-CH", "Origin-Agent-Cluster", "Set-Login", "Use-As-Dictionary",
+      "Reporting-Endpoints", "Content-Security-Policy-Report-Only", "Link", "Speculation-Rules",
+      "Public-Key-Pins", "Public-Key-Pins-Report-Only",
+    ];
+    seedHosting(f.versions, stored(Object.fromEntries(names.map((name) => [name.toLowerCase(), "x"]))));
+    const host = `${ASSET_ID}${SUFFIX}`;
+    const site = await f.app.request(`http://${host}/`, { headers: { Host: host } });
+    const apex = await f.app.request(`/files/${ASSET_ID}/index.html`);
+    for (const name of names) {
+      expect(site.headers.get(name), name).toBe("x");
+      expect(apex.headers.get(name), name).toBeNull();
+    }
+  });
+
   test("on a site host, the site's own CSP still applies, and disposition stays inline", async () => {
     const f = await siteFixture();
     seedHosting(f.versions, stored({

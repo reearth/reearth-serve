@@ -6,6 +6,7 @@ export async function createProject(
   name: string,
   ownerId: string,
   workspaceId?: string,
+  options?: { workspaceMustExist?: boolean },
 ): Promise<Project> {
   const id = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
   const now = Date.now();
@@ -13,7 +14,7 @@ export async function createProject(
     id, name, createdAt: now, updatedAt: now, ownerId,
     ...(workspaceId && { workspaceId }),
   };
-  await projects.save(project);
+  await projects.save(project, options);
   return project;
 }
 

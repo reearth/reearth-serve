@@ -19,7 +19,7 @@ func ShouldCompress(filename string, size int64) bool {
 }
 
 // GzipReader wraps a reader with gzip compression.
-// The returned ReadCloser must be closed to flush the gzip writer.
+// Close stops the compression and returns once r is no longer read.
 //
 // BestSpeed because this runs on the extraction critical path: the encoder is
 // the dominant CPU cost per byte, and on PLATEAU-style XML the size penalty
@@ -30,7 +30,9 @@ func GzipReader(r io.Reader) io.ReadCloser {
 	pr, pw := io.Pipe()
 	gw, _ := gzip.NewWriterLevel(pw, gzip.BestSpeed)
 
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		_, err := io.Copy(gw, r)
 		if closeErr := gw.Close(); err == nil {
 			err = closeErr
@@ -38,7 +40,18 @@ func GzipReader(r io.Reader) io.ReadCloser {
 		pw.CloseWithError(err)
 	}()
 
-	return pr
+	return &gzipReader{PipeReader: pr, done: done}
+}
+
+type gzipReader struct {
+	*io.PipeReader
+	done <-chan struct{}
+}
+
+func (g *gzipReader) Close() error {
+	err := g.PipeReader.Close()
+	<-g.done
+	return err
 }
 
 // gzipMemberHeader is a minimal RFC 1952 member header: magic bytes, deflate

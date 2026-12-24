@@ -2,12 +2,15 @@ import type { AssetMetadata, AssetUploadResult } from "../model";
 import { detectArchiveFormat } from "../model";
 import type { AtomicWrites, FileStorage, Publishing } from "../repository";
 import type { Job } from "../../job/model";
-import { dropUnwrittenBytes, generateId, storageKey, type Written } from "./shared";
+import { assetRoot, dropUnwrittenBytes, generateId, storageKey, type Written } from "./shared";
+import { finaliseArchive, writtenKeys } from "./finalise-archive";
+import type { ArchiveCache } from "../../archive";
 import { siteUrlFor } from "../../site/url";
 import { enqueueThumbnail } from "../../thumbnail/queue";
 import type { ThumbnailMessage } from "../../thumbnail/queue";
 import type { JobQueue } from "../../queue/port";
 import type { ExtractionMessage } from "../../extraction/handler";
+import { failureClassOf } from "../../job/failure-class";
 import { storedMediaType } from "../../file/media-type";
 import { bodyMatchingLabel } from "../compression";
 
@@ -24,7 +27,7 @@ export async function uploadAsset(
   },
   ttlSeconds: number,
   baseUrl: string,
-  options: { sessionId?: string | null; projectId?: string | null; extractionQueue?: JobQueue<ExtractionMessage> | null; thumbnailQueue?: JobQueue<ThumbnailMessage> | null; skipExtraction?: boolean; usageScopes?: string[]; siteHostSuffix?: string; id?: string; userMeta?: Record<string, unknown>; publish?: Publishing<AssetMetadata>; written?: Written;
+  options: { sessionId?: string | null; projectId?: string | null; extractionQueue?: JobQueue<ExtractionMessage> | null; thumbnailQueue?: JobQueue<ThumbnailMessage> | null; skipExtraction?: boolean; usageScopes?: string[]; siteHostSuffix?: string; id?: string; userMeta?: Record<string, unknown>; publish?: Publishing<AssetMetadata>; written?: Written; archives?: ArchiveCache;
     access: "public" | "restricted" | "unset" },
 ): Promise<AssetUploadResult & { generation?: number }> {
   const id = options.id ?? generateId();
@@ -38,6 +41,10 @@ export async function uploadAsset(
   );
 
   const archiveFormat = detectArchiveFormat(file.name);
+  const finalised = await finaliseArchive(
+    { storage, archives: options.archives },
+    { root: assetRoot(id), filename: file.name, size: file.size, archiveFormat },
+  );
 
   const asset: AssetMetadata = {
     id,
@@ -57,6 +64,7 @@ export async function uploadAsset(
     ...(options.projectId && { projectId: options.projectId }),
     ...(options.userMeta && { userMeta: options.userMeta }),
     ...(options.access !== "unset" && { access: options.access }),
+    ...finalised,
   };
 
   // Create extraction job for archives (unless skipped)
@@ -67,6 +75,7 @@ export async function uploadAsset(
       assetId: id,
       type: "archive-extraction",
       status: "pending",
+      failureClass: failureClassOf("archive-extraction", archiveFormat),
       createdAt: now,
       updatedAt: now,
       ...(options.sessionId && { sessionId: options.sessionId }),
@@ -105,7 +114,7 @@ export async function uploadAsset(
       size: file.size,
     });
   } catch (e) {
-    await dropUnwrittenBytes(storage, key, e, options.publish ?? options.written);
+    await dropUnwrittenBytes(storage, [key, ...writtenKeys(finalised)], e, options.publish ?? options.written);
     throw e;
   }
 

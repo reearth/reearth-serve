@@ -14,20 +14,21 @@ import type {
 import type { Job } from "../../core/job/model";
 import type { JobStore } from "../../core/job/repository";
 import type { Project } from "../../core/project/model";
-import type { ProjectListScope, ProjectStore } from "../../core/project/repository";
+import type { DeleteProjectResult, ProjectListScope, ProjectStore } from "../../core/project/repository";
 import type { Workspace } from "../../core/workspace/model";
-import type { WorkspaceAdmin, WorkspaceStore } from "../../core/workspace/repository";
+import { WorkspaceGone, type DeleteWorkspaceResult, type WorkspaceAdmin, type WorkspaceStore } from "../../core/workspace/repository";
 import type { Member } from "../../core/member/model";
 import type { MemberAdmin, MemberStore } from "../../core/member/repository";
 import type { SqlClient, SqlValue } from "../../core/sql/port";
+import { compatDeleteByProject } from "./compat";
 import { rowToModel, modelToRow, encodeCursor, decodeCursor, queryAll, queryFirst } from "./helpers";
 
 // Meta keys: fields stored in the JSON `meta` column instead of dedicated columns.
 // `hosting` is ADR-013 C3's parsed `_headers` / `_redirects` — system metadata
 // in the ADR-005 sense, which is exactly what this column is for, so it needs
 // no migration and no new column.
-const ASSET_META_KEYS = ["contentEncoding", "originalSize", "archiveFormat", "fileCount", "extractedSize", "jobId", "hosting"];
-const VERSION_META_KEYS = ["contentEncoding", "originalSize", "archiveFormat", "fileCount", "extractedSize", "jobId", "hosting"];
+const ASSET_META_KEYS = ["contentEncoding", "originalSize", "archiveFormat", "fileCount", "extractedSize", "jobId", "hosting", "container"];
+const VERSION_META_KEYS = ["contentEncoding", "originalSize", "archiveFormat", "fileCount", "extractedSize", "jobId", "hosting", "container"];
 const JOB_META_KEYS = [
   "completedAt",
   "startedAt",
@@ -37,6 +38,7 @@ const JOB_META_KEYS = [
   "extractedSize",
   "retryFileCount",
   "retryExtractedSize",
+  "failureClass",
 ];
 
 // Cap unbounded list results so a runaway workspace/project doesn't ship the
@@ -89,8 +91,14 @@ export class SqlWorkspaceStore implements WorkspaceStore, WorkspaceAdmin {
     return row ? rowToModel<Workspace>(row) : null;
   }
 
-  async delete(id: string): Promise<void> {
-    await this.db.execute("DELETE FROM workspaces WHERE id = ?1", [id]);
+  async delete(id: string): Promise<DeleteWorkspaceResult> {
+    const hasProjects = "EXISTS (SELECT 1 FROM projects WHERE workspace_id = ?1)";
+    const [, , left] = await this.db.batch([
+      { sql: `DELETE FROM members WHERE workspace_id = ?1 AND NOT ${hasProjects}`, args: [id] },
+      { sql: `DELETE FROM workspaces WHERE id = ?1 AND NOT ${hasProjects}`, args: [id] },
+      { sql: `SELECT ${hasProjects} AS has_projects`, args: [id] },
+    ]);
+    return Number(left.rows[0].has_projects) ? "has_projects" : "deleted";
   }
 }
 
@@ -153,13 +161,15 @@ export class SqlMemberStore implements MemberStore, MemberAdmin {
 export class SqlProjectStore implements ProjectStore {
   constructor(private db: SqlClient) {}
 
-  async save(project: Project): Promise<void> {
+  async save(project: Project, options?: { workspaceMustExist?: boolean }): Promise<void> {
     const row = modelToRow(project as unknown as Record<string, unknown>);
-    await this.db.execute(
+    const condition = options?.workspaceMustExist ? "WHERE EXISTS (SELECT 1 FROM workspaces WHERE id = ?6)" : "";
+    const { rowsAffected } = await this.db.execute(
       `INSERT OR REPLACE INTO projects (id, name, created_at, updated_at, owner_id, workspace_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)`,
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6 ${condition}`,
       [row.id, row.name, row.created_at, row.updated_at, row.owner_id, row.workspace_id ?? null] as SqlValue[],
     );
+    if (rowsAffected === 0) throw new WorkspaceGone();
   }
 
   async find(id: string): Promise<Project | null> {
@@ -184,8 +194,15 @@ export class SqlProjectStore implements ProjectStore {
     return rows.map((r) => rowToModel<Project>(r));
   }
 
-  async delete(id: string): Promise<void> {
-    await this.db.execute("DELETE FROM projects WHERE id = ?1", [id]);
+  async delete(id: string): Promise<DeleteProjectResult> {
+    const hasAssets = "EXISTS (SELECT 1 FROM assets WHERE project_id = ?1)";
+    const results = await this.db.batch([
+      ...compatDeleteByProject(id, `NOT ${hasAssets}`),
+      { sql: `DELETE FROM storage_usage WHERE scope = 'project:' || ?1 AND NOT ${hasAssets}`, args: [id] },
+      { sql: `DELETE FROM projects WHERE id = ?1 AND NOT ${hasAssets}`, args: [id] },
+      { sql: `SELECT ${hasAssets} AS has_assets`, args: [id] },
+    ]);
+    return Number(results[results.length - 1].rows[0].has_assets) ? "has_assets" : "deleted";
   }
 }
 

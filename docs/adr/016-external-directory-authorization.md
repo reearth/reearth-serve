@@ -207,7 +207,7 @@ Serve calls the directory only while it handles a request with a verified token,
 - A creator demoted to editor gets 404 on the delete. Trunk answered 204.
 - A creator removed from the workspace gets 404 on `GET /api/v1/projects/:id`. Trunk answered 200.
 - An unscoped `GET /api/v1/projects` lists the caller's created projects minus those in a workspace the caller no longer belongs to; trunk listed by `owner_id` alone, so a removed creator still saw the project's name and `workspaceId` while `GET /api/v1/projects/:id` answered 404.
-- Deleting a workspace that still has projects answers `409 {"error":"Workspace still has projects"}`. Delete its projects first. A project whose workspace is gone has no member who can pass the authorizer, so it could never be deleted.
+- Deleting a workspace that still has projects answers `409 {"error":"Workspace still has projects"}`. Delete its projects first. The check and the deletes of the workspace and its members are one atomic write, and a project is created only while its workspace exists, checked in the same statement as its row. With an external directory Serve has no workspace rows, so project create relies on the directory's answer alone. A project whose workspace is gone has no member who can pass the authorizer, so it could never be deleted.
 - The ownerless-project shortcut does not change, and the workspace owner still deletes workspace projects. Workspace read, member list and project read go through the authorizer with the same results for all four roles.
 - `GET /me` and unscoped lists see every membership. Trunk capped `listByUser` at 200. Unscoped lists include the caller's ownerless projects, which per-item access already allowed.
 - A Cerbos timeout or non-2xx answers 503 instead of 500.

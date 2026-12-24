@@ -175,7 +175,7 @@ When serving files at `/files/:id/:filename`:
 
 A version serves only its own files, and the rules and file list that go with them, whatever its status. A path it does not hold, or does not hold yet, is not found.
 
-The one exception is an archive version uploaded before 2026-11-08 whose status is `pending`, `extracting` or `failed`. Before the 2026-11-05 amendment a version's files were extracted under the asset's prefix and its status never left `pending`, so a path it does not hold is read from there, and its URL is not cached as immutable. Retrying its extraction job extracts the archive under the version's own prefix, and the exception ends for it at `ready`. A deployment that took the amendment later retries the jobs of the archive versions it extracted before then.
+The one exception is an archive version uploaded before 2026-11-08 whose status is `pending`, `extracting` or `failed`. Before the 2026-11-05 amendment a version's files were extracted under the asset's prefix and its status never left `pending`, so a path it does not hold is read from there, and its URL is not cached as immutable. A zip is read in place until its extraction finishes ([ADR-018](./018-servable-on-arrival.md)), so it answers for itself even then. Retrying its extraction job extracts the archive under the version's own prefix, and the exception ends for it at `ready`. A deployment that took the amendment later retries the jobs of the archive versions it extracted before then.
 
 Deleting every version makes the asset serve its own prefix again: the first upload, and any files of versions extracted there before the amendment. Deleting the asset withdraws them all.
 

@@ -12,7 +12,7 @@ import { createApp } from "../../core/app";
 import type { Deps } from "../../core/types";
 import type { AssetMetadata, AssetVersion } from "../../core/asset/model";
 import type { SiteHosting } from "../../shared/api";
-import { HoldLost, type AccessChange, type AssetProtection, type ListResult, type MetadataStore, type OpenAccess, type VersionStore } from "../../core/asset/repository";
+import { AssetGone, HoldLost, ProjectGone, type AccessChange, type AssetProtection, type ListResult, type MetadataStore, type OpenAccess, type VersionStore } from "../../core/asset/repository";
 import { hashPassword } from "../../core/access/password";
 import type { Session, SessionStore } from "../../core/session/repository";
 import { CERTIFICATE_RELEASED, type SiteHost, type SiteHostPatch, type SiteHostStore } from "../../core/site/repository";
@@ -25,6 +25,7 @@ import { MemoryCustomHostnames } from "./custom-hostnames";
 import { SimpleAuthorizer } from "../../core/auth/permissions";
 import type { MemberStore } from "../../core/member/repository";
 import type { Tenancy, TenantScope } from "../../core/tenancy/port";
+import { createArchiveCache } from "../../core/archive";
 
 /** Archive asset, active version {@link VERSION_ID}. */
 export const ASSET_ID = "3f9a1c2b4d5e6f70";
@@ -224,9 +225,9 @@ export class MemorySiteHostStore implements SiteHostStore {
     this.hosts.set(host.hostname, { ...host });
     return true;
   }
-  async update(hostname: string, patch: SiteHostPatch): Promise<void> {
+  async update(hostname: string, assetId: string, patch: SiteHostPatch): Promise<boolean> {
     const host = this.hosts.get(hostname);
-    if (!host || host.releasedAt !== null) return;
+    if (!host || host.assetId !== assetId || host.releasedAt !== null) return false;
     this.hosts.set(hostname, {
       ...host,
       ...(patch.disabledAt !== undefined && { disabledAt: patch.disabledAt }),
@@ -234,14 +235,19 @@ export class MemorySiteHostStore implements SiteHostStore {
       ...(patch.verifiedAt !== undefined && { verifiedAt: patch.verifiedAt }),
       ...(patch.certificateStatus !== undefined && { certificateStatus: patch.certificateStatus }),
     });
+    return true;
   }
-  async remove(hostname: string): Promise<void> {
-    this.hosts.delete(hostname);
+  async remove(seen: SiteHost): Promise<void> {
+    const host = this.hosts.get(seen.hostname);
+    const same = host && (["assetId", "projectId", "createdAt", "verifiedAt", "releasedAt"] as const)
+      .every((key) => host[key] === seen[key]);
+    if (same) this.hosts.delete(seen.hostname);
   }
-  async release(hostname: string, releasedAt: number): Promise<void> {
+  async release(hostname: string, assetId: string, releasedAt: number): Promise<boolean> {
     const host = this.hosts.get(hostname);
-    if (!host || host.releasedAt !== null) return;
+    if (!host || host.assetId !== assetId || host.releasedAt !== null) return false;
     this.hosts.set(hostname, { ...host, releasedAt, assetId: null });
+    return true;
   }
   /** What `SqlAtomicWrites.deleteAsset` does to `site_hosts`; not on the port. */
   releaseByAsset(assetId: string, releasedAt: number): SiteHost[] {
@@ -388,7 +394,10 @@ export async function fixture(overrides?: Partial<Deps>) {
   const storage = new MemoryFileStorage();
   const siteHosts = new MemorySiteHostStore((id) => metadata.assets.has(id));
   const cache = new MemoryKeyValue();
-  const compat = new MemoryCompatStore((assetId) => [...versions.versions.values()].filter((v) => v.assetId === assetId));
+  const compat = new MemoryCompatStore(
+    (assetId) => [...versions.versions.values()].filter((v) => v.assetId === assetId),
+    async (projectId) => (await deps.projects.find(projectId)) !== null,
+  );
   // Custom domains (ADR-013 B5): a resolver with no records — a test publishes
   // the one it wants found — and a provisioner that issues instantly.
   const dns = new MemoryDnsResolver();
@@ -405,6 +414,7 @@ export async function fixture(overrides?: Partial<Deps>) {
     expiresAt: 0,
     type: "archive",
     status: "ready",
+    fileCount: 3,
   });
   versions.versions.set(VERSION_ID, {
     id: VERSION_ID,
@@ -416,6 +426,7 @@ export async function fixture(overrides?: Partial<Deps>) {
     createdAt: 0,
     type: "archive",
     status: "ready",
+    fileCount: 3,
   });
   const prefix = `assets/${ASSET_ID}/v/${VERSION_ID}`;
   await storage.put(`${prefix}/site.zip`, stream(bytes("PK\x03")), "application/zip", 3);
@@ -460,6 +471,7 @@ export async function fixture(overrides?: Partial<Deps>) {
     storage,
     writes: {
       async createAsset({ asset, publish }) {
+        if (asset.projectId && !(await deps.projects.find(asset.projectId))) throw new ProjectGone();
         const done = publish ? published(publish) : null;
         metadata.create(asset);
         await done?.reclaim();
@@ -467,6 +479,7 @@ export async function fixture(overrides?: Partial<Deps>) {
       },
       async createVersion({ version, publish }) {
         const done = publish ? published(publish) : null;
+        if (!metadata.assets.has(version.assetId)) throw new AssetGone();
         const parent = publish && metadata.assets.get(version.assetId);
         if (parent) metadata.assets.set(parent.id, { ...parent, activeVersionId: undefined });
         const numbers = [...versions.versions.values()].filter((v) => v.assetId === version.assetId).map((v) => v.version);
@@ -503,6 +516,7 @@ export async function fixture(overrides?: Partial<Deps>) {
     cache,
     signingSecret: SIGNING_SECRET,
     credentialedOrigins: [],
+    archives: createArchiveCache(),
     compat,
     compatApiHost: undefined,
     sessions: new MemorySessionStore(),

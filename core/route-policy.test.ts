@@ -273,7 +273,7 @@ const PROBES: Record<Surface, Record<string, Probe>> = {
     "POST /api/v1/jobs/:id/retry": req("POST", (i) => `/api/v1/jobs/${i.job}/retry`),
     "POST /api/v1/projects": req("POST", () => "/api/v1/projects", (i) => ({ name: "Q", workspaceId: i.workspace })),
     "GET /api/v1/projects/:id": get((i) => `/api/v1/projects/${i.project}`),
-    "DELETE /api/v1/projects/:id": req("DELETE", (i) => `/api/v1/projects/${i.project}`),
+    "DELETE /api/v1/projects/:id": { ...req("DELETE", (i) => `/api/v1/projects/${i.project}`), owner: answers(409) },
     "GET /api/v1/projects/:id/hosts": get((i) => `/api/v1/projects/${i.project}/hosts`),
     "GET /api/v1/projects/:id/compat/buckets": get((i) => `/api/v1/projects/${i.project}/compat/buckets`),
     "POST /api/v1/projects/:id/compat/buckets": req("POST", (i) => `/api/v1/projects/${i.project}/compat/buckets`, () => ({ name: "second-bucket" })),

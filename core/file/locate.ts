@@ -1,0 +1,206 @@
+import { openArchive, toArchivePath, type ArchiveCache, type ArchiveOpenFailure } from "../archive";
+import { entryKey, mainKey, servedLayouts, type Layout, type ServedLayouts } from "../asset/layout";
+import type { AssetMetadata, AssetVersion, StoredFile } from "../asset/model";
+import type { FileStorage } from "../asset/repository";
+import { readStoredType, type StoredType } from "./media-type";
+import { withLength, type RangeRequest } from "./stream";
+
+export const INDEX_FILE = "index.html";
+const NOT_FOUND_FILE = "404.html";
+
+type Span = { offset: number; length: number };
+
+/** The decompressed size of a gzip-stored file, which a file extracted from an archive never records. */
+type OriginalSize = number | "unknown";
+
+export interface Located {
+  file: StoredFile;
+  mediaType: StoredType;
+  contentEncoding?: string;
+  displayName: string;
+  originalSize: OriginalSize;
+  rangeRead?: (range: Span) => Promise<StoredFile | null>;
+}
+
+export type Refused = { refused: 501 | 502; error: string };
+
+export type Lookup = Located | Refused | null;
+
+export function isRefused(lookup: Lookup): lookup is Refused {
+  return lookup !== null && "refused" in lookup;
+}
+
+export interface FileSource extends ServedLayouts {
+  storage: FileStorage;
+  archives: ArchiveCache;
+}
+
+export function fileSource(
+  deps: { storage: FileStorage; archives: ArchiveCache },
+  asset: AssetMetadata,
+  version: AssetVersion | null,
+): FileSource {
+  return { ...deps, ...servedLayouts(asset, version) };
+}
+
+/**
+ * Map a request path onto the bytes to serve.
+ *
+ * - Empty path or trailing slash → the directory's `index.html` (archives) or
+ *   the uploaded file itself (single-file assets).
+ * - The archive's own filename → the archive.
+ * - Anything else on an archive → the extracted entry at that path once
+ *   extraction finished, and before that the same entry read in place from
+ *   the original (ADR-018).
+ * - Anything else on a single-file asset → the uploaded file. The path after
+ *   the ID has never been checked for single-file assets, and links in the
+ *   wild depend on that.
+ */
+export async function locate(src: FileSource, filePath: string, range: RangeRequest | null): Promise<Lookup> {
+  const wantsDirectory = filePath === "" || filePath.endsWith("/");
+  const entryPath = wantsDirectory ? `${filePath}${INDEX_FILE}` : filePath;
+  let wantsEntry = false;
+  for (const layout of src.layouts) {
+    if (!layout.archive || (!wantsDirectory && filePath === layout.filename)) {
+      const found = await locateMain(src.storage, layout);
+      if (found) return found;
+      continue;
+    }
+    wantsEntry = true;
+    const found = src.inPlace ? null : await locateExtracted(src.storage, layout, entryPath);
+    if (found) return found;
+  }
+  return wantsEntry ? locateInPlace(src, entryPath, range) : null;
+}
+
+/** The uploaded object itself, whatever the asset's type. */
+export async function locateMain(storage: FileStorage, layout: Layout): Promise<Located | null> {
+  const key = mainKey(layout);
+  const file = await storage.get(key);
+  if (!file) return null;
+  return {
+    file,
+    mediaType: readStoredType(layout.contentType),
+    contentEncoding: layout.contentEncoding,
+    displayName: layout.filename,
+    originalSize: declaredSize(layout.originalSize),
+    rangeRead: (range) => storage.get(key, range),
+  };
+}
+
+/** The uploader declares this size, so it may be anything. */
+function declaredSize(size: number | undefined): OriginalSize {
+  return size !== undefined && Number.isSafeInteger(size) && size > 0 ? size : "unknown";
+}
+
+async function locateExtracted(storage: FileStorage, layout: Layout, entryPath: string): Promise<Located | null> {
+  const key = entryKey(layout, entryPath);
+  const file = await storage.get(key);
+  if (!file) return null;
+  return {
+    file,
+    mediaType: readStoredType(file.contentType),
+    contentEncoding: file.contentEncoding,
+    displayName: displayName(entryPath),
+    originalSize: "unknown",
+    rangeRead: (range) => storage.get(key, range),
+  };
+}
+
+const REFUSALS: Record<Exclude<ArchiveOpenFailure, "not-found" | "changed">, Refused> = {
+  "unsupported-method": { refused: 501, error: "This archive entry uses a compression method Serve cannot decode" },
+  encrypted: { refused: 501, error: "This archive entry is encrypted" },
+  corrupt: { refused: 502, error: "The archive's entry does not match its central directory" },
+};
+
+async function locateInPlace(src: FileSource, entryPath: string, range: RangeRequest | null): Promise<Lookup> {
+  const path = toArchivePath(entryPath);
+  if (!src.inPlace || !path) return null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const opened = await openArchive(src, src.inPlace);
+    if (!opened.ok) {
+      if (opened.reason !== "missing" && opened.reason !== "not-zip") console.warn(`files: ${src.inPlace.key} is not readable in place (${opened.reason})`);
+      return null;
+    }
+    const read = await opened.reader.open(path, { range });
+    if (read.ok || read.reason === "unsatisfiable") {
+      const length = read.file.range?.length ?? read.file.size;
+      return {
+        file: read.ok ? { ...read.file, body: withLength(read.file.body, length) } : read.file,
+        mediaType: readStoredType(read.file.contentType),
+        contentEncoding: read.file.contentEncoding,
+        displayName: displayName(path),
+        originalSize: read.originalSize,
+      };
+    }
+    if (read.reason === "not-found") return null;
+    if (read.reason !== "changed") return REFUSALS[read.reason];
+  }
+  return { refused: 502, error: "The archive changed while it was being read" };
+}
+
+function displayName(path: string): string {
+  return path.split("/").pop() || path;
+}
+
+export async function hasIndex(src: FileSource, path: string): Promise<boolean> {
+  const name = `${path}/${INDEX_FILE}`;
+  if (!src.inPlace) {
+    for (const layout of src.layouts) {
+      if (layout.archive && (await src.storage.head(entryKey(layout, name)))) return true;
+    }
+    return false;
+  }
+  const archivePath = toArchivePath(name);
+  if (!archivePath) return false;
+  const opened = await openArchive(src, src.inPlace);
+  return opened.ok && (await opened.reader.stat(archivePath)) !== null;
+}
+
+async function locateRootFile(src: FileSource, name: string, range: RangeRequest | null): Promise<Located | null> {
+  const found = await locate({ ...src, layouts: src.layouts.filter((l) => l.archive) }, name, range);
+  return isRefused(found) ? null : found;
+}
+
+/**
+ * Does this missing path name a file rather than a client-side route?
+ *
+ * A 200 HTML body in place of a missing `.js` chunk, `.json` manifest or
+ * `.b3dm` tile is worse than the 404 it replaces: a bundler's dynamic import
+ * fails with a syntax error and a 3D Tiles viewer tries to parse HTML as a tile.
+ * SPA routes, by contrast, are extensionless (`/about`, `/map/harbor`) or end
+ * in a slash. So the fallback is withheld from anything whose last segment ends
+ * in a short, file-like extension.
+ *
+ * This is a refinement of ADR-013 C1, which described the fallback without it.
+ * The `404.html` branch is unaffected: it answers *with* status 404, so it
+ * cannot mislead a loader the way a 200 can.
+ */
+export function looksLikeAssetPath(filePath: string): boolean {
+  return /\.[a-z0-9]{1,8}$/.test(filePath.toLowerCase());
+}
+
+/**
+ * What an archive miss falls back to (ADR-013 C1), after the A1 lookup and the
+ * directory-redirect probe have both missed.
+ *
+ * At most one extra lookup: `spa` is checked first and, when it is on and the
+ * path is not file-shaped, `404.html` is never looked for. A hit costs nothing
+ * new, since this runs only on a miss.
+ */
+export async function archiveFallback(
+  src: FileSource,
+  filePath: string,
+  spa: boolean,
+  range: RangeRequest | null,
+): Promise<{ kind: "spa" | "notFound"; located: Located } | null> {
+  if (!src.layouts.some((l) => l.archive)) return null;
+
+  if (spa && !looksLikeAssetPath(filePath)) {
+    const index = await locateRootFile(src, INDEX_FILE, range);
+    return index ? { kind: "spa", located: index } : null;
+  }
+
+  const page = await locateRootFile(src, NOT_FOUND_FILE, null);
+  return page ? { kind: "notFound", located: page } : null;
+}

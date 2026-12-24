@@ -28,15 +28,16 @@ type runProgress struct {
 }
 
 // outcome is what a settled entry adds to the checkpoint's counts. It is zero
-// for a directory and for a failed or skipped entry.
+// for a directory.
 type outcome struct {
-	files int
-	bytes int64
+	files  int
+	bytes  int64
+	errors int
 }
 
 func newRunProgress(w *ExtractionWorker, cp *JobCheckpoint, inOrder bool) *runProgress {
 	// This run extracts every entry above the resume index again, so an error
-	// recorded for one of them would be counted twice.
+	// recorded for one of them may no longer hold.
 	cp.Errors = slices.DeleteFunc(cp.Errors, func(e EntryError) bool {
 		return e.Index > cp.LastProcessedIndex
 	})
@@ -81,6 +82,7 @@ func (p *runProgress) advance(idx int, o outcome) {
 	p.cp.LastProcessedIndex = idx
 	p.cp.ProcessedCount += o.files
 	p.cp.ProcessedBytes += o.bytes
+	p.cp.ErrorCount += o.errors
 }
 
 func (p *runProgress) directory(idx int) {
@@ -117,12 +119,12 @@ func (p *runProgress) stored(ctx context.Context, e ArchiveEntry, hash string) e
 }
 
 // failed records a failed or skipped entry. It never counts toward
-// CheckpointEvery: a checkpoint holds the whole error list, so one per N
-// failures would write a growing list again and again.
+// CheckpointEvery: a checkpoint holds the kept errors, so one per N failures
+// would write the same list again and again.
 func (p *runProgress) failed(ctx context.Context, e EntryError) error {
 	p.mu.Lock()
-	p.cp.Errors = append(p.cp.Errors, e)
-	p.settle(e.Index, outcome{})
+	p.cp.keepError(e)
+	p.settle(e.Index, outcome{errors: 1})
 	cp, due := p.takeCheckpoint(ctx, false)
 	p.mu.Unlock()
 	if !due {
@@ -164,6 +166,7 @@ func (p *runProgress) takeCheckpoint(ctx context.Context, countDue bool) (cp *Jo
 	}
 	p.cp.ManifestChunksWritten = p.chunkIndex
 	snapshot := *p.cp
+	snapshot.Errors = slices.Clone(p.cp.Errors)
 	return &snapshot, true
 }
 
@@ -177,7 +180,7 @@ func (p *runProgress) publish(ctx context.Context, cp *JobCheckpoint) error {
 			log.Printf("no checkpoint saved: %v", err)
 		} else {
 			saved = outcome{files: cp.ProcessedCount, bytes: cp.ProcessedBytes}
-			log.Printf("checkpoint: %d/%d files processed, %d errors", cp.ProcessedCount, cp.TotalEntries, len(cp.Errors))
+			log.Printf("checkpoint: %d/%d files processed, %d errors", cp.ProcessedCount, cp.TotalEntries, cp.ErrorCount)
 		}
 	}
 	_ = p.w.updateJobStatus(ctx, "running", saved.files, saved.bytes)
