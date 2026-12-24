@@ -615,8 +615,10 @@ accounting do not change.
   one page of 200 keys of `blobs/`. The listing cursor lives in the `cache`
   KeyValue; losing it restarts the listing.
 - Uploads through the compatible APIs (ADR-019) write classic keys under their
-  own generation hold and take no part in the ledger. They remove their bytes
-  themselves when the row write fails.
+  own generation hold and take no part in the ledger. When the row write
+  fails they look the row up, remove their bytes if it is not there, and keep
+  them if the lookup fails. Every upload names its check, the ledger or such a
+  lookup (`RowCheck`, `core/asset/usecase/shared.ts`); there is no default.
 - Usage (ADR-004) moves per asset and version row by the row's size, whether or
   not the bytes are shared.
 

@@ -16,21 +16,25 @@ import { uploadVersion } from "./upload-version";
 const asset: AssetMetadata = { id: "a1", filename: "f", contentType: "text/plain", size: 1, createdAt: 1, expiresAt: 0 };
 const file = () => ({ name: "f.txt", type: "text/plain", body: new Blob(["live bytes"]).stream(), size: 10 });
 
+const down = async () => { throw new Error("database unavailable"); };
+
 let storage: MemoryFileStorage;
 let metadata: SqlMetadataStore;
 let versions: SqlVersionStore;
 let refs: SqlBlobRefStore;
 let writes: SqlAtomicWrites;
 let committed: boolean;
+let blind: boolean;
 
 beforeEach(async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   const sql = createSqliteClient();
   [storage, metadata, versions, refs] = [new MemoryFileStorage(), new SqlMetadataStore(sql), new SqlVersionStore(sql), new SqlBlobRefStore(sql)];
   const real = new SqlAtomicWrites(sql);
-  committed = true;
+  [committed, blind] = [true, false];
   const loses = <A, R>(write: (input: A) => Promise<R>) => async (input: A): Promise<R> => {
     if (committed) await write(input);
+    if (blind) for (const [store, name] of [[refs, "giveUp"], [refs, "find"], [metadata, "find"]] as [never, never][]) vi.spyOn(store, name).mockImplementation(down as never);
     throw new Error("answer lost");
   };
   writes = Object.assign(Object.create(real) as SqlAtomicWrites, {
@@ -38,9 +42,6 @@ beforeEach(async () => {
   });
   await metadata.save(asset, 0);
 });
-
-const down = async () => { throw new Error("database unavailable"); };
-const blind = () => { vi.spyOn(refs, "giveUp").mockImplementation(down); vi.spyOn(refs, "find").mockImplementation(down); };
 
 /** Every way a caller can tell the upload how to find out about its row. */
 const CHECKS: Record<string, (id: string, find: () => Promise<unknown>) => RowCheck<never>> = {
@@ -56,7 +57,7 @@ const addVersion = (check: RowCheck<never>) =>
 
 describe.each(Object.keys(CHECKS))("checked through %s", (name) => {
   test.each([["asset", false], ["asset", true], ["version", false], ["version", true]])("a committed %s keeps its bytes (lookup fails: %s)", async (kind, fails) => {
-    if (fails) blind();
+    blind = fails;
     const store = kind === "asset" ? metadata : versions;
     const check = CHECKS[name]("new", fails ? down : () => store.find("new"));
     await expect(kind === "asset" ? create(check) : addVersion(check)).rejects.toThrow("answer lost");
