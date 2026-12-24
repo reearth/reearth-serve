@@ -37,6 +37,8 @@ async function memoryDeps(): Promise<Deps> {
 async function setup(makeDeps: () => Promise<Deps>) {
   const deps = await makeDeps();
   const { auth } = await siteFixture();
+  const queued: unknown[] = [];
+  deps.extractionQueue = { send: async (message) => { queued.push(message); } };
   const app = createApp(deps);
   await deps.projects.save({ id: PROJECT, name: "P", createdAt: 0, updatedAt: 0, ownerId: USER, workspaceId: WORKSPACE_ID });
   await deps.compat.insertBucket({ name: BUCKET, projectId: PROJECT, mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
@@ -54,14 +56,17 @@ async function setup(makeDeps: () => Promise<Deps>) {
     .filter((a) => a.projectId === PROJECT);
   const newKeys = async () => (await deps.storage.list("")).keys.filter((key) => !before.has(key));
 
-  /** Deletes the project when the first asset file has been stored or looked up, before its row is written. */
-  function deleteDuring(operation: "put" | "head") {
+  /** Deletes `assetId`, if given, and the project when the next asset file has been stored or looked up, before its row is written. */
+  function deleteDuring(operation: "put" | "head", assetId?: string) {
     const original = deps.storage[operation].bind(deps.storage) as (key: string, ...rest: unknown[]) => Promise<unknown>;
     let status: number | null = null;
     Object.assign(deps.storage, {
       [operation]: async (key: string, ...rest: unknown[]) => {
         const result = await original(key, ...rest);
-        if (status === null && key.startsWith("assets/")) status = (await deleteProject()).status;
+        if (status === null && key.startsWith("assets/")) {
+          if (assetId) await call("DELETE", `/api/v1/assets/${assetId}`);
+          status = (await deleteProject()).status;
+        }
         return result;
       },
     });
@@ -75,7 +80,7 @@ async function setup(makeDeps: () => Promise<Deps>) {
     expect(await deps.storageUsage.get(`project:${PROJECT}`)).toBeNull();
   }
 
-  return { deps, call, upload, deleteProject, assets, newKeys, deleteDuring, expectNothingLeft };
+  return { deps, call, upload, deleteProject, assets, newKeys, deleteDuring, expectNothingLeft, queued };
 }
 
 function compatClient(deps: Deps) {
@@ -151,6 +156,32 @@ describe.each([["sql", sqlDeps], ["memory", memoryDeps]] as const)("project dele
     const put = await compatClient(f.deps).layer.put(BUCKET, KEY, META, { stream: stream(), size: BYTES.length });
     expect(deleted()).toBe(204);
     expect(put).toEqual({ ok: false, error: { code: "no_such_bucket" } });
+    await f.expectNothingLeft();
+  });
+
+  test("a version upload that ends after its asset and project are deleted answers 404 and leaves nothing", async () => {
+    const f = await setup(makeDeps);
+    const { asset } = (await (await f.upload()).json()) as { asset: { id: string } };
+    const deleted = f.deleteDuring("put", asset.id);
+    const res = await f.call("POST", `/api/v1/assets/${asset.id}`, BYTES, { "X-Filename": "b.zip", "Content-Length": String(BYTES.length) });
+    expect(deleted()).toBe(204);
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "Asset not found" });
+    expect((await f.deps.versions.findByAssetId(asset.id)).items).toEqual([]);
+    expect(f.queued).toEqual([]);
+    await f.expectNothingLeft();
+  });
+
+  test("a compat overwrite that ends after its asset and project are deleted finds no bucket and leaves nothing", async () => {
+    const f = await setup(makeDeps);
+    const { layer } = compatClient(f.deps);
+    const put = () => layer.put(BUCKET, KEY, META, { stream: stream(), size: BYTES.length });
+    expect((await put()).ok).toBe(true);
+    const [{ id }] = await f.assets();
+    const deleted = f.deleteDuring("put", id);
+    expect(await put()).toEqual({ ok: false, error: { code: "no_such_bucket" } });
+    expect(deleted()).toBe(204);
+    expect((await f.deps.versions.findByAssetId(id)).items).toEqual([]);
     await f.expectNothingLeft();
   });
 

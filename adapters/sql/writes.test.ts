@@ -128,6 +128,15 @@ describe("SqlAtomicWrites.createVersion", () => {
     expect(await f.usage.get("project:p1")).toMatchObject({ totalSize: 500, assetCount: 0 });
   });
 
+  test("writes nothing when the version's asset is gone", async () => {
+    const f = fixture();
+    await expect(f.writes.createVersion({ version, job, usageScopes: ["project:p1", "workspace:ws1"] })).rejects.toThrow("the asset no longer exists");
+    expect(await f.versions.find("v1")).toBeNull();
+    expect(await f.jobs.find("a1")).toBeNull();
+    expect(await f.usage.get("project:p1")).toBeNull();
+    expect(await f.usage.get("workspace:ws1")).toBeNull();
+  });
+
   test("a failing statement rolls the whole batch back", async () => {
     const f = fixture();
     await f.writes.createVersion({ version, usageScopes: ["project:p1"] });
