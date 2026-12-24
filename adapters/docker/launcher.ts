@@ -1,3 +1,4 @@
+import { BlockList } from "node:net";
 import type {
   ArchiveExtractorParams,
   IntegrityVerifierOutcome,
@@ -7,8 +8,9 @@ import type {
 import { hashInProcess } from "../container/integrity";
 import type { LauncherParts, LauncherSetup, RunLauncher } from "../container/launcher";
 import type { RunEnvironment } from "../container/run-env";
+import { requireReported, RunWatch } from "../container/run-watch";
 import { parseDockerLauncherConfig, type DockerLauncherConfig, type RunLimits } from "./config";
-import { DockerEngine, DockerError, type ContainerSummary } from "./engine";
+import { DockerEngine, DockerError, type ContainerSummary, type Network } from "./engine";
 
 const MIB = 1024 * 1024;
 /** The `nonroot` user of distroless images. Any image runs as it. */
@@ -20,6 +22,7 @@ const START_LIMIT_SECONDS = 10 * 60;
 const LOG_LINES = 5;
 const MAX_LOG_LENGTH = 1000;
 
+const EXTRACTION_NAME = "serve-extract-";
 const RUN_LABEL = "reearth-serve.run";
 const NETWORK_LABEL = "reearth-serve.network";
 /** Since Docker 28. Without it the host has an address on the network, internal or not. */
@@ -49,15 +52,18 @@ export class DockerContainerLauncher implements RunLauncher {
   readonly #engine: DockerEngine;
   readonly #environments: LauncherParts["environments"];
   readonly #storage: LauncherParts["storage"];
+  readonly #phaseOf: LauncherParts["phaseOf"];
+  readonly #watch = new RunWatch();
   readonly #now: () => number;
   /** Counting the containers and starting one must not interleave. */
   #starting: Promise<unknown> = Promise.resolve();
 
-  constructor({ config, engine, environments, storage, now = Date.now }: DockerLauncherOptions) {
+  constructor({ config, engine, environments, storage, phaseOf, now = Date.now }: DockerLauncherOptions) {
     this.#config = config;
     this.#engine = engine;
     this.#environments = environments;
     this.#storage = storage;
+    this.#phaseOf = phaseOf;
     this.#now = now;
   }
 
@@ -69,7 +75,7 @@ export class DockerContainerLauncher implements RunLauncher {
   async launchArchiveExtractor(params: ArchiveExtractorParams): Promise<void> {
     const { extractor } = this.#config;
     const env = await this.#environments.extraction(params, extractor);
-    await this.#start("extract", `serve-extract-${params.jobId}`, extractor, env);
+    await this.#start("extract", `${EXTRACTION_NAME}${params.jobId}`, extractor, env);
   }
 
   async generateThumbnails(params: ThumbnailGeneratorParams): Promise<void> {
@@ -98,14 +104,32 @@ export class DockerContainerLauncher implements RunLauncher {
     await this.#requireInternalNetwork();
   }
 
+  async addressesOfJobs(): Promise<BlockList> {
+    const { IPAM } = await this.#requireInternalNetwork();
+    const subnets = (IPAM?.Config ?? []).map(({ Subnet }) => Subnet.split("/"));
+    if (subnets.length === 0) throw new Error(`Docker does not say which addresses the network ${this.#config.network} has`);
+    const list = new BlockList();
+    for (const [address, prefix] of subnets) list.addSubnet(address, Number(prefix), address.includes(":") ? "ipv6" : "ipv4");
+    return list;
+  }
+
   /** Removes containers that ended, and stops those that ran for too long. */
   async sweep(): Promise<void> {
-    for (const container of await this.#list()) {
-      const reason = this.#endOf(container);
+    const containers = await this.#list();
+    this.#watch.keepOnly(containers.map(({ Id }) => Id));
+    for (const container of containers) {
+      const reason = this.#endOf(container) ?? (await this.#isLeftOver(container) ? "its job is over, or has heard nothing from it" : null);
       if (!reason) continue;
       console.log(`Removing container ${nameOf(container)}: ${reason}`);
       await this.#engine.remove(container.Id);
     }
+  }
+
+  /** A container that hangs, or was taken over, may stay after its job went on without it. */
+  async #isLeftOver(container: ContainerSummary): Promise<boolean> {
+    if (container.Labels[RUN_LABEL] !== "extract") return false;
+    const phase = await this.#phaseOf(nameOf(container).slice(EXTRACTION_NAME.length));
+    return this.#watch.shouldStop({ id: container.Id, createdAt: container.Created * 1000 }, phase, this.#now());
   }
 
   #endOf(container: ContainerSummary): string | null {
@@ -127,11 +151,12 @@ export class DockerContainerLauncher implements RunLauncher {
       const existing = containers.find((container) => nameOf(container) === name);
       if (existing && !hasEnded(existing)) {
         if (existing.State === "created") await this.#engine.start(existing.Id);
+        else if (kind === "extract") requireReported(await this.#phaseOf(name.slice(EXTRACTION_NAME.length)));
         return null;
       }
       if (existing) await this.#engine.remove(existing.Id);
 
-      const running = containers.filter((container) => !hasEnded(container)).length;
+      const running = containers.filter((container) => container.Labels[RUN_LABEL] === kind && !hasEnded(container)).length;
       if (running >= this.#config.maxRunning) throw new Error(`no capacity: ${running} containers are running`);
       await this.#requireInternalNetwork();
 
@@ -158,7 +183,7 @@ export class DockerContainerLauncher implements RunLauncher {
   }
 
   /** On any other network, a container that was taken over reaches the internet or the host. */
-  async #requireInternalNetwork(): Promise<void> {
+  async #requireInternalNetwork(): Promise<Network> {
     const name = this.#config.network;
     const network = await this.#engine.network(name);
     if (network?.Name !== name) throw new Error(`the network ${name} does not exist; create it with: docker network create --internal --opt ${GATEWAY_MODE}=isolated ${name}`);
@@ -166,6 +191,7 @@ export class DockerContainerLauncher implements RunLauncher {
     if (network.Options?.[GATEWAY_MODE] !== "isolated") {
       throw new Error(`from the network ${name}, containers can reach ports that this Docker host opens on all addresses; create it again with --opt ${GATEWAY_MODE}=isolated (Docker 28 or later)`);
     }
+    return network;
   }
 
   #spec(kind: RunKind, { image, memoryMiB, cpus }: RunLimits, env: RunEnvironment): object {

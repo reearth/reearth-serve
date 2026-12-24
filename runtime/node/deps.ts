@@ -1,3 +1,5 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import type { BlockList } from "node:net";
 import type { SqlClient } from "../../core/sql/port";
 import type { Deps } from "../../core/types";
 import type { ExtractionMessage } from "../../core/extraction/handler";
@@ -20,12 +22,13 @@ import { NoopProvisioner } from "../../core/site/provisioner";
 import { apexHost } from "../../core/site/middleware";
 import { SqlJobQueue } from "../../adapters/sql/queue";
 import { SqlKeyValue } from "../../adapters/sql/kv";
+import { DatabaseUnavailable } from "../../adapters/libsql/client";
 import { openLibsqlClient } from "../../adapters/libsql/migrate";
 import { MemoryFileStorage } from "../../adapters/memory/storage";
 import { S3Client } from "../../adapters/s3/client";
 import { RunEnvironments } from "../../adapters/container/run-env";
 import { ObjectGateway } from "../../adapters/object-gateway/gateway";
-import { RunLookup } from "../../adapters/object-gateway/runs";
+import { phaseOf, RunLookup } from "../../adapters/object-gateway/runs";
 import { RunGrantCodec } from "../../core/container/grant";
 import { S3PresignedUrlGenerator } from "../../adapters/s3/presigned";
 import { S3FileStorage } from "../../adapters/s3/storage";
@@ -47,6 +50,7 @@ const MIGRATIONS = [DOMAIN_MIGRATIONS, NODE_MIGRATIONS];
 const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
 /** About five hours of waiting for a free container, as on Cloudflare. */
 const EXTRACTION_MAX_ATTEMPTS = 20;
+const DATABASE_RETRY_MS = 2000;
 
 // A Node process has no Workers subrequest cap, so the cleanup loop gets a much
 // larger budget than Cloudflare's 700. It is still finite: the number bounds how
@@ -71,6 +75,8 @@ export type NodeRuntime = {
   thumbnailThread: ThumbnailThread;
   /** Removes containers that ended or ran for too long. */
   sweepContainers: () => Promise<void>;
+  /** Asked once at startup. Rejects when the launcher's settings cannot work. */
+  addressesOfJobs: () => Promise<BlockList | null>;
 };
 
 /**
@@ -101,8 +107,9 @@ export function buildNodeRuntime(env: Env = process.env, database?: SqlClient, p
 
   const secret = config.internalApiSecret;
   const grants = secret ? new RunGrantCodec(secret) : null;
+  const jobs = new SqlJobStore(sql);
   const launcher = config.containerLauncher !== "none" && grants
-    ? config.containerLauncher.create({ environments: new RunEnvironments({ grants, callbackUrl: config.containerCallbackUrl }), storage })
+    ? config.containerLauncher.create({ environments: new RunEnvironments({ grants, callbackUrl: config.containerCallbackUrl }), storage, phaseOf: (jobId) => phaseOf(jobs, jobId, Date.now()) })
     : null;
 
   const deps: Deps = {
@@ -115,7 +122,7 @@ export function buildNodeRuntime(env: Env = process.env, database?: SqlClient, p
     // create-session route reports the feature off, as it does on a Cloudflare
     // deployment without R2 S3 credentials.
     presignedUrls: s3 && new S3PresignedUrlGenerator(s3),
-    jobs: new SqlJobStore(sql),
+    jobs,
     ttlSeconds: config.assetTtlSeconds,
     baseUrl: config.baseUrl,
     projects: new SqlProjectStore(sql),
@@ -177,11 +184,25 @@ export function buildNodeRuntime(env: Env = process.env, database?: SqlClient, p
     })
     : null;
 
-  return { config, deps, extractionQueue, thumbnailQueue, kv, objectGateway, thumbnailThread: new ThumbnailThread(), sweepContainers: async () => launcher?.sweep() };
+  return { config, deps, extractionQueue, thumbnailQueue, kv, objectGateway, thumbnailThread: new ThumbnailThread(), sweepContainers: async () => launcher?.sweep(), addressesOfJobs: async () => (await launcher?.addressesOfJobs()) ?? null };
 }
 
-/** `buildNodeRuntime` for every configuration, `DATABASE_URL` included. */
-export async function openNodeRuntime(env: Env = process.env, platform: Platform = PLAIN_NODE): Promise<NodeRuntime> {
+/**
+ * `buildNodeRuntime` for every configuration, `DATABASE_URL` included.
+ *
+ * @param waitMs How long to wait for a database that is still starting, as it is
+ * when both machines are new.
+ */
+export async function openNodeRuntime(env: Env = process.env, platform: Platform = PLAIN_NODE, waitMs = 0): Promise<NodeRuntime> {
   const { remoteDatabase } = loadConfig(env, platform);
-  return buildNodeRuntime(env, remoteDatabase ? await openLibsqlClient(remoteDatabase, MIGRATIONS) : undefined, platform);
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    try {
+      return buildNodeRuntime(env, remoteDatabase ? await openLibsqlClient(remoteDatabase, MIGRATIONS) : undefined, platform);
+    } catch (e) {
+      if (!(e instanceof DatabaseUnavailable) || Date.now() >= deadline) throw e;
+      console.warn(`Waiting: ${e.message}`);
+      await sleep(DATABASE_RETRY_MS);
+    }
+  }
 }

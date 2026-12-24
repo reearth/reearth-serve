@@ -15,11 +15,13 @@ const image = { assetId: "a1", versionId: "v1", sourceKey: "assets/a1/v/v1/photo
 let docker: FakeDocker;
 let now: number;
 let storage: MemoryFileStorage;
+let over: Set<string>;
 
 beforeEach(async () => {
   docker = await fakeDocker();
   now = NOW;
   storage = new MemoryFileStorage();
+  over = new Set();
   docker.now = () => now;
   vi.spyOn(console, "log").mockImplementation(() => {});
 });
@@ -39,6 +41,7 @@ function launcher(overrides: Partial<DockerLauncherConfig> = {}): DockerContaine
     engine: new DockerEngine(docker.host),
     environments: new RunEnvironments({ grants: new RunGrantCodec("internal-secret"), callbackUrl: "http://serve:8788", now: () => now }),
     storage,
+    phaseOf: async (jobId) => (over.has(jobId) ? "over" : "running"),
     now: () => now,
   });
 }
@@ -121,6 +124,23 @@ describe("an extraction", () => {
     docker.networks = networks;
     await expect(launcher().launchArchiveExtractor(extraction)).rejects.toThrow(message);
     expect(docker.containers).toEqual([]);
+  });
+
+  test("is stopped once its job is over, although it still runs", async () => {
+    const one = launcher();
+    await one.launchArchiveExtractor(extraction);
+    await one.launchArchiveExtractor({ ...extraction, jobId: "job2" });
+    over.add("job1");
+    await one.sweep();
+    expect(names()).toEqual(["serve-extract-job2 running"]);
+  });
+
+  test("connects from the addresses of its network", async () => {
+    docker.networks.jobs.IPAM = { Config: [{ Subnet: "172.30.0.0/16" }, { Subnet: "fd00:1::/64" }] };
+    const list = await launcher().addressesOfJobs();
+    expect([list.check("172.30.9.1"), list.check("172.31.0.1"), list.check("fd00:1::5", "ipv6")]).toEqual([true, false, true]);
+    docker.networks.jobs.IPAM = { Config: [] };
+    await expect(launcher().addressesOfJobs()).rejects.toThrow("which addresses");
   });
 
   test("that cannot start leaves nothing behind", async () => {

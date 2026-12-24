@@ -2,7 +2,10 @@ import { THUMBNAIL_GRANT_SECONDS } from "../../core/container/grant";
 
 export type Env = Record<string, string | undefined>;
 
-/** `CONTAINER_MAX_RUNNING`: how many containers may run at once. */
+/**
+ * `CONTAINER_MAX_RUNNING`: how many containers of one kind may run at once. Each
+ * kind has places of its own, because extractions can hold theirs for hours.
+ */
 export function maxRunning(env: Env): number {
   return number(env, "CONTAINER_MAX_RUNNING", { fallback: 4, min: 1, max: 1000 });
 }

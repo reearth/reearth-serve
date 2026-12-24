@@ -13,7 +13,6 @@ const SETTINGS = {
   ECS_SECURITY_GROUPS: "sg-0c3",
   ECS_EXTRACTOR_TASK_DEFINITION: "serve-extractor",
 };
-const CONFIG: EcsConfig = parseEcsConfig(SETTINGS);
 const TASK = "arn:aws:ecs:eu-west-1:111122223333:task/serve/abc";
 
 type Call = { url?: string; headers: IncomingHttpHeaders; input: Record<string, unknown> };
@@ -40,7 +39,7 @@ beforeEach(async () => {
 afterEach(() => server.close());
 
 const credentials = async () => ({ accessKeyId: "AKID", secretAccessKey: new SecretKey("secret"), sessionToken: new SecretKey("token") });
-const ecs = () => new EcsRuns(CONFIG, credentials, origin);
+const ecs = (settings = {}) => new EcsRuns(parseEcsConfig({ ...SETTINGS, ...settings }), credentials, origin);
 
 describe("the credentials of the task role", () => {
   test("come from the agent, and are asked for once", async () => {
@@ -103,6 +102,15 @@ describe("EcsRuns", () => {
   ])("a %s task with exit code %s has the status %s", async (lastStatus, exitCode, expected) => {
     answers.DescribeTasks = [200, { tasks: [{ taskArn: TASK, lastStatus, containers: [{ name: "job", exitCode }] }] }];
     expect(await ecs().exitStatus(TASK)).toBe(expected);
+  });
+
+  test("a task that ECS does not list yet is starting, and one it never started is lost", async () => {
+    answers.RunTask = [200, { tasks: [{ taskArn: TASK, lastStatus: "PROVISIONING" }] }];
+    answers.DescribeTasks = [200, { tasks: [], failures: [{ reason: "MISSING" }] }];
+    const service = ecs({ ECS_THUMBNAIL_TASK_DEFINITION: "serve-thumbnail" });
+    await service.start("thumbnail", "a1", {});
+    expect(await service.exitStatus(TASK)).toBeNull();
+    await expect(service.exitStatus(`${TASK}2`)).rejects.toThrow("no longer knows");
   });
 });
 

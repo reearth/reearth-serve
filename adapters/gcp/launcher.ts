@@ -12,7 +12,7 @@ export function setUpCloudRunLauncher(env: Env): LauncherSetup {
     maxRunning: maxRunning(env),
     thumbnailTimeoutSeconds: jobs.thumbnail ? thumbnailTimeoutSeconds(env) : null,
   };
-  return { kind: "cloud-run", create: (parts) => new CloudContainerLauncher({ ...parts, ...settings, service: new CloudRunRuns(jobs, serviceAccountToken()) }) };
+  return { kind: "cloud-run", onePort: true, create: (parts) => new CloudContainerLauncher({ ...parts, ...settings, service: new CloudRunRuns(jobs, serviceAccountToken()) }) };
 }
 
 export function parseCloudRunJobs(env: Env): CloudRunJobs {

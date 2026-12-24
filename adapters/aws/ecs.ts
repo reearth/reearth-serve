@@ -9,6 +9,7 @@ import type { CredentialSource } from "../s3/config";
 const CONTAINER = "job";
 /** ECS refuses longer overrides. */
 const MAX_OVERRIDE_LENGTH = 8192;
+const VISIBLE_AFTER_MS = 60 * 1000;
 
 export type EcsConfig = {
   region: string;
@@ -38,6 +39,8 @@ export class EcsRuns implements RunService {
   readonly #config: EcsConfig;
   readonly #credentials: CredentialSource;
   readonly #endpoint: string;
+  /** Runs that somebody waits for, and when ECS has to know them. In Unix milliseconds. */
+  readonly #knownFrom = new Map<string, number>();
 
   constructor(config: EcsConfig, credentials: CredentialSource, endpoint = `https://ecs.${config.region}.amazonaws.com`) {
     this.#config = config;
@@ -77,12 +80,18 @@ export class EcsRuns implements RunService {
       overrides,
     }));
     if (tasks.length !== 1) throw new Error(`ECS started no task: ${failures?.map(({ reason }) => reason).join(", ") || "no reason given"}`);
+    if (kind === "thumbnail") this.#knownFrom.set(tasks[0].taskArn, Date.now() + VISIBLE_AFTER_MS);
     return tasks[0].taskArn;
   }
 
   async exitStatus(id: string): Promise<number | null> {
     const { tasks } = tasksSchema.parse(await this.#call("DescribeTasks", { cluster: this.#config.cluster, tasks: [id] }));
-    if (tasks.length !== 1) throw new Error("ECS no longer knows the task");
+    if (tasks.length !== 1) {
+      // ECS may take a moment to know a task that it has just started.
+      if (Date.now() < (this.#knownFrom.get(id) ?? 0)) return null;
+      throw new Error("ECS no longer knows the task");
+    }
+    this.#knownFrom.delete(id);
     if (tasks[0].lastStatus !== "STOPPED") return null;
     // A task that never ran its container has no exit code.
     return tasks[0].containers?.find(({ name }) => name === CONTAINER)?.exitCode ?? -1;

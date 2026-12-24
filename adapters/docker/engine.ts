@@ -18,7 +18,12 @@ const summarySchema = z.object({
 });
 export type ContainerSummary = z.infer<typeof summarySchema>;
 
-const networkSchema = z.object({ Name: z.string(), Internal: z.boolean(), Options: z.record(z.string(), z.string()).nullish() });
+const networkSchema = z.object({
+  Name: z.string(),
+  Internal: z.boolean(),
+  Options: z.record(z.string(), z.string()).nullish(),
+  IPAM: z.object({ Config: z.array(z.object({ Subnet: z.string() })).nullish() }).nullish(),
+});
 export type Network = z.infer<typeof networkSchema>;
 const createdSchema = z.object({ Id: z.string() });
 const waitSchema = z.object({ StatusCode: z.number() });

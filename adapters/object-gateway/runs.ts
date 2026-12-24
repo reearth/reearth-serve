@@ -1,5 +1,6 @@
 import type { MetadataStore, VersionStore } from "../../core/asset/repository";
 import { grantCoversJob, type RunGrant } from "../../core/container/grant";
+import type { Job } from "../../core/job/model";
 import type { JobStore } from "../../core/job/repository";
 
 /**
@@ -15,6 +16,21 @@ const MAX_CACHED = 1000;
 type EndsAt = number;
 const UNKNOWN: EndsAt = 0;
 const RUNNING: EndsAt = Infinity;
+
+/** Unix milliseconds. */
+function endOf(job: Job): EndsAt {
+  if (job.status !== "completed" && job.status !== "failed") return RUNNING;
+  return (job.completedAt ?? job.updatedAt) + FINISHED_GRACE_MS;
+}
+
+/** Over means that nothing is left to do for a container of the job. */
+export type JobPhase = "pending" | "running" | "over";
+
+export async function phaseOf(jobs: JobStore, jobId: string, nowMs: number): Promise<JobPhase> {
+  const job = await jobs.find(jobId);
+  if (!job || nowMs >= endOf(job)) return "over";
+  return job.status === "pending" ? "pending" : "running";
+}
 
 /** Says whether the job, or the image, that a grant was made for is still there. */
 export class RunLookup {
@@ -45,7 +61,6 @@ export class RunLookup {
     }
     const job = await jobs.find(grant.jobId);
     if (!job || !grantCoversJob(grant, job) || (job.versionId ?? undefined) !== grant.versionId) return UNKNOWN;
-    if (job.status !== "completed" && job.status !== "failed") return RUNNING;
-    return (job.completedAt ?? job.updatedAt) + FINISHED_GRACE_MS;
+    return endOf(job);
   }
 }

@@ -1,10 +1,12 @@
 import { beforeEach, expect, test, vi } from "vitest";
 import { RunGrantCodec } from "../../core/container/grant";
+import type { JobPhase } from "../object-gateway/runs";
 import { MemoryFileStorage } from "../memory/storage";
 import { CloudContainerLauncher, type ActiveRun, type CloudLauncherOptions, type RunKind, type RunService } from "./cloud-launcher";
 import { RunEnvironments, type RunEnvironment } from "./run-env";
 
-const HOUR = 60 * 60 * 1000;
+const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
 const archive = (jobId: string) => ({ jobId, assetId: "a1", archiveKey: "assets/a1/data.zip", archiveFilename: "data.zip", archiveFormat: "zip" as const });
 const image = { assetId: "a1", versionId: "v1", sourceKey: "assets/a1/v/v1/photo.png", contentType: "image/png" };
 
@@ -14,6 +16,8 @@ class FakeCloud implements RunService {
   /** Answers to `exitStatus`, the last one repeated. */
   statuses: (number | null)[] = [0];
   now = 0;
+  /** As Cloud Run does for a moment. */
+  listsStopped = false;
 
   async active(kind: RunKind) {
     return [...this.runs.values()].filter((run) => run.kind === kind);
@@ -29,7 +33,7 @@ class FakeCloud implements RunService {
   }
   async stop(id: string) {
     this.stopped.push(id);
-    this.runs.delete(id);
+    if (!this.listsStopped) this.runs.delete(id);
   }
 }
 
@@ -42,7 +46,7 @@ beforeEach(() => {
 function launcher(options: Partial<CloudLauncherOptions> = {}): CloudContainerLauncher {
   const environments = new RunEnvironments({ grants: new RunGrantCodec("x".repeat(32)), callbackUrl: "http://serve:8788" });
   return new CloudContainerLauncher({
-    service: cloud, environments, storage: new MemoryFileStorage(),
+    service: cloud, environments, storage: new MemoryFileStorage(), phaseOf: async () => "running",
     extractorMemoryMiB: 2048, maxRunning: 2, thumbnailTimeoutSeconds: 10, now: () => cloud.now, pollMs: 0, ...options,
   });
 }
@@ -87,6 +91,64 @@ test("the sweep stops only runs that took too long", async () => {
   cloud.now = 25 * HOUR;
   await cloudLauncher.sweep();
   expect(cloud.stopped).toEqual(["run-2", "run-1"]);
+});
+
+test("extractions leave the places for thumbnails free", async () => {
+  const cloudLauncher = launcher();
+  await cloudLauncher.launchArchiveExtractor(archive("j1"));
+  await cloudLauncher.launchArchiveExtractor(archive("j2"));
+  cloud.statuses = [0];
+  await cloudLauncher.generateThumbnails(image);
+});
+
+test("the sweep stops the run of a job that is over", async () => {
+  const cloudLauncher = launcher({ phaseOf: async (jobId) => (jobId === "done" ? "over" : "running") });
+  await cloudLauncher.launchArchiveExtractor(archive("done"));
+  await cloudLauncher.launchArchiveExtractor(archive("busy"));
+  await cloudLauncher.sweep();
+  expect(cloud.stopped).toEqual(["run-1"]);
+});
+
+test("a silent run gets time to report before it is stopped, and its job is not started next to it", async () => {
+  let phase: JobPhase = "pending";
+  const cloudLauncher = launcher({ phaseOf: async () => phase });
+  const launch = () => cloudLauncher.launchArchiveExtractor(archive("j1"));
+  await launch();
+  cloud.now = 31 * MINUTE;
+  await cloudLauncher.sweep();
+  await expect(launch()).rejects.toThrow("not reported or not ended");
+
+  // It reports after all, and is silent again much later.
+  phase = "running";
+  cloud.now = 33 * MINUTE;
+  await cloudLauncher.sweep();
+  await launch();
+  phase = "pending";
+  cloud.now = 90 * MINUTE;
+  await cloudLauncher.sweep();
+  expect(cloud.stopped).toEqual([]);
+
+  cloud.now = 96 * MINUTE;
+  cloud.listsStopped = true;
+  await cloudLauncher.sweep();
+  expect(cloud.stopped).toEqual(["run-1"]);
+  await expect(launch()).rejects.toThrow("not reported or not ended");
+
+  cloud.runs.clear();
+  await launch();
+  expect(cloud.runs.size).toBe(1);
+});
+
+test("a job whose last run is still listed after it failed is launched again later", async () => {
+  let phase: JobPhase = "running";
+  const cloudLauncher = launcher({ phaseOf: async () => phase });
+  await cloudLauncher.launchArchiveExtractor(archive("j1"));
+  cloud.now = 10 * MINUTE;
+  phase = "pending";
+  await expect(cloudLauncher.launchArchiveExtractor(archive("j1"))).rejects.toThrow("not reported or not ended");
+  cloud.runs.clear();
+  await cloudLauncher.launchArchiveExtractor(archive("j1"));
+  expect(cloud.runs.size).toBe(1);
 });
 
 test("without a container for thumbnails, large images are not taken", async () => {
