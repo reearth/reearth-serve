@@ -305,6 +305,27 @@ describe("a domain another project claimed", () => {
     expect(provision).not.toHaveBeenCalled();
   });
 
+  test.each([
+    ["the provider fails", async (f: Awaited<ReturnType<typeof contested>>) => {
+      vi.spyOn(f.customHostnames, "provision").mockRejectedValueOnce(new Error("provider down"));
+      expect((await verify(f.app, f.auth)).status).toBe(200);
+    }],
+    ["the first verify stops after the check", async (f: Awaited<ReturnType<typeof contested>>) => {
+      const provision = vi.spyOn(f.customHostnames, "provision").mockImplementationOnce(() => new Promise(() => {}));
+      void verify(f.app, f.auth);
+      await vi.waitFor(() => expect(provision).toHaveBeenCalled());
+    }],
+  ])("asks for the certificate again on the next verify when %s", async (_name, firstVerify) => {
+    const f = await contested();
+    f.dns.set(VERIFY_RECORD, f.claimed.verification!.value);
+    await firstVerify(f);
+    expect(f.siteHosts.hosts.get(CUSTOM)).toMatchObject({ verifiedAt: expect.any(Number), certificateStatus: "pending" });
+    expect(f.customHostnames.provisioned).not.toContain(CUSTOM);
+
+    expect((await verify(f.app, f.auth)).status).toBe(200);
+    expect(f.customHostnames.provisioned).toContain(CUSTOM);
+  });
+
   test("gives the certificate up when the domain is released while it is requested", async () => {
     const { app, auth, claimed, customHostnames, dns, release } = await contested();
     dns.set(VERIFY_RECORD, claimed.verification!.value);

@@ -356,24 +356,27 @@ export async function verifySiteHost(deps: SiteHostDeps, params: VerifyParams): 
     return { ok: false, status: 429, error: CUSTOM_HOST_ERRORS.rateLimited };
   }
 
-  if (existing.verifiedAt !== null) {
-    return { ok: true, host: await refreshCertificateStatus(deps, existing) };
+  const verifiedAt = existing.verifiedAt ?? now;
+  if (existing.verifiedAt === null) {
+    if (!await recordPublished(deps, hostname, existing.verificationToken ?? "")) {
+      return { ok: false, status: 409, error: CUSTOM_HOST_ERRORS.unverified };
+    }
+    // Verified first, so that a certificate is only ever requested for a row
+    // that keeps the name.
+    const pending = deps.provisioner ? "pending" : null;
+    if (!await deps.hosts.update(hostname, params.assetId, { verifiedAt, certificateStatus: pending })) {
+      return { ok: false, status: 404, error: "Host not found" };
+    }
+    // The resolver caches the unverified row as a miss, so the host would stay
+    // 404 for up to a minute without this.
+    await dropCache(deps.cache, [hostname]);
+  } else if (existing.certificateStatus === "active" || !deps.provisioner) {
+    return { ok: true, host: existing };
   }
 
-  if (!await recordPublished(deps, hostname, existing.verificationToken ?? "")) {
-    return { ok: false, status: 409, error: CUSTOM_HOST_ERRORS.unverified };
-  }
-
-  // Verified first, so that a certificate is only ever requested for a row that
-  // keeps the name, and the cleanup cron finds it if this process dies here.
-  const pending = deps.provisioner ? "pending" : null;
-  if (!await deps.hosts.update(hostname, params.assetId, { verifiedAt: now, certificateStatus: pending })) {
-    return { ok: false, status: 404, error: "Host not found" };
-  }
-  // The resolver caches the unverified row as a miss, so the host would stay
-  // 404 for up to a minute without this.
-  await dropCache(deps.cache, [hostname]);
-
+  // Asked for on every verify until it is active, because an earlier request
+  // may have failed or never been sent. The provider answers a repeated one
+  // with the state it has.
   const certificateStatus = await provisionCertificate(deps, hostname);
   if (!await deps.hosts.update(hostname, params.assetId, { certificateStatus })) {
     // Released in the meantime. The cooldown keeps the name from a new holder,
@@ -384,7 +387,7 @@ export async function verifySiteHost(deps: SiteHostDeps, params: VerifyParams): 
 
   // ADR-007: emit site_host.verified here — there is no event store in core yet.
 
-  return { ok: true, host: { ...existing, verifiedAt: now, certificateStatus } };
+  return { ok: true, host: { ...existing, verifiedAt, certificateStatus } };
 }
 
 /**

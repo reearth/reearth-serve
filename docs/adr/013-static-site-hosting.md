@@ -597,7 +597,9 @@ domain, API and CLI are shared with B2–B3.
   should delete the old record; `asset host remove` says so.
 - **The row is verified before its certificate is requested**, so a claim
   that lost the domain never requests one, and one that is released during
-  the request gives the certificate up again.
+  the request gives the certificate up again. Verify asks for the
+  certificate again until it is active, so a request that failed or was
+  never sent is made up for by running verify once more.
 - **HTTP DV, not TXT DV**, for the certificate: by the time issuance starts
   the customer has already pointed their CNAME at us, so the challenge is
   served by the very deployment the certificate is for and there is nothing
