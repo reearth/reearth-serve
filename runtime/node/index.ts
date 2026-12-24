@@ -16,6 +16,7 @@ import { classifyCompatHost } from "../../core/compat/hosts";
 import { PUBLIC_SUFFIX_OVERRIDE_NOTICE } from "../../core/site/isolation";
 import { buildNodeRuntime, type NodeRuntime } from "./deps";
 import { runCron } from "./cron";
+import { withBodyRead } from "./request-body";
 
 /**
  * The password limiter keys on `CF-Connecting-IP`, else `X-Forwarded-For`. On
@@ -115,7 +116,14 @@ function timingSafeEqual(a: string, b: string): boolean {
 export function listen(runtime: NodeRuntime, onListen: () => void): ServerType[] {
   const { port, loopbackOnly } = runtime.config;
   const handler = createNodeHandler(runtime);
-  const fetch = (request: Request, env: unknown) => handler(request, env as HttpBindings);
+  const fetch = async (request: Request, env: unknown) => {
+    const bindings = env as HttpBindings;
+    const response = await handler(request, bindings).catch((e: unknown) => {
+      console.error("Request failed:", e);
+      return json({ error: "Internal server error" }, 500);
+    });
+    return withBodyRead(response, bindings.incoming);
+  };
   if (!loopbackOnly) return [serve({ fetch, port }, onListen)];
 
   // Both, because `localhost` resolves to either and a client may try only one.

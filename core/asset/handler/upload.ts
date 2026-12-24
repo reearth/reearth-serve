@@ -2,6 +2,7 @@ import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import type { AppEnv } from "../../types";
 import { uploadAsset } from "../usecase";
+import { ProjectGone } from "../repository";
 import { denyAnonymousUpload, resolveUploadProject, usageScopes } from "./shared";
 import { assetUploadResultExamples } from "../../openapi-examples";
 import { uploadResultResponseSchema } from "../../../shared/openapi";
@@ -95,6 +96,7 @@ export function registerUploadRoute(app: Hono<AppEnv>) {
 
       return c.json(result, 201);
     } catch (e) {
+      if (e instanceof ProjectGone) return c.json({ error: "Project not found" }, 404);
       const msg = e instanceof Error ? e.message : String(e);
       if (msg.includes("exceeds storage capacity")) {
         return c.json({ error: "Upload exceeds storage capacity" }, 413);

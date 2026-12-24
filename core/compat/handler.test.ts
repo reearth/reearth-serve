@@ -50,7 +50,8 @@ describe("compat management routes", () => {
   });
 
   test("deleting a project removes its buckets and credentials, so the name can be created again", async () => {
-    const { call, compat } = await compatApp("owner");
+    const { call, compat, metadata } = await compatApp("owner");
+    metadata.assets.clear();
     await call("POST", "/compat/buckets", { name: "media" });
     expect((await call("POST", "/compat/credentials", { bucket: "media", role: "editor" })).status).toBe(201);
 

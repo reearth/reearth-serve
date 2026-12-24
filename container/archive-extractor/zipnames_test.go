@@ -29,26 +29,54 @@ func TestZipNames_LastMatchingUnicodePathNamesTheEntry(t *testing.T) {
 	}
 }
 
+// The cost is compared with that of the same entries whose fields, all but the
+// last, are of a version that is ignored. The two differ only in how often a
+// name could be checksummed, so the speed of the machine cancels out.
 func TestZipNames_RepeatedUnicodePathFieldsCostOneChecksum(t *testing.T) {
-	const longest = 0xffff
+	const (
+		longest   = 0xffff
+		entries   = 20
+		fields    = 1000
+		rounds    = 5
+		tolerance = 10
+	)
+	raw := bytes.Repeat([]byte{0xff}, longest)
+	last := unicodePathField(crc32.ChecksumIEEE(raw), "last.txt")
 	field := unicodePathField(0, "")
-	extra := bytes.Repeat(field, longest/len(field))
-	files := make([]*zip.File, 60)
-	for i := range files {
-		files[i] = &zip.File{FileHeader: zip.FileHeader{Name: string(bytes.Repeat([]byte{0xff}, longest)), Extra: extra}}
+	ignored := bytes.Clone(field)
+	ignored[4] = 2
+
+	cost := func(field []byte) time.Duration {
+		files := make([]*zip.File, entries)
+		for i := range files {
+			files[i] = &zip.File{FileHeader: zip.FileHeader{Name: string(raw), Extra: append(bytes.Repeat(field, fields), last...)}}
+		}
+		before := cpuTime(t)
+		names := zipNames(files)
+		spent := cpuTime(t) - before
+		for _, name := range names {
+			if name != "last.txt" {
+				t.Fatalf("name = %.20q, want last.txt", name)
+			}
+		}
+		return spent
 	}
-	before := userTime(t)
-	zipNames(files)
-	if spent := userTime(t) - before; spent > time.Second {
-		t.Fatalf("naming %d entries took %v of CPU time", len(files), spent)
+
+	var once, repeated time.Duration
+	for range rounds {
+		once, repeated = cost(ignored), cost(field)
+		if repeated <= tolerance*once {
+			return
+		}
 	}
+	t.Fatalf("%d fields an entry took %v of CPU time, and %v when all but one are ignored", fields+1, repeated, once)
 }
 
-func userTime(t *testing.T) time.Duration {
+func cpuTime(t *testing.T) time.Duration {
 	t.Helper()
 	var usage syscall.Rusage
 	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
 		t.Fatal(err)
 	}
-	return time.Duration(usage.Utime.Nano())
+	return time.Duration(usage.Utime.Nano() + usage.Stime.Nano())
 }
