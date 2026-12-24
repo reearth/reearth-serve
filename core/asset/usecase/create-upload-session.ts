@@ -90,7 +90,7 @@ async function startSession(
   // Recorded before any URL leaves the server, so whatever a client writes has
   // a ledger row. Called once every URL is signed: their lifetime is counted
   // from then, and the grace period of an unused reservation from its end.
-  const reserve = () => options?.blobRefs?.reserve({ key }, Date.now() + urlExpirySeconds * 1000);
+  const reserve = () => options?.blobRefs?.reserve({ key, rowId: id }, Date.now() + urlExpirySeconds * 1000);
 
   // Multipart upload
   if (params.partCount && params.partCount > 1) {

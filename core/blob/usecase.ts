@@ -16,7 +16,7 @@ import type { KeyValue } from "../kv/port";
 import type { SubrequestBudget } from "../cleanup/usecase";
 import type { ProjectStore } from "../project/repository";
 import type { BlobRefStore } from "./repository";
-import { BLOB_GRACE_MS, BLOB_PREFIX, blobScope, newBlobRef } from "./model";
+import { BLOB_GRACE_MS, BLOB_PREFIX, blobScope, newBlobRef, type ClassicKey } from "./model";
 
 /** What a direct upload needs to place its bytes. */
 export interface BlobContext {
@@ -55,12 +55,12 @@ export function placementKey(placement: Placement): string {
 export async function placeDirectUpload(
   { refs, scope }: BlobContext,
   sha256: string | undefined,
-  classicKey: string,
+  classic: ClassicKey,
   now = Date.now(),
 ): Promise<Placement> {
   if (!sha256 || !scope) {
-    await refs.reserve({ key: classicKey }, now);
-    return { kind: "classic", key: classicKey };
+    await refs.reserve(classic, now);
+    return { kind: "classic", key: classic.key };
   }
   const held = await refs.findReusable(scope, sha256);
   if (held) return { kind: "shared", ref: held };

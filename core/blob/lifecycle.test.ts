@@ -32,7 +32,7 @@ import type { FileStorage, PresignedUrlGenerator } from "../asset/repository";
 import { deleteAsset } from "../asset/usecase/delete";
 import { deleteVersion } from "../asset/usecase/delete-version";
 import { completeUploadSession } from "../asset/usecase/complete-upload-session";
-import { createUploadSession, uploadExpirySeconds } from "../asset/usecase/create-upload-session";
+import { createUploadSession } from "../asset/usecase/create-upload-session";
 import { usageScopesFor } from "../asset/usecase/shared";
 import { uploadAsset } from "../asset/usecase/upload";
 import { uploadVersion } from "../asset/usecase/upload-version";
@@ -112,6 +112,8 @@ class World {
   faults = true;
   running = 0;
   broken: Error | undefined;
+  /** A write may have changed what `check` looks at. */
+  changed = true;
   sweeps = 0;
   spawned = 0;
   readonly deps: Deps;
@@ -207,7 +209,10 @@ class World {
 
   private signer(): PresignedUrlGenerator {
     return {
-      generatePutUrl: async (key) => ({ url: key, headers: {} }),
+      generatePutUrl: async (key, _type, seconds) => {
+        this.urlExpiry.set(key, this.now + seconds * 1000);
+        return { url: key, headers: {} };
+      },
       createMultipartUpload: async () => "mp",
       generateUploadPartUrl: async (key) => key,
       completeMultipartUpload: (key) => this.call(`store complete ${key}`, true, async () => {
@@ -220,10 +225,11 @@ class World {
     };
   }
   readonly parts = new Map<string, Uint8Array>();
+  readonly urlExpiry = new Map<string, number>();
 
   /** What a client writes with a URL it was given. The store checks the expiry when the request starts. */
-  async clientPut(key: string, data: Uint8Array, expiresAt: number): Promise<void> {
-    if (this.now >= expiresAt) return;
+  async clientPut(key: string, data: Uint8Array): Promise<void> {
+    if (this.now >= this.urlExpiry.get(key)!) return;
     await this.call(`client put ${key} ${sha256(data).slice(0, 6)}`, true,
       async () => { await this.store.put(key, streamOf(data), "application/octet-stream", data.byteLength); }, true);
   }
@@ -261,6 +267,7 @@ class World {
   private async perform(call: Call): Promise<void> {
     this.calls.splice(this.calls.indexOf(call), 1);
     const { settle, effect } = call;
+    this.changed ||= call.mutates;
     const say = (what: string) => this.trace.push(`${call.actor}: ${call.label}${what}`);
     if (!settle) {
       say(" (late effect)");
@@ -332,6 +339,8 @@ class World {
 
   async check(): Promise<void> {
     if (this.broken) throw this.broken;
+    if (!this.changed) return;
+    this.changed = false;
     const rows = (await this.sql.execute(`
       SELECT id, NULL AS asset_id, filename, blob_key, sha256, integrity, size, 1 AS owned, project_id FROM assets
       UNION ALL
@@ -442,10 +451,9 @@ const session: Action = (w) => {
     }, TTL_SECONDS, { projectId: "p1", blobScope: "w1", blobRefs: w.deps.blobRefs });
     const id = created.uploadId;
     const key = `assets/${id}/f.bin`;
-    const expiresAt = Date.now() + uploadExpirySeconds(data.byteLength) * 1000;
     if (!vouched) w.unvouched.add(key);
     if (multipart) w.parts.set(key, data);
-    else await w.clientPut(key, data, expiresAt);
+    else await w.clientPut(key, data);
     const complete = async () => {
       await completeUploadSession(w.deps.uploadSessions, w.deps.writes, w.deps.metadata, w.deps.storage, w.presigned, id, TTL_SECONDS, BASE,
         multipart ? [{ partNumber: 1, etag: "e" }] : undefined, {
@@ -457,7 +465,7 @@ const session: Action = (w) => {
     if (again) {
       // With a declared hash the store takes only the same bytes.
       if (declared === "no") w.replaceable.add(key);
-      void w.spawn("client", () => w.clientPut(key, declared === "no" ? other : data, expiresAt));
+      void w.spawn("client", () => w.clientPut(key, declared === "no" ? other : data));
     }
   });
 };

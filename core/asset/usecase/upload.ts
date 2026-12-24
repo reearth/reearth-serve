@@ -56,7 +56,7 @@ export async function uploadAsset(
   // other is stored at the asset's own key. A declared mismatch throws here, before any row exists, with nothing stored.
   const stored = await storeDirectUpload(storage, options.blob, {
     body: file.body, size: file.size, contentType, contentEncoding: file.contentEncoding, sha256: file.sha256,
-  }, storageKey(id, file.name), now);
+  }, { key: storageKey(id, file.name), rowId: id }, now);
   const key = stored.key;
 
   const archiveFormat = detectArchiveFormat(file.name);

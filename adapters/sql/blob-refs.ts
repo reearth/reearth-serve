@@ -7,7 +7,7 @@
  * statement that touches `blob_refs` is in one file.
  */
 import type { BlobAdoption, OriginalSource } from "../../core/asset/repository";
-import type { BlobRefKey, Retirement } from "../../core/blob/model";
+import type { BlobRefKey, ClassicKey, Retirement } from "../../core/blob/model";
 import type { BlobRef, BlobRefStore, BlobState } from "../../core/blob/repository";
 import type { Row, SqlClient, SqlStatement, SqlValue } from "../../core/sql/port";
 import { queryAll, queryFirst } from "./helpers";
@@ -24,6 +24,14 @@ import { queryAll, queryFirst } from "./helpers";
 export type SqlGuard = (firstParam: number) => { sql: string; args: SqlValue[] };
 
 const ALWAYS: SqlGuard = () => ({ sql: "TRUE", args: [] });
+
+/** There is no asset or version `id`. */
+function noRow(id: string): SqlGuard {
+  return (first) => ({
+    sql: `NOT EXISTS (SELECT 1 FROM assets WHERE id = ?${first}) AND NOT EXISTS (SELECT 1 FROM asset_versions WHERE id = ?${first})`,
+    args: [id],
+  });
+}
 
 /**
  * Fail the batch unless `key` is in `state`. D1 has no interactive
@@ -195,20 +203,18 @@ export class SqlBlobRefStore implements BlobRefStore {
     return row ? { key: row.key as string, scope, sha256 } : null;
   }
 
-  async reserve({ key, scope, sha256 }: { key: string; scope?: string; sha256?: string }, since: number): Promise<void> {
-    await this.db.execute(
+  async reserve(object: BlobRefKey | ClassicKey, since: number): Promise<void> {
+    const unused = "rowId" in object ? noRow(object.rowId)(6) : ALWAYS(6);
+    const result = await this.db.execute(
       `INSERT INTO blob_refs (key, scope, sha256, ref_count, state, zero_since, created_at, updated_at)
-         VALUES (?1, ?2, ?3, 0, 'uploading', ?4, ?5, ?5)`,
-      [key, scope ?? null, sha256 ?? null, since, Date.now()],
+         SELECT ?1, ?2, ?3, 0, 'uploading', ?4, ?5, ?5 WHERE ${unused.sql}`,
+      ["scope" in object ? [object.key, object.scope, object.sha256] : [object.key, null, null], since, Date.now(), unused.args].flat(),
     );
+    if (result.rowsAffected === 0) throw new Error(`${object.key} already has a row`);
   }
 
   async giveUp(keys: string[], rowId: string, now: number): Promise<void> {
-    const unused: SqlGuard = (first) => ({
-      sql: `NOT EXISTS (SELECT 1 FROM assets WHERE id = ?${first}) AND NOT EXISTS (SELECT 1 FROM asset_versions WHERE id = ?${first})`,
-      args: [rowId],
-    });
-    await this.db.batch(keys.map((key) => retire({ key, since: now }, now, unused)));
+    await this.db.batch(keys.map((key) => retire({ key, since: now }, now, noRow(rowId))));
   }
 
   /**

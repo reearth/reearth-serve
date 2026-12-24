@@ -77,6 +77,12 @@ export interface BlobRefKey {
   sha256: string;
 }
 
+/** The asset's or version's own key, which only the row `rowId` can use. */
+export interface ClassicKey {
+  key: string;
+  rowId: string;
+}
+
 /** A key for one new copy of `sha256` in `scope`. Every call names a different object. */
 export function newBlobRef(scope: string, sha256: string): BlobRefKey {
   return { key: `${BLOB_PREFIX}${scope}/${sha256}/${crypto.randomUUID().replaceAll("-", "")}`, scope, sha256 };

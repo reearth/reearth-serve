@@ -20,6 +20,7 @@
  */
 import type { FileStorage } from "../asset/repository";
 import { ChecksumMismatchError, EMPTY_SHA256 } from "../asset/integrity";
+import type { ClassicKey } from "./model";
 import { BlobUnavailableError, placeDirectUpload, placementKey, type BlobContext, type Placement } from "./usecase";
 
 export interface DirectUploadBody {
@@ -47,7 +48,7 @@ export async function storeDirectUpload(
   storage: FileStorage,
   blob: BlobContext | undefined,
   file: DirectUploadBody,
-  classicKey: string,
+  classic: ClassicKey,
   now = Date.now(),
 ): Promise<StoredDirectUpload> {
   const declared = file.sha256;
@@ -60,7 +61,7 @@ export async function storeDirectUpload(
     throw new ChecksumMismatchError(declared, EMPTY_SHA256);
   }
 
-  const placement = blob && await placeDirectUpload(blob, declared, classicKey, now);
+  const placement = blob && await placeDirectUpload(blob, declared, classic, now);
 
   if (placement?.kind === "shared") {
     const { sha256 } = await storage.digest(file.body, file.size);
@@ -71,7 +72,7 @@ export async function storeDirectUpload(
   // Declared or not, the store hands back the hash of what it stored, so the
   // row is `verified` either way (ADR-017 §2). A declared mismatch throws
   // here, before any row exists and with nothing stored.
-  const key = placement ? placementKey(placement) : classicKey;
+  const key = placement ? placementKey(placement) : classic.key;
   const stored = await storage.put(key, file.body, file.contentType, file.size, {
     ...(file.contentEncoding && { contentEncoding: file.contentEncoding }),
     ...(declared && { sha256: declared }),

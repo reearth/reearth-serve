@@ -178,9 +178,10 @@ export async function completeUploadSession(
     const faster = await alreadyCompleted();
     if (faster) return faster;
     if (!reserved || !blobRefs || (await blobRefs.find(key))?.state === "uploading") throw e;
-    // The reservation is used up and there is no asset: another completion
-    // wrote it and it has been deleted since.
-    await blobRefs.giveUp(writtenKeys(finalised), id, Date.now());
+    // The reservation is gone and there is no asset: the sweep took it, or
+    // another completion used it and its asset has been deleted since. The
+    // object may be there again if this call finished a multipart upload.
+    await blobRefs.giveUp([key, ...writtenKeys(finalised)], id, Date.now());
     await sessions.delete(id);
     return null;
   }

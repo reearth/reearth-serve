@@ -1,4 +1,4 @@
-import type { BlobRefKey, Retirement } from "./model";
+import type { BlobRefKey, ClassicKey } from "./model";
 
 /**
  * - `uploading`: a reservation. One upload may write the object, and only that
@@ -49,9 +49,11 @@ export interface BlobRefStore {
   /**
    * Record a new key as `uploading`, before anyone can write it. `since` is
    * when the grace period of an unused reservation starts. Throws if the key
-   * is recorded already.
+   * is recorded already, or if the row of a classic key exists: that row has
+   * used its reservation up, and a second one would have the sweep delete the
+   * object from under it.
    */
-  reserve(object: { key: string; scope?: string; sha256?: string }, since: number): Promise<void>;
+  reserve(object: BlobRefKey | ClassicKey, since: number): Promise<void>;
   /**
    * After a failed row write: retire `keys`, which only the row `rowId` could
    * have used, unless that row was written after all. A reservation among them
