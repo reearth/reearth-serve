@@ -266,7 +266,7 @@ Full version management — upload new content as a new Version, rollback to pre
 - [x] **MetadataStore update method**: `update(id, patch)` pattern for mutable asset fields
 - [x] **Version CRUD API**: list, get, update, delete versions; set active version
 - [x] **CLI version commands**: `asset upload`, `asset update`, `asset versions`, `asset version list/show/update/delete`, `asset set-version`
-- [ ] **Presigned upload for overwrite**: presigned sessions scoped to existing assets
+- [x] **Presigned upload for overwrite**: presigned sessions scoped to existing assets (`POST /api/v1/assets/:id/uploads`)
 - [ ] **Version number of the original upload**: an asset that was never overwritten has no version row, so its first upload has no number. The proposed amendment in ADR-005 makes it version 0 and replaces the earlier plan to migrate it to version 1
 
 **ADR**: [005 — Asset Versioning](./docs/adr/005-asset-versioning.md)

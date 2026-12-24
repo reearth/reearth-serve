@@ -4,6 +4,10 @@
 - **Date:** 2026-03-25
 - **Deciders:** @rot1024
 
+## State of the code (2026-12-25)
+
+Asset versions are built, and so is the presigned upload of a new version. The amendment of 2026-12-24 is not.
+
 ## Context
 
 Re:Earth Serve currently treats assets as immutable. Once uploaded, an asset's file cannot be replaced. The only way to update content is to delete the old asset and upload a new one, which changes the asset ID and breaks any existing URLs.
@@ -197,15 +201,25 @@ The existing `POST /api/v1/assets` (create new asset) still works. A first uploa
 POST /api/v1/assets/:id/uploads
 ```
 
-Creates a presigned upload session for a new version of an existing asset. Same request body as `POST /api/v1/assets/uploads`, but scoped to an existing asset. The completion endpoint remains the same:
+Creates a presigned upload session for a new version of an existing asset. The request body is that of `POST /api/v1/assets/uploads`, including `partCount`, `contentEncoding`, `sha256` and `skipExtraction`. The completion endpoint is the same:
 
 ```
 POST /api/v1/assets/uploads/:uploadId/complete
 ```
 
-The `UploadSession` model gains an optional `assetId` field. When `assetId` is present, completing the upload creates a new version under that asset instead of creating a new asset. This keeps the completion flow unified. The only difference is whether the session was created for a new asset or an existing one.
+The upload session carries the `assetId`, and completing it adds a version to that asset instead of creating an asset.
 
-Both streaming upload (`POST /api/v1/assets/:id`) and presigned upload (`POST /api/v1/assets/:id/uploads`) support overwrite. Large file overwrites benefit from presigned multipart upload the same way new uploads do.
+- **Permission.** The caller needs the permission to upload to the asset when the session starts, and again on the asset as it is when the session completes. A caller who has lost it, and one who never had it, get the 404 of a session that does not exist. This is decided before the request body is read.
+- **Concurrency.** Any number of sessions may be open for one asset. The upload ID becomes the version's ID. The version's number is assigned at completion, so numbers follow the order of completion.
+- **One version per session.** The session's key is reserved in the ledger of stored originals (ADR-017 §5) before any URL is handed out, and the write that adds the version uses the reservation up. A repeated completion, also after the session has ended, and concurrent ones answer with that version, to a caller who may complete the session. After the version was deleted, by a user or because its hash was wrong, a completion is a 404. The sweep deletes what a refused, abandoned or never completed upload left, and bytes sent once more to the URL of a version that was deleted, on its own or with its asset. The parts of an unfinished multipart upload are left to the store's abort policy, and so is a session whose URLs have expired: it cannot be assembled any more.
+- **Declared hash.** A single PUT must declare `sha256`. The signature binds the header that carries the hash, so whoever holds the URL cannot leave it out or change it. A store that checks the body against that header then takes no other bytes after completion either, which matters for a version that is served as unchanging. The S3 server the tests run against does. For R2 it is not confirmed yet (ADR-017, Open issues). A multipart upload may leave it out, because its part URLs stop working at completion. A declared hash the store confirms makes the version `verified`. Otherwise the version is `pending` and a job of its own checks it, and a mismatch deletes that version only. With storage by hash off (`BLOB_STORAGE_ENABLED`) there is no such job, and a version whose hash the store did not confirm has neither `sha256` nor `integrity`, as for a first upload. Content labelled gzip that is not gzip is refused with 400.
+- **Declared size.** A completion that finds more bytes than the declared `size` answers 422 and adds no version, as for a first upload (ADR-017, Implementation status). A later completion of that session gets the same answer until its URLs expire, or a 404. It never adds a version.
+- **Caching and entity tag.** While a declared hash is still being checked, the version's own URL and its thumbnails, like those of a first upload, are not cached as immutable, because a mismatch deletes the version. The version keeps the entity tag its own upload got, also when it is moved to a blob that already holds the bytes (ADR-017 §4). A release that does not know versions uploaded this way loses that tag when it updates the version's extraction status, and shows it as `storeEtag` in its answers about the version. It is the tag file responses already send.
+- **Events.** Completion records `asset.version.created` in the write that adds the version (ADR-007). A refused, failed or repeated completion records nothing.
+- **First upload still pending.** While the asset's first upload is being checked against its declared hash, starting and completing answer 409 `upload_under_verification`, as a direct upload does.
+- **Availability.** The route answers 501 where presigned uploads are not configured, on either runtime.
+
+A verification job that names a version is new. A release that does not know it settles the job against the asset. It leaves the version `pending`, and where the original is itself `pending` with no declared hash, it records the version's hash as the original's. Nothing corrects that afterwards. So the code that handles these jobs is deployed one release before the route, and before a rollback past it the route is taken out of use until no verification job of a version is open. The cron also opens a new job for a version that has been `pending` for longer than the stuck threshold and has no open job, at most three jobs per version.
 
 #### Asset Update
 
@@ -548,6 +562,9 @@ Deferred. The current design uses a single `activeVersionId` which covers the pr
 ```bash
 # Upload a new version to an existing asset
 <cli> asset upload asset-1 ./updated-data.geojson
+
+# The same in one request, without a presigned session
+<cli> asset upload asset-1 ./updated-data.geojson --direct
 
 # Update asset description and user_meta
 <cli> asset update asset-1 \
