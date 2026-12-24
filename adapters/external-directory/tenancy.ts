@@ -1,11 +1,11 @@
 import type { KeyValue } from "../../core/kv/port";
 import type { AuthUser, VerifiedCaller } from "../../core/auth/types";
 import type { Tenancy, TenantScope } from "../../core/tenancy/port";
-import type { AccountsClient } from "./client";
-import { forgetAccountsUserId, resolveAccountsUserId, type IdentityMemory } from "./identity";
-import { AccountsSession } from "./session";
-import { AccountsMemberStore, AccountsWorkspaceStore } from "./stores";
-import { AccountsAuthorizer } from "./authorizer";
+import type { DirectoryClient } from "./client";
+import { forgetDirectoryUserId, resolveDirectoryUserId, type IdentityMemory } from "./identity";
+import { DirectorySession } from "./session";
+import { DirectoryMemberStore, DirectoryWorkspaceStore } from "./stores";
+import { DirectoryAuthorizer } from "./authorizer";
 
 const ANONYMOUS_SCOPE: TenantScope = {
   workspaces: { find: async () => null },
@@ -14,19 +14,19 @@ const ANONYMOUS_SCOPE: TenantScope = {
   admin: null,
 };
 
-export class AccountsTenancy implements Tenancy {
-  constructor(private readonly deps: { client: AccountsClient; kv: KeyValue; memory?: IdentityMemory }) {}
+export class DirectoryTenancy implements Tenancy {
+  constructor(private readonly deps: { client: DirectoryClient; kv: KeyValue; memory?: IdentityMemory }) {}
 
   async enter(caller: VerifiedCaller | null): Promise<{ user: AuthUser | null; scope: TenantScope }> {
     if (!caller) return { user: null, scope: ANONYMOUS_SCOPE };
-    const id = await resolveAccountsUserId(caller, this.deps);
-    const session = new AccountsSession(this.deps.client, caller.credential, id, () => forgetAccountsUserId(caller.sub, this.deps));
+    const id = await resolveDirectoryUserId(caller, this.deps);
+    const session = new DirectorySession(this.deps.client, caller.credential, id, () => forgetDirectoryUserId(caller.sub, this.deps));
     return {
       user: { id, sub: caller.sub, email: caller.email, name: caller.name },
       scope: {
-        workspaces: new AccountsWorkspaceStore(session),
-        members: new AccountsMemberStore(session),
-        authorizer: new AccountsAuthorizer(session),
+        workspaces: new DirectoryWorkspaceStore(session),
+        members: new DirectoryMemberStore(session),
+        authorizer: new DirectoryAuthorizer(session),
         admin: null,
       },
     };
@@ -38,7 +38,7 @@ if (import.meta.vitest) {
   const { Hono } = await import("hono");
   const { MemoryKeyValue } = await import("../memory/memory-kv");
   const { BearerCredential } = await import("../../core/auth/types");
-  const { AccountsClient } = await import("./client");
+  const { DirectoryClient } = await import("./client");
   const { identityMemory } = await import("./identity");
   const { UnknownAccountError } = await import("../../core/tenancy/port");
   const { enterCaller, tenancyMiddleware } = await import("../../core/tenancy/middleware");
@@ -57,7 +57,7 @@ if (import.meta.vitest) {
     find: async (id) => (id === teamProject.id ? teamProject : null),
   };
 
-  function fakeAccounts() {
+  function fakeDirectory() {
     const calls: string[] = [];
     const answers: Record<string, unknown> = {
       "GET /api/users/me": { id: "acc-will" },
@@ -72,7 +72,7 @@ if (import.meta.vitest) {
       calls.push(call);
       return answers[call] === 401 ? new Response(null, { status: 401 }) : Response.json(answers[call]);
     };
-    return { calls, answers, client: new AccountsClient("http://accounts.test", fetchImpl) };
+    return { calls, answers, client: new DirectoryClient("http://directory.test", fetchImpl) };
   }
 
   function serve(tenancy: Tenancy) {
@@ -106,10 +106,10 @@ if (import.meta.vitest) {
     return calls.slice(before);
   }
 
-  describe("AccountsTenancy call budget", () => {
+  describe("DirectoryTenancy call budget", () => {
     test("warm identity cache: a project route makes 2 calls, /me 1, a session asset read and health 0", async () => {
-      const { calls, client } = fakeAccounts();
-      const app = serve(new AccountsTenancy({ client, kv: new MemoryKeyValue(), memory: identityMemory() }));
+      const { calls, client } = fakeDirectory();
+      const app = serve(new DirectoryTenancy({ client, kv: new MemoryKeyValue(), memory: identityMemory() }));
       await app.request("/api/v1/health");
       await callsFor(app, calls, "/api/v1/me");
       expect(await callsFor(app, calls, "/api/v1/assets", "POST")).toEqual(["GET /api/workspaces", "POST /api/permissions/check"]);
@@ -119,43 +119,43 @@ if (import.meta.vitest) {
     });
 
     test("a cold identity cache adds the one /me lookup", async () => {
-      const { calls, client } = fakeAccounts();
-      const app = serve(new AccountsTenancy({ client, kv: new MemoryKeyValue(), memory: identityMemory() }));
+      const { calls, client } = fakeDirectory();
+      const app = serve(new DirectoryTenancy({ client, kv: new MemoryKeyValue(), memory: identityMemory() }));
       expect(await callsFor(app, calls, "/api/v1/assets", "POST")).toEqual([
         "GET /api/users/me", "GET /api/workspaces", "POST /api/permissions/check",
       ]);
     });
 
     test("a restricted file read that binds the caller costs 2 calls warm and 3 cold", async () => {
-      const { calls, client } = fakeAccounts();
-      const app = serve(new AccountsTenancy({ client, kv: new MemoryKeyValue(), memory: identityMemory() }));
+      const { calls, client } = fakeDirectory();
+      const app = serve(new DirectoryTenancy({ client, kv: new MemoryKeyValue(), memory: identityMemory() }));
       expect(await callsFor(app, calls, "/files/restricted")).toHaveLength(3);
       expect(await callsFor(app, calls, "/files/restricted")).toEqual(["GET /api/workspaces", "POST /api/permissions/check"]);
     });
 
-    test("the bound directory user is the accounts user, keeping the token's profile", async () => {
-      const { client } = fakeAccounts();
-      const { user, scope } = await new AccountsTenancy({ client, kv: new MemoryKeyValue(), memory: identityMemory() }).enter(caller);
+    test("the bound directory user is the directory's user, keeping the token's profile", async () => {
+      const { client } = fakeDirectory();
+      const { user, scope } = await new DirectoryTenancy({ client, kv: new MemoryKeyValue(), memory: identityMemory() }).enter(caller);
       expect(user).toEqual({ id: "acc-will", sub: "idp|will", email: "will@example.test", name: undefined });
       expect(scope.admin).toBeNull();
     });
 
     test("a deactivated workspace grants nothing and costs no permission check", async () => {
-      const { calls, answers, client } = fakeAccounts();
+      const { calls, answers, client } = fakeDirectory();
       answers["GET /api/workspaces"] = [{
         id: "ws1", name: "Team", alias: "team", deleted_at: "2026-11-01T00:00:00Z",
         members: [{ user_id: "acc-will", role: "writer" }, { user_id: "acc-alice", role: "owner" }],
       }];
-      const app = serve(new AccountsTenancy({ client, kv: new MemoryKeyValue(), memory: identityMemory() }));
+      const app = serve(new DirectoryTenancy({ client, kv: new MemoryKeyValue(), memory: identityMemory() }));
       const res = await app.request("/api/v1/assets", { method: "POST" });
       expect(await res.json()).toEqual({ ok: false, reason: "not_found" });
       expect(calls).not.toContain("POST /api/permissions/check");
     });
 
     test("a 401 after the identity lookup forgets the cached user id", async () => {
-      const { calls, answers, client } = fakeAccounts();
+      const { calls, answers, client } = fakeDirectory();
       const deps = { client, kv: new MemoryKeyValue(), memory: identityMemory() };
-      const tenancy = new AccountsTenancy(deps);
+      const tenancy = new DirectoryTenancy(deps);
       await tenancy.enter(caller);
       answers["GET /api/workspaces"] = 401;
       const { scope } = await tenancy.enter(caller);
@@ -167,8 +167,8 @@ if (import.meta.vitest) {
     });
 
     test("an anonymous request makes no call and sees nothing", async () => {
-      const { calls, client } = fakeAccounts();
-      const { user, scope } = await new AccountsTenancy({ client, kv: new MemoryKeyValue() }).enter(null);
+      const { calls, client } = fakeDirectory();
+      const { user, scope } = await new DirectoryTenancy({ client, kv: new MemoryKeyValue() }).enter(null);
       expect(user).toBeNull();
       expect(await scope.members.listForCaller()).toEqual([]);
       expect(calls).toEqual([]);

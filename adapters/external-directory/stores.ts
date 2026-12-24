@@ -1,18 +1,18 @@
 import type { Member, Workspace } from "../../shared/api";
 import type { MemberStore } from "../../core/member/repository";
 import type { WorkspaceStore } from "../../core/workspace/repository";
-import type { AccountsSession } from "./session";
+import type { DirectorySession } from "./session";
 
-export class AccountsWorkspaceStore implements WorkspaceStore {
-  constructor(private readonly session: AccountsSession) {}
+export class DirectoryWorkspaceStore implements WorkspaceStore {
+  constructor(private readonly session: DirectorySession) {}
 
   async find(id: string): Promise<Workspace | null> {
     return (await this.session.snapshot()).get(id)?.workspace ?? null;
   }
 }
 
-export class AccountsMemberStore implements MemberStore {
-  constructor(private readonly session: AccountsSession) {}
+export class DirectoryMemberStore implements MemberStore {
+  constructor(private readonly session: DirectorySession) {}
 
   async find(workspaceId: string, userId: string): Promise<Member | null> {
     return (await this.session.snapshot()).get(workspaceId)?.members.get(userId) ?? null;
@@ -35,7 +35,7 @@ export class AccountsMemberStore implements MemberStore {
 if (import.meta.vitest) {
   const { test, expect, vi, describe } = import.meta.vitest;
   const { BearerCredential } = await import("../../core/auth/types");
-  const { AccountsSession } = await import("./session");
+  const { DirectorySession } = await import("./session");
 
   type DirectoryWorkspace = import("./client").DirectoryWorkspace;
   type WorkspaceAlias = import("./client").WorkspaceAlias;
@@ -47,11 +47,11 @@ if (import.meta.vitest) {
 
   function stores() {
     const client = { workspacesOf: vi.fn(async () => workspaces), checkPermission: vi.fn() };
-    const session = new AccountsSession(client, new BearerCredential("t"), "me", async () => {});
-    return { client, workspaceStore: new AccountsWorkspaceStore(session), memberStore: new AccountsMemberStore(session) };
+    const session = new DirectorySession(client, new BearerCredential("t"), "me", async () => {});
+    return { client, workspaceStore: new DirectoryWorkspaceStore(session), memberStore: new DirectoryMemberStore(session) };
   }
 
-  describe("accounts read stores", () => {
+  describe("directory read stores", () => {
     test("read the caller's workspaces and members from one snapshot", async () => {
       const { client, workspaceStore, memberStore } = stores();
       expect(await workspaceStore.find("ws1")).toEqual({ id: "ws1", name: "Team" });

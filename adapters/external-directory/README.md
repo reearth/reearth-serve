@@ -1,58 +1,58 @@
-# Accounts adapter
+# External directory adapter
 
-An optional adapter that takes workspaces, memberships and decisions from [Re:Earth Accounts](https://github.com/reearth/reearth-accounts). The design is [ADR-016](../../docs/adr/016-accounts-authorization.md). A deployment that does not set `ACCOUNTS_URL` never loads this directory. `adapters/tenancy.ts` imports it dynamically on the first request in accounts mode, and rule 6 of `scripts/boundaries.test.ts` fails on any static import from shipped code.
+An optional adapter that takes workspaces, memberships and decisions from an external directory service. The design is [ADR-016](../../docs/adr/016-accounts-authorization.md). A deployment that does not set `ACCOUNTS_URL` never loads this directory. `adapters/tenancy.ts` imports it dynamically on the first request when the setting is present, and rule 6 of `scripts/boundaries.test.ts` fails on any static import from shipped code.
 
 Other code imports it only through `index.ts`, which exports:
 
-- `accountsTenancy`, the tenancy backend that `adapters/tenancy.ts` builds when `ACCOUNTS_URL` is set.
-- `ACCOUNTS_SERVICE`, the Cerbos service name of Serve's policy in accounts (`serve`). No other file spells it.
-- `toAccountsRole` and `fromAccountsRole`, the role map of ADR-016 decision 10. `fromAccountsRole` answers `null` for `limited` and for any name it does not know.
+- `externalDirectoryTenancy`, the tenancy backend that `adapters/tenancy.ts` builds when `ACCOUNTS_URL` is set.
+- `DIRECTORY_SERVICE`, the service name Serve sends with each permission check (`serve`). No other file spells it.
+- `toDirectoryRole` and `fromDirectoryRole`, the role map of ADR-016 decision 10. `fromDirectoryRole` answers `null` for `limited` and for any name it does not know.
 
-| Serve | Accounts |
+| Serve | Directory |
 |---|---|
 | `owner` | `owner` |
 | `admin` | `maintainer` |
 | `editor` | `writer` |
 | `viewer` | `reader` |
 
-## Accounts mode
+## Using an external directory
 
-Set `ACCOUNTS_URL` to the accounts base URL, the origin that serves `/api/users/me`. An operator sets at most one backend:
+Set `ACCOUNTS_URL` to the directory's base URL, the origin that serves `/api/users/me`. An operator sets at most one backend:
 
 | Setting | Workspaces and members | Decisions |
 |---|---|---|
 | none (default) | D1 or SQLite | `SimpleAuthorizer` over `POLICY` |
 | `CERBOS_ENDPOINT` | D1 or SQLite | the operator's Cerbos PDP |
-| `ACCOUNTS_URL` | accounts, read-only in Serve | accounts, service `serve` |
+| `ACCOUNTS_URL` | the external directory, read-only in Serve | the external directory, service `serve` |
 
 These values are config errors. Node exits at startup with a message that names the setting. On Workers every `/api/` and `/files` request answers `500 {"error":"Server misconfigured"}` and the log names the setting.
 
 - Both `ACCOUNTS_URL` and `CERBOS_ENDPOINT`.
-- `ACCOUNTS_URL` without `OIDC_ISSUER_URL`. Accounts decides only for a caller that presents a token.
+- `ACCOUNTS_URL` without `OIDC_ISSUER_URL`. The directory decides only for a caller that presents a token.
 - An `ACCOUNTS_URL` that is not an http or https URL.
 - An `ACCOUNTS_URL` with userinfo, a path other than `/`, a query or a fragment.
-- An `http://` `ACCOUNTS_URL` whose host is not `localhost`, `127.0.0.1` or `[::1]`. Serve sends every caller's token to accounts.
+- An `http://` `ACCOUNTS_URL` whose host is not `localhost`, `127.0.0.1` or `[::1]`. Serve sends every caller's token to this host.
 
-Accounts must accept Serve's tokens. Configure its issuer and audience to match `OIDC_ISSUER_URL` and `OIDC_AUDIENCE`, or every caller gets `401`.
+The directory must accept Serve's tokens. Configure its issuer and audience to match `OIDC_ISSUER_URL` and `OIDC_AUDIENCE`, or every caller gets `401`.
 
-Every accounts call carries the caller's own token, with a 3 s timeout. Serve refuses a redirect and reads a body only from a 2xx answer:
+Every directory call carries the caller's own token, with a 3 s timeout. Serve refuses a redirect and reads a body only from a 2xx answer:
 
 | Call | When |
 |---|---|
-| `GET /api/users/me` | The caller's accounts user id is not cached |
+| `GET /api/users/me` | The caller's directory user id is not cached |
 | `GET /api/workspaces?user_id=<self>` | The first membership read of a request. Later reads in the same request reuse it |
 | `POST /api/permissions/check` | Each decision. The body names service `serve`, the kind, the action, the workspace's current alias and, for a project, `resource_id` |
 
-A project-scoped request costs two calls, `GET /me` and an unscoped list cost one, and a public file read, health and an anonymous request cost none. The token's `sub` to accounts user id mapping is cached in memory (at most 10,000 entries per isolate) and then in KV, for one hour from the fetch. Concurrent lookups for one `sub` in an isolate share one `GET /api/users/me`. A request that joins another request's lookup waits at most the 3 second accounts timeout and then answers `503`, since on Workers the request that started the lookup can be cancelled before it settles. A KV read failure counts as a miss and a KV write failure is logged. A `401` is never cached, and a `401` from a later call drops the cached mapping. Memberships, aliases and decisions are never cached, so a removal or an alias change in accounts takes effect on the next request.
+A project-scoped request costs two calls, `GET /me` and an unscoped list cost one, and a public file read, health and an anonymous request cost none. The token's `sub` to directory user id mapping is cached in memory (at most 10,000 entries per isolate) and then in KV, for one hour from the fetch. Concurrent lookups for one `sub` in an isolate share one `GET /api/users/me`. A request that joins another request's lookup waits at most the 3 second directory timeout and then answers `503`, since on Workers the request that started the lookup can be cancelled before it settles. A KV read failure counts as a miss and a KV write failure is logged. A `401` is never cached, and a `401` from a later call drops the cached mapping. Memberships, aliases and decisions are never cached, so a removal or an alias change in the directory takes effect on the next request.
 
-In accounts mode:
+With an external directory:
 
-- A workspace or a member whose accounts role has no Serve role, such as `limited`, is dropped. So is an integration member, and so is a deactivated workspace (`deleted_at` set).
+- A workspace or a member whose directory role has no Serve role, such as `limited`, is dropped. So is an integration member, and so is a deactivated workspace (`deleted_at` set).
 - Workspace create and delete and the member routes answer `405 {"error":"Workspaces and members are managed by an external directory"}`.
 - `POST /api/v1/projects` without `workspaceId` answers `400 {"error":"workspaceId is required"}`.
 - Workspaces and members have no `updatedAt`, and members have no `createdAt`.
-- An accounts `401` answers `401 {"error":"No directory user is linked to this identity"}`. A timeout, a non-2xx answer or a body Serve cannot parse answers `503 {"error":"Authorization service unavailable"}` with `Retry-After: 5`. Serve never logs an accounts response body.
-- Accounts mode starts on fresh Serve data. Projects created under the local directory keep a `sub` in `owner_id` and become unreachable.
+- A directory `401` answers `401 {"error":"No directory user is linked to this identity"}`. A timeout, a non-2xx answer or a body Serve cannot parse answers `503 {"error":"Authorization service unavailable"}` with `Retry-After: 5`. Serve never logs a directory response body.
+- An external directory starts on fresh Serve data. Projects created under the local directory keep a `sub` in `owner_id` and become unreachable.
 
 ## Policy contract test
 

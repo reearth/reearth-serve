@@ -76,7 +76,7 @@ describe("the Node runtime's compat host gate (ADR-019 §5)", () => {
     expect(res.headers.get("Content-Type")).toBe("application/xml; charset=UTF-8");
   });
 
-  test("in accounts mode a service credential is decided without the accounts directory", async () => {
+  test("with an external directory a service credential is decided without calling it", async () => {
     const runtime = buildNodeRuntime({
       COMPAT_GCS_HOST: "storage.localhost:8788",
       SIGNING_SECRET: "node-test-signing-secret",
