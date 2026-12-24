@@ -1,0 +1,71 @@
+import type { Context, Hono } from "hono";
+import { describeRoute, validator as zValidator } from "hono-openapi";
+import { EVENTS_DEFAULT_LIMIT, LATEST_CURSOR, eraseEventsBodySchema, eventListQuerySchema, eventListResponseSchema } from "../../shared/events";
+import { idParamSchema } from "../../shared/openapi";
+import { accessCtx, authorizeProject, deniedResponse } from "../auth/access";
+import { jsonError, jsonResponse } from "../openapi";
+import type { AppEnv } from "../types";
+import { decodeEventCursor } from "./cursor";
+import { erase, type ErasureStore } from "./erasure";
+import { CursorAheadOfLog, followFromNow, listEvents } from "./list";
+import { isEventFilter } from "./model";
+import type { EventStore } from "./repository";
+
+export function registerProjectEventRoutes(app: Hono<AppEnv>, get: (c: Context<AppEnv>) => EventStore) {
+  app.get("/:id/events",
+    describeRoute({
+      tags: ["Projects"],
+      summary: "List events of a project",
+      description:
+        "What happened to the project's assets, versions, site hosts and webhooks. Covers the live log: the last 30 days, " +
+        "or the whole retention period on a server without a warehouse. Admin or above.",
+      responses: {
+        200: jsonResponse("Events", eventListResponseSchema),
+        400: jsonError("Bad request"),
+        401: jsonError("Authentication required"),
+        403: jsonError("Forbidden"),
+        404: jsonError("Project not found"),
+      },
+    }),
+    zValidator("param", idParamSchema),
+    zValidator("query", eventListQuerySchema),
+    async (c) => {
+      if (!c.get("user")) return c.json({ error: "Authentication required" }, 401);
+      const access = await authorizeProject(accessCtx(c), c.req.valid("param").id, "manage_webhooks");
+      if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found", forbiddenAs: 403 });
+
+      const { type, assetId, after, before, limit, order = "desc", cursor } = c.req.valid("query");
+      if (type !== undefined && !isEventFilter(type)) return c.json({ error: "Unknown event type" }, 400);
+      const projectId = access.value.id;
+      if (cursor === LATEST_CURSOR) {
+        return order === "asc"
+          ? c.json(await followFromNow(get(c), projectId))
+          : c.json({ error: `cursor=${LATEST_CURSOR} needs order=asc` }, 400);
+      }
+      const fromSeq = cursor === undefined ? undefined : decodeEventCursor(cursor, order);
+      if (fromSeq === null) return c.json({ error: "Invalid cursor" }, 400);
+      try {
+        return c.json(await listEvents(get(c), {
+          projectId, type, assetId, order, fromSeq,
+          after: after === undefined ? undefined : Date.parse(after),
+          before: before === undefined ? undefined : Date.parse(before),
+          limit: limit === undefined ? EVENTS_DEFAULT_LIMIT : Number(limit),
+        }));
+      } catch (e) {
+        if (!(e instanceof CursorAheadOfLog)) throw e;
+        return c.json({ error: "The cursor is ahead of the log, which was restored to an earlier state. Start again without it" }, 400);
+      }
+    },
+  );
+}
+
+/** Mount under `/api/internal/events`, behind the shared secret. */
+export function registerInternalEventRoutes(app: Hono<AppEnv>, get: (c: Context<AppEnv>) => ErasureStore) {
+  app.post("/erasures", describeRoute({ hide: true }), zValidator("json", eraseEventsBodySchema), async (c) => {
+    const store = get(c);
+    if (await store.hasExporter()) {
+      return c.json({ error: "Events are exported to a warehouse. Send this request to the event exporter's POST /erasures" }, 409);
+    }
+    return c.json(await erase({ store, list: null }, c.req.valid("json"), Date.now()));
+  });
+}
