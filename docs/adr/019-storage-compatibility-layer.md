@@ -352,9 +352,8 @@ token:
    through the REST API under `/api/v1/projects/{id}/compat/` by a
    project `admin`, not set in configuration. The new
    `project.manage_compat` action goes through ADR-016's procedure for
-   a policy action (`POLICY`, the Cerbos example, the paired
-   reearth-accounts PR, the pinned accounts commit bump, and the README
-   table). Rotation is issue a new credential,
+   a policy action (`POLICY`, the Cerbos example,
+   `docs/external-directory/policy.json`, and the README table). Rotation is issue a new credential,
    deploy it, then revoke the old one.
 
 **Signed URLs and rewritten hosts.** A V4 signature covers the `host`
