@@ -19,7 +19,7 @@ import { accessModeOf } from "../access/resolve";
 import { newLeaseToken, type ClaimToken, type CompatPublish, type LeaseToken, type RecordRef, type VersionRecord } from "./repository";
 import {
   parseBucketName,
-  type Binding, type CommitIds, type CompatBucket, type CompatError, type ExactHashes, type ObjectInfo, type ObjectKey,
+  type Binding, type BucketName, type CommitIds, type CompatBucket, type CompatError, type ExactHashes, type ObjectInfo, type ObjectKey,
   type PutMeta, type Result, type SizedBody,
 } from "./model";
 
@@ -92,20 +92,48 @@ export async function authorizeBucket(
   return { ok: true, value: { bucket, project: decision.value } };
 }
 
+type BindingDeps = Pick<ObjectLayerDeps, "compat" | "metadata" | "versions">;
+
+async function loadBound(deps: BindingDeps, bucket: CompatBucket, binding: Extract<Binding, { kind: "object" }>): Promise<Resolved | null> {
+  const found = await resolveAssetVersion(deps.metadata, deps.versions, binding.assetId);
+  if (!found || found.asset.id !== binding.assetId || found.asset.projectId !== bucket.projectId) return null;
+  return { binding, ...found };
+}
+
+async function resolveBound(deps: BindingDeps, bucket: CompatBucket, key: ObjectKey): Promise<Resolved | null> {
+  const binding = await deps.compat.findBinding(bucket.name, key);
+  return binding?.kind === "object" ? loadBound(deps, bucket, binding) : null;
+}
+
+declare const locatedWithoutAuthorization: unique symbol;
+
+export type UnauthorizedLookup = { readonly assetId: string; readonly [locatedWithoutAuthorization]: true };
+
+const NO_ASSET_ID = "no-such-asset";
+
+export interface ObjectReader {
+  /** A key that names no object locates an asset ID that does not exist, so a miss does a refusal's reads. */
+  locate(bucket: BucketName, key: ObjectKey): Promise<UnauthorizedLookup>;
+}
+
+export function objectReader(deps: BindingDeps): ObjectReader {
+  return {
+    async locate(name, key) {
+      const bucket = await deps.compat.findBucket(name);
+      const binding = await deps.compat.findBinding(name, key);
+      const assetId = bucket && binding?.kind === "object" ? binding.assetId : NO_ASSET_ID;
+      const found = await resolveAssetVersion(deps.metadata, deps.versions, assetId);
+      const bound = found?.asset.id === assetId && found.asset.projectId === bucket?.projectId;
+      return { assetId: bound ? assetId : NO_ASSET_ID } as UnauthorizedLookup;
+    },
+  };
+}
+
 export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, now: () => number = Date.now): ObjectLayer {
   const { compat } = deps;
   const authorized = (raw: string, action: ProjectAction) => authorizeBucket(deps, service, raw, action);
-
-  async function resolve(bucket: CompatBucket, key: ObjectKey): Promise<Resolved | null> {
-    const binding = await compat.findBinding(bucket.name, key);
-    return binding?.kind === "object" ? load(bucket, binding) : null;
-  }
-
-  async function load(bucket: CompatBucket, binding: Extract<Binding, { kind: "object" }>): Promise<Resolved | null> {
-    const found = await resolveAssetVersion(deps.metadata, deps.versions, binding.assetId);
-    if (!found || found.asset.id !== binding.assetId || found.asset.projectId !== bucket.projectId) return null;
-    return { binding, ...found };
-  }
+  const resolve = (bucket: CompatBucket, key: ObjectKey) => resolveBound(deps, bucket, key);
+  const load = (bucket: CompatBucket, binding: Extract<Binding, { kind: "object" }>) => loadBound(deps, bucket, binding);
 
   async function describeAll(bucket: CompatBucket, objects: Resolved[]): Promise<ObjectInfo[]> {
     const records = await compat.records(bucket.name, objects.map((r) => ({ objectRef: refOf(r), assetId: r.asset.id })));

@@ -23,9 +23,9 @@ export async function compatFixture(overrides: Partial<Deps> = {}) {
 
 export type Fixture = Awaited<ReturnType<typeof compatFixture>>;
 
-export async function keyFor(f: Fixture, role: ServiceRole = "viewer"): Promise<KeyFile> {
+export async function keyFor(f: Fixture, role: ServiceRole = "viewer", bucket = "media"): Promise<KeyFile> {
   const { credential, keyFile } = await issueCredential({
-    projectId: "p1", bucket: "media" as BucketName, role, label: null, createdBy: "u1", apiOrigin: API, now: Date.now(),
+    projectId: "p1", bucket: bucket as BucketName, role, label: null, createdBy: "u1", apiOrigin: API, now: Date.now(),
   });
   await f.compat.insertCredential(credential);
   return keyFile;

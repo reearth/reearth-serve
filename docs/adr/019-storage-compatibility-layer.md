@@ -203,8 +203,18 @@ reads as `public`, and a new version keeps it. On a deployment that
 already ran the layer, also list the assets bound in `compat_bindings`
 whose `access` is NULL right after the deploy, whether or not
 `COMPAT_GCS_HOST` is still set, and set each one that must be private to
-`restricted` over the REST API. Then purge shared caches, which may hold
-copies served before the change.
+`restricted` over the REST API. The REST API reports a NULL as `public`,
+so list them in the database:
+
+```sql
+SELECT b.bucket, b.key, b.asset_id FROM compat_bindings b
+JOIN assets a ON a.id = b.asset_id WHERE a.access IS NULL;
+```
+
+Then purge shared caches, which may hold copies served before the change.
+Keep `COMPAT_OBJECTS_HOST` unset until this is done: that host (§6) serves
+an object by its key. A deployment that already sets it unsets it before
+the deploy. Run the query once more just before setting it.
 
 **Deletes are idempotent.** CMS lists a folder and deletes each object,
 and the order is not defined. Deleting the original deletes the asset.
@@ -452,7 +462,7 @@ Spike 1 tested both ways CMS could reach Serve:
 A would need a proxy to add the credential and still a CMS code change
 for signed URLs, so it has no advantage left.
 
-The endpoint is a host of its own (`COMPAT_API_HOST`). The XML read path
+The endpoint is a host of its own (`COMPAT_GCS_HOST`). The XML read path
 `/{bucket}/{key}` has no distinctive prefix, so the API host is
 recognised before Serve's site hosts in the app and in both runtime
 gates, by one host classifier.
@@ -468,8 +478,12 @@ A read-only host serves `/{key}` for a bucket
 (`https://{bucket}.objects.<domain>/{key}`, with a path-style form for
 deployments without a wildcard certificate). It resolves keys through
 §2 and hands off to `/files` delivery, so ETags, `Range`, caching
-(ADR-013 A2) and ADR-014 access modes apply unchanged to its anonymous
-visitors. A read through the GCS API is different: its service
+(ADR-013 A2) and ADR-014 access modes apply to its anonymous visitors.
+Two things differ, because a key is a name and not a capability. Every
+refusal answers the missing key's `404` with no challenge and does the
+same store reads as a missing key (a wrong password also updates the
+object's failed-attempt counter), and only a delivery token or a password
+counts as proof, never an OIDC bearer. A read through the GCS API is different: its service
 principal is authorized for `read_asset` first, and delivery then skips
 the visitor checks, so the application reads its own `restricted` and
 password assets. This is a third proof of access beside ADR-014's
