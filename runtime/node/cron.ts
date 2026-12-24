@@ -8,7 +8,7 @@ import type { NodeRuntime } from "./deps";
 
 /** How many queued messages one tick may claim per queue. */
 const BATCH_SIZE = 50;
-/** Fewer, because the tick waits for each image and a claimed message is lost if the process dies. */
+/** Fewer, because the tick waits for each image. */
 const THUMBNAIL_BATCH_SIZE = 10;
 
 export type CronResult = {
@@ -61,8 +61,7 @@ async function drain<T>(
   try {
     await consume(messages);
   } finally {
-    // Retries buffered by the consumer are written even if it threw, so a
-    // partially-processed batch is not silently lost.
+    // Written even if the consumer threw, so what it finished is not done again.
     await queue.flush();
   }
   return messages.length;

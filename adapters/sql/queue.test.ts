@@ -2,17 +2,17 @@
 // Cloudflare queue the consumers were written for: delayed messages stay
 // invisible, `retry` redelivers with a higher attempt count, and a message
 // that exhausts its attempts stops coming back (ADR-012 §4).
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { createSqliteClient, DOMAIN_MIGRATIONS, NODE_MIGRATIONS } from "../memory/sqlite-node";
 import { SqlJobQueue } from "./queue";
 
 type Msg = { id: string };
 
-function fixture(options: { maxAttempts?: number } = {}) {
+function fixture(options: { maxAttempts?: number; leaseSeconds?: number } = {}) {
   const db = createSqliteClient(":memory:", [DOMAIN_MIGRATIONS, NODE_MIGRATIONS]);
   let now = 1_700_000_000_000;
   const queue = new SqlJobQueue<Msg>(db, "extraction", { ...options, now: () => now });
-  return { db, queue, advance: (seconds: number) => { now += seconds * 1000; } };
+  return { db, queue, now: () => now, advance: (seconds: number) => { now += seconds * 1000; } };
 }
 
 describe("SqlJobQueue", () => {
@@ -84,9 +84,9 @@ describe("SqlJobQueue", () => {
     expect((await other.receive()).map((m) => m.body)).toEqual([{ id: "b" }]);
   });
 
-  test("claiming removes the row, so a second drain sees nothing", async () => {
-    const { db, queue } = fixture();
-    const rival = new SqlJobQueue<Msg>(db, "extraction");
+  test("a claimed message is hidden from a second drain", async () => {
+    const { db, queue, now } = fixture();
+    const rival = new SqlJobQueue<Msg>(db, "extraction", { now });
     await queue.send({ id: "a" });
 
     expect((await queue.receive()).length).toBe(1);
@@ -101,7 +101,7 @@ describe("SqlJobQueue", () => {
 
     const batch = await queue.receive(2);
     expect(batch.map((m) => m.body.id)).toEqual(["a", "b"]);
-    expect(await queue.depth()).toBe(1);
+    expect((await queue.receive()).map((m) => m.body.id)).toEqual(["c"]);
   });
 
   test("settling a message twice is a bug, not a silent double-write", async () => {
@@ -110,5 +110,64 @@ describe("SqlJobQueue", () => {
     const [message] = await queue.receive();
     message.ack();
     expect(() => message.retry()).toThrow(/settled twice/);
+  });
+
+  test("a message whose holder never settled it comes back when the lease ends", async () => {
+    const { queue, advance } = fixture({ leaseSeconds: 60 });
+    await queue.send({ id: "a" });
+    await queue.receive();
+
+    advance(59);
+    expect(await queue.receive()).toEqual([]);
+    advance(1);
+    const [again] = await queue.receive();
+    expect(again).toMatchObject({ body: { id: "a" }, attempts: 2 });
+  });
+
+  test("a message that is never settled is given up after its attempts", async () => {
+    const { queue, advance } = fixture({ maxAttempts: 2, leaseSeconds: 60 });
+    await queue.send({ id: "a" });
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      expect(await queue.receive()).toHaveLength(1);
+      advance(60);
+    }
+
+    expect(await queue.receive()).toEqual([]);
+    expect(await queue.depth()).toBe(0);
+    expect(queue.dead).toEqual([{ id: "a" }]);
+  });
+
+  test.each(["ack", "retry"] as const)("a late %s does not touch the claim of a newer holder", async (settle) => {
+    const { queue, advance } = fixture({ leaseSeconds: 60 });
+    await queue.send({ id: "a" });
+    const [late] = await queue.receive();
+    advance(60);
+    const [current] = await queue.receive();
+
+    late[settle]();
+    await queue.flush();
+    expect(await queue.receive()).toEqual([]);
+    expect(await queue.depth()).toBe(1);
+
+    current.ack();
+    await queue.flush();
+    expect(await queue.depth()).toBe(0);
+  });
+
+  test("decisions that could not be written are written later", async () => {
+    const { db, queue, advance } = fixture({ leaseSeconds: 60 });
+    await queue.send({ id: "done" });
+    await queue.send({ id: "again" });
+    const [done, again] = await queue.receive();
+    done.ack();
+    again.retry({ delaySeconds: 10 });
+
+    const batch = vi.spyOn(db, "batch").mockRejectedValueOnce(new Error("the database is away"));
+    await expect(queue.flush()).rejects.toThrow(/away/);
+    batch.mockRestore();
+
+    advance(10);
+    expect((await queue.receive()).map((m) => m.body.id)).toEqual(["again"]);
+    expect(await queue.depth()).toBe(1);
   });
 });
