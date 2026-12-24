@@ -111,6 +111,7 @@ function fakeDeps(overrides: Partial<Deps> = {}): Deps {
     pendingCleanup: strictFake("pendingCleanup"),
     blobRefs: strictFake("blobRefs"),
     anonymousUploadEnabled: false,
+    blobStorageEnabled: false,
     siteHostSuffix: undefined,
     siteHosts: strictFake("siteHosts"),
     dns: strictFake("dns"),

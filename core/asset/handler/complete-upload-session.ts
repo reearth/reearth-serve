@@ -71,7 +71,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
     const scopes = await usageScopes(c, session.projectId);
     let result;
     try {
-      result = await completeUploadSession(sessions, writes, c.get("metadata"), storage, presignedUrls, id, ttlSeconds, baseUrl, parts, { sessionId, extractionQueue, verificationQueue: c.get("verificationQueue"), thumbnailQueue, usageScopes: scopes, siteHostSuffix: c.get("siteHostSuffix"), archives: c.get("archives"), blobRefs: c.get("blobRefs") });
+      result = await completeUploadSession(sessions, writes, c.get("metadata"), storage, presignedUrls, id, ttlSeconds, baseUrl, parts, { sessionId, extractionQueue, verificationQueue: c.get("verificationQueue"), thumbnailQueue, usageScopes: scopes, siteHostSuffix: c.get("siteHostSuffix"), archives: c.get("archives"), blobRefs: c.get("blobRefs"), blobStorage: c.get("blobStorageEnabled") });
     } catch (e) {
       const known = uploadErrorResponse(e);
       if (known) return c.json(known.body, known.status);

@@ -89,8 +89,18 @@ export async function blobContext(
   sessionId: string | null | undefined,
   sha256: string | undefined,
 ): Promise<BlobContext> {
-  const scope = sha256 ? await blobScopeFor(c.get("projects"), projectId, sessionId) : null;
-  return { refs: c.get("blobRefs"), scope };
+  return { refs: c.get("blobRefs"), scope: await uploadScope(c, projectId, sessionId, sha256) };
+}
+
+/** The scope an upload may be stored by hash in: none without a declared hash, or while blob storage is off. */
+export async function uploadScope(
+  c: Context<AppEnv>,
+  projectId: string | null | undefined,
+  sessionId: string | null | undefined,
+  sha256: string | undefined,
+): Promise<string | null> {
+  if (!sha256 || !c.get("blobStorageEnabled")) return null;
+  return blobScopeFor(c.get("projects"), projectId, sessionId);
 }
 
 /**

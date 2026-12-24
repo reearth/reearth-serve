@@ -35,6 +35,8 @@ export async function completeUploadSession(
     skipExtraction?: boolean; usageScopes?: string[]; siteHostSuffix?: string; archives?: ArchiveCache;
     /** The ledger: this session's reservation (ADR-017 §5), and blobs to adopt (§4). */
     blobRefs?: BlobRefStore;
+    /** `BLOB_STORAGE_ENABLED`. Off: no adoption, and no hash that a job would have to confirm. */
+    blobStorage?: boolean;
   },
 ): Promise<(AssetUploadResult & { asset: AssetMetadata }) | null> {
   const session = await sessions.find(id);
@@ -68,13 +70,15 @@ export async function completeUploadSession(
   if (!head && session.s3UploadId) {
     if (!parts || parts.length === 0) return null;
     if (!presignedUrls) return null;
+    // Its reservation may be swept already, and nothing would remove the object.
+    if (session.expiresAt <= Date.now()) return null;
     await presignedUrls.completeMultipartUpload(key, session.s3UploadId, parts);
     head = await storage.head(key);
   }
   if (!head) return null;
 
   const blobRefs = options?.blobRefs;
-  const { mismatch, ...integrity } = sessionIntegrity(session, head);
+  const { mismatch, ...integrity } = sessionIntegrity(session, head, options?.blobStorage === true);
   if (mismatch) {
     // A store that holds a different hash than the one declared would have
     // refused the write; reaching here means the bytes are not what the client
@@ -84,7 +88,9 @@ export async function completeUploadSession(
     await blobRefs?.giveUp([key], id, Math.max(Date.now(), session.expiresAt));
     const faster = await alreadyCompleted();
     if (faster) return faster;
-    await storage.delete(key);
+    // The sweep deletes the object. Deleting it here could hit the row of a
+    // completion by a release that does not consult the ledger.
+    if (!blobRefs) await storage.delete(key);
     await sessions.delete(id);
     throw mismatch;
   }
@@ -149,7 +155,7 @@ export async function completeUploadSession(
   // is retired (ADR-017 §4, core/blob/adoption.ts). The lookup runs for every
   // confirmed declared upload, so the request does the same work either way;
   // an unconfirmed one is adopted, if at all, when its verification matches.
-  const adoption = blobRefs && session.sha256 && asset.integrity === "verified" && asset.sha256 === session.sha256
+  const adoption = options?.blobStorage && blobRefs && session.sha256 && asset.integrity === "verified" && asset.sha256 === session.sha256
     ? await findAdoption(blobRefs, session.blobScope, asset, session.sha256, now)
     : null;
 
@@ -236,12 +242,17 @@ export async function completeUploadSession(
  *   keep the checksum): the declared hash is recorded as `pending`.
  * - Neither: `pending` with no hash.
  *
+ * With blob storage off there is no job to settle a `pending` row, so such an
+ * upload is recorded with neither field, as before ADR-017. The backfill finds
+ * it once blob storage is on.
+ *
  * A `pending` row gets an `integrity-verification` job, which hashes the
  * stored object and settles the row (core/integrity/verification.ts).
  */
 function sessionIntegrity(
   session: UploadSession,
   head: { sha256?: string },
+  verifiable: boolean,
 ): Pick<AssetMetadata, "sha256" | "integrity"> & { mismatch?: ChecksumMismatchError } {
   // A multipart object's store-side checksum, if any, is composite (a hash of
   // part hashes), never the whole-object SHA-256.
@@ -252,6 +263,7 @@ function sessionIntegrity(
     }
     return { sha256: storeHash, integrity: "verified" };
   }
+  if (!verifiable) return {};
   if (session.sha256) return { sha256: session.sha256, integrity: "pending" };
   return { integrity: "pending" };
 }
@@ -499,7 +511,7 @@ if (import.meta.vitest) {
     const presigned = mockPresignedUrls();
     const session = await singleSession(sessions, presigned, DECLARED);
 
-    await completeUploadSession(sessions, writes, noAssets, mockStorage({ size: 100 }), presigned, session.uploadId, 3600, "https://example.com");
+    await completeUploadSession(sessions, writes, noAssets, mockStorage({ size: 100 }), presigned, session.uploadId, 3600, "https://example.com", undefined, { blobStorage: true });
 
     expect(calls[0].asset.sha256).toBe(DECLARED);
     expect(calls[0].asset.integrity).toBe("pending");
@@ -532,7 +544,7 @@ if (import.meta.vitest) {
     const without = mockWrites();
     sessions = mockSessions();
     session = await singleSession(sessions, presigned);
-    await completeUploadSession(sessions, without.writes, noAssets, mockStorage({ size: 100 }), presigned, session.uploadId, 3600, "https://example.com");
+    await completeUploadSession(sessions, without.writes, noAssets, mockStorage({ size: 100 }), presigned, session.uploadId, 3600, "https://example.com", undefined, { blobStorage: true });
     expect(without.calls[0].asset.sha256).toBeUndefined();
     expect(without.calls[0].asset.integrity).toBe("pending");
   });
@@ -551,7 +563,7 @@ if (import.meta.vitest) {
     const { sent, queue } = mockQueue<VerificationMessage>();
     const session = await singleSession(sessions, presigned, DECLARED);
 
-    await completeUploadSession(sessions, writes, noAssets, mockStorage({ size: 100, sha256: DECLARED }), presigned, session.uploadId, 3600, "https://example.com", undefined, { verificationQueue: queue });
+    await completeUploadSession(sessions, writes, noAssets, mockStorage({ size: 100, sha256: DECLARED }), presigned, session.uploadId, 3600, "https://example.com", undefined, { blobStorage: true, verificationQueue: queue });
 
     expect(calls[0].verificationJob).toBeUndefined();
     expect(sent).toEqual([]);
@@ -564,7 +576,7 @@ if (import.meta.vitest) {
     const { sent, queue } = mockQueue<VerificationMessage>();
     const session = await singleSession(sessions, presigned);
 
-    await completeUploadSession(sessions, writes, noAssets, mockStorage({ size: 100 }), presigned, session.uploadId, 3600, "https://example.com", undefined, { verificationQueue: queue, sessionId: "s1" });
+    await completeUploadSession(sessions, writes, noAssets, mockStorage({ size: 100 }), presigned, session.uploadId, 3600, "https://example.com", undefined, { blobStorage: true, verificationQueue: queue, sessionId: "s1" });
 
     const job = calls[0].verificationJob!;
     expect(job).toMatchObject({ assetId: session.uploadId, type: "integrity-verification", status: "pending", sessionId: "s1" });
@@ -588,7 +600,7 @@ if (import.meta.vitest) {
     );
     await completeUploadSession(sessions, writes, noAssets, st, presigned, session.uploadId, 3600, "https://example.com",
       [{ partNumber: 1, etag: '"e1"' }, { partNumber: 2, etag: '"e2"' }],
-      { verificationQueue: verification.queue, extractionQueue: extraction.queue });
+      { blobStorage: true, verificationQueue: verification.queue, extractionQueue: extraction.queue });
 
     expect(calls[0].job?.type).toBe("archive-extraction");
     expect(calls[0].verificationJob?.type).toBe("integrity-verification");
@@ -605,7 +617,7 @@ if (import.meta.vitest) {
     const queue = { send: vi.fn(async () => { throw new Error("queue down"); }) };
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    const result = await completeUploadSession(sessions, writes, noAssets, mockStorage({ size: 100 }), presigned, session.uploadId, 3600, "https://example.com", undefined, { verificationQueue: queue });
+    const result = await completeUploadSession(sessions, writes, noAssets, mockStorage({ size: 100 }), presigned, session.uploadId, 3600, "https://example.com", undefined, { blobStorage: true, verificationQueue: queue });
 
     expect(result?.asset.integrity).toBe("pending");
     expect(calls[0].verificationJob).toBeDefined();
@@ -625,7 +637,7 @@ if (import.meta.vitest) {
       3600,
     );
     await completeUploadSession(sessions, writes, noAssets, st, presigned, session.uploadId, 3600, "https://example.com",
-      [{ partNumber: 1, etag: '"e1"' }, { partNumber: 2, etag: '"e2"' }]);
+      [{ partNumber: 1, etag: '"e1"' }, { partNumber: 2, etag: '"e2"' }], { blobStorage: true });
 
     expect(calls[0].asset).toMatchObject({ sha256: DECLARED, integrity: "pending" });
   });

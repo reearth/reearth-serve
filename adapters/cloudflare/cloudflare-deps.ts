@@ -73,6 +73,7 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     ? new CloudflareJobQueue<ExtractionMessage | VerificationMessage | BackfillMessage>(env.EXTRACTION_QUEUE)
     : null;
 
+  const blobStorageEnabled = env.BLOB_STORAGE_ENABLED === "true";
   return {
     metadata: new SqlMetadataStore(sql),
     versions: new SqlVersionStore(sql),
@@ -95,6 +96,7 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     // Both flags are wrangler secrets, not [vars], so a deploy never resets
     // them and `wrangler secret list` shows what is on (see wrangler.toml).
     anonymousUploadEnabled: anonymousUploadEnabled(env),
+    blobStorageEnabled,
     // Site hosts (ADR-013 B1). Off until the zone carries the wildcard DNS
     // record and a certificate for the suffix; see wrangler.toml.
     siteHostSuffix: env.SITE_HOST_SUFFIX || undefined,
@@ -147,9 +149,10 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     limits: { subrequestBudget: CLEANUP_SUBREQUEST_BUDGET },
     // Hashing rows stored before ADR-017 (P4). Off unless "true": each run
     // reads a whole object in the extractor container, so turning it on is an
-    // operator's decision about capacity.
+    // operator's decision about capacity. Needs blob storage on: its jobs are
+    // unknown to a release from before ADR-017.
     backfillSettings: {
-      enabled: env.INTEGRITY_BACKFILL_ENABLED === "true",
+      enabled: blobStorageEnabled && env.INTEGRITY_BACKFILL_ENABLED === "true",
       batchSize: parseInt(env.INTEGRITY_BACKFILL_BATCH_SIZE || "", 10) || DEFAULT_BACKFILL_BATCH_SIZE,
     },
     deliveryTokens: codecForIsolate(env.DELIVERY_TOKEN_KEYS),

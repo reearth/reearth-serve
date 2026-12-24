@@ -4,8 +4,7 @@ import { validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../../types";
 import { createUploadSession } from "../usecase";
 import { createUploadSessionExamples, uploadSessionExamples } from "../../openapi-examples";
-import { denyAnonymousUpload, resolveUploadProject } from "./shared";
-import { blobScopeFor } from "../../blob/usecase";
+import { denyAnonymousUpload, resolveUploadProject, uploadScope } from "./shared";
 import {
   uploadSessionResponseSchema, createUploadSessionBodySchema,
 } from "../../../shared/openapi";
@@ -54,8 +53,7 @@ export function registerCreateUploadSessionRoute(app: Hono<AppEnv>) {
         return c.json({ error: projectResult.error }, projectResult.status);
       }
 
-      const sha256 = body.sha256?.toLowerCase();
-      const blobScope = sha256 ? await blobScopeFor(c.get("projects"), projectResult.projectId, sessionId) : null;
+      const blobScope = await uploadScope(c, projectResult.projectId, sessionId, body.sha256);
       const result = await createUploadSession(sessions, presignedUrls, {
         filename: body.filename,
         contentType: body.contentType,

@@ -277,6 +277,7 @@ function injectDeps(
     c.set("pendingCleanup", deps.pendingCleanup);
     c.set("blobRefs", deps.blobRefs);
     c.set("anonymousUploadEnabled", deps.anonymousUploadEnabled);
+    c.set("blobStorageEnabled", deps.blobStorageEnabled);
     c.set("siteHostSuffix", deps.siteHostSuffix);
     c.set("siteHosts", deps.siteHosts);
     c.set("dns", deps.dns);

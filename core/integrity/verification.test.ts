@@ -80,6 +80,7 @@ beforeEach(async () => {
     extractionStuckThresholdMs: 30 * 60 * 1000,
     limits: { subrequestBudget: 1000 },
     backfillQueue: null,
+    blobStorageEnabled: true,
     backfillSettings: { enabled: false, batchSize: 0 },
   } as unknown as Deps;
 });

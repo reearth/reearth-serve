@@ -32,7 +32,7 @@ const presignedUrls: PresignedUrlGenerator = {
 };
 
 beforeEach(() => {
-  runtime = buildNodeRuntime({ SIGNING_SECRET: "x", ANONYMOUS_UPLOAD_ENABLED: "true" });
+  runtime = buildNodeRuntime({ SIGNING_SECRET: "x", ANONYMOUS_UPLOAD_ENABLED: "true", BLOB_STORAGE_ENABLED: "true" });
   runtime.deps.presignedUrls = presignedUrls;
   app = createApp(runtime.deps);
   sessionId = "";

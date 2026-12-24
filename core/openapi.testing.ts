@@ -28,6 +28,7 @@ export function docOnlyDeps(): Deps {
       sessionTtlSeconds: 60,
       auth: {},
       anonymousUploadEnabled: false,
+      blobStorageEnabled: false,
       siteHostSuffix: undefined,
       compatApiHost: undefined,
       compatObjectsHost: undefined,

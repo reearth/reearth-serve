@@ -101,6 +101,7 @@ export function buildNodeRuntime(env: Env = process.env): NodeRuntime {
     pendingCleanup: new SqlCleanupPendingStore(sql),
     blobRefs: new SqlBlobRefStore(sql),
     anonymousUploadEnabled: config.anonymousUploadEnabled,
+    blobStorageEnabled: config.blobStorageEnabled,
     siteHostSuffix: config.siteHostSuffix,
     siteHosts: new SqlSiteHostStore(sql),
     // Custom domains (ADR-013 B5). The same DNS-over-HTTPS resolver the Worker

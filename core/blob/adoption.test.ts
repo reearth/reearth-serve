@@ -54,7 +54,7 @@ async function sessionUpload(body: Uint8Array<ArrayBuffer>, filename = "data.txt
   const key = new URL((created as { url: string }).url).pathname.slice(1);
   await storage.put(key, new Blob([body]).stream(), "text/plain", body.byteLength, { sha256: sha256(body) });
   const result = await completeUploadSession(sessions, writes, metadata, storage, presigned, created.uploadId, 3600, BASE, undefined, {
-    projectId: "p1", usageScopes: SCOPES, blobRefs: refs,
+    projectId: "p1", usageScopes: SCOPES, blobRefs: refs, blobStorage: true,
   });
   return { created, result: result!, key };
 }
@@ -110,7 +110,7 @@ describe("completeUploadSession with adoption", () => {
     expect(await storage.head(key)).not.toBeNull();
   });
 
-  test("a store-reported mismatch is still 422 and keeps nothing, whatever the scope holds", async () => {
+  test("a store-reported mismatch is still 422 and leaves the object to the sweep, whatever the scope holds", async () => {
     const body = bytes("held");
     const held = await uploadAsset(writes, storage, { name: "held.txt", type: "text/plain", body: new Blob([body]).stream(), size: body.byteLength, sha256: sha256(body) },
       3600, BASE, { projectId: "p1", usageScopes: SCOPES, access: "unset", blob: { refs, scope: "w1" } });
@@ -121,9 +121,10 @@ describe("completeUploadSession with adoption", () => {
     // The store kept other bytes (and their hash) than the ones declared.
     await storage.put(key, new Blob(["other"]).stream(), "text/plain", 5);
     await expect(completeUploadSession(sessions, writes, metadata, storage, presigned, created.uploadId, 3600, BASE, undefined, {
-      projectId: "p1", usageScopes: SCOPES, blobRefs: refs,
+      projectId: "p1", usageScopes: SCOPES, blobRefs: refs, blobStorage: true,
     })).rejects.toMatchObject({ name: "ChecksumMismatchError" });
-    expect(await storage.head(key)).toBeNull();
+    expect(await metadata.find(created.uploadId)).toBeNull();
+    expect(await refs.find(key)).toMatchObject({ state: "retired" });
     expect(await refs.find(held.asset.blobKey!)).toMatchObject({ refCount: 1 });
   });
 });

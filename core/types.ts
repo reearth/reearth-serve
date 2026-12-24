@@ -65,6 +65,13 @@ export type ContextDeps = {
   blobRefs: BlobRefStore;
   anonymousUploadEnabled: boolean;
   /**
+   * `BLOB_STORAGE_ENABLED`: whether uploads may be stored by hash, and whether
+   * jobs that hash stored objects are created (ADR-017, Rollout). Off, nothing
+   * is written that a release from before ADR-017 cannot read or run. What is
+   * stored by hash already is served, deleted and swept either way.
+   */
+  blobStorageEnabled: boolean;
+  /**
    * `SITE_HOST_SUFFIX` — the wildcard suffix site hosts live under, e.g.
    * `.serve.example.com` (ADR-013 B1). Undefined ⇒ site hosts are off and
    * upload responses carry no `siteUrl`.

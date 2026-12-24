@@ -183,7 +183,7 @@ describe("presigned multipart completion", { timeout: 60_000 }, () => {
   test("records the container index before the row write", async () => {
     const storage = new MemoryFileStorage();
     const bytes = writeZip(manyEntries());
-    const session = { id: "mp1", filename: FILENAME, contentType: "application/zip", size: bytes.byteLength, createdAt: 1, expiresAt: 2, s3UploadId: "u1" };
+    const session = { id: "mp1", filename: FILENAME, contentType: "application/zip", size: bytes.byteLength, createdAt: 1, expiresAt: Date.now() + 60_000, s3UploadId: "u1" };
     const sessions = { find: async () => session, save: async () => {}, delete: async () => {} } as unknown as UploadSessionStore;
     const presigned = {
       completeMultipartUpload: async (key: string) => storage.put(key, new Blob([bytes as BlobPart]).stream(), "application/zip", bytes.byteLength),

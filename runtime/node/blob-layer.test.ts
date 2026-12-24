@@ -87,7 +87,7 @@ async function complete(uploadId: string): Promise<Response> {
 }
 
 beforeEach(async () => {
-  runtime = buildNodeRuntime({ ANONYMOUS_UPLOAD_ENABLED: "true" });
+  runtime = buildNodeRuntime({ ANONYMOUS_UPLOAD_ENABLED: "true", BLOB_STORAGE_ENABLED: "true" });
   runtime.deps.presignedUrls = fakePresigned(storage());
   app = createApp(runtime.deps);
   sessionId = "";

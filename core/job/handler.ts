@@ -332,5 +332,6 @@ function verificationDeps(c: Context<AppEnv>): VerificationDeps {
     customHostnames: c.get("customHostnames"),
     siteHostSuffix: c.get("siteHostSuffix"),
     blobRefs: c.get("blobRefs"),
+    blobStorageEnabled: c.get("blobStorageEnabled"),
   };
 }

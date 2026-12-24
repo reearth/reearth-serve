@@ -507,6 +507,7 @@ export async function fixture(overrides?: Partial<Deps>) {
     pendingCleanup: { add: async () => {}, list: async () => [], remove: async () => {} },
     blobRefs: unused("blobRefs"),
     anonymousUploadEnabled: false,
+    blobStorageEnabled: false,
     siteHostSuffix: undefined,
     siteHosts,
     dns,

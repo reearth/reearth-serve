@@ -39,6 +39,8 @@ export type NodeConfig = {
   /** `CREDENTIALED_ORIGINS`, parsed; a malformed entry fails `loadConfig`. */
   credentialedOrigins: string[];
   anonymousUploadEnabled: boolean;
+  /** `BLOB_STORAGE_ENABLED=true`: uploads may be stored by hash (ADR-017, Rollout). Off by default. */
+  blobStorageEnabled: boolean;
   /**
    * Listen on loopback addresses only: anonymous upload is on without
    * `ANONYMOUS_UPLOAD_IN_PRODUCTION=true`. `BASE_URL` alone cannot tell, since
@@ -87,7 +89,7 @@ export type NodeConfig = {
   /**
    * `INTEGRITY_BACKFILL_ENABLED=true`: the cron hashes rows stored before
    * ADR-017, at most `INTEGRITY_BACKFILL_BATCH_SIZE` jobs open at once
-   * (ADR-017 P4). Off by default.
+   * (ADR-017 P4). Off by default, and without `BLOB_STORAGE_ENABLED`.
    */
   backfill: { enabled: boolean; batchSize: number };
   deliveryTokenKeys: DeliveryKeyRing | null;
@@ -107,6 +109,7 @@ export function loadConfig(env: Env): NodeConfig {
   const baseUrl = env.BASE_URL || `http://localhost:${port}`;
   const compatHosts = parseCompatHosts({ api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST }, { baseUrl, siteHostSuffix: env.SITE_HOST_SUFFIX });
   const anonymousUpload = anonymousUploadEnabled(env, baseUrl);
+  const blobStorageEnabled = env.BLOB_STORAGE_ENABLED === "true";
   return {
     port,
     baseUrl,
@@ -118,6 +121,7 @@ export function loadConfig(env: Env): NodeConfig {
     signingSecret: env.SIGNING_SECRET || undefined,
     credentialedOrigins: parseCredentialedOrigins(env.CREDENTIALED_ORIGINS),
     anonymousUploadEnabled: anonymousUpload,
+    blobStorageEnabled,
     loopbackOnly: anonymousUpload && env.ANONYMOUS_UPLOAD_IN_PRODUCTION !== "true",
     trustProxy: env.TRUST_PROXY === "true",
     assetTtlSeconds: intOr(env.ASSET_TTL_SECONDS, DEFAULT_ASSET_TTL_SECONDS),
@@ -131,7 +135,7 @@ export function loadConfig(env: Env): NodeConfig {
     objectStore: objectStore(env),
     containerLauncher: containerLauncher(env.CONTAINER_LAUNCHER),
     backfill: {
-      enabled: env.INTEGRITY_BACKFILL_ENABLED === "true",
+      enabled: blobStorageEnabled && env.INTEGRITY_BACKFILL_ENABLED === "true",
       batchSize: intOr(env.INTEGRITY_BACKFILL_BATCH_SIZE, DEFAULT_BACKFILL_BATCH_SIZE),
     },
     deliveryTokenKeys: env.DELIVERY_TOKEN_KEYS ? parseDeliveryTokenKeys(env.DELIVERY_TOKEN_KEYS) : null,

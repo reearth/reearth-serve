@@ -87,7 +87,7 @@ function comparable(json: UploadJson) {
 }
 
 beforeEach(async () => {
-  runtime = buildNodeRuntime({ ANONYMOUS_UPLOAD_ENABLED: "true" });
+  runtime = buildNodeRuntime({ ANONYMOUS_UPLOAD_ENABLED: "true", BLOB_STORAGE_ENABLED: "true" });
   presigned = fakePresigned(storage());
   runtime.deps.presignedUrls = presigned;
   app = createApp(runtime.deps);

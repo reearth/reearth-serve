@@ -14,6 +14,11 @@
 //
 // At the end, with no writer left, no object remains that no row uses.
 //
+// Three settings (ADR-017, Rollout): blob storage on; turned on and off as the
+// sequence runs; and off, with the release before ADR-017 serving at times.
+// That release knows no ledger. What it does to its own rows and objects is
+// excepted below, by name (`World.excused`, `World.reappeared`).
+//
 // A failure prints its seed and trace. LIFECYCLE_SEED=<n> replays one seed;
 // LIFECYCLE_SEQUENCES=<n> runs that many, starting at LIFECYCLE_FROM.
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -46,6 +51,7 @@ import { KeyValueUploadSessionStore } from "../kv/stores";
 import type { SqlClient, SqlStatement } from "../sql/port";
 import type { Deps } from "../types";
 import { BLOB_GRACE_MS, originalKey } from "./model";
+import { previousVersion } from "./previous-version.testing";
 import { sweepBlobs } from "./usecase";
 
 const HOUR = 3600_000;
@@ -84,6 +90,8 @@ function prng(seed: number): () => number {
 
 class Fault extends Error {}
 
+type Setting = "on" | "toggled" | "previous version";
+
 interface Call {
   actor: string;
   label: string;
@@ -121,19 +129,39 @@ class World {
   changed = true;
   sweeps = 0;
   spawned = 0;
+  blobStorage: boolean;
+  /** The release before ADR-017 takes requests. */
+  previousServes = false;
+  /**
+   * Prefixes under which that release may leave objects behind, as it always
+   * has: its own uploads whose write failed or whose asset went away, what it
+   * deleted while an upload URL was still valid or without finishing, and
+   * sessions it created, which no ledger records.
+   */
+  readonly excused = new Set<string>();
+  /**
+   * Assets deleted while a completion was under way, which then wrote them
+   * again without their bytes. With that release on either side there is no
+   * reservation that both respect.
+   */
+  readonly reappeared = new Set<string>();
+  private readonly live = new Set<string>();
+  private readonly gone = new Set<string>();
+  readonly previous: ReturnType<typeof previousVersion>;
   readonly deps: Deps;
   readonly presigned: PresignedUrlGenerator;
   readonly unvouched = new Set<string>();
 
-  constructor(seed: number, private readonly sql: SqlClient) {
+  constructor(seed: number, private readonly sql: SqlClient, readonly setting: Setting) {
     this.random = prng(seed);
+    this.blobStorage = setting === "on";
     // Every sequence stresses something else: few contents and scopes make
     // uploads meet, many stalls and clock jumps make them meet sweeps.
     this.contents = CONTENTS.slice(0, 1 + Math.floor(this.random() * CONTENTS.length));
     this.demo = this.pick([0, 0, 0.3, 1]);
     this.stalls = this.pick([0.05, 0.15, 0.4]);
     this.jumps = this.pick([0.03, 0.08, 0.2]);
-    this.actions = ACTIONS.filter((a) => a === upload || a === sweep || this.chance(0.6));
+    this.actions = [...ACTIONS.filter((a) => a === upload || a === sweep || this.chance(0.6)), ...EXTRA_ACTIONS[setting]];
     const db = this.database();
     const storage = this.objects();
     const cache = this.keyValue(new MemoryKeyValue({ now: () => this.now }), "kv");
@@ -161,6 +189,8 @@ class World {
         },
       },
     } as unknown as Deps;
+    Object.defineProperty(this.deps, "blobStorageEnabled", { get: () => this.blobStorage });
+    this.previous = previousVersion({ sql: db, storage, sessions: this.deps.uploadSessions, presigned: this.presigned });
   }
 
   chance(p: number): boolean { return this.random() < p; }
@@ -169,9 +199,11 @@ class World {
   // --- the world's calls, each a point of interleaving
 
   private call<T>(label: string, mutates: boolean, effect: () => Promise<T>, bounded = false): Promise<T> {
+    const actor = actors.getStore() ?? "?";
     return new Promise<T>((resolve, reject) => {
       this.calls.push({
-        actor: actors.getStore() ?? "?", label, mutates, effect, bounded,
+        // No request of the previous release runs for a day.
+        actor, label, mutates, effect, bounded: bounded || actor.startsWith("previous"),
         settle: { resolve: resolve as (v: unknown) => void, reject },
         held: this.faults && this.chance(this.stalls),
       });
@@ -287,7 +319,8 @@ class World {
       return;
     }
     const fault = this.faults && this.chance(0.1)
-      ? this.pick(call.mutates ? ["lost", "answer lost", "twice", "repeated later", "late"] as const : ["lost"] as const)
+      // The previous release deletes the bytes of a write it believes lost.
+      ? this.pick(call.mutates && !call.actor.startsWith("previous") ? ["lost", "answer lost", "twice", "repeated later", "late"] as const : ["lost"] as const)
       : "none";
     // Compat uploads keep their own hold and check their write by reading it
     // back, which a write that lands after its error defeats.
@@ -358,11 +391,17 @@ class World {
       UNION ALL
       SELECT v.id, v.asset_id, v.filename, v.blob_key, v.sha256, v.integrity, v.size, a.id IS NOT NULL, a.project_id
         FROM asset_versions v LEFT JOIN assets a ON a.id = v.asset_id`)).rows;
+    const ids = new Set(rows.map((r) => r.id as string));
+    for (const id of this.live) if (!ids.has(id)) { this.live.delete(id); this.gone.add(id); }
+    for (const id of ids) { this.live.add(id); if (this.gone.has(id) && this.setting === "previous version") this.reappeared.add(id); }
+    if (this.setting === "previous version") await this.checkNothingNew();
     const refs = new Map((await this.sql.execute("SELECT * FROM blob_refs")).rows.map((r) => [r.key as string, r]));
     const uses = new Map<string, number>();
     let size = 0;
     for (const row of rows) {
       const name = `${row.asset_id ? "version" : "asset"} ${row.id}`;
+      if (this.reappeared.has(row.id as string) || this.reappeared.has(row.asset_id as string)) continue;
+      if (!row.owned && this.excused.has(`assets/${row.asset_id}/v/${row.id}/`)) continue;
       if (!row.owned) throw new Error(`${name} has no asset`);
       const key = keyOf(row);
       const head = await this.store.head(key);
@@ -381,8 +420,19 @@ class World {
         throw new Error(`${key} counts ${ref.ref_count} references, ${uses.get(key) ?? 0} rows name it`);
       }
     }
+    // Two completions, one by each release, count twice, as they always have.
+    if (this.setting === "previous version") return;
     const usage = (await this.sql.execute("SELECT total_size FROM storage_usage WHERE scope = 'project:p1'")).rows[0];
     if (Number(usage?.total_size ?? 0) !== size) throw new Error(`usage says ${usage?.total_size}, the rows add up to ${size}`);
+  }
+
+  /** With blob storage off, nothing is written that the previous release does not know. */
+  private async checkNothingNew(): Promise<void> {
+    const { rows } = await this.sql.execute(`SELECT id FROM assets WHERE blob_key IS NOT NULL OR integrity = 'pending'
+      UNION ALL SELECT id FROM asset_versions WHERE blob_key IS NOT NULL
+      UNION ALL SELECT id FROM jobs WHERE type LIKE 'integrity-%'`);
+    const { keys } = await this.store.list("blobs/", { limit: 1 });
+    if (rows.length + keys.length > 0) throw new Error(`written with blob storage off: ${[...rows.map((r) => r.id), ...keys].join(", ")}`);
   }
 
   async checkNothingLeft(): Promise<void> {
@@ -390,7 +440,8 @@ class World {
       UNION ALL SELECT id, asset_id, filename, blob_key FROM asset_versions`)).rows;
     const used = new Set(rows.map(keyOf));
     const { keys } = await this.store.list("", { limit: 10_000 });
-    const left = keys.filter((k) => !used.has(k) && !this.compatWrites.has(k));
+    const excused = [...this.excused, ...[...this.reappeared].map((id) => `assets/${id}/`)];
+    const left = keys.filter((k) => !used.has(k) && !this.compatWrites.has(k) && !excused.some((prefix) => k.startsWith(prefix)));
     if (left.length > 0) throw new Error(`nothing uses ${left.join(", ")}`);
     const refs = (await this.sql.execute("SELECT key FROM blob_refs WHERE ref_count = 0")).rows;
     if (refs.length > 0) throw new Error(`the ledger still lists ${refs.map((r) => r.key).join(", ")}`);
@@ -414,7 +465,7 @@ async function anyAsset(w: World, sql: SqlClient, table = "assets"): Promise<str
 }
 
 const blobOf = (w: World, projectId: string | null, declared: boolean) =>
-  ({ refs: w.deps.blobRefs, scope: declared ? (projectId ? "w1" : `_demo_${DEMO_SESSION}`) : null }) as never;
+  ({ refs: w.deps.blobRefs, scope: declared && w.blobStorage ? (projectId ? "w1" : `_demo_${DEMO_SESSION}`) : null }) as never;
 
 const upload: Action = (w) => {
   const data = w.pick(w.contents);
@@ -455,13 +506,15 @@ const session: Action = (w) => {
   const completions = w.pick([0, 1, 1, 2]);
   const again = !multipart && w.chance(0.4);
   const other = w.pick(w.contents);
+  const unrecorded = w.setting === "previous version" && w.chance(0.2);
   void w.spawn("session", async () => {
     const created = await createUploadSession(w.deps.uploadSessions, w.presigned, {
       filename: "f.bin", size: data.byteLength, contentEncoding: "identity",
       ...(declared !== "no" && { sha256: declared === "wrong" ? "ab".repeat(32) : sha256(data) }),
       ...(multipart && { partCount: 2 }),
-    }, TTL_SECONDS, { projectId: "p1", blobScope: "w1", blobRefs: w.deps.blobRefs });
+    }, TTL_SECONDS, { projectId: "p1", blobScope: w.blobStorage ? "w1" : null, ...(!unrecorded && { blobRefs: w.deps.blobRefs }) });
     const id = created.uploadId;
+    if (unrecorded) w.excused.add(`assets/${id}/`);
     const key = `assets/${id}/f.bin`;
     if (!vouched) w.unvouched.add(key);
     if (multipart) w.parts.set(key, data);
@@ -469,11 +522,14 @@ const session: Action = (w) => {
     const complete = async () => {
       await completeUploadSession(w.deps.uploadSessions, w.deps.writes, w.deps.metadata, w.deps.storage, w.presigned, id, TTL_SECONDS, BASE,
         multipart ? [{ partNumber: 1, etag: "e" }] : undefined, {
-          projectId: "p1", usageScopes: ["project:p1", "workspace:w1"], blobRefs: w.deps.blobRefs,
+          projectId: "p1", usageScopes: ["project:p1", "workspace:w1"], blobRefs: w.deps.blobRefs, blobStorage: w.blobStorage,
           verificationQueue: { send: async (m) => { w.queue.push(m); } },
         });
     };
-    for (let i = 0; i < completions; i++) void w.spawn("complete", complete);
+    for (let i = 0; i < completions; i++) {
+      if (w.previousServes && w.chance(0.5)) void w.spawn("previous-complete", () => w.previous.completeSession(id, P1_SCOPES));
+      else void w.spawn("complete", complete);
+    }
     if (again) {
       // With a declared hash the store takes only the same bytes.
       if (declared === "no") w.replaceable.add(key);
@@ -540,6 +596,48 @@ const removeVersion: Action = async (w, sql) => {
   });
 };
 
+const P1_SCOPES = ["project:p1", "workspace:w1"];
+
+const previousUpload: Action = (w) => {
+  if (!w.previousServes) return;
+  const [id, data] = [crypto.randomUUID().slice(0, 16), w.pick(w.contents)];
+  w.excused.add(`assets/${id}/`);
+  void w.spawn("previous-upload", () => w.previous.upload(id, { data, projectId: "p1", usageScopes: P1_SCOPES }));
+};
+
+const previousNewVersion: Action = async (w, sql) => {
+  const assetId = w.previousServes ? await anyAsset(w, sql) : null;
+  if (!assetId) return;
+  const [id, data] = [crypto.randomUUID().slice(0, 16), w.pick(w.contents)];
+  w.excused.add(`assets/${assetId}/v/${id}/`);
+  void w.spawn("previous-version", () => w.previous.uploadVersion(assetId, id, { data, projectId: "p1", usageScopes: P1_SCOPES }));
+};
+
+const previousDelete: Action = async (w, sql) => {
+  const id = w.previousServes ? await anyAsset(w, sql) : null;
+  if (!id) return;
+  const size = Number((await sql.execute("SELECT size FROM assets WHERE id = ?1", [id])).rows[0].size);
+  void w.spawn("previous-delete", async () => {
+    await w.previous.deleteAsset(id, size, P1_SCOPES);
+  });
+  w.excused.add(`assets/${id}/`);
+};
+
+const previousDeleteVersion: Action = async (w, sql) => {
+  if (!w.previousServes) return;
+  const { rows } = await sql.execute("SELECT id, asset_id FROM asset_versions ORDER BY id");
+  if (rows.length === 0) return;
+  const { id, asset_id: assetId } = w.pick(rows) as { id: string; asset_id: string };
+  w.excused.add(`assets/${assetId}/v/${id}/`);
+  void w.spawn("previous-delete-version", () => w.previous.deleteVersion(assetId, id));
+};
+
+const flip: Action = (w) => {
+  if (w.setting === "toggled") w.blobStorage = !w.blobStorage;
+  else w.previousServes = !w.previousServes;
+  w.trace.push(w.setting === "toggled" ? `blob storage ${w.blobStorage ? "on" : "off"}` : `previous version ${w.previousServes ? "serves" : "is gone"}`);
+};
+
 const extend: Action = async (w, sql) => {
   const { rows } = await sql.execute("SELECT id FROM assets WHERE expires_at > 0 ORDER BY id");
   if (rows.length === 0) return;
@@ -583,6 +681,12 @@ const ACTIONS: readonly Action[] = [
   removeAsset, removeAsset, removeVersion, extend, sweep, sweep, sweep, verify, verify, verify,
 ];
 
+const EXTRA_ACTIONS: Record<Setting, readonly Action[]> = {
+  on: [],
+  toggled: [flip, flip],
+  "previous version": [flip, flip, previousUpload, previousNewVersion, previousNewVersion, previousDelete, previousDeleteVersion],
+};
+
 // --- one sequence
 
 const STEPS = 140;
@@ -596,9 +700,9 @@ async function reset(): Promise<void> {
 }
 
 /** Run a sequence to its end. Returns what broke, or null. */
-async function run(seed: number): Promise<{ error: Error; trace: string[] } | null> {
+async function run(seed: number, setting: Setting): Promise<{ error: Error; trace: string[] } | null> {
   await reset();
-  const w = new World(seed, database);
+  const w = new World(seed, database, setting);
   const clock = vi.spyOn(Date, "now").mockImplementation(() => w.now);
   const uuids = vi.spyOn(crypto, "randomUUID").mockImplementation(() =>
     Array.from({ length: 32 }, (_, i) => (i === 8 || i === 12 || i === 16 || i === 20 ? "-" : "") + Math.floor(w.random() * 16).toString(16)).join("") as never);
@@ -639,9 +743,9 @@ async function drain(w: World): Promise<void> {
 
 async function finish(w: World): Promise<void> {
   await drain(w);
-  const jobs = await new SqlJobStore(database).listByStatus?.("pending");
-  for (const job of jobs ?? []) {
-    const message = await verificationMessageForJob(job, new SqlMetadataStore(database));
+  const { rows } = await database.execute("SELECT id FROM jobs WHERE type = 'integrity-verification' AND status <> 'completed' ORDER BY id");
+  for (const { id } of rows) {
+    const message = await verificationMessageForJob((await new SqlJobStore(database).find(id as string))!, new SqlMetadataStore(database));
     if (message) w.queue.push(message);
   }
   for (const message of w.queue.splice(0)) void deliver(w, message);
@@ -664,11 +768,11 @@ afterAll(() => { vi.restoreAllMocks(); });
 
 const only = process.env.LIFECYCLE_SEED;
 const from = Number(only ?? process.env.LIFECYCLE_FROM ?? 1);
-const count = only ? 1 : Number(process.env.LIFECYCLE_SEQUENCES ?? 100);
+const count = only ? 1 : Number(process.env.LIFECYCLE_SEQUENCES ?? 60);
 
-test(`${count} interleavings from seed ${from} lose no bytes and leave none behind`, { timeout: Math.max(60_000, count * 1000) }, async () => {
+test.each<Setting>(["on", "toggled", "previous version"])(`%s: ${count} interleavings from seed ${from} lose no bytes and leave none behind`, { timeout: Math.max(60_000, count * 1000) }, async (setting) => {
   for (let seed = from; seed < from + count; seed++) {
-    const broken = await run(seed);
+    const broken = await run(seed, setting);
     if (broken) {
       expect.fail(`seed ${seed}: ${broken.error.message}\n${broken.trace.map((line, i) => `${String(i).padStart(4)} ${line}`).join("\n")}`);
     }

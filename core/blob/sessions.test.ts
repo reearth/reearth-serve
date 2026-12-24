@@ -16,6 +16,7 @@ import { uploadAsset } from "../asset/usecase/upload";
 import { SubrequestBudget } from "../cleanup/usecase";
 import { KeyValueUploadSessionStore } from "../kv/stores";
 import { BLOB_GRACE_MS } from "./model";
+import { previousVersion } from "./previous-version.testing";
 import { sweepBlobs } from "./usecase";
 
 const SCOPES = ["project:p1", "workspace:w1"];
@@ -24,6 +25,7 @@ const SHA = createHash("sha256").update(BODY).digest("hex");
 const HOUR_SECONDS = 3600;
 
 let refs: SqlBlobRefStore;
+let previous: ReturnType<typeof previousVersion>;
 let writes: SqlAtomicWrites;
 let metadata: SqlMetadataStore;
 let usage: SqlStorageUsageStore;
@@ -46,6 +48,7 @@ beforeEach(() => {
     completeMultipartUpload: async (key) => { await put(key); },
     abortMultipartUpload: async () => {},
   };
+  previous = previousVersion({ sql, storage, sessions, presigned });
 });
 
 const put = (key: string, body = BODY) => storage.put(key, new Blob([body]).stream(), "text/plain", body.length);
@@ -60,7 +63,7 @@ async function create(options: { reserved?: boolean; partCount?: number; sha256?
 
 const complete = (id: string, writer: Pick<SqlAtomicWrites, "createAsset"> = writes, multipart = false) =>
   completeUploadSession(sessions, writer as SqlAtomicWrites, metadata, storage, presigned, id, HOUR_SECONDS, "https://serve.example",
-    multipart ? [{ partNumber: 1, etag: "e" }] : undefined, { projectId: "p1", usageScopes: SCOPES, blobRefs: refs });
+    multipart ? [{ partNumber: 1, etag: "e" }] : undefined, { projectId: "p1", usageScopes: SCOPES, blobRefs: refs, blobStorage: true });
 
 const sweep = (now: number) => sweepBlobs({ blobRefs: refs, storage, cache: new MemoryKeyValue() }, new SubrequestBudget(1000), now);
 const deleteAsset = async (id: string) =>
@@ -160,7 +163,7 @@ describe("completing a session", () => {
     expect(await usage.get("project:p1")).toMatchObject({ totalSize: 0, assetCount: 0 });
   });
 
-  test("a completion that saw the right bytes is refused once another found wrong ones and deleted them", async () => {
+  test("a completion that saw the right bytes is refused once another found wrong ones, which the sweep deletes", async () => {
     const { id, key } = await create({ sha256: SHA });
     await put(key);
     const stalled = stalledWrites();
@@ -171,6 +174,16 @@ describe("completing a session", () => {
     stalled.release();
     expect(await slow).toBeNull();
     expect(await metadata.find(id)).toBeNull();
+    await sweep(Date.now() + 2 * BLOB_GRACE_MS);
+    expect(await storage.head(key)).toBeNull();
+  });
+
+  test("a multipart upload is not finished once its session has expired: nothing would remove the object", async () => {
+    const { id, key } = await create({ partCount: 2 });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + BLOB_GRACE_MS);
+    vi.spyOn(sessions, "find").mockResolvedValue({ id, filename: "f.txt", contentType: "text/plain", size: 1, createdAt: 1, expiresAt: Date.now(), s3UploadId: "mp" });
+    expect(await complete(id, writes, true)).toBeNull();
+    clock.mockRestore();
     expect(await storage.head(key)).toBeNull();
   });
 
@@ -209,6 +222,53 @@ describe("a URL that outlives its asset", () => {
     expect(await storage.head(key)).not.toBeNull();
     await sweep(now + 2 * BLOB_GRACE_MS + 10_000);
     expect(await storage.head(key)).toBeNull();
+    expect(await refs.find(key)).toBeNull();
+  });
+});
+
+// The release before ADR-017 knows no ledger. It serves next to this one while
+// a deploy rolls out, and again after a rollback (ADR-017, Rollout).
+describe("rows the ledger was not told of", () => {
+  const LATER = 3 * BLOB_GRACE_MS;
+
+  test("a session the previous release completed keeps its object, and its reservation is dropped", async () => {
+    const { id, key } = await create();
+    await put(key);
+    await previous.completeSession(id, SCOPES);
+    expect(await refs.find(key)).toMatchObject({ state: "uploading" });
+
+    await sweep(Date.now() + LATER);
+
+    expect(await metadata.find(id)).not.toBeNull();
+    expect(await storage.head(key)).not.toBeNull();
+    expect(await refs.find(key)).toBeNull();
+  });
+
+  test("an asset the previous release completed and this one deletes is removed as any other", async () => {
+    const { id, key } = await create();
+    await put(key);
+    await previous.completeSession(id, SCOPES);
+    await deleteAsset(id);
+    await put(key);
+    await sweep(Date.now() + LATER);
+    expect(await storage.head(key)).toBeNull();
+    expect(await refs.find(key)).toBeNull();
+  });
+
+  test("a key given up for wrong bytes is kept if the previous release completes the session after all", async () => {
+    const { id, key } = await create({ sha256: SHA });
+    await put(key, "other bytes");
+    const giveUp = refs.giveUp.bind(refs);
+    vi.spyOn(refs, "giveUp").mockImplementationOnce(async (...args) => {
+      await giveUp(...args);
+      // Read by the other release before the key was given up, written after.
+      vi.spyOn(metadata, "find").mockResolvedValueOnce(null);
+      await previous.completeSession(id, SCOPES);
+    });
+    await expect(complete(id)).rejects.toMatchObject({ name: "ChecksumMismatchError" });
+    await sweep(Date.now() + LATER);
+    expect(await metadata.find(id)).not.toBeNull();
+    expect(await storage.head(key)).not.toBeNull();
     expect(await refs.find(key)).toBeNull();
   });
 });

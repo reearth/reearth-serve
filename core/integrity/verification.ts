@@ -80,7 +80,7 @@ export type VerificationOutcome =
 export type VerificationDeps = Pick<
   ContextDeps,
   "jobs" | "metadata" | "writes" | "storage" | "pendingCleanup" | "projects" | "siteHosts" | "cache" | "customHostnames" | "siteHostSuffix"
-  | "blobRefs"
+  | "blobRefs" | "blobStorageEnabled"
 >;
 
 /** The job a pending first upload gets, linked by asset (its `jobId` stays the extraction's). */
@@ -159,7 +159,7 @@ export async function applyVerificationResult(
     // classic object is retired (ADR-017 §4, core/blob/adoption.ts). The job,
     // the row's `integrity` and everything a client can list are the same
     // either way. An undeclared upload is never adopted.
-    const adoption = asset.sha256 ? await findAdoptionForAsset(deps, asset, computed, now) : null;
+    const adoption = asset.sha256 && deps.blobStorageEnabled ? await findAdoptionForAsset(deps, asset, computed, now) : null;
     await writeWithAdoption(deps.blobRefs, adoption, (adopt) => deps.writes.saveVerified({
       job: { ...job, status: "completed", updatedAt: now, completedAt: now, startedAt: job.startedAt ?? now },
       assetId: asset.id,
