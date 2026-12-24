@@ -107,7 +107,27 @@ number of path segments after it that form the folder, and `strip` the
 rule the source used to name archive entries (`none` or `skip-top`).
 CMS's `assets/{uuid[:2]}/{uuid[2:]}/` is
 `{ prefix: "assets/", depth: 2, strip: "skip-top" }`. Nothing in core
-knows it is a UUID.
+knows it is a UUID. Every folder segment has at least one character, so
+`assets//x/y` lies in no folder. A bucket without a mount rule binds
+every key by itself.
+
+**What a write binds.** In a bucket with a mount rule:
+
+| Key written | Result |
+|-------------|--------|
+| `{folder}{one segment}`, folder unbound | A `folder` binding, whose asset has that segment as its filename |
+| The original's key | A new version of the folder's asset, whose entries replace the old version's |
+| An entry of the live version | `409`, and nothing changes |
+| Any other key in a bound folder, or a deeper key in an unbound one | An `object` binding of its own |
+| The folder's own key, ending in `/` | `409`: it would stand where the folder's binding goes |
+
+An exact binding comes first, so a key bound before a later version
+brings an entry of the same name keeps its object, and the entry shows
+once that object is deleted. `object` bindings made before the bucket's
+folders were mounted keep working, one at a folder's own key included;
+keys under such a folder bind one by one. A resumable upload to an
+entry's key is refused when it starts, and again at the commit if the
+key became an entry in between.
 
 Entries are never stored as objects of their own. The layer depends on
 ADR-018's read path, not on extracted objects. Until ADR-018 reads a
@@ -123,7 +143,7 @@ segment equals that archive name. Serve's own root stripping
 (`RootPrefixDetector`) decides differently in 9 of 21 cases tested
 (Spike results), so it is not reused. Each version of a mounted archive
 gets an entry table, computed once from the central directory with the
-source's rule and stored with the version:
+source's rule and stored beside the version:
 
 ```
 ext         = last extension of objectName, case kept
@@ -135,14 +155,43 @@ isMeta(n)   = a non-final segment is "__MACOSX", or the last segment is
 files       = entries that are not directories and not isMeta
 strip       = strip rule is skip-top and every file's first segment == archiveName
 for e in files, in central-directory order (a later entry wins):
-    rel = name(e), with "archiveName/" removed when strip
-    key = path.Clean(archiveName + "/" + rel)
+    rel = name(e), with "archiveName" and the "/" after it removed when strip
+    key = path.Join(archiveName, rel)
     skip the entry when key escapes with ".."
     table[key] = e
 ```
 
 Matching is byte-exact, with no case folding and no Unicode
-normalization.
+normalization. The source joins `key` onto the folder with `path.Join`
+too, so no name keeps a leading slash. An archive named only by its
+extension (`.zip`) has an empty `archiveName`, and there `..` at the start
+of an absolute entry name is dropped rather than an escape. Under strip a
+file named exactly `archiveName` keeps that name. Shift-JIS is decoded as
+`golang.org/x/text` does, which differs from the platform's decoder on
+control bytes, user-defined characters and unmapped pairs. Two kinds of
+entry have a name and no key, so the table leaves them out: one that
+would take the original's own key, and one whose key is not a valid
+object key (over 1,024 bytes, or with a line break).
+
+**Storing the table.** The table is built the first time something needs
+it: a read, a list, or a write of another key in the folder. It is one
+object, `_archive/mount.v1` under the version's prefix, so deleting the
+version or the asset deletes it. It holds a CRC-32 and all it was
+computed from: the folder, the original's filename, the strip rule, and
+the original's size and ETag. A reader checks these, the bounds and the
+order of the names, and builds the table again when anything differs. The
+bytes depend on nothing else, so concurrent builders store the same
+object. A builder that stores a table after its version was deleted
+deletes it again. A table that cannot be stored costs only the next
+build. In memory it shares ADR-018's archive cache and that cache's byte
+limit.
+
+The limits are ADR-018's for a container index and an in-memory table:
+100,000 entries, a 20 MiB central directory and a 32 MiB table, checked
+before the memory is taken. Over a limit, an entry read, a write of
+another key in the folder and a list that needs the table answer `501`,
+never a partial answer. The original still reads, takes new versions and
+deletes. A `.zip` whose directory cannot be read has no entries.
 
 ### 3. Operation mapping
 
@@ -151,7 +200,7 @@ normalization.
 | Write | `uploadType=media/multipart/resumable` | `PutObject`, multipart upload | New asset, or new version of the asset the key resolves to (ADR-005) |
 | Read | XML path `/{bucket}/{object}`, JSON `alt=media`; `Range`; `Accept-Encoding: gzip` | `GetObject`, `HeadObject` | Existing `/files` delivery, including gzip passthrough, after the front end authorizes `read_asset` for its service principal |
 | Metadata | `objects.get` | `HeadObject` | Version row; generation as below |
-| List | `objects.list` (`prefix`, `delimiter=/`, `pageToken`, `startOffset`, `endOffset`) | `ListObjectsV2` | Range scan on `(bucket, key)`, merged with each mounted folder's entry table |
+| List | `objects.list` (`prefix`, `delimiter=/`, `pageToken`, `startOffset`, `endOffset`) | `ListObjectsV2` | Range scan on `(bucket, key)`, merged with each mounted folder's entry table (see below) |
 | Delete | `objects.delete` | `DeleteObject`, `DeleteObjects` | See below |
 | Copy | `objects.copy`, `rewrite` | `CopyObject` | Metadata-only when the source has a blob key (ADR-017 §3) |
 | Visibility | `predefinedAcl`, object `acl`, `x-goog-acl`; ACL `allUsers:READER` set / delete | `x-amz-acl: public-read` / private | ADR-014 `public` / `restricted`, stamped on the asset when it is created (see below) |
@@ -215,6 +264,30 @@ Keep `COMPAT_OBJECTS_HOST` unset until this is done: that host (§6) serves
 an object by its key. A deployment that already sets it unsets it before
 the deploy. Run the query once more just before setting it.
 
+**An entry reads like an object.** It is read in place through
+ADR-018's path, with ranges, `HEAD`, conditional requests and gzip
+passthrough of a deflated entry. Its size is the uncompressed size, its
+type comes from its name, its generation is the archive version's, and
+its ETag is the version's with the entry's CRC-32. It has no MD5, no
+CRC32C and no custom metadata. Cloud Storage ignores a `Range` on an
+object stored as gzip, and so does the layer, but an entry is not such
+an object: its `Range` counts uncompressed bytes. An encrypted entry, or
+one compressed with a method other than store and deflate, is listed and
+its read answers `501`.
+
+**A list is merged and bounded.** Keys come in UTF-8 byte order: the
+exact bindings, each mounted folder's original, and its entries, with an
+exact binding winning over an entry of the same name. A folder whose
+keys all fold into one common prefix is not opened. A page describes at
+most 200 results and opens at most 20 archives and 200 folders; it then
+ends early, with a token that resumes at the next folder. A page
+therefore costs at most two storage reads per archive whose table is
+stored. An archive seen for the first time costs up to five for one with
+a central directory in its last MiB or of at most 8 MiB, one more pass
+over a larger directory, and one write. In the database it costs two
+reads per folder or object, one per table built, and a few for the bucket
+itself.
+
 **Deletes are idempotent.** CMS lists a folder and deletes each object,
 and the order is not defined. Deleting the original deletes the asset.
 Deleting an entry inside a mount answers success and does nothing,
@@ -231,12 +304,10 @@ the asset `restricted`. Both go through the same use case as the REST
 API's access change, so they need `update_asset` on the bucket. Reading
 the ACL needs `read_asset` and reports the grant exactly when the asset
 is `public`. CMS changes visibility with one call on the original's key
-(`publish`), so a call on an entry inside a folder mount does not touch
-the asset: it answers `404` until mounts are built, as a key that
-resolves to nothing does. Once mounts resolve entries, an ACL write on
-an entry still answers an error and never changes the asset, because
-the entries share the asset's single mode and a success would report a
-grant the entry does not have.
+(`publish`), so an ACL write on an entry inside a folder mount answers
+`409` and never changes the asset: the entries share the asset's single
+mode, and a success would report a grant the entry does not have.
+Reading an entry's ACL reports the asset's.
 
 Nothing else is stored or silently dropped. Another entity, another role
 for `allUsers`, a `generation` or a precondition answers `501`, since
@@ -316,8 +387,12 @@ writers with the same precondition cannot both succeed and a write never
 completes onto a deleted asset. A writer renews its claim or lease while
 it copies, and only while it still holds it. One that went silent for a
 fixed age is taken over, its old holder can never renew it again, and a
-sweep removes old claims. A commit publishes only while it still holds
-its session revision and, on an overwrite, the lease on a binding that
+sweep removes old claims. The original of a mounted folder is held by its
+folder's row. A first write there claims its own key first, then the
+folder, and only then lets go of its own key, so two writers of one key
+never end up with one asset on the folder and another on the key. A
+write of another key re-checks the folder while it holds its own claim.
+A commit publishes only while it still holds its session revision and, on an overwrite, the lease on a binding that
 still names the asset it writes. A swept or cancelled session is marked
 gone before its staged chunks are queued for cleanup, so a failed
 cleanup is retried on the next sweep.
@@ -534,8 +609,12 @@ Two things differ, because a key is a name and not a capability. Every
 refusal answers the missing key's `404` with no challenge and does the
 same store reads as a missing key (a wrong password also updates the
 object's failed-attempt counter), and only a delivery token or a password
-counts as proof, never an OIDC bearer. A read through the GCS API is different: its service
-principal is authorized for `read_asset` first, and delivery then skips
+counts as proof, never an OIDC bearer. A key inside a mounted folder is
+checked as the archive itself is, with the archive's filename as the path
+a delivery token has to cover, and before the entry table is read. An
+entry of a restricted or password asset is thus exactly as closed as the
+archive, and a refusal does not tell whether the name exists. A read
+through the GCS API is different: its service principal is authorized for `read_asset` first, and delivery then skips
 the visitor checks, so the application reads its own `restricted` and
 password assets. This is a third proof of access beside ADR-014's
 delivery token and OIDC bearer, scoped to one bucket. An application
@@ -611,8 +690,10 @@ before repacking, and even an L1 (non-solid) 7z entry has to be LZMA
 decoded to be delivered.
 
 The layer therefore states the ADR-018 gap for this case rather than
-hiding it:
+hiding it. The first item is what is built; the others are the plan:
 
+- a mounted `.7z` has no entries yet: they are not listed and answer
+  `404`, and a key with the same name can be written as an object;
 - before repacking, an entry of a 7z is read by a container, not the
   Worker, and costs a sequential decode;
 - the repacking job for 7z is, for these assets, size-proportional and
