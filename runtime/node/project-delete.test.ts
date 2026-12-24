@@ -101,6 +101,7 @@ describe.each([["sql", sqlDeps], ["memory", memoryDeps]] as const)("project dele
     const f = await setup(makeDeps);
     const { asset } = (await (await f.upload()).json()) as { asset: { id: string } };
     await f.deps.metadata.update(asset.id, { expiresAt });
+    const usage = await f.deps.storageUsage.get(`project:${PROJECT}`);
 
     const refused = await f.deleteProject();
 
@@ -110,6 +111,7 @@ describe.each([["sql", sqlDeps], ["memory", memoryDeps]] as const)("project dele
     expect((await f.assets()).map((a) => a.id)).toEqual([asset.id]);
     expect(await f.deps.compat.listBuckets(PROJECT)).toHaveLength(1);
     expect(await f.deps.compat.listCredentials(PROJECT)).toHaveLength(1);
+    expect(await f.deps.storageUsage.get(`project:${PROJECT}`)).toEqual(usage);
   });
 
   test("goes through once the last asset is deleted, with the compat rows and the usage counter", async () => {
