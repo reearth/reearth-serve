@@ -32,7 +32,17 @@ describe("compat buckets", () => {
     const mount = { prefix: "assets/", depth: 2, strip: "skip-top" };
     const res = await api(p.admin, "POST", `/projects/${p.id}/compat/buckets`, { name: p.bucket, mount });
     expect(res.status).toBe(201);
-    expect(await res.json()).toEqual({ bucket: { name: p.bucket, projectId: p.id, mount, createdAt: expect.any(Number) } });
+    expect(await res.json()).toEqual({
+      bucket: { name: p.bucket, projectId: p.id, mount, createdAt: expect.any(Number), defaultObjectAccess: "restricted" },
+    });
+
+    const patch = (token: string, body: unknown) => api(token, "PATCH", `/projects/${p.id}/compat/buckets/${p.bucket}`, body);
+    expect((await patch(p.viewer, { defaultObjectAccess: "public" })).status).toBe(403);
+    expect((await patch(p.admin, { defaultObjectAccess: "everyone" })).status).toBe(400);
+    const changed = await patch(p.admin, { defaultObjectAccess: "public" });
+    expect(changed.status).toBe(200);
+    expect(await changed.json()).toMatchObject({ bucket: { name: p.bucket, defaultObjectAccess: "public" } });
+    expect((await patch(p.admin, { defaultObjectAccess: "restricted" })).status).toBe(200);
 
     expect((await api(p.admin, "POST", `/projects/${p.id}/compat/buckets`, { name: p.bucket })).status).toBe(409);
     expect((await api(p.admin, "POST", `/projects/${p.id}/compat/buckets`, { name: "Not_A_Bucket!" })).status).toBe(400);

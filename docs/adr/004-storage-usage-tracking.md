@@ -45,8 +45,8 @@ interface StorageUsage {
 
 interface StorageUsageStore {
   get(scope: string): Promise<StorageUsage | null>;
-  increment(scope: string, sizeBytes: number): Promise<void>;
-  decrement(scope: string, sizeBytes: number): Promise<void>;
+  increment(scope: string, sizeBytes: number, assetCount: number): Promise<void>;
+  decrement(scope: string, sizeBytes: number, assetCount: number): Promise<void>;
   recalculate(scope: string, totalSize: number, assetCount: number): Promise<void>;
 }
 ```
@@ -55,7 +55,7 @@ The `scope` parameter is the full KV key (e.g., `storage_usage:project:{id}`).
 
 ### Increment/Decrement Points
 
-There are three mutation points where counters are updated:
+The original mutation points were:
 
 | Event | Operation | Location |
 |-------|-----------|----------|
@@ -67,36 +67,25 @@ Each mutation point:
 1. Updates the project counter using `asset.projectId`
 2. Looks up the project to find `workspaceId`, then updates the workspace counter
 
-**Skipped for anonymous assets:** Demo-mode assets without `projectId` are excluded from tracking.
+**Anonymous assets:** Demo-mode assets without `projectId` all count under one scope, `anonymous`, on upload, version upload and presigned upload completion, and come off it on delete, version delete and expiry. Without it, a public anonymous endpoint consumed storage that no counter showed.
 
 ### Handling KV Eventual Consistency
 
 Cloudflare KV does not support atomic read-modify-write. The increment/decrement operations perform a read → modify → write cycle, which can lose updates under concurrent writes from different edge locations.
 
-**Mitigation strategy: optimistic updates + periodic reconciliation.**
+Counters moved to D1 with [ADR-003](./003-kv-to-d1-migration.md), where each update is one atomic statement, so concurrent writes no longer lose updates.
 
-- **Same-location safety:** KV writes from the same Cloudflare location are serialized, so concurrent requests hitting the same edge do not race.
-- **Cross-location drift is rare:** A single user's requests typically route to the same edge.
-- **Periodic reconciliation** corrects any accumulated drift (see below).
-- **Fail-safe for quotas:** A small over-count is safer than under-count — quota enforcement should use the counter value as-is, accepting that it may be slightly inflated.
+### Accuracy
 
-### Reconciliation Job (Cron Trigger)
+The counters are approximate. No job recalculates them: this ADR planned a scheduled reconciliation, and it was never built. `recalculate()` exists in the store interface, but nothing calls it.
 
-A scheduled job recalculates all counters from the source of truth (asset metadata):
-
-1. Iterate all workspaces
-2. For each workspace, iterate its projects via `project_list_ws:{workspaceId}`
-3. For each project, read `asset_list:project:{projectId}` and sum `size` from each asset
-4. Call `recalculate()` to overwrite the counter with the correct value
-5. Sum project totals for the workspace counter
-
-This runs on an existing Cloudflare Cron Trigger (e.g., every 6 hours), added to the `scheduled` handler in `worker/index.ts`.
-
-**This also serves as the migration strategy:** On first deployment, the reconciliation job populates counters for all existing assets with no manual migration.
+- An over-count persists until someone corrects the row by hand.
+- `assetCount` rows written before 2026-12-24 also counted versions, so they can be too high.
+- Quota enforcement should use the counter value as it is, accepting that it may be inflated.
 
 ### Cleanup of Expired Assets
 
-When the cleanup job deletes orphaned R2 objects for expired assets, the asset's KV metadata (including `projectId` and `size`) has already expired. Rather than adding complexity to recover this information, the reconciliation job handles the correction — expired assets are simply absent from the asset list, so the next reconciliation produces the correct total.
+When the cleanup job deletes an expired asset, it decrements the asset's scopes (`anonymous`, or the project and workspace of a project asset given an expiry) by one asset and by the asset's size plus its versions' sizes. The decrement and the row deletes are one atomic write, the same one an asset delete uses, and the decrement applies only while the asset row exists. A failed or repeated cleanup therefore subtracts an asset once.
 
 ### Project/Workspace Deletion
 
@@ -105,7 +94,7 @@ When the cleanup job deletes orphaned R2 objects for expired assets, the asset's
 
 ### API Exposure
 
-Embed `storageUsage` in existing GET responses (no new endpoints needed initially):
+Planned, not built: embed `storageUsage` in existing GET responses (no new endpoints needed initially):
 
 ```json
 // GET /api/v1/projects/:id
@@ -121,9 +110,16 @@ Embed `storageUsage` in existing GET responses (no new endpoints needed initiall
 }
 ```
 
-If `storageUsage` has not been calculated yet (pre-reconciliation), the field is `null`.
+If `storageUsage` has no counter yet, the field is `null`.
+
+## Changes
+
+- 2026-12-09: Anonymous assets count under the `anonymous` scope instead of being skipped, and expiry cleanup decrements the asset's scopes. Previously expiry decremented nothing and left it to a reconciliation job that was never built.
+- 2026-12-24: Expiry removes the asset and its usage in one atomic write, and `assetCount` counts assets only: a version upload or delete changes `totalSize` alone. The claims that a reconciliation job corrects drift or backfills counters are removed.
 
 ## Alternatives Considered
+
+These were weighed for the original KV design, which assumed the reconciliation job described under Accuracy.
 
 ### Embed counters in project/workspace KV records
 
@@ -143,16 +139,16 @@ Rejected because: Durable Objects provide strong consistency and atomic operatio
 
 ## Consequences
 
-- Storage usage is visible per project and per workspace via existing GET endpoints
-- Counters may drift slightly between reconciliation runs under concurrent cross-location writes, but this is acceptable for display and soft quotas
-- The reconciliation job doubles as a migration mechanism — no manual data backfill needed
-- Anonymous/demo-mode assets are excluded from tracking
+- Storage usage is counted per project and per workspace. No endpoint returns the counters yet
+- Counters are approximate, over-counts persist, and nothing corrects them (see Accuracy)
+- There is no backfill: assets stored before a counter existed are not in it
+- Anonymous/demo-mode assets count under the `anonymous` scope, and delete and expiry take them off it. Anonymous assets that were live when this shipped were never counted, yet their removal still subtracts them, so the scope can under-count, floored at 0. Those subtractions stop once the last of those assets is gone. That has no fixed deadline, because an asset's expiry can be extended. An under-count is gone the first time no anonymous asset is live; an over-count is not
 - Future quota enforcement can read the counter and reject uploads that would exceed the limit
 - `extractedSize` tracking can be added later by incrementing counters in the extraction job handler
 
 ## Appendix: KV→D1 Migration Candidates
 
-This ADR uses KV with reconciliation for storage usage counters. Investigating the broader codebase, several other KV usage patterns would also benefit from a future D1 migration. This section documents them as a reference for future planning.
+This appendix predates ADR-003 and describes the original KV design, including its planned reconciliation. Investigating the broader codebase, several other KV usage patterns would also benefit from a future D1 migration. This section documents them as a reference for future planning.
 
 ### 1. Storage Usage Counters (this ADR)
 

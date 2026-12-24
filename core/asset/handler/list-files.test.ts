@@ -3,6 +3,8 @@ import { describe, expect, test, vi } from "vitest";
 import { ASSET_ID, VERSION_ID } from "../../../adapters/memory/fixture";
 import { siteFixture } from "../../../adapters/memory/site-fixture";
 import type { MemoryFileStorage } from "../../../adapters/memory/storage";
+import { toArchivePath } from "../../archive";
+import { entryLines } from "./list-files";
 
 const FIXTURES = new URL("../../../scripts/fixtures/zip/data/", import.meta.url);
 const zipBytes = (name: string) => new Uint8Array(readFileSync(new URL(name, FIXTURES)));
@@ -105,4 +107,21 @@ test("an extracted archive's manifest still answers first, byte for byte", async
   await f.storage.put(`assets/${ASSET_ID}/v/${VERSION_ID}/_archive/_manifest.jsonl`, new Blob([manifest]).stream(), "application/x-ndjson", manifest.length);
   const res = await f.app.request(`/api/v1/assets/${ASSET_ID}/files`, { headers: f.auth });
   expect(await res.text()).toBe(manifest);
+});
+
+test("a client that leaves part way ends the read of the archive", async () => {
+  let ended = false;
+  const lines = entryLines({
+    async *entries() {
+      try {
+        for (;;) yield [{ path: toArchivePath("a.txt")!, size: 1, crc32: 0, contentType: "text/plain", readable: true }];
+      } finally {
+        ended = true;
+      }
+    },
+  }, "").getReader();
+  expect((await lines.read()).done).toBe(false);
+  expect(ended).toBe(false);
+  await lines.cancel();
+  expect(ended).toBe(true);
 });

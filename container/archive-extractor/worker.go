@@ -707,7 +707,7 @@ func (w *ExtractionWorker) streamEntryList(ctx context.Context, yield func(entry
 func (w *ExtractionWorker) createExtractor(ctx context.Context) (ArchiveExtractor, error) {
 	switch w.cfg.ArchiveFormat {
 	case "zip":
-		return NewZipExtractor(ctx, w.storage, w.cfg.ArchiveKey)
+		return NewZipExtractor(ctx, w.storage, w.cfg.ArchiveKey, w.cfg.ArchiveFilename)
 	case "tar":
 		return NewTarExtractor(w.storage, w.cfg.ArchiveKey, false, w.cfg.Limits), nil
 	case "tar.gz", "tgz":

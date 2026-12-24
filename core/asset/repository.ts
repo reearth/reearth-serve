@@ -29,8 +29,10 @@ export interface AssetProtection {
   version: number;
 }
 
+export type OpenAccess = "public" | "restricted";
+
 export type AccessChange =
-  | { access: "public" | "restricted" }
+  | { access: OpenAccess }
   | { access: "password"; hash: string; salt: string };
 
 export type ListScope =
@@ -46,7 +48,7 @@ export interface ListOptions {
 }
 
 export interface MetadataStore {
-  save(asset: AssetMetadata, ttlSeconds: number): Promise<void>;
+  save(asset: Omit<AssetMetadata, "access">, ttlSeconds: number): Promise<void>;
   find(id: string): Promise<AssetMetadata | null>;
   /** Password material, or null when the asset is not password-protected. */
   findProtection(id: string): Promise<AssetProtection | null>;
@@ -64,8 +66,15 @@ export interface MetadataStore {
     id: string,
     value: AccessChange,
   ): Promise<void>;
+  setAccessIfStill(id: string, from: OpenAccess, to: OpenAccess): Promise<boolean>;
   /** `spa` is ADR-013 C1's SPA fallback flag; see `core/asset/usecase/set-spa.ts`. */
   update(id: string, patch: { activeVersionId?: string | null; expiresAt?: number; description?: string; userMeta?: Record<string, unknown>; spa?: boolean }): Promise<void>;
+  /**
+   * Writes the fields an extraction job mirrors onto the asset (status, job
+   * results, expiry) and nothing else. A no-op when the asset is gone: a
+   * mirror must never re-create a deleted asset.
+   */
+  updateExtraction(asset: AssetMetadata): Promise<void>;
   delete(id: string): Promise<void>;
   list(options: ListOptions): Promise<ListResult<AssetMetadata>>;
 }
@@ -123,7 +132,7 @@ export type Publishing<Row> = { of(row: Row): CompatPublish; applied(): Promise<
  * transaction — D1 offers only an atomic `batch()` — so each composite write is
  * one method here, and the adapter turns it into one batch.
  *
- * `usageScopes` are `project:<id>` / `workspace:<id>` counters incremented by
+ * `usageScopes` are `project:<id>` / `workspace:<id>` / `anonymous` counters incremented by
  * the size of the asset or version being written.
  */
 export interface AtomicWrites {
@@ -141,15 +150,17 @@ export interface AtomicWrites {
   /**
    * A job row plus the row that mirrors its status: the version for a
    * version's job, the asset otherwise. A version's job may still pass the
-   * asset to extend its expiry.
+   * asset to extend its expiry. Mirrors update existing rows only, as
+   * `MetadataStore.updateExtraction` does: a deleted asset stays deleted.
    */
   saveJob(input: { job: Job; asset?: AssetMetadata; version?: AssetVersion }): Promise<void>;
   /**
    * Removes the asset row and all its version rows, decrements each usage
    * scope by the asset's size plus its versions' sizes, and records
    * `cleanupPrefix` in `cleanup_pending`, so the R2 objects are always
-   * reclaimed even if the inline delete that follows fails. Decrements apply
-   * only while the asset row still exists, so a repeated delete is a no-op.
+   * reclaimed even if the inline delete that follows fails. Omit it when the
+   * objects are already gone. Decrements apply only while the asset row still
+   * exists, so a repeated delete is a no-op.
    *
    * The asset's active site hosts are released (ADR-013 B3) in the same write,
    * stamped `releasedAt` (default now). Releasing them in a write of their own
@@ -161,13 +172,14 @@ export interface AtomicWrites {
   deleteAsset(input: {
     asset: AssetMetadata;
     usageScopes?: string[];
-    cleanupPrefix: string;
+    cleanupPrefix?: string;
     releasedAt?: number;
   }): Promise<{ releasedSiteHosts: SiteHost[] }>;
 }
 
 /**
- * Per-scope storage counters (ADR-004): `project:<id>` / `workspace:<id>`.
+ * Per-scope storage counters (ADR-004): `project:<id>` / `workspace:<id>`,
+ * and `anonymous` for every asset without a project.
  *
  * Incremented in the same atomic write as the asset row (see `AtomicWrites`),
  * decremented on delete.
@@ -180,8 +192,9 @@ export interface StorageUsage {
 
 export interface StorageUsageStore {
   get(scope: string): Promise<StorageUsage | null>;
-  increment(scope: string, sizeBytes: number): Promise<void>;
-  decrement(scope: string, sizeBytes: number): Promise<void>;
+  /** `assetCount` is the number of assets added or removed: 0 for a version. */
+  increment(scope: string, sizeBytes: number, assetCount: number): Promise<void>;
+  decrement(scope: string, sizeBytes: number, assetCount: number): Promise<void>;
   recalculate(scope: string, totalSize: number, assetCount: number): Promise<void>;
 }
 

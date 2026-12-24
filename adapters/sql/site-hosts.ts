@@ -61,9 +61,9 @@ export class SqlSiteHostStore implements SiteHostStore {
     return result.rowsAffected > 0;
   }
 
-  async update(hostname: string, patch: SiteHostPatch): Promise<void> {
+  async update(hostname: string, assetId: string, patch: SiteHostPatch): Promise<boolean> {
     const sets: string[] = [];
-    const binds: SqlValue[] = [hostname];
+    const binds: SqlValue[] = [hostname, assetId];
 
     if (patch.disabledAt !== undefined) {
       binds.push(patch.disabledAt);
@@ -81,25 +81,31 @@ export class SqlSiteHostStore implements SiteHostStore {
       binds.push(patch.certificateStatus);
       sets.push(`certificate_status = ?${binds.length}`);
     }
-    if (sets.length === 0) return;
+    if (sets.length === 0) return true;
 
-    // `released_at IS NULL`: a name that was released between the caller's read
-    // and this write must stay released rather than come back enabled.
-    await this.db.execute(
-      `UPDATE site_hosts SET ${sets.join(", ")} WHERE hostname = ?1 AND released_at IS NULL`,
+    const result = await this.db.execute(
+      `UPDATE site_hosts SET ${sets.join(", ")} WHERE hostname = ?1 AND asset_id = ?2 AND released_at IS NULL`,
       binds,
     );
+    return result.rowsAffected > 0;
   }
 
-  async remove(hostname: string): Promise<void> {
-    await this.db.execute("DELETE FROM site_hosts WHERE hostname = ?1", [hostname]);
-  }
-
-  async release(hostname: string, releasedAt: number): Promise<void> {
+  async remove(seen: SiteHost): Promise<void> {
     await this.db.execute(
-      "UPDATE site_hosts SET released_at = ?2, asset_id = NULL WHERE hostname = ?1 AND released_at IS NULL",
-      [hostname, releasedAt],
+      `DELETE FROM site_hosts
+         WHERE hostname = ?1 AND asset_id IS ?2 AND project_id = ?3 AND created_at = ?4
+           AND verified_at IS ?5 AND released_at IS ?6`,
+      [seen.hostname, seen.assetId, seen.projectId, seen.createdAt, seen.verifiedAt, seen.releasedAt],
     );
+  }
+
+  async release(hostname: string, assetId: string, releasedAt: number): Promise<boolean> {
+    const result = await this.db.execute(
+      `UPDATE site_hosts SET released_at = ?3, asset_id = NULL
+         WHERE hostname = ?1 AND asset_id = ?2 AND released_at IS NULL`,
+      [hostname, assetId, releasedAt],
+    );
+    return result.rowsAffected > 0;
   }
 
   async listCertificatesToRelease(limit: number): Promise<SiteHost[]> {

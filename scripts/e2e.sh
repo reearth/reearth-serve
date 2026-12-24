@@ -68,7 +68,9 @@ OIDC_AUDIENCE = \"e2e-audience\"
 
 # Anonymous uploads and the internal-API secret are fail-closed wrangler
 # secrets in production (see core/app.ts). Supply them for the local dev
-# server via .dev.vars, which the cleanup trap removes.
+# server via .dev.vars, which the cleanup trap removes. BASE_URL is the
+# production host from wrangler.toml, so anonymous upload also needs
+# ANONYMOUS_UPLOAD_IN_PRODUCTION.
 if [ -f .dev.vars ]; then
   echo "Error: .dev.vars already exists; refusing to overwrite it." >&2
   exit 1
@@ -78,6 +80,7 @@ fi
 # exercise the feature rather than its fail-closed 503.
 {
   echo 'ANONYMOUS_UPLOAD_ENABLED = "true"'
+  echo 'ANONYMOUS_UPLOAD_IN_PRODUCTION = "true"'
   echo "INTERNAL_API_SECRET = \"${INTERNAL_API_SECRET}\""
   echo 'SIGNING_SECRET = "e2e-signing-secret"'
   echo 'DELIVERY_TOKEN_KEYS = '"'"'{"active":"e2e","keys":{"e2e":"ZTJlLWRlbGl2ZXJ5LXRva2VuLWtleS0zMi1ieXRlcyE="}}'"'"''
@@ -86,10 +89,11 @@ fi
   echo 'SITE_DOMAIN_IS_PUBLIC_SUFFIX = "true"'
   echo "COMPAT_GCS_HOST = \"storage.localhost:${PORT}\""
   echo 'COMPAT_SIGNED_PATH_PREFIX = "/gcs-uploads"'
+  echo "COMPAT_OBJECTS_HOST = \"objects.serve-e2e.test:${PORT}\""
 } > .dev.vars
 
 echo "Starting dev server on port ${PORT}..."
-npm run dev -- --port "$PORT" &
+SERVE_DEV_ALLOWED_HOSTS=".serve-e2e.test" npm run dev -- --port "$PORT" &
 DEV_PID=$!
 
 # Wait for the server to be ready
@@ -117,4 +121,5 @@ E2E_MOCK_OIDC="http://localhost:${MOCK_OIDC_PORT}" \
 E2E_INTERNAL_API_SECRET="${INTERNAL_API_SECRET}" \
 E2E_COMPAT_GCS_HOST="storage.localhost:${PORT}" \
 E2E_COMPAT_SIGNED_PATH_PREFIX="/gcs-uploads" \
+E2E_COMPAT_OBJECTS_HOST="objects.serve-e2e.test:${PORT}" \
   npm run test:e2e -- "$@"

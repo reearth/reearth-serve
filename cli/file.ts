@@ -147,7 +147,7 @@ export function registerFileCommands(program: Command, file: Command) {
       let downloadPath = filePath;
       if (!downloadPath) {
         const data = await apiGet<{ asset: AssetMetadata }>(opts.endpoint, PATHS.asset(assetId));
-        downloadPath = data.asset.filename;
+        downloadPath = (data.asset.currentVersion ?? data.asset).filename;
       }
 
       if (!force && existsSync(dest)) {

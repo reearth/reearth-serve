@@ -78,6 +78,8 @@ export interface ArchiveReader {
   readonly entryCount: number;
   stat(path: ArchivePath): Promise<ArchiveEntryInfo | null>;
   list(query: ArchiveListQuery): Promise<ArchiveListPage>;
+  /** Every entry under `prefix`, once each and in no promised order, for a caller that wants them all. */
+  entries(prefix: string): AsyncIterable<ArchiveEntryInfo[]>;
 }
 
 /**
@@ -158,6 +160,9 @@ function readerOver(view: TableView): ArchiveReader {
         limit: Math.min(Math.max(Math.trunc(query.limit ?? DEFAULT_LIMIT), 1), MAX_LIMIT),
       });
       return { entries: page.entries.map(toInfo), commonPrefixes: page.commonPrefixes, ...(page.next !== undefined && { next: page.next }) };
+    },
+    async *entries(prefix) {
+      for await (const entries of view.entries({ prefix, after: "" })) yield entries.map(toInfo);
     },
   };
 }

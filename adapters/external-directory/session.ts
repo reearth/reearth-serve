@@ -1,8 +1,8 @@
 import type { BearerCredential } from "../../core/auth/types";
 import type { Member, Workspace } from "../../shared/api";
 import { UnknownAccountError } from "../../core/tenancy/port";
-import type { AccountsClient, DirectoryWorkspace, PermissionCheck, WorkspaceAlias } from "./client";
-import { fromAccountsRole } from "./roles";
+import type { DirectoryClient, DirectoryWorkspace, PermissionCheck, WorkspaceAlias } from "./client";
+import { fromDirectoryRole } from "./roles";
 
 export type SnapshotWorkspace = {
   workspace: Workspace;
@@ -17,8 +17,8 @@ export function buildSnapshot(callerId: string, workspaces: DirectoryWorkspace[]
   for (const ws of workspaces) {
     if (ws.deactivated) continue;
     const members = new Map<string, Member>();
-    for (const { userId, role: accountsRole } of ws.members) {
-      const role = fromAccountsRole(accountsRole);
+    for (const { userId, role: directoryRole } of ws.members) {
+      const role = fromDirectoryRole(directoryRole);
       if (role) members.set(userId, { workspaceId: ws.id, userId, role });
     }
     if (!members.has(callerId)) continue;
@@ -31,11 +31,11 @@ export function buildSnapshot(callerId: string, workspaces: DirectoryWorkspace[]
   return snapshot;
 }
 
-export class AccountsSession {
+export class DirectorySession {
   private pending: Promise<Snapshot> | null = null;
 
   constructor(
-    private readonly client: Pick<AccountsClient, "workspacesOf" | "checkPermission">,
+    private readonly client: Pick<DirectoryClient, "workspacesOf" | "checkPermission">,
     private readonly credential: BearerCredential,
     readonly userId: string,
     private readonly forgetUserId: () => Promise<void>,
@@ -77,7 +77,7 @@ if (import.meta.vitest) {
   };
 
   describe("buildSnapshot", () => {
-    test("maps accounts roles to Serve roles and keeps the workspace timestamp", () => {
+    test("maps directory roles to Serve roles and keeps the workspace timestamp", () => {
       const ws1 = buildSnapshot("me", [team]).get("ws1");
       expect(ws1?.workspace).toEqual({ id: "ws1", name: "Team", createdAt: 5 });
       expect(ws1?.alias).toBe("team");
@@ -103,18 +103,18 @@ if (import.meta.vitest) {
     });
 
     test("an integration member never reaches the snapshot", async () => {
-      const { AccountsClient } = await import("./client");
+      const { DirectoryClient } = await import("./client");
       const wire = [{ id: "ws1", name: "T", alias: "t", members: [{ user_id: "me", role: "reader" }, { integration_id: "i1", role: "owner" }] }];
-      const client = new AccountsClient("http://accounts.test", async () => Response.json(wire));
+      const client = new DirectoryClient("http://directory.test", async () => Response.json(wire));
       const snapshot = buildSnapshot("me", await client.workspacesOf(new BearerCredential("t"), "me"));
       expect([...(snapshot.get("ws1")?.members.keys() ?? [])]).toEqual(["me"]);
     });
   });
 
-  describe("AccountsSession", () => {
+  describe("DirectorySession", () => {
     test("many reads in one request share one membership fetch", async () => {
       const client = { workspacesOf: vi.fn(async () => [team]), checkPermission: vi.fn() };
-      const session = new AccountsSession(client, new BearerCredential("t"), "me", noForget);
+      const session = new DirectorySession(client, new BearerCredential("t"), "me", noForget);
       await Promise.all([session.snapshot(), session.snapshot()]);
       await session.snapshot();
       expect(client.workspacesOf).toHaveBeenCalledOnce();
@@ -124,7 +124,7 @@ if (import.meta.vitest) {
       const unknown = async () => { throw new UnknownAccountError(); };
       const client = { workspacesOf: vi.fn(unknown), checkPermission: vi.fn(unknown) };
       const forget = vi.fn(noForget);
-      const session = new AccountsSession(client, new BearerCredential("t"), "me", forget);
+      const session = new DirectorySession(client, new BearerCredential("t"), "me", forget);
       const call = method === "snapshot"
         ? session.snapshot()
         : session.check({ kind: "workspace", action: "read", workspaceAlias: "team" as WorkspaceAlias });
@@ -135,7 +135,7 @@ if (import.meta.vitest) {
     test("a directory outage keeps the cached user id", async () => {
       const client = { workspacesOf: vi.fn(async () => { throw new TenancyUnavailableError("down"); }), checkPermission: vi.fn() };
       const forget = vi.fn(noForget);
-      await expect(new AccountsSession(client, new BearerCredential("t"), "me", forget).snapshot()).rejects.toThrow("down");
+      await expect(new DirectorySession(client, new BearerCredential("t"), "me", forget).snapshot()).rejects.toThrow("down");
       expect(forget).not.toHaveBeenCalled();
     });
   });

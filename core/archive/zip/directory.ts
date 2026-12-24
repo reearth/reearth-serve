@@ -175,17 +175,49 @@ export async function readRecords(
   if (directory.bytesFromTail) {
     parser.push(directory.bytesFromTail);
   } else {
-    const file = await storage.get(key, { offset: directory.offset, length: directory.size });
-    if (!file) return { ok: false, reason: "missing" };
-    if (directory.etag && file.etag && file.etag !== directory.etag) {
-      await file.body.cancel();
-      return { ok: false, reason: "changed" };
-    }
-    for await (const chunk of chunks(file.body)) {
+    const opened = await streamDirectory(storage, key, directory);
+    if (!opened.ok) return opened;
+    for await (const chunk of chunks(opened.body)) {
       if (!parser.push(chunk)) break;
     }
   }
-  const count = parser.end();
+  return outcome(parser.end());
+}
+
+/** The same pass at the pace of its caller: the records of each chunk as storage hands it over. */
+export async function* recordBatches(
+  storage: FileStorage,
+  key: string,
+  directory: Directory,
+): AsyncGenerator<CdRecord[], RecordsRead> {
+  const opened = await streamDirectory(storage, key, directory);
+  if (!opened.ok) return opened;
+  let batch: CdRecord[] = [];
+  const parser = createDirectoryParser(directory, (record) => batch.push(record));
+  for await (const chunk of chunks(opened.body)) {
+    const intact = parser.push(chunk);
+    yield batch;
+    batch = [];
+    if (!intact) break;
+  }
+  return outcome(parser.end());
+}
+
+async function streamDirectory(
+  storage: FileStorage,
+  key: string,
+  directory: Directory,
+): Promise<{ ok: true; body: ReadableStream<Uint8Array> } | { ok: false; reason: "missing" | "changed" }> {
+  const file = await storage.get(key, { offset: directory.offset, length: directory.size });
+  if (!file) return { ok: false, reason: "missing" };
+  if (directory.etag && file.etag && file.etag !== directory.etag) {
+    await file.body.cancel();
+    return { ok: false, reason: "changed" };
+  }
+  return { ok: true, body: file.body };
+}
+
+function outcome(count: number | null): RecordsRead {
   return count === null ? { ok: false, reason: "corrupt" } : { ok: true, count };
 }
 
@@ -315,6 +347,7 @@ function readRecord(
   let localHeaderOffset = view.getUint32(at + 42, true);
   const rawName = buffer.subarray(at + CD_RECORD_SIZE, at + CD_RECORD_SIZE + nameLength);
   let unicodePath: Uint8Array | null = null;
+  let nameCrc: number | null = null;
 
   let needs = {
     size: size === 0xffffffff,
@@ -343,7 +376,8 @@ function readRecord(
       if (needs.localHeaderOffset) localHeaderOffset = next();
       needs = { size: false, compressedSize: false, localHeaderOffset: false };
     } else if (id === UNICODE_PATH_EXTRA && length >= 5 && view.getUint8(body) === 1) {
-      if (view.getUint32(body + 1, true) === crc32(rawName)) unicodePath = buffer.subarray(body + 5, body + length);
+      nameCrc ??= crc32(rawName);
+      if (view.getUint32(body + 1, true) === nameCrc) unicodePath = buffer.subarray(body + 5, body + length);
     }
     extra = body + length;
   }
