@@ -73,13 +73,14 @@ const deleteAsset = async (id: string) =>
 function stalledWrites() {
   let release = () => {};
   const released = new Promise<void>((resolve) => { release = resolve; });
-  const reached = Promise.withResolvers<void>();
+  let arrive = () => {};
+  const reached = new Promise<void>((resolve) => { arrive = resolve; });
   const createAsset: SqlAtomicWrites["createAsset"] = async (input) => {
-    reached.resolve();
+    arrive();
     await released;
     return writes.createAsset(input);
   };
-  return { writer: { createAsset }, reached: reached.promise, release };
+  return { writer: { createAsset }, reached, release };
 }
 
 describe("creating a session", () => {
