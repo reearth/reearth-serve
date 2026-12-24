@@ -1,0 +1,84 @@
+import type { AssetMetadata, AssetVersion } from "../asset/model";
+import { originalKey } from "../blob/model";
+import type { LimitRule } from "../limits/port";
+import { takeAll } from "../limits/usecase";
+import type { ContextDeps } from "../types";
+import { imageHeader } from "./header";
+import { planThumbnails, type Refusal } from "./plan";
+import type { ThumbnailTarget } from "./port";
+
+/** Enough for one generation to finish, so repeated requests rarely overlap, and short enough to try again by hand. */
+export const VERSION_COOLDOWN_MS = 5 * 60 * 1000;
+/**
+ * About one a minute: enough to repair a gallery by hand, and at most an hour of
+ * one container if every source is large. An upload starts the same work
+ * without a limit, so this only has to stop repetition from being cheaper.
+ */
+export const OWNER_HOURLY_CAP = 60;
+const HOUR_MS = 60 * 60 * 1000;
+
+/** Enough to pass the EXIF and ICC segments of most JPEGs; every other format keeps its size in the first 30 bytes. */
+const HEADER_BYTES = 256 * 1024;
+
+export type RegenerateDeps = Pick<ContextDeps, "storage" | "thumbnailQueue" | "thumbnails" | "requestLimits">;
+
+export type RegenerateResult =
+  | { ok: true; target: ThumbnailTarget; requestedAt: number }
+  | { ok: false; status: 409 | 422 | 501 | 503; error: string }
+  | { ok: false; status: 429; error: string; retryAfterSeconds: number };
+
+/** The caller has authorized `update_asset`; `version` is null only for a first upload. */
+export async function regenerateThumbnails(
+  deps: RegenerateDeps,
+  asset: AssetMetadata,
+  version: AssetVersion | null,
+  now: number = Date.now(),
+): Promise<RegenerateResult> {
+  const { storage, thumbnailQueue: queue, thumbnails: { generators }, requestLimits } = deps;
+  const row = version ?? asset;
+
+  const byRow = planThumbnails(row, generators);
+  if (byRow.engine === null) return refused(byRow);
+  if (!queue) return { ok: false, status: 501, error: "Thumbnail generation is not available on this server" };
+
+  const sourceKey = originalKey(row);
+  const head = await storage.get(sourceKey, { offset: 0, length: HEADER_BYTES });
+  if (!head) return { ok: false, status: 409, error: "The source file is missing from storage" };
+  const header = imageHeader(await new Response(head.body).arrayBuffer());
+  // A header not found in the first bytes of a larger file may still follow.
+  const stored = { ...row, size: head.size };
+  const byHeader = header || head.size <= HEADER_BYTES ? planThumbnails(stored, generators, header) : planThumbnails(stored, generators);
+  if (byHeader.engine === null) return refused(byHeader);
+
+  const target: ThumbnailTarget = { assetId: asset.id, ...(version && { versionId: version.id }) };
+  const taken = await takeAll(requestLimits, limitRules(asset, target), now);
+  if (!taken.ok) {
+    return {
+      ok: false, status: 429, retryAfterSeconds: taken.retryAfterSeconds,
+      error: "Too many thumbnail requests; wait for Retry-After",
+    };
+  }
+
+  try {
+    await queue.send({ ...target, sourceKey, contentType: row.contentType, size: row.size });
+  } catch (e) {
+    console.error(`Failed to enqueue thumbnail regeneration for ${row.id}:`, e);
+    // Nothing was started, so the caller may try again at once. If this fails
+    // too, the request stays counted.
+    await taken.refund().catch((err: unknown) => console.error("Failed to refund a thumbnail request:", err));
+    return { ok: false, status: 503, error: "The thumbnail queue did not accept the request; try again" };
+  }
+  return { ok: true, target, requestedAt: now };
+}
+
+function refused(plan: Refusal): RegenerateResult {
+  return { ok: false, status: plan.refusal === "unsupported" ? 422 : 501, error: plan.message };
+}
+
+function limitRules(asset: AssetMetadata, { assetId, versionId }: ThumbnailTarget): LimitRule[] {
+  const owner = asset.projectId ? `project:${asset.projectId}` : `session:${asset.sessionId}`;
+  return [
+    { key: `thumbnails:${versionId ? `version:${versionId}` : `asset:${assetId}`}`, limit: 1, windowMs: VERSION_COOLDOWN_MS },
+    { key: `thumbnails:${owner}`, limit: OWNER_HOURLY_CAP, windowMs: HOUR_MS },
+  ];
+}

@@ -1,0 +1,76 @@
+import { describe, expect, test } from "vitest";
+import { ASSET_ID, protect, VERSION_ID } from "../../adapters/memory/fixture";
+import { siteFixture } from "../../adapters/memory/site-fixture";
+import { versionThumbKey } from "../asset/usecase/shared";
+import { put } from "./testing";
+
+type Fixture = Awaited<ReturnType<typeof siteFixture>>;
+
+const write = (f: Fixture, text: string) =>
+  put(f, versionThumbKey(ASSET_ID, VERSION_ID, "md.webp"), new TextEncoder().encode(text), "image/webp");
+
+async function thumbnailed() {
+  const f = await siteFixture({ role: "viewer" });
+  await write(f, "first");
+  return f;
+}
+
+const get = (f: Fixture, id: string, headers: Record<string, string> = {}, form = "/_thumbs/md.webp") =>
+  f.app.request(`/files/${id}${form}`, { headers });
+
+describe.each([
+  ["an asset URL", ASSET_ID, "public, max-age=0, must-revalidate"],
+  ["a version URL", VERSION_ID, "public, max-age=31536000, immutable"],
+])("at %s", (_, id, cacheControl) => {
+  test.each(["/_thumbs/md.webp", "/site.zip?thumb=md"])("%s has a tag, and a matching one answers 304 without a body", async (form) => {
+    const f = await thumbnailed();
+    const full = await get(f, id, {}, form);
+    expect(full.status).toBe(200);
+    expect(await full.text()).toBe("first");
+    expect(full.headers.get("Cache-Control")).toBe(cacheControl);
+    const etag = full.headers.get("ETag")!;
+    expect(etag).toMatch(/^"[^"]+"$/);
+
+    const same = await get(f, id, { "If-None-Match": `"other", W/${etag}` }, form);
+    expect(same.status).toBe(304);
+    expect(await same.text()).toBe("");
+    expect(same.headers.get("ETag")).toBe(etag);
+    expect(same.headers.get("Cache-Control")).toBe(cacheControl);
+
+    await write(f, "second");
+    const changed = await get(f, id, { "If-None-Match": etag }, form);
+    expect(changed.status).toBe(200);
+    expect(await changed.text()).toBe("second");
+  });
+});
+
+test("an overwrite is a new image at the asset URL, or none until it is generated", async () => {
+  const f = await thumbnailed();
+  const etag = (await get(f, ASSET_ID)).headers.get("ETag")!;
+  f.versions.versions.set("v2", { ...f.versions.versions.get(VERSION_ID)!, id: "v2", version: 2 });
+  expect((await get(f, ASSET_ID, { "If-None-Match": etag })).status).toBe(404);
+  await put(f, versionThumbKey(ASSET_ID, "v2", "md.webp"), new TextEncoder().encode("replacement"), "image/webp");
+  const res = await get(f, ASSET_ID, { "If-None-Match": etag });
+  expect([res.status, await res.text()]).toEqual([200, "replacement"]);
+});
+
+describe("access is checked before the tag", () => {
+  test.each(["restricted", "password"] as const)("%s", async (access) => {
+    const f = await thumbnailed();
+    const etag = (await get(f, ASSET_ID)).headers.get("ETag")!;
+    if (access === "password") await protect(f.metadata, ASSET_ID, "pw");
+    else await f.metadata.setProtection(ASSET_ID, { access });
+    const proof = access === "password" ? { Authorization: `Basic ${btoa("v:pw")}` } : f.auth;
+
+    for (const id of [ASSET_ID, VERSION_ID]) {
+      for (const tag of [etag, "*"]) {
+        const refused = await get(f, id, { "If-None-Match": tag });
+        expect(refused.status).toBe(401);
+        expect(refused.headers.get("ETag")).toBeNull();
+        expect((await get(f, id, { ...proof, "If-None-Match": tag })).status).toBe(304);
+      }
+    }
+    expect((await get(f, ASSET_ID, proof)).headers.get("Cache-Control")).toBe("private, max-age=0, must-revalidate");
+    expect((await get(f, VERSION_ID, proof)).headers.get("Cache-Control")).toBe("private, max-age=31536000, immutable");
+  });
+});

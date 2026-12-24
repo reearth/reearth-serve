@@ -1,0 +1,129 @@
+import type { AssetMetadata, AssetVersion } from "../asset/model";
+import type { ImageHeader } from "./header";
+import type { ThumbnailGenerators } from "./port";
+import { isThumbnailableContentType } from "./sizes";
+
+export type ThumbnailSource = Pick<AssetMetadata | AssetVersion, "type" | "contentType" | "contentEncoding" | "size">;
+
+export type InlineFormat = Exclude<ImageHeader["format"], "gif">;
+
+export type Plan =
+  | { engine: "inline"; format: InlineFormat }
+  | { engine: "container" }
+  /** The bytes decide between the engines and have not been read yet. */
+  | { engine: "undecided" }
+  | Refusal;
+
+export interface Refusal {
+  engine: null;
+  /** `unsupported`: this file never gets thumbnails. `unavailable`: this runtime cannot make them. */
+  refusal: "unsupported" | "unavailable";
+  message: string;
+}
+
+// The container holds the whole source in memory and spills the decoded pixels
+// to its disk. 256 MiB is within its 4 GiB even while the read buffer doubles.
+// 16383 x 16383 is the largest canvas WebP allows; at 4 bytes per pixel it
+// spills 1 GiB. container/thumbnail/source enforces both again on the real bytes.
+export const CONTAINER_MAX_BYTES = 256 * 1024 * 1024;
+export const CONTAINER_MAX_PIXELS = 16383 * 16383;
+
+type Decided = Exclude<Plan, { engine: "undecided" }>;
+
+/** Omit the header while it has not been read; null means that it cannot be. */
+export function planThumbnails(source: ThumbnailSource, generators: ThumbnailGenerators, header: ImageHeader | null): Decided;
+export function planThumbnails(source: ThumbnailSource, generators: ThumbnailGenerators): Exclude<Plan, { engine: "inline" }>;
+export function planThumbnails(
+  source: ThumbnailSource,
+  { inline, container }: ThumbnailGenerators,
+  header?: ImageHeader | null,
+): Plan {
+  if (source.type === "archive") return unsupported("An archive gets no thumbnails");
+  if (!isThumbnailableContentType(source.contentType)) {
+    return unsupported(`Files of type ${source.contentType} get no thumbnails`);
+  }
+  if (source.contentEncoding && source.contentEncoding !== "identity") {
+    return unsupported(`An image stored with Content-Encoding ${source.contentEncoding} gets no thumbnails`);
+  }
+  if (source.size > CONTAINER_MAX_BYTES) {
+    return unsupported(`The image is over the ${CONTAINER_MAX_BYTES / 1024 / 1024} MiB thumbnail limit`);
+  }
+  const pixels = header ? header.width * header.height : 0;
+  if (pixels > CONTAINER_MAX_PIXELS) return unsupported(`The image is over the ${CONTAINER_MAX_PIXELS} pixel thumbnail limit`);
+  if (!inline && !container) return unavailable("Thumbnail generation is not available on this server");
+
+  const beyond = beyondInline(source, inline, header);
+  if (beyond) return container ? { engine: "container" } : unavailable(`This server cannot generate thumbnails for ${beyond}`);
+  if (!header || header.format === "gif") return { engine: "undecided" };
+  return { engine: "inline", format: header.format };
+}
+
+function beyondInline(
+  source: ThumbnailSource,
+  inline: ThumbnailGenerators["inline"],
+  header: ImageHeader | null | undefined,
+): string | null {
+  if (!inline) return "this image";
+  if (header?.format === "gif" || (!header && isGif(source.contentType))) return "a GIF";
+  if (source.size > inline.maxBytes) return `an image over ${inline.maxBytes} bytes`;
+  if (header === undefined) return null;
+  if (header === null) return "an image whose dimensions cannot be read";
+  if (header.animated) return "an animated image";
+  if (header.width * header.height > inline.maxPixels) return `an image over ${inline.maxPixels} pixels`;
+  return null;
+}
+
+function isGif(contentType: string): boolean {
+  return contentType.split(";")[0].trim().toLowerCase() === "image/gif";
+}
+
+const unsupported = (message: string): Refusal => ({ engine: null, refusal: "unsupported", message });
+const unavailable = (message: string): Refusal => ({ engine: null, refusal: "unavailable", message });
+
+if (import.meta.vitest) {
+  const { test, expect, describe } = import.meta.vitest;
+
+  const inline = { maxBytes: 1000, maxPixels: 100 };
+  const both = { inline, container: true };
+  const inlineOnly = { inline, container: false };
+  const none = { inline: null, container: false };
+  const source = (over: Partial<ThumbnailSource> = {}): ThumbnailSource => ({ contentType: "image/png", size: 10, ...over });
+  const header = (over: Partial<ImageHeader> = {}): ImageHeader => ({ format: "png", width: 10, height: 10, animated: false, ...over });
+  const refusal = (plan: Plan) => (plan.engine === null ? plan.refusal : plan.engine);
+
+  describe("planThumbnails", () => {
+    test("a small still image is decoded in process, by the format of its bytes", () => {
+      expect(planThumbnails(source(), both, header({ format: "webp" }))).toEqual({ engine: "inline", format: "webp" });
+    });
+
+    const plan = (src: ThumbnailSource, generators: ThumbnailGenerators, head: ImageHeader | null | undefined) =>
+      head === undefined ? planThumbnails(src, generators) : planThumbnails(src, generators, head);
+
+    test.each([
+      ["GIF by type, unread", source({ contentType: "image/GIF; x=1" }), undefined],
+      ["GIF by bytes", source(), header({ format: "gif" })],
+      ["animated WebP", source({ contentType: "image/webp" }), header({ format: "webp", animated: true })],
+      ["too many bytes", source({ size: 1001 }), undefined],
+      ["too many pixels", source(), header({ width: 11 })],
+      ["unreadable header", source(), null],
+    ] as const)("%s goes to the container, or is unavailable without one", (_, src, head) => {
+      expect(plan(src, both, head)).toEqual({ engine: "container" });
+      expect(refusal(plan(src, inlineOnly, head))).toBe("unavailable");
+    });
+
+    test.each([
+      ["an archive", source({ type: "archive" }), undefined],
+      ["a type without thumbnails", source({ contentType: "text/plain" }), undefined],
+      ["a gzip-stored image", source({ contentEncoding: "gzip" }), undefined],
+      ["more bytes than any generator takes", source({ size: CONTAINER_MAX_BYTES + 1 }), undefined],
+      ["more pixels than any generator takes", source(), header({ width: 65535, height: 65535 })],
+    ] as const)("%s is unsupported everywhere", (_, src, head) => {
+      for (const generators of [both, inlineOnly, none]) expect(refusal(plan(src, generators, head))).toBe("unsupported");
+    });
+
+    test("an unread image is undecided, unless nothing here could generate it", () => {
+      expect(refusal(planThumbnails(source(), both))).toBe("undecided");
+      expect(refusal(planThumbnails(source(), none))).toBe("unavailable");
+    });
+  });
+}
