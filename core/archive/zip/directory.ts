@@ -12,8 +12,9 @@ const EOCD_SEARCH = 65 * 1024;
 const ZIP64_EXTRA = 0x0001;
 const UNICODE_PATH_EXTRA = 0x7075;
 const TAIL_BYTES = 1 << 20;
+const RECORD_READ_BYTES = 4096;
 
-export type DirectoryRefusal = "missing" | "not-zip" | "multi-disk" | "encoded-original" | "corrupt";
+export type DirectoryRefusal = "missing" | "not-zip" | "multi-disk" | "encoded-original" | "corrupt" | "too-large";
 
 export interface Directory {
   offset: number;
@@ -28,6 +29,8 @@ export interface Directory {
 
 export interface CdRecord {
   index: number;
+  /** Where the record starts, counted from the start of the central directory. */
+  directoryOffset: number;
   rawName: Uint8Array;
   /** The Info-ZIP Unicode Path name, present only when its CRC matches `rawName`. */
   unicodePath: Uint8Array | null;
@@ -49,7 +52,7 @@ export async function locateDirectory(storage: FileStorage, key: string, size: n
   const read = await readRange(storage, key, tailStart, size - tailStart);
   if (!read.ok) return read;
   const { bytes: tail, etag } = read;
-  const view = new DataView(tail.buffer, tail.byteOffset, tail.byteLength);
+  const view = viewOf(tail);
 
   const eocd = findEocd(view);
   if (eocd < 0) return { ok: false, reason: "not-zip" };
@@ -60,25 +63,30 @@ export async function locateDirectory(storage: FileStorage, key: string, size: n
   let cdOffset = view.getUint32(eocd + 16, true);
   let end = tailStart + eocd;
 
-  const locator = eocd - ZIP64_LOCATOR_SIZE;
-  if (locator >= 0 && view.getUint32(locator, true) === ZIP64_LOCATOR_SIGNATURE) {
-    if (view.getUint32(locator + 16, true) > 1) return { ok: false, reason: "multi-disk" };
-    const recorded = getUint64(view, locator + 8);
-    const z64 = await readZip64Eocd(storage, key, tail, tailStart, recorded, tailStart + locator - ZIP64_EOCD_SIZE);
-    if (!z64.ok) return z64;
-    const record = z64.view;
-    disk = record.getUint32(16, true);
-    cdDisk = record.getUint32(20, true);
-    recordedCount16 = record.getUint16(32, true);
-    cdSize = getUint64(record, 40);
-    cdOffset = getUint64(record, 48);
-    end = z64.position;
+  const locator = zip64Locator(view, eocd, { recordedCount16, cdSize, cdOffset });
+  if (locator !== null) {
+    const record = await readZip64Eocd(storage, key, size, tail, tailStart, locator);
+    if (!record.ok) return record;
+    disk = record.view.getUint32(16, true);
+    cdDisk = record.view.getUint32(20, true);
+    recordedCount16 = record.view.getUint16(32, true);
+    cdSize = getUint64(record.view, 40);
+    cdOffset = getUint64(record.view, 48);
+    end = locator;
   }
   if (disk !== 0 || cdDisk !== 0) return { ok: false, reason: "multi-disk" };
 
-  const baseOffset = end - cdSize - cdOffset;
+  const recordAt = async (at: number) =>
+    parseRecord(at >= tailStart ? tail.subarray(at - tailStart) : (await readRecordBytes(storage, key, at, size)).bytes, 0, 0);
+
+  let baseOffset = end - cdSize - cdOffset;
   if (baseOffset < 0) return { ok: false, reason: "corrupt" };
+  // Go trusts a record sitting at the recorded offset over the offset the sizes imply.
+  if (baseOffset > 0 && (await recordAt(cdOffset))) baseOffset = 0;
   const offset = baseOffset + cdOffset;
+  // Go ignores the recorded size and reads on while records follow, so an
+  // archive with more of them than it admits to has two readings.
+  if (offset + cdSize < size && (await recordAt(offset + cdSize))) return { ok: false, reason: "corrupt" };
   const bytesFromTail = offset >= tailStart ? tail.subarray(offset - tailStart, offset - tailStart + cdSize) : null;
   return { ok: true, directory: { offset, size: cdSize, recordedCount16, baseOffset, etag, bytesFromTail } };
 }
@@ -98,33 +106,87 @@ function findEocd(view: DataView): number {
 }
 
 /**
- * The locator's offset ignores prepended data, so when nothing sits at the
- * recorded offset the record is looked for right before the locator, where
- * every writer puts it.
+ * Where the Zip64 end record is, or null when Go's archive/zip would not look
+ * for one. Its size test is against 0xffff, not 0xffffffff, and the extractor
+ * inherits that.
  */
+function zip64Locator(
+  view: DataView,
+  eocd: number,
+  plain: { recordedCount16: number; cdSize: number; cdOffset: number },
+): number | null {
+  if (plain.recordedCount16 !== 0xffff && plain.cdSize !== 0xffff && plain.cdOffset !== 0xffffffff) return null;
+  const at = eocd - ZIP64_LOCATOR_SIZE;
+  if (at < 0 || view.getUint32(at, true) !== ZIP64_LOCATOR_SIGNATURE) return null;
+  if (view.getUint32(at + 4, true) !== 0 || view.getUint32(at + 16, true) !== 1) return null;
+  return getUint64(view, at + 8);
+}
+
 async function readZip64Eocd(
   storage: FileStorage,
   key: string,
+  size: number,
   tail: Uint8Array,
   tailStart: number,
-  recorded: number,
-  adjacent: number,
-): Promise<{ ok: true; view: DataView; position: number } | { ok: false; reason: DirectoryRefusal }> {
-  for (const position of [recorded, adjacent]) {
-    if (position < 0) continue;
-    let bytes: Uint8Array;
-    if (position >= tailStart && position + ZIP64_EOCD_SIZE <= tailStart + tail.byteLength) {
-      bytes = tail.subarray(position - tailStart, position - tailStart + ZIP64_EOCD_SIZE);
-    } else {
-      const read = await readRange(storage, key, position, ZIP64_EOCD_SIZE);
-      if (!read.ok) return read;
-      bytes = read.bytes;
-    }
-    if (bytes.byteLength < ZIP64_EOCD_SIZE) continue;
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    if (view.getUint32(0, true) === ZIP64_EOCD_SIGNATURE) return { ok: true, view, position };
+  position: number,
+): Promise<{ ok: true; view: DataView } | { ok: false; reason: DirectoryRefusal }> {
+  if (position + ZIP64_EOCD_SIZE > size) return { ok: false, reason: "corrupt" };
+  let bytes: Uint8Array;
+  if (position >= tailStart) {
+    bytes = tail.subarray(position - tailStart, position - tailStart + ZIP64_EOCD_SIZE);
+  } else {
+    const read = await readRange(storage, key, position, ZIP64_EOCD_SIZE);
+    if (!read.ok) return read;
+    bytes = read.bytes;
   }
-  return { ok: false, reason: "corrupt" };
+  if (bytes.byteLength < ZIP64_EOCD_SIZE) return { ok: false, reason: "corrupt" };
+  const view = viewOf(bytes);
+  return view.getUint32(0, true) === ZIP64_EOCD_SIGNATURE ? { ok: true, view } : { ok: false, reason: "corrupt" };
+}
+
+/** The bytes of the one central directory record at `at`, short when `end` cuts it off. */
+export async function readRecordBytes(
+  storage: FileStorage,
+  key: string,
+  at: number,
+  end: number,
+): Promise<{ bytes: Uint8Array; etag: string | undefined }> {
+  let length = Math.min(RECORD_READ_BYTES, end - at);
+  for (;;) {
+    const file = length > 0 ? await storage.get(key, { offset: at, length }) : null;
+    if (!file) return { bytes: new Uint8Array(0), etag: undefined };
+    const bytes = await readAll(file.body, length);
+    const needed = bytes.byteLength < CD_RECORD_SIZE ? 0 : Math.min(recordLength(viewOf(bytes), 0), end - at);
+    if (needed <= bytes.byteLength || length >= needed) return { bytes, etag: file.etag };
+    length = needed;
+  }
+}
+
+export type RecordsRead = { ok: true; count: number } | { ok: false; reason: "missing" | "changed" | "corrupt" };
+
+/** One pass over every record, holding at most a chunk of the directory unless the tail read already brought it. */
+export async function readRecords(
+  storage: FileStorage,
+  key: string,
+  directory: Directory,
+  onRecord: (record: CdRecord) => void,
+): Promise<RecordsRead> {
+  const parser = createDirectoryParser(directory, onRecord);
+  if (directory.bytesFromTail) {
+    parser.push(directory.bytesFromTail);
+  } else {
+    const file = await storage.get(key, { offset: directory.offset, length: directory.size });
+    if (!file) return { ok: false, reason: "missing" };
+    if (directory.etag && file.etag && file.etag !== directory.etag) {
+      await file.body.cancel();
+      return { ok: false, reason: "changed" };
+    }
+    for await (const chunk of chunks(file.body)) {
+      if (!parser.push(chunk)) break;
+    }
+  }
+  const count = parser.end();
+  return count === null ? { ok: false, reason: "corrupt" } : { ok: true, count };
 }
 
 type RangeRead = { ok: true; bytes: Uint8Array; etag: string | undefined } | { ok: false; reason: DirectoryRefusal };
@@ -152,13 +214,18 @@ export async function readAll(body: ReadableStream<Uint8Array>, expected: number
 
 export async function* chunks(body: ReadableStream<Uint8Array>): AsyncGenerator<Uint8Array> {
   const reader = body.getReader();
+  let ended = false;
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) return;
+      if (done) {
+        ended = true;
+        return;
+      }
       yield value;
     }
   } finally {
+    if (!ended) await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
 }
@@ -174,19 +241,22 @@ export function createDirectoryParser(directory: Directory, onRecord: (record: C
   let corrupt = false;
 
   const parse = (buffer: Uint8Array): number => {
-    const view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+    const view = viewOf(buffer);
     let at = 0;
     while (consumed < directory.size && buffer.byteLength - at >= CD_RECORD_SIZE) {
       if (view.getUint32(at, true) !== CD_SIGNATURE) {
         corrupt = true;
         return at;
       }
-      const nameLength = view.getUint16(at + 28, true);
-      const extraLength = view.getUint16(at + 30, true);
-      const commentLength = view.getUint16(at + 32, true);
-      const total = CD_RECORD_SIZE + nameLength + extraLength + commentLength;
+      const total = recordLength(view, at);
       if (buffer.byteLength - at < total) break;
-      onRecord(readRecord(view, buffer, at, nameLength, extraLength, index++, directory.baseOffset));
+      const record = readRecord(view, buffer, at, index, consumed, directory.baseOffset);
+      if (!record) {
+        corrupt = true;
+        return at;
+      }
+      onRecord(record);
+      index++;
       at += total;
       consumed += total;
     }
@@ -212,15 +282,32 @@ export function createDirectoryParser(directory: Directory, onRecord: (record: C
   };
 }
 
+function viewOf(bytes: Uint8Array): DataView {
+  return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
+function recordLength(view: DataView, at: number): number {
+  return CD_RECORD_SIZE + view.getUint16(at + 28, true) + view.getUint16(at + 30, true) + view.getUint16(at + 32, true);
+}
+
+/** The record at the start of `bytes`, or null when it is cut off or Go's archive/zip would reject it. */
+export function parseRecord(bytes: Uint8Array, directoryOffset: number, baseOffset: number): CdRecord | null {
+  if (bytes.byteLength < CD_RECORD_SIZE) return null;
+  const view = viewOf(bytes);
+  if (view.getUint32(0, true) !== CD_SIGNATURE || recordLength(view, 0) > bytes.byteLength) return null;
+  return readRecord(view, bytes, 0, 0, directoryOffset, baseOffset);
+}
+
 function readRecord(
   view: DataView,
   buffer: Uint8Array,
   at: number,
-  nameLength: number,
-  extraLength: number,
   index: number,
+  directoryOffset: number,
   baseOffset: number,
-): CdRecord {
+): CdRecord | null {
+  const nameLength = view.getUint16(at + 28, true);
+  const extraLength = view.getUint16(at + 30, true);
   const madeBy = view.getUint16(at + 4, true) >> 8;
   const externalAttrs = view.getUint32(at + 38, true);
   let compressedSize = view.getUint32(at + 20, true);
@@ -228,6 +315,12 @@ function readRecord(
   let localHeaderOffset = view.getUint32(at + 42, true);
   const rawName = buffer.subarray(at + CD_RECORD_SIZE, at + CD_RECORD_SIZE + nameLength);
   let unicodePath: Uint8Array | null = null;
+
+  let needs = {
+    size: size === 0xffffffff,
+    compressedSize: compressedSize === 0xffffffff,
+    localHeaderOffset: localHeaderOffset === 0xffffffff,
+  };
 
   let extra = at + CD_RECORD_SIZE + nameLength;
   const extraEnd = extra + extraLength;
@@ -237,24 +330,28 @@ function readRecord(
     const body = extra + 4;
     if (body + length > extraEnd) break;
     if (id === ZIP64_EXTRA) {
+      const wanted = Number(needs.size) + Number(needs.compressedSize) + Number(needs.localHeaderOffset);
+      if (length < wanted * 8) return null;
       let field = body;
-      const next = (): number | null => {
-        if (field + 8 > body + length) return null;
+      const next = (): number => {
         const value = getUint64(view, field);
         field += 8;
         return value;
       };
-      if (size === 0xffffffff) size = next() ?? size;
-      if (compressedSize === 0xffffffff) compressedSize = next() ?? compressedSize;
-      if (localHeaderOffset === 0xffffffff) localHeaderOffset = next() ?? localHeaderOffset;
+      if (needs.size) size = next();
+      if (needs.compressedSize) compressedSize = next();
+      if (needs.localHeaderOffset) localHeaderOffset = next();
+      needs = { size: false, compressedSize: false, localHeaderOffset: false };
     } else if (id === UNICODE_PATH_EXTRA && length >= 5 && view.getUint8(body) === 1) {
       if (view.getUint32(body + 1, true) === crc32(rawName)) unicodePath = buffer.subarray(body + 5, body + length);
     }
     extra = body + length;
   }
+  if (needs.compressedSize || needs.localHeaderOffset) return null;
 
   return {
     index,
+    directoryOffset,
     rawName,
     unicodePath,
     directory: isDirectory(rawName, madeBy, externalAttrs),

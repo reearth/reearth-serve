@@ -1,4 +1,4 @@
-export { createArchiveCache, type ArchiveCache } from "./cache";
+export { buildingBeyondRequest, createArchiveCache, type ArchiveCache } from "./cache";
 export {
   openArchive,
   toArchivePath,

@@ -7,7 +7,7 @@ import { handleScheduled } from "../../core/cleanup/handler";
 import { handleQueue } from "../../core/extraction/handler";
 import { handleThumbnailQueue } from "../../core/thumbnail/handler";
 import { toQueueMessages } from "../../adapters/cloudflare/queues";
-import { createArchiveCache } from "../../core/archive";
+import { buildingBeyondRequest, createArchiveCache } from "../../core/archive";
 
 export { ArchiveExtractorContainer, ThumbnailContainer } from "../../adapters/cloudflare/container";
 
@@ -52,7 +52,7 @@ export default {
     ) {
       let deps;
       try {
-        deps = buildDeps(env, archives);
+        deps = buildDeps(env, buildingBeyondRequest(archives, (work) => ctx.waitUntil(work)));
       } catch (err) {
         console.error(err);
         return Response.json({ error: "Server misconfigured" }, { status: 500 });
