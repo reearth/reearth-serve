@@ -1,0 +1,200 @@
+// The original of an upload session in the ledger (ADR-017 §5): reserved
+// before the client gets a URL, used up by one completion, removed by the
+// sweep when no row uses it.
+import { createHash } from "node:crypto";
+import { beforeEach, describe, expect, test, vi } from "vitest";
+import { MemoryKeyValue } from "../../adapters/memory/memory-kv";
+import { createSqliteClient } from "../../adapters/memory/sqlite-node";
+import { MemoryFileStorage } from "../../adapters/memory/storage";
+import { SqlBlobRefStore } from "../../adapters/sql/blob-refs";
+import { SqlMetadataStore, SqlStorageUsageStore } from "../../adapters/sql/stores";
+import { SqlAtomicWrites } from "../../adapters/sql/writes";
+import type { PresignedUrlGenerator } from "../asset/repository";
+import { completeUploadSession } from "../asset/usecase/complete-upload-session";
+import { createUploadSession } from "../asset/usecase/create-upload-session";
+import { uploadAsset } from "../asset/usecase/upload";
+import { SubrequestBudget } from "../cleanup/usecase";
+import { KeyValueUploadSessionStore } from "../kv/stores";
+import { BLOB_GRACE_MS } from "./model";
+import { sweepBlobs } from "./usecase";
+
+const SCOPES = ["project:p1", "workspace:w1"];
+const BODY = "the client's bytes";
+const SHA = createHash("sha256").update(BODY).digest("hex");
+const HOUR_SECONDS = 3600;
+
+let refs: SqlBlobRefStore;
+let writes: SqlAtomicWrites;
+let metadata: SqlMetadataStore;
+let usage: SqlStorageUsageStore;
+let storage: MemoryFileStorage;
+let sessions: KeyValueUploadSessionStore;
+let presigned: PresignedUrlGenerator;
+
+beforeEach(() => {
+  const sql = createSqliteClient();
+  refs = new SqlBlobRefStore(sql);
+  writes = new SqlAtomicWrites(sql);
+  metadata = new SqlMetadataStore(sql);
+  usage = new SqlStorageUsageStore(sql);
+  storage = new MemoryFileStorage();
+  sessions = new KeyValueUploadSessionStore(new MemoryKeyValue());
+  presigned = {
+    generatePutUrl: vi.fn(async (key: string) => ({ url: key, headers: {} })),
+    createMultipartUpload: async () => "mp",
+    generateUploadPartUrl: async (key) => key,
+    completeMultipartUpload: async (key) => { await put(key); },
+    abortMultipartUpload: async () => {},
+  };
+});
+
+const put = (key: string, body = BODY) => storage.put(key, new Blob([body]).stream(), "text/plain", body.length);
+
+async function create(options: { reserved?: boolean; partCount?: number; sha256?: string; size?: number } = {}) {
+  const { uploadId } = await createUploadSession(sessions, presigned, {
+    filename: "f.txt", contentType: "text/plain", size: options.size ?? BODY.length, contentEncoding: "identity",
+    ...(options.partCount && { partCount: options.partCount }), ...(options.sha256 && { sha256: options.sha256 }),
+  }, HOUR_SECONDS, { projectId: "p1", blobScope: "w1", ...(options.reserved !== false && { blobRefs: refs }) });
+  return { id: uploadId, key: `assets/${uploadId}/f.txt` };
+}
+
+const complete = (id: string, writer: Pick<SqlAtomicWrites, "createAsset"> = writes, multipart = false) =>
+  completeUploadSession(sessions, writer as SqlAtomicWrites, metadata, storage, presigned, id, HOUR_SECONDS, "https://serve.example",
+    multipart ? [{ partNumber: 1, etag: "e" }] : undefined, { projectId: "p1", usageScopes: SCOPES, blobRefs: refs });
+
+const sweep = (now: number) => sweepBlobs({ blobRefs: refs, storage, cache: new MemoryKeyValue() }, new SubrequestBudget(1000), now);
+const deleteAsset = async (id: string) =>
+  writes.deleteAsset({ asset: (await metadata.find(id))!, usageScopes: SCOPES, cleanupPrefix: `assets/${id}/` });
+
+/** The writes of a completion that waits just before its row write until `release` is called. */
+function stalledWrites() {
+  let release = () => {};
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  const reached = Promise.withResolvers<void>();
+  const createAsset: SqlAtomicWrites["createAsset"] = async (input) => {
+    reached.resolve();
+    await released;
+    return writes.createAsset(input);
+  };
+  return { writer: { createAsset }, reached: reached.promise, release };
+}
+
+describe("creating a session", () => {
+  test.each([["single", undefined], ["multipart", 2]])("records the key before anyone has a URL for it (%s)", async (_kind, partCount) => {
+    vi.spyOn(refs, "reserve").mockRejectedValueOnce(new Error("no ledger"));
+    const save = vi.spyOn(sessions, "save");
+    await expect(create({ partCount })).rejects.toThrow("no ledger");
+    expect(save).not.toHaveBeenCalled();
+
+    const { key } = await create({ partCount });
+    expect(await refs.find(key)).toMatchObject({ state: "uploading" });
+  });
+
+  test("an object no completion claimed is removed a day after its URL has expired, not before", async () => {
+    const size = 10 * HOUR_SECONDS * 2 * 1024 * 1024; // a ten-hour upload window
+    const { key } = await create({ size });
+    const lifetime = vi.mocked(presigned.generatePutUrl).mock.calls[0][2] * 1000;
+    expect(lifetime).toBe(10 * HOUR_SECONDS * 1000);
+    await put(key);
+    const now = Date.now();
+    await sweep(now + lifetime + BLOB_GRACE_MS - 10_000);
+    expect(await storage.head(key)).not.toBeNull();
+    await sweep(now + lifetime + BLOB_GRACE_MS + 10_000);
+    expect(await storage.head(key)).toBeNull();
+    expect(await refs.find(key)).toBeNull();
+  });
+});
+
+describe("completing a session", () => {
+  test("a completion that runs after the sweep took the object is refused, and what it stored is removed", async () => {
+    const { id, key } = await create({ partCount: 2 });
+    await sweep(Date.now() + 3 * BLOB_GRACE_MS);
+    expect(await complete(id, writes, true)).toBeNull();
+    expect(await metadata.find(id)).toBeNull();
+    await sweep(Date.now() + 3 * BLOB_GRACE_MS);
+    expect(await storage.head(key)).toBeNull();
+  });
+
+  test("two completions at once: the same answer, one asset, counted once", async () => {
+    const { id, key } = await create();
+    await put(key);
+    const stalled = stalledWrites();
+    const slow = complete(id, stalled.writer);
+    await stalled.reached;
+    const fast = await complete(id);
+    stalled.release();
+    expect((await slow)?.asset.id).toBe(id);
+    expect(Object.keys((await slow)!).sort()).toEqual(Object.keys(fast!).sort());
+    expect(await usage.get("project:p1")).toMatchObject({ totalSize: BODY.length, assetCount: 1 });
+  });
+
+  test("two completions that both adopt a blob take one reference", async () => {
+    const { asset: held } = await uploadAsset(writes, storage, {
+      name: "h", type: "text/plain", body: new Blob([BODY]).stream(), size: BODY.length, sha256: SHA,
+    }, HOUR_SECONDS, "https://serve.example", { projectId: "p1", usageScopes: SCOPES, access: "unset", blob: { refs, scope: "w1" } });
+    const { id, key } = await create({ sha256: SHA });
+    await put(key);
+    const stalled = stalledWrites();
+    const slow = complete(id, stalled.writer);
+    await stalled.reached;
+    await complete(id);
+    stalled.release();
+    await slow;
+    expect((await metadata.find(id))?.blobKey).toBe(held.blobKey);
+    expect(await refs.find(held.blobKey!)).toMatchObject({ refCount: 2 });
+    expect(await usage.get("project:p1")).toMatchObject({ assetCount: 2 });
+  });
+
+  test("a completion that stalls until the asset was deleted brings no row back", async () => {
+    const { id, key } = await create();
+    await put(key);
+    const stalled = stalledWrites();
+    const slow = complete(id, stalled.writer);
+    await stalled.reached;
+    await complete(id);
+    await deleteAsset(id);
+    await storage.delete(key);
+    stalled.release();
+    expect(await slow).toBeNull();
+    expect(await metadata.find(id)).toBeNull();
+    expect(await usage.get("project:p1")).toMatchObject({ totalSize: 0, assetCount: 0 });
+  });
+
+  // As sessions were before originals were reserved.
+  test("a session without a reservation still completes, and only once", async () => {
+    const { id, key } = await create({ reserved: false });
+    expect(await refs.find(key)).toBeNull();
+    await put(key);
+    const stalled = stalledWrites();
+    const slow = complete(id, stalled.writer);
+    await stalled.reached;
+    expect((await complete(id))?.asset.id).toBe(id);
+    stalled.release();
+    expect((await slow)?.asset.id).toBe(id);
+    expect(await usage.get("project:p1")).toMatchObject({ totalSize: BODY.length, assetCount: 1 });
+  });
+
+  test("a row write that fails leaves the session and its reservation for the client's retry", async () => {
+    const { id, key } = await create();
+    await put(key);
+    await expect(complete(id, { createAsset: async () => { throw new Error("D1 timeout"); } })).rejects.toThrow("D1 timeout");
+    expect((await complete(id))?.asset.id).toBe(id);
+  });
+});
+
+describe("a URL that outlives its asset", () => {
+  test("bytes put after the asset was deleted are removed once the URL can no longer be used", async () => {
+    const { id, key } = await create();
+    await put(key);
+    await complete(id);
+    await deleteAsset(id);
+    await storage.delete(key);
+    await put(key);
+    const now = Date.now();
+    await sweep(now + BLOB_GRACE_MS + 10_000);
+    expect(await storage.head(key)).not.toBeNull();
+    await sweep(now + 2 * BLOB_GRACE_MS + 10_000);
+    expect(await storage.head(key)).toBeNull();
+    expect(await refs.find(key)).toBeNull();
+  });
+});

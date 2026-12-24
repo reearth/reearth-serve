@@ -1,10 +1,8 @@
-// The blob layer (ADR-017 §3, §5; phase P2 as amended by the post-review
-// change) end to end on the Node runtime: the real routes, SQLite ledger and
+// The blob layer (ADR-017 §3, §5) end to end on the Node runtime: the real routes, SQLite ledger and
 // the in-memory object store. Uploads here are demo uploads, scoped to their
 // anonymous session (`_demo_{sessionId}`).
 //
-// Presigned sessions use the same stand-in generator as the P1b suite: its
-// "completed upload" writes the simulated client's bytes straight into the
+// Presigned sessions use a stand-in generator: its "completed upload" writes the simulated client's bytes straight into the
 // store, at whatever key the session was issued for.
 import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, test, vi } from "vitest";
@@ -30,6 +28,12 @@ const storage = () => runtime.deps.storage as MemoryFileStorage;
 /** Demo uploads (no project) are scoped to their anonymous session. */
 const demoPrefix = () => `blobs/_demo_${sessionId}/`;
 const blobKeys = async () => (await storage().list("blobs/")).keys;
+/** The one stored copy of `body` in the session's scope. */
+async function blobKeyOf(body: Uint8Array | string): Promise<string> {
+  const { keys } = await storage().list(`${demoPrefix()}${sha256(body)}/`);
+  expect(keys).toHaveLength(1);
+  return keys[0];
+}
 
 function fakePresigned(store: MemoryFileStorage): PresignedUrlGenerator {
   return {
@@ -98,7 +102,7 @@ describe("direct uploads", () => {
     const body = bytes("declared bytes");
     const { asset, url } = await uploadDeclared("data.bin", body);
 
-    expect(await blobKeys()).toEqual([`${demoPrefix()}${sha256(body)}`]);
+    expect(await blobKeys()).toEqual([await blobKeyOf(body)]);
     expect((await storage().list(`assets/${asset.id}/`)).keys).toEqual([]);
     expect(url).toBe(`http://localhost:8788/files/${asset.id}/data.bin`);
 
@@ -134,7 +138,7 @@ describe("direct uploads", () => {
     const body = bytes("shared bytes");
     const a = await uploadDeclared("a.bin", body);
     const b = await uploadDeclared("b.bin", body);
-    const key = `${demoPrefix()}${sha256(body)}`;
+    const key = await blobKeyOf(body);
     expect(await blobKeys()).toEqual([key]);
     expect(await runtime.deps.blobRefs.find(key)).toMatchObject({ refCount: 2 });
 
@@ -165,7 +169,7 @@ describe("direct uploads", () => {
       expect(res.status).toBe(201);
       versionIds.push(((await res.json()) as { version: { id: string } }).version.id);
     }
-    const key = `${demoPrefix()}${sha256(body)}`;
+    const key = await blobKeyOf(body);
     expect(await runtime.deps.blobRefs.find(key)).toMatchObject({ refCount: 2 });
 
     expect((await call("DELETE", `/api/v1/assets/${id}/versions/${versionIds[1]}`)).status).toBe(204);
@@ -178,7 +182,7 @@ describe("direct uploads", () => {
   test("a demo upload that expires releases its blob through the same delete", async () => {
     const body = bytes("short-lived");
     const { asset } = await uploadDeclared("data.bin", body);
-    const key = `${demoPrefix()}${sha256(body)}`;
+    const key = await blobKeyOf(body);
     await runtime.deps.metadata.update(asset.id, { expiresAt: Date.now() - 1000 });
 
     await runCron(runtime);
@@ -193,19 +197,19 @@ describe("direct uploads", () => {
 
     const zip = new Uint8Array([0x50, 0x4b, 0x05, 0x06, ...new Array(18).fill(0)]);
     const archive = await uploadDeclared("site.zip", zip, "application/zip");
-    expect(extraction).toHaveBeenCalledWith(expect.objectContaining({ assetId: archive.asset.id, archiveKey: `${demoPrefix()}${sha256(zip)}` }));
+    expect(extraction).toHaveBeenCalledWith(expect.objectContaining({ assetId: archive.asset.id, archiveKey: await blobKeyOf(zip) }));
 
     // The same bytes as a new version: its run reads the blob too, now and on a retry.
     const v = await upload(`/api/v1/assets/${archive.asset.id}`, zip, "site.zip", { "X-Content-SHA256": sha256(zip) });
     const { version } = (await v.json()) as { version: { id: string; jobId: string } };
-    expect(extraction).toHaveBeenLastCalledWith(expect.objectContaining({ versionId: version.id, archiveKey: `${demoPrefix()}${sha256(zip)}` }));
+    expect(extraction).toHaveBeenLastCalledWith(expect.objectContaining({ versionId: version.id, archiveKey: await blobKeyOf(zip) }));
     const job = (await runtime.deps.jobs.find(version.jobId))!;
     expect(await extractionMessageForJob(job, runtime.deps.metadata, runtime.deps.versions))
-      .toMatchObject({ archiveKey: `${demoPrefix()}${sha256(zip)}` });
+      .toMatchObject({ archiveKey: await blobKeyOf(zip) });
 
     const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
     await uploadDeclared("pic.png", png, "image/png");
-    expect(thumbnail).toHaveBeenCalledWith(expect.objectContaining({ sourceKey: `${demoPrefix()}${sha256(png)}` }));
+    expect(thumbnail).toHaveBeenCalledWith(expect.objectContaining({ sourceKey: await blobKeyOf(png) }));
   });
 });
 
@@ -213,7 +217,7 @@ describe("demo scopes", () => {
   test("two anonymous sessions uploading the same declared bytes get different blobs, and the second reuses nothing of the first", async () => {
     const body = bytes("the same demo bytes");
     const a = await uploadDeclared("a.bin", body);
-    const keyA = `${demoPrefix()}${sha256(body)}`;
+    const keyA = await blobKeyOf(body);
 
     // A second anonymous session.
     const other = await call("POST", "/api/v1/assets", bytes("other seed"), {
@@ -224,7 +228,7 @@ describe("demo scopes", () => {
     const put = vi.spyOn(storage(), "put");
     sessionId = sessionB;
     const b = await uploadDeclared("b.bin", body);
-    const keyB = `${demoPrefix()}${sha256(body)}`;
+    const keyB = await blobKeyOf(body);
 
     expect(keyB).not.toBe(keyA);
     // B wrote its own copy: nothing of A's was looked up as reusable.
@@ -251,9 +255,6 @@ describe("presigned sessions", () => {
     const single = await createSession("third.bin", declared, true);
     expect(single.status).toBe(201);
     expect(((await single.json()) as { url: string }).url).toContain("/assets/");
-
-    // Sessions take no claim on the blob key.
-    expect(await runtime.deps.blobRefs.find(`${demoPrefix()}${declared}`)).toBeNull();
 
     expect((await complete(uploadId)).status).toBe(201);
     expect(await blobKeys()).toEqual([]);

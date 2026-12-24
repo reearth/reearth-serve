@@ -74,6 +74,6 @@ export interface BlobRefStore {
    * of one kind does not hold up the others.
    */
   listSweepable(zeroBefore: number, perState: number): Promise<string[]>;
-  /** Which of `keys` have a ledger row. */
-  existing(keys: string[]): Promise<Set<string>>;
+  /** Which of `keys` have a ledger row, or an asset or version row that names them. */
+  known(keys: string[]): Promise<Set<string>>;
 }

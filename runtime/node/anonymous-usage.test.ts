@@ -174,18 +174,17 @@ describe("anonymous storage usage", () => {
     }
   });
 
-  test("expiry releases the asset's site names, gives up their certificates and queues no storage cleanup", async () => {
+  test("expiry releases the asset's site names, gives up their certificates and leaves no storage cleanup behind", async () => {
     const { expired } = await expiredBesideLive();
     const hostname = "maps.example.com";
     await bindSiteName(hostname, expired);
-    const queued = vi.spyOn(database.client!, "batch");
 
     await handleScheduled(runtime.deps);
 
     expect(await runtime.deps.siteHosts.find(hostname)).toMatchObject({
       assetId: null, releasedAt: expect.any(Number), certificateStatus: "released",
     });
-    expect(queued.mock.calls.flat(2).map((s) => s.sql).filter((sql) => sql.includes("cleanup_pending"))).toEqual([]);
+    expect(await runtime.deps.pendingCleanup.list(10)).toEqual([]);
   });
 
   test.each([

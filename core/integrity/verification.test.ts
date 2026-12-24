@@ -145,71 +145,17 @@ describe("applyVerificationResult", () => {
     expect(queue.sent).toEqual([]);
   });
 
-  describe("a declared upload stored as a blob by a pre-change session claim (ADR-017 §3)", () => {
-    const KEY = `blobs/w1/${OTHER}`;
-
-    /** A completed legacy claim: the asset references the blob, which is `verifying`. */
-    async function seedBlob(): Promise<Job> {
-      const asset: AssetMetadata = {
-        id: "a1", filename: "data.bin", contentType: "application/octet-stream", size: BODY.length, createdAt: 1,
-        expiresAt: 0, projectId: "p1", integrity: "pending", sha256: OTHER, blobKey: KEY,
-      };
-      const job = newVerificationJob(asset, 1);
-      await storage.put(KEY, new Blob([BODY]).stream(), "application/octet-stream", BODY.length);
-      await deps.writes.createAsset({
-        asset, verificationJob: job, usageScopes: ["project:p1", "workspace:w1"],
-        blob: { ref: { key: KEY, scope: "w1", sha256: OTHER }, state: "verifying" },
-      });
-      return job;
-    }
-
-    test("the verification message names the blob key", async () => {
-      const job = await seedBlob();
-      const asset = (await deps.metadata.find("a1"))!;
-      expect(verificationMessage(job, asset).objectKey).toBe(KEY);
-    });
-
-    test("a match marks the blob ready", async () => {
-      const job = await seedBlob();
-      expect(await applyVerificationResult(deps, job, { status: "completed", sha256: OTHER })).toBe("verified");
-      expect(await deps.blobRefs.find(KEY)).toMatchObject({ refCount: 1, state: "ready" });
-    });
-
-    test("a mismatch deletes the blob when the rejected upload was its only reference", async () => {
-      const job = await seedBlob();
-      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-      expect(await applyVerificationResult(deps, job, { status: "completed", sha256: ACTUAL })).toBe("rejected");
-      warn.mockRestore();
-      expect(await storage.head(KEY)).toBeNull();
-      expect(await deps.blobRefs.find(KEY)).toBeNull();
-    });
-
-    test("a mismatch keeps the blob while another row still references it", async () => {
-      const job = await seedBlob();
-      // Nothing attaches to an unverified blob; another asset holding the key
-      // stands in for a ledger that says otherwise.
-      await deps.writes.createAsset({
-        asset: { id: "b1", filename: "x", contentType: "t", size: 1, createdAt: 1, expiresAt: 0, blobKey: KEY },
-        blob: { ref: { key: KEY, scope: "w1", sha256: OTHER }, state: "verifying" },
-      });
-      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-      expect(await applyVerificationResult(deps, job, { status: "completed", sha256: ACTUAL })).toBe("rejected");
-      warn.mockRestore();
-      expect(await deps.metadata.find("a1")).toBeNull();
-      expect(await storage.head(KEY)).not.toBeNull();
-      expect(await deps.blobRefs.find(KEY)).toMatchObject({ refCount: 1 });
-    });
-  });
-
   describe("adoption after a match (ADR-017 §4)", () => {
-    const BLOB = `blobs/w1/${ACTUAL}`;
+    const BLOB = `blobs/w1/${ACTUAL}/one`;
+    const HELD = { key: BLOB, scope: "w1", sha256: ACTUAL };
 
     /** Another asset in the workspace already holds the uploaded bytes as a blob. */
     async function seedExistingBlob(): Promise<void> {
       await storage.put(BLOB, new Blob([BODY]).stream(), "application/octet-stream", BODY.length);
+      await deps.blobRefs.reserve(HELD, 1);
       await deps.writes.createAsset({
         asset: { id: "b1", filename: "x", contentType: "t", size: BODY.length, createdAt: 1, expiresAt: 0, projectId: "p1", sha256: ACTUAL, integrity: "verified", blobKey: BLOB },
-        blob: { ref: { key: BLOB, scope: "w1", sha256: ACTUAL }, state: "ready" },
+        original: { kind: "written", ref: HELD },
       });
     }
 
@@ -248,10 +194,12 @@ describe("applyVerificationResult", () => {
 
     test("a blob in another workspace is never adopted", async () => {
       await deps.projects.save({ id: "p9", name: "q", createdAt: 1, updatedAt: 1, ownerId: "u9", workspaceId: "w9" });
-      const other = `blobs/w9/${ACTUAL}`;
+      const other = `blobs/w9/${ACTUAL}/one`;
+      const ref = { key: other, scope: "w9", sha256: ACTUAL };
+      await deps.blobRefs.reserve(ref, 1);
       await deps.writes.createAsset({
         asset: { id: "b9", filename: "x", contentType: "t", size: 1, createdAt: 1, expiresAt: 0, projectId: "p9", blobKey: other },
-        blob: { ref: { key: other, scope: "w9", sha256: ACTUAL }, state: "ready" },
+        original: { kind: "written", ref },
       });
       const { job } = await seed({ declared: ACTUAL });
       await applyVerificationResult(deps, job, { status: "completed", sha256: ACTUAL });
@@ -263,15 +211,12 @@ describe("applyVerificationResult", () => {
       await seedExistingBlob();
       const { job } = await seed({ declared: ACTUAL });
       // The blob is found, then a sweep locks it before the job's write lands.
-      const find = deps.blobRefs.find.bind(deps.blobRefs);
-      let lookups = 0;
-      vi.spyOn(deps.blobRefs, "find").mockImplementation(async (key) => {
-        const row = await find(key);
-        if (key === BLOB && lookups++ === 0) {
-          await (deps.writes as SqlAtomicWrites).deleteAsset({ asset: (await deps.metadata.find("b1"))!, cleanupPrefix: "assets/b1/" });
-          await deps.blobRefs.markDeleting(BLOB, Number.MAX_SAFE_INTEGER, Date.now());
-        }
-        return row;
+      const find = deps.blobRefs.findReusable.bind(deps.blobRefs);
+      vi.spyOn(deps.blobRefs, "findReusable").mockImplementationOnce(async (scope, sha) => {
+        const found = await find(scope, sha);
+        await deps.writes.deleteAsset({ asset: (await deps.metadata.find("b1"))!, cleanupPrefix: "assets/b1/" });
+        expect(await deps.blobRefs.markDeleting(BLOB, Number.MAX_SAFE_INTEGER, Date.now())).toBe(true);
+        return found;
       });
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       expect(await applyVerificationResult(deps, job, { status: "completed", sha256: ACTUAL })).toBe("verified");

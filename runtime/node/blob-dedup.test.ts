@@ -1,5 +1,4 @@
-// Workspace-scoped deduplication (ADR-017 §4, phase P3 as amended by the
-// post-review change) end to end on the Node runtime: the real routes, SQLite
+// Workspace-scoped deduplication (ADR-017 §4) end to end on the Node runtime: the real routes, SQLite
 // ledger and the in-memory object store. Uploads here are demo uploads, so
 // their scope is their anonymous session's (`_demo_{sessionId}`).
 //
@@ -8,8 +7,7 @@
 // key; a duplicate is noticed only after the bytes are confirmed, and then
 // changes nothing but where the row's bytes are stored.
 //
-// Presigned sessions use the same stand-in generator as the P2 suite. A
-// single PUT is simulated by writing the client's bytes at the URL's key; a
+// Presigned sessions use a stand-in generator. A single PUT is simulated by writing the client's bytes at the URL's key; a
 // multipart upload's completion writes `uploaded` at its key.
 import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, test, vi } from "vitest";
@@ -18,6 +16,7 @@ import type { PresignedUrlGenerator } from "../../core/asset/repository";
 import type { MemoryFileStorage } from "../../adapters/memory/storage";
 import { EMPTY_SHA256 } from "../../core/asset/integrity";
 import { BLOB_GRACE_MS } from "../../core/blob/model";
+import { MAX_UPLOAD_EXPIRY_SECONDS } from "../../core/asset/usecase/create-upload-session";
 import { sweepBlobs } from "../../core/blob/usecase";
 import { SubrequestBudget } from "../../core/cleanup/usecase";
 import { runCron } from "./cron";
@@ -26,6 +25,8 @@ import { buildNodeRuntime, type NodeRuntime } from "./deps";
 const sha256 = (data: Uint8Array | string) => createHash("sha256").update(data).digest("hex");
 const bytes = (s: string): Uint8Array<ArrayBuffer> => new TextEncoder().encode(s);
 
+const URL_LIFETIME_MS = MAX_UPLOAD_EXPIRY_SECONDS * 1000;
+
 let runtime: NodeRuntime;
 let app: ReturnType<typeof createApp>;
 let presigned: PresignedUrlGenerator;
@@ -33,7 +34,12 @@ let sessionId: string;
 let uploaded: string;
 
 const storage = () => runtime.deps.storage as MemoryFileStorage;
-const blobKeyOf = (body: Uint8Array | string) => `blobs/_demo_${sessionId}/${sha256(body)}`;
+/** The one stored copy of `body` in the session's scope. */
+async function blobKeyOf(body: Uint8Array | string): Promise<string> {
+  const { keys } = await storage().list(`blobs/_demo_${sessionId}/${sha256(body)}/`);
+  expect(keys).toHaveLength(1);
+  return keys[0];
+}
 
 function fakePresigned(store: MemoryFileStorage): PresignedUrlGenerator {
   return {
@@ -102,7 +108,7 @@ describe("direct uploads of bytes already stored", () => {
     expect(put).toHaveBeenCalledOnce();
     expect(comparable(second)).toEqual(comparable(first));
     expect(second.asset).toMatchObject({ integrity: "verified", sha256: sha256(body), size: body.byteLength });
-    expect(await runtime.deps.blobRefs.find(blobKeyOf(body))).toMatchObject({ refCount: 2 });
+    expect(await runtime.deps.blobRefs.find(await blobKeyOf(body))).toMatchObject({ refCount: 2 });
     expect(await (await call("GET", `/files/${second.asset.id}/a.txt`)).text()).toBe("same content twice");
   });
 
@@ -116,7 +122,7 @@ describe("direct uploads of bytes already stored", () => {
   test("Content-Length: 0 with the hash of stored bytes is 422 for an asset and for a version: there is no hash-only upload", async () => {
     const body = bytes("transfer me every time");
     const first = await uploadDeclared("data.txt", body);
-    const find = vi.spyOn(runtime.deps.blobRefs, "find");
+    const find = vi.spyOn(runtime.deps.blobRefs, "findReusable");
 
     const viaHash = await upload("/api/v1/assets", new Uint8Array(0), "data.txt", { "X-Content-SHA256": sha256(body) });
     expect(viaHash.status).toBe(422);
@@ -125,14 +131,14 @@ describe("direct uploads of bytes already stored", () => {
     expect(version.status).toBe(422);
     // The answer was decided without looking at what the scope holds.
     expect(find).not.toHaveBeenCalled();
-    expect(await runtime.deps.blobRefs.find(blobKeyOf(body))).toMatchObject({ refCount: 1 });
+    expect(await runtime.deps.blobRefs.find(await blobKeyOf(body))).toMatchObject({ refCount: 1 });
   });
 
   test("Content-Length: 0 naming bytes this workspace does not hold is 422, the natural answer for an empty body", async () => {
     const res = await upload("/api/v1/assets", new Uint8Array(0), "data.txt", { "X-Content-SHA256": sha256("never uploaded") });
     expect(res.status).toBe(422);
     expect(((await res.json()) as { error: string }).error).toBe("Declared SHA-256 does not match the uploaded bytes; nothing was stored");
-    expect(await runtime.deps.blobRefs.find(blobKeyOf("never uploaded"))).toBeNull();
+    expect((await storage().list("blobs/")).keys).toEqual([]);
   });
 
   test("Content-Length: 0 with the empty-string hash uploads an empty file", async () => {
@@ -150,12 +156,28 @@ describe("direct uploads of bytes already stored", () => {
     expect(res.status).toBe(400);
   });
 
-  test("a ready blob nothing references is written, not reused", async () => {
-    const body = bytes("reserved, never landed");
-    expect(await runtime.deps.blobRefs.reserve({ key: blobKeyOf(body), scope: `_demo_${sessionId}`, sha256: sha256(body) }, Date.now())).toBe(true);
-    const put = vi.spyOn(storage(), "put");
+  test("two uploads of the same bytes at once both succeed and keep their own copy; later ones share", async () => {
+    const body = bytes("both at once");
+    const [a, b] = await Promise.all([uploadDeclared("a.txt", body), uploadDeclared("a.txt", body)]);
+    expect(comparable(b)).toEqual(comparable(a));
+    for (const { asset } of [a, b]) expect(await (await call("GET", `/files/${asset.id}/a.txt`)).text()).toBe("both at once");
+    const stored = async () => (await storage().list("blobs/")).keys.length;
+    const before = await stored();
     await uploadDeclared("a.txt", body);
-    expect(put).toHaveBeenCalledOnce();
+    expect(await stored()).toBe(before);
+  });
+
+  test("an upload makes the same store and ledger calls whether or not the scope holds its bytes", async () => {
+    const calls = async (body: Uint8Array) => {
+      const store = (["put", "digest", "head", "get", "delete", "list"] as const).map((m) => vi.spyOn(storage(), m));
+      await uploadDeclared("a.txt", body);
+      // Hashing a body reaches no store; `put` and `head` are one round trip each.
+      const [put, , head, ...rest] = store.map((s) => s.mock.calls.length);
+      store.forEach((s) => s.mockRestore());
+      return { roundTrips: put + head, rest };
+    };
+    const fresh = await calls(bytes("counted once"));
+    expect(await calls(bytes("counted once"))).toEqual(fresh);
   });
 });
 
@@ -204,7 +226,7 @@ describe("presigned sessions for bytes already stored", () => {
     expect(dup.url).toContain(`/assets/${dup.uploadId}/data.txt`);
     expect(dupMulti.parts).toHaveLength(3);
     // Nothing about the blob was claimed or touched.
-    expect(await runtime.deps.blobRefs.find(blobKeyOf(body))).toMatchObject({ refCount: 1 });
+    expect(await runtime.deps.blobRefs.find(await blobKeyOf(body))).toMatchObject({ refCount: 1 });
   });
 
   test("completion confirmed by the store adopts the blob: same response, classic object retired until the grace sweep", async () => {
@@ -227,19 +249,19 @@ describe("presigned sessions for bytes already stored", () => {
 
     const id = adopted.session.uploadId;
     const classic = `assets/${id}/data.txt`;
-    expect(await runtime.deps.metadata.find(id)).toMatchObject({ blobKey: blobKeyOf(body), integrity: "verified" });
-    expect(await runtime.deps.blobRefs.find(blobKeyOf(body))).toMatchObject({ refCount: 2 });
+    expect(await runtime.deps.metadata.find(id)).toMatchObject({ blobKey: await blobKeyOf(body), integrity: "verified" });
+    expect(await runtime.deps.blobRefs.find(await blobKeyOf(body))).toMatchObject({ refCount: 2 });
     expect(await runtime.deps.blobRefs.find(classic)).toMatchObject({ state: "retired" });
     // Still there for a reader that resolved the classic key just before the switch.
     expect(await storage().head(classic)).not.toBeNull();
     expect(await (await call("GET", `/files/${id}/data.txt`)).text()).toBe("adopt me at completion");
 
     const deps = { blobRefs: runtime.deps.blobRefs, storage: storage(), cache: runtime.deps.cache };
-    await sweepBlobs(deps, new SubrequestBudget(1000), Date.now() + BLOB_GRACE_MS - 60_000);
+    await sweepBlobs(deps, new SubrequestBudget(1000), Date.now() + URL_LIFETIME_MS + BLOB_GRACE_MS - 60_000);
     expect(await storage().head(classic)).not.toBeNull();
-    await sweepBlobs(deps, new SubrequestBudget(1000), Date.now() + BLOB_GRACE_MS + 60_000);
+    await sweepBlobs(deps, new SubrequestBudget(1000), Date.now() + URL_LIFETIME_MS + BLOB_GRACE_MS + 60_000);
     expect(await storage().head(classic)).toBeNull();
-    expect(await storage().head(blobKeyOf(body))).not.toBeNull();
+    expect(await storage().head(await blobKeyOf(body))).not.toBeNull();
     expect(await (await call("GET", `/files/${id}/data.txt`)).text()).toBe("adopt me at completion");
   });
 
@@ -270,7 +292,7 @@ describe("presigned sessions for bytes already stored", () => {
     const adoptedRow = (await runtime.deps.metadata.find(adopted.id))!;
     expect(plainRow).toMatchObject({ integrity: "verified" });
     expect(plainRow).not.toHaveProperty("blobKey");
-    expect(adoptedRow).toMatchObject({ integrity: "verified", blobKey: blobKeyOf(uploaded) });
+    expect(adoptedRow).toMatchObject({ integrity: "verified", blobKey: await blobKeyOf(uploaded) });
     expect(await runtime.deps.blobRefs.find(`assets/${adopted.id}/a.txt`)).toMatchObject({ state: "retired" });
     expect(await (await call("GET", `/files/${adopted.id}/a.txt`)).text()).toBe(uploaded);
   });
@@ -284,9 +306,9 @@ describe("presigned sessions for bytes already stored", () => {
     for (const s of [a, b]) {
       await putAsClient(s, body);
       expect((await call("POST", `/api/v1/assets/uploads/${s.uploadId}/complete`)).status).toBe(201);
-      expect(await runtime.deps.metadata.find(s.uploadId)).toMatchObject({ blobKey: blobKeyOf(body) });
+      expect(await runtime.deps.metadata.find(s.uploadId)).toMatchObject({ blobKey: await blobKeyOf(body) });
     }
-    expect(await runtime.deps.blobRefs.find(blobKeyOf(body))).toMatchObject({ refCount: 3 });
+    expect(await runtime.deps.blobRefs.find(await blobKeyOf(body))).toMatchObject({ refCount: 3 });
   });
 
   test("a blob that stops qualifying before the completion's write: the row stays on its own key and is served", async () => {
@@ -295,17 +317,13 @@ describe("presigned sessions for bytes already stored", () => {
     const created = (await (await createSession("data.txt", body)).json()) as Session;
     await putAsClient(created, body);
 
-    // The lookup sees a reusable blob; then its last row is deleted and a sweep locks it.
-    const find = runtime.deps.blobRefs.find.bind(runtime.deps.blobRefs);
-    let raced = false;
-    vi.spyOn(runtime.deps.blobRefs, "find").mockImplementation(async (key) => {
-      const row = await find(key);
-      if (key === blobKeyOf(body) && !raced) {
-        raced = true;
-        expect((await call("DELETE", `/api/v1/assets/${holder.asset.id}`)).status).toBe(204);
-        await runtime.deps.blobRefs.markDeleting(key, Number.MAX_SAFE_INTEGER, Date.now());
-      }
-      return row;
+    // The lookup finds the blob; then its last row is deleted and a sweep takes it.
+    const find = runtime.deps.blobRefs.findReusable.bind(runtime.deps.blobRefs);
+    vi.spyOn(runtime.deps.blobRefs, "findReusable").mockImplementationOnce(async (scope, sha) => {
+      const found = await find(scope, sha);
+      expect((await call("DELETE", `/api/v1/assets/${holder.asset.id}`)).status).toBe(204);
+      expect(await runtime.deps.blobRefs.markDeleting(found!.key, Number.MAX_SAFE_INTEGER, Date.now())).toBe(true);
+      return found;
     });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const done = await call("POST", `/api/v1/assets/uploads/${created.uploadId}/complete`);
@@ -319,6 +337,19 @@ describe("presigned sessions for bytes already stored", () => {
     expect(await (await call("GET", `/files/${created.uploadId}/data.txt`)).text()).toBe("raced at completion");
   });
 
+  test("creating a session writes the ledger once, whether or not the scope holds the bytes", async () => {
+    const body = bytes("held or not");
+    const reserve = vi.spyOn(runtime.deps.blobRefs, "reserve");
+    const lookup = vi.spyOn(runtime.deps.blobRefs, "findReusable");
+    await createSession("a.txt", body);
+    await uploadDeclared("held.txt", body);
+    reserve.mockClear();
+    lookup.mockClear();
+    const dup = (await (await createSession("a.txt", body)).json()) as Session;
+    expect(reserve.mock.calls.map(([object]) => object)).toEqual([{ key: `assets/${dup.uploadId}/a.txt`, rowId: dup.uploadId }]);
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
   test("an undeclared session is never adopted", async () => {
     const body = bytes("undeclared but stored");
     await uploadDeclared("held.txt", body);
@@ -327,6 +358,6 @@ describe("presigned sessions for bytes already stored", () => {
     await putAsClient(session, body);
     expect((await call("POST", `/api/v1/assets/uploads/${session.uploadId}/complete`)).status).toBe(201);
     expect(await runtime.deps.metadata.find(session.uploadId)).not.toHaveProperty("blobKey");
-    expect(await runtime.deps.blobRefs.find(blobKeyOf(body))).toMatchObject({ refCount: 1 });
+    expect(await runtime.deps.blobRefs.find(await blobKeyOf(body))).toMatchObject({ refCount: 1 });
   });
 });

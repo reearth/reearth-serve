@@ -192,7 +192,7 @@ export async function sweepBlobs(
   if (!budget.canAfford(4)) return { ...result, budgetExhausted: true };
   const cursor = (await deps.cache.get(ORPHAN_CURSOR_KEY)) ?? undefined;
   const page = await deps.storage.list(BLOB_PREFIX, { limit: ORPHAN_PAGE_SIZE, cursor });
-  const known = await deps.blobRefs.existing(page.keys);
+  const known = await deps.blobRefs.known(page.keys);
   budget.charge(3);
 
   for (const key of page.keys) {

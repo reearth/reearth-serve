@@ -1,5 +1,4 @@
-// Adoption of presigned uploads after the fact (ADR-017 §4, post-review
-// change), against the real SQL ledger and row writes, the KV session store
+// Adoption of presigned uploads after the fact (ADR-017 §4), against the real SQL ledger and row writes, the KV session store
 // and the in-memory object store: what a project upload looks like with and
 // without a blob to adopt.
 import { createHash } from "node:crypto";
@@ -16,7 +15,6 @@ import type { AssetMetadata } from "../asset/model";
 import { createUploadSession } from "../asset/usecase/create-upload-session";
 import { completeUploadSession } from "../asset/usecase/complete-upload-session";
 import { uploadAsset } from "../asset/usecase/upload";
-import { blobRefKey } from "./model";
 
 const sha256 = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
 const bytes = (s: string): Uint8Array<ArrayBuffer> => new TextEncoder().encode(s);
@@ -52,7 +50,7 @@ beforeEach(() => {
 async function sessionUpload(body: Uint8Array<ArrayBuffer>, filename = "data.txt") {
   const created = await createUploadSession(sessions, presigned, {
     filename, contentType: "text/plain", size: body.byteLength, sha256: sha256(body), contentEncoding: "identity",
-  }, 3600, { projectId: "p1", blobScope: "w1" });
+  }, 3600, { projectId: "p1", blobScope: "w1", blobRefs: refs });
   const key = new URL((created as { url: string }).url).pathname.slice(1);
   await storage.put(key, new Blob([body]).stream(), "text/plain", body.byteLength, { sha256: sha256(body) });
   const result = await completeUploadSession(sessions, writes, metadata, storage, presigned, created.uploadId, 3600, BASE, undefined, {
@@ -75,7 +73,7 @@ describe("completeUploadSession with adoption", () => {
     const afterPlain = await usage.get("workspace:w1");
 
     // The bytes enter the blob layer through a direct upload in the same workspace.
-    await uploadAsset(writes, storage, { name: "held.txt", type: "text/plain", body: new Blob([body]).stream(), size: body.byteLength, sha256: sha256(body) },
+    const held = await uploadAsset(writes, storage, { name: "held.txt", type: "text/plain", body: new Blob([body]).stream(), size: body.byteLength, sha256: sha256(body) },
       3600, BASE, { projectId: "p1", usageScopes: SCOPES, access: "unset", blob: { refs, scope: "w1" } });
 
     const beforeAdopted = await usage.get("workspace:w1");
@@ -94,7 +92,7 @@ describe("completeUploadSession with adoption", () => {
       .toEqual(withoutIdentity((await metadata.find(plain.created.uploadId))!));
 
     // Only where the bytes live differs.
-    const blob = blobRefKey("w1", sha256(body)).key;
+    const blob = held.asset.blobKey!;
     expect(await metadata.find(plain.created.uploadId)).not.toHaveProperty("blobKey");
     expect((await metadata.find(adopted.created.uploadId))?.blobKey).toBe(blob);
     expect(await refs.find(blob)).toMatchObject({ refCount: 2 });
@@ -114,11 +112,11 @@ describe("completeUploadSession with adoption", () => {
 
   test("a store-reported mismatch is still 422 and keeps nothing, whatever the scope holds", async () => {
     const body = bytes("held");
-    await uploadAsset(writes, storage, { name: "held.txt", type: "text/plain", body: new Blob([body]).stream(), size: body.byteLength, sha256: sha256(body) },
+    const held = await uploadAsset(writes, storage, { name: "held.txt", type: "text/plain", body: new Blob([body]).stream(), size: body.byteLength, sha256: sha256(body) },
       3600, BASE, { projectId: "p1", usageScopes: SCOPES, access: "unset", blob: { refs, scope: "w1" } });
     const created = await createUploadSession(sessions, presigned, {
       filename: "x.txt", contentType: "text/plain", size: body.byteLength, sha256: sha256(body),
-    }, 3600, { projectId: "p1", blobScope: "w1" });
+    }, 3600, { projectId: "p1", blobScope: "w1", blobRefs: refs });
     const key = new URL((created as { url: string }).url).pathname.slice(1);
     // The store kept other bytes (and their hash) than the ones declared.
     await storage.put(key, new Blob(["other"]).stream(), "text/plain", 5);
@@ -126,6 +124,6 @@ describe("completeUploadSession with adoption", () => {
       projectId: "p1", usageScopes: SCOPES, blobRefs: refs,
     })).rejects.toMatchObject({ name: "ChecksumMismatchError" });
     expect(await storage.head(key)).toBeNull();
-    expect(await refs.find(blobRefKey("w1", sha256(body)).key)).toMatchObject({ refCount: 1 });
+    expect(await refs.find(held.asset.blobKey!)).toMatchObject({ refCount: 1 });
   });
 });

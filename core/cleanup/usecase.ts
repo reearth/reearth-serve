@@ -333,6 +333,7 @@ if (import.meta.vitest) {
     return {
       writes: { deleteAsset: vi.fn(async () => ({ releasedSiteHosts: [] })) },
       projects: { find: vi.fn(async () => null) },
+      pendingCleanup: { add: vi.fn(async () => {}), list: vi.fn(async () => []), remove: vi.fn(async () => {}) },
     };
   }
 
@@ -363,7 +364,7 @@ if (import.meta.vitest) {
 
     expect(result.deletedAssets).toEqual(["expired-id"]);
     expect(result.deletedJobs).toEqual(["expired-id"]);
-    expect(rows.writes.deleteAsset).toHaveBeenCalledWith({ asset: expiredAsset, usageScopes: ["anonymous"] });
+    expect(rows.writes.deleteAsset).toHaveBeenCalledWith(expect.objectContaining({ asset: expiredAsset, usageScopes: ["anonymous"] }));
     expect(st.delete).toHaveBeenCalledWith("assets/expired-id/file.zip");
     expect(st.delete).toHaveBeenCalledWith("assets/expired-id/files/data.json");
   });
@@ -398,7 +399,7 @@ if (import.meta.vitest) {
     expect(b.canAfford(8)).toBe(false);
   });
 
-  test("cleanupExpiredAssets leaves asset intact when R2 budget exhausts mid-prefix", async () => {
+  test("cleanupExpiredAssets leaves the prefix queued when the budget runs out inside it", async () => {
     const expiredAsset = {
       id: "big-archive", filename: "tiles.zip", contentType: "application/zip",
       size: 100, createdAt: 1000, expiresAt: 500,
@@ -406,8 +407,8 @@ if (import.meta.vitest) {
 
     // Mock storage whose list() returns one page at a time with keys and
     // a cursor, so cleanup will keep looping until budget runs out. Four
-    // pages means we need 4 list+deleteMany cycles (8 subreqs) plus the
-    // tail bookkeeping, not fundable with a 9-subreq budget.
+    // pages means we need 4 list+deleteMany cycles (8 subreqs) on top of the
+    // row delete and its lookups, not fundable with a 12-subreq budget.
     const pages = [
       { keys: Array.from({ length: 1000 }, (_, i) => `assets/big-archive/tile-${i}.pbf`), cursor: "c1" },
       { keys: Array.from({ length: 1000 }, (_, i) => `assets/big-archive/tile-${1000 + i}.pbf`), cursor: "c2" },
@@ -429,14 +430,13 @@ if (import.meta.vitest) {
     const jb = mockJobs(new Set());
     const rows = mockRows();
 
-    const budget = new SubrequestBudget(9);
+    const budget = new SubrequestBudget(12);
     const result = await cleanupExpiredAssets(md, storage, jb, rows, { budget });
 
     expect(result.budgetExhausted).toBe(true);
-    expect(result.deletedAssets).toEqual([]);
-    // The asset's D1 row must survive so listExpired returns it again next tick.
-    expect(rows.writes.deleteAsset).not.toHaveBeenCalled();
-    // But we should have made forward progress on R2.
+    // The rows went first and queued the prefix, which the drain takes from here.
+    expect(rows.writes.deleteAsset).toHaveBeenCalledWith(expect.objectContaining({ cleanupPrefix: "assets/big-archive/" }));
+    expect(rows.pendingCleanup.remove).not.toHaveBeenCalled();
     expect(storage.deleteMany).toHaveBeenCalled();
   });
 
@@ -457,6 +457,6 @@ if (import.meta.vitest) {
 
     expect(result.budgetExhausted).toBe(false);
     expect(result.deletedAssets).toEqual(["small-archive"]);
-    expect(rows.writes.deleteAsset).toHaveBeenCalledWith({ asset: expiredAsset, usageScopes: ["anonymous"] });
+    expect(rows.writes.deleteAsset).toHaveBeenCalledWith(expect.objectContaining({ asset: expiredAsset, usageScopes: ["anonymous"] }));
   });
 }

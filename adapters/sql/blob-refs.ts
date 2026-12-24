@@ -250,12 +250,15 @@ export class SqlBlobRefStore implements BlobRefStore {
     return Array.from({ length: perState }, (_, i) => byState.flatMap((keys) => keys.slice(i, i + 1))).flat();
   }
 
-  async existing(keys: string[]): Promise<Set<string>> {
+  async known(keys: string[]): Promise<Set<string>> {
     if (keys.length === 0) return new Set();
     // One JSON parameter, so D1's 100-parameter cap never limits a page.
     const rows = await queryAll(
       this.db,
-      "SELECT key FROM blob_refs WHERE key IN (SELECT value FROM json_each(?1))",
+      `WITH k AS (SELECT value AS key FROM json_each(?1))
+       SELECT key FROM k WHERE EXISTS (SELECT 1 FROM blob_refs WHERE key = k.key)
+                            OR EXISTS (SELECT 1 FROM assets WHERE blob_key = k.key)
+                            OR EXISTS (SELECT 1 FROM asset_versions WHERE blob_key = k.key)`,
       [JSON.stringify(keys)] as SqlValue[],
     );
     return new Set(rows.map((r) => r.key as string));
