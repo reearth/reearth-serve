@@ -224,13 +224,13 @@ Serve calls the directory only while it handles a request with a verified token,
 
 ## Decision latency
 
-`AUTHORIZATION_SLOW_LOG_MS` makes the cost of decisions visible to an operator, on Cloudflare and on Node. When it is set, Serve writes one log line for each workspace or project decision that takes at least that many milliseconds. `0` logs every decision. Unset logs none, and a value that is not a whole number is a config error.
+`AUTHORIZATION_SLOW_LOG_MS` makes the cost of decisions visible to an operator, on Cloudflare and on Node. When it is set, Serve writes one log line for each workspace or project decision that takes at least that many milliseconds. `0` logs every one of them. Unset logs none, and a value that is not a whole number is a config error.
 
 ```
 {"event":"authorization_decision","kind":"project","action":"read","outcome":"allowed","ms":5}
 ```
 
-`ms` covers the membership read and the check together. `outcome` is `allowed`, `not_found`, `forbidden` or `error`. The line names no caller, workspace or project. The time is not in a response header, because it would tell a caller whether a refusal came from the membership read or from the check. Three things are not in `ms`: the lookup of the directory user id (cached for an hour, decision 5), the read of the project row, and the membership read of unscoped lists, which decide nothing per item. Decisions for storage-compatible credentials are not logged, because they make no directory call.
+`ms` covers the membership read and the check together. `outcome` is `allowed`, `not_found`, `forbidden` or `error`. The line names no caller, workspace or project. The time is not in a response header, because it would tell a caller whether a refusal came from the membership read or from the check. Three things are not in `ms`: the lookup of the directory user id (cached for an hour, decision 5), the read of the project row, and the membership read of unscoped lists, which decide nothing per item. Two kinds of decision are not logged, because they make no directory call: those for storage-compatible credentials, and those on a project that has no workspace or does not exist.
 
 Measured on 2026-12-25 with sequential `GET /api/v1/projects/:id` requests by a workspace owner. Serve ran on Node 26 with in-memory SQLite, against `e2e/mock-directory.ts` on the same machine (Apple M3 Pro):
 
