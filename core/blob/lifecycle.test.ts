@@ -152,7 +152,7 @@ class World {
   readonly presigned: PresignedUrlGenerator;
   readonly unvouched = new Set<string>();
 
-  constructor(seed: number, private readonly sql: SqlClient, readonly setting: Setting) {
+  constructor(seed: number, private readonly sql: SqlClient, readonly setting: Setting, private readonly signal: AbortSignal) {
     this.random = prng(seed);
     this.blobStorage = setting === "on";
     // Every sequence stresses something else: few contents and scopes make
@@ -299,6 +299,7 @@ class World {
   }
 
   async settle(): Promise<void> {
+    this.signal.throwIfAborted();
     // Everything between two calls is microtasks, so one macrotask is enough
     // unless an actor is waiting for something the model does not know about.
     for (let i = 0; i < 200; i++) {
@@ -700,9 +701,9 @@ async function reset(): Promise<void> {
 }
 
 /** Run a sequence to its end. Returns what broke, or null. */
-async function run(seed: number, setting: Setting): Promise<{ error: Error; trace: string[] } | null> {
+async function run(seed: number, setting: Setting, signal: AbortSignal): Promise<{ error: Error; trace: string[] } | null> {
   await reset();
-  const w = new World(seed, database, setting);
+  const w = new World(seed, database, setting, signal);
   const clock = vi.spyOn(Date, "now").mockImplementation(() => w.now);
   const uuids = vi.spyOn(crypto, "randomUUID").mockImplementation(() =>
     Array.from({ length: 32 }, (_, i) => (i === 8 || i === 12 || i === 16 || i === 20 ? "-" : "") + Math.floor(w.random() * 16).toString(16)).join("") as never);
@@ -770,9 +771,14 @@ const only = process.env.LIFECYCLE_SEED;
 const from = Number(only ?? process.env.LIFECYCLE_FROM ?? 1);
 const count = only ? 1 : Number(process.env.LIFECYCLE_SEQUENCES ?? 60);
 
-test.each<Setting>(["on", "toggled", "previous version"])(`%s: ${count} interleavings from seed ${from} lose no bytes and leave none behind`, { timeout: Math.max(60_000, count * 1000) }, async (setting) => {
+// A test that times out is not stopped by the runner. It would go on writing to
+// the shared database, so it stops itself and the next one waits for that.
+let last: ReturnType<typeof run> = Promise.resolve(null);
+
+test.for<Setting>(["on", "toggled", "previous version"])(`%s: ${count} interleavings from seed ${from} lose no bytes and leave none behind`, { timeout: Math.max(120_000, count * 2000) }, async (setting, { signal }) => {
+  await last;
   for (let seed = from; seed < from + count; seed++) {
-    const broken = await run(seed, setting);
+    const broken = await (last = run(seed, setting, signal));
     if (broken) {
       expect.fail(`seed ${seed}: ${broken.error.message}\n${broken.trace.map((line, i) => `${String(i).padStart(4)} ${line}`).join("\n")}`);
     }
