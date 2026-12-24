@@ -15,7 +15,15 @@ export default defineConfig({
         test: {
           name: "unit",
           includeSource: ["core/**/*.ts", "adapters/**/*.ts", "runtime/**/*.ts"],
-          exclude: ["e2e/**", "node_modules/**"],
+          exclude: ["e2e/**", "node_modules/**", "**/*.integration.test.ts"],
+        },
+      },
+      {
+        test: {
+          name: "s3",
+          include: ["adapters/s3/**/*.integration.test.ts"],
+          testTimeout: 30000,
+          hookTimeout: 10000,
         },
       },
       {
