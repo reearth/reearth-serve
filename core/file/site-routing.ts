@@ -1,7 +1,7 @@
 /**
  * Applying a version's `_headers` / `_redirects` to one request (ADR-013 C3).
  *
- * The rules themselves are parsed once at extraction time (`core/site/rules.ts`,
+ * The rules themselves are parsed elsewhere (`core/site/rules.ts`,
  * `core/site/hosting.ts`); everything here is the per-request half, kept out of
  * `handler.ts` so the delivery path reads as delivery.
  *
@@ -84,9 +84,9 @@ export function siteRedirectResponse(
  * ended up being read: a rule written for `/about` must apply when `/about` is
  * answered by the SPA shell or by `404.html`.
  *
- * The name is checked here as well as in the parser: rules are stored at
- * extraction time, before it is known which host will serve them, and a stored
- * rule may name a header that was refused only later.
+ * The name is checked here as well as in the parser: rules are stored before
+ * it is known which host will serve them, and a stored rule may name a header
+ * that was refused only later.
  */
 export function applySiteHeaders(
   res: Response,

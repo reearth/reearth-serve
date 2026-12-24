@@ -132,7 +132,7 @@ export const fileListExamples = {
   },
   empty: {
     summary: "No match",
-    description: "No entry matches `prefix` (or the archive is not extracted yet): an empty body.",
+    description: "No entry matches `prefix`, or the archive is not extracted yet and is not a zip that Serve can read in place: an empty body.",
     value: "",
   },
 } satisfies Record<string, Example<string>>;

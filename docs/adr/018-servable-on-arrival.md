@@ -1,8 +1,8 @@
 # ADR-018: Servable on Arrival — Derived Artifacts Never Gate Correctness
 
 - **Status:** Accepted (2026-12-24, with [two limits](#limits-accepted-with-this-adr);
-  not implemented on `main` yet, and the items under [Decisions](#decisions)
-  are still open)
+  in-place listing and serving are built for zip only, and the items under
+  [Decisions](#decisions) are still open)
 - **Date:** 2026-11-09
 - **Deciders:** @rot1024
 - **Related:** ADR-001 (archive extraction), ADR-009 (thumbnails),
@@ -10,36 +10,37 @@
   ADR-013 (static site hosting), ADR-015 (engine boundary, built-in
   derivations), ADR-017 (content-addressed blobs, upload finalisation)
 
-## State of the code (2026-12-24)
+## State of the code (2026-12-25)
 
-`main` has the measurements and none of the behaviour. There, an archive of
-any format is listed only after its extraction finishes, and an entry can be
-read only once the extractor has written it. These open pull requests hold
-the implementation:
+On `main`, a zip is listed and its entries are served from the original as
+soon as the upload completes, unless its central directory is over 128 MiB
+(§1). An archive of any other format is listed only
+after its extraction finishes, and an entry of it can be read only once the
+extractor has written it.
 
 | Part | Pull request | State |
 |---|---|---|
-| List a zip in place | #56 | Not merged |
-| Serve zip entries in place | #57 | Not merged |
-| Container index at finalisation (§6) | #62 | Not merged |
-| Failure class on each job (§6) | #63 | Not merged |
-| Caps on what one archive may expand to | #100 (needs #99) | Not merged |
-| No automatic rerun after a cap is hit | #101 | Not merged |
+| List a zip in place | #56 | Merged |
+| Serve zip entries in place | #57 | Merged |
+| Container index at finalisation (§6) | #62 | Merged |
+| Failure class on each job (§6) | #63 | Merged |
+| Caps on what one archive may expand to | #100 | Merged |
+| No automatic rerun after a cap is hit | #101 | Merged |
 | In-place reads of tar, tar.gz and every other format, repacking, access-point tables, entry hashes, notification of a final failure | None | Not built |
 
 ## Context
 
-An archive upload today is unusable until its extraction job finishes.
-`GET /api/v1/assets/:id/files` streams `_manifest.jsonl`, and that file
-exists only after Phase C of ADR-001; before then the listing is empty and
-`/files/:id/<path>` has no object to serve. The asset is either `ready` or
-it is not. For a 250 GiB PLATEAU zip that state lasts about an hour even
+Before this ADR, an archive upload was unusable until its extraction job
+finished. `GET /api/v1/assets/:id/files` streamed `_manifest.jsonl`, and that
+file exists only after Phase C of ADR-001; before then the listing was empty and
+`/files/:id/<path>` had no object to serve. The asset was either `ready` or
+it was not. For a 250 GiB PLATEAU zip that state lasted about an hour even
 after ADR-011.
 
-The job doing this work has two properties that do not belong together.
-Its cost is proportional to the size of the input, and the asset cannot be
-used without its output. A failure is therefore an availability failure,
-and the job needs the full apparatus that ADR-010 built around it:
+The job doing this work had two properties that do not belong together.
+Its cost is proportional to the size of the input, and the asset could not be
+used without its output. A failure was therefore an availability failure,
+and the job needed the full apparatus that ADR-010 built around it:
 checkpoints, stuck-job reconciliation, capacity backoff and partial-failure
 reporting.
 
@@ -537,7 +538,7 @@ repacked objects and would keep the index out of finalisation.
   finishes and answers `404` afterwards (§1, limit 2).
 - Serve gains format-specific read paths in the Worker (zip central
   directory, tar entry tables, gzip access points, bz2 block boundaries,
-  full-flush segments) where today it serves only whole objects.
+  full-flush segments) where before it served only whole objects.
 - Every gzip body Serve emits, and every object it passes through as
   gzip, must be a single member. An object stored as concatenated members
   must be decoded in the Worker with a decoder that continues past the
@@ -549,10 +550,11 @@ repacked objects and would keep the index out of finalisation.
 - The listing API and static site hosting (ADR-013) must work from the
   original when no index exists: the central directory for a zip, and a
   sequential scan for formats that have no directory, once they are read in
-  place. Both read `_manifest.jsonl` or extracted objects today.
+  place. For a zip both do. For the other formats both read
+  `_manifest.jsonl` or extracted objects.
 - ADR-001, ADR-011 and ADR-015 §4 describe extraction as the way an
   archive becomes servable. That stays true for formats other than zip.
-  They still need amending for zip.
+  The asset states in ADR-001 cover zip. The rest still needs amending.
 - An archive that is not extracted has no per-entry MD5 (§3). `file sync`
   has to accept `crc32:` hashes, or wait for an entry-hash job, or fall
   back to comparing sizes.
