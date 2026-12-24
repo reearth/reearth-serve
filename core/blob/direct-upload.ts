@@ -21,7 +21,7 @@
 import type { FileStorage } from "../asset/repository";
 import { ChecksumMismatchError, EMPTY_SHA256 } from "../asset/integrity";
 import type { ClassicKey } from "./model";
-import { abandonUpload, BlobUnavailableError, placeDirectUpload, placementKey, type BlobContext, type Placement } from "./usecase";
+import { abandonUpload, BlobUnavailableError, giveUpKeys, placeDirectUpload, placementKey, type BlobContext, type Placement } from "./usecase";
 
 export interface DirectUploadBody {
   body: ReadableStream<Uint8Array>;
@@ -63,9 +63,19 @@ export async function storeDirectUpload(
 
   const placement = blob && await placeDirectUpload(blob, declared, classic, now);
 
-  if (placement?.kind === "shared") {
-    const { sha256 } = await storage.digest(file.body, file.size);
-    if (sha256 !== placement.ref.sha256) throw new ChecksumMismatchError(placement.ref.sha256, sha256);
+  if (blob && placement?.kind === "shared") {
+    try {
+      const { sha256 } = await storage.digest(file.body, file.size);
+      if (sha256 !== placement.ref.sha256) throw new ChecksumMismatchError(placement.ref.sha256, sha256);
+    } catch (e) {
+      // What a refused `put` costs: a round trip to the store, then to the
+      // ledger. Without them a wrong body would be refused sooner when the
+      // scope holds the declared bytes, and tell so to someone who only has
+      // their hash.
+      await storage.head(placement.ref.key).catch(() => null);
+      await giveUpKeys(blob.refs, [placement.reservation], classic.rowId);
+      throw e;
+    }
     return confirmShared(storage, placement);
   }
 

@@ -183,6 +183,29 @@ describe("direct uploads of bytes already stored", () => {
     const fresh = await calls(bytes("counted once"));
     expect(await calls(bytes("counted once"))).toEqual(fresh);
   });
+
+  test("a refused body costs the same round trips whether or not the scope holds the declared bytes", async () => {
+    await uploadDeclared("held.txt", bytes("held bytes"));
+    const store = ["put", "head", "get", "delete"] as const;
+    const ledger = ["reserve", "findReusable", "find", "giveUp"] as const;
+    const refused = async (declared: string, body: Uint8Array, length = body.byteLength) => {
+      const spies = [
+        ...store.map((m) => ({ name: "store", spy: vi.spyOn(storage(), m) })),
+        ...ledger.map((m) => ({ name: m, spy: vi.spyOn(runtime.deps.blobRefs, m) })),
+      ];
+      const res = await upload("/api/v1/assets", body, "a.txt", { "X-Content-SHA256": sha256(declared), "Content-Length": String(length) });
+      const calls = spies.flatMap(({ name, spy }) => spy.mock.invocationCallOrder.map((at) => ({ name, at })))
+        .sort((a, b) => a.at - b.at).map(({ name }) => name);
+      spies.forEach(({ spy }) => spy.mockRestore());
+      return { status: res.status, body: (await res.text()).replaceAll(sha256(declared), "{declared}"), calls };
+    };
+    for (const [body, length] of [[bytes("x"), 1], [bytes("short"), 9], [bytes("too long"), 3]] as const) {
+      const unknown = await refused("not held", body, length);
+      expect(unknown.status).toBeGreaterThanOrEqual(400);
+      expect(unknown.calls).toEqual(["reserve", "findReusable", "store", "giveUp"]);
+      expect(await refused("held bytes", body, length)).toEqual(unknown);
+    }
+  });
 });
 
 type Session = Record<string, unknown> & { uploadId: string; url?: string; parts?: { partNumber: number; url: string }[] };
@@ -369,7 +392,7 @@ describe("presigned sessions for bytes already stored", () => {
     vi.spyOn(runtime.deps.blobRefs, "findReusable").mockImplementationOnce(async (scope, sha) => {
       const found = await find(scope, sha);
       expect((await call("DELETE", `/api/v1/assets/${holder.asset.id}`)).status).toBe(204);
-      expect(await runtime.deps.blobRefs.markDeleting(found!.key, Number.MAX_SAFE_INTEGER, Date.now())).toBe(true);
+      expect(await runtime.deps.blobRefs.markDeleting([found!.key], Number.MAX_SAFE_INTEGER, Date.now())).toEqual([found!.key]);
       return found;
     });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
