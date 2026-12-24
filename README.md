@@ -526,7 +526,8 @@ npm run cli -- workspace member update <userId> --role admin
 npm run cli -- workspace member remove <userId>
 
 # Authentication
-npm run cli -- login --issuer <url> --client-id <id>
+npm run cli -- login --issuer <url> --client-id <id> --audience <value>
+npm run cli -- config set oidcAudience <value>  # also oidcIssuer, clientId; "" removes one
 npm run cli -- whoami
 npm run cli -- logout
 
@@ -534,6 +535,8 @@ npm run cli -- logout
 npm run cli -- --endpoint https://example.com upload myfile.geojson
 npm run cli -- --json asset show <id>           # JSON output
 ```
+
+`login` opens the browser and waits up to five minutes for the answer on `http://localhost:18920/callback`, so register that URL with the provider. `--audience` is the API audience to request: set it to the server's `OIDC_AUDIENCE`. Some providers, such as Auth0, return an opaque access token without it, and `login` then fails and saves nothing. `REEARTH_SERVE_OIDC_ISSUER`, `REEARTH_SERVE_CLIENT_ID` and `REEARTH_SERVE_OIDC_AUDIENCE` work in place of the flags, and a successful login saves all three values for the next one. When the provider lists the `offline_access` scope, `login` requests it and the CLI renews the access token by itself. The tokens are stored in `~/.config/reearth-serve/credentials.json`, readable by you only.
 
 `file sync` uses MD5 hash comparison (matching R2 ETags) to skip unchanged files. When no hash is available, it falls back to size comparison.
 

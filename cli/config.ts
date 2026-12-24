@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 
@@ -12,9 +12,13 @@ export interface Config {
   endpoint?: string;
   oidcIssuer?: string;
   clientId?: string;
+  oidcAudience?: string;
   defaultProject?: string;
   defaultWorkspace?: string;
 }
+
+/** The keys `config set` takes. `project use` and `workspace use` set the others. */
+export const SETTABLE_KEYS = ["oidcIssuer", "clientId", "oidcAudience"] as const;
 
 export interface Credentials {
   accessToken: string;
@@ -38,25 +42,38 @@ export function saveConfig(config: Config): void {
   writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2) + "\n");
 }
 
-export function loadCredentials(): Credentials | null {
+/** Save one setting. An empty value removes it. */
+export function setConfigValue(key: string, value: string): void {
+  const known = SETTABLE_KEYS.find((k) => k === key);
+  if (!known) throw new Error(`Unknown config key "${key}". Use one of: ${SETTABLE_KEYS.join(", ")}`);
+  saveConfig({ ...loadConfig(), [known]: value || undefined });
+}
+
+/** The stored login, even when its access token has expired: its refresh token may still work. */
+export function loadStoredCredentials(): Credentials | null {
   if (!existsSync(CREDENTIALS_FILE)) return null;
-  const creds = JSON.parse(readFileSync(CREDENTIALS_FILE, "utf-8")) as Credentials;
-  // Check if token has expired
-  if (creds.expiresAt && Date.now() > creds.expiresAt) {
-    return null;
-  }
+  const text = readFileSync(CREDENTIALS_FILE, "utf-8");
+  // Older versions emptied the file on logout.
+  if (!text.trim()) return null;
+  return JSON.parse(text) as Credentials;
+}
+
+/** The stored login, or null when its access token has expired. */
+export function loadCredentials(): Credentials | null {
+  const creds = loadStoredCredentials();
+  if (creds?.expiresAt && Date.now() > creds.expiresAt) return null;
   return creds;
 }
 
 export function saveCredentials(creds: Credentials): void {
   ensureDir();
+  // `mode` applies only to a new file, so tighten an existing one before the tokens go in.
+  if (existsSync(CREDENTIALS_FILE)) chmodSync(CREDENTIALS_FILE, 0o600);
   writeFileSync(CREDENTIALS_FILE, JSON.stringify(creds, null, 2) + "\n", { mode: 0o600 });
 }
 
 export function clearCredentials(): void {
-  if (existsSync(CREDENTIALS_FILE)) {
-    writeFileSync(CREDENTIALS_FILE, "");
-  }
+  rmSync(CREDENTIALS_FILE, { force: true });
 }
 
 export function loadSessionId(): string | null {

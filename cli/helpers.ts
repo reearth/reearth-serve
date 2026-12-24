@@ -3,7 +3,7 @@ import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync } f
 import { dirname, join, relative } from "node:path";
 import { Writable } from "node:stream";
 import type { AssetMetadata, AssetVersion, FileEntry, Job } from "../shared/api";
-import { loadConfig, loadCredentials, loadOrCreateSessionId, loadSessionId, saveSessionId } from "./config";
+import { loadConfig, loadCredentials, loadStoredCredentials, loadOrCreateSessionId, loadSessionId, saveSessionId } from "./config";
 import { refreshAccessToken } from "./auth";
 
 // --- Output helpers ---
@@ -127,12 +127,12 @@ export function parseDuration(value: string, flag: string): number {
 const TOKEN_REFRESH_BUFFER_MS = 60 * 1000; // refresh 60s before expiry
 
 /** The stored login, refreshed first when it is expired or about to be. */
-async function freshCredentials(): Promise<ReturnType<typeof loadCredentials>> {
-  const creds = loadCredentials();
+export async function freshCredentials(): Promise<ReturnType<typeof loadCredentials>> {
+  const creds = loadStoredCredentials();
   if (creds?.expiresAt && creds.expiresAt - Date.now() < TOKEN_REFRESH_BUFFER_MS) {
-    if (await refreshAccessToken()) return loadCredentials();
+    await refreshAccessToken();
   }
-  return creds;
+  return loadCredentials();
 }
 
 export async function commonHeaders(): Promise<Record<string, string>> {

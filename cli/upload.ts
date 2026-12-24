@@ -6,8 +6,7 @@ import { gzipSync } from "node:zlib";
 import { isCompressiblePath } from "@reearth/compressible";
 import { lookup } from "./mime";
 import { PATHS } from "../shared/paths";
-import { adoptSessionId, apiPatch, apiPost, commonHeaders, promptPasswordTwice, SITE_PASSWORD_ENV } from "./helpers";
-import { loadCredentials } from "./config";
+import { adoptSessionId, apiPatch, apiPost, commonHeaders, freshCredentials, promptPasswordTwice, SITE_PASSWORD_ENV } from "./helpers";
 import type { AssetMetadata, AssetUploadResult, PresignedUploadResult, MultipartUploadResult, SiteHost } from "../shared/api";
 import { output } from "./helpers";
 import { zipDirectory } from "./zip";
@@ -243,7 +242,7 @@ async function uploadDirect(
  * we don't block uploads on a missing flag; the server still enforces the gate.
  */
 async function shouldBlockAnonymousUpload(endpoint: string): Promise<boolean> {
-  if (loadCredentials()) return false;
+  if (await freshCredentials()) return false;
   try {
     const res = await fetch(`${endpoint}${PATHS.health}`);
     if (!res.ok) return false;
