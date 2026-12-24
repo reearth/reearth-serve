@@ -10,6 +10,7 @@ import { api, issuedKeyFile, onHost, selfSignedBearer, type HostResponse, type K
 const run = promisify(execFile);
 const COMPAT_HOST = process.env.E2E_COMPAT_GCS_HOST;
 const SIGNED_PATH_PREFIX = process.env.E2E_COMPAT_SIGNED_PATH_PREFIX;
+const OBJECTS = process.env.E2E_COMPAT_OBJECTS_HOST;
 const GO = await run("go", ["version"]).then(() => true, () => false);
 // Under wrangler dev, ReadCompressed(true) receives decompressed bytes: the dev server rewrites gzip responses in front of the Worker (see e2e/compression.test.ts).
 const NODE_RUNTIME = process.env.E2E_NODE_RUNTIME === "true";
@@ -320,5 +321,21 @@ describe.runIf(COMPAT_HOST && GO)("Go storage client v1.69 (e2e/compat-gcs)", ()
     const { stdout } = await scenario("race", { E2E_GCS_KEY_FILE: path, E2E_GCS_BUCKET: bucket });
     expect(stdout.trim()).toBe("generation: the later of two distinct writes");
     expect((await assetsOf(admin, projectId)).map((a) => a.filename)).toEqual(["new.txt"]);
+  }, 120_000);
+
+  test.runIf(OBJECTS)("acl: ACL().Set and ACL().Delete for allUsers open and close anonymous reads on the objects host, and another entity is 501", async () => {
+    const { admin, bucket, path, projectId } = await keyFileOnDisk();
+    const bases = [`http://${bucket}.${OBJECTS}`, `http://${OBJECTS}/${bucket}`];
+    const { stdout } = await scenario("acl", { E2E_GCS_KEY_FILE: path, E2E_GCS_BUCKET: bucket, E2E_OBJECTS_PUBLIC_BASES: bases.join(",") });
+    expect(stdout.trim().split("\n")).toEqual([
+      "reset: anonymous reads 404 on 2 bases, list empty",
+      "set: anonymous reads 200 on 2 bases, list allUsers READER",
+      "delete again: anonymous reads 404 on 2 bases, list empty",
+      "allAuthenticatedUsers refused: anonymous reads 404 on 2 bases, list empty",
+    ]);
+    const listed = await api(admin, "GET", `/assets?projectId=${projectId}`);
+    const [asset] = (await listed.json() as { assets: { id: string; access?: string }[] }).assets;
+    expect(asset.access).toBe("restricted");
+    expect((await fetch(`${BASE}/files/${asset.id}/private.png`)).status).toBe(401);
   }, 120_000);
 });
