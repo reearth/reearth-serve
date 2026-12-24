@@ -5,13 +5,27 @@
 - **Deciders:** @rot1024
 - **Related:** ADR-003 (KV to D1), ADR-012 (portability)
 
-## State of the code (2026-12-24)
+## State of the code (2026-12-25)
 
 All four parts of the decision are built: the two `atlas.sum` files with
 `npm run db:hash` and `npm run db:check`, the `migrations` job that `deploy`
 waits for, the pinned binary (`tools/atlas.lock`, `scripts/atlas.sh`), and the
 Node ledger (`adapters/memory/sqlite-node.ts`). The three gaps listed under
 Context describe the repository before this ADR.
+
+Checked on 2026-12-25 by adding one migration at a time to a copy of the
+repository and running `npm run db:check`:
+
+| Change | Result |
+|---|---|
+| A new file with the next number, hashed | passes |
+| A new file without `npm run db:hash` | fails, checksum mismatch |
+| A second file with a number already used | fails, duplicate prefix |
+| An edit to a merged file, hashed again | fails, differs from the base branch |
+| `DROP TABLE` without a waiver | fails, `DS102` |
+| `DROP TABLE` under `-- atlas:nolint DS102` | passes |
+| `DROP TABLE` under a bare `-- atlas:nolint` | fails, names no analyzer code |
+| A changed cached Atlas binary | refused and deleted before it runs |
 
 ### What accepting this ADR commits us to
 

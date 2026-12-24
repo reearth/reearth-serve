@@ -50,7 +50,7 @@ if (import.meta.vitest) {
   const asset = (owner: Pick<AssetMetadata, "sessionId" | "projectId">): AssetMetadata =>
     ({ id: "a1", filename: "f.txt", contentType: "text/plain", size: 1, createdAt: 0, expiresAt: 0, ...owner });
 
-  const caller: VerifiedCaller = { kind: "user", sub: "idp|will", email: "will@example.test", credential: new BearerCredential("t") };
+  const caller: VerifiedCaller = { kind: "user", sub: "idp|will", email: { address: "will@example.test", verified: false }, credential: new BearerCredential("t") };
   const realm = { issuer: "https://idp.example.test/", origin: "http://directory.test" };
   const teamProject = { id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "acc-alice", workspaceId: "ws1" };
   const projects: ProjectStore = {
@@ -137,7 +137,7 @@ if (import.meta.vitest) {
     test("the bound directory user is the directory's user, keeping the token's profile", async () => {
       const { client } = fakeDirectory();
       const { user, scope } = await new DirectoryTenancy({ client, kv: new MemoryKeyValue(), realm, memory: identityMemory() }).enter(caller);
-      expect(user).toEqual({ id: "acc-will", sub: "idp|will", email: "will@example.test", name: undefined });
+      expect(user).toEqual({ id: "acc-will", sub: "idp|will", email: { address: "will@example.test", verified: false }, name: undefined });
       expect(scope.admin).toBeNull();
     });
 

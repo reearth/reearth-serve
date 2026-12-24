@@ -2,6 +2,7 @@ import type { Context } from "hono";
 import type { AppEnv } from "../types";
 import type { AuthUser, ServicePrincipal, ServiceRole } from "./types";
 import type { Authorizer, AuthzRequest } from "./authorizer";
+import { timed, type OnDecision } from "./decision-log";
 import type { AssetMetadata } from "../asset/model";
 import type { Job } from "../job/model";
 import type { Member } from "../member/model";
@@ -19,6 +20,7 @@ export type AccessContext = {
   authorizer: Authorizer;
   members: MemberStore;
   projects: ProjectStore;
+  onDecision?: OnDecision;
 };
 
 export type Denial = { ok: false; reason: "not_found" | "forbidden" };
@@ -31,13 +33,14 @@ const notFound: Denial = { ok: false, reason: "not_found" };
 const forbidden: Denial = { ok: false, reason: "forbidden" };
 
 export function accessCtx(c: Context<AppEnv>): AccessContext {
-  const { authorizer, members } = c.get("tenancy");
+  const { authorizer, members, onDecision } = c.get("tenancy");
   return {
     user: c.get("user"),
     sessionId: c.get("sessionId"),
     authorizer,
     members,
     projects: c.get("projects"),
+    onDecision,
   };
 }
 
@@ -50,12 +53,15 @@ export async function authorizeWorkspace(
   workspaceId: string,
   action: WorkspaceAction,
 ): Promise<Decision<Member>> {
-  if (!ctx.user) return notFound;
-  const member = await ctx.members.find(workspaceId, ctx.user.id);
-  if (!member) return notFound;
-  const principal = { id: ctx.user.id, role: member.role };
-  const ok = await permitted(ctx, { principal, workspaceId, resource: { kind: "workspace" }, action });
-  return ok ? { ok: true, value: member } : forbidden;
+  const user = ctx.user;
+  if (!user) return notFound;
+  return timed<Decision<Member>>(ctx.onDecision, { kind: "workspace", action }, async () => {
+    const member = await ctx.members.find(workspaceId, user.id);
+    if (!member) return notFound;
+    const principal = { id: user.id, role: member.role };
+    const ok = await permitted(ctx, { principal, workspaceId, resource: { kind: "workspace" }, action });
+    return ok ? { ok: true, value: member } : forbidden;
+  });
 }
 
 export async function authorizeProject(
@@ -67,12 +73,15 @@ export async function authorizeProject(
   if (!user) return notFound;
   const project = await ctx.projects.find(projectId);
   if (!project) return notFound;
-  if (!project.workspaceId) {
+  const { workspaceId } = project;
+  if (!workspaceId) {
     return project.ownerId === user.id ? { ok: true, value: project } : notFound;
   }
-  const member = await ctx.members.find(project.workspaceId, user.id);
-  if (!member) return notFound;
-  return decideProject(ctx, project, project.workspaceId, { id: user.id, role: member.role }, action);
+  return timed<Decision<Project>>(ctx.onDecision, { kind: "project", action }, async () => {
+    const member = await ctx.members.find(workspaceId, user.id);
+    if (!member) return notFound;
+    return decideProject(ctx, project, workspaceId, { id: user.id, role: member.role }, action);
+  });
 }
 
 export async function authorizeService(
