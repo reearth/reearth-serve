@@ -62,16 +62,22 @@ describe("inflate", () => {
     expect(given).toBeLessThan(20);
   });
 
-  test("gives what is decoded while the input takes long to go on", async () => {
+  test("gives what is decoded while the input takes long to go on, and ends only after it", async () => {
     vi.stubGlobal("DecompressionStream", LateDecoder);
     try {
+      let goOn = () => {};
       const stalling = async function* () {
         yield new Uint8Array(100);
-        await new Promise(() => {});
+        await new Promise<void>((resolve) => void (goOn = resolve));
       };
       const chunks = inflate(stalling(), { format: "gzip", toEnd: true });
       expect((await chunks.next()).value).toEqual(new Uint8Array(100));
-      await chunks.return(undefined);
+      let ended = false;
+      const end = chunks.return(undefined).then(() => void (ended = true));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(ended).toBe(false);
+      goOn();
+      await end;
     } finally {
       vi.unstubAllGlobals();
     }

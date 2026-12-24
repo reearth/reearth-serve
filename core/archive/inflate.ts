@@ -23,6 +23,7 @@ export async function* inflate(input: AsyncGenerator<Uint8Array>, { format, toEn
   const pieces = cutTo(input, FEED_BYTES);
   let next: Promise<IteratorResult<Uint8Array, void>> | null = null;
   let fed = false;
+  let failed = false;
   let ready: Uint8Array[] = [];
   let readyBytes = 0;
   const gathered = () => {
@@ -64,12 +65,16 @@ export async function* inflate(input: AsyncGenerator<Uint8Array>, { format, toEn
       if (readyBytes >= CHUNK_BYTES) yield gathered();
     }
     if (readyBytes > 0) yield gathered();
+  } catch (e) {
+    failed = true;
+    throw e;
   } finally {
     reader.cancel().catch(() => {});
     writer.abort().catch(() => {});
-    // While the input owes a piece this ends only after it, or once its source is canceled.
+    // The caller may go on with the same source, so a piece still on its way is
+    // waited for. A failure is told at once.
     const ended = pieces.return(undefined);
-    if (next) ended.catch(() => {});
+    if (failed) ended.catch(() => {});
     else await ended;
   }
 }
