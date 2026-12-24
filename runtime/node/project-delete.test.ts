@@ -185,6 +185,28 @@ describe.each([["sql", sqlDeps], ["memory", memoryDeps]] as const)("project dele
     await f.expectNothingLeft();
   });
 
+  test.each(["records", "bind"] as const)("a compat object write that fails at %s leaves no asset", async (step) => {
+    const f = await setup(makeDeps);
+    f.deps.compat[step] = async () => { throw new Error("down"); };
+    const put = compatClient(f.deps).layer.put(BUCKET, KEY, META, { stream: stream(), size: BYTES.length });
+    await expect(put).rejects.toThrow("down");
+    expect(await f.assets()).toEqual([]);
+    expect(await f.newKeys()).toEqual([]);
+    expect((await f.deps.storageUsage.get(`project:${PROJECT}`))?.assetCount ?? 0).toBe(0);
+  });
+
+  test("a compat object write whose bucket is deleted before its claim leaves no asset", async () => {
+    const f = await setup(makeDeps);
+    const claim = f.deps.compat.claim.bind(f.deps.compat);
+    f.deps.compat.claim = async (...args) => {
+      await f.deps.compat.deleteBucket(PROJECT, BUCKET, 1);
+      return claim(...args);
+    };
+    await expect(compatClient(f.deps).layer.put(BUCKET, KEY, META, { stream: stream(), size: BYTES.length })).rejects.toThrow("is gone");
+    expect(await f.assets()).toEqual([]);
+    expect(await f.newKeys()).toEqual([]);
+  });
+
   test("a resumable compat upload cannot commit after the delete and leaves no asset", async () => {
     const f = await setup(makeDeps);
     const { uploads } = compatClient(f.deps);
