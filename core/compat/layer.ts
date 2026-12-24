@@ -246,7 +246,9 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
       const info = infoOf(bucket, key, asset, null, stored);
       if (await compat.bind(bucket.name, key, token, asset.id)) return { ok: true, value: info };
     } catch (e) {
-      await removeAsset(asset, scopes);
+      // The bind may have been stored although the call failed, and a later write may already use the asset.
+      const boundTo = await compat.findBinding(bucket.name, key).then((b) => b?.assetId, () => asset.id);
+      if (boundTo !== asset.id) await removeAsset(asset, scopes);
       throw e;
     }
     await removeAsset(asset, scopes);
