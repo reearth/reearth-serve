@@ -4,18 +4,18 @@ import { resolveRange, type RangeRequest } from "../file/stream";
 import type { ArchiveCache, Built } from "./cache";
 import { contentTypeOf } from "./content-type";
 import { createLocatorBuilder } from "./locator";
-import { createSurvey, createTableBuilder, listedPath, tableBytes, type TableEntry } from "./table";
+import { createSurvey, createTableBuilder, listedPath, tableBytes, type EntryTable, type NameRules, type Survey, type TableEntry } from "./table";
 import { gzipMember, GZIP_HEADER_BYTES, GZIP_TRAILER_BYTES } from "./transmux";
-import { memoryView, scanView, type TableView } from "./views";
+import { IndexUnusable, memoryView, openIndexedView, scanView, type TableView } from "./views";
 import { locateDirectory, readAll, readRecords, type Directory, type DirectoryRefusal, type RecordsRead } from "./zip/directory";
 import { readEntryBytes, type ArchiveObject } from "./zip/entry";
 
 const MIB = 1024 * 1024;
 /** Held as a sorted table up to this size, and as a locator above it. A Worker isolate has 128 MiB for everything. */
-const MEMORY_TABLE_LIMIT = 32 * MIB;
+export const MEMORY_TABLE_LIMIT = 32 * MIB;
 /** Kept between the two passes of a build up to this size, and read twice above it. */
 const HELD_DIRECTORY_LIMIT = 8 * MIB;
-const MAX_DIRECTORY = 128 * MIB;
+export const MAX_DIRECTORY = 128 * MIB;
 const DEFAULT_LIMIT = 1000;
 const MAX_LIMIT = 10_000;
 const STORED = 0;
@@ -40,6 +40,7 @@ export interface ArchiveSource {
   size: number;
   /** The uploaded filename, which decides whether a lone root folder is stripped. */
   filename: string;
+  index?: string;
 }
 
 export interface ArchiveDeps {
@@ -90,28 +91,83 @@ export interface ArchiveReader {
   readonly entryCount: number;
   stat(path: ArchivePath): Promise<ArchiveEntryInfo | null>;
   list(query: ArchiveListQuery): Promise<ArchiveListPage>;
-  /** Every entry under `prefix`, once each and in no promised order, for a caller that wants them all. */
-  entries(prefix: string): AsyncIterable<ArchiveEntryInfo[]>;
+  /** Every entry under `prefix` and past `after`, once each and in no promised order, for a caller that wants them all. */
+  entries(prefix: string, after?: string): AsyncIterable<ArchiveEntryInfo[]>;
   open(path: ArchivePath, options?: { range?: RangeRequest | null }): Promise<ArchiveOpenResult>;
 }
 
 /**
  * Open a zip original for in-place reads. A warm open costs no storage reads.
- * A cold one costs one tail read, plus one central directory read when the
- * directory lies outside the last MiB, or two when it is over 8 MiB. It never
- * reads extracted objects or the manifest.
+ * A cold one with a container index reads the index head and then a page per
+ * lookup. Without one it costs one tail read, plus one central directory read
+ * when the directory lies outside the last MiB, or two when it is over 8 MiB.
+ * It never reads extracted objects or the manifest.
  */
 export async function openArchive(deps: ArchiveDeps, source: ArchiveSource): Promise<OpenResult> {
   const cacheKey = `${source.key}#${source.size}`;
   const evict = () => deps.archives.evict(cacheKey);
+  const trusted = source.index && !deps.archives.distrusted(cacheKey) ? source : { ...source, index: undefined };
   let builtThisRequest = false;
   const built = await deps.archives.load(cacheKey, () => {
     builtThisRequest = true;
-    return buildView(deps.storage, source, evict);
+    return buildView(deps.storage, trusted, evict);
   });
   if (!built.ok) return built;
   const archive: ArchiveObject = { storage: deps.storage, key: source.key, dataEnd: built.view.dataEnd, etag: built.view.etag };
-  return { ok: true, reader: readerOver(built.view, archive, { builtThisRequest, evict }) };
+  const reader = readerOver(built.view, archive, { builtThisRequest, evict });
+  if (built.view.from !== "index") return { ok: true, reader };
+  return {
+    ok: true,
+    reader: fallingBack(reader, (reason) => {
+      console.warn(`archive: index ${source.index} for ${source.key} distrusted (${reason})`);
+      deps.archives.distrust(cacheKey);
+      return openArchive(deps, source);
+    }),
+  };
+}
+
+function fallingBack(indexed: ArchiveReader, reopen: (reason: string) => Promise<OpenResult>): ArchiveReader {
+  const guarded = async <T, F = T>(answer: () => Promise<T>, fallback: (reader: ArchiveReader) => Promise<F>): Promise<T | F> => {
+    try {
+      return await answer();
+    } catch (e) {
+      if (!(e instanceof IndexUnusable)) throw e;
+      const opened = await reopen(e.message);
+      if (!opened.ok) throw new Error(`archive is not readable from its central directory (${opened.reason})`);
+      return fallback(opened.reader);
+    }
+  };
+  return {
+    rootPrefix: indexed.rootPrefix,
+    entryCount: indexed.entryCount,
+    stat: (path) => guarded(() => indexed.stat(path), (reader) => reader.stat(path)),
+    list: (query) => guarded(() => indexed.list(query), (reader) => reader.list(query)),
+    async *entries(prefix, after = "") {
+      let reached = after;
+      const batches = indexed.entries(prefix, after)[Symbol.asyncIterator]();
+      for (;;) {
+        const next = await guarded(() => batches.next(), async (reader) => reader.entries(prefix, reached));
+        if (Symbol.asyncIterator in next) return yield* next;
+        if (next.done) return;
+        yield next.value;
+        // An index lists by path, so the entries still to come are the ones past the last of these.
+        reached = next.value.at(-1)?.path ?? reached;
+      }
+    },
+    async open(path, options) {
+      let reason: string;
+      try {
+        const read = await indexed.open(path, options);
+        if (read.ok || (read.reason !== "changed" && read.reason !== "corrupt")) return read;
+        reason = `entry read for ${path} was ${read.reason}`;
+      } catch (e) {
+        if (!(e instanceof IndexUnusable)) throw e;
+        reason = e.message;
+      }
+      const reopened = await reopen(reason);
+      return reopened.ok ? reopened.reader.open(path, options) : { ok: false, reason: "changed" };
+    },
+  };
 }
 
 export async function buildView(
@@ -120,16 +176,21 @@ export async function buildView(
   onStale: () => void,
   memoryLimit = MEMORY_TABLE_LIMIT,
 ): Promise<Built> {
+  if (source.index) {
+    const indexed = await openIndexedView(storage, source.index, source);
+    if (indexed.ok) return indexed;
+    console.warn(`archive: index ${source.index} for ${source.key} not used (${indexed.reason})`);
+  }
+
   const located = await locateDirectory(storage, source.key, source.size);
   if (!located.ok) return located;
   if (located.directory.size > MAX_DIRECTORY) return { ok: false, reason: "too-large" };
   const directory = await holdDirectory(storage, source.key, located.directory);
   if (!directory) return { ok: false, reason: "missing" };
 
-  const survey = createSurvey(source.filename);
-  const surveyed = await readRecords(storage, source.key, directory, survey.observe);
-  if (!surveyed.ok) return refusal(surveyed);
-  const plan = survey.result();
+  const surveyed = await surveyDirectory(storage, source, directory);
+  if (!surveyed.ok) return surveyed;
+  const { plan } = surveyed;
   const { rules } = plan;
 
   if (tableBytes(plan) > memoryLimit) {
@@ -144,18 +205,45 @@ export async function buildView(
     return { ok: true, view: scanView(storage, source.key, streamed, rules, read.count, locator, onStale), bytes: locator.bytes };
   }
 
-  const builder = createTableBuilder(plan);
+  const read = await directoryTable(storage, source, directory, surveyed);
+  if (!read.ok) return read;
+  return { ok: true, view: memoryView(read.table, read.directoryRecordCount, rules.rootPrefix, directory), bytes: tableBytes(plan) };
+}
+
+type Refusal = { ok: false; reason: DirectoryRefusal };
+type Surveyed = { ok: true; plan: Survey; count: number };
+
+/** The first pass of every read of a directory: how its names decode, and how much its table will take. */
+export async function surveyDirectory(
+  storage: FileStorage,
+  source: ArchiveSource,
+  directory: Directory,
+): Promise<Surveyed | Refusal> {
+  const survey = createSurvey(source.filename);
+  const read = await readRecords(storage, source.key, directory, survey.observe);
+  return read.ok ? { ok: true, plan: survey.result(), count: read.count } : refusal(read);
+}
+
+export async function directoryTable(
+  storage: FileStorage,
+  source: ArchiveSource,
+  directory: Directory,
+  known?: Surveyed,
+): Promise<{ ok: true; table: EntryTable; rules: NameRules; directoryRecordCount: number } | Refusal> {
+  const surveyed = known ?? (await surveyDirectory(storage, source, directory));
+  if (!surveyed.ok) return surveyed;
+  const builder = createTableBuilder(surveyed.plan);
   const read = await readRecords(storage, source.key, directory, builder.add);
   if (!read.ok) return refusal(read);
-  return { ok: true, view: memoryView(builder.build(), read.count, rules.rootPrefix, directory), bytes: tableBytes(plan) };
+  return { ok: true, table: builder.build(), rules: surveyed.plan.rules, directoryRecordCount: read.count };
 }
 
 /** An original replaced under the read is as good as gone for this view, and like a missing one is looked at afresh next time. */
-function refusal(read: Extract<RecordsRead, { ok: false }>): Built {
+function refusal(read: Extract<RecordsRead, { ok: false }>): Refusal {
   return { ok: false, reason: read.reason === "changed" ? "missing" : read.reason };
 }
 
-async function holdDirectory(storage: FileStorage, key: string, directory: Directory): Promise<Directory | null> {
+export async function holdDirectory(storage: FileStorage, key: string, directory: Directory): Promise<Directory | null> {
   if (directory.bytesFromTail || directory.size > HELD_DIRECTORY_LIMIT) return directory;
   const file = await storage.get(key, { offset: directory.offset, length: directory.size });
   return file && { ...directory, bytesFromTail: await readAll(file.body, directory.size) };
@@ -182,8 +270,8 @@ function readerOver(view: TableView, archive: ArchiveObject, cached: { builtThis
       });
       return { entries: page.entries.map(toInfo), commonPrefixes: page.commonPrefixes, ...(page.next !== undefined && { next: page.next }) };
     },
-    async *entries(prefix) {
-      for await (const entries of view.entries({ prefix, after: "" })) yield entries.map(toInfo);
+    async *entries(prefix, after = "") {
+      for await (const entries of view.entries({ prefix, after })) yield entries.map(toInfo);
     },
     async open(path, options) {
       const entry = await view.find(path);

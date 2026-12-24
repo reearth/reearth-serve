@@ -15,6 +15,8 @@ export type Built = { ok: true; view: TableView; bytes: number } | { ok: false; 
 export interface ArchiveCache {
   load(key: string, build: () => Promise<Built>): Promise<Built>;
   evict(key: string): void;
+  distrust(key: string): void;
+  distrusted(key: string): boolean;
 }
 
 export interface ArchiveCacheLimits {
@@ -25,11 +27,13 @@ export interface ArchiveCacheLimits {
 
 const DEFAULT_LIMITS: ArchiveCacheLimits = { maxBytes: 48 * 1024 * 1024, silenceMs: 2_000, refusalMs: 60_000 };
 const MAX_REFUSALS = 1024;
+const MAX_DISTRUSTED = 1024;
 
 export function createArchiveCache(limits: Partial<ArchiveCacheLimits> = {}): ArchiveCache {
   const { maxBytes, silenceMs, refusalMs } = { ...DEFAULT_LIMITS, ...limits };
   const entries = new Map<string, { view: TableView; bytes: number }>();
   const refusals = new Map<string, { reason: DirectoryRefusal; until: number }>();
+  const untrusted = new Set<string>();
   const flights = createSingleFlight<string, Built>(silenceMs);
   let total = 0;
 
@@ -56,6 +60,7 @@ export function createArchiveCache(limits: Partial<ArchiveCacheLimits> = {}): Ar
   };
 
   const keep = (key: string, built: Built) => {
+    if (built.ok && built.view.from === "index" && untrusted.has(key)) return;
     evict(key);
     if (!built.ok) {
       if (built.reason === "missing") return;
@@ -77,6 +82,18 @@ export function createArchiveCache(limits: Partial<ArchiveCacheLimits> = {}): Ar
 
   return {
     evict,
+    distrust(key) {
+      // Another reader of the same index reported it first, and its replacement may be in the making.
+      if (untrusted.has(key)) return;
+      untrusted.add(key);
+      for (const oldest of untrusted) {
+        if (untrusted.size <= MAX_DISTRUSTED) break;
+        untrusted.delete(oldest);
+      }
+      flights.forget(key);
+      evict(key);
+    },
+    distrusted: (key) => untrusted.has(key),
     load: (key, build) =>
       flights.run(key, { known: () => known(key), work: build, keep: (built) => keep(key, built) }),
   };

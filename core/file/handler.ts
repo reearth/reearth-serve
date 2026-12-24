@@ -300,11 +300,11 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   const src = fileSource({ storage, archives: c.get("archives") }, asset, version);
   const servesSite = rules.siteFeatures && src.layouts.some((l) => l.archive);
 
-  // `_headers` / `_redirects` (ADR-013 C3). The rules were parsed once, at
-  // extraction time; this is all the request pays for them.
+  // `_headers` / `_redirects` (ADR-013 C3).
+  const parsedAtUpload = (version ?? asset).container !== undefined;
   const hosting = servesSite
     ? src.inPlace
-      ? (version ?? asset).hosting ?? await readSiteHostingInPlace(src, src.inPlace)
+      ? (version ?? asset).hosting ?? (parsedAtUpload ? null : await readSiteHostingInPlace(src, src.inPlace))
       : hostingFor(asset, version)
     : null;
 
