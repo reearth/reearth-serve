@@ -1,6 +1,6 @@
 module github.com/eukarya-inc/reearth-serve/container/archive-extractor
 
-go 1.25.5
+go 1.27.5
 
 require (
 	github.com/aws/aws-sdk-go-v2 v1.41.5
