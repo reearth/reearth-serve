@@ -50,6 +50,11 @@ export interface BlobRefStore {
    */
   findReusable(scope: string, sha256: string): Promise<BlobRefKey | null>;
   /**
+   * No longer offer a blob whose object the store does not have, so that the
+   * next upload of its content stores it again. Its references stay.
+   */
+  stopReuse(key: string, now: number): Promise<void>;
+  /**
    * Record a new key as `uploading`, before anyone can write it. `since` is
    * when the grace period of an unused reservation starts. Throws if the key
    * is recorded already, or if the row of a classic key exists: that row has
@@ -65,13 +70,17 @@ export interface BlobRefStore {
   giveUp(keys: string[], rowId: string, now: number): Promise<void>;
   /**
    * Take objects nothing references out of use: a row at zero references since
-   * `zeroBefore` or earlier becomes `deleting`. Returns the keys taken. A
-   * classic key that a row uses after all is not, and its record is dropped: a
-   * release from before the ledger wrote that row.
+   * `zeroBefore` or earlier becomes `deleting`. Returns the keys taken. A key
+   * that a row uses after all is not. The record of a classic one is dropped: a
+   * release from before the ledger wrote that row. The count of a blob is
+   * corrected.
    */
   markDeleting(keys: string[], zeroBefore: number, now: number): Promise<string[]>;
-  /** Drop those of `keys` that are `deleting`, once their objects are gone. */
-  removeDeleted(keys: string[]): Promise<void>;
+  /**
+   * End a round of deletes: drop the `deleting` records whose objects are
+   * `gone`, and move those the store `refused` behind all others.
+   */
+  finishDeleting(gone: string[], refused: string[], now: number): Promise<void>;
   /**
    * Keys `markDeleting` would accept, and `deleting` ones whose sweep did not
    * finish: at most `perState` of each state, oldest first, so that a backlog

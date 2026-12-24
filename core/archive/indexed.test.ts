@@ -61,7 +61,7 @@ async function harness(bytes: Uint8Array, filename = "a.zip", options: { etags?:
     return opened.reader;
   };
   const indexReads = () => reads.filter((r) => r.key === source.index).length;
-  const distrusted = () => archives.distrusted(`${source.key}#${source.size}#${source.filename}`);
+  const distrusted = () => archives.distrusted(`${source.key}#${source.size}#${source.filename}#${source.index}`);
   return { memory, storage, reads, heads, source, archives, open, indexReads, distrusted };
 }
 
@@ -294,6 +294,18 @@ test("a listing whose index fails part way goes on from the central directory, w
   }
   expect(h.distrusted()).toBe(true);
   expect(listed).toEqual(names);
+});
+
+test("rows that share an archive each read by their own index", async () => {
+  const h = await harness(writeZip([{ name: "a.txt", data: new Uint8Array(1) }]));
+  const other = { ...h.source, index: `${h.source.index}2` };
+  await h.memory.put(other.index, (await h.memory.get(h.source.index!))!.body as ReadableStream<Uint8Array>, "application/octet-stream", (await h.memory.head(h.source.index!))!.size);
+  await h.open();
+  await h.memory.delete(h.source.index!);
+  const opened = await openArchive({ storage: h.storage, archives: h.archives }, other);
+  if (!opened.ok) throw new Error(opened.reason);
+  expect((await opened.reader.list({})).entries.map((e) => e.path)).toEqual(["a.txt"]);
+  expect(h.distrusted()).toBe(false);
 });
 
 test("an index with a page too large to hold is not used", async () => {

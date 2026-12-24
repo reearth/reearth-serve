@@ -11,7 +11,7 @@ import type { AssetMetadata, AssetVersion } from "../../core/asset/model";
 import type {
   AccessChange, AssetProtection, ListOptions, ListResult, ListScope, MetadataStore, OpenAccess, StorageUsage, StorageUsageStore, VersionStore,
 } from "../../core/asset/repository";
-import type { Job } from "../../core/job/model";
+import type { Job, JobType } from "../../core/job/model";
 import type { JobStore } from "../../core/job/repository";
 import type { Project } from "../../core/project/model";
 import type { ProjectListScope, ProjectStore } from "../../core/project/repository";
@@ -226,6 +226,11 @@ export class SqlJobStore implements JobStore {
 
   async find(id: string): Promise<Job | null> {
     const row = await queryFirst(this.db, "SELECT * FROM jobs WHERE id = ?1", [id]);
+    return row ? rowToModel<Job>(row, JOB_META_KEYS) : null;
+  }
+
+  async findForAsset(assetId: string, type: JobType): Promise<Job | null> {
+    const row = await queryFirst(this.db, "SELECT * FROM jobs WHERE asset_id = ?1 AND type = ?2 ORDER BY created_at DESC LIMIT 1", [assetId, type]);
     return row ? rowToModel<Job>(row, JOB_META_KEYS) : null;
   }
 

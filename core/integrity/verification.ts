@@ -20,14 +20,15 @@
  * settles an asset row; a version is uploaded through the Worker and verified
  * in line (P1a). While a declared first upload is pending, the asset takes no
  * new versions (`UploadUnderVerificationError`), so a rejected first upload
- * never has versions to take down with it.
+ * never has versions to take down with it. That still holds when the job has
+ * run out of retries, because anyone may retry it (`VerificationStoppedError`).
  *
  * Where the hash is computed is the `ContainerLauncher`'s business: the
  * archive-extractor image in `MODE=verify` on Cloudflare (it reports through
  * `POST /api/internal/jobs/:id/status`), in process on Node.
  */
 import type { AssetMetadata } from "../asset/model";
-import { ChecksumMismatchError, isSha256Hex } from "../asset/integrity";
+import { ChecksumMismatchError, isSha256Hex, UploadUnderVerificationError, VerificationStoppedError } from "../asset/integrity";
 import { deleteAsset } from "../asset/usecase/delete";
 import { generateId, usageScopesFor } from "../asset/usecase/shared";
 import { originalKey } from "../blob/model";
@@ -35,6 +36,7 @@ import { findAdoptionForAsset, writeWithAdoption } from "../blob/adoption";
 import type { MetadataStore } from "../asset/repository";
 import { retryDelaySeconds } from "../extraction/backoff";
 import type { Job } from "../job/model";
+import type { JobStore } from "../job/repository";
 import { failureClassOf } from "../job/failure-class";
 import { MAX_RETRIES, outOfRetries } from "../job/retry-budget";
 import { touchPendingJob } from "../job/usecase";
@@ -114,6 +116,13 @@ export function isClosed(job: Pick<Job, "status" | "retryCount">): boolean {
   return job.status === "completed" || (job.status === "failed" && (job.retryCount ?? 0) > MAX_RETRIES);
 }
 
+/** `error`, or, when it says to wait for a verification that nothing will run again, the error that says so. */
+export async function waitingOrStopped(jobs: Pick<JobStore, "findForAsset">, error: unknown): Promise<unknown> {
+  if (!(error instanceof UploadUnderVerificationError)) return error;
+  const job = await jobs.findForAsset(error.assetId, VERIFICATION_JOB_TYPE);
+  return job?.status === "failed" && isClosed(job) ? new VerificationStoppedError(job.id) : error;
+}
+
 /** `job`, closed `failed` so no retry path picks it up again. */
 export function closedAsFailed(job: Job, error: string, now: number): Job {
   return { ...job, status: "failed", ...outOfRetries(job), error, updatedAt: now, completedAt: now };
@@ -164,7 +173,8 @@ export async function applyVerificationResult(
     // and a container index built then, belong to the bytes of that time. A
     // store that checks the signed hash leaves no room for that.
     const declared = Boolean(asset.sha256) && deps.blobStorageEnabled;
-    const unchanged = declared && (await deps.storage.head(originalKey(asset)))?.etag === asset.storeEtag;
+    const stored = declared ? await deps.storage.head(originalKey(asset)) : null;
+    const unchanged = stored?.etag !== undefined && stored.etag === asset.storeEtag;
     const found = declared ? await findAdoptionForAsset(deps, asset, computed, now) : null;
     const adoption = unchanged ? found : null;
     await writeWithAdoption(deps.blobRefs, adoption, (adopt) => deps.writes.saveVerified({

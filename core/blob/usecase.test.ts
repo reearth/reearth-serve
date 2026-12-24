@@ -258,6 +258,37 @@ describe("sweepBlobs: grace period", () => {
     expect((await sweep(Date.now() + 2 * BLOB_GRACE_MS)).swept).toEqual([stuck.key]);
     expect(await exists(stuck.key)).toBe(false);
   });
+
+  test("a backlog of 450 objects goes in one run", async () => {
+    for (let i = 0; i < 450; i++) await refs.reserve(classicKey(`s${i}`), 0);
+    expect((await sweep()).swept).toHaveLength(450);
+  });
+
+  test("100 objects the store refuses to delete hide no other, and are tried once a run", async () => {
+    const locked = Array.from({ length: 100 }, (_, i) => classicKey(`locked${i}`).key);
+    await refs.giveUp([...locked, "assets/left/f"], "x", 1);
+    await refs.markDeleting(locked, 1, 1);
+    await refs.markDeleting(["assets/left/f"], 1, 2);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const refuse = async (key: string) => { if (locked.includes(key)) throw new Error("locked"); };
+    const one = vi.spyOn(storage, "delete").mockImplementation(refuse);
+    vi.spyOn(storage, "deleteMany").mockImplementation(async (keys) => { for (const key of keys) await refuse(key); });
+
+    expect((await sweep()).swept).toEqual(["assets/left/f"]);
+    expect(one).toHaveBeenCalledTimes(locked.length);
+    expect(await refs.find(locked[0])).toMatchObject({ state: "deleting" });
+  });
+
+  test("100 records with a wrong count hide no other", async () => {
+    for (let i = 0; i < 100; i++) await store(`a${i}`, sha(i));
+    await sql.execute("UPDATE blob_refs SET ref_count = 0, zero_since = 1");
+    const due = await store("due", sha(200));
+    await remove("due");
+    await sql.execute("UPDATE blob_refs SET zero_since = 2 WHERE key = ?1", [due.key]);
+    expect((await sweep()).swept).toEqual([due.key]);
+    expect(await refs.find(due.key)).toBeNull();
+  });
 });
 
 describe("deletes that arrive late (ADR-017 §5)", () => {

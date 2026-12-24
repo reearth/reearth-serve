@@ -161,13 +161,15 @@ describe("storeDirectUpload", () => {
     expect(second).toMatchObject({ placement: { kind: "shared" }, size: 0 });
   });
 
-  test("a ledger that says ready but an object that is gone refuses the upload instead of recording it", async () => {
+  test("a blob whose object is gone refuses the upload once; the next one stores the bytes again", async () => {
     const data = bytes("vanished");
     const { asset } = await upload(data);
     await storage.delete(asset.blobKey!);
-    await expect(storeDirectUpload(storage, blobIn("w1"), {
-      body: trackedBody(data).body, size: data.byteLength, contentType: "t", sha256: sha256(data),
-    }, { key: "assets/b/f", rowId: "b" })).rejects.toBeInstanceOf(BlobUnavailableError);
+    await expect(upload(data)).rejects.toBeInstanceOf(BlobUnavailableError);
+    const { asset: again } = await upload(data);
+    expect(again.blobKey).not.toBe(asset.blobKey);
+    expect((await storage.head(again.blobKey!))?.size).toBe(data.byteLength);
+    expect(await refs.find(asset.blobKey!)).toMatchObject({ refCount: 1, state: "ready" });
   });
 });
 

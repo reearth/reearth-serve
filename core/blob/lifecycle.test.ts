@@ -199,12 +199,19 @@ class World {
 
   // --- the world's calls, each a point of interleaving
 
+  /**
+   * Requests of the previous release, and those that create a session it may
+   * complete: it does not see that the sweep has taken the reservation.
+   */
+  private endsWithinADay(actor: string): boolean {
+    return actor.startsWith("previous") || (this.setting === "previous version" && actor.startsWith("session"));
+  }
+
   private call<T>(label: string, mutates: boolean, effect: () => Promise<T>, bounded = false): Promise<T> {
     const actor = actors.getStore() ?? "?";
     return new Promise<T>((resolve, reject) => {
       this.calls.push({
-        // No request of the previous release runs for a day.
-        actor, label, mutates, effect, bounded: bounded || actor.startsWith("previous"),
+        actor, label, mutates, effect, bounded: bounded || this.endsWithinADay(actor),
         settle: { resolve: resolve as (v: unknown) => void, reject },
         held: this.faults && this.chance(this.stalls),
       });

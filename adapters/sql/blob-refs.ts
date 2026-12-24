@@ -200,6 +200,10 @@ const USED_AS_CLASSIC =
      FROM json_each(?1) k JOIN asset_versions v ON v.id = json_extract(k.value, '$.version')
      WHERE COALESCE(v.blob_key, '') = ''`;
 
+// How many rows name the blob of the `blob_refs` row at hand.
+const ROWS_NAMING =
+  `((SELECT COUNT(*) FROM assets WHERE blob_key = blob_refs.key) + (SELECT COUNT(*) FROM asset_versions WHERE blob_key = blob_refs.key))`;
+
 const SWEEP_KEYS = "SELECT json_extract(value, '$.key') FROM json_each(?1)";
 
 /** One JSON parameter, so D1's 100-parameter cap never limits a page. */
@@ -231,6 +235,10 @@ export class SqlBlobRefStore implements BlobRefStore {
       [scope, sha256],
     );
     return row ? { key: row.key as string, scope, sha256 } : null;
+  }
+
+  async stopReuse(key: string, now: number): Promise<void> {
+    await this.db.execute("UPDATE blob_refs SET sha256 = NULL, updated_at = ?2 WHERE key = ?1 AND state = 'ready'", [key, now]);
   }
 
   async reserve(object: BlobRefKey | ClassicKey, since: number): Promise<void> {
@@ -270,16 +278,27 @@ export class SqlBlobRefStore implements BlobRefStore {
                   AND key IN (${USED_AS_CLASSIC})`,
         args: [sweepKeys(keys), zeroBefore],
       },
+      {
+        sql: `UPDATE blob_refs SET ref_count = ${ROWS_NAMING}, state = 'ready', zero_since = NULL, updated_at = ?3
+                WHERE key IN (${SWEEP_KEYS}) AND ref_count = 0 AND state <> 'deleting' AND zero_since <= ?2 AND ${ROWS_NAMING} > 0`,
+        args: [sweepKeys(keys), zeroBefore, now],
+      },
     ]);
     return taken.rows.map((r) => r.key as string);
   }
 
-  async removeDeleted(keys: string[]): Promise<void> {
-    if (keys.length === 0) return;
-    await this.db.execute(
-      "DELETE FROM blob_refs WHERE key IN (SELECT value FROM json_each(?1)) AND state = 'deleting'",
-      [JSON.stringify(keys)],
-    );
+  async finishDeleting(gone: string[], refused: string[], now: number): Promise<void> {
+    if (gone.length + refused.length === 0) return;
+    await this.db.batch([
+      {
+        sql: "DELETE FROM blob_refs WHERE key IN (SELECT value FROM json_each(?1)) AND state = 'deleting'",
+        args: [JSON.stringify(gone)],
+      },
+      {
+        sql: "UPDATE blob_refs SET zero_since = ?2, updated_at = ?2 WHERE key IN (SELECT value FROM json_each(?1)) AND state = 'deleting'",
+        args: [JSON.stringify(refused), now],
+      },
+    ]);
   }
 
   async listSweepable(zeroBefore: number, perState: number): Promise<Sweepable[]> {

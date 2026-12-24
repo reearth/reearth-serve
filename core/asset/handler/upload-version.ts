@@ -8,6 +8,7 @@ import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
 import { blobContext, denyAnonymousUpload, parseDirectUploadHeaders, usageScopes } from "./shared";
 import { versionUploadResultResponseSchema, idParamSchema } from "../../../shared/openapi";
 import { uploadErrorResponse } from "./errors";
+import { waitingOrStopped } from "../../integrity/verification";
 import { contentEncodingHeaderParam, contentLengthHeaderParam, contentSha256HeaderParam, filenameHeaderParam, jsonError, jsonResponse, originalSizeHeaderParam, skipExtractionHeaderParam } from "../../openapi";
 
 export function registerUploadVersionRoute(app: Hono<AppEnv>) {
@@ -35,7 +36,7 @@ export function registerUploadVersionRoute(app: Hono<AppEnv>) {
         401: jsonError("Anonymous upload disabled, or invalid token / session ID"),
         404: jsonError("Asset not found"),
         413: jsonError("Upload exceeds storage capacity"),
-        409: jsonError("The asset's first upload is still being verified against its declared SHA-256 (`code: upload_under_verification`), or a concurrent change on the server kept the upload from being stored (`code: blob_unavailable`; upload again)"),
+        409: jsonError("The asset's first upload is still being verified against its declared SHA-256 (`code: upload_under_verification`) or that verification ran out of retries (`code: verification_stopped`; retry the job the message names), or a concurrent change on the server kept the upload from being stored (`code: blob_unavailable`; upload again)"),
         422: jsonError("Declared SHA-256 does not match the uploaded bytes; nothing was stored"),
       },
     }),
@@ -74,7 +75,8 @@ export function registerUploadVersionRoute(app: Hono<AppEnv>) {
         { name: filename, type: c.req.header("Content-Type"), body, size, contentEncoding, originalSize, sha256 },
         baseUrl,
         { extractionQueue, thumbnailQueue, skipExtraction, usageScopes: scopes, siteHostSuffix: c.get("siteHostSuffix"), archives: c.get("archives"), blob },
-      ).catch((e: unknown) => {
+      ).catch(async (error: unknown) => {
+        const e = await waitingOrStopped(c.get("jobs"), error);
         const known = uploadErrorResponse(e);
         if (known) return known;
         if (e instanceof Error && e.message.includes("exceeds storage capacity")) return "over-capacity" as const;

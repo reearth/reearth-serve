@@ -21,6 +21,7 @@
 import type { FileStorage } from "../asset/repository";
 import { ChecksumMismatchError, EMPTY_SHA256 } from "../asset/integrity";
 import type { ClassicKey } from "./model";
+import type { BlobRefStore } from "./repository";
 import { abandonUpload, BlobUnavailableError, giveUpKeys, placeDirectUpload, placementKey, type BlobContext, type Placement } from "./usecase";
 
 export interface DirectUploadBody {
@@ -76,7 +77,7 @@ export async function storeDirectUpload(
       await giveUpKeys(blob.refs, [placement.reservation], classic.rowId);
       throw e;
     }
-    return confirmShared(storage, placement);
+    return confirmShared(storage, blob.refs, placement);
   }
 
   // Declared or not, the store hands back the hash of what it stored, so the
@@ -103,8 +104,9 @@ export async function storeDirectUpload(
  * last byte is one store round trip in each (the `put`'s commit, or this
  * `head`), followed by the same row write and the same response. The `head`
  * is not filler: it confirms the object is there before a row is written to
- * point at it. A missing object means the ledger is wrong, and the upload is
- * refused rather than recorded.
+ * point at it. A missing object means the ledger is wrong: the upload is
+ * refused rather than recorded, and the blob is not offered again, so that
+ * uploading once more stores the bytes.
  * Writing the bytes again to equalise the cost exactly was rejected: it gives
  * up the write it saves for a difference of one round trip's variance, which
  * edge timing noise already swamps. The residual is listed in ADR-017's open
@@ -112,10 +114,14 @@ export async function storeDirectUpload(
  */
 async function confirmShared(
   storage: FileStorage,
+  refs: BlobRefStore,
   placement: Extract<Placement, { kind: "shared" }>,
 ): Promise<StoredDirectUpload> {
   const { key, sha256 } = placement.ref;
   const head = await storage.head(key);
-  if (!head) throw new BlobUnavailableError(key);
+  if (!head) {
+    await refs.stopReuse(key, Date.now());
+    throw new BlobUnavailableError(key);
+  }
   return { key, placement, sha256, size: head.size };
 }

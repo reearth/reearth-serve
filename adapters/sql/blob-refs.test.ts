@@ -391,6 +391,14 @@ describe("SqlBlobRefStore", () => {
     expect(await f.refs.findReusable("w1", SHA)).toBeNull();
   });
 
+  test("stopReuse: the content is not found any more, and the rows keep their reference", async () => {
+    const f = fixture();
+    await store(f, "a1");
+    await f.refs.stopReuse(REF.key, 5);
+    expect(await f.refs.findReusable(REF.scope, REF.sha256)).toBeNull();
+    expect(await f.refs.find(REF.key)).toMatchObject({ refCount: 1, state: "ready" });
+  });
+
   test("giveUp ends a reservation, and does nothing once the row exists", async () => {
     const f = fixture();
     await f.refs.reserve(REF, 1);
@@ -418,7 +426,7 @@ describe("SqlBlobRefStore", () => {
     expect(await f.refs.markDeleting([REF.key], 999, 3000)).toEqual([]);
     expect(await f.refs.markDeleting([REF.key], 1000, 3000)).toEqual([REF.key]);
     expect(await f.refs.markDeleting([REF.key], 1000, 3000)).toEqual([]);
-    await f.refs.removeDeleted([REF.key]);
+    await f.refs.finishDeleting([REF.key], [], 1);
     expect(await f.refs.find(REF.key)).toBeNull();
 
     await store(f, "a1", ref("two"));
@@ -433,16 +441,20 @@ describe("SqlBlobRefStore", () => {
     await f.writes.createVersion({ version: version("v1", "a1", other.key), original: { kind: "written", ref: other } });
     await f.sql.execute("UPDATE blob_refs SET ref_count = 0, zero_since = 1");
     for (const { key } of [REF, other]) expect(await f.refs.markDeleting([key], Number.MAX_SAFE_INTEGER, 1)).toEqual([]);
+    // Corrected, so that the sweep does not come back to it, and one release later it goes.
+    expect(await f.refs.find(REF.key)).toMatchObject({ refCount: 1, state: "ready" });
+    expect(await f.refs.find(REF.key)).not.toHaveProperty("zeroSince");
+    expect(await f.refs.listSweepable(Number.MAX_SAFE_INTEGER, 10)).toEqual([]);
 
     await f.sql.execute("UPDATE blob_refs SET ref_count = 1");
     await f.sql.execute("DELETE FROM asset_versions");
     expect(await f.refs.markDeleting([other.key], Number.MAX_SAFE_INTEGER, 1)).toEqual([]);
   });
 
-  test("removeDeleted drops only a row that is being deleted", async () => {
+  test("finishDeleting drops only a row that is being deleted", async () => {
     const f = fixture();
     await store(f, "a1");
-    await f.refs.removeDeleted([REF.key]);
+    await f.refs.finishDeleting([REF.key], [], 1);
     expect(await f.refs.find(REF.key)).not.toBeNull();
   });
 
@@ -484,7 +496,7 @@ describe("SqlBlobRefStore", () => {
     await f.refs.reserve({ key: "assets/a1/data.bin", rowId: "a1" }, 1);
     expect(await f.refs.markDeleting(["assets/a1/data.bin"], 1, 1)).toEqual(["assets/a1/data.bin"]);
     await f.refs.giveUp(["assets/a1/data.bin"], "a1", 5);
-    await f.refs.removeDeleted(["assets/a1/data.bin"]);
+    await f.refs.finishDeleting(["assets/a1/data.bin"], [], 5);
     expect(await f.refs.listSweepable(5, 10)).toEqual([{ key: "assets/a1/data.bin", state: "retired" }]);
   });
 

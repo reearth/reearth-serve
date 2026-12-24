@@ -157,6 +157,9 @@ func TestVerifyDoesNotRetryAMissingObject(t *testing.T) {
 	if got := srv.statuses(); strings.Join(got, ",") != "running,failed" {
 		t.Fatalf("statuses = %v, want running,failed", got)
 	}
+	if msg, _ := srv.bodies[len(srv.bodies)-1]["error"].(string); !strings.Contains(msg, "(archive)") || strings.Contains(msg, v.cfg.ObjectKey) {
+		t.Errorf("the report says where the object is stored: %q", msg)
+	}
 }
 
 func TestVerifyRetriesTheCompletionCallback(t *testing.T) {

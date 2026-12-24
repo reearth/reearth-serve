@@ -225,11 +225,12 @@ async function sweepDue(
     const taken = await blobRefs.markDeleting(due.filter(({ state }) => state !== "deleting").map(({ key }) => key), zeroBefore, now);
     const deleting = [...left, ...taken];
     const gone = await deleteObjects(storage, deleting, budget);
-    await blobRefs.removeDeleted(gone);
+    const deleted = new Set(gone);
+    const kept = deleting.filter((key) => !deleted.has(key));
+    await blobRefs.finishDeleting(gone, kept, now);
     budget.charge(2);
     swept.push(...gone);
-    const deleted = new Set(gone);
-    for (const key of deleting) if (!deleted.has(key)) refused.add(key);
+    for (const key of kept) refused.add(key);
     if (due.length < SWEEP_PER_STATE) return true;
   }
   return true;

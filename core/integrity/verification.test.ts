@@ -206,6 +206,15 @@ describe("applyVerificationResult", () => {
       expect(await deps.blobRefs.find("assets/a1/data.bin")).toBeNull();
     });
 
+    test("nor is one whose store gave no tag and has no object now", async () => {
+      await seedExistingBlob();
+      const { job } = await seed({ declared: ACTUAL });
+      await sql.execute("UPDATE assets SET store_etag = NULL WHERE id = 'a1'");
+      await storage.delete("assets/a1/data.bin");
+      await applyVerificationResult(deps, job, { status: "completed", sha256: ACTUAL });
+      expect(await deps.metadata.find("a1")).not.toHaveProperty("blobKey");
+    });
+
     test("a matching upload makes the same store calls whether or not there is a blob to adopt", async () => {
       const { job } = await seed({ declared: ACTUAL });
       const head = vi.spyOn(storage, "head");

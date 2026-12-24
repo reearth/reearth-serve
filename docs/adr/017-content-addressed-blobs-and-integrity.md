@@ -204,8 +204,9 @@ many versions — happens **inside a scope only**, and even there it is
   Using the SHA-256 instead was rejected: released versions of the CLI compare
   only sizes when they do not know a listing's hash scheme, so `file sync`
   would miss a changed file of the same size.
-- **No text names the key.** A job's error can quote the extractor's log. The
-  extractor takes the key of the archive out of it before it reports.
+- **No text names the key.** A job's error can quote the store's client or the
+  extractor's log. The extractor and the verifier take the key out of every
+  error before they cut, save or report it.
 - **What a client sees never depends on the ledger.** A presigned URL names
   its object key, so a session's key is always its own classic key; a key
   chosen by what the scope holds would answer the question. A session is
@@ -325,13 +326,14 @@ otherwise have the sweep delete an object in use.
 ledger: a download or an extraction that looked the key up just before it was
 released can go on reading. No upload depends on it. The cleanup cron takes a
 fixed share of each state per run, so that many abandoned uploads never hold
-up the deletion of unreferenced blobs.
+up the deletion of unreferenced blobs. An object the store refuses to delete
+goes to the back of its queue.
 
 **A count that is wrong must cost storage, not data.** The transition to
 `deleting` also checks that no row names the key, and that no row without a
-`blob_key` resolves to it as its classic key. If one does, the record is
-dropped and the object stays. The same holds for the
-second line of defence, a listing of `blobs/` compared with the ledger one
+`blob_key` resolves to it as its classic key. If one does, the object stays:
+the record of a classic key is dropped, and the count of a blob is corrected.
+The same holds for the second line of defence, a listing of `blobs/` compared with the ledger one
 page at a time: it deletes an object only if there is no record of it, no row
 names it, and it is older than the grace period. It finds bytes that a write
 stored after the sweep had already dropped the record.
@@ -398,6 +400,10 @@ It does not know the ledger, however:
   drops the record instead of the object (§5).
 - A session it created has no reservation and is completed under the weaker
   check for unmarked sessions (§5).
+- It completes a session whose reservation the sweep has already taken. That
+  needs a request that creates the session and hangs for more than a day while
+  both releases serve. The row could then lose its bytes; this release refuses
+  the completion.
 - It can leave an object that no row uses, as it always could: when a row
   write of its own or a cleanup of its own fails, when a session it created
   is never completed, when a version arrives for an asset that was just
@@ -413,6 +419,15 @@ instance runs this release and no rollback to an earlier one is planned.
 **From then on, only a release that reads blobs can be rolled back to.** An
 earlier one answers 404 for a file stored by hash, and does not release the
 reference when it deletes the asset, so the bytes stay for good.
+
+Before that, on both runtimes, the cleanup cron must run, since nothing else
+deletes released blobs. On Cloudflare the archive-extractor container of this
+release must be deployed, because it hashes the uploads that the store did not
+confirm. A verification job that ran out of retries is listed under
+`/api/v1/jobs` as `failed` and runs again with `POST /api/v1/jobs/{id}/retry`.
+A browser that declares a hash on a presigned upload sends
+`x-amz-checksum-sha256`, which the bucket's CORS rules must allow whether the
+setting is on or off.
 
 **Turning it off again** stops new blobs, switches to blobs and new hash
 jobs. It does not move anything: blobs stay readable, are deleted when their
@@ -473,7 +488,7 @@ route — is small.
 
 - A new layer (`blobs/`) and two new ledger tables/columns; a migration
   that backfills `sha256` for existing versions by reading them once (a
-  cleanup-cron job, workspace by workspace).
+  cleanup-cron job).
 - Presigned multipart uploads spend one extra full read to verify, and
   are `pending` for that window. For a 250 GiB archive that is minutes.
 - No cross-tenant storage saving, by design. Ten workspaces holding the
@@ -565,7 +580,10 @@ not vouch for is now hashed once by Serve.
 - Active version: a rejected first upload has no versions to protect,
   because while a *declared* first upload is pending the asset refuses new
   versions with `409` (`UploadUnderVerificationError`). An undeclared one
-  cannot fail, so it does not block. "The active version is left where it
+  cannot fail, so it does not block. When the job runs out of retries the
+  asset keeps refusing versions, since a retry of the job may still reject the
+  upload. The answer then has the code `verification_stopped` and names the job
+  to retry, because waiting does not help. "The active version is left where it
   was" then holds trivially: the only thing deleted is the asset that never
   had another version.
 - Archives: verification runs in parallel with extraction, since a pending
@@ -626,8 +644,8 @@ accounting do not change.
   records of each state at a time, in up to five rounds, then one page of 200
   keys of `blobs/`. Each step of a round is one statement or one store call for
   the whole page, so a run sweeps at least what a run can expire. An object the
-  store refuses to delete keeps its `deleting` record and is tried again; it
-  holds up nothing else. The listing cursor lives in the `cache` KeyValue;
+  store refuses to delete keeps its `deleting` record, moves behind the others
+  and is tried again by the next run; it holds up nothing else. The listing cursor lives in the `cache` KeyValue;
   losing it restarts the listing.
 - Uploads through the compatible APIs (ADR-019) write classic keys under their
   own generation hold and take no part in the ledger. When the row write
@@ -660,8 +678,9 @@ already holds does not keep a second copy.
 - If the blob is no longer `ready` when the row is written, the batch fails and
   the route answers **409** (`BlobUnavailableError`, code `blob_unavailable`):
   the body is gone by then and was not stored, and the client uploads again.
-  It takes an upload longer than the grace period, or a ledger that disagrees
-  with the store. The error is recognised by reading the record again, not by
+  It takes an upload longer than the grace period, or a blob whose object the
+  store does not have. Such a blob is not offered again, so the next upload
+  stores the bytes. The error is recognised by reading the record again, not by
   parsing a driver's message, and its text does not mention a stored copy.
 - Presigned sessions (`core/asset/usecase/create-upload-session.ts`) always
   issue URLs for their own classic key, and record the scope
@@ -670,7 +689,9 @@ already holds does not keep a second copy.
   confirmed, at completion when the store vouched for it or when the P1b job
   matches, and the scope holds a blob to share, the row is switched to it in the
   write that happens anyway. The same batch retires the classic object, guarded
-  on the asset still having no `blob_key` and the blob's hash. If the blob is no
+  on the asset still having no `blob_key` and the blob's hash. The P1b job adopts
+  only if the object still has the entity tag recorded at completion, which
+  costs one `head` for every declared match, adopted or not. If the blob is no
   longer `ready`, the write is repeated without adoption and the row stays on
   its classic key. Responses, jobs, usage and the request's store round trips
   are the same with and without adoption. Undeclared uploads are never adopted.
@@ -706,8 +727,7 @@ usage accounting do not change, and nothing moves into the blob layer.
   retry budget left) and tops them up to `INTEGRITY_BACKFILL_BATCH_SIZE`
   (default 2) with one page of rows that have no `sha256`, no `integrity`,
   no blob key and **no `integrity-backfill` job of any status**: assets
-  first, then versions, oldest first, rather than workspace by workspace as
-  the Negative consequences above put it; nothing depends on the order. The
+  first, then versions, oldest first; nothing depends on the order. The
   batch size bounds open jobs, not only new ones per tick, so a few
   multi-hour reads cannot pile up and take the extractor's `max_instances`
   from extraction. `INTEGRITY_BACKFILL_ENABLED=true` turns the step on, together with
@@ -733,8 +753,8 @@ usage accounting do not change, and nothing moves into the blob layer.
   stale rewrites (the extraction callback). `blob_key` stays NULL.
 - Missing objects: before starting a run the consumer `head`s the row's key,
   and a `failed` report is checked the same way. When the store answers "no
-  such object", the job is closed (`retryCount` past the budget, the key in
-  `error`) and a warning is logged; nothing is written to the row. Because the
+  such object", the job is closed (`retryCount` past the budget) and a warning with
+  the key is logged; nothing is written to the row. Because the
   row now has a job, it is never selected again. Any other read failure is
   transient and retried; when the retries run out the job is closed and the
   row stays as it was. `POST /api/v1/jobs/{id}/retry` re-runs either.
@@ -761,8 +781,8 @@ ledger has a confirmed one. Code: `cli/transfer.ts` (uploads), `cli/hash.ts`
   forever.
 - `partCount` is computed from the bytes the CLI sends, not from the raw size.
 - Error codes. The `Error` schema has an optional `code` (`ErrorCode` in the
-  OpenAPI document): `checksum_mismatch` (422), `upload_under_verification` and
-  `blob_unavailable` (409). One mapper (`core/asset/handler/errors.ts`) turns
+  OpenAPI document): `checksum_mismatch` (422), `upload_under_verification`,
+  `verification_stopped` and `blob_unavailable` (409). One mapper (`core/asset/handler/errors.ts`) turns
   the errors into status, message and code for all upload routes. The CLI
   branches on the code, never on the message.
 - What the CLI does with each 409:

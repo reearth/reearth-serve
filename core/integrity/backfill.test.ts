@@ -250,6 +250,7 @@ describe("applyBackfillResult", () => {
     const closed = await deps.jobs.find(job.id);
     expect(closed).toMatchObject({ status: "failed", retryCount: MAX_RETRIES + 1 });
     expect(closed?.error).toContain("missing");
+    expect(closed?.error).not.toContain("assets/");
     const row = await deps.metadata.find("a1");
     expect(row?.sha256).toBeUndefined();
     expect(row?.integrity).toBeUndefined();

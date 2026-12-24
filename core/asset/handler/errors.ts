@@ -1,5 +1,5 @@
 import type { ErrorCode } from "../../../shared/api";
-import { ChecksumMismatchError, UPLOAD_UNDER_VERIFICATION_MESSAGE, UploadUnderVerificationError } from "../integrity";
+import { ChecksumMismatchError, UPLOAD_UNDER_VERIFICATION_MESSAGE, UploadUnderVerificationError, VerificationStoppedError } from "../integrity";
 import { BLOB_UNAVAILABLE_MESSAGE, BlobUnavailableError } from "../../blob/usecase";
 
 export const CHECKSUM_MISMATCH_MESSAGE = "Declared SHA-256 does not match the uploaded bytes; nothing was stored";
@@ -21,6 +21,9 @@ export function uploadErrorResponse(
   }
   if (e instanceof UploadUnderVerificationError) {
     return { status: 409, body: { error: UPLOAD_UNDER_VERIFICATION_MESSAGE, code: "upload_under_verification" } };
+  }
+  if (e instanceof VerificationStoppedError) {
+    return { status: 409, body: { error: e.message, code: "verification_stopped" } };
   }
   if (e instanceof BlobUnavailableError) {
     return { status: 409, body: { error: BLOB_UNAVAILABLE_MESSAGE, code: "blob_unavailable" } };
@@ -48,7 +51,7 @@ if (import.meta.vitest) {
     const { errorCodeSchema } = await import("../../../shared/api");
     const codes = [
       new ChecksumMismatchError("a".repeat(64)), new UploadUnderVerificationError("a1"),
-      new BlobUnavailableError("k"),
+      new VerificationStoppedError("j1"), new BlobUnavailableError("k"),
     ].map((e) => uploadErrorResponse(e)!.body.code);
     for (const code of codes) expect(errorCodeSchema.options).toContain(code);
   });

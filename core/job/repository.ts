@@ -1,9 +1,11 @@
-import type { Job } from "./model";
+import type { Job, JobType } from "./model";
 import type { ListOptions, ListResult } from "../asset/repository";
 
 export interface JobStore {
   save(job: Job): Promise<void>;
   find(id: string): Promise<Job | null>;
+  /** The newest job of `type` for an asset. */
+  findForAsset(assetId: string, type: JobType): Promise<Job | null>;
   delete(id: string): Promise<void>;
   list(options: ListOptions): Promise<ListResult<Job>>;
   listRetriable?(stuckThresholdMs: number, maxRetries: number, limit?: number): Promise<Job[]>;

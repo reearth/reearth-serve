@@ -163,7 +163,7 @@ async function objectMissing(storage: FileStorage, key: string): Promise<boolean
 }
 
 async function closeMissing(deps: BackfillDeps, job: Job, key: string, now: number): Promise<void> {
-  await deps.jobs.save(closedAsFailed(job, `object ${key} is missing from the store; no hash recorded`, now));
+  await deps.jobs.save(closedAsFailed(job, "the stored object is missing; no hash recorded", now));
   console.warn(`integrity backfill: ${job.versionId ? `version ${job.versionId}` : `asset ${job.assetId}`} has no object at ${key}; left without a hash`);
 }
 

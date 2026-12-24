@@ -167,6 +167,12 @@ describe("new versions while the first upload is verified", () => {
     expect(t).toBe(120_000);
   });
 
+  test("does not wait for a verification that has stopped", async () => {
+    const requests = fakeServer(() => conflict("verification_stopped"));
+    await expect(uploadVersionDirect("http://srv", "a1", p(), 60_000, deps())).rejects.toMatchObject({ code: "verification_stopped" });
+    expect(requests).toHaveLength(1);
+  });
+
   test("a zero wait fails at once without polling", async () => {
     const requests = fakeServer(() => conflict("upload_under_verification"));
     await expect(uploadVersionDirect("http://srv", "a1", p(), 0, deps())).rejects.toThrow(/still being verified/);

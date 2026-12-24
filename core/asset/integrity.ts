@@ -60,6 +60,20 @@ export class UploadUnderVerificationError extends Error {
   }
 }
 
+/**
+ * The verification that `UploadUnderVerificationError` waits for has run out of
+ * retries. Waiting does not help: someone has to run its job again.
+ */
+export class VerificationStoppedError extends Error {
+  constructor(readonly jobId: string) {
+    super(
+      "The asset's first upload could not be verified against its declared SHA-256 after several attempts. " +
+      `Retry job ${jobId}, then upload the version once the asset's integrity is verified`,
+    );
+    this.name = "VerificationStoppedError";
+  }
+}
+
 export const UPLOAD_UNDER_VERIFICATION_MESSAGE =
   "The asset's first upload is still being verified against its declared SHA-256; upload the version once its integrity is verified";
 

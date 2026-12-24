@@ -111,7 +111,7 @@ func (v *IntegrityVerifier) Run(ctx context.Context) error {
 
 	if err != nil {
 		log.Printf("verify: read failed: %v", err)
-		if rerr := v.reportWithRetry(ctx, verifyPayload{Status: "failed", Error: "integrity verification read failed: " + err.Error()}); rerr != nil {
+		if rerr := v.reportWithRetry(ctx, verifyPayload{Status: "failed", Error: "integrity verification read failed: " + withoutKey(err.Error(), v.cfg.ObjectKey)}); rerr != nil {
 			log.Printf("warning: failed to report verification failure: %v", rerr)
 		}
 		return err
