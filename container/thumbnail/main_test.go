@@ -411,8 +411,12 @@ func TestGenerateDoesNotRetryAnUndecodableSource(t *testing.T) {
 	whole := gifImage(t, 200, 100)
 	for name, source := range map[string][]byte{"gif": whole[:12], "png": pngImage(t, 200, 100)[:40]} {
 		t.Run(name, func(t *testing.T) {
-			if status, answer, _ := post(t, newStore(t, source).signedRequest()); !refused(status, answer) {
+			status, answer, logged := post(t, newStore(t, source).signedRequest())
+			if !refused(status, answer) {
 				t.Errorf("answer %d %.200s, want a refusal", status, answer)
+			}
+			if strings.Contains(answer+logged, "goroutine") {
+				t.Errorf("a stack trace in the answer or the log: %.300s", answer+logged)
 			}
 		})
 	}

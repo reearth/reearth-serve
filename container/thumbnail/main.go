@@ -128,13 +128,15 @@ func handleGenerate(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	if err != nil {
-		log.Printf("generate failed for asset=%s version=%s: %v", req.AssetID, req.VersionID, err)
+		// govips appends a stack trace after the first line.
+		reason, _, _ := strings.Cut(err.Error(), "\n")
+		log.Printf("generate failed for asset=%s version=%s: %s", req.AssetID, req.VersionID, reason)
 		var permanent permanentError
 		if errors.As(err, &permanent) {
-			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "permanent": true, "error": err.Error()})
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "permanent": true, "error": reason})
 			return
 		}
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": reason})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sizes": sizes})
