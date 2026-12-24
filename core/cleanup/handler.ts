@@ -23,7 +23,7 @@ export async function handleScheduled(deps: Deps): Promise<void> {
   // the retrigger path below).
   const budget = new SubrequestBudget(deps.limits.subrequestBudget);
 
-  const result = await cleanupExpiredAssets(metadata, storage, jobs, {
+  const result = await cleanupExpiredAssets(metadata, storage, jobs, deps, {
     maxAssets: 100,
     versions,
     budget,

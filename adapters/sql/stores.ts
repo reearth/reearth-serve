@@ -749,12 +749,22 @@ export const USAGE_INCREMENT_SQL =
          VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT(scope) DO UPDATE SET
            total_size = total_size + ?2,
-           asset_count = asset_count + 1,
+           asset_count = asset_count + ?3,
            updated_at = ?4`;
 
-export function usageIncrementArgs(scope: string, sizeBytes: number, now = Date.now()): SqlValue[] {
-  return [scope, sizeBytes, 1, now];
+export function usageIncrementArgs(scope: string, sizeBytes: number, assetCount: number, now = Date.now()): SqlValue[] {
+  return [scope, sizeBytes, assetCount, now];
 }
+
+// Runs before the asset's version and asset rows are deleted: it reads their
+// sizes, and the EXISTS guard skips it once the asset is gone.
+export const USAGE_DECREMENT_FOR_ASSET_SQL =
+  `UPDATE storage_usage
+     SET total_size = MAX(0, total_size - ?2
+           - (SELECT COALESCE(SUM(size), 0) FROM asset_versions WHERE asset_id = ?3)),
+         asset_count = MAX(0, asset_count - 1),
+         updated_at = ?4
+     WHERE scope = ?1 AND EXISTS (SELECT 1 FROM assets WHERE id = ?3)`;
 
 export class SqlStorageUsageStore implements StorageUsageStore {
   constructor(private db: SqlClient) {}
@@ -765,18 +775,18 @@ export class SqlStorageUsageStore implements StorageUsageStore {
     return rowToModel<StorageUsage>(row);
   }
 
-  async increment(scope: string, sizeBytes: number): Promise<void> {
-    await this.db.execute(USAGE_INCREMENT_SQL, usageIncrementArgs(scope, sizeBytes));
+  async increment(scope: string, sizeBytes: number, assetCount: number): Promise<void> {
+    await this.db.execute(USAGE_INCREMENT_SQL, usageIncrementArgs(scope, sizeBytes, assetCount));
   }
 
-  async decrement(scope: string, sizeBytes: number): Promise<void> {
+  async decrement(scope: string, sizeBytes: number, assetCount: number): Promise<void> {
     await this.db.execute(
       `UPDATE storage_usage
          SET total_size = MAX(0, total_size - ?2),
-             asset_count = MAX(0, asset_count - 1),
-             updated_at = ?3
+             asset_count = MAX(0, asset_count - ?3),
+             updated_at = ?4
          WHERE scope = ?1`,
-      [scope, sizeBytes, Date.now()],
+      [scope, sizeBytes, assetCount, Date.now()],
     );
   }
 
