@@ -291,7 +291,7 @@ describe("CLI", () => {
 
     test("a file that is not an image is refused with the server's reason", () => {
       const { asset } = JSON.parse(cli(`--json upload "${tmpFile}"`));
-      expect(() => cli(`file thumb ${asset.id} --regenerate`)).toThrow(/422.*JPEG, PNG, WebP/);
+      expect(() => cli(`file thumb ${asset.id} --regenerate`)).toThrow(/422.*text\/plain/);
     });
   });
 
