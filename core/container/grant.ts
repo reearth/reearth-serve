@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { bytesToBase64Url, decodeCanonicalBase64Url } from "../access/token";
 import { assetRoot, versionRoot } from "../asset/usecase/shared";
+import type { ArchiveExtractorParams, ThumbnailGeneratorParams } from "./port";
+
+/** Launchers stop an extraction after 24 hours. The hour on top covers a slow start and that check. */
+const EXTRACTION_SECONDS = 25 * 60 * 60;
+/** Longer than any time limit a launcher gives a thumbnail run. */
+export const THUMBNAIL_GRANT_SECONDS = 30 * 60;
 
 /** An ID becomes part of a key prefix and of a callback path, so it holds no separator. */
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
@@ -19,6 +25,16 @@ const runGrantSchema = z.discriminatedUnion("kind", [
 
 /** What one container run may do, and until when. */
 export type RunGrant = z.infer<typeof runGrantSchema>;
+
+export function extractionGrant(params: ArchiveExtractorParams, nowMs: number): RunGrant {
+  const { jobId, assetId, versionId, archiveKey } = params;
+  return { kind: "extract", jobId, assetId, versionId, sourceKey: archiveKey, expiresAt: Math.floor(nowMs / 1000) + EXTRACTION_SECONDS };
+}
+
+export function thumbnailGrant(params: ThumbnailGeneratorParams, nowMs: number): RunGrant {
+  const { assetId, versionId, sourceKey } = params;
+  return { kind: "thumbnail", assetId, versionId, sourceKey, expiresAt: Math.floor(nowMs / 1000) + THUMBNAIL_GRANT_SECONDS };
+}
 
 export type ObjectAction = "read" | "write" | "delete";
 
@@ -42,6 +58,12 @@ export function grantAllowsCallback(grant: RunGrant, method: string, path: strin
     (method === "POST" && path === `/api/internal/jobs/${grant.jobId}/status`) ||
     (method === "GET" && path === `/api/internal/assets/${grant.assetId}/exists`)
   );
+}
+
+/** Whether `token` is a grant, signed with `secret`, that covers this callback. */
+export async function isGrantedCallback(secret: string, token: string, method: string, path: string): Promise<boolean> {
+  const grant = await new RunGrantCodec(secret).verifyBearer(token, Date.now());
+  return grant !== null && grantAllowsCallback(grant, method, path);
 }
 
 export type S3KeyPair = { accessKeyId: string; secretAccessKey: string };

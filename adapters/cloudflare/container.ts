@@ -1,4 +1,5 @@
 import { Container } from "@cloudflare/containers";
+import { extractionGrant, RunGrantCodec } from "../../core/container/grant";
 import { archiveExtractorEnv, integrityVerifierEnv, objectStoreEnv, type ObjectStoreCredentials } from "./container-env";
 import type {
   ArchiveExtractorParams,
@@ -123,11 +124,14 @@ export class CloudflareContainerLauncher implements ContainerLauncher {
     const id = archiveExtractor.idFromName(params.jobId);
     const stub = archiveExtractor.get(id) as DurableObjectStub & ArchiveExtractorContainer;
 
+    // The container parses an untrusted archive, so it may report on this job
+    // only, and never sees the shared secret.
+    const grant = await new RunGrantCodec(internalApiSecret).bearer(extractionGrant(params, Date.now()));
     const envVars = {
       ...objectStoreEnv(objectStore),
       ...archiveExtractorEnv(params),
       WORKER_API_URL: this.config.baseUrl,
-      INTERNAL_API_SECRET: internalApiSecret,
+      INTERNAL_API_SECRET: grant,
     };
 
     // startExtraction catches container.start() failures internally (a thrown

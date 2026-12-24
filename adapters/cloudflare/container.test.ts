@@ -1,0 +1,29 @@
+import { expect, test, vi } from "vitest";
+import { RunGrantCodec } from "../../core/container/grant";
+import { CloudflareContainerLauncher } from "./container";
+
+// The real base class imports `cloudflare:workers`, which only exists inside workerd.
+vi.mock("@cloudflare/containers", () => ({ Container: class {} }));
+
+test("an extraction gets a grant for its own job instead of the shared secret", async () => {
+  const startExtraction = vi.fn(async (_env: Record<string, string>) => "started");
+  const namespace = { idFromName: (name: string) => name, get: () => ({ startExtraction }) };
+  const launcher = new CloudflareContainerLauncher({
+    archiveExtractor: namespace as unknown as DurableObjectNamespace,
+    thumbnailGenerator: null,
+    baseUrl: "https://serve.example.test",
+    objectStore: { endpoint: "https://store.example.test", accessKeyId: "key", secretAccessKey: "secret", bucket: "bucket" },
+    internalApiSecret: "shared-secret",
+  });
+  const archiveKey = "assets/a1/v/v1/data.zip";
+  await launcher.launchArchiveExtractor({ jobId: "j1", assetId: "a1", versionId: "v1", archiveKey, archiveFilename: "data.zip", archiveFormat: "zip" });
+
+  const [env] = startExtraction.mock.calls[0];
+  expect(Object.values(env)).not.toContain("shared-secret");
+  const codec = new RunGrantCodec("shared-secret");
+  const day = 24 * 60 * 60 * 1000;
+  expect(await codec.verifyBearer(env.INTERNAL_API_SECRET, Date.now() + day)).toMatchObject({
+    kind: "extract", jobId: "j1", assetId: "a1", versionId: "v1", sourceKey: archiveKey,
+  });
+  expect(await codec.verifyBearer(env.INTERNAL_API_SECRET, Date.now() + 1.1 * day)).toBeNull();
+});
