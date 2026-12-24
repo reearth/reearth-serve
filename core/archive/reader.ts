@@ -108,7 +108,7 @@ export async function openArchive(deps: ArchiveDeps, source: ArchiveSource): Pro
   let builtThisRequest = false;
   const built = await deps.archives.load(cacheKey, () => {
     builtThisRequest = true;
-    return buildView(deps.storage, trusted, evict);
+    return buildView(deps.archives.storage ?? deps.storage, trusted, evict);
   });
   if (!built.ok) return built;
   const archive: ArchiveObject = { storage: deps.storage, key: source.key, dataEnd: built.view.dataEnd, etag: built.view.etag };
