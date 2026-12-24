@@ -4,6 +4,7 @@ import { writeZip, type SyntheticEntry } from "../../../adapters/memory/zip";
 import type { FileStorage } from "../repository";
 import type { AtomicWrites, MetadataStore, PresignedUrlGenerator, UploadSessionStore } from "../repository";
 import { createArchiveCache, openArchive, toArchivePath } from "../../archive";
+import type { BlobRefStore } from "../../blob/repository";
 import { archiveSource, assetLayouts } from "../layout";
 import type { AssetMetadata } from "../model";
 import { completeUploadSession } from "./complete-upload-session";
@@ -11,6 +12,8 @@ import { containerIndexKey, finaliseArchive } from "./finalise-archive";
 import { uploadAsset } from "./upload";
 import { uploadVersion } from "./upload-version";
 
+const notApplied = { applied: async () => false };
+const unusedLedger = {} as BlobRefStore;
 const text = (s: string) => new TextEncoder().encode(s);
 const ROOT = "assets/a1";
 const FILENAME = "site.zip";
@@ -141,7 +144,7 @@ describe("upload paths", { timeout: 60_000 }, () => {
     const rows: unknown[] = [];
     const writes: AtomicWrites = { ...failingWrites, createAsset: async (i) => { rows.push(i.asset); return { generation: null }; } };
     const { body, size } = zipBody();
-    const result = await uploadAsset(writes, storage, { name: FILENAME, type: "application/zip", body, size }, 60, "https://x", { access: "unset" });
+    const result = await uploadAsset(writes, storage, { name: FILENAME, type: "application/zip", body, size }, 60, "https://x", { access: "unset", written: notApplied });
     expect(rows).toHaveLength(1);
     expect(result.asset.container).toMatchObject({ index: containerIndexKey(`assets/${result.asset.id}`) });
   });
@@ -149,7 +152,7 @@ describe("upload paths", { timeout: 60_000 }, () => {
   test("a failed asset row write deletes the original and the index", async () => {
     const storage = new MemoryFileStorage();
     const { body, size } = zipBody();
-    await expect(uploadAsset(failingWrites, storage, { name: FILENAME, type: "application/zip", body, size }, 60, "https://x", { access: "unset" })).rejects.toThrow("D1 down");
+    await expect(uploadAsset(failingWrites, storage, { name: FILENAME, type: "application/zip", body, size }, 60, "https://x", { access: "unset", written: notApplied })).rejects.toThrow("D1 down");
     expect((await storage.list("assets/")).keys).toEqual([]);
   });
 
@@ -169,12 +172,12 @@ describe("upload paths", { timeout: 60_000 }, () => {
     let saved: { id: string; container?: unknown } | undefined;
     const writes: AtomicWrites = { ...failingWrites, createVersion: async (i) => { saved = i.version; return { ...i.version, generation: null }; } };
     const first = zipBody();
-    await uploadVersion(metadata, writes, storage, "a1", { name: FILENAME, type: "application/zip", ...first }, "https://x");
+    await uploadVersion(metadata, writes, storage, "a1", { name: FILENAME, type: "application/zip", ...first }, "https://x", { written: notApplied });
     expect(saved?.container).toMatchObject({ index: containerIndexKey(`assets/a1/v/${saved!.id}`) });
 
     const empty = new MemoryFileStorage();
     const second = zipBody();
-    await expect(uploadVersion(metadata, failingWrites, empty, "a1", { name: FILENAME, type: "application/zip", ...second }, "https://x")).rejects.toThrow("D1 down");
+    await expect(uploadVersion(metadata, failingWrites, empty, "a1", { name: FILENAME, type: "application/zip", ...second }, "https://x", { written: notApplied })).rejects.toThrow("D1 down");
     expect((await empty.list("assets/")).keys).toEqual([]);
   });
 });
@@ -192,7 +195,7 @@ describe("presigned multipart completion", { timeout: 60_000 }, () => {
     const rows: AssetMetadata[] = [];
     const writes = { createAsset: async (i: { asset: AssetMetadata }) => { rows.push(i.asset); return { generation: null }; } } as unknown as AtomicWrites;
 
-    const result = await completeUploadSession(sessions, writes, metadata, storage, presigned, "mp1", 60, "https://x", [{ partNumber: 1, etag: "e" }]);
+    const result = await completeUploadSession(sessions, writes, metadata, storage, presigned, "mp1", 60, "https://x", [{ partNumber: 1, etag: "e" }], { blobRefs: unusedLedger });
     expect(result?.asset.container).toMatchObject({ index: containerIndexKey("assets/mp1") });
     expect(rows[0].container).toEqual(result?.asset.container);
   });
@@ -206,7 +209,7 @@ describe("presigned multipart completion", { timeout: 60_000 }, () => {
     const metadata = { find: async () => null } as unknown as MetadataStore;
     let attempts = 0;
     const writes = { createAsset: async () => { if (++attempts === 1) throw new Error("D1 down"); return { generation: null }; } } as unknown as AtomicWrites;
-    const complete = () => completeUploadSession(sessions, writes, metadata, storage, null, "mp2", 60, "https://x");
+    const complete = () => completeUploadSession(sessions, writes, metadata, storage, null, "mp2", 60, "https://x", undefined, { blobRefs: unusedLedger });
 
     await expect(complete()).rejects.toThrow("D1 down");
     const kept = await objectBytes(storage, containerIndexKey("assets/mp2"));
@@ -224,7 +227,7 @@ describe("readers fall back to the central directory", { timeout: 60_000 }, () =
     const rows: AssetMetadata[] = [];
     const writes = { createAsset: async (i: { asset: AssetMetadata }) => { rows.push(i.asset); return { generation: null }; } } as unknown as AtomicWrites;
     const bytes = writeZip(manyEntries());
-    await uploadAsset(writes, storage, { name: FILENAME, type: "application/zip", body: new Blob([bytes as BlobPart]).stream(), size: bytes.byteLength }, 60, "https://x", { access: "unset" });
+    await uploadAsset(writes, storage, { name: FILENAME, type: "application/zip", body: new Blob([bytes as BlobPart]).stream(), size: bytes.byteLength }, 60, "https://x", { access: "unset", written: notApplied });
     return { storage, asset: rows[0] };
   }
 

@@ -102,8 +102,8 @@ export async function sharingFailure(refs: BlobRefStore, key: string, error: unk
 }
 
 /**
- * Clean up after a direct upload whose row write failed, and return the error
- * to throw. The write may have been applied all the same (a lost response), or
+ * Clean up after a direct upload whose store or row write failed, and return the
+ * error to throw. The write may have been applied all the same (a lost response), or
  * may still be on its way, so nothing is deleted here: the keys are given up
  * in the ledger, which refuses while the row exists and stops it from
  * appearing afterwards, and the sweep deletes them. `derived` are other

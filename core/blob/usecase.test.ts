@@ -10,6 +10,7 @@ import { SqlProjectStore } from "../../adapters/sql/stores";
 import type { SqlClient } from "../sql/port";
 import { SubrequestBudget } from "../cleanup/usecase";
 import type { AssetMetadata } from "../asset/model";
+import { storeDirectUpload } from "./direct-upload";
 import { BLOB_GRACE_MS, newBlobRef, type BlobRefKey } from "./model";
 import {
   abandonUpload, blobScopeFor, BlobUnavailableError, ORPHAN_CURSOR_KEY, ORPHAN_PAGE_SIZE, placeDirectUpload,
@@ -173,6 +174,23 @@ describe("sweepBlobs: grace period", () => {
     expect(await exists(ref.key)).toBe(true);
   });
 
+  test("a blob whose last reference went, and which an upload in flight takes up after the sweep listed it, keeps its object", async () => {
+    const ref = await store("a1", sha(9));
+    const original = await placeDirectUpload({ refs, scope: "w1" }, sha(9), classicKey("a2"), NOW);
+    expect(original).toMatchObject({ kind: "shared", ref });
+    await remove("a1");
+    const list = refs.listSweepable.bind(refs);
+    vi.spyOn(refs, "listSweepable").mockImplementationOnce(async (...args) => {
+      const due = await list(...args);
+      expect(due).toContain(ref.key);
+      await writes.createAsset({ asset: assetWith("a2", ref.key), original });
+      return due;
+    });
+    expect((await sweep(Date.now() + 2 * BLOB_GRACE_MS)).swept).not.toContain(ref.key);
+    expect(await exists(ref.key)).toBe(true);
+    expect(await refs.find(ref.key)).toMatchObject({ state: "ready", refCount: 1 });
+  });
+
   test("a classic object retired by adoption is deleted after the grace period; the blob stays", async () => {
     const blob = await store("a1", sha(14));
     await putObject("assets/a2/f");
@@ -251,6 +269,21 @@ describe("deletes that arrive late (ADR-017 §5)", () => {
       expect(await exists(key)).toBe(false);
       expect(await refs.find(key)).toBeNull();
     }
+  });
+
+  test("a put that reports an error once its reservation was swept, and lands later, is swept too", async () => {
+    const put = storage.put.bind(storage);
+    vi.spyOn(storage, "put").mockImplementationOnce(async () => {
+      expect((await sweep(NOW + 2 * BLOB_GRACE_MS)).swept).toEqual(["assets/a1/f"]);
+      throw new Error("no answer");
+    });
+    await expect(storeDirectUpload(storage, { refs, scope: null }, {
+      body: new Blob(["x"]).stream(), size: 1, contentType: "t",
+    }, classicKey("a1"), NOW)).rejects.toThrow("no answer");
+    await put("assets/a1/f", new Blob(["x"]).stream(), "t", 1);
+
+    await sweep(Date.now() + 2 * BLOB_GRACE_MS);
+    expect(await exists("assets/a1/f")).toBe(false);
   });
 });
 

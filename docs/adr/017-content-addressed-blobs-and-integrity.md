@@ -310,7 +310,8 @@ otherwise have the sweep delete an object in use.
   can no longer be written. If the ledger cannot be reached either, the
   reservation simply stays and is swept. A key given up while a sweep is
   deleting its object goes back to `retired`, since the late write may have
-  landed after that delete.
+  landed after that delete. A failed store write is treated in the same way:
+  the object may land after its reservation was swept.
 - **A session whose hash turns out wrong** is given up in the same way, and
   the sweep deletes the object. A multipart upload is not finished once its
   session has expired, because its reservation may be gone.
@@ -623,8 +624,10 @@ accounting do not change.
   one page of 200 keys of `blobs/`. The listing cursor lives in the `cache`
   KeyValue; losing it restarts the listing.
 - Uploads through the compatible APIs (ADR-019) write classic keys under their
-  own generation hold and take no part in the ledger. They remove their bytes
-  themselves when the row write fails.
+  own generation hold and take no part in the ledger. When the row write
+  fails they look the row up, remove their bytes if it is not there, and keep
+  them if the lookup fails. Every upload names its check, the ledger or such a
+  lookup (`RowCheck`, `core/asset/usecase/shared.ts`); there is no default.
 - Usage (ADR-004) moves per asset and version row by the row's size, whether or
   not the bytes are shared.
 
@@ -830,6 +833,10 @@ ledger has a confirmed one. Code: `cli/transfer.ts` (uploads), `cli/hash.ts`
   by reading the row back whether to keep its bytes. A write that arrives after
   that check leaves a row without bytes, and a failed delete there leaves bytes
   without a row. Reserving those keys in the ledger too would close both.
+- An upload that takes more than a day between reserving its key and storing its
+  bytes may find the reservation swept. It then gives the key up, which records
+  it again. If that write fails too, an object at a classic key stays without a
+  record.
 - A store that applies a write more than a day after it reported an error can
   leave an object at a classic key with no record of it. Under `blobs/` the
   listing finds such an object; under `assets/` nothing does.
