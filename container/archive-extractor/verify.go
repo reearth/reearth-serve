@@ -40,10 +40,10 @@ type VerifyConfig struct {
 	InternalAPISecret string
 }
 
-func loadVerifyConfig(env getenv) (VerifyConfig, objectStoreConfig, []string, error) {
-	objectStore, deprecations, err := loadObjectStoreConfig(env, true)
+func loadVerifyConfig(env getenv) (VerifyConfig, objectStoreConfig, error) {
+	objectStore, err := loadObjectStoreConfig(env, true)
 	if err != nil {
-		return VerifyConfig{}, objectStoreConfig{}, nil, err
+		return VerifyConfig{}, objectStoreConfig{}, err
 	}
 	cfg := VerifyConfig{
 		JobID:             env("JOB_ID"),
@@ -57,10 +57,10 @@ func loadVerifyConfig(env getenv) (VerifyConfig, objectStoreConfig, []string, er
 		{"OBJECT_KEY", cfg.ObjectKey},
 	} {
 		if kv.val == "" {
-			return VerifyConfig{}, objectStoreConfig{}, nil, fmt.Errorf("required environment variable %s is not set", kv.name)
+			return VerifyConfig{}, objectStoreConfig{}, fmt.Errorf("required environment variable %s is not set", kv.name)
 		}
 	}
-	return cfg, objectStore, deprecations, nil
+	return cfg, objectStore, nil
 }
 
 // IntegrityVerifier hashes one stored object and reports the result.

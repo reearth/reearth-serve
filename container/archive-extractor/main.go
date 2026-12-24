@@ -73,10 +73,6 @@ func main() {
 		}
 	}
 
-	if msg := deprecationMessage(cfg.Deprecations); msg != "" {
-		log.Print(msg)
-	}
-
 	log.Printf("config: endpoint=%s bucket=%s region=%s pathStyle=%t jobId=%s assetId=%s versionId=%s archiveKey=%s format=%s workerAPI=%s accessKeyId=%s...",
 		cfg.ObjectStore.Endpoint, cfg.ObjectStore.Bucket, cfg.ObjectStore.Region, cfg.ObjectStore.PathStyle,
 		extraction.jobID(), cfg.AssetID, cfg.VersionID, cfg.ArchiveKey, cfg.ArchiveFormat, cfg.WorkerAPIURL,
@@ -105,12 +101,9 @@ func main() {
 // runVerify is the MODE=verify entry point: hash one object and report it
 // (ADR-017 §2). See verify.go.
 func runVerify(ctx context.Context) {
-	cfg, objectStore, deprecations, err := loadVerifyConfig(os.Getenv)
+	cfg, objectStore, err := loadVerifyConfig(os.Getenv)
 	if err != nil {
 		log.Fatalf("configuration error: %v", err)
-	}
-	if msg := deprecationMessage(deprecations); msg != "" {
-		log.Print(msg)
 	}
 	r2, err := NewR2Client(ctx, R2Config(objectStore))
 	if err != nil {
@@ -125,10 +118,6 @@ func runVerify(ctx context.Context) {
 type envConfig struct {
 	// Object store connection
 	ObjectStore objectStoreConfig
-
-	// Deprecated environment variable names that supplied the object store
-	// configuration, if any.
-	Deprecations []string
 
 	// Extraction parameters
 	JobID           string
@@ -155,14 +144,13 @@ func loadConfigFromEnv() (*envConfig, error) {
 // loadConfig builds the configuration from env, which tests substitute.
 // R2 is path-style, so path style defaults to true here.
 func loadConfig(env getenv) (*envConfig, error) {
-	objectStore, deprecations, err := loadObjectStoreConfig(env, true)
+	objectStore, err := loadObjectStoreConfig(env, true)
 	if err != nil {
 		return nil, err
 	}
 
 	cfg := &envConfig{
 		ObjectStore:       objectStore,
-		Deprecations:      deprecations,
 		JobID:             env("JOB_ID"),
 		AssetID:           env("ASSET_ID"),
 		VersionID:         env("VERSION_ID"),

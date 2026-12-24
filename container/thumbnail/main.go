@@ -173,14 +173,11 @@ func thumbKey(assetID, versionID, sizeName string) string {
 }
 
 func newS3Client(ctx context.Context) (*s3.Client, string, error) {
-	store, deprecated, err := objectstore.Load(os.Getenv, func(endpoint string) bool {
+	store, err := objectstore.Load(os.Getenv, func(endpoint string) bool {
 		return strings.Contains(endpoint, "r2.cloudflarestorage.com")
 	})
 	if err != nil {
 		return nil, "", fmt.Errorf("object store not configured: %w", err)
-	}
-	if msg := objectstore.DeprecationMessage(deprecated); msg != "" {
-		log.Print(msg)
 	}
 
 	cfg, err := config.LoadDefaultConfig(ctx,
