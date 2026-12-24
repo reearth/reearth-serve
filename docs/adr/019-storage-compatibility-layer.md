@@ -173,6 +173,11 @@ that key against the application. Such an entry is left out, and so is every
 entry of an archive named only by its extension (`.zip`), which has no folder
 of its own.
 
+One key beside the archive stays in reach: its own name without the
+extension. `report.pdf.zip` with the single file `report.pdf` unpacks to
+`report.pdf` at the source, and is served so here. A write to that key is
+refused while the archive has the entry. An object written there first wins.
+
 Shift-JIS is decoded as `golang.org/x/text` does, which differs from the
 platform's decoder on control bytes, user-defined characters and unmapped
 pairs. The table also leaves out an entry whose name is no use as a key:
