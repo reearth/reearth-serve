@@ -1,3 +1,4 @@
+import { TookTooLong } from "../../../adapters/container/launcher";
 import { legacyThumbKey, versionThumbKey } from "../../../core/asset/usecase/shared";
 import { retryDelaySeconds } from "../../../core/extraction/backoff";
 import type { QueueMessage } from "../../../core/queue/port";
@@ -10,6 +11,9 @@ import type { ThumbnailThread } from "./generator";
 
 /** The encoded image is held in memory, next to its pixels. */
 const MAX_SOURCE_BYTES = 64 * 1024 * 1024;
+
+/** An image that takes this long twice is slow by itself, and others wait for it. */
+const MAX_SLOW_ATTEMPTS = 2;
 
 export type ThumbnailWork = {
   deps: Pick<Deps, "storage" | "containers">;
@@ -36,6 +40,7 @@ export async function handleThumbnail(message: QueueMessage<ThumbnailMessage>, w
     message.ack();
   } catch (e) {
     console.error(`Failed to generate thumbnails for asset ${assetId} (attempt ${message.attempts}):`, e);
+    if (e instanceof TookTooLong && message.attempts >= MAX_SLOW_ATTEMPTS) return message.ack();
     message.retry({ delaySeconds: retryDelaySeconds(message.attempts) });
   }
 }
@@ -58,7 +63,7 @@ async function generateHere(message: ThumbnailMessage, { deps, thread, maxPixels
   if (!size) return "its dimensions cannot be read";
   if (size.width * size.height > maxPixels) return `${size.width} x ${size.height} is more than ${maxPixels} pixels`;
 
-  const result = await thread.generate({ source, contentType: message.contentType });
+  const result = await thread.generate({ source, contentType: message.contentType, maxPixels });
   if ("failure" in result) return `the image cannot be decoded: ${result.failure}`;
   await Promise.all(result.thumbnails.map((thumbnail) => store(message, thumbnail, deps)));
   return null;

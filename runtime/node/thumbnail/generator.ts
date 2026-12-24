@@ -1,7 +1,8 @@
 import { Worker } from "node:worker_threads";
+import { TookTooLong } from "../../../adapters/container/launcher";
 import type { GeneratedThumbnail } from "../../../core/thumbnail/generator";
 
-export type ImageTask = { source: ArrayBuffer; contentType: string };
+export type ImageTask = { source: ArrayBuffer; contentType: string; maxPixels: number };
 /** `failure` is about the image, so another attempt would end the same way. */
 export type TaskResult = { thumbnails: GeneratedThumbnail[] } | { failure: string };
 
@@ -50,7 +51,7 @@ export class ThumbnailThread {
     let timer: NodeJS.Timeout | undefined;
     try {
       return await new Promise<TaskResult>((resolve, reject) => {
-        timer = setTimeout(() => reject(new Error(`no thumbnails after ${this.#timeoutMs / 1000} seconds`)), this.#timeoutMs);
+        timer = setTimeout(() => reject(new TookTooLong(`no thumbnails after ${this.#timeoutMs / 1000} seconds`)), this.#timeoutMs);
         worker.once("message", resolve);
         worker.once("error", (e: Error & { code?: string }) => {
           if (e.code === "ERR_WORKER_OUT_OF_MEMORY") resolve({ failure: "out of memory" });

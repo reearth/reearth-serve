@@ -1,8 +1,12 @@
 import { beforeEach, expect, test, vi } from "vitest";
 import type { ThumbnailGeneratorParams } from "../../core/container/port";
+import type { QueueMessage } from "../../core/queue/port";
+import type { ThumbnailMessage } from "../../core/thumbnail/queue";
 import { runCron } from "./cron";
 import { buildNodeRuntime, type NodeRuntime } from "./deps";
 import { createNodeHandler } from "./index";
+import { handleThumbnail } from "./thumbnail/consumer";
+import { ThumbnailThread } from "./thumbnail/generator";
 import { png } from "./thumbnail/test-images";
 
 let errors: string[];
@@ -59,6 +63,27 @@ test("a container gets only what this process does not take", async () => {
   expect(asked.map((params) => params.assetId)).toEqual(["large"]);
   expect(await runtime.thumbnailQueue.depth()).toBe(0);
 }, 60_000);
+
+test("an image that runs out of time is tried once more, then given up", async () => {
+  const { deps } = buildNodeRuntime({});
+  const sourceKey = "assets/slow/photo.png";
+  const image = png(300, 200);
+  await deps.storage.put(sourceKey, new Blob([image]).stream(), "image/png", image.byteLength);
+  const thread = new ThumbnailThread({ timeoutMs: 1 });
+
+  const outcomeOf = async (attempts: number): Promise<string[]> => {
+    const outcome: string[] = [];
+    const message: QueueMessage<ThumbnailMessage> = {
+      attempts, body: { assetId: "slow", sourceKey, contentType: "image/png", size: image.byteLength },
+      ack: () => void outcome.push("ack"),
+      retry: () => void outcome.push("retry"),
+    };
+    await handleThumbnail(message, { deps, thread, maxPixels: 1_000_000 });
+    return outcome;
+  };
+  expect(await outcomeOf(1)).toEqual(["retry"]);
+  expect(await outcomeOf(2)).toEqual(["ack"]);
+});
 
 test.each(["-1", "31", "2.5", "many"])("THUMBNAIL_MAX_MEGAPIXELS=%s is refused", (value) => {
   expect(() => buildNodeRuntime({ THUMBNAIL_MAX_MEGAPIXELS: value })).toThrow(/THUMBNAIL_MAX_MEGAPIXELS/);
