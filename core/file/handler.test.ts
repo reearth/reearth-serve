@@ -365,7 +365,7 @@ describe("X-Content-SHA256 (ADR-017 §2)", () => {
       const f = await upload({});
       const get = f.storage.get.bind(f.storage);
       vi.spyOn(f.storage, "get").mockImplementation(async (key, range) => {
-        if (range) await f.replace();
+        if (range?.length === 2) await f.replace();
         return get(key, range);
       });
       const res = await f.app.request(`/files/${ID}/site.zip`, { headers: { Range: "bytes=0-1" } });
