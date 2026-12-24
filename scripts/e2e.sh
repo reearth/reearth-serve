@@ -85,6 +85,7 @@ fi
   echo "INTERNAL_API_SECRET = \"${INTERNAL_API_SECRET}\""
   echo 'SIGNING_SECRET = "e2e-signing-secret"'
   echo 'DELIVERY_TOKEN_KEYS = '"'"'{"active":"e2e","keys":{"e2e":"ZTJlLWRlbGl2ZXJ5LXRva2VuLWtleS0zMi1ieXRlcyE="}}'"'"''
+  echo 'WEBHOOK_SECRET_KEYS = '"'"'{"active":"e2e","keys":{"e2e":"ZTJlLXdlYmhvb2stc2VjcmV0LWtleS0zMi1ieXRlcyE="}}'"'"''
   echo "SITE_HOST_SUFFIX = \".localhost:${PORT}\""
   echo 'SITE_REGISTRABLE_DOMAIN = "localhost"'
   echo 'SITE_DOMAIN_IS_PUBLIC_SUFFIX = "true"'

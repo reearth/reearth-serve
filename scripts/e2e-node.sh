@@ -22,6 +22,9 @@ SIGNING_SECRET="${SIGNING_SECRET:-e2e-signing-secret}"
 # runtime parses one and still serves.
 E2E_DELIVERY_TOKEN_KEYS='{"active":"e2e","keys":{"e2e":"ZTJlLWRlbGl2ZXJ5LXRva2VuLWtleS0zMi1ieXRlcyE="}}'
 DELIVERY_TOKEN_KEYS="${DELIVERY_TOKEN_KEYS:-$E2E_DELIVERY_TOKEN_KEYS}"
+# Turns webhooks on (ADR-007). No test registers a URL that would be looked up.
+E2E_WEBHOOK_SECRET_KEYS='{"active":"e2e","keys":{"e2e":"ZTJlLXdlYmhvb2stc2VjcmV0LWtleS0zMi1ieXRlcyE="}}'
+WEBHOOK_SECRET_KEYS="${WEBHOOK_SECRET_KEYS:-$E2E_WEBHOOK_SECRET_KEYS}"
 # Site hosts (ADR-013 B1). The suffix carries the port because it is compared
 # against the Host header verbatim; the apex ("localhost:PORT") does not end
 # with it, so every other test is unaffected. Browsers treat an unlisted TLD
@@ -94,6 +97,7 @@ SQLITE_PATH=":memory:" \
 INTERNAL_API_SECRET="${INTERNAL_API_SECRET}" \
 SIGNING_SECRET="${SIGNING_SECRET}" \
 DELIVERY_TOKEN_KEYS="${DELIVERY_TOKEN_KEYS}" \
+WEBHOOK_SECRET_KEYS="${WEBHOOK_SECRET_KEYS}" \
 ANONYMOUS_UPLOAD_ENABLED="true" \
 BLOB_STORAGE_ENABLED="${BLOB_STORAGE_ENABLED:-true}" \
 OIDC_ISSUER_URL="${OIDC_ISSUER}" \
