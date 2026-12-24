@@ -115,7 +115,7 @@ export const uploadEncodingSchema = enumComponent("UploadEncoding", z.enum(["gzi
  *   declared first upload is still `integrity: pending`. Retry once the
  *   asset's `integrity` is `verified`; if the asset is gone, the first upload
  *   was rejected.
- * - `verification_stopped` (409) — the same, but the verification has run out
+ * - `verification_stopped` (409): the same, but the verification has run out
  *   of retries. Retry the job that `error` names; waiting does not help.
  * - `blob_unavailable` (409) — a direct upload could not be stored because of
  *   a concurrent change on the server; nothing was stored. Retry at once.
