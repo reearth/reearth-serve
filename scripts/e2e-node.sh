@@ -3,7 +3,8 @@
 # credentials and no wrangler: SQLite in memory, in-process file storage, the
 # SQL-backed kv/queue tables. See scripts/e2e.sh for the Cloudflare variant.
 # To keep files in an S3-compatible store instead, export OBJECT_STORE_* for an
-# existing bucket and E2E_PRESIGNED=true.
+# existing bucket and E2E_PRESIGNED=true. To use a remote database, export
+# DATABASE_*, or run it through scripts/test-libsql.sh.
 set -euo pipefail
 
 PORT="${E2E_PORT:-8788}"
@@ -90,7 +91,7 @@ DOH_URL="http://localhost:${MOCK_DOH_PORT}/dns-query"
 echo "Starting Node runtime on port ${PORT}..."
 PORT="${PORT}" \
 BASE_URL="${ENDPOINT}" \
-SQLITE_PATH=":memory:" \
+SQLITE_PATH="" \
 INTERNAL_API_SECRET="${INTERNAL_API_SECRET}" \
 SIGNING_SECRET="${SIGNING_SECRET}" \
 DELIVERY_TOKEN_KEYS="${DELIVERY_TOKEN_KEYS}" \

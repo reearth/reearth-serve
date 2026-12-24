@@ -150,7 +150,17 @@ describe("the startup line about files", () => {
     expect(describeFileStorage(loadConfig(env))).toContain(advice);
   });
 
-  test("with both set, names the bucket and gives no warning", () => {
-    expect(describeFileStorage(loadConfig({ ...bucket, ...sqlite }))).toBe("bucket files at https://s3.test");
+  const remote = { DATABASE_URL: "http://localhost:8080" };
+
+  test.each([sqlite, remote])("with a bucket and %o, names the bucket and gives no warning", (database) => {
+    expect(describeFileStorage(loadConfig({ ...bucket, ...database }))).toBe("bucket files at https://s3.test");
   });
+
+  test("with only a remote database, does not advise SQLITE_PATH, which it excludes", () => {
+    expect(describeFileStorage(loadConfig(remote))).toContain("set OBJECT_STORE_* to keep them");
+  });
+});
+
+test("DATABASE_URL never falls back to a local database", () => {
+  expect(() => buildNodeRuntime({ DATABASE_URL: "http://localhost:8080" })).toThrow(/openNodeRuntime/);
 });

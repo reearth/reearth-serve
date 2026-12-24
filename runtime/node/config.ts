@@ -4,6 +4,7 @@ import { parseDeliveryTokenKeys, type DeliveryKeyRing } from "../../core/access/
  * Environment parsing for the Node runtime, kept separate from the wiring so
  * it can be unit-tested without opening a database or a socket.
  */
+import { parseLibsqlConfig, type LibsqlConfig } from "../../adapters/libsql/config";
 import { parseS3Config, type S3Config } from "../../adapters/s3/config";
 import { parseTenancyConfig, type TenancyConfig } from "../../adapters/tenancy";
 
@@ -19,7 +20,10 @@ export type ContainerLauncherKind = "none";
 export type NodeConfig = {
   port: number;
   baseUrl: string;
+  /** Unused when `remoteDatabase` is set. */
   sqlitePath: string;
+  /** Parsed `DATABASE_*`. Null keeps the database in `sqlitePath`. */
+  remoteDatabase: LibsqlConfig | null;
   internalApiSecret: string | undefined;
   /**
    * `SIGNING_SECRET` — HMAC key for the viewer-authentication cookie of
@@ -103,6 +107,7 @@ export function loadConfig(env: Env): NodeConfig {
     // run, and a stray SQLite file in the working directory is worse than
     // losing state on restart.
     sqlitePath: env.SQLITE_PATH || ":memory:",
+    remoteDatabase: parseLibsqlConfig(env),
     internalApiSecret: env.INTERNAL_API_SECRET || undefined,
     signingSecret: env.SIGNING_SECRET || undefined,
     credentialedOrigins: parseCredentialedOrigins(env.CREDENTIALED_ORIGINS),
