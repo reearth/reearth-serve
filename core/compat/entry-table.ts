@@ -1,7 +1,8 @@
 import type { FileStorage } from "../asset/repository";
-import { CONTAINER_LIMITS, type OpenRefusal } from "../archive";
-import { holdDirectory, MEMORY_TABLE_LIMIT } from "../archive/reader";
-import { crc32, locateDirectory, readRecords, type CdRecord } from "../archive/zip/directory";
+import {
+  CONTAINER_LIMITS, crc32, holdDirectory, locateDirectory, MEMORY_TABLE_LIMIT, readRecords,
+  type CdRecord, type OpenRefusal,
+} from "../archive";
 import { isMeta, mountedName, splitObjectName, stripsTop, underTop, zipEntryName } from "./entry-names";
 import { createTableWriter, RECORD_BYTES, type TableIdentity } from "./entry-table-format";
 import { parseObjectKey, type FolderKey, type StripRule } from "./model";

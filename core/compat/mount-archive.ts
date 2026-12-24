@@ -1,6 +1,4 @@
-import { openArchive, type ArchiveCache, type ArchiveSource, type OpenResult } from "../archive";
-import type { Built } from "../archive/cache";
-import { readAll } from "../archive/zip/directory";
+import { openArchive, readAll, type ArchiveCache, type ArchiveSource, type Built, type OpenResult } from "../archive";
 import { assetLayouts, mainKey } from "../asset/layout";
 import type { AssetMetadata, AssetVersion } from "../asset/model";
 import type { Deps } from "../types";

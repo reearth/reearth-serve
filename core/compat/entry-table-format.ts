@@ -1,7 +1,5 @@
 import type { FolderKey, StripRule } from "./model";
-import { compare, type TableEntry } from "../archive/table";
-import type { ListQuery, ListResult, TableView } from "../archive/views";
-import { crc32 } from "../archive/zip/directory";
+import { compare, crc32, type ListQuery, type ListResult, type TableEntry, type TableView } from "../archive";
 
 /**
  * Entry table v1 (`SRVMNTE1`), one immutable object beside the version:
