@@ -52,6 +52,10 @@ func main() {
 	})
 	defer vips.Shutdown()
 
+	if raw := os.Getenv("THUMBNAIL_REQUEST"); raw != "" {
+		os.Exit(runOnce(raw))
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
