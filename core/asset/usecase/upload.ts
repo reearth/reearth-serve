@@ -25,9 +25,10 @@ export async function uploadAsset(
   },
   ttlSeconds: number,
   baseUrl: string,
-  options?: { sessionId?: string | null; projectId?: string | null; extractionQueue?: JobQueue<ExtractionMessage> | null; thumbnailQueue?: JobQueue<ThumbnailMessage> | null; skipExtraction?: boolean; usageScopes?: string[]; siteHostSuffix?: string; id?: string; userMeta?: Record<string, unknown>; publish?: Publishing<AssetMetadata>; written?: Written; archives?: ArchiveCache },
+  options: { sessionId?: string | null; projectId?: string | null; extractionQueue?: JobQueue<ExtractionMessage> | null; thumbnailQueue?: JobQueue<ThumbnailMessage> | null; skipExtraction?: boolean; usageScopes?: string[]; siteHostSuffix?: string; id?: string; userMeta?: Record<string, unknown>; publish?: Publishing<AssetMetadata>; written?: Written; archives?: ArchiveCache;
+    access: "public" | "restricted" | "unset" },
 ): Promise<AssetUploadResult & { generation?: number }> {
-  const id = options?.id ?? generateId();
+  const id = options.id ?? generateId();
   const now = Date.now();
   const contentType = storedMediaType(file.type);
   const key = storageKey(id, file.name);
@@ -38,7 +39,7 @@ export async function uploadAsset(
 
   const archiveFormat = detectArchiveFormat(file.name);
   const finalised = await finaliseArchive(
-    { storage, archives: options?.archives },
+    { storage, archives: options.archives },
     { root: assetRoot(id), filename: file.name, size: file.size, archiveFormat },
   );
 
@@ -48,23 +49,24 @@ export async function uploadAsset(
     contentType,
     size: file.size,
     createdAt: now,
-    expiresAt: options?.projectId ? 0 : now + ttlSeconds * 1000,
+    expiresAt: options.projectId ? 0 : now + ttlSeconds * 1000,
     ...(file.contentEncoding && { contentEncoding: file.contentEncoding }),
     ...(file.contentEncoding && file.originalSize && { originalSize: file.originalSize }),
     ...(archiveFormat && {
       type: "archive" as const,
-      ...(!options?.skipExtraction && { status: "pending" as const }),
+      ...(!options.skipExtraction && { status: "pending" as const }),
       archiveFormat,
     }),
-    ...(options?.sessionId && { sessionId: options.sessionId }),
-    ...(options?.projectId && { projectId: options.projectId }),
-    ...(options?.userMeta && { userMeta: options.userMeta }),
+    ...(options.sessionId && { sessionId: options.sessionId }),
+    ...(options.projectId && { projectId: options.projectId }),
+    ...(options.userMeta && { userMeta: options.userMeta }),
+    ...(options.access !== "unset" && { access: options.access }),
     ...finalised,
   };
 
   // Create extraction job for archives (unless skipped)
   let job: Job | undefined;
-  if (archiveFormat && !options?.skipExtraction) {
+  if (archiveFormat && !options.skipExtraction) {
     job = {
       id,
       assetId: id,
@@ -72,8 +74,8 @@ export async function uploadAsset(
       status: "pending",
       createdAt: now,
       updatedAt: now,
-      ...(options?.sessionId && { sessionId: options.sessionId }),
-      ...(options?.projectId && { projectId: options.projectId }),
+      ...(options.sessionId && { sessionId: options.sessionId }),
+      ...(options.projectId && { projectId: options.projectId }),
     };
     asset.jobId = id;
   }
@@ -83,10 +85,10 @@ export async function uploadAsset(
     // Job row, asset row and storage-usage counters in one atomic write, so a
     // failure never leaves an asset without its job or the counters short
     // (ADR-012 §3).
-    ({ generation } = await writes.createAsset({ asset, job, usageScopes: options?.usageScopes, publish: options?.publish?.of(asset) }));
+    ({ generation } = await writes.createAsset({ asset, job, usageScopes: options.usageScopes, publish: options.publish?.of(asset) }));
 
     // Enqueue only after the rows are committed: the consumer reads them.
-    if (job && options?.extractionQueue) {
+    if (job && options.extractionQueue) {
       try {
         await options.extractionQueue.send({
           jobId: id,
@@ -101,21 +103,21 @@ export async function uploadAsset(
     }
 
     // Best-effort thumbnail enqueue. Skipped for non-image content types.
-    await enqueueThumbnail(options?.thumbnailQueue ?? null, {
+    await enqueueThumbnail(options.thumbnailQueue ?? null, {
       assetId: id,
       sourceKey: key,
       contentType,
       size: file.size,
     });
   } catch (e) {
-    await dropUnwrittenBytes(storage, [key, ...writtenKeys(finalised)], e, options?.publish ?? options?.written);
+    await dropUnwrittenBytes(storage, [key, ...writtenKeys(finalised)], e, options.publish ?? options.written);
     throw e;
   }
 
   const siteUrl = siteUrlFor({
     assetId: id,
     baseUrl,
-    siteHostSuffix: options?.siteHostSuffix,
+    siteHostSuffix: options.siteHostSuffix,
     archive: Boolean(archiveFormat),
   });
 
@@ -168,6 +170,7 @@ if (import.meta.vitest) {
       writes, st,
       { name: "test.txt", type: "text/plain", body: toStream(new TextEncoder().encode("hello")), size: 5 },
       3600, "https://example.com",
+      { access: "unset" },
     );
 
     expect(result.asset.filename).toBe("test.txt");
@@ -187,6 +190,7 @@ if (import.meta.vitest) {
       writes, mockStorage(),
       { name: "data.zip", type: "application/zip", body: toStream(new Uint8Array(10)), size: 10 },
       3600, "https://example.com",
+      { access: "unset" },
     );
 
     expect(result.asset.type).toBe("archive");
@@ -203,7 +207,7 @@ if (import.meta.vitest) {
       writes, mockStorage(),
       { name: "site.zip", type: "application/zip", body: toStream(new Uint8Array(10)), size: 10 },
       3600, "https://example.com",
-      { siteHostSuffix: ".serve.example.com" },
+      { access: "unset", siteHostSuffix: ".serve.example.com" },
     );
     expect(archive.siteUrl).toBe(`https://${archive.asset.id}.serve.example.com/`);
 
@@ -212,7 +216,7 @@ if (import.meta.vitest) {
       writes, mockStorage(),
       { name: "a.txt", type: "text/plain", body: toStream(new Uint8Array(3)), size: 3 },
       3600, "https://example.com",
-      { siteHostSuffix: ".serve.example.com" },
+      { access: "unset", siteHostSuffix: ".serve.example.com" },
     );
     expect(plain.siteUrl).toBeUndefined();
 
@@ -220,6 +224,7 @@ if (import.meta.vitest) {
       writes, mockStorage(),
       { name: "site.zip", type: "application/zip", body: toStream(new Uint8Array(10)), size: 10 },
       3600, "https://example.com",
+      { access: "unset" },
     );
     expect(unconfigured.siteUrl).toBeUndefined();
   });
@@ -231,6 +236,7 @@ if (import.meta.vitest) {
       writes, mockStorage(),
       { name: "data.tar.gz", type: "application/gzip", body: toStream(new Uint8Array(10)), size: 10 },
       3600, "https://example.com",
+      { access: "unset" },
     );
 
     expect(result.asset.archiveFormat).toBe("tar.gz");
@@ -244,7 +250,7 @@ if (import.meta.vitest) {
       writes, mockStorage(),
       { name: "a.txt", type: "text/plain", body: toStream(new Uint8Array(3)), size: 3 },
       3600, "https://example.com",
-      { projectId: "p1", usageScopes: ["project:p1", "workspace:ws1"] },
+      { access: "unset", projectId: "p1", usageScopes: ["project:p1", "workspace:ws1"] },
     );
 
     expect(calls[0].usageScopes).toEqual(["project:p1", "workspace:ws1"]);
@@ -260,7 +266,7 @@ if (import.meta.vitest) {
       writes, mockStorage(),
       { name: "data.zip", type: "application/zip", body: toStream(new Uint8Array(10)), size: 10 },
       3600, "https://example.com",
-      { extractionQueue },
+      { access: "unset", extractionQueue },
     );
 
     expect(order).toEqual(["write", "enqueue"]);
@@ -274,6 +280,7 @@ if (import.meta.vitest) {
       writes, mockStorage(),
       { name: "data.json", type: "application/json", body: toStream(data), size: data.byteLength },
       3600, "https://example.com",
+      { access: "unset" },
     );
 
     expect(result.asset.contentEncoding).toBeUndefined();
@@ -292,6 +299,7 @@ if (import.meta.vitest) {
         contentEncoding: "gzip", originalSize: 200,
       },
       3600, "https://example.com",
+      { access: "unset" },
     );
 
     expect(result.asset.contentEncoding).toBe("gzip");
@@ -306,7 +314,7 @@ if (import.meta.vitest) {
       writes, mockStorage(),
       { name: "data.zip", type: "application/zip", body: toStream(new Uint8Array(10)), size: 10 },
       3600, "https://example.com",
-      { skipExtraction: true },
+      { access: "unset", skipExtraction: true },
     );
 
     expect(result.asset.type).toBe("archive");

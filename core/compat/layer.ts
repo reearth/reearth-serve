@@ -10,6 +10,9 @@ import { uploadVersion, type UploadVersionResult } from "../asset/usecase/upload
 import { deleteAsset } from "../asset/usecase/delete";
 import { resolveAssetVersion, type ResolvedAsset } from "../asset/usecase/resolve-version";
 import { updateAsset } from "../asset/usecase/update-asset";
+import { setAssetAccess } from "../asset/usecase/set-access";
+import { accessModeOf } from "../access/resolve";
+import { decideGrant, type GrantRequest } from "./acl";
 import { siteHostDepsFrom } from "../site/handler";
 import { hashingStream, type HashingStream } from "./hash";
 import { listPage, type ListQuery } from "./list";
@@ -18,7 +21,7 @@ import { storedMediaType } from "../file/media-type";
 import { newLeaseToken, type ClaimToken, type CompatPublish, type LeaseToken, type RecordRef, type VersionRecord } from "./repository";
 import {
   parseBucketName,
-  type Binding, type CommitIds, type CompatBucket, type CompatError, type ExactHashes, type ObjectInfo, type ObjectKey,
+  type Binding, type BucketName, type CommitIds, type CompatBucket, type CompatError, type ExactHashes, type ObjectInfo, type ObjectKey,
   type PutMeta, type Result, type SizedBody,
 } from "./model";
 
@@ -43,6 +46,8 @@ export type UploadCommit = CommitIds & {
 
 declare const openedByTheLayer: unique symbol;
 
+export type ObjectGrant = { info: ObjectInfo; public: boolean };
+
 export type OpenObject = { readonly resolved: ResolvedAsset; readonly info: ObjectInfo; readonly [openedByTheLayer]: true };
 
 export interface ObjectLayer {
@@ -50,7 +55,10 @@ export interface ObjectLayer {
   open(bucket: string, key: ObjectKey): Promise<Result<OpenObject>>;
   list(bucket: string, query: ListQuery): Promise<Result<ListPage>>;
   put(bucket: string, key: ObjectKey, meta: PutMeta, body: SizedBody, commit?: UploadCommit): Promise<Result<ObjectInfo>>;
+  admitsOverwrite(bucket: string, key: ObjectKey, meta: PutMeta): Promise<Result<void>>;
   delete(bucket: string, key: ObjectKey): Promise<Result<void>>;
+  grant(bucket: string, key: ObjectKey): Promise<Result<ObjectGrant>>;
+  changeGrant(bucket: string, key: ObjectKey, authorizedRequest: () => Promise<Result<GrantRequest>>): Promise<Result<ObjectGrant>>;
 }
 
 export const HOLD_STALE_MS = 10 * 60 * 1000;
@@ -70,6 +78,10 @@ const fail = (error: CompatError): { ok: false; error: CompatError } => ({ ok: f
 
 const LENGTH_MISMATCH: CompatError = { code: "invalid", message: "The request body does not match its Content-Length." };
 
+const ACCESS_CONTRADICTED: CompatError = {
+  code: "invalid", message: "The ACL differs from the object's current access; a new version keeps the object's access.",
+};
+
 export async function authorizeBucket(
   deps: Pick<ObjectLayerDeps, "compat" | "serviceAuthorizer" | "projects">, service: ServicePrincipal, raw: string, action: ProjectAction,
 ): Promise<Result<{ bucket: CompatBucket; project: Project }>> {
@@ -86,20 +98,48 @@ export async function authorizeBucket(
   return { ok: true, value: { bucket, project: decision.value } };
 }
 
+type BindingDeps = Pick<ObjectLayerDeps, "compat" | "metadata" | "versions">;
+
+async function loadBound(deps: BindingDeps, bucket: CompatBucket, binding: Extract<Binding, { kind: "object" }>): Promise<Resolved | null> {
+  const found = await resolveAssetVersion(deps.metadata, deps.versions, binding.assetId);
+  if (!found || found.asset.id !== binding.assetId || found.asset.projectId !== bucket.projectId) return null;
+  return { binding, ...found };
+}
+
+async function resolveBound(deps: BindingDeps, bucket: CompatBucket, key: ObjectKey): Promise<Resolved | null> {
+  const binding = await deps.compat.findBinding(bucket.name, key);
+  return binding?.kind === "object" ? loadBound(deps, bucket, binding) : null;
+}
+
+declare const locatedWithoutAuthorization: unique symbol;
+
+export type UnauthorizedLookup = { readonly assetId: string; readonly [locatedWithoutAuthorization]: true };
+
+const NO_ASSET_ID = "no-such-asset";
+
+export interface ObjectReader {
+  /** A key that names no object locates an asset ID that does not exist, so a miss does a refusal's reads. */
+  locate(bucket: BucketName, key: ObjectKey): Promise<UnauthorizedLookup>;
+}
+
+export function objectReader(deps: BindingDeps): ObjectReader {
+  return {
+    async locate(name, key) {
+      const bucket = await deps.compat.findBucket(name);
+      const binding = await deps.compat.findBinding(name, key);
+      const assetId = bucket && binding?.kind === "object" ? binding.assetId : NO_ASSET_ID;
+      const found = await resolveAssetVersion(deps.metadata, deps.versions, assetId);
+      const bound = found?.asset.id === assetId && found.asset.projectId === bucket?.projectId;
+      return { assetId: bound ? assetId : NO_ASSET_ID } as UnauthorizedLookup;
+    },
+  };
+}
+
 export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, now: () => number = Date.now): ObjectLayer {
   const { compat } = deps;
   const authorized = (raw: string, action: ProjectAction) => authorizeBucket(deps, service, raw, action);
-
-  async function resolve(bucket: CompatBucket, key: ObjectKey): Promise<Resolved | null> {
-    const binding = await compat.findBinding(bucket.name, key);
-    return binding?.kind === "object" ? load(bucket, binding) : null;
-  }
-
-  async function load(bucket: CompatBucket, binding: Extract<Binding, { kind: "object" }>): Promise<Resolved | null> {
-    const found = await resolveAssetVersion(deps.metadata, deps.versions, binding.assetId);
-    if (!found || found.asset.id !== binding.assetId || found.asset.projectId !== bucket.projectId) return null;
-    return { binding, ...found };
-  }
+  const resolve = (bucket: CompatBucket, key: ObjectKey) => resolveBound(deps, bucket, key);
+  const load = (bucket: CompatBucket, binding: Extract<Binding, { kind: "object" }>) => loadBound(deps, bucket, binding);
 
   async function describeAll(bucket: CompatBucket, objects: Resolved[]): Promise<ObjectInfo[]> {
     const records = await compat.records(bucket.name, objects.map((r) => ({ objectRef: refOf(r), assetId: r.asset.id })));
@@ -175,6 +215,7 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
         usageScopes: scopes,
         siteHostSuffix: deps.siteHostSuffix,
         userMeta: meta.userMeta,
+        access: meta.access ?? bucket.defaultObjectAccess,
         id,
         ...(commit
           ? {
@@ -219,13 +260,18 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
     });
   }
 
+  async function refusal(bucket: CompatBucket, meta: PutMeta, live: Resolved): Promise<CompatError | null> {
+    if (meta.ifGenerationMatch !== null && meta.ifGenerationMatch !== (await describe(bucket, live))?.generation) {
+      return { code: "precondition_failed" };
+    }
+    return meta.access !== null && meta.access !== accessModeOf(live.asset) ? ACCESS_CONTRADICTED : null;
+  }
+
   async function preconditioned(
     bucket: CompatBucket, meta: PutMeta, live: Resolved, write: () => Promise<Result<ObjectInfo>>,
   ): Promise<Result<ObjectInfo>> {
-    if (meta.ifGenerationMatch !== null && meta.ifGenerationMatch !== (await describe(bucket, live))?.generation) {
-      return fail({ code: "precondition_failed" });
-    }
-    return write();
+    const refused = await refusal(bucket, meta, live);
+    return refused ? fail(refused) : write();
   }
 
   async function commitVersion(
@@ -309,12 +355,19 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
     });
   }
 
-  async function open(raw: string, key: ObjectKey): Promise<Result<OpenObject>> {
-    const auth = await authorized(raw, "read_asset");
+  async function described(raw: string, key: ObjectKey, action: ProjectAction): Promise<Result<{ r: Resolved; info: ObjectInfo }>> {
+    const auth = await authorized(raw, action);
     if (!auth.ok) return auth;
     const r = await resolve(auth.value.bucket, key);
     const info = r && await describe(auth.value.bucket, r);
     if (!r || !info) return fail({ code: "no_such_key" });
+    return { ok: true, value: { r, info } };
+  }
+
+  async function open(raw: string, key: ObjectKey): Promise<Result<OpenObject>> {
+    const found = await described(raw, key, "read_asset");
+    if (!found.ok) return found;
+    const { r, info } = found.value;
     return { ok: true, value: { resolved: { asset: r.asset, version: r.version }, info } as OpenObject };
   }
 
@@ -361,6 +414,14 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
       return fail({ code: "busy" });
     },
 
+    async admitsOverwrite(raw, key, meta) {
+      const auth = await authorized(raw, "create_asset");
+      if (!auth.ok) return auth;
+      const live = await resolve(auth.value.bucket, key);
+      const refused = live && await refusal(auth.value.bucket, meta, live);
+      return refused ? fail(refused) : { ok: true, value: undefined };
+    },
+
     async delete(raw, key) {
       const auth = await authorized(raw, "delete_asset");
       if (!auth.ok) return auth;
@@ -377,6 +438,27 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
         await removeAsset(asset, scopesOf(project));
         return { ok: true, value: undefined };
       });
+    },
+
+    async grant(raw, key) {
+      const found = await described(raw, key, "read_asset");
+      if (!found.ok) return found;
+      return { ok: true, value: { info: found.value.info, public: accessModeOf(found.value.r.asset) === "public" } };
+    },
+
+    async changeGrant(raw, key, authorizedRequest) {
+      const found = await described(raw, key, "update_asset");
+      if (!found.ok) return found;
+      const asked = await authorizedRequest();
+      if (!asked.ok) return asked;
+      const { r, info } = found.value;
+      const decision = decideGrant(accessModeOf(r.asset), asked.value);
+      if (decision.kind === "refuse") return fail({ code: decision.error });
+      if (decision.kind === "unchanged") return { ok: true, value: { info, public: decision.public } };
+      const set = await setAssetAccess(deps.metadata, r.asset, { access: decision.access }, { signingSecret: undefined, from: decision.from });
+      if (!set.ok && set.status === 409) return fail({ code: "busy" });
+      if (!set.ok) throw new Error(`setting ${r.asset.id} ${decision.access}: ${set.error}`);
+      return { ok: true, value: { info, public: decision.access === "public" } };
     },
   };
 }

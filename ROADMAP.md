@@ -8,7 +8,7 @@
 
 ## Target Users
 
-Based on the [product proposal](./PLAN.md), Re:Earth Serve targets two distinct user groups with tailored interfaces:
+Re:Earth Serve targets two distinct user groups with tailored interfaces:
 
 ### Primary Segments
 
@@ -38,19 +38,19 @@ Re:Earth's spatial data delivery is split into two independent systems with a cl
 
 ### Re:Earth Serve — Asset Lifecycle & Delivery
 
-Serve is the **storage, versioning, and delivery** layer. It manages assets, their versions, dependency graphs, access control, webhooks, and event logging. It serves files directly to end users.
+Serve is the **storage, versioning, and delivery** layer. It manages assets, their versions and access control, and serves files directly to end users. Webhooks and an event log are planned (Phase 5).
 
 **Serve owns:**
 - Asset CRUD, versioning, and file storage (R2)
-- Dependency graph (Asset Edges) and dirty propagation
-- Status state machine (dirty → pending → ready/failed)
 - Access control (authentication, authorization, project/workspace scoping)
-- Webhook subscriptions, event log, and event delivery
+- Webhook subscriptions, event log, and event delivery (planned, Phase 5)
 - Archive extraction (zip/tar → files within the same asset version)
 - Storage usage tracking
 - File serving (`/files/:id/:filename`) with version resolution
 
-**Serve also runs a small built-in derivation set** at upload time — archive extraction, image thumbnails, and candidates such as header metadata extraction, GeoTIFF → COG and GeoJSON → FGB. A derivation is admitted only if its output is determined by the input format alone, is deterministic and bounded, is one generation deep, and is structural rather than interpretive. See [ADR-015](./docs/adr/015-engine-boundary-and-built-in-derivations.md).
+Whether Serve also owns a dependency graph between assets is undecided: [ADR-006](./docs/adr/006-derived-asset-and-asset-edge.md) proposes one and [ADR-015](./docs/adr/015-engine-boundary-and-built-in-derivations.md) proposes leaving it to applications. Neither is built.
+
+**Serve also runs a small built-in derivation set at upload time**: archive extraction and image thumbnails. Header metadata extraction, GeoTIFF → COG and GeoJSON → FGB are candidates and are not built. A derivation is admitted only if its output is determined by the input format alone, is deterministic and bounded, is one generation deep, and is structural rather than interpretive. See [ADR-015](./docs/adr/015-engine-boundary-and-built-in-derivations.md).
 
 **Serve does NOT do:**
 - Interpretive transformation (anything with a model, a style, a colour map, or a parameter the user would choose)
@@ -61,7 +61,7 @@ Serve is the **storage, versioning, and delivery** layer. It manages assets, the
 
 ### Re:Earth Untiled — Tile Processing & Rendering
 
-untiled is the **transformation and tile serving** engine. It subscribes to serve's webhook events, performs format conversions and tile generation, uploads results back to serve, and serves tile requests with its own caching layer.
+untiled is the **transformation and tile serving** engine. It is meant to subscribe to serve's webhook events, perform format conversions and tile generation, upload results back to serve, and serve tile requests with its own caching layer.
 
 **untiled owns:**
 - On-demand tile rendering (COG, pre-tiled sources, terrain, compositing)
@@ -73,7 +73,7 @@ untiled is the **transformation and tile serving** engine. It subscribes to serv
 - External tile service proxy & cache
 - Terrain tile composition (geoid–ellipsoid height)
 
-**Integration pattern:**
+**Integration pattern (planned, as ADR-006 and ADR-007 describe it; nothing in Serve emits events or accepts a status change yet, and ADR-015 would replace steps 2 to 6 with a slot registration and change the event in step 8):**
 1. User uploads source data to serve → serve emits `asset.version.created` webhook
 2. untiled receives webhook → picks up transformation job via serve's status API
 3. untiled transitions status: `dirty → pending` (optimistic lock)
@@ -89,9 +89,9 @@ untiled is the **transformation and tile serving** engine. It subscribes to serv
 │                                                  │
 │  Assets ─→ Versions ─→ Files (R2)               │
 │    │                                             │
-│    ├── Asset Edges (DAG)                         │
-│    ├── Status State Machine                      │
-│    ├── Webhooks & Event Log                      │
+│    ├── Asset Edges (DAG)          (undecided)    │
+│    ├── Status State Machine       (undecided)    │
+│    ├── Webhooks & Event Log       (planned)      │
 │    ├── Access Control                            │
 │    └── File Serving (/files/:id/:filename)       │
 │                                                  │
@@ -126,9 +126,10 @@ untiled is the **transformation and tile serving** engine. It subscribes to serv
 - **Object Storage**: Cloudflare R2 (egress-free)
 - **Metadata Store**: Cloudflare D1 (SQLite)
 - **Session/Cache Store**: Cloudflare KV
-- **Queues**: Cloudflare Queues (webhook delivery, archive extraction)
-- **Containers**: Cloudflare Containers (archive extraction via Go)
+- **Queues**: Cloudflare Queues (archive extraction, thumbnails; webhook delivery is planned)
+- **Containers**: Cloudflare Containers (archive extraction in Go, thumbnails of larger images with libvips)
 - **Framework**: Hono (lightweight HTTP framework for Workers)
+- **Other platforms**: the same core also runs on Node.js with SQLite, for local use and self-hosting trials. S3 storage and a container launcher are still missing there ([ADR-012](./docs/adr/012-multi-cloud-portability.md))
 
 ### Why Cloudflare?
 
@@ -146,6 +147,8 @@ untiled is the **transformation and tile serving** engine. It subscribes to serv
 ### Phase 0 — MVP: Ephemeral Asset Hosting (API + CLI) ✅
 
 Minimal viable file delivery service. No UI, no auth, no tile processing.
+
+This section records what Phase 0 shipped. Later phases replaced two parts of it: metadata moved from KV to D1 ([ADR-003](./docs/adr/003-kv-to-d1-migration.md)), and Phase 3 added uploading a new version to an existing asset.
 
 #### Capabilities
 
@@ -196,24 +199,24 @@ Upload a `.zip` archive; the server extracts it and serves the contents as a dir
 
 Municipal and enterprise users increasingly generate frontend apps with AI but have no Netlify / Cloudflare Pages to put them on. Serve already extracts and serves archives; this phase closes the gap to "upload a zip, get a working site". Design: [ADR-013](./docs/adr/013-static-site-hosting.md) (Parts A–C implemented).
 
-**One caveat on the tick:** B7's `members` mode is still open, and deliberately so — it waits on the OIDC integration listed in Phase 2. Everything else in Parts A, B and C is built; B6's event-log entries wait on an event store (ADR-007), which no phase has yet.
+**One caveat on the tick:** member sign-in on a site host (B7) is still open. OIDC bearer tokens work on the API host, but a browser has no sign-in flow and no cookie for a site host yet (ADR-014, Follow-ups). Everything else in Parts A, B and C is built, except B6's event-log entries, which wait on the event store in Phase 5 (ADR-007).
 
 **Part A — delivery semantics** ✅
 
 - [x] Index resolution & directory redirects — `/files/:id/` serves `index.html`; `dir` → 301 `dir/`
 - [x] `HEAD` on file URLs
-- [x] Cache policy — `ETag` / `If-None-Match` → 304; HTML at asset-ID URLs revalidates every load, other files 1 h, version-ID URLs immutable; `Vary: Accept-Encoding`
+- [x] Cache policy — `ETag` / `If-None-Match` → 304; every file at an asset-ID URL revalidates on each use, version-ID URLs are immutable; `Vary: Accept-Encoding`
 - [x] Web content types — fonts, source maps, web manifests, media, plain text in the extractor's table, plus `/etc/mime.types` in the (now distroless, non-root) container image for the long tail
 
 **Part B — site hosts**
 
 - [x] B1 Per-asset origin — `https://<id>.sites.example.net/` so root-relative paths resolve and hosted pages are origin-isolated from the API and from each other; site hosts serve nothing but files. Enabled by `SITE_HOST_SUFFIX`; the zone-side wildcard DNS record, certificate and Worker route are an ops step, so the variable stays commented out in `wrangler.toml` until they exist
-- [x] B2 Named sites — `https://<name>.sites.example.net/` via a `site_hosts` table: DNS-label validation, no `--`, not ID-shaped, reserved list, editor-only, project assets only (archives only), per-project quota of 20. `custom` (B5) is rejected with 400 until that lands
+- [x] B2 Named sites — `https://<name>.sites.example.net/` via a `site_hosts` table: DNS-label validation, no `--`, not ID-shaped, reserved list, editor-only, project assets only (archives only), per-project quota of 20.
 - [x] B3 Publish state — enabled / disabled / released. Disable answers `503` with a "temporarily unavailable" page (`no-store`, `noindex`, `Retry-After: 3600`) and keeps the name held; release answers `410` for 30 days against takeover, is purged by the cleanup cron, and asset deletion releases rather than cascades. `PATCH …/hosts/:hostname` and `asset host disable|enable <id> <name>|--all`; a released name cannot be patched (409)
 - [x] B4 Preview hosts — `v<n>--<name>` (resolves to the version ID: pinned, immutable) and `latest--<name>` (newest version, but revalidating because the host moves), both `noindex`; per-name `previews` flag, **off by default**, toggled with `PATCH …/hosts/:hostname {previews}` / `asset host update <id> <name> --previews on|off`
 - [x] B5 Custom domains — the `custom` kind of `site_hosts`. Registration issues a token and returns the `TXT _reearth-serve-verify.<host>` record plus the CNAME target; the hostname answers `404` until `POST …/hosts/:hostname/verify` finds the record over DNS-over-HTTPS, which then starts certificate issuance and makes it resolve. No previews (`PATCH {previews: true}` is a `400`); authorization, quota, disable and the 30-day release cooldown are shared with B2–B3, and releasing a verified domain deprovisions its certificate. `asset host add --custom|verify|show`. **Ops:** Cloudflare for SaaS must be enabled on the zone and `CF_API_TOKEN` + `CF_ZONE_ID` set (both or neither) for certificates to be issued at all, with `SITE_FALLBACK_ORIGIN` set to the zone's fallback origin so customers CNAME somewhere stable; without them the no-op provisioner treats a verified hostname as live and the operator terminates TLS — which is what the Node runtime always does. Migration `0005_site_hosts_verification.sql` must be applied
-- [ ] B6 Hosts API and CLI — resolution order (ID → `--` → `site_hosts`, with a 60 s KV cache in front) ✅, `GET`/`POST /api/v1/assets/:id/hosts`, `DELETE …/hosts/:hostname`, `GET /api/v1/projects/:id/hosts` ✅, `asset host add|list|show|remove|verify|disable|enable|update` ✅, `PATCH …/hosts/:hostname` ✅, `GET`/`POST …/hosts/:hostname[/verify]` ✅, the `--` preview branch ✅. Pending: event-log entries (ADR-007 has no event store yet — the two emit points are marked in `core/site/usecase.ts`)
-- [ ] B7 Viewer authentication — `password` ✅, `members` pending. **Sites only:** `access: "password"` on the asset (the flat field ADR-014 §1 makes canonical), settable on *archive* assets in a project — demo assets are always public, and protecting a plain dataset is deferred to ADR-014. Enforced by `resolveAccess` in the file handler before any storage I/O, on every URL form at once (`/files/:id/…`, ID and named hosts, `v<n>--`/`latest--`, custom domains, thumbnails, `Range`, `HEAD`): branded password page + `HttpOnly` signed cookie for browsers, `Authorization: Basic` for tools, PBKDF2-SHA256 at 100k iterations (the workerd cap), 10 failures per IP per 15 minutes, `private` caching with `Vary: Cookie, Authorization`, credentialed CORS. `PATCH /api/v1/assets/:id {access, password}` and `asset protect <id> --password|--off`. **Ops:** migration `0006_asset_access.sql` must be applied and `SIGNING_SECRET` set — unset, protecting is refused and a protected asset answers `503`. `members` mode still waits on the OIDC integration in Phase 2
+- [ ] B6 Hosts API and CLI — resolution order (ID → `--` → `site_hosts`, with a 60 s KV cache in front) ✅, `GET`/`POST /api/v1/assets/:id/hosts`, `DELETE …/hosts/:hostname`, `GET /api/v1/projects/:id/hosts` ✅, `asset host add|list|show|remove|verify|disable|enable|update` ✅, `PATCH …/hosts/:hostname` ✅, `GET`/`POST …/hosts/:hostname[/verify]` ✅, the `--` preview branch ✅. Pending: event-log entries (ADR-007 has no event store yet — the five emit points are marked in `core/site/usecase.ts`)
+- [ ] B7 Viewer authentication — `password` ✅, `members` pending. **Sites only:** `access: "password"` on the asset (the flat field ADR-014 §1 makes canonical), settable on *archive* assets in a project — demo assets are always public, and a plain dataset uses `restricted` instead (Phase 1.6). Enforced by `resolveAccess` in the file handler before any storage I/O, on every URL form at once (`/files/:id/…`, ID and named hosts, `v<n>--`/`latest--`, custom domains, thumbnails, `Range`, `HEAD`): branded password page + `HttpOnly` signed cookie for browsers, `Authorization: Basic` for tools, PBKDF2-SHA256 at 100k iterations (the workerd cap), 10 failures per IP per 15 minutes, `private` caching with `Vary: Cookie, Authorization`, credentialed CORS. `PATCH /api/v1/assets/:id {access, password}` and `asset protect <id> --password|--off`. **Ops:** migration `0006_asset_access.sql` must be applied and `SIGNING_SECRET` set — unset, protecting is refused and a protected asset answers `503`. `members` mode waits on browser sign-in for site hosts
 
 **Part C — site behaviour & tooling**
 
@@ -227,11 +230,11 @@ Municipal and enterprise users increasingly generate frontend apps with AI but h
 
 Private datasets, password-protected sites (ADR-013 B7) and partner data marketplaces are one mechanism: an access mode on the asset, a proof on the request, a grant table in between. Serve enforces what was sold; the storefront, catalogue and payments stay with the partner. Design: [ADR-014](./docs/adr/014-asset-access-control.md).
 
-- [ ] `access` mode on project assets (`public` / `password` / `restricted`); `resolveAccess` in the file handler with zero cost for public assets. `public` ✅, `password` ✅ (archives, ADR-013 B7), `restricted` ✅ for an OIDC bearer from a member with `read_asset` on the apex (`PATCH {access: "restricted"}`, `asset protect --restricted`, `file cp`/`file sync` send the login token), and for a delivery token on the apex and site hosts
+- [x] `access` mode on project assets (`public` / `password` / `restricted`); `resolveAccess` in the file handler with zero cost for public assets. `public` ✅, `password` ✅ (archives, ADR-013 B7), `restricted` ✅ for an OIDC bearer from a member with `read_asset` on the apex (`PATCH {access: "restricted"}`, `asset protect --restricted`, `file cp`/`file sync` send the login token), and for a delivery token on the apex and site hosts
 - [ ] Grants — `asset_grants` for `user` / `email` / `api_key` principals on an asset or a whole project, with expiry, revocation, `source`/`ref` for the partner's order, events and webhooks
-- [ ] Signed URLs: prefix-scoped HMAC delivery tokens (`?serve_token=` or `X-Serve-Token`) so a viewer loads a whole restricted tileset with one token and CORS stays `*`. Member tokens ✅: `POST /api/v1/assets/:id/signed-urls`, `asset sign`, two-key rotation. Pending: grant binding for revocation
+- [ ] Signed URLs: prefix-scoped HMAC delivery tokens (`?serve_token=` or `X-Serve-Token`) so a viewer loads a whole restricted tileset with one token and CORS stays `*`. Member tokens ✅: `POST /api/v1/assets/:id/signed-urls`, `asset sign`, two-key rotation. Pending: binding a token to a grant, so that revoking the grant revokes the token
 - [ ] API keys — workspace-scoped machine credentials (`rs_live_…`, hashed at rest) for pipelines, partner storefronts and the untiled service account
-- [ ] Grants/keys/signed-URL API and CLI (`asset protect --restricted`, `asset grant`, `asset sign`, `workspace api-key`); `file cp` / `file sync` with a key or login
+- [ ] Grants/keys/signed-URL API and CLI. `asset protect --restricted` ✅, `asset sign` ✅, `file cp` / `file sync` with a login ✅. Pending: `asset grant`, `workspace api-key`, and `file cp` / `file sync` with a key
 - [ ] Marketplace flow — batch grants, project-level grants, `email` principals matched on verified claims, per-principal transfer metering hook (Phase 6)
 
 ---
@@ -240,13 +243,13 @@ Private datasets, password-protected sites (ADR-013 B7) and partner data marketp
 
 Introduce user identity, project scoping, and persistent assets.
 
-- [x] **Auth**: API key or OAuth (Re:Earth Dashboard integration)
+- [x] **Auth**: OIDC bearer tokens from any provider set with `OIDC_ISSUER_URL`. API keys are Phase 1.6
 - [x] **Projects**: logical grouping of assets with per-project settings
 - [x] **Asset settings**: custom metadata, configurable TTL or permanent storage. Access modes on the asset are Phase 1.6
 - [x] **Access control**: file-layer access control (URL visibility), distinct from service-layer. `/files/` checks a request only when the asset's `access` mode asks for it (ADR-013 B7, Phase 1.6)
-- [ ] **OIDC server integration**: connection to external OIDC server for authentication (not yet implemented)
-- [ ] **Account server integration**: connection to Re:Earth account platform (not yet implemented)
-- [ ] **Cerbos integration**: `CerbosAuthorizer` adapter is implemented behind the `Authorizer` interface and enabled by setting `CERBOS_ENDPOINT` (falls back to in-process `SimpleAuthorizer`); deploying a Cerbos PDP and authoring the policy bundle are not yet done
+- [x] **OIDC server integration**: tokens are verified against the provider's published keys
+- [x] **User and workspace directory**: users, workspaces and members are kept in Serve's own database by default. An external directory is an optional adapter, behind the interface in `core/tenancy/port.ts`
+- [x] **Cerbos integration**: optional, enabled by setting `CERBOS_ENDPOINT`. Example policies are in [`docs/examples/cerbos/`](./docs/examples/cerbos/). Running the Cerbos server is up to the operator
 
 ---
 
@@ -254,7 +257,7 @@ Introduce user identity, project scoping, and persistent assets.
 
 Full version management — upload new content as a new Version, rollback to previous Versions, set an active version. File URLs remain stable across version updates.
 
-- [x] **Version entity**: files belong to Versions, not directly to Assets (ADR-005)
+- [x] **Version entity**: files belong to Versions, not directly to Assets (ADR-005), except the original upload (see below)
 - [x] **Overwrite upload**: `POST /api/v1/assets/:id` creates a new version under an existing asset
 - [x] **Active version**: per-asset configurable; defaults to latest
 - [x] **Version resolution**: `/files/:id/:filename` resolves asset ID → active/latest version → file
@@ -264,7 +267,7 @@ Full version management — upload new content as a new Version, rollback to pre
 - [x] **Version CRUD API**: list, get, update, delete versions; set active version
 - [x] **CLI version commands**: `asset upload`, `asset update`, `asset versions`, `asset version list/show/update/delete`, `asset set-version`
 - [ ] **Presigned upload for overwrite**: presigned sessions scoped to existing assets
-- [ ] **Migration**: existing assets migrated to version=1 in `asset_versions` table
+- [ ] **Version number of the original upload**: an asset that was never overwritten has no version row, so its first upload has no number. The proposed amendment in ADR-005 makes it version 0 and replaces the earlier plan to migrate it to version 1
 
 **ADR**: [005 — Asset Versioning](./docs/adr/005-asset-versioning.md)
 
@@ -274,7 +277,9 @@ Full version management — upload new content as a new Version, rollback to pre
 
 Introduce asset subtypes (uploaded, derived, composite, external) and a dependency DAG for tracking transformation lineage and cascading invalidation.
 
-> **Scope note ([ADR-015](./docs/adr/015-engine-boundary-and-built-in-derivations.md)):** the engine records lineage but never acts on it. A single-source result is registered as a **slot** on its source version (filled by the engine's built-in set or by an application such as untiled or Re:Earth Flow); a multi-source result is a new asset carrying a loose `derivedFrom` link. Edges, dirty propagation and the status state machine are application scope until a later ADR re-admits them; the internal write-back API stays, narrowed to slot registration and `derivedFrom`.
+> **Undecided.** Nothing in this phase is built, and the list below is ADR-006's design. ADR-015 (Proposed) would replace it, and ADR-006 has the comparison.
+>
+> **What ADR-015 proposes ([ADR-015](./docs/adr/015-engine-boundary-and-built-in-derivations.md)):** the engine records lineage but never acts on it. A single-source result is registered as a **slot** on its source version (filled by the engine's built-in set or by an application such as untiled or Re:Earth Flow); a multi-source result is a new asset carrying a loose `derivedFrom` link. Edges, dirty propagation and the status state machine are application scope until a later ADR re-admits them; the internal write-back API stays, narrowed to slot registration and `derivedFrom`.
 
 - [ ] **Asset subtypes**: `type` field distinguishes uploaded / derived / composite / external
 - [ ] **Asset Edges**: directed dependency graph (DAG) between assets
@@ -291,10 +296,10 @@ Introduce asset subtypes (uploaded, derived, composite, external) and a dependen
 
 ### Phase 5 — Webhooks & Event Log
 
-Webhook subscriptions per project, durable event log for auditability, and scalable delivery via Cloudflare Queues.
+Webhook subscriptions per project, durable event log for auditability, and scalable delivery via Cloudflare Queues. Nothing here is built. ADR-007 lists what to settle first, and its recommendations would change several items below (Standard Webhooks signatures, no fan-out queue).
 
-- [ ] **Event log**: all state changes persisted to D1 with actor attribution (30-day hot retention)
-- [ ] **Cold archival**: expired events archived to R2 as Parquet files (incremental, hourly cron)
+- [ ] **Event log**: all state changes persisted to D1 with actor attribution, kept there for 30 days
+- [ ] **Event warehouse**: events older than 30 days exported to Basin Catalog, kept for 5 years, then deleted. Without a warehouse they stay in the database for the whole period
 - [ ] **Webhook subscriptions**: per-project CRUD for HTTP endpoints with event type filters
 - [ ] **Signed delivery**: HMAC-SHA256 signatures on every webhook payload
 - [ ] **Scalable delivery**: two-queue architecture (fan-out + delivery) with auto-scaling consumers
@@ -315,7 +320,7 @@ Production hardening and monetization infrastructure.
 - [ ] **Usage metering**: storage size, transfer volume, request counts — for billing integration
 - [ ] **Data residency**: paid plan option to pin R2 storage to a specific country/region
 - [ ] **SLA tiers**: uptime guarantees for enterprise customers
-- [ ] **ISMAP consideration**: for Japanese government procurement, a non-Cloudflare deployment path may be required (Workers are not yet ISMAP-listed)
+- [ ] **ISMAP consideration**: for Japanese government procurement, a non-Cloudflare deployment path may be required (Workers are not yet ISMAP-listed). The Node.js runtime is the start of one; see [ADR-012](./docs/adr/012-multi-cloud-portability.md)
 
 ---
 
@@ -357,7 +362,7 @@ Terrain tile delivery with geoid–ellipsoid height composition:
 
 ### untiled Phase 3 — Format Conversion
 
-Automated format conversion triggered by serve's webhook events:
+Automated format conversion triggered by serve's webhook events. How results are stored and invalidated depends on the choice between ADR-006 and ADR-015; the last two items follow ADR-006:
 
 - GeoPackage / Shapefile → FlatGeobuf (FGB)
 - GeoJSON → FGB and GeoTIFF → COG are candidates for Serve's built-in set ([ADR-015](./docs/adr/015-engine-boundary-and-built-in-derivations.md)); they stay here until admitted
@@ -395,17 +400,16 @@ Upload 3D model and city model data; untiled converts them into streamable 3D Ti
 ## Design Principles
 
 1. **Two-layer security model**: file-layer (URL/storage permissions) and service-layer (token-based authorization) are architecturally separated — never conflated.
-2. **Cloudflare-native**: leverage R2, KV, D1, Queues, Workers, Containers, and Cron Triggers — no external infrastructure dependencies.
+2. **Cloudflare first, portable core**: the main deployment uses R2, KV, D1, Queues, Workers, Containers and Cron Triggers. The core reaches each of them through a port, so another platform can supply its own (ADR-012).
 3. **Versioned assets**: uploading new content creates a new Version; the asset ID and URL remain stable. Active version is configurable.
-4. **Dependency-aware**: asset relationships are tracked as a DAG. Source updates cascade dirty status to derived assets.
-5. **Separation of concerns**: serve manages storage, versioning, and delivery. untiled manages transformation and tile rendering. They communicate via webhooks and REST APIs.
+4. **Lineage**: a derived result should name its sources. How far Serve goes beyond recording that is undecided (ADR-006 or ADR-015).
+5. **Separation of concerns**: serve manages storage, versioning, and delivery. untiled manages transformation and tile rendering. They communicate via REST APIs, and webhooks once Phase 5 is built.
 6. **Re:Earth ecosystem integration**: designed as the delivery layer between Flow (processing) and Visualizer (display).
 
 ---
 
 ## References
 
-- [Re:Earth Serve Product Proposal](./PLAN.md)
 - [untiled](https://github.com/eukarya-inc/untiled) — tile processing & rendering engine
 - [stralift](https://github.com/eukarya-inc/stralift) — tile processing library
 - [Felt Lightning](https://felt.com/blog/lightning-vector-tiles) — incremental vector tile architecture
@@ -414,10 +418,13 @@ Upload 3D model and city model data; untiled converts them into streamable 3D Ti
 
 ## Domain Model
 
+The target model. `AssetEdge`, `WebhookEndpoint`, `WebhookDelivery`, `Event` and the asset `type` are not built.
+
 ```mermaid
 classDiagram
     User "1" -- "*" Member
-    Project "1" -- "*" Member
+    Workspace "1" -- "*" Member
+    Workspace "0..1" -- "*" Project
     Member "*" -- "1" Role
 
     Project "1" -- "*" Asset
@@ -440,22 +447,24 @@ classDiagram
 
 | Term | Description |
 |------|-------------|
-| **User** | An authenticated identity. Account management and authentication are handled by external infrastructure (Re:Earth account platform / Cerbos for authorization). In Phase 0 (MVP), a simplified auth workaround is used. |
-| **Member** | The association between a User and a Project, carrying a Role. A User can be a Member of multiple Projects. |
-| **Role** | A permission level assigned to a Member within a Project (e.g., owner, editor, viewer). Follows Re:Earth conventions. |
-| **Project** | A top-level container that groups Assets and their configuration. All resources are scoped to a Project. |
-| **Asset** | A container for versioned content. Has a `type` (uploaded, derived, composite, external), a `description` for UI display, `user_meta` for caller-defined KV data, and system-managed `meta`. An Asset holds one or more Versions. |
+| **User** | An authenticated identity. Authentication is handled by an external OIDC provider. Users and members are kept in Serve's database unless an external directory is configured. |
+| **Member** | The association between a User and a Workspace, carrying a Role. A User can be a Member of multiple Workspaces. Projects in a workspace take their permissions from it. |
+| **Role** | A permission level assigned to a Member within a Workspace: owner, admin, editor or viewer. |
+| **Project** | A container that groups Assets and their configuration, inside a Workspace or owned by its creator alone. Demo assets belong to no Project. |
+| **Asset** | A container for versioned content. Has a `description` for UI display, `user_meta` for caller-defined KV data, and system-managed `meta`. An Asset holds one or more Versions. |
 | **Version** | A point-in-time snapshot of an Asset's content. Each Version is immutable — uploading new content creates a new Version rather than overwriting. The Asset has a configurable "active" Version that is served by default (latest if unset). |
 | **File** | An individual file belonging to a Version. A single-file upload produces one File. A zip upload produces many Files (the extracted contents). Files are addressable by path within their Version. |
-| **Asset Edge** | A directed dependency between two Assets, forming a DAG. Used to track transformation lineage (DerivedAsset → source) and composition (CompositeAsset → multiple sources). Carries `user_meta` for caller-defined semantics. |
-| **Event** | A durable record of a state change (asset created, version uploaded, status changed, etc.). Stored in D1 (30-day hot) and archived to R2 as Parquet (cold). Includes actor attribution for auditability. |
-| **Webhook Endpoint** | A registered HTTP URL that receives event notifications. Scoped to a Project, filtered by event types, signed with HMAC-SHA256. |
-| **Webhook Delivery** | A record of a single delivery attempt of an Event to a Webhook Endpoint. Tracks HTTP status, response, duration, and retry count. |
+| **Asset Edge** | Planned (ADR-006), undecided. A directed dependency between two Assets, forming a DAG. Used to track transformation lineage (DerivedAsset → source) and composition (CompositeAsset → multiple sources). Carries `user_meta` for caller-defined semantics. |
+| **Event** | Planned (ADR-007). A durable record of a state change (asset created, version uploaded, status changed, etc.). Kept in the live database for 30 days, then in an analytics warehouse for 5 years. Includes actor attribution for auditability. |
+| **Webhook Endpoint** | Planned (ADR-007). A registered HTTP URL that receives event notifications. Scoped to a Project, filtered by event types, signed with HMAC-SHA256. |
+| **Webhook Delivery** | Planned (ADR-007). A record of a single delivery attempt of an Event to a Webhook Endpoint. Tracks HTTP status, response, duration, and retry count. |
 | **Job** | Tracks the status of an asynchronous background operation (e.g., zip extraction). Automatically created when a triggering event occurs. Associated with an Asset and/or Version. |
 
 ---
 
 ## CLI Design
+
+This is a design sketch, not a reference. The commands that exist are in the [README](./README.md). Not built: `asset create` from a URL or with `--type`, `asset list --type`, `job wait`, `file cat`, `login --token`, `--quiet`, and the edge, webhook and event commands. File commands are `file ls`, `file cp`, `file sync` and `file thumb`, with `<asset-id>:<path>` in place of `serve://` paths.
 
 > **CLI binary name is TBD.** `reearth-serve` is too long for frequent use; `serve` conflicts with an existing npm package. Needs a short, memorable name. Candidates welcome.
 
@@ -511,7 +520,7 @@ classDiagram
 | `<cli> asset version show <id> <vid>` | Show version details |
 | `<cli> asset version update <id> <vid>` | Update version `--user-meta` |
 | `<cli> asset version delete <id> <vid>` | Delete a specific version |
-| `<cli> asset set-version <id>` | Set active version (`--version <vid>` or `--latest`) |
+| `<cli> asset set-version <id>` | Set active version (`--vid <vid>` or `--latest`) |
 
 #### Edge Commands
 

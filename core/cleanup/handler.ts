@@ -23,7 +23,7 @@ export async function handleScheduled(deps: Deps): Promise<void> {
   // the retrigger path below).
   const budget = new SubrequestBudget(deps.limits.subrequestBudget);
 
-  const result = await cleanupExpiredAssets(metadata, storage, jobs, {
+  const result = await cleanupExpiredAssets(metadata, storage, jobs, deps, {
     maxAssets: 100,
     versions,
     budget,
@@ -95,10 +95,7 @@ async function reconcileStuckAssets(metadata: MetadataStore, jobs: JobStore): Pr
     if (job.fileCount !== undefined) asset.fileCount = job.fileCount;
     if (job.extractedSize !== undefined) asset.extractedSize = job.extractedSize;
 
-    const ttlSeconds = asset.expiresAt > 0
-      ? Math.max(0, Math.floor((asset.expiresAt - Date.now()) / 1000))
-      : 0;
-    await metadata.save(asset, ttlSeconds);
+    await metadata.updateExtraction(asset);
     console.log(`Reconciled stuck asset ${asset.id}: status=extracting → ready (job ${job.id} already completed)`);
   }
 }
@@ -118,6 +115,12 @@ export function effectiveRetryCount(
     (job.fileCount ?? 0) > (job.retryFileCount ?? 0) ||
     (job.extractedSize ?? 0) > (job.retryExtractedSize ?? 0);
   return progressed ? 0 : (job.retryCount ?? 0);
+}
+
+function retriesExceededError(lastError?: string): string {
+  const message = `Max retries (${MAX_RETRIES}) exceeded`;
+  if (!lastError) return message;
+  return lastError.startsWith(message) ? lastError : `${message}; last reported error: ${lastError}`;
 }
 
 async function retriggerPendingJobs(
@@ -142,7 +145,7 @@ async function retriggerPendingJobs(
         ...job,
         status: "failed",
         retryCount: MAX_RETRIES + 1,
-        error: `Max retries (${MAX_RETRIES}) exceeded`,
+        error: retriesExceededError(job.error),
         updatedAt: Date.now(),
         completedAt: Date.now(),
       };

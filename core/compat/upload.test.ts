@@ -18,7 +18,7 @@ const COMMITTING: UploadPhase = {
 function session(phase: UploadPhase = OPEN): UploadSession {
   return {
     id: "u1" as UploadId, bucket: BUCKET as BucketName, key: "k" as ObjectKey, credentialId: "c1" as CredentialId,
-    meta: { contentType: "text/plain", contentEncoding: null, userMeta: {}, ifGenerationMatch: null },
+    meta: { contentType: "text/plain", contentEncoding: null, userMeta: {}, ifGenerationMatch: null, access: null },
     expiresAt: 1000, revision: 0, phase,
   };
 }
@@ -83,7 +83,7 @@ async function uploadFixture() {
   const projects = new MemoryProjectStore();
   await projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
   const f = await fixture({ projects });
-  await f.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0 });
+  await f.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
   const pending: string[] = [];
   f.deps.pendingCleanup = { add: async (p) => { pending.push(p); }, list: async () => [], remove: async () => {} };
   let clock = 1_000_000;
@@ -100,7 +100,7 @@ async function uploadFixture() {
 }
 
 type Fixture = Awaited<ReturnType<typeof uploadFixture>>;
-const meta = (m: Partial<PutMeta> = {}): PutMeta => ({ contentType: "text/plain", contentEncoding: null, userMeta: {}, ifGenerationMatch: null, ...m });
+const meta = (m: Partial<PutMeta> = {}): PutMeta => ({ contentType: "text/plain", contentEncoding: null, userMeta: {}, ifGenerationMatch: null, access: null, ...m });
 
 async function begin(f: Fixture, key = "big.bin", m = meta()) {
   const begun = await f.as("cred-a").uploads.begin(BUCKET, key as ObjectKey, m);

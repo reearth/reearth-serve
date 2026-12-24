@@ -95,10 +95,18 @@ describe("SqlAtomicWrites.createAsset", () => {
     await viaStore.assets.save(asset, 3600);
     expect(await viaBatch.assets.find("a1")).toEqual(await viaStore.assets.find("a1"));
   });
+
+  test("creates the asset with the access mode it carries, and a later save keeps it", async () => {
+    const f = fixture();
+    await f.writes.createAsset({ asset: { ...asset, access: "restricted" } });
+    expect((await f.assets.find("a1"))?.access).toBe("restricted");
+    await f.assets.save({ ...asset, status: "ready" }, 3600);
+    expect((await f.assets.find("a1"))?.access).toBe("restricted");
+  });
 });
 
 describe("SqlAtomicWrites.createVersion", () => {
-  test("returns the assigned version number and increments the counters", async () => {
+  test("returns the assigned version number and adds its size, not an asset, to the counters", async () => {
     const f = fixture();
     const first = await f.writes.createVersion({ version, job, usageScopes: ["project:p1"] });
     const second = await f.writes.createVersion({ version: { ...version, id: "v2" } });
@@ -106,7 +114,7 @@ describe("SqlAtomicWrites.createVersion", () => {
     expect(first.version).toBe(1);
     expect(second.version).toBe(2);
     expect((await f.jobs.find("a1"))?.status).toBe("pending");
-    expect(await f.usage.get("project:p1")).toMatchObject({ totalSize: 500, assetCount: 1 });
+    expect(await f.usage.get("project:p1")).toMatchObject({ totalSize: 500, assetCount: 0 });
   });
 
   test("a failing statement rolls the whole batch back", async () => {
@@ -124,7 +132,7 @@ describe("SqlAtomicWrites.createVersion", () => {
     ).rejects.toThrow();
 
     expect(await f.jobs.find("should-not-exist")).toBeNull();
-    expect(await f.usage.get("project:p1")).toMatchObject({ totalSize: 500, assetCount: 1 });
+    expect(await f.usage.get("project:p1")).toMatchObject({ totalSize: 500, assetCount: 0 });
     expect(await f.versions.count("a1")).toBe(1);
   });
 });
@@ -143,7 +151,7 @@ describe("SqlAtomicWrites with a compat publish", () => {
     vi.setSystemTime(NOW);
     const f = fixture();
     const compat = new SqlCompatStore(f.sql);
-    await compat.insertBucket({ name: media, projectId: "p1", mount: null, createdAt: 0 });
+    await compat.insertBucket({ name: media, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
     const claim = await compat.claim(media, key, "object", 1000, 0);
     if (claim.kind !== "claimed") throw new Error(claim.kind);
     await f.writes.createAsset({ asset: { ...asset, jobId: undefined, activeVersionId: "pinned" } });
@@ -151,7 +159,7 @@ describe("SqlAtomicWrites with a compat publish", () => {
     await compat.lease(media, key, "lease-1" as LeaseToken, 1000, 0);
     await compat.createUpload({
       id: "up1" as UploadId, bucket: media, key, credentialId: "c1" as CredentialId,
-      meta: { contentType: "application/zip", contentEncoding: null, userMeta: {}, ifGenerationMatch: null },
+      meta: { contentType: "application/zip", contentEncoding: null, userMeta: {}, ifGenerationMatch: null, access: null },
       expiresAt: 10_000, revision: 3, phase: { state: "failed", error: { code: "busy" } },
     });
     const publish = (revision: number, token: string, reclaim: string[] = []): CompatPublish => ({
@@ -229,6 +237,32 @@ describe("SqlAtomicWrites.saveJob", () => {
     expect(await f.assets.find("a1")).toMatchObject({ status: "ready", fileCount: 12 });
   });
 
+  test("does not re-create an asset deleted after the mirror was read", async () => {
+    const f = fixture();
+    await f.writes.createAsset({ asset, job });
+    await f.assets.setProtection("a1", { access: "restricted" });
+    const read = (await f.assets.find("a1"))!;
+
+    await f.writes.deleteAsset({ asset: read, cleanupPrefix: "assets/a1/" });
+    await f.writes.saveJob({
+      job: { ...job, status: "completed" },
+      asset: { ...read, status: "ready", fileCount: 12 },
+    });
+
+    expect(await f.assets.find("a1")).toBeNull();
+  });
+
+  test("keeps fields edited after the mirror was read", async () => {
+    const f = fixture();
+    await f.writes.createAsset({ asset, job });
+    const read = (await f.assets.find("a1"))!;
+
+    await f.assets.update("a1", { description: "edited", userMeta: { k: "v" } });
+    await f.writes.saveJob({ job: { ...job, status: "running" }, asset: { ...read, status: "extracting" } });
+
+    expect(await f.assets.find("a1")).toMatchObject({ status: "extracting", description: "edited", userMeta: { k: "v" } });
+  });
+
   test("a job status update keeps the container record on the asset and the version", async () => {
     const f = fixture();
     const container = { index: "assets/a1/_archive/container.v1", directory: { offset: 10, size: 20 }, rootPrefix: "" };
@@ -296,7 +330,7 @@ describe("SqlAtomicWrites.deleteAsset", () => {
     await f.hosts.insert(siteHost({}));
     await f.hosts.insert(siteHost({ hostname: "maps.example.com", kind: "custom", verifiedAt: 1500 }));
     await f.hosts.insert(siteHost({ hostname: "old.serve.example.test" }));
-    await f.hosts.release("old.serve.example.test", 100);
+    await f.hosts.release("old.serve.example.test", "a1", 100);
     await f.hosts.insert(siteHost({ hostname: "other.serve.example.test", assetId: "a2" }));
 
     const { releasedSiteHosts } = await f.writes.deleteAsset({ asset, cleanupPrefix: "assets/a1/", releasedAt: 9000 });

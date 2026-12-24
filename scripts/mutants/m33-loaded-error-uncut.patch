@@ -1,0 +1,14 @@
+Loading a checkpoint keeps its long paths and messages in full.
+kills: ^TestLoadingACheckpointCutsLongErrorText$
+diff --git a/container/archive-extractor/checkpoint.go b/container/archive-extractor/checkpoint.go
+--- a/container/archive-extractor/checkpoint.go
++++ b/container/archive-extractor/checkpoint.go
+@@ -109,7 +109,7 @@
+ 	}
+ 	cp.Errors = cp.Errors[:min(len(cp.Errors), maxCheckpointErrors)]
+ 	for i, e := range cp.Errors {
+-		cp.Errors[i] = e.cut()
++		cp.Errors[i] = e
+ 	}
+ 	return &cp, nil
+ }

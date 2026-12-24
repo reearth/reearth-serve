@@ -16,13 +16,14 @@ export type GcsErrorCode =
   | "below_length_range"
   | "above_length_range"
   | "precondition_failed"
+  | "conflict"
   | "too_large"
   | "not_implemented"
   | "busy"
   | "backend_error";
 
 type ErrorSpec = {
-  status: 400 | 401 | 403 | 404 | 411 | 412 | 413 | 500 | 501 | 503; reason: string; xmlCode: string; message: string;
+  status: 400 | 401 | 403 | 404 | 409 | 411 | 412 | 413 | 500 | 501 | 503; reason: string; xmlCode: string; message: string;
 };
 
 const ERRORS: Record<GcsErrorCode, ErrorSpec> = {
@@ -42,6 +43,7 @@ const ERRORS: Record<GcsErrorCode, ErrorSpec> = {
   below_length_range: { status: 400, reason: "invalid", xmlCode: "EntityTooSmall", message: "The body is shorter than x-goog-content-length-range allows." },
   above_length_range: { status: 400, reason: "invalid", xmlCode: "EntityTooLarge", message: "The body is longer than x-goog-content-length-range allows." },
   precondition_failed: { status: 412, reason: "conditionNotMet", xmlCode: "PreconditionFailed", message: "At least one of the pre-conditions you specified did not hold." },
+  conflict: { status: 409, reason: "conflict", xmlCode: "Conflict", message: "The request conflicts with the object's current state." },
   too_large: { status: 413, reason: "uploadTooLarge", xmlCode: "EntityTooLarge", message: "The request body is too large for this upload type." },
   not_implemented: { status: 501, reason: "notImplemented", xmlCode: "NotImplemented", message: "This operation is not implemented by this server." },
   backend_error: { status: 500, reason: "backendError", xmlCode: "InternalError", message: "We encountered an internal error. Please try again." },
@@ -81,6 +83,9 @@ export function compatErrorResponse(surface: GcsSurface, error: CompatError, obj
     case "no_such_bucket": return gcsError(surface, "bucket_not_found");
     case "no_such_key": return gcsError(surface, "object_not_found", objectName ? `No such object: ${objectName}` : undefined);
     case "no_such_upload": return gcsError(surface, "object_not_found", "No such upload session.");
+    case "no_such_grant": return gcsError(surface, "object_not_found", "No such ACL entry: allUsers.");
+    case "password_protected":
+      return gcsError(surface, "conflict", "The object is password protected, and an ACL cannot change that. Change its access through the Serve API.");
     case "forbidden": return gcsError(surface, "forbidden");
     case "precondition_failed": return gcsError(surface, "precondition_failed");
     case "busy": return gcsError(surface, "busy");

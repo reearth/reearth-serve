@@ -14,7 +14,7 @@ async function layerFixture() {
   const projects = new MemoryProjectStore();
   await projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
   const f = await fixture({ projects });
-  await f.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0 });
+  await f.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
   const as = (role: ServiceRole) => objectLayer(f.deps, {
     kind: "service", id: `cred-${role}` as CredentialId, grant: { projectId: "p1", bucket: BUCKET as BucketName, role }, revokedAt: null,
   });
@@ -25,7 +25,7 @@ async function layerFixture() {
 }
 
 const key = (k: string) => k as ObjectKey;
-const meta = (m: Partial<PutMeta> = {}): PutMeta => ({ contentType: "text/plain", contentEncoding: null, userMeta: {}, ifGenerationMatch: null, ...m });
+const meta = (m: Partial<PutMeta> = {}): PutMeta => ({ contentType: "text/plain", contentEncoding: null, userMeta: {}, ifGenerationMatch: null, access: null, ...m });
 
 function body(text: string): SizedBody {
   const bytes = new TextEncoder().encode(text);
@@ -85,8 +85,8 @@ describe("put and head", () => {
     const f = await layerFixture();
     expect(await f.editor.put(BUCKET, key("k"), meta({ ifGenerationMatch: 3 }), body("x")))
       .toEqual({ ok: false, error: { code: "precondition_failed" } });
-    const first = written(await f.editor.put(BUCKET, key("k"), meta({ ifGenerationMatch: 0 }), body("x")));
-    expect(await f.editor.put(BUCKET, key("k"), meta({ ifGenerationMatch: 0 }), body("y")))
+    const first = written(await f.editor.put(BUCKET, key("k"), meta({ ifGenerationMatch: 0, access: null }), body("x")));
+    expect(await f.editor.put(BUCKET, key("k"), meta({ ifGenerationMatch: 0, access: null }), body("y")))
       .toEqual({ ok: false, error: { code: "precondition_failed" } });
     expect(await f.editor.put(BUCKET, key("k"), meta({ ifGenerationMatch: first.generation + 1 }), body("y")))
       .toEqual({ ok: false, error: { code: "precondition_failed" } });

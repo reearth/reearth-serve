@@ -13,15 +13,16 @@ import (
 
 // ZipExtractor implements ArchiveExtractor for ZIP files using random access reads.
 type ZipExtractor struct {
-	reader  *zip.Reader
-	storage ObjectStorage
-	key     string
-	names   []string
+	reader     *zip.Reader
+	storage    ObjectStorage
+	key        string
+	names      []string
+	rootPrefix string
 }
 
 // NewZipExtractor creates a ZipExtractor. It reads the Central Directory
 // via ReaderAt (does not download the entire file).
-func NewZipExtractor(ctx context.Context, storage ObjectStorage, key string) (*ZipExtractor, error) {
+func NewZipExtractor(ctx context.Context, storage ObjectStorage, key, archiveFilename string) (*ZipExtractor, error) {
 	size, err := storage.HeadObject(ctx, key)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get archive size: %w", err)
@@ -57,19 +58,28 @@ func NewZipExtractor(ctx context.Context, storage ObjectStorage, key string) (*Z
 	log.Printf("zip: central directory has %d files", len(zr.File))
 	for i, f := range zr.File {
 		if i < 10 {
-			log.Printf("zip: file[%d] name=%q size=%d isDir=%v", i, f.Name, f.UncompressedSize64, f.FileInfo().IsDir())
+			log.Printf("zip: file[%d] name=%q size=%d isDir=%v", i, cutText(f.Name), f.UncompressedSize64, f.FileInfo().IsDir())
 		}
 	}
 
-	return &ZipExtractor{reader: zr, storage: storage, key: key, names: zipNames(zr.File)}, nil
+	names := zipNames(zr.File)
+	var root RootPrefixDetector
+	for _, name := range names {
+		root.Observe(name)
+	}
+	return &ZipExtractor{reader: zr, storage: storage, key: key, names: names, rootPrefix: root.Result(archiveFilename)}, nil
 }
 
 // ListEntries streams entries from the ZIP Central Directory one at a time.
+// Of the entries stored under one path, all but the last are superseded.
 func (z *ZipExtractor) ListEntries(ctx context.Context, yield func(entry ArchiveEntry) error) error {
+	storedPath := func(i int) string {
+		return StripPrefix(NormalizeSeparators(z.names[i]), z.rootPrefix)
+	}
 	winner := make(map[string]int, len(z.names))
 	for i, f := range z.reader.File {
 		if !f.FileInfo().IsDir() {
-			winner[NormalizeSeparators(z.names[i])] = i
+			winner[storedPath(i)] = i
 		}
 	}
 	for i, f := range z.reader.File {
@@ -87,7 +97,7 @@ func (z *ZipExtractor) ListEntries(ctx context.Context, yield func(entry Archive
 			Size:           int64(f.UncompressedSize64),
 			CompressedSize: int64(f.CompressedSize64),
 			IsDirectory:    isDir,
-			Superseded:     !isDir && winner[NormalizeSeparators(z.names[i])] != i,
+			Superseded:     !isDir && winner[storedPath(i)] != i,
 			Offset:         offset,
 			Method:         f.Method,
 		}); err != nil {

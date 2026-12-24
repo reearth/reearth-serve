@@ -143,3 +143,212 @@ threshold as `running`, so the cron only takes over after the queue stops
 touching the job (DLQ). Layering: queue handles capacity waits without
 spending job retries; the cron's `MAX_RETRIES` budget only meters actual
 container deaths.
+
+## Follow-up (2026-12-24): extraction caps
+
+One archive must not expand into unbounded storage writes, CPU or object
+count. The extractor admits each entry against these limits while it lists the
+archive, before it extracts any file:
+
+| Limit | Container variable | Default |
+|---|---|---|
+| Entries, directories included | `MAX_ARCHIVE_ENTRIES` | 1,000,000 |
+| Bytes the entries may write | `MAX_EXTRACTED_BYTES` | 4 TiB |
+| Bytes written per archive byte | `MAX_COMPRESSION_RATIO` | 100 |
+
+The byte cap for an archive of size `s` is
+`min(MAX_EXTRACTED_BYTES, max(1 GiB, MAX_COMPRESSION_RATIO * s))`. The 1 GiB
+floor lets a small archive of compressible data extract. The extractor targets
+500,000 entries.
+
+The largest ratio measured in production is higashiizu-cho's: 159.2 GB from
+12.9 GiB. That is 12.3x with the units as recorded, and 11.5x if GB is decimal.
+It is the only archive above with an exact extracted size, and that run lost 3
+entries, so the true ratio is slightly higher. The 4 TiB cap leaves the largest
+archive less room than the ratio cap does. hamamatsu-shi (250.8 GiB, extracted
+size not recorded) comes to about 3 TiB at 12.3x and would be refused above
+16.3x.
+
+The defaults belong to the container image. The Cloudflare launcher passes a
+fixed list of variables to the container and does not forward these three, so
+setting them on the Worker has no effect. An invalid or non-positive value is
+a configuration error.
+
+What counts:
+
+- An entry counts for the larger of its uncompressed and compressed sizes,
+  because a transmuxed entry is written at its compressed size (ADR-011). Two
+  entries that point at the same data count twice.
+- A directory, and a zip entry superseded by a later entry with the same path,
+  counts toward the entry cap only. Listing it costs work, but nothing is
+  written for it.
+- A size that does not fit in a signed 64-bit integer is refused.
+- A tar.gz stream is also capped as a whole, at the byte cap plus 4 KiB for
+  each entry the entry cap allows. Tar headers and extended attributes are not
+  part of any entry's size, so the sum of sizes does not bound them. This cap
+  applies on every pass over the archive.
+
+A zip's entry count is checked from its central directory, before any entry is
+read. Every other violation aborts listing at the entry that causes it. No
+entry list is kept, and the job reports `failed` with a message that names the
+variable, for example `archive exceeds extraction limits: more than 1000000
+entries (MAX_ARCHIVE_ENTRIES)`. A cron retry stops at the same cap. When the
+retries run out, the job's error becomes `Max retries (5) exceeded; last
+reported error: ` followed by that message. A later run may have ended without
+reporting an error, so the message can describe an earlier run.
+
+Extracting a tar or tar.gz reads the archive's headers again, so each pass
+admits every entry against a new budget. An archive that changed after it was
+listed is refused at the entry that passes a cap. Files already written before
+that entry stay. The refusal ends the run at once. It is not recorded as a
+failed entry, and it does not count as a stop at the retry limit described in
+the next follow-up.
+
+Listed sizes also bind the extraction of zip entries. An entry that is decoded
+before upload fails when it holds more data than its declared size, including
+data in an entry declared as 0 bytes. A transmuxed entry must decode to its
+declared size modulo 2^32, because writers without zip64 store the size of an
+entry over 4 GiB that way. Its CRC-32 must match too. What transmuxed entries
+decode to beyond their declared sizes comes out of one allowance for the whole
+run, which starts at the archive's byte cap. Once it is used up, such entries
+fail with an error that names the variable. An entry that fails one of these
+checks leaves no object. It is retried like any other failed entry, within the
+run's retry limit (next follow-up). If its attempts run out, it is recorded in
+the job's error, and the job still completes with its other entries. If the
+limit denies it a retry and stops the run, it is left for the next run.
+
+The manifest lists a wrapped entry at its declared size, not its real one.
+
+An archive listed before this change keeps its entry list. If it is a zip, only
+the entry size checks above apply to it. If it is a tar or tar.gz, the caps
+apply too, because extraction reads its headers again.
+
+A checkpoint keeps the 100 entry errors with the lowest indexes and a total
+count. The count covers failed entries up to the resume index only. The list can
+hold later ones, which a resumed run drops because it extracts those entries
+again. A checkpoint from an older version has no count, so the total is taken
+from its list by the same rule.
+
+The path and the message of each error are cut to 1 KiB. The cut removes the
+middle, because a message names the path first and the reason last, and leaves a
+mark with the number of bytes removed. The size of a checkpoint therefore depends on neither
+the number of failures nor the length of the paths. The job's error reports the
+total and the error of the first failed entry in archive order, so it is bounded
+too.
+
+The log that is stored next to the archive keeps its first and last 1 MiB, with
+a line between them that gives the number of bytes dropped. Lines about single
+entries cut long paths and messages in the same way. The container's standard
+error still receives every line.
+
+When the upload of a compressed entry fails, the extractor stops compressing it
+and waits for the last read of the entry to end before it moves on.
+
+A version without the error count, after a rollback, sees only the kept errors. If
+a newer version then finishes the job, the reported total can be too low.
+
+Not bounded by these caps:
+
+- `zip.NewReader` parses the whole central directory before the entry cap
+  applies. Its memory grows with the directory's size, which only the archive
+  size bounds.
+- A zip entry is read up to three times per run, and a job can take several runs,
+  so the work for one archive can be several times the byte cap. The retry limit
+  bounds the retries of entries that never succeed, not the bytes they read. Each
+  run also has its own allowance for bytes beyond the declared sizes.
+- The entry cap and the byte cap apply to each run on its own. When an archive
+  changes between two runs of a job, the later run gets the full caps again, and
+  files that an earlier run wrote stay.
+- Bytes that a failed attempt decoded beyond an entry's declared size are not
+  given back to the run's allowance. An archive that relies on wrapped sizes and
+  meets repeated storage failures can use up the allowance. Entries that then run
+  out of attempts are lost. An entry that is denied a retry starts the next run
+  with a new allowance.
+- Refusing a zip for its entry count still costs the ranged reads of its whole
+  central directory.
+- Listing a zip within the caps makes one ranged read per entry, one after
+  another, and sends no status update until it ends.
+- The caps are per archive. The total across a user's archives is a quota
+  matter (ADR-004).
+
+## Follow-up (2026-12-24): retry limit and checkpointed failures
+
+The per-entry retries above had no limit for the run as a whole. Progress was
+saved only after an entry was stored, so a run in which every entry failed
+saved none and started again from the first entry after a restart.
+
+- **One retry limit per run.** All workers share 10,000 retries. A zip entry
+  still gets up to 3 attempts. A tar entry gets one attempt per run, as before,
+  because its archive is read in a single pass. A delay also ends when the run is
+  stopped.
+- **A stored entry gives its retries back.** Only entries that never succeed use
+  up the limit, so it does not have to grow with the archive. Ordinary dropped
+  connections do not exhaust it.
+- **At the limit the run stops.** Workers take no new entries and in-flight ones
+  finish. An entry that was denied a retry is left for the next run. The run
+  saves its checkpoint and ends with an error that names the limit. The cleanup
+  cron resumes it with a new limit.
+- **At most three stops per job.** The checkpoint counts them, and a checkpoint
+  without the count has 0. The run after the third stop goes on without retries
+  once its limit is used up and records each failure at once. An archive with
+  many bad entries therefore still completes with an error summary. Even if no
+  file is stored, that is the fourth run, and the cron allows six.
+- **Why 10,000.** Retries wait 2 or 4 seconds, so 10,000 of them add at most about
+  14 minutes across 48 workers, and four runs at most about 56 minutes. This
+  covers only these delays. The storage client also makes up to 3 attempts per
+  request, waits up to 20 seconds between them, and gives up on a connection
+  that stalls for 2 minutes.
+- **Errors are not classified.** A truncated entry and a dropped connection
+  look the same to the extractor, so the limit counts retries of any kind.
+- **Failures are checkpointed.** Once the status interval (2 minutes) has
+  passed, a failed or skipped entry triggers the same checkpoint, status update
+  and asset check as a stored one, in the parallel and the sequential path. A
+  resumed run continues after it. Failures never trigger a checkpoint by count,
+  because each checkpoint writes the kept errors again.
+- **Counts cover the resume index only.** The next run extracts stored entries
+  above that index again, and retries the failed ones. The saved file count, size
+  and error count therefore leave them out, and so does the reported progress. A status update carries counts only if the checkpoint that holds
+  them was saved. The cron reads a higher count as progress, and a resumed run
+  can no longer raise it without new files.
+- **No checkpoint without its manifest chunk.** If the chunk cannot be written,
+  only the status update goes out, and the next run starts from the last good
+  checkpoint.
+- **Tar archives.** A failed entry settles only after the archive has been read
+  past it. If the archive's own connection drops, the run ends and the next run
+  extracts that entry again.
+
+### Outages of the object store
+
+An entry that fails all its attempts during an outage is recorded as failed. At
+the limit the run stops, and the wait for the cron can outlast the outage. In a
+simulation with 30,000 entries, 48 workers and 50 ms per request, these files were
+lost:
+
+| Outage | Unlimited retries | Stop at the limit |
+|---|---|---|
+| Uploads fail for 12 minutes | 5,472 | 4,992 |
+| Uploads fail for 40 minutes | 18,247 | 10,033 |
+| Whole store fails for 12 minutes | 5,616 | 0 |
+| Whole store fails for 40 minutes | 18,720 | 0 |
+
+If the whole store is down, the stop cannot be saved either. The run still ends
+with an error, and the next one repeats the entries since the last good
+checkpoint.
+
+These limits remain:
+
+- The three stops count for the whole job and are not reset by progress, so that
+  the number of runs stays bounded. The run after them records failures without
+  delay and can lose more files than unlimited retries would. One outage of
+  uploads for 75 minutes cost 56,167 files against 34,272, of 60,000. Four
+  outages of 12 minutes each cost 50,449 against 16,416, of 150,000. About 20,000
+  entries that can never be extracted use up the stops as well, and entries after
+  them then get no retries.
+- If the whole store fails for more than about an hour, the cron can use up its
+  retries. The job then ends as failed. A manual retry continues from the last
+  checkpoint, unless the asset has an expiry that passed in the meantime: a
+  failed job does not extend it.
+- A job shows `failed` between a stop and the next run, up to about 10 minutes, and
+  then `running` again.
+- A slow entry near the start holds back the reported count, because the count
+  covers only the entries before the first unfinished one.
