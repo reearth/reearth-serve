@@ -243,7 +243,7 @@ Prepare the bucket as follows:
 | `POST` | `/api/v1/assets/:id/hosts` | Claim a name or register a custom domain (`{ hostname, kind? }`) |
 | `POST` | `/api/v1/assets/:id/hosts/:hostname/verify` | Check a custom domain's TXT record and publish it |
 | `PATCH` | `/api/v1/assets/:id/hosts/:hostname` | Disable/enable a name and toggle previews (`{ disabled?, previews? }`) |
-| `DELETE` | `/api/v1/assets/:id/hosts/:hostname` | Release a name (410 and held for 30 days) |
+| `DELETE` | `/api/v1/assets/:id/hosts/:hostname` | Release a name (410 and held for 30 days; a custom domain that was never verified is free at once and answers 404) |
 | `GET` | `/api/v1/jobs` | List jobs (`?limit=&cursor=`) |
 | `GET` | `/api/v1/jobs/:id` | Get extraction job status |
 | `POST` | `/api/v1/jobs/:id/retry` | Retry a failed extraction job |
@@ -251,7 +251,7 @@ Prepare the bucket as follows:
 | `GET` | `/api/v1/projects` | List projects (`?workspaceId=` filter) |
 | `POST` | `/api/v1/projects` | Create project |
 | `GET` | `/api/v1/projects/:id` | Get project |
-| `DELETE` | `/api/v1/projects/:id` | Delete project |
+| `DELETE` | `/api/v1/projects/:id` | Delete project (409 while it still has an asset) |
 | `GET` | `/api/v1/projects/:id/hosts` | List every site host in the project |
 | `GET` | `/api/v1/projects/:id/compat/buckets` | List the project's storage compatibility buckets (ADR-019) |
 | `POST` | `/api/v1/projects/:id/compat/buckets` | Create a bucket (`{ name, mount?, defaultObjectAccess? }`); names are unique across the server, and `storage`, `upload`, `download` and `batch` are refused (400) because the GCS API's paths start with them. `defaultObjectAccess` is `restricted` unless set to `public` |
@@ -375,7 +375,7 @@ Independently of the flag, if the archive has a root **`404.html`** it is served
 /*          /index.html     200
 ```
 
-Two things a rule may not do. It may not **redirect off the site**: targets must be paths inside the same archive (no `https://…`, no `//host`), because a site is served from a hostname Serve gave it and bouncing visitors elsewhere from that name is a phishing primitive. And it may not set a header delivery owns (`Cache-Control`, `ETag`, `Last-Modified`, `Vary`, `Content-Type`, `Content-Length`/`-Encoding`/`-Range`, `Accept-Ranges`, `Set-Cookie`, `WWW-Authenticate`, `Content-Disposition`, `X-Content-Type-Options`, `Refresh`, `Clear-Site-Data`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `Upgrade`, `Trailer`, `Location`, `Expires`, `Pragma`, any `*-Cache-Control`, `Surrogate-Control`, `Cache-Tag`, `X-Accel-*` and the like, or any `Access-Control-*`), since those are decided per request by the cache policy, the ETag machinery, the inline allowlist and the asset's access mode. `X-Robots-Tag` *is* allowed, though a preview host still forces `noindex`. `Content-Security-Policy` applies on a site host only; the apex ignores it, so it cannot lift the attachment sandbox. The same goes for headers that speak for a whole origin (`Strict-Transport-Security`, `Alt-Svc`, `NEL`, `Report-To`, `Reporting-Endpoints`, `Service-Worker-Allowed`, `Accept-CH`, `Origin-Agent-Cluster` and similar) and for `Link`, because every asset shares the apex. Everything else the files are actually for works: `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Strict-Transport-Security`, `Link`.
+Two things a rule may not do. It may not **redirect off the site**: targets must be paths inside the same archive (no `https://…`, no `//host`), because a site is served from a hostname Serve gave it and bouncing visitors elsewhere from that name is a phishing primitive. And it may not set a header delivery owns (`Cache-Control`, `ETag`, `Last-Modified`, `Vary`, `Content-Type`, `Content-Length`/`-Encoding`/`-Range`, `Accept-Ranges`, `Set-Cookie`, `WWW-Authenticate`, `Content-Disposition`, `X-Content-Type-Options`, `Refresh`, `Clear-Site-Data`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `Upgrade`, `Trailer`, `Location`, `Content-Location`, `Strict-Transport-Security`, `Alt-Svc`, `NEL`, `Report-To`, `Reporting-Endpoints`, `Service-Worker-Allowed`, `Accept-CH`, `Critical-CH`, `Expires`, `Pragma`, any `*-Cache-Control`, `Surrogate-Control`, `Cache-Tag`, `X-Accel-*` and the like, or any `Access-Control-*`), since those are decided per request by the cache policy, the ETag machinery, the inline allowlist and the asset's access mode, or their effect outlives the response. `X-Robots-Tag` *is* allowed, though a preview host still forces `noindex`. Which of the other headers apply depends on the host. The apex is shared by every asset, so a rule can set only these seven on `/files/…`: `X-Robots-Tag`, `X-Frame-Options`, `Permissions-Policy`, `Content-Language`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Embedder-Policy` and `Cross-Origin-Resource-Policy`. A site host applies those and every other name that is not refused, `Content-Security-Policy`, `Referrer-Policy` and `Link` among them.
 
 Limits: 64 KB per file, 100 header rules with at most 20 headers each, 2 KB per header value, 500 redirect rules, and 256 KB of parsed rules in total. Exceeding a size or count limit ignores that whole file (a half-applied rule set is worse than none); a single malformed or refused line only costs that line. Either way the reason is recorded and shown by `reearth-serve asset version show <assetId> <versionId>` and in `GET /api/v1/assets/:id/versions/:versionId` — a rule that was refused is invisible on the site itself, so that is where to look for it. See [ADR-013 C3](./docs/adr/013-static-site-hosting.md).
 
@@ -453,10 +453,13 @@ reearth-serve asset host verify <assetId> map.city.example.jp
 reearth-serve asset host show <assetId> map.city.example.jp   # certificate: pending | active
 ```
 
-1. **Add the TXT record.** Registration issues a token and returns the record
-   name and value; the row is stored unverified, and until it is verified the
+1. **Add the TXT record.** Registration returns the record name and value, which
+   stay the same when the project claims the domain again. The row is stored
+   unverified, and until it is verified the
    hostname answers a plain-text `404` — not a `503`, which would admit that
-   somebody had registered it here.
+   somebody had registered it here. Only a verified claim holds a domain: when
+   another project claimed it without verifying, publish the record that the
+   `400` names and claim it again.
 2. **CNAME the domain** at the apex (or at `SITE_FALLBACK_ORIGIN`, the
    Cloudflare for SaaS fallback origin, when one is configured). The `add`
    output names the target.
@@ -466,12 +469,15 @@ reearth-serve asset host show <assetId> map.city.example.jp   # certificate: pen
    issuance — a Cloudflare for SaaS custom hostname where `CF_API_TOKEN` and
    `CF_ZONE_ID` are configured, nothing at all where they are not (the operator
    terminates TLS, which is what the Node runtime always does) — and the
-   hostname starts serving. Verify attempts are rate limited per hostname.
+   hostname starts serving. DNS lookups are limited to 10 per project and
+   hostname per hour.
 
 The hostname must be a real DNS name of at least two labels and may not be
 under `SITE_HOST_SUFFIX` or equal to the apex. Authorization, the per-project
-quota, disable/enable and the 30-day release cooldown are exactly as for a
-name; releasing a verified domain also gives its certificate up. **Previews are
+quota and disable/enable are exactly as for a name. A verified domain has the
+same 30-day release cooldown, and releasing it also gives its certificate up; a
+domain that was never verified has no cooldown. When a domain moves to another
+project, delete the old TXT record. **Previews are
 not available**: `v<n>--` has no meaning on a domain the customer owns, so
 `PATCH {previews: true}` is a `400` — use the subdomain form for review. See
 [ADR-013 B5](./docs/adr/013-static-site-hosting.md).
@@ -578,7 +584,7 @@ npm run cli -- project list
 npm run cli -- project create <name>             # in the default workspace, when one is set
 npm run cli -- project create <name> --workspace <id>
 npm run cli -- project show <id>
-npm run cli -- project delete <id>
+npm run cli -- project delete <id>               # refused while the project still has an asset
 npm run cli -- project use <id>                 # set default project
 
 # Workspace management
