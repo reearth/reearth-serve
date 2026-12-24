@@ -1,0 +1,15 @@
+The retry limit is lower than documented.
+kills: ^TestRunStopsAtTheRetryLimit$
+diff --git a/container/archive-extractor/retry.go b/container/archive-extractor/retry.go
+index 46b0823..ca0baef 100644
+--- a/container/archive-extractor/retry.go
++++ b/container/archive-extractor/retry.go
+@@ -16,7 +16,7 @@ const extractEntryAttempts = 3
+ // extractRetryLimit bounds the retries that one run spends on entries that
+ // never succeed. A dropped connection and a truncated entry fail alike, so
+ // errors are counted and not classified. See ADR-010, follow-up 2026-12-24.
+-const extractRetryLimit = 10_000
++const extractRetryLimit = 1_000
+ 
+ // maxRetryLimitStops is how many runs of a job may stop at the retry limit.
+ // The run after them goes on without retries, so an archive with many bad
