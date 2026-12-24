@@ -11,6 +11,8 @@ export interface ListQuery {
   delimiter: string;
   after: string;
   limit: number;
+  /** Ends the read of the directory that a scan view makes for the page. */
+  signal?: AbortSignal;
 }
 
 export interface ListResult {
@@ -235,11 +237,11 @@ export function scanView(
     onStale();
     return new Error(`archive ${key} changed after its central directory was read`);
   };
-  const pass = async (visit: (path: string, record: CdRecord) => void): Promise<void> => {
+  const pass = async (visit: (path: string, record: CdRecord) => void, signal?: AbortSignal): Promise<void> => {
     const read = await readRecords(storage, key, directory, (record) => {
       const path = listedPath(record, rules);
       if (path !== null) visit(path, record);
-    });
+    }, signal);
     if (!read.ok) throw changed();
   };
 
@@ -308,7 +310,7 @@ export function scanView(
         if (!items.has(id)) held += key.byteLength;
         items.set(id, { key, entry: common === null ? toEntry(path, record) : null });
         if (items.size > query.limit * 2 + 1024 || held > PAGE_NAME_BYTES * 2) prune();
-      });
+      }, query.signal);
 
       const page = pageOf();
       if (page.length < items.size) more = true;

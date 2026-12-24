@@ -170,6 +170,7 @@ export async function readRecords(
   key: string,
   directory: Directory,
   onRecord: (record: CdRecord) => void,
+  signal?: AbortSignal,
 ): Promise<RecordsRead> {
   const parser = createDirectoryParser(directory, onRecord);
   if (directory.bytesFromTail) {
@@ -182,6 +183,7 @@ export async function readRecords(
       return { ok: false, reason: "changed" };
     }
     for await (const chunk of chunks(file.body)) {
+      signal?.throwIfAborted();
       if (!parser.push(chunk)) break;
     }
   }

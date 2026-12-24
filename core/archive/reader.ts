@@ -68,6 +68,8 @@ export interface ArchiveListQuery {
   after?: string;
   /** 1 to 10,000; 1,000 when absent. */
   limit?: number;
+  /** Aborted when nobody waits for the page any more. */
+  signal?: AbortSignal;
 }
 
 export interface ArchiveListPage {
@@ -255,6 +257,7 @@ function readerOver(view: TableView, archive: ArchiveObject, cached: { builtThis
         delimiter: query.delimiter ?? "",
         after: query.after ?? "",
         limit: Math.min(Math.max(Math.trunc(query.limit ?? DEFAULT_LIMIT), 1), MAX_LIMIT),
+        signal: query.signal,
       });
       return { entries: page.entries.map(toInfo), commonPrefixes: page.commonPrefixes, ...(page.next !== undefined && { next: page.next }) };
     },

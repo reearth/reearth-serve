@@ -73,10 +73,11 @@ const PAGE = 10_000;
 
 function entryLines(reader: ArchiveReader, prefix: string): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
+  const left = new AbortController();
   let after: string | undefined;
   return new ReadableStream({
     async pull(controller) {
-      const page = await reader.list({ prefix, after, limit: PAGE });
+      const page = await reader.list({ prefix, after, limit: PAGE, signal: left.signal });
       const lines = page.entries
         .map((e) => JSON.stringify({ path: e.path, size: e.size, contentType: e.contentType, hash: `crc32:${e.crc32.toString(16).padStart(8, "0")}` }) + "\n")
         .join("");
@@ -84,6 +85,7 @@ function entryLines(reader: ArchiveReader, prefix: string): ReadableStream<Uint8
       if (page.next === undefined) controller.close();
       else after = page.next;
     },
+    cancel: () => left.abort(),
   });
 }
 
