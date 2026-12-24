@@ -5,7 +5,8 @@ import { apiGet, apiPost, apiPatch, apiPut, apiDelete, output, formatAsset, form
 import { doUpload } from "./upload";
 import { registerFileCommands } from "./file";
 import { registerHostCommands } from "./host";
-import { login, logout, whoami } from "./auth";
+import { login, logout, whoami, type LoginFlags } from "./auth";
+import { setConfigValue, SETTABLE_KEYS } from "./config";
 import { registerProjectCommands } from "./project";
 import { registerWorkspaceCommands } from "./workspace";
 
@@ -520,8 +521,31 @@ program
   .description("Log in via OAuth2 (opens browser)")
   .option("--issuer <url>", "OIDC issuer URL")
   .option("--client-id <id>", "OAuth2 client ID")
-  .action(async (cmdOpts: { issuer?: string; clientId?: string }) => {
-    await login(cmdOpts);
+  .option("--audience <value>", "API audience to request, the server's OIDC_AUDIENCE")
+  .action(async (cmdOpts: LoginFlags) => {
+    try {
+      await login(cmdOpts);
+    } catch (e) {
+      console.error(`Error: ${e instanceof Error ? e.message : String(e)}`);
+      process.exitCode = 1;
+    }
+  });
+
+// config
+program
+  .command("config")
+  .description("Manage CLI settings")
+  .command("set")
+  .description("Save a setting; an empty value removes it")
+  .argument("<key>", SETTABLE_KEYS.join(", "))
+  .argument("<value>", "Value to save")
+  .action((key: string, value: string) => {
+    try {
+      setConfigValue(key, value);
+    } catch (e) {
+      console.error(`Error: ${e instanceof Error ? e.message : String(e)}`);
+      process.exitCode = 1;
+    }
   });
 
 // logout
