@@ -7,6 +7,50 @@
   ADR-007 (events, webhooks), ADR-009 (thumbnails), ADR-011 (transmux),
   ADR-012 (portability), ADR-013 (site hosting), ADR-014 (access control)
 
+## State of the code (2026-12-24)
+
+Archive extraction and thumbnails exist because they came before this ADR.
+Nothing else here is built: no slot registration, no roles, no processor hash,
+no `derivedFrom`, no header metadata.
+[ADR-006](006-derived-asset-and-asset-edge.md) has a side by side comparison
+and recommends accepting this ADR in its place.
+
+**What accepting this ADR commits us to**
+
+1. The admission rule (§2) decides every "can Serve also" request.
+2. Serve builds no dependency graph and no invalidation.
+3. Slot registration and `derivedFrom` get their own ADR before any code.
+4. Thumbnails move to the slot rules in time: a processor hash, `Range` and
+   `ETag`, storage counted against the parent, and `Retry-After` on a pending
+   404. They have none of these today.
+
+**What must be settled before building**
+
+- A slot hangs from a version, and an asset that was never overwritten has no
+  version row. The ADR-005 amendment on version 0 comes first.
+- Applications learn of new work from events (ADR-007) and sign in with API
+  keys (ADR-014, deferred). Neither is built.
+- **Access of a multi-source result.** §3a gives it its own access mode.
+  ADR-014 §1 says a derived asset starts with the most restrictive mode of its
+  sources, but the modes have no order: `password` fits archives only, and
+  `restricted` means the members of the asset's own project. Recommended: a
+  result with any source that is not public is `restricted`, and all sources
+  are in the result's project. Serve checks this on every write that carries
+  `derivedFrom`, later versions included, and on every change of the result's
+  access. It refuses to make the result public unless the caller uses the
+  explicit, logged override that ADR-014 §1 allows. A later change to a source
+  is not propagated.
+- **Who may name a source.** §3a checks only that the source exists.
+  Recommended: also require that the caller may read it, and answer the same
+  way for "missing" and "not readable". The version must belong to the named
+  asset. Metadata shows a source only to callers who may read that source.
+- **What ADR-006 has and this ADR does not**: progress, error and retry of a
+  conversion, a claim for a multi-source result, data on each source, waiting
+  until all sources are ready, listing what depends on an asset, and serving the
+  last good result during a rebuild. The slot ADR takes each one or drops it by name.
+- **External assets** (ADR-006 §1) are not covered here. Recommended: drop
+  them until there is a need.
+
 ## Context
 
 Re:Earth Serve can be read two ways, and the codebase currently supports
@@ -171,7 +215,7 @@ another form".
 - **The original is always servable.** A derivation never gates delivery
   of its source. While a slot is absent, pending or failed, requests for
   the slot answer with a defined status (404 with `Retry-After` during a
-  known generation window, as ADR-009 does) and requests for the original
+  known generation window; ADR-009 sends a plain 404 today) and requests for the original
   are unaffected. A built-in derivation that could make an upload
   unreadable does not meet condition 2.
 - **A new version has empty slots.** When a version is created, no slot
@@ -262,9 +306,9 @@ governed by this ADR.
   `dirty → pending → ready` state machine track relationships *between*
   assets and act on them. Under §1 and §3 the engine records lineage
   (slots, `derivedFrom`) but never acts on it: no propagation, no
-  invalidation, no traversal. ADR-006 stays Proposed; its edge table,
-  state machine and propagation are application scope unless re-admitted
-  by a later ADR. Its internal write-back API (§9 there) survives,
+  invalidation, no traversal. Accepting this ADR supersedes ADR-006: its
+  edge table, state machine and propagation are application scope unless
+  re-admitted by a later ADR. Its internal write-back API (§9 there) survives,
   narrowed to slot registration and `derivedFrom` (§3, §3a).
 
 An application may ship under the Re:Earth Serve name, as a bundled
@@ -372,9 +416,8 @@ graph, that is the signal to re-admit it.
 - Two of the MVP's most visible features (auto tile services, publish
   workflow) are explicitly not coming to the engine. Anyone expecting the
   MVP's UX from Serve alone will need the application that provides it.
-- ADR-006 is narrowed without being rewritten. Until a follow-up either
-  re-admits its cross-asset parts or moves them to an application ADR, the
-  two documents disagree on where the DAG lives; this ADR wins.
+- ADR-006 is superseded without being rewritten. Its cross-asset parts have
+  no home until an application ADR takes them.
 - ROADMAP Phase 4 (derived assets and dependency graph) is affected the
   same way.
 - The admission rule is a judgment in edge cases (GeoJSON → FGB vs
@@ -401,4 +444,4 @@ graph, that is the signal to re-admit it.
   the `pending` claim and its expiry, role naming, how a slot appears in
   `GET /api/v1/assets/:id/versions/:vid` and in the file listing, and
   how archive extraction is reused for a slot prefix.
-- Resolve ADR-006's cross-asset scope.
+- An application ADR for ADR-006's cross-asset scope, if one is needed.

@@ -1,6 +1,7 @@
 import type { Deps } from "../types";
 import { HoldLost, type FileStorage } from "../asset/repository";
 import { assetPrefix, versionPrefix } from "../asset/usecase/shared";
+import type { ProjectAction } from "../auth/permissions";
 import type { ServicePrincipal } from "../auth/types";
 import { deleteAllR2Objects, SubrequestBudget } from "../cleanup/usecase";
 import { createHasher, hashingStream, initialHashState, type HashState } from "./hash";
@@ -155,11 +156,12 @@ export function resumableUploads(
 ): ResumableUploads {
   const { compat, storage } = deps;
 
-  async function sessionFor(id: string, bucket: string): Promise<Result<UploadSession>> {
+  async function sessionFor(id: string, bucket: string, action: ProjectAction): Promise<Result<UploadSession>> {
     const session = await compat.findUpload(id as UploadId);
     if (!session || session.bucket !== bucket) return fail({ code: "no_such_upload" });
     if (session.credentialId !== service.id) return fail({ code: "forbidden" });
-    return { ok: true, value: session };
+    const auth = await authorizeBucket(deps, service, bucket, action);
+    return auth.ok ? { ok: true, value: session } : auth;
   }
 
   async function settled(id: UploadId): Promise<Result<UploadStatus>> {
@@ -291,6 +293,10 @@ export function resumableUploads(
     async begin(raw, key, meta) {
       const auth = await authorizeBucket(deps, service, raw, "create_asset");
       if (!auth.ok) return auth;
+      if (meta.access !== null) {
+        const admitted = await layer.admitsOverwrite(raw, key, meta);
+        if (!admitted.ok) return admitted;
+      }
       const session: UploadSession = {
         id: crypto.randomUUID().replaceAll("-", "") as UploadId,
         bucket: auth.value.bucket.name,
@@ -306,7 +312,7 @@ export function resumableUploads(
     },
 
     async append(id, bucket, chunk, body, declared) {
-      const found = await sessionFor(id, bucket);
+      const found = await sessionFor(id, bucket, "create_asset");
       if (!found.ok) {
         await body?.cancel();
         return found;
@@ -329,12 +335,12 @@ export function resumableUploads(
     },
 
     async status(id, bucket) {
-      const found = await sessionFor(id, bucket);
+      const found = await sessionFor(id, bucket, "read_asset");
       return found.ok ? answer(found.value) : found;
     },
 
     async cancel(id, bucket) {
-      const found = await sessionFor(id, bucket);
+      const found = await sessionFor(id, bucket, "create_asset");
       if (!found.ok) return found;
       const { phase, revision } = found.value;
       if (phase.state === "committed") return { ok: true, value: { kind: "committed", info: phase.result } };

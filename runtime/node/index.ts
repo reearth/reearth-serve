@@ -9,7 +9,7 @@
  * Start it with `npm run start:node` (tsx). Configuration is environment
  * variables only; see `config.ts` and the README's "Running on Node" section.
  */
-import { serve, type HttpBindings } from "@hono/node-server";
+import { serve, type HttpBindings, type ServerType } from "@hono/node-server";
 import { createApp } from "../../core/app";
 import { isSiteHost } from "../../core/site/middleware";
 import { classifyCompatHost } from "../../core/compat/hosts";
@@ -111,15 +111,35 @@ function timingSafeEqual(a: string, b: string): boolean {
   return mismatch === 0;
 }
 
+/** Opens the server's sockets; `onListen` runs once the first accepts connections. */
+export function listen(runtime: NodeRuntime, onListen: () => void): ServerType[] {
+  const { port, loopbackOnly } = runtime.config;
+  const handler = createNodeHandler(runtime);
+  const fetch = (request: Request, env: unknown) => handler(request, env as HttpBindings);
+  if (!loopbackOnly) return [serve({ fetch, port }, onListen)];
+
+  // Both, because `localhost` resolves to either and a client may try only one.
+  const ipv4 = serve({ fetch, port, hostname: "127.0.0.1" }, onListen);
+  const ipv6 = serve({ fetch, port, hostname: "::1" });
+  ipv6.on("error", (e: NodeJS.ErrnoException) => {
+    if (e.code !== "EADDRNOTAVAIL" && e.code !== "EAFNOSUPPORT") throw e;
+    console.warn("No IPv6 loopback on this machine; listening on 127.0.0.1 only");
+  });
+  return [ipv4, ipv6];
+}
+
 export function main(): void {
   const runtime = buildNodeRuntime();
-  if (runtime.config.siteDomainIsPublicSuffix) console.warn(PUBLIC_SUFFIX_OVERRIDE_NOTICE);
-  const handler = createNodeHandler(runtime);
-  serve({ fetch: (request, env) => handler(request, env as HttpBindings), port: runtime.config.port }, (info) => {
-    console.log(`reearth-serve (node runtime) listening on http://localhost:${info.port}`);
-    console.log(`  base URL:  ${runtime.config.baseUrl}`);
-    console.log(`  sqlite:    ${runtime.config.sqlitePath}`);
+  const { config } = runtime;
+  if (config.siteDomainIsPublicSuffix) console.warn(PUBLIC_SUFFIX_OVERRIDE_NOTICE);
+  listen(runtime, () => {
+    console.log(`reearth-serve (node runtime) listening on http://localhost:${config.port}`);
+    console.log(`  base URL:  ${config.baseUrl}`);
+    console.log(`  sqlite:    ${config.sqlitePath}`);
     console.log(`  API only:  /api/*, /files/*  (UI is not served by this runtime)`);
+    if (config.loopbackOnly) {
+      console.log('  loopback only: anonymous upload is on without ANONYMOUS_UPLOAD_IN_PRODUCTION="true", so other machines cannot connect');
+    }
   });
 }
 

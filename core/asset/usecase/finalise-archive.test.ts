@@ -138,7 +138,7 @@ describe("upload paths", { timeout: 60_000 }, () => {
     const rows: unknown[] = [];
     const writes: AtomicWrites = { ...failingWrites, createAsset: async (i) => { rows.push(i.asset); return { generation: null }; } };
     const { body, size } = zipBody();
-    const result = await uploadAsset(writes, storage, { name: FILENAME, type: "application/zip", body, size }, 60, "https://x");
+    const result = await uploadAsset(writes, storage, { name: FILENAME, type: "application/zip", body, size }, 60, "https://x", { access: "unset" });
     expect(rows).toHaveLength(1);
     expect(result.asset.container).toMatchObject({ index: containerIndexKey(`assets/${result.asset.id}`) });
   });
@@ -146,7 +146,7 @@ describe("upload paths", { timeout: 60_000 }, () => {
   test("a failed asset row write deletes the original and the index", async () => {
     const storage = new MemoryFileStorage();
     const { body, size } = zipBody();
-    await expect(uploadAsset(failingWrites, storage, { name: FILENAME, type: "application/zip", body, size }, 60, "https://x")).rejects.toThrow("D1 down");
+    await expect(uploadAsset(failingWrites, storage, { name: FILENAME, type: "application/zip", body, size }, 60, "https://x", { access: "unset" })).rejects.toThrow("D1 down");
     expect((await storage.list("assets/")).keys).toEqual([]);
   });
 
@@ -154,7 +154,7 @@ describe("upload paths", { timeout: 60_000 }, () => {
     const storage = new MemoryFileStorage();
     const { body, size } = zipBody();
     await expect(uploadAsset(failingWrites, storage, { name: FILENAME, type: "application/zip", body, size }, 60, "https://x", {
-      id: "a9", written: { applied: async () => true },
+      id: "a9", written: { applied: async () => true }, access: "unset",
     })).rejects.toThrow("D1 down");
     expect((await storage.list("assets/")).keys.sort()).toEqual([containerIndexKey("assets/a9"), `assets/a9/${FILENAME}`].sort());
   });
@@ -221,7 +221,7 @@ describe("readers fall back to the central directory", { timeout: 60_000 }, () =
     const rows: AssetMetadata[] = [];
     const writes = { createAsset: async (i: { asset: AssetMetadata }) => { rows.push(i.asset); return { generation: null }; } } as unknown as AtomicWrites;
     const bytes = writeZip(manyEntries());
-    await uploadAsset(writes, storage, { name: FILENAME, type: "application/zip", body: new Blob([bytes as BlobPart]).stream(), size: bytes.byteLength }, 60, "https://x");
+    await uploadAsset(writes, storage, { name: FILENAME, type: "application/zip", body: new Blob([bytes as BlobPart]).stream(), size: bytes.byteLength }, 60, "https://x", { access: "unset" });
     return { storage, asset: rows[0] };
   }
 

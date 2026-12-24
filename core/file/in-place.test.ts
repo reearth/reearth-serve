@@ -117,6 +117,25 @@ describe("serving a zip entry in place, before extraction", () => {
     expect(await res.text()).toBe("");
   });
 
+  test("a version URL is revalidated while the entry is read in place, and immutable once it is extracted", async () => {
+    const f = await arrived([{ name: "clip.mov", data: STORED }]);
+    // Recent enough that the version cannot share the asset's own prefix.
+    const createdAt = Date.UTC(2026, 11, 1);
+    f.versions.versions.set(VERSION_ID, { ...f.versions.versions.get(VERSION_ID)!, createdAt });
+    const pinned = (path = "clip.mov") => f.app.request(`/files/${VERSION_ID}/${path}`);
+    const early = await pinned();
+    expect(early.status).toBe(200);
+    expect(early.headers.get("Cache-Control")).toBe("public, max-age=0, must-revalidate");
+    expect((await pinned(ZIP)).headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");
+
+    await f.storage.put(`assets/${ASSET_ID}/v/${VERSION_ID}/files/clip.mov`, new Blob([STORED]).stream(), "video/quicktime", STORED.byteLength);
+    const version = f.versions.versions.get(VERSION_ID)!;
+    f.versions.versions.set(VERSION_ID, { ...version, status: "ready", fileCount: 1 });
+    const extracted = await pinned();
+    expect(extracted.headers.get("Content-Type")).toBe("video/quicktime");
+    expect(extracted.headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");
+  });
+
   test("an encrypted entry and an unsupported method answer 501", async () => {
     const f = await arrived();
     expect((await f.get("secret.txt")).status).toBe(501);

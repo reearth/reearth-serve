@@ -6,7 +6,7 @@
 - **Related:** [ADR-002](002-auth-sessions-projects.md) (auth, sessions,
   projects), ADR-007 (events, webhooks), [ADR-012](012-multi-cloud-portability.md)
   (ports), ADR-013 B1 and B7 (site hosts, password-protected sites),
-  ADR-016 (accounts authorization)
+  ADR-016 (external directory authorization)
 
 ## Amendment 2026-11-09: Mint and read details
 

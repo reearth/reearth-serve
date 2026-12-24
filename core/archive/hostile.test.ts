@@ -1,3 +1,4 @@
+import { crc32 } from "node:zlib";
 import { describe, expect, test } from "vitest";
 import { MemoryFileStorage } from "../../adapters/memory/storage";
 import { createArchiveCache, openArchive, type ArchiveSource } from "./index";
@@ -8,6 +9,7 @@ const enc = new TextEncoder();
 interface RawEntry {
   name: Uint8Array;
   data?: Uint8Array;
+  extra?: Uint8Array;
 }
 
 function zipRaw(entries: RawEntry[], options: { comment?: Uint8Array; recordedCount?: number } = {}): Uint8Array {
@@ -28,7 +30,8 @@ function zipRaw(entries: RawEntry[], options: { comment?: Uint8Array; recordedCo
     local.set(data, 30 + e.name.byteLength);
     locals.push(local);
 
-    const central = new Uint8Array(46 + e.name.byteLength);
+    const extra = e.extra ?? new Uint8Array(0);
+    const central = new Uint8Array(46 + e.name.byteLength + extra.byteLength);
     const cv = new DataView(central.buffer);
     cv.setUint32(0, 0x02014b50, true);
     cv.setUint16(4, 20, true);
@@ -36,8 +39,10 @@ function zipRaw(entries: RawEntry[], options: { comment?: Uint8Array; recordedCo
     cv.setUint32(20, data.byteLength, true);
     cv.setUint32(24, data.byteLength, true);
     cv.setUint16(28, e.name.byteLength, true);
+    cv.setUint16(30, extra.byteLength, true);
     cv.setUint32(42, offset, true);
     central.set(e.name, 46);
+    central.set(extra, 46 + e.name.byteLength);
     centrals.push(central);
     offset += local.byteLength;
   }
@@ -213,4 +218,36 @@ describe("a name whose UTF-8 form outgrows 65,535 bytes (25,000 half-width katak
     expect((await memory.view.find(long))?.path).toBe(long);
     expect((await scan.view.find(long))?.path).toBe(long);
   });
+});
+
+describe("a record that repeats its Unicode Path field", () => {
+  const pathField = (crc: number, path: string) => {
+    const body = enc.encode(path);
+    const field = new Uint8Array(9 + body.byteLength);
+    const view = new DataView(field.buffer);
+    view.setUint16(0, 0x7075, true);
+    view.setUint16(2, 5 + body.byteLength, true);
+    view.setUint8(4, 1);
+    view.setUint32(5, crc, true);
+    field.set(body, 9);
+    return field;
+  };
+  const LONGEST = 0xffff;
+
+  test("is named by the last field whose CRC matches its raw name", async () => {
+    const name = new Uint8Array([0xff, 0xfe, 0x31]);
+    const extra = concat([pathField(crc32(name), "first.txt"), pathField(crc32(name), "last.txt"), pathField(crc32(name) ^ 1, "other.txt")]);
+    expect(await listNames(zipRaw([{ name, extra }]))).toEqual(["last.txt"]);
+  });
+
+  test("costs one checksum of its name, however many fields it holds", async () => {
+    const field = pathField(0, "");
+    const extra = concat(Array.from({ length: Math.floor(LONGEST / field.byteLength) }, () => field));
+    const records = Array.from({ length: 8 }, (_, i) => ({ name: new Uint8Array(LONGEST).fill(0xe0 + i), extra }));
+    const bytes = zipRaw(records);
+    const before = process.cpuUsage();
+    expect(await listNames(bytes)).toHaveLength(8);
+    const { user } = process.cpuUsage(before);
+    expect(user / 1e6).toBeLessThan(2);
+  }, 120_000);
 });

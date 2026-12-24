@@ -154,8 +154,66 @@ normalization.
 | List | `objects.list` (`prefix`, `delimiter=/`, `pageToken`, `startOffset`, `endOffset`) | `ListObjectsV2` | Range scan on `(bucket, key)`, merged with each mounted folder's entry table |
 | Delete | `objects.delete` | `DeleteObject`, `DeleteObjects` | See below |
 | Copy | `objects.copy`, `rewrite` | `CopyObject` | Metadata-only when the source has a blob key (ADR-017 §3) |
-| Visibility | ACL `allUsers:READER` set / delete | `x-amz-acl: public-read` / private | ADR-014 `public` / `restricted` |
+| Visibility | `predefinedAcl`, object `acl`, `x-goog-acl`; ACL `allUsers:READER` set / delete | `x-amz-acl: public-read` / private | ADR-014 `public` / `restricted`, stamped on the asset when it is created (see below) |
 | Custom metadata | `metadata` | `x-amz-meta-*` | Version `userMeta` |
+
+**A new object is private unless someone asked otherwise.** Cloud Storage
+gives a new object its bucket's default: a fine-grained bucket's
+`defaultObjectAcl` (private unless changed), or bucket-level IAM that makes
+every object public. CMS relies on both. With `Asset_Public=false` it writes
+with no ACL and publishes through `ACL().Set(AllUsers, RoleReader)`. With
+`Asset_Public=true`, its default, it never sends an ACL and serves every
+asset from `publicBase`, because its bucket is public. Each compat bucket
+therefore has a `defaultObjectAccess`, `restricted` unless a project admin
+creates or changes it as `public`. A write that names no ACL gets the
+bucket's default. `predefinedAcl=publicRead`, an `allUsers` `READER` entry
+in the object's `acl`, or `x-goog-acl: public-read` makes it `public`.
+`private`, `projectPrivate`, `bucketOwnerRead` and `bucketOwnerFullControl`
+keep it `restricted`, and so does an empty `acl`: it grants no reader, and
+it is the stricter of the two readings. Every other value or entity,
+`authenticatedRead` included, and a `predefinedAcl` given more than once,
+answers 400 before anything is stored, because an ACL the layer ignored
+would leave the object more visible than its writer asked. For the same
+reason an ACL in the other API's form, `x-goog-acl` on the request that
+starts a JSON upload or `predefinedAcl` on an XML `PUT`, answers 400. A V4 signature
+covers the method, path, query and signed headers, not the body. On a
+signed `PUT`, `x-goog-acl` therefore counts only when the URL signs it, and
+on a signed JSON upload an `acl` in the body answers 400 while a signed
+`predefinedAcl` applies.
+
+The mode is written with the asset row, in the same write, and reads never
+consult the bucket: changing a bucket's default never publishes or hides an
+existing object, and the object ACL routes (see **Visibility** below)
+change one object alone. A new version keeps its asset's mode, so an overwrite never undoes a member's
+REST `restricted`. Its ACL may restate the mode, and one that contradicts it
+answers 400. This differs from Cloud Storage, where an overwrite is a new
+object that takes the write's ACL or the default; CMS deletes an object
+before it writes it, so it always takes the new-object path.
+
+Rollout: the default's column and its PATCH route ship in the same
+deploy, so every existing bucket reads as `restricted` from the first
+request after it. Right after the deploy, PATCH each bucket whose objects
+must stay public, such as one serving a CMS with `Asset_Public=true`, to
+`defaultObjectAccess: public`. Objects written in between keep the mode they
+were created with and are changed one by one, with an object ACL or over
+the REST API. An object
+written through this layer before the deploy has no stored mode, which
+reads as `public`, and a new version keeps it. On a deployment that
+already ran the layer, also list the assets bound in `compat_bindings`
+whose `access` is NULL right after the deploy, whether or not
+`COMPAT_GCS_HOST` is still set, and set each one that must be private to
+`restricted` over the REST API. The REST API reports a NULL as `public`,
+so list them in the database:
+
+```sql
+SELECT b.bucket, b.key, b.asset_id FROM compat_bindings b
+JOIN assets a ON a.id = b.asset_id WHERE a.access IS NULL;
+```
+
+Then purge shared caches, which may hold copies served before the change.
+Keep `COMPAT_OBJECTS_HOST` unset until this is done: that host (§6) serves
+an object by its key. A deployment that already sets it unsets it before
+the deploy. Run the query once more just before setting it.
 
 **Deletes are idempotent.** CMS lists a folder and deletes each object,
 and the order is not defined. Deleting the original deletes the asset.
@@ -164,6 +222,40 @@ because an entry is part of an immutable version. Deleting a key that no
 longer resolves (its asset already gone) also answers success. Every
 order of the per-object deletes therefore ends with the asset deleted
 and no errors.
+
+**Visibility is the asset's access mode.** An object ACL holds exactly
+one grant Serve can enforce: `allUsers` with `READER`, which is ADR-014
+`public`. Setting it (`objectAccessControls.update` or `insert`, which
+is what `ACL().Set` sends) makes the asset `public`; deleting it makes
+the asset `restricted`. Both go through the same use case as the REST
+API's access change, so they need `update_asset` on the bucket. Reading
+the ACL needs `read_asset` and reports the grant exactly when the asset
+is `public`. CMS changes visibility with one call on the original's key
+(`publish`), so a call on an entry inside a folder mount does not touch
+the asset: it answers `404` until mounts are built, as a key that
+resolves to nothing does. Once mounts resolve entries, an ACL write on
+an entry still answers an error and never changes the asset, because
+the entries share the asset's single mode and a success would report a
+grant the entry does not have.
+
+Nothing else is stored or silently dropped. Another entity, another role
+for `allUsers`, a `generation` or a precondition answers `501`, since
+Serve keeps no ACL per entity or per generation. A V4 signed URL on an
+ACL route answers `501` too: Cloud Storage signs URLs for the XML API
+only. A password asset is
+never changed by an ACL: a grant answers `409`, because making it public
+would drop a password someone set on purpose, and a revoke answers
+success and keeps the password, because `allUsers` already cannot read
+it. Revoking a grant that is not there also answers success, so a
+repeated `ACL().Delete`, which the Go client does not retry, converges
+on the same state. Real GCS answers `404` there. The write is a
+compare-and-set on the mode the decision read, so an access change that
+lands in between, a REST password above all, is never overwritten: the
+ACL call answers `503` instead, and the Go client leaves the retry to the
+application. Delivery reads the mode
+on every request (ADR-014 §5), so `/files` and the public delivery host
+(§6) follow the change at once, apart from copies of a version URL or a
+thumbnail that caches already hold.
 
 **Hashes are either right or absent.** The Go GCS reader checks CRC32C
 against `x-goog-hash` after a full read, and some S3 tools compare a
@@ -322,9 +414,27 @@ produce:
   versions send and which costs the same verifier;
 - a V4 signed URL (`GOOG4-RSA-SHA256`).
 
-The access token carries only the credential id. Serve reloads the
-credential on every request, so a revoked credential stops working at
-once, cached tokens included.
+The access token carries the credential id and what its OAuth scope
+allows. Serve reloads the credential on every request, so a revoked
+credential stops working at once, cached tokens included.
+
+A bearer token is also capped by its OAuth scope, as Google caps it.
+`devstorage.read_only` and `cloud-platform.read-only` narrow the
+credential's role to `viewer` for that token, so a read-only token from
+an `editor` key cannot write or delete. `read_write`,
+`full_control` and `cloud-platform` keep the credential's role. The
+narrowed role applies to every request the token makes, a resumable
+upload session's chunks and cancel included. An assertion at
+`token_uri` must carry a `scope` claim naming one of these, as Google
+requires, or it gets `invalid_scope`. A self-signed bearer whose
+`scope` names none of these gets 401; one bound to an audience and
+carrying no `scope` claim keeps the credential's role, as Google gives
+it. An access token minted before scopes were recorded keeps the role
+until it expires, an hour at most. ACL calls are the one place the cap
+is looser than Google's, which asks for `full_control` or
+`cloud-platform`: here an ACL read needs any storage scope and an ACL
+change any writing one. A V4 signed URL carries no scope; its signature fixes the method
+and path.
 
 **S3.** Access key pairs for SigV4, header and query forms. SigV4 is a
 shared-secret scheme, so the secret is stored encrypted, not hashed.
@@ -352,9 +462,8 @@ token:
    through the REST API under `/api/v1/projects/{id}/compat/` by a
    project `admin`, not set in configuration. The new
    `project.manage_compat` action goes through ADR-016's procedure for
-   a policy action (`POLICY`, the Cerbos example, the paired
-   reearth-accounts PR, the pinned accounts commit bump, and the README
-   table). Rotation is issue a new credential,
+   a policy action (`POLICY`, the Cerbos example,
+   `docs/external-directory/policy.json`, and the README table). Rotation is issue a new credential,
    deploy it, then revoke the old one.
 
 **Signed URLs and rewritten hosts.** A V4 signature covers the `host`
@@ -404,7 +513,7 @@ Spike 1 tested both ways CMS could reach Serve:
 A would need a proxy to add the credential and still a CMS code change
 for signed URLs, so it has no advantage left.
 
-The endpoint is a host of its own (`COMPAT_API_HOST`). The XML read path
+The endpoint is a host of its own (`COMPAT_GCS_HOST`). The XML read path
 `/{bucket}/{key}` has no distinctive prefix, so the API host is
 recognised before Serve's site hosts in the app and in both runtime
 gates, by one host classifier.
@@ -420,8 +529,12 @@ A read-only host serves `/{key}` for a bucket
 (`https://{bucket}.objects.<domain>/{key}`, with a path-style form for
 deployments without a wildcard certificate). It resolves keys through
 §2 and hands off to `/files` delivery, so ETags, `Range`, caching
-(ADR-013 A2) and ADR-014 access modes apply unchanged to its anonymous
-visitors. A read through the GCS API is different: its service
+(ADR-013 A2) and ADR-014 access modes apply to its anonymous visitors.
+Two things differ, because a key is a name and not a capability. Every
+refusal answers the missing key's `404` with no challenge and does the
+same store reads as a missing key (a wrong password also updates the
+object's failed-attempt counter), and only a delivery token or a password
+counts as proof, never an OIDC bearer. A read through the GCS API is different: its service
 principal is authorized for `read_asset` first, and delivery then skips
 the visitor checks, so the application reads its own `restricted` and
 password assets. This is a third proof of access beside ADR-014's

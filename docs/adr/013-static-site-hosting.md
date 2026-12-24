@@ -63,8 +63,9 @@ at the slash-less URL would make the page's relative links resolve one
 directory too high; the redirect is what nginx, Apache and every static
 host do.
 
-Resolution runs against the versioned layout first and the pre-ADR-005
-legacy layout second, exactly as file lookup did before.
+Resolution runs against the version's own files only, with one exception for
+archives extracted before versions had their own prefix (ADR-005, Version
+Resolution).
 
 **Directory listing is deliberately not provided.** Hosted sites should not
 expose their file tree, and the file list already exists as an API
@@ -82,7 +83,7 @@ Two kinds of URL reach the same bytes and get different policies
 
 | URL | `Cache-Control` | Why |
 |-----|-----------------|-----|
-| `/files/{versionId}/…` (pinned) | `public, max-age=31536000, immutable` | A version never changes. |
+| `/files/{versionId}/…` (pinned) | `public, max-age=31536000, immutable` | A version never changes. Two cases revalidate instead: the exception in ADR-005, Version Resolution, and an archive entry read in place before extraction finishes (ADR-018), whose content type and `ETag` may differ from the extracted file's. |
 | `/files/{assetId}/…`, `text/html` or `application/xhtml+xml` | `public, max-age=0, must-revalidate` | HTML is the entry point; a redeploy must show on the next load. |
 | `/files/{assetId}/…`, anything else | `public, max-age=0, must-revalidate` | Switching the active version is a blue/green cut-over only if every file moves with the HTML. A one-hour lifetime (the first draft of this row) let a non-hashed `app.js` keep running against the new `index.html`; Netlify's default for a whole deploy is exactly this revalidate-always policy. The cost is a conditional request per file per use, answered with `304` on the ETag. |
 | Thumbnails | unchanged (`immutable`, 1 year) | Derived, keyed by version. |
@@ -456,7 +457,9 @@ states: they are capability URLs and stay reachable while the asset exists.
   own before the batch: a batch that then failed left the asset alive and
   its names answering 410, unrecoverable for 30 days (compliance#258
   REL-11). The cache drops and the certificate deprovisioning of verified
-  custom domains run only after the batch commits.
+  custom domains run only after the batch commits. Expiry removes an asset through
+  the same batch, so it releases the names too, and the certificate retry in
+  the same cron tick gives up their certificates.
 - **A claim cannot outlive its asset.** The claim reads the asset, then
   inserts; a delete can commit in between. The insert is
   `INSERT … SELECT … WHERE EXISTS (asset)`, one statement, so it serialises
@@ -700,7 +703,7 @@ is the kind of thing an audit asks about.
   is C2.
 - The API shows a row without `verified_at` (B5) or `created_by`, plus the
   site `url`; `POST` answers `201 { host, siteUrl }`.
-- No events: `core/` has no event store yet. The two emit points are marked
+- No events: `core/` has no event store yet. The five emit points are marked
   with `// ADR-007:` comments in `core/site/usecase.ts`.
 
 ### B7. Viewer authentication: password-protected sites (`password` implemented; `members` deferred)
@@ -982,8 +985,8 @@ general mechanism and is not a prerequisite.
   `AssetMetadata` and is set with `PATCH /api/v1/assets/:id {"spa": true}`
   under the asset `update` action — the same authorization as any other
   field of that route. Like `access`, it is carried through
-  `ASSET_UPSERT_SQL` by subquery, so a job-status mirror write cannot reset
-  it.
+  `ASSET_UPSERT_SQL` by subquery, and a job-status mirror write names only
+  the job's own columns, so neither can reset it.
 - **Archive assets in a project only**, the rule named sites (B2) and
   protection (B7) already apply: `400 "SPA fallback is available for site
   (archive) assets only"` and `400 "SPA fallback requires a project
@@ -1125,9 +1128,8 @@ the handler; bounded in size and rule count. Rules cannot set
   no version row — versions start at the second (`POST /api/v1/assets/:id`)
   — and that first upload is precisely the `upload ./dist` path C3 exists
   for. So the hook writes to the version when the job names one and to the
-  asset otherwise, and `hostingFor(asset, version)` reads
-  `version.hosting ?? asset.hosting`: the same "versioned first, legacy
-  second" order `locate()` already uses for the bytes. The asset-row case
+  asset otherwise. `hostingFor(asset, version)` reads the version's rules,
+  and the asset's only under the exception in ADR-005, Version Resolution. The asset-row case
   rides the same atomic write as the status mirror; the version case is a
   second statement immediately after, since `saveJob` carries a job and an
   asset and nothing else.

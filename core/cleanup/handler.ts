@@ -24,7 +24,7 @@ export async function handleScheduled(deps: Deps): Promise<void> {
   // the retrigger path below).
   const budget = new SubrequestBudget(deps.limits.subrequestBudget);
 
-  const result = await cleanupExpiredAssets(metadata, storage, jobs, {
+  const result = await cleanupExpiredAssets(metadata, storage, jobs, deps, {
     maxAssets: 100,
     versions,
     budget,
@@ -96,10 +96,7 @@ async function reconcileStuckAssets(metadata: MetadataStore, jobs: JobStore): Pr
     if (job.fileCount !== undefined) asset.fileCount = job.fileCount;
     if (job.extractedSize !== undefined) asset.extractedSize = job.extractedSize;
 
-    const ttlSeconds = asset.expiresAt > 0
-      ? Math.max(0, Math.floor((asset.expiresAt - Date.now()) / 1000))
-      : 0;
-    await metadata.save(asset, ttlSeconds);
+    await metadata.updateExtraction(asset);
     console.log(`Reconciled stuck asset ${asset.id}: status=extracting → ready (job ${job.id} already completed)`);
   }
 }
