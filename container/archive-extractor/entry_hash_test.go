@@ -332,7 +332,9 @@ func TestFailedUploadAloneIsNotListed(t *testing.T) {
 	}
 }
 
-func TestEntryStoredAfterAFailureHasItsHash(t *testing.T) {
+// Uploads run side by side: a failure recorded first may be the upload whose
+// bytes the store wrote last.
+func TestEntryStoredAfterAFailureHasNoHash(t *testing.T) {
 	storage := NewMemoryStorage()
 	mw := NewManifestWriter(storage, "assets/A")
 	stored := FileEntry{Path: "a.txt", Size: 1}
@@ -345,8 +347,10 @@ func TestEntryStoredAfterAFailureHasItsHash(t *testing.T) {
 	if err := errors.Join(mw.FlushChunk(context.Background(), &chunks), mw.Finalize(context.Background(), chunks)); err != nil {
 		t.Fatal(err)
 	}
-	if got := manifestByPath(t, storage)["a.txt"]; got != stored {
-		t.Errorf("entry = %+v, want %+v", got, stored)
+	got := manifestByPath(t, storage)["a.txt"]
+	assertNotHashed(t, got)
+	if got.Size != stored.Size {
+		t.Errorf("size = %d, want %d", got.Size, stored.Size)
 	}
 }
 
