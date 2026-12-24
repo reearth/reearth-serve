@@ -1,0 +1,61 @@
+import { beforeAll, describe, expect, test } from "vitest";
+import type { FileStorage, PresignedUrlGenerator } from "../../core/asset/repository";
+import { bytes, readText } from "./bytes";
+
+export type PresignedFixture = {
+  generator: PresignedUrlGenerator;
+  /** Reads what was uploaded. */
+  storage: FileStorage;
+  /** Size of every part but the last. Stores refuse smaller ones. */
+  partBytes: number;
+};
+
+/** What every `PresignedUrlGenerator` adapter promises to a client that only has the URL. */
+export function presignedUrlContract(create: () => PresignedFixture | Promise<PresignedFixture>): void {
+  describe("PresignedUrlGenerator contract", () => {
+    let fixture: PresignedFixture;
+    beforeAll(async () => {
+      fixture = await create();
+    });
+    const unique = () => `${crypto.randomUUID()}/my file+1.txt`;
+
+    async function putPart(key: string, uploadId: string, partNumber: number, body: Uint8Array<ArrayBuffer>) {
+      const url = await fixture.generator.generateUploadPartUrl(key, uploadId, partNumber, 60);
+      const response = await fetch(url, { method: "PUT", body });
+      expect(response.status).toBe(200);
+      return { partNumber, etag: response.headers.get("etag") ?? "" };
+    }
+
+    test("a PUT URL stores the object with the headers it was made for", async () => {
+      const key = unique();
+      const url = await fixture.generator.generatePutUrl(key, "application/json", 60, { contentEncoding: "gzip" });
+      const headers = { "Content-Type": "application/json", "Content-Encoding": "gzip" };
+      expect((await fetch(url, { method: "PUT", headers, body: bytes("{}") })).status).toBe(200);
+      const file = await fixture.storage.get(key);
+      expect(file).toMatchObject({ size: 2, contentType: "application/json", contentEncoding: "gzip" });
+      expect(await readText(file!.body)).toBe("{}");
+    });
+
+    test("parts reported out of order become one object in part order", async () => {
+      const key = unique();
+      const uploadId = await fixture.generator.createMultipartUpload(key, "text/csv", { contentEncoding: "identity" });
+      const first = new Uint8Array(fixture.partBytes).fill(0x61);
+      const second = await putPart(key, uploadId, 2, bytes("end"));
+      const parts = [second, await putPart(key, uploadId, 1, first)];
+      expect(await fixture.storage.head(key)).toBeNull();
+      await fixture.generator.completeMultipartUpload(key, uploadId, parts);
+      const file = await fixture.storage.get(key, { offset: first.byteLength - 1, length: 10 });
+      expect(file).toMatchObject({ size: first.byteLength + 3, contentType: "text/csv", contentEncoding: "identity" });
+      expect(await readText(file!.body)).toBe("aend");
+    });
+
+    test("an aborted upload stores nothing and cannot be completed", async () => {
+      const key = unique();
+      const uploadId = await fixture.generator.createMultipartUpload(key, "text/plain");
+      const part = await putPart(key, uploadId, 1, bytes("part"));
+      await fixture.generator.abortMultipartUpload(key, uploadId);
+      await expect(fixture.generator.completeMultipartUpload(key, uploadId, [part])).rejects.toThrow();
+      expect(await fixture.storage.head(key)).toBeNull();
+    });
+  });
+}

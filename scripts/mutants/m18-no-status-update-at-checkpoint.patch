@@ -1,0 +1,16 @@
+A checkpoint does not update the job status.
+kills: ^TestStatusIsUpdatedWhileEntriesFail$/^zip$
+kills: ^TestStatusIsUpdatedWhileEntriesFail$/^tar$
+diff --git a/container/archive-extractor/progress.go b/container/archive-extractor/progress.go
+index 8742e2b..fbbc220 100644
+--- a/container/archive-extractor/progress.go
++++ b/container/archive-extractor/progress.go
+@@ -180,7 +180,7 @@ func (p *runProgress) publish(ctx context.Context, cp *JobCheckpoint) error {
+ 			log.Printf("checkpoint: %d/%d files processed, %d errors", cp.ProcessedCount, cp.TotalEntries, len(cp.Errors))
+ 		}
+ 	}
+-	_ = p.w.updateJobStatus(ctx, "running", saved.files, saved.bytes)
++	_ = saved
+ 	if !p.w.checkAssetExists(ctx) {
+ 		log.Printf("asset %s no longer exists (TTL expired), aborting extraction", p.w.cfg.AssetID)
+ 		return errAssetExpired

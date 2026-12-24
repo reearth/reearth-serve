@@ -1,0 +1,15 @@
+A failed entry also triggers a checkpoint by count.
+kills: ^TestRunStopsAtTheRetryLimit$
+diff --git a/container/archive-extractor/progress.go b/container/archive-extractor/progress.go
+index 8742e2b..006b3d7 100644
+--- a/container/archive-extractor/progress.go
++++ b/container/archive-extractor/progress.go
+@@ -123,7 +123,7 @@ func (p *runProgress) failed(ctx context.Context, e EntryError) error {
+ 	p.mu.Lock()
+ 	p.cp.Errors = append(p.cp.Errors, e)
+ 	p.settle(e.Index, outcome{})
+-	cp, due := p.takeCheckpoint(ctx, false)
++	cp, due := p.takeCheckpoint(ctx, len(p.cp.Errors)%p.w.cfg.CheckpointEvery == 0)
+ 	p.mu.Unlock()
+ 	if !due {
+ 		return nil

@@ -82,11 +82,11 @@ function hangOnce<T extends object>(target: T, method: keyof T) {
   const release = gate();
   const reached = gate();
   const original = (target[method] as (...a: unknown[]) => Promise<unknown>).bind(target);
-  vi.spyOn(target as never, method as never).mockImplementationOnce((async (...a: unknown[]) => {
+  vi.spyOn(target as Record<string, (...a: unknown[]) => Promise<unknown>>, method as string).mockImplementationOnce(async (...a: unknown[]) => {
     reached.open();
     await release.opened;
     return original(...a);
-  }) as never);
+  });
   return { release: release.open, reached: reached.opened };
 }
 

@@ -2,7 +2,10 @@ import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { resolver, validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../../types";
-import { getAssetMetadata } from "../usecase";
+import type { StoredFile } from "../model";
+import { getAssetMetadata, resolveAssetVersion } from "../usecase";
+import { mayShareAssetPrefix } from "../usecase/resolve-version";
+import { assetPrefix, versionPrefix } from "../usecase/shared";
 import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
 import { fileListExamples } from "../../openapi-examples";
 import { fileEntrySchema, idParamSchema, fileListQuerySchema } from "../../../shared/openapi";
@@ -31,7 +34,10 @@ export function registerListFilesRoute(app: Hono<AppEnv>) {
 
     const access = await authorizeAsset(accessCtx(c), await getAssetMetadata(metadata, id), "read_asset");
     if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
-    const asset = access.value;
+    const version = (await resolveAssetVersion(metadata, c.get("versions"), access.value.id))?.version ?? null;
+    const served = version ?? access.value;
+    const prefixes = [version ? versionPrefix(id, version.id) : assetPrefix(id)];
+    if (version && mayShareAssetPrefix(version)) prefixes.push(assetPrefix(id));
 
     // Body framing is the runtime's business, not ours: an explicit
     // `Transfer-Encoding: chunked` next to the empty-string bodies below makes
@@ -44,13 +50,12 @@ export function registerListFilesRoute(app: Hono<AppEnv>) {
     const encoder = new TextEncoder();
 
     // Non-archive asset: emit single entry
-    if (asset.type !== "archive") {
-      if (!prefix || asset.filename.startsWith(prefix)) {
+    if (served.type !== "archive") {
+      if (!prefix || served.filename.startsWith(prefix)) {
         // Get ETag from storage for hash
-        const storageKey = `assets/${id}/${asset.filename}`;
-        const head = await storage.head(storageKey);
+        const head = await storage.head(`${prefixes[0]}${served.filename}`);
         const hash = head?.etag ? `md5:${head.etag.replace(/"/g, "")}` : undefined;
-        const entry = { path: asset.filename, size: asset.size, contentType: storedMediaType(asset.contentType), ...(hash && { hash }) };
+        const entry = { path: served.filename, size: served.size, contentType: storedMediaType(served.contentType), ...(hash && { hash }) };
         const body = new ReadableStream({
           start(controller) {
             controller.enqueue(encoder.encode(JSON.stringify(entry) + "\n"));
@@ -64,8 +69,10 @@ export function registerListFilesRoute(app: Hono<AppEnv>) {
     }
 
     // Archive: stream manifest from R2, filtering by prefix
-    const manifestKey = `assets/${id}/_archive/_manifest.jsonl`;
-    const manifestFile = await storage.get(manifestKey);
+    let manifestFile: StoredFile | null = null;
+    for (const root of prefixes) {
+      manifestFile ??= await storage.get(`${root}_archive/_manifest.jsonl`);
+    }
     if (!manifestFile) {
       return new Response("", { status: 200, headers: ndjsonHeaders });
     }

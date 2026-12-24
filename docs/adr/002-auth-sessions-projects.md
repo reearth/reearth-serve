@@ -6,7 +6,7 @@
 
 ## Amendment 2026-11-05: Policy table and tenancy middleware
 
-[ADR-016](016-accounts-authorization.md) replaces two parts of this ADR. The rest is unchanged.
+[ADR-016](016-external-directory-authorization.md) replaces two parts of this ADR. The rest is unchanged.
 
 - Its `POLICY` table replaces "Role Model & Permission Table" below, and the permission map that section places in `worker/auth/roles.ts` is now `POLICY` in `core/auth/permissions.ts`. `workspace:update` is dropped, because no route uses it.
 - `tenancyMiddleware` runs between the auth middleware and the session middleware, so the order in "Middleware ordering" below becomes auth, tenancy, session, then dependency injection.

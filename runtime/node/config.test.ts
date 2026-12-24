@@ -1,7 +1,9 @@
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { loadConfig } from "./config";
 
 describe("loadConfig", () => {
+  afterEach(() => vi.restoreAllMocks());
+
   test("an empty environment yields a runnable scratch configuration", () => {
     const config = loadConfig({});
     expect(config.port).toBe(8788);
@@ -33,49 +35,112 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ CERBOS_ENDPOINT: "not a url" })).toThrow(/CERBOS_ENDPOINT/);
   });
 
-  test("ACCOUNTS_URL selects the accounts directory, over plain http only on a loopback host", () => {
-    const issuer = { OIDC_ISSUER_URL: "https://idp.example.test/" };
-    expect(loadConfig({ ...issuer, ACCOUNTS_URL: "https://accounts.example.test" }).tenancy).toEqual({
-      kind: "accounts",
-      baseUrl: "https://accounts.example.test",
-    });
-    expect(loadConfig({ ...issuer, ACCOUNTS_URL: "http://localhost:8100" }).tenancy).toEqual({
-      kind: "accounts",
-      baseUrl: "http://localhost:8100",
-    });
-    expect(loadConfig({ ...issuer, ACCOUNTS_URL: "http://127.0.0.1:8100" }).tenancy.kind).toBe("accounts");
-    expect(loadConfig({ ...issuer, ACCOUNTS_URL: "http://[::1]:8100/" }).tenancy).toEqual({
-      kind: "accounts",
-      baseUrl: "http://[::1]:8100",
-    });
-  });
+  describe("external directory", () => {
+    const oidc = { OIDC_ISSUER_URL: "https://idp.example.test/", OIDC_AUDIENCE: "serve" };
+    const external = (origin: string) => ({ kind: "external", origin, issuer: oidc.OIDC_ISSUER_URL });
 
-  test.each([
-    [
-      "both backends",
-      { ACCOUNTS_URL: "https://a.test", CERBOS_ENDPOINT: "http://pdp:3592", OIDC_ISSUER_URL: "https://idp.test/" },
-      "Set at most one of ACCOUNTS_URL and CERBOS_ENDPOINT",
-    ],
-    ["ACCOUNTS_URL without an issuer", { ACCOUNTS_URL: "https://a.test" }, /^ACCOUNTS_URL needs OIDC_ISSUER_URL/],
-    [
-      "plain http to a remote host",
-      { ACCOUNTS_URL: "http://accounts.example.test", OIDC_ISSUER_URL: "https://idp.test/" },
-      "ACCOUNTS_URL must use https unless its host is localhost, 127.0.0.1 or [::1]",
-    ],
-    [
-      "an ACCOUNTS_URL that is not a URL",
-      { ACCOUNTS_URL: "accounts.example.test", OIDC_ISSUER_URL: "https://idp.test/" },
-      "ACCOUNTS_URL must be an http or https URL",
-    ],
-  ])("%s fails at startup naming the setting", (_, env, message) => {
-    expect(() => loadConfig(env)).toThrow(message);
-  });
+    test.each([
+      ["https://directory.example.test", "https://directory.example.test"],
+      ["  https://directory.example.test/\n", "https://directory.example.test"],
+      ["http://localhost:8100", "http://localhost:8100"],
+      ["http://127.0.0.1:8100", "http://127.0.0.1:8100"],
+      ["http://[::1]:8100/", "http://[::1]:8100"],
+    ])("EXTERNAL_DIRECTORY_URL %j selects the directory at %s", (url, origin) => {
+      expect(loadConfig({ ...oidc, EXTERNAL_DIRECTORY_URL: url }).tenancy).toEqual(external(origin));
+    });
 
-  test.each([
-    "https://a.test/api", "https://a.test/?x=1", "https://a.test/?", "https://a.test/#f", "https://u:p@a.test", "https://u@a.test",
-  ])("ACCOUNTS_URL %s fails at startup, because only an origin is accepted", (url) => {
-    expect(() => loadConfig({ ACCOUNTS_URL: url, OIDC_ISSUER_URL: "https://idp.test/" }))
-      .toThrow("ACCOUNTS_URL must be an origin, with no userinfo, path, query or fragment");
+    test("the old name alone selects the same directory, with or without an audience", () => {
+      const env = { OIDC_ISSUER_URL: oidc.OIDC_ISSUER_URL, ACCOUNTS_URL: "https://directory.example.test" };
+      expect(loadConfig(env).tenancy).toEqual(external("https://directory.example.test"));
+      expect(loadConfig({ ...env, ...oidc }).tenancy).toEqual(external("https://directory.example.test"));
+    });
+
+    test("both names may hold one origin, spelled differently", () => {
+      expect(loadConfig({
+        ...oidc, EXTERNAL_DIRECTORY_URL: "https://directory.example.test", ACCOUNTS_URL: "https://Directory.example.test:443/",
+      }).tenancy).toEqual(external("https://directory.example.test"));
+    });
+
+    test.each([
+      ["both names with different origins",
+        { ...oidc, EXTERNAL_DIRECTORY_URL: "https://a.test", ACCOUNTS_URL: "https://b.test" },
+        "EXTERNAL_DIRECTORY_URL and its old name ACCOUNTS_URL are set to different origins"],
+      ["both names with one origin and no audience",
+        { OIDC_ISSUER_URL: oidc.OIDC_ISSUER_URL, EXTERNAL_DIRECTORY_URL: "https://a.test", ACCOUNTS_URL: "https://a.test" },
+        "EXTERNAL_DIRECTORY_URL needs OIDC_AUDIENCE"],
+      ["the new name without an audience",
+        { OIDC_ISSUER_URL: oidc.OIDC_ISSUER_URL, EXTERNAL_DIRECTORY_URL: "https://a.test" }, "EXTERNAL_DIRECTORY_URL needs OIDC_AUDIENCE"],
+      ["the new name with a blank audience",
+        { ...oidc, OIDC_AUDIENCE: " ", EXTERNAL_DIRECTORY_URL: "https://a.test" }, "EXTERNAL_DIRECTORY_URL needs OIDC_AUDIENCE"],
+      ["a blank new name beside a valid old one",
+        { ...oidc, EXTERNAL_DIRECTORY_URL: "", ACCOUNTS_URL: "https://a.test" }, "EXTERNAL_DIRECTORY_URL is set but blank"],
+      ["a blank old name beside a valid new one",
+        { ...oidc, EXTERNAL_DIRECTORY_URL: "https://a.test", ACCOUNTS_URL: " " }, "ACCOUNTS_URL is set but blank"],
+    ])("%s fails at startup", (_, env, message) => {
+      expect(() => loadConfig(env)).toThrow(message);
+    });
+
+    describe.each(["EXTERNAL_DIRECTORY_URL", "ACCOUNTS_URL"])("%s", (setting) => {
+      test.each([
+        ["blank", { ...oidc, [setting]: "" }, `${setting} is set but blank`],
+        ["whitespace", { ...oidc, [setting]: " \n" }, `${setting} is set but blank`],
+        ["set beside CERBOS_ENDPOINT",
+          { ...oidc, [setting]: "https://a.test", CERBOS_ENDPOINT: "http://pdp:3592" }, `Set at most one of ${setting} and CERBOS_ENDPOINT`],
+        ["set with a blank issuer", { ...oidc, OIDC_ISSUER_URL: " ", [setting]: "https://a.test" }, `${setting} needs OIDC_ISSUER_URL`],
+        ["set without an issuer", { OIDC_AUDIENCE: "serve", [setting]: "https://a.test" }, `${setting} needs OIDC_ISSUER_URL`],
+        ["plain http to a remote host",
+          { ...oidc, [setting]: "http://directory.example.test" }, `${setting} must use https unless its host is localhost, 127.0.0.1 or [::1]`],
+        ["not a URL", { ...oidc, [setting]: "directory.example.test" }, `${setting} must be an http or https URL`],
+        ...["https://a.test/api", "https://a.test/?x=1", "https://a.test/?", "https://a.test/#f", "https://u:p@a.test", "https://u@a.test"]
+          .map((url): [string, Record<string, string>, string] =>
+            [url, { ...oidc, [setting]: url }, `${setting} must be an origin, with no userinfo, path, query or fragment`]),
+      ])("%s fails at startup naming the setting", (_, env, message) => {
+        expect(() => loadConfig(env)).toThrow(message);
+      });
+    });
+
+    test("REQUIRE_EXTERNAL_DIRECTORY=true turns a missing directory into an error", () => {
+      const required = { ...oidc, REQUIRE_EXTERNAL_DIRECTORY: "true" };
+      expect(() => loadConfig(required)).toThrow("EXTERNAL_DIRECTORY_URL is not set");
+      expect(() => loadConfig({ ...required, CERBOS_ENDPOINT: "http://pdp:3592" })).toThrow("EXTERNAL_DIRECTORY_URL is not set");
+      for (const setting of ["EXTERNAL_DIRECTORY_URL", "ACCOUNTS_URL"]) {
+        expect(loadConfig({ ...required, [setting]: "https://a.test" }).tenancy).toEqual(external("https://a.test"));
+      }
+    });
+
+    test("REQUIRE_EXTERNAL_DIRECTORY takes only \"true\"", () => {
+      for (const value of ["", " ", "1", "TRUE", "false"]) {
+        expect(() => loadConfig({ ...oidc, EXTERNAL_DIRECTORY_URL: "https://a.test", REQUIRE_EXTERNAL_DIRECTORY: value }))
+          .toThrow('REQUIRE_EXTERNAL_DIRECTORY must be "true" or unset');
+      }
+    });
+
+    test("the log names the local backends", async () => {
+      vi.resetModules();
+      const fresh = await import("./config");
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+      fresh.loadConfig({});
+      fresh.loadConfig({ CERBOS_ENDPOINT: "http://user:secret@pdp:3592" });
+      expect(log.mock.calls).toEqual([["Tenancy: local directory"], ["Tenancy: local directory, with decisions from CERBOS_ENDPOINT"]]);
+    });
+
+    test("the log names the backend, its origin and the setting once, and warns only about the old name", () => {
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      for (let n = 0; n < 2; n++) loadConfig({ ...oidc, EXTERNAL_DIRECTORY_URL: "https://log-new.test" });
+      expect(log.mock.calls).toEqual([["Tenancy: external directory https://log-new.test, from EXTERNAL_DIRECTORY_URL"]]);
+      expect(warn).not.toHaveBeenCalled();
+      log.mockClear();
+      for (let n = 0; n < 2; n++) loadConfig({ ...oidc, ACCOUNTS_URL: "https://log-old.test" });
+      expect(log.mock.calls).toEqual([["Tenancy: external directory https://log-old.test, from ACCOUNTS_URL"]]);
+      expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Set EXTERNAL_DIRECTORY_URL to https://log-old.test"));
+    });
+
+    test("the old name without an audience warns that foreign tokens are accepted", () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      loadConfig({ OIDC_ISSUER_URL: oidc.OIDC_ISSUER_URL, ACCOUNTS_URL: "https://log-audience.test" });
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/^OIDC_AUDIENCE is not set/));
+    });
   });
 
   test("BASE_URL defaults to the configured port, not the default one", () => {
@@ -88,6 +153,28 @@ describe("loadConfig", () => {
     expect(loadConfig({ ANONYMOUS_UPLOAD_ENABLED: "1" }).anonymousUploadEnabled).toBe(false);
     expect(loadConfig({ ANONYMOUS_UPLOAD_ENABLED: "TRUE" }).anonymousUploadEnabled).toBe(false);
     expect(loadConfig({ ANONYMOUS_UPLOAD_ENABLED: "true" }).anonymousUploadEnabled).toBe(true);
+  });
+
+  test("anonymous uploads on a public BASE_URL refuse to start without ANONYMOUS_UPLOAD_IN_PRODUCTION", () => {
+    const anonymous = { ANONYMOUS_UPLOAD_ENABLED: "true" };
+    expect(loadConfig({ ...anonymous, PORT: "9000" }).anonymousUploadEnabled).toBe(true);
+    expect(loadConfig({ ...anonymous, BASE_URL: "http://127.0.0.1:8788" }).anonymousUploadEnabled).toBe(true);
+    expect(() => loadConfig({ ...anonymous, BASE_URL: "https://serve.example.test" }))
+      .toThrow(/ANONYMOUS_UPLOAD_IN_PRODUCTION/);
+    expect(loadConfig({ ...anonymous, BASE_URL: "https://serve.example.test", ANONYMOUS_UPLOAD_IN_PRODUCTION: "true" })
+      .anonymousUploadEnabled).toBe(true);
+    expect(loadConfig({ BASE_URL: "https://serve.example.test", ANONYMOUS_UPLOAD_IN_PRODUCTION: "true" })
+      .anonymousUploadEnabled).toBe(false);
+  });
+
+  test.each([
+    ["anonymous upload on, BASE_URL unset", { ANONYMOUS_UPLOAD_ENABLED: "true" }, true],
+    ["anonymous upload on, BASE_URL loopback", { ANONYMOUS_UPLOAD_ENABLED: "true", BASE_URL: "http://localhost:8788" }, true],
+    ["both settings, BASE_URL unset", { ANONYMOUS_UPLOAD_ENABLED: "true", ANONYMOUS_UPLOAD_IN_PRODUCTION: "true" }, false],
+    ["anonymous upload off", {}, false],
+    ["anonymous upload off with the opt-in", { ANONYMOUS_UPLOAD_IN_PRODUCTION: "true" }, false],
+  ])("whether the server listens on loopback only: %s", (_, env, loopbackOnly) => {
+    expect(loadConfig(env).loopbackOnly).toBe(loopbackOnly);
   });
 
   test("a non-numeric or zero TTL falls back to the default", () => {
