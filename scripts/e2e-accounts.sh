@@ -97,7 +97,7 @@ if [ -n "${ACCOUNTS_POLICY_DIR:-}" ]; then
   echo "Overlaying policies from ${ACCOUNTS_POLICY_DIR}..."
   cp "${ACCOUNTS_POLICY_DIR}"/*.yaml "${WORK}/policies/"
 fi
-POLICY_KINDS="$(npx tsx --input-type=module --eval 'import { ACCOUNTS_SERVICE } from "./adapters/accounts"; import { POLICY } from "./core/auth/permissions"; console.log(ACCOUNTS_SERVICE, ...Object.keys(POLICY))')"
+POLICY_KINDS="$(npx tsx --input-type=module --eval 'import { DIRECTORY_SERVICE } from "./adapters/external-directory"; import { POLICY } from "./core/auth/permissions"; console.log(DIRECTORY_SERVICE, ...Object.keys(POLICY))')"
 read -r SERVICE KINDS <<< "${POLICY_KINDS}"
 if [ -z "${KINDS:-}" ]; then
   echo "Could not read the Serve policy kinds, got: ${POLICY_KINDS}" >&2

@@ -33,19 +33,19 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ CERBOS_ENDPOINT: "not a url" })).toThrow(/CERBOS_ENDPOINT/);
   });
 
-  test("ACCOUNTS_URL selects the accounts directory, over plain http only on a loopback host", () => {
+  test("ACCOUNTS_URL selects the external directory, over plain http only on a loopback host", () => {
     const issuer = { OIDC_ISSUER_URL: "https://idp.example.test/" };
-    expect(loadConfig({ ...issuer, ACCOUNTS_URL: "https://accounts.example.test" }).tenancy).toEqual({
-      kind: "accounts",
-      baseUrl: "https://accounts.example.test",
+    expect(loadConfig({ ...issuer, ACCOUNTS_URL: "https://directory.example.test" }).tenancy).toEqual({
+      kind: "external",
+      baseUrl: "https://directory.example.test",
     });
     expect(loadConfig({ ...issuer, ACCOUNTS_URL: "http://localhost:8100" }).tenancy).toEqual({
-      kind: "accounts",
+      kind: "external",
       baseUrl: "http://localhost:8100",
     });
-    expect(loadConfig({ ...issuer, ACCOUNTS_URL: "http://127.0.0.1:8100" }).tenancy.kind).toBe("accounts");
+    expect(loadConfig({ ...issuer, ACCOUNTS_URL: "http://127.0.0.1:8100" }).tenancy.kind).toBe("external");
     expect(loadConfig({ ...issuer, ACCOUNTS_URL: "http://[::1]:8100/" }).tenancy).toEqual({
-      kind: "accounts",
+      kind: "external",
       baseUrl: "http://[::1]:8100",
     });
   });
@@ -59,12 +59,12 @@ describe("loadConfig", () => {
     ["ACCOUNTS_URL without an issuer", { ACCOUNTS_URL: "https://a.test" }, /^ACCOUNTS_URL needs OIDC_ISSUER_URL/],
     [
       "plain http to a remote host",
-      { ACCOUNTS_URL: "http://accounts.example.test", OIDC_ISSUER_URL: "https://idp.test/" },
+      { ACCOUNTS_URL: "http://directory.example.test", OIDC_ISSUER_URL: "https://idp.test/" },
       "ACCOUNTS_URL must use https unless its host is localhost, 127.0.0.1 or [::1]",
     ],
     [
       "an ACCOUNTS_URL that is not a URL",
-      { ACCOUNTS_URL: "accounts.example.test", OIDC_ISSUER_URL: "https://idp.test/" },
+      { ACCOUNTS_URL: "directory.example.test", OIDC_ISSUER_URL: "https://idp.test/" },
       "ACCOUNTS_URL must be an http or https URL",
     ],
   ])("%s fails at startup naming the setting", (_, env, message) => {

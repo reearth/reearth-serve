@@ -2,9 +2,9 @@ import { z } from "zod";
 import type { BearerCredential } from "../../core/auth/types";
 import type { ProjectAction, WorkspaceAction } from "../../core/auth/permissions";
 import { TenancyUnavailableError, UnknownAccountError } from "../../core/tenancy/port";
-import { ACCOUNTS_SERVICE } from "./roles";
+import { DIRECTORY_SERVICE } from "./roles";
 
-export const ACCOUNTS_TIMEOUT_MS = 3000;
+export const DIRECTORY_TIMEOUT_MS = 3000;
 export const RESOURCE_ID_FIELD = "resource_id";
 
 const meWire = z.object({ id: z.string() });
@@ -39,13 +39,13 @@ export type ResourceCheck =
 
 export type PermissionCheck = { workspaceAlias: WorkspaceAlias } & ResourceCheck;
 
-export class AccountsClient {
+export class DirectoryClient {
   private readonly baseUrl: string;
 
   constructor(
     baseUrl: string,
     private readonly fetchImpl: typeof fetch = (input, init) => fetch(input, init),
-    private readonly timeoutMs: number = ACCOUNTS_TIMEOUT_MS,
+    private readonly timeoutMs: number = DIRECTORY_TIMEOUT_MS,
   ) {
     this.baseUrl = baseUrl.replace(/\/+$/, "");
   }
@@ -70,7 +70,7 @@ export class AccountsClient {
 
   async checkPermission(credential: BearerCredential, check: PermissionCheck): Promise<boolean> {
     const body = {
-      service: ACCOUNTS_SERVICE,
+      service: DIRECTORY_SERVICE,
       resource: check.kind,
       action: check.action,
       workspace_alias: check.workspaceAlias,
@@ -101,15 +101,15 @@ export class AccountsClient {
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (cause) {
-      throw new TenancyUnavailableError(`Accounts did not answer ${route}`, { cause });
+      throw new TenancyUnavailableError(`The external directory did not answer ${route}`, { cause });
     }
     if (res.status === 401) throw new UnknownAccountError();
-    if (!res.ok) throw new TenancyUnavailableError(`Accounts answered ${res.status} to ${route}`);
+    if (!res.ok) throw new TenancyUnavailableError(`The external directory answered ${res.status} to ${route}`);
     let text: string;
     try {
       text = await res.text();
     } catch (cause) {
-      throw new TenancyUnavailableError(`Accounts did not answer ${route}`, { cause });
+      throw new TenancyUnavailableError(`The external directory did not answer ${route}`, { cause });
     }
     return parseWithoutEcho(text, schema, route);
   }
@@ -120,12 +120,12 @@ function parseWithoutEcho<T>(text: string, schema: z.ZodType<T>, route: string):
   try {
     json = JSON.parse(text);
   } catch {
-    throw new TenancyUnavailableError(`Accounts answered ${route} with a body that is not JSON`);
+    throw new TenancyUnavailableError(`The external directory answered ${route} with a body that is not JSON`);
   }
   const parsed = schema.safeParse(json);
   if (!parsed.success) {
     const paths = parsed.error.issues.map((issue) => issue.path.join(".") || "(root)").join(", ");
-    throw new TenancyUnavailableError(`Accounts answered ${route} with an unexpected shape at ${paths}`);
+    throw new TenancyUnavailableError(`The external directory answered ${route} with an unexpected shape at ${paths}`);
   }
   return parsed.data;
 }
@@ -142,7 +142,7 @@ if (import.meta.vitest) {
   function clientAnswering(answer: (url: string, init: RequestInit) => Promise<Response>, timeoutMs?: number) {
     const fetchMock = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(answer);
     const fetchImpl: typeof fetch = (input, init) => fetchMock(String(input), init ?? {});
-    return { client: new AccountsClient("http://accounts.test/", fetchImpl, timeoutMs), fetchMock };
+    return { client: new DirectoryClient("http://directory.test/", fetchImpl, timeoutMs), fetchMock };
   }
 
   const workspace = {
@@ -150,14 +150,14 @@ if (import.meta.vitest) {
     members: [{ user_id: "u1", role: "owner" }, { integration_id: "i1", role: "writer" }],
   };
 
-  describe("AccountsClient", () => {
+  describe("DirectoryClient", () => {
     afterEach(() => vi.restoreAllMocks());
 
-    test("me sends the caller's token and returns the accounts user id", async () => {
+    test("me sends the caller's token and returns the directory user id", async () => {
       const { client, fetchMock } = clientAnswering(async () => Response.json({ id: "u1", email: SECRET_EMAIL }));
       expect(await client.me(credential)).toBe("u1");
       const [url, init] = fetchMock.mock.calls[0];
-      expect(url).toBe("http://accounts.test/api/users/me");
+      expect(url).toBe("http://directory.test/api/users/me");
       expect(new Headers(init.headers).get("Authorization")).toBe(`Bearer ${TOKEN}`);
     });
 
@@ -167,7 +167,7 @@ if (import.meta.vitest) {
         id: "ws1", name: "Team", alias: "team", createdAt: Date.parse("2026-01-02T03:04:05Z"), deactivated: false,
         members: [{ userId: "u1", role: "owner" }],
       }]);
-      expect(fetchMock.mock.calls[0][0]).toBe("http://accounts.test/api/workspaces?user_id=u%201");
+      expect(fetchMock.mock.calls[0][0]).toBe("http://directory.test/api/workspaces?user_id=u%201");
     });
 
     test("a workspace with deleted_at set is marked deactivated", async () => {
@@ -190,7 +190,7 @@ if (import.meta.vitest) {
       });
       expect(allowed).toBe(true);
       const [url, init] = fetchMock.mock.calls[0];
-      expect(url).toBe("http://accounts.test/api/permissions/check");
+      expect(url).toBe("http://directory.test/api/permissions/check");
       expect(JSON.parse(String(init.body))).toEqual({
         service: "serve", resource: "project", action: "create_asset", workspace_alias: "team", resource_id: "p1",
       });
@@ -224,7 +224,7 @@ if (import.meta.vitest) {
 
     test("the default timeout is 3 seconds", async () => {
       const timeout = vi.spyOn(AbortSignal, "timeout");
-      await new AccountsClient("http://accounts.test", async () => Response.json({ id: "u1" })).me(credential);
+      await new DirectoryClient("http://directory.test", async () => Response.json({ id: "u1" })).me(credential);
       expect(timeout).toHaveBeenCalledExactlyOnceWith(3000);
     });
 
