@@ -229,6 +229,32 @@ describe("SqlAtomicWrites.saveJob", () => {
     expect(await f.assets.find("a1")).toMatchObject({ status: "ready", fileCount: 12 });
   });
 
+  test("does not re-create an asset deleted after the mirror was read", async () => {
+    const f = fixture();
+    await f.writes.createAsset({ asset, job });
+    await f.assets.setProtection("a1", { access: "restricted" });
+    const read = (await f.assets.find("a1"))!;
+
+    await f.writes.deleteAsset({ asset: read, cleanupPrefix: "assets/a1/" });
+    await f.writes.saveJob({
+      job: { ...job, status: "completed" },
+      asset: { ...read, status: "ready", fileCount: 12 },
+    });
+
+    expect(await f.assets.find("a1")).toBeNull();
+  });
+
+  test("keeps fields edited after the mirror was read", async () => {
+    const f = fixture();
+    await f.writes.createAsset({ asset, job });
+    const read = (await f.assets.find("a1"))!;
+
+    await f.assets.update("a1", { description: "edited", userMeta: { k: "v" } });
+    await f.writes.saveJob({ job: { ...job, status: "running" }, asset: { ...read, status: "extracting" } });
+
+    expect(await f.assets.find("a1")).toMatchObject({ status: "extracting", description: "edited", userMeta: { k: "v" } });
+  });
+
   test("writes the job alone when the asset is gone", async () => {
     const f = fixture();
     await f.writes.saveJob({ job: { ...job, status: "failed" } });

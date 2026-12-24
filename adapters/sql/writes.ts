@@ -3,6 +3,7 @@ import type { CompatPublish } from "../../core/compat/repository";
 import type { SqlClient, SqlResult, SqlStatement } from "../../core/sql/port";
 import {
   ASSET_UPSERT_SQL, assetUpsertArgs,
+  ASSET_EXTRACTION_UPDATE_SQL, assetExtractionUpdateArgs,
   JOB_UPSERT_SQL, jobUpsertArgs,
   VERSION_INSERT_SQL, versionInsertArgs, assignedVersion,
   VERSION_EXTRACTION_UPDATE_SQL, versionExtractionUpdateArgs,
@@ -81,7 +82,7 @@ export class SqlAtomicWrites implements AtomicWrites {
 
   async saveJob({ job, asset, version }: Parameters<AtomicWrites["saveJob"]>[0]): Promise<void> {
     const statements: SqlStatement[] = [{ sql: JOB_UPSERT_SQL, args: jobUpsertArgs(job) }];
-    if (asset) statements.push({ sql: ASSET_UPSERT_SQL, args: assetUpsertArgs(asset) });
+    if (asset) statements.push({ sql: ASSET_EXTRACTION_UPDATE_SQL, args: assetExtractionUpdateArgs(asset) });
     if (version) statements.push({ sql: VERSION_EXTRACTION_UPDATE_SQL, args: versionExtractionUpdateArgs(version) });
     await this.db.batch(statements);
   }

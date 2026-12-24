@@ -983,8 +983,8 @@ general mechanism and is not a prerequisite.
   `AssetMetadata` and is set with `PATCH /api/v1/assets/:id {"spa": true}`
   under the asset `update` action — the same authorization as any other
   field of that route. Like `access`, it is carried through
-  `ASSET_UPSERT_SQL` by subquery, so a job-status mirror write cannot reset
-  it.
+  `ASSET_UPSERT_SQL` by subquery, and a job-status mirror write names only
+  the job's own columns, so neither can reset it.
 - **Archive assets in a project only**, the rule named sites (B2) and
   protection (B7) already apply: `400 "SPA fallback is available for site
   (archive) assets only"` and `400 "SPA fallback requires a project

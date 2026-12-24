@@ -265,6 +265,7 @@ if (import.meta.vitest) {
       save: vi.fn(),
       find: vi.fn(async (id: string) => assets.get(id) ?? null),
       update: vi.fn(async () => {}),
+      updateExtraction: vi.fn(async () => {}),
       delete: vi.fn(async (id: string) => { assets.delete(id); }),
       list: vi.fn(async () => ({ items: [], cursor: undefined })),
       findProtection: vi.fn(async () => null),
