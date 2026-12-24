@@ -10,6 +10,7 @@ import { SqlProjectStore } from "../../adapters/sql/stores";
 import type { SqlClient } from "../sql/port";
 import { SubrequestBudget } from "../cleanup/usecase";
 import type { AssetMetadata } from "../asset/model";
+import { storeDirectUpload } from "./direct-upload";
 import { BLOB_GRACE_MS, newBlobRef, type BlobRefKey } from "./model";
 import {
   abandonUpload, blobScopeFor, BlobUnavailableError, ORPHAN_CURSOR_KEY, ORPHAN_PAGE_SIZE, placeDirectUpload,
@@ -268,6 +269,21 @@ describe("deletes that arrive late (ADR-017 §5)", () => {
       expect(await exists(key)).toBe(false);
       expect(await refs.find(key)).toBeNull();
     }
+  });
+
+  test("a put that reports an error once its reservation was swept, and lands later, is swept too", async () => {
+    const put = storage.put.bind(storage);
+    vi.spyOn(storage, "put").mockImplementationOnce(async () => {
+      expect((await sweep(NOW + 2 * BLOB_GRACE_MS)).swept).toEqual(["assets/a1/f"]);
+      throw new Error("no answer");
+    });
+    await expect(storeDirectUpload(storage, { refs, scope: null }, {
+      body: new Blob(["x"]).stream(), size: 1, contentType: "t",
+    }, classicKey("a1"), NOW)).rejects.toThrow("no answer");
+    await put("assets/a1/f", new Blob(["x"]).stream(), "t", 1);
+
+    await sweep(Date.now() + 2 * BLOB_GRACE_MS);
+    expect(await exists("assets/a1/f")).toBe(false);
   });
 });
 

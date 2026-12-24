@@ -302,7 +302,8 @@ otherwise have the sweep delete an object in use.
   can no longer be written. If the ledger cannot be reached either, the
   reservation simply stays and is swept. A key given up while a sweep is
   deleting its object goes back to `retired`, since the late write may have
-  landed after that delete.
+  landed after that delete. A failed store write is treated in the same way:
+  the object may land after its reservation was swept.
 - **A session whose hash turns out wrong** is given up in the same way, and
   the sweep deletes the object. A multipart upload is not finished once its
   session has expired, because its reservation may be gone.

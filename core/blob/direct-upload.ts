@@ -21,7 +21,7 @@
 import type { FileStorage } from "../asset/repository";
 import { ChecksumMismatchError, EMPTY_SHA256 } from "../asset/integrity";
 import type { ClassicKey } from "./model";
-import { BlobUnavailableError, placeDirectUpload, placementKey, type BlobContext, type Placement } from "./usecase";
+import { abandonUpload, BlobUnavailableError, placeDirectUpload, placementKey, type BlobContext, type Placement } from "./usecase";
 
 export interface DirectUploadBody {
   body: ReadableStream<Uint8Array>;
@@ -76,6 +76,9 @@ export async function storeDirectUpload(
   const stored = await storage.put(key, file.body, file.contentType, file.size, {
     ...(file.contentEncoding && { contentEncoding: file.contentEncoding }),
     ...(declared && { sha256: declared }),
+  }).catch(async (e: unknown) => {
+    // The object may still land, and a slow upload's reservation may be swept by now.
+    throw blob && placement ? await abandonUpload(blob.refs, placement, [], classic.rowId, e) : e;
   });
   return { key, ...(placement && { placement }), sha256: stored.sha256, size: file.size };
 }
