@@ -1,5 +1,5 @@
 import type { MetadataStore, VersionStore } from "../../core/asset/repository";
-import type { RunGrant } from "../../core/container/grant";
+import { grantCoversJob, type RunGrant } from "../../core/container/grant";
 import type { JobStore } from "../../core/job/repository";
 
 /**
@@ -26,7 +26,7 @@ export class RunLookup {
   }
 
   async isActive(grant: RunGrant, nowMs: number): Promise<boolean> {
-    const id = JSON.stringify([grant.kind, grant.assetId, grant.versionId, grant.kind === "extract" && grant.jobId]);
+    const id = JSON.stringify([grant.kind, grant.assetId, grant.versionId, grant.kind !== "thumbnail" && grant.jobId]);
     let known = this.#cache.get(id);
     if (!known || nowMs >= known.staleAt) {
       if (this.#cache.size >= MAX_CACHED) this.#cache.clear();
@@ -44,7 +44,7 @@ export class RunLookup {
       return row ? RUNNING : UNKNOWN;
     }
     const job = await jobs.find(grant.jobId);
-    if (!job || job.assetId !== grant.assetId || (job.versionId ?? undefined) !== grant.versionId) return UNKNOWN;
+    if (!job || !grantCoversJob(grant, job) || (job.versionId ?? undefined) !== grant.versionId) return UNKNOWN;
     if (job.status !== "completed" && job.status !== "failed") return RUNNING;
     return (job.completedAt ?? job.updatedAt) + FINISHED_GRACE_MS;
   }

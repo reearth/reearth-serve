@@ -1,11 +1,13 @@
 import { describe, expect, test } from "vitest";
-import { grantAllows, grantAllowsCallback, RunGrantCodec, type ObjectAction, type RunGrant } from "./grant";
+import type { JobType } from "../job/model";
+import { grantAllows, isGrantedCallback, RunGrantCodec, type ObjectAction, type RunGrant } from "./grant";
 
 const NOW = 1_800_000_000_000;
 const expiresAt = NOW / 1000 + 60;
 const extract: RunGrant = { kind: "extract", jobId: "a1", assetId: "a1", sourceKey: "assets/a1/データ.zip", expiresAt };
 const version: RunGrant = { ...extract, jobId: "j1", versionId: "v1", sourceKey: "assets/a1/v/v1/data.zip" };
 const thumbnail: RunGrant = { kind: "thumbnail", assetId: "a1", sourceKey: "assets/a1/photo.png", expiresAt };
+const verify: RunGrant = { kind: "verify", jobId: "j1", assetId: "a1", sourceKey: "blobs/ab/cd", expiresAt };
 const codec = new RunGrantCodec("shared-secret");
 
 const actions: ObjectAction[] = ["read", "write", "delete"];
@@ -34,24 +36,57 @@ describe("what a run may touch", () => {
     ["the files of a thumbnail's asset", thumbnail, "assets/a1/files/x", []],
     ["a version's thumbnail", { ...thumbnail, versionId: "v1" }, "assets/a1/v/v1/_thumbs/xs.webp", ["write"]],
     ["the asset's thumbnail, for a version's run", { ...thumbnail, versionId: "v1" }, "assets/a1/_thumbs/xs.webp", []],
+    ["the object to hash", verify, "blobs/ab/cd", ["read"]],
+    ["the files of that object's asset", verify, "assets/a1/files/x", []],
   ])("%s", (_, grant, key, expected) => {
     expect(allowed(grant, key)).toEqual(expected);
   });
 });
 
-test("only an extraction calls back, about its own job and asset", () => {
-  expect(grantAllowsCallback(version, "POST", "/api/internal/jobs/j1/status")).toBe(true);
-  expect(grantAllowsCallback(version, "GET", "/api/internal/assets/a1/exists")).toBe(true);
-  for (const [method, path] of [
-    ["POST", "/api/internal/jobs/a1/status"],
-    ["GET", "/api/internal/jobs/j1/status"],
-    ["POST", "/api/internal/assets/a1/exists"],
-    ["GET", "/api/internal/assets/a2/exists"],
-    ["POST", "/internal/cron"],
-  ]) {
-    expect(grantAllowsCallback(version, method, path), `${method} ${path}`).toBe(false);
+describe("callbacks", () => {
+  const STATUS = "/api/internal/jobs/j1/status";
+  const EXISTS = "/api/internal/assets/a1/exists";
+
+  async function granted(grant: RunGrant, method: string, path: string, job: { type?: JobType; assetId?: string } | null = {}): Promise<boolean> {
+    const found = job && { id: "j1", assetId: "a1", type: "archive-extraction" as const, status: "running" as const, createdAt: NOW, updatedAt: NOW, ...job };
+    const jobs = { find: async (id: string) => (found?.id === id ? found : null) };
+    const token = await codec.bearer({ ...grant, expiresAt: Math.floor(Date.now() / 1000) + 60 });
+    return isGrantedCallback({ secret: "shared-secret", jobs }, token, method, path);
   }
-  expect(grantAllowsCallback(thumbnail, "GET", "/api/internal/assets/a1/exists")).toBe(false);
+
+  test("an extraction reports on its job and asks about its asset", async () => {
+    expect(await granted(version, "POST", STATUS)).toBe(true);
+    expect(await granted(version, "GET", EXISTS)).toBe(true);
+    for (const [method, path] of [
+      ["POST", "/api/internal/jobs/a1/status"],
+      ["GET", STATUS],
+      ["POST", EXISTS],
+      ["GET", "/api/internal/assets/a2/exists"],
+      ["POST", "/internal/cron"],
+    ]) {
+      expect(await granted(version, method, path), `${method} ${path}`).toBe(false);
+    }
+  });
+
+  test.each<[JobType, boolean, boolean]>([
+    ["archive-extraction", true, false],
+    ["integrity-verification", false, true],
+    ["integrity-backfill", false, true],
+  ])("on a job of type %s: an extraction %s, a verification %s", async (type, byExtraction, byVerification) => {
+    expect(await granted(version, "POST", STATUS, { type })).toBe(byExtraction);
+    expect(await granted(verify, "POST", STATUS, { type })).toBe(byVerification);
+  });
+
+  test("a job of another asset is refused, and one that is gone is left to the route", async () => {
+    expect(await granted(version, "POST", STATUS, { assetId: "a2" })).toBe(false);
+    expect(await granted(version, "POST", STATUS, null)).toBe(true);
+  });
+
+  test("a verification does not ask about assets, and thumbnails call nothing", async () => {
+    expect(await granted(verify, "GET", EXISTS)).toBe(false);
+    expect(await granted(thumbnail, "GET", EXISTS)).toBe(false);
+    expect(await granted(thumbnail, "POST", STATUS)).toBe(false);
+  });
 });
 
 describe("the bearer form", () => {

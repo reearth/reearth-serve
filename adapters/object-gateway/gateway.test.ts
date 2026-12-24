@@ -272,6 +272,26 @@ describe("the signature covers what the gateway acts on", () => {
   });
 });
 
+test("a source outside the asset's prefix can be read, and only read", async () => {
+  objects.set("/bkt/blobs/ab/cd", { body: Buffer.from("shared bytes") });
+  const as: RunGrant = { ...grant, sourceKey: "blobs/ab/cd" };
+  const target = `${FILES}/blobs/ab/cd`;
+  await expectRefused(await call({ method: "PUT", target, body: "forged" }, { as }), 403, "AccessDenied");
+  await expectRefused(await call({ method: "DELETE", target }, { as }), 403, "AccessDenied");
+  await expectRefused(await call({ method: "GET", target }), 403, "AccessDenied");
+  expect(await (await call({ method: "GET", target }, { as })).text()).toBe("shared bytes");
+});
+
+test("a hash the container supplies does not reach the store", async () => {
+  await expectRefused(
+    await call({ method: "PUT", target: `${FILES}/assets/a1/files/x`, body: "x", headers: { "x-amz-checksum-sha256": "AAAA" } }), 403, "AccessDenied",
+  );
+  await call({ method: "PUT", target: `${FILES}/assets/a1/files/x`, body: "x" });
+  const sent = store.requests.filter(({ method }) => method === "PUT");
+  expect(sent).toHaveLength(1);
+  expect(Object.keys(sent[0].headers).filter((name) => name.startsWith("x-amz-checksum"))).toEqual([]);
+});
+
 describe("time", () => {
   const read: RawRequest = { method: "GET", target: `${FILES}/assets/a1/data.zip` };
 
@@ -282,10 +302,12 @@ describe("time", () => {
     await expectRefused(await call(read), 403, "ExpiredToken");
   });
 
-  test("a job that is unknown, or that belongs to another asset or version", async () => {
+  test("a job that is unknown, of another kind, or that belongs to another asset or version", async () => {
     job = null;
     await expectRefused(await call(read), 403, "AccessDenied");
     job = { id: "a1", assetId: "a2", type: "archive-extraction", status: "running", createdAt: NOW, updatedAt: NOW };
+    await expectRefused(await call(read), 403, "AccessDenied");
+    job = { id: "a1", assetId: "a1", type: "integrity-verification", status: "running", createdAt: NOW, updatedAt: NOW };
     await expectRefused(await call(read), 403, "AccessDenied");
     job = { id: "a1", assetId: "a1", versionId: "v1", type: "archive-extraction", status: "running", createdAt: NOW, updatedAt: NOW };
     await expectRefused(await call(read), 403, "AccessDenied");

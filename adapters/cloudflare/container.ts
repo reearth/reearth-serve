@@ -1,5 +1,5 @@
 import { Container } from "@cloudflare/containers";
-import { extractionGrant, RunGrantCodec } from "../../core/container/grant";
+import { extractionGrant, RunGrantCodec, verificationGrant } from "../../core/container/grant";
 import { archiveExtractorEnv, integrityVerifierEnv, objectStoreEnv, type ObjectStoreCredentials } from "./container-env";
 import type {
   ArchiveExtractorParams,
@@ -166,7 +166,7 @@ export class CloudflareContainerLauncher implements ContainerLauncher {
       ...objectStoreEnv(objectStore),
       ...integrityVerifierEnv(params),
       WORKER_API_URL: this.config.baseUrl,
-      INTERNAL_API_SECRET: internalApiSecret,
+      INTERNAL_API_SECRET: await new RunGrantCodec(internalApiSecret).bearer(verificationGrant(params, Date.now())),
     });
     if (result !== "started") {
       throw new Error(`verifier container failed to start: ${result}`);

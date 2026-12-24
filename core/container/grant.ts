@@ -1,10 +1,11 @@
 import { z } from "zod";
 import { bytesToBase64Url, decodeCanonicalBase64Url } from "../access/token";
 import { assetRoot, versionRoot } from "../asset/usecase/shared";
-import type { ArchiveExtractorParams, ThumbnailGeneratorParams } from "./port";
+import type { Job, JobType } from "../job/model";
+import type { ArchiveExtractorParams, IntegrityVerifierParams, ThumbnailGeneratorParams } from "./port";
 
-/** Launchers stop an extraction after 24 hours. The hour on top covers a slow start and that check. */
-const EXTRACTION_SECONDS = 25 * 60 * 60;
+/** Launchers stop a job's container after 24 hours. The hour on top covers a slow start and that check. */
+const JOB_SECONDS = 25 * 60 * 60;
 /** Longer than any time limit a launcher gives a thumbnail run. */
 export const THUMBNAIL_GRANT_SECONDS = 30 * 60;
 
@@ -20,6 +21,7 @@ const run = {
 };
 const runGrantSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("extract"), jobId: id, ...run }),
+  z.strictObject({ kind: z.literal("verify"), jobId: id, ...run }),
   z.strictObject({ kind: z.literal("thumbnail"), ...run }),
 ]);
 
@@ -28,7 +30,11 @@ export type RunGrant = z.infer<typeof runGrantSchema>;
 
 export function extractionGrant(params: ArchiveExtractorParams, nowMs: number): RunGrant {
   const { jobId, assetId, versionId, archiveKey } = params;
-  return { kind: "extract", jobId, assetId, versionId, sourceKey: archiveKey, expiresAt: Math.floor(nowMs / 1000) + EXTRACTION_SECONDS };
+  return { kind: "extract", jobId, assetId, versionId, sourceKey: archiveKey, expiresAt: Math.floor(nowMs / 1000) + JOB_SECONDS };
+}
+
+export function verificationGrant({ jobId, assetId, objectKey }: IntegrityVerifierParams, nowMs: number): RunGrant {
+  return { kind: "verify", jobId, assetId, sourceKey: objectKey, expiresAt: Math.floor(nowMs / 1000) + JOB_SECONDS };
 }
 
 export function thumbnailGrant(params: ThumbnailGeneratorParams, nowMs: number): RunGrant {
@@ -46,24 +52,50 @@ export function grantAllows(grant: RunGrant, action: ObjectAction, key: string):
   switch (grant.kind) {
     case "extract":
       return inside("files") || inside("_archive");
+    case "verify":
+      return false;
     case "thumbnail":
       return action === "write" && inside("_thumbs");
   }
 }
 
-/** Only an extraction calls back, about its own job and its own asset. */
-export function grantAllowsCallback(grant: RunGrant, method: string, path: string): boolean {
-  if (grant.kind !== "extract") return false;
+const JOB_TYPES: Record<RunGrant["kind"], readonly JobType[]> = {
+  extract: ["archive-extraction"],
+  verify: ["integrity-verification", "integrity-backfill"],
+  thumbnail: [],
+};
+
+/**
+ * Whether `job` is the one the grant was made for. The type counts, because a
+ * report on a verification sets the hash that later uploads are matched with,
+ * and an extraction must have no say in that.
+ */
+export function grantCoversJob(grant: RunGrant, job: Job): boolean {
   return (
-    (method === "POST" && path === `/api/internal/jobs/${grant.jobId}/status`) ||
-    (method === "GET" && path === `/api/internal/assets/${grant.assetId}/exists`)
+    grant.kind !== "thumbnail" &&
+    job.id === grant.jobId &&
+    job.assetId === grant.assetId &&
+    JOB_TYPES[grant.kind].includes(job.type)
   );
 }
 
-/** Whether `token` is a grant, signed with `secret`, that covers this callback. */
-export async function isGrantedCallback(secret: string, token: string, method: string, path: string): Promise<boolean> {
+/**
+ * Whether `token` is a grant, signed with `secret`, that covers this callback:
+ * the status of its own job, or, for an extraction, whether its asset exists.
+ */
+export async function isGrantedCallback(
+  { secret, jobs }: { secret: string; jobs: { find(id: string): Promise<Job | null> } },
+  token: string,
+  method: string,
+  path: string,
+): Promise<boolean> {
   const grant = await new RunGrantCodec(secret).verifyBearer(token, Date.now());
-  return grant !== null && grantAllowsCallback(grant, method, path);
+  if (!grant || grant.kind === "thumbnail") return false;
+  if (method === "GET") return grant.kind === "extract" && path === `/api/internal/assets/${grant.assetId}/exists`;
+  if (method !== "POST" || path !== `/api/internal/jobs/${grant.jobId}/status`) return false;
+  const job = await jobs.find(grant.jobId);
+  // The route says that the job is gone.
+  return !job || grantCoversJob(grant, job);
 }
 
 export type S3KeyPair = { accessKeyId: string; secretAccessKey: string };
