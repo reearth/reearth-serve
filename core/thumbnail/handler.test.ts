@@ -8,7 +8,7 @@ import { applyVerificationResult, newVerificationJob } from "../integrity/verifi
 import type { AssetMetadata } from "../asset/model";
 import { blobScope } from "../blob/model";
 import { retryDelaySeconds } from "../extraction/backoff";
-import { GIF, keys, message, png, put, SESSION, sha256, WITH_CONTAINER, world } from "./testing";
+import { GIF, keys, message, png, put, SESSION, sha256, WITH_CONTAINER, world } from "../../runtime/node/thumbnail-fixture";
 
 // A bundler turns these imports into compiled modules; here Node compiles them.
 const wasm = vi.hoisted(() => async (path: string) => {

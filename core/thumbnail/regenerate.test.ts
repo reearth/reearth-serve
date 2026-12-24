@@ -6,7 +6,7 @@ import { purgeRequestLimits } from "../limits/usecase";
 import { handleScheduled } from "../cleanup/handler";
 import { OWNER_HOURLY_CAP, regenerateThumbnails, VERSION_COOLDOWN_MS } from "./regenerate";
 import type { ThumbnailGenerators } from "./port";
-import { GIF, INLINE_ONLY, png, put, sha256, WITH_CONTAINER, world } from "./testing";
+import { GIF, INLINE_ONLY, png, put, sha256, WITH_CONTAINER, world } from "../../runtime/node/thumbnail-fixture";
 
 const NOW = Date.UTC(2026, 11, 24);
 beforeEach(() => {

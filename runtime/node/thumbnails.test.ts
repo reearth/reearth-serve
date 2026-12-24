@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { createApp } from "../../core/app";
-import { png } from "../../core/thumbnail/testing";
+import { png } from "./thumbnail-fixture";
 import { buildNodeRuntime } from "./deps";
 
 test("a request for thumbnails is refused, because nothing here would run it", async () => {

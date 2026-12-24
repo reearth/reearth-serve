@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { ASSET_ID, protect, VERSION_ID } from "../../adapters/memory/fixture";
 import { siteFixture } from "../../adapters/memory/site-fixture";
 import { versionThumbKey } from "../asset/usecase/shared";
-import { put } from "./testing";
+import { put } from "../../runtime/node/thumbnail-fixture";
 
 type Fixture = Awaited<ReturnType<typeof siteFixture>>;
 

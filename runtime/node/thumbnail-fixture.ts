@@ -1,11 +1,11 @@
 // Shared by the thumbnail suites. Not a production module.
 import { createHash } from "node:crypto";
 import { deflateSync, crc32 } from "node:zlib";
-import type { Deps } from "../types";
-import type { ThumbnailMessage } from "./queue";
-import type { QueueMessage } from "../queue/port";
-import { ISOLATE_INLINE_LIMITS, type ThumbnailGenerators } from "./port";
-import { buildNodeRuntime } from "../../runtime/node/deps";
+import type { Deps } from "../../core/types";
+import type { ThumbnailMessage } from "../../core/thumbnail/queue";
+import type { QueueMessage } from "../../core/queue/port";
+import { ISOLATE_INLINE_LIMITS, type ThumbnailGenerators } from "../../core/thumbnail/port";
+import { buildNodeRuntime } from "./deps";
 
 export const SESSION = "session-a";
 
