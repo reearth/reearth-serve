@@ -1,0 +1,15 @@
+A failed upload leaves its compressing goroutine blocked.
+kills: ^TestFailedGzipUploadStopsReadingTheEntry$
+diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
+index d5ee62b..d0a8a84 100644
+--- a/container/archive-extractor/worker.go
++++ b/container/archive-extractor/worker.go
+@@ -718,7 +718,7 @@ func (w *ExtractionWorker) uploadFromReader(ctx context.Context, entry ArchiveEn
+ 	if ShouldCompress(entry.NormalizedPath, entry.Size) {
+ 		// Gzip compressed: size unknown upfront, use -1 to trigger multipart upload
+ 		gz := GzipReader(body)
+-		defer func() { _ = gz.Close() }()
++		_ = gz.Close
+ 		body = gz
+ 		opts = &PutOptions{ContentEncoding: "gzip"}
+ 		contentLength = -1

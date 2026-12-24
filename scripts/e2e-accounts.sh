@@ -97,7 +97,7 @@ if [ -n "${ACCOUNTS_POLICY_DIR:-}" ]; then
   echo "Overlaying policies from ${ACCOUNTS_POLICY_DIR}..."
   cp "${ACCOUNTS_POLICY_DIR}"/*.yaml "${WORK}/policies/"
 fi
-POLICY_KINDS="$(npx tsx --input-type=module --eval 'import { ACCOUNTS_SERVICE } from "./adapters/accounts"; import { POLICY } from "./core/auth/permissions"; console.log(ACCOUNTS_SERVICE, ...Object.keys(POLICY))')"
+POLICY_KINDS="$(npx tsx --input-type=module --eval 'import { DIRECTORY_SERVICE } from "./adapters/external-directory"; import { POLICY } from "./core/auth/permissions"; console.log(DIRECTORY_SERVICE, ...Object.keys(POLICY))')"
 read -r SERVICE KINDS <<< "${POLICY_KINDS}"
 if [ -z "${KINDS:-}" ]; then
   echo "Could not read the Serve policy kinds, got: ${POLICY_KINDS}" >&2
@@ -180,7 +180,7 @@ run_phase() {
 migrate
 start_accounts
 
-echo "Starting Serve on ${SERVE_PORT} with ACCOUNTS_URL=${ACCOUNTS}..."
+echo "Starting Serve on ${SERVE_PORT} with EXTERNAL_DIRECTORY_URL=${ACCOUNTS}..."
 refuse_taken Serve "${SERVE_PORT}"
 background env \
   PORT="${SERVE_PORT}" \
@@ -191,7 +191,7 @@ background env \
   OIDC_ISSUER_URL="${ISSUER}" \
   OIDC_AUDIENCE=e2e-audience \
   CONTAINER_LAUNCHER=none \
-  ACCOUNTS_URL="${ACCOUNTS}" \
+  EXTERNAL_DIRECTORY_URL="${ACCOUNTS}" \
   npm run start:node > "${WORK}/serve.log" 2>&1
 wait_until Serve "$!" curl -sf "${SERVE}/api/v1/health"
 

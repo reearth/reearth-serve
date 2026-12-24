@@ -11,6 +11,7 @@
 //	E2E_GCS_REVOKE_URL    (revoked) the REST URL that revokes the credential
 //	E2E_GCS_REVOKE_TOKEN  (revoked) an admin bearer token for that URL
 //	E2E_COMPAT_SIGNED_PATH_PREFIX  (signed-put) COMPAT_SIGNED_PATH_PREFIX of that server, if set
+//	E2E_OBJECTS_PUBLIC_BASES  (cms-url, acl) comma-separated publicBase values on the objects host
 //	E2E_GZIP_PASSTHROUGH  (read) "false" where a proxy rewrites gzip responses in front of Serve, as under wrangler dev, where ReadCompressed(true) receives decompressed bytes (see e2e/compression.test.ts)
 //
 // The compat host is a Host header on the e2e server's port, and its name
@@ -26,6 +27,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/md5"
+	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -68,11 +70,14 @@ var scenarios = map[string]func(context.Context, *storage.Client, config) error{
 	"signed-put":              signedPut,
 	"signed-refusals":         signedRefusals,
 	"read":                    read,
+	"read-only-scope":         readOnlyScope,
+	"cms-url":                 cmsURL,
+	"acl":                     acl,
 }
 
 func main() {
 	if len(os.Args) != 2 || scenarios[os.Args[1]] == nil {
-		fmt.Fprintln(os.Stderr, "usage: compat-gcs <attrs-missing|revoked|write-attrs-list-delete|paging|race|resumable-40m|resumable-16m|signed-put|signed-refusals|read>")
+		fmt.Fprintln(os.Stderr, "usage: compat-gcs <attrs-missing|revoked|write-attrs-list-delete|paging|race|resumable-40m|resumable-16m|signed-put|signed-refusals|read|read-only-scope|cms-url|acl>")
 		os.Exit(2)
 	}
 	cfg, err := loadConfig()
@@ -85,10 +90,7 @@ func main() {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	client, err := storage.NewClient(ctx,
-		option.WithEndpoint("http://"+cfg.compatHost+"/storage/v1/"),
-		option.WithCredentialsFile(cfg.keyFile),
-	)
+	client, err := newClient(ctx, cfg)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "new client:", err)
 		os.Exit(1)
@@ -99,6 +101,13 @@ func main() {
 		fmt.Fprintln(os.Stderr, "FAIL:", err)
 		os.Exit(1)
 	}
+}
+
+func newClient(ctx context.Context, cfg config, opts ...option.ClientOption) (*storage.Client, error) {
+	return storage.NewClient(ctx, append([]option.ClientOption{
+		option.WithEndpoint("http://" + cfg.compatHost + "/storage/v1/"),
+		option.WithCredentialsFile(cfg.keyFile),
+	}, opts...)...)
 }
 
 func loadConfig() (config, error) {
@@ -698,7 +707,7 @@ func signedHeaderRefusals(ctx context.Context, client *storage.Client, cfg confi
 		{"content-md5 of other bytes", "md5.geojson", "Content-MD5: " + base64.StdEncoding.EncodeToString(approved[:]), []byte("tampered")},
 		{"outside x-goog-content-length-range", "range.geojson", "x-goog-content-length-range: 0,1", []byte("xx")},
 		{"create-only over an existing object", "once.geojson", "x-goog-if-generation-match: 0", []byte("x")},
-		{"unsupported signed header", "acl.geojson", "x-goog-acl: private", []byte("x")},
+		{"unsupported signed header", "notmatch.geojson", "x-goog-if-generation-not-match: 1", []byte("x")},
 	}
 	for _, c := range cases {
 		signed := md5URL
@@ -717,6 +726,38 @@ func signedHeaderRefusals(ctx context.Context, client *storage.Client, cfg confi
 			return fmt.Errorf("%s: %w", c.name, err)
 		}
 		fmt.Printf("%s: %d %s\n", c.name, status, code)
+	}
+	return signedACLs(ctx, client, cfg)
+}
+
+func signedACLs(ctx context.Context, client *storage.Client, cfg config) error {
+	unsigned, err := cmsSignedURL(client, cfg, "assets/ab/cdef/acl-unsigned.geojson", 15*time.Minute)
+	if err != nil {
+		return fmt.Errorf("sign: %w", err)
+	}
+	public := "x-goog-acl: public-read"
+	signed, err := cmsSignedURL(client, cfg, "assets/ab/cdef/acl-public.geojson", 15*time.Minute, public)
+	if err != nil {
+		return fmt.Errorf("sign: %w", err)
+	}
+	private := "x-goog-acl: private"
+	contradicting, err := cmsSignedURL(client, cfg, "assets/ab/cdef/acl-public.geojson", 15*time.Minute, private)
+	if err != nil {
+		return fmt.Errorf("sign: %w", err)
+	}
+	steps := []struct {
+		name, url, header string
+	}{
+		{"unsigned x-goog-acl", unsigned, public},
+		{"signed x-goog-acl public-read", signed, public},
+		{"signed x-goog-acl private on the public object", contradicting, private},
+	}
+	for _, step := range steps {
+		status, code, err := sendSigned(ctx, http.MethodPut, step.url, "application/geo+json", []byte("acl"), step.header)
+		if err != nil {
+			return fmt.Errorf("%s: %w", step.name, err)
+		}
+		fmt.Printf("%s: %d %s\n", step.name, status, code)
 	}
 	return nil
 }
@@ -761,5 +802,185 @@ func signedRefusals(ctx context.Context, client *storage.Client, cfg config) err
 		return fmt.Errorf("revoked: %w", err)
 	}
 	fmt.Printf("revoked: %d %s\n", status, code)
+	return nil
+}
+
+func readOnlyScope(ctx context.Context, client *storage.Client, cfg config) error {
+	const key = "scope/read-only.txt"
+	if _, err := write(ctx, client.Bucket(cfg.bucket).Object(key), "text/plain", "", nil, []byte("written")); err != nil {
+		return fmt.Errorf("write with the default scope: %w", err)
+	}
+	defer func() { _ = client.Bucket(cfg.bucket).Object(key).Delete(ctx) }()
+
+	readOnly, err := newClient(ctx, cfg, option.WithScopes(storage.ScopeReadOnly))
+	if err != nil {
+		return fmt.Errorf("new read-only client: %w", err)
+	}
+	defer func() { _ = readOnly.Close() }()
+	obj := readOnly.Bucket(cfg.bucket).Object(key)
+
+	got, _, err := readAll(obj.NewReader(ctx))
+	if err != nil || string(got) != "written" {
+		return fmt.Errorf("read with a read-only token: got %q, %v", got, err)
+	}
+	fmt.Println("read-only read:", string(got))
+
+	_, err = write(ctx, obj, "text/plain", "", nil, []byte("overwritten"))
+	var apiErr *googleapi.Error
+	if !errors.As(err, &apiErr) || apiErr.Code != http.StatusForbidden {
+		return fmt.Errorf("write with a read-only token: want a 403, got %v", err)
+	}
+	fmt.Println("read-only write:", apiErr.Code)
+
+	err = obj.Delete(ctx)
+	if !errors.As(err, &apiErr) || apiErr.Code != http.StatusForbidden {
+		return fmt.Errorf("delete with a read-only token: want a 403, got %v", err)
+	}
+	fmt.Println("read-only delete:", apiErr.Code)
+	return nil
+}
+
+// getURL is Re:Earth CMS's public URL rule (server/internal/infrastructure/gcp/file.go).
+func getURL(host *url.URL, uuid, fName string) string {
+	return host.JoinPath("assets", uuid[:2], uuid[2:], fName).String()
+}
+
+func publicBases() ([]*url.URL, error) {
+	raw := strings.Split(os.Getenv("E2E_OBJECTS_PUBLIC_BASES"), ",")
+	if raw[0] == "" {
+		return nil, errors.New("E2E_OBJECTS_PUBLIC_BASES is required")
+	}
+	bases := make([]*url.URL, 0, len(raw))
+	for _, r := range raw {
+		base, err := url.Parse(r)
+		if err != nil {
+			return nil, err
+		}
+		bases = append(bases, base)
+	}
+	return bases, nil
+}
+
+func newUUID() (string, error) {
+	id := make([]byte, 16)
+	if _, err := rand.Read(id); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x-%x-%x-%x-%x", id[0:4], id[4:6], id[6:8], id[8:10], id[10:]), nil
+}
+
+func anonymousGet(ctx context.Context, u string) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, nil, fmt.Errorf("GET %s: %w", u, err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	got, err := io.ReadAll(res.Body)
+	return res.StatusCode, got, err
+}
+
+func cmsURL(ctx context.Context, client *storage.Client, cfg config) error {
+	bases, err := publicBases()
+	if err != nil {
+		return err
+	}
+	uuid, err := newUUID()
+	if err != nil {
+		return err
+	}
+	fName := "tile set 1.json"
+	data := []byte(`{"asset":{"version":"1.0"}}`)
+	obj := client.Bucket(cfg.bucket).Object(path.Join("assets", uuid[:2], uuid[2:], fName))
+	if _, err := write(ctx, obj, "application/json", "", nil, data); err != nil {
+		return fmt.Errorf("write: %w", err)
+	}
+	for _, base := range bases {
+		u := getURL(base, uuid, fName)
+		status, got, err := anonymousGet(ctx, u)
+		if err != nil {
+			return err
+		}
+		if status != http.StatusOK || !bytes.Equal(got, data) {
+			return fmt.Errorf("GET %s: want 200 and the written bytes, got %d %q", u, status, got)
+		}
+		fmt.Printf("cms url %s: bytes match\n", strings.TrimPrefix(strings.Replace(u, uuid[2:], "{uuid[2:]}", 1), base.Scheme+"://"))
+	}
+	return nil
+}
+
+func acl(ctx context.Context, client *storage.Client, cfg config) error {
+	bases, err := publicBases()
+	if err != nil {
+		return err
+	}
+	uuid, err := newUUID()
+	if err != nil {
+		return err
+	}
+	fName := "private.png"
+	data := []byte("png bytes")
+	obj := client.Bucket(cfg.bucket).Object(path.Join("assets", uuid[:2], uuid[2:], fName))
+	if _, err := write(ctx, obj, "image/png", "", nil, data); err != nil {
+		return fmt.Errorf("write: %w", err)
+	}
+	expectReads := func(step string, public bool) error {
+		for _, base := range bases {
+			u := getURL(base, uuid, fName)
+			status, got, err := anonymousGet(ctx, u)
+			if err != nil {
+				return err
+			}
+			if public && (status != http.StatusOK || !bytes.Equal(got, data)) {
+				return fmt.Errorf("%s: GET %s: want 200 and the written bytes, got %d %q", step, u, status, got)
+			}
+			if !public && status != http.StatusNotFound {
+				return fmt.Errorf("%s: GET %s: want 404, got %d", step, u, status)
+			}
+		}
+		rules, err := obj.ACL().List(ctx)
+		if err != nil {
+			return fmt.Errorf("%s: list: %w", step, err)
+		}
+		listed := len(rules) == 1 && rules[0].Entity == storage.AllUsers && rules[0].Role == storage.RoleReader
+		if listed != public || (!public && len(rules) != 0) {
+			return fmt.Errorf("%s: list: want allUsers READER %v, got %+v", step, public, rules)
+		}
+		if public {
+			fmt.Printf("%s: anonymous reads 200 on %d bases, list allUsers READER\n", step, len(bases))
+		} else {
+			fmt.Printf("%s: anonymous reads 404 on %d bases, list empty\n", step, len(bases))
+		}
+		return nil
+	}
+	if err := obj.ACL().Delete(ctx, storage.AllUsers); err != nil {
+		return fmt.Errorf("reset: %w", err)
+	}
+	if err := expectReads("reset", false); err != nil {
+		return err
+	}
+	if err := obj.ACL().Set(ctx, storage.AllUsers, storage.RoleReader); err != nil {
+		return fmt.Errorf("set: %w", err)
+	}
+	if err := expectReads("set", true); err != nil {
+		return err
+	}
+	if err := obj.ACL().Delete(ctx, storage.AllUsers); err != nil {
+		return fmt.Errorf("delete: %w", err)
+	}
+	if err := expectReads("delete again", false); err != nil {
+		return err
+	}
+	err = obj.ACL().Set(ctx, storage.AllAuthenticatedUsers, storage.RoleReader)
+	var apiErr *googleapi.Error
+	if !errors.As(err, &apiErr) || apiErr.Code != http.StatusNotImplemented {
+		return fmt.Errorf("set allAuthenticatedUsers: want 501, got %v", err)
+	}
+	if err := expectReads("allAuthenticatedUsers refused", false); err != nil {
+		return err
+	}
 	return nil
 }

@@ -1,0 +1,15 @@
+A resumed run keeps the errors of entries that it extracts again.
+kills: ^TestErrorOfAnEntryStoredByTheNextRunIsDropped$
+diff --git a/container/archive-extractor/progress.go b/container/archive-extractor/progress.go
+index 28b3b71..7cef423 100644
+--- a/container/archive-extractor/progress.go
++++ b/container/archive-extractor/progress.go
+@@ -30,7 +30,7 @@ func newRunProgress(w *ExtractionWorker, cp *JobCheckpoint, inOrder bool) *runPr
+ 	// This run extracts every entry above the resume index again, so an error
+ 	// recorded for one of them may no longer hold.
+ 	cp.Errors = slices.DeleteFunc(cp.Errors, func(e EntryError) bool {
+-		return e.Index > cp.LastProcessedIndex
++		return false
+ 	})
+ 	return &runProgress{
+ 		w:            w,

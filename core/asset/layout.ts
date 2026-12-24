@@ -1,5 +1,6 @@
 import type { ArchiveSource } from "../archive";
 import type { AssetMetadata, AssetVersion } from "./model";
+import { mayShareAssetPrefix } from "./usecase/resolve-version";
 
 /**
  * One storage layout an asset's bytes may live under. Versioned assets use
@@ -19,9 +20,12 @@ export interface Layout {
   archiveFormat?: string;
 }
 
+/** The version's own layout first. The asset's follows only where a version's files may still lie there. */
 export function assetLayouts(asset: AssetMetadata, version: AssetVersion | null): Layout[] {
   const legacy = layoutOf(`assets/${asset.id}`, asset);
-  return version ? [layoutOf(`assets/${asset.id}/v/${version.id}`, version), legacy] : [legacy];
+  if (!version) return [legacy];
+  const own = layoutOf(`assets/${asset.id}/v/${version.id}`, version);
+  return mayShareAssetPrefix(version) ? [own, legacy] : [own];
 }
 
 export interface ServedLayouts {

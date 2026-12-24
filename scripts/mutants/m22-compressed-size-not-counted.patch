@@ -1,0 +1,16 @@
+The budget counts only declared sizes.
+kills: ^TestZipAboveTheByteCapIsRefused$/^stored_bytes_above_the_declared_size$
+kills: ^TestZipAboveTheByteCapIsRefused$/^compressed_bytes_shared_by_several_entries$
+diff --git a/container/archive-extractor/limits.go b/container/archive-extractor/limits.go
+index e7971d4..33d192a 100644
+--- a/container/archive-extractor/limits.go
++++ b/container/archive-extractor/limits.go
+@@ -102,7 +102,7 @@ func (b *extractionBudget) admit(e ArchiveEntry) error {
+ 	}
+ 	// A transmuxed entry is written at its compressed size, which nothing
+ 	// forces to be the smaller of the two.
+-	size := max(e.Size, e.CompressedSize)
++	size := e.Size
+ 	if size > b.maxBytes-b.bytes {
+ 		return fmt.Errorf("%w: entries expand to more than %d bytes, the cap for a %d-byte archive (%s)",
+ 			errArchiveLimit, b.maxBytes, b.archiveSize, b.maxBytesEnv)

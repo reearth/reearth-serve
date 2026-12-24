@@ -1,0 +1,14 @@
+The kept errors are the earliest failures, not those with the lowest indexes.
+kills: ^TestFirstErrorIsTheLowestEntryNotTheEarliestFailure$
+diff --git a/container/archive-extractor/checkpoint.go b/container/archive-extractor/checkpoint.go
+--- a/container/archive-extractor/checkpoint.go
++++ b/container/archive-extractor/checkpoint.go
+@@ -32,7 +32,7 @@
+ // keepError keeps the errors with the lowest indexes, because the resume index
+ // passes those first. It does not count e.
+ func (cp *JobCheckpoint) keepError(e EntryError) {
+-	i, _ := slices.BinarySearchFunc(cp.Errors, e, compareIndex)
++	i := len(cp.Errors)
+ 	cp.Errors = slices.Insert(cp.Errors, i, e.cut())
+ 	cp.Errors = cp.Errors[:min(len(cp.Errors), maxCheckpointErrors)]
+ }

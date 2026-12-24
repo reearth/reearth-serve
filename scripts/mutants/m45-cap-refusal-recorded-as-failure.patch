@@ -1,0 +1,14 @@
+An entry over a cap is recorded as failed and the tar run goes on.
+kills: ^TestCapRefusalWhileExtractingATarIsNotAnEntryFailure$/^entry_over_the_byte_cap$
+diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
+--- a/container/archive-extractor/worker.go
++++ b/container/archive-extractor/worker.go
+@@ -383,7 +383,7 @@
+ 		e := rawEntry
+ 
+ 		if err := budget.admit(e); err != nil {
+-			return err
++			return progress.failed(ctx, EntryError{Index: e.Index, Path: e.Path, Error: err.Error()})
+ 		}
+ 		if e.IsDirectory {
+ 			_, _ = io.Copy(io.Discard, r)

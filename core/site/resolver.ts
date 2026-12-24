@@ -136,7 +136,11 @@ async function resolveRow(deps: ComposedResolverDeps, hostname: string): Promise
   if (cached) return cached;
 
   const row = await deps.hosts.find(hostname);
-  const resolution: CachedResolution = !row
+  // A `custom` row that has not passed its TXT check does not resolve at all
+  // (B5), released or not, and 404, not 503 or 410: until the customer has
+  // proved they own the domain, the service must not admit that anyone
+  // registered it.
+  const resolution: CachedResolution = !row || (row.kind === "custom" && row.verifiedAt === null)
     ? { t: "miss" }
     // A released row holds the name for its cooldown and must answer 410, not
     // 404: a stale link should say the site is gone, not that the name is free
@@ -147,15 +151,10 @@ async function resolveRow(deps: ComposedResolverDeps, hostname: string): Promise
       // an unclaimed name (ADR-013 B3).
       : row.disabledAt !== null
         ? { t: "disabled" }
-        // A `custom` row that has not passed its TXT check does not resolve at
-        // all (B5) — and 404, not 503: until the customer has proved they own
-        // the domain, the service must not admit that anyone registered it.
-        : row.kind === "custom" && row.verifiedAt === null
-          ? { t: "miss" }
-          // `kind` is folded into `previews` rather than cached separately:
-          // `v{n}--` has no meaning on a customer's own domain (B5), so a
-          // `custom` row never has preview hosts whatever its flag says.
-          : { t: "asset", id: row.assetId, previews: row.kind === "subdomain" && row.previews };
+        // `kind` is folded into `previews` rather than cached separately:
+        // `v{n}--` has no meaning on a customer's own domain (B5), so a
+        // `custom` row never has preview hosts whatever its flag says.
+        : { t: "asset", id: row.assetId, previews: row.kind === "subdomain" && row.previews };
 
   await writeCache(deps.cache, key, resolution);
   return resolution;

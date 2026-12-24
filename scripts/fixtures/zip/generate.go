@@ -194,6 +194,11 @@ func smallFixtures() []fixture {
 			{raw: "site/index.html", want: "site/index.html", data: []byte("<!doctype html>")},
 			{raw: "site/app.js", want: "site/app.js", data: []byte("1")},
 		}},
+		{filename: "root-file.zip", entries: []entry{
+			{raw: "root-file", want: "", data: []byte("a file named like the folder")},
+			{raw: "root-file/root-file", want: "root-file", data: []byte("the file inside it, stored at the same path")},
+			{raw: "root-file/other.txt", want: "other.txt", data: []byte("other")},
+		}},
 		{filename: "prepended.zip", prefix: bytes.Repeat([]byte("#!/bin/sh\nexit 0\n"), 64), entries: []entry{
 			{raw: "a.txt", want: "a.txt", data: text},
 			{raw: "b/c.txt", want: "b/c.txt", data: []byte("c"), store: true},
