@@ -122,7 +122,7 @@ describe("signing many URLs", () => {
 
     now = new Date("2026-01-02T00:00:00Z");
     const fresh = await generator({}, { now: () => now }).generatePutUrl("a", "text/plain", 60);
-    expect((await cost()).url).toBe(fresh);
+    expect((await cost()).url).toEqual(fresh);
     hmac.mockRestore();
   });
 

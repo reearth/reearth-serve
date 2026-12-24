@@ -331,7 +331,7 @@ describe("a page that storage fails to deliver", () => {
     expect((await reader.stat(path))?.path).toBe(path);
     h.storage.get = get;
     h.reads.length = 0;
-    const cacheKey = `${h.source.key}#${h.source.size}`;
+    const cacheKey = `${h.source.key}#${h.source.size}#${h.source.filename}`;
     /** Looks an entry up without a view in memory, and says how often that read the index. */
     const coldLookup = async () => {
       h.archives.evict(cacheKey);
