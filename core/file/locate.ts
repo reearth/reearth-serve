@@ -19,7 +19,7 @@ export interface Located {
   contentEncoding?: string;
   displayName: string;
   originalSize: OriginalSize;
-  /** The ledger's SHA-256 of these stored bytes (ADR-017 §2): only on the original, never on an entry. */
+  /** The verified SHA-256 of these stored bytes (ADR-017 §2): only on the original, never on an entry. */
   sha256?: string;
   rangeRead?: (range: Span) => Promise<StoredFile | null>;
 }
@@ -78,16 +78,21 @@ export async function locate(src: FileSource, filePath: string, range: RangeRequ
 /** The uploaded object itself, whatever the asset's type. */
 export async function locateMain(storage: FileStorage, layout: Layout): Promise<Located | null> {
   const key = layout.originalKey;
+  const tagged = (file: StoredFile) => (layout.etag ? { ...file, etag: layout.etag } : file);
   const file = await storage.get(key);
   if (!file) return null;
+  const replaced = layout.completedEtag !== undefined && file.etag !== layout.completedEtag;
   return {
-    file: layout.etag ? { ...file, etag: layout.etag } : file,
+    file: tagged(file),
     mediaType: readStoredType(layout.contentType),
     contentEncoding: layout.contentEncoding,
     displayName: layout.filename,
     originalSize: declaredSize(layout.originalSize),
-    sha256: layout.sha256,
-    rangeRead: (range) => storage.get(key, range),
+    sha256: layout.integrity === "verified" && !replaced ? layout.sha256 : undefined,
+    rangeRead: async (range) => {
+      const part = await storage.get(key, range);
+      return part && tagged(part);
+    },
   };
 }
 

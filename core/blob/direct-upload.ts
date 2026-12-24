@@ -98,19 +98,16 @@ export async function storeDirectUpload(
  * The finalisation of an upload whose bytes the scope already held: a `head`
  * of the blob where a fresh upload has its `put`.
  *
- * Why this is comparable enough. Up to the last byte the two paths do the
- * same thing at the client's pace: read the whole body and hash it (`digest`
- * here, the store's own hashing inside `put` there). What remains after the
- * last byte is one store round trip in each (the `put`'s commit, or this
- * `head`), followed by the same row write and the same response. The `head`
- * is not filler: it confirms the object is there before a row is written to
+ * It takes the place of the `put`'s commit, so the store is called as often in
+ * both cases, and it confirms the object is there before a row is written to
  * point at it. A missing object means the ledger is wrong: the upload is
  * refused rather than recorded, and the blob is not offered again, so that
  * uploading once more stores the bytes.
- * Writing the bytes again to equalise the cost exactly was rejected: it gives
- * up the write it saves for a difference of one round trip's variance, which
- * edge timing noise already swamps. The residual is listed in ADR-017's open
- * issues.
+ *
+ * The time is not the same: a new body also waits for the store to take it.
+ * Whoever may upload in a scope can thus tell whether it holds the bytes of a
+ * hash, which must change before anyone may upload in a scope without reading
+ * all of it (ADR-017 §4).
  */
 async function confirmShared(
   storage: FileStorage,

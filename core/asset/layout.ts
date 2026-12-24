@@ -27,6 +27,8 @@ export interface Layout {
   integrity?: Integrity;
   /** The original's entity tag where it is not the stored object's own (`storeEtag`). */
   etag?: string;
+  /** The tag the original had when its upload completed, where an upload URL may still replace it. */
+  completedEtag?: string;
 }
 
 /** The version's own layout first. The asset's follows only where a version's files may still lie there. */
@@ -65,7 +67,7 @@ function layoutOf(root: string, row: AssetMetadata | AssetVersion): Layout {
     sha256: row.sha256,
     integrity: row.integrity,
     // Until the row is moved to a blob, the object's own tag is the right one.
-    ...(row.blobKey && "storeEtag" in row && { etag: row.storeEtag }),
+    ...("storeEtag" in row && (row.blobKey ? { etag: row.storeEtag } : { completedEtag: row.storeEtag })),
   };
 }
 

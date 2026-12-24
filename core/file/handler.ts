@@ -468,7 +468,7 @@ const fileHeaders = {
   "Content-Disposition": stringHeader("`inline; filename=\"<name>\"` on a site host, and on the apex for an inline type (images, text/plain, text/csv, JSON, GeoJSON, glTF, vector tiles, octet-stream, MP4/WebM, MP3/Ogg); `attachment; filename=\"<name>\"` for every other type. Not sent on thumbnails"),
   "Content-Security-Policy": stringHeader("`sandbox` on every `attachment` response"),
   ETag: stringHeader("The stored object's tag; weak (`W/`) when a gzip-stored file is decompressed. Not sent on thumbnails"),
-  "X-Content-SHA256": stringHeader("SHA-256 (lowercase hex) of the stored object, from the ledger (ADR-017). Sent only when the response carries the uploaded object's own bytes (whole, as a `Range` slice of them, or gzip passed through) and a hash is recorded; not sent for extracted archive entries, decompressed bodies, thumbnails or a `404.html` page. Exposed to cross-origin scripts"),
+  "X-Content-SHA256": stringHeader("SHA-256 (lowercase hex) of the stored object, as verified (ADR-017). Sent only when the response carries the uploaded object's own bytes (whole, as a `Range` slice of them, or gzip passed through) and their hash is verified; not sent while an upload is `pending`, once its bytes were replaced through its upload URL, or for extracted archive entries, decompressed bodies, thumbnails or a `404.html` page. Exposed to cross-origin scripts"),
   "Accept-Ranges": stringHeader("`bytes`. Not sent on gzip pass-through responses or thumbnails"),
   "Cache-Control": stringHeader("`public, max-age=31536000, immutable` at a version-ID URL and for thumbnails; `public, max-age=0, must-revalidate` at an asset-ID URL, and at a version-ID URL while an archive entry is read in place, before any extraction has completed, or while an archive version uploaded before 2026-11-08 is `pending`, `extracting` or `failed`. A password or restricted asset gets `private` in place of `public`. A delivery token caps `max-age` at its remaining life and keeps `immutable` only at a version-ID URL"),
   "Cross-Origin-Resource-Policy": stringHeader("`same-origin` on a cookie-authorized read"),
@@ -676,7 +676,7 @@ async function sendLocated(located: Located, opts: ServeOptions): Promise<Respon
     ...contentHeaders(mediaType, displayName, opts.siteHost),
   };
   if (etag) common["ETag"] = etag;
-  // The ledger's hash (ADR-017 §2) describes the stored bytes, so it is sent
+  // The verified hash (ADR-017 §2) describes the stored bytes, so it is sent
   // only when those are what goes out — whole, or as a `Range` slice of them.
   // A decompressed body is a different byte sequence and gets no hash.
   const contentSha256 = located.sha256 && (!isGzipStored || passthrough) ? located.sha256 : undefined;
@@ -718,6 +718,8 @@ async function sendLocated(located: Located, opts: ServeOptions): Promise<Respon
           });
         }
         rangedFile = reread;
+        // The object was replaced between the two reads.
+        if (reread.etag !== file.etag) delete headers[CONTENT_SHA256_HEADER];
       }
       if (rangedFile.range) {
         const { offset, length, totalSize } = rangedFile.range;

@@ -85,7 +85,7 @@ A list scoped by project checks the item action, so `GET /api/v1/assets?projectI
 
 ### 4. The permission check carries `resource_id`
 
-`DirectoryAuthorizer` calls `POST /api/permissions/check` with `service: "serve"`, the kind, the action, the workspace alias and, on project checks only, `resource_id` set to the project id. The contract requires a directory to ignore request fields it does not know. A directory without per-project roles drops `resource_id`, and one that adds them can apply them with no Serve release. The field name is one constant, `RESOURCE_ID_FIELD`.
+`DirectoryAuthorizer` calls `POST /api/permissions/check` with `service: "serve"`, the kind, the action, the workspace alias and, on project checks only, `resource_id` set to the project id. The contract requires a directory to ignore request fields it does not know. A directory without per-project roles drops `resource_id`, and one that adds them can apply them with no Serve release. One exception: with `BLOB_STORAGE_ENABLED` on, a role that lets someone upload to one project without reading the whole workspace must wait until Serve closes the timing gap in [ADR-017 §4](./017-content-addressed-blobs-and-integrity.md). The field name is one constant, `RESOURCE_ID_FIELD`.
 
 ### 5. No cross-request cache of aliases, memberships or decisions
 

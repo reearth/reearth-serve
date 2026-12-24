@@ -7,7 +7,7 @@
  * statement, to a state no row write accepts. So no delete can hit bytes a row
  * uses, however late it lands, and no clock is involved.
  *
- * Deduplication is never visible to the uploader (ADR-017 §4): the whole file
+ * No answer shows the uploader a duplicate (ADR-017 §4; the time can): the whole file
  * is always sent and read, only the uploader's own scope is looked up, and a
  * duplicate saves storage, silently.
  */

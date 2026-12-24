@@ -95,7 +95,7 @@ read": the harm collapses to a rejected upload.
 
 Serve does **not** re-hash on every read. The cost would be the whole
 object per request, and the store's own integrity (ETag, R2's internal
-checksums) covers bit rot. What Serve does is expose the ledger's hash on
+checksums) covers bit rot. What Serve does is expose the verified hash on
 the response (`X-Content-SHA256`) so a consumer that wants proof can verify
 after fetch — the ledger's authenticity reaching the bytes, on the client's
 terms.
@@ -176,8 +176,8 @@ small-file count makes a blob-per-entry layout a different cost question.
 ### 4. Deduplication is invisible to the uploader, and scoped to the workspace
 
 The blob key includes the scope on purpose. Deduplication — one blob for
-many versions — happens **inside a scope only**, and even there it is
-**never visible to the uploader**.
+many versions — happens **inside a scope only**, and even there **no answer
+shows it to the uploader**. The time an upload takes can (see below).
 
 - **The bytes are always transferred.** Every upload sends the whole file,
   and the server reads all of it, even once a match is certain. There is no
@@ -211,10 +211,14 @@ many versions — happens **inside a scope only**, and even there it is
   chosen by what the scope holds would answer the question. A session is
   never refused, delayed or redirected because another upload of the same
   bytes is in progress.
-- **The work matches where it can.** Up to the last byte both kinds of
-  direct upload do the same thing at the client's pace (read and hash); the
-  tail is one store round trip in each (the `put`'s commit, or a `head` of
-  the existing blob), then the same row write. Adoption of a presigned
+- **The work matches, the time does not.** Both kinds of direct upload read
+  the whole body, make one store round trip at the end (the `put`'s commit, or
+  a `head` of the existing blob) and write the same row. But a new body also
+  waits for the store to take it. Where the store is slower than the client,
+  an upload of bytes the scope holds ends sooner, also when the body does not
+  match its hash. So someone who knows only a hash can learn whether the scope
+  holds those bytes. Today everyone who can upload in a scope can read all of
+  it, so this tells them nothing new. Adoption of a presigned
   upload changes which statements ride in a write that happens anyway, and
   the superseded object is deleted later by the cleanup cron, not inline.
 - **Every upload writes the ledger once before its bytes** (§5), whether or
@@ -229,6 +233,11 @@ without a Serve release). Then an editor of project A could learn that
 project B holds a file — or, by uploading its hash, obtain it. Making
 deduplication invisible everywhere removes the need to reason about who
 may read what inside a scope.
+
+It is not invisible in time yet. **Closing that gap is a condition for
+per-project read roles**: before a caller may upload in a scope without being
+able to read all of it, a direct upload has to write its body in every case and
+leave the extra copy to the sweep, or be limited to the project's own bytes.
 
 The workspace scope stays, for two reasons. It is defence in depth: if
 anything about a duplicate ever did leak, it would leak only inside one
@@ -341,7 +350,10 @@ stored after the sweep had already dropped the record.
 declared hash expires, whoever holds it can replace the bytes of that one
 asset, also after completion, and its recorded hash may then no longer match.
 No other row is affected, because a classic key is never shared. A declared
-hash is signed into the URL.
+hash is signed into the URL. `/files` sends the hash only while the object
+still has the tag recorded at completion, if one was recorded, so it does not
+send the old hash with the new bytes. The API still lists the row as `verified`
+with the hash of the bytes that were checked.
 
 **Sessions created before reservations existed** carry no mark for one and
 are completed under a weaker check: a create never replaces an existing asset
@@ -543,9 +555,9 @@ before; there is no `blobs/` layer yet.
   when it does not, the declared hash is recorded as `pending`, or not at
   all while storage by hash is off (§7).
 - Reads: `/files` sends `X-Content-SHA256` (CORS-exposed) only when the body
-  is the upload's own stored bytes — whole, ranged, or gzip passed through —
-  and never for extracted entries, decompressed bodies, thumbnails or
-  `404.html`. Asset and version JSON carry `sha256` and `integrity`.
+  is the upload's own stored bytes (whole, ranged, or gzip passed through),
+  the row is `verified`, and the object was not replaced since completion (§5);
+  never for extracted entries, decompressed bodies, thumbnails or `404.html`. Asset and version JSON carry `sha256` and `integrity`.
 
 **P1b — the verification job (done).** Every presigned upload the store did
 not vouch for is now hashed once by Serve.
@@ -848,13 +860,12 @@ ledger has a confirmed one. Code: `cli/transfer.ts` (uploads), `cli/hash.ts`
   until one of them is re-uploaded directly (as a version). Promoting a
   confirmed classic object into the blob layer — a server-side copy, a
   multipart copy for a large one — would close this; nothing does it yet.
-- The tail of a direct upload whose bytes are discarded is a `head` where a
-  fresh upload has the `put`'s commit. Both are one store round trip, but
-  they are not the same operation; a caller timing many uploads to the
-  millisecond might tell them apart through edge noise. Writing the bytes
-  again would equalise it at the cost of the write it saves. A direct upload
-  whose body does not match its declared hash, or its length, makes the same
-  number of round trips either way.
+- The time of a direct upload can show whether the scope holds the declared
+  bytes (§4). A new body waits for the store, a held one is only read and
+  hashed; with a store slower than the client the difference is as long as the
+  write. A wrong body shows it too, so the hash is enough to ask. Writing the
+  bytes again in every case would close it, at the cost of the write it saves.
+  That is a condition for per-project read roles.
 - A store that limits how much it holds refuses a new body when it is full,
   while a duplicate, which needs no room, is accepted.
 - A blob that serves several direct uploads has one entity tag. On a store
