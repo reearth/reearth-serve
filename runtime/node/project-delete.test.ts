@@ -170,6 +170,26 @@ describe.each([["sql", sqlDeps], ["memory", memoryDeps]] as const)("project dele
     expect((await f.newKeys()).filter((key) => key.startsWith("assets/"))).toEqual([]);
   });
 
+  test("a bucket created after the delete answers 404 and leaves its name free", async () => {
+    const f = await setup(makeDeps);
+    const late = { name: "late" as BucketName, mount: null, createdAt: 0, defaultObjectAccess: "restricted" as const };
+    const insertBucket = f.deps.compat.insertBucket.bind(f.deps.compat);
+    let deleted: number | null = null;
+    f.deps.compat.insertBucket = async (bucket) => {
+      deleted ??= (await f.deleteProject()).status;
+      return insertBucket(bucket);
+    };
+    const res = await f.call("POST", `/api/v1/projects/${PROJECT}/compat/buckets`, JSON.stringify({ name: late.name }), {
+      "Content-Type": "application/json",
+    });
+    expect(deleted).toBe(204);
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "Project not found" });
+    await f.deps.projects.save({ id: "other", name: "O", createdAt: 0, updatedAt: 0, ownerId: USER, workspaceId: WORKSPACE_ID });
+    expect(await insertBucket({ ...late, projectId: "other" })).toBe(true);
+    expect(await insertBucket({ ...late, projectId: "other" })).toBe(false);
+  });
+
   test("uploads racing the delete leave either the project with its assets or neither", async () => {
     for (let deleteAt = 0; deleteAt < 6; deleteAt++) {
       const f = await setup(makeDeps);
