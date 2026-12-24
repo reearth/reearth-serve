@@ -6,7 +6,7 @@
  * racing on one key or one upload session cannot both win.
  */
 import type {
-  Binding, BindingKind, BucketName, CompatBucket, CompatCredential, CredentialId,
+  Binding, BindingKind, BucketName, CompatBucket, CompatCredential, CredentialId, ObjectAccess,
   ExactHashes, FolderKey, ObjectInfo, ObjectKey, UploadId, UploadPhase, UploadSession,
 } from "./model";
 
@@ -42,6 +42,8 @@ export type ClaimResult =
 
 export type DeleteBucketResult = "deleted" | "absent" | "not_empty";
 
+export type BucketUpdate = { previous: ObjectAccess; bucket: CompatBucket };
+
 /**
  * A resumable commit's publish (ADR-019 §3), applied by `AtomicWrites` in the
  * same atomic write as the asset or version row it names. The write applies
@@ -73,6 +75,7 @@ export interface CompatStore {
    * still binds a key is left alone.
    */
   deleteBucket(projectId: string, name: BucketName, revokedAt: number): Promise<DeleteBucketResult>;
+  updateBucket(projectId: string, name: BucketName, patch: { defaultObjectAccess: ObjectAccess }): Promise<BucketUpdate | null>;
   /**
    * Remove every bucket of `projectId` with its bindings and upload sessions,
    * and delete the project's credentials, all or nothing. The assets stay.

@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { AccountsClient, type ResourceCheck, type WorkspaceAlias, type toAccountsRole } from "../adapters/accounts";
+import { DirectoryClient, type ResourceCheck, type WorkspaceAlias, type toDirectoryRole } from "../adapters/external-directory";
 import { BearerCredential } from "../core/auth/types";
 import { signToken } from "./helpers";
 
@@ -9,7 +9,7 @@ export const PHASE = PHASES.find((phase) => phase === process.env.E2E_ACCOUNTS_P
 export const NONCE = process.env.E2E_ACCOUNTS_NONCE ?? `${Date.now()}`;
 export const ACCOUNTS_LOG = process.env.E2E_ACCOUNTS_LOG ?? "";
 
-type AccountsRole = ReturnType<typeof toAccountsRole>;
+type DirectoryRole = ReturnType<typeof toDirectoryRole>;
 export type AccountsUser = { sub: string; id: string };
 
 export async function accountsReachable(): Promise<boolean> {
@@ -51,7 +51,7 @@ export function teamAlias(team = "serve-team"): WorkspaceAlias {
 /** Accounts cannot grant `owner` over REST, so the workspace creator is its only owner. */
 export async function seedWorkspace(
   owner: AccountsUser,
-  members: { user: AccountsUser; role: Exclude<AccountsRole, "owner"> }[],
+  members: { user: AccountsUser; role: Exclude<DirectoryRole, "owner"> }[],
   alias = teamAlias(),
 ): Promise<string> {
   const { id } = await accounts<{ id: string }>("POST", "/api/workspaces", { alias, name: alias }, owner.sub);
@@ -62,7 +62,7 @@ export async function seedWorkspace(
 
 export async function accountsCheck(sub: string, check: ResourceCheck): Promise<boolean> {
   const credential = new BearerCredential(await signToken(identity(sub)));
-  return new AccountsClient(ACCOUNTS).checkPermission(credential, { workspaceAlias: teamAlias(), ...check });
+  return new DirectoryClient(ACCOUNTS).checkPermission(credential, { workspaceAlias: teamAlias(), ...check });
 }
 
 export async function accountsRequestLines(): Promise<string[]> {

@@ -1,6 +1,6 @@
 import type { FileStorage } from "../asset/repository";
 import type { Locator } from "./locator";
-import { parseRecord, readRecordBytes, readRecords, type CdRecord, type Directory } from "./zip/directory";
+import { parseRecord, readRecordBytes, readRecords, recordBatches, type CdRecord, type Directory } from "./zip/directory";
 import { compare, entryAt, lowerBound, upperBound, listedPath, nameAt, toEntry, type EntryTable, type NameRules, type TableEntry } from "./table";
 
 export interface ListQuery {
@@ -16,6 +16,11 @@ export interface ListResult {
   next?: string;
 }
 
+export interface EntriesQuery {
+  prefix: string;
+  after: string;
+}
+
 /**
  * What both views answer, identically, except that a page of the scan view
  * may end early when its names are long. A listing is in UTF-8 byte order with
@@ -28,6 +33,12 @@ export interface TableView {
   readonly rootPrefix: string;
   find(path: string): Promise<TableEntry | null>;
   list(query: ListQuery): Promise<ListResult>;
+  /**
+   * Every entry under `prefix` and past `after`, once each, in whichever order
+   * the view reads fastest: by path from the table, as in the directory from a
+   * scan, which takes one pass where `list` takes one per page.
+   */
+  entries(query: EntriesQuery): AsyncIterable<TableEntry[]>;
 }
 
 const encoder = new TextEncoder();
@@ -35,6 +46,18 @@ const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 const MAX_CANDIDATE_READS = 8;
 const PAGE_NAME_BYTES = 8 * 1024 * 1024;
+const ENTRIES_PAGE = 10_000;
+const HELD_ENTRY_BYTES = 16 * 1024 * 1024;
+const ENTRY_OVERHEAD = 200;
+
+async function* entriesByPath(view: Pick<TableView, "list">, { prefix, after }: EntriesQuery): AsyncGenerator<TableEntry[]> {
+  for (;;) {
+    const page = await view.list({ prefix, delimiter: "", after, limit: ENTRIES_PAGE });
+    yield page.entries;
+    if (page.next === undefined) return;
+    after = page.next;
+  }
+}
 
 export function memoryView(table: EntryTable, entryCount: number, rootPrefix: string): TableView {
   return {
@@ -73,6 +96,9 @@ export function memoryView(table: EntryTable, entryCount: number, rootPrefix: st
       }
       return result;
     },
+    entries(query) {
+      return entriesByPath(this, query);
+    },
   };
 }
 
@@ -103,6 +129,11 @@ export function scanView(
       if (p === path) found = toEntry(p, record);
     });
     return found;
+  };
+
+  const batches = async function* (): AsyncGenerator<CdRecord[]> {
+    const read = yield* recordBatches(storage, key, directory);
+    if (!read.ok) throw changed();
   };
 
   return {
@@ -171,6 +202,80 @@ export function scanView(
       if (more && page.length > 0) result.next = page[page.length - 1][0];
       return result;
     },
+    async *entries({ prefix, after }) {
+      const floor = after ? encoder.encode(after) : null;
+      const wanted = (path: string) => path.startsWith(prefix) && (!floor || compare(encoder.encode(path), floor) > 0);
+      let settled = -1;
+      while (settled < directory.size) {
+        const undecided = createUndecided(directory.size);
+        for await (const records of batches()) {
+          const ready: TableEntry[] = [];
+          for (const record of records) {
+            const path = listedPath(record, rules);
+            if (path === null) continue;
+            const last = lastCandidate(locator, path);
+            if (last === null || last < record.directoryOffset) throw changed();
+            if (last <= settled || last > undecided.bound()) continue;
+            const entry = wanted(path) ? toEntry(path, record) : null;
+            if (last > record.directoryOffset) {
+              if (entry) undecided.hold(last, entry);
+              continue;
+            }
+            for (const other of undecided.settle(last, path)) ready.push(other);
+            if (entry) ready.push(entry);
+          }
+          yield ready;
+        }
+        settled = undecided.bound();
+      }
+    },
+  };
+}
+
+function lastCandidate(locator: Locator, path: string): number | null {
+  for (const offset of locator.candidates(path)) return offset;
+  return null;
+}
+
+/**
+ * Entries that a later record may replace: the locator knows a later one with
+ * the same hash, which is either the same path again or, rarely, another path.
+ * The last record with that hash settles all of them. When too many wait at
+ * once, those settled furthest on are let go and `bound` comes down, and the
+ * caller takes another pass for what lies past it. What stays is at least half
+ * the limit in bytes, so the passes are few whatever the sizes of the names.
+ */
+function createUndecided(end: number) {
+  const groups = new Map<number, Map<string, TableEntry>>();
+  let bound = end;
+  let held = 0;
+  const cost = (path: string) => path.length * 2 + ENTRY_OVERHEAD;
+  const release = (last: number): TableEntry[] => {
+    const entries = [...(groups.get(last)?.values() ?? [])];
+    groups.delete(last);
+    for (const { path } of entries) held -= cost(path);
+    return entries;
+  };
+  return {
+    bound: () => bound,
+    hold(last: number, entry: TableEntry): void {
+      const group = groups.get(last) ?? new Map<string, TableEntry>();
+      groups.set(last, group);
+      if (!group.has(entry.path)) held += cost(entry.path);
+      group.set(entry.path, entry);
+      if (held <= HELD_ENTRY_BYTES || groups.size === 1) return;
+      let kept = 0;
+      for (const at of [...groups.keys()].sort((a, b) => a - b)) {
+        if (kept >= HELD_ENTRY_BYTES / 2) {
+          release(at);
+          continue;
+        }
+        bound = at;
+        for (const path of groups.get(at)!.keys()) kept += cost(path);
+      }
+    },
+    /** The entries settled by the record at `last`, less the one its own path replaces. */
+    settle: (last: number, path: string): TableEntry[] => release(last).filter((entry) => entry.path !== path),
   };
 }
 
