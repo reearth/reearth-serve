@@ -129,7 +129,7 @@ untiled is the **transformation and tile serving** engine. It is meant to subscr
 - **Queues**: Cloudflare Queues (archive extraction, thumbnails; webhook delivery is planned)
 - **Containers**: Cloudflare Containers (archive extraction in Go, thumbnails of larger images with libvips)
 - **Framework**: Hono (lightweight HTTP framework for Workers)
-- **Other platforms**: the same core also runs on Node.js with SQLite, for local use and self-hosting trials. S3 storage and a container launcher are still missing there ([ADR-012](./docs/adr/012-multi-cloud-portability.md))
+- **Other platforms**: the same core also runs on Node.js with SQLite and an S3-compatible bucket, for local use and self-hosting trials. A container launcher is still missing there ([ADR-012](./docs/adr/012-multi-cloud-portability.md))
 
 ### Why Cloudflare?
 
