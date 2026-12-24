@@ -18,6 +18,8 @@ export interface Flight<T> {
 
 export interface SingleFlight<K, T> {
   run(key: K, flight: Flight<T>): Promise<T>;
+  /** Work already running is no longer shared with anyone who asks from now on, and is not kept. */
+  forget(key: K): void;
 }
 
 interface Running<T> {
@@ -56,6 +58,7 @@ export function createSingleFlight<K, T>(silenceMs: number): SingleFlight<K, T> 
   };
 
   return {
+    forget: (key) => void running.delete(key),
     async run(key, flight) {
       let watched: { run: Running<T>; landedWithin: LandedWithin<T> } | undefined;
       let ticks = 0;
