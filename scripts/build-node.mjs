@@ -13,6 +13,10 @@ const PROGRAMS = {
   tick: "runtime/node/tick.ts",
   check: "runtime/node/check.ts",
   adopt: "runtime/node/adopt.ts",
+  "aws-start": "runtime/aws/start.ts",
+  "aws-check": "runtime/aws/check.ts",
+  "gcp-start": "runtime/gcp/start.ts",
+  "gcp-check": "runtime/gcp/check.ts",
   // Named after the file that starts the same thread from source.
   worker: "runtime/node/thumbnail/worker.ts",
 };
