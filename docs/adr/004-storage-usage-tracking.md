@@ -122,15 +122,14 @@ A failed batch says nothing portable about its cause, so the store reads the row
 
 **Copies are refused like new bytes.** An upload whose bytes the workspace already holds counts in full, gets the same status and body, and takes no reference to the stored blob, so a quota does not reveal which files a workspace holds (ADR-017).
 
-**What a quota does not stop.** Treat it as a limit on abuse, not as an exact cap on the storage bill:
+**What the counter leaves out.** The quota limits what assets hold. It is not an exact cap on the storage bill, so watch the size of the bucket as well:
 
-- **Extracted files and thumbnails are not counted.** A small archive can expand to many times its size, and only the extraction limits bound that.
-- Bytes of a presigned upload count when it completes. An unfinished one holds storage until it is cleaned up.
-- Chunks of a resumable upload count when the upload is committed. Each upload is checked against the quota on its own, so several open ones together can hold more than the quota until they end or expire after seven days. It takes a credential that may create objects in the bucket.
-- Bytes stored by hash are kept for a day after their last asset is deleted, and are not counted during that day (ADR-017 §5). Uploading and deleting in turn can hold more than the quota for that long.
-- A presigned upload URL works until it expires, also after its session completed. Unless the session declared a SHA-256, its holder can replace the object with a larger one, and neither the counter nor the recount sees that, because both use the size recorded at completion.
-- A project outside any workspace has only the project quota, and a user can create more projects.
-- The anonymous quota is shared, so one visitor can use it up for all of them until the uploads expire.
+- **Extracted files and thumbnails are not counted.** The extraction limits bound the extracted files.
+- Bytes that are on their way count when the upload completes. An upload that never completes is not in the counter. [ADR-000](./000-ephemeral-asset-hosting.md) says what is cleaned up after it.
+- Bytes stored by hash stay for a day after their last asset is deleted, and are not counted during that day (ADR-017 §5).
+- The size is the one recorded at completion. The recount adds up the same sizes, and does not measure the objects again.
+- A project outside any workspace has only the project quota.
+- The anonymous quota is one total for all visitors.
 
 ### Cleanup of Expired Assets
 

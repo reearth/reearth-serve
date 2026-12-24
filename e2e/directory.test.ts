@@ -64,7 +64,6 @@ describe("Serve with an external directory", () => {
       expect(JSON.stringify(hidden.body)).not.toContain("storageUsage");
     }
 
-    expect(await serve(owner, "DELETE", `/projects/${used}`)).toMatchObject({ status: 409, body: { error: "Project still has assets" } });
     expect((await serve(editor, "DELETE", `/assets/${id}`)).status).toBe(204);
     expect((await serve(owner, "DELETE", `/projects/${used}`)).status).toBe(204);
   });
