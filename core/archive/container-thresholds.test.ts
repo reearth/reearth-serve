@@ -34,7 +34,7 @@ describe("container index thresholds", () => {
   test("100,000 entries are indexed, byte-identically on a rerun, and 100,001 are too large", async () => {
     const atLimit = await outcome(writeZip(names(100_000)));
     expect(atLimit.result).toBe("index");
-    expect(await atLimit.rebuild()).toEqual(atLimit.bytes);
+    expect(Buffer.compare(await atLimit.rebuild(), atLimit.bytes!)).toBe(0);
     expect((await outcome(writeZip(names(100_001)))).result).toBe("too-large");
   }, 120_000);
 

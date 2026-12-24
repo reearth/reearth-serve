@@ -106,7 +106,52 @@ describe("inflate", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  test.each([
+    ["the whole is read", async (chunks: AsyncGenerator<Uint8Array>) => { while (!(await chunks.next()).done); }],
+    ["its caller leaves", async (chunks: AsyncGenerator<Uint8Array>) => { await chunks.next(); await chunks.return(undefined); }],
+    ["the data is damaged", async (chunks: AsyncGenerator<Uint8Array>) => { await expect((async () => { while (!(await chunks.next()).done); })()).rejects.toThrow(Undecodable); }, 30],
+  ])("leaves no timer running when %s", async (_, use, damagedAt = Infinity) => {
+    vi.stubGlobal("DecompressionStream", class extends SoonDecoder { constructor() { super(damagedAt); } });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const timers = vi.spyOn(globalThis, "setTimeout");
+      let most = 0;
+      const input = async function* () {
+        for (let i = 0; i < 50; i++) {
+          most = Math.max(most, vi.getTimerCount());
+          yield new Uint8Array(8 * 1024);
+        }
+      };
+      await use(inflate(input(), { format: "gzip", toEnd: true }));
+      expect(timers).toHaveBeenCalled();
+      expect(most).toBeLessThanOrEqual(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    }
+  });
 });
+
+/** Gives back what is written to it soon after the write, before any timer fires. */
+class SoonDecoder {
+  readonly readable: ReadableStream<Uint8Array>;
+  readonly writable: WritableStream<Uint8Array>;
+  constructor(damagedAt: number) {
+    let output!: ReadableStreamDefaultController<Uint8Array>;
+    let written = 0;
+    this.readable = new ReadableStream({ start: (c) => void (output = c) });
+    this.writable = new WritableStream({
+      write(chunk) {
+        const damaged = ++written > damagedAt;
+        setImmediate(() => (damaged ? output.error(new TypeError("damaged")) : output.enqueue(chunk)));
+      },
+      close: () => output.close(),
+    });
+  }
+}
 
 /** Gives back what is written to it, some turns later. */
 class LateDecoder extends TransformStream<Uint8Array, Uint8Array> {

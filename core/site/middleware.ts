@@ -314,7 +314,7 @@ function tooLargeResponse(): Response {
  *
  * `410`, not `404`: for the 30 days of the cooldown the name is still held, so
  * "gone" is the true answer and it does not invite a claim. `no-store` because
- * the page turns back into a site the moment the project re-points the name,
+ * the page can turn back into a site once the cooldown is over,
  * and `noindex` so a search engine does not keep the tombstone.
  */
 export function goneResponse(): Response {
