@@ -1,6 +1,6 @@
 # ADR-005: Asset Versioning
 
-- **Status:** Accepted (partially implemented; presigned overwrite and data migration pending)
+- **Status:** Accepted (partially implemented; presigned overwrite and data migration pending). The [amendment of 2026-12-24](#proposed-amendment-2026-12-24-the-original-upload-is-version-0) is Proposed
 - **Date:** 2026-03-25
 - **Deciders:** @rot1024
 
@@ -113,7 +113,7 @@ assets/{assetId}/v/{versionId}/files/{path}   -- extracted archive files
 assets/{assetId}/v/{versionId}/_archive/...   -- extraction artifacts
 ```
 
-The old layout (`assets/{assetId}/{filename}`) remains readable for pre-migration assets. New uploads always use the versioned layout.
+The first layout (`assets/{assetId}/{filename}`) holds an asset's first upload, which has no version row. Every later upload uses the versioned layout.
 
 ### Repository Interface
 
@@ -171,7 +171,13 @@ When serving files at `/files/:id/:filename`:
    - Use that version's R2 prefix to locate the file.
 2. If not found as an asset ID, look up `:id` as a **version ID**.
    - If found, use that version's R2 prefix directly.
-3. **Legacy fallback**: if no version rows exist for the asset (pre-migration), fall back to the old R2 key layout (`assets/{assetId}/{filename}`).
+3. **First upload**: if no version rows exist for the asset, use the asset's own R2 key layout (`assets/{assetId}/{filename}`). A first upload creates no version row.
+
+A version serves only its own files, and the rules and file list that go with them, whatever its status. A path it does not hold, or does not hold yet, is not found.
+
+The one exception is an archive version uploaded before 2026-11-08 whose status is `pending`, `extracting` or `failed`. Before the 2026-11-05 amendment a version's files were extracted under the asset's prefix and its status never left `pending`, so a path it does not hold is read from there, and its URL is not cached as immutable. Retrying its extraction job extracts the archive under the version's own prefix, and the exception ends for it at `ready`. A deployment that took the amendment later retries the jobs of the archive versions it extracted before then.
+
+Deleting every version makes the asset serve its own prefix again: the first upload, and any files of versions extracted there before the amendment. Deleting the asset withdraws them all.
 
 ### API Changes
 
@@ -183,7 +189,7 @@ POST /api/v1/assets/:id
 
 Uploads a new version to an existing asset via streaming. Same headers as the current upload endpoint (`X-Filename`, `Content-Length`, etc.). Returns the new version metadata.
 
-The existing `POST /api/v1/assets` (create new asset) still works and creates the first version automatically.
+The existing `POST /api/v1/assets` (create new asset) still works. A first upload has no version row; versions start with the first overwrite.
 
 #### Presigned Upload (Overwrite)
 
@@ -317,6 +323,177 @@ original archive (eukarya-inc/compliance#258 REL-09). The contract is now:
   never onto the asset. The asset row only gets its demo expiry extended.
   Exhausting the retry budget fails the version, not the asset.
 
+### Proposed amendment (2026-12-24): the original upload is version 0
+
+**Status: Proposed.** Until it is accepted, the text above stands and nothing
+changes in the code.
+
+#### What is built differs from the text above
+
+This ADR says that creating an asset "creates the first version
+automatically", and that a migration gives every existing asset a row with
+`version = 1`. Neither is built.
+
+- `createAsset` writes the asset row only (`adapters/sql/writes.ts`). An
+  asset that was never overwritten has no version row. This is true of an
+  asset uploaded today, not only of old ones.
+- The version `INSERT` assigns `MAX(version) + 1`, so the **first overwrite**
+  is version 1.
+- `UNIQUE(asset_id, version)` therefore rejects a `version = 1` row for the
+  original of any asset that was overwritten.
+- The original's bytes stay under the asset root (`assets/{id}/{filename}`,
+  `files/`, `_archive/`, `_thumbs/`), not under `v/{versionId}/`.
+
+The cost to users: once an asset has been overwritten, its original upload is
+missing from the version list and cannot be made active again. Deleting every
+later version is the only way back to it.
+
+#### Options
+
+| | A. Original is version 0 | B. Renumber, original is 1 | C. Backfill only assets never overwritten, as 1 |
+|---|---|---|---|
+| Existing `v{n}--{name}` preview URLs | Keep their meaning. `v0--` answers 404 today, so no live URL changes. It would publish the original on a site with previews on, so it needs a new opt-in (rule 9) | Every one shifts: `v1--` shows the original where it showed the first overwrite. Preview responses are `immutable` for a year, so browsers keep the old page | Keep their meaning |
+| Compat generation records (ADR-019) | Kept, if the original's record moves to the new row's ID (below) | Same move needed. Generations are stored per version ID, so renumbering does not change them | Same move needed for the backfilled assets. Overwritten assets keep the record under the asset ID, so both forms stay for good |
+| New uploads | Create a row numbered 0. The `INSERT` for overwrites is unchanged: with a row at 0 it assigns 1 | Create a row numbered 1. The first overwrite is 2 | Create a row numbered 1. The first overwrite is 2, but it is 1 on an asset overwritten before the change |
+| A user goes back to the original | Possible for every asset | Possible for every asset | Not possible for assets already overwritten, which are the ones that need it |
+| Undoing the change | Remove the rows numbered 0 and move the records back. No bytes move, but links pinned to a version 0 row stop working | Shift the numbers back. Links made in between break a second time | Backfilled rows look like overwrites, so they need a marker to be found again |
+| Matches the text above | No, numbers start at 0 | Yes | In part |
+
+These were checked by running the repository's own `INSERT` and compat
+statements against its migrations in SQLite: a row at 0 leaves the next
+overwrite at 1, a `version = 1` row for an overwritten asset fails the unique
+constraint, and renumbering in one `UPDATE` fails it too, so B needs two
+steps per asset.
+
+#### Recommendation: A
+
+Of the three, version 0 is the only option that changes no existing URL and still gives
+every asset its original back. It is also the order the compat layer already
+uses: it records the original upload at 0, before every version row. B breaks
+links that people have shared, and cached copies make that impossible to
+undo. C is the smallest change, but the same number would mean different
+things on two assets for good.
+
+**Version 0 without a row.** The original could also be shown as version 0 by
+building it from the asset row on each read. That needs no backfill, no moved
+record and no undo step. It is not recommended because every reader keeps a
+special case for good: the original needs a marker to be made active, another
+to be deleted alone, and cannot carry a slot (ADR-015), which hangs from a
+version row. It is the fallback if the backfill turns out too risky.
+
+#### Rules if A is accepted
+
+1. **0 is the original upload, on every asset.** Creating an asset writes its
+   version 0 row in the same atomic write. Overwrites count from 1. There is
+   no second rule for new uploads. The `version: 0` that `uploadVersion` uses
+   as a placeholder before the insert goes away, so 0 has one meaning.
+2. **The row has its own ID.** It cannot reuse the asset ID: `/files/{id}`
+   tries the asset first, so an ID shared with the asset would follow the
+   active version and never pin the original.
+3. **The row is a copy of the original's facts.** Every column the two tables
+   share comes from the asset row: filename, content type, sizes, encoding,
+   type, archive format, status, file count, job, hosting rules, `user_meta`
+   and `created_at`. They are read inside the inserting statement
+   (`INSERT ... SELECT`). After that the two are separate: a change to the
+   asset's `userMeta` does not reach version 0, as it does not reach any other
+   version. A stale read cannot be written, and an asset deleted
+   in between gets no row. `created_at` matters: the version list pages by it.
+4. **Version 0 lives under the asset root.** No bytes are copied, for old or
+   new uploads. This amends "new uploads always use the versioned layout",
+   which holds for versions from 1. Delivery, file listing, hosting rules,
+   thumbnails, extraction and deletion pick the layout from the number. Queue
+   messages for version 0 carry no `versionId`, as for an original today.
+5. **The compat record moves in the same atomic write.** The record of the
+   original is keyed by asset ID today. The write that inserts the row also
+   sets `object_ref` to the new row's ID. Without this, the same bytes get a
+   new generation at the next read, and a client's `ifGenerationMatch` fails
+   with nothing changed. From then on the compat statements turn an asset ID
+   into its version 0 row themselves, for reads and for new uploads, so a
+   request that started before the move finds the same record. Once version 0 is
+   deleted, an asset ID names no compat object. The compat ETag
+   of version 0 stays the asset ID, because it is the ETag clients hold.
+6. **The size is counted once.** Writing a version 0 row adds no usage.
+   Deleting an asset subtracts the sum over its version rows. For an asset the
+   backfill has not reached, it also subtracts `assets.size`. Deleting version 0
+   alone subtracts its size and leaves the asset count as it is.
+7. **Deleting version 0 deletes its own keys only**: the original's file by
+   exact key, then `files/`, `_archive/` and `_thumbs/`. The prefix
+   `assets/{id}/` holds every version. Deletion of version 0 stays off until
+   the backfill has finished, and is refused while the original's extraction
+   job runs. The last remaining version cannot be deleted, checked in the
+   deleting statement. Delete the asset instead.
+8. **Every write of the original's job also updates its version 0 row**, by
+   asset ID and number in SQL, until readers no longer use the asset row for
+   status, `fileCount`, `extractedSize` and `hosting`. That covers the status
+   callback, manual extraction, exhausted retries and the reconcile pass.
+9. **`v0--{name}` resolves, and only after a new opt-in.** The preview pattern
+   of ADR-013 B4 accepts `0`, and `v01` stays 404. A site whose owner turned
+   previews on before this change did not agree to publish the original, so
+   its original stays 404 until previews are turned on again. The same holds
+   for `latest--{name}` on a site that was never overwritten, which is 404
+   today. The `previews` flag cannot tell an old "on" from a new one, so the
+   opt-in is stored on its own.
+
+API clients will see `versionCount` of at least 1 and a `currentVersion` on
+every asset, and one more entry in the version list. That is a visible change
+and belongs in the release notes.
+
+#### Rollout and rollback
+
+1. **Repair old archives first.** Before 7 November 2026 the extractor wrote
+   the files of an overwritten archive to the asset root. On such an asset the
+   root may hold a later version's files, and the asset row may describe them.
+   Find them by content, not by date: an archive version that was extracted
+   but has no manifest under its own prefix, or, where later versions were
+   deleted, a root that holds files the original archive does not. Versions
+   uploaded with extraction skipped do not count. For each asset, in this
+   order: extract every such version into its own prefix and check it, clear
+   the root's `_archive/` and the asset row's hosting rules, extract the
+   original again over the root and check it, and only then delete the files
+   under `files/` that its new manifest does not list. A single-file original
+   needs only that last deletion. The site keeps serving throughout. Without
+   this repair, version 0 would show the wrong files, and deleting it could
+   delete the only extracted copy of a later version.
+2. Release code that handles an asset with or without a version 0 row, and
+   already follows rules 4 to 8 for a row it finds. It creates none. Instances
+   of this release and the next run side by side, so either may finish a job
+   the other started.
+3. Release the code that writes version 0 for new uploads.
+4. Backfill the rest from the scheduled job, a bounded batch per run, one
+   atomic write per asset. It skips an asset that already has the row, so it
+   can stop and resume. It is not a schema migration file, because those run
+   in full before a deploy.
+5. When no asset is left without a row, release code without the backfill and
+   without the handling of assets that have no row.
+6. In a later release, turn on deletion of version 0. In the same release as
+   step 5, an instance still on the old code would take a deleted version 0 for
+   an asset the backfill missed, and restore it.
+
+Before step 5 the change can be undone, in this order: stop the backfill,
+release the code of step 2 and wait until it runs everywhere, so nothing
+writes new rows. Then clear `active_version_id` where it names a version 0
+row, move the compat records back to the asset ID and delete the rows numbered
+0. Only then release older code, which looks for a version row's bytes under
+`v/{versionId}/` and would not find the original's.
+
+Undoing it loses three things: an asset set to version 0 serves its latest
+version again, links and delivery tokens pinned to a version 0 ID stop
+working, and metadata edited on version 0 is gone. No bytes are lost.
+
+If ADR-017 lands first, its `sha256`, `integrity` and `blob_key` columns are
+copied to the row and the blob is still referenced once.
+
+#### Not decided here
+
+- **How many assets are affected.** Counting assets with and without version
+  rows, and archive versions that need the repair of step 1, needs read-only
+  access to production. It sets the length of the
+  backfill, not the choice between options.
+- **Reuse of a number.** `MAX(version) + 1` gives the number of a deleted
+  newest version to the next upload, so `v{n}--` can name two contents over
+  time. This ADR calls the number monotonically increasing. A stored high mark
+  per asset would make it so.
+
 ### Access Control
 
 No changes to the access control model. Version operations inherit the asset's access control:
@@ -406,6 +583,6 @@ Deferred. The current design uses a single `activeVersionId` which covers the pr
 - Users can overwrite assets without losing previous versions, enabling rollback.
 - Storage usage increases with each version kept. A future retention policy or version limit may be needed.
 - The file serving path adds one extra D1 query (version resolution), mitigated by caching the resolved version.
-- Pre-migration assets continue to work via the legacy fallback path.
+- Assets without version rows continue to work from the asset's own key layout.
 - Archive extraction becomes version-scoped, so old extracted files remain accessible if the old version is still present.
 - The `jobs` table gains a `version_id` column to link extraction jobs to specific versions.

@@ -8,14 +8,14 @@ type Violation = { rule: Rule; path: string };
 
 const RULES = [
   "1: core/ and shared/ import nothing from adapters/ or runtime/",
-  "2: adapters/accounts/ is imported only through its index",
+  "2: adapters/external-directory/ is imported only through its index",
   "3: core/ and shared/ name neither accounts nor Re:Earth",
   "4: only core/auth/access.ts calls Authorizer.check",
   "5: only adapters/ reveal a bearer credential",
-  "6: outside tests, adapters/accounts/ loads only through a dynamic import",
+  "6: outside tests, adapters/external-directory/ loads only through a dynamic import",
 ] as const;
 type Rule = (typeof RULES)[number];
-const [LAYERING, ACCOUNTS_INDEX, NEUTRAL_NAMES, ONE_DECISION_PATH, CREDENTIAL_REVEAL, LAZY_ACCOUNTS] = RULES;
+const [LAYERING, DIRECTORY_INDEX, NEUTRAL_NAMES, ONE_DECISION_PATH, CREDENTIAL_REVEAL, LAZY_DIRECTORY] = RULES;
 
 const SOURCE_ROOTS = ["app", "adapters", "cli", "core", "e2e", "runtime", "shared"];
 const IMPORT_SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(?\s*)["']([^"']+)["']/g;
@@ -55,10 +55,10 @@ function rulesBrokenBy(file: SourceFile): Rule[] {
   if (neutral && !file.path.endsWith(".test.ts") && imports.some((target) => under(target, "adapters", "runtime"))) {
     broken.push(LAYERING);
   }
-  const accountsInternal = (target: string) =>
-    under(target, "adapters/accounts") && !/^adapters\/accounts(\/index(\.ts)?)?$/.test(target);
-  if (!under(file.path, "adapters/accounts") && imports.some(accountsInternal)) {
-    broken.push(ACCOUNTS_INDEX);
+  const directoryInternal = (target: string) =>
+    under(target, "adapters/external-directory") && !/^adapters\/external-directory(\/index(\.ts)?)?$/.test(target);
+  if (!under(file.path, "adapters/external-directory") && imports.some(directoryInternal)) {
+    broken.push(DIRECTORY_INDEX);
   }
   const text = file.source.replace(ALLOWED_NAMES, "");
   if (neutral && FORBIDDEN_NAMES.some((name) => name.test(text))) {
@@ -70,9 +70,9 @@ function rulesBrokenBy(file: SourceFile): Rule[] {
   if (!under(file.path, "adapters") && file.path !== CREDENTIAL_MODULE && REVEAL_CALL.test(file.source)) {
     broken.push(CREDENTIAL_REVEAL);
   }
-  const shipped = !under(file.path, "adapters/accounts", "e2e") && !file.path.endsWith(".test.ts");
-  if (shipped && importsOf(file, STATIC_IMPORT_SPECIFIER).some((target) => under(target, "adapters/accounts"))) {
-    broken.push(LAZY_ACCOUNTS);
+  const shipped = !under(file.path, "adapters/external-directory", "e2e") && !file.path.endsWith(".test.ts");
+  if (shipped && importsOf(file, STATIC_IMPORT_SPECIFIER).some((target) => under(target, "adapters/external-directory"))) {
+    broken.push(LAZY_DIRECTORY);
   }
   return broken;
 }
@@ -120,12 +120,12 @@ describe("each rule reports a planted file", () => {
     expect(reported("adapters/sql/stores.ts", 'import type { X } from "../../core/c";')).toEqual([]);
   });
 
-  test("rule 2 reports a file outside adapters/accounts/ importing past its index", () => {
-    expect(reported("runtime/node/deps.ts", 'const { Client } = await import("../../adapters/accounts/client");'))
-      .toEqual([{ rule: ACCOUNTS_INDEX, path: "runtime/node/deps.ts" }]);
-    expect(reported("adapters/tenancy.ts", 'const { a } = await import("./accounts");')).toEqual([]);
-    expect(reported("adapters/tenancy.ts", 'const { a } = await import("./accounts/index");')).toEqual([]);
-    expect(reported("adapters/accounts/tenancy.ts", 'import { Client } from "./client";')).toEqual([]);
+  test("rule 2 reports a file outside adapters/external-directory/ importing past its index", () => {
+    expect(reported("runtime/node/deps.ts", 'const { Client } = await import("../../adapters/external-directory/client");'))
+      .toEqual([{ rule: DIRECTORY_INDEX, path: "runtime/node/deps.ts" }]);
+    expect(reported("adapters/tenancy.ts", 'const { a } = await import("./external-directory");')).toEqual([]);
+    expect(reported("adapters/tenancy.ts", 'const { a } = await import("./external-directory/index");')).toEqual([]);
+    expect(reported("adapters/external-directory/tenancy.ts", 'import { Client } from "./client";')).toEqual([]);
   });
 
   test("rule 3 reports the names in any core/ or shared/ file, test files included", () => {
@@ -137,7 +137,7 @@ describe("each rule reports a planted file", () => {
   test("rule 3 accepts the CLI name, the npm scope, a singular account, and adapters/", () => {
     expect(reported("core/x.ts", 'import "@reearth/compressible"; // reearth-serve upload')).toEqual([]);
     expect(reported("core/extraction/backoff.ts", "// the account vCPU budget")).toEqual([]);
-    expect(reported("adapters/accounts/index.ts", "// Re:Earth accounts")).toEqual([]);
+    expect(reported("adapters/external-directory/index.ts", "// Re:Earth")).toEqual([]);
   });
 
   test("rule 4 reports an authorizer check outside core/auth/access.ts", () => {
@@ -161,19 +161,19 @@ describe("each rule reports a planted file", () => {
   });
 
   test.each([
-    ["a named import", 'import { accountsTenancy } from "./accounts";'],
-    ["a side-effect import", 'import "./accounts/index";'],
-    ["a re-export", 'export { accountsTenancy } from "./accounts";'],
-    ["a multi-line import", 'import {\n  accountsTenancy,\n} from "./accounts";'],
-  ])("rule 6 reports %s of adapters/accounts/ outside tests", (_, source) => {
-    expect(reported("adapters/tenancy.ts", source)).toEqual([{ rule: LAZY_ACCOUNTS, path: "adapters/tenancy.ts" }]);
+    ["a named import", 'import { externalDirectoryTenancy } from "./external-directory";'],
+    ["a side-effect import", 'import "./external-directory/index";'],
+    ["a re-export", 'export { externalDirectoryTenancy } from "./external-directory";'],
+    ["a multi-line import", 'import {\n  externalDirectoryTenancy,\n} from "./external-directory";'],
+  ])("rule 6 reports %s of adapters/external-directory/ outside tests", (_, source) => {
+    expect(reported("adapters/tenancy.ts", source)).toEqual([{ rule: LAZY_DIRECTORY, path: "adapters/tenancy.ts" }]);
   });
 
   test("rule 6 accepts a dynamic import, a type import, a test file and the e2e harness", () => {
-    expect(reported("adapters/tenancy.ts", 'loaded ??= import("./accounts").then((m) => m.accountsTenancy(o));')).toEqual([]);
-    expect(reported("adapters/tenancy.ts", 'import type { Tenancy } from "./accounts";')).toEqual([]);
-    expect(reported("adapters/tenancy.test.ts", 'import { accountsTenancy } from "./accounts";')).toEqual([]);
-    expect(reported("e2e/accounts-helpers.ts", 'import { ACCOUNTS_SERVICE } from "../adapters/accounts";')).toEqual([]);
+    expect(reported("adapters/tenancy.ts", 'loaded ??= import("./external-directory").then((m) => m.externalDirectoryTenancy(o));')).toEqual([]);
+    expect(reported("adapters/tenancy.ts", 'import type { Tenancy } from "./external-directory";')).toEqual([]);
+    expect(reported("adapters/tenancy.test.ts", 'import { externalDirectoryTenancy } from "./external-directory";')).toEqual([]);
+    expect(reported("e2e/accounts-helpers.ts", 'import { DIRECTORY_SERVICE } from "../adapters/external-directory";')).toEqual([]);
   });
 
   test("rule 5 reports a credential revealed outside adapters/", () => {
@@ -181,7 +181,7 @@ describe("each rule reports a planted file", () => {
       .toEqual([{ rule: CREDENTIAL_REVEAL, path: "core/tenancy/middleware.ts" }]);
     expect(reported("runtime/node/deps.ts", "const t = caller.credential . reveal ();"))
       .toEqual([{ rule: CREDENTIAL_REVEAL, path: "runtime/node/deps.ts" }]);
-    expect(reported("adapters/accounts/client.ts", "headers.set(\"Authorization\", `Bearer ${credential.reveal()}`);")).toEqual([]);
+    expect(reported("adapters/external-directory/client.ts", "headers.set(\"Authorization\", `Bearer ${credential.reveal()}`);")).toEqual([]);
     expect(reported("core/auth/types.ts", "reveal(): string { return this.#token; }")).toEqual([]);
   });
 });

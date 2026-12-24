@@ -13,6 +13,11 @@ npm install
 npm run dev        # Start dev server with HMR (port 5173)
 ```
 
+`npm run dev` uses the public `BASE_URL` from `wrangler.toml`. To allow uploads
+without a token locally, `.dev.vars` therefore needs both
+`ANONYMOUS_UPLOAD_ENABLED="true"` and `ANONYMOUS_UPLOAD_IN_PRODUCTION="true"`;
+with only the first, every API request answers 500.
+
 ### Scripts
 
 | Command | Description |
@@ -24,7 +29,7 @@ npm run dev        # Start dev server with HMR (port 5173)
 | `npm run test` | Unit tests only |
 | `npm run test:e2e:dev` | Start the Cloudflare dev server + run E2E tests + shut down |
 | `npm run test:e2e:node` | Same suite against the Node runtime, no cloud credentials |
-| `npm run test:e2e:accounts` | E2E suite for the optional accounts adapter ([`adapters/accounts/README.md`](./adapters/accounts/README.md)) |
+| `npm run test:e2e:accounts` | E2E suite for the optional external directory adapter ([`adapters/external-directory/README.md`](./adapters/external-directory/README.md)) |
 | `npm run start:node` | Start the Node runtime (API only, port 8788) |
 | `npm run test:e2e` | E2E tests (requires running dev server) |
 | `npm run typecheck` | TypeScript type check |
@@ -215,7 +220,7 @@ Set via `npx wrangler secret put <NAME>`:
 | `COMPAT_GCS_HOST` | No | Host the GCS-compatible API answers on (ADR-019), e.g. `storage.example.com`. A bare `host[:port]`; a scheme or path refuses to start. Key files name it as their token endpoint. Unset ⇒ the API is off and issuing a compat credential answers 503 |
 | `COMPAT_SIGNED_PATH_PREFIX` | No | Path an application puts in front of a V4 signed URL's path after signing. A signed request is checked against its path as received, then with the prefix removed (ADR-019 §4). Must start with `/` |
 | `COMPAT_OBJECTS_HOST` | No | Read-only public objects host (ADR-019 §6). A bare `host[:port]`. Reserved: answers 501 until it is built |
-| `ACCOUNTS_URL` | No | Optional adapter setting. Takes workspaces, members and decisions from an external accounts service; see [`adapters/accounts/README.md`](./adapters/accounts/README.md). Excludes `CERBOS_ENDPOINT` and needs `OIDC_ISSUER_URL`. An invalid value stops Node at startup; on Workers every `/api/` and `/files` request answers `500`. |
+| `ACCOUNTS_URL` | No | Optional adapter setting. Takes workspaces, members and decisions from an external directory; see [`adapters/external-directory/README.md`](./adapters/external-directory/README.md). Excludes `CERBOS_ENDPOINT` and needs `OIDC_ISSUER_URL`. An invalid value stops Node at startup; on Workers every `/api/` and `/files` request answers `500`. |
 
 \* Required for presigned URL uploads and archive extraction containers.
 
