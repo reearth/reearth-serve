@@ -334,7 +334,8 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   }
 
   const conditions = conditionsOf(c.req.raw);
-  let found = await locate(src, servePath, conditions.range);
+  const entry = rules.path === "own-file" ? c.env.mountedEntry : null;
+  let found = entry ? await entry(asset, version, conditions.range) : await locate(src, servePath, conditions.range);
 
   // Plain rules apply only to a path that is not a file — Netlify's shadowing
   // semantics — so they are consulted here, after the lookup missed and before
@@ -647,8 +648,8 @@ export async function deliverObject(request: Request, { object, quotedEtag }: De
   const policy = deliveryPolicy(SERVICE_GRANT, toUnixSeconds(Date.now()));
   const res = await sendLocated(located, {
     ...conditions,
-    // GCS answers a gzip object whole whatever the Range (decompressive transcoding), and its clients expect that.
-    ...(located.contentEncoding === "gzip" && { range: null, rangeHeader: undefined }),
+    // GCS answers an object stored as gzip whole whatever the Range (decompressive transcoding), and its clients expect that.
+    ...(object.info.contentEncoding === "gzip" && { range: null, rangeHeader: undefined }),
     cacheControl: cacheControlFor({ pinned: false, contentType: sentMediaType(located.mediaType) }, policy),
     siteHost: false,
     quotedEtag,

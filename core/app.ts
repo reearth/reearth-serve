@@ -21,6 +21,7 @@ import { compatApiOrigin } from "./compat/handler";
 import { gcsApp } from "./compat/gcs/app";
 import { gcsError } from "./compat/gcs/wire";
 import { objectReader } from "./compat/layer";
+import type { MountedEntry } from "./compat/mounts";
 import { objectsHost } from "./compat/objects-host";
 import { healthExamples } from "./openapi-examples";
 import { healthResponseSchema } from "../shared/openapi";
@@ -50,7 +51,7 @@ export function createApp(deps: Deps) {
   const objects = objectsApp(deps);
   app.use("*", compatHostMiddleware(
     { api: deps.compatApiHost, objects: deps.compatObjectsHost },
-    compatDispatch(deps, (req) => objects.fetch(req)),
+    compatDispatch(deps, (req, mountedEntry) => objects.fetch(req, { mountedEntry })),
   ));
 
   // Site hosts (ADR-013 B1). First of the remaining middlewares and ahead of every
@@ -231,7 +232,7 @@ function objectsApp(deps: Deps) {
 
 function compatDispatch(
   deps: Deps,
-  objectsFetch: (req: Request) => Response | Promise<Response>,
+  objectsFetch: (req: Request, entry: MountedEntry | null) => Response | Promise<Response>,
 ): (host: CompatHost, req: Request) => Response | Promise<Response> {
   const apiOrigin = compatApiOrigin(deps.compatApiHost, deps.baseUrl);
   const gcs = apiOrigin ? gcsApp(deps, apiOrigin) : null;

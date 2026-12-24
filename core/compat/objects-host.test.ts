@@ -259,7 +259,7 @@ describe("objects host", () => {
     expect(answers[0].headers["cache-control"]).toBe("no-store");
   });
 
-  test("a folder binding is not served before folder mounts exist", async () => {
+  test("a folder binding is not served in a bucket that mounts no folders", async () => {
     const { f, ids } = await written();
     const token = await f.compat.claim("media" as BucketName, "assets/cd/" as ObjectKey, "folder", Date.now(), 0);
     if (token.kind !== "claimed") throw new Error("claim failed");
@@ -313,7 +313,7 @@ describe("objects host", () => {
     await f.compat.bind("media" as BucketName, "folder/" as ObjectKey, token.token, ids["media/pw.txt"]);
 
     const spies = [
-      vi.spyOn(f.compat, "findBucket"), vi.spyOn(f.compat, "findBinding"),
+      vi.spyOn(f.compat, "findBucket"), vi.spyOn(f.compat, "findBinding"), vi.spyOn(f.compat, "findBindings"),
       vi.spyOn(f.metadata, "find"), vi.spyOn(f.metadata, "findProtection"),
       vi.spyOn(f.versions, "find"), vi.spyOn(f.versions, "findLatest"),
     ];

@@ -19,6 +19,7 @@ import type { BearerVerifier } from "./access/restricted";
 import type { DeliveryTokenCodec } from "./access/token";
 import type { ArchiveCache } from "./archive";
 import type { CompatStore } from "./compat/repository";
+import type { MountedEntry } from "./compat/mounts";
 import type { Authorizer } from "./auth/authorizer";
 
 /**
@@ -142,6 +143,8 @@ export type Deps = ContextDeps & {
 export type DeliveryHost = "apex" | "site" | "objects";
 
 export type AppEnv = {
+  /** Set by the public objects host alone, for a key inside a mounted archive (ADR-019 §6). */
+  Bindings: { mountedEntry?: MountedEntry | null };
   Variables: ContextDeps & {
     caller: VerifiedCaller | null;
     directory: Tenancy;
