@@ -1,12 +1,11 @@
 /**
  * `_headers` and `_redirects` — Netlify-style control files read from the root
- * of an extracted archive (ADR-013 C3).
+ * of an archive (ADR-013 C3).
  *
  * This module is **pure**: text in, rules out, plus a matcher for each kind.
  * Nothing here touches storage, the request or the clock — the two files are
- * read once, at extraction time, by `core/site/hosting.ts`, and the parsed
- * result is stored on the version (or the asset) as system metadata. The file
- * handler only ever matches against what is stored.
+ * read by `core/site/hosting.ts`, which also says when, and the parsed result
+ * is stored on the version (or the asset) as system metadata.
  *
  * Two rules shape everything below:
  *

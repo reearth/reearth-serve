@@ -147,7 +147,7 @@ export const siteRedirectRuleSchema = z.object({
 
 /**
  * The parsed contents of an archive's `_headers` and `_redirects`, stored as
- * system metadata on the version the extraction produced (ADR-013 C3).
+ * system metadata on the version, or on the asset of a first upload (ADR-013 C3).
  *
  * System metadata, never `userMeta`: a caller that PATCHed its own metadata
  * would otherwise silently delete the site's routing. `warnings` is why a rule
@@ -191,7 +191,8 @@ export const assetVersionSchema = component("AssetVersion", z.object({
   jobId: z.string().optional(),
   userMeta: z.record(z.string(), z.unknown()).optional(),
   /**
-   * `_headers` / `_redirects` as parsed at extraction time (ADR-013 C3).
+   * `_headers` / `_redirects`, parsed when a zip is uploaded and when an
+   * extraction completes (ADR-013 C3).
    * Read-only system metadata — it lives in the version's `meta` column, which
    * is exactly what ADR-005's system/user split reserves for fields serve owns.
    */

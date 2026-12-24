@@ -1,7 +1,7 @@
 /**
  * Applying a version's `_headers` / `_redirects` to one request (ADR-013 C3).
  *
- * The rules themselves are parsed once at extraction time (`core/site/rules.ts`,
+ * The rules themselves are parsed elsewhere (`core/site/rules.ts`,
  * `core/site/hosting.ts`); everything here is the per-request half, kept out of
  * `handler.ts` so the delivery path reads as delivery.
  *

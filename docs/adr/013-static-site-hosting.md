@@ -1054,11 +1054,10 @@ general mechanism and is not a prerequisite.
   this handler: `/files/{id}/about`, `{id}.serve…/about`,
   `{name}.serve…/about`. A preview host (`v{n}--`, `latest--`) resolves to
   a version ID, so it falls back to *that* version's `index.html`.
-- **Tested in unit, not e2e.** The Node e2e runtime has no extraction
-  container (`CONTAINER_LAUNCHER=none`), so no archive there ever has an
-  `index.html` inside it to fall back to — which is also why
-  `e2e/site-host.test.ts` serves the archive itself. Delivery is therefore
-  covered in `core/file/spa.test.ts` against the real app and the real
+- **Tested in unit, not e2e.** When this was built, no archive on the Node
+  e2e runtime had an `index.html` inside it to fall back to, because that
+  runtime has no extraction container. A zip read in place has one now, but
+  no e2e test covers the fallback yet. Delivery is covered in `core/file/spa.test.ts` against the real app and the real
   handler; `e2e/spa.test.ts` covers what unit tests cannot — the column
   through real SQL, the route's validation rules and the CLI flag.
 
@@ -1122,7 +1121,8 @@ command from `dist/` to URL" experience.
 
 ### C3. `_headers` and `_redirects` (implemented)
 
-Netlify-style files read from the archive root at extraction time and
+Netlify-style files read from the archive root, for a zip when its upload is
+finalised and for any archive when its extraction completes, and
 stored on the version as `meta.hosting`: `_headers` for per-path response
 headers (CSP, `X-Frame-Options`), `_redirects` for path rules. Applied in
 the handler; bounded in size and rule count. Rules cannot set
@@ -1142,6 +1142,10 @@ the handler; bounded in size and rule count. Rules cannot set
   job becomes `completed` (the Node runtime's only launcher is `none`, and
   the cleanup cron can only fail a job), so the hook has one caller. No Go
   change was needed.
+- **A zip does not wait for that.** It is served in place from the moment it
+  is uploaded ([ADR-018](./018-servable-on-arrival.md)), so its rules are also
+  parsed from the original when the upload is finalised, in
+  `core/asset/usecase/finalise-archive.ts`.
 - **Where the rules live.** `hosting` is a key in the existing system
   `meta` JSON column (ADR-005's system/user split), so there is **no
   migration**: `asset_versions.meta` and `assets.meta` already exist and
@@ -1217,14 +1221,13 @@ the handler; bounded in size and rule count. Rules cannot set
   matched against the path the visitor asked for, not the file that was
   read, so a rule written for `/about` applies when `/about` is answered by
   the shell.
-- **Tested in unit, not e2e**, for C1's reason: the Node e2e runtime has no
-  extraction container, so no archive there can contain a control file.
+- **Tested mostly in unit**: the Node e2e runtime has no extraction
+  container, so only a zip read in place has control files there.
   `core/site/rules.test.ts` covers the two grammars and every rejection,
   `core/file/site-rules.test.ts` the delivery path against the real app,
   and `core/site/hosting.test.ts` the completion hook through the real
-  internal route. No e2e was added: a version cannot be created with `meta`
-  directly, so there is nothing an e2e could set up that the unit suite
-  does not already exercise.
+  internal route. `e2e/site-host.test.ts` uploads a site zip and checks a
+  header rule, a redirect and the `404.html` page before any extraction.
 
 ## Alternatives Considered
 
@@ -1380,10 +1383,10 @@ case: tile viewers and data consumers rely on `404` for missing entries.
    (`cli/zip.ts`), the skip list, symlinks skipped, ZIP64 refused, and
    `--site` / `--name` / `--password` applied after the upload.
 6. ~~**B5** custom domains~~ — done. ~~**C3** `_headers` / `_redirects`~~ —
-   done: Worker-side parsing at job completion, `meta.hosting` on the
+   done: Worker-side parsing at job completion, and for a zip at upload too, `meta.hosting` on the
    version (or the asset, for a one-version site), the header denylist,
    internal-only redirect targets, `200` rewrites and `!` forcing, the
    caps, and warnings surfaced in the version API and the CLI. No
    migration.
 7. **B7** `members` access mode, once OIDC integration lands.
-8. Migrate `S3FileStorage` (when it exists) to return `etag`.
+8. ~~Migrate `S3FileStorage` to return `etag`~~: done, the adapter returns it.

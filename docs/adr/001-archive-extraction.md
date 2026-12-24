@@ -155,12 +155,15 @@ pending ──── container reports "running" ────▶ extracting
                               "completed")                   "failed")
 ```
 
+A zip that can be read from the original goes to `ready` when its extraction
+fails, not to `failed`.
+
 | Status | Meaning | Trigger |
 |---|---|---|
 | `pending` | Archive uploaded, waiting for extraction container to start | Asset upload (direct or presigned) |
 | `extracting` | Container is running, files are being extracted to R2 | Container POST `/api/internal/jobs/:id/status` with `status: "running"` |
-| `ready` | Extraction complete, all files are accessible via `/files/:id/*path` | Container POST with `status: "completed"` |
-| `failed` | Extraction failed (timeout, corrupt archive, etc.) | Container POST with `status: "failed"` |
+| `ready` | Files are accessible via `/files/:id/*path`: extraction is complete, or its last run failed on a zip that can be read from the original ([ADR-018](./018-servable-on-arrival.md)). Only a completed extraction sets `fileCount` | Container POST with `status: "completed"`, or a failure as below on such a zip |
+| `failed` | Extraction failed (timeout, corrupt archive, etc.), and the archive is not a zip that can be read in place | Container POST with `status: "failed"`, or the cleanup job when the retries run out |
 
 Non-archive assets (single files) have no `status` field — they are immediately accessible after upload.
 

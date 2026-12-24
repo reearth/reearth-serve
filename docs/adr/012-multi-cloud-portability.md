@@ -33,7 +33,7 @@ yet: file bytes live in process memory and are lost on restart.
 3. **Hrana over HTTP is the off-Cloudflare database**, with self-hosted sqld
    first. One primary instance, run by the operator.
 4. **Multi-row writes are one atomic `batch()`.** No interactive transactions.
-   Version delete and the expiry cleanup do not follow this yet and have to.
+   Version delete does not follow this yet and has to.
 5. **Off Cloudflare, queues are a table drained by a cron call.** Managed
    queues come later, behind the same port.
 6. **The Node runtime stays working.** Its e2e suite runs in CI on every
@@ -198,7 +198,7 @@ Run the SQL server on `localhost` next to each Serve instance (the usual sidecar
 - Provider code is confined to `adapters/<cloud>/` and `runtime/<cloud>/`; `core/` compiles without `@cloudflare/workers-types`.
 - The e2e suite runs against `runtime/node` + `adapters/memory/` with no cloud credentials, in CI on every change. Presigned upload, container and thumbnail tests are skipped there.
 - SQL stays a single dialect. The off-Cloudflare database backend can change (any Hrana server) without a Serve release.
-- Asset create, version create, job status and asset delete are atomic on every runtime, including D1 (`AtomicWrites`, `adapters/sql/writes.ts`). Version delete and the expiry cleanup still run as separate statements.
+- Asset create, version create, job status and asset delete are atomic on every runtime, including D1 (`AtomicWrites`, `adapters/sql/writes.ts`). The expiry cleanup deletes an asset through the same write. Version delete still runs as separate statements.
 
 **Negative**
 
