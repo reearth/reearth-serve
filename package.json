@@ -28,7 +28,10 @@
     "test:directory-contract": "npm run test:directory -- e2e/directory-contract.test.ts",
     "db:hash": "bash scripts/atlas.sh migrate hash --env d1 && bash scripts/atlas.sh migrate hash --env node",
     "db:check": "bash scripts/db-check.sh",
-    "start:node": "NODE_OPTIONS=--experimental-sqlite tsx runtime/node/index.ts",
+    "build:node": "node scripts/build-node.mjs",
+    "start:node": "NODE_OPTIONS=--experimental-sqlite tsx runtime/node/start.ts",
+    "check:node": "NODE_OPTIONS=--experimental-sqlite tsx runtime/node/check.ts",
+    "db:adopt": "NODE_OPTIONS=--experimental-sqlite tsx runtime/node/adopt.ts",
     "cli": "tsx cli/index.ts --"
   },
   "dependencies": {
@@ -67,6 +70,7 @@
     "@types/node": "^25.4.0",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
+    "esbuild": "^0.28.2",
     "tailwindcss": "^4.2.1",
     "tsx": "^4.21.0",
     "typescript": "^5.7.0",
