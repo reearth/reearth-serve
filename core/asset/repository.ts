@@ -66,6 +66,12 @@ export interface MetadataStore {
   ): Promise<void>;
   /** `spa` is ADR-013 C1's SPA fallback flag; see `core/asset/usecase/set-spa.ts`. */
   update(id: string, patch: { activeVersionId?: string | null; expiresAt?: number; description?: string; userMeta?: Record<string, unknown>; spa?: boolean }): Promise<void>;
+  /**
+   * Writes the fields an extraction job mirrors onto the asset (status, job
+   * results, expiry) and nothing else. A no-op when the asset is gone: a
+   * mirror must never re-create a deleted asset.
+   */
+  updateExtraction(asset: AssetMetadata): Promise<void>;
   delete(id: string): Promise<void>;
   list(options: ListOptions): Promise<ListResult<AssetMetadata>>;
 }
@@ -141,7 +147,8 @@ export interface AtomicWrites {
   /**
    * A job row plus the row that mirrors its status: the version for a
    * version's job, the asset otherwise. A version's job may still pass the
-   * asset to extend its expiry.
+   * asset to extend its expiry. Mirrors update existing rows only, as
+   * `MetadataStore.updateExtraction` does: a deleted asset stays deleted.
    */
   saveJob(input: { job: Job; asset?: AssetMetadata; version?: AssetVersion }): Promise<void>;
   /**

@@ -147,7 +147,7 @@ if (import.meta.vitest) {
   }
 
   const noAssets: MetadataStore = {
-    save: vi.fn(), find: vi.fn(async () => null), update: vi.fn(), delete: vi.fn(), list: vi.fn(),
+    save: vi.fn(), find: vi.fn(async () => null), update: vi.fn(), updateExtraction: vi.fn(), delete: vi.fn(), list: vi.fn(),
     findProtection: vi.fn(async () => null), setProtection: vi.fn(),
   };
 
