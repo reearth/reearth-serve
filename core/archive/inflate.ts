@@ -21,6 +21,7 @@ export async function* inflate(input: AsyncGenerator<Uint8Array>, { format, toEn
   const writer = decoder.writable.getWriter() as WritableStreamDefaultWriter<Uint8Array>;
   writer.closed.catch(() => {});
   const pieces = cutTo(input, FEED_BYTES);
+  let next: Promise<IteratorResult<Uint8Array, void>> | null = null;
   let fed = false;
   let ready: Uint8Array[] = [];
   let readyBytes = 0;
@@ -36,7 +37,14 @@ export async function* inflate(input: AsyncGenerator<Uint8Array>, { format, toEn
       await microtasks(() => read.settled);
       if (!read.settled && readyBytes > 0) yield gathered();
       while (!read.settled && !fed) {
-        const piece = await pieces.next();
+        if (!next) {
+          next = pieces.next();
+          next.catch(() => {});
+        }
+        // The decoder may answer late, and the input may take long to go on.
+        const piece = await Promise.race([next, read.settling]);
+        if (!piece) break;
+        next = null;
         if (piece.done) {
           fed = true;
           if (toEnd) writer.close().catch(() => {});
@@ -59,7 +67,10 @@ export async function* inflate(input: AsyncGenerator<Uint8Array>, { format, toEn
   } finally {
     reader.cancel().catch(() => {});
     writer.abort().catch(() => {});
-    await pieces.return(undefined);
+    // While the input owes a piece this ends only after it, or once its source is canceled.
+    const ended = pieces.return(undefined);
+    if (next) ended.catch(() => {});
+    else await ended;
   }
 }
 

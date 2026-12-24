@@ -62,6 +62,21 @@ describe("inflate", () => {
     expect(given).toBeLessThan(20);
   });
 
+  test("gives what is decoded while the input takes long to go on", async () => {
+    vi.stubGlobal("DecompressionStream", LateDecoder);
+    try {
+      const stalling = async function* () {
+        yield new Uint8Array(100);
+        await new Promise(() => {});
+      };
+      const chunks = inflate(stalling(), { format: "gzip", toEnd: true });
+      expect((await chunks.next()).value).toEqual(new Uint8Array(100));
+      await chunks.return(undefined);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   test("feeds the decoder at the pace of its caller", async () => {
     vi.stubGlobal("DecompressionStream", EagerDecoder);
     try {
@@ -86,6 +101,13 @@ describe("inflate", () => {
     }
   });
 });
+
+/** Gives back what is written to it, some turns later. */
+class LateDecoder extends TransformStream<Uint8Array, Uint8Array> {
+  constructor() {
+    super({ transform: (chunk, output) => void setTimeout(() => output.enqueue(chunk), 30) });
+  }
+}
 
 /** Its writes resolve at once. Each byte becomes 1000, read 4096 at a time. */
 class EagerDecoder {
