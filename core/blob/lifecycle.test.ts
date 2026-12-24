@@ -136,7 +136,8 @@ class World {
    * Prefixes under which that release may leave objects behind, as it always
    * has: its own uploads whose write failed or whose asset went away, what it
    * deleted while an upload URL was still valid or without finishing, and
-   * sessions it created, which no ledger records.
+   * sessions it created, which no ledger records. On any release, the
+   * keys of `excuseUnrecorded`.
    */
   readonly excused = new Set<string>();
   /**
@@ -309,6 +310,18 @@ class World {
     throw new Error(`stuck: ${this.running} actors wait for nothing the model schedules`);
   }
 
+  /**
+   * The last trace of an upload that outlived its reservation is the write that
+   * gives its key up. If that is lost too, nothing knows of the object.
+   */
+  private async excuseUnrecorded(label: string): Promise<void> {
+    if (!/^db batch\[INSERT blob_refs\(/.test(label)) return;
+    for (const [, key] of label.matchAll(/INSERT blob_refs\((assets\/[^,)]+)/g)) {
+      const { rows } = await this.sql.execute("SELECT 1 FROM blob_refs WHERE key = ?1", [key]);
+      if (rows.length === 0) this.excused.add(key);
+    }
+  }
+
   private async perform(call: Call): Promise<void> {
     this.calls.splice(this.calls.indexOf(call), 1);
     const { settle, effect } = call;
@@ -334,6 +347,7 @@ class World {
     switch (fault) {
       case "lost":
         say(" LOST");
+        await this.excuseUnrecorded(call.label);
         return settle.reject(new Fault("no effect"));
       case "answer lost":
         say(" ANSWER LOST");

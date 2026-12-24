@@ -825,6 +825,10 @@ ledger has a confirmed one. Code: `cli/transfer.ts` (uploads), `cli/hash.ts`
   by reading the row back whether to keep its bytes. A write that arrives after
   that check leaves a row without bytes, and a failed delete there leaves bytes
   without a row. Reserving those keys in the ledger too would close both.
+- An upload that takes more than a day between reserving its key and storing its
+  bytes may find the reservation swept. It then gives the key up, which records
+  it again. If that write fails too, an object at a classic key stays without a
+  record.
 - A store that applies a write more than a day after it reported an error can
   leave an object at a classic key with no record of it. Under `blobs/` the
   listing finds such an object; under `assets/` nothing does.
