@@ -8,14 +8,13 @@
  * **Handler wins.** Rule headers are applied to a response the moment it is
  * built, *before* the handler sets `X-Robots-Tag`, `Vary` and the CORS headers,
  * so anything the handler decides overwrites a rule that tried to decide it
- * too. The parser's denylist covers the headers already on the response by
- * then (`Cache-Control`, `ETag`, `Content-Type`, …), so the two halves of the
- * rule meet without either checking the other.
+ * too. `mayApplyHeader` keeps rules off the headers already on the response by
+ * then (`Cache-Control`, `ETag`, `Content-Type`, …).
  */
 
 import { ENTRY_CACHE_CONTROL } from "./caching";
 import {
-  isDeniedHeader, matchHeaders, matchRedirect, type RedirectMatch, type SiteHosting,
+  matchHeaders, matchRedirect, mayApplyHeader, type RedirectMatch, type SiteHosting,
 } from "../site/rules";
 
 /** The request path a rule matches against: always rooted, never empty. */
@@ -85,10 +84,9 @@ export function siteRedirectResponse(
  * ended up being read: a rule written for `/about` must apply when `/about` is
  * answered by the SPA shell or by `404.html`.
  *
- * The denylist is checked again here because rules are stored at extraction
- * time, and a version extracted before a name joined the list still carries
- * it. On the apex a rule's `Content-Security-Policy` is dropped too, so it
- * cannot replace the attachment sandbox.
+ * The name is checked here as well as in the parser: rules are stored at
+ * extraction time, before it is known which host will serve them, and a stored
+ * rule may name a header that was refused only later.
  */
 export function applySiteHeaders(
   res: Response,
@@ -97,10 +95,9 @@ export function applySiteHeaders(
   siteHost: boolean,
 ): Response {
   if (!hosting || hosting.headers.length === 0) return res;
-  for (const [name, value] of Object.entries(matchHeaders(hosting.headers, rulePath(filePath)))) {
-    if (isDeniedHeader(name)) continue;
-    if (!siteHost && name === "content-security-policy") continue;
-    res.headers.set(name, value);
+  for (const [stored, value] of Object.entries(matchHeaders(hosting.headers, rulePath(filePath)))) {
+    const name = stored.trim().toLowerCase();
+    if (mayApplyHeader(name, siteHost)) res.headers.set(name, value);
   }
   return res;
 }

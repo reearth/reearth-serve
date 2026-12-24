@@ -1,10 +1,9 @@
 /**
  * `_headers` / `_redirects` parsing and matching (ADR-013 C3).
  *
- * The parser is the whole security boundary of the feature — the denylist, the
- * internal-target rule and the caps are enforced here and nowhere else, because
- * the file handler applies what is stored without re-checking it. So every
- * rejection gets a test, not just the happy path.
+ * The caps are enforced by the parser alone. Header names and redirect targets
+ * are decided again when a stored rule is applied (`core/file/site-rules.test.ts`).
+ * Every rejection gets a test, not just the happy path.
  */
 import { describe, expect, test } from "vitest";
 import {

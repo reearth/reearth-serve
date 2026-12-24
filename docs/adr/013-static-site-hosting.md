@@ -1170,24 +1170,70 @@ the handler; bounded in size and rule count. Rules cannot set
   response the moment it is built, *before* the handler sets
   `X-Robots-Tag`, `Vary` and CORS — so anything delivery decides overwrites
   a rule that tried to decide it too. Everything already on the response by
-  then (`Cache-Control`, `ETag`, `Content-Type`, the framing headers) is on
-  the parser's denylist, along with `Set-Cookie`, `WWW-Authenticate` and
-  the whole `access-control-*` family (B7 owns CORS). `X-Robots-Tag` is
+  then (`Cache-Control`, `ETag`, `Content-Type`, the framing headers) is
+  refused, as the two lists below say. `X-Robots-Tag` is
   deliberately *allowed*: a production site may set its own robots policy,
   and a preview host still wins because `noindex` goes on afterwards.
   `Content-Type` is denied too — the extractor assigned it from the entry's
   name (A4) and a rule that disagreed would make the same bytes mean two
   things. `Content-Disposition` and `X-Content-Type-Options` are denied,
-  because they decide whether the apex renders a file (A4). A rule's
-  `Content-Security-Policy` is allowed on a site host and dropped on the
-  apex, where it would replace the sandbox. The denylist is checked again
-  when rules are applied, so rules stored before a header joined it are
-  ignored too.
+  because they decide whether the apex renders a file (A4).
+- **Two origins, two lists.** A site host is one site's own origin, so a
+  header there affects that site alone, and a denylist names the
+  exceptions. The apex is one origin for every asset, so a header that acts
+  on the origin would act on other projects' files and on the visitor's
+  state there. The apex therefore has an allowlist, and a name nobody has
+  considered stays off it.
+  - *Apex, allowed:* `X-Robots-Tag`, `X-Frame-Options`,
+    `Permissions-Policy`, `Content-Language`,
+    `Cross-Origin-Opener-Policy`, `Cross-Origin-Embedder-Policy` and
+    `Cross-Origin-Resource-Policy`. Each describes or restricts the one
+    response that carries it. A cookie read still gets
+    `Cross-Origin-Resource-Policy: same-origin`, because CORS goes on
+    afterwards. `Referrer-Policy` is left out, because a rule could widen
+    what a browser sends when the URL carries a `serve_token` (ADR-014 §4).
+    `Content-Security-Policy` is left out, because it would replace the
+    sandbox (A4).
+  - *Site host, denied:* the headers delivery owns; `Set-Cookie`,
+    `Set-Cookie2`, `WWW-Authenticate` and `access-control-*` (B7);
+    `Refresh`, `Location` and `Content-Location`, because `_redirects` is
+    the one way to move a visitor and its targets are checked;
+    `Clear-Site-Data`, `Service-Worker-Allowed`,
+    `Strict-Transport-Security`, `Public-Key-Pins` (and its report-only
+    form) and `Alt-Svc`, whose effect stays in the browser after the
+    response, and after the name passes to another project; `NEL`,
+    `Report-To` and `Reporting-Endpoints`, which report visits to another
+    server; the connection headers (`Connection`, `Keep-Alive`, `TE`,
+    `Trailer`, `Transfer-Encoding`, `Upgrade`, `proxy-*`); and what a cache
+    or proxy in front of Serve obeys (`Expires`, `Pragma`, `Age`,
+    `CDN-Cache-Control`, `Cloudflare-CDN-Cache-Control`,
+    `Surrogate-Control`, `x-accel-*`, `X-Sendfile`), because those would
+    override the cache policy of a protected asset.
+  - *`Link` is allowed on a site host.* Preload, preconnect and canonical
+    are ordinary uses, and the site can put the same `<link>` in its own
+    HTML.
+
+  The parser refuses a denied name with a warning. It does not warn about
+  names the apex leaves out, because the same rules serve both origins.
+  `mayApplyHeader` checks the name again, trimmed and lowercased, when a
+  rule is applied, so stored rules follow the current lists.
 - **Redirect targets are internal only.** Netlify allows an external
   target because the name belongs to the site's owner either way; here a
   site lives under `serve.example.com`, and letting an uploaded zip bounce
-  visitors off that name is a phishing primitive. `to` must be a rooted
-  path, not `//host`, no scheme, no backslash. A deliberate limit — if
+  visitors off that name is a phishing primitive. `siteTarget`
+  (`core/site/location.ts`) decides on the final value: what `:splat` and
+  `:name` matched is percent-encoded into the target, the result is parsed
+  as a browser parses it, and it must still be under the site's root and be
+  a path a request could ask for (ADR-014 §4 Paths). That covers dot
+  segments, control characters, backslashes, encoded forms and empty
+  leading segments, for stored rules as well. A rule that fails does not
+  match, so the next rule, and in the end the ordinary `404`, answers. The
+  parser runs the same check on the rule's text, to warn the author. A `200`
+  rewrite takes the same check and reads the decoded path; a query in its
+  target is ignored. On a site host every `Location`, the directory
+  redirect's and the password form's included, is checked once more after
+  the `/files/{id}` prefix comes off, and one that leads elsewhere becomes
+  `/`. The limit is deliberate: if
   external redirects are ever wanted they need a per-site opt-in, not a
   line in a file anyone with upload rights can write.
 - **Caps.** 64 KB per file, 100 header rules, 20 headers per rule, 2 KB per
@@ -1371,7 +1417,7 @@ case: tile viewers and data consumers rely on `404` for missing entries.
    `--site` / `--name` / `--password` applied after the upload.
 6. ~~**B5** custom domains~~ — done. ~~**C3** `_headers` / `_redirects`~~ —
    done: Worker-side parsing at job completion, `meta.hosting` on the
-   version (or the asset, for a one-version site), the header denylist,
+   version (or the asset, for a one-version site), the header lists,
    internal-only redirect targets, `200` rewrites and `!` forcing, the
    caps, and warnings surfaced in the version API and the CLI. No
    migration.
