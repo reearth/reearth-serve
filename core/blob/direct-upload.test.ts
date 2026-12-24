@@ -1,5 +1,6 @@
 // Workspace-scoped deduplication of direct uploads (ADR-017 §4), against the real SQL ledger and row writes and the in-memory object store.
 import { createHash } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { createSqliteClient } from "../../adapters/memory/sqlite-node";
 import { MemoryFileStorage } from "../../adapters/memory/storage";
@@ -176,7 +177,7 @@ describe("storeDirectUpload", () => {
 
 describe("uploadAsset / uploadVersion with bytes already stored", () => {
   test("a duplicate upload's response is the same as a fresh one's, and usage moves per row", async () => {
-    const data = bytes('{"type":"FeatureCollection"}');
+    const data = new Uint8Array(gzipSync('{"type":"FeatureCollection"}'));
     const fresh = await upload(data, { name: "a.json", type: "application/json", encoding: "gzip", originalSize: 99 });
     const usageAfterFirst = await usage.get("project:p1");
     const put = vi.spyOn(storage, "put");

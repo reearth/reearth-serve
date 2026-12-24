@@ -15,6 +15,11 @@ const MIN_UPLOAD_EXPIRY_SECONDS = 3600; // 1 hour
 export const MAX_UPLOAD_EXPIRY_SECONDS = 24 * 3600; // 24 hours
 const ASSUMED_UPLOAD_BYTES_PER_SECOND = 2 * 1024 * 1024;
 
+// A client that asks for gzip compresses the whole file before it sends it.
+// Above this it streams the file from disk as it is, so the object must not be
+// labelled gzip.
+const MAX_COMPRESSED_UPLOAD_BYTES = 1024 ** 3;
+
 export function uploadExpirySeconds(size: number): number {
   return Math.min(
     MAX_UPLOAD_EXPIRY_SECONDS,
@@ -54,7 +59,7 @@ export async function createUploadSession(
   // hash names, exactly like a direct upload's `Content-Encoding`; without
   // one the encoding is the server's decision and the client is told it.
   const stated = params.contentEncoding !== undefined;
-  const compress = stated ? params.contentEncoding === "gzip" : shouldCompress(params.filename, params.size);
+  const compress = stated ? params.contentEncoding === "gzip" : params.size <= MAX_COMPRESSED_UPLOAD_BYTES && shouldCompress(params.filename, params.size);
   const sha256 = params.sha256?.toLowerCase();
   const expiresAt = now + urlExpirySeconds * 1000;
 

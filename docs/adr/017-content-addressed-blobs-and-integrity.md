@@ -323,7 +323,8 @@ otherwise have the sweep delete an object in use.
   deleting its object goes back to `retired`, since the late write may have
   landed after that delete. A failed store write is treated in the same way:
   the object may land after its reservation was swept.
-- **A session whose hash turns out wrong** is given up in the same way, and
+- **A session whose hash turns out wrong, or whose object is labelled gzip and
+  is not**, is given up in the same way, and
   the sweep deletes the object. A multipart upload is not finished once its
   session has expired, because its reservation may be gone.
 - **A rejected verification, an expired asset and a deleted version** remove

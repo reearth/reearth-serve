@@ -585,6 +585,15 @@ func cmsSignedURL(client *storage.Client, cfg config, key string, expires time.D
 	})
 }
 
+// gzipped is content an application sends under Content-Encoding: gzip.
+func gzipped(data []byte) []byte {
+	var out bytes.Buffer
+	w := gzip.NewWriter(&out)
+	_, _ = w.Write(data)
+	_ = w.Close()
+	return out.Bytes()
+}
+
 func sendSigned(ctx context.Context, method, rawURL, contentType string, body []byte, headers ...string) (int, string, error) {
 	req, err := http.NewRequestWithContext(ctx, method, rawURL, bytes.NewReader(body))
 	if err != nil {
@@ -642,7 +651,7 @@ func signedPut(ctx context.Context, client *storage.Client, cfg config) error {
 	if err != nil {
 		return fmt.Errorf("sign: %w", err)
 	}
-	if err := putSigned(ctx, client, cfg, key, signed, pattern(1024, 4)); err != nil {
+	if err := putSigned(ctx, client, cfg, key, signed, gzipped(pattern(1024, 4))); err != nil {
 		return err
 	}
 	if err := signedMetadata(ctx, client, cfg); err != nil {
@@ -662,7 +671,7 @@ func signedPut(ctx context.Context, client *storage.Client, cfg config) error {
 	}
 	rewritten.Scheme = "http"
 	rewritten.Path = path.Join(cfg.pathPrefix, rewritten.Path)
-	return putSigned(ctx, client, cfg, key, rewritten.String(), pattern(512, 5))
+	return putSigned(ctx, client, cfg, key, rewritten.String(), gzipped(pattern(512, 5)))
 }
 
 func signedMetadata(ctx context.Context, client *storage.Client, cfg config) error {
@@ -672,7 +681,7 @@ func signedMetadata(ctx context.Context, client *storage.Client, cfg config) err
 	if err != nil {
 		return fmt.Errorf("sign: %w", err)
 	}
-	status, code, err := sendSigned(ctx, http.MethodPut, signed, "application/geo+json", []byte("m"), owner)
+	status, code, err := sendSigned(ctx, http.MethodPut, signed, "application/geo+json", gzipped([]byte("m")), owner)
 	if err != nil {
 		return err
 	}
@@ -704,10 +713,10 @@ func signedHeaderRefusals(ctx context.Context, client *storage.Client, cfg confi
 		name, key, header string
 		body              []byte
 	}{
-		{"content-md5 of other bytes", "md5.geojson", "Content-MD5: " + base64.StdEncoding.EncodeToString(approved[:]), []byte("tampered")},
-		{"outside x-goog-content-length-range", "range.geojson", "x-goog-content-length-range: 0,1", []byte("xx")},
-		{"create-only over an existing object", "once.geojson", "x-goog-if-generation-match: 0", []byte("x")},
-		{"unsupported signed header", "notmatch.geojson", "x-goog-if-generation-not-match: 1", []byte("x")},
+		{"content-md5 of other bytes", "md5.geojson", "Content-MD5: " + base64.StdEncoding.EncodeToString(approved[:]), gzipped([]byte("tampered"))},
+		{"outside x-goog-content-length-range", "range.geojson", "x-goog-content-length-range: 0,1", gzipped([]byte("xx"))},
+		{"create-only over an existing object", "once.geojson", "x-goog-if-generation-match: 0", gzipped([]byte("x"))},
+		{"unsupported signed header", "notmatch.geojson", "x-goog-if-generation-not-match: 1", gzipped([]byte("x"))},
 	}
 	for _, c := range cases {
 		signed := md5URL
@@ -753,7 +762,7 @@ func signedACLs(ctx context.Context, client *storage.Client, cfg config) error {
 		{"signed x-goog-acl private on the public object", contradicting, private},
 	}
 	for _, step := range steps {
-		status, code, err := sendSigned(ctx, http.MethodPut, step.url, "application/geo+json", []byte("acl"), step.header)
+		status, code, err := sendSigned(ctx, http.MethodPut, step.url, "application/geo+json", gzipped([]byte("acl")), step.header)
 		if err != nil {
 			return fmt.Errorf("%s: %w", step.name, err)
 		}
@@ -785,7 +794,7 @@ func signedRefusals(ctx context.Context, client *storage.Client, cfg config) err
 		{"wrong method", http.MethodGet, signed, "application/geo+json"},
 	}
 	for _, c := range cases {
-		status, code, err := sendSigned(ctx, c.method, c.url, c.contentType, []byte("x"))
+		status, code, err := sendSigned(ctx, c.method, c.url, c.contentType, gzipped([]byte("x")))
 		if err != nil {
 			return fmt.Errorf("%s: %w", c.name, err)
 		}
@@ -797,7 +806,7 @@ func signedRefusals(ctx context.Context, client *storage.Client, cfg config) err
 	if err := revoke(ctx, cfg); err != nil {
 		return err
 	}
-	status, code, err := sendSigned(ctx, http.MethodPut, signed, "application/geo+json", []byte("x"))
+	status, code, err := sendSigned(ctx, http.MethodPut, signed, "application/geo+json", gzipped([]byte("x")))
 	if err != nil {
 		return fmt.Errorf("revoked: %w", err)
 	}

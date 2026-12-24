@@ -18,6 +18,7 @@
  *
  * Runtime-agnostic (ADR-012): hashing goes through `FileStorage.digest`.
  */
+import { bodyMatchingLabel } from "../asset/compression";
 import type { FileStorage } from "../asset/repository";
 import { ChecksumMismatchError, EMPTY_SHA256 } from "../asset/integrity";
 import type { ClassicKey } from "./model";
@@ -53,12 +54,14 @@ export async function storeDirectUpload(
   now = Date.now(),
 ): Promise<StoredDirectUpload> {
   const declared = file.sha256;
+  // Before the ledger is looked at, so the answer does not depend on it either.
+  const body = await bodyMatchingLabel(file.body, file.contentEncoding);
 
   // Zero bytes hash to the empty-string SHA-256 and to nothing else. The
   // answer does not depend on what the scope holds, so the ledger is not
   // looked at: a hash-only request is just a wrong declaration.
   if (file.size === 0 && declared && declared !== EMPTY_SHA256) {
-    await file.body.cancel().catch(() => {});
+    await body.cancel().catch(() => {});
     throw new ChecksumMismatchError(declared, EMPTY_SHA256);
   }
 
@@ -66,7 +69,7 @@ export async function storeDirectUpload(
 
   if (blob && placement?.kind === "shared") {
     try {
-      const { sha256 } = await storage.digest(file.body, file.size);
+      const { sha256 } = await storage.digest(body, file.size);
       if (sha256 !== placement.ref.sha256) throw new ChecksumMismatchError(placement.ref.sha256, sha256);
     } catch (e) {
       // What a refused `put` costs: a round trip to the store, then to the
@@ -84,7 +87,7 @@ export async function storeDirectUpload(
   // row is `verified` either way (ADR-017 §2). A declared mismatch throws
   // here, before any row exists and with nothing stored.
   const key = placement ? placementKey(placement) : classic.key;
-  const stored = await storage.put(key, file.body, file.contentType, file.size, {
+  const stored = await storage.put(key, body, file.contentType, file.size, {
     ...(file.contentEncoding && { contentEncoding: file.contentEncoding }),
     ...(declared && { sha256: declared }),
   }).catch(async (e: unknown) => {

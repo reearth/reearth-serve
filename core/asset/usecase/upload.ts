@@ -327,7 +327,7 @@ if (import.meta.vitest) {
       writes, mockStorage(),
       {
         name: "data.json", type: "application/json",
-        body: toStream(new Uint8Array(50)), size: 50,
+        body: toStream(Uint8Array.of(0x1f, 0x8b, 0x08, ...new Uint8Array(47))), size: 50,
         contentEncoding: "gzip", originalSize: 200,
       },
       3600, "https://example.com",

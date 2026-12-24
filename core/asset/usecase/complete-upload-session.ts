@@ -17,6 +17,7 @@ import { newVerificationJob, verificationMessage, type VerificationMessage } fro
 import type { BlobRefStore } from "../../blob/repository";
 import { findAdoption, writeWithAdoption } from "../../blob/adoption";
 import { originalKey } from "../../blob/model";
+import { GZIP_SIGNATURE_LENGTH, NotGzipError, peek, startsLikeGzip } from "../compression";
 
 export async function completeUploadSession(
   sessions: UploadSessionStore,
@@ -79,10 +80,13 @@ export async function completeUploadSession(
 
   const { blobRefs } = options;
   const { mismatch, ...integrity } = sessionIntegrity(session, head, options.blobStorage === true);
-  if (mismatch) {
-    // A store that holds a different hash than the one declared would have
-    // refused the write; reaching here means the bytes are not what the client
-    // promised, so they are not kept and the session is spent (ADR-017 §2).
+  const refusal = mismatch
+    ?? (head.contentEncoding === "gzip" && !(await holdsGzip(storage, key, head.size)) ? new NotGzipError() : undefined);
+  if (refusal) {
+    // The bytes went straight to storage, so this is the first look at them.
+    // They are not what the client declared (a store that checks the hash would
+    // have refused the write), or nothing could read them under their label. So
+    // they are not kept and the session is spent (ADR-017 §2).
     // Giving the key up first stops any other completion of this session; if
     // one was faster, the object is its asset's.
     await blobRefs.giveUp([key], id, Math.max(Date.now(), session.expiresAt));
@@ -91,7 +95,7 @@ export async function completeUploadSession(
     // The sweep deletes the object. Deleting it here could hit the row of a
     // completion by a release that does not consult the ledger.
     await sessions.delete(id);
-    throw mismatch;
+    throw refusal;
   }
 
   const finalised = await finaliseArchive(
@@ -266,6 +270,15 @@ function sessionIntegrity(
   if (!verifiable) return {};
   if (session.sha256) return { sha256: session.sha256, integrity: "pending" };
   return { integrity: "pending" };
+}
+
+async function holdsGzip(storage: FileStorage, key: string, size: number): Promise<boolean> {
+  if (size < GZIP_SIGNATURE_LENGTH) return false;
+  const file = await storage.get(key, { offset: 0, length: GZIP_SIGNATURE_LENGTH });
+  if (!file) throw new Error("the uploaded object disappeared while it was being checked");
+  const { start, body } = await peek(file.body, GZIP_SIGNATURE_LENGTH);
+  await body.cancel().catch(() => {});
+  return startsLikeGzip(start);
 }
 
 if (import.meta.vitest) {

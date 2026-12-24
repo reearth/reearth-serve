@@ -27,6 +27,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
       },
       responses: {
         201: jsonResponse("Upload completed", uploadResultResponseSchema, assetUploadResultExamples),
+        400: jsonError("The uploaded content is labelled gzip but is not gzip data. The upload is discarded"),
         404: jsonError("Upload session not found"),
         422: jsonError("Declared SHA-256 does not match the uploaded bytes; nothing was stored"),
       },

@@ -53,6 +53,8 @@ Compression is the **uploader's responsibility**, not the server's:
 
 - The CLI detects compressible content types (JSON, GeoJSON, CSV, XML, 3D Tiles, glTF, MVT, etc.) and files above a size threshold (1 KB), compresses with gzip locally, and uploads with `Content-Encoding: gzip` and `X-Original-Size` headers
 - The server stores the compressed bytes as-is in R2
+- An upload labelled `gzip` whose content is not gzip is refused with 400: the first bytes are checked as a direct upload streams, and a presigned upload is checked when it is completed. A stored file that still cannot be decoded answers 502
+- A presigned upload is labelled `gzip` only up to 1 GiB. A larger file is streamed from disk as it is and stored uncompressed
 - On download, if the client sends `Accept-Encoding: gzip`, the server passes through the compressed bytes with `Content-Encoding: gzip`
 - If the client does not accept gzip, the server decompresses on-the-fly via `DecompressionStream`
 
