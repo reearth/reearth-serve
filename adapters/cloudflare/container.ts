@@ -1,6 +1,7 @@
 import { Container } from "@cloudflare/containers";
 import { extractionGrant, RunGrantCodec, verificationGrant } from "../../core/container/grant";
-import { archiveExtractorEnv, integrityVerifierEnv, objectStoreEnv, type ObjectStoreCredentials } from "./container-env";
+import { archiveExtractorEnv } from "../container/run-env";
+import { integrityVerifierEnv, objectStoreEnv, type ObjectStoreCredentials } from "./container-env";
 import type {
   ArchiveExtractorParams,
   ContainerLauncher,
