@@ -88,12 +88,7 @@ func main() {
 			// re-enqueued job finish phase C alone.
 			os.Exit(1)
 		}
-		// Send error with truncated log for debugging
-		logSummary := logBuf.String()
-		if len(logSummary) > 500 {
-			logSummary = logSummary[len(logSummary)-500:]
-		}
-		if err := worker.updateJobStatusWithRetry(ctx, "failed", 0, 0, withError(err.Error()+"\n---LOG---\n"+logSummary)); err != nil {
+		if err := worker.reportFailure(ctx, err, logBuf.String()); err != nil {
 			log.Printf("warning: failed to report job failure: %v", err)
 		}
 		os.Exit(1)

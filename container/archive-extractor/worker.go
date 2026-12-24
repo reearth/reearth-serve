@@ -780,6 +780,7 @@ type jobStatusPayload struct {
 	FileCount     int    `json:"fileCount,omitempty"`
 	ExtractedSize int64  `json:"extractedSize,omitempty"`
 	Error         string `json:"error,omitempty"`
+	Permanent     bool   `json:"permanent,omitempty"`
 }
 
 type jobStatusOption func(*jobStatusPayload)
@@ -790,6 +791,17 @@ func withTotalFiles(n int) jobStatusOption {
 
 func withError(msg string) jobStatusOption {
 	return func(p *jobStatusPayload) { p.Error = msg }
+}
+
+// reportFailure sends runErr with the end of the log. An archive over a limit
+// is a permanent failure, because another run would meet the same limit.
+func (w *ExtractionWorker) reportFailure(ctx context.Context, runErr error, logText string) error {
+	if len(logText) > 500 {
+		logText = logText[len(logText)-500:]
+	}
+	return w.updateJobStatusWithRetry(ctx, "failed", 0, 0,
+		withError(runErr.Error()+"\n---LOG---\n"+logText),
+		func(p *jobStatusPayload) { p.Permanent = errors.Is(runErr, errArchiveLimit) })
 }
 
 func (w *ExtractionWorker) updateJobStatus(ctx context.Context, status string, fileCount int, extractedBytes int64, opts ...jobStatusOption) error {

@@ -11,6 +11,7 @@ import { hostingOnExtractionComplete } from "../site/hosting";
 import { extractionMessageForJob } from "../extraction/handler";
 import { jsonError, jsonResponse } from "../openapi";
 import { classify, failMirror } from "./failure-class";
+import { outOfRetries } from "./retry-budget";
 
 // --- Public API routes (mounted at /api/v1/jobs) ---
 
@@ -101,6 +102,7 @@ jobRoutes.post("/:id/retry",
     }
 
     job.status = "pending";
+    job.retryCount = 0;
     job.updatedAt = Date.now();
     await jobs.save(job);
 
@@ -132,6 +134,8 @@ jobInternalRoutes.post("/:id/status", async (c) => {
     fileCount?: number;
     extractedSize?: number;
     error?: string;
+    /** The archive itself is refused, so the cron must not run it again. */
+    permanent?: boolean;
   }>();
 
   job.status = body.status;
@@ -223,12 +227,16 @@ jobInternalRoutes.post("/:id/status", async (c) => {
     : null;
   if (placement?.on === "asset" && asset) asset.hosting = placement.hosting;
 
+  // Only together with its row: the cron's next run is what repairs a row that
+  // was not read or not saved.
+  const permanent = body.status === "failed" && body.permanent === true && mirror !== null;
+
   const writes = c.get("writes");
   if (!asset && !version) {
     await writes.saveJob({ job });
   } else {
     try {
-      await writes.saveJob({ job, asset: asset ?? undefined, version: version ?? undefined });
+      await writes.saveJob({ job: permanent ? { ...job, ...outOfRetries(job) } : job, asset: asset ?? undefined, version: version ?? undefined });
     } catch (e) {
       console.warn(`job ${job.id}: job+mirror write failed, saving job only:`, e);
       await writes.saveJob({ job });
