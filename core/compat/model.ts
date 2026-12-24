@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import type { OpenAccess } from "../asset/repository";
-import type { ServicePrincipal, ServiceRole } from "../auth/types";
+import type { ServiceRole } from "../auth/types";
 import type { compatMountRuleSchema } from "../../shared/compat";
 import type { HashState } from "./hash";
 
@@ -66,11 +66,6 @@ export type CompatCredential = {
   createdAt: number;
   revokedAt: number | null;
 };
-
-export function servicePrincipalOf(credential: CompatCredential): ServicePrincipal {
-  const { id, projectId, bucket, role, revokedAt } = credential;
-  return { kind: "service", id, grant: { projectId, bucket, role }, revokedAt };
-}
 
 export function parseCompatHost(value: string | undefined, setting = "COMPAT_GCS_HOST"): string | undefined {
   if (!value) return undefined;
