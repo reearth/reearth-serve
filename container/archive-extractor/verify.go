@@ -25,6 +25,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -105,7 +106,7 @@ func (v *IntegrityVerifier) Run(ctx context.Context) error {
 	log.Printf("verify: jobId=%s assetId=%s key=%s", v.cfg.JobID, v.cfg.AssetID, v.cfg.ObjectKey)
 	_ = v.report(ctx, verifyPayload{Status: "running"})
 
-	stop := v.startHeartbeat(ctx)
+	stop := startHeartbeat(ctx, v.heartbeat, func() { _ = v.report(ctx, verifyPayload{Status: "running"}) })
 	sum, size, err := v.hashObject(ctx)
 	stop()
 
@@ -175,13 +176,17 @@ func (v *IntegrityVerifier) hashFrom(ctx context.Context, h hash.Hash, offset, s
 	return io.Copy(h, body)
 }
 
-func (v *IntegrityVerifier) startHeartbeat(ctx context.Context) func() {
-	if v.heartbeat <= 0 {
+// startHeartbeat calls beat again and again until the returned function is
+// called. That one waits for a beat that is on its way, because Serve could
+// handle it after the end that is reported next.
+func startHeartbeat(ctx context.Context, every time.Duration, beat func()) func() {
+	if every <= 0 {
 		return func() {}
 	}
-	done := make(chan struct{})
+	done, stopped := make(chan struct{}), make(chan struct{})
 	go func() {
-		t := time.NewTicker(v.heartbeat)
+		defer close(stopped)
+		t := time.NewTicker(every)
 		defer t.Stop()
 		for {
 			select {
@@ -190,11 +195,14 @@ func (v *IntegrityVerifier) startHeartbeat(ctx context.Context) func() {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				_ = v.report(ctx, verifyPayload{Status: "running"})
+				beat()
 			}
 		}
 	}()
-	return func() { close(done) }
+	return sync.OnceFunc(func() {
+		close(done)
+		<-stopped
+	})
 }
 
 type verifyPayload struct {

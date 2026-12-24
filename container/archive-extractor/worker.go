@@ -70,6 +70,9 @@ type ExtractionWorker struct {
 	sleep func(ctx context.Context, d time.Duration) error
 
 	retryLimit int
+	// heartbeat is how often "running" is posted, whatever the work is.
+	heartbeat     time.Duration
+	stopHeartbeat func()
 }
 
 // NewExtractionWorker creates a new ExtractionWorker.
@@ -83,14 +86,16 @@ func NewExtractionWorker(storage ObjectStorage, cfg ExtractionConfig) *Extractio
 	cfg.Limits = cfg.Limits.withDefaults()
 
 	return &ExtractionWorker{
-		cfg:        cfg,
-		storage:    storage,
-		checkpoint: NewCheckpointManager(storage, cfg.keyRoot()),
-		manifest:   NewManifestWriter(storage, cfg.keyRoot()),
-		httpClient: &http.Client{Timeout: workerAPITimeout},
-		now:        time.Now,
-		sleep:      sleepContext,
-		retryLimit: extractRetryLimit,
+		cfg:           cfg,
+		storage:       storage,
+		checkpoint:    NewCheckpointManager(storage, cfg.keyRoot()),
+		manifest:      NewManifestWriter(storage, cfg.keyRoot()),
+		httpClient:    &http.Client{Timeout: workerAPITimeout},
+		now:           time.Now,
+		sleep:         sleepContext,
+		retryLimit:    extractRetryLimit,
+		heartbeat:     statusUpdateInterval,
+		stopHeartbeat: func() {},
 	}
 }
 
@@ -123,6 +128,10 @@ func (w *ExtractionWorker) Run(ctx context.Context) error {
 
 	// Report running status (totalFiles will be set after phaseA)
 	_ = w.updateJobStatus(ctx, "running", 0, 0)
+	// Listing a tar and storing one large entry can take longer than the
+	// cleanup cron waits for a sign of life.
+	w.stopHeartbeat = startHeartbeat(ctx, w.heartbeat, func() { _ = w.updateJobStatus(ctx, "running", 0, 0) })
+	defer w.stopHeartbeat()
 
 	if cp.Phase == "entries_listing" || cp.Phase == "" {
 		if err := w.phaseA(ctx, cp); err != nil {
@@ -466,6 +475,7 @@ func (w *ExtractionWorker) phaseC(ctx context.Context, cp *JobCheckpoint) error 
 		first := cp.Errors[0]
 		opts = append(opts, withError(fmt.Sprintf("%d of %d entries failed to extract; first: %s: %s", n, cp.TotalEntries, first.Path, first.Error)))
 	}
+	w.stopHeartbeat()
 	if err := w.updateJobStatusWithRetry(ctx, "completed", cp.ProcessedCount, cp.ProcessedBytes, opts...); err != nil {
 		// Keep the "reporting" checkpoint: when the cron re-enqueues the
 		// still-running job, the next container only retries this callback
