@@ -14,7 +14,7 @@ import { storeDirectUpload } from "./direct-upload";
 import { BLOB_GRACE_MS, newBlobRef, type BlobRefKey } from "./model";
 import {
   abandonUpload, blobScopeFor, BlobUnavailableError, ORPHAN_CURSOR_KEY, ORPHAN_PAGE_SIZE, placeDirectUpload,
-  placementKey, sharingFailure, SWEEP_PER_STATE, sweepBlobs,
+  placementKey, sharingFailure, SWEEP_PER_STATE, SWEEP_RESERVE, SWEEP_ROUNDS, sweepBlobs,
 } from "./usecase";
 
 const sha = (n: number) => n.toString(16).padStart(2, "0").repeat(32);
@@ -104,7 +104,7 @@ describe("placement", () => {
   test("content a sweep is deleting is stored again, under a new key", async () => {
     const ref = await store("a1", sha(23));
     await remove("a1");
-    await refs.markDeleting(ref.key, Number.MAX_SAFE_INTEGER, NOW);
+    await refs.markDeleting([ref.key], Number.MAX_SAFE_INTEGER, NOW);
     const placement = await place("w1", sha(23));
     expect(placement.kind).toBe("written");
     expect(placementKey(placement)).not.toBe(ref.key);
@@ -119,7 +119,7 @@ describe("failed uploads", () => {
     expect(await sharingFailure(refs, ref.key, failed)).toBe(failed);
     await remove("a1");
     expect(await sharingFailure(refs, ref.key, failed)).toBe(failed);
-    await refs.markDeleting(ref.key, Number.MAX_SAFE_INTEGER, NOW);
+    await refs.markDeleting([ref.key], Number.MAX_SAFE_INTEGER, NOW);
     expect(await sharingFailure(refs, ref.key, failed)).toBeInstanceOf(BlobUnavailableError);
     expect(await sharingFailure(refs, "blobs/w1/none", failed)).toBeInstanceOf(BlobUnavailableError);
   });
@@ -182,7 +182,7 @@ describe("sweepBlobs: grace period", () => {
     const list = refs.listSweepable.bind(refs);
     vi.spyOn(refs, "listSweepable").mockImplementationOnce(async (...args) => {
       const due = await list(...args);
-      expect(due).toContain(ref.key);
+      expect(due).toContainEqual({ key: ref.key, state: "ready" });
       await writes.createAsset({ asset: assetWith("a2", ref.key), original });
       return due;
     });
@@ -211,20 +211,52 @@ describe("sweepBlobs: grace period", () => {
   test("a sweep that stopped half way is finished by the next one", async () => {
     const ref = await store("a1", sha(8));
     await remove("a1");
-    await refs.markDeleting(ref.key, Number.MAX_SAFE_INTEGER, NOW);
+    await refs.markDeleting([ref.key], Number.MAX_SAFE_INTEGER, NOW);
     expect((await sweep(0)).swept).toEqual([ref.key]);
     expect(await exists(ref.key)).toBe(false);
     expect(await refs.find(ref.key)).toBeNull();
   });
 
   test("any number of abandoned uploads leaves room for unreferenced blobs", async () => {
-    for (let i = 0; i < 3 * SWEEP_PER_STATE; i++) await refs.reserve(classicKey(`s${i}`), 0);
+    const abandoned = (SWEEP_ROUNDS + 1) * SWEEP_PER_STATE;
+    for (let i = 0; i < abandoned; i++) await refs.reserve(classicKey(`s${i}`), 0);
     const ref = await store("a1", sha(9));
     await remove("a1");
     await refs.giveUp(["assets/x/f"], "x", 1);
     const { swept } = await sweep(Date.now() + 2 * BLOB_GRACE_MS);
     expect(swept).toEqual(expect.arrayContaining([ref.key, "assets/x/f"]));
-    expect(swept).toHaveLength(SWEEP_PER_STATE + 2);
+    expect(swept).toHaveLength(SWEEP_ROUNDS * SWEEP_PER_STATE + 2);
+  });
+
+  test("the share of a cleanup run kept for the sweep covers a full backlog", async () => {
+    for (let i = 0; i < SWEEP_ROUNDS * SWEEP_PER_STATE; i++) await refs.reserve(classicKey(`s${i}`), 0);
+    const { swept, budgetExhausted } = await sweep(NOW + 2 * BLOB_GRACE_MS, new SubrequestBudget(SWEEP_RESERVE));
+    expect(swept).toHaveLength(SWEEP_ROUNDS * SWEEP_PER_STATE);
+    expect(budgetExhausted).toBe(false);
+  });
+
+  test("an object the store refuses to delete stays on the list and holds up nothing else", async () => {
+    const [stuck, other] = [await store("a1", sha(41)), await store("a2", sha(42))];
+    await remove("a1");
+    await remove("a2");
+    const orphans = [newBlobRef("w1", sha(43)).key, newBlobRef("w1", sha(44)).key].sort();
+    for (const key of orphans) await putObject(key, 0);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const del = storage.delete.bind(storage);
+    const refuse = async (key: string) => {
+      if (key === stuck.key || key === orphans[0]) throw new Error("locked");
+      await del(key);
+    };
+    vi.spyOn(storage, "delete").mockImplementation(refuse);
+    vi.spyOn(storage, "deleteMany").mockImplementation(async (keys) => { for (const key of keys) await refuse(key); });
+
+    const result = await sweep(Date.now() + 2 * BLOB_GRACE_MS);
+    expect(result).toMatchObject({ swept: [other.key], orphans: [orphans[1]] });
+    expect(await refs.find(stuck.key)).toMatchObject({ state: "deleting" });
+    vi.restoreAllMocks();
+    expect((await sweep(Date.now() + 2 * BLOB_GRACE_MS)).swept).toEqual([stuck.key]);
+    expect(await exists(stuck.key)).toBe(false);
   });
 });
 
@@ -236,7 +268,7 @@ describe("deletes that arrive late (ADR-017 §5)", () => {
     let release = () => {};
     const stalled = new Promise<void>((resolve) => { release = resolve; });
     const del = storage.delete.bind(storage);
-    vi.spyOn(storage, "delete").mockImplementationOnce(async (key) => { await stalled; await del(key); });
+    vi.spyOn(storage, "deleteMany").mockImplementationOnce(async (keys) => { await stalled; for (const key of keys) await del(key); });
     const later = Date.now() + 2 * BLOB_GRACE_MS;
     const first = sweep(later);
     await vi.waitFor(async () => expect(await refs.find(old.key)).toMatchObject({ state: "deleting" }));

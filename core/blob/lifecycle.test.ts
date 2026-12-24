@@ -9,7 +9,7 @@
 //
 // - every asset and version row has its bytes, and they hash to its `sha256`;
 // - every ledger count equals the number of rows naming the key, and a named
-//   blob is `ready`;
+//   blob is `ready` and of the row's own scope;
 // - a version row has an asset, and the usage counter equals the rows' sizes.
 //
 // At the end, with no writer left, no object remains that no row uses.
@@ -402,9 +402,9 @@ class World {
     if (!this.changed) return;
     this.changed = false;
     const rows = (await this.sql.execute(`
-      SELECT id, NULL AS asset_id, filename, blob_key, sha256, integrity, size, 1 AS owned, project_id FROM assets
+      SELECT id, NULL AS asset_id, filename, blob_key, sha256, integrity, size, 1 AS owned, project_id, session_id FROM assets
       UNION ALL
-      SELECT v.id, v.asset_id, v.filename, v.blob_key, v.sha256, v.integrity, v.size, a.id IS NOT NULL, a.project_id
+      SELECT v.id, v.asset_id, v.filename, v.blob_key, v.sha256, v.integrity, v.size, a.id IS NOT NULL, a.project_id, a.session_id
         FROM asset_versions v LEFT JOIN assets a ON a.id = v.asset_id`)).rows;
     const ids = new Set(rows.map((r) => r.id as string));
     for (const id of this.live) if (!ids.has(id)) { this.live.delete(id); this.gone.add(id); }
@@ -426,6 +426,8 @@ class World {
       }
       if (row.blob_key) {
         uses.set(key, (uses.get(key) ?? 0) + 1);
+        const scope = row.project_id ? "w1" : `_demo_${row.session_id}`;
+        if (refs.get(key)?.scope !== scope || !key.startsWith(`blobs/${scope}/`)) throw new Error(`${name} of ${scope} uses ${key}`);
         if (refs.get(key)?.state !== "ready") throw new Error(`${name} uses ${key}, which is ${refs.get(key)?.state ?? "not recorded"}`);
       }
       if (row.project_id === "p1") size += Number(row.size);

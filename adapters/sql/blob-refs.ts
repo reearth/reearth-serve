@@ -8,7 +8,7 @@
  */
 import type { BlobAdoption, OriginalSource } from "../../core/asset/repository";
 import type { BlobRefKey, ClassicKey, Retirement } from "../../core/blob/model";
-import type { BlobRef, BlobRefStore, BlobState } from "../../core/blob/repository";
+import type { BlobRef, BlobRefStore, BlobState, Sweepable } from "../../core/blob/repository";
 import type { Row, SqlClient, SqlStatement, SqlValue } from "../../core/sql/port";
 import { queryAll, queryFirst } from "./helpers";
 
@@ -187,27 +187,33 @@ export function blobReleaseForVersionStatements(versionId: string, now: number):
 }
 
 /**
- * An asset or version row uses `key` as its classic original: the rule of
- * `originalKey` (core/blob/model.ts) for a row with no `blob_key`. A release
- * that does not know the ledger writes such rows without telling it.
+ * Which of the keys in ?1 (`sweepKeys`) an asset or version row uses as its
+ * classic original: the rule of `originalKey` (core/blob/model.ts) for a row
+ * with no `blob_key`. A release that does not know the ledger writes such rows
+ * without telling it.
  */
-const usedAsClassic = (key: string): SqlGuard => (first) => {
-  const [, assetId = "", , versionId = ""] = key.split("/");
-  return {
-    sql: `(EXISTS (SELECT 1 FROM assets WHERE id = ?${first} AND COALESCE(blob_key, '') = ''
-                     AND ?1 = 'assets/' || id || '/' || filename)
-        OR EXISTS (SELECT 1 FROM asset_versions WHERE id = ?${first + 1} AND COALESCE(blob_key, '') = ''
-                     AND ?1 = 'assets/' || asset_id || '/v/' || id || '/' || filename))`,
-    args: [assetId, versionId],
-  };
-};
+const USED_AS_CLASSIC =
+  `SELECT 'assets/' || a.id || '/' || a.filename FROM json_each(?1) k JOIN assets a ON a.id = json_extract(k.value, '$.asset')
+     WHERE COALESCE(a.blob_key, '') = ''
+   UNION ALL
+   SELECT 'assets/' || v.asset_id || '/v/' || v.id || '/' || v.filename
+     FROM json_each(?1) k JOIN asset_versions v ON v.id = json_extract(k.value, '$.version')
+     WHERE COALESCE(v.blob_key, '') = ''`;
+
+const SWEEP_KEYS = "SELECT json_extract(value, '$.key') FROM json_each(?1)";
+
+/** One JSON parameter, so D1's 100-parameter cap never limits a page. */
+function sweepKeys(keys: string[]): string {
+  return JSON.stringify(keys.map((key) => {
+    const [, asset = "", , version = ""] = key.split("/");
+    return { key, asset, version };
+  }));
+}
 
 // ---------------------------------------------------------------------------
 // SqlBlobRefStore
 // ---------------------------------------------------------------------------
 
-// The order the sweep takes the states in: what an earlier sweep started, then
-// what frees storage, then what may never have been written.
 const SWEEP_STATES = ["deleting", "ready", "retired", "uploading"] as const satisfies readonly BlobState[];
 
 export class SqlBlobRefStore implements BlobRefStore {
@@ -246,31 +252,37 @@ export class SqlBlobRefStore implements BlobRefStore {
    * are there because this step cannot be undone: a count that is wrong, or a
    * row the ledger was not told of, must cost storage, never a row its bytes.
    */
-  async markDeleting(key: string, zeroBefore: number, now: number): Promise<boolean> {
-    const used = usedAsClassic(key);
+  async markDeleting(keys: string[], zeroBefore: number, now: number): Promise<string[]> {
+    if (keys.length === 0) return [];
     const [taken] = await this.db.batch([
       {
         sql: `UPDATE blob_refs SET state = 'deleting', updated_at = ?3
-                WHERE key = ?1 AND ref_count = 0 AND state <> 'deleting' AND zero_since <= ?2
-                  AND NOT EXISTS (SELECT 1 FROM assets WHERE blob_key = ?1)
-                  AND NOT EXISTS (SELECT 1 FROM asset_versions WHERE blob_key = ?1)
-                  AND NOT ${used(4).sql}`,
-        args: [key, zeroBefore, now, ...used(4).args],
+                WHERE key IN (${SWEEP_KEYS}) AND ref_count = 0 AND state <> 'deleting' AND zero_since <= ?2
+                  AND NOT EXISTS (SELECT 1 FROM assets WHERE blob_key = blob_refs.key)
+                  AND NOT EXISTS (SELECT 1 FROM asset_versions WHERE blob_key = blob_refs.key)
+                  AND key NOT IN (${USED_AS_CLASSIC})
+              RETURNING key`,
+        args: [sweepKeys(keys), zeroBefore, now],
       },
       {
         sql: `DELETE FROM blob_refs
-                WHERE key = ?1 AND state IN ('uploading', 'retired') AND zero_since <= ?2 AND ${used(3).sql}`,
-        args: [key, zeroBefore, ...used(3).args],
+                WHERE key IN (${SWEEP_KEYS}) AND state IN ('uploading', 'retired') AND zero_since <= ?2
+                  AND key IN (${USED_AS_CLASSIC})`,
+        args: [sweepKeys(keys), zeroBefore],
       },
     ]);
-    return taken.rowsAffected > 0;
+    return taken.rows.map((r) => r.key as string);
   }
 
-  async removeDeleted(key: string): Promise<void> {
-    await this.db.execute("DELETE FROM blob_refs WHERE key = ?1 AND state = 'deleting'", [key]);
+  async removeDeleted(keys: string[]): Promise<void> {
+    if (keys.length === 0) return;
+    await this.db.execute(
+      "DELETE FROM blob_refs WHERE key IN (SELECT value FROM json_each(?1)) AND state = 'deleting'",
+      [JSON.stringify(keys)],
+    );
   }
 
-  async listSweepable(zeroBefore: number, perState: number): Promise<string[]> {
+  async listSweepable(zeroBefore: number, perState: number): Promise<Sweepable[]> {
     const rows = await queryAll(
       this.db,
       SWEEP_STATES.map((state) =>
@@ -279,8 +291,7 @@ export class SqlBlobRefStore implements BlobRefStore {
             ORDER BY zero_since LIMIT ?2)`).join(" UNION ALL "),
       [zeroBefore, perState],
     );
-    const byState = SWEEP_STATES.map((state) => rows.filter((r) => r.state === state).map((r) => r.key as string));
-    return Array.from({ length: perState }, (_, i) => byState.flatMap((keys) => keys.slice(i, i + 1))).flat();
+    return rows.map((r) => ({ key: r.key as string, state: r.state as BlobState }));
   }
 
   async known(keys: string[]): Promise<Set<string>> {

@@ -14,8 +14,7 @@
 --     The entity tag the store gave a presigned upload. The row may be moved
 --     to a blob with the same bytes later, and the blob's tag can differ (a
 --     multipart upload's tag is not the MD5 of its bytes), so responses keep
---     this one. NULL for a direct upload, whose tag does not depend on the
---     copy that serves it.
+--     this one. NULL for a direct upload.
 --
 -- `blob_refs` is the ledger of stored originals: one row per blob, and one per
 -- classic original that an upload may still write or that is waiting to be

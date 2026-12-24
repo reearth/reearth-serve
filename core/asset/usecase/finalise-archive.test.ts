@@ -1,3 +1,5 @@
+import { createSqliteClient } from "../../../adapters/memory/sqlite-node";
+import { SqlBlobRefStore } from "../../../adapters/sql/blob-refs";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { MemoryFileStorage } from "../../../adapters/memory/storage";
 import { writeZip, type SyntheticEntry } from "../../../adapters/memory/zip";
@@ -163,6 +165,18 @@ describe("upload paths", { timeout: 60_000 }, () => {
       id: "a9", written: { applied: async () => true }, access: "unset",
     })).rejects.toThrow("D1 down");
     expect((await storage.list("assets/")).keys.sort()).toEqual([containerIndexKey("assets/a9"), `assets/a9/${FILENAME}`].sort());
+  });
+
+  test("with the ledger, a failed row write gives up the original and the index of an asset and of a version", async () => {
+    const storage = new MemoryFileStorage();
+    const [refs, stored] = [new SqlBlobRefStore(createSqliteClient()), { name: FILENAME, type: "application/zip" }];
+    const blob = { refs, scope: null };
+    const metadata = { find: async () => ({ id: "a1" }) } as unknown as MetadataStore;
+    await expect(uploadAsset(failingWrites, storage, { ...stored, ...zipBody() }, 60, "https://x", { id: "a9", access: "unset", blob })).rejects.toThrow("D1 down");
+    await expect(uploadVersion(metadata, failingWrites, storage, "a1", { ...stored, ...zipBody() }, "https://x", { versionId: "v9", blob })).rejects.toThrow("D1 down");
+    const { keys } = await storage.list("assets/");
+    expect(keys).toHaveLength(4);
+    for (const key of keys) expect(await refs.find(key)).toMatchObject({ state: "retired" });
   });
 
   test("a version upload records the index under the version root, and a failed write deletes both", async () => {

@@ -28,6 +28,9 @@ export interface BlobRef {
   updatedAt: number;
 }
 
+/** An object the sweep has to delete. */
+export type Sweepable = Pick<BlobRef, "key" | "state">;
+
 /**
  * The ledger of stored originals (ADR-017 §3, §5).
  *
@@ -61,20 +64,20 @@ export interface BlobRefStore {
    */
   giveUp(keys: string[], rowId: string, now: number): Promise<void>;
   /**
-   * Take an object nothing references out of use: a row at zero references
-   * since `zeroBefore` or earlier becomes `deleting`. False when it does not
-   * qualify. A classic key that a row uses after all does not, and its record
-   * is dropped: a release from before the ledger wrote that row.
+   * Take objects nothing references out of use: a row at zero references since
+   * `zeroBefore` or earlier becomes `deleting`. Returns the keys taken. A
+   * classic key that a row uses after all is not, and its record is dropped: a
+   * release from before the ledger wrote that row.
    */
-  markDeleting(key: string, zeroBefore: number, now: number): Promise<boolean>;
-  /** Drop a `deleting` row once its object is gone. */
-  removeDeleted(key: string): Promise<void>;
+  markDeleting(keys: string[], zeroBefore: number, now: number): Promise<string[]>;
+  /** Drop those of `keys` that are `deleting`, once their objects are gone. */
+  removeDeleted(keys: string[]): Promise<void>;
   /**
    * Keys `markDeleting` would accept, and `deleting` ones whose sweep did not
-   * finish: at most `perState` of each state, taken in turn, so that a backlog
+   * finish: at most `perState` of each state, oldest first, so that a backlog
    * of one kind does not hold up the others.
    */
-  listSweepable(zeroBefore: number, perState: number): Promise<string[]>;
+  listSweepable(zeroBefore: number, perState: number): Promise<Sweepable[]>;
   /** Which of `keys` have a ledger row, or an asset or version row that names them. */
   known(keys: string[]): Promise<Set<string>>;
 }

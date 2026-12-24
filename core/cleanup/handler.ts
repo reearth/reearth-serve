@@ -1,5 +1,5 @@
 import { cleanupExpiredAssets, drainPendingCleanups, SubrequestBudget } from "./usecase";
-import { sweepBlobs } from "../blob/usecase";
+import { SWEEP_RESERVE, sweepBlobs } from "../blob/usecase";
 import { purgeReleasedSiteHosts, releaseOutstandingCertificates } from "../site/usecase";
 import type { Job } from "../job/model";
 import type { JobStore } from "../job/repository";
@@ -29,7 +29,10 @@ export async function handleScheduled(deps: Deps): Promise<void> {
   // there is to spend is a provider limit, so it comes from `deps.limits`
   // (Cloudflare: ~70% of the ~1000-subrequest scheduled cap, leaving room for
   // the retrigger path below).
+  // The sweep of stored originals keeps a share: expiry adds to its work, and
+  // would otherwise leave it nothing to do that work with.
   const budget = new SubrequestBudget(deps.limits.subrequestBudget);
+  budget.hold(SWEEP_RESERVE);
 
   const result = await cleanupExpiredAssets(metadata, storage, jobs, deps, {
     maxAssets: 100,
@@ -57,8 +60,8 @@ export async function handleScheduled(deps: Deps): Promise<void> {
   }
 
   // Stored originals (ADR-017 §5): objects past their grace period with no
-  // reference, and one page of orphan reconciliation. After the prefix drain,
-  // on whatever budget is left.
+  // reference, and one page of orphan reconciliation.
+  budget.release();
   const blobs = await sweepBlobs({ blobRefs: deps.blobRefs, storage, cache: deps.cache }, budget);
   if (blobs.swept.length + blobs.orphans.length > 0 || blobs.budgetExhausted) {
     const suffix = blobs.budgetExhausted ? " (budget exhausted — resuming next tick)" : "";

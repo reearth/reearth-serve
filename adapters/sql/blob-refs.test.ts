@@ -200,7 +200,7 @@ describe("where a new row may take its bytes from (ADR-017 §5)", () => {
     ["shared", { kind: "shared", ref: REF, reservation: ref("mine").key }, REF.key],
     ["adopted", { kind: "adopted", reserved: false, ref: REF, retire: CLASSIC }, REF.key],
   ];
-  const sweep = async (f: Fixture, key: string) => { expect(await f.refs.markDeleting(key, Number.MAX_SAFE_INTEGER, 1)).toBe(true); };
+  const sweep = async (f: Fixture, key: string) => { expect(await f.refs.markDeleting([key], Number.MAX_SAFE_INTEGER, 1)).toEqual([key]); };
   const refused: [string, (f: Fixture, key: string) => Promise<void>][] = [
     ["no record", async () => {}],
     ["a record a sweep has taken", async (f, key) => {
@@ -415,14 +415,14 @@ describe("SqlBlobRefStore", () => {
   test("markDeleting takes only what nothing references, once it is old enough, and only once", async () => {
     const f = fixture();
     await f.refs.reserve(REF, 1000);
-    expect(await f.refs.markDeleting(REF.key, 999, 3000)).toBe(false);
-    expect(await f.refs.markDeleting(REF.key, 1000, 3000)).toBe(true);
-    expect(await f.refs.markDeleting(REF.key, 1000, 3000)).toBe(false);
-    await f.refs.removeDeleted(REF.key);
+    expect(await f.refs.markDeleting([REF.key], 999, 3000)).toEqual([]);
+    expect(await f.refs.markDeleting([REF.key], 1000, 3000)).toEqual([REF.key]);
+    expect(await f.refs.markDeleting([REF.key], 1000, 3000)).toEqual([]);
+    await f.refs.removeDeleted([REF.key]);
     expect(await f.refs.find(REF.key)).toBeNull();
 
     await store(f, "a1", ref("two"));
-    expect(await f.refs.markDeleting(ref("two").key, Number.MAX_SAFE_INTEGER, 3000)).toBe(false);
+    expect(await f.refs.markDeleting([ref("two").key], Number.MAX_SAFE_INTEGER, 3000)).toEqual([]);
   });
 
   test("a count that is wrong costs storage, not bytes: a key a row names is never taken", async () => {
@@ -432,17 +432,17 @@ describe("SqlBlobRefStore", () => {
     await f.refs.reserve(other, 1);
     await f.writes.createVersion({ version: version("v1", "a1", other.key), original: { kind: "written", ref: other } });
     await f.sql.execute("UPDATE blob_refs SET ref_count = 0, zero_since = 1");
-    for (const { key } of [REF, other]) expect(await f.refs.markDeleting(key, Number.MAX_SAFE_INTEGER, 1)).toBe(false);
+    for (const { key } of [REF, other]) expect(await f.refs.markDeleting([key], Number.MAX_SAFE_INTEGER, 1)).toEqual([]);
 
     await f.sql.execute("UPDATE blob_refs SET ref_count = 1");
     await f.sql.execute("DELETE FROM asset_versions");
-    expect(await f.refs.markDeleting(other.key, Number.MAX_SAFE_INTEGER, 1)).toBe(false);
+    expect(await f.refs.markDeleting([other.key], Number.MAX_SAFE_INTEGER, 1)).toEqual([]);
   });
 
   test("removeDeleted drops only a row that is being deleted", async () => {
     const f = fixture();
     await store(f, "a1");
-    await f.refs.removeDeleted(REF.key);
+    await f.refs.removeDeleted([REF.key]);
     expect(await f.refs.find(REF.key)).not.toBeNull();
   });
 
@@ -452,14 +452,14 @@ describe("SqlBlobRefStore", () => {
     await f.versions.save(version("v1", "a1"));
     for (const [key, rowId] of [["assets/a1/data.bin", "x"], ["assets/a1/v/v1/data.bin", "y"]]) {
       await f.refs.reserve({ key, rowId }, 1);
-      expect(await f.refs.markDeleting(key, 0, 1)).toBe(false);
+      expect(await f.refs.markDeleting([key], 0, 1)).toEqual([]);
       expect(await f.refs.find(key)).toMatchObject({ state: "uploading" });
-      expect(await f.refs.markDeleting(key, 1, 1)).toBe(false);
+      expect(await f.refs.markDeleting([key], 1, 1)).toEqual([]);
       expect(await f.refs.find(key)).toBeNull();
 
       await f.refs.giveUp([key], "x", 1);
       expect(await f.refs.find(key)).toMatchObject({ state: "retired" });
-      expect(await f.refs.markDeleting(key, 1, 1)).toBe(false);
+      expect(await f.refs.markDeleting([key], 1, 1)).toEqual([]);
       expect(await f.refs.find(key)).toBeNull();
     }
   });
@@ -475,17 +475,17 @@ describe("SqlBlobRefStore", () => {
       "assets/a2/v/v9/data.bin", "assets/a1/v/v2/data.bin", "assets/a2/_archive/container.v1",
     ]) {
       await f.refs.reserve({ key, rowId: "x" }, 1);
-      expect(await f.refs.markDeleting(key, 1, 1), key).toBe(true);
+      expect(await f.refs.markDeleting([key], 1, 1), key).toEqual([key]);
     }
   });
 
   test("a key given up while a sweep deletes its object is swept once more: a late write may have landed", async () => {
     const f = fixture();
     await f.refs.reserve({ key: "assets/a1/data.bin", rowId: "a1" }, 1);
-    expect(await f.refs.markDeleting("assets/a1/data.bin", 1, 1)).toBe(true);
+    expect(await f.refs.markDeleting(["assets/a1/data.bin"], 1, 1)).toEqual(["assets/a1/data.bin"]);
     await f.refs.giveUp(["assets/a1/data.bin"], "a1", 5);
-    await f.refs.removeDeleted("assets/a1/data.bin");
-    expect(await f.refs.listSweepable(5, 10)).toEqual(["assets/a1/data.bin"]);
+    await f.refs.removeDeleted(["assets/a1/data.bin"]);
+    expect(await f.refs.listSweepable(5, 10)).toEqual([{ key: "assets/a1/data.bin", state: "retired" }]);
   });
 
   test("listSweepable: what markDeleting would accept, plus what a sweep left unfinished", async () => {
@@ -493,10 +493,12 @@ describe("SqlBlobRefStore", () => {
     await f.refs.reserve(ref("old"), 1000);
     await f.refs.reserve(ref("young"), 9000);
     await f.refs.reserve(ref("locked"), 9000);
-    await f.refs.markDeleting(ref("locked").key, 9000, 9000);
+    await f.refs.markDeleting([ref("locked").key], 9000, 9000);
     await f.refs.giveUp(["assets/a2/data.bin"], "a2", 1000);
     await store(f, "a1", ref("held"));
-    expect((await f.refs.listSweepable(5000, 10)).sort()).toEqual([ref("locked").key, ref("old").key, "assets/a2/data.bin"].sort());
+    expect(await f.refs.listSweepable(5000, 10)).toEqual([
+      { key: ref("locked").key, state: "deleting" }, { key: "assets/a2/data.bin", state: "retired" }, { key: ref("old").key, state: "uploading" },
+    ]);
   });
 
   test("known: recorded in the ledger, or named by a row the ledger does not know of", async () => {

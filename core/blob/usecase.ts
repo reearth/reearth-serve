@@ -118,15 +118,23 @@ export async function abandonUpload(
 ): Promise<unknown> {
   const failure = placement.kind === "shared" ? await sharingFailure(refs, placement.ref.key, error) : error;
   const reserved = placement.kind === "shared" ? placement.reservation : placementKey(placement);
-  const keys = [reserved, ...derived];
-  await refs.giveUp(keys, rowId, Date.now()).catch((e: unknown) => {
-    console.error(`blobs: could not give up ${keys.join(", ")} after a failed write; a reservation is left to the sweep:`, e);
-  });
+  await giveUpKeys(refs, [reserved, ...derived], rowId);
   return failure;
 }
 
-/** Objects of each state the sweep takes per tick. */
-export const SWEEP_PER_STATE = 25;
+/** Give up keys of a failed upload. Best effort: a reservation that stays is left to the sweep. */
+export async function giveUpKeys(refs: BlobRefStore, keys: string[], rowId: string): Promise<void> {
+  await refs.giveUp(keys, rowId, Date.now()).catch((e: unknown) => {
+    console.error(`blobs: could not give up ${keys.join(", ")} after a failed write; a reservation is left to the sweep:`, e);
+  });
+}
+
+/** Objects of each state the sweep takes at a time: at least what one cleanup run can expire. */
+export const SWEEP_PER_STATE = 100;
+/** How often per tick it does so while there is a backlog. */
+export const SWEEP_ROUNDS = 5;
+/** Subrequests of a cleanup run that only `sweepBlobs` may use: all its rounds and a page of the listing. */
+export const SWEEP_RESERVE = 30;
 /** `blobs/` keys listed per tick by the orphan reconciliation (ADR-017 §5). */
 export const ORPHAN_PAGE_SIZE = 200;
 /** Where the orphan reconciliation's listing cursor is kept between ticks. */
@@ -165,25 +173,7 @@ export async function sweepBlobs(
   const result: BlobSweepResult = { swept: [], orphans: [], budgetExhausted: false };
   const zeroBefore = now - BLOB_GRACE_MS;
 
-  if (!budget.canAfford(1)) return { ...result, budgetExhausted: true };
-  const due = await deps.blobRefs.listSweepable(zeroBefore, SWEEP_PER_STATE);
-  budget.charge();
-
-  for (const key of due) {
-    // transition + delete + row removal, plus a find for a key an earlier sweep left
-    if (!budget.canAfford(4)) return { ...result, budgetExhausted: true };
-    let deleting = await deps.blobRefs.markDeleting(key, zeroBefore, now);
-    budget.charge();
-    if (!deleting) {
-      deleting = (await deps.blobRefs.find(key))?.state === "deleting";
-      budget.charge();
-    }
-    if (!deleting) continue;
-    await deps.storage.delete(key);
-    await deps.blobRefs.removeDeleted(key);
-    budget.charge(2);
-    result.swept.push(key);
-  }
+  if (!(await sweepDue(deps, budget, zeroBefore, now, result.swept))) return { ...result, budgetExhausted: true };
 
   // cursor read + list + ledger lookup + cursor write
   if (!budget.canAfford(4)) return { ...result, budgetExhausted: true };
@@ -199,16 +189,75 @@ export async function sweepBlobs(
       // Resume at this page next time rather than skipping what is left of it.
       return { ...result, budgetExhausted: true };
     }
-    const head = await deps.storage.head(key);
-    budget.charge();
-    if (head?.uploadedAt === undefined || head.uploadedAt > zeroBefore) continue;
-    await deps.storage.delete(key);
-    budget.charge();
-    result.orphans.push(key);
+    budget.charge(2);
+    try {
+      const head = await deps.storage.head(key);
+      if (head?.uploadedAt === undefined || head.uploadedAt > zeroBefore) continue;
+      await deps.storage.delete(key);
+      result.orphans.push(key);
+    } catch (e) {
+      console.error(`blobs: could not delete ${key}, which has no record; the listing comes back to it:`, e);
+    }
   }
 
   if (page.cursor) await deps.cache.put(ORPHAN_CURSOR_KEY, page.cursor, { ttlSeconds: ORPHAN_CURSOR_TTL_SECONDS });
   else if (cursor) await deps.cache.delete(ORPHAN_CURSOR_KEY);
   budget.charge();
   return result;
+}
+
+/** Delete what is due, a page at a time. False when the budget ran out first. */
+async function sweepDue(
+  { blobRefs, storage }: { blobRefs: BlobRefStore; storage: FileStorage },
+  budget: SubrequestBudget,
+  zeroBefore: number,
+  now: number,
+  swept: string[],
+): Promise<boolean> {
+  const refused = new Set<string>();
+  for (let round = 0; round < SWEEP_ROUNDS; round++) {
+    // list + transition + delete + removal of the records
+    if (!budget.canAfford(4)) return false;
+    const due = (await blobRefs.listSweepable(zeroBefore, SWEEP_PER_STATE)).filter(({ key }) => !refused.has(key));
+    budget.charge();
+    if (due.length === 0) return true;
+    const left = due.filter(({ state }) => state === "deleting").map(({ key }) => key);
+    const taken = await blobRefs.markDeleting(due.filter(({ state }) => state !== "deleting").map(({ key }) => key), zeroBefore, now);
+    const deleting = [...left, ...taken];
+    const gone = await deleteObjects(storage, deleting, budget);
+    await blobRefs.removeDeleted(gone);
+    budget.charge(2);
+    swept.push(...gone);
+    const deleted = new Set(gone);
+    for (const key of deleting) if (!deleted.has(key)) refused.add(key);
+    if (due.length < SWEEP_PER_STATE) return true;
+  }
+  return true;
+}
+
+/** Delete `keys` and return those that are gone. One the store refuses does not hold up the others. */
+async function deleteObjects(storage: FileStorage, keys: string[], budget: SubrequestBudget): Promise<string[]> {
+  if (keys.length === 0) return [];
+  if (storage.deleteMany) {
+    budget.charge();
+    try {
+      await storage.deleteMany(keys);
+      return keys;
+    } catch (e) {
+      console.warn(`blobs: deleting ${keys.length} objects together failed; trying them one by one:`, e);
+    }
+  }
+  const gone: string[] = [];
+  for (const key of keys) {
+    // one for this delete, one for the caller's removal of the records
+    if (!budget.canAfford(2)) break;
+    budget.charge();
+    try {
+      await storage.delete(key);
+      gone.push(key);
+    } catch (e) {
+      console.error(`blobs: could not delete ${key}; the next sweep tries again:`, e);
+    }
+  }
+  return gone;
 }

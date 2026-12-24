@@ -251,7 +251,7 @@ describe("uploadAsset / uploadVersion with bytes already stored", () => {
     vi.spyOn(storage, "digest").mockImplementation(async (body, size) => {
       const result = await realDigest(body, size);
       await writes.deleteAsset({ asset: first.asset, usageScopes: SCOPES, cleanupPrefix: `assets/${first.asset.id}/` });
-      await refs.markDeleting(first.asset.blobKey!, Number.MAX_SAFE_INTEGER, Date.now());
+      await refs.markDeleting([first.asset.blobKey!], Number.MAX_SAFE_INTEGER, Date.now());
       return result;
     });
     const createAsset = vi.spyOn(writes, "createAsset");
@@ -275,7 +275,7 @@ describe("uploadAsset / uploadVersion with bytes already stored", () => {
     vi.spyOn(storage, "digest").mockImplementation(async (body, size) => {
       const result = await realDigest(body, size);
       await writes.deleteAsset({ asset: holder.asset, usageScopes: SCOPES, cleanupPrefix: `assets/${holder.asset.id}/` });
-      await refs.markDeleting(holder.asset.blobKey!, Number.MAX_SAFE_INTEGER, Date.now());
+      await refs.markDeleting([holder.asset.blobKey!], Number.MAX_SAFE_INTEGER, Date.now());
       return result;
     });
     await expect(uploadVersion(metadata, writes, storage, asset.id,

@@ -204,6 +204,8 @@ many versions — happens **inside a scope only**, and even there it is
   Using the SHA-256 instead was rejected: released versions of the CLI compare
   only sizes when they do not know a listing's hash scheme, so `file sync`
   would miss a changed file of the same size.
+- **No text names the key.** A job's error can quote the extractor's log. The
+  extractor takes the key of the archive out of it before it reports.
 - **What a client sees never depends on the ledger.** A presigned URL names
   its object key, so a session's key is always its own classic key; a key
   chosen by what the scope holds would answer the question. A session is
@@ -620,9 +622,13 @@ accounting do not change.
   hold, counted from the rows inside the batch. `AtomicWrites.deleteVersion` is
   one atomic write of row, reference and usage. No path deletes a blob inline.
 - Cleanup cron (`sweepBlobs`, `core/blob/usecase.ts`), after the prefix drain
-  and on the same subrequest budget: up to 25 due records of each state, then
-  one page of 200 keys of `blobs/`. The listing cursor lives in the `cache`
-  KeyValue; losing it restarts the listing.
+  and on the same subrequest budget, of which 30 are kept for it: up to 100 due
+  records of each state at a time, in up to five rounds, then one page of 200
+  keys of `blobs/`. Each step of a round is one statement or one store call for
+  the whole page, so a run sweeps at least what a run can expire. An object the
+  store refuses to delete keeps its `deleting` record and is tried again; it
+  holds up nothing else. The listing cursor lives in the `cache` KeyValue;
+  losing it restarts the listing.
 - Uploads through the compatible APIs (ADR-019) write classic keys under their
   own generation hold and take no part in the ledger. When the row write
   fails they look the row up, remove their bytes if it is not there, and keep
@@ -825,7 +831,27 @@ ledger has a confirmed one. Code: `cli/transfer.ts` (uploads), `cli/hash.ts`
   fresh upload has the `put`'s commit. Both are one store round trip, but
   they are not the same operation; a caller timing many uploads to the
   millisecond might tell them apart through edge noise. Writing the bytes
-  again would equalise it at the cost of the write it saves.
+  again would equalise it at the cost of the write it saves. A direct upload
+  whose body does not match its declared hash, or its length, makes the same
+  number of round trips either way.
+- A store that limits how much it holds refuses a new body when it is full,
+  while a duplicate, which needs no room, is accepted.
+- A blob that serves several direct uploads has one entity tag. On a store
+  whose tag is the MD5 of the bytes (R2, the in-memory store, S3 without KMS)
+  each upload would have had the same tag anyway. On one that gives every
+  object its own tag, equal tags show inside a scope that the bytes are shared.
+- A zip with a large directory gets its container index before its row. If the
+  row is never written and nothing gives the keys up (a session the client
+  never completes again, a process that dies), the sweep deletes the original
+  and the index stays without a record.
+- An unfinished multipart upload is not aborted. The bucket needs a lifecycle
+  rule that removes incomplete multipart uploads. R2 has one by default, after
+  seven days; other stores need it added.
+- On a store that neither checks nor reports the hash signed into a `PUT` URL,
+  an uploader can replace the object between completion and verification. The
+  row is then left on its own key unless the object still has the tag recorded
+  at completion. Swapping the bytes back and forth around that check can still
+  leave the uploader's own file with the tag of other bytes.
 - Adoption keeps two copies of the bytes, the blob and the retired classic
   object, until a day after the upload's last URL could have expired: at most
   two days of double storage.
@@ -841,7 +867,8 @@ ledger has a confirmed one. Code: `cli/transfer.ts` (uploads), `cli/hash.ts`
   leave an object at a classic key with no record of it. Under `blobs/` the
   listing finds such an object; under `assets/` nothing does.
 - An asset deleted soon after a direct upload leaves a `retired` record for a
-  key that no URL was ever issued for. The sweep drops it within two days.
+  key that no URL was ever issued for. The sweep drops it within two days,
+  or later when more is deleted than its rounds can take.
 - The CLI's wait for a pending first upload is 30 minutes by default. Hashing
   a 250 GiB upload can take about that long once the container is running, so
   a version uploaded right after such an upload may need a longer `--wait`.

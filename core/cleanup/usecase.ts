@@ -26,10 +26,14 @@ export interface CleanupResult {
  */
 export class SubrequestBudget {
   private used = 0;
+  private held = 0;
   constructor(public readonly cap: number) {}
   charge(n: number = 1): void { this.used += n; }
-  canAfford(n: number): boolean { return this.used + n <= this.cap; }
-  get remaining(): number { return Math.max(0, this.cap - this.used); }
+  canAfford(n: number): boolean { return this.used + this.held + n <= this.cap; }
+  /** Keep `n` back from every step until `release`, for one that runs later. */
+  hold(n: number): void { this.held = n; }
+  release(): void { this.held = 0; }
+  get remaining(): number { return Math.max(0, this.cap - this.used - this.held); }
   get spent(): number { return this.used; }
 }
 
