@@ -241,9 +241,14 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
   async function bindAsset(
     bucket: CompatBucket, key: ObjectKey, scopes: string[], token: ClaimToken, asset: AssetMetadata, hashes: ExactHashes,
   ): Promise<Result<ObjectInfo>> {
-    const stored = await recordWrite(bucket, { objectRef: asset.id, assetId: asset.id }, hashes);
-    const info = infoOf(bucket, key, asset, null, stored);
-    if (await compat.bind(bucket.name, key, token, asset.id)) return { ok: true, value: info };
+    try {
+      const stored = await recordWrite(bucket, { objectRef: asset.id, assetId: asset.id }, hashes);
+      const info = infoOf(bucket, key, asset, null, stored);
+      if (await compat.bind(bucket.name, key, token, asset.id)) return { ok: true, value: info };
+    } catch (e) {
+      await removeAsset(asset, scopes);
+      throw e;
+    }
     await removeAsset(asset, scopes);
     return fail({ code: "busy" });
   }
