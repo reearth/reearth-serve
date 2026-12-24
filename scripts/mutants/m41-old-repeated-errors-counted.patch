@@ -1,0 +1,13 @@
+An entry that an older checkpoint lists twice is counted twice.
+kills: ^TestResumeFromACheckpointWithoutAnErrorCount$/^zip$
+diff --git a/container/archive-extractor/checkpoint.go b/container/archive-extractor/checkpoint.go
+--- a/container/archive-extractor/checkpoint.go
++++ b/container/archive-extractor/checkpoint.go
+@@ -42,7 +42,6 @@
+ // several.
+ func (cp *JobCheckpoint) countErrors() {
+ 	slices.SortStableFunc(cp.Errors, compareIndex)
+-	cp.Errors = slices.CompactFunc(cp.Errors, func(a, b EntryError) bool { return a.Index == b.Index })
+ 	for _, e := range cp.Errors {
+ 		// A run that is still extracting reaches later entries again.
+ 		if cp.Phase != "extracting" || e.Index <= cp.LastProcessedIndex {

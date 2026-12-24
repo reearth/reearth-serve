@@ -1,21 +1,24 @@
 import { Hono, type Context } from "hono";
 import { describeRoute, resolver } from "hono-openapi";
-import type { AppEnv } from "../types";
+import type { AppEnv, DeliveryHost } from "../types";
 import { decompressStream } from "../asset/compression";
 import { assetLayouts } from "../asset/layout";
 import type { AssetMetadata } from "../asset/model";
 import type { FileStorage } from "../asset/repository";
 import { resolveAssetVersion } from "../asset/usecase";
+import { mayShareAssetPrefix } from "../asset/usecase/resolve-version";
 import type { OpenObject } from "../compat/layer";
+import { missingObjectResponse } from "./missing-object";
 import { legacyThumbKey, versionThumbKey } from "../asset/usecase/shared";
 import { cacheControlFor, etagMatches, representationEtag, thumbnailCacheControl, type CachePolicy } from "./caching";
 import { addVary, applyCors, preflightResponse, type CorsPolicy } from "./cors";
 import { contentHeaders } from "./disposition";
 import { sentMediaType } from "./media-type";
 import { handleAuthSubmit } from "../access/form";
-import { AUTH_PATH_SEGMENT, resolveAccess, type AccessDeps } from "../access/resolve";
+import { accessModeOf, AUTH_PATH_SEGMENT, resolveAccess, type AccessDeps, type AccessResolution } from "../access/resolve";
+import { decoyPasswordCheck } from "../access/password";
 import type { BearerDecision } from "../access/restricted";
-import { deliveryPolicy, type ServiceGrant } from "../access/grant";
+import { deliveryPolicy, type ServiceGrant, type VisitorGrant } from "../access/grant";
 import { readDeliveryRequest } from "../access/request";
 import { toUnixSeconds, type AssetPath } from "../access/token";
 import type { VerifiedCaller } from "../auth/types";
@@ -90,6 +93,33 @@ function serve404Page(located: Located, siteHost: boolean): Response {
 // belongs in `core/access/`, behind `resolveAccess`, not inline below.
 export const fileRoutes = new Hono<AppEnv>();
 
+interface HostRules {
+  siteAccess: boolean;
+  requestOrigin: boolean;
+  siteDisposition: boolean;
+  siteFeatures: boolean;
+  noindexPreviews: boolean;
+  path: "request" | "own-file";
+  refusals: "as-resolved" | "missing-object";
+}
+
+const HOST_RULES: Record<DeliveryHost, HostRules> = {
+  apex: {
+    siteAccess: false, requestOrigin: false, siteDisposition: false, siteFeatures: true, noindexPreviews: false,
+    path: "request", refusals: "as-resolved",
+  },
+  site: {
+    siteAccess: true, requestOrigin: true, siteDisposition: true, siteFeatures: true, noindexPreviews: true,
+    path: "request", refusals: "as-resolved",
+  },
+  objects: {
+    siteAccess: true, requestOrigin: true, siteDisposition: false, siteFeatures: false, noindexPreviews: false,
+    path: "own-file", refusals: "missing-object",
+  },
+};
+
+const hostRules = (c: Context<AppEnv>): HostRules => HOST_RULES[c.get("deliveryHost")];
+
 // Last on the way out, so no `_headers` rule and no branch below can drop it.
 fileRoutes.use("*", async (c, next) => {
   await next();
@@ -104,7 +134,7 @@ function accessDeps(c: Context<AppEnv>, asset: AssetMetadata): AccessDeps {
     signingSecret: c.get("signingSecret"),
     // Set by the composition root when it builds the file-only site router, not
     // read from a header: a visitor cannot claim to be on a site host.
-    siteHost: c.get("siteHost"),
+    siteHost: hostRules(c).siteAccess,
     verifyBearer: c.get("bearerVerifier"),
     tokens: c.get("deliveryTokens"),
     authorize: (caller) => authorizeBearer(c, asset, caller),
@@ -167,7 +197,7 @@ function trustedOrigins(c: Context<AppEnv>): string[] {
   } catch {
     return [...c.get("credentialedOrigins")];
   }
-  const own = c.get("siteHost")
+  const own = hostRules(c).requestOrigin
     ? `${base.protocol}//${(c.req.header("Host") ?? new URL(c.req.url).host).toLowerCase()}`
     : base.origin;
   return [own, ...c.get("credentialedOrigins")];
@@ -205,24 +235,27 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
     return res;
   };
   if (delivery.path === null) return refuse(c.json({ error: "Invalid path" }, 400));
-  const filePath: AssetPath = delivery.path;
+  const rules = hostRules(c);
 
   // Thumbnail dispatch (query parameter or _thumbs/ path).
-  const thumb = detectThumbRequest(filePath, delivery.url.searchParams.get("thumb") ?? undefined);
+  const thumb = detectThumbRequest(delivery.path, delivery.url.searchParams.get("thumb") ?? undefined);
   if (thumb === "invalid") return refuse(c.json({ error: "Invalid thumbnail size" }, 400));
 
   // Resolve asset + version
   const resolved = await resolveAssetVersion(metadataStore, versions, id);
-  if (!resolved) return refuse(c.json({ error: "File not found" }, 404));
+  if (!resolved) {
+    return rules.refusals === "missing-object" ? missingObject(c) : refuse(c.json({ error: "File not found" }, 404));
+  }
 
   const { asset, version } = resolved;
+  const filePath: AssetPath = rules.path === "own-file" ? (version?.filename ?? asset.filename) as AssetPath : delivery.path;
 
   // The access check (ADR-013 B7, ADR-014 §5), before any storage I/O and
   // before the thumbnail branch: a protected asset's thumbnail is as much of a
   // leak as its index page. Every refusal comes back as the resolution's own
   // response; only the CORS headers are added to it, so a browser fetch can
   // read the 401 rather than seeing an opaque network error.
-  const access = await resolveAccess(asset, {
+  const check = () => resolveAccess(asset, {
     request: delivery.request,
     carry: delivery.carry,
     versionId: version?.id ?? null,
@@ -230,12 +263,15 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
     // are single validated segments, so the name is already an asset path.
     matchPath: thumb ? (version?.filename ?? asset.filename) as AssetPath : filePath,
   }, accessDeps(c, asset));
-  if (access.kind === "challenge") return refuse(access.response);
-  const policy = deliveryPolicy(access.grant, toUnixSeconds(Date.now()));
+  const granted = rules.refusals === "missing-object"
+    ? await grantOrMissingObject(c, asset, check)
+    : await grantOrRefusal(check, refuse);
+  if (granted instanceof Response) return granted;
+  const policy = deliveryPolicy(granted, toUnixSeconds(Date.now()));
   const cors = corsPolicy(c, policy.proof);
   // Redirects Serve builds inside the asset keep a query token, so the next
   // request carries the same proof (ADR-014 §4 Response).
-  const redirectSearch = access.grant.proof === "token" ? delivery.sentSearch : delivery.url.search;
+  const redirectSearch = granted.proof === "token" ? delivery.sentSearch : delivery.url.search;
 
   /** Everything that leaves this route goes through here. */
   const decorate = (res: Response): Response => {
@@ -261,15 +297,12 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
     return decorate(await serveThumbnail(storage, asset, version, thumb, pinned, policy));
   }
 
-  // Versioned layout first; assets from before ADR-005 have no version row and
-  // live under the legacy prefix, which is also the fallback when the
-  // versioned key is missing.
   const src = fileSource({ storage, archives: c.get("archives") }, asset, version);
-  const isArchive = src.layouts.some((l) => l.archive);
+  const servesSite = rules.siteFeatures && src.layouts.some((l) => l.archive);
 
   // `_headers` / `_redirects` (ADR-013 C3).
   const parsedAtUpload = (version ?? asset).container !== undefined;
-  const hosting = isArchive
+  const hosting = servesSite
     ? src.inPlace
       ? (version ?? asset).hosting ?? (parsedAtUpload ? null : await readSiteHostingInPlace(src, src.inPlace))
       : hostingFor(asset, version)
@@ -278,7 +311,7 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   // The control files are the site's configuration, not its content. They are
   // answered as a miss so an archive cannot publish its own rule set — and
   // nothing else changes, including the file list API, which is tooling.
-  if (isArchive && isControlFile(filePath)) {
+  if (servesSite && isControlFile(filePath)) {
     return decorate(c.json({ error: "File not found" }, 404));
   }
 
@@ -328,6 +361,7 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   }
 
   let located = found;
+  if (!located && !servesSite) return decorate(c.json({ error: "File not found" }, 404));
   if (!located) {
     // `/files/:id/docs` where `docs/index.html` exists: redirect to the slash
     // form so relative links inside the page resolve against the directory.
@@ -344,7 +378,7 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
     if (!fallback) return decorate(c.json({ error: "File not found" }, 404));
     if (fallback.kind === "notFound") {
       return decorate(applySiteHeaders(
-        serve404Page(fallback.located, c.get("siteHost")), hosting, servePath, c.get("siteHost"),
+        serve404Page(fallback.located, rules.siteDisposition), hosting, servePath, rules.siteDisposition,
       ));
     }
     // The SPA case rejoins the normal path below, so the index is served by
@@ -354,26 +388,66 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
     located = fallback.located;
   }
 
+  // Extracting a version that shares the asset's prefix again changes what its
+  // URL answers. So does extracting one that is read in place: an entry's bytes
+  // stay, but the stored copy has its own ETag and may have another content
+  // type. The original itself stays as it is.
+  const settled = src.inPlace === null || servePath === src.layouts[0].filename;
+  const immutable = pinned && !mayShareAssetPrefix(version) && settled;
   const res = await sendLocated(located, {
     ...conditions,
-    cacheControl: cacheControlFor({ pinned, contentType: sentMediaType(located.mediaType) }, policy),
-    siteHost: c.get("siteHost"),
+    cacheControl: cacheControlFor({ pinned: immutable, contentType: sentMediaType(located.mediaType) }, policy),
+    siteHost: rules.siteDisposition,
     storedEncoding: "omit",
   });
 
   // `_headers` rules go on first, so everything the handler sets below — and
   // everything `sendLocated` already set — wins over a rule that named the same
   // header (ADR-013 C3).
-  applySiteHeaders(res, hosting, servePath, c.get("siteHost"));
+  applySiteHeaders(res, hosting, servePath, rules.siteDisposition);
 
   // A preview host serves the same pages as the production name: same content,
   // several URLs, only one of which should be indexed (ADR-013 B4). That covers
   // the version-ID host (pinned), `v{n}--name` and `latest--name` — the last of
   // which is not pinned and so needs saying separately. Asset-ID hosts and the
   // `/files/…` path form are unaffected.
-  if (c.get("siteHost") && (pinned || preview)) res.headers.set("X-Robots-Tag", "noindex");
+  if (rules.noindexPreviews && (pinned || preview)) res.headers.set("X-Robots-Tag", "noindex");
 
   return decorate(res);
+}
+
+async function grantOrRefusal(
+  check: () => Promise<AccessResolution>,
+  refuse: (res: Response) => Response,
+): Promise<VisitorGrant | Response> {
+  const access = await check();
+  return access.kind === "allow" ? access.grant : refuse(access.response);
+}
+
+async function grantOrMissingObject(
+  c: Context<AppEnv>,
+  asset: AssetMetadata,
+  check: () => Promise<AccessResolution>,
+): Promise<VisitorGrant | Response> {
+  const access = await check().catch((err: unknown) => {
+    console.error(err);
+    return null;
+  });
+  if (access?.kind === "allow") return access.grant;
+  if (accessModeOf(asset) !== "password") return missingObject(c);
+  if (!passwordCheckRan(access)) await decoyPasswordCheck(c.req.header("Authorization") ?? null);
+  return missingObjectResponse();
+}
+
+/** Does the work of refusing a password asset, so response time does not tell the cases apart. */
+async function missingObject(c: Context<AppEnv>): Promise<Response> {
+  await c.get("metadata").findProtection(c.req.param("id")!).catch((err: unknown) => console.error(err));
+  await decoyPasswordCheck(c.req.header("Authorization") ?? null);
+  return missingObjectResponse();
+}
+
+function passwordCheckRan(access: AccessResolution | null): boolean {
+  return access?.kind === "challenge" && access.response.status === 401;
 }
 
 const stringHeader = (description: string) => ({ description, schema: { type: "string" as const } });
@@ -394,7 +468,7 @@ const fileHeaders = {
   "Content-Security-Policy": stringHeader("`sandbox` on every `attachment` response"),
   ETag: stringHeader("The stored object's tag; weak (`W/`) when a gzip-stored file is decompressed. Not sent on thumbnails"),
   "Accept-Ranges": stringHeader("`bytes`. Not sent on gzip pass-through responses or thumbnails"),
-  "Cache-Control": stringHeader("`public, max-age=31536000, immutable` at a version-ID URL and for thumbnails; `public, max-age=0, must-revalidate` at an asset-ID URL. A password or restricted asset gets `private` in place of `public`. A delivery token caps `max-age` at its remaining life and keeps `immutable` only at a version-ID URL"),
+  "Cache-Control": stringHeader("`public, max-age=31536000, immutable` at a version-ID URL and for thumbnails; `public, max-age=0, must-revalidate` at an asset-ID URL, and at a version-ID URL while an archive entry is read before its extraction finishes. A password or restricted asset gets `private` in place of `public`. A delivery token caps `max-age` at its remaining life and keeps `immutable` only at a version-ID URL"),
   "Cross-Origin-Resource-Policy": stringHeader("`same-origin` on a cookie-authorized read"),
   "Referrer-Policy": stringHeader("`no-referrer` on a read authorized by a delivery token"),
 };

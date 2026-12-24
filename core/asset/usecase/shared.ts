@@ -56,11 +56,14 @@ export function legacyThumbKey(assetId: string, filename: string): string {
   return `assets/${assetId}/_thumbs/${filename}`;
 }
 
+/** The one storage-usage scope every asset without a project counts under (ADR-004). */
+export const ANONYMOUS_USAGE_SCOPE = "anonymous";
+
 export async function usageScopesFor(
   projects: Pick<ProjectStore, "find">,
   projectId: string | null | undefined,
 ): Promise<string[]> {
-  if (!projectId) return [];
+  if (!projectId) return [ANONYMOUS_USAGE_SCOPE];
   const scopes = [`project:${projectId}`];
   const project = await projects.find(projectId);
   if (project?.workspaceId) scopes.push(`workspace:${project.workspaceId}`);

@@ -63,8 +63,9 @@ at the slash-less URL would make the page's relative links resolve one
 directory too high; the redirect is what nginx, Apache and every static
 host do.
 
-Resolution runs against the versioned layout first and the pre-ADR-005
-legacy layout second, exactly as file lookup did before.
+Resolution runs against the version's own files only, with one exception for
+archives extracted before versions had their own prefix (ADR-005, Version
+Resolution).
 
 **Directory listing is deliberately not provided.** Hosted sites should not
 expose their file tree, and the file list already exists as an API
@@ -82,7 +83,7 @@ Two kinds of URL reach the same bytes and get different policies
 
 | URL | `Cache-Control` | Why |
 |-----|-----------------|-----|
-| `/files/{versionId}/…` (pinned) | `public, max-age=31536000, immutable` | A version never changes. |
+| `/files/{versionId}/…` (pinned) | `public, max-age=31536000, immutable` | A version never changes. Two cases revalidate instead: the exception in ADR-005, Version Resolution, and an archive entry read in place before extraction finishes (ADR-018), whose content type and `ETag` may differ from the extracted file's. |
 | `/files/{assetId}/…`, `text/html` or `application/xhtml+xml` | `public, max-age=0, must-revalidate` | HTML is the entry point; a redeploy must show on the next load. |
 | `/files/{assetId}/…`, anything else | `public, max-age=0, must-revalidate` | Switching the active version is a blue/green cut-over only if every file moves with the HTML. A one-hour lifetime (the first draft of this row) let a non-hashed `app.js` keep running against the new `index.html`; Netlify's default for a whole deploy is exactly this revalidate-always policy. The cost is a conditional request per file per use, answered with `304` on the ETag. |
 | Thumbnails | unchanged (`immutable`, 1 year) | Derived, keyed by version. |
@@ -456,7 +457,9 @@ states: they are capability URLs and stay reachable while the asset exists.
   own before the batch: a batch that then failed left the asset alive and
   its names answering 410, unrecoverable for 30 days (compliance#258
   REL-11). The cache drops and the certificate deprovisioning of verified
-  custom domains run only after the batch commits.
+  custom domains run only after the batch commits. Expiry removes an asset through
+  the same batch, so it releases the names too, and the certificate retry in
+  the same cron tick gives up their certificates.
 - **A claim cannot outlive its asset.** The claim reads the asset, then
   inserts; a delete can commit in between. The insert is
   `INSERT … SELECT … WHERE EXISTS (asset)`, one statement, so it serialises
@@ -539,8 +542,11 @@ latest--kawasaki-flood-map.sites.example.net    newest version, ignoring the act
 The `custom` kind of `site_hosts`. Differences from `subdomain`:
 
 - **Verification.** A `TXT` record `_reearth-serve-verify.<host>` carrying
-  a token issued at registration; `verified_at` is set when the check
-  passes, and the host does not resolve before that.
+  a token that names the claiming project; `verified_at` is set when the
+  check passes, and the host does not resolve before that.
+- **Only a verified claim holds a domain.** An unverified claim yields to
+  another project whose own record is already published. Released, it has
+  no cooldown.
 - **Certificate.** Cloudflare for SaaS custom hostnames on Cloudflare; the
   platform's equivalent on other clouds (ADR-012). The customer CNAMEs
   their host to `{name}.sites.example.net` or to the SaaS fallback
@@ -548,8 +554,8 @@ The `custom` kind of `site_hosts`. Differences from `subdomain`:
 - **No previews.** `v{n}--` has no meaning on a customer's domain; use the
   subdomain form.
 
-Resolution, publish state, quota, release cooldown, API and CLI are
-shared with B2–B3.
+Resolution, publish state, quota, the release cooldown of a verified
+domain, API and CLI are shared with B2 and B3.
 
 **Implementation notes.**
 
@@ -572,6 +578,28 @@ shared with B2–B3.
     the fallback origin — the truth on a deployment that terminates TLS some
     other way, which the **Node runtime always does**. The token lives only in
     a per-call `Authorization` header and is never logged.
+- **Who holds a domain.** The DNS record decides, not the order of claims.
+  The token is a hash of the project ID and the hostname, so it is the same
+  on every claim and can be published before the project holds the row. It
+  is not a secret: the proof is that the domain's DNS carries it, and it
+  counts for that project only. When another project's claim is unverified,
+  a claim looks the record up. With the record there, the new claim replaces
+  the old one, and its owner runs verify as usual. Without it, the `400`
+  names the record to publish. The quota is checked before any lookup. Rows
+  claimed earlier keep the random token they were given. Removal, update and
+  release all name the row they read, so a claim that is verified or replaced
+  in between is left alone.
+  A verified claim is never replaced, also when the domain changes owner:
+  the project that holds it, or the operator, has to release it.
+- **The TXT record stands for as long as it is published.** While it is in
+  the DNS, its project can claim and verify the domain again whenever no
+  verified claim holds it. When a domain moves to another project, its owner
+  should delete the old record; `asset host remove` says so.
+- **The row is verified before its certificate is requested**, so a claim
+  that lost the domain never requests one, and one that is released during
+  the request gives the certificate up again. Verify asks for the
+  certificate again until it is active, so a request that failed or was
+  never sent is made up for by running verify once more.
 - **HTTP DV, not TXT DV**, for the certificate: by the time issuance starts
   the customer has already pointed their CNAME at us, so the challenge is
   served by the very deployment the certificate is for and there is nothing
@@ -596,15 +624,15 @@ shared with B2–B3.
   store that throws when read.
 - **An unverified `custom` row resolves to nothing — 404, not 503.** Until the
   customer has proved they own the domain, the service must not admit that
-  anyone registered it here. The miss is cached like any other (60 s), and
+  anyone registered it here, also after its release. The miss is cached like any other (60 s), and
   verification drops the key so the domain comes up at once.
 - **Verification is idempotent**: an already-verified row answers `200` and
   refreshes its certificate status, because "is it live yet?" is answered by
   running verify again. **One matching TXT record among the domain's many is
   the proof** — a real domain has SPF and other vendors' records at the same
-  name. Attempts are rate limited to 10 per hostname per hour through the
-  `KeyValue` port; a fixed-window counter, deliberately minimal, since the
-  port has no atomic increment to build anything stronger on.
+  name. Lookups are limited to 10 per project and hostname per hour through
+  the `KeyValue` port; a fixed-window counter, deliberately minimal, since
+  the port has no atomic increment to build anything stronger on.
 - **A provider outage never blocks the domain.** The TXT check is what
   verification *means*, so a `provision` that throws stores `pending` and the
   single-row `GET` retries `status` while it is not `active`; a `deprovision`
@@ -620,8 +648,7 @@ shared with B2–B3.
 - **`POST …/hosts/:hostname/verify`** and **`GET …/hosts/:hostname`** are the
   two new routes; the 409 from verify repeats the record to publish, since the
   caller is standing at their DNS console. The instructions are withheld once
-  the row is verified — the token has served its purpose and echoing it back
-  on every read would spread a secret for nothing. `verified_at` and
+  the row is verified, because there is nothing left to publish. `verified_at` and
   `certificate_status` are now shown on the row (B6 said `verified_at` stayed
   internal; it is how a custom domain reports whether it resolves, so it had
   to come out). The token itself never appears as a column.
@@ -670,7 +697,8 @@ disable|enable <id> <name> [--all]`, `asset host update <id> <name>
 prints the site URL. Errors are specific: `name is reserved`, `name is
 taken`, `name was recently released and is on cooldown until …`, `name
 must be 3–63 lowercase letters, digits or hyphens and may not contain
-"--"`.
+"--"`, and for a custom domain that another project claimed without
+verifying it, the TXT record to publish before claiming again (B5).
 
 **Event log.** Claim, disable, enable, release and preview toggles are
 events (ADR-007) with actor attribution — a name change on a public site
@@ -700,7 +728,7 @@ is the kind of thing an audit asks about.
   is C2.
 - The API shows a row without `verified_at` (B5) or `created_by`, plus the
   site `url`; `POST` answers `201 { host, siteUrl }`.
-- No events: `core/` has no event store yet. The two emit points are marked
+- No events: `core/` has no event store yet. The five emit points are marked
   with `// ADR-007:` comments in `core/site/usecase.ts`.
 
 ### B7. Viewer authentication: password-protected sites (`password` implemented; `members` deferred)
@@ -982,8 +1010,8 @@ general mechanism and is not a prerequisite.
   `AssetMetadata` and is set with `PATCH /api/v1/assets/:id {"spa": true}`
   under the asset `update` action — the same authorization as any other
   field of that route. Like `access`, it is carried through
-  `ASSET_UPSERT_SQL` by subquery, so a job-status mirror write cannot reset
-  it.
+  `ASSET_UPSERT_SQL` by subquery, and a job-status mirror write names only
+  the job's own columns, so neither can reset it.
 - **Archive assets in a project only**, the rule named sites (B2) and
   protection (B7) already apply: `400 "SPA fallback is available for site
   (archive) assets only"` and `400 "SPA fallback requires a project
@@ -1125,9 +1153,8 @@ the handler; bounded in size and rule count. Rules cannot set
   no version row — versions start at the second (`POST /api/v1/assets/:id`)
   — and that first upload is precisely the `upload ./dist` path C3 exists
   for. So the hook writes to the version when the job names one and to the
-  asset otherwise, and `hostingFor(asset, version)` reads
-  `version.hosting ?? asset.hosting`: the same "versioned first, legacy
-  second" order `locate()` already uses for the bytes. The asset-row case
+  asset otherwise. `hostingFor(asset, version)` reads the version's rules,
+  and the asset's only under the exception in ADR-005, Version Resolution. The asset-row case
   rides the same atomic write as the status mirror; the version case is a
   second statement immediately after, since `saveJob` carries a job and an
   asset and nothing else.

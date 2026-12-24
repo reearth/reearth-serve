@@ -1,12 +1,31 @@
 # ADR-018: Servable on Arrival — Derived Artifacts Never Gate Correctness
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-24, with [two limits](#limits-accepted-with-this-adr);
+  not implemented on `main` yet, and the items under [Decisions](#decisions)
+  are still open)
 - **Date:** 2026-11-09
 - **Deciders:** @rot1024
 - **Related:** ADR-001 (archive extraction), ADR-009 (thumbnails),
   ADR-010 (large archive hardening), ADR-011 (gzip transmux),
   ADR-013 (static site hosting), ADR-015 (engine boundary, built-in
   derivations), ADR-017 (content-addressed blobs, upload finalisation)
+
+## State of the code (2026-12-24)
+
+`main` has the measurements and none of the behaviour. There, an archive of
+any format is listed only after its extraction finishes, and an entry can be
+read only once the extractor has written it. These open pull requests hold
+the implementation:
+
+| Part | Pull request | State |
+|---|---|---|
+| List a zip in place | #56 | Not merged |
+| Serve zip entries in place | #57 | Not merged |
+| Container index at finalisation (§6) | #62 | Not merged |
+| Failure class on each job (§6) | #63 | Not merged |
+| Caps on what one archive may expand to | #100 (needs #99) | Not merged |
+| No automatic rerun after a cap is hit | #101 | Not merged |
+| In-place reads of tar, tar.gz and every other format, repacking, access-point tables, entry hashes, notification of a final failure | None | Not built |
 
 ## Context
 
@@ -41,7 +60,8 @@ delivery and jobs.
 Serve makes three promises:
 
 1. **Servable on arrival.** An upload can be listed and read as soon as
-   the upload completes.
+   the upload completes. For archives this holds for zip only; see the
+   limits below.
 2. **Faster with time.** Derived artifacts make reads cheaper as they
    appear.
 3. **Content is not interpreted.** Serve understands containers and
@@ -61,19 +81,49 @@ or how much CPU a response costs; it may not change whether the response
 can be given. A feature that cannot work without a derived artifact breaks
 this ADR, however useful the feature.
 
+#### Limits accepted with this ADR
+
+The promises and the invariant are the direction. Two limits apply to what
+is accepted now:
+
+1. **Only zip is served before extraction.** An archive in any other format
+   waits for its extraction. Until that finishes, its file list is empty and
+   an entry answers `404` unless the extractor has already written it. If the
+   extraction fails, it stays that way. The uploaded archive itself can still
+   be downloaded. In a zip, an entry that is encrypted, or compressed with a
+   method other than store and deflate, answers `501`.
+2. **After extraction finishes, only extracted files are served.** A file
+   that extraction missed answers "not found" (`404`), even though the zip
+   still contains it. There is no fallback to the zip. An extraction can
+   finish with some entries failed, and the job's error then gives their
+   number and the first one. A finished extraction cannot be started again,
+   so the way to get a missed file served is to upload the archive again.
+
+The second limit is an exception to the invariant: once extraction has
+finished, its output decides whether an entry can be served.
+
+**A zip over an extraction limit stays available.** The extractor refuses an
+archive that has too many entries or would expand too far (#100). Its
+extraction does not finish, so a refused zip keeps being served in place. Two
+cases are not covered: a zip whose central directory is over 128 MiB cannot
+be read in place, and an archive in another format has no in-place path.
+Those are marked `failed`, and the uploaded archive can still be downloaded.
+
 ADR-015 §3 already states the narrow form of this ("the original is always
 servable"). This ADR extends it from the original file to the entries
 inside an archive.
 
 For a CMS built on Serve, the visible change is not a shorter wait but a
 different kind of wait. Instead of "the listing appears when extraction
-finishes", the listing appears when the upload finishes and becomes faster
-when the jobs finish.
+finishes", the listing of a zip appears when the upload finishes and becomes
+faster when the jobs finish.
 
-### 2. Archive containers: every format readable, speed in three levels
+### 2. Archive containers: zip now, every format by design, speed in three levels
 
-Serve does not avoid formats. It guarantees that every accepted format can
-be read entry by entry, and grades only how fast.
+Serve does not avoid formats. The goal is that every accepted format can be
+read entry by entry without extraction, and that formats differ only in how
+fast. Today that covers zip alone (§1, limit 1). The rest of this section is
+the design for the other formats, and none of it is built.
 
 | Level | State | Formats | Derived artifacts needed |
 |-------|-------|---------|--------------------------|
@@ -114,9 +164,10 @@ need.
 
 zip compresses each entry independently, and the central directory gives
 each entry's offset and compressed size. A zip can therefore be read
-remotely without extraction. In Go, `zip.NewReader(io.ReaderAt, size)`
-over a `ReaderAt` that issues HTTP `Range` requests is enough; ADR-001
-already uses this adapter to read the central directory.
+remotely without extraction, and Serve does so until its extraction finishes
+(§1, limit 2). In Go, `zip.NewReader(io.ReaderAt, size)` over a `ReaderAt`
+that issues HTTP `Range` requests is enough; ADR-001 already uses this
+adapter to read the central directory.
 
 In steady state, with the central directory cached, an entry costs one
 request. Strictly it is two, because the local file header's extra field
@@ -304,11 +355,12 @@ its retries. Derivations are put on it rather than taken off it.
 | | Required | Optimisation |
 |---|---|---|
 | **Size-independent** | Thumbnails | Container index |
-| **Size-proportional** | — | Repacking, access-point tables, content indexes |
+| **Size-proportional** | Extraction of tar and tar.gz, until they are read in place | Extraction of zip, repacking, access-point tables, content indexes |
 
-An empty bottom-left cell is the measure of a healthy design. Today's
-archive extraction sits in that cell; moving it to the bottom-right is
-what this ADR changes.
+An empty bottom-left cell is the measure of a healthy design. Without this
+ADR, all archive extraction sits in that cell. This ADR moves zip extraction
+to the bottom-right. Extraction of the other formats stays where it is until
+they can be read in place.
 
 **Failure handling is a separate attribute.** The columns say whether a
 feature is missing until the job finishes. They do not say what a failure
@@ -321,8 +373,8 @@ Each job therefore carries a failure class:
 
 | Failure class | Jobs | A failure means | Handling |
 |---------------|------|-----------------|----------|
-| Missing feature | Thumbnails | A feature is absent | Retry; notify on final failure |
-| Slower reads | Container index, repacking, access-point tables, entry hashes | Reads cost more | Retry; do not notify |
+| Missing feature | Thumbnails, extraction of tar and tar.gz | A feature is absent | Retry; notify on final failure |
+| Slower reads | Extraction of a zip that can be read in place, container index, repacking, access-point tables, entry hashes | Reads cost more | Retry; do not notify |
 | Rejected version | Hash verification (ADR-017 §2) | The version is deleted and never becomes active | Retry transient read errors only; a mismatch is final; notify the uploader |
 
 Alerting on every failure with the same weight buries the ones that
@@ -432,15 +484,16 @@ index instead of sharing one.
 ### Support only the formats that are fast
 
 Accept zip and refuse the rest, or accept only L1. Rejected: it pushes
-repacking onto every uploader, and it is unnecessary once the guarantee is
-"readable" and the levels grade only speed.
+repacking onto every uploader, and it is unnecessary once every format is
+readable and the levels grade only speed. Until then the other accepted
+formats are still taken, and are served after extraction (§1, limit 1).
 
 ### Keep extraction as a precondition
 
 Keep today's model and make extraction faster. Rejected: ADR-011 already
 removed recompression and the wait is still about an hour at PLATEAU
 scale. The cost is not the speed of the job but the fact that the asset
-waits for it.
+waits for it. Formats other than zip keep this model for now (§1, limit 1).
 
 ### Indexing in the upload stream
 
@@ -464,19 +517,24 @@ repacked objects and would keep the index out of finalisation.
 
 ### Positive
 
-- An archive can be listed and read as soon as its upload completes.
-  "Ready" stops being a gate for archives.
-- Archive extraction leaves the required × size-proportional cell. Its
-  failures become slow reads rather than unavailable assets, and the
-  recovery machinery of ADR-010 stops guarding availability.
-- Every container format can be accepted. Unsupported formats become slow
-  formats.
+- A zip can be listed and read as soon as its upload completes. "Ready"
+  stops being a gate for zips.
+- Zip extraction leaves the required × size-proportional cell. When it
+  fails, a zip that can be read in place stays available and its reads are
+  slower, so the recovery machinery of ADR-010 stops guarding availability
+  for such zips.
+- Once the other formats are read in place, every container format can be
+  accepted, and unsupported formats become slow formats.
 - A zip needs no storage beyond the original to be served, and its deflate
   entries are delivered without decoding.
 - Alerts are limited to failures that remove a feature.
 
 ### Negative
 
+- A tar or tar.gz still depends on its extraction, and a failed extraction
+  leaves it unlisted and its missing entries unreadable (§1, limit 1).
+- A file that zip extraction missed can be read before the extraction
+  finishes and answers `404` afterwards (§1, limit 2).
 - Serve gains format-specific read paths in the Worker (zip central
   directory, tar entry tables, gzip access points, bz2 block boundaries,
   full-flush segments) where today it serves only whole objects.
@@ -486,13 +544,15 @@ repacked objects and would keep the index out of finalisation.
   first member, because `DecompressionStream` does not (Measurement 1).
 - Reads of an archive that has no index yet cost more requests and more
   CPU than reads of extracted objects. The cost falls as jobs complete,
-  but it is a real cost during that window, and for an L3 archive before
-  repacking it is a full sequential decode up to the entry.
+  but it is a real cost during that window. If L3 archives are read before
+  repacking, each read is a full sequential decode up to the entry.
 - The listing API and static site hosting (ADR-013) must work from the
-  original (central directory, or a sequential scan) when no index exists.
-  Both read `_manifest.jsonl` or extracted objects today.
+  original when no index exists: the central directory for a zip, and a
+  sequential scan for formats that have no directory, once they are read in
+  place. Both read `_manifest.jsonl` or extracted objects today.
 - ADR-001, ADR-011 and ADR-015 §4 describe extraction as the way an
-  archive becomes servable. They need amending when this ADR is accepted.
+  archive becomes servable. That stays true for formats other than zip.
+  They still need amending for zip.
 - An archive that is not extracted has no per-entry MD5 (§3). `file sync`
   has to accept `crc32:` hashes, or wait for an entry-hash job, or fall
   back to comparing sizes.

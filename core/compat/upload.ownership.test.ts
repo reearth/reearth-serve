@@ -9,7 +9,7 @@ import type { Deps } from "../types";
 
 const BUCKET = "media";
 const NO_HASH: DeclaredHashes = { crc32c: null, md5: null };
-const meta = (): PutMeta => ({ contentType: "text/plain", contentEncoding: null, userMeta: {}, ifGenerationMatch: null });
+const meta = (): PutMeta => ({ contentType: "text/plain", contentEncoding: null, userMeta: {}, ifGenerationMatch: null, access: null });
 const fill = (n: number, ch: string) => new TextEncoder().encode(ch.repeat(n));
 const stream = (b: Uint8Array) => new Blob([new Uint8Array(b)]).stream();
 
@@ -23,7 +23,7 @@ async function memoryDeps(): Promise<Deps> {
   const projects = new MemoryProjectStore();
   await projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
   const f = await fixture({ projects });
-  await f.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0 });
+  await f.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
   f.deps.pendingCleanup = { add: async () => {}, list: async () => [], remove: async () => {} };
   return f.deps as Deps;
 }
@@ -31,7 +31,7 @@ async function memoryDeps(): Promise<Deps> {
 async function sqlDeps(): Promise<Deps> {
   const { deps } = buildNodeRuntime({ SIGNING_SECRET: "x" });
   await deps.projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
-  await deps.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0 });
+  await deps.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
   return deps;
 }
 
@@ -82,11 +82,11 @@ function hangOnce<T extends object>(target: T, method: keyof T) {
   const release = gate();
   const reached = gate();
   const original = (target[method] as (...a: unknown[]) => Promise<unknown>).bind(target);
-  vi.spyOn(target as never, method as never).mockImplementationOnce((async (...a: unknown[]) => {
+  vi.spyOn(target as Record<string, (...a: unknown[]) => Promise<unknown>>, method as string).mockImplementationOnce(async (...a: unknown[]) => {
     reached.open();
     await release.opened;
     return original(...a);
-  }) as never);
+  });
   return { release: release.open, reached: reached.opened };
 }
 

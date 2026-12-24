@@ -1,16 +1,16 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { execFile } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { SignJWT, importPKCS8 } from "jose";
-import { BASE, signToken } from "./helpers";
+import { BASE } from "./helpers";
+import { api, issuedKeyFile, onHost, selfSignedBearer, type HostResponse, type KeyFile } from "./compat-helpers";
 
 const run = promisify(execFile);
 const COMPAT_HOST = process.env.E2E_COMPAT_GCS_HOST;
 const SIGNED_PATH_PREFIX = process.env.E2E_COMPAT_SIGNED_PATH_PREFIX;
+const OBJECTS = process.env.E2E_COMPAT_OBJECTS_HOST;
 const GO = await run("go", ["version"]).then(() => true, () => false);
 // Under wrangler dev, ReadCompressed(true) receives decompressed bytes: the dev server rewrites gzip responses in front of the Worker (see e2e/compression.test.ts).
 const NODE_RUNTIME = process.env.E2E_NODE_RUNTIME === "true";
@@ -19,56 +19,8 @@ if (COMPAT_HOST && !GO) {
   console.warn("compat-gcs: `go` is not on PATH, so the Go client scenarios are skipped. Install Go 1.26 to run them.");
 }
 
-type KeyFile = { private_key_id: string; private_key: string; client_email: string; token_uri: string };
-
-async function api(token: string, method: string, path: string, body?: unknown) {
-  return fetch(`${BASE}/api/v1${path}`, {
-    method,
-    headers: { "Authorization": `Bearer ${token}`, "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-}
-
-async function issuedKeyFile() {
-  const suffix = crypto.randomUUID().slice(0, 8);
-  const admin = await signToken({ sub: `compat-gcs-${suffix}` });
-  const ws = await (await api(admin, "POST", "/workspaces", { name: `compat-gcs-${suffix}` })).json() as { workspace: { id: string } };
-  const created = await api(admin, "POST", "/projects", { name: "compat-gcs", workspaceId: ws.workspace.id });
-  const { project } = await created.json() as { project: { id: string } };
-  const bucket = `gcs-${suffix}`;
-  expect((await api(admin, "POST", `/projects/${project.id}/compat/buckets`, { name: bucket })).status).toBe(201);
-  const issued = await api(admin, "POST", `/projects/${project.id}/compat/credentials`, { bucket, role: "editor" });
-  expect(issued.status).toBe(201);
-  const keyFile = await issued.json() as KeyFile;
-  const revokeUrl = `${BASE}/api/v1/projects/${project.id}/compat/credentials/${keyFile.private_key_id}`;
-  return { admin, bucket, keyFile, revokeUrl, projectId: project.id };
-}
-
-type CompatResponse = { status: number; headers: Record<string, string | string[] | undefined>; body: string };
-
-function onCompatHost(path: string, headers: Record<string, string>, method = "GET", body?: string): Promise<CompatResponse> {
-  const base = new URL(BASE);
-  return new Promise((resolve, reject) => {
-    const req = httpRequest({ hostname: base.hostname, port: base.port, path, method, headers: { Host: COMPAT_HOST!, ...headers } }, (res) => {
-      let text = "";
-      res.setEncoding("utf8");
-      res.on("data", (chunk) => { text += chunk; });
-      res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: text }));
-    });
-    req.on("error", reject);
-    req.end(body);
-  });
-}
-
-async function selfSignedBearer(keyFile: KeyFile): Promise<string> {
-  const jwt = await new SignJWT({})
-    .setProtectedHeader({ alg: "RS256", kid: keyFile.private_key_id })
-    .setIssuer(keyFile.client_email)
-    .setAudience(new URL(keyFile.token_uri).origin)
-    .setIssuedAt()
-    .setExpirationTime("1h")
-    .sign(await importPKCS8(keyFile.private_key, "RS256"));
-  return `Bearer ${jwt}`;
+function onCompatHost(path: string, headers: Record<string, string>, method = "GET", body?: string): Promise<HostResponse> {
+  return onHost(COMPAT_HOST!, path, headers, method, body);
 }
 
 describe.runIf(COMPAT_HOST)("GCS API bearer auth", () => {
@@ -174,6 +126,55 @@ describe.runIf(COMPAT_HOST)("GCS API object reads", () => {
   });
 });
 
+describe.runIf(COMPAT_HOST)("GCS API visibility", () => {
+  const EMPTY_ZIP = String.fromCharCode(0x50, 0x4b, 0x05, 0x06, ...new Array(18).fill(0));
+
+  async function put(issued: Awaited<ReturnType<typeof issuedKeyFile>>, name: string, body: string, headers: Record<string, string> = {}) {
+    const auth = { Authorization: await selfSignedBearer(issued.keyFile) };
+    const res = await onCompatHost(`/${issued.bucket}/vis/${name}`, { ...auth, "Content-Length": String(body.length), ...headers }, "PUT", body);
+    expect(res.status).toBe(200);
+    const listed = await api(issued.admin, "GET", `/assets?projectId=${issued.projectId}`);
+    const assets = (await listed.json() as { assets: { id: string; filename: string; status?: string }[] }).assets;
+    return assets.find((a) => a.filename === name)!.id;
+  }
+
+  const anonymous = async (id: string, name: string) => (await fetch(`${BASE}/files/${id}/${name}`)).status;
+
+  test("a write with no ACL is 401 on anonymous /files at once, and still after its archive is extracted", async () => {
+    const issued = await issuedKeyFile();
+    const text = await put(issued, "a.txt", "private", { "Content-Type": "text/plain" });
+    expect(await anonymous(text, "a.txt")).toBe(401);
+    const zip = await put(issued, "a.zip", EMPTY_ZIP, { "Content-Type": "application/zip" });
+    expect(await anonymous(zip, "a.zip")).toBe(401);
+    let status: string | undefined;
+    for (let i = 0; i < 50 && status !== "ready" && status !== "failed"; i++) {
+      await new Promise((r) => setTimeout(r, 200));
+      status = (await (await api(issued.admin, "GET", `/assets/${zip}`)).json() as { asset: { status?: string } }).asset.status;
+    }
+    expect(await anonymous(zip, "a.zip")).toBe(401);
+  });
+
+  test("a bucket made public by its admin makes later writes public, keeps earlier ones, and an explicit private ACL still wins", async () => {
+    const issued = await issuedKeyFile();
+    const before = await put(issued, "before.txt", "x", { "Content-Type": "text/plain" });
+    const patched = await api(issued.admin, "PATCH", `/projects/${issued.projectId}/compat/buckets/${issued.bucket}`, { defaultObjectAccess: "public" });
+    expect(patched.status).toBe(200);
+    expect(await patched.json()).toMatchObject({ bucket: { name: issued.bucket, defaultObjectAccess: "public" } });
+    const after = await put(issued, "after.txt", "y", { "Content-Type": "text/plain" });
+    const priv = await put(issued, "priv.txt", "z", { "Content-Type": "text/plain", "x-goog-acl": "private" });
+    expect(await anonymous(before, "before.txt")).toBe(401);
+    expect(await anonymous(after, "after.txt")).toBe(200);
+    expect(await anonymous(priv, "priv.txt")).toBe(401);
+  });
+
+  test("an ACL the layer cannot honour is 400", async () => {
+    const issued = await issuedKeyFile();
+    const auth = { Authorization: await selfSignedBearer(issued.keyFile) };
+    const res = await onCompatHost(`/${issued.bucket}/vis/n.txt`, { ...auth, "Content-Length": "1", "x-goog-acl": "authenticated-read" }, "PUT", "n");
+    expect(res.status).toBe(400);
+  });
+});
+
 describe.runIf(COMPAT_HOST && GO)("Go storage client v1.69 (e2e/compat-gcs)", () => {
   let dir: string;
   let binary: string;
@@ -270,7 +271,7 @@ describe.runIf(COMPAT_HOST && GO)("Go storage client v1.69 (e2e/compat-gcs)", ()
   }, 60_000);
 
   test("signed-refusals: a tampered, expired, other-key, wrong-method or revoked use of a signed URL is refused, and so is a body its signed headers rule out", async () => {
-    const { admin, bucket, path, revokeUrl } = await keyFileOnDisk();
+    const { admin, bucket, path, revokeUrl, projectId } = await keyFileOnDisk();
     const { stdout } = await scenario("signed-refusals", {
       E2E_GCS_KEY_FILE: path, E2E_GCS_BUCKET: bucket, E2E_GCS_REVOKE_URL: revokeUrl, E2E_GCS_REVOKE_TOKEN: admin,
     });
@@ -283,8 +284,19 @@ describe.runIf(COMPAT_HOST && GO)("Go storage client v1.69 (e2e/compat-gcs)", ()
       "outside x-goog-content-length-range: 400 EntityTooLarge",
       "create-only over an existing object: 412 PreconditionFailed",
       "unsupported signed header: 501 NotImplemented",
+      "unsigned x-goog-acl: 400 InvalidArgument",
+      "signed x-goog-acl public-read: 200 ",
+      "signed x-goog-acl private on the public object: 400 InvalidArgument",
       "revoked: 403 AccessDenied",
     ]);
+    const listed = await api(admin, "GET", `/assets?projectId=${projectId}`);
+    const assets = (await listed.json() as { assets: { id: string; filename: string }[] }).assets;
+    expect(assets.some((a) => a.filename === "acl-unsigned.geojson")).toBe(false);
+    const pub = assets.find((a) => a.filename === "acl-public.geojson")!;
+    expect((await fetch(`${BASE}/files/${pub.id}/acl-public.geojson`)).status).toBe(200);
+    for (const a of assets.filter((x) => x.filename !== "acl-public.geojson")) {
+      expect((await fetch(`${BASE}/files/${a.id}/${a.filename}`)).status).toBe(401);
+    }
   }, 60_000);
 
   test("read: a full read with its CRC32C checked, a 5-byte range, gzip passthrough and decompression, and a missing key", async () => {
@@ -304,10 +316,36 @@ describe.runIf(COMPAT_HOST && GO)("Go storage client v1.69 (e2e/compat-gcs)", ()
     ]);
   }, 120_000);
 
+  test("read-only-scope: a client scoped devstorage.read_only reads, and its write and delete get 403", async () => {
+    const { bucket, path } = await keyFileOnDisk();
+    const { stdout } = await scenario("read-only-scope", { E2E_GCS_KEY_FILE: path, E2E_GCS_BUCKET: bucket });
+    expect(stdout.trim().split("\n")).toEqual([
+      "read-only read: written",
+      "read-only write: 403",
+      "read-only delete: 403",
+    ]);
+  }, 120_000);
+
   test("race: two writers on one new key make one asset and both succeed", async () => {
     const { admin, bucket, path, projectId } = await keyFileOnDisk();
     const { stdout } = await scenario("race", { E2E_GCS_KEY_FILE: path, E2E_GCS_BUCKET: bucket });
     expect(stdout.trim()).toBe("generation: the later of two distinct writes");
     expect((await assetsOf(admin, projectId)).map((a) => a.filename)).toEqual(["new.txt"]);
+  }, 120_000);
+
+  test.runIf(OBJECTS)("acl: ACL().Set and ACL().Delete for allUsers open and close anonymous reads on the objects host, and another entity is 501", async () => {
+    const { admin, bucket, path, projectId } = await keyFileOnDisk();
+    const bases = [`http://${bucket}.${OBJECTS}`, `http://${OBJECTS}/${bucket}`];
+    const { stdout } = await scenario("acl", { E2E_GCS_KEY_FILE: path, E2E_GCS_BUCKET: bucket, E2E_OBJECTS_PUBLIC_BASES: bases.join(",") });
+    expect(stdout.trim().split("\n")).toEqual([
+      "reset: anonymous reads 404 on 2 bases, list empty",
+      "set: anonymous reads 200 on 2 bases, list allUsers READER",
+      "delete again: anonymous reads 404 on 2 bases, list empty",
+      "allAuthenticatedUsers refused: anonymous reads 404 on 2 bases, list empty",
+    ]);
+    const listed = await api(admin, "GET", `/assets?projectId=${projectId}`);
+    const [asset] = (await listed.json() as { assets: { id: string; access?: string }[] }).assets;
+    expect(asset.access).toBe("restricted");
+    expect((await fetch(`${BASE}/files/${asset.id}/private.png`)).status).toBe(401);
   }, 120_000);
 });

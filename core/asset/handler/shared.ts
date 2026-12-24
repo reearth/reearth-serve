@@ -80,8 +80,8 @@ export async function resolveUploadProject(
 
 /**
  * Storage-usage counter scopes for a project asset: the project itself and,
- * when the project belongs to one, its workspace. Empty for session-scoped
- * (demo) assets, which are not counted.
+ * when the project belongs to one, its workspace. Session-scoped (demo)
+ * assets all count under the one `anonymous` scope.
  *
  * Resolved before the write so the counters can travel in the same atomic
  * batch as the asset/version row (ADR-012 §3) instead of being incremented

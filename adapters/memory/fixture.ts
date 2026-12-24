@@ -8,12 +8,11 @@
  * labels of that shape (ADR-013 B1).
  */
 
-import { gzipSync } from "node:zlib";
 import { createApp } from "../../core/app";
 import type { Deps } from "../../core/types";
 import type { AssetMetadata, AssetVersion } from "../../core/asset/model";
 import type { SiteHosting } from "../../shared/api";
-import { HoldLost, type AccessChange, type AssetProtection, type ListResult, type MetadataStore, type VersionStore } from "../../core/asset/repository";
+import { HoldLost, type AccessChange, type AssetProtection, type ListResult, type MetadataStore, type OpenAccess, type VersionStore } from "../../core/asset/repository";
 import { hashPassword } from "../../core/access/password";
 import type { Session, SessionStore } from "../../core/session/repository";
 import { CERTIFICATE_RELEASED, type SiteHost, type SiteHostPatch, type SiteHostStore } from "../../core/site/repository";
@@ -37,6 +36,10 @@ export const SINGLE_FILE_ID = "fedcba9876543210";
 export const INDEX_HTML = "<!doctype html><title>site</title>";
 export const DOCS_HTML = "<!doctype html><title>docs</title>";
 export const APP_JS = "console.log('hello from a bundle that is long enough to matter')";
+// Fixed bytes: gzipSync writes the host OS into the header, so its output differs between macOS and Linux.
+export const APP_JS_GZIP = Uint8Array.from(atob(
+  "H4sIAAAAAAAA/wXBQQ6AMAgEwK/srXrxT1gRTCibtPT/znTmYugVtKO5RhDv5IDg3vmEolwK30IwDZrc5ihiSJXOdv63BVCyQAAAAA==",
+), (c) => c.charCodeAt(0));
 /** The archive's own error page, seeded on demand by {@link seedNotFoundPage}. */
 export const NOT_FOUND_HTML = "<!doctype html><title>not found</title><p>gone";
 
@@ -54,8 +57,24 @@ export class MemoryMetadataStore implements MetadataStore {
   /** How many times `findProtection` was called. */
   protectionCalls = 0;
 
-  async save(asset: AssetMetadata): Promise<void> {
-    this.assets.set(asset.id, asset);
+  async save(asset: Omit<AssetMetadata, "access">): Promise<void> {
+    this.upsert(asset, undefined);
+  }
+  create(asset: AssetMetadata): void {
+    this.upsert(asset, asset.access);
+  }
+  private upsert(asset: Omit<AssetMetadata, "access">, initial: AssetMetadata["access"]): void {
+    const { access: _, ...row } = asset as AssetMetadata;
+    const access = this.assets.get(asset.id)?.access ?? initial;
+    this.assets.set(asset.id, access === undefined ? row : { ...row, access });
+  }
+  async updateExtraction(asset: AssetMetadata): Promise<void> {
+    const current = this.assets.get(asset.id);
+    if (!current) return;
+    const { status, expiresAt, contentEncoding, originalSize, archiveFormat, fileCount, extractedSize, jobId, hosting } = asset;
+    this.assets.set(asset.id, {
+      ...current, status, expiresAt, contentEncoding, originalSize, archiveFormat, fileCount, extractedSize, jobId, hosting,
+    });
   }
   async find(id: string): Promise<AssetMetadata | null> {
     this.findCalls++;
@@ -80,6 +99,12 @@ export class MemoryMetadataStore implements MetadataStore {
       return;
     }
     this.protection.set(id, { hash: value.hash, salt: value.salt, version: version + 1 });
+  }
+  async setAccessIfStill(id: string, from: OpenAccess, to: OpenAccess): Promise<boolean> {
+    const asset = this.assets.get(id);
+    if (!asset || (asset.access ?? "public") !== from) return false;
+    await this.setProtection(id, { access: to });
+    return true;
   }
   /**
    * The patch the SQL store applies, applied here too.
@@ -200,9 +225,9 @@ export class MemorySiteHostStore implements SiteHostStore {
     this.hosts.set(host.hostname, { ...host });
     return true;
   }
-  async update(hostname: string, patch: SiteHostPatch): Promise<void> {
+  async update(hostname: string, assetId: string, patch: SiteHostPatch): Promise<boolean> {
     const host = this.hosts.get(hostname);
-    if (!host || host.releasedAt !== null) return;
+    if (!host || host.assetId !== assetId || host.releasedAt !== null) return false;
     this.hosts.set(hostname, {
       ...host,
       ...(patch.disabledAt !== undefined && { disabledAt: patch.disabledAt }),
@@ -210,14 +235,19 @@ export class MemorySiteHostStore implements SiteHostStore {
       ...(patch.verifiedAt !== undefined && { verifiedAt: patch.verifiedAt }),
       ...(patch.certificateStatus !== undefined && { certificateStatus: patch.certificateStatus }),
     });
+    return true;
   }
-  async remove(hostname: string): Promise<void> {
-    this.hosts.delete(hostname);
+  async remove(seen: SiteHost): Promise<void> {
+    const host = this.hosts.get(seen.hostname);
+    const same = host && (["assetId", "projectId", "createdAt", "verifiedAt", "releasedAt"] as const)
+      .every((key) => host[key] === seen[key]);
+    if (same) this.hosts.delete(seen.hostname);
   }
-  async release(hostname: string, releasedAt: number): Promise<void> {
+  async release(hostname: string, assetId: string, releasedAt: number): Promise<boolean> {
     const host = this.hosts.get(hostname);
-    if (!host || host.releasedAt !== null) return;
+    if (!host || host.assetId !== assetId || host.releasedAt !== null) return false;
     this.hosts.set(hostname, { ...host, releasedAt, assetId: null });
+    return true;
   }
   /** What `SqlAtomicWrites.deleteAsset` does to `site_hosts`; not on the port. */
   releaseByAsset(assetId: string, releasedAt: number): SiteHost[] {
@@ -399,8 +429,7 @@ export async function fixture(overrides?: Partial<Deps>) {
   await storage.put(`${prefix}/site.zip`, stream(bytes("PK\x03")), "application/zip", 3);
   await storage.put(`${prefix}/files/index.html`, stream(bytes(INDEX_HTML)), "text/html; charset=utf-8", INDEX_HTML.length);
   await storage.put(`${prefix}/files/docs/index.html`, stream(bytes(DOCS_HTML)), "text/html; charset=utf-8", DOCS_HTML.length);
-  const gz = new Uint8Array(gzipSync(APP_JS));
-  await storage.put(`${prefix}/files/assets/app.js`, stream(gz), "text/javascript", gz.byteLength, { contentEncoding: "gzip" });
+  await storage.put(`${prefix}/files/assets/app.js`, stream(APP_JS_GZIP), "text/javascript", APP_JS_GZIP.byteLength, { contentEncoding: "gzip" });
 
   // Legacy single-file asset with no version row.
   const geojson = '{"type":"FeatureCollection","features":[]}';
@@ -440,7 +469,7 @@ export async function fixture(overrides?: Partial<Deps>) {
     writes: {
       async createAsset({ asset, publish }) {
         const done = publish ? published(publish) : null;
-        metadata.assets.set(asset.id, asset);
+        metadata.create(asset);
         await done?.reclaim();
         return { generation: done?.generation ?? null };
       },
@@ -523,4 +552,13 @@ export function memberTenancy(members: MemberStore): Tenancy {
       return { user: caller ? { id: caller.sub, sub: caller.sub } : null, scope };
     },
   };
+}
+
+if (import.meta.vitest) {
+  const { test, expect } = import.meta.vitest;
+  const { gunzipSync } = await import("node:zlib");
+
+  test("APP_JS_GZIP is APP_JS gzipped", () => {
+    expect(gunzipSync(APP_JS_GZIP).toString()).toBe(APP_JS);
+  });
 }

@@ -7,6 +7,9 @@ on:
     # Stacked PRs target the branch below them, not main; run CI for those too.
     branches: [main, "stack/**"]
 
+permissions:
+  contents: read
+
 jobs:
   check:
     name: Type Check & Unit Tests
@@ -68,12 +71,54 @@ jobs:
       - run: npm ci
       - run: npm run test:e2e:node
 
+  e2e-directory:
+    name: E2E / external directory
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@v2.22.3
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run test:e2e:directory
+
+  s3-storage:
+    name: S3 storage adapter
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@v2.22.3
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run test:s3
+
   e2e-accounts:
     name: E2E / accounts policy contract
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      ACCOUNTS_SHA: ede96ba38b666b6be1e009ec9d14e1764d9948e7
+      ACCOUNTS_SHA: 01a6c5878b1461a0ec606479ba101d54a963850c
     steps:
       - name: Harden Runner
         uses: step-security/harden-runner@v2.22.3
@@ -208,9 +253,10 @@ jobs:
   # above so the ruleset can require "CI" instead of tracking job names.
   ci:
     name: CI
-    needs: [check, build, e2e-node, e2e-accounts, container-archive-extractor, container-thumbnail, migrations]
+    needs: [check, build, e2e-node, e2e-directory, s3-storage, e2e-accounts, container-archive-extractor, container-thumbnail, migrations]
     if: always()
     runs-on: ubuntu-latest
+    permissions: {}
     steps:
       - name: Harden Runner
         uses: step-security/harden-runner@v2.22.3
@@ -230,10 +276,15 @@ jobs:
     name: Deploy
     needs: [check, build, migrations]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+      # The default keeps one waiting deploy and would drop the others.
+      queue: max
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
-      deployments: write
     steps:
       - name: Harden Runner
         uses: step-security/harden-runner@v2.22.3

@@ -91,6 +91,8 @@ export interface ArchiveReader {
   readonly entryCount: number;
   stat(path: ArchivePath): Promise<ArchiveEntryInfo | null>;
   list(query: ArchiveListQuery): Promise<ArchiveListPage>;
+  /** Every entry under `prefix` and past `after`, once each and in no promised order, for a caller that wants them all. */
+  entries(prefix: string, after?: string): AsyncIterable<ArchiveEntryInfo[]>;
   open(path: ArchivePath, options?: { range?: RangeRequest | null }): Promise<ArchiveOpenResult>;
 }
 
@@ -125,7 +127,7 @@ export async function openArchive(deps: ArchiveDeps, source: ArchiveSource): Pro
 }
 
 function fallingBack(indexed: ArchiveReader, reopen: (reason: string) => Promise<OpenResult>): ArchiveReader {
-  const guarded = async <T>(answer: () => Promise<T>, fallback: (reader: ArchiveReader) => Promise<T>): Promise<T> => {
+  const guarded = async <T, F = T>(answer: () => Promise<T>, fallback: (reader: ArchiveReader) => Promise<F>): Promise<T | F> => {
     try {
       return await answer();
     } catch (e) {
@@ -140,6 +142,18 @@ function fallingBack(indexed: ArchiveReader, reopen: (reason: string) => Promise
     entryCount: indexed.entryCount,
     stat: (path) => guarded(() => indexed.stat(path), (reader) => reader.stat(path)),
     list: (query) => guarded(() => indexed.list(query), (reader) => reader.list(query)),
+    async *entries(prefix, after = "") {
+      let reached = after;
+      const batches = indexed.entries(prefix, after)[Symbol.asyncIterator]();
+      for (;;) {
+        const next = await guarded(() => batches.next(), async (reader) => reader.entries(prefix, reached));
+        if (Symbol.asyncIterator in next) return yield* next;
+        if (next.done) return;
+        yield next.value;
+        // An index lists by path, so the entries still to come are the ones past the last of these.
+        reached = next.value.at(-1)?.path ?? reached;
+      }
+    },
     async open(path, options) {
       let reason: string;
       try {
@@ -255,6 +269,9 @@ function readerOver(view: TableView, archive: ArchiveObject, cached: { builtThis
         limit: Math.min(Math.max(Math.trunc(query.limit ?? DEFAULT_LIMIT), 1), MAX_LIMIT),
       });
       return { entries: page.entries.map(toInfo), commonPrefixes: page.commonPrefixes, ...(page.next !== undefined && { next: page.next }) };
+    },
+    async *entries(prefix, after = "") {
+      for await (const entries of view.entries({ prefix, after })) yield entries.map(toInfo);
     },
     async open(path, options) {
       const entry = await view.find(path);

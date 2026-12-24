@@ -76,6 +76,8 @@ export async function signToken(claims: {
   name?: string;
   expiresIn?: string;
   audience?: string;
+  tokenIssuer?: string;
+  badSignature?: boolean;
 } = {}): Promise<string> {
   const res = await fetch(`${MOCK_OIDC}/test/sign`, {
     method: "POST",

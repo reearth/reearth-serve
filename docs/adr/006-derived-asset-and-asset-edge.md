@@ -3,6 +3,51 @@
 - **Status:** Proposed
 - **Date:** 2026-03-25
 - **Deciders:** @rot1024
+- **Related:** [ADR-015](015-engine-boundary-and-built-in-derivations.md),
+  which would replace this ADR (see below)
+
+## Decision needed: does ADR-015 replace this ADR? (2026-12-24)
+
+Nothing in this ADR is built: there is no `asset_edges` table, no `dirty`
+status and no asset subtype. The two ADRs answer the same question, where a
+converted or combined result lives and who tracks it, in different ways. Both
+are Proposed, so only one should be built.
+
+| Topic | This ADR | ADR-015 |
+|---|---|---|
+| Result made from one source | Its own asset of type `derived` | A slot on the source version, with the source's access and lifetime |
+| Result made from several sources | Its own asset of type `composite` | An ordinary asset with a `derivedFrom` list |
+| Tracking dependencies | `asset_edges`, a graph Serve walks | A recorded link Serve never walks |
+| Source changes | Serve marks every descendant `dirty` | A new version starts with empty slots. The application reacts to an event |
+| Claiming work | `dirty` to `pending`, checked against the expected status | A `pending` claim on the slot that expires |
+| Write-back | Internal routes behind one shared secret | One registration call, with the permission needed to upload a version |
+| Cache of an external source (`external`, with TTL and license) | Defined in §1 | Not mentioned |
+| Availability during a rebuild | The derived asset keeps serving its last good version | The new source version has no result until the conversion ends, so an asset-ID URL to it answers 404 |
+| Progress, error message and retry of a conversion | The job API (§9) | Not covered. A slot can be `failed`, with no reason or progress |
+| Two workers building the same multi-source result | One claims it | Not covered. Both can create an asset |
+| Extra data on a dependency, waiting for all sources, listing dependents | Defined in §2, §3 and §6 | Not covered |
+
+**ADR-015 replaces the core of this ADR, and leaves out what the last rows of
+the table list.** Those are given up, or become input to the ADR on slot
+registration.
+
+| Option | Result |
+|---|---|
+| **1. Accept 015 and mark 006 superseded (recommended)** | One model. External assets are dropped until someone needs them, and then get their own ADR |
+| 2. Accept both | Two ways to store a conversion, and two owners of invalidation |
+| 3. Accept 006 and drop 015 | Serve owns graph traversal, cycle checks and propagation on every upload path |
+
+**Why option 1.** It is the smaller system, thumbnails and extraction already
+have its shape, and applications can still build a graph above Serve. What is
+given up, first, is automatic invalidation: if an application misses an event,
+nothing in Serve says that its output is stale. Second, a result goes missing
+while it is rebuilt, unless the application pins the old version before the
+upload and activates the new one when its slots are filled. ADR-015 names the signal to reconsider, which
+is two applications building the same graph.
+
+If option 1 is chosen, the status here becomes "Superseded by ADR-015", and
+Phase 4 and the domain model in `ROADMAP.md`, the event list in ADR-007 and the
+note on derived assets in ADR-014 §1 follow.
 
 ## Context
 

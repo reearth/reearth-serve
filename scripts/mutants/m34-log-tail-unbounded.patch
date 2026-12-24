@@ -1,0 +1,16 @@
+The captured log keeps everything after its first part.
+kills: ^TestLogBufferKeepsBothEnds$/^small_writes$
+kills: ^TestLogBufferMemoryDoesNotGrowWithTheLog$
+diff --git a/container/archive-extractor/log_buffer.go b/container/archive-extractor/log_buffer.go
+index 77da0d2..545034e 100644
+--- a/container/archive-extractor/log_buffer.go
++++ b/container/archive-extractor/log_buffer.go
+@@ -38,7 +38,7 @@ func (b *logBuffer) Write(p []byte) (int, error) {
+ }
+ 
+ func (b *logBuffer) trimTail() {
+-	if excess := len(b.tail) - logPartBytes; excess > 0 {
++	if excess := len(b.tail) - logPartBytes; excess > 1<<40 {
+ 		b.dropped += int64(excess)
+ 		b.tail = b.tail[:copy(b.tail, b.tail[excess:])]
+ 	}
