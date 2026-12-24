@@ -9,9 +9,10 @@ import { parseS3Config, type S3Config } from "../../adapters/s3/config";
 import { parseTenancyConfig, type TenancyConfig } from "../../adapters/tenancy";
 
 import { parseCredentialedOrigins } from "../../core/file/cors";
-import { parseCompatHosts } from "../../core/compat/hosts";
+import { classifyCompatHost, parseCompatHosts, type CompatHostConfig } from "../../core/compat/hosts";
 import { parseSignedPathPrefix } from "../../core/compat/gcs/signed-url";
 import { checkSiteIsolation } from "../../core/site/isolation";
+import { normalizeSiteHostSuffix, siteHostLabel } from "../../core/site/middleware";
 import { anonymousUploadEnabled } from "../../core/auth/anonymous-upload";
 import { DEFAULT_BACKFILL_BATCH_SIZE } from "../../core/integrity/backfill";
 
@@ -83,6 +84,12 @@ export type NodeConfig = {
    * (ADR-017 P4). Off by default.
    */
   backfill: { enabled: boolean; batchSize: number };
+  /**
+   * `CONTAINER_CALLBACK_URL`: where containers reach this server, often a name
+   * on a private network. It defaults to `BASE_URL`. On its host, when that is
+   * another one, only the internal endpoints answer.
+   */
+  containerCallbackUrl: string;
   deliveryTokenKeys: DeliveryKeyRing | null;
   compatApiHost: string | undefined;
   compatObjectsHost: string | undefined;
@@ -128,11 +135,27 @@ export function loadConfig(env: Env): NodeConfig {
       enabled: env.INTEGRITY_BACKFILL_ENABLED === "true",
       batchSize: intOr(env.INTEGRITY_BACKFILL_BATCH_SIZE, DEFAULT_BACKFILL_BATCH_SIZE),
     },
+    containerCallbackUrl: env.CONTAINER_CALLBACK_URL
+      ? callbackUrl(env.CONTAINER_CALLBACK_URL, { compatHosts, siteHostSuffix: env.SITE_HOST_SUFFIX })
+      : baseUrl,
     deliveryTokenKeys: env.DELIVERY_TOKEN_KEYS ? parseDeliveryTokenKeys(env.DELIVERY_TOKEN_KEYS) : null,
     compatApiHost: compatHosts.api,
     compatObjectsHost: compatHosts.objects,
     compatSignedPathPrefix: parseSignedPathPrefix(env.COMPAT_SIGNED_PATH_PREFIX),
   };
+}
+
+function callbackUrl(value: string, others: { compatHosts: CompatHostConfig; siteHostSuffix: string | undefined }): string {
+  const url = URL.canParse(value) ? new URL(value) : null;
+  const plain = url && url.pathname === "/" && !url.username && !url.password && !url.search && !url.hash;
+  if (!plain || (url.protocol !== "http:" && url.protocol !== "https:")) {
+    throw new Error("CONTAINER_CALLBACK_URL must be an http:// or https:// URL with only a host and an optional port");
+  }
+  const suffix = normalizeSiteHostSuffix(others.siteHostSuffix);
+  if (classifyCompatHost(url.host, others.compatHosts) || (suffix && siteHostLabel(url.host, suffix) !== null)) {
+    throw new Error("CONTAINER_CALLBACK_URL must not use a host of COMPAT_GCS_HOST, COMPAT_OBJECTS_HOST or SITE_HOST_SUFFIX");
+  }
+  return url.origin;
 }
 
 function containerLauncher(value: string | undefined): ContainerLauncherKind {

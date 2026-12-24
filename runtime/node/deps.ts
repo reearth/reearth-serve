@@ -23,6 +23,9 @@ import { SqlKeyValue } from "../../adapters/sql/kv";
 import { openLibsqlClient } from "../../adapters/libsql/migrate";
 import { MemoryFileStorage } from "../../adapters/memory/storage";
 import { S3Client } from "../../adapters/s3/client";
+import { ObjectGateway } from "../../adapters/object-gateway/gateway";
+import { RunLookup } from "../../adapters/object-gateway/runs";
+import { RunGrantCodec } from "../../core/container/grant";
 import { S3PresignedUrlGenerator } from "../../adapters/s3/presigned";
 import { S3FileStorage } from "../../adapters/s3/storage";
 import {
@@ -58,6 +61,8 @@ export type NodeRuntime = {
   thumbnailQueue: SqlJobQueue<ThumbnailMessage>;
   /** Concrete KeyValue, so the cron can sweep expired rows. */
   kv: SqlKeyValue;
+  /** The object store as containers see it. Null without a store, or without a secret to sign grants with. */
+  objectGateway: ObjectGateway | null;
 };
 
 /**
@@ -148,7 +153,18 @@ export function buildNodeRuntime(env: Env = process.env, database?: SqlClient): 
       : null,
   };
 
-  return { config, deps, extractionQueue, thumbnailQueue, kv };
+  const secret = config.internalApiSecret;
+  const objectGateway = s3 && secret
+    ? new ObjectGateway({
+      client: s3,
+      grants: new RunGrantCodec(secret),
+      runs: new RunLookup(deps),
+      secret,
+      overTls: config.containerCallbackUrl.startsWith("https:"),
+    })
+    : null;
+
+  return { config, deps, extractionQueue, thumbnailQueue, kv, objectGateway };
 }
 
 /** `buildNodeRuntime` for every configuration, `DATABASE_URL` included. */
