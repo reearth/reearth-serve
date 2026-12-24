@@ -160,6 +160,20 @@ describe("completing a session", () => {
     expect(await usage.get("project:p1")).toMatchObject({ totalSize: 0, assetCount: 0 });
   });
 
+  test("a completion that saw the right bytes is refused once another found wrong ones and deleted them", async () => {
+    const { id, key } = await create({ sha256: SHA });
+    await put(key);
+    const stalled = stalledWrites();
+    const slow = complete(id, stalled.writer);
+    await stalled.reached;
+    await put(key, "other bytes");
+    await expect(complete(id)).rejects.toMatchObject({ name: "ChecksumMismatchError" });
+    stalled.release();
+    expect(await slow).toBeNull();
+    expect(await metadata.find(id)).toBeNull();
+    expect(await storage.head(key)).toBeNull();
+  });
+
   // As sessions were before originals were reserved.
   test("a session without a reservation still completes, and only once", async () => {
     const { id, key } = await create({ reserved: false });
