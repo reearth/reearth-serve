@@ -189,7 +189,7 @@ func assertExtracted(t *testing.T, err error, mem *MemoryStorage, assetID string
 func TestZipAboveTheByteCapIsRefused(t *testing.T) {
 	const mib = 1 << 20
 	incompressible := make([]byte, mib)
-	rand.NewChaCha8([32]byte{}).Read(incompressible)
+	_, _ = rand.NewChaCha8([32]byte{}).Read(incompressible)
 	small := deflatedZeros(t, "0.gml", 2048, 2048)
 	small.data = append(small.data, incompressible...)
 
