@@ -22,5 +22,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /thumbnail /thumbnail
+USER 65532:65532
 EXPOSE 8080
 ENTRYPOINT ["/thumbnail"]
