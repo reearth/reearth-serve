@@ -337,6 +337,61 @@ test("a page stays in memory until newer ones need its room", async () => {
   expect(await visit(4000)).toBe(5);
 });
 
+describe("a page that storage fails to deliver", () => {
+  const MINUTE_MS = 60_000;
+  const entries = Array.from({ length: 600 }, (_, i) => ({ name: `f${String(i).padStart(4, "0")}.txt`, data: text(`${i}`) }));
+  const path = toArchivePath("f0300.txt")!;
+  beforeEach(() => void vi.useFakeTimers({ toFake: ["Date"] }));
+  afterEach(() => void vi.useRealTimers());
+
+  async function afterFailedRead() {
+    const h = await harness(writeZip(entries));
+    const reader = await h.open();
+    const get = h.storage.get;
+    h.storage.get = async (key, range) => {
+      if (key === h.source.index) throw new Error("connection reset");
+      return get(key, range);
+    };
+    expect((await reader.stat(path))?.path).toBe(path);
+    h.storage.get = get;
+    h.reads.length = 0;
+    const cacheKey = `${h.source.key}#${h.source.size}#${h.source.filename}#${h.source.index}`;
+    /** Looks an entry up without a view in memory, and says how often that read the index. */
+    const coldLookup = async () => {
+      h.archives.evict(cacheKey);
+      const before = h.indexReads();
+      expect((await (await h.open()).stat(path))?.path).toBe(path);
+      return h.indexReads() - before;
+    };
+    return { h, reader, cacheKey, coldLookup };
+  }
+
+  test("sets the index aside for a minute, not until a restart", async () => {
+    const { coldLookup } = await afterFailedRead();
+    expect(await coldLookup()).toBe(0);
+    vi.advanceTimersByTime(MINUTE_MS - 1);
+    expect(await coldLookup()).toBe(0);
+    vi.advanceTimersByTime(1);
+    expect(await coldLookup()).toBeGreaterThan(0);
+  });
+
+  test("does not shorten the distrust of an index that turns out to be damaged", async () => {
+    const { h, reader, coldLookup } = await afterFailedRead();
+    await h.memory.put(h.source.index!, new Blob([new Uint8Array(1 << 20)]).stream(), "application/octet-stream", 1 << 20);
+    expect((await reader.stat(path))?.path).toBe(path);
+    vi.advanceTimersByTime(10 * MINUTE_MS);
+    expect(await coldLookup()).toBe(0);
+  });
+
+  test("does not lift the distrust of a damaged index", async () => {
+    const { h, cacheKey, coldLookup } = await afterFailedRead();
+    h.archives.distrust(cacheKey, "damaged");
+    h.archives.distrust(cacheKey, "unread");
+    vi.advanceTimersByTime(10 * MINUTE_MS);
+    expect(await coldLookup()).toBe(0);
+  });
+});
+
 describe("many requests that find the index unusable at once", () => {
   async function broken(corrupt: (h: Awaited<ReturnType<typeof harness>>) => Promise<void>) {
     const entries = Array.from({ length: 600 }, (_, i) => ({ name: `f${String(i).padStart(4, "0")}.txt`, data: text(`${i}`) }));
@@ -357,6 +412,19 @@ describe("many requests that find the index unusable at once", () => {
 
   test("share one read of the central directory when a page fails", async () => {
     const { h, directoryReads } = await broken((h) => h.memory.delete(h.source.index!));
+    const infos = await Promise.all(Array.from({ length: 20 }, async () => (await h.open()).stat(toArchivePath("f0001.txt")!)));
+    expect(infos.map((i) => i?.path)).toEqual(Array(20).fill("f0001.txt"));
+    expect(directoryReads()).toBe(1);
+  });
+
+  test("share one read of the central directory when storage fails to deliver a page", async () => {
+    const { h, directoryReads } = await broken(async (h) => {
+      const get = h.storage.get;
+      h.storage.get = async (key, range) => {
+        if (key === h.source.index) throw new Error("connection reset");
+        return get(key, range);
+      };
+    });
     const infos = await Promise.all(Array.from({ length: 20 }, async () => (await h.open()).stat(toArchivePath("f0001.txt")!)));
     expect(infos.map((i) => i?.path)).toEqual(Array(20).fill("f0001.txt"));
     expect(directoryReads()).toBe(1);

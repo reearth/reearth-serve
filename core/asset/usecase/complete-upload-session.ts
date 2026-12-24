@@ -1,6 +1,6 @@
 import type { AssetMetadata, AssetUploadResult, UploadPart, UploadSession } from "../model";
 import { detectArchiveFormat } from "../model";
-import type { AtomicWrites, BlobAdoption, FileStorage, MetadataStore, OriginalSource, PresignedUrlGenerator, UploadSessionStore } from "../repository";
+import { ProjectGone, type AtomicWrites, type BlobAdoption, type FileStorage, type MetadataStore, type OriginalSource, type PresignedUrlGenerator, type UploadSessionStore } from "../repository";
 import type { Job } from "../../job/model";
 import { assetRoot, storageKey } from "./shared";
 import { finaliseArchive, writtenKeys } from "./finalise-archive";
@@ -183,10 +183,10 @@ export async function completeUploadSession(
   } catch (e) {
     const faster = await alreadyCompleted();
     if (faster) return faster;
-    if (!reserved || (await blobRefs.find(key))?.state === "uploading") throw e;
-    // The reservation is gone and there is no asset: the sweep took it, or
-    // another completion used it and its asset has been deleted since. The
-    // object may be there again if this call finished a multipart upload.
+    if (!(e instanceof ProjectGone) && (!reserved || (await blobRefs.find(key))?.state === "uploading")) throw e;
+    // No retry can succeed. The project is gone, or the reservation is and
+    // there is no asset: the sweep took it, or another completion used it and
+    // its asset has been deleted since. The object may be there all the same.
     await blobRefs.giveUp([key, ...writtenKeys(finalised)], id, Date.now());
     await sessions.delete(id);
     return null;

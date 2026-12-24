@@ -87,7 +87,7 @@ function signedInTenancy(check: () => Promise<boolean>): Tenancy {
 }
 
 function projectsWith(project: Project): ProjectStore {
-  return { save: async () => {}, list: async () => [project], delete: async () => {}, find: async () => project };
+  return { save: async () => {}, list: async () => [project], delete: async () => "deleted", find: async () => project };
 }
 
 function fakeDeps(overrides: Partial<Deps> = {}): Deps {

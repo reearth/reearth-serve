@@ -12,10 +12,11 @@ import { SignJWT } from "jose";
 import type { JWTVerifyGetKey } from "jose";
 import type { Role } from "../../shared/api";
 import type { Project } from "../../core/project/model";
-import type { ProjectStore } from "../../core/project/repository";
+import type { DeleteProjectResult, ProjectStore } from "../../core/project/repository";
 import type { Member } from "../../core/member/model";
 import type { MemberStore } from "../../core/member/repository";
 import type { Deps } from "../../core/types";
+import type { MemoryCompatStore } from "./compat";
 import { ASSET_ID, fixture, memberTenancy, SINGLE_FILE_ID } from "./fixture";
 
 export const SUFFIX = ".serve.example.test";
@@ -28,10 +29,19 @@ const SECRET = new TextEncoder().encode("a-test-secret-that-is-long-enough-32");
 
 export class MemoryProjectStore implements ProjectStore {
   readonly projects = new Map<string, Project>();
+  constructor(
+    private readonly hasAssets: (id: string) => boolean = () => false,
+    private readonly dropCompat: (id: string) => void = () => {},
+  ) {}
   async save(project: Project): Promise<void> { this.projects.set(project.id, project); }
   async find(id: string): Promise<Project | null> { return this.projects.get(id) ?? null; }
   async list(): Promise<Project[]> { return [...this.projects.values()]; }
-  async delete(id: string): Promise<void> { this.projects.delete(id); }
+  async delete(id: string): Promise<DeleteProjectResult> {
+    if (this.hasAssets(id)) return "has_assets";
+    this.dropCompat(id);
+    this.projects.delete(id);
+    return "deleted";
+  }
 }
 
 export class MemoryMemberStore implements MemberStore {
@@ -64,7 +74,10 @@ export interface SiteFixtureOptions {
  * of, with `role` deciding what they may do.
  */
 export async function siteFixture(options: SiteFixtureOptions = {}) {
-  const projects = new MemoryProjectStore();
+  const projects = new MemoryProjectStore(
+    (id) => [...f.metadata.assets.values()].some((a) => a.projectId === id),
+    (id) => (f.deps.compat as MemoryCompatStore).dropProject(id),
+  );
   const members = new MemoryMemberStore();
   await projects.save({
     id: PROJECT_ID, name: "P", createdAt: 0, updatedAt: 0,

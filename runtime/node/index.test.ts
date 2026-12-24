@@ -7,7 +7,8 @@ import { SignJWT, importPKCS8 } from "jose";
 import { issueCredential } from "../../core/compat/credential";
 import type { BucketName } from "../../core/compat/model";
 import { buildNodeRuntime } from "./deps";
-import { createNodeHandler } from "./index";
+import { loadConfig } from "./config";
+import { createNodeHandler, describeFileStorage } from "./index";
 
 const ASSET_ID = "3f9a1c2b4d5e6f70";
 const SOCKET = "192.0.2.10";
@@ -129,5 +130,27 @@ describe("the Node runtime's compat host gate (ADR-019 §5)", () => {
     const res = await createNodeHandler(buildNodeRuntime({}))(request("/media/a.txt"));
     expect(res.status).toBe(404);
     expect(await res.json()).toMatchObject({ error: "Not found" });
+  });
+});
+
+describe("the startup line about files", () => {
+  const bucket = {
+    OBJECT_STORE_ENDPOINT: "https://s3.test",
+    OBJECT_STORE_ACCESS_KEY_ID: "key-id",
+    OBJECT_STORE_SECRET_ACCESS_KEY: "secret",
+    OBJECT_STORE_BUCKET: "files",
+  };
+  const sqlite = { SQLITE_PATH: "serve.sqlite" };
+
+  test.each([
+    { name: "nothing", env: {}, advice: "set OBJECT_STORE_* and SQLITE_PATH" },
+    { name: "only a database file", env: sqlite, advice: "set OBJECT_STORE_* and SQLITE_PATH" },
+    { name: "only a bucket", env: bucket, advice: "set SQLITE_PATH" },
+  ])("with $name set, says that files are lost and what to set", ({ env, advice }) => {
+    expect(describeFileStorage(loadConfig(env))).toContain(advice);
+  });
+
+  test("with both set, names the bucket and gives no warning", () => {
+    expect(describeFileStorage(loadConfig({ ...bucket, ...sqlite }))).toBe("bucket files at https://s3.test");
   });
 });

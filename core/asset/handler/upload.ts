@@ -3,6 +3,7 @@ import { describeRoute } from "hono-openapi";
 import type { AppEnv } from "../../types";
 import { toUploadResponse } from "../response";
 import { uploadAsset } from "../usecase";
+import { ProjectGone } from "../repository";
 import { blobContext, denyAnonymousUpload, parseDirectUploadHeaders, resolveUploadProject, usageScopes } from "./shared";
 import { assetUploadResultExamples } from "../../openapi-examples";
 import { uploadResultResponseSchema } from "../../../shared/openapi";
@@ -85,6 +86,7 @@ export function registerUploadRoute(app: Hono<AppEnv>) {
 
       return c.json(toUploadResponse(result), 201);
     } catch (e) {
+      if (e instanceof ProjectGone) return c.json({ error: "Project not found" }, 404);
       const known = uploadErrorResponse(e);
       if (known) return c.json(known.body, known.status);
       const msg = e instanceof Error ? e.message : String(e);

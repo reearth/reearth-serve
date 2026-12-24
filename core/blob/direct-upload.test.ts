@@ -5,7 +5,7 @@ import { createSqliteClient } from "../../adapters/memory/sqlite-node";
 import { MemoryFileStorage } from "../../adapters/memory/storage";
 import { SqlBlobRefStore } from "../../adapters/sql/blob-refs";
 import { SqlAtomicWrites } from "../../adapters/sql/writes";
-import { SqlMetadataStore, SqlStorageUsageStore, SqlVersionStore } from "../../adapters/sql/stores";
+import { SqlMetadataStore, SqlProjectStore, SqlStorageUsageStore, SqlVersionStore } from "../../adapters/sql/stores";
 import { ChecksumMismatchError, EMPTY_SHA256 } from "../asset/integrity";
 import { uploadAsset } from "../asset/usecase/upload";
 import { uploadVersion } from "../asset/usecase/upload-version";
@@ -49,8 +49,9 @@ let usage: SqlStorageUsageStore;
 let storage: MemoryFileStorage;
 const blobIn = (scope: string): BlobContext => ({ refs, scope });
 
-beforeEach(() => {
+beforeEach(async () => {
   const sql = createSqliteClient();
+  await new SqlProjectStore(sql).save({ id: "p1", name: "P", ownerId: "u1", createdAt: 0, updatedAt: 0 });
   refs = new SqlBlobRefStore(sql);
   writes = new SqlAtomicWrites(sql);
   metadata = new SqlMetadataStore(sql);

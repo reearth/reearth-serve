@@ -1,6 +1,6 @@
 import type { AssetVersion } from "../model";
 import { detectArchiveFormat } from "../model";
-import type { AtomicWrites, FileStorage, MetadataStore } from "../repository";
+import { AssetGone, type AtomicWrites, type FileStorage, type MetadataStore } from "../repository";
 import type { Job } from "../../job/model";
 import { dropUnwrittenBytes, generateId, versionRoot, versionStorageKey, type RowCheck } from "./shared";
 import { finaliseArchive, writtenKeys } from "./finalise-archive";
@@ -157,10 +157,11 @@ export async function uploadVersion(
   } catch (e) {
     if (options.blob) {
       const failure = await abandonUpload(options.blob.refs, stored.placement!, writtenKeys(finalised), versionId, e);
-      if (!(await metadata.find(assetId).catch(() => asset))) return null; // deleted while the body was arriving
+      if (e instanceof AssetGone) return null; // deleted while the body was arriving
       throw failure;
     }
     await dropUnwrittenBytes(storage, [key, ...writtenKeys(finalised)], e, options.publish ?? options.written);
+    if (e instanceof AssetGone) return null;
     throw e;
   }
 

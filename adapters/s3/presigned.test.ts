@@ -1,10 +1,12 @@
-import { describe, expect, test } from "vitest";
-import { S3Client } from "./client";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { inspect } from "node:util";
+import { describe, expect, test, vi } from "vitest";
+import { S3Client, type S3ClientOptions } from "./client";
 import { parseS3Config } from "./config";
 import { errorXml, fakeStore, SECRET } from "./fake-store";
 import { S3PresignedUrlGenerator } from "./presigned";
 
-function generator(overrides: Record<string, string> = {}): S3PresignedUrlGenerator {
+function generator(overrides: Record<string, string> = {}, options?: S3ClientOptions): S3PresignedUrlGenerator {
   const config = parseS3Config({
     OBJECT_STORE_ENDPOINT: "https://s3.example.com",
     OBJECT_STORE_ACCESS_KEY_ID: "key-id",
@@ -13,7 +15,7 @@ function generator(overrides: Record<string, string> = {}): S3PresignedUrlGenera
     ...overrides,
   });
   if (!config) throw new Error("the test configuration is empty");
-  return new S3PresignedUrlGenerator(new S3Client(config));
+  return new S3PresignedUrlGenerator(new S3Client(config, options));
 }
 
 describe("presigned URLs", () => {
@@ -65,6 +67,70 @@ describe("presigned URLs", () => {
       await expect(generator().generateUploadPartUrl(key, "id", 1, 60)).rejects.toThrow("cannot be stored");
     },
   );
+});
+
+describe("signing many URLs", () => {
+  const partUrls = (urls: S3PresignedUrlGenerator, count: number) =>
+    Array.from({ length: count }, (_, i) => urls.generateUploadPartUrl("a", "id", i + 1, 60));
+
+  test("at most one of an upload's part URLs is signed per turn of the event loop", async () => {
+    let started = 0;
+    const urls = generator({}, { now: () => (started++, new Date()) });
+    let finished = false;
+    const parts = Promise.all(partUrls(urls, 50)).finally(() => (finished = true));
+
+    let most = started;
+    while (!finished) {
+      const before = started;
+      await nextTurn();
+      most = Math.max(most, started - before);
+    }
+    expect(most).toBe(1);
+    expect((await parts).map((url) => new URL(url).searchParams.get("partNumber"))).toEqual(
+      Array.from({ length: 50 }, (_, i) => String(i + 1)),
+    );
+  });
+
+  test("another upload does not wait for them all", async () => {
+    const urls = generator();
+    let signed = 0;
+    const parts = partUrls(urls, 200).map((url) => url.then(() => signed++));
+    await Promise.all([urls.generatePutUrl("b", "text/plain", 60), urls.generateUploadPartUrl("b", "other", 1, 60)]);
+    expect(signed).toBeLessThan(100);
+    await Promise.all(parts);
+  });
+
+  test("a part that cannot be signed does not stop the next one", async () => {
+    const urls = generator();
+    const refused = urls.generateUploadPartUrl("a", "id", 1, 0);
+    const next = urls.generateUploadPartUrl("a", "id", 2, 60);
+    await expect(refused).rejects.toThrow(RangeError);
+    expect(await next).toContain("partNumber=2");
+  });
+
+  test("the signing key is derived once a day", async () => {
+    let now = new Date("2026-01-01T23:59:59Z");
+    const urls = generator({}, { now: () => now });
+    const hmac = vi.spyOn(crypto.subtle, "sign");
+    const cost = async () => {
+      hmac.mockClear();
+      const url = await urls.generatePutUrl("a", "text/plain", 60);
+      return { url, hmacs: hmac.mock.calls.length };
+    };
+    const first = await cost();
+    expect((await cost()).hmacs).toBeLessThan(first.hmacs);
+
+    now = new Date("2026-01-02T00:00:00Z");
+    const fresh = await generator({}, { now: () => now }).generatePutUrl("a", "text/plain", 60);
+    expect((await cost()).url).toEqual(fresh);
+    hmac.mockRestore();
+  });
+
+  test("the secret does not show when the client is inspected", async () => {
+    const { client } = await fakeStore((_, res) => void res.end());
+    await new S3PresignedUrlGenerator(client).generatePutUrl("a", "text/plain", 60);
+    expect(inspect(client, { depth: null, showHidden: true })).not.toContain(SECRET);
+  });
 });
 
 describe("completing an upload", () => {

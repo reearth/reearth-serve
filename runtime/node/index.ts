@@ -16,6 +16,9 @@ import { classifyCompatHost } from "../../core/compat/hosts";
 import { PUBLIC_SUFFIX_OVERRIDE_NOTICE } from "../../core/site/isolation";
 import { buildNodeRuntime, type NodeRuntime } from "./deps";
 import { runCron } from "./cron";
+import { OpenBodies } from "./open-bodies";
+import type { NodeConfig } from "./config";
+import { withBodyRead } from "./request-body";
 
 /**
  * The password limiter keys on `CF-Connecting-IP`, else `X-Forwarded-For`. On
@@ -33,7 +36,19 @@ function pinClientIp(request: Request, env: HttpBindings | undefined): void {
 export function createNodeHandler(
   runtime: NodeRuntime,
 ): (request: Request, env?: HttpBindings) => Promise<Response> {
-  const app = createApp(runtime.deps);
+  const { storage, archives } = runtime.deps;
+  const app = createApp({ ...runtime.deps, storage: OpenBodies.recordedBy(storage), archives: { ...archives, storage } });
+
+  const answer = async (request: Request, env: HttpBindings | undefined): Promise<Response> => {
+    const bodies = new OpenBodies();
+    const response = await bodies.during(() => app.fetch(request));
+    const outgoing = env?.outgoing;
+    // `close` is not emitted again for a client that has already left.
+    if (outgoing?.destroyed) bodies.release();
+    // The server cancels the response on `close` as well. It goes first, or it would log each release as an error.
+    else outgoing?.once("close", () => setImmediate(() => bodies.release()));
+    return response;
+  };
 
   return async (request: Request, env?: HttpBindings): Promise<Response> => {
     if (!runtime.config.trustProxy) pinClientIp(request, env);
@@ -53,7 +68,7 @@ export function createNodeHandler(
       classifyCompatHost(host, { api: runtime.deps.compatApiHost, objects: runtime.deps.compatObjectsHost }) ||
       isSiteHost(host, { baseUrl: runtime.deps.baseUrl, suffix: runtime.deps.siteHostSuffix })
     ) {
-      return app.fetch(request);
+      return answer(request, env);
     }
 
     if (url.pathname === "/internal/cron") {
@@ -64,7 +79,7 @@ export function createNodeHandler(
     }
 
     if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/files")) {
-      return app.fetch(request);
+      return answer(request, env);
     }
 
     return json(
@@ -115,7 +130,14 @@ function timingSafeEqual(a: string, b: string): boolean {
 export function listen(runtime: NodeRuntime, onListen: () => void): ServerType[] {
   const { port, loopbackOnly } = runtime.config;
   const handler = createNodeHandler(runtime);
-  const fetch = (request: Request, env: unknown) => handler(request, env as HttpBindings);
+  const fetch = async (request: Request, env: unknown) => {
+    const bindings = env as HttpBindings;
+    const response = await handler(request, bindings).catch((e: unknown) => {
+      console.error("Request failed:", e);
+      return json({ error: "Internal server error" }, 500);
+    });
+    return withBodyRead(response, bindings.incoming);
+  };
   if (!loopbackOnly) return [serve({ fetch, port }, onListen)];
 
   // Both, because `localhost` resolves to either and a client may try only one.
@@ -128,6 +150,12 @@ export function listen(runtime: NodeRuntime, onListen: () => void): ServerType[]
   return [ipv4, ipv6];
 }
 
+export function describeFileStorage({ objectStore, sqlitePath }: NodeConfig): string {
+  if (!objectStore) return "in memory, lost on restart (set OBJECT_STORE_* and SQLITE_PATH to keep them)";
+  const bucket = `bucket ${objectStore.bucket} at ${objectStore.endpoint}`;
+  return sqlitePath === ":memory:" ? `${bucket}, not served after a restart (set SQLITE_PATH to keep them)` : bucket;
+}
+
 export function main(): void {
   const runtime = buildNodeRuntime();
   const { config } = runtime;
@@ -136,6 +164,7 @@ export function main(): void {
     console.log(`reearth-serve (node runtime) listening on http://localhost:${config.port}`);
     console.log(`  base URL:  ${config.baseUrl}`);
     console.log(`  sqlite:    ${config.sqlitePath}`);
+    console.log(`  files:     ${describeFileStorage(config)}`);
     console.log(`  API only:  /api/*, /files/*  (UI is not served by this runtime)`);
     if (config.loopbackOnly) {
       console.log('  loopback only: anonymous upload is on without ANONYMOUS_UPLOAD_IN_PRODUCTION="true", so other machines cannot connect');

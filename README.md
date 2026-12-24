@@ -93,6 +93,7 @@ Point the CLI at a deployment with `REEARTH_SERVE_ENDPOINT=https://api.example.c
 | `adapters/sql/` | Provider-independent SQL layer: repositories, atomic writes, `SqlKeyValue`, `SqlJobQueue` |
 | `adapters/sql/migrations/` | `kv` / `queue_messages` tables — applied only where Cloudflare KV and Queues do not exist |
 | `adapters/memory/` | In-memory and `node:sqlite` adapters (tests, local runtimes) |
+| `adapters/s3/` | File storage and presigned URLs on an S3-compatible store (Node runtime) |
 | `adapters/webcrypto/` | WebCrypto adapters shared by every runtime (delivery token HMAC) |
 | `runtime/cloudflare/` | Cloudflare Worker entrypoint (`wrangler.toml` `main`) |
 | `runtime/node/` | Plain Node entrypoint (API only) |
@@ -149,7 +150,7 @@ SSR on Node is out of scope, and any other path returns 404 saying so.
 | `COMPAT_SIGNED_PATH_PREFIX` | (unset) | Path an application puts in front of a V4 signed URL's path after signing, such as `/uploads`. A signed request is checked against its path as received, then with the prefix removed (ADR-019 §4). Must start with `/`; anything else fails at startup |
 | `COMPAT_OBJECTS_HOST` | (unset) | Read-only public objects host of ADR-019 §6, e.g. `objects.example.com` (with `{bucket}.objects.example.com`); a bare `host[:port]` like `COMPAT_GCS_HOST`. Serves `GET` and `HEAD` of an object's key to anonymous visitors through `/files` (see [Public objects host](#public-objects-host)); every other method, `OPTIONS` included, answers 405. It may not equal, sit under or sit over the `BASE_URL` host, `COMPAT_GCS_HOST` or the `SITE_HOST_SUFFIX` base; startup fails if it does. Unset ⇒ off |
 | `CERBOS_ENDPOINT` | (unset) | Cerbos PDP base URL (http or https); unset ⇒ the built-in policy table decides (see [Authorization](#authorization)). Any other value fails at startup |
-| `OBJECT_STORE_*` | (unset) | Reserved for the future S3 adapter; until then storage is in-process |
+| `OBJECT_STORE_*` | (unset) | S3-compatible bucket for uploaded files (see [File storage](#file-storage)); unset ⇒ files stay in memory and are lost on restart |
 | `CONTAINER_LAUNCHER` | `none` | Only `none` is implemented; any other value fails at startup |
 | `INTEGRITY_BACKFILL_ENABLED` | (unset) | `"true"` to have the cron hash assets and versions stored before hashes were recorded (ADR-017 P4); hashing runs in process on this runtime |
 | `INTEGRITY_BACKFILL_BATCH_SIZE` | `2` | How many backfill jobs may be open at once |
@@ -163,10 +164,67 @@ curl -X POST -H "Authorization: Bearer $INTERNAL_API_SECRET" \
   http://localhost:8788/internal/cron
 ```
 
-Not available on this runtime: presigned uploads (no S3 adapter), archive
-extraction (no container launcher), and thumbnail generation (the jSquash wasm
-codecs need a bundler). File storage is in-process, so file bytes are lost when
-the process exits. Metadata is lost too unless `SQLITE_PATH` names a file.
+Not available on this runtime: archive extraction (no container launcher) and
+thumbnail generation (the jSquash wasm codecs need a bundler).
+
+#### File storage
+
+By default, files and metadata are in memory and are lost when the process
+exits. To keep uploads across restarts, set both `SQLITE_PATH` and an
+S3-compatible bucket. The bucket must already exist. The startup log says where
+files are kept.
+
+```bash
+SQLITE_PATH=./serve.sqlite \
+OBJECT_STORE_ENDPOINT=https://s3.eu-west-1.amazonaws.com \
+OBJECT_STORE_REGION=eu-west-1 \
+OBJECT_STORE_BUCKET=my-serve-files \
+OBJECT_STORE_ACCESS_KEY_ID=... \
+OBJECT_STORE_SECRET_ACCESS_KEY=... \
+  npm run start:node
+```
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `OBJECT_STORE_ENDPOINT` | (required) | URL of the store: scheme, host and optional port, without the bucket |
+| `OBJECT_STORE_BUCKET` | (required) | Bucket name |
+| `OBJECT_STORE_ACCESS_KEY_ID` / `OBJECT_STORE_SECRET_ACCESS_KEY` | (required) | Access key for that bucket |
+| `OBJECT_STORE_REGION` | `auto` | Region that requests are signed for. It must match the bucket's region, or a store that checks it refuses every request |
+| `OBJECT_STORE_PATH_STYLE` | `true` | `true` puts the bucket in the URL path, `false` in the host name |
+| `OBJECT_STORE_PUBLIC_ENDPOINT` | `OBJECT_STORE_ENDPOINT` | URL of the store in presigned upload URLs, when clients reach it under another name than the server does |
+| `OBJECT_STORE_ALLOW_HTTP` | `false` | `true` allows an `http://` endpoint on a host other than loopback. Files and presigned URLs then cross the network unencrypted |
+
+Startup fails if any of these is set and a required one is missing, or if an
+`OBJECT_STORE_*` name is unknown. It does not contact the store, so a wrong key,
+region or bucket name shows up at the first upload.
+
+With a bucket configured, `POST /api/v1/assets/uploads` returns presigned URLs,
+and clients upload straight to the store. Without one, it answers 501.
+
+Prepare the bucket as follows:
+
+- Use a bucket for Serve alone, and keep it private. Serve reads the files itself.
+  An object's key is made of the same parts as the file's public URL, so in a
+  public bucket a password-protected or restricted file could be read without
+  Serve's access check.
+- Grant the access key `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` and
+  `s3:AbortMultipartUpload` on the objects under `assets/*`, `blobs/*` and
+  `compat-staging/*`, and `s3:ListBucket` on the bucket. Serve writes nowhere
+  else. It uses `compat-staging/*` only for resumable uploads through the
+  GCS-compatible API (`COMPAT_GCS_HOST`). Without `s3:ListBucket`, S3 answers 403
+  instead of 404 for a missing file, and Serve reports an error.
+- Add a lifecycle rule that aborts incomplete multipart uploads after 2 days or
+  more. Serve does not remove an upload that a client abandons, and upload URLs
+  can be valid for up to 24 hours.
+- If the bucket keeps object versions, add a lifecycle rule that removes
+  noncurrent versions. Until it does, files that Serve deleted remain in the
+  bucket.
+- Allow for files that were uploaded with a presigned URL but never completed.
+  Serve does not list or remove them.
+- If browsers use the presigned URLs, add a CORS rule that allows `PUT` from
+  your page's origin with the `Content-Type`, `Content-Encoding` and
+  `x-amz-checksum-sha256` headers, and exposes `ETag`, which completing a
+  multipart upload needs.
 
 ## API
 

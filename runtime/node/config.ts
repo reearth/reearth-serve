@@ -4,6 +4,7 @@ import { parseDeliveryTokenKeys, type DeliveryKeyRing } from "../../core/access/
  * Environment parsing for the Node runtime, kept separate from the wiring so
  * it can be unit-tested without opening a database or a socket.
  */
+import { parseS3Config, type S3Config } from "../../adapters/s3/config";
 import { parseTenancyConfig, type TenancyConfig } from "../../adapters/tenancy";
 
 import { parseCredentialedOrigins } from "../../core/file/cors";
@@ -14,15 +15,6 @@ import { anonymousUploadEnabled } from "../../core/auth/anonymous-upload";
 import { DEFAULT_BACKFILL_BATCH_SIZE } from "../../core/integrity/backfill";
 
 export type ContainerLauncherKind = "none";
-
-export type ObjectStoreConfig = {
-  endpoint: string;
-  accessKeyId: string;
-  secretAccessKey: string;
-  bucket: string;
-  region: string;
-  pathStyle: boolean;
-};
 
 export type NodeConfig = {
   port: number;
@@ -80,11 +72,8 @@ export type NodeConfig = {
    */
   siteDnsResolverUrl: string | undefined;
   siteFallbackOrigin: string | undefined;
-  /**
-   * Parsed `OBJECT_STORE_*`. Reserved for the S3 adapter; until that exists the
-   * runtime logs and falls back to in-process storage when it is set.
-   */
-  objectStore: ObjectStoreConfig | null;
+  /** Parsed `OBJECT_STORE_*`. Null keeps files in memory. */
+  objectStore: S3Config | null;
   containerLauncher: ContainerLauncherKind;
   /**
    * `INTEGRITY_BACKFILL_ENABLED=true`: the cron hashes rows stored before
@@ -132,7 +121,7 @@ export function loadConfig(env: Env): NodeConfig {
     siteDnsResolverUrl: env.SITE_DNS_RESOLVER_URL || undefined,
     siteFallbackOrigin: env.SITE_FALLBACK_ORIGIN || undefined,
     tenancy: parseTenancyConfig(env),
-    objectStore: objectStore(env),
+    objectStore: parseS3Config(env),
     containerLauncher: containerLauncher(env.CONTAINER_LAUNCHER),
     backfill: {
       enabled: blobStorageEnabled && env.INTEGRITY_BACKFILL_ENABLED === "true",
@@ -142,21 +131,6 @@ export function loadConfig(env: Env): NodeConfig {
     compatApiHost: compatHosts.api,
     compatObjectsHost: compatHosts.objects,
     compatSignedPathPrefix: parseSignedPathPrefix(env.COMPAT_SIGNED_PATH_PREFIX),
-  };
-}
-
-function objectStore(env: Env): ObjectStoreConfig | null {
-  const { OBJECT_STORE_ENDPOINT, OBJECT_STORE_ACCESS_KEY_ID, OBJECT_STORE_SECRET_ACCESS_KEY } = env;
-  if (!OBJECT_STORE_ENDPOINT || !OBJECT_STORE_ACCESS_KEY_ID || !OBJECT_STORE_SECRET_ACCESS_KEY) {
-    return null;
-  }
-  return {
-    endpoint: OBJECT_STORE_ENDPOINT,
-    accessKeyId: OBJECT_STORE_ACCESS_KEY_ID,
-    secretAccessKey: OBJECT_STORE_SECRET_ACCESS_KEY,
-    bucket: env.OBJECT_STORE_BUCKET || "reearth-serve",
-    region: env.OBJECT_STORE_REGION || "auto",
-    pathStyle: env.OBJECT_STORE_PATH_STYLE === "true",
   };
 }
 

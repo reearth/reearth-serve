@@ -12,7 +12,7 @@ import { createApp } from "../../core/app";
 import type { Deps } from "../../core/types";
 import type { AssetMetadata, AssetVersion } from "../../core/asset/model";
 import type { SiteHosting } from "../../shared/api";
-import { HoldLost, type AccessChange, type AssetProtection, type ListResult, type MetadataStore, type OpenAccess, type VersionStore } from "../../core/asset/repository";
+import { AssetGone, HoldLost, ProjectGone, type AccessChange, type AssetProtection, type ListResult, type MetadataStore, type OpenAccess, type VersionStore } from "../../core/asset/repository";
 import { hashPassword } from "../../core/access/password";
 import type { Session, SessionStore } from "../../core/session/repository";
 import { CERTIFICATE_RELEASED, type SiteHost, type SiteHostPatch, type SiteHostStore } from "../../core/site/repository";
@@ -394,7 +394,10 @@ export async function fixture(overrides?: Partial<Deps>) {
   const storage = new MemoryFileStorage();
   const siteHosts = new MemorySiteHostStore((id) => metadata.assets.has(id));
   const cache = new MemoryKeyValue();
-  const compat = new MemoryCompatStore((assetId) => [...versions.versions.values()].filter((v) => v.assetId === assetId));
+  const compat = new MemoryCompatStore(
+    (assetId) => [...versions.versions.values()].filter((v) => v.assetId === assetId),
+    async (projectId) => (await deps.projects.find(projectId)) !== null,
+  );
   // Custom domains (ADR-013 B5): a resolver with no records — a test publishes
   // the one it wants found — and a provisioner that issues instantly.
   const dns = new MemoryDnsResolver();
@@ -471,6 +474,7 @@ export async function fixture(overrides?: Partial<Deps>) {
     storage,
     writes: {
       async createAsset({ asset, publish }) {
+        if (asset.projectId && !(await deps.projects.find(asset.projectId))) throw new ProjectGone();
         const done = publish ? published(publish) : null;
         metadata.create(asset);
         await done?.reclaim();
@@ -478,6 +482,7 @@ export async function fixture(overrides?: Partial<Deps>) {
       },
       async createVersion({ version, publish }) {
         const done = publish ? published(publish) : null;
+        if (!metadata.assets.has(version.assetId)) throw new AssetGone();
         const parent = publish && metadata.assets.get(version.assetId);
         if (parent) metadata.assets.set(parent.id, { ...parent, activeVersionId: undefined });
         const numbers = [...versions.versions.values()].filter((v) => v.assetId === version.assetId).map((v) => v.version);

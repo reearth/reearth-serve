@@ -187,3 +187,35 @@ describe("entries", () => {
     await expect(every(view, { prefix: "", after: "" })).rejects.toThrow(/changed/);
   });
 });
+
+test.each(["d/", "matches-nothing/"])("a scan under %s that its caller leaves ends its read of the directory", async (prefix) => {
+  const bytes = writeZip(Array.from({ length: 5000 }, (_, i) => ({ name: `d/${String(i).padStart(6, "0")}.txt`, data: new Uint8Array([1]) })));
+  const inner = new MemoryFileStorage();
+  await inner.put("a.zip", new Blob([bytes as BlobPart]).stream(), "application/zip", bytes.byteLength);
+  let pieces = 0;
+  let cancelled = false;
+  let scanning = false;
+  const get = inner.get.bind(inner);
+  inner.get = async (...args) => {
+    const file = await get(...args);
+    if (!file || !scanning) return file;
+    const content = new Uint8Array(await new Response(file.body).arrayBuffer());
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(content.slice(pieces * 4096, ++pieces * 4096));
+        if (pieces * 4096 >= content.byteLength) controller.close();
+      },
+      cancel: () => void (cancelled = true),
+    }, { highWaterMark: 0 });
+    return { ...file, body };
+  };
+  const onStale = vi.fn();
+  const scan = await buildView(inner, { key: "a.zip", size: bytes.byteLength, filename: "a.zip" }, onStale, 0);
+  if (!scan.ok) throw new Error(scan.reason);
+  scanning = true;
+  const batches = scan.view.entries({ prefix, after: "" })[Symbol.asyncIterator]();
+  await batches.next();
+  await batches.return?.();
+  expect({ pieces, cancelled }).toEqual({ pieces: 1, cancelled: true });
+  expect(onStale).not.toHaveBeenCalled();
+});

@@ -147,6 +147,20 @@ export class HoldLost extends Error {
   }
 }
 
+/** The project of the asset or bucket being created does not exist: nothing was written. */
+export class ProjectGone extends Error {
+  constructor() {
+    super("the project no longer exists");
+  }
+}
+
+/** The asset of the version being created does not exist: nothing was written. */
+export class AssetGone extends Error {
+  constructor() {
+    super("the asset no longer exists");
+  }
+}
+
 /**
  * The `CompatPublish` a create write applies for `row`, and a re-read that
  * tells whether a write that failed some other way than `HoldLost` (a lost
@@ -174,6 +188,7 @@ export interface AtomicWrites {
    *
    * Fails without writing anything when the asset exists already, or when
    * `original` no longer holds.
+   * Throws `ProjectGone` when the asset names a project that does not exist.
    */
   createAsset(input: { asset: AssetMetadata; job?: Job; verificationJob?: Job; usageScopes?: string[]; original?: OriginalSource; publish?: CompatPublish }): Promise<Published>;
   /**
@@ -182,6 +197,7 @@ export interface AtomicWrites {
    * gone, or when `original` no longer holds.
    * Returns the version with the number the store assigned (see `VersionStore.save`).
    * With `publish`, also that publish, and the generation it issued.
+   * Throws `AssetGone` when the version's asset does not exist.
    */
   createVersion(input: { version: AssetVersion; job?: Job; usageScopes?: string[]; publish?: CompatPublish; original?: OriginalSource }): Promise<AssetVersion & Published>;
   /**

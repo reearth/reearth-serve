@@ -8,7 +8,7 @@ import { MemoryFileStorage } from "../../adapters/memory/storage";
 import { MemoryKeyValue } from "../../adapters/memory/memory-kv";
 import { SqlBlobRefStore } from "../../adapters/sql/blob-refs";
 import { SqlAtomicWrites } from "../../adapters/sql/writes";
-import { SqlMetadataStore, SqlStorageUsageStore } from "../../adapters/sql/stores";
+import { SqlMetadataStore, SqlProjectStore, SqlStorageUsageStore } from "../../adapters/sql/stores";
 import { KeyValueUploadSessionStore } from "../kv/stores";
 import type { PresignedUrlGenerator } from "../asset/repository";
 import type { AssetMetadata } from "../asset/model";
@@ -36,8 +36,9 @@ const presigned: PresignedUrlGenerator = {
   abortMultipartUpload: async () => {},
 };
 
-beforeEach(() => {
+beforeEach(async () => {
   const sql = createSqliteClient();
+  await new SqlProjectStore(sql).save({ id: "p1", name: "P", ownerId: "u1", createdAt: 0, updatedAt: 0 });
   refs = new SqlBlobRefStore(sql);
   writes = new SqlAtomicWrites(sql);
   metadata = new SqlMetadataStore(sql);

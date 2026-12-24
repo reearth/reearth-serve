@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Run the S3 adapter's integration suite against a throwaway S3-compatible
-# server in Docker. Extra arguments go to vitest.
+# Run the integration suites of the S3 adapter and of the Node runtime on it
+# against a throwaway S3-compatible server in Docker. Extra arguments go to vitest.
 set -euo pipefail
 
 IMAGE="versity/versitygw@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158"

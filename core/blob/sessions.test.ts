@@ -7,7 +7,7 @@ import { MemoryKeyValue } from "../../adapters/memory/memory-kv";
 import { createSqliteClient } from "../../adapters/memory/sqlite-node";
 import { MemoryFileStorage } from "../../adapters/memory/storage";
 import { SqlBlobRefStore } from "../../adapters/sql/blob-refs";
-import { SqlMetadataStore, SqlStorageUsageStore } from "../../adapters/sql/stores";
+import { SqlMetadataStore, SqlProjectStore, SqlStorageUsageStore } from "../../adapters/sql/stores";
 import { SqlAtomicWrites } from "../../adapters/sql/writes";
 import type { PresignedUrlGenerator } from "../asset/repository";
 import { completeUploadSession } from "../asset/usecase/complete-upload-session";
@@ -33,8 +33,9 @@ let storage: MemoryFileStorage;
 let sessions: KeyValueUploadSessionStore;
 let presigned: PresignedUrlGenerator;
 
-beforeEach(() => {
+beforeEach(async () => {
   const sql = createSqliteClient();
+  await new SqlProjectStore(sql).save({ id: "p1", name: "P", ownerId: "u1", createdAt: 0, updatedAt: 0 });
   refs = new SqlBlobRefStore(sql);
   writes = new SqlAtomicWrites(sql);
   metadata = new SqlMetadataStore(sql);

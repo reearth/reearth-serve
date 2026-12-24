@@ -1,6 +1,6 @@
 import type { Deps } from "../types";
 import type { AssetMetadata, AssetVersion } from "../asset/model";
-import { HoldLost, type Publishing } from "../asset/repository";
+import { HoldLost, ProjectGone, type Publishing } from "../asset/repository";
 import type { Project } from "../project/model";
 import { authorizeService } from "../auth/access";
 import type { ProjectAction } from "../auth/permissions";
@@ -183,7 +183,7 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
       if (checked.lengthMismatched()) return fail(LENGTH_MISMATCH);
       throw e;
     }
-    if (!result) return fail({ code: "busy" });
+    if (!result) return fail({ code: (await compat.findBucket(bucket.name)) ? "busy" : "no_such_bucket" });
     const hashes = await checked.digest();
     if (result.generation !== undefined) return { ok: true, value: infoOf(bucket, key, asset, result.version, { generation: result.generation, hashes }) };
     return activate(bucket, key, asset, result.version, hashes);
@@ -231,6 +231,7 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
       return await bindAsset(bucket, key, scopes, token, asset, hashes);
     } catch (e) {
       await compat.releaseClaim(bucket.name, key, token);
+      if (e instanceof ProjectGone) return fail({ code: "no_such_bucket" });
       if (e instanceof HoldLost || beat?.lost()) return fail({ code: "busy" });
       if (checked.lengthMismatched()) return fail(LENGTH_MISMATCH);
       throw e;
@@ -240,9 +241,19 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
   async function bindAsset(
     bucket: CompatBucket, key: ObjectKey, scopes: string[], token: ClaimToken, asset: AssetMetadata, hashes: ExactHashes,
   ): Promise<Result<ObjectInfo>> {
-    const stored = await recordWrite(bucket, { objectRef: asset.id, assetId: asset.id }, hashes);
-    const info = infoOf(bucket, key, asset, null, stored);
-    if (await compat.bind(bucket.name, key, token, asset.id)) return { ok: true, value: info };
+    try {
+      const stored = await recordWrite(bucket, { objectRef: asset.id, assetId: asset.id }, hashes);
+      const info = infoOf(bucket, key, asset, null, stored);
+      if (await compat.bind(bucket.name, key, token, asset.id)) return { ok: true, value: info };
+    } catch (e) {
+      // The bind may have been stored although the call failed, and a later write may already use the asset.
+      // Without its claim, a bind that is still on its way finds no row to fill.
+      const boundTo = await compat.releaseClaim(bucket.name, key, token)
+        .then(() => compat.findBinding(bucket.name, key))
+        .then((b) => b?.assetId, () => asset.id);
+      if (boundTo !== asset.id) await removeAsset(asset, scopes);
+      throw e;
+    }
     await removeAsset(asset, scopes);
     return fail({ code: "busy" });
   }

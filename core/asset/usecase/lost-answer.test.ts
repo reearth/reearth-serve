@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import { createSqliteClient } from "../../../adapters/memory/sqlite-node";
 import { MemoryFileStorage } from "../../../adapters/memory/storage";
 import { SqlBlobRefStore } from "../../../adapters/sql/blob-refs";
-import { SqlMetadataStore, SqlVersionStore } from "../../../adapters/sql/stores";
+import { SqlMetadataStore, SqlProjectStore, SqlVersionStore } from "../../../adapters/sql/stores";
 import { SqlAtomicWrites } from "../../../adapters/sql/writes";
 import { originalKey } from "../../blob/model";
 import type { AssetMetadata } from "../model";
@@ -29,6 +29,7 @@ let blind: boolean;
 beforeEach(async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   const sql = createSqliteClient();
+  await new SqlProjectStore(sql).save({ id: "p1", name: "P", ownerId: "u1", createdAt: 0, updatedAt: 0 });
   [storage, metadata, versions, refs] = [new MemoryFileStorage(), new SqlMetadataStore(sql), new SqlVersionStore(sql), new SqlBlobRefStore(sql)];
   const real = new SqlAtomicWrites(sql);
   [committed, blind] = [true, false];

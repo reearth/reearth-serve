@@ -5,7 +5,7 @@ import { describe, expect, test } from "vitest";
 import { createSqliteClient } from "../memory/sqlite-node";
 import { SqlBlobRefStore } from "./blob-refs";
 import { SqlAtomicWrites } from "./writes";
-import { SqlMetadataStore, SqlStorageUsageStore, SqlVersionStore } from "./stores";
+import { SqlMetadataStore, SqlProjectStore, SqlStorageUsageStore, SqlVersionStore } from "./stores";
 import type { BlobRefKey } from "../../core/blob/model";
 import type { OriginalSource } from "../../core/asset/repository";
 import { MAX_UPLOAD_EXPIRY_SECONDS } from "../../core/asset/usecase/create-upload-session";
@@ -18,8 +18,9 @@ function ref(copy: string, sha256 = SHA, scope = "w1"): BlobRefKey {
   return { key: `blobs/${scope}/${sha256}/${copy}`, scope, sha256 };
 }
 
-function fixture() {
+async function fixture() {
   const sql = createSqliteClient();
+  await new SqlProjectStore(sql).save({ id: "p1", name: "P", ownerId: "u1", createdAt: 0, updatedAt: 0 });
   return {
     sql,
     refs: new SqlBlobRefStore(sql),
@@ -44,7 +45,7 @@ function version(id: string, assetId: string, blobKey?: string): AssetVersion {
   };
 }
 
-type Fixture = ReturnType<typeof fixture>;
+type Fixture = Awaited<ReturnType<typeof fixture>>;
 
 /** An asset row whose upload wrote the blob `ref`. */
 async function store(f: Fixture, id: string, blob = REF, usageScopes?: string[]) {
@@ -64,7 +65,7 @@ const remove = (f: Fixture, id: string) => f.writes.deleteAsset({ asset: asset(i
 
 describe("blob_key on rows", () => {
   test("is read back on assets and versions, and absent for the classic layout", async () => {
-    const f = fixture();
+    const f = await fixture();
     await store(f, "a1");
     await f.writes.createAsset({ asset: asset("a2") });
     await f.writes.createVersion({ version: version("v1", "a1", REF.key), original: await shared(f) });
@@ -77,7 +78,7 @@ describe("blob_key on rows", () => {
   });
 
   test("never moves once written, whatever a later upsert carries", async () => {
-    const f = fixture();
+    const f = await fixture();
     await store(f, "a1");
     const { blobKey: _drop, ...copy } = (await f.assets.find("a1"))!;
     await f.writes.saveJob({
@@ -91,7 +92,7 @@ describe("blob_key on rows", () => {
 
 describe("reference counts in the row writes", () => {
   test("each row holding the key is one reference; usage stays per row", async () => {
-    const f = fixture();
+    const f = await fixture();
     const scopes = ["project:p1", "workspace:w1"];
     await store(f, "a1", REF, scopes);
     await f.writes.createVersion({ version: version("v1", "a1", REF.key), usageScopes: scopes, original: await shared(f) });
@@ -103,7 +104,7 @@ describe("reference counts in the row writes", () => {
   });
 
   test("deleting one of two versions sharing a blob keeps the blob referenced", async () => {
-    const f = fixture();
+    const f = await fixture();
     await store(f, "a0");
     await f.writes.createAsset({ asset: asset("a1") });
     for (const id of ["v1", "v2"]) {
@@ -129,7 +130,7 @@ describe("reference counts in the row writes", () => {
   });
 
   test("deleting an asset releases its own reference and every version's, counted from the rows", async () => {
-    const f = fixture();
+    const f = await fixture();
     const other = ref("two", "cd".repeat(32));
     await store(f, "a1");
     await f.writes.createVersion({ version: version("v1", "a1", REF.key), original: await shared(f) });
@@ -153,7 +154,7 @@ describe("reference counts in the row writes", () => {
 
 describe("where a new row may take its bytes from (ADR-017 §5)", () => {
   test("a ready blob takes one more reference, from an asset or a version", async () => {
-    const f = fixture();
+    const f = await fixture();
     await store(f, "a1", REF, ["project:p1"]);
     await f.writes.createAsset({ asset: asset("a2", REF.key), original: await shared(f), usageScopes: ["project:p1"] });
     await f.writes.createVersion({ version: version("v1", "a1", REF.key), original: await shared(f), usageScopes: ["project:p1"] });
@@ -164,7 +165,7 @@ describe("where a new row may take its bytes from (ADR-017 §5)", () => {
   });
 
   test("a ready blob whose last row went away is still ready, whenever that was", async () => {
-    const f = fixture();
+    const f = await fixture();
     await store(f, "a1");
     await remove(f, "a1");
     await f.sql.execute("UPDATE blob_refs SET zero_since = 1");
@@ -175,7 +176,7 @@ describe("where a new row may take its bytes from (ADR-017 §5)", () => {
   });
 
   test("a classic key's reservation is used up by its row, and never becomes content others can find", async () => {
-    const f = fixture();
+    const f = await fixture();
     const key = "assets/a1/data.bin";
     await f.refs.reserve({ key, rowId: "a1" }, 1);
     await f.writes.createAsset({ asset: asset("a1"), original: { kind: "classic", key } });
@@ -184,7 +185,7 @@ describe("where a new row may take its bytes from (ADR-017 §5)", () => {
   });
 
   test("sharing uses up the upload's own reservation, and is refused without one", async () => {
-    const f = fixture();
+    const f = await fixture();
     await store(f, "a1");
     const original = await shared(f);
     await f.writes.createAsset({ asset: asset("a2", REF.key), original });
@@ -216,7 +217,7 @@ describe("where a new row may take its bytes from (ADR-017 §5)", () => {
     const cases = [...refused, ...(kind === "shared" || kind === "adopted" ? wrongState : []), ...(kind === "written" ? used : [])];
     for (const [name, setup] of cases) {
       test(`${kind}: ${name} fails the whole batch`, async () => {
-        const f = fixture();
+        const f = await fixture();
         await f.writes.createAsset({ asset: asset("holder") });
         await f.refs.reserve(ref("mine"), 1);
         await setup(f, key);
@@ -235,7 +236,7 @@ describe("where a new row may take its bytes from (ADR-017 §5)", () => {
   }
 
   test("adopting: the classic object is retired in the same write, from when its last URL expires", async () => {
-    const f = fixture();
+    const f = await fixture();
     await store(f, "a1");
     await f.refs.reserve({ key: CLASSIC.key, rowId: "a2" }, 1);
     await f.writes.createAsset({ asset: asset("a2", REF.key), original: { kind: "adopted", reserved: true, ref: REF, retire: CLASSIC } });
@@ -244,7 +245,7 @@ describe("where a new row may take its bytes from (ADR-017 §5)", () => {
   });
 
   test("adopting: a session whose reservation is gone fails, and takes no reference", async () => {
-    const f = fixture();
+    const f = await fixture();
     await store(f, "a1");
     await expect(f.writes.createAsset({ asset: asset("a2", REF.key), original: { kind: "adopted", reserved: true, ref: REF, retire: CLASSIC } }))
       .rejects.toThrow();
@@ -255,7 +256,7 @@ describe("where a new row may take its bytes from (ADR-017 §5)", () => {
 
 describe("rows that are written once", () => {
   test("a create never replaces an asset, nor counts it again", async () => {
-    const f = fixture();
+    const f = await fixture();
     await f.writes.createAsset({ asset: asset("a1"), usageScopes: ["project:p1"] });
     await expect(f.writes.createAsset({ asset: { ...asset("a1"), filename: "other.bin" }, usageScopes: ["project:p1"] })).rejects.toThrow();
     expect((await f.assets.find("a1"))?.filename).toBe("data.bin");
@@ -263,7 +264,7 @@ describe("rows that are written once", () => {
   });
 
   test("a version is refused when its asset is gone", async () => {
-    const f = fixture();
+    const f = await fixture();
     await store(f, "a1");
     await expect(f.writes.createVersion({ version: version("v1", "gone", REF.key), original: await shared(f), usageScopes: ["project:p1"] })).rejects.toThrow();
     expect(await f.versions.find("v1")).toBeNull();
@@ -273,7 +274,7 @@ describe("rows that are written once", () => {
 
 describe("deleting rows with classic originals", () => {
   test("an asset's classic object is retired, no earlier than the last URL for it expires", async () => {
-    const f = fixture();
+    const f = await fixture();
     const createdAt = Date.now();
     await f.writes.createAsset({ asset: { ...asset("a1"), createdAt } });
     await f.writes.deleteAsset({ asset: { ...asset("a1"), createdAt }, cleanupPrefix: "assets/a1/" });
@@ -283,13 +284,13 @@ describe("deleting rows with classic originals", () => {
   });
 
   test("a delete that finds no asset retires nothing", async () => {
-    const f = fixture();
+    const f = await fixture();
     await remove(f, "a1");
     expect(await f.refs.find("assets/a1/data.bin")).toBeNull();
   });
 
   test("a version's prefix is queued for cleanup in the write that deletes it", async () => {
-    const f = fixture();
+    const f = await fixture();
     const prefix = "assets/a1/v/v1/";
     const queued = async () => (await f.sql.execute("SELECT prefix FROM cleanup_pending")).rows.map((r) => r.prefix);
     await f.writes.createAsset({ asset: asset("a1") });
@@ -299,7 +300,7 @@ describe("deleting rows with classic originals", () => {
   });
 
   test("a delete for expiry spares an asset that was extended", async () => {
-    const f = fixture();
+    const f = await fixture();
     await f.writes.createAsset({ asset: { ...asset("a1"), expiresAt: 5000 }, usageScopes: ["project:p1"] });
     const expire = () => f.writes.deleteAsset({ asset: asset("a1"), usageScopes: ["project:p1"], cleanupPrefix: "assets/a1/", ifExpiredAt: 1000 });
     await expect(expire()).rejects.toThrow();
@@ -318,7 +319,7 @@ describe("adopting a blob for an existing asset row (ADR-017 §4)", () => {
   const adopt = { ref: REF, retire };
 
   test("switches blob_key, takes the reference and retires the classic object in the job's write", async () => {
-    const f = fixture();
+    const f = await fixture();
     await store(f, "a1", REF, ["project:p1"]);
     await f.writes.createAsset({ asset: { ...asset("a2"), integrity: "pending" }, usageScopes: ["project:p1"] });
     const usage = await f.usage.get("project:p1");
@@ -338,7 +339,7 @@ describe("adopting a blob for an existing asset row (ADR-017 §4)", () => {
   });
 
   test("a blob that is not ready fails the whole write: no job, no switch, nothing retired", async () => {
-    const f = fixture();
+    const f = await fixture();
     await f.writes.createAsset({ asset: { ...asset("a2"), integrity: "pending" } });
     await expect(f.writes.saveVerified({ job: job("j1"), assetId: "a2", sha256: SHA, adopt })).rejects.toThrow();
     expect(await f.assets.find("a2")).toMatchObject({ integrity: "pending" });
@@ -348,7 +349,7 @@ describe("adopting a blob for an existing asset row (ADR-017 §4)", () => {
   });
 
   test("a row whose hash is not the blob's is left alone", async () => {
-    const f = fixture();
+    const f = await fixture();
     await store(f, "a1");
     await f.writes.createAsset({ asset: { ...asset("a2"), sha256: "cd".repeat(32) } });
     await f.writes.saveVerified({ job: job("j1"), assetId: "a2", sha256: "cd".repeat(32), adopt });
@@ -360,7 +361,7 @@ describe("adopting a blob for an existing asset row (ADR-017 §4)", () => {
 
 describe("SqlBlobRefStore", () => {
   test("a key is reserved once", async () => {
-    const { refs } = fixture();
+    const { refs } = await fixture();
     await refs.reserve(REF, 1000);
     expect(await refs.find(REF.key)).toMatchObject({ ...REF, refCount: 0, state: "uploading", zeroSince: 1000 });
     await expect(refs.reserve(REF, 2000)).rejects.toThrow();
@@ -368,7 +369,7 @@ describe("SqlBlobRefStore", () => {
   });
 
   test("a classic key is not reserved again once its row exists", async () => {
-    const f = fixture();
+    const f = await fixture();
     const asAsset = { key: "assets/a1/data.bin", rowId: "a1" };
     const asVersion = { key: "assets/a1/v/v1/data.bin", rowId: "v1" };
     await f.writes.createAsset({ asset: asset("a1") });
@@ -380,7 +381,7 @@ describe("SqlBlobRefStore", () => {
   });
 
   test("findReusable finds a referenced blob by scope and hash, and nothing else", async () => {
-    const f = fixture();
+    const f = await fixture();
     await f.refs.reserve(ref("reserved"), 1);
     expect(await f.refs.findReusable("w1", SHA)).toBeNull();
     await store(f, "a1");
@@ -392,7 +393,7 @@ describe("SqlBlobRefStore", () => {
   });
 
   test("stopReuse: the content is not found any more, and the rows keep their reference", async () => {
-    const f = fixture();
+    const f = await fixture();
     await store(f, "a1");
     await f.refs.stopReuse(REF.key, 5);
     expect(await f.refs.findReusable(REF.scope, REF.sha256)).toBeNull();
@@ -400,7 +401,7 @@ describe("SqlBlobRefStore", () => {
   });
 
   test("giveUp ends a reservation, and does nothing once the row exists", async () => {
-    const f = fixture();
+    const f = await fixture();
     await f.refs.reserve(REF, 1);
     await f.refs.giveUp([REF.key, "assets/a1/index"], "a1", 50);
     expect(await f.refs.find(REF.key)).toMatchObject({ state: "retired" });
@@ -414,14 +415,14 @@ describe("SqlBlobRefStore", () => {
   });
 
   test("giveUp does not shorten the wait for a URL that is still valid", async () => {
-    const { refs } = fixture();
+    const { refs } = await fixture();
     await refs.reserve({ key: "assets/a1/f", rowId: "a1" }, 9000);
     await refs.giveUp(["assets/a1/f"], "a1", 50);
     expect(await refs.find("assets/a1/f")).toMatchObject({ state: "retired", zeroSince: 9000 });
   });
 
   test("markDeleting takes only what nothing references, once it is old enough, and only once", async () => {
-    const f = fixture();
+    const f = await fixture();
     await f.refs.reserve(REF, 1000);
     expect(await f.refs.markDeleting([REF.key], 999, 3000)).toEqual([]);
     expect(await f.refs.markDeleting([REF.key], 1000, 3000)).toEqual([REF.key]);
@@ -434,7 +435,7 @@ describe("SqlBlobRefStore", () => {
   });
 
   test("a count that is wrong costs storage, not bytes: a key a row names is never taken", async () => {
-    const f = fixture();
+    const f = await fixture();
     const other = ref("two");
     await store(f, "a1");
     await f.refs.reserve(other, 1);
@@ -452,14 +453,14 @@ describe("SqlBlobRefStore", () => {
   });
 
   test("finishDeleting drops only a row that is being deleted", async () => {
-    const f = fixture();
+    const f = await fixture();
     await store(f, "a1");
     await f.refs.finishDeleting([REF.key], [], 1);
     expect(await f.refs.find(REF.key)).not.toBeNull();
   });
 
   test("a classic key that an asset or a version uses is never taken, and its record is dropped", async () => {
-    const f = fixture();
+    const f = await fixture();
     await f.assets.save(asset("a1"), 0);
     await f.versions.save(version("v1", "a1"));
     for (const [key, rowId] of [["assets/a1/data.bin", "x"], ["assets/a1/v/v1/data.bin", "y"]]) {
@@ -477,7 +478,7 @@ describe("SqlBlobRefStore", () => {
   });
 
   test("a classic key that no row resolves to is taken: other names, other ids, and rows that use a blob", async () => {
-    const f = fixture();
+    const f = await fixture();
     await store(f, "a1");
     await f.assets.save(asset("a2"), 0);
     await f.versions.save(version("v2", "a2"));
@@ -492,7 +493,7 @@ describe("SqlBlobRefStore", () => {
   });
 
   test("a key given up while a sweep deletes its object is swept once more: a late write may have landed", async () => {
-    const f = fixture();
+    const f = await fixture();
     await f.refs.reserve({ key: "assets/a1/data.bin", rowId: "a1" }, 1);
     expect(await f.refs.markDeleting(["assets/a1/data.bin"], 1, 1)).toEqual(["assets/a1/data.bin"]);
     await f.refs.giveUp(["assets/a1/data.bin"], "a1", 5);
@@ -501,7 +502,7 @@ describe("SqlBlobRefStore", () => {
   });
 
   test("listSweepable: what markDeleting would accept, plus what a sweep left unfinished", async () => {
-    const f = fixture();
+    const f = await fixture();
     await f.refs.reserve(ref("old"), 1000);
     await f.refs.reserve(ref("young"), 9000);
     await f.refs.reserve(ref("locked"), 9000);
@@ -514,7 +515,7 @@ describe("SqlBlobRefStore", () => {
   });
 
   test("known: recorded in the ledger, or named by a row the ledger does not know of", async () => {
-    const f = fixture();
+    const f = await fixture();
     await f.refs.reserve(REF, 1000);
     await f.writes.createAsset({ asset: asset("a1", "blobs/w1/x/asset") });
     await f.writes.createVersion({ version: version("v1", "a1", "blobs/w1/x/version") });
