@@ -84,9 +84,9 @@ export function siteRedirectResponse(
  * ended up being read: a rule written for `/about` must apply when `/about` is
  * answered by the SPA shell or by `404.html`.
  *
- * The name is checked here as well as in the parser: rules are stored at
- * extraction time, before it is known which host will serve them, and a stored
- * rule may name a header that was refused only later.
+ * The name is checked here as well as in the parser: rules are stored before
+ * it is known which host will serve them, and a stored rule may name a header
+ * that was refused only later.
  */
 export function applySiteHeaders(
   res: Response,

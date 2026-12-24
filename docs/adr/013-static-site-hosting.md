@@ -1245,9 +1245,9 @@ the handler; bounded in size and rule count. Rules cannot set
   value, 500 redirect rules, 2,048 characters per redirect target, 256 KB of
   stored JSON. An over-long target only costs its line. A target that passes
   16,384 characters once the matched text is in it does not match. Exceeding
-  a *size or count* cap ignores the whole file with one warning: a half-applied rule
-  set is worse than none, because the author cannot tell which half
-  survived. A single bad or denied line only costs that line. Every warning
+  a *size or count* cap ignores the whole file with one warning, and exceeding
+  the stored total drops the rules of both files: a half-applied rule set is
+  worse than none, because the author cannot tell which half survived. A single bad or denied line only costs that line. Every warning
   is stored alongside the rules and is visible in
   `GET /api/v1/assets/:id/versions/:vid` and in `asset version show`
   (`Hosting: n header rule(s), m redirect rule(s)` plus one line per
