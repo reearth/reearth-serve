@@ -12,7 +12,7 @@ import { createApp } from "../../core/app";
 import type { Deps } from "../../core/types";
 import type { AssetMetadata, AssetVersion } from "../../core/asset/model";
 import type { SiteHosting } from "../../shared/api";
-import { HoldLost, type AccessChange, type AssetProtection, type ListResult, type MetadataStore, type OpenAccess, type VersionStore } from "../../core/asset/repository";
+import { HoldLost, ProjectGone, type AccessChange, type AssetProtection, type ListResult, type MetadataStore, type OpenAccess, type VersionStore } from "../../core/asset/repository";
 import { hashPassword } from "../../core/access/password";
 import type { Session, SessionStore } from "../../core/session/repository";
 import { CERTIFICATE_RELEASED, type SiteHost, type SiteHostPatch, type SiteHostStore } from "../../core/site/repository";
@@ -466,6 +466,7 @@ export async function fixture(overrides?: Partial<Deps>) {
     storage,
     writes: {
       async createAsset({ asset, publish }) {
+        if (asset.projectId && !(await deps.projects.find(asset.projectId))) throw new ProjectGone();
         const done = publish ? published(publish) : null;
         metadata.create(asset);
         await done?.reclaim();

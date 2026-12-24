@@ -1,8 +1,9 @@
 import { describe, expect, test } from "vitest";
 import { fixture } from "./memory/fixture";
+import { MemoryProjectStore } from "./memory/site-fixture";
 import { createSqliteClient } from "./memory/sqlite-node";
 import { SqlAtomicWrites } from "./sql/writes";
-import { SqlMetadataStore, SqlVersionStore } from "./sql/stores";
+import { SqlMetadataStore, SqlProjectStore, SqlVersionStore } from "./sql/stores";
 import { SqlCompatStore } from "./sql/compat";
 import type { AssetMetadata, AssetVersion } from "../core/asset/model";
 import type { AtomicWrites, MetadataStore, VersionStore } from "../core/asset/repository";
@@ -11,13 +12,18 @@ import type { BucketName, CredentialId, ObjectKey, UploadId } from "../core/comp
 
 type Stores = { writes: AtomicWrites; metadata: MetadataStore; versions: VersionStore; compat: CompatStore };
 
+const project = { id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1" };
+
 const stores: [string, () => Promise<Stores>][] = [
   ["memory", async () => {
-    const f = await fixture();
+    const projects = new MemoryProjectStore();
+    await projects.save(project);
+    const f = await fixture({ projects });
     return { writes: f.deps.writes, metadata: f.deps.metadata, versions: f.deps.versions, compat: f.deps.compat };
   }],
   ["sql", async () => {
     const sql = createSqliteClient();
+    await new SqlProjectStore(sql).save(project);
     return { writes: new SqlAtomicWrites(sql), metadata: new SqlMetadataStore(sql), versions: new SqlVersionStore(sql), compat: new SqlCompatStore(sql) };
   }],
 ];

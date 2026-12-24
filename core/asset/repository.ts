@@ -116,6 +116,13 @@ export class HoldLost extends Error {
   }
 }
 
+/** The project of the asset being created was deleted: nothing was written. */
+export class ProjectGone extends Error {
+  constructor() {
+    super("the asset's project no longer exists");
+  }
+}
+
 /**
  * The `CompatPublish` a create write applies for `row`, and a re-read that
  * tells whether a write that failed some other way than `HoldLost` (a lost
@@ -139,6 +146,7 @@ export interface AtomicWrites {
   /**
    * A new asset, its optional extraction job, and storage-usage increments.
    * With `publish`, also that publish; returns the generation it issued.
+   * Throws `ProjectGone` when the asset names a project that does not exist.
    */
   createAsset(input: { asset: AssetMetadata; job?: Job; usageScopes?: string[]; publish?: CompatPublish }): Promise<Published>;
   /**

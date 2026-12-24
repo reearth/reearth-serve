@@ -76,11 +76,6 @@ export interface CompatStore {
    */
   deleteBucket(projectId: string, name: BucketName, revokedAt: number): Promise<DeleteBucketResult>;
   updateBucket(projectId: string, name: BucketName, patch: { defaultObjectAccess: ObjectAccess }): Promise<BucketUpdate | null>;
-  /**
-   * Remove every bucket of `projectId` with its bindings and upload sessions,
-   * and delete the project's credentials, all or nothing. The assets stay.
-   */
-  deleteProject(projectId: string): Promise<void>;
 
   /** Bound rows only; a claim with no asset yet reads as absent. */
   findBinding(bucket: BucketName, key: BindingKey): Promise<Binding | null>;

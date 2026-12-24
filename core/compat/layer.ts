@@ -1,6 +1,6 @@
 import type { Deps } from "../types";
 import type { AssetMetadata, AssetVersion } from "../asset/model";
-import { HoldLost, type Publishing } from "../asset/repository";
+import { HoldLost, ProjectGone, type Publishing } from "../asset/repository";
 import type { Project } from "../project/model";
 import { authorizeService } from "../auth/access";
 import type { ProjectAction } from "../auth/permissions";
@@ -231,6 +231,7 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
       return await bindAsset(bucket, key, scopes, token, asset, hashes);
     } catch (e) {
       await compat.releaseClaim(bucket.name, key, token);
+      if (e instanceof ProjectGone) return fail({ code: "no_such_bucket" });
       if (e instanceof HoldLost || beat?.lost()) return fail({ code: "busy" });
       if (checked.lengthMismatched()) return fail(LENGTH_MISMATCH);
       throw e;

@@ -55,7 +55,7 @@ export class MemoryCompatStore implements CompatStore {
     this.generations.delete(name);
     return "deleted";
   }
-  async deleteProject(projectId: string): Promise<void> {
+  dropProject(projectId: string): void {
     const names = new Set([...this.buckets.values()].filter((b) => b.projectId === projectId).map((b) => b.name));
     for (const [id, row] of this.bindings) if (names.has(row.bucket)) this.bindings.delete(id);
     for (const [id, u] of this.uploads) if (names.has(u.bucket)) this.uploads.delete(id);

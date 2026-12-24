@@ -77,16 +77,6 @@ export class SqlCompatStore implements CompatStore {
     return bucket?.projectId === projectId ? "not_empty" : "absent";
   }
 
-  async deleteProject(projectId: string): Promise<void> {
-    const ofProject = "bucket IN (SELECT name FROM compat_buckets WHERE project_id = ?1)";
-    await this.db.batch([
-      { sql: `DELETE FROM compat_bindings WHERE ${ofProject}`, args: [projectId] },
-      { sql: `DELETE FROM compat_uploads WHERE ${ofProject}`, args: [projectId] },
-      { sql: "DELETE FROM compat_credentials WHERE project_id = ?1", args: [projectId] },
-      { sql: "DELETE FROM compat_buckets WHERE project_id = ?1", args: [projectId] },
-    ]);
-  }
-
   async findBinding(bucket: BucketName, key: BindingKey): Promise<Binding | null> {
     const row = await queryFirst(
       this.db,
@@ -397,6 +387,17 @@ export function compatDeleteByAsset(assetId: string): SqlStatement[] {
     { sql: "DELETE FROM compat_bindings WHERE asset_id = ?1", args: [assetId] },
     { sql: "DELETE FROM compat_hashes WHERE asset_id = ?1", args: [assetId] },
   ];
+}
+
+/** Runs inside `SqlProjectStore.delete`'s batch. `guard` is the condition on the project, bound as ?1, that lets the rows go. */
+export function compatDeleteByProject(projectId: string, guard: string): SqlStatement[] {
+  const ofProject = "bucket IN (SELECT name FROM compat_buckets WHERE project_id = ?1)";
+  return [
+    `DELETE FROM compat_bindings WHERE ${ofProject} AND ${guard}`,
+    `DELETE FROM compat_uploads WHERE ${ofProject} AND ${guard}`,
+    `DELETE FROM compat_credentials WHERE project_id = ?1 AND ${guard}`,
+    `DELETE FROM compat_buckets WHERE project_id = ?1 AND ${guard}`,
+  ].map((sql) => ({ sql, args: [projectId] }));
 }
 
 function hashesOf(row: Row): VersionRecord["hashes"] {

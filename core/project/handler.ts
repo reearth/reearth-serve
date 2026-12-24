@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../types";
-import { createProject, listProjects, deleteProject } from "./usecase";
+import { createProject, listProjects } from "./usecase";
 import { accessCtx, authorizeProject, authorizeWorkspace, deniedResponse } from "../auth/access";
 import {
   projectResponseSchema, projectListResponseSchema, idParamSchema, projectListQuerySchema, createProjectBodySchema,
@@ -114,6 +114,7 @@ projectRoutes.delete("/:id",
       204: { description: "Project deleted" },
       401: jsonError("Authentication required"),
       404: jsonError("Project not found"),
+      409: jsonError("Project still has assets"),
     },
   }),
   zValidator("param", idParamSchema),
@@ -125,7 +126,9 @@ projectRoutes.delete("/:id",
 
     const access = await authorizeProject(accessCtx(c), c.req.valid("param").id, "delete");
     if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found or not authorized" });
-    await deleteProject(c.get("projects"), c.get("compat"), access.value.id);
+    if ((await c.get("projects").delete(access.value.id)) === "has_assets") {
+      return c.json({ error: "Project still has assets" }, 409);
+    }
     return c.body(null, 204);
   },
 );

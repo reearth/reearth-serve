@@ -3,14 +3,14 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { createSqliteClient } from "../memory/sqlite-node";
 import { SqlAtomicWrites } from "./writes";
-import { SqlCleanupPendingStore, SqlJobStore, SqlMetadataStore, SqlStorageUsageStore, SqlVersionStore } from "./stores";
+import { SqlCleanupPendingStore, SqlJobStore, SqlMetadataStore, SqlProjectStore, SqlStorageUsageStore, SqlVersionStore } from "./stores";
 import { SqlSiteHostStore } from "./site-hosts";
 import type { SiteHost } from "../../core/site/repository";
 import type { AssetMetadata } from "../../core/asset/model";
 import type { AssetVersion } from "../../core/asset/model";
 import type { Job } from "../../core/job/model";
 import { SqlCompatStore } from "./compat";
-import { HoldLost } from "../../core/asset/repository";
+import { HoldLost, ProjectGone } from "../../core/asset/repository";
 import type { CompatPublish, LeaseToken } from "../../core/compat/repository";
 import type { BucketName, CredentialId, ObjectKey, UploadId } from "../../core/compat/model";
 import type { SqlClient } from "../../core/sql/port";
@@ -24,6 +24,7 @@ async function recordOf(sql: SqlClient, objectRef: string) {
 
 function fixture() {
   const sql = createSqliteClient();
+  void new SqlProjectStore(sql).save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
   return {
     sql,
     hosts: new SqlSiteHostStore(sql),
@@ -86,6 +87,16 @@ describe("SqlAtomicWrites.createAsset", () => {
     await f.writes.createAsset({ asset: { ...asset, jobId: undefined, projectId: undefined } });
     expect(await f.assets.find("a1")).not.toBeNull();
     expect(await f.jobs.find("a1")).toBeNull();
+  });
+
+  test("writes nothing when the asset's project is gone", async () => {
+    const f = fixture();
+    const inGoneProject = { asset: { ...asset, projectId: "gone" }, job, usageScopes: ["project:gone", "workspace:ws1"] };
+    await expect(f.writes.createAsset(inGoneProject)).rejects.toBeInstanceOf(ProjectGone);
+    expect(await f.assets.find("a1")).toBeNull();
+    expect(await f.jobs.find("a1")).toBeNull();
+    expect(await f.usage.get("project:gone")).toBeNull();
+    expect(await f.usage.get("workspace:ws1")).toBeNull();
   });
 
   test("matches what MetadataStore.save writes for the same asset", async () => {

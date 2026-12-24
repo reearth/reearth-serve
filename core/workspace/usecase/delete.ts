@@ -46,7 +46,7 @@ if (import.meta.vitest) {
       save: vi.fn(async () => {}),
       find: vi.fn(async () => null),
       list: vi.fn(async () => projectList),
-      delete: vi.fn(async () => {}),
+      delete: vi.fn(async () => "deleted" as const),
     };
     return { ws, ms, ps };
   }

@@ -1,9 +1,10 @@
 import { describe, expect, test } from "vitest";
 import { createSqliteClient } from "../memory/sqlite-node";
 import { MemoryCompatStore } from "../memory/compat";
+import { MemoryProjectStore } from "../memory/site-fixture";
 import { SqlCompatStore } from "./compat";
 import { SqlAtomicWrites } from "./writes";
-import { SqlMetadataStore } from "./stores";
+import { SqlMetadataStore, SqlProjectStore } from "./stores";
 import type { BindingKey, ClaimToken, CompatStore, LeaseToken } from "../../core/compat/repository";
 import type {
   BucketName, CompatBucket, CompatCredential, CredentialId, FolderKey, ObjectKey, UploadId, UploadPhase, UploadSession,
@@ -55,6 +56,41 @@ function upload(over: Partial<UploadSession> = {}): UploadSession {
   };
 }
 
+test.each([
+  ["SqlProjectStore", () => {
+    const sql = createSqliteClient();
+    return { s: new SqlCompatStore(sql), projects: new SqlProjectStore(sql) };
+  }],
+  ["MemoryProjectStore", () => {
+    const s = new MemoryCompatStore();
+    return { s, projects: new MemoryProjectStore(() => false, (id) => s.dropProject(id)) };
+  }],
+])("(%s) deleting a project removes its buckets, bindings, uploads and credentials, and frees the names", async (_, make) => {
+  const { s, projects } = make();
+  const other = "other" as BucketName;
+  await s.insertBucket(bucket());
+  await s.insertBucket(bucket({ name: other, projectId: "p2" }));
+  await s.insertCredential(credential());
+  await s.insertCredential(credential({ id: "c2" as CredentialId, clientEmail: "c2@x", projectId: "p2", bucket: other }));
+  await s.bind(media, key, await claimed(s, key, 1000), "a1");
+  await s.claim(other, key, "object", 1000, 0);
+  await s.createUpload(upload());
+  await s.createUpload(upload({ id: "up2" as UploadId, bucket: other }));
+
+  expect(await projects.delete("p1")).toBe("deleted");
+
+  expect(await s.listBuckets("p1")).toEqual([]);
+  expect(await s.listCredentials("p1")).toEqual([]);
+  expect(await s.findBinding(media, key)).toBeNull();
+  expect(await s.findUpload("up1" as UploadId)).toBeNull();
+  expect(await s.insertBucket(bucket())).toBe(true);
+  expect(await s.findBinding(media, key)).toBeNull();
+  expect(await s.listBuckets("p2")).toHaveLength(1);
+  expect(await s.listCredentials("p2")).toHaveLength(1);
+  expect(await s.claim(other, key, "object", 1000, 0)).toEqual({ kind: "busy" });
+  expect(await s.findUpload("up2" as UploadId)).not.toBeNull();
+});
+
 describe.each([
   ["SqlCompatStore", (): CompatStore => new SqlCompatStore(createSqliteClient())],
   ["MemoryCompatStore", (): CompatStore => new MemoryCompatStore()],
@@ -101,32 +137,6 @@ describe.each([
       expect(await s.deleteBucket("p1", media, 2000)).toBe("not_empty");
       expect(await s.findBucket(media)).not.toBeNull();
       expect((await s.findCredential("c1" as CredentialId))?.revokedAt).toBeNull();
-    });
-
-    test("deleting a project removes its buckets, bindings, uploads and credentials, and frees the names", async () => {
-      const s = make();
-      const other = "other" as BucketName;
-      await s.insertBucket(bucket());
-      await s.insertBucket(bucket({ name: other, projectId: "p2" }));
-      await s.insertCredential(credential());
-      await s.insertCredential(credential({ id: "c2" as CredentialId, clientEmail: "c2@x", projectId: "p2", bucket: other }));
-      await s.bind(media, key, await claimed(s, key, 1000), "a1");
-      await s.claim(other, key, "object", 1000, 0);
-      await s.createUpload(upload());
-      await s.createUpload(upload({ id: "up2" as UploadId, bucket: other }));
-
-      await s.deleteProject("p1");
-
-      expect(await s.listBuckets("p1")).toEqual([]);
-      expect(await s.listCredentials("p1")).toEqual([]);
-      expect(await s.findBinding(media, key)).toBeNull();
-      expect(await s.findUpload("up1" as UploadId)).toBeNull();
-      expect(await s.insertBucket(bucket())).toBe(true);
-      expect(await s.findBinding(media, key)).toBeNull();
-      expect(await s.listBuckets("p2")).toHaveLength(1);
-      expect(await s.listCredentials("p2")).toHaveLength(1);
-      expect(await s.claim(other, key, "object", 1000, 0)).toEqual({ kind: "busy" });
-      expect(await s.findUpload("up2" as UploadId)).not.toBeNull();
     });
 
     test("another project's bucket, or a missing one, is absent", async () => {
