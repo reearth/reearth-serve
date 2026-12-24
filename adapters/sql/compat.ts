@@ -8,6 +8,7 @@ import {
   generationSeed, newClaimToken, type BindingKey, type ClaimResult, type ClaimToken, type CompatPublish, type CompatStore,
   type BucketUpdate, type DeleteBucketResult, type LeaseToken, type RecordRef, type VersionRecord,
 } from "../../core/compat/repository";
+import { ProjectGone } from "../../core/asset/repository";
 import type { Row, SqlClient, SqlStatement, SqlValue } from "../../core/sql/port";
 import { queryAll, queryFirst } from "./helpers";
 import { isServiceRole } from "../../core/auth/types";
@@ -39,11 +40,16 @@ export class SqlCompatStore implements CompatStore {
   }
 
   async insertBucket(bucket: CompatBucket): Promise<boolean> {
-    const result = await this.db.execute(
-      `INSERT OR IGNORE INTO compat_buckets (${BUCKET_COLUMNS}, last_generation) VALUES (?1, ?2, ?3, ?4, ?5, ?6)`,
-      [bucket.name, bucket.projectId, bucket.mount ? JSON.stringify(bucket.mount) : null, bucket.createdAt, bucket.defaultObjectAccess, generationSeed()],
-    );
-    return result.rowsAffected > 0;
+    const [inserted, project] = await this.db.batch([
+      {
+        sql: `INSERT OR IGNORE INTO compat_buckets (${BUCKET_COLUMNS}, last_generation)
+              SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE EXISTS (SELECT 1 FROM projects WHERE id = ?2)`,
+        args: [bucket.name, bucket.projectId, bucket.mount ? JSON.stringify(bucket.mount) : null, bucket.createdAt, bucket.defaultObjectAccess, generationSeed()],
+      },
+      { sql: "SELECT 1 FROM projects WHERE id = ?1", args: [bucket.projectId] },
+    ]);
+    if (project.rows.length === 0) throw new ProjectGone();
+    return inserted.rowsAffected > 0;
   }
 
   async updateBucket(projectId: string, name: BucketName, patch: { defaultObjectAccess: ObjectAccess }): Promise<BucketUpdate | null> {
@@ -75,16 +81,6 @@ export class SqlCompatStore implements CompatStore {
     if (results[2].rows.length > 0) return "deleted";
     const bucket = await this.findBucket(name);
     return bucket?.projectId === projectId ? "not_empty" : "absent";
-  }
-
-  async deleteProject(projectId: string): Promise<void> {
-    const ofProject = "bucket IN (SELECT name FROM compat_buckets WHERE project_id = ?1)";
-    await this.db.batch([
-      { sql: `DELETE FROM compat_bindings WHERE ${ofProject}`, args: [projectId] },
-      { sql: `DELETE FROM compat_uploads WHERE ${ofProject}`, args: [projectId] },
-      { sql: "DELETE FROM compat_credentials WHERE project_id = ?1", args: [projectId] },
-      { sql: "DELETE FROM compat_buckets WHERE project_id = ?1", args: [projectId] },
-    ]);
   }
 
   async findBinding(bucket: BucketName, key: BindingKey): Promise<Binding | null> {
@@ -397,6 +393,17 @@ export function compatDeleteByAsset(assetId: string): SqlStatement[] {
     { sql: "DELETE FROM compat_bindings WHERE asset_id = ?1", args: [assetId] },
     { sql: "DELETE FROM compat_hashes WHERE asset_id = ?1", args: [assetId] },
   ];
+}
+
+/** Runs inside `SqlProjectStore.delete`'s batch. `guard` is the condition on the project, bound as ?1, that lets the rows go. */
+export function compatDeleteByProject(projectId: string, guard: string): SqlStatement[] {
+  const ofProject = "bucket IN (SELECT name FROM compat_buckets WHERE project_id = ?1)";
+  return [
+    `DELETE FROM compat_bindings WHERE ${ofProject} AND ${guard}`,
+    `DELETE FROM compat_uploads WHERE ${ofProject} AND ${guard}`,
+    `DELETE FROM compat_credentials WHERE project_id = ?1 AND ${guard}`,
+    `DELETE FROM compat_buckets WHERE project_id = ?1 AND ${guard}`,
+  ].map((sql) => ({ sql, args: [projectId] }));
 }
 
 function hashesOf(row: Row): VersionRecord["hashes"] {

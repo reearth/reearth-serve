@@ -67,7 +67,10 @@ export type CompatPublish = {
 export interface CompatStore {
   findBucket(name: BucketName): Promise<CompatBucket | null>;
   listBuckets(projectId: string): Promise<CompatBucket[]>;
-  /** False when the name is taken, in any project. A new bucket's high mark starts at `generationSeed()`. */
+  /**
+   * False when the name is taken, in any project. Throws `ProjectGone` when the
+   * bucket's project does not exist. A new bucket's high mark starts at `generationSeed()`.
+   */
   insertBucket(bucket: CompatBucket): Promise<boolean>;
   /**
    * Remove an empty bucket of `projectId`, revoke its credentials at
@@ -76,11 +79,6 @@ export interface CompatStore {
    */
   deleteBucket(projectId: string, name: BucketName, revokedAt: number): Promise<DeleteBucketResult>;
   updateBucket(projectId: string, name: BucketName, patch: { defaultObjectAccess: ObjectAccess }): Promise<BucketUpdate | null>;
-  /**
-   * Remove every bucket of `projectId` with its bindings and upload sessions,
-   * and delete the project's credentials, all or nothing. The assets stay.
-   */
-  deleteProject(projectId: string): Promise<void>;
 
   /** Bound rows only; a claim with no asset yet reads as absent. */
   findBinding(bucket: BucketName, key: BindingKey): Promise<Binding | null>;
