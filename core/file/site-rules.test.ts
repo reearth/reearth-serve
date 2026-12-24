@@ -431,6 +431,18 @@ describe("which rule headers reach a response (ADR-013 C3)", () => {
     for (const [name, value] of Object.entries(allowed)) expect(apex.headers.get(name)).toBe(value);
   });
 
+  test("the apex applies the same allowlist to the archive's 404.html", async () => {
+    const f = await siteFixture();
+    await seedNotFoundPage(f.storage);
+    const headers = { "x-frame-options": "DENY", link: "</app.css>; rel=preload", "referrer-policy": "unsafe-url", "x-anything-else": "1" };
+    seedHosting(f.versions, { headers: [{ pattern: "/*", headers }], redirects: [], warnings: [] });
+    const apex = await f.app.request(`/files/${ASSET_ID}/missing`);
+    const site = await f.app.request(`http://${SITE}/missing`, { headers: { Host: SITE } });
+    expect([apex.status, site.status]).toEqual([404, 404]);
+    expect(Object.keys(headers).map((name) => apex.headers.has(name))).toEqual([true, false, false, false]);
+    expect(Object.keys(headers).map((name) => site.headers.has(name))).toEqual([true, true, true, true]);
+  });
+
   test("a site host drops the denied names of a stored rule and keeps the rest", async () => {
     const kept = {
       link: "</app.css>; rel=preload; as=style",
