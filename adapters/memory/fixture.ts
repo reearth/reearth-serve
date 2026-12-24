@@ -67,6 +67,14 @@ export class MemoryMetadataStore implements MetadataStore {
     const access = this.assets.get(asset.id)?.access ?? initial;
     this.assets.set(asset.id, access === undefined ? row : { ...row, access });
   }
+  async updateExtraction(asset: AssetMetadata): Promise<void> {
+    const current = this.assets.get(asset.id);
+    if (!current) return;
+    const { status, expiresAt, contentEncoding, originalSize, archiveFormat, fileCount, extractedSize, jobId, hosting } = asset;
+    this.assets.set(asset.id, {
+      ...current, status, expiresAt, contentEncoding, originalSize, archiveFormat, fileCount, extractedSize, jobId, hosting,
+    });
+  }
   async find(id: string): Promise<AssetMetadata | null> {
     this.findCalls++;
     return this.assets.get(id) ?? null;

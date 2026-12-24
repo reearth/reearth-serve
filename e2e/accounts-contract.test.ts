@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { toAccountsRole } from "../adapters/accounts";
+import { toDirectoryRole } from "../adapters/external-directory";
 import { allows, policyEntries, type PolicyEntry } from "../core/auth/permissions";
 import { roleSchema, type Role } from "../shared/api";
 import { PHASE, accountsCheck, accountsReachable, seedWorkspace, signupUser, subOf } from "./accounts-helpers";
@@ -17,7 +17,7 @@ function checkOf(entry: PolicyEntry) {
 
 const cells = roleSchema.options.flatMap((serveRole) =>
   policyEntries().map((entry) => ({
-    role: toAccountsRole(serveRole),
+    role: toDirectoryRole(serveRole),
     serveRole,
     rule: `${entry.kind}.${entry.action}`,
     entry,
@@ -70,7 +70,7 @@ describe.runIf(reachable && PHASE === "migrated")("after the role migration", ()
     console.log(`create_project after migration: ${MEMBER.reader}=${rita} ${NON_MEMBER}=${dave}`);
     expect(
       rita,
-      "accounts no longer merges global roles into workspace roles (#266): the role floor of ADR-016 decision 3 can move to the effective role",
+      "accounts no longer merges global roles into workspace roles (#266): remove this tripwire. The role floor of ADR-016 decision 3 is permanent and stays",
     ).toBe(true);
   });
 });

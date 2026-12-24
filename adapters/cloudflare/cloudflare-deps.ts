@@ -23,6 +23,7 @@ import { parseCredentialedOrigins } from "../../core/file/cors";
 import { parseCompatHosts } from "../../core/compat/hosts";
 import { parseSignedPathPrefix } from "../../core/compat/gcs/signed-url";
 import { checkSiteIsolation, PUBLIC_SUFFIX_OVERRIDE_NOTICE } from "../../core/site/isolation";
+import { anonymousUploadEnabled } from "../../core/auth/anonymous-upload";
 import { WebCryptoDeliveryTokenCodec } from "../webcrypto/delivery-token";
 import { parseDeliveryTokenKeys, type DeliveryTokenCodec } from "../../core/access/token";
 
@@ -76,13 +77,9 @@ export function buildDeps(env: Env): Deps {
     thumbnailQueue: env.THUMBNAIL_QUEUE ? new CloudflareJobQueue(env.THUMBNAIL_QUEUE) : null,
     storageUsage: new SqlStorageUsageStore(sql),
     pendingCleanup: new SqlCleanupPendingStore(sql),
-    // Fail closed: anonymous uploads stay off unless explicitly enabled. The
-    // flag lives as a wrangler secret (not in [vars]) so test campaigns can
-    // flip it without touching wrangler.toml: `wrangler secret put
-    // ANONYMOUS_UPLOAD_ENABLED` with "true" to open, `wrangler secret delete`
-    // to close. Secrets survive deploys, and a forgotten flag shows up in
-    // `wrangler secret list` instead of being silently re-enabled.
-    anonymousUploadEnabled: env.ANONYMOUS_UPLOAD_ENABLED === "true",
+    // Both flags are wrangler secrets, not [vars], so a deploy never resets
+    // them and `wrangler secret list` shows what is on (see wrangler.toml).
+    anonymousUploadEnabled: anonymousUploadEnabled(env),
     // Site hosts (ADR-013 B1). Off until the zone carries the wildcard DNS
     // record and a certificate for the suffix; see wrangler.toml.
     siteHostSuffix: env.SITE_HOST_SUFFIX || undefined,

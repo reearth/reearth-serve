@@ -17,6 +17,7 @@ const PORT = parseInt(process.env.MOCK_OIDC_PORT ?? "18999", 10);
 
 async function main() {
   const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const unpublished = await generateKeyPair("RS256");
   const pub = await exportJWK(publicKey);
   const jwks = { keys: [{ ...pub, kid: "e2e-key", alg: "RS256", use: "sig" }] };
   const issuer = `http://localhost:${PORT}/`;
@@ -50,12 +51,14 @@ async function main() {
       for await (const chunk of req) chunks.push(chunk as Buffer);
       const body = JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>;
 
-      const { sub, email, name, expiresIn, audience } = body as {
+      const { sub, email, name, expiresIn, audience, tokenIssuer, badSignature } = body as {
         sub?: string;
         email?: string;
         name?: string;
         expiresIn?: string;
         audience?: string;
+        tokenIssuer?: string;
+        badSignature?: boolean;
       };
 
       const token = await new SignJWT({
@@ -64,11 +67,11 @@ async function main() {
         name: name ?? "E2E User",
       })
         .setProtectedHeader({ alg: "RS256", kid: "e2e-key" })
-        .setIssuer(issuer)
+        .setIssuer(tokenIssuer ?? issuer)
         .setAudience(audience ?? "e2e-audience")
         .setExpirationTime(expiresIn ?? "1h")
         .setIssuedAt()
-        .sign(privateKey);
+        .sign(badSignature ? unpublished.privateKey : privateKey);
 
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ token }));
