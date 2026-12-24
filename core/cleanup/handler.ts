@@ -8,8 +8,8 @@ import { extractionMessageForJob, type ExtractionMessage } from "../extraction/h
 import type { JobQueue } from "../queue/port";
 import { failMirror } from "../job/failure-class";
 import { sweepUploads } from "../compat/upload";
+import { MAX_RETRIES, outOfRetries } from "../job/retry-budget";
 
-const MAX_RETRIES = 5;
 // Cap per-tick re-enqueue work so a backlog of failed jobs cannot blow the
 // Workers subrequest budget and break the recovery loop itself.
 const MAX_RETRIABLE_PER_TICK = 50;
@@ -132,14 +132,13 @@ async function retriggerPendingJobs(deps: Deps, queue: JobQueue<ExtractionMessag
   for (const job of retriableJobs) {
     const retryCount = effectiveRetryCount(job);
 
-    // Mark as permanently failed if max retries exceeded. Storing
-    // MAX_RETRIES + 1 takes the job out of listRetriable's pool for good
-    // (plain `failed` jobs with budget left are retriable by design).
+    // Mark as permanently failed if max retries exceeded (plain `failed` jobs
+    // with budget left are retriable by design).
     if (retryCount >= MAX_RETRIES) {
       const updatedJob: Job = {
         ...job,
         status: "failed",
-        retryCount: MAX_RETRIES + 1,
+        ...outOfRetries(job),
         error: retriesExceededError(job.error),
         updatedAt: Date.now(),
         completedAt: Date.now(),
