@@ -197,6 +197,22 @@ describe.each([["sql", sqlDeps], ["memory", memoryDeps]] as const)("project dele
     expect((await f.deps.storageUsage.get(`project:${PROJECT}`))?.assetCount ?? 0).toBe(0);
   });
 
+  test("a compat object write whose bind is stored but reported as failed does not remove a later write", async () => {
+    const f = await setup(makeDeps);
+    const { layer } = compatClient(f.deps);
+    const later = new TextEncoder().encode("the later write");
+    const bind = f.deps.compat.bind.bind(f.deps.compat);
+    f.deps.compat.bind = async (...args) => {
+      await bind(...args);
+      expect((await layer.put(BUCKET, KEY, META, { stream: new Blob([later]).stream(), size: later.length })).ok).toBe(true);
+      throw new Error("down");
+    };
+    await expect(layer.put(BUCKET, KEY, META, { stream: stream(), size: BYTES.length })).rejects.toThrow("down");
+    const head = await layer.head(BUCKET, KEY);
+    expect(head.ok && head.value.size).toBe(later.length);
+    expect(await f.assets()).toHaveLength(1);
+  });
+
   test("a compat object write whose bucket is deleted before its claim leaves no asset", async () => {
     const f = await setup(makeDeps);
     const claim = f.deps.compat.claim.bind(f.deps.compat);
