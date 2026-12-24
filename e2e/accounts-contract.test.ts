@@ -70,7 +70,7 @@ describe.runIf(reachable && PHASE === "migrated")("after the role migration", ()
     console.log(`create_project after migration: ${MEMBER.reader}=${rita} ${NON_MEMBER}=${dave}`);
     expect(
       rita,
-      "accounts no longer merges global roles into workspace roles (#266): the role floor of ADR-016 decision 3 can move to the effective role",
+      "accounts no longer merges global roles into workspace roles (#266): remove this tripwire. The role floor of ADR-016 decision 3 is permanent and stays",
     ).toBe(true);
   });
 });

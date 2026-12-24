@@ -3,7 +3,7 @@
 Serve can take workspaces, members, roles and decisions from another service, called the external directory. This page says what that service must do. Any service that follows it works with Serve, and Serve knows none of them by name.
 
 - To configure Serve, see [`adapters/external-directory/README.md`](../../adapters/external-directory/README.md).
-- For the design and its reasons, see [ADR-016](../adr/016-accounts-authorization.md).
+- For the design and its reasons, see [ADR-016](../adr/016-external-directory-authorization.md).
 - To start writing a directory, copy [`e2e/mock-directory.ts`](../../e2e/mock-directory.ts), which implements this page in one file. It is a test tool: before a copy serves real users, delete its `/test` routes, faults, outages and request log, because the `/test` routes need no token.
 
 ## Calls
