@@ -82,6 +82,8 @@ async function leaveDuringAnIndexRead(edit: Edit) {
   const other = handler(new Request(`http://localhost/files/${asset.id}/${SHARED_ENTRY}`));
   await new Promise((resolve) => setTimeout(resolve, 50));
   outgoing.emit("close");
+  // The files of the listing are released a turn after `close`, while the page is still being read.
+  await new Promise((resolve) => setTimeout(resolve, 50));
   open();
   const answer = await other;
   await rest;
