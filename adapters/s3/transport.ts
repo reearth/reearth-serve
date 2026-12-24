@@ -1,5 +1,6 @@
 import http from "node:http";
 import https from "node:https";
+import { gunzipSync } from "node:zlib";
 import { S3Error } from "./error";
 
 export type Timeouts = {
@@ -154,7 +155,9 @@ export class Transport {
       clearTimeout(timer);
     }
     if (size > maxBytes) throw new S3Error({ operation, status, code: "ResponseTooLarge" });
-    return Buffer.concat(chunks).toString("utf8");
+    const bytes = Buffer.concat(chunks);
+    if (response.headers["content-encoding"] !== "gzip") return bytes.toString("utf8");
+    return gunzipSync(bytes, { maxOutputLength: maxBytes }).toString("utf8");
   }
 }
 

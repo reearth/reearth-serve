@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer, type AddressInfo } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { inspect } from "node:util";
+import { gzipSync } from "node:zlib";
 import { describe, expect, test, vi } from "vitest";
 import { bytes, readText, streamOf } from "../contract/bytes";
 import { S3Client } from "./client";
@@ -84,6 +85,27 @@ describe("reading", () => {
     const store = await fakeStore((_, res) => void res.writeHead(307, { Location: "/elsewhere" }).end());
     await expect(new S3FileStorage(store.client).get("a")).rejects.toMatchObject({ status: 307 });
     expect(store.requests).toHaveLength(1);
+  });
+
+  test("a file stored with gzip is read as stored, from a store that unpacks it for others", async () => {
+    const packed = gzipSync("<h1>hello</h1>");
+    // As Cloud Storage does.
+    const store = await fakeStore((req, res) => {
+      if (!req.headers["accept-encoding"]?.includes("gzip")) return void res.writeHead(200, { "Transfer-Encoding": "chunked" }).end("<h1>hello</h1>");
+      res.writeHead(200, { "Content-Encoding": "gzip", "Content-Length": packed.byteLength, ETag: '"e"' }).end(req.method === "GET" ? packed : undefined);
+    });
+    const storage = new S3FileStorage(store.client);
+    const file = await storage.get("index.html");
+    expect(file).toMatchObject({ contentEncoding: "gzip", size: packed.byteLength });
+    expect(Buffer.from(await new Response(file?.body).arrayBuffer())).toEqual(packed);
+    expect(await storage.head("index.html")).toMatchObject({ contentEncoding: "gzip", size: packed.byteLength });
+    // A proxy on the way may change the header, so the signature must not cover it.
+    expect(store.requests[0].headers.authorization).not.toContain("accept-encoding");
+  });
+
+  test("a reason that arrives with gzip is understood", async () => {
+    const store = await fakeStore((_, res) => void res.writeHead(404, { "Content-Encoding": "gzip" }).end(gzipSync(errorXml("NoSuchBucket"))));
+    await expect(new S3FileStorage(store.client).get("a")).rejects.toMatchObject({ code: "NoSuchBucket" });
   });
 
   test("a body of unknown length is refused", async () => {

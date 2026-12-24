@@ -113,14 +113,18 @@ export class S3Client {
   }
 
   async #attempt(request: S3Request): Promise<IncomingMessage> {
-    const { operation, body } = request;
+    const { operation, body, path } = request;
+    const reads = path !== "bucket" && (request.method === "GET" || request.method === "HEAD");
     const signer = await this.#signer(request, this.#location.endpoint, false);
     const { method, url, headers } = await signer.sign();
     const { response, abort } = await this.#transport.exchange({
       operation,
       method,
       url,
-      headers: Object.fromEntries(headers),
+      // Cloud Storage unpacks a file stored with gzip for a client that does not ask
+      // for it, and then says neither its encoding nor its length. Not signed,
+      // because Google's front end changes this header.
+      headers: { ...Object.fromEntries(headers), ...(reads && { "Accept-Encoding": "gzip" }) },
       body,
     });
     if (isSuccess(response)) return response;
