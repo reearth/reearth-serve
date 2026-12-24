@@ -1,4 +1,5 @@
 import { isCompressiblePath } from "@reearth/compressible";
+import { chunksOf, inflate } from "../archive";
 
 const MIN_SIZE = 1024; // 1KB
 
@@ -7,8 +8,27 @@ export function shouldCompress(filename: string, size: number): boolean {
   return isCompressiblePath(filename);
 }
 
+/** Decodes no further ahead than the reader has asked for. The source ends with a reader that leaves, and with data that does not decode. */
 export function decompressStream(stream: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
-  return stream.pipeThrough(new DecompressionStream("gzip") as unknown as TransformStream<Uint8Array, Uint8Array>);
+  const source = stream.getReader();
+  const chunks = inflate(chunksOf(source), { format: "gzip", toEnd: true });
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        const { done, value } = await chunks.next().catch((e: unknown) => {
+          source.cancel(e).catch(() => {});
+          throw e;
+        });
+        if (done) controller.close();
+        else controller.enqueue(value);
+      },
+      async cancel(reason) {
+        await source.cancel(reason);
+        await chunks.return(undefined);
+      },
+    },
+    { highWaterMark: 0 },
+  );
 }
 
 /**
@@ -150,5 +170,22 @@ if (import.meta.vitest) {
     }
 
     expect(result).toEqual(original);
+  });
+
+  const gzipped = (text: string) =>
+    new Response(new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"))).bytes();
+
+  test.each([
+    ["a wrong header", (b: Uint8Array) => b.fill(0, 0, 2)],
+    ["damaged data", (b: Uint8Array) => b.fill(0xff, 12, 40)],
+    ["a wrong checksum", (b: Uint8Array) => b.fill(0, b.length - 8, b.length - 4)],
+    ["a wrong size", (b: Uint8Array) => b.fill(0xff, b.length - 4)],
+    ["bytes after the end", (b: Uint8Array) => Uint8Array.from([...b, 1, 2, 3])],
+  ])("decompressStream fails on %s and cancels a source that is still open", async (_, spoil) => {
+    const data = spoil(await gzipped(Array.from({ length: 500 }, (_, i) => i * 7919).join()));
+    let canceled = false;
+    const open = new ReadableStream<Uint8Array>({ start: (c) => c.enqueue(data), cancel: () => void (canceled = true) });
+    await expect(new Response(decompressStream(open)).bytes()).rejects.toThrow();
+    expect(canceled).toBe(true);
   });
 }

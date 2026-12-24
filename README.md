@@ -85,6 +85,7 @@ Point the CLI at a deployment with `REEARTH_SERVE_ENDPOINT=https://api.example.c
 | `adapters/sql/` | Provider-independent SQL layer: repositories, atomic writes, `SqlKeyValue`, `SqlJobQueue` |
 | `adapters/sql/migrations/` | `kv` / `queue_messages` tables — applied only where Cloudflare KV and Queues do not exist |
 | `adapters/memory/` | In-memory and `node:sqlite` adapters (tests, local runtimes) |
+| `adapters/s3/` | File storage and presigned URLs on an S3-compatible store (Node runtime) |
 | `adapters/webcrypto/` | WebCrypto adapters shared by every runtime (delivery token HMAC) |
 | `runtime/cloudflare/` | Cloudflare Worker entrypoint (`wrangler.toml` `main`) |
 | `runtime/node/` | Plain Node entrypoint (API only) |
@@ -141,7 +142,7 @@ SSR on Node is out of scope, and any other path returns 404 saying so.
 | `COMPAT_SIGNED_PATH_PREFIX` | (unset) | Path an application puts in front of a V4 signed URL's path after signing, such as `/uploads`. A signed request is checked against its path as received, then with the prefix removed (ADR-019 §4). Must start with `/`; anything else fails at startup |
 | `COMPAT_OBJECTS_HOST` | (unset) | Read-only public objects host of ADR-019 §6, e.g. `objects.example.com` (with `{bucket}.objects.example.com`); a bare `host[:port]` like `COMPAT_GCS_HOST`. Serves `GET` and `HEAD` of an object's key to anonymous visitors through `/files` (see [Public objects host](#public-objects-host)); every other method, `OPTIONS` included, answers 405. It may not equal, sit under or sit over the `BASE_URL` host, `COMPAT_GCS_HOST` or the `SITE_HOST_SUFFIX` base; startup fails if it does. Unset ⇒ off |
 | `CERBOS_ENDPOINT` | (unset) | Cerbos PDP base URL (http or https); unset ⇒ the built-in policy table decides (see [Authorization](#authorization)). Any other value fails at startup |
-| `OBJECT_STORE_*` | (unset) | Reserved for the future S3 adapter; until then storage is in-process |
+| `OBJECT_STORE_*` | (unset) | S3-compatible bucket for uploaded files (see [File storage](#file-storage)); unset ⇒ files stay in memory and are lost on restart |
 | `CONTAINER_LAUNCHER` | `none` | Only `none` is implemented; any other value fails at startup |
 
 Cloudflare drives the cron trigger and the queue consumers for you; on Node the
@@ -153,10 +154,66 @@ curl -X POST -H "Authorization: Bearer $INTERNAL_API_SECRET" \
   http://localhost:8788/internal/cron
 ```
 
-Not available on this runtime: presigned uploads (no S3 adapter), archive
-extraction (no container launcher), and thumbnail generation (the jSquash wasm
-codecs need a bundler). File storage is in-process, so file bytes are lost when
-the process exits. Metadata is lost too unless `SQLITE_PATH` names a file.
+Not available on this runtime: archive extraction (no container launcher) and
+thumbnail generation (the jSquash wasm codecs need a bundler).
+
+#### File storage
+
+By default, files and metadata are in memory and are lost when the process
+exits. To keep uploads across restarts, set both `SQLITE_PATH` and an
+S3-compatible bucket. The bucket must already exist. The startup log says where
+files are kept.
+
+```bash
+SQLITE_PATH=./serve.sqlite \
+OBJECT_STORE_ENDPOINT=https://s3.eu-west-1.amazonaws.com \
+OBJECT_STORE_REGION=eu-west-1 \
+OBJECT_STORE_BUCKET=my-serve-files \
+OBJECT_STORE_ACCESS_KEY_ID=... \
+OBJECT_STORE_SECRET_ACCESS_KEY=... \
+  npm run start:node
+```
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `OBJECT_STORE_ENDPOINT` | (required) | URL of the store: scheme, host and optional port, without the bucket |
+| `OBJECT_STORE_BUCKET` | (required) | Bucket name |
+| `OBJECT_STORE_ACCESS_KEY_ID` / `OBJECT_STORE_SECRET_ACCESS_KEY` | (required) | Access key for that bucket |
+| `OBJECT_STORE_REGION` | `auto` | Region that requests are signed for. It must match the bucket's region, or a store that checks it refuses every request |
+| `OBJECT_STORE_PATH_STYLE` | `true` | `true` puts the bucket in the URL path, `false` in the host name |
+| `OBJECT_STORE_PUBLIC_ENDPOINT` | `OBJECT_STORE_ENDPOINT` | URL of the store in presigned upload URLs, when clients reach it under another name than the server does |
+| `OBJECT_STORE_ALLOW_HTTP` | `false` | `true` allows an `http://` endpoint on a host other than loopback. Files and presigned URLs then cross the network unencrypted |
+
+Startup fails if any of these is set and a required one is missing, or if an
+`OBJECT_STORE_*` name is unknown. It does not contact the store, so a wrong key,
+region or bucket name shows up at the first upload.
+
+With a bucket configured, `POST /api/v1/assets/uploads` returns presigned URLs,
+and clients upload straight to the store. Without one, it answers 501.
+
+Prepare the bucket as follows:
+
+- Use a bucket for Serve alone, and keep it private. Serve reads the files itself.
+  An object's key is made of the same parts as the file's public URL, so in a
+  public bucket a password-protected or restricted file could be read without
+  Serve's access check.
+- Grant the access key `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` and
+  `s3:AbortMultipartUpload` on the objects under `assets/*` and
+  `compat-staging/*`, and `s3:ListBucket` on the bucket. Serve writes nowhere
+  else. It uses `compat-staging/*` only for resumable uploads through the
+  GCS-compatible API (`COMPAT_GCS_HOST`). Without `s3:ListBucket`, S3 answers 403
+  instead of 404 for a missing file, and Serve reports an error.
+- Add a lifecycle rule that aborts incomplete multipart uploads after 2 days or
+  more. Serve does not remove an upload that a client abandons, and upload URLs
+  can be valid for up to 24 hours.
+- If the bucket keeps object versions, add a lifecycle rule that removes
+  noncurrent versions. Until it does, files that Serve deleted remain in the
+  bucket.
+- Allow for files that were uploaded with a presigned URL but never completed.
+  Serve does not list or remove them.
+- If browsers use the presigned URLs, add a CORS rule that allows `PUT` from
+  your page's origin with the `Content-Type` and `Content-Encoding` headers, and
+  exposes `ETag`, which completing a multipart upload needs.
 
 ## API
 
@@ -186,7 +243,7 @@ the process exits. Metadata is lost too unless `SQLITE_PATH` names a file.
 | `POST` | `/api/v1/assets/:id/hosts` | Claim a name or register a custom domain (`{ hostname, kind? }`) |
 | `POST` | `/api/v1/assets/:id/hosts/:hostname/verify` | Check a custom domain's TXT record and publish it |
 | `PATCH` | `/api/v1/assets/:id/hosts/:hostname` | Disable/enable a name and toggle previews (`{ disabled?, previews? }`) |
-| `DELETE` | `/api/v1/assets/:id/hosts/:hostname` | Release a name (410 and held for 30 days) |
+| `DELETE` | `/api/v1/assets/:id/hosts/:hostname` | Release a name (410 and held for 30 days; a custom domain that was never verified is free at once and answers 404) |
 | `GET` | `/api/v1/jobs` | List jobs (`?limit=&cursor=`) |
 | `GET` | `/api/v1/jobs/:id` | Get extraction job status |
 | `POST` | `/api/v1/jobs/:id/retry` | Retry a failed extraction job |
@@ -194,7 +251,7 @@ the process exits. Metadata is lost too unless `SQLITE_PATH` names a file.
 | `GET` | `/api/v1/projects` | List projects (`?workspaceId=` filter) |
 | `POST` | `/api/v1/projects` | Create project |
 | `GET` | `/api/v1/projects/:id` | Get project |
-| `DELETE` | `/api/v1/projects/:id` | Delete project |
+| `DELETE` | `/api/v1/projects/:id` | Delete project (409 while it still has an asset) |
 | `GET` | `/api/v1/projects/:id/hosts` | List every site host in the project |
 | `GET` | `/api/v1/projects/:id/compat/buckets` | List the project's storage compatibility buckets (ADR-019) |
 | `POST` | `/api/v1/projects/:id/compat/buckets` | Create a bucket (`{ name, mount?, defaultObjectAccess? }`); names are unique across the server, and `storage`, `upload`, `download` and `batch` are refused (400) because the GCS API's paths start with them. `defaultObjectAccess` is `restricted` unless set to `public` |
@@ -318,7 +375,7 @@ Independently of the flag, if the archive has a root **`404.html`** it is served
 /*          /index.html     200
 ```
 
-Two things a rule may not do. It may not **redirect off the site**: targets must be paths inside the same archive (no `https://…`, no `//host`), because a site is served from a hostname Serve gave it and bouncing visitors elsewhere from that name is a phishing primitive. And it may not set a header delivery owns (`Cache-Control`, `ETag`, `Last-Modified`, `Vary`, `Content-Type`, `Content-Length`/`-Encoding`/`-Range`, `Accept-Ranges`, `Set-Cookie`, `WWW-Authenticate`, `Content-Disposition`, `X-Content-Type-Options`, `Refresh`, `Clear-Site-Data`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `Upgrade`, `Trailer`, `Location`, `Expires`, `Pragma`, any `*-Cache-Control`, `Surrogate-Control`, `Cache-Tag`, `X-Accel-*` and the like, or any `Access-Control-*`), since those are decided per request by the cache policy, the ETag machinery, the inline allowlist and the asset's access mode. `X-Robots-Tag` *is* allowed, though a preview host still forces `noindex`. `Content-Security-Policy` applies on a site host only; the apex ignores it, so it cannot lift the attachment sandbox. The same goes for headers that speak for a whole origin (`Strict-Transport-Security`, `Alt-Svc`, `NEL`, `Report-To`, `Reporting-Endpoints`, `Service-Worker-Allowed`, `Accept-CH`, `Origin-Agent-Cluster` and similar) and for `Link`, because every asset shares the apex. Everything else the files are actually for works: `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Strict-Transport-Security`, `Link`.
+Two things a rule may not do. It may not **redirect off the site**: targets must be paths inside the same archive (no `https://…`, no `//host`), because a site is served from a hostname Serve gave it and bouncing visitors elsewhere from that name is a phishing primitive. And it may not set a header delivery owns (`Cache-Control`, `ETag`, `Last-Modified`, `Vary`, `Content-Type`, `Content-Length`/`-Encoding`/`-Range`, `Accept-Ranges`, `Set-Cookie`, `WWW-Authenticate`, `Content-Disposition`, `X-Content-Type-Options`, `Refresh`, `Clear-Site-Data`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `Upgrade`, `Trailer`, `Location`, `Content-Location`, `Strict-Transport-Security`, `Alt-Svc`, `NEL`, `Report-To`, `Reporting-Endpoints`, `Service-Worker-Allowed`, `Accept-CH`, `Critical-CH`, `Expires`, `Pragma`, any `*-Cache-Control`, `Surrogate-Control`, `Cache-Tag`, `X-Accel-*` and the like, or any `Access-Control-*`), since those are decided per request by the cache policy, the ETag machinery, the inline allowlist and the asset's access mode, or their effect outlives the response. `X-Robots-Tag` *is* allowed, though a preview host still forces `noindex`. Which of the other headers apply depends on the host. The apex is shared by every asset, so a rule can set only these seven on `/files/…`: `X-Robots-Tag`, `X-Frame-Options`, `Permissions-Policy`, `Content-Language`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Embedder-Policy` and `Cross-Origin-Resource-Policy`. A site host applies those and every other name that is not refused, `Content-Security-Policy`, `Referrer-Policy` and `Link` among them.
 
 Limits: 64 KB per file, 100 header rules with at most 20 headers each, 2 KB per header value, 500 redirect rules, and 256 KB of parsed rules in total. Exceeding a size or count limit ignores that whole file (a half-applied rule set is worse than none); a single malformed or refused line only costs that line. Either way the reason is recorded and shown by `reearth-serve asset version show <assetId> <versionId>` and in `GET /api/v1/assets/:id/versions/:versionId` — a rule that was refused is invisible on the site itself, so that is where to look for it. See [ADR-013 C3](./docs/adr/013-static-site-hosting.md).
 
@@ -396,10 +453,13 @@ reearth-serve asset host verify <assetId> map.city.example.jp
 reearth-serve asset host show <assetId> map.city.example.jp   # certificate: pending | active
 ```
 
-1. **Add the TXT record.** Registration issues a token and returns the record
-   name and value; the row is stored unverified, and until it is verified the
+1. **Add the TXT record.** Registration returns the record name and value, which
+   stay the same when the project claims the domain again. The row is stored
+   unverified, and until it is verified the
    hostname answers a plain-text `404` — not a `503`, which would admit that
-   somebody had registered it here.
+   somebody had registered it here. Only a verified claim holds a domain: when
+   another project claimed it without verifying, publish the record that the
+   `400` names and claim it again.
 2. **CNAME the domain** at the apex (or at `SITE_FALLBACK_ORIGIN`, the
    Cloudflare for SaaS fallback origin, when one is configured). The `add`
    output names the target.
@@ -409,12 +469,15 @@ reearth-serve asset host show <assetId> map.city.example.jp   # certificate: pen
    issuance — a Cloudflare for SaaS custom hostname where `CF_API_TOKEN` and
    `CF_ZONE_ID` are configured, nothing at all where they are not (the operator
    terminates TLS, which is what the Node runtime always does) — and the
-   hostname starts serving. Verify attempts are rate limited per hostname.
+   hostname starts serving. DNS lookups are limited to 10 per project and
+   hostname per hour.
 
 The hostname must be a real DNS name of at least two labels and may not be
 under `SITE_HOST_SUFFIX` or equal to the apex. Authorization, the per-project
-quota, disable/enable and the 30-day release cooldown are exactly as for a
-name; releasing a verified domain also gives its certificate up. **Previews are
+quota and disable/enable are exactly as for a name. A verified domain has the
+same 30-day release cooldown, and releasing it also gives its certificate up; a
+domain that was never verified has no cooldown. When a domain moves to another
+project, delete the old TXT record. **Previews are
 not available**: `v<n>--` has no meaning on a domain the customer owns, so
 `PATCH {previews: true}` is a `400` — use the subdomain form for review. See
 [ADR-013 B5](./docs/adr/013-static-site-hosting.md).
@@ -521,7 +584,7 @@ npm run cli -- project list
 npm run cli -- project create <name>             # in the default workspace, when one is set
 npm run cli -- project create <name> --workspace <id>
 npm run cli -- project show <id>
-npm run cli -- project delete <id>
+npm run cli -- project delete <id>               # refused while the project still has an asset
 npm run cli -- project use <id>                 # set default project
 
 # Workspace management

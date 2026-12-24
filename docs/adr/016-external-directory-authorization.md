@@ -219,8 +219,36 @@ Serve calls the directory only while it handles a request with a verified token,
 
 ## Follow-ups
 
-- Measure the two-call latency from Cloudflare Workers before adding any cache.
+- Measure the two-call latency from Cloudflare Workers before adding any cache. The log and the steps are in [Decision latency](#decision-latency).
 - Decide how a restricted key issued by a directory would reach Serve, if one is ever needed. Serve accepts only tokens from its OIDC issuer today.
+
+## Decision latency
+
+`AUTHORIZATION_SLOW_LOG_MS` makes the cost of decisions visible to an operator, on Cloudflare and on Node. When it is set, Serve writes one log line for each workspace or project decision that takes at least that many milliseconds. `0` logs every one of them. Unset logs none, and a value that is not a whole number is a config error.
+
+```
+{"event":"authorization_decision","kind":"project","action":"read","outcome":"allowed","ms":5}
+```
+
+`ms` covers the membership read and the check together. `outcome` is `allowed`, `not_found`, `forbidden` or `error`. The line names no caller, workspace or project. The time is not in a response header, because it would tell a caller whether a refusal came from the membership read or from the check. Three things are not in `ms`: the lookup of the directory user id (cached for an hour, decision 5), the read of the project row, and the membership read of unscoped lists, which decide nothing per item. Two kinds of decision are not logged, because they make no directory call: those for storage-compatible credentials, and those on a project that has no workspace or does not exist.
+
+Measured on 2026-12-25 with sequential `GET /api/v1/projects/:id` requests by a workspace owner. Serve ran on Node 26 with in-memory SQLite, against `e2e/mock-directory.ts` on the same machine (Apple M3 Pro):
+
+| Directory | Decisions | Median decision | Median request |
+|---|---|---|---|
+| Local (SQLite) | 300 | under 1 ms | 5 ms |
+| Mock directory | 300 | 4 ms | 7 ms |
+| Mock directory, 25 ms added to each call | 150 | 65 ms | 73 ms |
+
+The numbers show that a decision costs the two sequential round trips and little else. They say nothing about a real network or directory. The machine was busy with other work, so the slowest requests are not reported.
+
+To measure on Workers, an operator:
+
+1. sets `AUTHORIZATION_SLOW_LOG_MS` to `0` on a deployment that uses an external directory and has normal traffic;
+2. collects the `authorization_decision` lines from Workers Logs for a day, and takes the median and the 95th percentile of `ms` for `outcome` `allowed`;
+3. sets it to a limit above that 95th percentile, so that only slow decisions stay in the log.
+
+A Worker's clock moves only when it waits for I/O. `ms` there is the time spent waiting for the directory, which is the part a cache could save.
 
 ## Implementation reconciliation
 

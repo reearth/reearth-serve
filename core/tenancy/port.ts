@@ -1,5 +1,6 @@
 import type { AuthUser, VerifiedCaller } from "../auth/types";
 import type { Authorizer } from "../auth/authorizer";
+import type { OnDecision } from "../auth/decision-log";
 import type { WorkspaceAdmin, WorkspaceStore } from "../workspace/repository";
 import type { MemberAdmin, MemberStore } from "../member/repository";
 
@@ -16,6 +17,7 @@ export type TenantScope = {
   members: MemberStore;
   authorizer: Authorizer;
   admin: TenancyAdmin | null;
+  onDecision?: OnDecision;
 };
 
 export type TenancyAdmin = {

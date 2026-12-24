@@ -1,7 +1,7 @@
 import { createMiddleware } from "hono/factory";
-import { jwtVerify, type JWTVerifyGetKey, type JSONWebKeySet } from "jose";
+import { jwtVerify, type JWTPayload, type JWTVerifyGetKey, type JSONWebKeySet } from "jose";
 import type { AppEnv } from "../types";
-import { BearerCredential, type VerifiedCaller } from "./types";
+import { BearerCredential, type CallerEmail, type VerifiedCaller } from "./types";
 import type { KeyValue } from "../kv/port";
 import { resolveJWKS } from "./jwks";
 
@@ -45,14 +45,19 @@ async function verify(token: string, config: AuthConfig & { issuer: string }): P
       caller: {
         kind: "user",
         sub: payload.sub,
-        email: payload.email as string | undefined,
-        name: payload.name as string | undefined,
+        email: emailOf(payload),
+        name: typeof payload.name === "string" ? payload.name : undefined,
         credential: new BearerCredential(token),
       },
     };
   } catch {
     return { ok: false, reason: "invalid" };
   }
+}
+
+/** Only the boolean `true` counts as verified, which is the type OpenID Connect gives the claim. */
+function emailOf({ email, email_verified }: JWTPayload): CallerEmail | undefined {
+  return typeof email === "string" ? { address: email, verified: email_verified === true } : undefined;
 }
 
 /**
@@ -183,7 +188,7 @@ if (import.meta.vitest) {
     const text = await res.text();
     expect(text).not.toContain(token);
     expect(JSON.parse(text)).toEqual({
-      caller: { kind: "user", sub: "user-1", email: "test@example.com", name: "Test User", credential: "[redacted]" },
+      caller: { kind: "user", sub: "user-1", email: { address: "test@example.com", verified: false }, name: "Test User", credential: "[redacted]" },
     });
   });
 
@@ -201,6 +206,30 @@ if (import.meta.vitest) {
       .sign(privateKey);
     const res = await app.request("/test", { headers: { Authorization: `Bearer ${token}` } });
     expect(res.status).toBe(401);
+  });
+
+  test.each<[string, Record<string, unknown>, unknown]>([
+    ["no email_verified", { email: "a@example.com" }, { address: "a@example.com", verified: false }],
+    ["email_verified false", { email: "a@example.com", email_verified: false }, { address: "a@example.com", verified: false }],
+    ["email_verified true", { email: "a@example.com", email_verified: true }, { address: "a@example.com", verified: true }],
+    ['the string "true"', { email: "a@example.com", email_verified: "true" }, { address: "a@example.com", verified: false }],
+    ["the number 1", { email: "a@example.com", email_verified: 1 }, { address: "a@example.com", verified: false }],
+    ["a verified email that is not a string", { email: ["a@example.com"], email_verified: true }, undefined],
+    ["email_verified without an email", { email_verified: true }, undefined],
+  ])("a token with %s", async (_, claims, email) => {
+    const token = await new SignJWT({ sub: "user-1", ...claims })
+      .setProtectedHeader({ alg: "RS256", kid: "test-key" })
+      .setIssuer(TEST_ISSUER).setExpirationTime("1h").sign(privateKey);
+    const caller = await verifyAccessToken(token, { issuer: TEST_ISSUER, jwks: localJWKS });
+    expect(caller?.sub).toBe("user-1");
+    expect(caller?.email).toEqual(email);
+  });
+
+  test("a name that is not a string is dropped", async () => {
+    const token = await new SignJWT({ sub: "user-1", name: { first: "A" } })
+      .setProtectedHeader({ alg: "RS256", kid: "test-key" })
+      .setIssuer(TEST_ISSUER).setExpirationTime("1h").sign(privateKey);
+    expect((await verifyAccessToken(token, { issuer: TEST_ISSUER, jwks: localJWKS }))?.name).toBeUndefined();
   });
 
   test("expired token → 401", async () => {
@@ -291,7 +320,7 @@ if (import.meta.vitest) {
   test("verifyAccessToken returns the caller for a valid token and null for anything else", async () => {
     const config = { issuer: TEST_ISSUER, audience: TEST_AUDIENCE, jwks: localJWKS };
     const caller = await verifyAccessToken(await buildToken(), config);
-    expect(caller).toMatchObject({ kind: "user", sub: "user-1", email: "test@example.com" });
+    expect(caller).toMatchObject({ kind: "user", sub: "user-1", email: { address: "test@example.com", verified: false } });
     expect(await verifyAccessToken("not-a-jwt", config)).toBeNull();
     expect(await verifyAccessToken(await buildToken({ expiresIn: "-1s" }), config)).toBeNull();
     expect(await verifyAccessToken(await buildToken(), {})).toBeNull();

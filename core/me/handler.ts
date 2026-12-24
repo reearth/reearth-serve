@@ -37,7 +37,7 @@ meRoutes.get("/",
     const workspaces = workspaceResults.filter((w): w is NonNullable<typeof w> => w !== null);
 
     return c.json({
-      user: { sub: user.sub, email: user.email, name: user.name },
+      user: { sub: user.sub, email: user.email?.address, name: user.name },
       workspaces,
     });
   },

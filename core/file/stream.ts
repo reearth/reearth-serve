@@ -73,8 +73,8 @@ export function sliceStream(
         if (sent >= actualLength) {
           controller.close();
           reader.cancel();
-          return;
         }
+        return;
       }
     },
     cancel() {
@@ -146,6 +146,19 @@ if (import.meta.vitest) {
     const read = new Response(withLength(new Blob([text]).stream(), length)).text();
     if (failure) await expect(read).rejects.toThrow(failure);
     else expect(await read).toBe(text);
+  });
+
+  test("sliceStream takes no more of its source than its reader has asked for", async () => {
+    let given = 0;
+    const input = new ReadableStream<Uint8Array>(
+      { pull(c) { given++; c.enqueue(new Uint8Array(10)); } },
+      { highWaterMark: 0 },
+    );
+    const reader = sliceStream(input, 25, 10_000).getReader();
+    expect((await reader.read()).value?.length).toBe(5);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(given).toBeLessThanOrEqual(4);
+    await reader.cancel();
   });
 
   test("sliceStream works with multiple chunks", async () => {
