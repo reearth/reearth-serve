@@ -182,8 +182,8 @@ describe("_headers", () => {
   });
 
   test("a denylisted header never reaches the response", async () => {
-    // Seeded through the parser, which is where the denylist lives: the stored
-    // rules simply cannot name Cache-Control.
+    // Seeded through the parser, which drops both names, so the stored rules
+    // cannot carry them.
     const parsed = hosting({ headers: "/*\n  Cache-Control: public, max-age=99999999\n  ETag: \"mine\"" });
     expect(parsed.warnings).toHaveLength(2);
     const f = await siteFixture();

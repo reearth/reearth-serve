@@ -1231,16 +1231,17 @@ the handler; bounded in size and rule count. Rules cannot set
   match, so the next rule, and in the end the ordinary `404`, answers. The
   parser runs the same check on the rule's text, to warn the author. A `200`
   rewrite takes the same check and reads the decoded path; a query in its
-  target is ignored, and it cannot name a control file. On a site host every `Location`, the directory
-  redirect's and the password form's included, is checked once more after
-  the `/files/{id}` prefix comes off, and one that leads elsewhere becomes
-  `/`. The limit is deliberate: if
+  target is ignored, and it cannot name a control file. On a site host
+  every `Location`, the directory redirect's and the password form's
+  included, is checked once more after the `/files/{id}` prefix comes off,
+  and one that leads elsewhere becomes `/`. The limit is deliberate: if
   external redirects are ever wanted they need a per-site opt-in, not a
   line in a file anyone with upload rights can write.
 - **Caps.** 64 KB per file, 100 header rules, 20 headers per rule, 2 KB per
   value, 500 redirect rules, 2,048 characters per redirect target, 256 KB of
-  stored JSON. An over-long target only costs its line. Exceeding a *size or
-  count* cap ignores the whole file with one warning — a half-applied rule
+  stored JSON. An over-long target only costs its line. A target that passes
+  16,384 characters once the matched text is in it does not match. Exceeding
+  a *size or count* cap ignores the whole file with one warning: a half-applied rule
   set is worse than none, because the author cannot tell which half
   survived. A single bad or denied line only costs that line. Every warning
   is stored alongside the rules and is visible in

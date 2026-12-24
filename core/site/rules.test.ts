@@ -324,6 +324,13 @@ describe("matchRedirect", () => {
     expect(matchRedirect([{ from: "/a", to: to.slice(0, -1), status: 302, force: false }], "/a")).not.toBeNull();
   });
 
+  test("a rule whose substituted target is over the size cap does not match", () => {
+    const { rules } = parseRedirects(`/s/* ${"/:splat".repeat(200)} 302\n/s/* /_headers?${":splat".repeat(300)} 200\n/s/* /found 302`);
+    expect(rules).toHaveLength(3);
+    expect(matchRedirect(rules, "/s/a")?.to).toBe("/a".repeat(200));
+    expect(matchRedirect(rules, `/s/${"日".repeat(500)}`)?.to).toBe("/found");
+  });
+
   test("a rewrite's target is the decoded file path", () => {
     const { rules } = parseRedirects("/one /a%20b.html?x=1 200\n/r/* /:splat 200");
     expect(matchRedirect(rules, "/one")?.to).toBe("/a b.html");

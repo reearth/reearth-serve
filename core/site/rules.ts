@@ -51,6 +51,8 @@ export const MAX_HEADER_VALUE_BYTES = 2 * 1024;
 export const MAX_REDIRECT_RULES = 500;
 /** One rule's target, in characters: each `:splat` in it can repeat the request path. */
 export const MAX_REDIRECT_TARGET_LENGTH = 2 * 1024;
+/** The same target once the matched text is in it. */
+export const MAX_SUBSTITUTED_TARGET_LENGTH = 16 * 1024;
 
 /** The statuses `_redirects` may ask for. `200` is a rewrite, not a redirect. */
 export const REDIRECT_STATUSES = [200, 301, 302, 307, 308] as const;
@@ -500,7 +502,8 @@ export function matchRedirect(rules: SiteRedirectRule[], path: string): Redirect
   for (const rule of rules) {
     const matched = matchPattern(rule.from, path);
     if (!matched || rule.to.length > MAX_REDIRECT_TARGET_LENGTH) continue;
-    const target = siteTarget(substitute(rule.to, matched));
+    const substituted = substitute(rule.to, matched);
+    const target = substituted === null ? null : siteTarget(substituted);
     if (!target || (rule.status === 200 && isControlFile(target.path))) continue;
     const to = rule.status === 200 ? `/${target.path}` : target.location;
     return { to, status: rule.status, force: rule.force };
@@ -513,12 +516,17 @@ function encodeSegments(path: string): string {
   return path.split("/").map(encodeURIComponent).join("/");
 }
 
-function substitute(target: string, matched: PatternMatch): string {
-  return target.replace(/:([a-zA-Z_][a-zA-Z0-9_]*)/g, (whole, name: string) => {
-    if (name === "splat") return encodeSegments(matched.splat);
-    const value = Object.hasOwn(matched.params, name) ? matched.params[name] : undefined;
-    return value === undefined ? whole : encodeSegments(value);
+/** Null when the result is longer than {@link MAX_SUBSTITUTED_TARGET_LENGTH}. */
+function substitute(target: string, matched: PatternMatch): string | null {
+  const values = new Map(Object.entries(matched.params).map(([name, value]) => [name, encodeSegments(value)]));
+  values.set("splat", encodeSegments(matched.splat));
+  let length = target.length;
+  const result = target.replace(/:([a-zA-Z_][a-zA-Z0-9_]*)/g, (whole, name: string) => {
+    const value = values.get(name) ?? whole;
+    length += value.length - whole.length;
+    return length > MAX_SUBSTITUTED_TARGET_LENGTH ? "" : value;
   });
+  return length > MAX_SUBSTITUTED_TARGET_LENGTH ? null : result;
 }
 
 // --- Storage bound ---------------------------------------------------------
