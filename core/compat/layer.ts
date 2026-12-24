@@ -30,7 +30,7 @@ export type ObjectLayerDeps = Pick<
   Deps,
   | "compat" | "projects" | "serviceAuthorizer" | "metadata" | "versions" | "writes" | "storage" | "ttlSeconds"
   | "baseUrl" | "extractionQueue" | "thumbnailQueue" | "pendingCleanup" | "siteHosts" | "cache" | "siteHostSuffix"
-  | "dns" | "customHostnames" | "siteFallbackOrigin"
+  | "dns" | "customHostnames" | "siteFallbackOrigin" | "recordAs"
 >;
 
 export type ListPage = { objects: ObjectInfo[]; prefixes: string[]; nextPageToken: string | null };
@@ -136,7 +136,8 @@ export function objectReader(deps: BindingDeps): ObjectReader {
   };
 }
 
-export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, now: () => number = Date.now): ObjectLayer {
+export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, now: () => number = Date.now): ObjectLayer {
+  const deps = { ...base, ...base.recordAs({ type: "service", id: service.id }) };
   const { compat } = deps;
   const authorized = (raw: string, action: ProjectAction) => authorizeBucket(deps, service, raw, action);
   const resolve = (bucket: CompatBucket, key: ObjectKey) => resolveBound(deps, bucket, key);

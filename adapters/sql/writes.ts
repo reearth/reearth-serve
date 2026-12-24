@@ -18,6 +18,11 @@ import {
   type SqlGuard,
 } from "./blob-refs";
 import { classicRetirement, originalKey } from "../../core/blob/model";
+import { EventRecorder, type EventDraft } from "./events";
+import {
+  activeVersionChanged, assetCreated, assetDeleted, assetStatusChanged, siteHostsReleasedWithAsset, versionCreated,
+  versionDeleted, versionStatusChanged,
+} from "./event-drafts";
 
 // Fails the batch (`filename` is NOT NULL) for an asset that has not expired.
 const REQUIRE_EXPIRED_SQL =
@@ -38,7 +43,7 @@ const USAGE_DECREMENT_FOR_VERSION_SQL =
  * lives in `stores.ts` and is shared, so the two paths cannot drift.
  */
 export class SqlAtomicWrites implements AtomicWrites {
-  constructor(private db: SqlClient) {}
+  constructor(db: SqlClient, private events = EventRecorder.off(db)) {}
 
   async createAsset({ asset, job, verificationJob, usageScopes, publish, original }: Parameters<AtomicWrites["createAsset"]>[0]): Promise<Published> {
     const statements: SqlStatement[] = [];
@@ -50,7 +55,7 @@ export class SqlAtomicWrites implements AtomicWrites {
     statements.push(...usageStatements(usageScopes, asset.size, 1));
     // A publish holds an upload session, which is deleted with its project.
     const parent = asset.projectId ? rowExists("projects", asset.projectId) : undefined;
-    const { results, generation } = await this.batchPublishing(statements, { publish, original, parent });
+    const { results, generation } = await this.batchPublishing(statements, assetCreated(asset.id, asset.contentType), { publish, original, parent });
     if (results[assetIndex].rowsAffected === 0) throw new ProjectGone();
     return { generation };
   }
@@ -62,7 +67,9 @@ export class SqlAtomicWrites implements AtomicWrites {
     statements.push({ sql: VERSION_INSERT_SQL, args: versionInsertArgs(version) });
     statements.push(...usageStatements(usageScopes, version.size, 0));
     // A publish holds a lease on the asset's binding, which is deleted with the asset.
-    const { results, generation } = await this.batchPublishing(statements, { publish, original, parent: rowExists("assets", version.assetId) });
+    const { results, generation } = await this.batchPublishing(
+      statements, versionCreated(version.id, version.contentType), { publish, original, parent: rowExists("assets", version.assetId) },
+    );
     if (results[versionIndex].rows.length === 0) throw new AssetGone();
     return { ...version, version: assignedVersion(results[versionIndex].rows), generation };
   }
@@ -73,14 +80,17 @@ export class SqlAtomicWrites implements AtomicWrites {
    * statement does anything, so a count never moves without its row.
    */
   private async batchPublishing(
-    rows: SqlStatement[], { publish, original, parent }: { publish?: CompatPublish; original?: OriginalSource; parent?: SqlGuard },
+    rows: SqlStatement[], event: EventDraft,
+    { publish, original, parent }: { publish?: CompatPublish; original?: OriginalSource; parent?: SqlGuard },
   ): Promise<{ results: SqlResult[] } & Published> {
     const condition = publish ? (first: number) => compatHolds(publish, first) : parent;
     const claims = original ? originalStatements(original, Date.now(), condition) : [];
     const statements = [...(condition ? rows.map((s) => guarded(s, condition)) : rows), ...claims];
-    if (!publish) return { results: await this.db.batch(statements), generation: null };
+    if (!publish) return { results: await this.events.batch([...statements, event]), generation: null };
     const published = compatPublish(publish);
-    const results = await this.db.batch([...statements, ...published.statements]);
+    const activeVersion = publish.hold.kind === "lease" ? [heldActiveVersionCleared(publish)] : [];
+    // Ahead of the statements that move the session on, while the hold the rows were written under can still be seen.
+    const results = await this.events.batch([...activeVersion, ...statements, whileHeld(event, publish), ...published.statements]);
     const issued = results[statements.length + published.generationAt].rows[0]?.last_generation;
     if (issued === undefined) throw new HoldLost();
     return { results, generation: Number(issued) };
@@ -103,7 +113,7 @@ export class SqlAtomicWrites implements AtomicWrites {
       { sql: "DELETE FROM assets WHERE id = ?1", args: [asset.id] },
     );
     if (cleanupPrefix) statements.push({ sql: CLEANUP_PENDING_ADD_SQL, args: [cleanupPrefix, now] });
-    const results = await this.db.batch(statements);
+    const results = await this.events.batch([siteHostsReleasedWithAsset(asset.id), assetDeleted(asset.id), ...statements]);
     return { releasedSiteHosts: results[releaseIndex].rows.map(parseSiteHost) };
   }
 
@@ -119,25 +129,42 @@ export class SqlAtomicWrites implements AtomicWrites {
       ...(cleanupPrefix ? [{ sql: CLEANUP_PENDING_ADD_SQL, args: [cleanupPrefix, now] }] : []),
       { sql: "DELETE FROM asset_versions WHERE id = ?1", args: [version.id] },
     ];
-    const results = await this.db.batch(statements);
+    const results = await this.events.batch([versionDeleted(version.id), ...statements]);
     return results[results.length - 1].rowsAffected > 0;
   }
 
   async saveJob({ job, asset, version }: Parameters<AtomicWrites["saveJob"]>[0]): Promise<void> {
-    const statements: SqlStatement[] = [{ sql: JOB_UPSERT_SQL, args: jobUpsertArgs(job) }];
-    if (asset) statements.push({ sql: ASSET_EXTRACTION_UPDATE_SQL, args: assetExtractionUpdateArgs(asset) });
-    if (version) statements.push({ sql: VERSION_EXTRACTION_UPDATE_SQL, args: versionExtractionUpdateArgs(version) });
-    await this.db.batch(statements);
+    const steps: (SqlStatement | EventDraft)[] = [{ sql: JOB_UPSERT_SQL, args: jobUpsertArgs(job) }];
+    if (asset) {
+      steps.push(assetStatusChanged(asset.id, asset.status ?? null));
+      steps.push({ sql: ASSET_EXTRACTION_UPDATE_SQL, args: assetExtractionUpdateArgs(asset) });
+    }
+    if (version) {
+      steps.push(versionStatusChanged(version.id, version.status ?? null));
+      steps.push({ sql: VERSION_EXTRACTION_UPDATE_SQL, args: versionExtractionUpdateArgs(version) });
+    }
+    await this.events.batch(steps);
   }
 
   async saveVerified({ job, assetId, sha256, adopt }: Parameters<AtomicWrites["saveVerified"]>[0]): Promise<void> {
-    await this.db.batch([
+    await this.events.batch([
       { sql: JOB_UPSERT_SQL, args: jobUpsertArgs(job) },
       { sql: "UPDATE assets SET sha256 = ?2, integrity = 'verified' WHERE id = ?1 AND integrity = 'pending'", args: [assetId, sha256] },
       // After the update, so the guard sees the hash this write records.
       ...(adopt ? blobAdoptStatements(assetId, adopt, Date.now()) : []),
     ]);
   }
+}
+
+/** `compatPublish` clears the active version of an asset it holds, so that the new version is served. */
+function heldActiveVersionCleared(publish: CompatPublish): EventDraft {
+  return whileHeld(activeVersionChanged(publish.hold.assetId, null), publish);
+}
+
+/** So a publish that lost its hold, and is answered with an error, leaves no event. */
+function whileHeld(event: EventDraft, publish: CompatPublish): EventDraft {
+  const holds = compatHolds(publish, event.args.length + 1);
+  return { ...event, from: `${event.from} AND ${holds.sql}`, args: [...event.args, ...holds.args] };
 }
 
 function rowExists(table: "projects" | "assets", id: string): SqlGuard {
