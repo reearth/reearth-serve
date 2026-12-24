@@ -36,7 +36,7 @@ export function registerDeleteRoute(app: Hono<AppEnv>) {
       const access = await authorizeWorkspace(accessCtx(c), id, "delete");
       if (!access.ok) return deniedResponse(c, access, { notFound: "Workspace not found", forbiddenAs: 403 });
 
-      const result = await deleteWorkspace(admin.workspaces, admin.members, c.get("projects"), id);
+      const result = await deleteWorkspace(admin.workspaces, id);
       if (result === "not_found") {
         return c.json({ error: "Workspace not found" }, 404);
       }
