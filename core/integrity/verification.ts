@@ -159,7 +159,14 @@ export async function applyVerificationResult(
     // classic object is retired (ADR-017 §4, core/blob/adoption.ts). The job,
     // the row's `integrity` and everything a client can list are the same
     // either way. An undeclared upload is never adopted.
-    const adoption = asset.sha256 && deps.blobStorageEnabled ? await findAdoptionForAsset(deps, asset, computed, now) : null;
+    //
+    // Nor is one whose object was replaced after completion: the recorded tag,
+    // and a container index built then, belong to the bytes of that time. A
+    // store that checks the signed hash leaves no room for that.
+    const declared = Boolean(asset.sha256) && deps.blobStorageEnabled;
+    const unchanged = declared && (await deps.storage.head(originalKey(asset)))?.etag === asset.storeEtag;
+    const found = declared ? await findAdoptionForAsset(deps, asset, computed, now) : null;
+    const adoption = unchanged ? found : null;
     await writeWithAdoption(deps.blobRefs, adoption, (adopt) => deps.writes.saveVerified({
       job: { ...job, status: "completed", updatedAt: now, completedAt: now, startedAt: job.startedAt ?? now },
       assetId: asset.id,

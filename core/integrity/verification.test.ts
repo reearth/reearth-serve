@@ -46,13 +46,14 @@ function launcher(overrides: Partial<ContainerLauncher> = {}): ContainerLauncher
 }
 
 let deps: Deps;
+let sql: ReturnType<typeof createSqliteClient>;
 let storage: MemoryFileStorage;
 let usage: SqlStorageUsageStore;
 let pending: SqlCleanupPendingStore;
 let queue: MemoryJobQueue<ExtractionMessage | VerificationMessage>;
 
 beforeEach(async () => {
-  const sql = createSqliteClient();
+  sql = createSqliteClient();
   storage = new MemoryFileStorage();
   usage = new SqlStorageUsageStore(sql);
   pending = new SqlCleanupPendingStore(sql);
@@ -95,11 +96,12 @@ async function seed(options: { declared?: string; archive?: boolean } = {}): Pro
     ...(options.declared && { sha256: options.declared }),
     ...(options.archive && { type: "archive" as const, status: "pending" as const, archiveFormat: "zip" as const, jobId: id }),
   };
+  await storage.put(`assets/${id}/${filename}`, new Blob([BODY]).stream(), "application/octet-stream", BODY.length);
+  asset.storeEtag = (await storage.head(`assets/${id}/${filename}`))!.etag;
   const extraction: Job | undefined = options.archive
     ? { id, assetId: id, type: "archive-extraction", status: "pending", createdAt: 1, updatedAt: 1, projectId: "p1" }
     : undefined;
   const job = newVerificationJob(asset, 1);
-  await storage.put(`assets/${id}/${filename}`, new Blob([BODY]).stream(), "application/octet-stream", BODY.length);
   await deps.writes.createAsset({ asset, job: extraction, verificationJob: job, usageScopes: ["project:p1", "workspace:w1"] });
   return { asset, job };
 }
@@ -193,6 +195,25 @@ describe("applyVerificationResult", () => {
       expect(await deps.metadata.find("a1")).not.toHaveProperty("blobKey");
     });
 
+    test("an object replaced after completion is not adopted: the recorded tag belongs to other bytes", async () => {
+      await seedExistingBlob();
+      const { job } = await seed({ declared: ACTUAL });
+      await sql.execute("UPDATE assets SET store_etag = ?1 WHERE id = 'a1'", ['"tag-of-the-first-bytes"']);
+      expect(await applyVerificationResult(deps, job, { status: "completed", sha256: ACTUAL })).toBe("verified");
+      const asset = (await deps.metadata.find("a1"))!;
+      expect(asset).toMatchObject({ integrity: "verified", sha256: ACTUAL });
+      expect(asset).not.toHaveProperty("blobKey");
+      expect(await deps.blobRefs.find("assets/a1/data.bin")).toBeNull();
+    });
+
+    test("a matching upload makes the same store calls whether or not there is a blob to adopt", async () => {
+      const { job } = await seed({ declared: ACTUAL });
+      const head = vi.spyOn(storage, "head");
+      await applyVerificationResult(deps, job, { status: "completed", sha256: ACTUAL });
+      expect(await deps.metadata.find("a1")).not.toHaveProperty("blobKey");
+      expect(head).toHaveBeenCalledOnce();
+    });
+
     test("a blob in another workspace is never adopted", async () => {
       await deps.projects.save({ id: "p9", name: "q", createdAt: 1, updatedAt: 1, ownerId: "u9", workspaceId: "w9" });
       const other = `blobs/w9/${ACTUAL}/one`;
@@ -216,7 +237,7 @@ describe("applyVerificationResult", () => {
       vi.spyOn(deps.blobRefs, "findReusable").mockImplementationOnce(async (scope, sha) => {
         const found = await find(scope, sha);
         await deps.writes.deleteAsset({ asset: (await deps.metadata.find("b1"))!, cleanupPrefix: "assets/b1/" });
-        expect(await deps.blobRefs.markDeleting(BLOB, Number.MAX_SAFE_INTEGER, Date.now())).toBe(true);
+        expect(await deps.blobRefs.markDeleting([BLOB], Number.MAX_SAFE_INTEGER, Date.now())).toEqual([BLOB]);
         return found;
       });
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
