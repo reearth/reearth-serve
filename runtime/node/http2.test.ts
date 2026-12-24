@@ -1,23 +1,24 @@
 import { connect, type ClientHttp2Session } from "node:http2";
 import { buffer } from "node:stream/consumers";
-import type { AddressInfo } from "node:net";
 import { once } from "node:events";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import type { ServerType } from "@hono/node-server";
 import { buildNodeRuntime } from "./deps";
+import { freePort } from "./free-port";
 import { listen } from "./index";
 
 let server: ServerType;
 let session: ClientHttp2Session;
 
 beforeEach(async () => {
+  const port = await freePort();
   [server] = listen(buildNodeRuntime({
-    PORT: "18931", HTTP2: "true", BASE_URL: "https://serve.example.com",
+    PORT: String(port), HTTP2: "true", BASE_URL: "https://serve.example.com",
     SITE_HOST_SUFFIX: ".sites.example.net", SITE_REGISTRABLE_DOMAIN: "example.net",
     ANONYMOUS_UPLOAD_ENABLED: "true", ANONYMOUS_UPLOAD_IN_PRODUCTION: "true",
   }), () => {});
   if (!server.listening) await once(server, "listening");
-  session = connect(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+  session = connect(`http://127.0.0.1:${port}`);
 });
 afterEach(() => {
   session.destroy();

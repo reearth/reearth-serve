@@ -3,6 +3,9 @@
  *   node tick.mjs               one tick, and a non-zero status if it failed
  *   node tick.mjs --every 60    one tick a minute, never two at once
  */
+import http from "node:http";
+import https from "node:https";
+import { text } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Env } from "./config";
 
@@ -14,24 +17,25 @@ export async function tick(env: Env, timeoutMs = TIMEOUT_MS): Promise<string> {
   const base = env.CONTAINER_CALLBACK_URL || env.BASE_URL;
   if (!base || !URL.canParse(base)) throw new Error("set CONTAINER_CALLBACK_URL or BASE_URL to the address of the server");
   if (!env.INTERNAL_API_SECRET) throw new Error("INTERNAL_API_SECRET is not set");
-  let response: Response;
-  try {
-    response = await fetch(new URL("/internal/cron", base), {
-      method: "POST",
-      headers: { Authorization: `Bearer ${env.INTERNAL_API_SECRET}` },
-      // The secret is for this server only.
-      redirect: "manual",
-      signal: AbortSignal.timeout(timeoutMs),
+  const { status, body } = await post(new URL("/internal/cron", base), env.INTERNAL_API_SECRET, timeoutMs).catch((e: Error & { code?: unknown }) => {
+    throw new Error(`the server did not answer (${typeof e.code === "string" ? e.code : e.name})`);
+  });
+  if (status !== 200) throw new Error(`the server answered ${status}`);
+  return body;
+}
+
+/** Not with `fetch`, which gives up when an answer takes five minutes to begin. It follows no redirect, as the secret is for this server only. */
+function post(url: URL, secret: string, timeoutMs: number): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const request = (url.protocol === "https:" ? https : http).request(url, {
+      method: "POST", headers: { Authorization: `Bearer ${secret}` }, agent: false, signal: AbortSignal.timeout(timeoutMs),
     });
-  } catch (e) {
-    const { name, cause } = e as Error & { cause?: { code?: string } };
-    throw new Error(`the server did not answer (${cause?.code ?? name})`);
-  }
-  if (response.status !== 200) {
-    await response.body?.cancel();
-    throw new Error(`the server answered ${response.status}`);
-  }
-  return response.text();
+    request.on("error", (e) => reject(e.cause instanceof Error ? e.cause : e));
+    request.on("response", (response) => {
+      text(response).then((body) => resolve({ status: response.statusCode ?? 0, body }), reject);
+    });
+    request.end();
+  });
 }
 
 export function parseInterval(args: readonly string[]): number | null {

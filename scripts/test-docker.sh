@@ -58,9 +58,13 @@ docker create --name "$NAME-store" --network "$STORE_NETWORK" --network-alias st
 docker start "$NAME-store" > /dev/null
 docker exec "$NAME-store" mkdir /data/files
 
-PORT="$(node -e 'const s = require("node:net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })')"
+free_port() {
+  node -e 'const s = require("node:net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })'
+}
+PORT="$(free_port)"
+INTERNAL_PORT="$(free_port)"
 docker create --name "$NAME-serve" --network "$STORE_NETWORK" \
-  --publish "127.0.0.1:$PORT:8788" \
+  --publish "127.0.0.1:$PORT:8788" --publish "127.0.0.1:$INTERNAL_PORT:8789" \
   --volume "$BUILD:/app:ro" --volume /var/run/docker.sock:/var/run/docker.sock \
   --env INTERNAL_API_SECRET \
   --env BASE_URL="http://localhost:$PORT" \
@@ -68,7 +72,7 @@ docker create --name "$NAME-serve" --network "$STORE_NETWORK" \
   --env OBJECT_STORE_ENDPOINT=http://store:7070 --env OBJECT_STORE_ALLOW_HTTP=true --env OBJECT_STORE_REGION=us-east-1 --env OBJECT_STORE_BUCKET=files \
   --env OBJECT_STORE_ACCESS_KEY_ID="$ROOT_ACCESS_KEY" --env OBJECT_STORE_SECRET_ACCESS_KEY="$ROOT_SECRET_KEY" \
   --env CONTAINER_LAUNCHER=docker --env CONTAINER_NETWORK="$JOBS_NETWORK" \
-  --env CONTAINER_CALLBACK_URL=http://serve:8788 \
+  --env INTERNAL_PORT=8789 --env CONTAINER_CALLBACK_URL=http://serve:8789 \
   --env CONTAINER_EXTRACTOR_IMAGE="$DOCKER_TEST_EXTRACTOR_IMAGE" --env CONTAINER_EXTRACTOR_MEMORY_MB=256 \
   --env CONTAINER_THUMBNAIL_IMAGE="$DOCKER_TEST_THUMBNAIL_IMAGE" \
   "$NODE_IMAGE" node --experimental-sqlite /app/bin/start.mjs > /dev/null
@@ -90,6 +94,7 @@ docker run --detach --name "$NAME-hostile" --network "$JOBS_NETWORK" --user 6553
   "$NODE_IMAGE" node -e 'setInterval(() => {}, 1e9)' > /dev/null
 
 DOCKER_TEST_URL="http://localhost:$PORT" \
+DOCKER_TEST_INTERNAL_URL="http://localhost:$INTERNAL_PORT" \
 DOCKER_TEST_NAME="$NAME" \
 DOCKER_TEST_STORE_ADDRESS="$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$NAME-store")" \
   npx vitest run --project docker "$@"

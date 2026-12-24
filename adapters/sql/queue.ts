@@ -1,8 +1,11 @@
 import type { JobQueue, QueueMessage } from "../../core/queue/port";
 import type { SqlClient, SqlStatement } from "../../core/sql/port";
 
-/** Longer than a drain should take, because a batch is claimed at once and handled one message at a time. */
-const LEASE_SECONDS = 60 * 60;
+/**
+ * Longer than one message should take, and shorter than the half hour after
+ * which the cron queues a silent job again.
+ */
+const LEASE_SECONDS = 25 * 60;
 
 /**
  * `JobQueue` backed by a SQL outbox table (ADR-012 §4).
@@ -32,6 +35,8 @@ export class SqlJobQueue<T> implements JobQueue<T> {
   private readonly leaseMs: number;
   private readonly now: () => number;
   private readonly pending = new Set<SqlStatement>();
+  /** The attempt of each message that a handler of this process works on, by its ID. */
+  private readonly held = new Map<string, number>();
 
   constructor(
     private readonly db: SqlClient,
@@ -79,6 +84,14 @@ export class SqlJobQueue<T> implements JobQueue<T> {
       .map((row) => this.toMessage(String(row.id), JSON.parse(String(row.body)) as T, Number(row.attempts)));
   }
 
+  /** Starts the lease of every message that is still being handled anew. */
+  async renew(): Promise<void> {
+    const until = this.now() + this.leaseMs;
+    await this.db.batch([...this.held].map(([id, attempts]) => ({
+      sql: "UPDATE queue_messages SET available_at = ? WHERE id = ? AND attempts = ?", args: [until, id, attempts],
+    })));
+  }
+
   /** Writes what the handlers decided. If that fails, it is kept for the next call. */
   async flush(): Promise<void> {
     const statements = [...this.pending];
@@ -98,9 +111,11 @@ export class SqlJobQueue<T> implements JobQueue<T> {
 
   private toMessage(id: string, body: T, attempts: number): QueueMessage<T> {
     let settled = false;
+    this.held.set(id, attempts);
     const settle = (sql: string, args: SqlStatement["args"]) => {
       if (settled) throw new Error("queue message settled twice");
       settled = true;
+      this.held.delete(id);
       this.pending.add({ sql, args });
     };
     const remove = () => settle("DELETE FROM queue_messages WHERE id = ? AND attempts = ?", [id, attempts]);

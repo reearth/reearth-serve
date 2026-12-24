@@ -45,6 +45,8 @@ export type NodeConfig = {
    * unset it defaults to localhost on a public host too.
    */
   loopbackOnly: boolean;
+  /** `INTERNAL_PORT`: a port of its own for containers and the cron. Null answers them on `port`. */
+  internalPort: number | null;
   /**
    * `HTTP2=true`: speak HTTP/2 without TLS, and nothing else, for a proxy such
    * as Cloud Run's, which limits the size of files over HTTP/1.
@@ -107,6 +109,8 @@ export type NodeConfig = {
   thumbnailMaxMegapixels: number;
   /** `EXTRACTION_STUCK_THRESHOLD_SECONDS`: how long a job may go without a report before the cron starts it again. */
   extractionStuckThresholdSeconds: number;
+  /** `STOP_TIMEOUT_SECONDS`: how long requests may go on after SIGTERM. Shorter than what the platform waits before it kills. */
+  stopTimeoutSeconds: number;
   deliveryTokenKeys: DeliveryKeyRing | null;
   compatApiHost: string | undefined;
   compatObjectsHost: string | undefined;
@@ -115,6 +119,8 @@ export type NodeConfig = {
 
 const DEFAULT_PORT = 8788;
 const DEFAULT_ASSET_TTL_SECONDS = 3600;
+/** Docker and Cloud Run wait 10 seconds. */
+const DEFAULT_STOP_TIMEOUT_SECONDS = 9;
 /** The extractor reports every two minutes. Without a launcher, sooner retries would only use up a job's few. */
 const DEFAULT_STUCK_THRESHOLD_SECONDS = { withLauncher: 30 * 60, without: 24 * 60 * 60 };
 const MIN_LAUNCHER_SECRET_LENGTH = 32;
@@ -127,6 +133,7 @@ export type Env = Record<string, string | undefined>;
 
 /** Each setting that can be wrong on its own. `loadConfig` stops at the first mistake. */
 export const settingParsers = (platform: Platform): ((env: Env) => unknown)[] => [
+  checkSwitches,
   checkSiteIsolation,
   (env) => containerLauncher(env, platform),
   (env) => objectStoreConfig(env, platform),
@@ -137,11 +144,20 @@ export const settingParsers = (platform: Platform): ((env: Env) => unknown)[] =>
   (env) => env.DELIVERY_TOKEN_KEYS && parseDeliveryTokenKeys(env.DELIVERY_TOKEN_KEYS),
   (env) => parseSignedPathPrefix(env.COMPAT_SIGNED_PATH_PREFIX),
   proxyHops,
+  (env) => portOf(env, "PORT"),
+  (env) => portOf(env, "INTERNAL_PORT"),
+  (env) => positive(env, "ASSET_TTL_SECONDS", 1),
+  (env) => positive(env, "EXTRACTION_STUCK_THRESHOLD_SECONDS", 1),
+  (env) => positive(env, "INTEGRITY_BACKFILL_BATCH_SIZE", 1),
+  (env) => positive(env, "STOP_TIMEOUT_SECONDS", 1),
   (env) => thumbnailMegapixels(env.THUMBNAIL_MAX_MEGAPIXELS),
 ];
 
 export function loadConfig(env: Env, platform: Platform = PLAIN_NODE): NodeConfig {
-  const port = intOr(env.PORT, DEFAULT_PORT);
+  checkSwitches(env);
+  const port = portOf(env, "PORT") ?? DEFAULT_PORT;
+  const internalPort = portOf(env, "INTERNAL_PORT");
+  if (internalPort === port) throw new Error("INTERNAL_PORT must not be PORT");
   const isolation = checkSiteIsolation(env);
   const baseUrl = env.BASE_URL || `http://localhost:${port}`;
   const compatHosts = parseCompatHosts({ api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST }, { baseUrl, siteHostSuffix: env.SITE_HOST_SUFFIX });
@@ -154,10 +170,14 @@ export function loadConfig(env: Env, platform: Platform = PLAIN_NODE): NodeConfi
   const loopbackOnly = anonymousUpload && env.ANONYMOUS_UPLOAD_IN_PRODUCTION !== "true";
   if (env.HTTP2 === "true" && loopbackOnly) throw new Error("HTTP2=true is for a server behind a proxy, and this one listens on loopback only");
   if (launcher !== "none") {
+    if (internalPort === null && !launcher.onePort) {
+      throw new Error("a container launcher needs INTERNAL_PORT: containers read untrusted files and must not reach the public port");
+    }
     requireLauncherSettings({ objectStore, loopbackOnly, containerCallbackUrl, internalApiSecret: env.INTERNAL_API_SECRET });
   }
   return {
     port,
+    internalPort,
     baseUrl,
     // ":memory:" is the default on purpose: an unconfigured run is a scratch
     // run, and a stray SQLite file in the working directory is worse than
@@ -172,7 +192,7 @@ export function loadConfig(env: Env, platform: Platform = PLAIN_NODE): NodeConfi
     http2: env.HTTP2 === "true",
     trustProxy: env.TRUST_PROXY === "true",
     trustedProxyHops: proxyHops(env),
-    assetTtlSeconds: intOr(env.ASSET_TTL_SECONDS, DEFAULT_ASSET_TTL_SECONDS),
+    assetTtlSeconds: positive(env, "ASSET_TTL_SECONDS", DEFAULT_ASSET_TTL_SECONDS),
     oidcIssuerUrl: env.OIDC_ISSUER_URL || undefined,
     oidcAudience: env.OIDC_AUDIENCE || undefined,
     siteHostSuffix: env.SITE_HOST_SUFFIX || undefined,
@@ -184,14 +204,16 @@ export function loadConfig(env: Env, platform: Platform = PLAIN_NODE): NodeConfi
     containerLauncher: launcher,
     backfill: {
       enabled: env.INTEGRITY_BACKFILL_ENABLED === "true",
-      batchSize: intOr(env.INTEGRITY_BACKFILL_BATCH_SIZE, DEFAULT_BACKFILL_BATCH_SIZE),
+      batchSize: positive(env, "INTEGRITY_BACKFILL_BATCH_SIZE", DEFAULT_BACKFILL_BATCH_SIZE),
     },
     containerCallbackUrl,
     thumbnailMaxMegapixels: thumbnailMegapixels(env.THUMBNAIL_MAX_MEGAPIXELS),
-    extractionStuckThresholdSeconds: intOr(
-      env.EXTRACTION_STUCK_THRESHOLD_SECONDS,
+    extractionStuckThresholdSeconds: positive(
+      env,
+      "EXTRACTION_STUCK_THRESHOLD_SECONDS",
       launcher === "none" ? DEFAULT_STUCK_THRESHOLD_SECONDS.without : DEFAULT_STUCK_THRESHOLD_SECONDS.withLauncher,
     ),
+    stopTimeoutSeconds: positive(env, "STOP_TIMEOUT_SECONDS", DEFAULT_STOP_TIMEOUT_SECONDS),
     deliveryTokenKeys: env.DELIVERY_TOKEN_KEYS ? parseDeliveryTokenKeys(env.DELIVERY_TOKEN_KEYS) : null,
     compatApiHost: compatHosts.api,
     compatObjectsHost: compatHosts.objects,
@@ -264,7 +286,26 @@ function thumbnailMegapixels(value: string | undefined): number {
   return Number(value);
 }
 
-function intOr(value: string | undefined, fallback: number): number {
-  const n = parseInt(value ?? "", 10);
-  return Number.isFinite(n) && n > 0 ? n : fallback;
+function positive(env: Env, name: string, fallback: number): number {
+  const value = env[name];
+  if (!value) return fallback;
+  if (!/^[1-9]\d{0,14}$/.test(value)) throw new Error(`${name} must be a whole number above 0, without a unit`);
+  return Number(value);
+}
+
+function portOf(env: Env, name: string): number | null {
+  const value = env[name];
+  if (!value) return null;
+  if (!/^\d{1,5}$/.test(value) || Number(value) < 1 || Number(value) > 65_535) throw new Error(`${name} must be a port from 1 to 65535`);
+  return Number(value);
+}
+
+/** Read by comparing with "true", so anything else would quietly mean no. */
+const SWITCHES = [
+  "ANONYMOUS_UPLOAD_ENABLED", "ANONYMOUS_UPLOAD_IN_PRODUCTION", "HTTP2", "INTEGRITY_BACKFILL_ENABLED", "SITE_DOMAIN_IS_PUBLIC_SUFFIX", "TRUST_PROXY",
+];
+
+function checkSwitches(env: Env): void {
+  const wrong = SWITCHES.filter((name) => env[name] && env[name] !== "true" && env[name] !== "false");
+  if (wrong.length > 0) throw new Error(`${wrong.join(" and ")} must be "true" or "false"`);
 }

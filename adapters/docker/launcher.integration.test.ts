@@ -18,12 +18,13 @@ function required(name: string): string {
 }
 
 const BASE = required("DOCKER_TEST_URL");
+const INTERNAL = required("DOCKER_TEST_INTERNAL_URL");
 const NAME = required("DOCKER_TEST_NAME");
 const STORE_ADDRESS = required("DOCKER_TEST_STORE_ADDRESS");
 const INTERNAL_API_SECRET = required("INTERNAL_API_SECRET");
 const STORE_SECRET = required("ROOT_SECRET_KEY");
 const STORE_KEY_ID = required("ROOT_ACCESS_KEY");
-const CALLBACK_HOST = "serve:8788";
+const CALLBACK_HOST = "serve:8789";
 const MIB = 1024 * 1024;
 
 const run = promisify(execFile);
@@ -51,7 +52,7 @@ async function upload(filename: string, contentType: string, body: Uint8Array<Ar
 }
 
 async function cron(): Promise<void> {
-  const response = await fetch(`${BASE}/internal/cron`, { method: "POST", headers: { Authorization: `Bearer ${INTERNAL_API_SECRET}` } });
+  const response = await fetch(`${INTERNAL}/internal/cron`, { method: "POST", headers: { Authorization: `Bearer ${INTERNAL_API_SECRET}` } });
   expect(response.status).toBe(200);
 }
 
@@ -276,6 +277,12 @@ describe("a container that was taken over", () => {
     expect(await callback("/api/v1/assets", token)).toMatchObject({ status: 404 });
     expect(await send(CALLBACK_HOST, { method: "GET", target: `/files/${other}/hello.txt` })).toMatchObject({ status: 404 });
     await completed(other);
+  });
+
+  test("gets nothing from the public port", async () => {
+    for (const target of ["/api/v1/health", `/files/${other}/hello.txt`]) {
+      expect(await send("serve:8788", { method: "GET", target, headers: { host: new URL(BASE).host } }), target).toMatchObject({ status: 403 });
+    }
   });
 
   test("reaches neither the store nor the internet", async () => {

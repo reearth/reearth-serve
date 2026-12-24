@@ -71,7 +71,7 @@ describe("config", () => {
     expect(loadConfig({}).backfill).toEqual({ enabled: false, batchSize: 2 });
     expect(loadConfig({ INTEGRITY_BACKFILL_ENABLED: "true", INTEGRITY_BACKFILL_BATCH_SIZE: "7" }).backfill)
       .toEqual({ enabled: true, batchSize: 7 });
-    expect(loadConfig({ INTEGRITY_BACKFILL_BATCH_SIZE: "nope" }).backfill.batchSize).toBe(2);
+    expect(() => loadConfig({ INTEGRITY_BACKFILL_BATCH_SIZE: "nope" })).toThrow("INTEGRITY_BACKFILL_BATCH_SIZE");
   });
 });
 
