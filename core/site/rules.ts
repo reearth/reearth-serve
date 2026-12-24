@@ -111,6 +111,7 @@ const DENIED_HEADERS = new Set([
   "cache-tag",
   "surrogate-key",
   "no-vary-search",
+  "netlify-vary",
   "date",
 ]);
 
@@ -142,11 +143,11 @@ export function needsOwnOrigin(name: string): boolean {
 /** Families on the denylist: CORS belongs to B7, and the rest steer a reverse proxy. */
 const DENIED_HEADER_PREFIXES = ["access-control-", "x-accel-", "x-envoy-", "x-litespeed-", "x-reproxy-"];
 
-/** `CDN-Cache-Control` and each vendor's own form of it. */
-const DENIED_HEADER_SUFFIX = "-cache-control";
+/** `CDN-Cache-Control` and `Cache-Tag` in each vendor's own form. */
+const DENIED_HEADER_SUFFIXES = ["-cache-control", "-cache-tag"];
 
 export function isDeniedHeader(name: string): boolean {
-  return DENIED_HEADERS.has(name) || DENIED_HEADER_PREFIXES.some((p) => name.startsWith(p)) || name.endsWith(DENIED_HEADER_SUFFIX);
+  return DENIED_HEADERS.has(name) || DENIED_HEADER_PREFIXES.some((p) => name.startsWith(p)) || DENIED_HEADER_SUFFIXES.some((s) => name.endsWith(s));
 }
 
 // RFC 9110 token, lowercased.

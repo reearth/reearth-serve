@@ -329,7 +329,7 @@ describe("_headers cannot undo the delivery's own safety headers (ADR-013 C3)", 
       "CDN-Cache-Control", "Cloudflare-CDN-Cache-Control", "Surrogate-Control", "Expires", "Pragma",
       "X-Accel-Expires", "X-Accel-Redirect", "X-Sendfile", "Location",
       "Age", "Edge-Control", "TE", "Proxy-Connection", "Proxy-Authenticate", "Set-Cookie2", "Date",
-      "Cache-Tag", "Surrogate-Key", "No-Vary-Search", "X-LIGHTTPD-send-file", "X-LiteSpeed-Tag",
+      "Cache-Tag", "Edge-Cache-Tag", "Netlify-Vary", "Surrogate-Key", "No-Vary-Search", "X-LIGHTTPD-send-file", "X-LiteSpeed-Tag",
       "X-Reproxy-URL", "X-Envoy-Upstream-Service-Time",
     ];
     seedHosting(f.versions, stored(Object.fromEntries(names.map((name) => [name.toLowerCase(), "x"]))));
