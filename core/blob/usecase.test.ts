@@ -95,7 +95,7 @@ describe("placement", () => {
 
   test("a referenced blob is shared, in its own scope only", async () => {
     const ref = await store("a1", sha(20));
-    expect(await place("w1", sha(20))).toEqual({ kind: "shared", ref });
+    expect(await place("w1", sha(20))).toEqual({ kind: "shared", ref, reservation: expect.any(String) });
     expect(await place("w2", sha(20))).toMatchObject({ kind: "written", ref: { scope: "w2" } });
     expect(await place("_demo_aaaaaaaaaaaaaaaa", sha(20))).toMatchObject({ kind: "written" });
   });
@@ -140,11 +140,16 @@ describe("failed uploads", () => {
     expect(await exists(ref.key)).toBe(false);
   });
 
-  test("an unknown failure of a shared upload gives nothing up: its row may still arrive", async () => {
-    const ref = await store("a1", sha(28));
-    const giveUp = vi.spyOn(refs, "giveUp");
-    expect(await abandonUpload(refs, { kind: "shared", ref }, ["assets/a2/index"], "a2", failed)).toBe(failed);
-    expect(giveUp).not.toHaveBeenCalled();
+  test("the row of a shared upload that was given up cannot arrive later either", async () => {
+    await store("a1", sha(28));
+    const placement = await placeDirectUpload({ refs, scope: "w1" }, sha(28), classicKey("a2"));
+    if (placement.kind !== "shared") throw new Error(placement.kind);
+    await putObject("assets/a2/index");
+    expect(await abandonUpload(refs, placement, ["assets/a2/index"], "a2", failed)).toBe(failed);
+    await expect(writes.createAsset({ asset: assetWith("a2", placement.ref.key), original: placement })).rejects.toThrow();
+    await sweep(Date.now() + 2 * BLOB_GRACE_MS);
+    expect(await exists("assets/a2/index")).toBe(false);
+    expect(await refs.find(placement.ref.key)).toMatchObject({ refCount: 1 });
   });
 });
 

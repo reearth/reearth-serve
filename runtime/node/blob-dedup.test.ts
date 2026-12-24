@@ -169,12 +169,14 @@ describe("direct uploads of bytes already stored", () => {
 
   test("an upload makes the same store and ledger calls whether or not the scope holds its bytes", async () => {
     const calls = async (body: Uint8Array) => {
+      const ledger = (["findReusable", "reserve"] as const).map((m) => vi.spyOn(runtime.deps.blobRefs, m));
       const store = (["put", "digest", "head", "get", "delete", "list"] as const).map((m) => vi.spyOn(storage(), m));
       await uploadDeclared("a.txt", body);
       // Hashing a body reaches no store; `put` and `head` are one round trip each.
       const [put, , head, ...rest] = store.map((s) => s.mock.calls.length);
-      store.forEach((s) => s.mockRestore());
-      return { roundTrips: put + head, rest };
+      const counted = { roundTrips: put + head, rest, ledger: ledger.map((s) => s.mock.calls.length) };
+      [...store, ...ledger].forEach((s) => s.mockRestore());
+      return counted;
     };
     const fresh = await calls(bytes("counted once"));
     expect(await calls(bytes("counted once"))).toEqual(fresh);

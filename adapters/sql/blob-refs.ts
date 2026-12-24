@@ -61,6 +61,15 @@ function attach(ref: BlobRefKey, from: "uploading" | "ready", now: number, guard
   ];
 }
 
+/** End a reservation whose key the ledger need not remember. */
+function useUp(key: string, now: number, guard: SqlGuard): SqlStatement[] {
+  const g = guard(2);
+  return [
+    requireState(key, "uploading", now, guard),
+    { sql: `DELETE FROM blob_refs WHERE key = ?1 AND ${g.sql}`, args: [key, ...g.args] },
+  ];
+}
+
 /**
  * Record an object no row uses for deletion after its grace period. A
  * reservation for the key ends here. A row that is `retired` or `deleting`
@@ -84,17 +93,15 @@ function retire({ key, since }: Retirement, now: number, guard: SqlGuard): SqlSt
  */
 export function originalStatements(original: OriginalSource, now: number, guard: SqlGuard = ALWAYS): SqlStatement[] {
   switch (original.kind) {
-    case "classic": {
-      const g = guard(2);
-      return [
-        requireState(original.key, "uploading", now, guard),
-        { sql: `DELETE FROM blob_refs WHERE key = ?1 AND ${g.sql}`, args: [original.key, ...g.args] },
-      ];
-    }
+    case "classic":
+      return useUp(original.key, now, guard);
     case "written":
       return attach(original.ref, "uploading", now, guard);
     case "shared":
-      return attach(original.ref, "ready", now, guard);
+      return [
+        ...attach(original.ref, "ready", now, guard),
+        ...useUp(original.reservation, now, guard),
+      ];
     case "adopted":
       return [
         ...(original.reserved ? [requireState(original.retire.key, "uploading", now, guard)] : []),

@@ -49,8 +49,10 @@ export function placementKey(placement: Placement): string {
 
 /**
  * Place a direct (store-verified) upload: a blob the scope already holds, else
- * a new blob, else (nothing declared, or no scope) the asset's own key. Unless
- * the bytes are there already, the key comes back reserved.
+ * a new blob, else (nothing declared, or no scope) the asset's own key.
+ *
+ * A key is reserved in every case, so that the ledger is written as often for
+ * bytes the scope holds as for new ones.
  */
 export async function placeDirectUpload(
   { refs, scope }: BlobContext,
@@ -62,11 +64,10 @@ export async function placeDirectUpload(
     await refs.reserve(classic, now);
     return { kind: "classic", key: classic.key };
   }
-  const held = await refs.findReusable(scope, sha256);
-  if (held) return { kind: "shared", ref: held };
   const ref = newBlobRef(scope, sha256);
   await refs.reserve(ref, now);
-  return { kind: "written", ref };
+  const held = await refs.findReusable(scope, sha256);
+  return held ? { kind: "shared", ref: held, reservation: ref.key } : { kind: "written", ref };
 }
 
 /**
@@ -116,15 +117,11 @@ export async function abandonUpload(
   error: unknown,
 ): Promise<unknown> {
   const failure = placement.kind === "shared" ? await sharingFailure(refs, placement.ref.key, error) : error;
-  // A shared blob gives this upload no reservation to end, so only the refusal
-  // itself proves that the row is not coming.
-  if (placement.kind === "shared" && !(failure instanceof BlobUnavailableError)) return failure;
-  const keys = placement.kind === "shared" ? derived : [placementKey(placement), ...derived];
-  if (keys.length > 0) {
-    await refs.giveUp(keys, rowId, Date.now()).catch((e: unknown) => {
-      console.error(`blobs: could not give up ${keys.join(", ")} after a failed write; a reservation is left to the sweep:`, e);
-    });
-  }
+  const reserved = placement.kind === "shared" ? placement.reservation : placementKey(placement);
+  const keys = [reserved, ...derived];
+  await refs.giveUp(keys, rowId, Date.now()).catch((e: unknown) => {
+    console.error(`blobs: could not give up ${keys.join(", ")} after a failed write; a reservation is left to the sweep:`, e);
+  });
   return failure;
 }
 

@@ -44,13 +44,20 @@ function version(id: string, assetId: string, blobKey?: string): AssetVersion {
   };
 }
 
-const SHARED: OriginalSource = { kind: "shared", ref: REF };
 type Fixture = ReturnType<typeof fixture>;
 
 /** An asset row whose upload wrote the blob `ref`. */
 async function store(f: Fixture, id: string, blob = REF, usageScopes?: string[]) {
   await f.refs.reserve(blob, 1);
   await f.writes.createAsset({ asset: { ...asset(id, blob.key), sha256: blob.sha256 }, usageScopes, original: { kind: "written", ref: blob } });
+}
+
+let copies = 0;
+/** What an upload that shares REF passes to its row write. */
+async function shared(f: Fixture): Promise<OriginalSource> {
+  const reservation = ref(`unused-${copies++}`);
+  await f.refs.reserve(reservation, 1);
+  return { kind: "shared", ref: REF, reservation: reservation.key };
 }
 
 const remove = (f: Fixture, id: string) => f.writes.deleteAsset({ asset: asset(id), cleanupPrefix: `assets/${id}/` });
@@ -60,7 +67,7 @@ describe("blob_key on rows", () => {
     const f = fixture();
     await store(f, "a1");
     await f.writes.createAsset({ asset: asset("a2") });
-    await f.writes.createVersion({ version: version("v1", "a1", REF.key), original: SHARED });
+    await f.writes.createVersion({ version: version("v1", "a1", REF.key), original: await shared(f) });
     await f.writes.createVersion({ version: version("v2", "a1") });
 
     expect((await f.assets.find("a1"))?.blobKey).toBe(REF.key);
@@ -87,8 +94,8 @@ describe("reference counts in the row writes", () => {
     const f = fixture();
     const scopes = ["project:p1", "workspace:w1"];
     await store(f, "a1", REF, scopes);
-    await f.writes.createVersion({ version: version("v1", "a1", REF.key), usageScopes: scopes, original: SHARED });
-    await f.writes.createVersion({ version: version("v2", "a1", REF.key), usageScopes: scopes, original: SHARED });
+    await f.writes.createVersion({ version: version("v1", "a1", REF.key), usageScopes: scopes, original: await shared(f) });
+    await f.writes.createVersion({ version: version("v2", "a1", REF.key), usageScopes: scopes, original: await shared(f) });
 
     expect(await f.refs.find(REF.key)).toMatchObject({ refCount: 3, state: "ready" });
     // Charged as three copies (ADR-017 §4), not one blob.
@@ -100,7 +107,7 @@ describe("reference counts in the row writes", () => {
     await store(f, "a0");
     await f.writes.createAsset({ asset: asset("a1") });
     for (const id of ["v1", "v2"]) {
-      await f.writes.createVersion({ version: version(id, "a1", REF.key), usageScopes: ["project:p1"], original: SHARED });
+      await f.writes.createVersion({ version: version(id, "a1", REF.key), usageScopes: ["project:p1"], original: await shared(f) });
     }
     await remove(f, "a0");
 
@@ -125,11 +132,11 @@ describe("reference counts in the row writes", () => {
     const f = fixture();
     const other = ref("two", "cd".repeat(32));
     await store(f, "a1");
-    await f.writes.createVersion({ version: version("v1", "a1", REF.key), original: SHARED });
+    await f.writes.createVersion({ version: version("v1", "a1", REF.key), original: await shared(f) });
     await f.refs.reserve(other, 1);
     await f.writes.createVersion({ version: version("v2", "a1", other.key), original: { kind: "written", ref: other } });
     // Another asset in the scope holds the same bytes.
-    await f.writes.createAsset({ asset: asset("b1", REF.key), original: SHARED });
+    await f.writes.createAsset({ asset: asset("b1", REF.key), original: await shared(f) });
 
     await remove(f, "a1");
 
@@ -148,8 +155,8 @@ describe("where a new row may take its bytes from (ADR-017 §5)", () => {
   test("a ready blob takes one more reference, from an asset or a version", async () => {
     const f = fixture();
     await store(f, "a1", REF, ["project:p1"]);
-    await f.writes.createAsset({ asset: asset("a2", REF.key), original: SHARED, usageScopes: ["project:p1"] });
-    await f.writes.createVersion({ version: version("v1", "a1", REF.key), original: SHARED, usageScopes: ["project:p1"] });
+    await f.writes.createAsset({ asset: asset("a2", REF.key), original: await shared(f), usageScopes: ["project:p1"] });
+    await f.writes.createVersion({ version: version("v1", "a1", REF.key), original: await shared(f), usageScopes: ["project:p1"] });
 
     expect(await f.refs.find(REF.key)).toMatchObject({ refCount: 3, state: "ready" });
     // Usage is per row, as if each held its own copy.
@@ -161,7 +168,7 @@ describe("where a new row may take its bytes from (ADR-017 §5)", () => {
     await store(f, "a1");
     await remove(f, "a1");
     await f.sql.execute("UPDATE blob_refs SET zero_since = 1");
-    await f.writes.createAsset({ asset: asset("a2", REF.key), original: SHARED });
+    await f.writes.createAsset({ asset: asset("a2", REF.key), original: await shared(f) });
     const row = await f.refs.find(REF.key);
     expect(row).toMatchObject({ refCount: 1, state: "ready" });
     expect(row?.zeroSince).toBeUndefined();
@@ -176,11 +183,21 @@ describe("where a new row may take its bytes from (ADR-017 §5)", () => {
     expect(await f.refs.findReusable("w1", SHA)).toBeNull();
   });
 
+  test("sharing uses up the upload's own reservation, and is refused without one", async () => {
+    const f = fixture();
+    await store(f, "a1");
+    const original = await shared(f);
+    await f.writes.createAsset({ asset: asset("a2", REF.key), original });
+    expect((await f.sql.execute("SELECT key FROM blob_refs")).rows).toEqual([{ key: REF.key }]);
+    await expect(f.writes.createAsset({ asset: asset("a3", REF.key), original })).rejects.toThrow();
+    expect(await f.refs.find(REF.key)).toMatchObject({ refCount: 2 });
+  });
+
   const CLASSIC = { key: "assets/a2/data.bin", since: 7 };
   const sources: [string, OriginalSource, string][] = [
     ["classic", { kind: "classic", key: CLASSIC.key }, CLASSIC.key],
     ["written", { kind: "written", ref: REF }, REF.key],
-    ["shared", SHARED, REF.key],
+    ["shared", { kind: "shared", ref: REF, reservation: ref("mine").key }, REF.key],
     ["adopted", { kind: "adopted", reserved: false, ref: REF, retire: CLASSIC }, REF.key],
   ];
   const sweep = async (f: Fixture, key: string) => { expect(await f.refs.markDeleting(key, Number.MAX_SAFE_INTEGER, 1)).toBe(true); };
@@ -201,6 +218,7 @@ describe("where a new row may take its bytes from (ADR-017 §5)", () => {
       test(`${kind}: ${name} fails the whole batch`, async () => {
         const f = fixture();
         await f.writes.createAsset({ asset: asset("holder") });
+        await f.refs.reserve(ref("mine"), 1);
         await setup(f, key);
         const before = (await f.sql.execute("SELECT * FROM blob_refs")).rows;
 
@@ -247,7 +265,7 @@ describe("rows that are written once", () => {
   test("a version is refused when its asset is gone", async () => {
     const f = fixture();
     await store(f, "a1");
-    await expect(f.writes.createVersion({ version: version("v1", "gone", REF.key), original: SHARED, usageScopes: ["project:p1"] })).rejects.toThrow();
+    await expect(f.writes.createVersion({ version: version("v1", "gone", REF.key), original: await shared(f), usageScopes: ["project:p1"] })).rejects.toThrow();
     expect(await f.versions.find("v1")).toBeNull();
     expect(await f.refs.find(REF.key)).toMatchObject({ refCount: 1 });
   });
@@ -415,6 +433,10 @@ describe("SqlBlobRefStore", () => {
     await f.writes.createVersion({ version: version("v1", "a1", other.key), original: { kind: "written", ref: other } });
     await f.sql.execute("UPDATE blob_refs SET ref_count = 0, zero_since = 1");
     for (const { key } of [REF, other]) expect(await f.refs.markDeleting(key, Number.MAX_SAFE_INTEGER, 1)).toBe(false);
+
+    await f.sql.execute("UPDATE blob_refs SET ref_count = 1");
+    await f.sql.execute("DELETE FROM asset_versions");
+    expect(await f.refs.markDeleting(other.key, Number.MAX_SAFE_INTEGER, 1)).toBe(false);
   });
 
   test("removeDeleted drops only a row that is being deleted", async () => {
