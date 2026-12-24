@@ -14,6 +14,7 @@ import {
   MAX_HEADERS_PER_RULE,
   MAX_HOSTING_JSON_BYTES,
   MAX_REDIRECT_RULES,
+  MAX_REDIRECT_TARGET_LENGTH,
   matchHeaders,
   matchPattern,
   matchRedirect,
@@ -274,6 +275,12 @@ describe("parseRedirects", () => {
   });
 });
 
+test("a header value outside Latin-1 is refused with a warning", () => {
+  const { rules, warnings } = parseHeaders("/*\n  Content-Language: 日本語\n  X-Own: café");
+  expect(rules).toEqual([{ pattern: "/*", headers: { "x-own": "café" } }]);
+  expect(warnings).toHaveLength(1);
+});
+
 describe("matchRedirect", () => {
   const { rules } = parseRedirects([
     "/first     /a   301",
@@ -301,6 +308,20 @@ describe("matchRedirect", () => {
     expect(matchRedirect(rules, "/s/ok")?.to).toBe("/ok");
     expect(matchRedirect(rules, "/s//other.example")?.to).toBe("/fallback");
     expect(matchRedirect(rules, "/s/\t/other.example")?.to).toBe("/%09/other.example");
+  });
+
+  test("a name the pattern does not define stays as written", () => {
+    const { rules } = parseRedirects("/p/* /x/:constructor/:toString/:name 302");
+    expect(matchRedirect(rules, "/p/1")?.to).toBe("/x/:constructor/:toString/:name");
+  });
+
+  test("a target over the size cap is refused, stored or not", () => {
+    const to = `/${"a".repeat(MAX_REDIRECT_TARGET_LENGTH)}`;
+    const parsed = parseRedirects(`/a ${to} 302`);
+    expect(parsed.rules).toEqual([]);
+    expect(parsed.warnings).toHaveLength(1);
+    expect(matchRedirect([{ from: "/a", to, status: 302, force: false }], "/a")).toBeNull();
+    expect(matchRedirect([{ from: "/a", to: to.slice(0, -1), status: 302, force: false }], "/a")).not.toBeNull();
   });
 
   test("a rewrite's target is the decoded file path", () => {

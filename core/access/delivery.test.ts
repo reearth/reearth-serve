@@ -282,6 +282,15 @@ describe("the password form", () => {
     }
   });
 
+  test("on a site host only the site's own prefix comes off `next`", async () => {
+    const { app } = await protectedFixture();
+    const host = `${ASSET_ID}${SUFFIX}`;
+    for (const [next, location] of [[`/files/${ASSET_ID}/docs/`, "/docs/"], [`/files/${ASSET_ID}0/x`, `/files/${ASSET_ID}0/x`]]) {
+      const res = await submit(app, `http://${host}/_serve/auth`, { password: PASSWORD, next }, { Host: host });
+      expect([res.status, res.headers.get("Location")]).toEqual([303, location]);
+    }
+  });
+
   test("failed submits are rate limited too", async () => {
     const fresh = "limiter-form-password";
     const { app, metadata } = await siteFixture();

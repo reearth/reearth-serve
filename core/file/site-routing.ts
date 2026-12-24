@@ -14,7 +14,7 @@
 
 import { ENTRY_CACHE_CONTROL } from "./caching";
 import {
-  matchHeaders, matchRedirect, mayApplyHeader, type RedirectMatch, type SiteHosting,
+  isHeaderValue, matchHeaders, matchRedirect, mayApplyHeader, type RedirectMatch, type SiteHosting,
 } from "../site/rules";
 
 /** The request path a rule matches against: always rooted, never empty. */
@@ -97,7 +97,7 @@ export function applySiteHeaders(
   if (!hosting || hosting.headers.length === 0) return res;
   for (const [stored, value] of Object.entries(matchHeaders(hosting.headers, rulePath(filePath)))) {
     const name = stored.trim().toLowerCase();
-    if (mayApplyHeader(name, siteHost)) res.headers.set(name, value);
+    if (mayApplyHeader(name, siteHost) && isHeaderValue(value)) res.headers.set(name, value);
   }
   return res;
 }

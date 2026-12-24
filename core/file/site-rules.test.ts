@@ -228,6 +228,15 @@ describe("the control files themselves", () => {
     }
   });
 
+  test("are not served through a rewrite", async () => {
+    for (const redirects of ["/c /_headers 200", "/c /%5Fredirects 200!"]) {
+      const { app, storage } = await rulesFixture({ redirects });
+      await seedEntry(storage, "_headers", "/*", "text/plain");
+      await seedEntry(storage, "_redirects", "/a /b", "text/plain");
+      expect((await app.request(`/files/${ASSET_ID}/c`)).status).toBe(404);
+    }
+  });
+
   test("are not served on a site host either", async () => {
     const { app, storage } = await rulesFixture({});
     await seedEntry(storage, "_headers", "/*\n  X-A: 1", "text/plain");
@@ -327,6 +336,9 @@ describe("_headers cannot undo the delivery's own safety headers (ADR-013 C3)", 
 
 /** Every name a rule must not reach a response with on a site host. */
 const DENIED_ON_A_SITE = [
+  "accept-ch", "critical-ch", "set-login", "use-as-dictionary", "date", "edge-control", "vendor-cache-control",
+  "cache-tag", "vendor-cache-tag", "surrogate-key", "netlify-vary", "no-vary-search", "x-lighttpd-send-file",
+  "x-envoy-upstream", "x-litespeed-cache", "x-reproxy-url",
   "refresh", "clear-site-data", "nel", "report-to", "reporting-endpoints",
   "strict-transport-security", "public-key-pins", "public-key-pins-report-only",
   "service-worker-allowed", "alt-svc", "location", "content-location", "set-cookie2",
@@ -387,6 +399,12 @@ describe("which rule headers reach a response (ADR-013 C3)", () => {
       ...kept, ...Object.fromEntries(DENIED_ON_A_SITE.map((name) => [name, "x"])),
     });
     expect(names(site)).toEqual([...plain.site, ...Object.keys(kept)].sort());
+  });
+
+  test("a stored value that no header can carry is left out", async () => {
+    const { apex, site, plain } = await stored({ "content-language": "日本語" });
+    expect(names(apex)).toEqual(plain.apex);
+    expect(names(site)).toEqual(plain.site);
   });
 
   test("the case and spacing of a stored name do not matter", async () => {

@@ -1200,15 +1200,16 @@ the handler; bounded in size and rule count. Rules cannot set
     the one way to move a visitor and its targets are checked;
     `Clear-Site-Data`, `Service-Worker-Allowed`,
     `Strict-Transport-Security`, `Public-Key-Pins` (and its report-only
-    form) and `Alt-Svc`, whose effect stays in the browser after the
+    form), `Alt-Svc`, `Accept-CH`, `Critical-CH`, `Set-Login` and
+    `Use-As-Dictionary`, whose effect stays in the browser after the
     response, and after the name passes to another project; `NEL`,
     `Report-To` and `Reporting-Endpoints`, which report visits to another
     server; the connection headers (`Connection`, `Keep-Alive`, `TE`,
     `Trailer`, `Transfer-Encoding`, `Upgrade`, `proxy-*`); and what a cache
-    or proxy in front of Serve obeys (`Expires`, `Pragma`, `Age`,
-    `CDN-Cache-Control`, `Cloudflare-CDN-Cache-Control`,
-    `Surrogate-Control`, `x-accel-*`, `X-Sendfile`), because those would
-    override the cache policy of a protected asset.
+    or proxy in front of Serve obeys (`Expires`, `Pragma`, `Age`, `Date`,
+    `*-Cache-Control`, cache tags, `x-accel-*`, `X-Sendfile` and the like),
+    because those would override the cache policy of a protected asset.
+    `DENIED_HEADERS` in `core/site/rules.ts` is the full list.
   - *`Link` is allowed on a site host.* Preload, preconnect and canonical
     are ordinary uses, and the site can put the same `<link>` in its own
     HTML.
@@ -1230,14 +1231,15 @@ the handler; bounded in size and rule count. Rules cannot set
   match, so the next rule, and in the end the ordinary `404`, answers. The
   parser runs the same check on the rule's text, to warn the author. A `200`
   rewrite takes the same check and reads the decoded path; a query in its
-  target is ignored. On a site host every `Location`, the directory
+  target is ignored, and it cannot name a control file. On a site host every `Location`, the directory
   redirect's and the password form's included, is checked once more after
   the `/files/{id}` prefix comes off, and one that leads elsewhere becomes
   `/`. The limit is deliberate: if
   external redirects are ever wanted they need a per-site opt-in, not a
   line in a file anyone with upload rights can write.
 - **Caps.** 64 KB per file, 100 header rules, 20 headers per rule, 2 KB per
-  value, 500 redirect rules, 256 KB of stored JSON. Exceeding a *size or
+  value, 500 redirect rules, 2,048 characters per redirect target, 256 KB of
+  stored JSON. An over-long target only costs its line. Exceeding a *size or
   count* cap ignores the whole file with one warning — a half-applied rule
   set is worse than none, because the author cannot tell which half
   survived. A single bad or denied line only costs that line. Every warning

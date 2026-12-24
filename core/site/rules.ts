@@ -32,6 +32,15 @@ import type {
 
 export type { SiteHeaderRule, SiteHosting, SiteRedirectRule };
 
+/** The two names, at the root of the extracted tree. Never served, by request or by rewrite. */
+export const HEADERS_FILE = "_headers";
+export const REDIRECTS_FILE = "_redirects";
+
+/** True for a file path that names one of the control files. */
+export function isControlFile(filePath: string): boolean {
+  return filePath === HEADERS_FILE || filePath === REDIRECTS_FILE;
+}
+
 // --- Limits (ADR-013 C3) ---------------------------------------------------
 
 /** Either control file, in bytes. Past this the file is ignored entirely. */
@@ -40,6 +49,8 @@ export const MAX_HEADER_RULES = 100;
 export const MAX_HEADERS_PER_RULE = 20;
 export const MAX_HEADER_VALUE_BYTES = 2 * 1024;
 export const MAX_REDIRECT_RULES = 500;
+/** One rule's target, in characters: each `:splat` in it can repeat the request path. */
+export const MAX_REDIRECT_TARGET_LENGTH = 2 * 1024;
 
 /** The statuses `_redirects` may ask for. `200` is a rewrite, not a redirect. */
 export const REDIRECT_STATUSES = [200, 301, 302, 307, 308] as const;
@@ -112,14 +123,24 @@ const DENIED_HEADERS = new Set([
   "expires",
   "pragma",
   "age",
-  "cdn-cache-control",
-  "cloudflare-cdn-cache-control",
   "surrogate-control",
+  "edge-control",
+  "cache-tag",
+  "surrogate-key",
+  "netlify-vary",
+  "no-vary-search",
+  "date",
   "x-sendfile",
+  "x-lighttpd-send-file",
+  "accept-ch",
+  "critical-ch",
+  "set-login",
+  "use-as-dictionary",
 ]);
 
-/** The CORS family belongs to B7; the other two address a proxy. */
-const DENIED_HEADER_PREFIXES = ["access-control-", "proxy-", "x-accel-"];
+/** The CORS family belongs to B7; the others address a proxy or a cache. */
+const DENIED_HEADER_PREFIXES = ["access-control-", "proxy-", "x-accel-", "x-envoy-", "x-litespeed-", "x-reproxy-"];
+const DENIED_HEADER_SUFFIXES = ["-cache-control", "-cache-tag"];
 
 /**
  * The only names the apex applies. Every asset shares that origin, so each of
@@ -139,7 +160,9 @@ const APEX_HEADERS: ReadonlySet<string> = new Set([
 ]);
 
 function isDeniedHeader(name: string): boolean {
-  return DENIED_HEADERS.has(name) || DENIED_HEADER_PREFIXES.some((p) => name.startsWith(p));
+  return DENIED_HEADERS.has(name)
+    || DENIED_HEADER_PREFIXES.some((p) => name.startsWith(p))
+    || DENIED_HEADER_SUFFIXES.some((s) => name.endsWith(s));
 }
 
 /** Whether a rule may set `name`, in lowercase, on this kind of host. */
@@ -151,6 +174,12 @@ export function mayApplyHeader(name: string, siteHost: boolean): boolean {
 const HEADER_NAME = /^[a-z0-9!#$%&'*+.^_`|~-]+$/;
 // Anything a header value may not carry: CR, LF, NUL and the other controls.
 const CONTROL_CHARS = /\p{Cc}/u;
+const LATIN1 = /^[\0-\xff]*$/;
+
+/** Whether `Headers` accepts the value; it throws on anything past U+00FF. */
+export function isHeaderValue(value: string): boolean {
+  return LATIN1.test(value);
+}
 
 // --- Results ---------------------------------------------------------------
 
@@ -314,6 +343,10 @@ export function parseHeaders(text: string): ParsedHeaders {
       warnings.push(`_headers line ${i + 1}: "${name}" has a control character in its value`);
       continue;
     }
+    if (!isHeaderValue(value)) {
+      warnings.push(`_headers line ${i + 1}: "${name}" has a character outside Latin-1 in its value`);
+      continue;
+    }
     if (byteLength(value) > MAX_HEADER_VALUE_BYTES) {
       return ignore(`a header value is larger than ${MAX_HEADER_VALUE_BYTES} bytes`);
     }
@@ -449,7 +482,8 @@ function internalTargetProblem(to: string): string | null {
   if (!to.startsWith("/")) return `"${to}" must be a path inside the site (start with "/")`;
   if (to.startsWith("//")) return `"${to}" points at another origin`;
   if (to.includes("://") || to.includes("\\")) return `"${to}" is not a plain path`;
-  if (!siteTarget(to)) return `"${to}" leaves the site`;
+  if (to.length > MAX_REDIRECT_TARGET_LENGTH) return `the target is longer than ${MAX_REDIRECT_TARGET_LENGTH} characters`;
+  if (!siteTarget(to)) return `"${to}" leaves the site or is not a valid path`;
   return null;
 }
 
@@ -457,7 +491,7 @@ function internalTargetProblem(to: string): string | null {
  * The first rule that matches `path`, with `:splat` and `:placeholder`
  * substituted into its target. First match wins, so order in the file is the
  * author's priority order. A rule whose final target is not inside the site
- * does not match.
+ * does not match, nor does one that rewrites to a control file.
  *
  * The caller decides *which* rules to offer: forced rules are matched before
  * the file lookup, the rest only after it misses.
@@ -465,9 +499,9 @@ function internalTargetProblem(to: string): string | null {
 export function matchRedirect(rules: SiteRedirectRule[], path: string): RedirectMatch | null {
   for (const rule of rules) {
     const matched = matchPattern(rule.from, path);
-    if (!matched) continue;
+    if (!matched || rule.to.length > MAX_REDIRECT_TARGET_LENGTH) continue;
     const target = siteTarget(substitute(rule.to, matched));
-    if (!target) continue;
+    if (!target || (rule.status === 200 && isControlFile(target.path))) continue;
     const to = rule.status === 200 ? `/${target.path}` : target.location;
     return { to, status: rule.status, force: rule.force };
   }
@@ -482,7 +516,7 @@ function encodeSegments(path: string): string {
 function substitute(target: string, matched: PatternMatch): string {
   return target.replace(/:([a-zA-Z_][a-zA-Z0-9_]*)/g, (whole, name: string) => {
     if (name === "splat") return encodeSegments(matched.splat);
-    const value = matched.params[name];
+    const value = Object.hasOwn(matched.params, name) ? matched.params[name] : undefined;
     return value === undefined ? whole : encodeSegments(value);
   });
 }

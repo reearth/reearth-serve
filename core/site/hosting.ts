@@ -21,20 +21,15 @@ import type { FileStorage } from "../asset/repository";
 import { mayShareAssetPrefix } from "../asset/usecase/resolve-version";
 import {
   boundHosting,
+  HEADERS_FILE,
   MAX_CONTROL_FILE_BYTES,
   parseHeaders,
   parseRedirects,
+  REDIRECTS_FILE,
   type SiteHosting,
 } from "./rules";
 
-/** The two names, at the root of the extracted tree. Never served (see the handler). */
-export const HEADERS_FILE = "_headers";
-export const REDIRECTS_FILE = "_redirects";
-
-/** True for a request path that names one of the control files. */
-export function isControlFile(filePath: string): boolean {
-  return filePath === HEADERS_FILE || filePath === REDIRECTS_FILE;
-}
+export { HEADERS_FILE, isControlFile, REDIRECTS_FILE } from "./rules";
 
 /**
  * Where the completed extraction wrote an entry: under the version for a
