@@ -5,6 +5,8 @@ import type { DirectoryRefusal } from "./zip/directory";
 
 export type Built = { ok: true; view: TableView; bytes: number } | { ok: false; reason: DirectoryRefusal };
 
+export type IndexFault = "damaged" | "unread";
+
 /**
  * Concurrent cold requests for one archive share a single build. When the
  * request that builds has ended, one that waits on it takes over within
@@ -22,7 +24,8 @@ export interface ArchiveCache {
   readonly storage?: FileStorage;
   load(key: string, build: () => Promise<Built>): Promise<Built>;
   evict(key: string): void;
-  distrust(key: string): void;
+  /** A damaged index is not used again. One that storage failed to deliver is left alone for `refusalMs`. */
+  distrust(key: string, because: IndexFault): void;
   distrusted(key: string): boolean;
 }
 
@@ -40,7 +43,7 @@ export function createArchiveCache(limits: Partial<ArchiveCacheLimits> = {}): Ar
   const { maxBytes, silenceMs, refusalMs } = { ...DEFAULT_LIMITS, ...limits };
   const entries = new Map<string, { view: TableView; bytes: number }>();
   const refusals = new Map<string, { reason: DirectoryRefusal; until: number }>();
-  const untrusted = new Set<string>();
+  const untrusted = new Map<string, number>();
   const flights = createSingleFlight<string, Built>(silenceMs);
   let total = 0;
 
@@ -50,6 +53,14 @@ export function createArchiveCache(limits: Partial<ArchiveCacheLimits> = {}): Ar
     if (!entry) return;
     entries.delete(key);
     total -= entry.bytes;
+  };
+
+  const distrusted = (key: string): boolean => {
+    const until = untrusted.get(key);
+    if (until === undefined) return false;
+    if (until > Date.now()) return true;
+    untrusted.delete(key);
+    return false;
   };
 
   const known = (key: string): Built | null => {
@@ -67,7 +78,7 @@ export function createArchiveCache(limits: Partial<ArchiveCacheLimits> = {}): Ar
   };
 
   const keep = (key: string, built: Built) => {
-    if (built.ok && built.view.from === "index" && untrusted.has(key)) return;
+    if (built.ok && built.view.from === "index" && distrusted(key)) return;
     evict(key);
     if (!built.ok) {
       if (built.reason === "missing") return;
@@ -89,18 +100,20 @@ export function createArchiveCache(limits: Partial<ArchiveCacheLimits> = {}): Ar
 
   return {
     evict,
-    distrust(key) {
+    distrust(key, because) {
+      const reported = distrusted(key);
+      if (because === "damaged") untrusted.set(key, Infinity);
+      else if (!reported) untrusted.set(key, Date.now() + refusalMs);
       // Another reader of the same index reported it first, and its replacement may be in the making.
-      if (untrusted.has(key)) return;
-      untrusted.add(key);
-      for (const oldest of untrusted) {
+      if (reported) return;
+      for (const oldest of untrusted.keys()) {
         if (untrusted.size <= MAX_DISTRUSTED) break;
         untrusted.delete(oldest);
       }
       flights.forget(key);
       evict(key);
     },
-    distrusted: (key) => untrusted.has(key),
+    distrusted,
     load: (key, build) =>
       flights.run(key, { known: () => known(key), work: build, keep: (built) => keep(key, built) }),
   };

@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import type { HttpBindings } from "@hono/node-server";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { writeZip } from "../../adapters/memory/zip";
-import { createArchiveCache } from "../../core/archive";
+import { createArchiveCache, type ArchiveCache } from "../../core/archive";
 import type { FileStorage } from "../../core/asset/repository";
 import { buildNodeRuntime } from "./deps";
 import { createNodeHandler } from "./index";
@@ -56,7 +56,7 @@ async function leaveDuringAnIndexRead(edit: Edit) {
   const zip = writeZip(Array.from({ length: ENTRIES }, (_, i) => ({ name: `d/${String(i).padStart(6, "0")}.txt`, data: new TextEncoder().encode(`${i}`) })));
   const cache = createArchiveCache();
   const distrusted: string[] = [];
-  const archives = { ...cache, distrust: (key: string) => (distrusted.push(key), cache.distrust(key)) };
+  const archives: ArchiveCache = { ...cache, distrust: (key, because) => (distrusted.push(key), cache.distrust(key, because)) };
   const { storage, hold } = gated(runtime.deps.storage);
   const handler = createNodeHandler({ ...runtime, deps: { ...runtime.deps, archives, storage } });
 
