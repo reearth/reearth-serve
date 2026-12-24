@@ -67,16 +67,19 @@ export function stripsTop(rule: StripRule, everyFileUnderTop: boolean): boolean 
   return rule === "skip-top" && everyFileUnderTop;
 }
 
-/** The entry's path inside the mounted folder, or null when it names none. */
+/**
+ * The entry's path inside the mounted folder. Null when it lies outside the
+ * archive's own folder there: nobody can write an entry, so one with `..` in
+ * its name would take a neighbour's key for good.
+ */
 export function mountedName(name: string, archiveName: string, strip: boolean): string | null {
   const relative = strip ? name.slice(archiveName.length + 1) : name;
-  const rooted = archiveName === "" && relative.startsWith("/");
   const out: string[] = [];
   for (const segment of `${archiveName}/${relative}`.split("/")) {
     if (segment === "" || segment === ".") continue;
     if (segment !== "..") out.push(segment);
-    else if (out.length > 0) out.pop();
-    else if (!rooted) return null;
+    else if (out.pop() === undefined) return null;
   }
-  return out.length === 0 ? null : out.join("/");
+  const path = out.join("/");
+  return archiveName !== "" && (path === archiveName || path.startsWith(`${archiveName}/`)) ? path : null;
 }

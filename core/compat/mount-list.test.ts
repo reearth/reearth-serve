@@ -41,7 +41,7 @@ function reference(keys: Iterable<string>, { prefix = "", delimiter = null, star
   return out;
 }
 
-const SEGMENTS = ["a", "b", "é", "\u{1f600}", "\uffff", "a!", "z"];
+const SEGMENTS = ["a", "b", "é", "\u{1f600}", "\ufffd", "a!", "z"];
 
 /** Folders of archives, of single files and of files bound one by one, beside keys in no folder, and the keys they amount to. */
 async function randomBucket(rnd: (n: number) => number) {

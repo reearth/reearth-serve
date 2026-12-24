@@ -117,6 +117,15 @@ describe("later writes in a bound folder", () => {
     expect(await read(f, `${F}a/x.txt`)).toBe("body of a/x.txt");
   });
 
+  test("a crafted entry name cannot hold a key beside the archive", async () => {
+    const f = await mountFixture();
+    await f.put(`${F}one.zip`, zipOf("a/../../status.json", "x/../../two.zip", "x/../../two/data.json", "in.txt"));
+    expect(await listed(f)).toEqual([`${F}one.zip`, `${F}one/in.txt`]);
+    await f.put(`${F}status.json`, "the application's");
+    expect(await f.editor.delete(BUCKET, k(`${F}status.json`))).toEqual(DONE);
+    expect(await f.viewer.head(BUCKET, k(`${F}status.json`))).toEqual(NO_KEY);
+  });
+
   test("ifGenerationMatch guards the original", async () => {
     const f = await mountFixture();
     const refused = { ok: false, error: { code: "precondition_failed" } };

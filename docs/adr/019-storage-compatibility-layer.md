@@ -157,23 +157,35 @@ strip       = strip rule is skip-top and every file's first segment == archiveNa
 for e in files, in central-directory order (a later entry wins):
     rel = name(e), with "archiveName" and the "/" after it removed when strip
     key = path.Join(archiveName, rel)
-    skip the entry when key escapes with ".."
+    skip the entry unless key is archiveName or under "archiveName/"
     table[key] = e
 ```
 
 Matching is byte-exact, with no case folding and no Unicode
 normalization. The source joins `key` onto the folder with `path.Join`
-too, so no name keeps a leading slash. An archive named only by its
-extension (`.zip`) has an empty `archiveName`, and there `..` at the start
-of an absolute entry name is dropped rather than an escape. Under strip a
-file named exactly `archiveName` keeps that name. Shift-JIS is decoded as
-`golang.org/x/text` does, which differs from the platform's decoder on
-control bytes, user-defined characters and unmapped pairs. Some entries
-have a name that is no use as a key, so the table leaves them out: one
-that would take the original's own key, one whose key is not a valid
-object key (over 1,024 bytes, or with a line break), and every entry of an
-archive with a backslash in its own name, which the archive reader does
-not take in a path. An entry that declares a size over 2^53 - 1 bytes is
+too, so no name keeps a leading slash. Under strip a file named exactly
+`archiveName` keeps that name.
+
+There is one deliberate difference. The source lets a `..` in an entry name
+lead out of the archive's folder to a key beside it, where it writes an
+ordinary object. An entry cannot be written or deleted, so here it would hold
+that key against the application. Such an entry is left out, and so is every
+entry of an archive named only by its extension (`.zip`), which has no folder
+of its own.
+
+Shift-JIS is decoded as `golang.org/x/text` does, which differs from the
+platform's decoder on control bytes, user-defined characters and unmapped
+pairs. The table also leaves out an entry whose name is no use as a key:
+
+- one that would take the original's own key;
+- one whose key is not a valid object key (over 1,024 bytes, or with a line
+  break);
+- one with a control character that XML cannot carry, which would make an S3
+  client reject the whole listing;
+- every entry of an archive with a backslash in its own name, which the
+  archive reader does not take in a path.
+
+An entry that declares a size over 2^53 - 1 bytes is
 left out too. No archive holds one, and clients fail on the whole list page
 that names such a number.
 

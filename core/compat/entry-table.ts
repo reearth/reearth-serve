@@ -16,6 +16,9 @@ export type TableLimits = { maxEntries: number; maxDirectoryBytes: number; maxTa
 /** ADR-018 §6's limits for a container index, and its limit for a table held in memory. */
 export const TABLE_LIMITS: TableLimits = { ...CONTAINER_LIMITS, maxTableBytes: MEMORY_TABLE_LIMIT };
 
+/** Characters XML 1.0 cannot hold, even escaped. One of them makes a client drop the whole S3 listing. */
+const NOT_IN_XML = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/;
+
 const HEAD_BYTES = 64 * 1024;
 
 /** No stored table is longer: its records and names, and a head that holds a folder and an object name. */
@@ -63,7 +66,7 @@ export async function buildEntryTable(
   const read = await readRecords(storage, key, directory, (record) => {
     const raw = fileName(record);
     const name = raw === null ? null : mountedName(raw, archiveName, strip);
-    if (name === null || name === rule.objectName || !parseObjectKey(keyIn(rule.folder, name)) || !toArchivePath(name)) return;
+    if (name === null || name === rule.objectName || !parseObjectKey(keyIn(rule.folder, name)) || !toArchivePath(name) || NOT_IN_XML.test(name)) return;
     if (![record.size, record.compressedSize, record.localHeaderOffset].every(Number.isSafeInteger)) return;
     writer.add(encoder.encode(name), {
       size: record.size,

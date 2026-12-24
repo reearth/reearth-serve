@@ -78,7 +78,8 @@ describe("the names gcs-unzip gives the entries of site.zip", () => {
     ["a Shift-JIS name", [{ raw: bytesOf(...SJIS_TOKYO, 0x2f, 0x61) }], ["site/東京/a"]],
     ["a Shift-JIS trail byte that is a backslash", [{ raw: bytesOf(0x95, 0x5c, 0x2e, 0x74) }], ["site/表.t"]],
     ["a UTF-8 name in NFD", ["か\u3099.txt"], ["site/か\u3099.txt"]],
-    [".. inside the folder", ["b/../a.txt", "../up.txt"], ["site/a.txt", "up.txt"]],
+    [".. inside the folder", ["b/../a.txt", "../site/b.txt"], ["site/a.txt", "site/b.txt"]],
+    [".. to a sibling of the folder", ["../up.txt", "x/../../site2/a.txt", "ok.txt"], ["site/ok.txt"]],
     [".. out of the folder", ["../../evil.txt", "ok.txt"], ["site/ok.txt"]],
     ["a file named like the archive's folder", ["site"], ["site"]],
     ["no entries", [], []],
@@ -86,10 +87,9 @@ describe("the names gcs-unzip gives the entries of site.zip", () => {
     expect(await namesOf(shapes)).toEqual(names);
   });
 
-  test("the name loses its last extension only, and an archive named by an extension has no folder", async () => {
+  test("the name loses its last extension only, and an archive that names no folder has no entries", async () => {
     expect(await namesOf(["a.txt"], { objectName: "site.v1.zip" })).toEqual(["site.v1/a.txt"]);
-    expect(await namesOf(["a.txt"], { objectName: ".zip" })).toEqual(["a.txt"]);
-    expect(await namesOf(["a.txt", "/../b.txt", "../c.txt"], { objectName: ".zip" })).toEqual(["a.txt", "b.txt"]);
+    for (const objectName of [".zip", "..zip", "...zip"]) expect(await namesOf(["a.txt", "/../b.txt"], { objectName })).toEqual([]);
   });
 
   test("without skip-top the top folder stays", async () => {
@@ -113,6 +113,10 @@ describe("the names gcs-unzip gives the entries of site.zip", () => {
     expect(await namesOf([long, `${long}n`, "a\nb", "../site.zip", "ok"])).toEqual([`site/${long}`, "site/ok"]);
   });
 
+  test("names no XML listing can carry are left out", async () => {
+    expect(await namesOf(["a\u0000", "b\u0001x", "c\u001f", "d\ufffe", "e\uffff", "f\tx", "g\u007f"])).toEqual(["site/f\tx", "site/g\u007f"]);
+  });
+
   test("Shift-JIS decodes as golang.org/x/text does, whatever the bytes", () => {
     expect(zipEntryName(bytesOf(0x80, 0xa0, 0xfd, 0xb1))).toBe("\u0080\ufffd\ufffdｱ");
     expect(zipEntryName(bytesOf(0x81))).toBe("\ufffd");
@@ -123,14 +127,14 @@ describe("the names gcs-unzip gives the entries of site.zip", () => {
 });
 
 describe("a table", () => {
-  const zip = writeZip(["b", "a", "é", "\u{1f600}", "\uffff", "a/b"].map(entryOf));
+  const zip = writeZip(["b", "a", "é", "\u{1f600}", "\ufffd", "a/b"].map(entryOf));
 
   test("is in UTF-8 byte order and pages after any name", async () => {
     const { table } = await tableOf(zip);
     const first = await table.list({ prefix: "", delimiter: "", after: "", limit: 4 });
     expect(first.entries.map((e) => e.path)).toEqual(["site/a", "site/a/b", "site/b", "site/é"]);
     const second = await table.list({ prefix: "", delimiter: "", after: "site/é", limit: 4 });
-    expect(second.entries.map((e) => e.path)).toEqual(["site/\uffff", "site/\u{1f600}"]);
+    expect(second.entries.map((e) => e.path)).toEqual(["site/\ufffd", "site/\u{1f600}"]);
     expect(second.next).toBeUndefined();
     expect((await table.list({ prefix: "", delimiter: "", after: "site/a0", limit: 1 })).entries[0].path).toBe("site/b");
   });
