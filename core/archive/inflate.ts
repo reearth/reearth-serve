@@ -54,7 +54,7 @@ export async function* inflate(input: AsyncGenerator<Uint8Array>, { format, toEn
         // The decoder reports what it refuses on its readable side.
         const written = writer.write(piece.value).catch(() => {});
         await Promise.race([written, read.settling]);
-        if (!read.settled) await Promise.race([nextTurn(), read.settling]);
+        if (!read.settled) await nextTurnOr(read.settling);
       }
       // Input that stops between blocks leaves the decoder waiting for more, with
       // no sign of it when it decodes to less than the caller expects.
@@ -112,8 +112,17 @@ function joined(chunks: Uint8Array[], bytes: number): Uint8Array {
   return all;
 }
 
-function nextTurn(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 0));
+/** workerd refuses more than 10,000 timers at once, and a long input can start one for each piece. */
+async function nextTurnOr(settling: Promise<void>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const turn = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, 0);
+  });
+  try {
+    await Promise.race([turn, settling]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function within<T>(ms: number, result: Promise<T>): Promise<T> {
