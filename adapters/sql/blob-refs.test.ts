@@ -119,7 +119,7 @@ describe("reference counts in the row writes", () => {
     expect((await f.usage.get("project:p1"))?.totalSize).toBe(40);
 
     // A repeated delete is a no-op: no double decrement of either counter.
-    expect(await f.writes.deleteVersion({ version: version("v1", "a1", REF.key), usageScopes: ["project:p1"] })).toBe(false);
+    expect(await f.writes.deleteVersion({ version: { ...version("v1", "a1", REF.key), version: 1 }, usageScopes: ["project:p1"] })).toBe(false);
     expect((await f.refs.find(REF.key))?.refCount).toBe(1);
     expect((await f.usage.get("project:p1"))?.totalSize).toBe(40);
 
@@ -350,7 +350,7 @@ describe("deleting rows with classic originals", () => {
     const queued = async () => (await f.sql.execute("SELECT prefix FROM cleanup_pending")).rows.map((r) => r.prefix);
     await f.writes.createAsset({ asset: asset("a1") });
     await f.writes.createVersion({ version: version("v1", "a1") });
-    expect(await f.writes.deleteVersion({ version: version("v1", "a1"), cleanupPrefix: prefix })).toBe(true);
+    expect(await f.writes.deleteVersion({ version: { ...version("v1", "a1"), version: 1 }, cleanupPrefixes: [prefix] })).toBe(true);
     expect(await queued()).toEqual([prefix]);
   });
 
@@ -446,7 +446,7 @@ describe("SqlBlobRefStore", () => {
     const classic = { key: "assets/a1/v/v1/data.bin", rowId: "v1" };
     await f.refs.reserve(classic, Date.now());
     await f.writes.createVersion({ version: version("v1", "a1"), original: { kind: "classic", key: classic.key } });
-    expect(await f.writes.deleteVersion({ version: version("v1", "a1") })).toBe(true);
+    expect(await f.writes.deleteVersion({ version: { ...version("v1", "a1"), version: 1 } })).toBe(true);
     await expect(f.refs.reserve(classic, Date.now())).rejects.toThrow();
     await expect(f.writes.createVersion({ version: version("v1", "a1"), original: { kind: "classic", key: classic.key } })).rejects.toThrow();
     expect(await f.versions.find("v1")).toBeNull();

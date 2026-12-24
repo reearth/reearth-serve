@@ -1,5 +1,7 @@
 import { AssetGone, HoldLost, ProjectGone, type AtomicWrites, type OriginalSource, type Published } from "../../core/asset/repository";
 import { MAX_UPLOAD_EXPIRY_SECONDS } from "../../core/asset/usecase/create-upload-session";
+import type { AssetVersion } from "../../core/asset/model";
+import { generateId } from "../../core/asset/usecase/shared";
 import type { CompatPublish } from "../../core/compat/repository";
 import type { SqlClient, SqlResult, SqlStatement } from "../../core/sql/port";
 import {
@@ -12,6 +14,9 @@ import {
   USAGE_DECREMENT_FOR_ASSET_SQL,
   CLEANUP_PENDING_ADD_SQL,
 } from "./stores";
+import {
+  assignOriginalStatement, deleteGuards, deleteOriginalSteps, deleteRefusal, originalsCreated, raiseVersionMarkStatement,
+} from "./original-versions";
 import { parseSiteHost, SITE_HOSTS_RELEASE_BY_ASSET_SQL } from "./site-hosts";
 import { compatDeleteByAsset, compatHolds, compatPublish } from "./compat";
 import {
@@ -44,7 +49,10 @@ const USAGE_DECREMENT_FOR_VERSION_SQL =
  * lives in `stores.ts` and is shared, so the two paths cannot drift.
  */
 export class SqlAtomicWrites implements AtomicWrites {
-  constructor(db: SqlClient, private events = EventRecorder.off(db)) {}
+  /** `assignOriginals`: a new asset's first upload gets its version 0 ID in the same write (ADR-005). */
+  constructor(
+    private db: SqlClient, private events = EventRecorder.off(db), private options: { assignOriginals?: boolean } = {},
+  ) {}
 
   async createAsset({ asset, job, verificationJob, usageScopes, publish, original }: Parameters<AtomicWrites["createAsset"]>[0]): Promise<Published> {
     const statements: SqlStatement[] = [];
@@ -56,7 +64,14 @@ export class SqlAtomicWrites implements AtomicWrites {
     statements.push(...usageStatements(usageScopes, asset.size, 1));
     // A publish holds an upload session, which is deleted with its project.
     const parent = asset.projectId ? rowExists("projects", asset.projectId) : undefined;
-    const { results, generation } = await this.batchPublishing(statements, assetCreated(asset.id, asset.contentType), { publish, original, parent });
+    const events = [assetCreated(asset.id, asset.contentType)];
+    const after: SqlStatement[] = [];
+    if (this.options.assignOriginals) {
+      const versionId = generateId();
+      after.push(assignOriginalStatement(asset.id, versionId));
+      events.push(originalsCreated([versionId]));
+    }
+    const { results, generation } = await this.batchPublishing(statements, events, { publish, original, parent, after });
     if (results[assetIndex].rowsAffected === 0) throw new ProjectGone();
     return { generation };
   }
@@ -70,7 +85,8 @@ export class SqlAtomicWrites implements AtomicWrites {
     statements.push(...usageStatements(usageScopes, version.size, 0));
     // A publish holds a lease on the asset's binding, which is deleted with the asset.
     const { results, generation } = await this.batchPublishing(
-      statements, versionCreated(version.id, version.contentType), { publish, original, parent: rowExists("assets", version.assetId) },
+      statements, [versionCreated(version.id, version.contentType)],
+      { publish, original, parent: rowExists("assets", version.assetId), after: [raiseVersionMarkStatement(version.assetId)] },
     );
     if (results[versionIndex].rows.length === 0) throw new AssetGone();
     return { ...version, version: assignedVersion(results[versionIndex].rows), generation };
@@ -79,20 +95,21 @@ export class SqlAtomicWrites implements AtomicWrites {
   /**
    * `rows` and the claims on their bytes, all under one condition: the hold of
    * `publish`, or that the row's `parent` exists. When it does not hold, no
-   * statement does anything, so a count never moves without its row.
+   * statement does anything, so a count never moves without its row. `after`
+   * has no condition of its own and must do nothing without the row.
    */
   private async batchPublishing(
-    rows: SqlStatement[], event: EventDraft,
-    { publish, original, parent }: { publish?: CompatPublish; original?: OriginalSource; parent?: SqlGuard },
+    rows: SqlStatement[], events: EventDraft[],
+    { publish, original, parent, after }: { publish?: CompatPublish; original?: OriginalSource; parent?: SqlGuard; after: SqlStatement[] },
   ): Promise<{ results: SqlResult[] } & Published> {
     const condition = publish ? (first: number) => compatHolds(publish, first) : parent;
     const claims = original ? originalStatements(original, Date.now(), condition) : [];
-    const statements = [...(condition ? rows.map((s) => guarded(s, condition)) : rows), ...claims];
-    if (!publish) return { results: await this.events.batch([...statements, event]), generation: null };
+    const statements = [...(condition ? rows.map((s) => guarded(s, condition)) : rows), ...claims, ...after];
+    if (!publish) return { results: await this.events.batch([...statements, ...events]), generation: null };
     const published = compatPublish(publish);
     const activeVersion = publish.hold.kind === "lease" ? [heldActiveVersionCleared(publish)] : [];
     // Ahead of the statements that move the session on, while the hold the rows were written under can still be seen.
-    const results = await this.events.batch([...activeVersion, ...statements, whileHeld(event, publish), ...published.statements]);
+    const results = await this.events.batch([...activeVersion, ...statements, ...events.map((event) => whileHeld(event, publish)), ...published.statements]);
     const issued = results[statements.length + published.generationAt].rows[0]?.last_generation;
     if (issued === undefined) throw new HoldLost();
     return { results, generation: Number(issued) };
@@ -103,7 +120,7 @@ export class SqlAtomicWrites implements AtomicWrites {
     const statements: SqlStatement[] = ifExpiredAt === undefined ? [] : [{ sql: REQUIRE_EXPIRED_SQL, args: [asset.id, ifExpiredAt] }];
     statements.push(...(usageScopes ?? []).map((scope) => ({
       sql: USAGE_DECREMENT_FOR_ASSET_SQL,
-      args: [scope, asset.size, asset.id, now],
+      args: [scope, asset.id, now],
     })));
     // Released while the rows that hold the bytes still exist.
     statements.push(
@@ -123,24 +140,17 @@ export class SqlAtomicWrites implements AtomicWrites {
     return { releasedSiteHosts: results[releaseIndex].rows.map(parseSiteHost) };
   }
 
-  async deleteVersion({ version, usageScopes, cleanupPrefix }: Parameters<AtomicWrites["deleteVersion"]>[0]): Promise<boolean> {
+  async deleteVersion({ version, usageScopes = [], cleanupPrefixes = [], rejected }: Parameters<AtomicWrites["deleteVersion"]>[0]): Promise<boolean> {
     const now = Date.now();
-    const statements: SqlStatement[] = [
-      ...(usageScopes ?? []).map((scope) => ({
-        sql: USAGE_DECREMENT_FOR_VERSION_SQL,
-        args: [scope, version.size, version.id, now],
-      })),
-      ...blobReleaseForVersionStatements(version.id, now),
-      classicRetireStatement("asset_versions", version.id, {
-        key: originalKey({ ...version, blobKey: null }),
-        // A session's URL can still write the key until it expires.
-        since: Math.max(now, version.createdAt + MAX_UPLOAD_EXPIRY_SECONDS * 1000),
-      }, now),
-      ...(cleanupPrefix ? [{ sql: CLEANUP_PENDING_ADD_SQL, args: [cleanupPrefix, now] }] : []),
-      { sql: "DELETE FROM asset_versions WHERE id = ?1", args: [version.id] },
-    ];
-    const results = await this.events.batch([versionDeleted(version.id), ...statements]);
-    return results[results.length - 1].rowsAffected > 0;
+    const remove = version.version === 0 ? deleteOriginalSteps : deleteLaterSteps;
+    try {
+      const results = await this.events.batch([
+        ...(rejected ? [] : deleteGuards(version)), ...remove(version, usageScopes, cleanupPrefixes, now),
+      ]);
+      return results[results.length - 1].rowsAffected > 0;
+    } catch (e) {
+      throw await deleteRefusal(this.db, version).catch(() => null) ?? e;
+    }
   }
 
   async saveJob({ job, asset, version }: Parameters<AtomicWrites["saveJob"]>[0]): Promise<void> {
@@ -174,6 +184,26 @@ export class SqlAtomicWrites implements AtomicWrites {
       ...(adopt ? blobAdoptStatements(assetId, adopt, Date.now()) : []),
     ]);
   }
+}
+
+/** Delete a version from 1. The last statement is the one that removes its row. */
+function deleteLaterSteps(version: AssetVersion, usageScopes: string[], cleanupPrefixes: string[], now: number): (SqlStatement | EventDraft)[] {
+  return [
+    versionDeleted(version.id),
+    ...usageScopes.map((scope) => ({
+      sql: USAGE_DECREMENT_FOR_VERSION_SQL,
+      args: [scope, version.size, version.id, now],
+    })),
+    ...blobReleaseForVersionStatements(version.id, now),
+    classicRetireStatement("asset_versions", version.id, {
+      key: originalKey({ ...version, blobKey: null }),
+      // A session's URL can still write the key until it expires.
+      since: Math.max(now, version.createdAt + MAX_UPLOAD_EXPIRY_SECONDS * 1000),
+    }, now),
+    ...cleanupPrefixes.map((prefix) => ({ sql: CLEANUP_PENDING_ADD_SQL, args: [prefix, now] })),
+    raiseVersionMarkStatement(version.assetId),
+    { sql: "DELETE FROM asset_versions WHERE id = ?1", args: [version.id] },
+  ];
 }
 
 /** `compatPublish` clears the active version of an asset it holds, so that the new version is served. */

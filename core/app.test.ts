@@ -134,6 +134,7 @@ function fakeDeps(overrides: Partial<Deps> = {}): Deps {
     extractionStuckThresholdMs: 1000,
     limits: { subrequestBudget: 700 },
     backfillSettings: { enabled: false, batchSize: 0 },
+    originalVersions: { mode: "off", store: {} as never },
     deliveryTokens: null,
     compatObjectsHost: undefined,
     compatSignedPathPrefix: null,

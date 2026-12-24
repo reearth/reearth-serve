@@ -96,8 +96,8 @@ test("version writes carry the number the database assigned", async () => {
   ]);
   await stores.versions.update("v1", { userMeta: { owner: PRIVATE } });
   await stores.versions.update("v1", { status: "ready" });
-  expect(await stores.writes.deleteVersion({ version: version() })).toBe(true);
-  expect(await stores.writes.deleteVersion({ version: version() })).toBe(false);
+  expect(await stores.writes.deleteVersion({ version: version({ version: 1 }) })).toBe(true);
+  expect(await stores.writes.deleteVersion({ version: version({ version: 1 }) })).toBe(false);
   await stores.versions.delete("v2");
   const ref = { versionId: "v1", version: saved.version };
   expect(await events()).toEqual([

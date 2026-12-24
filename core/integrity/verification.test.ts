@@ -83,6 +83,7 @@ beforeEach(async () => {
     backfillQueue: null,
     blobStorageEnabled: true,
     backfillSettings: { enabled: false, batchSize: 0 },
+    originalVersions: { mode: "off", store: {} as never },
   } as unknown as Deps;
 });
 

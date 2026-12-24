@@ -137,12 +137,12 @@ export function siteHostChanged(type: HostChange, hostname: string, assetId: str
   return { ...host, type, data: `json_object(${HOST_REF})`, from: `${FROM_HOST} AND ${HOST_CHANGES[type]}`, args: [hostname, assetId] };
 }
 
-/** Before the update. */
+/** Before the update. Setting previews again on a host from before version 0 adds the original to them, which is a change too. */
 export function siteHostPreviewsChanged(hostname: string, assetId: string, previews: boolean): EventDraft {
   return {
     ...host, type: "site_host.previews_changed",
     data: `json_object(${HOST_REF}, 'previews', json(CASE ?3 WHEN 1 THEN 'true' ELSE 'false' END))`,
-    from: `${FROM_HOST} AND h.previews <> ?3`, args: [hostname, assetId, previews ? 1 : 0],
+    from: `${FROM_HOST} AND (h.previews <> ?3 OR h.previews_original <> ?3)`, args: [hostname, assetId, previews ? 1 : 0],
   };
 }
 

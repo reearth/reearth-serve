@@ -232,7 +232,7 @@ export class MemorySiteHostStore implements SiteHostStore {
     this.hosts.set(hostname, {
       ...host,
       ...(patch.disabledAt !== undefined && { disabledAt: patch.disabledAt }),
-      ...(patch.previews !== undefined && { previews: patch.previews }),
+      ...(patch.previews !== undefined && { previews: patch.previews, previewsOriginal: patch.previews }),
       ...(patch.verifiedAt !== undefined && { verifiedAt: patch.verifiedAt }),
       ...(patch.certificateStatus !== undefined && { certificateStatus: patch.certificateStatus }),
     });
@@ -539,6 +539,7 @@ export async function fixture(overrides?: Partial<Deps>) {
     extractionStuckThresholdMs: 1000,
     limits: { subrequestBudget: 700 },
     backfillSettings: { enabled: false, batchSize: 0 },
+    originalVersions: { mode: "off", store: unused("originalVersions") },
     deliveryTokens: null,
     compatObjectsHost: undefined,
     compatSignedPathPrefix: null,

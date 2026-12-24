@@ -12,6 +12,7 @@ import {
 import {
   BACKFILL_JOB_TYPE, backfillMessageForJob, enqueueIntegrityBackfill, type BackfillMessage,
 } from "../integrity/backfill";
+import { maintainOriginalVersions } from "../asset/original-versions";
 import { reopenVersionVerification, versionVerificationMessageForJob } from "../asset/version-verification";
 import type { JobQueue } from "../queue/port";
 import { failMirror, reportsStatus } from "../job/failure-class";
@@ -79,6 +80,12 @@ export async function handleScheduled(deps: Deps): Promise<void> {
   if (backfill.enqueued.length > 0 || backfill.budgetExhausted) {
     const suffix = backfill.budgetExhausted ? " (budget exhausted — resuming next tick)" : "";
     console.log(`Cleanup: integrity backfill — ${backfill.enqueued.length} jobs enqueued${suffix}`);
+  }
+
+  try {
+    await maintainOriginalVersions(deps.originalVersions, budget);
+  } catch (e) {
+    console.error("Cleanup: the version 0 step failed, and is tried again next tick:", e);
   }
 
   // Released site names whose 30-day cooldown has run out (ADR-013 B3). One

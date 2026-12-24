@@ -94,7 +94,7 @@ jobRoutes.post("/:id/retry",
     summary: "Retry a stalled job",
     responses: {
       200: jsonResponse("Job restarted", jobSchema),
-      400: jsonError("Job already completed, or nothing left to verify"),
+      400: jsonError("Job already completed, or nothing left to run"),
       404: jsonError("Job not found"),
     },
   }),
@@ -137,17 +137,13 @@ jobRoutes.post("/:id/retry",
       return c.json(job);
     }
 
+    const message = await extractionMessageForJob(job, c.get("metadata"), c.get("versions"));
+    if (!message) return c.json({ error: "Nothing left to extract" }, 400);
     job.status = "pending";
     job.retryCount = 0;
     job.updatedAt = Date.now();
     await jobs.save(job);
-
-    const extractionQueue = c.get("extractionQueue");
-    if (extractionQueue) {
-      const message = await extractionMessageForJob(job, c.get("metadata"), c.get("versions"));
-      if (message) await extractionQueue.send(message);
-    }
-
+    await c.get("extractionQueue")?.send(message);
     return c.json(job);
   },
 );
@@ -326,6 +322,10 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   const terminal = body.status === "completed" || body.status === "failed";
   if (terminal && !mirrorReadFailed && !mirror) {
     await c.get("pendingCleanup").add(extractionPrefix(job));
+  }
+  // The same for version 0, whose prefix also holds the later versions (ADR-005).
+  if (terminal && !job.versionId && asset?.originalDeleted) {
+    for (const own of ["files/", "_archive/"]) await c.get("pendingCleanup").add(`${extractionPrefix(job)}${own}`);
   }
 
   return c.json({ ok: true });

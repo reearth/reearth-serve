@@ -25,6 +25,8 @@ import { MIN_LIVE_DAYS_ON_D1, parseEventRetention } from "../../core/event/setti
 import type { WebhookWake } from "../../core/webhook/deliver";
 import { DohAddressResolver } from "../doh/addresses";
 import { CloudflareWebhookTransport } from "./webhook-transport";
+import { parseOriginalVersions } from "../../core/asset/original-versions";
+import { SqlOriginalVersionStore } from "../sql/original-versions";
 import { SqlCompatStore } from "../sql/compat";
 import { SqlBlobRefStore } from "../sql/blob-refs";
 import { DohDnsResolver } from "../doh/dns";
@@ -90,7 +92,8 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     webhooks: webhookSettings !== null,
     wake: async () => { await webhookQueue?.send({ kind: "webhook-wake" }); },
   });
-  const stores = recordingStores(sql, recorder);
+  const originalVersions = parseOriginalVersions(env.ORIGINAL_VERSIONS);
+  const stores = recordingStores(sql, recorder, { assignOriginals: originalVersions === "on" });
 
   return {
     ...stores,
@@ -184,6 +187,7 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
       enabled: blobStorageEnabled && env.INTEGRITY_BACKFILL_ENABLED === "true",
       batchSize: parseInt(env.INTEGRITY_BACKFILL_BATCH_SIZE || "", 10) || DEFAULT_BACKFILL_BATCH_SIZE,
     },
+    originalVersions: { mode: originalVersions, store: new SqlOriginalVersionStore(sql, recorder) },
     deliveryTokens: codecForIsolate(env.DELIVERY_TOKEN_KEYS),
   };
 }

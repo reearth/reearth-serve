@@ -22,6 +22,8 @@ import type { MemberAdmin, MemberStore } from "../../core/member/repository";
 import { MAX_RETRIES } from "../../core/job/retry-budget";
 import type { SqlClient, SqlValue } from "../../core/sql/port";
 import { compatDeleteByProject } from "./compat";
+import { storageKey } from "../../core/asset/usecase/shared";
+import { originalUserMetaSteps, VERSION_ROWS } from "./original-versions";
 import { rowToModel, modelToRow, encodeCursor, decodeCursor, queryAll, queryFirst } from "./helpers";
 import { EventRecorder } from "./events";
 import {
@@ -364,6 +366,10 @@ export class SqlJobStore implements JobStore {
  * `blob_key` and `store_etag` (ADR-017 §3, §4): an existing row's value always
  * wins over the model's, so a rewrite from a copy that lacks the field cannot
  * point the row at other bytes or change its entity tag.
+ *
+ * The columns of version 0 (migration 0017) are carried over like the password.
+ * Once it is deleted, a copy read before that cannot bring its size or blob
+ * back: they would be subtracted and released again with the asset.
  */
 export const ASSET_UPSERT_SQL =
   `INSERT OR REPLACE INTO assets
@@ -371,8 +377,11 @@ export const ASSET_UPSERT_SQL =
           type, status, session_id, project_id, meta,
           active_version_id, description, user_meta,
           access, password_hash, password_salt, password_version, spa,
-          sha256, integrity, blob_key, store_etag)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+          sha256, integrity, blob_key, store_etag,
+          original_version_id, original_user_meta, original_deleted_at, version_mark)
+         VALUES (?1, ?2, ?3,
+                 CASE WHEN (SELECT original_deleted_at FROM assets WHERE id = ?1) IS NULL THEN ?4 ELSE 0 END,
+                 ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
                  COALESCE((SELECT access FROM assets WHERE id = ?1), ?19),
                  (SELECT password_hash FROM assets WHERE id = ?1),
                  (SELECT password_salt FROM assets WHERE id = ?1),
@@ -384,8 +393,13 @@ export const ASSET_UPSERT_SQL =
                  CASE WHEN (SELECT integrity FROM assets WHERE id = ?1) = 'verified'
                       THEN 'verified'
                       ELSE COALESCE(?16, (SELECT integrity FROM assets WHERE id = ?1)) END,
-                 COALESCE((SELECT blob_key FROM assets WHERE id = ?1), ?17),
-                 COALESCE((SELECT store_etag FROM assets WHERE id = ?1), ?18))`;
+                 CASE WHEN (SELECT original_deleted_at FROM assets WHERE id = ?1) IS NULL
+                      THEN COALESCE((SELECT blob_key FROM assets WHERE id = ?1), ?17) END,
+                 COALESCE((SELECT store_etag FROM assets WHERE id = ?1), ?18),
+                 (SELECT original_version_id FROM assets WHERE id = ?1),
+                 (SELECT original_user_meta FROM assets WHERE id = ?1),
+                 (SELECT original_deleted_at FROM assets WHERE id = ?1),
+                 COALESCE((SELECT version_mark FROM assets WHERE id = ?1), 0))`;
 
 /**
  * The same row for a create, which never replaces one: a write that is
@@ -403,7 +417,7 @@ export function assetCreateArgs(asset: AssetMetadata): SqlValue[] {
 }
 
 function assetRowArgs(asset: Omit<AssetMetadata, "access">): SqlValue[] {
-  const { userMeta, currentVersion: _cv, versionCount: _vc, ...rest } =
+  const { userMeta, currentVersion: _cv, versionCount: _vc, originalDeleted: _od, ...rest } =
     asset as AssetMetadata & Record<string, unknown>;
   const row = modelToRow(rest as Record<string, unknown>, ASSET_META_KEYS);
   return [
@@ -588,11 +602,13 @@ function parseAssetRow(row: Record<string, unknown>): AssetMetadata {
   delete model.passwordHash;
   delete model.passwordSalt;
   delete model.passwordVersion;
-  // Version 0 has its own ID, metadata and deletion mark (ADR-005); none of them is a field of the asset.
+  // Version 0 is read through `VERSION_ROWS`; the asset itself only says when it is gone.
   delete model.originalVersionId;
   delete model.originalUserMeta;
   delete model.originalDeletedAt;
   delete model.versionMark;
+  // The second sign is for a row an older release rewrote (`ORIGINAL_GONE`).
+  if (row.original_deleted_at != null || (row.integrity === "verified" && row.sha256 == null)) model.originalDeleted = true;
   // NULL is the default, and the default is public. Any other unknown value,
   // a mode a newer deployment wrote or a typo, fails closed: read as
   // `password`, it is challenged, and with no hash on the row it answers 503.
@@ -626,12 +642,14 @@ function dropNullIntegrity(model: { sha256?: string | null; integrity?: string |
 // Two concurrent uploaders would otherwise race between SELECT MAX and
 // INSERT OR REPLACE, and the late writer would silently delete the
 // early writer's row while its R2 object lingered as an orphan.
+// A deleted version's number is not given out again (`version_mark`).
 export const VERSION_INSERT_SQL =
   `INSERT INTO asset_versions
          (id, asset_id, version, filename, content_type, size, created_at,
           type, status, meta, user_meta, sha256, integrity, blob_key)
          VALUES (?1, ?2,
-                 (SELECT COALESCE(MAX(version), 0) + 1 FROM asset_versions WHERE asset_id = ?2),
+                 (SELECT MAX(COALESCE((SELECT version_mark FROM assets WHERE id = ?2), 0), COALESCE(MAX(version), 0)) + 1
+                    FROM asset_versions WHERE asset_id = ?2),
                  ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          RETURNING version`;
 
@@ -695,7 +713,7 @@ export class SqlVersionStore implements VersionStore {
   }
 
   async find(id: string): Promise<AssetVersion | null> {
-    const row = await queryFirst(this.db, "SELECT * FROM asset_versions WHERE id = ?1", [id]);
+    const row = await queryFirst(this.db, `SELECT * FROM ${VERSION_ROWS} WHERE id = ?1`, [id]);
     if (!row) return null;
     return parseVersionRow(row);
   }
@@ -717,7 +735,7 @@ export class SqlVersionStore implements VersionStore {
       }
     }
 
-    const sql = `SELECT * FROM asset_versions WHERE asset_id = ?1${cursorCondition} ORDER BY version DESC LIMIT ?${bindIdx}`;
+    const sql = `SELECT * FROM ${VERSION_ROWS} WHERE asset_id = ?1${cursorCondition} ORDER BY version DESC LIMIT ?${bindIdx}`;
     binds.push(limit + 1);
 
     const rows = await queryAll(this.db, sql, binds);
@@ -733,7 +751,7 @@ export class SqlVersionStore implements VersionStore {
   async findLatest(assetId: string): Promise<AssetVersion | null> {
     const row = await queryFirst(
       this.db,
-      "SELECT * FROM asset_versions WHERE asset_id = ?1 ORDER BY version DESC LIMIT 1",
+      `SELECT * FROM ${VERSION_ROWS} WHERE asset_id = ?1 ORDER BY version DESC LIMIT 1`,
       [assetId],
     );
     if (!row) return null;
@@ -743,7 +761,7 @@ export class SqlVersionStore implements VersionStore {
   async findByAssetAndNumber(assetId: string, version: number): Promise<AssetVersion | null> {
     const row = await queryFirst(
       this.db,
-      "SELECT * FROM asset_versions WHERE asset_id = ?1 AND version = ?2",
+      `SELECT * FROM ${VERSION_ROWS} WHERE asset_id = ?1 AND version = ?2`,
       [assetId, version],
     );
     if (!row) return null;
@@ -784,12 +802,15 @@ export class SqlVersionStore implements VersionStore {
 
     const sql = `UPDATE asset_versions SET ${sets.join(", ")} WHERE id = ?${idx}`;
     binds.push(id);
+    const original = patch.userMeta !== undefined ? originalUserMetaSteps(id, patch.userMeta && JSON.stringify(patch.userMeta)) : [];
     await this.events.batch([
       ...(patch.status !== undefined ? [versionStatusChanged(id, patch.status)] : []),
       ...(patch.userMeta !== undefined
         ? [versionUpdated(id, [{ field: "userMeta", column: "v.user_meta", to: patch.userMeta && JSON.stringify(patch.userMeta) }])]
         : []),
       { sql, args: binds },
+      // `status` and `hosting` of version 0 are the asset's own (`MetadataStore.updateExtraction`).
+      ...original,
     ]);
   }
 
@@ -829,7 +850,7 @@ export class SqlVersionStore implements VersionStore {
   async count(assetId: string): Promise<number> {
     const row = await queryFirst(
       this.db,
-      "SELECT COUNT(*) as cnt FROM asset_versions WHERE asset_id = ?1",
+      `SELECT COUNT(*) as cnt FROM ${VERSION_ROWS} WHERE asset_id = ?1`,
       [assetId],
     );
     return row?.cnt as number ?? 0;
@@ -843,6 +864,8 @@ function parseVersionRow(row: Record<string, unknown>): AssetVersion {
     try { model.userMeta = JSON.parse(userMetaStr); } catch { /* ignore */ }
   }
   dropNullIntegrity(model);
+  // `originalKey` builds a version's classic key from its ID, which is not where version 0 lies.
+  if (model.version === 0) model.blobKey ??= storageKey(model.assetId, model.filename);
   return model;
 }
 
@@ -898,11 +921,11 @@ export function usageIncrementArgs(scope: string, sizeBytes: number, assetCount:
 // sizes, and the EXISTS guard skips it once the asset is gone.
 export const USAGE_DECREMENT_FOR_ASSET_SQL =
   `UPDATE storage_usage
-     SET total_size = MAX(0, total_size - ?2
-           - (SELECT COALESCE(SUM(size), 0) FROM asset_versions WHERE asset_id = ?3)),
+     SET total_size = MAX(0, total_size - (SELECT size FROM assets WHERE id = ?2)
+           - (SELECT COALESCE(SUM(size), 0) FROM asset_versions WHERE asset_id = ?2)),
          asset_count = MAX(0, asset_count - 1),
-         updated_at = ?4
-     WHERE scope = ?1 AND EXISTS (SELECT 1 FROM assets WHERE id = ?3)`;
+         updated_at = ?3
+     WHERE scope = ?1 AND EXISTS (SELECT 1 FROM assets WHERE id = ?2)`;
 
 export class SqlStorageUsageStore implements StorageUsageStore {
   constructor(private db: SqlClient) {}

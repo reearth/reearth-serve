@@ -324,9 +324,8 @@ export const assetMetadataSchema = component("Asset", z.object({
   spa: z.boolean().optional(),
   /**
    * `_headers` / `_redirects` for an archive that has no version row
-   * (ADR-013 C3). A first upload creates only the asset — versions start at the
-   * second — so the rules of a one-version site have nowhere else to live. When
-   * a version does carry them, the version's win.
+   * (ADR-013 C3). A first upload has no row but the asset's, so its rules live here. When
+   * a later version carries rules, the version's win.
    */
   hosting: siteHostingSchema.optional(),
   container: containerSchema.optional(),
@@ -361,6 +360,12 @@ export const siteHostSchema = component("SiteHost", z.object({
   kind: siteHostKindSchema,
   /** Whether `v{n}--` / `latest--` hosts resolve (ADR-013 B4). */
   previews: z.boolean(),
+  /**
+   * Whether those hosts may show the first upload, version 0 (ADR-005). False
+   * where previews were turned on before version 0 existed; turning them on
+   * again sets it.
+   */
+  previewsOriginal: z.boolean().optional(),
   /**
    * When the TXT check passed (ADR-013 B5). Always null on `subdomain` rows —
    * there is nothing to verify about a name under our own suffix — and null on

@@ -156,7 +156,7 @@ describe("existing assets", () => {
 
 describe("new uploads", () => {
   test("on gives the asset its version 0 in the same write; the first overwrite is still version 1", async () => {
-    deps.writes = new SqlAtomicWrites(sql, { assignOriginals: true });
+    deps.writes = new SqlAtomicWrites(sql, undefined, { assignOriginals: true });
     const asset: AssetMetadata = { id: A, filename: "f.txt", contentType: "text/plain", size: 5, createdAt: 1, expiresAt: 0, userMeta: { a: 1 } };
     await deps.writes.createAsset({ asset, usageScopes: ["anonymous"] });
     expect(await originalOf()).toMatchObject({ version: 0, userMeta: { a: 1 } });
@@ -415,17 +415,20 @@ describe("deleting the original", () => {
   test("a blob it shares is released once, however often the delete is repeated", async () => {
     const sha = createHash("sha256").update("first").digest("hex");
     const blob = { key: `blobs/w1/${sha}`, scope: "w1", sha256: sha };
-    const attach = { ref: blob, state: "ready" as const };
+    const original = { kind: "written" as const, ref: blob };
     const asset: AssetMetadata = {
       id: A, filename: "f.txt", contentType: "text/plain", size: 5, createdAt: 1, expiresAt: 0, sessionId: SESSION,
       sha256: sha, integrity: "verified", blobKey: blob.key,
     };
-    await deps.writes.createAsset({ asset, blob: attach });
-    await deps.writes.createAsset({ asset: { ...asset, id: "c".repeat(16) }, blob: attach });
+    await deps.blobRefs.reserve(blob, Date.now());
+    await deps.writes.createAsset({ asset, original });
+    const reservation = `assets/${"c".repeat(16)}/f.txt`;
+    await deps.blobRefs.reserve({ key: reservation, rowId: "c".repeat(16) }, Date.now());
+    await deps.writes.createAsset({ asset: { ...asset, id: "c".repeat(16) }, original: { kind: "shared", ref: blob, reservation } });
     await seedVersion(V1);
     await run("on");
     const v0 = await originalOf();
-    const count = async () => (await sql.execute("SELECT ref_count FROM blob_refs")).rows[0].ref_count;
+    const count = async () => (await sql.execute("SELECT ref_count FROM blob_refs WHERE key = ?1", [blob.key])).rows[0].ref_count;
     expect(await count()).toBe(2);
 
     expect(await deps.writes.deleteVersion({ version: v0 })).toBe(true);
@@ -433,6 +436,31 @@ describe("deleting the original", () => {
     expect(await deps.writes.deleteVersion({ version: v0 })).toBe(false);
     expect((await send("DELETE", `/api/v1/assets/${A}`)).status).toBe(204);
     expect(await count()).toBe(1);
+  });
+
+  test("an original that moved to a blob leaves nothing of the object it had before", async () => {
+    const sha = createHash("sha256").update("first").digest("hex");
+    const blob = { key: `blobs/w1/${sha}`, scope: "w1", sha256: sha };
+    const classic = `assets/${A}/f.txt`;
+    await put(classic, "first");
+    await put(blob.key, "first");
+    await deps.blobRefs.reserve(blob, 1);
+    await deps.blobRefs.reserve({ key: `assets/${"c".repeat(16)}/f.txt`, rowId: "c".repeat(16) }, 1);
+    await deps.blobRefs.reserve({ key: classic, rowId: A }, 1);
+    const asset: AssetMetadata = {
+      id: "c".repeat(16), filename: "f.txt", contentType: "text/plain", size: 5, createdAt: 1, expiresAt: 0, sessionId: SESSION,
+      sha256: sha, integrity: "verified", blobKey: blob.key,
+    };
+    await deps.writes.createAsset({ asset, original: { kind: "written", ref: blob } });
+    await deps.writes.createAsset({
+      asset: { ...asset, id: A }, original: { kind: "adopted", reserved: true, ref: blob, retire: { key: classic, since: Date.now() } },
+    });
+    await seedVersion(V1);
+    await run("on");
+    expect(await remove((await originalOf()).id)).toBe(204);
+    expect(await keys()).toEqual([`assets/${A}/v/${V1}/f.txt`]);
+    expect((await sql.execute("SELECT ref_count FROM blob_refs WHERE key = ?1", [blob.key])).rows).toEqual([{ ref_count: 1 }]);
+    expect(await storage.head(blob.key)).not.toBeNull();
   });
 
   test("the last version is refused, whichever goes first", async () => {

@@ -23,7 +23,7 @@ import type { Job } from "../job/model";
 // everything else stays absent on purpose, so a handler that starts reaching
 // for another dependency fails here instead of in production.
 function deps(partial: Partial<Deps>): Deps {
-  return partial as Deps;
+  return { metadata: { find: async () => null }, ...partial } as Deps;
 }
 
 function launcher(overrides: Partial<ContainerLauncher> = {}): ContainerLauncher {

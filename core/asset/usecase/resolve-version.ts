@@ -20,9 +20,9 @@ const LONGEST_UPLOAD_URL_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Whether what the version's URL answers may be cached for good. Not where its
- * files may still move or its bytes may be rejected, and not while the URL that uploaded an original can
- * still replace its object: unlike a later version's, it may have been signed
- * without a hash.
+ * files may still move or its bytes may be rejected, and not while the URL
+ * that uploaded an original can still replace its object: unlike a later
+ * version's, it may have been signed without a hash.
  */
 export function isSettled(
   version: Pick<AssetVersion, "version" | "type" | "status" | "createdAt" | "integrity" | "sha256">, now = Date.now(),
@@ -31,7 +31,7 @@ export function isSettled(
 }
 
 /** Its declared hash is still being checked, and a mismatch deletes it. */
-function mayBeRejected(version: Pick<AssetVersion, "integrity" | "sha256">): boolean {
+export function mayBeRejected(version: Pick<AssetVersion, "integrity" | "sha256">): boolean {
   return version.integrity === "pending" && version.sha256 !== undefined;
 }
 

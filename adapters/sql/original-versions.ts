@@ -6,8 +6,11 @@
 import type { AssetVersion } from "../../core/asset/model";
 import type { OriginalVersionStore } from "../../core/asset/original-versions";
 import { LastVersionError, OriginalInUseError } from "../../core/asset/repository";
+import { generateId } from "../../core/asset/usecase/shared";
 import type { SqlClient, SqlStatement } from "../../core/sql/port";
-import { queryFirst } from "./helpers";
+import { EVENT_CONTENT_TYPES } from "./event-content-types";
+import { EventRecorder, type EventDraft } from "./events";
+import { queryAll, queryFirst } from "./helpers";
 
 const SHARED_COLUMNS = "filename, content_type, size, created_at, type, status, meta, sha256, integrity, blob_key";
 
@@ -27,6 +30,55 @@ export function assignOriginalStatement(assetId: string, versionId: string): Sql
            WHERE id = ?1 AND original_version_id IS NULL`,
     args: [assetId, versionId],
   };
+}
+
+// ---------------------------------------------------------------------------
+// Events (ADR-007)
+// ---------------------------------------------------------------------------
+
+const asset = { projectId: "a.project_id", assetId: "a.id" };
+const ORIGINAL_REF = "'assetId', a.id, 'versionId', a.original_version_id, 'version', 0";
+const FROM_ORIGINALS =
+  "FROM assets a WHERE a.original_version_id IN (SELECT value FROM json_each(?1)) AND a.original_deleted_at IS NULL";
+// The type without its parameters, as `eventContentType` reads it.
+const CONTENT_TYPE = "lower(trim(substr(a.content_type, 1, instr(a.content_type || ';', ';') - 1)))";
+
+/** After the statement that gave the assets these IDs, which nothing had before it. */
+export function originalsCreated(versionIds: string[]): EventDraft {
+  return {
+    ...asset, type: "asset.version.created",
+    data: `json_object(${ORIGINAL_REF}, 'size', a.size,
+             'contentType', (SELECT value FROM json_each(?2) WHERE value = ${CONTENT_TYPE}), 'status', a.status)`,
+    from: FROM_ORIGINALS, args: [JSON.stringify(versionIds), JSON.stringify([...EVENT_CONTENT_TYPES])],
+  };
+}
+
+/** Before the statement that ends them: the deletions, and the active versions that go with them. */
+function originalsRemoved(versionIds: string[]): EventDraft[] {
+  const args = [JSON.stringify(versionIds)];
+  return [
+    { ...asset, type: "asset.version.deleted", data: `json_object(${ORIGINAL_REF})`, from: FROM_ORIGINALS, args },
+    {
+      ...asset, type: "asset.active_version.changed",
+      data: "json_object('assetId', a.id, 'from', a.active_version_id, 'to', NULL)",
+      from: `${FROM_ORIGINALS} AND a.active_version_id = a.original_version_id`, args,
+    },
+  ];
+}
+
+/** Set version 0's metadata. Does nothing for an ID that is not a version 0. */
+export function originalUserMetaSteps(versionId: string, userMeta: string | null): (SqlStatement | EventDraft)[] {
+  return [
+    {
+      ...asset, type: "asset.version.updated", data: `json_object(${ORIGINAL_REF}, 'fields', json_array('userMeta'))`,
+      from: "FROM assets a WHERE a.original_version_id = ?1 AND a.original_deleted_at IS NULL AND a.original_user_meta IS NOT ?2",
+      args: [versionId, userMeta],
+    },
+    {
+      sql: "UPDATE assets SET original_user_meta = ?2 WHERE original_version_id = ?1 AND original_deleted_at IS NULL",
+      args: [versionId, userMeta],
+    },
+  ];
 }
 
 // ---------------------------------------------------------------------------
@@ -95,12 +147,13 @@ export function raiseVersionMarkStatement(assetId: string): SqlStatement {
  * original is there and the last one ends that, so the usage, the blob
  * reference and the cleanup are each settled once, whatever is repeated.
  */
-export function deleteOriginalStatements(
+export function deleteOriginalSteps(
   version: AssetVersion, usageScopes: string[], cleanup: string[], now: number,
-): SqlStatement[] {
+): (SqlStatement | EventDraft)[] {
   const ids = [version.assetId, version.id];
   const blob = `(SELECT blob_key ${ORIGINAL})`;
   return [
+    ...originalsRemoved([version.id]),
     ...usageScopes.map((scope): SqlStatement => ({
       sql: `UPDATE storage_usage SET total_size = MAX(0, total_size - (SELECT size ${ORIGINAL})), updated_at = ?4
              WHERE scope = ?3 AND EXISTS (SELECT 1 ${ORIGINAL})`,
@@ -133,18 +186,27 @@ const MAY_SHARE_PREFIX =
     OR EXISTS (SELECT 1 FROM jobs AS j
                 WHERE j.asset_id = a.id AND j.version_id IS NOT NULL AND j.type = 'archive-extraction' AND j.created_at < ?1))`;
 
+const ASSIGNABLE = `a.original_version_id IS NULL AND NOT ${MAY_SHARE_PREFIX} AND NOT ${ORIGINAL_GONE}`;
+
 export class SqlOriginalVersionStore implements OriginalVersionStore {
-  constructor(private db: SqlClient) {}
+  constructor(private db: SqlClient, private events = EventRecorder.off(db)) {}
 
   async assign(limit: number, sharedPrefixBefore: number): Promise<number> {
-    const { rowsAffected } = await this.db.execute(
-      `UPDATE assets SET original_version_id = lower(hex(randomblob(8))), original_user_meta = user_meta
-        WHERE original_version_id IS NULL AND id IN (
-          SELECT a.id FROM assets AS a
-           WHERE a.original_version_id IS NULL AND NOT ${MAY_SHARE_PREFIX} AND NOT ${ORIGINAL_GONE}
-           ORDER BY a.created_at LIMIT ?2)`,
-      [sharedPrefixBefore, limit],
+    const rows = await queryAll(
+      this.db, `SELECT a.id FROM assets AS a WHERE ${ASSIGNABLE} ORDER BY a.created_at LIMIT ?2`, [sharedPrefixBefore, limit],
     );
+    if (rows.length === 0) return 0;
+    const given = rows.map((row) => ({ asset: String(row.id), version: generateId() }));
+    // Checked again, since a row may have changed after it was read.
+    const [{ rowsAffected }] = await this.events.batch([
+      {
+        sql: `UPDATE assets AS a SET original_version_id = g.version, original_user_meta = a.user_meta
+                FROM (SELECT json_extract(value, '$.asset') AS asset, json_extract(value, '$.version') AS version FROM json_each(?2)) AS g
+               WHERE a.id = g.asset AND ${ASSIGNABLE}`,
+        args: [sharedPrefixBefore, JSON.stringify(given)],
+      },
+      originalsCreated(given.map(({ version }) => version)),
+    ]);
     return rowsAffected;
   }
 
@@ -156,14 +218,21 @@ export class SqlOriginalVersionStore implements OriginalVersionStore {
   }
 
   async undo(limit: number): Promise<number> {
-    const { rowsAffected } = await this.db.execute(
-      `UPDATE assets
-          SET active_version_id = CASE WHEN active_version_id = original_version_id THEN NULL ELSE active_version_id END,
-              original_version_id = NULL, original_user_meta = NULL
-        WHERE id IN (SELECT id FROM assets
-                      WHERE original_version_id IS NOT NULL AND original_deleted_at IS NULL LIMIT ?1)`,
-      [limit],
+    const rows = await queryAll(
+      this.db, "SELECT original_version_id AS id FROM assets WHERE original_version_id IS NOT NULL AND original_deleted_at IS NULL LIMIT ?1", [limit],
     );
+    if (rows.length === 0) return 0;
+    const versionIds = rows.map((row) => String(row.id));
+    const [{ rowsAffected }] = await this.events.batch([
+      ...originalsRemoved(versionIds),
+      {
+        sql: `UPDATE assets
+                 SET active_version_id = CASE WHEN active_version_id = original_version_id THEN NULL ELSE active_version_id END,
+                     original_version_id = NULL, original_user_meta = NULL
+               WHERE original_version_id IN (SELECT value FROM json_each(?1)) AND original_deleted_at IS NULL`,
+        args: [JSON.stringify(versionIds)],
+      },
+    ]);
     return rowsAffected;
   }
 }

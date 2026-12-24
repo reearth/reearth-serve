@@ -5,10 +5,10 @@ import { startDecompressing } from "../asset/compression";
 import type { AssetMetadata } from "../asset/model";
 import type { FileStorage } from "../asset/repository";
 import { resolveAssetVersion } from "../asset/usecase";
-import { mayBeRejected, mayShareAssetPrefix } from "../asset/usecase/resolve-version";
+import { isSettled, mayBeRejected } from "../asset/usecase/resolve-version";
 import type { OpenObject } from "../compat/layer";
 import { missingObjectResponse } from "./missing-object";
-import { legacyThumbKey, versionThumbKey } from "../asset/usecase/shared";
+import { isOriginal, legacyThumbKey, versionThumbKey } from "../asset/usecase/shared";
 import { cacheControlFor, etagMatches, ifRangeHolds, representationEtag, thumbnailCacheControl, type CachePolicy } from "./caching";
 import { addVary, applyCors, preflightResponse, type CorsPolicy } from "./cors";
 import { contentHeaders } from "./disposition";
@@ -400,7 +400,7 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   // type. The original itself stays as it is. An original that was not readable
   // this time may still hold the path that something else answered for.
   const settled = src.inPlace === null ? !(fellBack && src.missed) : servePath === src.layouts[0].filename;
-  const immutable = pinned && !mayShareAssetPrefix(version) && !mayBeRejected(version) && settled;
+  const immutable = pinned && isSettled(version) && settled;
   const res = await sendLocated(located, {
     ...conditions,
     cacheControl: cacheControlFor({ pinned: immutable, contentType: sentMediaType(located.mediaType) }, policy),
@@ -477,7 +477,7 @@ const fileHeaders = {
   ETag: stringHeader("The stored object's tag; weak (`W/`) when a gzip-stored file is decompressed. Not sent on thumbnails"),
   "X-Content-SHA256": stringHeader("SHA-256 (lowercase hex) of the stored object, as verified (ADR-017). Sent only when the response carries the uploaded object's own bytes (whole, as a `Range` slice of them, or gzip passed through) and their hash is verified; not sent while an upload is `pending`, once its bytes were replaced through its upload URL, or for extracted archive entries, decompressed bodies, thumbnails or a `404.html` page. Exposed to cross-origin scripts"),
   "Accept-Ranges": stringHeader("`bytes`. Not sent on gzip pass-through responses or thumbnails"),
-  "Cache-Control": stringHeader("`public, max-age=31536000, immutable` at a version-ID URL and for thumbnails; `public, max-age=0, must-revalidate` at an asset-ID URL, at a version-ID URL and for thumbnails while the upload's declared hash is still being checked, and at a version-ID URL while an archive entry is read in place, before any extraction has completed, or while an archive version uploaded before 2026-11-08 is `pending`, `extracting` or `failed`. A password or restricted asset gets `private` in place of `public`. A delivery token caps `max-age` at its remaining life and keeps `immutable` only at a version-ID URL"),
+  "Cache-Control": stringHeader("`public, max-age=31536000, immutable` at a version-ID URL and for thumbnails; `public, max-age=0, must-revalidate` at an asset-ID URL, at a version-ID URL and for thumbnails while the upload's declared hash is still being checked, for files at the URL of version 0 until 24 hours after the upload, and at a version-ID URL while an archive entry is read in place, before any extraction has completed, or while an archive version uploaded before 2026-11-08 is `pending`, `extracting` or `failed`. A password or restricted asset gets `private` in place of `public`. A delivery token caps `max-age` at its remaining life and keeps `immutable` only at a version-ID URL"),
   "Cross-Origin-Resource-Policy": stringHeader("`same-origin` on a cookie-authorized read"),
   "Referrer-Policy": stringHeader("`no-referrer` on a read authorized by a delivery token"),
 };
@@ -588,14 +588,14 @@ fileRoutes.get("/:id/:path{.+}",
 async function serveThumbnail(
   storage: FileStorage,
   asset: { id: string },
-  version: { id: string } | null,
+  version: { id: string; version: number } | null,
   size: ThumbnailSize,
   pinned: boolean,
   policy: CachePolicy,
   unsettled: boolean,
 ): Promise<Response> {
   const filename = thumbnailFilename(size);
-  const key = version
+  const key = version && !isOriginal(version)
     ? versionThumbKey(asset.id, version.id, filename)
     : legacyThumbKey(asset.id, filename);
   const file = await storage.get(key, undefined);

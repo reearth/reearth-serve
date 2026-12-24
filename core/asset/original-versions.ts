@@ -40,18 +40,20 @@ export interface OriginalVersions {
   store: OriginalVersionStore;
 }
 
-const ROWS_PER_STATEMENT = 500;
-const STATEMENTS_PER_RUN = 4;
+const ROWS_PER_STEP = 500;
+const STEPS_PER_RUN = 4;
+// One read of the rows, one batch that changes them.
+const SUBREQUESTS_PER_STEP = 2;
 
-/** One cron step. Every statement stands alone, so a run can stop anywhere and the next one goes on from there. */
+/** One cron step. Every step stands alone, so a run can stop anywhere and the next one goes on from there. */
 export async function maintainOriginalVersions({ mode, store }: OriginalVersions, budget: SubrequestBudget): Promise<number> {
   if (mode === "off") return 0;
   let changed = 0;
-  for (let i = 0; i < STATEMENTS_PER_RUN && budget.canAfford(1); i++) {
-    const rows = mode === "on" ? await store.assign(ROWS_PER_STATEMENT, OWN_PREFIX_SINCE) : await store.undo(ROWS_PER_STATEMENT);
-    budget.charge();
+  for (let i = 0; i < STEPS_PER_RUN && budget.canAfford(SUBREQUESTS_PER_STEP); i++) {
+    const rows = mode === "on" ? await store.assign(ROWS_PER_STEP, OWN_PREFIX_SINCE) : await store.undo(ROWS_PER_STEP);
+    budget.charge(SUBREQUESTS_PER_STEP);
     changed += rows;
-    if (rows < ROWS_PER_STATEMENT) break;
+    if (rows < ROWS_PER_STEP) break;
   }
   if (changed > 0) {
     console.log(`Original versions: ${changed} assets ${mode === "on" ? "given" : "without"} a version 0`);

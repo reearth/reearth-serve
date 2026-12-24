@@ -63,6 +63,7 @@ interface Env {
   WEBHOOK_QUEUE?: Queue;
   EVENT_LIVE_DAYS?: string;
   EVENT_ARCHIVE_DAYS?: string;
+  ORIGINAL_VERSIONS?: string;
   // Anonymous (demo-mode) upload: "true" to allow uploads without a token.
   // Unset ⇒ off. On a BASE_URL that is not loopback it also needs
   // ANONYMOUS_UPLOAD_IN_PRODUCTION="true", or everything but the UI pages
