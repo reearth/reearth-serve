@@ -277,6 +277,7 @@ const PROBES: Record<Surface, Record<string, Probe>> = {
     "GET /api/v1/projects/:id/hosts": get((i) => `/api/v1/projects/${i.project}/hosts`),
     "GET /api/v1/projects/:id/compat/buckets": get((i) => `/api/v1/projects/${i.project}/compat/buckets`),
     "POST /api/v1/projects/:id/compat/buckets": req("POST", (i) => `/api/v1/projects/${i.project}/compat/buckets`, () => ({ name: "second-bucket" })),
+    "PATCH /api/v1/projects/:id/compat/buckets/:bucket": req("PATCH", (i) => `/api/v1/projects/${i.project}/compat/buckets/${i.bucket}`, () => ({ defaultObjectAccess: "public" })),
     "DELETE /api/v1/projects/:id/compat/buckets/:bucket": req("DELETE", (i) => `/api/v1/projects/${i.project}/compat/buckets/${i.bucket}`),
     "GET /api/v1/projects/:id/compat/credentials": { ...get((i) => `/api/v1/projects/${i.project}/compat/credentials`), viewer: "refused" },
     "POST /api/v1/projects/:id/compat/credentials": req("POST", (i) => `/api/v1/projects/${i.project}/compat/credentials`, (i) => ({ bucket: i.bucket, role: "viewer" })),

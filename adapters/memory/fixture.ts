@@ -53,8 +53,16 @@ export class MemoryMetadataStore implements MetadataStore {
   /** How many times `findProtection` was called. */
   protectionCalls = 0;
 
-  async save(asset: AssetMetadata): Promise<void> {
-    this.assets.set(asset.id, asset);
+  async save(asset: Omit<AssetMetadata, "access">): Promise<void> {
+    this.upsert(asset, undefined);
+  }
+  create(asset: AssetMetadata): void {
+    this.upsert(asset, asset.access);
+  }
+  private upsert(asset: Omit<AssetMetadata, "access">, initial: AssetMetadata["access"]): void {
+    const { access: _, ...row } = asset as AssetMetadata;
+    const access = this.assets.get(asset.id)?.access ?? initial;
+    this.assets.set(asset.id, access === undefined ? row : { ...row, access });
   }
   async updateExtraction(asset: AssetMetadata): Promise<void> {
     const current = this.assets.get(asset.id);
@@ -445,7 +453,7 @@ export async function fixture(overrides?: Partial<Deps>) {
     writes: {
       async createAsset({ asset, publish }) {
         const done = publish ? published(publish) : null;
-        metadata.assets.set(asset.id, asset);
+        metadata.create(asset);
         await done?.reclaim();
         return { generation: done?.generation ?? null };
       },
