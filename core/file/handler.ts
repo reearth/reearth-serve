@@ -2,7 +2,6 @@ import { Hono, type Context } from "hono";
 import { describeRoute, resolver } from "hono-openapi";
 import type { AppEnv, DeliveryHost } from "../types";
 import { startDecompressing } from "../asset/compression";
-import { assetLayouts } from "../asset/layout";
 import type { AssetMetadata } from "../asset/model";
 import type { FileStorage } from "../asset/repository";
 import { resolveAssetVersion } from "../asset/usecase";
@@ -32,7 +31,7 @@ import {
 } from "./site-routing";
 import { errorResponseSchema } from "../../shared";
 import { parseRange, resolveRange, sliceStream, withLength, type RangeRequest } from "./stream";
-import { archiveFallback, fileSource, hasIndex, isRefused, locate, locateMain, type Located } from "./locate";
+import { archiveFallback, fileSource, hasIndex, isRefused, locate, type Located } from "./locate";
 import {
   THUMBNAIL_SIZES,
   isThumbnailSize,
@@ -640,13 +639,14 @@ export interface DeliveryTarget {
   quotedEtag: string;
 }
 
-export async function deliverAsset(storage: FileStorage, request: Request, { object, quotedEtag }: DeliveryTarget): Promise<Response | null> {
-  const [exact] = assetLayouts(object.resolved.asset, object.resolved.version);
-  const located = await locateMain(storage, exact);
+export async function deliverObject(request: Request, { object, quotedEtag }: DeliveryTarget): Promise<Response | null> {
+  const conditions = conditionsOf(request);
+  const located = await object.locate(conditions.range);
   if (!located) return null;
+  if (isRefused(located)) return Response.json({ error: located.error }, { status: located.refused, headers: { "Cache-Control": "no-store" } });
   const policy = deliveryPolicy(SERVICE_GRANT, toUnixSeconds(Date.now()));
   const res = await sendLocated(located, {
-    ...conditionsOf(request),
+    ...conditions,
     // GCS answers a gzip object whole whatever the Range (decompressive transcoding), and its clients expect that.
     ...(located.contentEncoding === "gzip" && { range: null, rangeHeader: undefined }),
     cacheControl: cacheControlFor({ pinned: false, contentType: sentMediaType(located.mediaType) }, policy),

@@ -102,17 +102,16 @@ describe("put and head", () => {
 });
 
 describe("open", () => {
-  test("names the asset and version delivery serves, with the head's info", async () => {
+  test("answers the live version's info and locates its bytes", async () => {
     const f = await layerFixture();
     written(await f.editor.put(BUCKET, key("k.txt"), meta(), body("one")));
     const second = written(await f.editor.put(BUCKET, key("k.txt"), meta(), body("two!")));
     const opened = await f.viewer.open(BUCKET, key("k.txt"));
     if (!opened.ok) throw new Error(opened.error.code);
-    const [asset] = f.assets();
-    const latest = f.versionsOf(asset.id).at(-1)!;
     expect(opened.value.info).toEqual(second);
-    expect(opened.value.resolved.asset.id).toBe(asset.id);
-    expect(opened.value.resolved.version?.id).toBe(latest.id);
+    const located = await opened.value.locate(null);
+    if (!located || "refused" in located) throw new Error("not located");
+    expect(await new Response(located.file.body as ReadableStream<Uint8Array>).text()).toBe("two!");
   });
 
   test("a missing key is no_such_key and an unknown bucket no_such_bucket", async () => {

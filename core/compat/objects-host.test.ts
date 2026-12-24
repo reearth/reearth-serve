@@ -6,7 +6,7 @@ import { WebCryptoDeliveryTokenCodec } from "../../adapters/webcrypto/delivery-t
 import { parseDeliveryTokenKeys, toUnixSeconds, type AssetPath, type UnixSeconds } from "../access/token";
 import type { BucketName, ObjectKey } from "./model";
 import type { UnauthorizedLookup } from "./layer";
-import { deliverAsset } from "../file/handler";
+import { deliverObject } from "../file/handler";
 import { accessToken, bearer, compatFixture, keyFor, onApi, type Fixture } from "../../adapters/memory/gcs-fixture";
 
 const OBJECTS = "objects.example.test";
@@ -405,9 +405,9 @@ describe("objects host", () => {
   });
 
   test("an unauthorized lookup cannot be delivered as an object the layer opened", () => {
-    const deliverLookup = (f: Fixture, located: UnauthorizedLookup) =>
+    const deliverLookup = (located: UnauthorizedLookup) =>
       // @ts-expect-error a lookup made without a principal is not an OpenObject
-      deliverAsset(f.storage, new Request("http://localhost/"), { object: located, quotedEtag: "" });
+      deliverObject(new Request("http://localhost/"), { object: located, quotedEtag: "" });
     expect(typeof deliverLookup).toBe("function");
   });
 });

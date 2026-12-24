@@ -9,7 +9,7 @@ import { NotGzipError } from "../asset/compression";
 import { uploadAsset } from "../asset/usecase/upload";
 import { uploadVersion, type UploadVersionResult } from "../asset/usecase/upload-version";
 import { deleteAsset } from "../asset/usecase/delete";
-import { resolveAssetVersion, type ResolvedAsset } from "../asset/usecase/resolve-version";
+import { resolveAssetVersion } from "../asset/usecase/resolve-version";
 import { updateAsset } from "../asset/usecase/update-asset";
 import { setAssetAccess } from "../asset/usecase/set-access";
 import { accessModeOf } from "../access/resolve";
@@ -18,7 +18,10 @@ import { siteHostDepsFrom } from "../site/handler";
 import { hashingStream, type HashingStream } from "./hash";
 import { listPage, type ListQuery } from "./list";
 import { generateId } from "../asset/usecase/shared";
+import { assetLayouts } from "../asset/layout";
+import { locateMain, type Lookup } from "../file/locate";
 import { storedMediaType } from "../file/media-type";
+import type { RangeRequest } from "../file/stream";
 import { newLeaseToken, type ClaimToken, type CompatPublish, type LeaseToken, type RecordRef, type VersionRecord } from "./repository";
 import {
   parseBucketName,
@@ -49,7 +52,12 @@ declare const openedByTheLayer: unique symbol;
 
 export type ObjectGrant = { info: ObjectInfo; public: boolean };
 
-export type OpenObject = { readonly resolved: ResolvedAsset; readonly info: ObjectInfo; readonly [openedByTheLayer]: true };
+export type OpenObject = {
+  readonly info: ObjectInfo;
+  /** The bytes to send. Null when storage holds none. */
+  locate(range: RangeRequest | null): Promise<Lookup>;
+  readonly [openedByTheLayer]: true;
+};
 
 export interface ObjectLayer {
   head(bucket: string, key: ObjectKey): Promise<Result<ObjectInfo>>;
@@ -382,7 +390,8 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
     const found = await described(raw, key, "read_asset");
     if (!found.ok) return found;
     const { r, info } = found.value;
-    return { ok: true, value: { resolved: { asset: r.asset, version: r.version }, info } as OpenObject };
+    const [exact] = assetLayouts(r.asset, r.version);
+    return { ok: true, value: { info, locate: () => locateMain(deps.storage, exact) } as Omit<OpenObject, typeof openedByTheLayer> as OpenObject };
   }
 
   return {
