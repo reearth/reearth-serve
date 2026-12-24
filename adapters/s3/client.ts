@@ -58,6 +58,8 @@ export class S3Client {
   readonly #transport: Transport;
   readonly #retryDelaysMs: readonly number[];
   readonly #now: () => Date;
+  /** Kept by the signer. Its keys contain the secret, so it must never leave this field. */
+  readonly #signingKeys = new Map<string, ArrayBuffer>();
 
   constructor(config: S3Config, options: S3ClientOptions = {}) {
     this.#config = config;
@@ -137,6 +139,7 @@ export class S3Client {
       secretAccessKey: secretAccessKey.reveal(),
       service: "s3",
       region,
+      cache: this.#signingKeys,
       datetime: this.#now().toISOString().replace(/[:-]|\.\d{3}/g, ""),
       signQuery,
       // Content-Type is otherwise left out, and an uploader could change it.

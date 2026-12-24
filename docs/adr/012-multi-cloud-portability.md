@@ -7,8 +7,9 @@
 ## State of the code (2026-12-24)
 
 Steps 1 to 7 of the migration order (§5) are built. The Node runtime runs the
-API and file delivery without Cloudflare, but it cannot hold production data
-yet: file bytes live in process memory and are lost on restart.
+API and file delivery without Cloudflare. Uploads survive a restart when both an
+S3-compatible bucket and a SQLite file are configured. Without the bucket, file
+bytes live in process memory and are lost.
 
 | Part | State |
 |---|---|
@@ -18,7 +19,7 @@ yet: file bytes live in process memory and are lost on restart.
 | `JobQueue` on Cloudflare Queues and on a SQL table (§4) | Built |
 | `KeyValue`, `Limits`, DNS and custom-hostname ports (§2) | Built |
 | Node runtime with `POST /internal/cron` (§5, step 7) | Built for `/api/*` and `/files/*`. The UI is not served |
-| S3 storage and presigned URLs off Cloudflare (§2) | Not built. `OBJECT_STORE_*` is parsed, and the runtime warns and uses memory |
+| S3 storage and presigned URLs off Cloudflare (§2) | Built for Node, for any S3-compatible store set in `OBJECT_STORE_*`. Unset, files stay in memory and presigned uploads are off. An incomplete configuration stops startup |
 | Container launcher off Cloudflare (§2) | Not built. No archive extraction on Node. Thumbnails do not run there either, small ones included |
 | Dropping the old `R2_*` container variables (§5, step 2) | Not done. Both sets are still sent |
 | AWS and GCP adapters, Terraform (§5, step 8) | Not built |
@@ -41,8 +42,7 @@ yet: file bytes live in process memory and are lost on restart.
 
 It does not commit us to a date, to AWS or GCP deployments, to Terraform (out
 of scope below), or to serving the UI from Node. Suggested order for what is
-left: S3 storage first, because file bytes are what a restart loses today, then
-a container launcher, then the Hrana client.
+left: a container launcher, then the Hrana client.
 
 **One gap to accept or close.** CI does not run the e2e suite against the
 Cloudflare runtime. It runs unit tests, the build and the Node suite, and the
@@ -71,8 +71,9 @@ adapters/
   cloudflare/            R2, D1, KV, Queues, Containers
   sql/                   repositories on every runtime; queue and KV off Cloudflare
   memory/                in-memory storage and local SQLite, for Node and tests
+  s3/                    file storage and presigned URLs on an S3-compatible store
   doh/  webcrypto/       DNS-over-HTTPS, delivery-token signing, on every runtime
-  aws/                   S3, ECS RunTask (not built)
+  aws/                   ECS RunTask (not built)
   gcp/                   GCS, Cloud Run Jobs (not built)
 runtime/
   cloudflare/index.ts    fetch / scheduled / queue  → createApp(buildDeps(env))
@@ -141,7 +142,7 @@ Off Cloudflare the implementation is a `queue_messages` table drained by the cro
 7. Add `adapters/memory/` and `runtime/node` (Hono on Node, `POST /internal/cron`, SQL-backed queue and key-value), and run the e2e suite against them. API and file delivery first; React Router SSR on Node follows.
 8. Add `adapters/aws/`, `adapters/gcp/`, and Terraform per cloud.
 
-Steps 1 to 7 are done, except that step 2 still sends the old names, and that the UI on Node (end of step 7) was dropped: it is out of scope. Step 8 is open. The S3 adapter, the launcher and the Hrana client come before it, because every cloud needs them.
+Steps 1 to 7 are done, except that step 2 still sends the old names, and that the UI on Node (end of step 7) was dropped: it is out of scope. Step 8 is open. The S3 adapter is built. The launcher and the Hrana client come before step 8, because every cloud needs them.
 
 ## Alternatives Considered
 
@@ -196,7 +197,7 @@ Run the SQL server on `localhost` next to each Serve instance (the usual sidecar
 **Positive**
 
 - Provider code is confined to `adapters/<cloud>/` and `runtime/<cloud>/`; `core/` compiles without `@cloudflare/workers-types`.
-- The e2e suite runs against `runtime/node` + `adapters/memory/` with no cloud credentials, in CI on every change. Presigned upload, container and thumbnail tests are skipped there.
+- The e2e suite runs against `runtime/node` + `adapters/memory/` with no cloud credentials, in CI on every change. Presigned upload, container and thumbnail tests are skipped there. A separate CI job runs the S3 adapter, and the Node runtime on it, against an S3-compatible server.
 - SQL stays a single dialect. The off-Cloudflare database backend can change (any Hrana server) without a Serve release.
 - Asset create, version create, job status and asset delete are atomic on every runtime, including D1 (`AtomicWrites`, `adapters/sql/writes.ts`). Version delete and the expiry cleanup still run as separate statements.
 
