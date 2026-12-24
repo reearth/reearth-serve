@@ -164,7 +164,7 @@ describe("readSiteHosting", () => {
     expect(hosting!.warnings[0]).toContain("larger than");
   });
 
-  test("the legacy layout is searched when the versioned key is missing", async () => {
+  test("a version's rules are never read from the first upload", async () => {
     const f = await fixture();
     await f.storage.put(
       `assets/${ASSET_ID}/files/_headers`,
@@ -173,6 +173,7 @@ describe("readSiteHosting", () => {
       11,
     );
     const hosting = await readSiteHosting(f.storage, { assetId: ASSET_ID, versionId: VERSION_ID });
-    expect(hosting!.headers).toEqual([{ pattern: "/*", headers: { "x-a": "1" } }]);
+    expect(hosting).toBeNull();
+    expect((await readSiteHosting(f.storage, { assetId: ASSET_ID }))!.headers).toEqual([{ pattern: "/*", headers: { "x-a": "1" } }]);
   });
 });

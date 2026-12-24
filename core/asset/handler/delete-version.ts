@@ -12,6 +12,7 @@ export function registerDeleteVersionRoute(app: Hono<AppEnv>) {
     describeRoute({
       tags: ["Versions"],
       summary: "Delete a specific version",
+      description: "Deleting the only version makes the asset serve its first upload again. To withdraw files for good, delete the asset.",
       responses: {
         204: { description: "Version deleted" },
         404: jsonError("Not found"),

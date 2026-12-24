@@ -113,7 +113,7 @@ assets/{assetId}/v/{versionId}/files/{path}   -- extracted archive files
 assets/{assetId}/v/{versionId}/_archive/...   -- extraction artifacts
 ```
 
-The old layout (`assets/{assetId}/{filename}`) remains readable for pre-migration assets. New uploads always use the versioned layout.
+The first layout (`assets/{assetId}/{filename}`) holds an asset's first upload, which has no version row. Every later upload uses the versioned layout.
 
 ### Repository Interface
 
@@ -171,7 +171,13 @@ When serving files at `/files/:id/:filename`:
    - Use that version's R2 prefix to locate the file.
 2. If not found as an asset ID, look up `:id` as a **version ID**.
    - If found, use that version's R2 prefix directly.
-3. **Legacy fallback**: if no version rows exist for the asset (pre-migration), fall back to the old R2 key layout (`assets/{assetId}/{filename}`).
+3. **First upload**: if no version rows exist for the asset, use the asset's own R2 key layout (`assets/{assetId}/{filename}`). A first upload creates no version row.
+
+A version serves only its own files, and the rules and file list that go with them, whatever its status. A path it does not hold, or does not hold yet, is not found.
+
+The one exception is an archive version uploaded before 2026-11-08 whose status is `pending`, `extracting` or `failed`. Before the 2026-11-05 amendment a version's files were extracted under the asset's prefix and its status never left `pending`, so a path it does not hold is read from there, and its URL is not cached as immutable. Retrying its extraction job extracts the archive under the version's own prefix, and the exception ends for it at `ready`. A deployment that took the amendment later retries the jobs of the archive versions it extracted before then.
+
+Deleting every version makes the asset serve its own prefix again: the first upload, and any files of versions extracted there before the amendment. Deleting the asset withdraws them all.
 
 ### API Changes
 
@@ -183,7 +189,7 @@ POST /api/v1/assets/:id
 
 Uploads a new version to an existing asset via streaming. Same headers as the current upload endpoint (`X-Filename`, `Content-Length`, etc.). Returns the new version metadata.
 
-The existing `POST /api/v1/assets` (create new asset) still works and creates the first version automatically.
+The existing `POST /api/v1/assets` (create new asset) still works. A first upload has no version row; versions start with the first overwrite.
 
 #### Presigned Upload (Overwrite)
 
@@ -577,6 +583,6 @@ Deferred. The current design uses a single `activeVersionId` which covers the pr
 - Users can overwrite assets without losing previous versions, enabling rollback.
 - Storage usage increases with each version kept. A future retention policy or version limit may be needed.
 - The file serving path adds one extra D1 query (version resolution), mitigated by caching the resolved version.
-- Pre-migration assets continue to work via the legacy fallback path.
+- Assets without version rows continue to work from the asset's own key layout.
 - Archive extraction becomes version-scoped, so old extracted files remain accessible if the old version is still present.
 - The `jobs` table gains a `version_id` column to link extraction jobs to specific versions.
