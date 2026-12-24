@@ -1,5 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 import { createApp } from "./app";
+import { createArchiveCache } from "./archive";
 import type { Deps } from "./types";
 import type { AssetMetadata } from "./asset/model";
 import type { MetadataStore, VersionStore } from "./asset/repository";
@@ -114,6 +115,7 @@ function fakeDeps(overrides: Partial<Deps> = {}): Deps {
     cache: strictFake("cache"),
     signingSecret: undefined,
     credentialedOrigins: [],
+    archives: createArchiveCache(),
     compat: strictFake("compat"),
     compatApiHost: undefined,
     sessions: new MemorySessionStore(),

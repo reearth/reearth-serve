@@ -279,6 +279,7 @@ function injectDeps(
     c.set("cache", deps.cache);
     c.set("signingSecret", deps.signingSecret);
     c.set("credentialedOrigins", deps.credentialedOrigins);
+    c.set("archives", deps.archives);
     c.set("deliveryTokens", deps.deliveryTokens);
     c.set("compat", deps.compat);
     c.set("compatApiHost", deps.compatApiHost);

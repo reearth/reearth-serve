@@ -1,0 +1,189 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { describe, expect, test, vi } from "vitest";
+import { MemoryFileStorage } from "../../adapters/memory/storage";
+import { buildView, type ArchiveSource } from "./reader";
+import { writeZip } from "./testing";
+import { scanView, type ListQuery, type TableView } from "./views";
+import { locateDirectory, readRecords } from "./zip/directory";
+
+const FIXTURES = new URL("../../scripts/fixtures/zip/data/", import.meta.url);
+
+async function bothViews(bytes: Uint8Array, filename: string): Promise<[TableView, TableView]> {
+  const storage = new MemoryFileStorage();
+  const source: ArchiveSource = { key: filename, size: bytes.byteLength, filename };
+  await storage.put(source.key, new Blob([bytes as BlobPart]).stream(), "application/zip", bytes.byteLength);
+  const memory = await buildView(storage, source, () => {});
+  const scan = await buildView(storage, source, () => {}, 0);
+  if (!memory.ok || !scan.ok) throw new Error("fixture did not open");
+  return [memory.view, scan.view];
+}
+
+async function walk(view: TableView, query: Omit<ListQuery, "after">) {
+  const pages = [];
+  let after = "";
+  for (;;) {
+    const page = await view.list({ ...query, after });
+    pages.push(page);
+    if (page.next === undefined) return pages;
+    after = page.next;
+  }
+}
+
+const QUERIES: Omit<ListQuery, "after">[] = [
+  { prefix: "", delimiter: "", limit: 1 },
+  { prefix: "", delimiter: "", limit: 1000 },
+  { prefix: "", delimiter: "/", limit: 1 },
+  { prefix: "", delimiter: "/", limit: 3 },
+  { prefix: "a/", delimiter: "/", limit: 2 },
+  { prefix: "d00", delimiter: "/", limit: 2 },
+  { prefix: "日本語/", delimiter: "/", limit: 1 },
+];
+
+const archives: [string, Uint8Array][] = [
+  ...readdirSync(FIXTURES)
+    .filter((f) => f.endsWith(".zip"))
+    .map((f) => [f, new Uint8Array(readFileSync(new URL(f, FIXTURES)))] as [string, Uint8Array]),
+  [
+    "nested.zip",
+    writeZip(
+      Array.from({ length: 300 }, (_, i) => ({
+        name: `d${String(i % 7).padStart(3, "0")}/${i % 3 ? "x/" : ""}f${String(i).padStart(5, "0")}.txt`,
+        data: new Uint8Array([i & 0xff]),
+      })),
+    ),
+  ],
+];
+
+async function every(view: TableView, query: { prefix: string; after: string }) {
+  const entries = [];
+  for await (const batch of view.entries(query)) entries.push(...batch);
+  return entries.sort((a, b) => (a.path < b.path ? -1 : 1));
+}
+
+describe("ScanView answers exactly what MemoryView answers", () => {
+  test.each(archives)("%s", async (filename, bytes) => {
+    const [memory, scan] = await bothViews(bytes, filename);
+    expect(scan.rootPrefix).toBe(memory.rootPrefix);
+    for (const query of QUERIES) {
+      expect(await walk(scan, query)).toEqual(await walk(memory, query));
+    }
+    for (const query of [{ prefix: "", after: "" }, { prefix: "d00", after: "" }, { prefix: "", after: "b" }]) {
+      expect(await every(scan, query)).toEqual(await every(memory, query));
+    }
+    const first = (await memory.list({ prefix: "", delimiter: "", after: "", limit: 1 })).entries[0];
+    if (first) expect(await scan.find(first.path)).toEqual(await memory.find(first.path));
+    expect(await scan.find("no/such/entry")).toBeNull();
+  });
+});
+
+async function walkFrom(view: TableView, query: Omit<ListQuery, "after">, after: string) {
+  const pages = [];
+  for (;;) {
+    const page = await view.list({ ...query, after });
+    pages.push(page);
+    if (page.next === undefined) return pages;
+    after = page.next;
+  }
+}
+
+test("ScanView matches MemoryView over random names, delimiters, limits and starting keys", async () => {
+  let seed = 12345;
+  const random = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
+  const alphabet = ["a", "b", "/", ".", "-", "｡", "😀", "é", "z", "0"];
+  const names = new Set<string>();
+  while (names.size < 300) {
+    const name = Array.from({ length: 1 + random(6) }, () => alphabet[random(alphabet.length)]).join("");
+    if (name.split("/").every((s) => s !== "" && s !== "." && s !== "..")) names.add(name);
+  }
+  const list = [...names];
+  const [memory, scan] = await bothViews(writeZip(list.map((name, i) => ({ name, data: new Uint8Array([i & 0xff]) }))), "fuzz.zip");
+  const pick = () => Array.from(list[random(list.length)]);
+  for (let t = 0; t < 400; t++) {
+    const query = {
+      prefix: random(3) === 0 ? "" : pick().slice(0, 1 + random(2)).join(""),
+      delimiter: ["", "/", ".", "😀"][random(4)],
+      limit: [3, 7, 50][random(3)],
+    };
+    const after = random(2) ? "" : pick().slice(0, 1 + random(4)).join("");
+    expect(await walkFrom(scan, query, after), JSON.stringify({ ...query, after })).toEqual(await walkFrom(memory, query, after));
+  }
+}, 60_000);
+
+test("ScanView matches MemoryView once it holds more candidates than it keeps", async () => {
+  const names = Array.from({ length: 3000 }, (_, i) => `${["b", "a", "c"][i % 3]}/${(i * 7919) % 3000}${i % 5 ? "/x" : ""}.t`);
+  const [memory, scan] = await bothViews(writeZip(names.map((name, i) => ({ name, data: new Uint8Array([i & 0xff]) }))), "many.zip");
+  for (const query of [{ prefix: "", delimiter: "", limit: 3 }, { prefix: "a/", delimiter: "/", limit: 5 }, { prefix: "", delimiter: "/", limit: 1 }]) {
+    for (const after of ["", "a/1", "b/2999.t", "c/"]) {
+      expect(await scan.list({ ...query, after })).toEqual(await memory.list({ ...query, after }));
+    }
+  }
+});
+
+describe("entries", () => {
+  async function counted(bytes: Uint8Array, filename = "a.zip") {
+    const storage = new MemoryFileStorage();
+    await storage.put(filename, new Blob([bytes as BlobPart]).stream(), "application/zip", bytes.byteLength);
+    const built = await buildView(storage, { key: filename, size: bytes.byteLength, filename }, () => {}, 0);
+    if (!built.ok) throw new Error(built.reason);
+    const get = vi.spyOn(storage, "get");
+    return { view: built.view, get, storage };
+  }
+
+  test("a scan of more entries than a page holds reads the directory once", async () => {
+    const names = Array.from({ length: 25_000 }, (_, i) => `f/${String((i * 7919) % 25_000).padStart(6, "0")}`);
+    const { view, get } = await counted(writeZip(names.map((name) => ({ name, data: new Uint8Array(0) }))));
+    expect((await every(view, { prefix: "", after: "" })).map((e) => e.path)).toEqual([...names].sort());
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  test("a scan answers the last of equal paths, once, in the same pass", async () => {
+    const zip = writeZip([1, 2, 3].flatMap((size) => ["a", "b", "c"].map((name) => ({ name, data: new Uint8Array(size) }))));
+    const { view, get } = await counted(zip);
+    expect((await every(view, { prefix: "", after: "" })).map((e) => [e.path, e.size])).toEqual([["a", 3], ["b", 3], ["c", 3]]);
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  test("paths that share a hash are all answered, and a replaced one among them is not", async () => {
+    const storage = new MemoryFileStorage();
+    const names = ["a", "b", "a", "c"];
+    const bytes = writeZip(names.map((name, i) => ({ name, data: new Uint8Array(i) })));
+    await storage.put("a.zip", new Blob([bytes as BlobPart]).stream(), "application/zip", bytes.byteLength);
+    const located = await locateDirectory(storage, "a.zip", bytes.byteLength);
+    if (!located.ok) throw new Error(located.reason);
+    const offsets: number[] = [];
+    await readRecords(storage, "a.zip", located.directory, (record) => offsets.unshift(record.directoryOffset));
+    const directory = { ...located.directory, bytesFromTail: null };
+    const view = scanView(storage, "a.zip", directory, { legacy: "cp437", rootPrefix: "" }, 4, { bytes: 0, candidates: () => offsets }, () => {});
+    expect((await every(view, { prefix: "", after: "" })).map((e) => [e.path, e.size])).toEqual([["a", 2], ["b", 1], ["c", 3]]);
+    expect((await every(view, { prefix: "b", after: "" })).map((e) => e.path)).toEqual(["b"]);
+  });
+
+  test("more replaced entries than a scan holds take a few passes more, not one each", async () => {
+    const names = Array.from({ length: 300 }, (_, i) => `${String(i).padStart(6, "0")}${"x".repeat(60_000)}`);
+    const zip = writeZip([1, 2].flatMap((size) => names.map((name) => ({ name, data: new Uint8Array(size) }))));
+    const { view, get } = await counted(zip);
+    const entries = await every(view, { prefix: "", after: "" });
+    expect(entries.map((e) => e.path)).toEqual(names);
+    expect(entries.every((e) => e.size === 2)).toBe(true);
+    expect(get.mock.calls.length).toBeGreaterThan(1);
+    expect(get.mock.calls.length).toBeLessThanOrEqual(6);
+  }, 60_000);
+
+  test("a few long names among many short ones do not add passes", async () => {
+    const long = Array.from({ length: 139 }, (_, i) => `l${String(i).padStart(6, "0")}${"x".repeat(60_000)}`);
+    const short = Array.from({ length: 6000 }, (_, i) => `s${String(i).padStart(6, "0")}`);
+    const sized = (names: string[], size: number) => names.map((name) => ({ name, data: new Uint8Array(size) }));
+    const { view, get } = await counted(writeZip([...sized(long, 1), ...sized(short, 1), ...sized(short, 2), ...sized(long, 2)]));
+    const entries = await every(view, { prefix: "", after: "" });
+    expect(entries.map((e) => e.path)).toEqual([...long, ...short]);
+    expect(entries.every((e) => e.size === 2)).toBe(true);
+    expect(get.mock.calls.length).toBeLessThanOrEqual(3);
+  }, 60_000);
+
+  test("a scan of an archive replaced since it was opened fails", async () => {
+    const { view, storage } = await counted(writeZip([{ name: "old", data: new Uint8Array(1) }]));
+    const other = writeZip([{ name: "new", data: new Uint8Array(1) }]);
+    await storage.put("a.zip", new Blob([other as BlobPart]).stream(), "application/zip", other.byteLength);
+    await expect(every(view, { prefix: "", after: "" })).rejects.toThrow(/changed/);
+  });
+});
