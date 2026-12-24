@@ -2,6 +2,7 @@ import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../../types";
+import { NotGzipError } from "../compression";
 import { getAssetMetadata, uploadVersion } from "../usecase";
 import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
 import { denyAnonymousUpload, usageScopes } from "./shared";
@@ -87,8 +88,12 @@ export function registerUploadVersionRoute(app: Hono<AppEnv>) {
         { extractionQueue, thumbnailQueue, skipExtraction, usageScopes: scopes, siteHostSuffix: c.get("siteHostSuffix") },
       ).catch((e: unknown) => {
         if (e instanceof Error && e.message.includes("exceeds storage capacity")) return "over-capacity" as const;
+        if (e instanceof NotGzipError) return e;
         throw e;
       });
+      if (result instanceof NotGzipError) {
+        return c.json({ error: result.message }, 400);
+      }
       if (result === "over-capacity") {
         return c.json({ error: "Upload exceeds storage capacity" }, 413);
       }

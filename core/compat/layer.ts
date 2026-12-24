@@ -5,6 +5,7 @@ import type { Project } from "../project/model";
 import { authorizeService } from "../auth/access";
 import type { ProjectAction } from "../auth/permissions";
 import type { ServicePrincipal } from "../auth/types";
+import { NotGzipError } from "../asset/compression";
 import { uploadAsset } from "../asset/usecase/upload";
 import { uploadVersion, type UploadVersionResult } from "../asset/usecase/upload-version";
 import { deleteAsset } from "../asset/usecase/delete";
@@ -181,6 +182,7 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
     } catch (e) {
       if (e instanceof HoldLost || held?.lost()) return fail({ code: "busy" });
       if (checked.lengthMismatched()) return fail(LENGTH_MISMATCH);
+      if (e instanceof NotGzipError) return fail({ code: "invalid", message: `${e.message}.` });
       throw e;
     }
     if (!result) return fail({ code: "busy" });
@@ -233,6 +235,7 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
       await compat.releaseClaim(bucket.name, key, token);
       if (e instanceof HoldLost || beat?.lost()) return fail({ code: "busy" });
       if (checked.lengthMismatched()) return fail(LENGTH_MISMATCH);
+      if (e instanceof NotGzipError) return fail({ code: "invalid", message: `${e.message}.` });
       throw e;
     }
   }

@@ -1,7 +1,7 @@
 import { Hono, type Context } from "hono";
 import { describeRoute, resolver } from "hono-openapi";
 import type { AppEnv, DeliveryHost } from "../types";
-import { decompressStream } from "../asset/compression";
+import { startDecompressing } from "../asset/compression";
 import type { AssetMetadata, AssetVersion, StoredFile } from "../asset/model";
 import type { FileStorage } from "../asset/repository";
 import { resolveAssetVersion } from "../asset/usecase";
@@ -268,18 +268,18 @@ async function archiveFallback(
  * No `ETag` and no `Cache-Control` but `no-store`: a 404 body is not a
  * representation of the requested URL, so caching or revalidating it would
  * attach the error page's identity to a path that may exist tomorrow.
+ *
+ * Null when the page cannot be read.
  */
-function serve404Page(located: Located, siteHost: boolean): Response {
+async function serve404Page(located: Located, siteHost: boolean): Promise<Response | null> {
   const isGzipStored = located.contentEncoding === "gzip";
   const headers: Record<string, string> = {
     "Cache-Control": "no-store",
     ...contentHeaders(located.mediaType, located.displayName, siteHost),
   };
   if (!isGzipStored) headers["Content-Length"] = String(located.file.size);
-  return new Response(
-    isGzipStored ? decompressStream(located.file.body) : located.file.body,
-    { status: 404, headers },
-  );
+  const body = isGzipStored ? await startDecompressing(located.file.body) : located.file.body;
+  return body && new Response(body, { status: 404, headers });
 }
 
 // File delivery is capability by default; `resolveAccess` when the asset's
@@ -568,9 +568,9 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
     const fallback = await archiveFallback(storage, layouts, servePath, asset.spa === true);
     if (!fallback) return decorate(c.json({ error: "File not found" }, 404));
     if (fallback.kind === "notFound") {
-      return decorate(applySiteHeaders(
-        serve404Page(fallback.located, rules.siteDisposition), hosting, servePath, rules.siteDisposition,
-      ));
+      const page = await serve404Page(fallback.located, rules.siteDisposition);
+      if (!page) return decorate(c.json({ error: "File not found" }, 404));
+      return decorate(applySiteHeaders(page, hosting, servePath, rules.siteDisposition));
     }
     // The SPA case rejoins the normal path below, so the index is served by
     // exactly the code a direct hit on `/index.html` takes: gzip passthrough,
@@ -845,6 +845,14 @@ export async function deliverAsset(storage: FileStorage, request: Request, { obj
   return res;
 }
 
+/** The stored file is at fault, not the request: nothing the client changes will help. */
+function undecodableResponse(): Response {
+  return new Response(JSON.stringify({ error: "The stored file could not be read and decoded" }), {
+    status: 502,
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+  });
+}
+
 async function sendLocated(located: Located, opts: ServeOptions): Promise<Response> {
   const { file, key, mediaType, contentEncoding, displayName, originalSize } = located;
   const { range, rangeHeader, clientAcceptsGzip, storage } = opts;
@@ -928,10 +936,14 @@ async function sendLocated(located: Located, opts: ServeOptions): Promise<Respon
 
   // --- Gzip-stored: decompress ---
   const headers: Record<string, string> = { ...common, "Accept-Ranges": "bytes" };
-  if (originalSize === "unknown") return new Response(decompressStream(file.body), { status: 200, headers });
+  if (originalSize === "unknown") {
+    const whole = await startDecompressing(file.body);
+    return whole ? new Response(whole, { status: 200, headers }) : undecodableResponse();
+  }
   const part = resolveRange(range, originalSize);
   if (part.kind === "unsatisfiable") return unsatisfiable(originalSize);
-  const decompressed = decompressStream(file.body);
+  const decompressed = await startDecompressing(file.body);
+  if (!decompressed) return undecodableResponse();
 
   if (part.kind === "whole") {
     headers["Content-Length"] = String(originalSize);

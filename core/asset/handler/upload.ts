@@ -1,6 +1,7 @@
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import type { AppEnv } from "../../types";
+import { NotGzipError } from "../compression";
 import { uploadAsset } from "../usecase";
 import { denyAnonymousUpload, resolveUploadProject, usageScopes } from "./shared";
 import { assetUploadResultExamples } from "../../openapi-examples";
@@ -95,6 +96,7 @@ export function registerUploadRoute(app: Hono<AppEnv>) {
 
       return c.json(result, 201);
     } catch (e) {
+      if (e instanceof NotGzipError) return c.json({ error: e.message }, 400);
       const msg = e instanceof Error ? e.message : String(e);
       if (msg.includes("exceeds storage capacity")) {
         return c.json({ error: "Upload exceeds storage capacity" }, 413);

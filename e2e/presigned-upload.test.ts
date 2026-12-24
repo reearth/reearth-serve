@@ -1,3 +1,4 @@
+import { gzipSync } from "node:zlib";
 import { describe, test, expect, beforeAll } from "vitest";
 import { BASE, rewriteUrl } from "./helpers";
 
@@ -139,6 +140,37 @@ describe("Presigned URL upload", () => {
     });
   });
 
+  describe("Presigned upload labelled gzip", { skip: !presignedAvailable }, () => {
+    const text = JSON.stringify({ items: Array.from({ length: 200 }, (_, id) => ({ id })) });
+
+    async function uploadLabelled(content: BodyInit) {
+      const created = await postJson("/api/v1/assets/uploads",
+        { filename: "labelled.json", contentType: "application/json", size: text.length }, sessionId);
+      expect(created.status).toBe(201);
+      const { uploadId, url, contentEncoding } = await created.json() as any;
+      expect(contentEncoding).toBe("gzip");
+      const put = await fetch(url, {
+        method: "PUT", headers: { "Content-Type": "application/json", "Content-Encoding": "gzip" }, body: content,
+      });
+      expect(put.ok).toBe(true);
+      return { uploadId, completed: await post(`/api/v1/assets/uploads/${uploadId}/complete`, sessionId) };
+    }
+
+    test("Completing is refused when the content is not gzip, and leaves no asset", async () => {
+      const { uploadId, completed } = await uploadLabelled(text);
+      expect(completed.status).toBe(400);
+      expect((await get(`/api/v1/assets/${uploadId}`, sessionId)).status).toBe(404);
+    });
+
+    test("Gzip content completes and reads back decoded", async () => {
+      const { uploadId, completed } = await uploadLabelled(new Uint8Array(gzipSync(text)));
+      expect(completed.status).toBe(201);
+      const { url } = await completed.json() as any;
+      expect(await (await fetch(rewriteUrl(url))).text()).toBe(text);
+      expect((await del(`/api/v1/assets/${uploadId}`, sessionId)).status).toBe(204);
+    });
+  });
+
   // ---- Multipart upload (requires S3 creds) ----
 
   describe("Multipart presigned upload", { skip: !presignedAvailable }, () => {
@@ -161,7 +193,7 @@ describe("Presigned URL upload", () => {
 
     test("Create multipart upload session returns part URLs", async () => {
       const res = await postJson("/api/v1/assets/uploads", {
-        filename: "multipart.bin",
+        filename: "multipart.dat",
         contentType: "application/octet-stream",
         size: totalSize,
         partCount: PART_COUNT,
@@ -171,6 +203,8 @@ describe("Presigned URL upload", () => {
       const body = await res.json() as any;
       expect(body.uploadId).toBeTypeOf("string");
       expect(body.parts).toHaveLength(PART_COUNT);
+      // The parts below are sent uncompressed.
+      expect(body.contentEncoding).toBeUndefined();
 
       for (let i = 0; i < PART_COUNT; i++) {
         expect(body.parts[i].partNumber).toBe(i + 1);
@@ -212,7 +246,7 @@ describe("Presigned URL upload", () => {
       const body = await completeRes.json() as any;
       expect(body.asset).toBeDefined();
       expect(body.asset.id).toBe(uploadId);
-      expect(body.asset.filename).toBe("multipart.bin");
+      expect(body.asset.filename).toBe("multipart.dat");
       expect(body.asset.size).toBe(totalSize);
       expect(body.url).toContain("/files/");
 

@@ -152,6 +152,14 @@ describe("404.html", () => {
     expect(res.headers.get("Content-Type")).toBe("text/html; charset=utf-8");
   });
 
+  test("a page that cannot be decoded is replaced by the JSON 404", async () => {
+    const f = await siteFixture();
+    await f.storage.put(`assets/${ASSET_ID}/v/${VERSION_ID}/files/404.html`, new Response("not gzip").body!, "text/html", 8, { contentEncoding: "gzip" });
+    const res = await f.app.request(`/files/${ASSET_ID}/about`);
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "File not found" });
+  });
+
   test("it is never cached and never revalidated", async () => {
     const { app } = await errorPageFixture();
     const res = await app.request(`/files/${ASSET_ID}/about`);

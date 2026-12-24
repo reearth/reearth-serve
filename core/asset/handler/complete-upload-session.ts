@@ -2,6 +2,7 @@ import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../../types";
+import { NotGzipError } from "../compression";
 import { completeUploadSession } from "../usecase";
 import { accessCtx, authorizeProject } from "../../auth/access";
 import { usageScopes } from "./shared";
@@ -25,6 +26,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
       },
       responses: {
         201: jsonResponse("Upload completed", uploadResultResponseSchema, assetUploadResultExamples),
+        400: jsonError("The uploaded content is labelled gzip but is not gzip data. The upload is discarded"),
         404: jsonError("Upload session not found"),
       },
     }),
@@ -66,7 +68,14 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
     const thumbnailQueue = c.get("thumbnailQueue");
     // Resolved up front so the counters ride along in the asset's batch.
     const scopes = await usageScopes(c, session.projectId);
-    const result = await completeUploadSession(sessions, writes, c.get("metadata"), storage, presignedUrls, id, ttlSeconds, baseUrl, parts, { sessionId, extractionQueue, thumbnailQueue, usageScopes: scopes, siteHostSuffix: c.get("siteHostSuffix") });
+    const result = await completeUploadSession(sessions, writes, c.get("metadata"), storage, presignedUrls, id, ttlSeconds, baseUrl, parts, { sessionId, extractionQueue, thumbnailQueue, usageScopes: scopes, siteHostSuffix: c.get("siteHostSuffix") })
+      .catch((e: unknown) => {
+        if (e instanceof NotGzipError) return e;
+        throw e;
+      });
+    if (result instanceof NotGzipError) {
+      return c.json({ error: result.message }, 400);
+    }
     if (!result) {
       return c.json({ error: "Upload session not found or file not yet uploaded" }, 404);
     }

@@ -9,6 +9,7 @@ import type { ThumbnailMessage } from "../../thumbnail/queue";
 import type { JobQueue } from "../../queue/port";
 import type { ExtractionMessage } from "../../extraction/handler";
 import { storedMediaType } from "../../file/media-type";
+import { GZIP_SIGNATURE_LENGTH, NotGzipError, peek, startsLikeGzip } from "../compression";
 
 export async function completeUploadSession(
   sessions: UploadSessionStore,
@@ -53,6 +54,17 @@ export async function completeUploadSession(
     head = await storage.head(key);
   }
   if (!head) return null;
+
+  // The bytes went straight to storage, so this is the first look at them.
+  // Nothing can read a mislabelled object, and a multipart upload cannot be
+  // completed twice, so the client starts over with a new session.
+  if (head.contentEncoding === "gzip" && !(await holdsGzip(storage, key, head.size))) {
+    await sessions.delete(id);
+    // The upload URL still works, so another call may have stored and completed better bytes meanwhile.
+    const replaced = (await storage.head(key))?.etag !== head.etag || (await metadata.find(id));
+    if (!replaced) await storage.delete(key);
+    throw new NotGzipError();
+  }
 
   const now = Date.now();
 
@@ -128,6 +140,15 @@ export async function completeUploadSession(
   await sessions.delete(id);
 
   return { asset, url, ...(siteUrl && { siteUrl }) };
+}
+
+async function holdsGzip(storage: FileStorage, key: string, size: number): Promise<boolean> {
+  if (size < GZIP_SIGNATURE_LENGTH) return false;
+  const file = await storage.get(key, { offset: 0, length: GZIP_SIGNATURE_LENGTH });
+  if (!file) throw new Error("the uploaded object disappeared while it was being checked");
+  const { start, body } = await peek(file.body, GZIP_SIGNATURE_LENGTH);
+  await body.cancel().catch(() => {});
+  return startsLikeGzip(start);
 }
 
 if (import.meta.vitest) {
