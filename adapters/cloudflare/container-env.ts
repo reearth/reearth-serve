@@ -8,9 +8,10 @@ export interface ObjectStoreCredentials {
 }
 
 /**
- * Object store environment for the Go containers (ADR-012 step 2).
+ * Object store environment for the archive extractor (ADR-012 step 2). The
+ * thumbnail container gets presigned URLs instead (ADR-009 §4).
  *
- * The containers read the provider-neutral `OBJECT_STORE_*` names and fall back
+ * The extractor reads the provider-neutral `OBJECT_STORE_*` names and falls back
  * to the deprecated `R2_*` ones. We emit both for one release so a container
  * image that has not been rebuilt yet keeps working. Drop the `R2_*` half once
  * the images in production read the new names.

@@ -32,6 +32,13 @@ export class R2PresignedUrlGenerator implements PresignedUrlGenerator {
     return new URL(`/${this.bucket}/${path}`, this.endpoint);
   }
 
+  async generateGetUrl(key: string, expiresInSeconds: number): Promise<string> {
+    const url = this.objectUrl(key);
+    url.searchParams.set("X-Amz-Expires", String(expiresInSeconds));
+    const signed = await this.client.sign(new Request(url), { aws: { signQuery: true } });
+    return signed.url;
+  }
+
   async generatePutUrl(key: string, contentType: string, expiresInSeconds: number, options?: { contentEncoding?: string }): Promise<string> {
     const url = this.objectUrl(key);
     url.searchParams.set("X-Amz-Expires", String(expiresInSeconds));
