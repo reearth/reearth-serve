@@ -1,4 +1,5 @@
 import type { ProjectStore } from "../../project/repository";
+import type { BlobContext } from "../../blob/usecase";
 import { HoldLost, type FileStorage, type Publishing } from "../repository";
 
 export function generateId(): string {
@@ -73,13 +74,31 @@ export async function usageScopesFor(
 export type Written = { applied(): Promise<boolean> };
 
 /**
+ * How an upload finds out, after its row write threw, whether the row is there
+ * all the same. Exactly one, and there is no default: without an answer the
+ * bytes of a live row could be deleted.
+ *
+ * - `blob`: the ledger and the blob scope (ADR-017 §3, §5), with or without a
+ *   scope to share in. The ledger decides and nothing is deleted inline.
+ * - `publish`, `written`: for a caller that guards its writes itself. The bytes
+ *   go to the classic key with no reservation, and a lookup decides.
+ */
+export type RowCheck<Row> =
+  | { blob: BlobContext; publish?: undefined; written?: undefined }
+  | { publish: Publishing<Row>; blob?: undefined; written?: undefined }
+  | { written: Written; blob?: undefined; publish?: undefined };
+
+/**
  * After a create write threw, delete the bytes it was to point at, unless the
  * write may have applied: one that failed other than by `HoldLost` and whose
  * row `written` finds, or cannot rule out, keeps its bytes. A leak is cheaper
  * than a live object without bytes.
+ *
+ * A row that is not found may still arrive if the write is on its way. Only
+ * the ledger rules that out (`abandonUpload`).
  */
-export async function dropUnwrittenBytes(storage: FileStorage, keys: string[], error: unknown, written?: Written): Promise<void> {
-  if (written && !(error instanceof HoldLost) && (await written.applied().catch(() => true))) return;
+export async function dropUnwrittenBytes(storage: FileStorage, keys: string[], error: unknown, written: Written): Promise<void> {
+  if (!(error instanceof HoldLost) && (await written.applied().catch(() => true))) return;
   for (const key of keys) {
     try {
       await storage.delete(key);
