@@ -13,10 +13,15 @@ export async function takeAll(limits: RequestLimits, rules: LimitRule[], now: nu
   const refund = async () => {
     for (const grant of grants) await limits.refund(grant);
   };
+  // A refund that fails only leaves the request counted, so it must not replace the answer.
+  const giveBack = () => refund().catch((e: unknown) => console.error("Failed to refund a refused request:", e));
   for (const rule of rules) {
-    const result = await limits.take(rule, now);
+    const result = await limits.take(rule, now).catch(async (e: unknown) => {
+      await giveBack();
+      throw e;
+    });
     if (!result.ok) {
-      await refund();
+      await giveBack();
       return result;
     }
     grants.push(result.grant);

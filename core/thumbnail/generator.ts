@@ -1,31 +1,14 @@
-import decodeJpeg, { init as initDecodeJpeg } from "@jsquash/jpeg/decode.js";
-import decodePng, { init as initDecodePng } from "@jsquash/png/decode.js";
-import decodeWebp, { init as initDecodeWebp } from "@jsquash/webp/decode.js";
 import resize, { initResize } from "@jsquash/resize";
 import encodeWebp, { init as initEncodeWebp } from "@jsquash/webp/encode.js";
 
-// Cloudflare Workers (and wrangler dev) cannot fetch WASM via file:// URLs;
-// jSquash's default `init()` does exactly that. Importing the .wasm modules
-// directly gives us a WebAssembly.Module that wrangler bundles into the
-// Worker binary, and each codec's init() accepts that module.
-// Vite/wrangler can't resolve nested .wasm files via bare-specifier package
-// paths (the @jsquash packages don't expose them in `exports`). Reach into
-// node_modules via relative path — `.wasm` imports are bundled by wrangler
-// into the Worker binary at build time.
-import jpegDecWasm from "../../node_modules/@jsquash/jpeg/codec/dec/mozjpeg_dec.wasm";
-// The PNG / resize packages ship .wasm.d.ts files that describe the module's
-// internal exports (named functions), shadowing the generic `*.wasm`
-// declaration in env.d.ts. At bundle time wrangler still provides the
-// WebAssembly.Module via default import, so the runtime is fine.
-// @ts-expect-error — see comment above
-import pngDecWasm from "../../node_modules/@jsquash/png/codec/pkg/squoosh_png_bg.wasm";
-import webpDecWasm from "../../node_modules/@jsquash/webp/codec/dec/webp_dec.wasm";
+// See decoders.ts for the paths and the missing types.
 import webpEncWasm from "../../node_modules/@jsquash/webp/codec/enc/webp_enc.wasm";
-// @ts-expect-error — same as png above
+// @ts-expect-error: as for the PNG decoder
 import resizeWasm from "../../node_modules/@jsquash/resize/lib/resize/pkg/squoosh_resize_bg.wasm";
 
 import { THUMBNAIL_LONG_EDGE, THUMBNAIL_QUALITY, THUMBNAIL_SIZES } from "./sizes";
 import type { GeneratedThumbnail } from "./consumer";
+import { DECODERS } from "./decoders";
 import type { InlineFormat } from "./plan";
 import { PermanentThumbnailFailure } from "./port";
 
@@ -34,9 +17,6 @@ function ensureWasm(): Promise<void> {
   if (wasmInitialized) return wasmInitialized;
   // Each init() is idempotent once the module is registered.
   wasmInitialized = Promise.all([
-    initDecodeJpeg(jpegDecWasm as unknown as WebAssembly.Module),
-    initDecodePng(pngDecWasm as unknown as WebAssembly.Module),
-    initDecodeWebp(webpDecWasm as unknown as WebAssembly.Module),
     initEncodeWebp(webpEncWasm as unknown as WebAssembly.Module),
     initResize(resizeWasm as unknown as WebAssembly.Module),
   ]).then(() => undefined);
@@ -80,15 +60,15 @@ export async function generateThumbnails(
   return results.reverse();
 }
 
-const DECODERS: Record<InlineFormat, (source: ArrayBuffer) => Promise<ImageData>> = { jpeg: decodeJpeg, png: decodePng, webp: decodeWebp };
-
 // The caller has bounded the size, so a source that fails here fails every time.
 async function decode(buffer: ArrayBuffer, format: InlineFormat): Promise<ImageData> {
-  try {
-    return await DECODERS[format](buffer);
-  } catch (e) {
-    throw new PermanentThumbnailFailure(`the ${format.toUpperCase()} source cannot be decoded: ${e instanceof Error ? e.message : String(e)}`);
-  }
+  const failed = (reason: string) => new PermanentThumbnailFailure(`the ${format.toUpperCase()} source cannot be decoded: ${reason}`);
+  const image = await DECODERS[format](buffer).catch((e: unknown) => {
+    // The JPEG and WebP decoders throw objects that are not errors.
+    throw failed(e instanceof Error ? e.message : "the decoder refused it");
+  });
+  if (!image) throw failed("the decoder returned no image");
+  return image;
 }
 
 function computeDims(srcWidth: number, srcHeight: number, longEdge: number): { width: number; height: number } {

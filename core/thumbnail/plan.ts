@@ -68,7 +68,7 @@ function beyondInline(
   if (source.size > inline.maxBytes) return `an image over ${inline.maxBytes} bytes`;
   if (header === undefined) return null;
   if (header === null) return "an image whose dimensions cannot be read";
-  if (header.animated) return "an animated image";
+  if (!header.boundedBySize) return "a lossless, transparent or animated WebP";
   if (header.width * header.height > inline.maxPixels) return `an image over ${inline.maxPixels} pixels`;
   return null;
 }
@@ -88,7 +88,7 @@ if (import.meta.vitest) {
   const inlineOnly = { inline, container: false };
   const none = { inline: null, container: false };
   const source = (over: Partial<ThumbnailSource> = {}): ThumbnailSource => ({ contentType: "image/png", size: 10, ...over });
-  const header = (over: Partial<ImageHeader> = {}): ImageHeader => ({ format: "png", width: 10, height: 10, animated: false, ...over });
+  const header = (over: Partial<ImageHeader> = {}): ImageHeader => ({ format: "png", width: 10, height: 10, boundedBySize: true, ...over });
   const refusal = (plan: Plan) => (plan.engine === null ? plan.refusal : plan.engine);
 
   describe("planThumbnails", () => {
@@ -102,7 +102,7 @@ if (import.meta.vitest) {
     test.each([
       ["GIF by type, unread", source({ contentType: "image/GIF; x=1" }), undefined],
       ["GIF by bytes", source(), header({ format: "gif" })],
-      ["animated WebP", source({ contentType: "image/webp" }), header({ format: "webp", animated: true })],
+      ["a WebP whose size does not bound its memory", source({ contentType: "image/webp" }), header({ format: "webp", boundedBySize: false })],
       ["too many bytes", source({ size: 1001 }), undefined],
       ["too many pixels", source(), header({ width: 11 })],
       ["unreadable header", source(), null],
@@ -119,6 +119,12 @@ if (import.meta.vitest) {
       ["more pixels than any generator takes", source(), header({ width: 65535, height: 65535 })],
     ] as const)("%s is unsupported everywhere", (_, src, head) => {
       for (const generators of [both, inlineOnly, none]) expect(refusal(plan(src, generators, head))).toBe("unsupported");
+    });
+
+    test("the limits themselves are allowed, and so is an identity encoding", () => {
+      expect(planThumbnails(source({ size: 1000, contentEncoding: "identity" }), both, header())).toMatchObject({ engine: "inline" });
+      expect(planThumbnails(source({ size: CONTAINER_MAX_BYTES }), both)).toEqual({ engine: "container" });
+      expect(planThumbnails(source(), both, header({ width: 16383, height: 16383 }))).toEqual({ engine: "container" });
     });
 
     test("an unread image is undecided, unless nothing here could generate it", () => {

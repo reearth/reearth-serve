@@ -33,12 +33,12 @@ export interface InlineLimits {
 }
 
 /**
- * Decode memory follows pixels, not file size: RGBA is 4 bytes per pixel and
- * the pipeline holds about three copies (decoder WASM heap, `ImageData`, resize
- * WASM heap), next to the source. 6 MP peaks near 72 MiB of pixels plus at most
- * 20 MiB of source, under the 128 MiB isolate cap; a 12 MP phone photo does not.
+ * What fits next to the API in a 128 MiB isolate, measured with random pixels.
+ * WASM memory does not shrink, so the resizer and encoder keep their largest
+ * size. At 1400 x 748 they hold 75 MiB, a decoder adds up to 16 MiB, and the
+ * source and its pixels 8 MiB. At 2 MP the total passes 128 MiB.
  */
-export const ISOLATE_INLINE_LIMITS: InlineLimits = { maxBytes: 20 * 1024 * 1024, maxPixels: 6_000_000 };
+export const ISOLATE_INLINE_LIMITS: InlineLimits = { maxBytes: 4 * 1024 * 1024, maxPixels: 1024 * 1024 };
 
 /** Generation that would fail the same way again, so it is not retried. */
 export class PermanentThumbnailFailure extends Error {

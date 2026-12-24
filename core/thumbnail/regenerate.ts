@@ -10,9 +10,11 @@ import type { ThumbnailTarget } from "./port";
 /** Enough for one generation to finish, so repeated requests rarely overlap, and short enough to try again by hand. */
 export const VERSION_COOLDOWN_MS = 5 * 60 * 1000;
 /**
- * About one a minute: enough to repair a gallery by hand, and at most an hour of
- * one container if every source is large. An upload starts the same work
- * without a limit, so this only has to stop repetition from being cheaper.
+ * In each window of an hour, which opens with a first request, so the end of one
+ * window and the start of the next can hold twice as many. About one a minute:
+ * enough to repair a gallery by hand, and at most an hour of one container if
+ * every source is large. An upload starts the same work without a limit, so
+ * this only has to stop repetition from being cheaper.
  */
 export const OWNER_HOURLY_CAP = 60;
 const HOUR_MS = 60 * 60 * 1000;

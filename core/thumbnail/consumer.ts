@@ -33,7 +33,8 @@ export async function consumeThumbnails(
     } catch (e) {
       const name = versionId ? `${assetId}/${versionId}` : assetId;
       if (e instanceof PermanentThumbnailFailure) {
-        console.warn(`No thumbnails for ${name}: ${e.message}`);
+        // The reason can repeat what an uploader or a decoder wrote.
+        console.warn(`No thumbnails for ${name}: ${e.message.split(/[\r\n]/, 1)[0]}`);
         message.ack();
       } else {
         console.error(`Failed to generate thumbnails for ${name}:`, e);
@@ -55,8 +56,9 @@ async function processMessage(msg: ThumbnailMessage, deps: ConsumerDeps, generat
     if (!kept) await dropThumbnails(msg, deps);
   } catch (e) {
     // Some sizes may have been written before the failure, and a permanent one
-    // is not delivered again.
-    if (!(await findRow(msg, deps))) return dropThumbnails(msg, deps);
+    // is not delivered again. After any other, the container may still be
+    // writing: the retry finds no row and deletes once more.
+    if (!(await findRow(msg, deps))) await dropThumbnails(msg, deps);
     throw e;
   }
 }

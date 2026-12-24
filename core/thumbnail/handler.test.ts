@@ -62,6 +62,7 @@ describe("generation in process", () => {
     await handleThumbnailQueue([msg], deps);
 
     expect(msg.outcome).toBe("ack");
+    expect((await deps.storage.get(`assets/${asset.id}/_thumbs/xs.webp`))!.contentType).toBe("image/webp");
     expect(await keys(deps, `assets/${asset.id}/_thumbs/`)).toEqual(["sm", "xs"].map((s) => `assets/${asset.id}/_thumbs/${s}.webp`));
     const { thumbnails, ...rest } = (await deps.metadata.find(asset.id))!;
     expect(thumbnails).toEqual({ generatedAt: expect.any(Number), sizes: ["xs", "sm"] });
@@ -128,10 +129,30 @@ describe("permanent failures are acknowledged with one log line", () => {
   });
 });
 
+test("the reason in the log is one line, whatever an uploader wrote", async () => {
+  const { deps } = world();
+  const { asset, msg } = await firstUpload(deps, png(10, 10));
+  const row = (await deps.metadata.find(asset.id))!;
+  vi.spyOn(deps.metadata, "find").mockResolvedValue({ ...row, contentEncoding: "br\nNo thumbnails for other: x" });
+  await handleThumbnailQueue([msg], deps);
+  expect(console.warn).toHaveBeenCalledExactlyOnceWith(expect.not.stringContaining("\n"));
+});
+
+test("a message that names another asset's version makes nothing", async () => {
+  const { deps } = world();
+  const { asset } = await firstUpload(deps, png(10, 10));
+  const { version } = await nextVersion(deps, asset.id, png(100, 100));
+  const other = await firstUpload(deps, png(20, 20));
+  const store = vi.spyOn(deps.storage, "put");
+  await handleThumbnailQueue([message({ ...other.msg.body, versionId: version.id })], deps);
+  expect(store).not.toHaveBeenCalled();
+});
+
 describe("the container", () => {
   test.each([
     ["more pixels than fit in process", png(1, 1, { width: 4000, height: 3000 })],
     ["dimensions that cannot be read", new Uint8Array(100)],
+    ["a lossless WebP frame, whatever its size", new Uint8Array(Buffer.from("RIFF\0\0\0\0WEBPVP8L\x05\0\0\0\x2f\x09\x40\x02\0", "latin1"))],
   ])("gets an image with %s", async (_, bytes) => {
     const base = world(WITH_CONTAINER).deps;
     const { asset, msg } = await firstUpload(base, bytes);
@@ -154,6 +175,9 @@ describe("the container", () => {
     const { msg } = await firstUpload(base, GIF, "image/gif");
     await handleThumbnailQueue([msg], withContainer(base, async () => { throw new Error("no instance available"); }));
     expect([msg.outcome, msg.delaySeconds]).toEqual(["retry", retryDelaySeconds(1)]);
+    const third = { ...message(msg.body), attempts: 3 };
+    await handleThumbnailQueue([third], withContainer(base, async () => { throw new Error("no instance available"); }));
+    expect(third.delaySeconds).toBe(retryDelaySeconds(3));
     const again = message(msg.body);
     await handleThumbnailQueue([again], withContainer(base, async () => { throw new PermanentThumbnailFailure("not an image"); }));
     expect(again.outcome).toBe("ack");
@@ -199,8 +223,11 @@ describe("a delete that crosses the generation leaves nothing behind", () => {
     expect(await deps.metadata.find(asset.id)).toBeNull();
   });
 
-  test.each([new Error("connection lost"), new PermanentThumbnailFailure("undecodable")])(
-    "the container wrote some sizes, the version was deleted, and then it failed: %s", async (failure) => {
+  test.each([
+    [new Error("connection lost"), "retry"],
+    [new PermanentThumbnailFailure("undecodable"), "ack"],
+  ])(
+    "the container wrote some sizes, the version was deleted, and then it failed: %s", async (failure, outcome) => {
       const base = world(WITH_CONTAINER).deps;
       const { asset } = await firstUpload(base, png(10, 10));
       const { version } = await nextVersion(base, asset.id, GIF);
@@ -211,7 +238,14 @@ describe("a delete that crosses the generation leaves nothing behind", () => {
         await base.versions.delete(version.id);
         throw failure;
       }));
-      expect(msg.outcome).toBe("ack");
+      expect(msg.outcome).toBe(outcome);
+      expect(await keys(base, `assets/${asset.id}/v/${version.id}/_thumbs/`)).toEqual([]);
+      if (outcome === "ack") return;
+
+      await put(base, key, GIF); // a write that was still on its way when the call failed
+      const again = message(msg.body);
+      await handleThumbnailQueue([again], base);
+      expect(again.outcome).toBe("ack");
       expect(await keys(base, `assets/${asset.id}/v/${version.id}/_thumbs/`)).toEqual([]);
     });
 });
@@ -264,7 +298,7 @@ describe("an upload whose hash turns out wrong keeps no thumbnails", () => {
       vi.spyOn(deps.storage, "put").mockImplementation(async (...args) => {
         const stored = await original(...args);
         await verify();
-        await original(...args);
+        await original(args[0], new Blob([GIF]).stream(), "image/webp", GIF.length); // the row is gone, and one more thumbnail lands
         return stored;
       });
     }

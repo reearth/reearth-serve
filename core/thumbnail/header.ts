@@ -2,7 +2,13 @@ export interface ImageHeader {
   format: "jpeg" | "png" | "gif" | "webp";
   width: number;
   height: number;
-  animated: boolean;
+  /**
+   * False when the size does not bound the decoder's memory, or a decoder takes
+   * only the first of several frames: a WebP that is lossless or extended. A
+   * lossless one can declare tables far larger than its pixels, and an extended
+   * one can hold a lossless frame, a lossless alpha plane or an animation.
+   */
+  boundedBySize: boolean;
 }
 
 /**
@@ -26,24 +32,24 @@ function parse(buffer: ArrayBuffer): ImageHeader | null {
 
   if (ascii(1, "PNG")) {
     if (!ascii(12, "IHDR") || b.length < 24) return null;
-    return { format: "png", width: v.getUint32(16), height: v.getUint32(20), animated: false };
+    return { format: "png", width: v.getUint32(16), height: v.getUint32(20), boundedBySize: true };
   }
 
   if (ascii(0, "GIF8") && b.length >= 10) {
-    return { format: "gif", width: v.getUint16(6, true), height: v.getUint16(8, true), animated: false };
+    return { format: "gif", width: v.getUint16(6, true), height: v.getUint16(8, true), boundedBySize: true };
   }
 
   if (ascii(0, "RIFF") && ascii(8, "WEBP")) {
-    const webp = (width: number, height: number, animated = false): ImageHeader => ({ format: "webp", width, height, animated });
+    const webp = (width: number, height: number, boundedBySize: boolean): ImageHeader => ({ format: "webp", width, height, boundedBySize });
     if (ascii(12, "VP8X") && b.length >= 30) {
       const u24 = (at: number) => b[at] | (b[at + 1] << 8) | (b[at + 2] << 16);
-      return webp(u24(24) + 1, u24(27) + 1, (b[20] & 0x02) !== 0);
+      return webp(u24(24) + 1, u24(27) + 1, false);
     }
     if (ascii(12, "VP8L") && b.length >= 25) {
-      return webp(1 + (((b[22] & 0x3f) << 8) | b[21]), 1 + (((b[24] & 0x0f) << 10) | (b[23] << 2) | ((b[22] & 0xc0) >> 6)));
+      return webp(1 + (((b[22] & 0x3f) << 8) | b[21]), 1 + (((b[24] & 0x0f) << 10) | (b[23] << 2) | ((b[22] & 0xc0) >> 6)), false);
     }
     if (ascii(12, "VP8 ") && b.length >= 30) {
-      return webp(v.getUint16(26, true) & 0x3fff, v.getUint16(28, true) & 0x3fff);
+      return webp(v.getUint16(26, true) & 0x3fff, v.getUint16(28, true) & 0x3fff, true);
     }
     return null;
   }
@@ -63,11 +69,10 @@ function parseJpeg(b: Uint8Array, v: DataView): ImageHeader | null {
     const marker = b[i + 1];
     if (marker === 0xff) { i++; continue; }
     if (marker >= 0xc0 && marker <= 0xc2) {
-      return { format: "jpeg", width: v.getUint16(i + 7), height: v.getUint16(i + 5), animated: false };
+      return { format: "jpeg", width: v.getUint16(i + 7), height: v.getUint16(i + 5), boundedBySize: true };
     }
-    const length = v.getUint16(i + 2);
-    if (!hasSegment(marker) || length < 2) return null;
-    i += 2 + length;
+    if (!hasSegment(marker)) return null;
+    i += 2 + v.getUint16(i + 2);
   }
   return null;
 }
@@ -88,11 +93,11 @@ if (import.meta.vitest) {
 
   test("reads PNG IHDR", () => {
     const png = bytes([0x89], "PNG\r\n\x1a\n", [0, 0, 0, 13], "IHDR", [0, 0, 0x0f, 0xa0, 0, 0, 0x0b, 0xb8]);
-    expect(imageHeader(png)).toEqual({ format: "png", width: 4000, height: 3000, animated: false });
+    expect(imageHeader(png)).toEqual({ format: "png", width: 4000, height: 3000, boundedBySize: true });
   });
 
   test("reads GIF logical screen", () => {
-    expect(imageHeader(bytes("GIF89a", [0x40, 0x01, 0xf0, 0x00]))).toEqual({ format: "gif", width: 320, height: 240, animated: false });
+    expect(imageHeader(bytes("GIF89a", [0x40, 0x01, 0xf0, 0x00]))).toEqual({ format: "gif", width: 320, height: 240, boundedBySize: true });
   });
 
   test("reads JPEG SOF after an APP segment", () => {
@@ -101,12 +106,12 @@ if (import.meta.vitest) {
       [0xff, 0xe1, 0x00, 0x04, 0xaa, 0xbb], // APP1, 2 payload bytes
       [0xff, 0xc0, 0x00, 0x11, 0x08, 0x0b, 0xb8, 0x0f, 0xa0, 0x03],
     );
-    expect(imageHeader(jpeg)).toEqual({ format: "jpeg", width: 4000, height: 3000, animated: false });
+    expect(imageHeader(jpeg)).toEqual({ format: "jpeg", width: 4000, height: 3000, boundedBySize: true });
   });
 
   test("reads WebP VP8X canvas size", () => {
     const webp = bytes("RIFF", [0, 0, 0, 0], "WEBPVP8X", [10, 0, 0, 0], [0, 0, 0, 0], [0x9f, 0x0f, 0x00], [0xb7, 0x0b, 0x00]);
-    expect(imageHeader(webp)).toEqual({ format: "webp", width: 4000, height: 3000, animated: false });
+    expect(imageHeader(webp)).toEqual({ format: "webp", width: 4000, height: 3000, boundedBySize: false });
   });
 
   const SMALL_SOF = [0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x10, 0x00, 0x10, 0x03];
@@ -130,9 +135,21 @@ if (import.meta.vitest) {
     expect(imageHeader(bytes("GIF89a", [0, 0, 0xf0, 0x00]))).toBeNull();
   });
 
-  test("tells an animated WebP", () => {
-    const webp = bytes("RIFF", [0, 0, 0, 0], "WEBPVP8X", [10, 0, 0, 0], [2, 0, 0, 0], [9, 0, 0], [9, 0, 0]);
-    expect(imageHeader(webp)).toEqual({ format: "webp", width: 10, height: 10, animated: true });
+  test("reads every bit of a lossless WebP size, and does not trust it for memory", () => {
+    const webp = bytes("RIFF", [0, 0, 0, 0], "WEBPVP8L", [5, 0, 0, 0], [0x2f, 0xff, 0xff, 0xff, 0x0f]);
+    expect(imageHeader(webp)).toEqual({ format: "webp", width: 16384, height: 16384, boundedBySize: false });
+    const uneven = bytes("RIFF", [0, 0, 0, 0], "WEBPVP8L", [5, 0, 0, 0], [0x2f, 0x9f, 0xcf, 0xed, 0x02]);
+    expect(imageHeader(uneven)).toMatchObject({ width: 4000, height: 3000 });
+  });
+
+  test("reads a lossy WebP frame size", () => {
+    const webp = bytes("RIFF", [0, 0, 0, 0], "WEBPVP8 ", [10, 0, 0, 0], [0, 0, 0, 0x9d, 0x01, 0x2a], [0xa0, 0x0f, 0xb8, 0x0b]);
+    expect(imageHeader(webp)).toEqual({ format: "webp", width: 4000, height: 3000, boundedBySize: true });
+  });
+
+  test("reads a progressive JPEG", () => {
+    const jpeg = bytes([0xff, 0xd8], [0xff, 0xc2, 0x00, 0x11, 0x08, 0x0b, 0xb8, 0x0f, 0xa0, 0x03]);
+    expect(imageHeader(jpeg)).toMatchObject({ format: "jpeg", width: 4000, height: 3000 });
   });
 
   test("returns null for unknown or truncated input", () => {

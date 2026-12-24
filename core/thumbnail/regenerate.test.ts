@@ -5,7 +5,7 @@ import { MAX_WINDOW_MS } from "../limits/port";
 import { purgeRequestLimits } from "../limits/usecase";
 import { handleScheduled } from "../cleanup/handler";
 import { OWNER_HOURLY_CAP, regenerateThumbnails, VERSION_COOLDOWN_MS } from "./regenerate";
-import type { ThumbnailGenerators } from "./port";
+import { ISOLATE_INLINE_LIMITS, type ThumbnailGenerators } from "./port";
 import { GIF, INLINE_ONLY, png, put, sha256, WITH_CONTAINER, world } from "../../runtime/node/thumbnail-fixture";
 
 const NOW = Date.UTC(2026, 11, 24);
@@ -133,12 +133,28 @@ describe("a request that cannot work says so, and is not counted", () => {
   });
 });
 
+test("the stored object decides, not the row: one replaced by a larger file needs the container", async () => {
+  const { id, post, deps } = await setup();
+  const larger = new Uint8Array(ISOLATE_INLINE_LIMITS.maxBytes + 1);
+  larger.set(png(10, 10));
+  await put(deps, `assets/${id}/a.png`, larger);
+  expect((await post(`${id}/thumbnails`)).status).toBe(501);
+});
+
+test("a JPEG whose frame comes after the part that is read is still queued", async () => {
+  const segment = [0xff, 0xe1, 0xff, 0xff, ...new Array(0xffff - 2).fill(0)];
+  const frame = [0xff, 0xc0, 0, 17, 8, 0, 16, 0, 16, 3, ...new Array(20).fill(0)];
+  const bytes = new Uint8Array([0xff, 0xd8, ...Array(5).fill(segment).flat(), ...frame]);
+  const { id, post } = await setup(INLINE_ONLY, bytes);
+  expect((await post(`${id}/thumbnails`)).status).toBe(202);
+});
+
 describe("limits", () => {
   test("ten requests at once queue one, and the cooldown ends when Retry-After says", async () => {
     const { id, post, queue } = await setup();
     const all = await Promise.all(Array.from({ length: 10 }, () => post(`${id}/thumbnails`)));
     expect(all.map((r) => r.status).sort()).toEqual([202, ...Array(9).fill(429)]);
-    expect(all.find((r) => r.status === 429)!.headers.get("Retry-After")).toBe(String(VERSION_COOLDOWN_MS / 1000));
+    expect(all.find((r) => r.status === 429)!.headers.get("Retry-After")).toBe("300");
     expect(await queued(queue)).toHaveLength(1);
 
     vi.setSystemTime(NOW + VERSION_COOLDOWN_MS - 1);

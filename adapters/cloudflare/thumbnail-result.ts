@@ -36,7 +36,11 @@ if (import.meta.vitest) {
     await expect(read(422, '{"permanent":true,"error":"not an image"}')).rejects.toThrow("not an image");
   });
 
-  test.each([[500, '{"error":"put failed"}'], [422, "<html>"], [200, '{"ok":true}'], [503, "null"]])(
+  test("a size it does not know is left out", async () => {
+    expect(await read(200, '{"sizes":["xs","huge",3]}')).toEqual({ sizes: ["xs"] });
+  });
+
+  test.each([[500, '{"error":"put failed"}'], [500, '{"permanent":true,"error":"x"}'], [500, '{"sizes":["xs"]}'], [422, "<html>"], [200, '{"ok":true}'], [503, "null"]])(
     "%i %s is retried", async (status, body) => {
       await expect(read(status, body)).rejects.not.toBeInstanceOf(PermanentThumbnailFailure);
     });
