@@ -414,9 +414,27 @@ produce:
   versions send and which costs the same verifier;
 - a V4 signed URL (`GOOG4-RSA-SHA256`).
 
-The access token carries only the credential id. Serve reloads the
-credential on every request, so a revoked credential stops working at
-once, cached tokens included.
+The access token carries the credential id and what its OAuth scope
+allows. Serve reloads the credential on every request, so a revoked
+credential stops working at once, cached tokens included.
+
+A bearer token is also capped by its OAuth scope, as Google caps it.
+`devstorage.read_only` and `cloud-platform.read-only` narrow the
+credential's role to `viewer` for that token, so a read-only token from
+an `editor` key cannot write or delete. `read_write`,
+`full_control` and `cloud-platform` keep the credential's role. The
+narrowed role applies to every request the token makes, a resumable
+upload session's chunks and cancel included. An assertion at
+`token_uri` must carry a `scope` claim naming one of these, as Google
+requires, or it gets `invalid_scope`. A self-signed bearer whose
+`scope` names none of these gets 401; one bound to an audience and
+carrying no `scope` claim keeps the credential's role, as Google gives
+it. An access token minted before scopes were recorded keeps the role
+until it expires, an hour at most. ACL calls are the one place the cap
+is looser than Google's, which asks for `full_control` or
+`cloud-platform`: here an ACL read needs any storage scope and an ACL
+change any writing one. A V4 signed URL carries no scope; its signature fixes the method
+and path.
 
 **S3.** Access key pairs for SigV4, header and query forms. SigV4 is a
 shared-secret scheme, so the secret is stored encrypted, not hashed.
