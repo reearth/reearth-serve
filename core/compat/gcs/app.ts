@@ -6,6 +6,7 @@ import { objectLayer, type ObjectLayerDeps } from "../layer";
 import { MAX_LIST_RESULTS, type ListQuery } from "../list";
 import { parseObjectKey, type ExactHashes, type ObjectKey, type PutMeta, type SizedBody } from "../model";
 import { resumableUploads, type Chunk, type DeclaredHashes, type UploadStatus } from "../upload";
+import { aclRoutes } from "./acl-routes";
 import { xGoogAclOf, combineAcl, predefinedAclOf, resourceAclOf, type AclParse } from "./acl";
 import { exchangeAssertion, gcsAuth, type GcsEnv, type TokenError } from "./auth";
 import { boundaryOf, MULTIPART_MAX_BYTES, parseRelated, readCapped } from "./multipart";
@@ -57,7 +58,7 @@ function generationQuery(c: Context<GcsEnv>, name: "ifGenerationMatch" | "genera
   return /^\d+$/.test(raw) ? { ok: true, value: Number(raw) } : { ok: false };
 }
 
-const XML_OBJECT_SUBRESOURCES = ["acl", "uploadId", "encryption", "retention", "legalHold"];
+const XML_OBJECT_SUBRESOURCES = ["acl", "uploadId", "upload_id", "compose", "encryption", "retention", "legalHold"];
 
 type ObjectResource = {
   name?: unknown; contentType?: unknown; contentEncoding?: unknown; metadata?: unknown; crc32c?: unknown; md5Hash?: unknown; acl?: unknown;
@@ -162,6 +163,8 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
     return c.body(null, 204);
   });
 
+  aclRoutes(app, layerOf, apiOrigin);
+
   async function continueUpload(c: Context<GcsEnv>, id: string): Promise<Response> {
     const range = contentRangeOf(c.req.header("Content-Range"));
     if (!range) return gcsError("json", "invalid", "Invalid Content-Range.");
@@ -225,6 +228,7 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
 
   app.put("*", async (c) => {
     if (surfaceOf(c.req.path) === "json") return gcsError("json", "not_implemented");
+    if (XML_OBJECT_SUBRESOURCES.some((name) => c.req.query(name) !== undefined)) return gcsError("xml", "not_implemented");
     const target = xmlObjectOf(xmlPathOf(c));
     if (!target) return gcsError("xml", "invalid", "Invalid object name.");
     const length = c.req.header("Content-Length");

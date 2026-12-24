@@ -11,7 +11,7 @@
 //	E2E_GCS_REVOKE_URL    (revoked) the REST URL that revokes the credential
 //	E2E_GCS_REVOKE_TOKEN  (revoked) an admin bearer token for that URL
 //	E2E_COMPAT_SIGNED_PATH_PREFIX  (signed-put) COMPAT_SIGNED_PATH_PREFIX of that server, if set
-//	E2E_OBJECTS_PUBLIC_BASES  (cms-url) comma-separated publicBase values on the objects host
+//	E2E_OBJECTS_PUBLIC_BASES  (cms-url, acl) comma-separated publicBase values on the objects host
 //	E2E_GZIP_PASSTHROUGH  (read) "false" where a proxy rewrites gzip responses in front of Serve, as under wrangler dev, where ReadCompressed(true) receives decompressed bytes (see e2e/compression.test.ts)
 //
 // The compat host is a Host header on the e2e server's port, and its name
@@ -71,11 +71,12 @@ var scenarios = map[string]func(context.Context, *storage.Client, config) error{
 	"signed-refusals":         signedRefusals,
 	"read":                    read,
 	"cms-url":                 cmsURL,
+	"acl":                     acl,
 }
 
 func main() {
 	if len(os.Args) != 2 || scenarios[os.Args[1]] == nil {
-		fmt.Fprintln(os.Stderr, "usage: compat-gcs <attrs-missing|revoked|write-attrs-list-delete|paging|race|resumable-40m|resumable-16m|signed-put|signed-refusals|read|cms-url>")
+		fmt.Fprintln(os.Stderr, "usage: compat-gcs <attrs-missing|revoked|write-attrs-list-delete|paging|race|resumable-40m|resumable-16m|signed-put|signed-refusals|read|cms-url|acl>")
 		os.Exit(2)
 	}
 	cfg, err := loadConfig()
@@ -804,45 +805,142 @@ func getURL(host *url.URL, uuid, fName string) string {
 	return host.JoinPath("assets", uuid[:2], uuid[2:], fName).String()
 }
 
-func cmsURL(ctx context.Context, client *storage.Client, cfg config) error {
-	bases := strings.Split(os.Getenv("E2E_OBJECTS_PUBLIC_BASES"), ",")
-	if bases[0] == "" {
-		return errors.New("E2E_OBJECTS_PUBLIC_BASES is required")
+func publicBases() ([]*url.URL, error) {
+	raw := strings.Split(os.Getenv("E2E_OBJECTS_PUBLIC_BASES"), ",")
+	if raw[0] == "" {
+		return nil, errors.New("E2E_OBJECTS_PUBLIC_BASES is required")
 	}
+	bases := make([]*url.URL, 0, len(raw))
+	for _, r := range raw {
+		base, err := url.Parse(r)
+		if err != nil {
+			return nil, err
+		}
+		bases = append(bases, base)
+	}
+	return bases, nil
+}
+
+func newUUID() (string, error) {
 	id := make([]byte, 16)
 	if _, err := rand.Read(id); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x-%x-%x-%x-%x", id[0:4], id[4:6], id[6:8], id[8:10], id[10:]), nil
+}
+
+func anonymousGet(ctx context.Context, u string) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, nil, fmt.Errorf("GET %s: %w", u, err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	got, err := io.ReadAll(res.Body)
+	return res.StatusCode, got, err
+}
+
+func cmsURL(ctx context.Context, client *storage.Client, cfg config) error {
+	bases, err := publicBases()
+	if err != nil {
 		return err
 	}
-	uuid := fmt.Sprintf("%x-%x-%x-%x-%x", id[0:4], id[4:6], id[6:8], id[8:10], id[10:])
+	uuid, err := newUUID()
+	if err != nil {
+		return err
+	}
 	fName := "tile set 1.json"
 	data := []byte(`{"asset":{"version":"1.0"}}`)
 	obj := client.Bucket(cfg.bucket).Object(path.Join("assets", uuid[:2], uuid[2:], fName))
 	if _, err := write(ctx, obj, "application/json", "", nil, data); err != nil {
 		return fmt.Errorf("write: %w", err)
 	}
-	for _, raw := range bases {
-		base, err := url.Parse(raw)
-		if err != nil {
-			return err
-		}
+	for _, base := range bases {
 		u := getURL(base, uuid, fName)
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		status, got, err := anonymousGet(ctx, u)
 		if err != nil {
 			return err
 		}
-		res, err := http.DefaultClient.Do(req)
-		if err != nil {
-			return fmt.Errorf("GET %s: %w", u, err)
-		}
-		got, err := io.ReadAll(res.Body)
-		_ = res.Body.Close()
-		if err != nil {
-			return err
-		}
-		if res.StatusCode != http.StatusOK || !bytes.Equal(got, data) {
-			return fmt.Errorf("GET %s: want 200 and the written bytes, got %d %q", u, res.StatusCode, got)
+		if status != http.StatusOK || !bytes.Equal(got, data) {
+			return fmt.Errorf("GET %s: want 200 and the written bytes, got %d %q", u, status, got)
 		}
 		fmt.Printf("cms url %s: bytes match\n", strings.TrimPrefix(strings.Replace(u, uuid[2:], "{uuid[2:]}", 1), base.Scheme+"://"))
+	}
+	return nil
+}
+
+func acl(ctx context.Context, client *storage.Client, cfg config) error {
+	bases, err := publicBases()
+	if err != nil {
+		return err
+	}
+	uuid, err := newUUID()
+	if err != nil {
+		return err
+	}
+	fName := "private.png"
+	data := []byte("png bytes")
+	obj := client.Bucket(cfg.bucket).Object(path.Join("assets", uuid[:2], uuid[2:], fName))
+	if _, err := write(ctx, obj, "image/png", "", nil, data); err != nil {
+		return fmt.Errorf("write: %w", err)
+	}
+	expectReads := func(step string, public bool) error {
+		for _, base := range bases {
+			u := getURL(base, uuid, fName)
+			status, got, err := anonymousGet(ctx, u)
+			if err != nil {
+				return err
+			}
+			if public && (status != http.StatusOK || !bytes.Equal(got, data)) {
+				return fmt.Errorf("%s: GET %s: want 200 and the written bytes, got %d %q", step, u, status, got)
+			}
+			if !public && status != http.StatusNotFound {
+				return fmt.Errorf("%s: GET %s: want 404, got %d", step, u, status)
+			}
+		}
+		rules, err := obj.ACL().List(ctx)
+		if err != nil {
+			return fmt.Errorf("%s: list: %w", step, err)
+		}
+		listed := len(rules) == 1 && rules[0].Entity == storage.AllUsers && rules[0].Role == storage.RoleReader
+		if listed != public || (!public && len(rules) != 0) {
+			return fmt.Errorf("%s: list: want allUsers READER %v, got %+v", step, public, rules)
+		}
+		if public {
+			fmt.Printf("%s: anonymous reads 200 on %d bases, list allUsers READER\n", step, len(bases))
+		} else {
+			fmt.Printf("%s: anonymous reads 404 on %d bases, list empty\n", step, len(bases))
+		}
+		return nil
+	}
+	if err := obj.ACL().Delete(ctx, storage.AllUsers); err != nil {
+		return fmt.Errorf("reset: %w", err)
+	}
+	if err := expectReads("reset", false); err != nil {
+		return err
+	}
+	if err := obj.ACL().Set(ctx, storage.AllUsers, storage.RoleReader); err != nil {
+		return fmt.Errorf("set: %w", err)
+	}
+	if err := expectReads("set", true); err != nil {
+		return err
+	}
+	if err := obj.ACL().Delete(ctx, storage.AllUsers); err != nil {
+		return fmt.Errorf("delete: %w", err)
+	}
+	if err := expectReads("delete again", false); err != nil {
+		return err
+	}
+	err = obj.ACL().Set(ctx, storage.AllAuthenticatedUsers, storage.RoleReader)
+	var apiErr *googleapi.Error
+	if !errors.As(err, &apiErr) || apiErr.Code != http.StatusNotImplemented {
+		return fmt.Errorf("set allAuthenticatedUsers: want 501, got %v", err)
+	}
+	if err := expectReads("allAuthenticatedUsers refused", false); err != nil {
+		return err
 	}
 	return nil
 }
