@@ -14,12 +14,13 @@ import type {
 import type { Job } from "../../core/job/model";
 import type { JobStore } from "../../core/job/repository";
 import type { Project } from "../../core/project/model";
-import type { ProjectListScope, ProjectStore } from "../../core/project/repository";
+import type { DeleteProjectResult, ProjectListScope, ProjectStore } from "../../core/project/repository";
 import type { Workspace } from "../../core/workspace/model";
 import type { WorkspaceAdmin, WorkspaceStore } from "../../core/workspace/repository";
 import type { Member } from "../../core/member/model";
 import type { MemberAdmin, MemberStore } from "../../core/member/repository";
 import type { SqlClient, SqlValue } from "../../core/sql/port";
+import { compatDeleteByProject } from "./compat";
 import { rowToModel, modelToRow, encodeCursor, decodeCursor, queryAll, queryFirst } from "./helpers";
 
 // Meta keys: fields stored in the JSON `meta` column instead of dedicated columns.
@@ -184,8 +185,15 @@ export class SqlProjectStore implements ProjectStore {
     return rows.map((r) => rowToModel<Project>(r));
   }
 
-  async delete(id: string): Promise<void> {
-    await this.db.execute("DELETE FROM projects WHERE id = ?1", [id]);
+  async delete(id: string): Promise<DeleteProjectResult> {
+    const hasAssets = "EXISTS (SELECT 1 FROM assets WHERE project_id = ?1)";
+    const results = await this.db.batch([
+      ...compatDeleteByProject(id, `NOT ${hasAssets}`),
+      { sql: `DELETE FROM storage_usage WHERE scope = 'project:' || ?1 AND NOT ${hasAssets}`, args: [id] },
+      { sql: `DELETE FROM projects WHERE id = ?1 AND NOT ${hasAssets}`, args: [id] },
+      { sql: `SELECT ${hasAssets} AS has_assets`, args: [id] },
+    ]);
+    return Number(results[results.length - 1].rows[0].has_assets) ? "has_assets" : "deleted";
   }
 }
 

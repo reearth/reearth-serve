@@ -1,6 +1,6 @@
-import { HoldLost, type AtomicWrites, type Published } from "../../core/asset/repository";
+import { HoldLost, ProjectGone, type AtomicWrites, type Published } from "../../core/asset/repository";
 import type { CompatPublish } from "../../core/compat/repository";
-import type { SqlClient, SqlResult, SqlStatement } from "../../core/sql/port";
+import type { SqlClient, SqlResult, SqlStatement, SqlValue } from "../../core/sql/port";
 import {
   ASSET_UPSERT_SQL, assetCreateArgs,
   ASSET_EXTRACTION_UPDATE_SQL, assetExtractionUpdateArgs,
@@ -28,9 +28,16 @@ export class SqlAtomicWrites implements AtomicWrites {
     const statements: SqlStatement[] = [];
     // The job row first: the asset's `jobId` points at it.
     if (job) statements.push({ sql: JOB_UPSERT_SQL, args: jobUpsertArgs(job) });
+    const assetIndex = statements.length;
     statements.push({ sql: ASSET_UPSERT_SQL, args: assetCreateArgs(asset) });
     statements.push(...usageStatements(usageScopes, asset.size, 1));
-    const { generation } = await this.batchPublishing(statements, publish);
+    // A publish holds an upload session, which is deleted with its project.
+    const { projectId } = asset;
+    const inProject = projectId && !publish
+      ? statements.map((s) => guarded(s, (param) => ({ sql: `EXISTS (SELECT 1 FROM projects WHERE id = ?${param})`, args: [projectId] })))
+      : statements;
+    const { results, generation } = await this.batchPublishing(inProject, publish);
+    if (results[assetIndex].rowsAffected === 0) throw new ProjectGone();
     return { generation };
   }
 
@@ -47,7 +54,7 @@ export class SqlAtomicWrites implements AtomicWrites {
   private async batchPublishing(statements: SqlStatement[], publish?: CompatPublish): Promise<{ results: SqlResult[] } & Published> {
     if (!publish) return { results: await this.db.batch(statements), generation: null };
     const published = compatPublish(publish);
-    const results = await this.db.batch([...statements.map((s) => guarded(s, publish)), ...published.statements]);
+    const results = await this.db.batch([...statements.map((s) => guarded(s, (param) => compatHolds(publish, param))), ...published.statements]);
     const issued = results[statements.length + published.generationAt].rows[0]?.last_generation;
     if (issued === undefined) throw new HoldLost();
     return { results, generation: Number(issued) };
@@ -79,7 +86,9 @@ export class SqlAtomicWrites implements AtomicWrites {
   }
 }
 
-function guarded({ sql, args = [] }: SqlStatement, publish: CompatPublish): SqlStatement {
+function guarded(
+  { sql, args = [] }: SqlStatement, condition: (firstParam: number) => { sql: string; args: SqlValue[] },
+): SqlStatement {
   const open = sql.indexOf("VALUES (");
   if (open < 0) throw new Error(`cannot guard a statement without VALUES: ${sql}`);
   let close = open + "VALUES ".length;
@@ -87,7 +96,7 @@ function guarded({ sql, args = [] }: SqlStatement, publish: CompatPublish): SqlS
     if (sql[close] === "(") depth++;
     else if (sql[close] === ")" && --depth === 0) break;
   }
-  const holds = compatHolds(publish, args.length + 1);
+  const holds = condition(args.length + 1);
   return {
     sql: `${sql.slice(0, open)}SELECT ${sql.slice(open + "VALUES (".length, close)} WHERE ${holds.sql}${sql.slice(close + 1)}`,
     args: [...args, ...holds.args],
