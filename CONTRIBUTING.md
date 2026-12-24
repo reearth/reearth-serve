@@ -30,6 +30,8 @@ with only the first, every API request answers 500.
 | `npm run test:e2e:dev` | Start the Cloudflare dev server + run E2E tests + shut down |
 | `npm run test:e2e:node` | Same suite against the Node runtime, no cloud credentials |
 | `npm run test:e2e:accounts` | E2E suite for the optional external directory adapter ([`adapters/external-directory/README.md`](./adapters/external-directory/README.md)) |
+| `npm run test:e2e:directory` | Node runtime against a mock external directory, plus the contract suite and its planted faults. Needs Node only |
+| `npm run test:directory-contract` | Contract suite against the directory in `E2E_DIRECTORY_FIXTURE` ([`docs/external-directory/README.md`](./docs/external-directory/README.md)) |
 | `npm run start:node` | Start the Node runtime (API only, port 8788) |
 | `npm run test:e2e` | E2E tests (requires running dev server) |
 | `npm run typecheck` | TypeScript type check |
