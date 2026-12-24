@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -121,9 +122,13 @@ func handleGenerate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err := inTime(r.Context(), func(ctx context.Context) error { return generate(ctx, req) })
+	var sizes []string
+	err := inTime(r.Context(), func(ctx context.Context) (err error) {
+		sizes, err = generate(ctx, req)
+		return err
+	})
 	if err != nil {
-		log.Printf("generate failed for %s: %v", req.SourceKey, err)
+		log.Printf("generate failed for asset=%s version=%s: %v", req.AssetID, req.VersionID, err)
 		var permanent permanentError
 		if errors.As(err, &permanent) {
 			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "permanent": true, "error": err.Error()})
@@ -132,7 +137,7 @@ func handleGenerate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sizes": sizes})
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {
@@ -147,19 +152,20 @@ type permanentError struct{ err error }
 func (e permanentError) Error() string { return e.err.Error() }
 func (e permanentError) Unwrap() error { return e.err }
 
-func generate(ctx context.Context, req generateRequest) error {
+// generate returns the sizes it wrote, smallest first.
+func generate(ctx context.Context, req generateRequest) ([]string, error) {
 	store, err := req.objects(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	buf, err := readSource(ctx, store)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	img, err := decode(buf)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { img.Close() }()
 
@@ -171,8 +177,9 @@ func generate(ctx context.Context, req generateRequest) error {
 	// Sequential pyramid: lg → md → sm → xs. Each step resizes the previous
 	// (smaller) result. Sizes larger than the source are skipped, but xs is
 	// always emitted (at source dimensions if necessary) so consumers always
-	// get at least one thumbnail.
-	produced := 0
+	// get at least one thumbnail. libvips decodes on demand, so an undecodable
+	// source can also fail here.
+	var sizes []string
 	for _, spec := range thumbSpecsLargestFirst {
 		if spec.LongEdge >= srcLongEdge && spec.Name != "xs" {
 			continue
@@ -188,11 +195,11 @@ func generate(ctx context.Context, req generateRequest) error {
 		}
 		if scale < 1 {
 			if err := img.Resize(scale, vips.KernelLanczos3); err != nil {
-				return fmt.Errorf("resize %s: %w", spec.Name, err)
+				return nil, permanentError{fmt.Errorf("resize %s: %w", spec.Name, err)}
 			}
 			fixed, err := fixPixels(img)
 			if err != nil {
-				return fmt.Errorf("resize %s: %w", spec.Name, err)
+				return nil, permanentError{fmt.Errorf("resize %s: %w", spec.Name, err)}
 			}
 			img.Close()
 			img = fixed
@@ -203,25 +210,29 @@ func generate(ctx context.Context, req generateRequest) error {
 			ReductionEffort: 4,
 		})
 		if err != nil {
-			return fmt.Errorf("encode %s: %w", spec.Name, err)
+			return nil, permanentError{fmt.Errorf("encode %s: %w", spec.Name, err)}
 		}
 
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return permanentError{errStuck}
+			return nil, permanentError{errStuck}
 		}
 		if err := store.Put(ctx, spec.Name, out); err != nil {
-			return fmt.Errorf("put %s: %w", spec.Name, err)
+			return nil, fmt.Errorf("put %s: %w", spec.Name, err)
 		}
-		produced++
+		sizes = append(sizes, spec.Name)
 	}
-	log.Printf("generated %d thumbnail(s) for asset=%s version=%s", produced, req.AssetID, req.VersionID)
-	return nil
+	log.Printf("generated %d thumbnail(s) for asset=%s version=%s", len(sizes), req.AssetID, req.VersionID)
+	slices.Reverse(sizes)
+	return sizes, nil
 }
 
 func readSource(ctx context.Context, store objects) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, maxRead)
 	defer cancel()
 	body, err := store.Get(ctx)
+	if errors.Is(err, objectstore.ErrNotFound) {
+		return nil, permanentError{errors.New("the source file is gone")}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("get source: %w", err)
 	}
@@ -261,7 +272,7 @@ func decode(buf []byte) (*vips.ImageRef, error) {
 	params.NumPages.Set(1)
 	img, err := vips.LoadImageFromBuffer(buf, params)
 	if err != nil {
-		return nil, fmt.Errorf("decode source: %w", err)
+		return nil, permanentError{fmt.Errorf("decode source: %w", err)}
 	}
 	if err := source.CheckDimensions(img.Width(), img.Height()); err != nil {
 		img.Close()
@@ -291,7 +302,7 @@ func (o keyedObjects) Get(ctx context.Context) (io.ReadCloser, error) {
 		Key:    aws.String(o.req.SourceKey),
 	})
 	if err != nil {
-		return nil, err
+		return nil, objectstore.CleanError(err)
 	}
 	return src.Body, nil
 }
@@ -304,7 +315,7 @@ func (o keyedObjects) Put(ctx context.Context, size string, webp []byte) error {
 		ContentType:   aws.String("image/webp"),
 		ContentLength: aws.Int64(int64(len(webp))),
 	})
-	return err
+	return objectstore.CleanError(err)
 }
 
 func thumbKey(assetID, versionID, sizeName string) string {

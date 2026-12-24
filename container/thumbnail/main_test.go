@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -382,6 +383,67 @@ func TestGenerateReadsOneFrameOfAnAnimation(t *testing.T) {
 	defer img.Close()
 	if img.Width() != 64 || img.Height() != 32 {
 		t.Errorf("thumbnail is %dx%d, want 64x32", img.Width(), img.Height())
+	}
+}
+
+func TestGenerateReportsTheSizesItWrote(t *testing.T) {
+	for name, tc := range map[string]struct {
+		source []byte
+		want   []string
+	}{
+		"large": {pngImage(t, 2000, 1000), []string{"xs", "sm", "md", "lg"}},
+		"gif":   {gifImage(t, 200, 100), []string{"xs", "sm"}},
+		"tiny":  {jpegImage(t, 10, 10), []string{"xs"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, answer, _ := post(t, newStore(t, tc.source).signedRequest())
+			var got struct {
+				Sizes []string `json:"sizes"`
+			}
+			if err := json.Unmarshal([]byte(answer), &got); err != nil || !slices.Equal(got.Sizes, tc.want) {
+				t.Errorf("answer = %s, want sizes %v", answer, tc.want)
+			}
+		})
+	}
+}
+
+func TestGenerateDoesNotRetryAnUndecodableSource(t *testing.T) {
+	whole := gifImage(t, 200, 100)
+	for name, source := range map[string][]byte{"gif": whole[:12], "png": pngImage(t, 200, 100)[:40]} {
+		t.Run(name, func(t *testing.T) {
+			if status, answer, _ := post(t, newStore(t, source).signedRequest()); !refused(status, answer) {
+				t.Errorf("answer %d %.200s, want a refusal", status, answer)
+			}
+		})
+	}
+}
+
+func TestGenerateDoesNotRetryASourceThatIsGone(t *testing.T) {
+	gone := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, "<Error><Code>NoSuchKey</Code><Message>"+r.URL.String()+"</Message></Error>")
+	}))
+	defer gone.Close()
+	setKeys(t, gone.URL)
+	for mode, req := range map[string]map[string]any{"signed": (&store{Server: gone}).signedRequest(), "keys": keyedRequest()} {
+		status, answer, logged := post(t, req)
+		if !refused(status, answer) || !strings.Contains(answer, "gone") {
+			t.Errorf("%s: answer %d %.200s, want a refusal", mode, status, answer)
+		}
+		for where, text := range map[string]string{"answer": answer, "log": logged} {
+			for _, secret := range []string{testSignature, "X-Amz-", "/src", "<Error>"} {
+				if strings.Contains(text, secret) {
+					t.Errorf("%s: the %s carries %q: %s", mode, where, secret, text)
+				}
+			}
+		}
+	}
+
+	// A thumbnail that the store will not take says nothing about the source.
+	req := newStore(t, pngImage(t, 200, 100)).signedRequest()
+	req["thumbnailUrls"] = (&store{Server: gone}).signedRequest()["thumbnailUrls"]
+	if status, answer, _ := post(t, req); status != http.StatusInternalServerError {
+		t.Errorf("put: answer %d %.200s, want 500 to be retried", status, answer)
 	}
 }
 
