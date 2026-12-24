@@ -95,7 +95,7 @@ export async function uploadVersion(
     ({ generation, ...savedVersion } = await writes.createVersion({
       version: versionInput,
       job,
-      usageScopes: asset.projectId ? options?.usageScopes : [],
+      usageScopes: options?.usageScopes,
       publish: options?.publish?.of(versionInput),
     }));
 

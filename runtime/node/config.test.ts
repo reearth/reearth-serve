@@ -90,6 +90,28 @@ describe("loadConfig", () => {
     expect(loadConfig({ ANONYMOUS_UPLOAD_ENABLED: "true" }).anonymousUploadEnabled).toBe(true);
   });
 
+  test("anonymous uploads on a public BASE_URL refuse to start without ANONYMOUS_UPLOAD_IN_PRODUCTION", () => {
+    const anonymous = { ANONYMOUS_UPLOAD_ENABLED: "true" };
+    expect(loadConfig({ ...anonymous, PORT: "9000" }).anonymousUploadEnabled).toBe(true);
+    expect(loadConfig({ ...anonymous, BASE_URL: "http://127.0.0.1:8788" }).anonymousUploadEnabled).toBe(true);
+    expect(() => loadConfig({ ...anonymous, BASE_URL: "https://serve.example.test" }))
+      .toThrow(/ANONYMOUS_UPLOAD_IN_PRODUCTION/);
+    expect(loadConfig({ ...anonymous, BASE_URL: "https://serve.example.test", ANONYMOUS_UPLOAD_IN_PRODUCTION: "true" })
+      .anonymousUploadEnabled).toBe(true);
+    expect(loadConfig({ BASE_URL: "https://serve.example.test", ANONYMOUS_UPLOAD_IN_PRODUCTION: "true" })
+      .anonymousUploadEnabled).toBe(false);
+  });
+
+  test.each([
+    ["anonymous upload on, BASE_URL unset", { ANONYMOUS_UPLOAD_ENABLED: "true" }, true],
+    ["anonymous upload on, BASE_URL loopback", { ANONYMOUS_UPLOAD_ENABLED: "true", BASE_URL: "http://localhost:8788" }, true],
+    ["both settings, BASE_URL unset", { ANONYMOUS_UPLOAD_ENABLED: "true", ANONYMOUS_UPLOAD_IN_PRODUCTION: "true" }, false],
+    ["anonymous upload off", {}, false],
+    ["anonymous upload off with the opt-in", { ANONYMOUS_UPLOAD_IN_PRODUCTION: "true" }, false],
+  ])("whether the server listens on loopback only: %s", (_, env, loopbackOnly) => {
+    expect(loadConfig(env).loopbackOnly).toBe(loopbackOnly);
+  });
+
   test("a non-numeric or zero TTL falls back to the default", () => {
     expect(loadConfig({ ASSET_TTL_SECONDS: "60" }).assetTtlSeconds).toBe(60);
     expect(loadConfig({ ASSET_TTL_SECONDS: "nope" }).assetTtlSeconds).toBe(3600);
