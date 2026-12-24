@@ -7,11 +7,15 @@
  * passes that flag so the same code runs on Node 22 (CI) and Node 24+ (local).
  */
 import { DatabaseSync } from "node:sqlite";
-import { createHash } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { Row, SqlClient, SqlResult, SqlStatement, SqlValue } from "../../core/sql/port";
+import {
+  APPLIED_SQL, CREATE_LEDGER_SQL, DOMAIN_MIGRATIONS, HAS_LEDGER_SQL, HAS_TABLES_SQL,
+  pendingMigrations, readMigrations, recordMigration, type LedgerState, type MigrationSource,
+} from "../sql/ledger";
+
+export {
+  DOMAIN_MIGRATIONS, MigrationDrift, NODE_MIGRATIONS, UnledgeredDatabase, type MigrationSource,
+} from "../sql/ledger";
 
 // node:sqlite binds anonymous and numbered (`?1`) parameters positionally, but
 // only accepts null / number / bigint / string / Uint8Array values.
@@ -72,96 +76,28 @@ export class NodeSqlClient implements SqlClient {
   }
 }
 
-export type MigrationSet = "domain" | "node";
-
-export type MigrationSource = { set: MigrationSet; dir: string };
-
-export class MigrationDrift extends Error {
-  constructor(readonly set: MigrationSet, readonly file: string) {
-    super(`migration ${set}/${file} was edited after it was applied`);
-    this.name = "MigrationDrift";
-  }
-}
-
-export class UnledgeredDatabase extends Error {
-  constructor() {
-    super(
-      "SQLite database has tables but no _serve_migrations ledger; it predates ADR-020 " +
-        "and cannot be upgraded in place. Delete it (or point SQLITE_PATH at a new file) and restart.",
-    );
-    this.name = "UnledgeredDatabase";
-  }
-}
-
-const LEDGER = "_serve_migrations";
-
-type Pending = { source: MigrationSource; file: string; sql: string; sha256: string };
-
-function hasTable(db: DatabaseSync, name: string): boolean {
-  return db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
-}
-
-function hasUserTables(db: DatabaseSync): boolean {
-  return db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*'").get() !== undefined;
-}
-
 function applyMigrations(db: DatabaseSync, sources: MigrationSource[]): void {
   db.exec("BEGIN IMMEDIATE");
   try {
-    applyPending(db, sources);
+    const applied = db.prepare(HAS_LEDGER_SQL).get() ? (db.prepare(APPLIED_SQL).all() as LedgerState["applied"]) : null;
+    const hasTables = db.prepare(HAS_TABLES_SQL).get() !== undefined;
+    const pending = pendingMigrations(
+      readMigrations(sources),
+      { applied, hasTables },
+      "Delete it (or point SQLITE_PATH at a new file)",
+    );
+    if (applied === null) db.exec(CREATE_LEDGER_SQL);
+    for (const migration of pending) {
+      db.exec(migration.sql);
+      const { sql, args } = recordMigration(migration);
+      db.prepare(sql).run(...args.map(toBindValue));
+    }
     db.exec("COMMIT");
   } catch (e) {
     db.exec("ROLLBACK");
     throw e;
   }
 }
-
-function applyPending(db: DatabaseSync, sources: MigrationSource[]): void {
-  if (!hasTable(db, LEDGER)) {
-    if (hasUserTables(db)) throw new UnledgeredDatabase();
-    db.exec(`CREATE TABLE ${LEDGER} (
-      set_name   TEXT NOT NULL,
-      name       TEXT NOT NULL,
-      sha256     TEXT NOT NULL,
-      applied_at INTEGER NOT NULL,
-      PRIMARY KEY (set_name, name)
-    )`);
-  }
-
-  const applied = db.prepare(`SELECT sha256 FROM ${LEDGER} WHERE set_name = ? AND name = ?`);
-  const pending: Pending[] = [];
-  for (const source of sources) {
-    for (const file of readdirSync(source.dir).filter((f) => f.endsWith(".sql")).sort()) {
-      const bytes = readFileSync(join(source.dir, file));
-      const sha256 = createHash("sha256").update(bytes).digest("hex");
-      const row = applied.get(source.set, file) as { sha256: string } | undefined;
-      if (row === undefined) pending.push({ source, file, sql: bytes.toString("utf8"), sha256 });
-      else if (row.sha256 !== sha256) throw new MigrationDrift(source.set, file);
-    }
-  }
-
-  const record = db.prepare(`INSERT INTO ${LEDGER} (set_name, name, sha256, applied_at) VALUES (?, ?, ?, ?)`);
-  for (const { source, file, sql, sha256 } of pending) {
-    db.exec(sql);
-    record.run(source.set, file, sha256, Date.now());
-  }
-}
-
-/** The domain schema every backend shares (D1 applies it via wrangler). */
-export const DOMAIN_MIGRATIONS: MigrationSource = {
-  set: "domain",
-  dir: fileURLToPath(new URL("../cloudflare/migrations", import.meta.url)),
-};
-
-/**
- * Tables that only exist where Cloudflare KV and Queues do not: `kv` and
- * `queue_messages`. Kept out of the D1 migrations on purpose; see the
- * migration file's header.
- */
-export const NODE_MIGRATIONS: MigrationSource = {
-  set: "node",
-  dir: fileURLToPath(new URL("../sql/migrations", import.meta.url)),
-};
 
 /**
  * Defaults to the domain schema only, so a test that wants `SqlKeyValue` or
