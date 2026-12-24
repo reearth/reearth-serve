@@ -1,0 +1,202 @@
+import type { FileStorage } from "../../core/asset/repository";
+import type {
+  ArchiveExtractorParams,
+  ContainerLauncher,
+  IntegrityVerifierOutcome,
+  IntegrityVerifierParams,
+  ThumbnailGeneratorParams,
+} from "../../core/container/port";
+import { hashInProcess } from "../container/integrity";
+import type { RunEnvironment, RunEnvironments } from "../container/run-env";
+import type { DockerLauncherConfig, RunLimits } from "./config";
+import { DockerError, type ContainerSummary, type DockerEngine } from "./engine";
+
+const MIB = 1024 * 1024;
+/** The `nonroot` user of distroless images. Any image runs as it. */
+const USER = "65532:65532";
+const MAX_PROCESSES = 256;
+const EXTRACTION_LIMIT_SECONDS = 24 * 60 * 60;
+/** Started right after it is created, unless the server stopped in between. */
+const START_LIMIT_SECONDS = 10 * 60;
+const LOG_LINES = 5;
+const MAX_LOG_LENGTH = 1000;
+
+const RUN_LABEL = "reearth-serve.run";
+const NETWORK_LABEL = "reearth-serve.network";
+/** Since Docker 28. Without it the host has an address on the network, internal or not. */
+const GATEWAY_MODE = "com.docker.network.bridge.gateway_mode_ipv4";
+type RunKind = "extract" | "thumbnail";
+
+export type DockerLauncherOptions = {
+  config: DockerLauncherConfig;
+  engine: DockerEngine;
+  environments: RunEnvironments;
+  /** Read by hash verification, which starts no container. */
+  storage: FileStorage;
+  now?: () => number;
+};
+
+/** Runs each job in a container of its own on a Docker host. */
+export class DockerContainerLauncher implements ContainerLauncher {
+  readonly archiveExtractorAvailable = true;
+  readonly integrityVerifierAvailable = true;
+  readonly #config: DockerLauncherConfig;
+  readonly #engine: DockerEngine;
+  readonly #environments: RunEnvironments;
+  readonly #storage: FileStorage;
+  readonly #now: () => number;
+  /** Counting the containers and starting one must not interleave. */
+  #starting: Promise<unknown> = Promise.resolve();
+
+  constructor({ config, engine, environments, storage, now = Date.now }: DockerLauncherOptions) {
+    this.#config = config;
+    this.#engine = engine;
+    this.#environments = environments;
+    this.#storage = storage;
+    this.#now = now;
+  }
+
+  get thumbnailGeneratorAvailable(): boolean {
+    return this.#config.thumbnail !== null;
+  }
+
+  /** Returns once the job's container runs, also when it ran before the call. */
+  async launchArchiveExtractor(params: ArchiveExtractorParams): Promise<void> {
+    const { extractor } = this.#config;
+    const env = await this.#environments.extraction(params, extractor);
+    await this.#start("extract", `serve-extract-${params.jobId}`, extractor, env);
+  }
+
+  async generateThumbnails(params: ThumbnailGeneratorParams): Promise<void> {
+    const { thumbnail } = this.#config;
+    if (!thumbnail) throw new Error("no thumbnail image is configured");
+    const env = await this.#environments.thumbnail(params);
+    const name = ["serve-thumbnail", params.assetId, params.versionId].filter(Boolean).join("-");
+    const id = await this.#start("thumbnail", name, thumbnail, env);
+    if (id === null) throw new Error("another run makes thumbnails of this image");
+    try {
+      const status = await this.#engine.wait(id, thumbnail.timeoutSeconds * 1000);
+      if (status !== 0) {
+        const log = await this.#engine.logTail(id, LOG_LINES).catch(() => "");
+        throw new Error(`the thumbnail container ended with status ${status}: ${withoutSecrets(log, env).slice(-MAX_LOG_LENGTH)}`);
+      }
+    } finally {
+      await this.#engine.remove(id);
+    }
+  }
+
+  async verifyIntegrity(params: IntegrityVerifierParams): Promise<IntegrityVerifierOutcome> {
+    return hashInProcess(this.#storage, params);
+  }
+
+  /** Removes containers that ended, and stops those that ran for too long. */
+  async sweep(): Promise<void> {
+    for (const container of await this.#list()) {
+      const reason = this.#endOf(container);
+      if (!reason) continue;
+      console.log(`Removing container ${nameOf(container)}: ${reason}`);
+      await this.#engine.remove(container.Id);
+    }
+  }
+
+  #endOf(container: ContainerSummary): string | null {
+    const { State: state, Status: status, Created: created } = container;
+    const age = this.#now() / 1000 - created;
+    // A thumbnail run is removed by whoever waits for it, unless that server is gone.
+    const thumbnail = container.Labels[RUN_LABEL] === "thumbnail";
+    const limit = thumbnail ? (this.#config.thumbnail?.timeoutSeconds ?? 0) + START_LIMIT_SECONDS : EXTRACTION_LIMIT_SECONDS;
+    if (age > limit) return `it is older than ${limit} seconds`;
+    if (state === "created" && age > START_LIMIT_SECONDS) return "it never started";
+    if (!thumbnail && hasEnded(container)) return status;
+    return null;
+  }
+
+  /** The new container's ID, or null when one of this name runs already. */
+  #start(kind: RunKind, name: string, limits: RunLimits, env: RunEnvironment): Promise<string | null> {
+    const started = this.#starting.then(async () => {
+      const containers = await this.#list();
+      const existing = containers.find((container) => nameOf(container) === name);
+      if (existing && !hasEnded(existing)) {
+        if (existing.State === "created") await this.#engine.start(existing.Id);
+        return null;
+      }
+      if (existing) await this.#engine.remove(existing.Id);
+
+      const running = containers.filter((container) => !hasEnded(container)).length;
+      if (running >= this.#config.maxRunning) throw new Error(`no capacity: ${running} containers are running`);
+      await this.#requireInternalNetwork();
+
+      try {
+        const id = await this.#engine.create(name, this.#spec(kind, limits, env));
+        if (id === null) return null;
+        await this.#engine.start(id).catch(async (e: unknown) => {
+          await this.#engine.remove(id).catch(() => {});
+          throw e;
+        });
+        return id;
+      } catch (e) {
+        // Docker may quote a part of the request it refuses.
+        if (e instanceof DockerError) e.message = withoutSecrets(e.message, env);
+        throw e;
+      }
+    });
+    this.#starting = started.catch(() => {});
+    return started;
+  }
+
+  #list(): Promise<ContainerSummary[]> {
+    return this.#engine.list([RUN_LABEL, `${NETWORK_LABEL}=${this.#config.network}`]);
+  }
+
+  /** On any other network, a container that was taken over reaches the internet or the host. */
+  async #requireInternalNetwork(): Promise<void> {
+    const name = this.#config.network;
+    const network = await this.#engine.network(name);
+    if (network?.Name !== name) throw new Error(`the network ${name} does not exist; create it with: docker network create --internal --opt ${GATEWAY_MODE}=isolated ${name}`);
+    if (!network.Internal) throw new Error(`the network ${name} is not internal; create it again with --internal`);
+    if (network.Options?.[GATEWAY_MODE] !== "isolated") {
+      throw new Error(`from the network ${name}, containers can reach ports that this Docker host opens on all addresses; create it again with --opt ${GATEWAY_MODE}=isolated (Docker 28 or later)`);
+    }
+  }
+
+  #spec(kind: RunKind, { image, memoryMiB, cpus }: RunLimits, env: RunEnvironment): object {
+    const { network } = this.#config;
+    const memory = memoryMiB * MIB;
+    return {
+      Image: image,
+      Env: Object.entries(env).map(([name, value]) => `${name}=${value}`),
+      User: USER,
+      Labels: { [RUN_LABEL]: kind, [NETWORK_LABEL]: network },
+      HostConfig: {
+        NetworkMode: network,
+        ReadonlyRootfs: true,
+        Tmpfs: { "/tmp": "rw,noexec,nosuid,nodev,size=64m" },
+        CapDrop: ["ALL"],
+        SecurityOpt: ["no-new-privileges"],
+        Privileged: false,
+        IpcMode: "private",
+        Memory: memory,
+        // The same as Memory, so there is no swap.
+        MemorySwap: memory,
+        NanoCpus: Math.round(cpus * 1e9),
+        PidsLimit: MAX_PROCESSES,
+        LogConfig: { Type: "json-file", Config: { "max-size": "10m", "max-file": "1" } },
+        RestartPolicy: { Name: "no" },
+      },
+    };
+  }
+}
+
+function nameOf(container: ContainerSummary): string {
+  return (container.Names[0] ?? "").replace(/^\//, "");
+}
+
+function hasEnded({ State }: ContainerSummary): boolean {
+  return State === "exited" || State === "dead" || State === "removing";
+}
+
+function withoutSecrets(text: string, env: RunEnvironment): string {
+  return [env.INTERNAL_API_SECRET, env.OBJECT_STORE_SECRET_ACCESS_KEY, env.OBJECT_STORE_ACCESS_KEY_ID]
+    .filter((secret) => secret !== undefined)
+    .reduce((rest, secret) => rest.replaceAll(secret, "[redacted]"), text);
+}
