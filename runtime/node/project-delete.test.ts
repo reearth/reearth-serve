@@ -2,6 +2,7 @@
 import { describe, expect, test } from "vitest";
 import { siteFixture, USER, WORKSPACE_ID } from "../../adapters/memory/site-fixture";
 import { MemoryKeyValue } from "../../adapters/memory/memory-kv";
+import { writeZip } from "../../adapters/memory/zip";
 import { createApp } from "../../core/app";
 import type { PresignedUrlGenerator } from "../../core/asset/repository";
 import type { BucketName, CredentialId, ObjectKey, PutMeta } from "../../core/compat/model";
@@ -150,6 +151,27 @@ describe.each([["sql", sqlDeps], ["memory", memoryDeps]] as const)("project dele
     expect(res.status).toBe(404);
     await f.expectNothingLeft();
     expect(await f.deps.uploadSessions.find(uploadId)).toBeNull();
+  });
+
+  test("a presigned zip completed after the delete leaves neither the zip nor its index", { timeout: 60_000 }, async () => {
+    const f = await setup(makeDeps);
+    const zip = writeZip(Array.from({ length: 10_000 }, (_, i) => ({ name: `tiles/${i}/${"n".repeat(80)}.json`, data: BYTES })));
+    const created = await f.call("POST", "/api/v1/assets/uploads", JSON.stringify({ filename: "p.zip", size: zip.byteLength }), {
+      "Content-Type": "application/json",
+    });
+    const { uploadId } = (await created.json()) as { uploadId: string };
+    await f.deps.storage.put(`assets/${uploadId}/p.zip`, new Blob([zip as BlobPart]).stream(), "application/zip", zip.byteLength);
+    const createAsset = f.deps.writes.createAsset.bind(f.deps.writes);
+    let stored: string[] = [];
+    f.deps.writes.createAsset = async (input) => {
+      stored = await f.newKeys();
+      expect((await f.deleteProject()).status).toBe(204);
+      return createAsset(input);
+    };
+    const res = await f.call("POST", `/api/v1/assets/uploads/${uploadId}/complete`);
+    expect(stored).toHaveLength(2);
+    expect(res.status).toBe(404);
+    await f.expectNothingLeft();
   });
 
   test("a compat object write that ends after the delete finds no bucket and leaves nothing", async () => {
