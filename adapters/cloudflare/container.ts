@@ -2,7 +2,8 @@ import { Container } from "@cloudflare/containers";
 import { archiveExtractorEnv, integrityVerifierEnv, objectStoreEnv, type ObjectStoreCredentials } from "./container-env";
 import { R2PresignedUrlGenerator } from "./presigned";
 import { legacyThumbKey, versionThumbKey } from "../../core/asset/usecase/shared";
-import { THUMBNAIL_CONTENT_TYPE, THUMBNAIL_SIZES, thumbnailFilename } from "../../core/thumbnail/sizes";
+import { THUMBNAIL_CONTENT_TYPE, THUMBNAIL_SIZES, thumbnailFilename, type ThumbnailSize } from "../../core/thumbnail/sizes";
+import { readThumbnailResult } from "./thumbnail-result";
 import type {
   ArchiveExtractorParams,
   ContainerLauncher,
@@ -206,7 +207,7 @@ export class CloudflareContainerLauncher implements ContainerLauncher {
     return Boolean(this.config.thumbnailGenerator && this.config.objectStore);
   }
 
-  async generateThumbnails(params: ThumbnailGeneratorParams): Promise<void> {
+  async generateThumbnails(params: ThumbnailGeneratorParams): Promise<{ sizes: ThumbnailSize[] }> {
     const { thumbnailGenerator, objectStore } = this.config;
     if (!thumbnailGenerator) {
       throw new Error("THUMBNAIL_GENERATOR binding is not configured");
@@ -233,10 +234,7 @@ export class CloudflareContainerLauncher implements ContainerLauncher {
     };
     // No object store key: the container opens files that users uploaded.
     const res = await stub.generate({}, request);
-    if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      throw new Error(`container returned ${res.status}: ${body}`);
-    }
+    return readThumbnailResult(res);
   }
 }
 

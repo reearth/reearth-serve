@@ -21,6 +21,7 @@ import { resealAccessKeys } from "../compat/access-key";
 import { sweepUploads } from "../compat/upload";
 import { runImports } from "../compat/import";
 import { sendNotices } from "../compat/notice";
+import { purgeRequestLimits } from "../limits/usecase";
 import { MAX_RETRIES, outOfRetries } from "../job/retry-budget";
 
 // Above SWEEP_SESSIONS_PER_TICK, whose sessions each queue a prefix, so that
@@ -138,6 +139,8 @@ export async function handleScheduled(deps: Deps): Promise<void> {
       backfill: deps.backfillQueue,
     });
   }
+
+  await purgeRequestLimits(deps.requestLimits);
 
   const notices = await sendNotices(deps, budget);
   if (notices.sent + notices.dropped + notices.failed > 0) {

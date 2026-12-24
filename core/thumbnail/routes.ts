@@ -1,7 +1,6 @@
 import type { Context, Hono } from "hono";
 import { describeRoute, validator as zValidator } from "hono-openapi";
 import type { AssetMetadata, AssetVersion } from "../asset/model";
-import { activeVersion } from "../asset/usecase/resolve-version";
 import { accessCtx, authorizeAsset, deniedResponse } from "../auth/access";
 import { jsonError, jsonResponse } from "../openapi";
 import type { AppEnv } from "../types";
@@ -33,7 +32,7 @@ export function registerThumbnailRoutes(app: Hono<AppEnv>) {
     async (c) => {
       const asset = await authorized(c, c.req.valid("param").id);
       if (asset instanceof Response) return asset;
-      return respond(c, asset, await activeVersion(c.get("versions"), asset));
+      return respond(c, asset, (await c.get("versions").findCurrent(asset.id))?.version ?? null);
     },
   );
 

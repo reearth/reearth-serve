@@ -6,6 +6,7 @@ vi.mock("@cloudflare/containers", () => ({ Container: class { async onActivityEx
 
 import { MemoryFileStorage } from "../memory/storage";
 import { CloudflareContainerLauncher, ThumbnailContainer } from "./container";
+import { PermanentThumbnailFailure } from "../../core/thumbnail/port";
 
 const objectStore = {
   endpoint: "https://acct.r2.cloudflarestorage.com",
@@ -36,6 +37,8 @@ function launcherWith(answer: Response) {
   });
   return { calls, launcher };
 }
+
+const answered = () => new Response('{"ok":true,"sizes":["xs","sm"]}');
 
 const params = { assetId: "a1", versionId: "v1", sourceKey: "assets/a1/v/v1/my photo.png", contentType: "image/png" };
 
@@ -79,7 +82,7 @@ test("a thumbnail container whose run never ends is stopped after a quarter of a
 
 describe("CloudflareContainerLauncher.generateThumbnails", () => {
   test("passes no object store key to the container", async () => {
-    const { calls, launcher } = launcherWith(new Response("{}"));
+    const { calls, launcher } = launcherWith(answered());
     await launcher.generateThumbnails(params);
     expect(calls).toHaveLength(1);
     expect(calls[0].envVars).toEqual({});
@@ -87,7 +90,7 @@ describe("CloudflareContainerLauncher.generateThumbnails", () => {
   });
 
   test("signs one URL for the source and one for each size", async () => {
-    const { calls, launcher } = launcherWith(new Response("{}"));
+    const { calls, launcher } = launcherWith(answered());
     await launcher.generateThumbnails(params);
     const { sourceUrl, thumbnailUrls } = calls[0].request as {
       sourceUrl: string;
@@ -110,15 +113,27 @@ describe("CloudflareContainerLauncher.generateThumbnails", () => {
   });
 
   test("writes a first upload's thumbnails next to the asset", async () => {
-    const { calls, launcher } = launcherWith(new Response("{}"));
+    const { calls, launcher } = launcherWith(answered());
     await launcher.generateThumbnails({ ...params, versionId: undefined });
     const { thumbnailUrls } = calls[0].request as { thumbnailUrls: Record<string, string> };
     expect(new URL(thumbnailUrls.xs).pathname).toBe("/bkt/assets/a1/_thumbs/xs.webp");
   });
 
-  test("a refusal is an error with the container's answer and no URL", async () => {
-    const answer = '{"ok":false,"permanent":true,"error":"not an image"}';
-    const { launcher } = launcherWith(new Response(answer, { status: 422 }));
-    await expect(launcher.generateThumbnails(params)).rejects.toThrow(new Error(`container returned 422: ${answer}`));
+  test("returns the sizes the container wrote", async () => {
+    const { launcher } = launcherWith(answered());
+    expect(await launcher.generateThumbnails(params)).toEqual({ sizes: ["xs", "sm"] });
+  });
+
+  test("a refusal is permanent and carries the container's reason", async () => {
+    const { launcher } = launcherWith(new Response('{"ok":false,"permanent":true,"error":"not an image"}', { status: 422 }));
+    await expect(launcher.generateThumbnails(params)).rejects.toThrow(new PermanentThumbnailFailure("not an image"));
+  });
+
+  test("a failed answer carries no signed URL, whoever wrote it", async () => {
+    const { calls, launcher } = launcherWith(new Response("ok", { status: 502 }));
+    await launcher.generateThumbnails(params).catch(() => {});
+    const { sourceUrl } = calls[0].request as { sourceUrl: string };
+    const echoing = launcherWith(new Response(`upstream failed: ${sourceUrl}`, { status: 502 }));
+    await expect(echoing.launcher.generateThumbnails(params)).rejects.toThrow(/^container returned 502$/);
   });
 });

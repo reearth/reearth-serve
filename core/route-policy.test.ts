@@ -287,6 +287,10 @@ const PROBES: Record<Surface, Record<string, Probe>> = {
     "DELETE /api/v1/assets/:id/versions/:versionId": req("DELETE", (i) => `/api/v1/assets/${i.file}/versions/${i.version}`),
     "PUT /api/v1/assets/:id/active-version": req("PUT", (i) => `/api/v1/assets/${i.file}/active-version`, (i) => ({ versionId: i.version })),
     "POST /api/v1/assets/:id/signed-urls": { ...req("POST", (i) => `/api/v1/assets/${i.file}/signed-urls`, () => ({})), viewer: "reaches" },
+    "POST /api/v1/assets/:id/thumbnails": { ...req("POST", (i) => `/api/v1/assets/${i.file}/thumbnails`), owner: answers(422) },
+    "POST /api/v1/assets/:id/versions/:versionId/thumbnails": {
+      ...req("POST", (i) => `/api/v1/assets/${i.file}/versions/${i.version}/thumbnails`), owner: answers(422),
+    },
     "GET /api/v1/assets/:id/hosts": get((i) => `/api/v1/assets/${i.archive}/hosts`),
     "POST /api/v1/assets/:id/hosts": req("POST", (i) => `/api/v1/assets/${i.archive}/hosts`, () => ({ hostname: "second-name" })),
     "GET /api/v1/assets/:id/hosts/:hostname": get((i) => `/api/v1/assets/${i.archive}/hosts/${i.host}`),

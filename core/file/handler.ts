@@ -30,11 +30,12 @@ import {
   applySiteHeaders, siteRedirect, siteRedirectResponse, targetFilePath,
 } from "./site-routing";
 import { errorResponseSchema } from "../../shared";
+import { thumbnailSizeSchema } from "../../shared/api";
+import { schemaRef } from "../openapi";
 import { parseRange, resolveRange, sliceStream, withLength, withLengthOnceEnded, type RangeRequest } from "./stream";
 import { archiveFallback, fileSource, hasIndex, isRefused, locate, type Located, type Lookup } from "./locate";
 import { CONTENT_SHA256_HEADER } from "../asset/integrity";
 import {
-  THUMBNAIL_SIZES,
   isThumbnailSize,
   thumbnailFilename,
   THUMBNAIL_CONTENT_TYPE,
@@ -502,7 +503,7 @@ fileRoutes.get("/:id/:path{.+}",
       "",
       "Gzip-stored files are sent as-is with `Content-Encoding: gzip` when the request has `Accept-Encoding: gzip` and no `Range`; otherwise they are decompressed on the fly. A `Range` that starts more than 64 MiB in, or whose `If-Range` does not hold, counts as none here.",
       "",
-      "Conditional requests: every file carries an `ETag`. An `If-Match` that does not name it as a strong tag answers `412`, and an `If-None-Match` that matches it answers `304` with no body. `If-Modified-Since` is ignored: no `Last-Modified` is sent.",
+      "Conditional requests: every file and thumbnail carries an `ETag`. An `If-Match` that does not name it as a strong tag answers `412`, and an `If-None-Match` that matches it answers `304` with no body. `If-Modified-Since` is ignored: no `Last-Modified` is sent.",
       "`Range` takes one `bytes` range, `bytes=<first>-`, `bytes=<first>-<last>` or the suffix `bytes=-<n>`. A first byte at or past the end answers `416`; a malformed or inverted range, another unit or several ranges are ignored and the full file is returned with `200`, as is any range on a gzip-stored file whose original size is unknown, and a range that starts more than 64 MiB into a gzip-stored file, because gzip decodes only from its start. With `If-Range`, the range is honored only when its value is the file's current strong `ETag`; otherwise, and for every date and every gzip-stored file, the full file is returned with `200`.",
       "",
       "Here, on the shared origin, only types a browser shows without running script are `inline`; HTML, SVG, XML, JavaScript, PDF and every other type download as an `attachment` with `Content-Security-Policy: sandbox`. A hosted site renders on its site host only.",
@@ -518,7 +519,7 @@ fileRoutes.get("/:id/:path{.+}",
     parameters: [
       { name: "id", in: "path", required: true, schema: { type: "string" }, description: "Asset ID or version ID" },
       { name: "path", in: "path", required: true, schema: { type: "string" }, description: "Filename, or a path inside an extracted archive (may contain `/`, sent raw or escaped as `%2F`). Decoded once; a `.` or `..` segment, a backslash, NUL, or a `%2F` left after decoding answers 400" },
-      { name: "thumb", in: "query", required: false, schema: { type: "string", enum: [...THUMBNAIL_SIZES] }, description: "Serve the WebP thumbnail of this size instead of the file. Any other value → 400" },
+      { name: "thumb", in: "query", required: false, schema: schemaRef(thumbnailSizeSchema), description: "Serve the WebP thumbnail of this size instead of the file. Any other value → 400" },
       { name: "Range", in: "header", required: false, schema: { type: "string", pattern: "^bytes=(\\d+-\\d*|-\\d+)$" }, description: "Single byte range, `bytes=<start>-`, `bytes=<start>-<end>` or `bytes=-<n>` for the last n bytes. Multi-range forms are ignored" },
       { name: "Accept-Encoding", in: "header", required: false, schema: { type: "string" }, description: "If it accepts `gzip`, gzip-stored files are passed through compressed when there is no `Range`" },
       { name: "If-Match", in: "header", required: false, schema: { type: "string" }, description: "One or more entity tags, or `*`. Compared strongly against the `ETag`; no match answers `412`" },

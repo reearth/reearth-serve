@@ -108,6 +108,8 @@ function fakeDeps(overrides: Partial<Deps> = {}): Deps {
     verificationQueue: null,
     backfillQueue: null,
     integrityBackfills: strictFake("integrityBackfills"),
+    thumbnails: strictFake("thumbnails"),
+    requestLimits: strictFake("requestLimits"),
     storageUsage: strictFake("storageUsage"),
     pendingCleanup: strictFake("pendingCleanup"),
     blobRefs: strictFake("blobRefs"),

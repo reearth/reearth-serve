@@ -553,6 +553,8 @@ export async function fixture(overrides?: Partial<Deps>) {
     verificationQueue: null,
     backfillQueue: null,
     integrityBackfills: unused("integrityBackfills"),
+    thumbnails: { generators: { inline: null, container: false }, rows: unused("thumbnails.rows") },
+    requestLimits: unused("requestLimits"),
     storageUsage: unused("storageUsage"),
     pendingCleanup: { add: async () => {}, list: async () => [], remove: async () => {} },
     blobRefs: Object.setPrototypeOf({

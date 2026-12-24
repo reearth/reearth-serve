@@ -229,7 +229,7 @@ Behavior:
 
 #### Cache headers
 
-A thumbnail follows the rule of every other file (`thumbnailCacheControl` in `core/file/caching.ts`, ADR-013 A2):
+A thumbnail follows the rule of every other file (`cacheControlFor` in `core/file/caching.ts`, ADR-013 A2):
 
 | URL | `Cache-Control` |
 |---|---|

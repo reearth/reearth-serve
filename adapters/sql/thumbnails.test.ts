@@ -26,11 +26,10 @@ test("adds the marker to a row with other system metadata, and to one with none"
 test("keeps metadata written after the row was read, and later writers keep the marker", async () => {
   const { metadata, versions, rows } = stores();
   await metadata.save(asset, 0);
-  await versions.save(version);
   const hosting = { headers: [], redirects: [], warnings: ["late"] };
-  await versions.update("v1", { hosting });
+  await versions.save({ ...version, hosting });
   await rows.record({ assetId: "a1", versionId: "v1" }, marker);
-  await versions.update("v1", { hosting, status: "ready", userMeta: { a: 1 } });
+  await versions.update("v1", { status: "ready", userMeta: { a: 1 } });
   expect(await versions.find("v1")).toMatchObject({ hosting, thumbnails: marker });
 
   await rows.record({ assetId: "a1" }, marker);
