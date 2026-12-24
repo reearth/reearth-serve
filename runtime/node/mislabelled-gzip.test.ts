@@ -138,6 +138,8 @@ describe("completing a presigned upload", () => {
       const id = await begin(bytes, "gzip");
       const res = await complete(id);
       expect([res.status, await res.json()]).toEqual([400, REFUSAL]);
+      // No other completion of this session can use the object any more.
+      expect(await runtime.deps.blobRefs.find(storageKey(id, "data.json"))).toMatchObject({ state: "retired" });
       expect(await keptKeys()).toEqual([]);
       expect((await call("GET", `/api/v1/assets/${id}`)).status).toBe(404);
       expect((await complete(id)).status).toBe(404);
