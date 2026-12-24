@@ -1,3 +1,4 @@
+import { gzipSync } from "node:zlib";
 import { describe, expect, test } from "vitest";
 import {
   APP_JS, ASSET_ID, DOCS_HTML, fixture, INDEX_HTML, protect, seedEntry, seedNotFoundPage,
@@ -141,6 +142,68 @@ describe("cache policy", () => {
     expect(res.headers.get("Accept-Ranges")).toBe("bytes");
     expect(res.headers.get("ETag")).toBeTruthy();
     expect(await res.text()).toBe("<!doc");
+  });
+});
+
+describe("a gzip-stored file extracted from an archive", () => {
+  const TEXT = JSON.stringify(Array.from({ length: 5_000 }, (_, id) => ({ id })));
+  const GZIP = new Uint8Array(gzipSync(TEXT));
+
+  async function extracted(originalSize?: number) {
+    const { app, storage } = await fixture();
+    await storage.put(
+      `assets/${ASSET_ID}/v/${VERSION_ID}/files/data.json`, new Blob([GZIP]).stream(), "application/json", GZIP.byteLength,
+      { contentEncoding: "gzip", originalSize },
+    );
+    return (headers: Record<string, string>) =>
+      app.request(`/files/${ASSET_ID}/data.json`, { headers: { "Accept-Encoding": "gzip", ...headers } });
+  }
+
+  test.each([
+    ["bytes=0-9", 0, 10],
+    ["bytes=40000-40999", 40_000, 1000],
+    ["bytes=-7", TEXT.length - 7, 7],
+    [`bytes=${TEXT.length - 1}-`, TEXT.length - 1, 1],
+  ])("answers %s with that part of its content", async (range, offset, length) => {
+    const res = await (await extracted(TEXT.length))({ Range: range });
+    expect(res.status).toBe(206);
+    expect(res.headers.get("Content-Range")).toBe(`bytes ${offset}-${offset + length - 1}/${TEXT.length}`);
+    expect(res.headers.get("Content-Length")).toBe(String(length));
+    expect(res.headers.get("Content-Encoding")).toBeNull();
+    expect(await res.text()).toBe(TEXT.slice(offset, offset + length));
+  });
+
+  test("answers a range past its end with 416 and its size", async () => {
+    const res = await (await extracted(TEXT.length))({ Range: `bytes=${TEXT.length}-` });
+    expect(res.status).toBe(416);
+    expect(res.headers.get("Content-Range")).toBe(`bytes */${TEXT.length}`);
+  });
+
+  test("says its length when it is decoded whole", async () => {
+    const res = await (await extracted(TEXT.length))({ "Accept-Encoding": "identity" });
+    expect([res.status, res.headers.get("Content-Length")]).toEqual([200, String(TEXT.length)]);
+    expect(await res.text()).toBe(TEXT);
+  });
+
+  // Its decoded bytes have only a weak ETag, which `If-Range` cannot use (RFC 9110 §13.1.5).
+  test("answers a range with If-Range whole, as stored for a client that takes gzip", async () => {
+    const get = await extracted(TEXT.length);
+    const etag = (await get({})).headers.get("ETag")!;
+    for (const ifRange of [etag, `W/${etag}`, '"stale"']) {
+      const stored = await get({ Range: "bytes=0-9", "If-Range": ifRange });
+      expect([stored.status, stored.headers.get("Content-Encoding"), stored.headers.get("ETag")]).toEqual([200, "gzip", etag]);
+      expect(new Uint8Array(await stored.arrayBuffer())).toEqual(GZIP);
+      const decoded = await get({ Range: "bytes=0-9", "If-Range": ifRange, "Accept-Encoding": "identity" });
+      expect([decoded.status, await decoded.text()]).toEqual([200, TEXT]);
+    }
+  });
+
+  test("answers a range whole with 200 when its original size was not stored", async () => {
+    const res = await (await extracted())({ Range: "bytes=0-9" });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Range")).toBeNull();
+    expect(res.headers.get("Content-Length")).toBeNull();
+    expect(await res.text()).toBe(TEXT);
   });
 });
 

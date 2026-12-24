@@ -93,7 +93,8 @@ export interface ArchiveReader {
   list(query: ArchiveListQuery): Promise<ArchiveListPage>;
   /** Every entry under `prefix` and past `after`, once each and in no promised order, for a caller that wants them all. */
   entries(prefix: string, after?: string): AsyncIterable<ArchiveEntryInfo[]>;
-  open(path: ArchivePath, options?: { range?: RangeRequest | null }): Promise<ArchiveOpenResult>;
+  /** With `ifRange`, an entry that is not stored as it is has no ETag to match, so its range is ignored. */
+  open(path: ArchivePath, options?: { range?: RangeRequest | null; ifRange?: boolean }): Promise<ArchiveOpenResult>;
 }
 
 /**
@@ -281,7 +282,8 @@ function readerOver(view: TableView, archive: ArchiveObject, cached: { builtThis
       const info = toInfo(entry);
       if (!info.readable) return { ok: false, reason: info.unreadableReason === "encrypted" ? "encrypted" : "unsupported-method" };
       if (!sizesAgree(entry)) return { ok: false, reason: "corrupt" };
-      const part = resolveRange(options?.range ?? null, entry.size);
+      const ignored = options?.ifRange && entry.method !== STORED;
+      const part = resolveRange((!ignored && options?.range) || null, entry.size);
       const etag = entryEtag(view.etag, entry);
       const describe = (body: ReadableStream<Uint8Array>): StoredFile => entry.method === STORED || entry.size === 0
         ? { body, size: entry.size, contentType: info.contentType, etag }

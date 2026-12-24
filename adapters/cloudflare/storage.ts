@@ -1,10 +1,11 @@
 import type { StoredFile } from "../../core/asset/model";
 import type { FileStorage } from "../../core/asset/repository";
+import { ORIGINAL_SIZE, readOriginalSize } from "../original-size";
 
 export class R2FileStorage implements FileStorage {
   constructor(private bucket: R2Bucket) {}
 
-  async put(key: string, body: ReadableStream<Uint8Array>, contentType: string, size: number, options?: { contentEncoding?: string }): Promise<void> {
+  async put(key: string, body: ReadableStream<Uint8Array>, contentType: string, size: number, options?: { contentEncoding?: string; originalSize?: number }): Promise<void> {
     const { readable, writable } = new FixedLengthStream(size);
     body.pipeTo(writable).catch(() => {}); // errors propagate through readable
     await this.bucket.put(key, readable, {
@@ -12,6 +13,7 @@ export class R2FileStorage implements FileStorage {
         contentType,
         ...(options?.contentEncoding && { contentEncoding: options.contentEncoding }),
       },
+      ...(options?.originalSize !== undefined && { customMetadata: { [ORIGINAL_SIZE]: String(options.originalSize) } }),
     });
   }
 
@@ -28,6 +30,7 @@ export class R2FileStorage implements FileStorage {
       size: obj.size,
       contentType: obj.httpMetadata?.contentType ?? "application/octet-stream",
       contentEncoding: obj.httpMetadata?.contentEncoding,
+      originalSize: readOriginalSize(obj.customMetadata?.[ORIGINAL_SIZE]),
       etag: obj.httpEtag,
     };
 

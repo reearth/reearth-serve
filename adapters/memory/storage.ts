@@ -6,6 +6,7 @@ type Entry = {
   data: Uint8Array;
   contentType: string;
   contentEncoding?: string;
+  originalSize?: number;
   etag: string;
 };
 
@@ -36,7 +37,7 @@ export class MemoryFileStorage implements FileStorage {
     body: ReadableStream<Uint8Array>,
     contentType: string,
     size: number,
-    options?: { contentEncoding?: string },
+    options?: { contentEncoding?: string; originalSize?: number },
   ): Promise<void> {
     if (this.usedBytes + size > this.capacityBytes) {
       await body.cancel().catch(() => {});
@@ -56,6 +57,7 @@ export class MemoryFileStorage implements FileStorage {
       data,
       contentType,
       contentEncoding: options?.contentEncoding,
+      originalSize: options?.originalSize,
       etag: `"${md5(data)}"`,
     });
   }
@@ -70,6 +72,7 @@ export class MemoryFileStorage implements FileStorage {
         size: entry.data.byteLength,
         contentType: entry.contentType,
         contentEncoding: entry.contentEncoding,
+        originalSize: entry.originalSize,
         etag: entry.etag,
       };
     }
@@ -83,6 +86,7 @@ export class MemoryFileStorage implements FileStorage {
       size: entry.data.byteLength,
       contentType: entry.contentType,
       contentEncoding: entry.contentEncoding,
+      originalSize: entry.originalSize,
       etag: entry.etag,
       range: { offset, length, totalSize: entry.data.byteLength },
     };

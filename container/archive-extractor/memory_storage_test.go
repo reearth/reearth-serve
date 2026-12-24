@@ -19,6 +19,7 @@ type MemoryStorage struct {
 type memObject struct {
 	data        []byte
 	contentType string
+	opts        PutOptions
 }
 
 // NewMemoryStorage creates a new MemoryStorage.
@@ -63,14 +64,18 @@ func (m *MemoryStorage) HeadObject(_ context.Context, key string) (int64, error)
 	return int64(len(obj.data)), nil
 }
 
-func (m *MemoryStorage) PutObject(_ context.Context, key string, body io.Reader, _ int64, contentType string, _ *PutOptions) error {
+func (m *MemoryStorage) PutObject(_ context.Context, key string, body io.Reader, _ int64, contentType string, opts *PutOptions) error {
 	data, err := io.ReadAll(body)
 	if err != nil {
 		return fmt.Errorf("failed to read body: %w", err)
 	}
+	obj := memObject{data: data, contentType: contentType}
+	if opts != nil {
+		obj.opts = *opts
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.objects[key] = memObject{data: data, contentType: contentType}
+	m.objects[key] = obj
 	return nil
 }
 
@@ -91,6 +96,13 @@ func (m *MemoryStorage) Keys() []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// Options returns what a key was stored with.
+func (m *MemoryStorage) Options(key string) PutOptions {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.objects[key].opts
 }
 
 // GetData returns the raw bytes stored for a key.

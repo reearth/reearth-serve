@@ -66,6 +66,21 @@ export function fileStorageContract(create: () => FileStorage | Promise<FileStor
       expect(head!.etag).not.toBe((await storage.head(b))!.etag);
     });
 
+    test("the size before encoding comes back with the object, whole and in part, when it was given", async () => {
+      const [sized, unsized] = [unique(), unique()];
+      const stored = new Uint8Array(gzipSync("hello hello hello hello"));
+      await storage.put(sized, streamOf(stored), "text/plain", stored.byteLength, { contentEncoding: "gzip", originalSize: 23 });
+      await storage.put(unsized, streamOf(stored), "text/plain", stored.byteLength, { contentEncoding: "gzip" });
+      for (const range of [undefined, { offset: 0, length: 3 }]) {
+        const file = await storage.get(sized, range);
+        expect(file).toMatchObject({ size: stored.byteLength, contentEncoding: "gzip", originalSize: 23 });
+        await file!.body.cancel();
+        const plain = await storage.get(unsized, range);
+        expect(plain!.originalSize).toBeUndefined();
+        await plain!.body.cancel();
+      }
+    });
+
     test("an encoded object comes back as stored, whole and in part", async () => {
       const key = unique();
       const stored = new Uint8Array(gzipSync("hello hello hello hello"));

@@ -1,0 +1,17 @@
+An object with a wrapped size stays when storing it fails.
+kills: ^TestWrappedSizeIsNotLeftWhenStoringFails$
+diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
+--- a/container/archive-extractor/worker.go
++++ b/container/archive-extractor/worker.go
+@@ -622,11 +622,6 @@
+ 	// if storing it again failed. A failed upload may have stored it too.
+ 	wrapped := res.err == nil && res.size != entry.Size
+ 	var delErr error
+-	if wrapped {
+-		if delErr = w.storage.DeleteObject(ctx, r2Key); delErr != nil {
+-			log.Printf("warning: failed to delete object %s with a wrapped size: %v", cutText(r2Key), cutText(delErr.Error()))
+-		}
+-	}
+ 	if putErr != nil {
+ 		return "", true, fmt.Errorf("upload: %w", putErr)
+ 	}
