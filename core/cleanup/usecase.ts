@@ -1,6 +1,6 @@
 import type { AssetMetadata } from "../asset/model";
 import type { AtomicWrites, FileStorage, MetadataStore, VersionStore } from "../asset/repository";
-import { usageScopesFor } from "../asset/usecase/shared";
+import { assetPrefix, usageScopesFor } from "../asset/usecase/shared";
 import type { JobStore } from "../job/repository";
 import type { ProjectStore } from "../project/repository";
 import type { CleanupPendingStore } from "./repository";
@@ -33,11 +33,10 @@ export class SubrequestBudget {
   get spent(): number { return this.used; }
 }
 
-// Reserve enough budget for the post-R2 bookkeeping so we don't delete R2
-// objects and then fail to remove the D1 row (which would leave the asset
-// perpetually expired). projects.find + the writes.deleteAsset batch +
-// jobs.find + jobs.delete = 4 D1 subrequests.
-const PER_ASSET_TAIL_BUDGET = 4;
+// The D1 subrequests one asset takes besides the lookups and its objects:
+// projects.find + the writes.deleteAsset batch + jobs.find + jobs.delete +
+// pendingCleanup.remove.
+const PER_ASSET_TAIL_BUDGET = 5;
 
 /** The rule of the `listExpired` query; an `expiresAt` of 0 never expires. */
 function isExpired({ expiresAt }: Pick<AssetMetadata, "expiresAt">, now: number): boolean {
@@ -54,7 +53,9 @@ export async function cleanupExpiredAssets(
   metadata: MetadataStore & { listExpired?: (now: number, limit: number) => Promise<import("../asset/model").AssetMetadata[]> },
   storage: FileStorage,
   jobs: JobStore,
-  { writes, projects }: { writes: Pick<AtomicWrites, "deleteAsset">; projects: Pick<ProjectStore, "find"> },
+  { writes, projects, pendingCleanup }: {
+    writes: Pick<AtomicWrites, "deleteAsset">; projects: Pick<ProjectStore, "find">; pendingCleanup: CleanupPendingStore;
+  },
   options?: {
     maxAssets?: number;
     versions?: VersionStore;
@@ -102,22 +103,23 @@ export async function cleanupExpiredAssets(
       budget.charge();
       if (!asset || !isExpired(asset, Date.now())) continue;
 
-      // Delete R2 objects (covers both legacy and versioned layouts). If
-      // we run out of budget partway through, we leave the D1 row alone
-      // so listExpired returns the asset again next tick.
-      const r2Result = await deleteAllR2Objects(storage, `assets/${asset.id}/`, budget);
-      if (!r2Result.done) {
-        budgetExhausted = true;
-        break;
-      }
-
-      // Storage is already empty, so no `cleanupPrefix`. The site hosts this
-      // releases need no settling here: `releaseOutstandingCertificates` runs
-      // later in the same tick, and cached names expire within a minute.
+      // The rows first, with the prefix queued in the same write: an asset is
+      // never left without its bytes, whatever fails or is extended meanwhile.
+      // The site hosts this releases need no settling here:
+      // `releaseOutstandingCertificates` runs later in the same tick, and
+      // cached names expire within a minute.
+      const prefix = assetPrefix(asset.id);
       const usageScopes = await usageScopesFor(projects, asset.projectId);
       if (asset.projectId) budget.charge();
-      await writes.deleteAsset({ asset, usageScopes });
-      budget.charge();
+      try {
+        await writes.deleteAsset({ asset, usageScopes, cleanupPrefix: prefix, ifExpiredAt: Date.now() });
+        budget.charge();
+      } catch (e) {
+        const current = await metadata.find(id);
+        budget.charge(2);
+        if (current && !isExpired(current, Date.now())) continue; // extended since it was read
+        throw e;
+      }
       deletedAssets.push(asset.id);
 
       // Clean up associated job
@@ -128,6 +130,15 @@ export async function cleanupExpiredAssets(
         budget.charge();
         deletedJobs.push(asset.id);
       }
+
+      // Out of budget here, the drain goes on with the queued prefix.
+      const r2Result = await deleteAllR2Objects(storage, prefix, budget);
+      if (!r2Result.done) {
+        budgetExhausted = true;
+        break;
+      }
+      await pendingCleanup.remove(prefix);
+      budget.charge();
     }
   } else {
     // Legacy R2-scan fallback (for backward compatibility during migration)

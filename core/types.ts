@@ -61,7 +61,7 @@ export type ContextDeps = {
   integrityBackfills: IntegrityBackfillStore;
   storageUsage: StorageUsageStore;
   pendingCleanup: CleanupPendingStore;
-  /** The blob ledger (ADR-017 §3, §5): reservations, claims and sweeps of `blobs/`. */
+  /** The ledger of stored originals (ADR-017 §3, §5): reservations, references and the sweep. */
   blobRefs: BlobRefStore;
   anonymousUploadEnabled: boolean;
   /**

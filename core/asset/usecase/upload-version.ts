@@ -6,7 +6,7 @@ import { dropUnwrittenBytes, generateId, versionRoot, versionStorageKey, type Wr
 import { finaliseArchive, writtenKeys } from "./finalise-archive";
 import type { ArchiveCache } from "../../archive";
 import { UploadUnderVerificationError } from "../integrity";
-import { reuseFailure, type BlobContext } from "../../blob/usecase";
+import { abandonUpload, type BlobContext } from "../../blob/usecase";
 import { storeDirectUpload } from "../../blob/direct-upload";
 import { siteUrlFor } from "../../site/url";
 import { enqueueThumbnail } from "../../thumbnail/queue";
@@ -49,7 +49,7 @@ export async function uploadVersion(
     extractionQueue?: JobQueue<ExtractionMessage> | null; thumbnailQueue?: JobQueue<ThumbnailMessage> | null;
     skipExtraction?: boolean; usageScopes?: string[]; siteHostSuffix?: string; versionId?: string;
     userMeta?: Record<string, unknown>; publish?: Publishing<AssetVersion>; written?: Written; archives?: ArchiveCache;
-    /** Blob ledger and the asset's scope: a declared upload is stored at its blob key (ADR-017 §3). */
+    /** Ledger and the asset's blob scope, as for `uploadAsset`. */
     blob?: BlobContext;
   },
 ): Promise<UploadVersionResult | null> {
@@ -62,7 +62,7 @@ export async function uploadVersion(
   const versionId = options?.versionId ?? generateId();
   const now = Date.now();
   const contentType = storedMediaType(file.type);
-  // As for a first upload (`uploadAsset`): reuse, blob key, or classic key.
+  // As for a first upload (`uploadAsset`): a blob, or the classic key.
   // A declared mismatch throws here, before any row exists, with nothing stored.
   const stored = await storeDirectUpload(storage, options?.blob, {
     body: file.body, size: file.size, contentType, contentEncoding: file.contentEncoding, sha256: file.sha256,
@@ -97,7 +97,7 @@ export async function uploadVersion(
     }),
     ...(options?.userMeta && { userMeta: options.userMeta }),
     ...finalised,
-    ...(stored.ref && { blobKey: stored.ref.key }),
+    ...(stored.placement && stored.placement.kind !== "classic" && { blobKey: key }),
   };
 
   // Create extraction job for archives
@@ -124,18 +124,14 @@ export async function uploadVersion(
   try {
     // Job row, version row and storage-usage counters in one atomic write
     // (ADR-012 §3). The version number is assigned inside that batch.
-    // Reused bytes attach only while the blob still qualifies (ADR-017 §4).
-    try {
-      ({ generation, ...savedVersion } = await writes.createVersion({
-        version: versionInput,
-        job,
-        usageScopes: options?.usageScopes,
-        publish: options?.publish?.of(versionInput),
-        ...(stored.ref && { blob: { ref: stored.ref, state: "ready" as const, ...(stored.reuse && { existing: stored.reuse }) } }),
-      }));
-    } catch (e) {
-      throw stored.reuse && options?.blob ? await reuseFailure(options.blob.refs, key, stored.reuse.since, e) : e;
-    }
+    // The claim on the bytes is checked in the same write (ADR-017 §5).
+    ({ generation, ...savedVersion } = await writes.createVersion({
+      version: versionInput,
+      job,
+      usageScopes: options?.usageScopes,
+      publish: options?.publish?.of(versionInput),
+      original: stored.placement,
+    }));
 
     // Enqueue only after the rows are committed: the consumer reads them.
     if (job && archiveFormat && options?.extractionQueue) {
@@ -161,8 +157,12 @@ export async function uploadVersion(
       size: stored.size,
     });
   } catch (e) {
-    // Never a blob: other rows may reference it.
-    await dropUnwrittenBytes(storage, [...(stored.ref ? [] : [key]), ...writtenKeys(finalised)], e, options?.publish ?? options?.written);
+    if (options?.blob && stored.placement) {
+      const failure = await abandonUpload(options.blob.refs, stored.placement, writtenKeys(finalised), versionId, e);
+      if (!(await metadata.find(assetId))) return null; // deleted while the body was arriving
+      throw failure;
+    }
+    await dropUnwrittenBytes(storage, [key, ...writtenKeys(finalised)], e, options?.publish ?? options?.written);
     throw e;
   }
 

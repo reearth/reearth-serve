@@ -76,22 +76,21 @@ export async function usageScopes(
 }
 
 /**
- * The blob ledger and scope an upload into `projectId` is placed with
+ * The ledger and scope an upload into `projectId` is placed with
  * (ADR-017 §3); for a demo upload (no project), the scope of `sessionId`, the
- * anonymous session that owns the asset. Resolved only when the upload
- * declared a hash: an undeclared one never touches the blob layer, so it pays
- * no project lookup for it. Undefined, too, when there is no scope (a demo
- * upload without a session ID); the upload is then stored at its classic key.
+ * anonymous session that owns the asset. The scope is resolved only when the
+ * upload declared a hash: an undeclared one is never a blob, so it pays no
+ * project lookup for it. Without a scope the upload is stored at its classic
+ * key, reserved in the same ledger.
  */
 export async function blobContext(
   c: Context<AppEnv>,
   projectId: string | null | undefined,
   sessionId: string | null | undefined,
   sha256: string | undefined,
-): Promise<BlobContext | undefined> {
-  if (!sha256) return undefined;
-  const scope = await blobScopeFor(c.get("projects"), projectId, sessionId);
-  return scope ? { refs: c.get("blobRefs"), scope } : undefined;
+): Promise<BlobContext> {
+  const scope = sha256 ? await blobScopeFor(c.get("projects"), projectId, sessionId) : null;
+  return { refs: c.get("blobRefs"), scope };
 }
 
 /**

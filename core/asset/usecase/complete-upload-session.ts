@@ -1,9 +1,9 @@
 import type { AssetMetadata, AssetUploadResult, UploadPart, UploadSession } from "../model";
 import { detectArchiveFormat } from "../model";
-import type { AtomicWrites, FileStorage, MetadataStore, PresignedUrlGenerator, UploadSessionStore } from "../repository";
+import type { AtomicWrites, BlobAdoption, FileStorage, MetadataStore, OriginalSource, PresignedUrlGenerator, UploadSessionStore } from "../repository";
 import type { Job } from "../../job/model";
 import { assetRoot, storageKey } from "./shared";
-import { finaliseArchive } from "./finalise-archive";
+import { finaliseArchive, writtenKeys } from "./finalise-archive";
 import type { ArchiveCache } from "../../archive";
 import { ChecksumMismatchError } from "../integrity";
 import { siteUrlFor } from "../../site/url";
@@ -33,7 +33,7 @@ export async function completeUploadSession(
     extractionQueue?: JobQueue<ExtractionMessage> | null; verificationQueue?: JobQueue<VerificationMessage> | null;
     thumbnailQueue?: JobQueue<ThumbnailMessage> | null;
     skipExtraction?: boolean; usageScopes?: string[]; siteHostSuffix?: string; archives?: ArchiveCache;
-    /** The blob ledger, for adopting an identical blob (ADR-017 §4). Without it nothing is adopted. */
+    /** The ledger: this session's reservation (ADR-017 §5), and blobs to adopt (§4). */
     blobRefs?: BlobRefStore;
   },
 ): Promise<(AssetUploadResult & { asset: AssetMetadata }) | null> {
@@ -52,11 +52,14 @@ export async function completeUploadSession(
   // The session outlives a completed call when its KV delete has not
   // propagated yet, or when the row write committed but reported an error.
   // Writing again would count usage twice and reset the asset and its job.
-  const existing = await metadata.find(id);
-  if (existing) {
+  const alreadyCompleted = async () => {
+    const existing = await metadata.find(id);
+    if (!existing) return null;
     await sessions.delete(id);
     return { asset: existing, url, ...(siteUrl && { siteUrl }) };
-  }
+  };
+  const completed = await alreadyCompleted();
+  if (completed) return completed;
 
   // Complete the multipart upload unless a previous attempt already did and
   // then failed on the metadata write: the session survives that failure so
@@ -70,13 +73,21 @@ export async function completeUploadSession(
   }
   if (!head) return null;
 
-  const integrity = await sessionIntegrity(session, head, async () => {
+  const blobRefs = options?.blobRefs;
+  const { mismatch, ...integrity } = sessionIntegrity(session, head);
+  if (mismatch) {
     // A store that holds a different hash than the one declared would have
     // refused the write; reaching here means the bytes are not what the client
     // promised, so they are not kept and the session is spent (ADR-017 §2).
+    // Giving the key up first stops any other completion of this session; if
+    // one was faster, the object is its asset's.
+    await blobRefs?.giveUp([key], id, Math.max(Date.now(), session.expiresAt));
+    const faster = await alreadyCompleted();
+    if (faster) return faster;
     await storage.delete(key);
     await sessions.delete(id);
-  });
+    throw mismatch;
+  }
 
   const finalised = await finaliseArchive(
     { storage, archives: options?.archives },
@@ -138,29 +149,41 @@ export async function completeUploadSession(
   // is retired (ADR-017 §4, core/blob/adoption.ts). The lookup runs for every
   // confirmed declared upload, so the request does the same work either way;
   // an unconfirmed one is adopted, if at all, when its verification matches.
-  const blobRefs = options?.blobRefs;
   const adoption = blobRefs && session.sha256 && asset.integrity === "verified" && asset.sha256 === session.sha256
     ? await findAdoption(blobRefs, session.blobScope, asset, session.sha256, now)
     : null;
 
   // Job row, asset row and storage-usage counters in one atomic write (ADR-012 §3).
-  // On failure the uploaded object and the session are both kept, so the
-  // client's retry of `complete` succeeds without re-uploading. Deleting the
-  // object here would destroy the only copy of a multi-GB upload, and would
-  // leave rows pointing at nothing when the batch committed but reported an error.
-  // ponytail: an upload whose client never retries leaves an object with no
-  // row; sweep keys with no asset row from cron if that ever shows up in R2 usage.
+  // On failure the uploaded object, its reservation and the session are all
+  // kept, so the client's retry of `complete` succeeds without re-uploading.
+  // The sweep takes the object of a client that never retries.
   //
   // With an adoption the blob reference and the classic object's retirement
-  // ride in the same write; if the blob stopped qualifying, the write is made
-  // again without them and the row keeps its own key.
-  const adopted = await writeWithAdoption(blobRefs, adoption, async (a) => {
-    await writes.createAsset({
-      asset: a ? { ...asset, blobKey: a.ref.key } : asset,
-      job, verificationJob, usageScopes: options?.usageScopes,
-      ...(a && { blob: { ref: a.ref, state: "ready" as const, existing: { since: a.since }, retire: a.retire } }),
+  // ride in the same write; if the blob is not ready any more, the write is
+  // made again without them and the row keeps its own key.
+  //
+  // A session from before reservations existed has nothing to use up; there
+  // only the insert itself refuses a second completion.
+  const reserved = session.reserved === true;
+  let adopted: BlobAdoption | null;
+  try {
+    adopted = await writeWithAdoption(blobRefs, adoption, async (a) => {
+      const original: OriginalSource | undefined = a ? { kind: "adopted", ...a, reserved } : reserved ? { kind: "classic", key } : undefined;
+      await writes.createAsset({
+        asset: a ? { ...asset, blobKey: a.ref.key } : asset,
+        job, verificationJob, usageScopes: options?.usageScopes, original,
+      });
     });
-  });
+  } catch (e) {
+    const faster = await alreadyCompleted();
+    if (faster) return faster;
+    if (!reserved || !blobRefs || (await blobRefs.find(key))?.state === "uploading") throw e;
+    // The reservation is used up and there is no asset: another completion
+    // wrote it and it has been deleted since.
+    await blobRefs.giveUp(writtenKeys(finalised), id, Date.now());
+    await sessions.delete(id);
+    return null;
+  }
   if (adopted) asset.blobKey = adopted.ref.key;
   // Readers of the bytes from here on go through the row (`originalKey`).
   const objectKey = originalKey(asset);
@@ -207,8 +230,7 @@ export async function completeUploadSession(
  * - Single PUT, and the store reports a SHA-256 for the object: that hash is
  *   the store's own, so the row is `verified`. R2 keeps one when the PUT
  *   carried `x-amz-checksum-sha256`, which the session signed into the URL.
- *   If it differs from the declared one, `onMismatch` runs and the upload is
- *   refused.
+ *   If it differs from the declared one, the upload is refused (`mismatch`).
  * - Declared, but the store reports none (multipart, or a store that did not
  *   keep the checksum): the declared hash is recorded as `pending`.
  * - Neither: `pending` with no hash.
@@ -216,18 +238,16 @@ export async function completeUploadSession(
  * A `pending` row gets an `integrity-verification` job, which hashes the
  * stored object and settles the row (core/integrity/verification.ts).
  */
-async function sessionIntegrity(
+function sessionIntegrity(
   session: UploadSession,
   head: { sha256?: string },
-  onMismatch: () => Promise<void>,
-): Promise<Pick<AssetMetadata, "sha256" | "integrity">> {
+): Pick<AssetMetadata, "sha256" | "integrity"> & { mismatch?: ChecksumMismatchError } {
   // A multipart object's store-side checksum, if any, is composite (a hash of
   // part hashes), never the whole-object SHA-256.
   const storeHash = session.s3UploadId ? undefined : head.sha256?.toLowerCase();
   if (storeHash) {
     if (session.sha256 && session.sha256 !== storeHash) {
-      await onMismatch();
-      throw new ChecksumMismatchError(session.sha256, storeHash);
+      return { mismatch: new ChecksumMismatchError(session.sha256, storeHash) };
     }
     return { sha256: storeHash, integrity: "verified" };
   }

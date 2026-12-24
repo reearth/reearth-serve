@@ -64,7 +64,7 @@ export function registerCreateUploadSessionRoute(app: Hono<AppEnv>) {
         sha256: body.sha256,
         contentEncoding: body.contentEncoding,
       }, ttlSeconds, {
-        sessionId, projectId: projectResult.projectId, blobScope,
+        sessionId, projectId: projectResult.projectId, blobScope, blobRefs: c.get("blobRefs"),
         ...(body.skipExtraction && { skipExtraction: true }),
       });
       return c.json(result, 201);

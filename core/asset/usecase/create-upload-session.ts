@@ -3,6 +3,7 @@ import type { PresignedPut, PresignedUrlGenerator, UploadSessionStore } from "..
 import { shouldCompress } from "../compression";
 import { generateId, storageKey } from "./shared";
 import { storedMediaType } from "../../file/media-type";
+import type { BlobRefStore } from "../../blob/repository";
 
 // Upload window: scale with declared size so multi-GB archives uploaded over
 // slow links don't have their presigned URLs (and the KV session that the
@@ -10,7 +11,8 @@ import { storedMediaType } from "../../file/media-type";
 // conservative floor; the cap keeps capability URLs from living for days.
 // R2 itself allows presigned expiry up to 7 days.
 const MIN_UPLOAD_EXPIRY_SECONDS = 3600; // 1 hour
-const MAX_UPLOAD_EXPIRY_SECONDS = 24 * 3600; // 24 hours
+/** No URL of a session outlives this. */
+export const MAX_UPLOAD_EXPIRY_SECONDS = 24 * 3600; // 24 hours
 const ASSUMED_UPLOAD_BYTES_PER_SECOND = 2 * 1024 * 1024;
 
 export function uploadExpirySeconds(size: number): number {
@@ -40,6 +42,8 @@ export async function createUploadSession(
      * It never changes where the bytes are uploaded.
      */
     blobScope?: string | null;
+    /** The ledger the session's key is reserved in (ADR-017 §5). Without it the session has no reservation. */
+    blobRefs?: BlobRefStore;
   },
 ): Promise<PresignedUploadResult | MultipartUploadResult> {
   const id = generateId();
@@ -75,11 +79,18 @@ async function startSession(
     compress: boolean; sha256: string | undefined; key: string; blobScope: string | undefined;
     filename: string; size: number; partCount?: number;
   },
-  options?: { sessionId?: string | null; projectId?: string | null; skipExtraction?: boolean },
+  options?: { sessionId?: string | null; projectId?: string | null; skipExtraction?: boolean; blobRefs?: BlobRefStore },
 ): Promise<PresignedUploadResult | MultipartUploadResult> {
   const { id, now, urlExpirySeconds, contentType, compress, sha256, key } = params;
   const encodingOpts = compress ? { contentEncoding: "gzip" as const } : undefined;
-  const blobFields = params.blobScope ? { blobScope: params.blobScope } : {};
+  const blobFields = {
+    ...(params.blobScope && { blobScope: params.blobScope }),
+    ...(options?.blobRefs && { reserved: true as const }),
+  };
+  // Recorded before any URL leaves the server, so whatever a client writes has
+  // a ledger row. Called once every URL is signed: their lifetime is counted
+  // from then, and the grace period of an unused reservation from its end.
+  const reserve = () => options?.blobRefs?.reserve({ key }, Date.now() + urlExpirySeconds * 1000);
 
   // Multipart upload
   if (params.partCount && params.partCount > 1) {
@@ -91,6 +102,8 @@ async function startSession(
           .then((url) => ({ partNumber: i + 1, url })),
       ),
     );
+
+    await reserve();
 
     const session: UploadSession = {
       id,
@@ -129,6 +142,7 @@ async function startSession(
     ...encodingOpts,
     ...(sha256 && { sha256 }),
   });
+  await reserve();
 
   const session: UploadSession = {
     id,

@@ -1,11 +1,11 @@
-import { HoldLost, type AtomicWrites, type BlobAttach, type Published } from "../../core/asset/repository";
+import { HoldLost, type AtomicWrites, type OriginalSource, type Published } from "../../core/asset/repository";
 import type { CompatPublish } from "../../core/compat/repository";
 import type { SqlClient, SqlResult, SqlStatement } from "../../core/sql/port";
 import {
-  ASSET_UPSERT_SQL, assetCreateArgs,
+  ASSET_INSERT_SQL, assetCreateArgs,
   ASSET_EXTRACTION_UPDATE_SQL, assetExtractionUpdateArgs,
   JOB_UPSERT_SQL, jobUpsertArgs,
-  VERSION_INSERT_SQL, versionInsertArgs, assignedVersion,
+  VERSION_OF_ASSET_INSERT_SQL, versionInsertArgs, assignedVersion,
   VERSION_EXTRACTION_UPDATE_SQL, versionExtractionUpdateArgs,
   USAGE_INCREMENT_SQL, usageIncrementArgs,
   USAGE_DECREMENT_FOR_ASSET_SQL,
@@ -14,9 +14,13 @@ import {
 import { parseSiteHost, SITE_HOSTS_RELEASE_BY_ASSET_SQL } from "./site-hosts";
 import { compatDeleteByAsset, compatHolds, compatPublish } from "./compat";
 import {
-  blobAdoptStatements, blobAttachExistingStatements, blobAttachStatement, blobReleaseForAssetStatements,
-  blobReleaseForVersionStatements, blobRetireStatement,
+  blobAdoptStatements, blobReleaseForAssetStatements, blobReleaseForVersionStatements, classicRetireStatement, originalStatements,
 } from "./blob-refs";
+import { classicRetirement } from "../../core/blob/model";
+
+// Fails the batch (`filename` is NOT NULL) for an asset that has not expired.
+const REQUIRE_EXPIRED_SQL =
+  "UPDATE assets SET filename = NULL WHERE id = ?1 AND NOT (expires_at > 0 AND expires_at < ?2)";
 
 // The version's bytes, guarded like the asset's: once the row is gone a
 // repeated delete changes nothing. A version never counted as an asset.
@@ -35,48 +39,50 @@ const USAGE_DECREMENT_FOR_VERSION_SQL =
 export class SqlAtomicWrites implements AtomicWrites {
   constructor(private db: SqlClient) {}
 
-  async createAsset({ asset, job, verificationJob, usageScopes, publish, blob }: Parameters<AtomicWrites["createAsset"]>[0]): Promise<Published> {
+  async createAsset({ asset, job, verificationJob, usageScopes, publish, original }: Parameters<AtomicWrites["createAsset"]>[0]): Promise<Published> {
     const statements: SqlStatement[] = [];
     // The job row first: the asset's `jobId` points at it.
     if (job) statements.push({ sql: JOB_UPSERT_SQL, args: jobUpsertArgs(job) });
     if (verificationJob) statements.push({ sql: JOB_UPSERT_SQL, args: jobUpsertArgs(verificationJob) });
-    statements.push({ sql: ASSET_UPSERT_SQL, args: assetCreateArgs(asset) });
+    statements.push({ sql: ASSET_INSERT_SQL, args: assetCreateArgs(asset) });
     statements.push(...usageStatements(usageScopes, asset.size, 1));
-    const { generation } = await this.batchPublishing(statements, publish, blob);
+    const { generation } = await this.batchPublishing(statements, publish, original);
     return { generation };
   }
 
-  async createVersion({ version, job, usageScopes, publish, blob }: Parameters<AtomicWrites["createVersion"]>[0]) {
+  async createVersion({ version, job, usageScopes, publish, original }: Parameters<AtomicWrites["createVersion"]>[0]) {
     const statements: SqlStatement[] = [];
     if (job) statements.push({ sql: JOB_UPSERT_SQL, args: jobUpsertArgs(job) });
     const versionIndex = statements.length;
-    statements.push({ sql: VERSION_INSERT_SQL, args: versionInsertArgs(version) });
+    statements.push({ sql: VERSION_OF_ASSET_INSERT_SQL, args: versionInsertArgs(version) });
     statements.push(...usageStatements(usageScopes, version.size, 0));
-    const { results, generation } = await this.batchPublishing(statements, publish, blob);
+    const { results, generation } = await this.batchPublishing(statements, publish, original);
     return { ...version, version: assignedVersion(results[versionIndex].rows), generation };
   }
 
   private async batchPublishing(
-    rows: SqlStatement[], publish?: CompatPublish, blob?: BlobAttach,
+    rows: SqlStatement[], publish?: CompatPublish, original?: OriginalSource,
   ): Promise<{ results: SqlResult[] } & Published> {
-    const blobs = blob ? blobStatements(blob, publish) : [];
-    if (!publish) return { results: await this.db.batch([...rows, ...blobs]), generation: null };
+    const held = publish && ((first: number) => compatHolds(publish, first));
+    const claims = original ? originalStatements(original, Date.now(), held) : [];
+    if (!publish) return { results: await this.db.batch([...rows, ...claims]), generation: null };
     const published = compatPublish(publish);
-    const statements = [...rows.map((s) => guarded(s, publish)), ...blobs];
+    const statements = [...rows.map((s) => guarded(s, publish)), ...claims];
     const results = await this.db.batch([...statements, ...published.statements]);
     const issued = results[statements.length + published.generationAt].rows[0]?.last_generation;
     if (issued === undefined) throw new HoldLost();
     return { results, generation: Number(issued) };
   }
 
-  async deleteAsset({ asset, usageScopes, cleanupPrefix, releasedAt }: Parameters<AtomicWrites["deleteAsset"]>[0]) {
+  async deleteAsset({ asset, usageScopes, cleanupPrefix, releasedAt, ifExpiredAt }: Parameters<AtomicWrites["deleteAsset"]>[0]) {
     const now = Date.now();
-    const statements: SqlStatement[] = (usageScopes ?? []).map((scope) => ({
+    const statements: SqlStatement[] = ifExpiredAt === undefined ? [] : [{ sql: REQUIRE_EXPIRED_SQL, args: [asset.id, ifExpiredAt] }];
+    statements.push(...(usageScopes ?? []).map((scope) => ({
       sql: USAGE_DECREMENT_FOR_ASSET_SQL,
       args: [scope, asset.size, asset.id, now],
-    }));
-    // Blob references are released while the rows that hold them still exist.
-    statements.push(...blobReleaseForAssetStatements(asset.id, now));
+    })));
+    // Released while the rows that hold the bytes still exist.
+    statements.push(...blobReleaseForAssetStatements(asset.id, now), classicRetireStatement(asset.id, classicRetirement(asset, now), now));
     const releaseIndex = statements.length;
     statements.push(
       { sql: SITE_HOSTS_RELEASE_BY_ASSET_SQL, args: [asset.id, releasedAt ?? now] },
@@ -89,7 +95,7 @@ export class SqlAtomicWrites implements AtomicWrites {
     return { releasedSiteHosts: results[releaseIndex].rows.map(parseSiteHost) };
   }
 
-  async deleteVersion({ version, usageScopes }: Parameters<AtomicWrites["deleteVersion"]>[0]): Promise<boolean> {
+  async deleteVersion({ version, usageScopes, cleanupPrefix }: Parameters<AtomicWrites["deleteVersion"]>[0]): Promise<boolean> {
     const now = Date.now();
     const statements: SqlStatement[] = [
       ...(usageScopes ?? []).map((scope) => ({
@@ -97,6 +103,7 @@ export class SqlAtomicWrites implements AtomicWrites {
         args: [scope, version.size, version.id, now],
       })),
       ...blobReleaseForVersionStatements(version.id, now),
+      ...(cleanupPrefix ? [{ sql: CLEANUP_PENDING_ADD_SQL, args: [cleanupPrefix, now] }] : []),
       { sql: "DELETE FROM asset_versions WHERE id = ?1", args: [version.id] },
     ];
     const results = await this.db.batch(statements);
@@ -115,7 +122,7 @@ export class SqlAtomicWrites implements AtomicWrites {
       { sql: JOB_UPSERT_SQL, args: jobUpsertArgs(job) },
       { sql: "UPDATE assets SET sha256 = ?2, integrity = 'verified' WHERE id = ?1 AND integrity = 'pending'", args: [assetId, sha256] },
       // After the update, so the guard sees the hash this write records.
-      ...(adopt ? blobAdoptStatements(assetId, adopt.ref, adopt.since, adopt.retire, Date.now()) : []),
+      ...(adopt ? blobAdoptStatements(assetId, adopt, Date.now()) : []),
     ]);
   }
 }
@@ -133,21 +140,6 @@ function guarded({ sql, args = [] }: SqlStatement, publish: CompatPublish): SqlS
     sql: `${sql.slice(0, open)}SELECT ${sql.slice(open + "VALUES (".length, close)} WHERE ${holds.sql}${sql.slice(close + 1)}`,
     args: [...args, ...holds.args],
   };
-}
-
-// A blob the upload wrote (or a claim it completes) is attached
-// unconditionally; one it found already stored only while that blob still
-// qualifies, failing the batch otherwise (ADR-017 §4). A classic object the
-// row no longer needs is retired in the same batch.
-function blobStatements(blob: BlobAttach, publish?: CompatPublish): SqlStatement[] {
-  const now = Date.now();
-  const held = publish && ((first: number) => compatHolds(publish, first));
-  return [
-    ...(blob.existing
-      ? blobAttachExistingStatements(blob.ref, blob.existing.since, now, held)
-      : [blobAttachStatement(blob.ref, blob.state, now, held)]),
-    ...(blob.retire ? [blobRetireStatement(blob.retire, now, held)] : []),
-  ];
 }
 
 function usageStatements(scopes: string[] | undefined, sizeBytes: number, assetCount: number): SqlStatement[] {

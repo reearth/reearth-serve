@@ -2,49 +2,35 @@ import type { AssetMetadata, AssetVersion, StoredFile, UploadSession, UploadPart
 import type { Job } from "../job/model";
 import type { SiteHost } from "../site/repository";
 import type { CompatPublish } from "../compat/repository";
-import type { BlobRefKey } from "../blob/model";
+import type { BlobRefKey, Retirement } from "../blob/model";
 
 /**
- * A reference to a blob, taken in the same batch as the row that holds it
- * (ADR-017 §5). The row's `blobKey` is `ref.key`. `state` is what a claimed
- * key becomes (claims exist only from before the post-review change): `ready`
- * when the store vouched for the bytes, `verifying` when the integrity job
- * has yet to.
+ * Where a new row's original bytes are, and what entitles the row to them
+ * (ADR-017 §5). Checked in the batch that writes the row: when it does not
+ * hold, the whole batch fails and nothing is recorded.
+ *
+ * - `classic`: the asset's own key, which this upload reserved. The
+ *   reservation is used up, so no second write can rely on it. A classic key
+ *   is never shared.
+ * - `written`: a blob this upload reserved and wrote. It becomes `ready`.
+ * - `shared`: a blob that was already there; it must be `ready`.
+ * - `adopted`: a `ready` blob in place of the classic object that was
+ *   uploaded, which is retired. `reserved` says that the upload has a
+ *   reservation for the classic key to use up.
  */
-export interface BlobAttach {
-  ref: BlobRefKey;
-  state: "ready" | "verifying";
-  /**
-   * The upload did not write the blob's bytes because the blob already held
-   * them (ADR-017 §4): a direct upload that discarded its body, or a presigned
-   * upload adopting the blob. The reference is then taken only if the blob
-   * still qualifies (`stillAttachable` for a lookup at `since`); otherwise the
-   * whole write fails and nothing is committed, so no row can point at bytes
-   * that may not be there. `state` is not applied: the blob keeps the one it
-   * has.
-   */
-  existing?: { since: number };
-  /**
-   * The classic object this upload wrote and no longer needs, because the row
-   * references the blob instead (adoption). Recorded `retired` in the same
-   * write and deleted by the grace sweep `BLOB_GRACE_MS` later, never inline:
-   * see `BLOB_GRACE_MS`.
-   */
-  retire?: BlobRefKey;
-}
+export type OriginalSource =
+  | { kind: "classic"; key: string }
+  | { kind: "written"; ref: BlobRefKey }
+  | { kind: "shared"; ref: BlobRefKey }
+  | ({ kind: "adopted"; reserved: boolean } & BlobAdoption);
 
 /**
- * Switching an existing asset row from its classic object to the scope's
- * blob with the same bytes (ADR-017 §4, adoption after verification). The
- * write happens only while the row still has no blob key and still has
- * `ref.sha256`; it fails as a whole if the blob no longer qualifies.
+ * Switching a row from its classic object to the scope's blob with the same
+ * bytes (ADR-017 §4).
  */
 export interface BlobAdoption {
   ref: BlobRefKey;
-  /** When the blob was found reusable (see `BlobAttach.existing`). */
-  since: number;
-  /** The classic object to retire; `key` is the row's classic key. */
-  retire: BlobRefKey;
+  retire: Retirement;
 }
 
 export interface ListResult<T> {
@@ -182,25 +168,29 @@ export type Publishing<Row> = { of(row: Row): CompatPublish; applied(): Promise<
 export interface AtomicWrites {
   /**
    * A new asset, its optional extraction job, its optional hash verification
-   * job (ADR-017 §2), the reference to its blob when it has one, and
-   * storage-usage increments. With `publish`, also that publish; returns the
-   * generation it issued.
+   * job (ADR-017 §2), its claim on its bytes, and storage-usage increments.
+   * With `publish`, also that publish; returns the generation it issued.
+   *
+   * Fails without writing anything when the asset exists already, or when
+   * `original` no longer holds.
    */
-  createAsset(input: { asset: AssetMetadata; job?: Job; verificationJob?: Job; usageScopes?: string[]; blob?: BlobAttach; publish?: CompatPublish }): Promise<Published>;
+  createAsset(input: { asset: AssetMetadata; job?: Job; verificationJob?: Job; usageScopes?: string[]; original?: OriginalSource; publish?: CompatPublish }): Promise<Published>;
   /**
    * A new version, its optional extraction job, storage-usage increments, and
-   * the reference to its blob when it has one.
+   * its claim on its bytes. Fails without writing anything when the asset is
+   * gone, or when `original` no longer holds.
    * Returns the version with the number the store assigned (see `VersionStore.save`).
    * With `publish`, also that publish, and the generation it issued.
    */
-  createVersion(input: { version: AssetVersion; job?: Job; usageScopes?: string[]; publish?: CompatPublish; blob?: BlobAttach }): Promise<AssetVersion & Published>;
+  createVersion(input: { version: AssetVersion; job?: Job; usageScopes?: string[]; publish?: CompatPublish; original?: OriginalSource }): Promise<AssetVersion & Published>;
   /**
    * Removes one version row, releases its blob reference (a blob at zero
    * starts its grace period; the object is never deleted here) and decrements
-   * each usage scope by the version's size. Returns false when the row was
+   * each usage scope by the version's size. `cleanupPrefix` is recorded in
+   * `cleanup_pending`, as for `deleteAsset`. Returns false when the row was
    * already gone, in which case nothing changed.
    */
-  deleteVersion(input: { version: AssetVersion; usageScopes?: string[] }): Promise<boolean>;
+  deleteVersion(input: { version: AssetVersion; usageScopes?: string[]; cleanupPrefix?: string }): Promise<boolean>;
   /**
    * A job row plus the row that mirrors its status: the version for a
    * version's job, the asset otherwise. A version's job may still pass the
@@ -221,14 +211,18 @@ export interface AtomicWrites {
    * Removes the asset row and all its version rows, decrements each usage
    * scope by the asset's size plus its versions' sizes, and records
    * `cleanupPrefix` in `cleanup_pending`, so the R2 objects are always
-   * reclaimed even if the inline delete that follows fails. Omit it when the
-   * objects are already gone. Decrements apply only while the asset row still
-   * exists, so a repeated delete is a no-op.
+   * reclaimed even if the inline delete that follows fails. Decrements apply
+   * only while the asset row still exists, so a repeated delete is a no-op.
    *
    * The blob references the asset row and its versions hold are released in
    * the same write (ADR-017 §5). Blob objects are not under `cleanupPrefix`
    * and are never deleted here: one that reaches zero references is swept by
-   * the cleanup cron after `BLOB_GRACE_MS`.
+   * the cleanup cron after `BLOB_GRACE_MS`. A classic original is recorded as
+   * `retired` too (`classicRetirement`): an upload URL can outlive the asset
+   * and write the object again after the prefix was emptied.
+   *
+   * With `ifExpiredAt` the write fails, changing nothing, unless the asset has
+   * expired by then: its owner may have extended it since it was read.
    *
    * The asset's active site hosts are released (ADR-013 B3) in the same write,
    * stamped `releasedAt` (default now). Releasing them in a write of their own
@@ -242,6 +236,7 @@ export interface AtomicWrites {
     usageScopes?: string[];
     cleanupPrefix?: string;
     releasedAt?: number;
+    ifExpiredAt?: number;
   }): Promise<{ releasedSiteHosts: SiteHost[] }>;
 }
 

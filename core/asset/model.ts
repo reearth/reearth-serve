@@ -91,4 +91,10 @@ export interface UploadSession {
    * `assets/{id}/{filename}` (ADR-017 §4).
    */
   blobScope?: string;
+  /**
+   * The session's key is reserved in the ledger (ADR-017 §5), and completion
+   * uses the reservation up. Absent on a session created before reservations
+   * existed.
+   */
+  reserved?: true;
 }

@@ -56,14 +56,14 @@ export async function handleScheduled(deps: Deps): Promise<void> {
     console.log(`Cleanup: drained ${drainResult.drainedPrefixes.length} pending prefixes${suffix}`);
   }
 
-  // The blob layer (ADR-017 §5): expired upload claims, blobs past their
-  // grace period with no reference, and one page of orphan reconciliation.
-  // After the prefix drain, on whatever budget is left.
+  // Stored originals (ADR-017 §5): objects past their grace period with no
+  // reference, and one page of orphan reconciliation. After the prefix drain,
+  // on whatever budget is left.
   const blobs = await sweepBlobs({ blobRefs: deps.blobRefs, storage, cache: deps.cache }, budget);
-  if (blobs.droppedClaims + blobs.swept.length + blobs.orphans.length > 0 || blobs.budgetExhausted) {
+  if (blobs.swept.length + blobs.orphans.length > 0 || blobs.budgetExhausted) {
     const suffix = blobs.budgetExhausted ? " (budget exhausted — resuming next tick)" : "";
     console.log(
-      `Cleanup: blobs — ${blobs.droppedClaims} expired claims dropped, ${blobs.swept.length} unreferenced and ${blobs.orphans.length} orphaned objects deleted${suffix}`,
+      `Cleanup: blobs: ${blobs.swept.length} unreferenced and ${blobs.orphans.length} orphaned objects deleted${suffix}`,
     );
   }
 

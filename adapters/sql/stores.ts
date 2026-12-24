@@ -359,6 +359,13 @@ export const ASSET_UPSERT_SQL =
                       ELSE COALESCE(?16, (SELECT integrity FROM assets WHERE id = ?1)) END,
                  COALESCE((SELECT blob_key FROM assets WHERE id = ?1), ?17))`;
 
+/**
+ * The same row for a create, which never replaces one: a write that is
+ * repeated, or that lost to another for the same ID, fails as a whole instead
+ * of counting the asset and its blob twice.
+ */
+export const ASSET_INSERT_SQL = ASSET_UPSERT_SQL.replace("INSERT OR REPLACE", "INSERT");
+
 export function assetUpsertArgs(asset: Omit<AssetMetadata, "access">): SqlValue[] {
   return [...assetRowArgs(asset), null];
 }
@@ -580,6 +587,10 @@ export const VERSION_INSERT_SQL =
                  (SELECT COALESCE(MAX(version), 0) + 1 FROM asset_versions WHERE asset_id = ?2),
                  ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          RETURNING version`;
+
+/** The same insert, refused (a NULL `asset_id`) when the asset is gone: its delete has released everything already. */
+export const VERSION_OF_ASSET_INSERT_SQL =
+  VERSION_INSERT_SQL.replace("VALUES (?1, ?2,", "VALUES (?1, (SELECT id FROM assets WHERE id = ?2),");
 
 export function versionInsertArgs(version: AssetVersion): SqlValue[] {
   const { userMeta, ...rest } = version as AssetVersion & Record<string, unknown>;

@@ -1,18 +1,24 @@
 /**
- * The content-addressed blob layer (ADR-017 §3, phase P2).
+ * The content-addressed blob layer (ADR-017 §3).
  *
  * A direct upload that declares its SHA-256 is stored at
- * `blobs/{scope}/{sha256}`; an undeclared one keeps its per-asset key. A
- * presigned upload always goes to its per-asset key (its URL names the key,
- * so the key must not depend on what the scope holds) and is switched to the
- * scope's blob afterwards when one with the same bytes exists ("adoption",
- * core/blob/adoption.ts). Extracted archives, thumbnails
- * and derived output stay under the asset's prefix either way — only the
- * original object moves. URLs do not change: `/files/{id}/…` resolves through
- * the asset or version row, and the row says where its bytes are.
+ * `blobs/{scope}/{sha256}/{random}`; an undeclared one keeps its per-asset
+ * key. The random part makes every stored copy its own object: a key is
+ * written for one reservation and never again, so a delete that arrives late
+ * can only remove bytes that were already given up. Content is found through
+ * the ledger, by scope and hash, never by building a key.
+ *
+ * A presigned upload always goes to its per-asset key (its URL names the key,
+ * so the key must not depend on what the scope holds) and is switched to a
+ * blob of the scope afterwards when one holds the same bytes ("adoption",
+ * core/blob/adoption.ts). Extracted archives, thumbnails and derived output
+ * stay under the asset's prefix either way; only the original object moves.
+ * URLs do not change: `/files/{id}/…` resolves through the asset or version
+ * row, and the row says where its bytes are.
  *
  * Runtime-agnostic (ADR-012): keys and rules only, no I/O.
  */
+import { MAX_UPLOAD_EXPIRY_SECONDS } from "../asset/usecase/create-upload-session";
 import { storageKey, versionStorageKey } from "../asset/usecase/shared";
 
 export const BLOB_PREFIX = "blobs/";
@@ -22,12 +28,7 @@ export const BLOB_PREFIX = "blobs/";
  * namespace per anonymous session, never a workspace's. A scope shared by
  * every anonymous caller would let one of them obtain another's demo file by
  * its hash, so demo bytes are deduplicated only within the session that
- * uploaded them (ADR-017 §3, post-review change).
- *
- * `_demo` on its own is the scope P2 gave every demo upload. Nothing writes it
- * any more, but rows and objects under it may still exist on deployments that
- * ran P2–P5; they keep working (the row records its key) and are swept like
- * any other blob once unreferenced.
+ * uploaded them (ADR-017 §3).
  */
 export const DEMO_BLOB_SCOPE_PREFIX = "_demo_";
 
@@ -35,35 +36,16 @@ export const DEMO_BLOB_SCOPE_PREFIX = "_demo_";
 const DEMO_SESSION_ID = /^[0-9a-f]{1,64}$/;
 
 /**
- * How long an unreferenced blob is kept before the cleanup cron deletes it,
- * and how old an object in `blobs/` with no ledger row must be before the
- * orphan sweep removes it (ADR-017 §5). A concurrent upload of the same bytes
- * may be about to reference a blob that has just dropped to zero; a day is
- * far longer than any direct upload takes.
+ * How long the cleanup cron keeps an object nothing references any more: a
+ * blob at zero references, a reservation no upload completed, the classic
+ * object an adopted row no longer uses.
  *
- * The same grace applies to the classic object of an upload whose row was
- * switched to an existing blob after the fact (`retired`, see
- * `BlobAttach.retire`): a reader that resolved the classic key just before
- * the switch — a `/files` response in flight, an extraction launched with
- * that key — keeps reading it for a day.
+ * It protects readers, not the ledger: a `/files` response or an extraction
+ * that resolved the key just before it was released keeps reading for a day.
+ * No upload relies on it, since a reference is taken only from a reservation
+ * or a `ready` blob, in one conditional write.
  */
 export const BLOB_GRACE_MS = 24 * 60 * 60 * 1000;
-
-/**
- * Clock skew allowed between the Worker that looked a blob up and the one
- * that released its last reference, which stamps `zero_since` with its own
- * clock. See `stillAttachable` (core/blob/usecase.ts).
- */
-export const ATTACH_CLOCK_SKEW_MS = 5 * 60 * 1000;
-
-/**
- * The oldest `zero_since` with which a blob found reusable at `since` may
- * still be attached to: it lost its last reference after the lookup (give or
- * take clock skew), so no sweep can have taken it yet.
- */
-export function attachThreshold(since: number): number {
-  return since - ATTACH_CLOCK_SKEW_MS;
-}
 
 /**
  * The deduplication scope of an upload (ADR-017 §3): the workspace of the
@@ -86,33 +68,37 @@ export function blobScope(
   return `p_${project.id}`;
 }
 
-/** `blobs/{scope}/{sha256}`. `sha256` is the lowercase hex the ledger stores. */
-export function blobKey(scope: string, sha256: string): string {
-  return `${BLOB_PREFIX}${scope}/${sha256}`;
-}
-
-/** A blob key split back into its parts, or null for anything else under `blobs/`. */
-export function parseBlobKey(key: string): { scope: string; sha256: string } | null {
-  if (!key.startsWith(BLOB_PREFIX)) return null;
-  const rest = key.slice(BLOB_PREFIX.length);
-  const slash = rest.indexOf("/");
-  if (slash <= 0) return null;
-  const scope = rest.slice(0, slash);
-  const sha256 = rest.slice(slash + 1);
-  if (!/^[0-9a-f]{64}$/.test(sha256)) return null;
-  return { scope, sha256 };
-}
-
-/** A blob as the ledger names it. */
+/** One stored copy of some content. */
 export interface BlobRefKey {
-  /** The object key: `blobs/{scope}/{sha256}`, or a classic key for a `retired` row. */
+  /** `blobs/{scope}/{sha256}/{random}`. */
   key: string;
   scope: string;
+  /** Lowercase hex, as the ledger stores it. */
   sha256: string;
 }
 
-export function blobRefKey(scope: string, sha256: string): BlobRefKey {
-  return { key: blobKey(scope, sha256), scope, sha256 };
+/** A key for one new copy of `sha256` in `scope`. Every call names a different object. */
+export function newBlobRef(scope: string, sha256: string): BlobRefKey {
+  return { key: `${BLOB_PREFIX}${scope}/${sha256}/${crypto.randomUUID().replaceAll("-", "")}`, scope, sha256 };
+}
+
+/** An object to delete once nobody can be reading it, or writing it, any more. */
+export interface Retirement {
+  key: string;
+  /** The grace period starts here. */
+  since: number;
+}
+
+/**
+ * The retirement of a first upload's classic object. A presigned URL can still
+ * write that key until it expires, whatever happened to the row, so the grace
+ * period starts no earlier than that; `createdAt` is when the session began.
+ */
+export function classicRetirement(asset: { id: string; filename: string; createdAt: number }, now: number): Retirement {
+  return {
+    key: storageKey(asset.id, asset.filename),
+    since: Math.max(now, asset.createdAt + MAX_UPLOAD_EXPIRY_SECONDS * 1000),
+  };
 }
 
 /**
@@ -121,7 +107,7 @@ export function blobRefKey(scope: string, sha256: string): BlobRefKey {
  *
  * Every reader goes through here and none rebuilds a key on its own:
  *
- * - `blobKey` set → the blob layer (a declared upload, ADR-017 §3).
+ * - `blobKey` set → the blob layer (ADR-017 §3).
  * - a version row → `assets/{assetId}/v/{versionId}/{filename}` (ADR-005).
  * - an asset row  → `assets/{assetId}/{filename}`: the first upload, which
  *   has no version row.
@@ -141,11 +127,6 @@ export function originalKey(
   if (row.blobKey) return row.blobKey;
   if (row.assetId !== undefined) return versionStorageKey(row.assetId, row.id, row.filename);
   return storageKey(row.id, row.filename);
-}
-
-/** True for a key in the blob layer, which no per-asset delete may touch. */
-export function isBlobKey(key: string): boolean {
-  return key.startsWith(BLOB_PREFIX);
 }
 
 if (import.meta.vitest) {
@@ -174,21 +155,17 @@ if (import.meta.vitest) {
     });
   });
 
-  test("blobKey and parseBlobKey round-trip", () => {
-    expect(blobKey("w1", SHA)).toBe(`blobs/w1/${SHA}`);
-    expect(parseBlobKey(`blobs/w1/${SHA}`)).toEqual({ scope: "w1", sha256: SHA });
-    expect(parseBlobKey(`blobs/_demo/${SHA}`)).toEqual({ scope: "_demo", sha256: SHA });
-    const demo = blobScope(null, "0123456789abcdef")!;
-    expect(parseBlobKey(blobKey(demo, SHA))).toEqual({ scope: "_demo_0123456789abcdef", sha256: SHA });
-    for (const bad of ["assets/a/b", "blobs/", `blobs//${SHA}`, "blobs/w1/nothex", `blobs/w1/${SHA}/x`]) {
-      expect(parseBlobKey(bad), bad).toBeNull();
-    }
+  test("newBlobRef names a new object under the scope and hash every time", () => {
+    const [a, b] = [newBlobRef("w1", SHA), newBlobRef("w1", SHA)];
+    expect(a).toMatchObject({ scope: "w1", sha256: SHA });
+    expect(a.key).toMatch(new RegExp(`^blobs/w1/${SHA}/[0-9a-f]{32}$`));
+    expect(a.key).not.toBe(b.key);
   });
 
   describe("originalKey", () => {
     test("a blob key wins for an asset and for a version", () => {
-      expect(originalKey({ id: "a1", filename: "f.zip", blobKey: `blobs/w1/${SHA}` })).toBe(`blobs/w1/${SHA}`);
-      expect(originalKey({ id: "v1", assetId: "a1", filename: "f.zip", blobKey: `blobs/w1/${SHA}` })).toBe(`blobs/w1/${SHA}`);
+      expect(originalKey({ id: "a1", filename: "f.zip", blobKey: `blobs/w1/${SHA}/x` })).toBe(`blobs/w1/${SHA}/x`);
+      expect(originalKey({ id: "v1", assetId: "a1", filename: "f.zip", blobKey: `blobs/w1/${SHA}/x` })).toBe(`blobs/w1/${SHA}/x`);
     });
     test("a version without one is under its version prefix", () => {
       expect(originalKey({ id: "v1", assetId: "a1", filename: "f.zip" })).toBe("assets/a1/v/v1/f.zip");

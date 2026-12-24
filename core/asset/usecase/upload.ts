@@ -5,7 +5,7 @@ import type { Job } from "../../job/model";
 import { assetRoot, dropUnwrittenBytes, generateId, storageKey, type Written } from "./shared";
 import { finaliseArchive, writtenKeys } from "./finalise-archive";
 import type { ArchiveCache } from "../../archive";
-import { reuseFailure, type BlobContext } from "../../blob/usecase";
+import { abandonUpload, type BlobContext } from "../../blob/usecase";
 import { storeDirectUpload } from "../../blob/direct-upload";
 import { siteUrlFor } from "../../site/url";
 import { enqueueThumbnail } from "../../thumbnail/queue";
@@ -41,17 +41,19 @@ export async function uploadAsset(
     skipExtraction?: boolean; usageScopes?: string[]; siteHostSuffix?: string; id?: string;
     userMeta?: Record<string, unknown>; publish?: Publishing<AssetMetadata>; written?: Written; archives?: ArchiveCache;
     access: "public" | "restricted" | "unset";
-    /** Blob ledger and scope: a declared upload is stored at its blob key (ADR-017 §3). Omitted, it is not. */
+    /**
+     * Ledger and blob scope (ADR-017 §3, §5). Omitted by a caller that guards
+     * its writes itself (`publish`, `written`): the bytes then go to the
+     * classic key with no reservation.
+     */
     blob?: BlobContext;
   },
 ): Promise<AssetUploadResult & { asset: AssetMetadata; generation?: number }> {
   const id = options.id ?? generateId();
   const now = Date.now();
   const contentType = storedMediaType(file.type);
-  // A declared hash goes to the blob layer — reusing the bytes when the scope
-  // already holds them, writing the key when the ledger lets this upload —
-  // and otherwise, as always without a declaration, to the asset's own key.
-  // A declared mismatch throws here, before any row exists, with nothing stored.
+  // A declared upload is a blob, one the scope already holds or a new one; any
+  // other is stored at the asset's own key. A declared mismatch throws here, before any row exists, with nothing stored.
   const stored = await storeDirectUpload(storage, options.blob, {
     body: file.body, size: file.size, contentType, contentEncoding: file.contentEncoding, sha256: file.sha256,
   }, storageKey(id, file.name), now);
@@ -84,7 +86,7 @@ export async function uploadAsset(
     ...(options.userMeta && { userMeta: options.userMeta }),
     ...(options.access !== "unset" && { access: options.access }),
     ...finalised,
-    ...(stored.ref && { blobKey: stored.ref.key }),
+    ...(stored.placement && stored.placement.kind !== "classic" && { blobKey: key }),
   };
 
   // Create extraction job for archives (unless skipped)
@@ -109,16 +111,10 @@ export async function uploadAsset(
     // Job row, asset row and storage-usage counters in one atomic write, so a
     // failure never leaves an asset without its job or the counters short
     // (ADR-012 §3).
-    // The blob reference rides in the same write: bytes first, ledger second
-    // (ADR-017 §5). Reused bytes attach only while the blob still qualifies.
-    try {
-      ({ generation } = await writes.createAsset({
-        asset, job, usageScopes: options.usageScopes, publish: options.publish?.of(asset),
-        ...(stored.ref && { blob: { ref: stored.ref, state: "ready" as const, ...(stored.reuse && { existing: stored.reuse }) } }),
-      }));
-    } catch (e) {
-      throw stored.reuse && options.blob ? await reuseFailure(options.blob.refs, key, stored.reuse.since, e) : e;
-    }
+    // The claim on the bytes is checked in the same write (ADR-017 §5).
+    ({ generation } = await writes.createAsset({
+      asset, job, usageScopes: options.usageScopes, publish: options.publish?.of(asset), original: stored.placement,
+    }));
 
     // Enqueue only after the rows are committed: the consumer reads them.
     if (job && options.extractionQueue) {
@@ -143,9 +139,11 @@ export async function uploadAsset(
       size: stored.size,
     });
   } catch (e) {
-    // A blob is never deleted here: other rows may reference the same key. The
-    // grace and orphan sweeps reclaim it if none does.
-    await dropUnwrittenBytes(storage, [...(stored.ref ? [] : [key]), ...writtenKeys(finalised)], e, options.publish ?? options.written);
+    if (options.blob && stored.placement) {
+      const failure = await abandonUpload(options.blob.refs, stored.placement, writtenKeys(finalised), id, e);
+      throw failure;
+    }
+    await dropUnwrittenBytes(storage, [key, ...writtenKeys(finalised)], e, options.publish ?? options.written);
     throw e;
   }
 

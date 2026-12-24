@@ -12,8 +12,7 @@
  *   computed hash recorded;
  * - the declared hash differs → the upload is deleted (rows, bytes, extracted
  *   output, usage counters) and the job is closed `failed`. The mismatch is
- *   final: it is not retried. Bytes in the blob layer are deleted only while
- *   no other row references them.
+ *   final: it is not retried.
  * - the object could not be read → the job fails transiently and the cleanup
  *   cron re-runs it within the usual retry budget. The row stays `pending`.
  *
@@ -32,7 +31,6 @@ import { ChecksumMismatchError, isSha256Hex } from "../asset/integrity";
 import { deleteAsset } from "../asset/usecase/delete";
 import { generateId, usageScopesFor } from "../asset/usecase/shared";
 import { originalKey } from "../blob/model";
-import { discardRejectedBlob } from "../blob/usecase";
 import { findAdoptionForAsset, writeWithAdoption } from "../blob/adoption";
 import type { MetadataStore } from "../asset/repository";
 import { retryDelaySeconds } from "../extraction/backoff";
@@ -168,11 +166,6 @@ export async function applyVerificationResult(
       sha256: computed,
       ...(adopt && { adopt }),
     }));
-    // A claimed blob becomes reusable once its bytes are confirmed (only rows
-    // from before the post-review change have one: sessions no longer claim).
-    // Outside the row's write, and harmless if lost: a blob stuck `verifying`
-    // is only never reused, and new uploads of it go to their classic key.
-    if (asset.blobKey) await deps.blobRefs.markVerified(asset.blobKey, now);
     return "verified";
   }
 
@@ -206,15 +199,6 @@ async function rejectUpload(deps: VerificationDeps, job: Job, asset: AssetMetada
     siteHosts: { hosts: deps.siteHosts, cache: deps.cache, suffix: deps.siteHostSuffix, provisioner: deps.customHostnames },
     now,
   });
-
-  // A pending upload is a blob only if a session claimed the key before the
-  // post-review change; today every session uploads to its classic key, which
-  // the delete above removed with the asset's prefix. For such a blob the
-  // delete released the asset's reference, and the object goes only if
-  // nothing else references the key (ADR-017 §3).
-  if (asset.blobKey && !(await discardRejectedBlob(deps.blobRefs, deps.storage, asset.blobKey, now))) {
-    console.warn(`integrity: kept blob ${asset.blobKey} of rejected asset ${asset.id}: other rows still reference it`);
-  }
 
   // The archive's extraction job, if any, must not be relaunched into a prefix
   // that no longer exists. A running extractor stops at its next existence
