@@ -25,6 +25,7 @@ import { MemoryCustomHostnames } from "./custom-hostnames";
 import { SimpleAuthorizer } from "../../core/auth/permissions";
 import type { MemberStore } from "../../core/member/repository";
 import type { Tenancy, TenantScope } from "../../core/tenancy/port";
+import { createArchiveCache } from "../../core/archive";
 
 /** Archive asset, active version {@link VERSION_ID}. */
 export const ASSET_ID = "3f9a1c2b4d5e6f70";
@@ -410,6 +411,7 @@ export async function fixture(overrides?: Partial<Deps>) {
     expiresAt: 0,
     type: "archive",
     status: "ready",
+    fileCount: 3,
   });
   versions.versions.set(VERSION_ID, {
     id: VERSION_ID,
@@ -421,6 +423,7 @@ export async function fixture(overrides?: Partial<Deps>) {
     createdAt: 0,
     type: "archive",
     status: "ready",
+    fileCount: 3,
   });
   const prefix = `assets/${ASSET_ID}/v/${VERSION_ID}`;
   await storage.put(`${prefix}/site.zip`, stream(bytes("PK\x03")), "application/zip", 3);
@@ -508,6 +511,7 @@ export async function fixture(overrides?: Partial<Deps>) {
     cache,
     signingSecret: SIGNING_SECRET,
     credentialedOrigins: [],
+    archives: createArchiveCache(),
     compat,
     compatApiHost: undefined,
     sessions: new MemorySessionStore(),

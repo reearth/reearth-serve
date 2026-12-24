@@ -17,6 +17,7 @@ import type { ExtractionMessage } from "./extraction/handler";
 import type { ThumbnailMessage } from "./thumbnail/queue";
 import type { BearerVerifier } from "./access/restricted";
 import type { DeliveryTokenCodec } from "./access/token";
+import type { ArchiveCache } from "./archive";
 import type { CompatStore } from "./compat/repository";
 import type { Authorizer } from "./auth/authorizer";
 
@@ -93,6 +94,7 @@ export type ContextDeps = {
    * cookie-authorized file read answers with credentialed CORS (ADR-013 B7).
    */
   credentialedOrigins: readonly string[];
+  archives: ArchiveCache;
   /**
    * Signs and verifies delivery tokens (ADR-014 §4). Null when
    * `DELIVERY_TOKEN_KEYS` is unset: the mint route answers `501` and a token

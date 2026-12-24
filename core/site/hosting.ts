@@ -15,8 +15,9 @@
  * row). Existing rows have no `hosting` and behave exactly as before.
  */
 
+import { openArchive, toArchivePath, type ArchiveDeps, type ArchiveReader, type ArchiveSource } from "../archive";
 import { decompressStream } from "../asset/compression";
-import type { AssetVersion } from "../asset/model";
+import type { AssetVersion, StoredFile } from "../asset/model";
 import type { FileStorage } from "../asset/repository";
 import { mayShareAssetPrefix } from "../asset/usecase/resolve-version";
 import {
@@ -47,18 +48,39 @@ async function readControlFile(
 ): Promise<ControlFile> {
   for (const key of keys) {
     const file = await storage.get(key);
-    if (!file) continue;
-    // The stored size bounds the read before a byte is decoded: a 2 GB file
-    // named `_headers` must not be pulled into the Worker to be rejected.
-    if (file.size > MAX_CONTROL_FILE_BYTES) {
-      await file.body.cancel().catch(() => {});
-      return { kind: "tooLarge" };
-    }
-    const body = file.contentEncoding === "gzip" ? decompressStream(file.body) : file.body;
-    const text = await new Response(body).text();
-    return { kind: "text", text };
+    if (file) return controlFileText(file);
   }
   return { kind: "missing" };
+}
+
+async function controlFileText(file: StoredFile): Promise<ControlFile> {
+  // The stored size bounds the read before a byte is decoded: a 2 GB file
+  // named `_headers` must not be pulled into the Worker to be rejected.
+  if (file.size > MAX_CONTROL_FILE_BYTES) {
+    await file.body.cancel().catch(() => {});
+    return { kind: "tooLarge" };
+  }
+  // The decoded size is bounded as well: a few compressed bytes can stand for many.
+  const body = file.contentEncoding === "gzip" ? decompressStream(file.body) : file.body;
+  const text = await textUpTo(body, MAX_CONTROL_FILE_BYTES);
+  return text === null ? { kind: "tooLarge" } : { kind: "text", text };
+}
+
+async function textUpTo(body: ReadableStream<Uint8Array>, maxBytes: number): Promise<string | null> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    bytes += value.byteLength;
+    if (bytes > maxBytes) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    text += decoder.decode(value, { stream: true });
+  }
 }
 
 /**
@@ -71,10 +93,39 @@ export async function readSiteHosting(
   storage: FileStorage,
   opts: { assetId: string; versionId?: string },
 ): Promise<SiteHosting | null> {
-  const [headersFile, redirectsFile] = await Promise.all([
-    readControlFile(storage, candidateKeys(opts.assetId, opts.versionId, HEADERS_FILE)),
-    readControlFile(storage, candidateKeys(opts.assetId, opts.versionId, REDIRECTS_FILE)),
-  ]);
+  return parseControlFiles(
+    (name) => readControlFile(storage, candidateKeys(opts.assetId, opts.versionId, name)),
+  );
+}
+
+export async function readSiteHostingInPlace(deps: ArchiveDeps, source: ArchiveSource): Promise<SiteHosting | null> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const opened = await openArchive(deps, source);
+    if (!opened.ok) return null;
+    let changed = false;
+    const hosting = await parseControlFiles(async (name) => {
+      const file = await readInPlace(opened.reader, name);
+      if (file !== "changed") return file;
+      changed = true;
+      return { kind: "missing" };
+    });
+    if (!changed) return hosting;
+  }
+  return null;
+}
+
+async function readInPlace(reader: ArchiveReader, name: string): Promise<ControlFile | "changed"> {
+  const path = toArchivePath(name);
+  const entry = path && (await reader.stat(path));
+  if (!path || !entry) return { kind: "missing" };
+  if (entry.size > MAX_CONTROL_FILE_BYTES) return { kind: "tooLarge" };
+  const read = await reader.open(path);
+  if (read.ok) return controlFileText(read.file);
+  return read.reason === "changed" ? "changed" : { kind: "missing" };
+}
+
+async function parseControlFiles(read: (name: string) => Promise<ControlFile>): Promise<SiteHosting | null> {
+  const [headersFile, redirectsFile] = await Promise.all([read(HEADERS_FILE), read(REDIRECTS_FILE)]);
 
   if (headersFile.kind === "missing" && redirectsFile.kind === "missing") return null;
 

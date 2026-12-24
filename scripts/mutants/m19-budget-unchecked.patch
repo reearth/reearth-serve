@@ -1,0 +1,19 @@
+Listing never checks an entry against the budget.
+kills: ^TestZipAboveTheByteCapIsRefused$
+kills: ^TestTooManyEntriesIsRefused$
+kills: ^TestCompressionRatioCap$
+diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
+index 8a47319..e76c78c 100644
+--- a/container/archive-extractor/worker.go
++++ b/container/archive-extractor/worker.go
+@@ -164,9 +164,7 @@ func (w *ExtractionWorker) phaseA(ctx context.Context, cp *JobCheckpoint) error
+ 	go func() {
+ 		enc := json.NewEncoder(pw)
+ 		err := extractor.ListEntries(ctx, func(entry ArchiveEntry) error {
+-			if err := budget.admit(entry); err != nil {
+-				return err
+-			}
++			_ = budget
+ 			detector.Observe(entry.Path)
+ 			if !entry.IsDirectory && !entry.Superseded {
+ 				fileCount++

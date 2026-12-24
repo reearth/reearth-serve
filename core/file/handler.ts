@@ -2,17 +2,18 @@ import { Hono, type Context } from "hono";
 import { describeRoute, resolver } from "hono-openapi";
 import type { AppEnv, DeliveryHost } from "../types";
 import { decompressStream } from "../asset/compression";
-import type { AssetMetadata, AssetVersion, StoredFile } from "../asset/model";
+import { assetLayouts } from "../asset/layout";
+import type { AssetMetadata } from "../asset/model";
 import type { FileStorage } from "../asset/repository";
 import { resolveAssetVersion } from "../asset/usecase";
-import { mayShareAssetPrefix, type ResolvedAsset } from "../asset/usecase/resolve-version";
+import { mayShareAssetPrefix } from "../asset/usecase/resolve-version";
 import type { OpenObject } from "../compat/layer";
 import { missingObjectResponse } from "./missing-object";
 import { legacyThumbKey, versionThumbKey } from "../asset/usecase/shared";
 import { cacheControlFor, etagMatches, representationEtag, thumbnailCacheControl, type CachePolicy } from "./caching";
 import { addVary, applyCors, preflightResponse, type CorsPolicy } from "./cors";
 import { contentHeaders } from "./disposition";
-import { readStoredType, sentMediaType, type StoredType } from "./media-type";
+import { sentMediaType } from "./media-type";
 import { handleAuthSubmit } from "../access/form";
 import { accessModeOf, AUTH_PATH_SEGMENT, resolveAccess, type AccessDeps, type AccessResolution } from "../access/resolve";
 import { decoyPasswordCheck } from "../access/password";
@@ -25,12 +26,13 @@ import { accessCtx, authorizeAsset, deniedResponse } from "../auth/access";
 import { enterCaller, tenancyErrorResponse } from "../tenancy/middleware";
 import { UnknownAccountError } from "../tenancy/port";
 import { SITE_PREVIEW_HEADER, type SitePreview } from "../site/middleware";
-import { hostingFor, isControlFile } from "../site/hosting";
+import { hostingFor, isControlFile, readSiteHostingInPlace } from "../site/hosting";
 import {
   applySiteHeaders, siteRedirect, siteRedirectResponse, targetFilePath,
 } from "./site-routing";
 import { errorResponseSchema } from "../../shared";
-import { parseRange, resolveRange, sliceStream, type RangeRequest } from "./stream";
+import { parseRange, resolveRange, sliceStream, withLength, type RangeRequest } from "./stream";
+import { archiveFallback, fileSource, hasIndex, isRefused, locate, locateMain, type Located } from "./locate";
 import {
   THUMBNAIL_SIZES,
   isThumbnailSize,
@@ -38,27 +40,6 @@ import {
   THUMBNAIL_CONTENT_TYPE,
   type ThumbnailSize,
 } from "../thumbnail/sizes";
-
-const INDEX_FILE = "index.html";
-const NOT_FOUND_FILE = "404.html";
-
-/**
- * Does this missing path name a file rather than a client-side route?
- *
- * A 200 HTML body in place of a missing `.js` chunk, `.json` manifest or
- * `.b3dm` tile is worse than the 404 it replaces: a bundler's dynamic import
- * fails with a syntax error and a 3D Tiles viewer tries to parse HTML as a tile.
- * SPA routes, by contrast, are extensionless (`/about`, `/map/harbor`) or end
- * in a slash. So the fallback is withheld from anything whose last segment ends
- * in a short, file-like extension.
- *
- * This is a refinement of ADR-013 C1, which described the fallback without it.
- * The `404.html` branch is unaffected — it answers *with* status 404, so it
- * cannot mislead a loader the way a 200 can.
- */
-export function looksLikeAssetPath(filePath: string): boolean {
-  return /\.[a-z0-9]{1,8}$/.test(filePath.toLowerCase());
-}
 
 /** Read the site middleware's preview marker; anything else is not one. */
 function sitePreview(value: string | undefined): SitePreview | null {
@@ -80,186 +61,6 @@ function detectThumbRequest(
   const match = filePath.match(/^_thumbs\/([^/]+)\.webp$/);
   if (!match) return null;
   return isThumbnailSize(match[1]) ? match[1] : "invalid";
-}
-
-/**
- * One storage layout an asset's bytes may live under. Versioned assets use
- * `assets/{asset}/v/{version}/…`; assets that predate ADR-005 use
- * `assets/{asset}/…`. The two differ only in prefix and in where the main
- * file's HTTP metadata comes from, so the delivery code works against this
- * shape and never against the raw asset/version rows.
- */
-interface Layout {
-  archive: boolean;
-  /** Filename of the uploaded object (the archive itself for archive assets). */
-  filename: string;
-  mainKey: string;
-  /** Storage key of an extracted entry. Only meaningful when `archive`. */
-  entryKey(path: string): string;
-  contentType: string;
-  contentEncoding?: string;
-  originalSize?: number;
-}
-
-function versionedLayout(asset: AssetMetadata, version: AssetVersion): Layout {
-  const prefix = `assets/${asset.id}/v/${version.id}`;
-  return {
-    archive: version.type === "archive",
-    filename: version.filename,
-    mainKey: `${prefix}/${version.filename}`,
-    entryKey: (path) => `${prefix}/files/${path}`,
-    contentType: version.contentType,
-    contentEncoding: version.contentEncoding,
-    originalSize: version.originalSize,
-  };
-}
-
-function legacyLayout(asset: AssetMetadata): Layout {
-  const prefix = `assets/${asset.id}`;
-  return {
-    archive: asset.type === "archive",
-    filename: asset.filename,
-    mainKey: `${prefix}/${asset.filename}`,
-    entryKey: (path) => `${prefix}/files/${path}`,
-    contentType: asset.contentType,
-    contentEncoding: asset.contentEncoding,
-    originalSize: asset.originalSize,
-  };
-}
-
-interface Located {
-  key: string;
-  file: StoredFile;
-  mediaType: StoredType;
-  contentEncoding?: string;
-  displayName: string;
-  originalSize: OriginalSize;
-}
-
-/** The decompressed size of a gzip-stored file, which a file extracted from an archive never records. */
-type OriginalSize = number | "unknown";
-
-const originalSizeOf = (recorded: number | undefined): OriginalSize => recorded || "unknown";
-
-/**
- * Map a request path onto an object in one layout.
- *
- * - Empty path or trailing slash → the directory's `index.html` (archives) or
- *   the uploaded file itself (single-file assets).
- * - The archive's own filename → the archive.
- * - Anything else on an archive → the extracted entry at that path.
- * - Anything else on a single-file asset → the uploaded file. The path after
- *   the ID has never been checked for single-file assets, and links in the
- *   wild depend on that.
- */
-async function locate(storage: FileStorage, layout: Layout, filePath: string): Promise<Located | null> {
-  const wantsDirectory = filePath === "" || filePath.endsWith("/");
-
-  if (!layout.archive) {
-    const file = await storage.get(layout.mainKey);
-    if (!file) return null;
-    return {
-      key: layout.mainKey,
-      file,
-      mediaType: readStoredType(layout.contentType),
-      contentEncoding: layout.contentEncoding,
-      displayName: layout.filename,
-      originalSize: originalSizeOf(layout.originalSize),
-    };
-  }
-
-  if (!wantsDirectory && filePath === layout.filename) {
-    const file = await storage.get(layout.mainKey);
-    if (!file) return null;
-    return {
-      key: layout.mainKey,
-      file,
-      mediaType: readStoredType(layout.contentType),
-      contentEncoding: layout.contentEncoding,
-      displayName: layout.filename,
-      originalSize: originalSizeOf(layout.originalSize),
-    };
-  }
-
-  const entryPath = wantsDirectory ? `${filePath}${INDEX_FILE}` : filePath;
-  const key = layout.entryKey(entryPath);
-  const file = await storage.get(key);
-  if (!file) return null;
-  return {
-    key,
-    file,
-    mediaType: readStoredType(file.contentType),
-    contentEncoding: file.contentEncoding,
-    displayName: entryPath.split("/").pop() || entryPath,
-    originalSize: "unknown",
-  };
-}
-
-function layoutsWithLegacyFallback(resolved: ResolvedAsset): Layout[] {
-  const { asset, version } = resolved;
-  const own = exactLayoutOf(resolved);
-  return version && mayShareAssetPrefix(version) ? [own, legacyLayout(asset)] : [own];
-}
-
-function exactLayoutOf({ asset, version }: ResolvedAsset): Layout {
-  return version ? versionedLayout(asset, version) : legacyLayout(asset);
-}
-
-async function locateIn(storage: FileStorage, layouts: Layout[], path: string): Promise<Located | null> {
-  for (const layout of layouts) {
-    const located = await locate(storage, layout, path);
-    if (located) return located;
-  }
-  return null;
-}
-
-/** True when `path` names a directory that has an index file, in any layout. */
-async function hasIndex(storage: FileStorage, layouts: Layout[], path: string): Promise<boolean> {
-  for (const layout of layouts) {
-    if (!layout.archive) continue;
-    if (await storage.head(layout.entryKey(`${path}/${INDEX_FILE}`))) return true;
-  }
-  return false;
-}
-
-/** Locate a file at the archive root, in whichever layout holds it. */
-async function locateRootFile(
-  storage: FileStorage,
-  layouts: Layout[],
-  name: string,
-): Promise<Located | null> {
-  for (const layout of layouts) {
-    if (!layout.archive) continue;
-    const found = await locate(storage, layout, name);
-    if (found) return found;
-  }
-  return null;
-}
-
-/**
- * What an archive miss falls back to (ADR-013 C1), after the A1 lookup and the
- * directory-redirect probe have both missed.
- *
- * At most **one** extra storage read: `spa` is checked first and, when it is on
- * and the path is not file-shaped, `404.html` is never looked for. A hit costs
- * nothing new — this runs only on a miss.
- */
-async function archiveFallback(
-  storage: FileStorage,
-  layouts: Layout[],
-  filePath: string,
-  spa: boolean,
-): Promise<{ kind: "spa" | "notFound"; located: Located } | null> {
-  if (!layouts.some((l) => l.archive)) return null;
-
-  if (spa && !looksLikeAssetPath(filePath)) {
-    const index = await locateRootFile(storage, layouts, INDEX_FILE);
-    if (index) return { kind: "spa", located: index };
-    return null;
-  }
-
-  const page = await locateRootFile(storage, layouts, NOT_FOUND_FILE);
-  return page ? { kind: "notFound", located: page } : null;
 }
 
 /**
@@ -491,19 +292,21 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   // preview header, and the response stays revalidatable (ADR-013 B4).
   const preview = sitePreview(c.req.header(SITE_PREVIEW_HEADER));
   const pinned = version !== null && id === version.id && preview !== "latest";
-  // Extracting such a version again changes what its URL answers.
-  const immutable = pinned && !mayShareAssetPrefix(version);
 
   if (thumb) {
     return decorate(await serveThumbnail(storage, asset, version, thumb, pinned, policy));
   }
 
-  const layouts = layoutsWithLegacyFallback(resolved);
-  const servesSite = rules.siteFeatures && layouts.some((l) => l.archive);
+  const src = fileSource({ storage, archives: c.get("archives") }, asset, version);
+  const servesSite = rules.siteFeatures && src.layouts.some((l) => l.archive);
 
-  // `_headers` / `_redirects` (ADR-013 C3). The rules were parsed once, at
-  // extraction time; this is all the request pays for them.
-  const hosting = servesSite ? hostingFor(asset, version) : null;
+  // `_headers` / `_redirects` (ADR-013 C3).
+  const parsedAtUpload = (version ?? asset).container !== undefined;
+  const hosting = servesSite
+    ? src.inPlace
+      ? (version ?? asset).hosting ?? (parsedAtUpload ? null : await readSiteHostingInPlace(src, src.inPlace))
+      : hostingFor(asset, version)
+    : null;
 
   // The control files are the site's configuration, not its content. They are
   // answered as a miss so an archive cannot publish its own rule set — and
@@ -531,12 +334,13 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
     }
   }
 
-  let located = await locateIn(storage, layouts, servePath);
+  const conditions = conditionsOf(c.req.raw);
+  let found = await locate(src, servePath, conditions.range);
 
   // Plain rules apply only to a path that is not a file — Netlify's shadowing
   // semantics — so they are consulted here, after the lookup missed and before
   // the directory probe and C1's fallbacks.
-  if (!located && hosting) {
+  if (!found && hosting) {
     const fallbackRule = siteRedirect(hosting, servePath, "fallback");
     if (fallbackRule && fallbackRule.status !== 200) {
       return decorate(siteRedirectResponse(fallbackRule, {
@@ -548,16 +352,21 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
     if (fallbackRule && !rewritten) {
       servePath = targetFilePath(fallbackRule.to);
       rewritten = true;
-      located = await locateIn(storage, layouts, servePath);
+      found = await locate(src, servePath, conditions.range);
     }
   }
 
+  if (isRefused(found)) {
+    return decorate(c.json({ error: found.error }, found.refused));
+  }
+
+  let located = found;
   if (!located && !servesSite) return decorate(c.json({ error: "File not found" }, 404));
   if (!located) {
     // `/files/:id/docs` where `docs/index.html` exists: redirect to the slash
     // form so relative links inside the page resolve against the directory.
     // Path-only, so it never names a scheme a TLS-terminating proxy hid.
-    if (servePath !== "" && !servePath.endsWith("/") && (await hasIndex(storage, layouts, servePath))) {
+    if (servePath !== "" && !servePath.endsWith("/") && (await hasIndex(src, servePath))) {
       return decorate(c.redirect(`${delivery.url.pathname}/${redirectSearch}`, 301));
     }
 
@@ -565,7 +374,7 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
     // check, after the A1 lookup and after the directory-redirect probe, so a
     // protected asset is challenged before anything is served and a real
     // directory still redirects rather than rendering the app shell.
-    const fallback = await archiveFallback(storage, layouts, servePath, asset.spa === true);
+    const fallback = await archiveFallback(src, servePath, asset.spa === true, conditions.range);
     if (!fallback) return decorate(c.json({ error: "File not found" }, 404));
     if (fallback.kind === "notFound") {
       return decorate(applySiteHeaders(
@@ -579,10 +388,15 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
     located = fallback.located;
   }
 
+  // Extracting a version that shares the asset's prefix again changes what its
+  // URL answers. So does extracting one that is read in place: an entry's bytes
+  // stay, but the stored copy has its own ETag and may have another content
+  // type. The original itself stays as it is.
+  const settled = src.inPlace === null || servePath === src.layouts[0].filename;
+  const immutable = pinned && !mayShareAssetPrefix(version) && settled;
   const res = await sendLocated(located, {
-    ...conditionsOf(c.req.raw),
+    ...conditions,
     cacheControl: cacheControlFor({ pinned: immutable, contentType: sentMediaType(located.mediaType) }, policy),
-    storage,
     siteHost: rules.siteDisposition,
     storedEncoding: "omit",
   });
@@ -654,7 +468,7 @@ const fileHeaders = {
   "Content-Security-Policy": stringHeader("`sandbox` on every `attachment` response"),
   ETag: stringHeader("The stored object's tag; weak (`W/`) when a gzip-stored file is decompressed. Not sent on thumbnails"),
   "Accept-Ranges": stringHeader("`bytes`. Not sent on gzip pass-through responses or thumbnails"),
-  "Cache-Control": stringHeader("`public, max-age=31536000, immutable` at a version-ID URL and for thumbnails; `public, max-age=0, must-revalidate` at an asset-ID URL. A password or restricted asset gets `private` in place of `public`. A delivery token caps `max-age` at its remaining life and keeps `immutable` only at a version-ID URL"),
+  "Cache-Control": stringHeader("`public, max-age=31536000, immutable` at a version-ID URL and for thumbnails; `public, max-age=0, must-revalidate` at an asset-ID URL, and at a version-ID URL while an archive entry is read before its extraction finishes. A password or restricted asset gets `private` in place of `public`. A delivery token caps `max-age` at its remaining life and keeps `immutable` only at a version-ID URL"),
   "Cross-Origin-Resource-Policy": stringHeader("`same-origin` on a cookie-authorized read"),
   "Referrer-Policy": stringHeader("`no-referrer` on a read authorized by a delivery token"),
 };
@@ -673,7 +487,7 @@ fileRoutes.get("/:id/:path{.+}",
     description: [
       "Permalink for an asset's file. `id` is an asset ID (serves the active version, or the latest when none is set) or a version ID (serves that version).",
       "",
-      "For a single-file asset `path` is its filename; for an extracted archive it is the entry path inside the archive and may contain `/`.",
+      "For a single-file asset `path` is its filename; for an archive it is the entry path inside the archive and may contain `/`. A zip entry is served from the original as soon as the upload completes, before extraction.",
       "`_thumbs/{size}.webp` (or `?thumb={size}` on any path) serves a generated WebP thumbnail.",
       "",
       "Gzip-stored files are sent as-is with `Content-Encoding: gzip` when the request has `Accept-Encoding: gzip` and no `Range`; otherwise they are decompressed on the fly.",
@@ -751,6 +565,8 @@ fileRoutes.get("/:id/:path{.+}",
         ...jsonError("Too many wrong passwords from this client for this asset; wait for `Retry-After`"),
         headers: { ...nosniff, ...corsHeaders, "Retry-After": stringHeader("Seconds until the window rolls over") },
       },
+      501: jsonError("The zip entry is encrypted, or compressed with a method other than store and deflate"),
+      502: jsonError("The zip entry's bytes do not match its central directory: a contradicting local header, or sizes and offsets that do not fit the file"),
       503: {
         ...jsonError("The asset is password-protected but the deployment has no `SIGNING_SECRET`, or its protection is misconfigured; or the authorization service is unavailable for a restricted read"),
         headers: { ...nosniff, ...corsHeaders, "Retry-After": stringHeader("`5`, when the authorization service is unavailable") },
@@ -812,7 +628,6 @@ function conditionsOf(request: Request): ReadConditions {
 
 interface ServeOptions extends ReadConditions {
   cacheControl: string;
-  storage: FileStorage;
   siteHost: boolean;
   quotedEtag?: string;
   storedEncoding: "label" | "omit";
@@ -826,8 +641,8 @@ export interface DeliveryTarget {
 }
 
 export async function deliverAsset(storage: FileStorage, request: Request, { object, quotedEtag }: DeliveryTarget): Promise<Response | null> {
-  const layout = exactLayoutOf(object.resolved);
-  const located = await locate(storage, layout, layout.filename);
+  const [exact] = assetLayouts(object.resolved.asset, object.resolved.version);
+  const located = await locateMain(storage, exact);
   if (!located) return null;
   const policy = deliveryPolicy(SERVICE_GRANT, toUnixSeconds(Date.now()));
   const res = await sendLocated(located, {
@@ -835,7 +650,6 @@ export async function deliverAsset(storage: FileStorage, request: Request, { obj
     // GCS answers a gzip object whole whatever the Range (decompressive transcoding), and its clients expect that.
     ...(located.contentEncoding === "gzip" && { range: null, rangeHeader: undefined }),
     cacheControl: cacheControlFor({ pinned: false, contentType: sentMediaType(located.mediaType) }, policy),
-    storage,
     siteHost: false,
     quotedEtag,
     storedEncoding: "label",
@@ -846,8 +660,8 @@ export async function deliverAsset(storage: FileStorage, request: Request, { obj
 }
 
 async function sendLocated(located: Located, opts: ServeOptions): Promise<Response> {
-  const { file, key, mediaType, contentEncoding, displayName, originalSize } = located;
-  const { range, rangeHeader, clientAcceptsGzip, storage } = opts;
+  const { file, rangeRead, mediaType, contentEncoding, displayName, originalSize } = located;
+  const { range, rangeHeader, clientAcceptsGzip } = opts;
   const isGzipStored = contentEncoding === "gzip";
   // Pass the stored gzip bytes through untouched when the client can take
   // them and asked for the whole file; every other path decodes.
@@ -884,15 +698,19 @@ async function sendLocated(located: Located, opts: ServeOptions): Promise<Respon
     const part = resolveRange(range, file.size);
     if (part.kind === "unsatisfiable") return unsatisfiable(file.size);
     if (part.kind === "part") {
-      // The first read fetched the whole object to learn its metadata; the
-      // range itself is a second, bounded read.
-      await file.body.cancel().catch(() => {});
-      const rangedFile = await storage.get(key, { offset: part.offset, length: part.length });
-      if (!rangedFile) {
-        return new Response(JSON.stringify({ error: "File not found" }), {
-          status: 404,
-          headers: { "Content-Type": "application/json" },
-        });
+      let rangedFile = file;
+      if (!file.range && rangeRead) {
+        // The first read fetched the whole object to learn its metadata; the
+        // range itself is a second, bounded read.
+        await file.body.cancel().catch(() => {});
+        const reread = await rangeRead({ offset: part.offset, length: part.length });
+        if (!reread) {
+          return new Response(JSON.stringify({ error: "File not found" }), {
+            status: 404,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        rangedFile = reread;
       }
       if (rangedFile.range) {
         const { offset, length, totalSize } = rangedFile.range;
@@ -935,10 +753,10 @@ async function sendLocated(located: Located, opts: ServeOptions): Promise<Respon
 
   if (part.kind === "whole") {
     headers["Content-Length"] = String(originalSize);
-    return new Response(decompressed, { status: 200, headers });
+    return new Response(withLength(decompressed, originalSize), { status: 200, headers });
   }
 
   headers["Content-Range"] = `bytes ${part.offset}-${part.offset + part.length - 1}/${originalSize}`;
   headers["Content-Length"] = String(part.length);
-  return new Response(sliceStream(decompressed, part.offset, part.length, originalSize), { status: 206, headers });
+  return new Response(withLength(sliceStream(decompressed, part.offset, part.length, originalSize), part.length), { status: 206, headers });
 }

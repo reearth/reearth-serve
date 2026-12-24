@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,7 +10,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 )
 
 func main() {
@@ -54,6 +52,7 @@ func main() {
 		InternalAPISecret: cfg.InternalAPISecret,
 		MaxConcurrency:    cfg.MaxConcurrency,
 		CheckpointEvery:   cfg.CheckpointEvery,
+		Limits:            cfg.Limits,
 	}
 
 	// Set up log writer that captures output for R2
@@ -89,12 +88,7 @@ func main() {
 			// re-enqueued job finish phase C alone.
 			os.Exit(1)
 		}
-		// Send error with truncated log for debugging
-		logSummary := logBuf.String()
-		if len(logSummary) > 500 {
-			logSummary = logSummary[len(logSummary)-500:]
-		}
-		if err := worker.updateJobStatusWithRetry(ctx, "failed", 0, 0, withError(err.Error()+"\n---LOG---\n"+logSummary)); err != nil {
+		if err := worker.reportFailure(ctx, err, logBuf.String()); err != nil {
 			log.Printf("warning: failed to report job failure: %v", err)
 		}
 		os.Exit(1)
@@ -126,6 +120,7 @@ type envConfig struct {
 	// Tuning
 	MaxConcurrency  int
 	CheckpointEvery int
+	Limits          ExtractionLimits
 }
 
 func loadConfigFromEnv() (*envConfig, error) {
@@ -161,6 +156,7 @@ func loadConfig(env getenv) (*envConfig, error) {
 		// to avoid OOM kills. See docs/adr/008-extractor-capacity.md.
 		MaxConcurrency:  48,
 		CheckpointEvery: 100,
+		Limits:          defaultExtractionLimits,
 	}
 
 	// Required fields
@@ -190,26 +186,31 @@ func loadConfig(env getenv) (*envConfig, error) {
 		}
 		cfg.CheckpointEvery = n
 	}
+	if err := errors.Join(
+		setPositive(env, envMaxArchiveEntries, &cfg.Limits.MaxEntries),
+		setPositive(env, envMaxExtractedBytes, &cfg.Limits.MaxTotalBytes),
+		setPositive(env, envMaxCompressionRatio, &cfg.Limits.MaxRatio),
+	); err != nil {
+		return nil, err
+	}
 
 	return cfg, nil
 }
 
-// logBuffer is a thread-safe buffer that captures log output for writing to R2.
-type logBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *logBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *logBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
+func setPositive[T int | int64](env getenv, name string, dst *T) error {
+	v := env(name)
+	if v == "" {
+		return nil
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		return fmt.Errorf("invalid %s: %w", name, err)
+	}
+	if n <= 0 {
+		return fmt.Errorf("invalid %s: must be positive, got %d", name, n)
+	}
+	*dst = T(n)
+	return nil
 }
 
 func maskString(s string) string {

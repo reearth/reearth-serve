@@ -2,12 +2,18 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 )
+
+// maxCheckpointErrors bounds the entry errors a checkpoint keeps. Every
+// checkpoint rewrites the whole list.
+const maxCheckpointErrors = 100
 
 // JobCheckpoint tracks extraction progress for resume support.
 type JobCheckpoint struct {
@@ -19,7 +25,30 @@ type JobCheckpoint struct {
 	ManifestChunksWritten int          `json:"manifestChunksWritten"`
 	RootPrefix            string       `json:"rootPrefix"`
 	RetryLimitStops       int          `json:"retryLimitStops,omitempty"` // runs that stopped at the retry limit
-	Errors                []EntryError `json:"errors,omitempty"`
+	Errors                []EntryError `json:"errors,omitempty"`          // the first maxCheckpointErrors by index
+	ErrorCount            int          `json:"errorCount,omitempty"`      // errors up to LastProcessedIndex
+}
+
+// keepError keeps the errors with the lowest indexes, because the resume index
+// passes those first. It does not count e.
+func (cp *JobCheckpoint) keepError(e EntryError) {
+	i, _ := slices.BinarySearchFunc(cp.Errors, e, compareIndex)
+	cp.Errors = slices.Insert(cp.Errors, i, e.cut())
+	cp.Errors = cp.Errors[:min(len(cp.Errors), maxCheckpointErrors)]
+}
+
+// countErrors fills in the count that older checkpoints lack. They hold every
+// error in the order of completion, and one per run for an entry that failed in
+// several.
+func (cp *JobCheckpoint) countErrors() {
+	slices.SortStableFunc(cp.Errors, compareIndex)
+	cp.Errors = slices.CompactFunc(cp.Errors, func(a, b EntryError) bool { return a.Index == b.Index })
+	for _, e := range cp.Errors {
+		// A run that is still extracting reaches later entries again.
+		if cp.Phase != "extracting" || e.Index <= cp.LastProcessedIndex {
+			cp.ErrorCount++
+		}
+	}
 }
 
 // EntryError records an error for a specific archive entry.
@@ -28,6 +57,13 @@ type EntryError struct {
 	Path  string `json:"path"`
 	Error string `json:"error"`
 }
+
+func (e EntryError) cut() EntryError {
+	e.Path, e.Error = cutText(e.Path), cutText(e.Error)
+	return e
+}
+
+func compareIndex(a, b EntryError) int { return cmp.Compare(a.Index, b.Index) }
 
 // CheckpointManager reads and writes checkpoints to object storage.
 type CheckpointManager struct {
@@ -67,6 +103,13 @@ func (cm *CheckpointManager) Load(ctx context.Context) (*JobCheckpoint, error) {
 	var cp JobCheckpoint
 	if err := json.Unmarshal(data, &cp); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal checkpoint: %w", err)
+	}
+	if cp.ErrorCount == 0 {
+		cp.countErrors()
+	}
+	cp.Errors = cp.Errors[:min(len(cp.Errors), maxCheckpointErrors)]
+	for i, e := range cp.Errors {
+		cp.Errors[i] = e.cut()
 	}
 	return &cp, nil
 }

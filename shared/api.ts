@@ -52,6 +52,7 @@ export function enumComponent<T extends z.ZodEnum>(ref: string, schema: T): T {
 export const assetTypeSchema = enumComponent("AssetType", z.enum(["file", "archive"]));
 export const assetStatusSchema = enumComponent("AssetStatus", z.enum(["pending", "ready", "extracting", "failed"]));
 export const archiveFormatSchema = enumComponent("ArchiveFormat", z.enum(["zip", "tar", "tar.gz", "tar.bz2"]));
+export const failureClassSchema = enumComponent("FailureClass", z.enum(["missing-feature", "slower-reads", "rejected-version"]));
 /**
  * How an asset's files are guarded (ADR-013 B7, ADR-014 §1).
  *
@@ -159,6 +160,17 @@ export const siteHostingSchema = z.object({
   warnings: z.array(z.string()),
 });
 
+const directorySpanSchema = z.object({ offset: z.number(), size: z.number() });
+/**
+ * `skipped` says why no index was built: the central directory fits the 1 MiB
+ * tail read (`small`), or it is above the build threshold (`too-large`). An
+ * absent `container` means finalisation did not run or failed.
+ */
+export const containerSchema = component("Container", z.union([
+  z.object({ index: z.string(), directory: directorySpanSchema, rootPrefix: z.string() }),
+  z.object({ skipped: z.enum(["small", "too-large"]), directory: directorySpanSchema, rootPrefix: z.string() }),
+]));
+
 // --- Asset ---
 
 export const assetVersionSchema = component("AssetVersion", z.object({
@@ -184,6 +196,7 @@ export const assetVersionSchema = component("AssetVersion", z.object({
    * is exactly what ADR-005's system/user split reserves for fields serve owns.
    */
   hosting: siteHostingSchema.optional(),
+  container: containerSchema.optional(),
 }));
 
 export const assetMetadataSchema = component("Asset", z.object({
@@ -232,6 +245,7 @@ export const assetMetadataSchema = component("Asset", z.object({
    * a version does carry them, the version's win.
    */
   hosting: siteHostingSchema.optional(),
+  container: containerSchema.optional(),
 }));
 
 export const assetUploadResultSchema = component("AssetUploadResponse", z.object({
@@ -356,6 +370,7 @@ export const jobSchema = component("Job", z.object({
   assetId: z.string(),
   type: jobTypeSchema,
   status: jobStatusSchema,
+  failureClass: failureClassSchema.optional(),
   createdAt: z.number(),
   updatedAt: z.number(),
   completedAt: z.number().optional(),
@@ -383,7 +398,7 @@ export const fileEntrySchema = component("FileEntry", z.object({
   size: z.number(),
   contentType: z.string(),
   contentEncoding: z.string().optional(),
-  hash: z.string().optional(),
+  hash: z.string().optional().describe("`md5:<hex>` for a single file or an extracted entry. `crc32:<8 hex>` for a zip entry listed in place from the central directory, before or without extraction."),
 }));
 
 // --- Request bodies ---
@@ -504,9 +519,11 @@ export type SignedUrl = z.infer<typeof signedUrlSchema>;
 export type SiteHeaderRule = z.infer<typeof siteHeaderRuleSchema>;
 export type SiteRedirectRule = z.infer<typeof siteRedirectRuleSchema>;
 export type SiteHosting = z.infer<typeof siteHostingSchema>;
+export type ContainerMeta = z.infer<typeof containerSchema>;
 export type AssetType = z.infer<typeof assetTypeSchema>;
 export type AssetStatus = z.infer<typeof assetStatusSchema>;
 export type ArchiveFormat = z.infer<typeof archiveFormatSchema>;
+export type FailureClass = z.infer<typeof failureClassSchema>;
 export type AssetVersion = z.infer<typeof assetVersionSchema>;
 export type AssetMetadata = z.infer<typeof assetMetadataSchema>;
 export type AssetUploadResult = z.infer<typeof assetUploadResultSchema>;

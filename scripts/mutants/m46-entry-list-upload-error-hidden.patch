@@ -1,0 +1,14 @@
+A failed upload of the entry list is reported as a listing error.
+kills: ^TestEntryListThatCannotBeStoredEndsTheRun$
+diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
+--- a/container/archive-extractor/worker.go
++++ b/container/archive-extractor/worker.go
+@@ -208,7 +208,7 @@
+ 	// Unblocks a listing whose upload ended before it read everything.
+ 	_ = pr.Close()
+ 	listErr := <-listDone
+-	uploadFailedFirst := putErr != nil && errors.Is(listErr, io.ErrClosedPipe)
++	uploadFailedFirst := putErr != nil && false
+ 	if listErr != nil && !uploadFailedFirst {
+ 		// Abandon any partial object — phaseA re-runs will start clean.
+ 		_ = w.storage.DeleteObject(ctx, entryListKey)

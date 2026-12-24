@@ -1,0 +1,13 @@
+A checkpoint keeps every entry error.
+kills: ^TestCheckpointKeepsTheFirstErrorsAndTheTotal$
+diff --git a/container/archive-extractor/checkpoint.go b/container/archive-extractor/checkpoint.go
+--- a/container/archive-extractor/checkpoint.go
++++ b/container/archive-extractor/checkpoint.go
+@@ -34,7 +34,6 @@
+ func (cp *JobCheckpoint) keepError(e EntryError) {
+ 	i, _ := slices.BinarySearchFunc(cp.Errors, e, compareIndex)
+ 	cp.Errors = slices.Insert(cp.Errors, i, e.cut())
+-	cp.Errors = cp.Errors[:min(len(cp.Errors), maxCheckpointErrors)]
+ }
+ 
+ // countErrors fills in the count that older checkpoints lack. They hold every

@@ -2,12 +2,15 @@ import type { AssetVersion } from "../model";
 import { detectArchiveFormat } from "../model";
 import type { AtomicWrites, FileStorage, MetadataStore, Publishing } from "../repository";
 import type { Job } from "../../job/model";
-import { dropUnwrittenBytes, generateId, versionStorageKey, type Written } from "./shared";
+import { dropUnwrittenBytes, generateId, versionRoot, versionStorageKey, type Written } from "./shared";
+import { finaliseArchive, writtenKeys } from "./finalise-archive";
+import type { ArchiveCache } from "../../archive";
 import { siteUrlFor } from "../../site/url";
 import { enqueueThumbnail } from "../../thumbnail/queue";
 import type { ThumbnailMessage } from "../../thumbnail/queue";
 import type { JobQueue } from "../../queue/port";
 import type { ExtractionMessage } from "../../extraction/handler";
+import { failureClassOf } from "../../job/failure-class";
 import { storedMediaType } from "../../file/media-type";
 
 export interface UploadVersionResult {
@@ -32,7 +35,7 @@ export async function uploadVersion(
     originalSize?: number;
   },
   baseUrl: string,
-  options?: { extractionQueue?: JobQueue<ExtractionMessage> | null; thumbnailQueue?: JobQueue<ThumbnailMessage> | null; skipExtraction?: boolean; usageScopes?: string[]; siteHostSuffix?: string; versionId?: string; userMeta?: Record<string, unknown>; publish?: Publishing<AssetVersion>; written?: Written },
+  options?: { extractionQueue?: JobQueue<ExtractionMessage> | null; thumbnailQueue?: JobQueue<ThumbnailMessage> | null; skipExtraction?: boolean; usageScopes?: string[]; siteHostSuffix?: string; versionId?: string; userMeta?: Record<string, unknown>; publish?: Publishing<AssetVersion>; written?: Written; archives?: ArchiveCache },
 ): Promise<UploadVersionResult | null> {
   const asset = await metadata.find(assetId);
   if (!asset) return null;
@@ -47,6 +50,10 @@ export async function uploadVersion(
   );
 
   const archiveFormat = detectArchiveFormat(file.name);
+  const finalised = await finaliseArchive(
+    { storage, archives: options?.archives },
+    { root: versionRoot(assetId, versionId), filename: file.name, size: file.size, archiveFormat },
+  );
 
   // `version` is assigned by the store inside the INSERT (race-free).
   // We seed 0 here so the field exists on the model; the stored record
@@ -67,6 +74,7 @@ export async function uploadVersion(
       archiveFormat,
     }),
     ...(options?.userMeta && { userMeta: options.userMeta }),
+    ...finalised,
   };
 
   // Create extraction job for archives
@@ -78,6 +86,7 @@ export async function uploadVersion(
       assetId,
       type: "archive-extraction",
       status: "pending",
+      failureClass: failureClassOf("archive-extraction", archiveFormat),
       createdAt: now,
       updatedAt: now,
       versionId,
@@ -123,7 +132,7 @@ export async function uploadVersion(
       size: file.size,
     });
   } catch (e) {
-    await dropUnwrittenBytes(storage, key, e, options?.publish ?? options?.written);
+    await dropUnwrittenBytes(storage, [key, ...writtenKeys(finalised)], e, options?.publish ?? options?.written);
     throw e;
   }
 

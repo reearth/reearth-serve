@@ -83,7 +83,7 @@ Two kinds of URL reach the same bytes and get different policies
 
 | URL | `Cache-Control` | Why |
 |-----|-----------------|-----|
-| `/files/{versionId}/…` (pinned) | `public, max-age=31536000, immutable` | A version never changes. The exception in ADR-005, Version Resolution, revalidates instead. |
+| `/files/{versionId}/…` (pinned) | `public, max-age=31536000, immutable` | A version never changes. Two cases revalidate instead: the exception in ADR-005, Version Resolution, and an archive entry read in place before extraction finishes (ADR-018), whose content type and `ETag` may differ from the extracted file's. |
 | `/files/{assetId}/…`, `text/html` or `application/xhtml+xml` | `public, max-age=0, must-revalidate` | HTML is the entry point; a redeploy must show on the next load. |
 | `/files/{assetId}/…`, anything else | `public, max-age=0, must-revalidate` | Switching the active version is a blue/green cut-over only if every file moves with the HTML. A one-hour lifetime (the first draft of this row) let a non-hashed `app.js` keep running against the new `index.html`; Netlify's default for a whole deploy is exactly this revalidate-always policy. The cost is a conditional request per file per use, answered with `304` on the ETag. |
 | Thumbnails | unchanged (`immutable`, 1 year) | Derived, keyed by version. |

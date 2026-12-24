@@ -72,14 +72,19 @@ describe("parseHeaders", () => {
       "  Access-Control-Allow-Origin: https://evil.test",
       "  Content-Disposition: inline",
       "  X-Content-Type-Options: sniff",
+      "  Refresh: 0; url=/elsewhere",
+      "  Clear-Site-Data: \"*\"",
+      "  Transfer-Encoding: chunked",
+      "  Connection: close",
       "  X-Frame-Options: DENY",
     ].join("\n"));
 
     expect(rules).toEqual([{ pattern: "/*", headers: { "x-frame-options": "DENY" } }]);
-    expect(warnings).toHaveLength(8);
+    expect(warnings).toHaveLength(12);
     for (const name of [
       "cache-control", "etag", "vary", "content-type", "set-cookie",
       "access-control-allow-origin", "content-disposition", "x-content-type-options",
+      "refresh", "clear-site-data", "transfer-encoding", "connection",
     ]) {
       expect(warnings.some((w) => w.includes(`"${name}" cannot be set by a rule`))).toBe(true);
     }

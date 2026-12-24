@@ -1,0 +1,10 @@
+{
+  "archive": "second-directory.zip",
+  "entries": [
+    {
+      "path": "index.html",
+      "size": 38,
+      "crc32": "2076208c"
+    }
+  ]
+}

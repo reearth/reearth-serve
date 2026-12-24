@@ -1,12 +1,11 @@
 The sequential path settles a failed entry before the archive is read past it.
 kills: ^TestDroppedTarConnectionLeavesTheEntryForTheNextRun$
 diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
-index 2888ea7..b19fd9d 100644
 --- a/container/archive-extractor/worker.go
 +++ b/container/archive-extractor/worker.go
-@@ -362,7 +362,7 @@ func (w *ExtractionWorker) phaseBSequential(ctx context.Context, cp *JobCheckpoi
+@@ -412,7 +412,7 @@
  			}
- 			log.Printf("error extracting %q: %v", e.NormalizedPath, err)
+ 			log.Printf("error extracting %q: %v", cutText(e.NormalizedPath), cutText(err.Error()))
  			failed = &EntryError{Index: e.Index, Path: e.NormalizedPath, Error: err.Error()}
 -			return nil // continue with the next entry
 +			return settleFailed()
