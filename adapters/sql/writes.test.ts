@@ -311,7 +311,7 @@ describe("SqlAtomicWrites.deleteAsset", () => {
     await f.hosts.insert(siteHost({}));
     await f.hosts.insert(siteHost({ hostname: "maps.example.com", kind: "custom", verifiedAt: 1500 }));
     await f.hosts.insert(siteHost({ hostname: "old.serve.example.test" }));
-    await f.hosts.release("old.serve.example.test", 100);
+    await f.hosts.release("old.serve.example.test", "a1", 100);
     await f.hosts.insert(siteHost({ hostname: "other.serve.example.test", assetId: "a2" }));
 
     const { releasedSiteHosts } = await f.writes.deleteAsset({ asset, cleanupPrefix: "assets/a1/", releasedAt: 9000 });
