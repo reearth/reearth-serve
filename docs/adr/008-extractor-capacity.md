@@ -115,7 +115,7 @@ Extractor runs are short (seconds to minutes), so absolute cost per extraction i
 
 - **Job `fileCount` stalls** while `status=extracting` — primary OOM symptom. Container logs in CF Dashboard should show `Container started` followed by silence.
 - **`retryCount` rising on extraction jobs** — extraction is failing and being retried; check container logs.
-- **`status=extracting` jobs older than the configured stuck-threshold** — `worker/cleanup` reconciles these (see [cleanup ADR work](../../worker/cleanup/)).
+- **`status=extracting` jobs older than the configured stuck-threshold** — `core/cleanup` reconciles these (see [its handler](../../core/cleanup/handler.ts)).
 - **`updateJobStatus` POST gaps > 60s mid-extraction** — Phase B not making progress; suspect deadlock or upstream R2 issue.
 
 ## Consequences

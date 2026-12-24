@@ -2,13 +2,19 @@ import type { KeyValue } from "../core/kv/port";
 import type { SqlClient } from "../core/sql/port";
 import type { Tenancy } from "../core/tenancy/port";
 import { CerbosAuthorizer, type Authorizer } from "../core/auth/authorizer";
+import { logSlowDecisions, type OnDecision } from "../core/auth/decision-log";
 import { SimpleAuthorizer } from "../core/auth/permissions";
 import { LocalTenancy } from "./sql/tenancy";
 
-export type TenancyConfig =
+type Backend =
   | { kind: "local" }
   | { kind: "cerbos"; endpoint: string }
   | { kind: "external"; origin: string; issuer: string };
+
+export type TenancyConfig = Backend & {
+  /** Log each authorization decision that takes at least this long. Absent is off. */
+  slowDecisionMs?: number;
+};
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
@@ -28,9 +34,25 @@ type TenancyEnv = {
   REQUIRE_EXTERNAL_DIRECTORY?: string;
   OIDC_ISSUER_URL?: string;
   OIDC_AUDIENCE?: string;
+  AUTHORIZATION_SLOW_LOG_MS?: string;
 };
 
 export function parseTenancyConfig(env: TenancyEnv): TenancyConfig {
+  const slowDecisionMs = parseSlowDecisionMs(env.AUTHORIZATION_SLOW_LOG_MS);
+  return { ...parseBackend(env), ...(slowDecisionMs !== null && { slowDecisionMs }) };
+}
+
+// `unknown`, because a number written in wrangler.toml arrives as one.
+function parseSlowDecisionMs(raw: unknown): number | null {
+  if (raw === undefined) return null;
+  const ms = /^\d+$/.test(String(raw)) ? Number(raw) : NaN;
+  if (!Number.isSafeInteger(ms)) {
+    throw new Error("AUTHORIZATION_SLOW_LOG_MS must be a whole number of milliseconds, or unset to log no decision");
+  }
+  return ms;
+}
+
+function parseBackend(env: TenancyEnv): Backend {
   const endpoint = env.CERBOS_ENDPOINT;
   const required = env.REQUIRE_EXTERNAL_DIRECTORY !== undefined;
   if (required && env.REQUIRE_EXTERNAL_DIRECTORY !== "true") throw new Error('REQUIRE_EXTERNAL_DIRECTORY must be "true" or unset');
@@ -95,6 +117,20 @@ function httpUrl(value: string): URL | null {
 }
 
 export function buildTenancy(config: TenancyConfig, deps: { sql: SqlClient; kv: KeyValue }): Tenancy {
+  const tenancy = buildBackend(config, deps);
+  return config.slowDecisionMs === undefined ? tenancy : observed(tenancy, logSlowDecisions(config.slowDecisionMs));
+}
+
+function observed(tenancy: Tenancy, onDecision: OnDecision): Tenancy {
+  return {
+    async enter(caller) {
+      const { user, scope } = await tenancy.enter(caller);
+      return { user, scope: { ...scope, onDecision } };
+    },
+  };
+}
+
+function buildBackend(config: Backend, deps: { sql: SqlClient; kv: KeyValue }): Tenancy {
   switch (config.kind) {
     case "local":
       return new LocalTenancy(deps.sql, new SimpleAuthorizer());

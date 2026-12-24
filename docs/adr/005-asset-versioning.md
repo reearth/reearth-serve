@@ -173,7 +173,7 @@ When serving files at `/files/:id/:filename`:
    - If found, use that version's R2 prefix directly.
 3. **First upload**: if no version rows exist for the asset, use the asset's own R2 key layout (`assets/{assetId}/{filename}`). A first upload creates no version row.
 
-A version serves only its own files, and the rules and file list that go with them, whatever its status. A path it does not hold, or does not hold yet, is not found.
+A version serves only its own files, and the rules and file list that go with them, whatever its status. A path it does not hold is not found. A zip that can be read in place holds its entries from the upload until its extraction finishes. From then on it holds what was extracted, as any other archive does.
 
 The one exception is an archive version uploaded before 2026-11-08 whose status is `pending`, `extracting` or `failed`. Before the 2026-11-05 amendment a version's files were extracted under the asset's prefix and its status never left `pending`, so a path it does not hold is read from there, and its URL is not cached as immutable. A zip is read in place until its extraction finishes ([ADR-018](./018-servable-on-arrival.md)), so it answers for itself even then. Retrying its extraction job extracts the archive under the version's own prefix, and the exception ends for it at `ready`. A deployment that took the amendment later retries the jobs of the archive versions it extracted before then.
 

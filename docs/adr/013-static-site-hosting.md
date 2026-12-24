@@ -549,8 +549,8 @@ The `custom` kind of `site_hosts`. Differences from `subdomain`:
   no cooldown.
 - **Certificate.** Cloudflare for SaaS custom hostnames on Cloudflare; the
   platform's equivalent on other clouds (ADR-012). The customer CNAMEs
-  their host to `{name}.sites.example.net` or to the SaaS fallback
-  origin.
+  their host to the SaaS fallback origin, or to the apex when none is
+  configured.
 - **No previews.** `v{n}--` has no meaning on a customer's domain; use the
   subdomain form.
 
@@ -586,9 +586,9 @@ domain, API and CLI are shared with B2 and B3.
   a claim looks the record up. With the record there, the new claim replaces
   the old one, and its owner runs verify as usual. Without it, the `400`
   names the record to publish. The quota is checked before any lookup. Rows
-  claimed earlier keep the random token they were given. Removal, update and
-  release all name the row they read, so a claim that is verified or replaced
-  in between is left alone.
+  claimed earlier keep the random token they were given. Removal
+  names the exact row it read, so a claim that is verified or replaced in
+  between is left alone. Update and release name the hostname and the asset.
   A verified claim is never replaced, also when the domain changes owner:
   the project that holds it, or the operator, has to release it.
 - **The TXT record stands for as long as it is published.** While it is in
@@ -1054,11 +1054,10 @@ general mechanism and is not a prerequisite.
   this handler: `/files/{id}/about`, `{id}.serve…/about`,
   `{name}.serve…/about`. A preview host (`v{n}--`, `latest--`) resolves to
   a version ID, so it falls back to *that* version's `index.html`.
-- **Tested in unit, not e2e.** The Node e2e runtime has no extraction
-  container (`CONTAINER_LAUNCHER=none`), so no archive there ever has an
-  `index.html` inside it to fall back to — which is also why
-  `e2e/site-host.test.ts` serves the archive itself. Delivery is therefore
-  covered in `core/file/spa.test.ts` against the real app and the real
+- **Tested in unit, not e2e.** When this was built, no archive on the Node
+  e2e runtime had an `index.html` inside it to fall back to, because that
+  runtime has no extraction container. A zip read in place has one now, but
+  no e2e test covers the fallback yet. Delivery is covered in `core/file/spa.test.ts` against the real app and the real
   handler; `e2e/spa.test.ts` covers what unit tests cannot — the column
   through real SQL, the route's validation rules and the CLI flag.
 
@@ -1122,7 +1121,8 @@ command from `dist/` to URL" experience.
 
 ### C3. `_headers` and `_redirects` (implemented)
 
-Netlify-style files read from the archive root at extraction time and
+Netlify-style files read from the archive root, for a zip when its upload is
+finalised and for any archive when its extraction completes, and
 stored on the version as `meta.hosting`: `_headers` for per-path response
 headers (CSP, `X-Frame-Options`), `_redirects` for path rules. Applied in
 the handler; bounded in size and rule count. Rules cannot set
@@ -1142,6 +1142,10 @@ the handler; bounded in size and rule count. Rules cannot set
   job becomes `completed` (the Node runtime's only launcher is `none`, and
   the cleanup cron can only fail a job), so the hook has one caller. No Go
   change was needed.
+- **A zip does not wait for that.** It is served in place from the moment it
+  is uploaded ([ADR-018](./018-servable-on-arrival.md)), so its rules are also
+  parsed from the original when the upload is finalised, in
+  `core/asset/usecase/finalise-archive.ts`.
 - **Where the rules live.** `hosting` is a key in the existing system
   `meta` JSON column (ADR-005's system/user split), so there is **no
   migration**: `asset_versions.meta` and `assets.meta` already exist and
@@ -1165,66 +1169,108 @@ the handler; bounded in size and rule count. Rules cannot set
   is not a file); the directory-redirect probe; C1's fallbacks. A `200`
   rule is a rewrite and rejoins the normal lookup, guarded to **one**
   rewrite so a pair of rules cannot loop. `/* /index.html 200` is
-  therefore equivalent to C1's `spa` flag, and the two coexist.
+  therefore close to C1's `spa` flag, and the two coexist. The rule also
+  answers for a missing file such as `/app.js`, where `spa` keeps the `404`.
 - **Handler wins, by construction.** Rule headers are applied to the
   response the moment it is built, *before* the handler sets
   `X-Robots-Tag`, `Vary` and CORS — so anything delivery decides overwrites
   a rule that tried to decide it too. Everything already on the response by
-  then (`Cache-Control`, `ETag`, `Content-Type`, the framing headers) is on
-  the parser's denylist, along with `Set-Cookie`, `WWW-Authenticate` and
-  the whole `access-control-*` family (B7 owns CORS). `Refresh` is there
-  because it is a redirect, `Clear-Site-Data` because it reaches beyond the
-  site's own host, and the connection headers because the server frames the
-  response. Every other header that steers a cache or a proxy (`Expires`,
-  `Pragma`, any `*-Cache-Control`, `Surrogate-Control`, `Cache-Tag`,
-  `X-Accel-*`) is
-  denied for the reason `Cache-Control` is. `X-Robots-Tag` is
+  then (`Cache-Control`, `ETag`, `Content-Type`, the framing headers) is
+  refused, as the two lists below say. `X-Robots-Tag` is
   deliberately *allowed*: a production site may set its own robots policy,
   and a preview host still wins because `noindex` goes on afterwards.
   `Content-Type` is denied too — the extractor assigned it from the entry's
   name (A4) and a rule that disagreed would make the same bytes mean two
   things. `Content-Disposition` and `X-Content-Type-Options` are denied,
-  because they decide whether the apex renders a file (A4). A rule's
-  `Content-Security-Policy` is allowed on a site host and dropped on the
-  apex, where it would replace the sandbox. `Strict-Transport-Security`,
-  `Alt-Svc`, `NEL`, `Report-To`, `Reporting-Endpoints`,
-  `Service-Worker-Allowed`, `Accept-CH`, `Origin-Agent-Cluster` and the other
-  headers a browser remembers for an origin are dropped on the apex too, and
-  so is `Link`, because every asset shares that origin. The denylist is checked again
-  when rules are applied, so rules stored before a header joined it are
-  ignored too.
+  because they decide whether the apex renders a file (A4).
+- **Two origins, two lists.** A site host is one site's own origin, so a
+  header there affects that site alone, and a denylist names the
+  exceptions. The apex is one origin for every asset, so a header that acts
+  on the origin would act on other projects' files and on the visitor's
+  state there. The apex therefore has an allowlist, and a name nobody has
+  considered stays off it.
+  - *Apex, allowed:* `X-Robots-Tag`, `X-Frame-Options`,
+    `Permissions-Policy`, `Content-Language`,
+    `Cross-Origin-Opener-Policy`, `Cross-Origin-Embedder-Policy` and
+    `Cross-Origin-Resource-Policy`. Each describes or restricts the one
+    response that carries it. A cookie read still gets
+    `Cross-Origin-Resource-Policy: same-origin`, because CORS goes on
+    afterwards. `Referrer-Policy` is left out, because a rule could widen
+    what a browser sends when the URL carries a `serve_token` (ADR-014 §4).
+    `Content-Security-Policy` is left out, because it would replace the
+    sandbox (A4).
+  - *Site host, denied:* the headers delivery owns; `Set-Cookie`,
+    `Set-Cookie2`, `WWW-Authenticate` and `access-control-*` (B7);
+    `Refresh`, `Location` and `Content-Location`, because `_redirects` is
+    the one way to move a visitor and its targets are checked;
+    `Clear-Site-Data`, `Service-Worker-Allowed`,
+    `Strict-Transport-Security`, `Public-Key-Pins` (and its report-only
+    form), `Alt-Svc`, `Accept-CH`, `Critical-CH`, `Set-Login` and
+    `Use-As-Dictionary`, whose effect stays in the browser after the
+    response, and after the name passes to another project; `NEL`,
+    `Report-To` and `Reporting-Endpoints`, which report visits to another
+    server; the connection headers (`Connection`, `Keep-Alive`, `TE`,
+    `Trailer`, `Transfer-Encoding`, `Upgrade`, `proxy-*`); and what a cache
+    or proxy in front of Serve obeys (`Expires`, `Pragma`, `Age`, `Date`,
+    `*-Cache-Control`, cache tags, `x-accel-*`, `X-Sendfile` and the like),
+    because those would override the cache policy of a protected asset.
+    `DENIED_HEADERS` in `core/site/rules.ts` is the full list.
+  - *`Link` is allowed on a site host.* Preload, preconnect and canonical
+    are ordinary uses, and the site can put the same `<link>` in its own
+    HTML.
+
+  The parser refuses a denied name with a warning. It does not warn about
+  names the apex leaves out, because the same rules serve both origins.
+  `mayApplyHeader` checks the name again, trimmed and lowercased, when a
+  rule is applied, so stored rules follow the current lists.
 - **Redirect targets are internal only.** Netlify allows an external
   target because the name belongs to the site's owner either way; here a
   site lives under `serve.example.com`, and letting an uploaded zip bounce
-  visitors off that name is a phishing primitive. `to` must be a rooted
-  path, not `//host`, no scheme, no backslash. A deliberate limit — if
+  visitors off that name is a phishing primitive. `siteTarget`
+  (`core/site/location.ts`) decides on the final value: what `:splat` and
+  `:name` matched is percent-encoded into the target, the result is parsed
+  as a browser parses it, and it must still be under the site's root and be
+  a path a request could ask for (ADR-014 §4 Paths). That covers dot
+  segments, control characters, backslashes, encoded forms and empty
+  leading segments, for stored rules as well. A rule that fails does not
+  match, so the next rule, and in the end the ordinary `404`, answers. The
+  parser runs the same check on the rule's text, to warn the author. A `200`
+  rewrite takes the same check and reads the decoded path; a query in its
+  target is ignored, and it cannot name a control file. On a site host
+  every `Location`, the directory redirect's and the password form's
+  included, is checked once more after the `/files/{id}` prefix comes off,
+  and one that leads elsewhere becomes `/`. The limit is deliberate: if
   external redirects are ever wanted they need a per-site opt-in, not a
   line in a file anyone with upload rights can write.
 - **Caps.** 64 KB per file, 100 header rules, 20 headers per rule, 2 KB per
-  value, 500 redirect rules, 256 KB of stored JSON. Exceeding a *size or
-  count* cap ignores the whole file with one warning — a half-applied rule
-  set is worse than none, because the author cannot tell which half
-  survived. A single bad or denied line only costs that line. Every warning
+  value, 500 redirect rules, 2,048 characters per redirect target, 256 KB of
+  stored JSON. An over-long target only costs its line. A target that passes
+  16,384 characters once the matched text is in it does not match. Exceeding
+  a *size or count* cap ignores the whole file with one warning, and exceeding
+  the stored total drops the rules of both files: a half-applied rule set is
+  worse than none, because the author cannot tell which half survived. A single
+  bad or denied line only costs that line, except that a bad path line in
+  `_headers` costs its block. Every warning
   is stored alongside the rules and is visible in
-  `GET /api/v1/assets/:id/versions/:vid` and in `asset version show`
+  `GET /api/v1/assets/:id/versions/:vid`, for a first upload in
+  `GET /api/v1/assets/:id`, and in `asset version show`
   (`Hosting: n header rule(s), m redirect rule(s)` plus one line per
-  warning) — a refused rule is invisible on the site itself, so this is the
-  only place it can be noticed.
-- **Responses that do not get rule headers:** the B7 auth page, the JSON
-  `404`, and the `410`/`503` site pages (which the middleware answers
-  before the handler runs). The C1 `index.html` fallback and the archive's
+  warning) — a refused rule is invisible on the site itself, so these are
+  the only places it can be noticed.
+- **Responses that do not get rule headers:** the B7 auth page, redirects,
+  thumbnails, the JSON errors, and the `410`/`503` site pages (which the
+  middleware answers before the handler runs). The C1 `index.html` fallback and the archive's
   `404.html` *do* get them — they are the site's own content — and they are
   matched against the path the visitor asked for, not the file that was
   read, so a rule written for `/about` applies when `/about` is answered by
-  the shell.
-- **Tested in unit, not e2e**, for C1's reason: the Node e2e runtime has no
-  extraction container, so no archive there can contain a control file.
+  the shell. A `200` rewrite is matched against its target instead.
+- **Tested mostly in unit**: the Node e2e runtime has no extraction
+  container, so only a zip read in place has control files there.
   `core/site/rules.test.ts` covers the two grammars and every rejection,
   `core/file/site-rules.test.ts` the delivery path against the real app,
   and `core/site/hosting.test.ts` the completion hook through the real
-  internal route. No e2e was added: a version cannot be created with `meta`
-  directly, so there is nothing an e2e could set up that the unit suite
-  does not already exercise.
+  internal route. `e2e/site-host.test.ts` uploads a site zip and checks a
+  header rule, a redirect and the `404.html` page before any extraction.
 
 ## Alternatives Considered
 
@@ -1380,10 +1426,11 @@ case: tile viewers and data consumers rely on `404` for missing entries.
    (`cli/zip.ts`), the skip list, symlinks skipped, ZIP64 refused, and
    `--site` / `--name` / `--password` applied after the upload.
 6. ~~**B5** custom domains~~ — done. ~~**C3** `_headers` / `_redirects`~~ —
-   done: Worker-side parsing at job completion, `meta.hosting` on the
-   version (or the asset, for a one-version site), the header denylist,
+   done: Worker-side parsing at job completion, and for a zip at upload too,
+   `meta.hosting` on the version (or the asset, for a one-version site), the
+   header lists,
    internal-only redirect targets, `200` rewrites and `!` forcing, the
    caps, and warnings surfaced in the version API and the CLI. No
    migration.
 7. **B7** `members` access mode, once OIDC integration lands.
-8. Migrate `S3FileStorage` (when it exists) to return `etag`.
+8. ~~Migrate `S3FileStorage` to return `etag`~~: done, the adapter returns it.

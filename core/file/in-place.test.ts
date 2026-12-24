@@ -183,22 +183,22 @@ describe("serving a zip entry in place, before extraction", () => {
   test("_headers and _redirects apply from the original and are never served", async () => {
     const f = await arrived([
       ...SITE,
-      { name: "_headers", data: text("/index.html\n  X-From-Zip: yes\n") },
+      { name: "_headers", data: text("/index.html\n  X-Frame-Options: DENY\n") },
       { name: "_redirects", data: text("/old /index.html 301\n") },
     ]);
-    expect((await f.get("index.html")).headers.get("X-From-Zip")).toBe("yes");
+    expect((await f.get("index.html")).headers.get("X-Frame-Options")).toBe("DENY");
     expect((await f.get("old")).status).toBe(301);
     expect((await f.get("_headers")).status).toBe(404);
   });
 
   test("_headers still apply on the first request after the original is rewritten", async () => {
-    const headers = { name: "_headers", data: text("/index.html\n  X-From-Zip: yes\n") };
+    const headers = { name: "_headers", data: text("/index.html\n  X-Frame-Options: DENY\n") };
     const f = await arrived([{ name: "index.html", data: text("one") }, headers]);
-    expect((await f.get("index.html")).headers.get("X-From-Zip")).toBe("yes");
+    expect((await f.get("index.html")).headers.get("X-Frame-Options")).toBe("DENY");
     await f.replace(writeZip([{ name: "index.html", data: text("two") }, headers]));
     const res = await f.get("index.html");
     expect(await res.text()).toBe("two");
-    expect(res.headers.get("X-From-Zip")).toBe("yes");
+    expect(res.headers.get("X-Frame-Options")).toBe("DENY");
   });
 
   test("a protected asset is challenged before the original is read", async () => {
@@ -234,11 +234,11 @@ describe("a zip uploaded over an earlier upload", () => {
 
 describe("a zip uploaded with extraction skipped", () => {
   test("is read in place, rules included, without probing an extracted tree first", async () => {
-    const f = await arrived([...SITE, { name: "_headers", data: text("/index.html\n  X-From-Zip: yes\n") }], undefined);
+    const f = await arrived([...SITE, { name: "_headers", data: text("/index.html\n  X-Frame-Options: DENY\n") }], undefined);
     await f.get("index.html");
     const get = vi.spyOn(f.storage, "get");
     const res = await f.get("index.html");
-    expect(res.headers.get("X-From-Zip")).toBe("yes");
+    expect(res.headers.get("X-Frame-Options")).toBe("DENY");
     expect(get.mock.calls.map(([key]) => key)).toEqual([ORIGINAL, ORIGINAL]);
   });
 });

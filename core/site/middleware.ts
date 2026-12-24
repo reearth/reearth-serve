@@ -1,5 +1,6 @@
 import type { MiddlewareHandler } from "hono";
 import type { AppEnv } from "../types";
+import { originPath } from "./location";
 
 /**
  * Site hosts: one hostname per asset (ADR-013 B1).
@@ -313,7 +314,7 @@ function tooLargeResponse(): Response {
  *
  * `410`, not `404`: for the 30 days of the cooldown the name is still held, so
  * "gone" is the true answer and it does not invite a claim. `no-store` because
- * the page turns back into a site the moment the project re-points the name,
+ * the page can turn back into a site once the cooldown is over,
  * and `noindex` so a search engine does not keep the tombstone.
  */
 export function goneResponse(): Response {
@@ -362,14 +363,17 @@ const GONE_PAGE =
  * The file handler's directory redirect (`/docs` → `/docs/`, ADR-013 A1) is
  * built from the URL it was given, which on a site host is the rewritten one.
  * Sent as-is it would point the visitor at `{id}.suffix/files/{id}/docs/`.
+ *
+ * Every `Location` a site host sends passes here, so this is also where it is
+ * held to the site: one that leads elsewhere, before or after the prefix comes
+ * off, becomes the site's root.
  */
 function unrewriteLocation(res: Response, prefix: string): Response {
   const location = res.headers.get("Location");
   if (!location) return res;
-  const target = new URL(location, "http://site.invalid");
-  if (!target.pathname.startsWith(prefix)) return res;
-  target.pathname = target.pathname.slice(prefix.length) || "/";
-  res.headers.set("Location", location.startsWith("/") ? target.pathname + target.search : target.toString());
+  const path = originPath(location);
+  const own = path?.startsWith(`${prefix}/`) ? originPath(path.slice(prefix.length)) : path;
+  res.headers.set("Location", own ?? "/");
   return res;
 }
 

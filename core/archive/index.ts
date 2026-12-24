@@ -1,5 +1,6 @@
 export { buildContainerIndex, CONTAINER_LIMITS, type ContainerLimits, type ContainerOutcome, type DirectorySpan } from "./container";
 export { buildingBeyondRequest, createArchiveCache, type ArchiveCache } from "./cache";
+export { chunksOf, inflate } from "./inflate";
 export {
   openArchive,
   toArchivePath,
