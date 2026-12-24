@@ -1,0 +1,15 @@
+A retry delay does not end with the context.
+kills: ^TestRetryDelayStopsWhenContextEnds$
+diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
+index 2888ea7..c598c68 100644
+--- a/container/archive-extractor/worker.go
++++ b/container/archive-extractor/worker.go
+@@ -95,8 +95,6 @@ func sleepContext(ctx context.Context, d time.Duration) error {
+ 	timer := time.NewTimer(d)
+ 	defer timer.Stop()
+ 	select {
+-	case <-ctx.Done():
+-		return ctx.Err()
+ 	case <-timer.C:
+ 		return nil
+ 	}

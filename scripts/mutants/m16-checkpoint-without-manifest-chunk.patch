@@ -1,0 +1,15 @@
+A checkpoint is saved although its manifest chunk could not be written.
+kills: ^TestNoCheckpointWhenTheManifestChunkIsNotWritten$/^zip$
+kills: ^TestNoCheckpointWhenTheManifestChunkIsNotWritten$/^tar$
+diff --git a/container/archive-extractor/progress.go b/container/archive-extractor/progress.go
+index 8742e2b..1c321d6 100644
+--- a/container/archive-extractor/progress.go
++++ b/container/archive-extractor/progress.go
+@@ -160,7 +160,6 @@ func (p *runProgress) takeCheckpoint(ctx context.Context, countDue bool) (cp *Jo
+ 	p.lastStatusAt = p.w.now()
+ 	if err != nil {
+ 		log.Printf("no checkpoint saved: %v", err)
+-		return nil, true
+ 	}
+ 	p.cp.ManifestChunksWritten = p.chunkIndex
+ 	snapshot := *p.cp
