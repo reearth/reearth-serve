@@ -1,7 +1,7 @@
 import { Command } from "commander";
 import { PATHS } from "../shared/paths";
 import type { AssetMetadata, AssetVersion, CreateSignedUrlBody, Job, SignedUrl } from "../shared/api";
-import { apiGet, apiPost, apiPatch, apiPut, apiDelete, output, formatAsset, formatJob, formatVersion, formatBytes, parseDuration, parseOnOff, promptPasswordTwice } from "./helpers";
+import { apiGet, apiPost, apiPatch, apiPut, apiDelete, output, formatAsset, formatJob, formatVersion, formatBytes, parseDuration, parseOnOff, printError, promptPasswordTwice } from "./helpers";
 import { doUpload } from "./upload";
 import { registerFileCommands } from "./file";
 import { registerHostCommands } from "./host";
@@ -523,12 +523,7 @@ program
   .option("--client-id <id>", "OAuth2 client ID")
   .option("--audience <value>", "API audience to request, the server's OIDC_AUDIENCE")
   .action(async (cmdOpts: LoginFlags) => {
-    try {
-      await login(cmdOpts);
-    } catch (e) {
-      console.error(`Error: ${e instanceof Error ? e.message : String(e)}`);
-      process.exitCode = 1;
-    }
+    await login(cmdOpts);
   });
 
 // config
@@ -539,14 +534,7 @@ program
   .description("Save a setting; an empty value removes it")
   .argument("<key>", SETTABLE_KEYS.join(", "))
   .argument("<value>", "Value to save")
-  .action((key: string, value: string) => {
-    try {
-      setConfigValue(key, value);
-    } catch (e) {
-      console.error(`Error: ${e instanceof Error ? e.message : String(e)}`);
-      process.exitCode = 1;
-    }
-  });
+  .action(setConfigValue);
 
 // logout
 program
@@ -582,4 +570,8 @@ program
     }
   });
 
-program.parse();
+program.parseAsync().catch((e: unknown) => {
+  printError(e);
+  // Exit at once: a failed upload may still have other parts in flight.
+  process.exit(1);
+});

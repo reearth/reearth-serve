@@ -509,7 +509,8 @@ npm run cli -- job retry <id>
 
 # Project management
 npm run cli -- project list
-npm run cli -- project create <name>
+npm run cli -- project create <name>             # in the default workspace, when one is set
+npm run cli -- project create <name> --workspace <id>
 npm run cli -- project show <id>
 npm run cli -- project delete <id>
 npm run cli -- project use <id>                 # set default project

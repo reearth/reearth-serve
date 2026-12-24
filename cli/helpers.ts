@@ -122,7 +122,31 @@ export function parseDuration(value: string, flag: string): number {
   return Number(match[1]) * DURATION_UNITS[match[2] || "s"];
 }
 
+/** Print a failure as one line. Text from a server may hold line breaks or control characters. */
+export function printError(e: unknown): void {
+  const parts = e instanceof Error ? [e.message, e.cause instanceof Error ? e.cause.message : ""] : [String(e)];
+  console.error(`Error: ${parts.filter(Boolean).join(": ").replace(/[\s\p{Cc}]+/gu, " ").trim()}`);
+}
+
 // --- HTTP helpers ---
+
+/** A refusal from the API. `reason` is the `error` field of the body, or the body itself. */
+export class ApiError extends Error {
+  constructor(readonly status: number, readonly reason: string) {
+    super(`${status}: ${reason}`);
+  }
+}
+
+async function apiError(res: Response): Promise<ApiError> {
+  const text = await res.text();
+  try {
+    const { error } = JSON.parse(text) as { error?: unknown };
+    if (typeof error === "string") return new ApiError(res.status, error);
+  } catch {
+    // Not JSON, such as an error page from a proxy.
+  }
+  return new ApiError(res.status, text);
+}
 
 const TOKEN_REFRESH_BUFFER_MS = 60 * 1000; // refresh 60s before expiry
 
@@ -178,8 +202,7 @@ export async function apiGet<T>(endpoint: string, path: string): Promise<T> {
   adoptSessionId(res);
 
   if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`${res.status}: ${body}`);
+    throw await apiError(res);
   }
   return res.json() as Promise<T>;
 }
@@ -196,8 +219,7 @@ export async function apiPost<T>(endpoint: string, path: string, body?: unknown)
   adoptSessionId(res);
 
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`${res.status}: ${text}`);
+    throw await apiError(res);
   }
   return res.json() as Promise<T>;
 }
@@ -214,8 +236,7 @@ export async function apiPatch<T>(endpoint: string, path: string, body?: unknown
   adoptSessionId(res);
 
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`${res.status}: ${text}`);
+    throw await apiError(res);
   }
   return res.json() as Promise<T>;
 }
@@ -232,8 +253,7 @@ export async function apiPut<T>(endpoint: string, path: string, body?: unknown):
   adoptSessionId(res);
 
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`${res.status}: ${text}`);
+    throw await apiError(res);
   }
   return res.json() as Promise<T>;
 }
@@ -246,8 +266,7 @@ export async function apiDelete(endpoint: string, path: string): Promise<void> {
   adoptSessionId(res);
 
   if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`${res.status}: ${body}`);
+    throw await apiError(res);
   }
 }
 
@@ -315,8 +334,7 @@ export async function* streamNdjson(
     headers: { ...extraHeaders, ...(await commonHeaders()) },
   });
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`${res.status}: ${text}`);
+    throw await apiError(res);
   }
   if (!res.body) return;
 
