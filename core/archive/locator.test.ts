@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { MemoryFileStorage } from "../../adapters/memory/storage";
 import { createLocatorBuilder } from "./locator";
 import { createSurvey } from "./table";
-import { writeZip } from "./testing";
+import { writeZip } from "../../adapters/memory/zip";
 import { scanView } from "./views";
 import { locateDirectory, readRecords } from "./zip/directory";
 

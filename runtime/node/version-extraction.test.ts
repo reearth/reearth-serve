@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import { createApp } from "../../core/app";
 import { handleScheduled } from "../../core/cleanup/handler";
 import type { ExtractionMessage } from "../../core/extraction/handler";
+import { writeZip } from "../../adapters/memory/zip";
 import { buildNodeRuntime, type NodeRuntime } from "./deps";
 
 const SECRET = "test-secret";
@@ -19,8 +20,7 @@ async function post(path: string, body: BodyInit, headers: Record<string, string
   return app.fetch(new Request(`http://localhost${path}`, { method: "POST", body, headers }));
 }
 
-function upload(path: string, filename: string): Promise<Response> {
-  const bytes = new TextEncoder().encode(`archive ${filename}`);
+function upload(path: string, filename: string, bytes = new TextEncoder().encode(`archive ${filename}`)): Promise<Response> {
   return post(path, bytes, {
     "Content-Type": "application/zip",
     "Content-Length": String(bytes.byteLength),
@@ -58,14 +58,20 @@ beforeEach(async () => {
   sessionId = root.headers.get("X-Session-Id")!;
   assetId = ((await root.json()) as { asset: { id: string } }).asset.id;
 
-  const v = await upload(`/api/v1/assets/${assetId}`, "v2.zip");
+  await uploadVersion();
+});
+
+async function uploadVersion(bytes?: Uint8Array<ArrayBuffer>): Promise<void> {
+  const v = await upload(`/api/v1/assets/${assetId}`, "v2.zip", bytes);
   expect(v.status).toBe(201);
   const { version } = (await v.json()) as { version: { id: string; jobId: string } };
   versionId = version.id;
   versionJobId = version.jobId;
   expect(versionJobId).not.toBe(assetId);
   await drainQueue();
-});
+}
+
+const readableZip = () => new Uint8Array(writeZip([{ name: "kept.txt", data: new TextEncoder().encode("x") }]));
 
 const versionMessage = () => ({
   jobId: versionJobId,
@@ -115,6 +121,7 @@ describe("version extraction jobs", () => {
   });
 
   test("a version serves only its own files, through a lost status write and a repeated callback", async () => {
+    await uploadVersion(readableZip());
     await seedFile(`assets/${assetId}/files/first-only.txt`);
     expect(await statusOf("first-only.txt")).toBe(404);
 
@@ -131,7 +138,8 @@ describe("version extraction jobs", () => {
     expect([await statusOf("kept.txt"), await statusOf("first-only.txt")]).toEqual([200, 404]);
   });
 
-  test("retrying the job of a version extracted under the asset's prefix keeps it readable, then ends the sharing", async () => {
+  test("retrying the job of a zip version extracted under the asset's prefix serves only its own files throughout", async () => {
+    await uploadVersion(readableZip());
     const version = (await runtime.deps.versions.find(versionId))!;
     vi.spyOn(runtime.deps.versions, "find").mockResolvedValue({ ...version, createdAt: Date.UTC(2026, 10, 7) });
     vi.spyOn(runtime.deps.versions, "findLatest").mockImplementation(() => runtime.deps.versions.find(versionId));
@@ -143,7 +151,7 @@ describe("version extraction jobs", () => {
     expect((await post(`/api/v1/jobs/${versionJobId}/retry`, "", { "X-Session-Id": sessionId })).status).toBe(200);
     expect(await drainQueue()).toEqual([versionMessage()]);
     expect((await postStatus(versionJobId, { status: "running" })).status).toBe(200);
-    expect([await statusOf("kept.txt"), await statusOf("first-only.txt")]).toEqual([200, 200]);
+    expect([await statusOf("kept.txt"), await statusOf("first-only.txt")]).toEqual([200, 404]);
 
     await seedFile(`assets/${assetId}/v/${versionId}/files/kept.txt`);
     expect((await postStatus(versionJobId, { status: "completed", fileCount: 1, extractedSize: 1 })).status).toBe(200);

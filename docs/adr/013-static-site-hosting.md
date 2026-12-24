@@ -83,7 +83,7 @@ Two kinds of URL reach the same bytes and get different policies
 
 | URL | `Cache-Control` | Why |
 |-----|-----------------|-----|
-| `/files/{versionId}/…` (pinned) | `public, max-age=31536000, immutable` | A version never changes. The exception in ADR-005, Version Resolution, revalidates instead. |
+| `/files/{versionId}/…` (pinned) | `public, max-age=31536000, immutable` | A version never changes. Two cases revalidate instead: the exception in ADR-005, Version Resolution, and an archive entry read in place before extraction finishes (ADR-018), whose content type and `ETag` may differ from the extracted file's. |
 | `/files/{assetId}/…`, `text/html` or `application/xhtml+xml` | `public, max-age=0, must-revalidate` | HTML is the entry point; a redeploy must show on the next load. |
 | `/files/{assetId}/…`, anything else | `public, max-age=0, must-revalidate` | Switching the active version is a blue/green cut-over only if every file moves with the HTML. A one-hour lifetime (the first draft of this row) let a non-hashed `app.js` keep running against the new `index.html`; Netlify's default for a whole deploy is exactly this revalidate-always policy. The cost is a conditional request per file per use, answered with `304` on the ETag. |
 | Thumbnails | unchanged (`immutable`, 1 year) | Derived, keyed by version. |
@@ -1172,7 +1172,13 @@ the handler; bounded in size and rule count. Rules cannot set
   a rule that tried to decide it too. Everything already on the response by
   then (`Cache-Control`, `ETag`, `Content-Type`, the framing headers) is on
   the parser's denylist, along with `Set-Cookie`, `WWW-Authenticate` and
-  the whole `access-control-*` family (B7 owns CORS). `X-Robots-Tag` is
+  the whole `access-control-*` family (B7 owns CORS). `Refresh` is there
+  because it is a redirect, `Clear-Site-Data` because it reaches beyond the
+  site's own host, and the connection headers because the server frames the
+  response. Every other header that steers a cache or a proxy (`Expires`,
+  `Pragma`, any `*-Cache-Control`, `Surrogate-Control`, `Cache-Tag`,
+  `X-Accel-*`) is
+  denied for the reason `Cache-Control` is. `X-Robots-Tag` is
   deliberately *allowed*: a production site may set its own robots policy,
   and a preview host still wins because `noindex` goes on afterwards.
   `Content-Type` is denied too — the extractor assigned it from the entry's
@@ -1180,7 +1186,11 @@ the handler; bounded in size and rule count. Rules cannot set
   things. `Content-Disposition` and `X-Content-Type-Options` are denied,
   because they decide whether the apex renders a file (A4). A rule's
   `Content-Security-Policy` is allowed on a site host and dropped on the
-  apex, where it would replace the sandbox. The denylist is checked again
+  apex, where it would replace the sandbox. `Strict-Transport-Security`,
+  `Alt-Svc`, `NEL`, `Report-To`, `Reporting-Endpoints`,
+  `Service-Worker-Allowed`, `Accept-CH`, `Origin-Agent-Cluster` and the other
+  headers a browser remembers for an origin are dropped on the apex too, and
+  so is `Link`, because every asset shares that origin. The denylist is checked again
   when rules are applied, so rules stored before a header joined it are
   ignored too.
 - **Redirect targets are internal only.** Netlify allows an external

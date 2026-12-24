@@ -184,6 +184,10 @@ trailer. The response follows the existing rules for gzip-stored objects
 (`core/file/handler.ts`): passed through when the client accepts gzip and
 sent no `Range`, decoded otherwise.
 
+A zip read this way holds every file of its version. A path it lacks is a
+404, and its own `_headers` and `_redirects` apply; nothing stored for an
+earlier upload of the asset is consulted.
+
 Three pitfalls:
 
 - **Zip64.** Archives over 65,535 entries or 4 GB use the Zip64 end of

@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, test, vi } from "vitest";
 import { MemoryFileStorage } from "../../adapters/memory/storage";
 import { buildView, type ArchiveSource } from "./reader";
-import { writeZip } from "./testing";
+import { writeZip } from "../../adapters/memory/zip";
 import { scanView, type ListQuery, type TableView } from "./views";
 import { locateDirectory, readRecords } from "./zip/directory";
 

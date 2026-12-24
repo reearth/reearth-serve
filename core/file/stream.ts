@@ -137,6 +137,17 @@ if (import.meta.vitest) {
     expect(result).toEqual(new Uint8Array([3, 4, 5, 6]));
   });
 
+  test.each([
+    [3, "abc", null],
+    [3, "ab", /1 bytes short/],
+    [3, "abcd", /longer than its declared 3/],
+    [0, "", null],
+  ])("withLength(%i) over %j", async (length, text, failure) => {
+    const read = new Response(withLength(new Blob([text]).stream(), length)).text();
+    if (failure) await expect(read).rejects.toThrow(failure);
+    else expect(await read).toBe(text);
+  });
+
   test("sliceStream works with multiple chunks", async () => {
     const input = new ReadableStream<Uint8Array>({
       start(c) {
@@ -160,5 +171,32 @@ if (import.meta.vitest) {
     let off = 0;
     for (const c of chunks) { result.set(c, off); off += c.length; }
     expect(result).toEqual(new Uint8Array([2, 3, 4, 5, 6]));
+  });
+}
+
+type FixedLengthStreamClass = new (length: number) => TransformStream<Uint8Array, Uint8Array>;
+
+/**
+ * A body that is exactly `length` bytes, or fails. A declared size can be
+ * wrong, and bytes past the Content-Length would run into the next response
+ * on the connection. On Workers the runtime's own stream does this, and also
+ * keeps the Content-Length header, which they drop from any other stream.
+ */
+export function withLength(body: ReadableStream<Uint8Array>, length: number): ReadableStream<Uint8Array> {
+  const Fixed = (globalThis as { FixedLengthStream?: FixedLengthStreamClass }).FixedLengthStream;
+  return body.pipeThrough(Fixed ? new Fixed(length) : exactLength(length));
+}
+
+function exactLength(length: number): TransformStream<Uint8Array, Uint8Array> {
+  let left = length;
+  return new TransformStream({
+    transform(chunk, controller) {
+      if (chunk.byteLength > left) throw new Error(`the body is longer than its declared ${length} bytes`);
+      left -= chunk.byteLength;
+      controller.enqueue(chunk);
+    },
+    flush() {
+      if (left > 0) throw new Error(`the body is ${left} bytes short of its declared ${length}`);
+    },
   });
 }
