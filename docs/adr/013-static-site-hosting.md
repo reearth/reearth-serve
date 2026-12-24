@@ -549,8 +549,8 @@ The `custom` kind of `site_hosts`. Differences from `subdomain`:
   no cooldown.
 - **Certificate.** Cloudflare for SaaS custom hostnames on Cloudflare; the
   platform's equivalent on other clouds (ADR-012). The customer CNAMEs
-  their host to `{name}.sites.example.net` or to the SaaS fallback
-  origin.
+  their host to the SaaS fallback origin, or to the apex when none is
+  configured.
 - **No previews.** `v{n}--` has no meaning on a customer's domain; use the
   subdomain form.
 
@@ -586,9 +586,9 @@ domain, API and CLI are shared with B2 and B3.
   a claim looks the record up. With the record there, the new claim replaces
   the old one, and its owner runs verify as usual. Without it, the `400`
   names the record to publish. The quota is checked before any lookup. Rows
-  claimed earlier keep the random token they were given. Removal, update and
-  release all name the row they read, so a claim that is verified or replaced
-  in between is left alone.
+  claimed earlier keep the random token they were given. Removal
+  names the exact row it read, so a claim that is verified or replaced in
+  between is left alone. Update and release name the hostname and the asset.
   A verified claim is never replaced, also when the domain changes owner:
   the project that holds it, or the operator, has to release it.
 - **The TXT record stands for as long as it is published.** While it is in
@@ -1169,7 +1169,8 @@ the handler; bounded in size and rule count. Rules cannot set
   is not a file); the directory-redirect probe; C1's fallbacks. A `200`
   rule is a rewrite and rejoins the normal lookup, guarded to **one**
   rewrite so a pair of rules cannot loop. `/* /index.html 200` is
-  therefore equivalent to C1's `spa` flag, and the two coexist.
+  therefore close to C1's `spa` flag, and the two coexist. The rule also
+  answers for a missing file such as `/app.js`, where `spa` keeps the `404`.
 - **Handler wins, by construction.** Rule headers are applied to the
   response the moment it is built, *before* the handler sets
   `X-Robots-Tag`, `Vary` and CORS — so anything delivery decides overwrites
@@ -1247,19 +1248,22 @@ the handler; bounded in size and rule count. Rules cannot set
   16,384 characters once the matched text is in it does not match. Exceeding
   a *size or count* cap ignores the whole file with one warning, and exceeding
   the stored total drops the rules of both files: a half-applied rule set is
-  worse than none, because the author cannot tell which half survived. A single bad or denied line only costs that line. Every warning
+  worse than none, because the author cannot tell which half survived. A single
+  bad or denied line only costs that line, except that a bad path line in
+  `_headers` costs its block. Every warning
   is stored alongside the rules and is visible in
-  `GET /api/v1/assets/:id/versions/:vid` and in `asset version show`
+  `GET /api/v1/assets/:id/versions/:vid`, for a first upload in
+  `GET /api/v1/assets/:id`, and in `asset version show`
   (`Hosting: n header rule(s), m redirect rule(s)` plus one line per
-  warning) — a refused rule is invisible on the site itself, so this is the
-  only place it can be noticed.
-- **Responses that do not get rule headers:** the B7 auth page, the JSON
-  `404`, and the `410`/`503` site pages (which the middleware answers
-  before the handler runs). The C1 `index.html` fallback and the archive's
+  warning) — a refused rule is invisible on the site itself, so these are
+  the only places it can be noticed.
+- **Responses that do not get rule headers:** the B7 auth page, redirects,
+  thumbnails, the JSON errors, and the `410`/`503` site pages (which the
+  middleware answers before the handler runs). The C1 `index.html` fallback and the archive's
   `404.html` *do* get them — they are the site's own content — and they are
   matched against the path the visitor asked for, not the file that was
   read, so a rule written for `/about` applies when `/about` is answered by
-  the shell.
+  the shell. A `200` rewrite is matched against its target instead.
 - **Tested mostly in unit**: the Node e2e runtime has no extraction
   container, so only a zip read in place has control files there.
   `core/site/rules.test.ts` covers the two grammars and every rejection,

@@ -7,13 +7,14 @@
  * and must keep doing exactly that (ADR-011); teaching it a second file format
  * would put parsing, limits and a denylist in the one process that has no
  * business knowing what a header means. The two files are small and named in
- * advance, so reading them is a few bounded `get`s. A zip whose row has
- * no `container`, such as one uploaded before the first of these existed, has
- * them read on each request until it is extracted.
+ * advance, so reading them is a few bounded `get`s. A zip whose row has neither
+ * `container` nor `hosting`, such as one uploaded before the first of these
+ * existed, has them read on each request until it is extracted.
  *
  * The parsed result is stored as system metadata — on the version when the job
  * names one, on the asset when it does not (a first upload creates no version
- * row). Existing rows have no `hosting` and behave exactly as before.
+ * row). An extracted archive whose row has no `hosting` has no
+ * rules, except where `hostingFor` lets the asset's stand in.
  */
 
 import { openArchive, toArchivePath, type ArchiveDeps, type ArchiveReader, type ArchiveSource } from "../archive";
