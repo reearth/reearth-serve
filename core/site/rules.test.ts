@@ -85,6 +85,26 @@ describe("parseHeaders", () => {
     }
   });
 
+  test.each([
+    "Refresh", "Clear-Site-Data", "NEL", "Report-To", "Reporting-Endpoints", "Strict-Transport-Security",
+    "Service-Worker-Allowed", "Location", "Content-Location", "Alt-Svc", "Set-Cookie2", "Public-Key-Pins",
+    "Connection", "Keep-Alive", "Proxy-Authenticate", "TE", "Trailer", "Transfer-Encoding", "Upgrade",
+    "Expires", "Pragma", "Age", "CDN-Cache-Control", "Cloudflare-CDN-Cache-Control", "Surrogate-Control",
+    "X-Accel-Redirect", "X-Sendfile",
+  ])("%s is denied in any case and spacing", (name) => {
+    for (const written of [name, name.toLowerCase(), name.toUpperCase(), `${name} \t`]) {
+      const { rules, warnings } = parseHeaders(`/*\n  ${written}: x`);
+      expect(rules).toEqual([]);
+      expect(warnings).toEqual([`_headers line 2: "${name.toLowerCase()}" cannot be set by a rule`]);
+    }
+  });
+
+  test("link is allowed: preload and canonical act on the site's own page", () => {
+    const { rules, warnings } = parseHeaders("/*\n  Link: </app.css>; rel=preload; as=style");
+    expect(warnings).toEqual([]);
+    expect(rules[0].headers.link).toBe("</app.css>; rel=preload; as=style");
+  });
+
   test("x-robots-tag is allowed — the handler still overrides it on a preview", () => {
     const { rules, warnings } = parseHeaders("/*\n  X-Robots-Tag: all");
     expect(warnings).toEqual([]);
@@ -215,6 +235,19 @@ describe("parseRedirects", () => {
     expect(warnings[1]).toContain("another origin");
   });
 
+  test("a target that leaves the site once its path is resolved is refused", () => {
+    const { rules, warnings } = parseRedirects([
+      "/a /.//other.example 302",
+      "/b /x/..//other.example 302",
+      "/c /%2e%2e/other 302",
+      "/d /../other 200",
+      "/e /x/../ok 302",
+    ].join("\n"));
+    expect(rules.map((r) => r.from)).toEqual(["/e"]);
+    expect(warnings).toHaveLength(4);
+    for (const warning of warnings) expect(warning).toContain("leaves the site");
+  });
+
   test("bad statuses, bad sources and malformed lines are refused", () => {
     const { rules, warnings } = parseRedirects([
       "/a /b 418",
@@ -262,6 +295,19 @@ describe("matchRedirect", () => {
     expect(matchRedirect(rules, "/u/42/x")).toEqual({ to: "/users/42", status: 308, force: false });
     // An empty splat still leaves a rooted path.
     expect(matchRedirect(rules, "/dead/")).toEqual({ to: "/", status: 302, force: false });
+  });
+
+  test("a target is judged after substitution, and a refused rule does not match", () => {
+    const { rules } = parseRedirects("/s/* /:splat 302\n/s/* /fallback 302");
+    expect(matchRedirect(rules, "/s/ok")?.to).toBe("/ok");
+    expect(matchRedirect(rules, "/s//other.example")?.to).toBe("/fallback");
+    expect(matchRedirect(rules, "/s/\t/other.example")?.to).toBe("/%09/other.example");
+  });
+
+  test("a rewrite's target is the decoded file path", () => {
+    const { rules } = parseRedirects("/one /a%20b.html?x=1 200\n/r/* /:splat 200");
+    expect(matchRedirect(rules, "/one")?.to).toBe("/a b.html");
+    expect(matchRedirect(rules, "/r/50%25 日本.txt")?.to).toBe("/50%25 日本.txt");
   });
 
   test("no match is null", () => {

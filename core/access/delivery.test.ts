@@ -398,6 +398,10 @@ describe("every URL form obeys the check", () => {
     const posted = await submit(app, `http://${host}/_serve/auth`, { password: PASSWORD, next: "/docs/" }, { Host: host });
     expect(posted.status).toBe(303);
     expect(posted.headers.get("Location")).toBe("/docs/");
+    for (const next of ["/\t/other.example", `/files/${ASSET_ID}//other.example`, `/files/${ASSET_ID}/.//other.example`]) {
+      const res = await submit(app, `http://${host}/_serve/auth`, { password: PASSWORD, next }, { Host: host });
+      expect([res.status, res.headers.get("Location")]).toEqual([303, "/"]);
+    }
     const setCookie = posted.headers.get("Set-Cookie") ?? "";
     expect(setCookie.startsWith(`${SITE_COOKIE}=`)).toBe(true);
     expect(setCookie).toContain("Path=/;");
