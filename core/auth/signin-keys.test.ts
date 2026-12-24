@@ -163,7 +163,7 @@ test.each([
 });
 
 test("a shared cache entry without a usable fetch time, or that does not parse, is fetched again", async () => {
-  for (const entry of [JSON.stringify({ keys: [keyB.jwk] }), "not json", "null", JSON.stringify({ fetchedAt: START }), JSON.stringify({ keys: [keyB.jwk], fetchedAt: START + HOUR })]) {
+  for (const entry of [JSON.stringify({ keys: [keyB.jwk] }), "not json", "null", JSON.stringify({ fetchedAt: START }), JSON.stringify({ keys: [keyB.jwk], uri: KEYS_URL, fetchedAt: START + HOUR }), JSON.stringify({ keys: [keyB.jwk], fetchedAt: START })]) {
     restart();
     await cache!.put(SHARED_KEY, entry);
     expect(await signIn(keyA)).toBe(204);
@@ -192,7 +192,7 @@ test("a provider that withdraws every key ends sign-in when the cached keys expi
   expect(await signIn(keyB)).toBe(204);
 });
 
-test("a refresh that never finishes does not keep expired keys in use for others", async () => {
+test("a refresh that never finishes keeps expired keys in use for a few seconds only", async () => {
   expect(await signIn(keyA)).toBe(204);
   publish(keyB);
   vi.setSystemTime(START + 61 * MINUTE);
@@ -202,6 +202,22 @@ test("a refresh that never finishes does not keep expired keys in use for others
   await vi.waitFor(() => expect(keyFetches).toBe(2));
 
   published = answer;
+  expect(await signIn(keyA)).toBe(204);
+  expect(keyFetches).toBe(2);
+  vi.setSystemTime(START + 61 * MINUTE + 4000);
+  expect(await signIn(keyA)).toBe(401);
+  expect(await signIn(keyB)).toBe(204);
+});
+
+test("many requests at once start one refresh, so that a provider with a rate limit can answer it", async () => {
+  expect(await signIn(keyA)).toBe(204);
+  published = () => new Promise<Response>((resolve) => {
+    const answer = keyFetches > 3 ? new Response("slow down", { status: 429 }) : Response.json({ keys: [keyB.jwk] });
+    setTimeout(resolve, 200, answer);
+  }) as never;
+  vi.setSystemTime(START + 61 * MINUTE);
+  await Promise.all(Array.from({ length: 20 }, (_, i) => signIn({ ...keyB, kid: `unknown-${i}` })));
+  expect(keyFetches).toBe(2);
   expect(await signIn(keyA)).toBe(401);
   expect(await signIn(keyB)).toBe(204);
 });
@@ -243,12 +259,24 @@ test("unusable members of a key set do not spoil the usable ones", async () => {
   expect(await signIn(keyA)).toBe(204);
 });
 
-test("a discovery outage does not swap held keys for the conventional location's", async () => {
+test.each([
+  ["a 503", () => new Response("unavailable", { status: 503 })],
+  ["a 429", () => new Response("slow down", { status: 429 })],
+  ["a 403", () => new Response("forbidden", { status: 403 })],
+  ["a page that is not JSON", () => new Response("<html>maintenance</html>")],
+])("while discovery answers with %s, the keys are refreshed from the location they came from", async (_name, answer) => {
+  const keyC = await makeKey("c");
   expect(await signIn(keyA)).toBe(204);
-  discovery = () => new Response("unavailable", { status: 503 });
+  discovery = answer;
   vi.setSystemTime(START + 2 * HOUR);
-  expect(await signIn(keyB)).toBe(401);
   expect(await signIn(keyA)).toBe(204);
+  expect(await signIn(keyB)).toBe(401);
+
+  publish(keyC);
+  restart();
+  vi.setSystemTime(START + 4 * HOUR);
+  expect(await signIn(keyA)).toBe(401);
+  expect(await signIn(keyC)).toBe(204);
 });
 
 test("a provider without discovery is refreshed from the conventional location", async () => {
