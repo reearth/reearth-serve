@@ -53,29 +53,260 @@ it. The database must therefore be the record of what is owed:
 
 ### 2. Retention
 
-| Option | Cost |
+**Events stay in the live database for 30 days. They are then exported to an
+analytics warehouse, kept there for 5 years, and deleted.** An event is
+therefore kept for 30 days plus 5 years, counted from its own timestamp, so a
+late export does not extend it. Both lengths are settings with these defaults.
+On D1 the live window should not be shorter than 30 days (see "After a restore").
+Platform facts in this section were read in Cloudflare's documentation on
+2026-12-24.
+
+#### Which warehouse
+
+[Basin](https://developers.cloudflare.com/basin/) is Cloudflare's closest match
+to BigQuery. It was called Cloudflare Data Platform until October 2026. Basin
+Catalog (formerly R2 Data Catalog) keeps Apache Iceberg tables in an R2 bucket,
+Basin SQL (formerly R2 SQL) queries them, and Basin Pipelines loads streams into
+them.
+
+| Candidate | Maturity | Limits that matter here | Queries | Deleting rows | Price |
+|---|---|---|---|---|---|
+| **Basin Catalog with Basin SQL (chosen)** | [Generally available](https://developers.cloudflare.com/changelog/post/2026-10-01-basin-ga/) since 2026-10-01 | [No EU jurisdiction](https://developers.cloudflare.com/basin-catalog/platform/limits/); no row expiry setting is documented | [Joins, aggregates, window and JSON functions](https://developers.cloudflare.com/basin-sql/reference/limitations-best-practices/). Read only | [Through an Iceberg engine such as Spark](https://developers.cloudflare.com/basin-catalog/deleting-data/), not through Basin SQL | [$0.0025 per GB scanned, $9 per million catalog operations](https://developers.cloudflare.com/basin/platform/pricing/), plus R2 storage |
+| Basin Pipelines, as the way in | Generally available since 2026-10-01 | [5 MB per request, 20 streams](https://developers.cloudflare.com/basin-pipelines/platform/limits/). Events that do not match the schema are [accepted, then dropped](https://developers.cloudflare.com/basin-pipelines/streams/writing-to-streams/#schema-validation) | None. It only loads | None | [$0.06 per GB written and $0.04 per GB transformed](https://developers.cloudflare.com/basin-pipelines/platform/pricing/), each after 50 GB a month |
+| Workers Analytics Engine | Documented without a beta label | [Three months of retention](https://developers.cloudflare.com/analytics/analytics-engine/limits/), and [sampling](https://developers.cloudflare.com/analytics/analytics-engine/sampling/) at high volume | SQL over sampled data | None documented | [Per data point and per query](https://developers.cloudflare.com/analytics/analytics-engine/pricing/), not billed yet |
+| Parquet files in R2 with no catalog | R2 is generally available | Serve would have to track files and rewrites itself | No Cloudflare engine. Basin SQL reads catalog tables | Rewrite the files by hand | R2 storage only |
+| D1 for the whole period | Generally available | [10 GB per database, which cannot be raised](https://developers.cloudflare.com/d1/platform/limits/) | SQLite | `DELETE` | [$0.75 per GB-month](https://developers.cloudflare.com/d1/platform/pricing/) after 5 GB |
+
+Analytics Engine is ruled out by its retention and sampling. Pipelines is not
+used for the export. The documentation describes nothing that recognises a batch
+sent twice, an event that fails the schema is lost without an error to the
+sender, and an erasure cannot reach events still waiting in the stream. Deleting rows needs an Iceberg engine in any
+case, so the same engine does the export.
+
+#### How long each service holds an event
+
+| Service | Default hold time | What we use |
+|---|---|---|
+| D1, the live store | None. Rows stay until something deletes them | **30 days**, set by Serve |
+| D1 Time Travel, the backup of the live store | [30 days on the paid plan, always on](https://developers.cloudflare.com/d1/reference/time-travel/) | The same. It cannot be turned off |
+| Queues | [4 days](https://developers.cloudflare.com/queues/configuration/configure-queues/), at most 14 | The default. Delivery messages carry IDs only, and the database is the record. The system queues of Decision §5 carry the event itself, so an erased event can stay in one for up to 14 days |
+| Workers Logs | [At most 7 days](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) | Do not log event contents |
+| Basin Catalog and R2 | None | 5 years, set by Serve |
+| SQLite or another SQL database off Cloudflare | None | See "Without Cloudflare" below |
+
+D1 has no default to follow, so the number is ours. 30 days is recommended
+because it equals the only hold time D1 does define, its backup window, and it
+is long enough for webhook replay, since retries end within three hours. For 30
+days after a live row is deleted, Time Travel can still bring it back. That is a
+last resort, because a restore overwrites the whole database in place, asset
+metadata included.
+
+#### Export
+
+One scheduled job exports, expires and cleans up. It runs one task at a time,
+under a lease in the database. The work runs in a container with Spark, because
+Spark is the engine for which Cloudflare documents
+[row deletion, snapshot expiry and orphan cleanup](https://developers.cloudflare.com/basin-catalog/deleting-data/).
+
+The unit of export is one UTC day of events. A table `event_exports` has one row
+per day with a state, an attempt count, a lease and the last error:
+
+| State | Meaning | Next step |
+|---|---|---|
+| `pending` | The day ended at least 30 days ago and still has live rows | Write the day's rows to a staging file, then start the container |
+| `running` | A container holds the lease | The container adds the rows, checks them and reports back. If the lease runs out, the day is `pending` again |
+| `confirmed` | Every event ID in the staging file was found in the warehouse exactly once | Delete those IDs, and only those, from the live database. If the day still has live rows, or the staging file is gone, it is `pending` again |
+| `done` | The day has no live rows | None |
+
+- **No loss.** A live row is deleted only by an ID that was read back from the
+  committed table. A row that the staging file missed stays live and goes into
+  the next attempt. A row whose webhook delivery is still open also stays.
+- **No duplicates.** The container adds rows with
+  [`MERGE INTO`](https://iceberg.apache.org/docs/latest/spark-writes/#merge-into)
+  on the event ID, limited to that day's `timestamp` range, and inserts only the
+  IDs that are missing. Each merge is one atomic commit, so running a day again
+  adds nothing. Two merges at the same time could both add a row, so every run
+  uses the same container instance and stops itself before its lease ends. If
+  the check still finds an ID twice, the job deletes that ID from the warehouse
+  and merges again while the live row still exists.
+- **Retry.** A failed or silent run is started again with a growing delay and no
+  limit on attempts. Nobody has to repair state first.
+- **Noticing a failure.** Each run of the scheduled task logs the age of the
+  oldest live event, the age of the oldest unfinished erasure, and the last
+  success of export, expiry and file cleanup. Alerts fire when the oldest event
+  is 3 days past the live window, when an erasure or a cleanup is overdue, and
+  when the log line itself is missing, which covers a task that never runs.
+- **If export stays broken.** Nothing is deleted, so the live database grows. The
+  event is written in the same batch as the change it records, so a D1 database
+  at its 10 GB limit also refuses uploads and deletes. Another alert fires at
+  5 GB.
+
+Until the job exists, no event is deleted. The first export is due 30 days after
+the first event, so the event log can ship before the job does.
+
+**Storage.** The warehouse has its own R2 bucket with one table: the event
+columns, partitioned by the month of `timestamp`. The staging files and the
+erasure list below are in a second private bucket. The job runs in a Worker of
+its own, which starts the container and holds the warehouse token. The Worker
+that serves the public API has no access to either bucket, so a fault there
+cannot read or erase the history. A lifecycle rule deletes staging files after
+one day.
+
+Automatic [compaction](https://developers.cloudflare.com/basin-catalog/table-maintenance/)
+is on, and it is a second writer that the lease does not control. A commit that
+collides with it is retried. Compaction does not change which rows exist.
+
+#### Deletion after 5 years, and earlier
+
+Basin Catalog has no setting that expires rows. The job deletes them.
+
+- **After 5 years.** Every day the job deletes any month that is wholly older
+  than 30 days plus 5 years. Whole partitions are deleted
+  [without rewriting files](https://iceberg.apache.org/docs/latest/spark-writes/#delete-from).
+  An event can stay up to a month longer than the period, plus the file cleanup
+  below.
+- **One person.** Events never hold a user's own ID. They hold a random actor ID,
+  one per user and project, and a table in the live database, `event_actors`,
+  says which user it belongs to. Erasing a person deletes that user's rows, and
+  removes the user ID from the `created_by` columns of site hosts and compatibility
+  credentials, which could otherwise be matched to an event. After that Serve
+  has no record of whose events they were, in the live database or in the
+  warehouse, and no file has to be rewritten. The project keeps its history. The
+  project, time and type of an event remain, so someone who knows that a project
+  had one member can still guess. If that is not acceptable, delete the events
+  by actor ID, as for a project.
+- **Unused actor IDs.** A row in `event_actors` is unique per user and project,
+  is created in the same batch as the event, and records when it was last used.
+  The job deletes it once its last event is past the full period.
+- **One deleted project.** Deleting a project does not erase its events. On an
+  operator's request the job deletes every event with that `project_id`, and its
+  delivery rows, first in the live database and then in the warehouse.
+- **When a warehouse row is really gone.** Queries stop seeing it at once, but a
+  delete in Iceberg [only marks old files for cleanup](https://developers.cloudflare.com/basin-catalog/deleting-data/#what-happens-during-deletion).
+  Once a week the job runs `expire_snapshots` for snapshots older than 7 days,
+  keeping only the current one, and `remove_orphan_files` for files that a
+  crashed run left behind. The files are gone about two weeks after the delete.
+  This needs the table's delete, update and merge modes set to copy-on-write,
+  so that a delete rewrites the file and does not only add a marker.
+- **When a live row is really gone.** D1 Time Travel can restore it for 30 days,
+  and this cannot be turned off. An erasure is complete after that.
+- **After a restore.** A D1 restore brings back erased rows and forgets the
+  request. The request is therefore first written to an erasure list outside the
+  database, as one small file with the random actor ID or the project ID. The
+  job applies the whole list every day, so erased data returns for at most a day
+  after a restore. It removes an entry only after a run that reached both stores,
+  found nothing left to change, and came at least 35 days after the last change.
+  No restore point still holds the data then, and an erasure that keeps failing
+  is never forgotten. With a live window under 30 days, a restore could also lose
+  `event_actors` rows for events already exported, and with them who did it.
+
+A payload already sent to a webhook receiver cannot be erased by Serve.
+
+#### Who may query it
+
+Data access in Basin stops at the bucket. Access can be limited to
+[one table](https://developers.cloudflare.com/basin-catalog/platform/role-based-access-control/)
+for catalog metadata, but the R2 permission needed to read the data covers the
+whole bucket, and no permission per row is documented. Separate tables per
+project would therefore not separate tenants. So:
+
+- No tenant, and no code acting for a tenant, sends SQL to the warehouse.
+- A project reads its own events through the query API (Decision, §2), which
+  covers the live 30 days. For older events an operator runs the query for one
+  `project_id` and hands over the result. If that is asked for often, add an API
+  route that checks `manage_webhooks` and runs a fixed query with the project ID
+  taken from the checked route, never from user SQL.
+- There are three account tokens: read-only for named operators, read and write
+  for the job, and one that Cloudflare stores for compaction. Each is created
+  [through the API](https://developers.cloudflare.com/basin-catalog/manage-catalogs/#create-api-token-via-api)
+  with a policy that names its buckets, because the Admin permissions offered in
+  the dashboard are not described as limited to a bucket. Check that each one is
+  refused on the asset bucket.
+- The documentation disagrees with itself on the operator token.
+  [One page](https://developers.cloudflare.com/basin-catalog/manage-catalogs/#authenticate-your-iceberg-engine)
+  says read-only R2 access is enough for Basin SQL, and
+  [another](https://developers.cloudflare.com/basin-sql/query-data/#authentication)
+  asks for read and write. Test the read-only token first.
+
+#### Without Cloudflare
+
+Serve reaches the warehouse through one port, `EventArchive`, as ADR-012 asks.
+The Node runtime has no implementation of it, and neither does a Cloudflare
+deployment that has not set up Basin. There, events stay in the SQL database for
+the whole period, 30 days plus 5 years, and the scheduled cleanup then deletes
+them. The query API covers all of it, erasure runs in SQL only, and nothing else
+in Serve changes. An operator may set a shorter period. The erasure list needs
+durable file storage, which Node does not have yet (ADR-012). Until it does, an
+operator who restores a backup repeats the erasures.
+
+On D1 without a warehouse the 10 GB limit applies. At 1 million events a month
+the database is full in about 20 months, so such a deployment needs the
+warehouse or a shorter period.
+
+#### Cost
+
+These are assumptions, since no event has been written yet: 1 million events a
+month, about 500 bytes each. 200,000 generated events, with IDs of 26 characters
+and the fields of §1, took 470 bytes each as JSON and 496 bytes each in SQLite
+with three indexes. The table is counted at the size of the JSON, without
+compression, so storage is an upper estimate. Free allowances are ignored except
+where noted. The container time is a guess until it is measured.
+
+| Item, over 5 years | 1 million a month | 10 million a month |
+|---|---|---|
+| R2 storage, growing to 30 GB or 300 GB, at [$0.0185 per GB-month](https://developers.cloudflare.com/r2/pricing/) | $17 | $169 |
+| Container on [`standard-2`](https://developers.cloudflare.com/containers/platform/pricing/), 5 minutes a day, or 5 to 50 at the higher volume | $20 | $20 to $196 |
+| Basin SQL, ten full scans a month | $23 | $229 |
+| Catalog and R2 operations, compaction, inside the free allowances | $0 | $0 |
+| **Warehouse total** | **About $60, or $1 a month** | **About $420 to $590** |
+
+The live store costs extra, and at the higher volume it costs more than the
+warehouse. Writing an event once and deleting it once is about 10 D1 rows with
+its indexes. At 1 million events a month that is 10 million rows, inside the 50
+million included, or $10 a month if other use has taken the allowance. At 10
+million events it is $50 to $100 a month, or $3,000 to $6,000 over 5 years. The
+live rows then take at least 5 GB of the 10 GB that D1 allows. Delivery rows are
+in neither figure. Events have to stay in the same database as the assets, so
+this design stops fitting somewhat above 10 million events a month.
+
+#### To test before building
+
+- A Spark container on Cloudflare can write to Basin Catalog, a killed run
+  leaves the table unchanged, and one day's export takes minutes.
+- A delete that collides with automatic compaction fails cleanly and succeeds on
+  retry.
+- Each token reaches its own buckets only, and a read-only token can run Basin
+  SQL.
+
+#### Still to decide
+
+| Question | Recommendation |
 |---|---|
-| A. 30 days in SQL, then Parquet files kept forever (the text below) | An archive job, a Parquet library, and files that must be rewritten to erase one person |
-| **B. SQL only, with a configurable window, 30 days by default (recommended for v1)** | No history past the window |
-
-With B, `webhook_deliveries` uses the same window (the text below sets none),
-replay works only inside it, and events of a deleted project stay until the
-window ends. An archive can come later in its own ADR.
-
-One fact decides between them: whether any user has a contract or a rule that
-requires audit history for longer than the window. If so, that length has to be
-known before v1.
+| Are delivery rows exported too? | No. They are deleted after 30 days. The Context below also asks for a record of what was notified, and this keeps that part for 30 days only. If an audit must show notifications for 5 years, export the delivery rows as a second table |
+| Does erasing a person remove the events or only the link to the person? | Only the link, so the project keeps its history |
+| Does deleting a project erase its events? | No. They stay for the full period, and an operator erases them on request |
+| Is it acceptable that Cloudflare does not guarantee the country the warehouse is stored in? | Yes, with an Asia-Pacific [location hint](https://developers.cloudflare.com/basin-catalog/platform/data-location/), which is best effort. A customer who needs a guarantee needs another warehouse |
 
 ### 3. Personal data in the log
 
-- Record the actor by internal ID only. No email, name or IP address.
+- Record the actor by a random ID that Serve creates for the event log. No
+  email, name or IP address. The user ID itself is not used, because in the
+  default sign-in setup it is the identity provider's `sub`
+  (`adapters/sql/tenancy.ts`), whose format Serve does not control. The query API
+  turns the random ID into a user for a caller who may read the log. A webhook
+  receiver gets the random ID only.
 - Do not copy filenames, descriptions, `userMeta` or old and new values into
   the event. `asset.updated` lists the names of the changed fields, not their
-  values. This replaces the `{ asset, changes }` payload below.
+  values. This replaces the `{ asset }` and `{ asset, changes }` payloads below.
+- Drop the `meta` column of the `events` table below. Nothing says what may go
+  into it.
+- An event about an access grant (ADR-014) carries the grant's ID, not the email
+  or user it names.
 - Reading the log needs the same permission as managing webhooks
   (`manage_webhooks`), because it shows who did what.
-- An internal ID still points to a person while the user record exists. With
-  option B the log clears itself. With option A, erasure needs its own design.
+- A random actor ID points to a person only while its row in `event_actors`
+  exists. §2 describes erasure.
+- The warehouse holds the same fields as the live table and nothing more.
 
 ### 4. Webhook signing
 
@@ -142,8 +373,9 @@ nothing else. A project cannot set it.
 ### 6. Scope of the first version
 
 Recommended for v1: event log, query API, endpoints, signed delivery, retries,
-delivery log, test and replay. Later: Parquet archive, `listen` and `trigger`
-in the CLI, and the `EVENT_QUEUE_*` system queues of §5, which work only on
+delivery log, test and replay. The export to the warehouse (§2) follows, and is
+due 30 days after the first event. Until it runs, no event is deleted. Later:
+`listen` and `trigger` in the CLI, and the `EVENT_QUEUE_*` system queues of §5, which work only on
 Cloudflare while ADR-012 asks for one port on every platform.
 
 **Order.** ADR-015 or ADR-006 is decided first, because it fixes the list of
@@ -228,58 +460,13 @@ CREATE INDEX idx_events_asset ON events(
 ) WHERE json_extract(data, '$.assetId') IS NOT NULL;
 ```
 
-#### Retention and Cold Archival
+#### Retention
 
-Events follow a **hot/cold** two-tier storage model:
+Events stay in D1 for 30 days, are then exported to the warehouse, and are
+deleted there after 5 years. The design is in
+[§2 of "To settle before building"](#2-retention).
 
-**Hot tier (D1)** — last 30 days. Supports real-time queries, event replay, and delivery log correlation. A scheduled archival job incrementally moves expired events to cold storage.
-
-**Cold tier (R2, Parquet)** — 30 days and older. Expired events are archived to R2 as Parquet files before being deleted from D1. This preserves long-term auditability while keeping D1 lean.
-
-```
-R2 key layout:
-  events/{projectId}/year=2026/month=03/day=24/events.parquet
-```
-
-**Why Parquet?**
-- Columnar format enables efficient analytical queries (e.g., "count all `asset.dirty` events in March") without reading entire files.
-- Excellent compression ratio for repetitive event data (type strings, project IDs).
-- Widely supported by analytics tools (DuckDB, Pandas, BigQuery, Athena) — users can download and analyze their own event history.
-- R2's zero-egress cost makes cold storage essentially free at rest.
-
-**Incremental archival process** (cron trigger, every hour):
-
-Cloudflare Workers cron has a CPU time limit, so the archival job is designed to be **incremental and resumable** — it processes a small batch per invocation and picks up where it left off on the next run.
-
-1. Read the archival cursor from KV (`archival_cursor` → `{ projectId, timestamp }`). On first run, start from the oldest event.
-2. Query D1 for a batch of events older than 30 days, starting from the cursor position (`WHERE timestamp < :cutoff AND (project_id, timestamp) > (:cursorProject, :cursorTimestamp) ORDER BY project_id, timestamp LIMIT :batchSize`).
-3. Group the batch by project and day.
-4. For each (project, day) group:
-   - Serialize events into a Parquet file (using parquet-wasm, or delegating to a Container if volume exceeds Worker limits).
-   - Upload to R2. If a Parquet file already exists for that (project, day), append by reading the existing file, merging, and re-uploading.
-   - Delete the archived rows from D1.
-5. Update the archival cursor in KV to the last processed position.
-6. If the batch was full (more work remaining), the next hourly invocation continues from the cursor.
-
-**Key properties:**
-- **Timeout-safe**: Each invocation processes a fixed-size batch (e.g., 1000 events). If the Worker times out mid-batch, no data is lost — undeleted rows remain in D1 and will be re-processed on the next run.
-- **Idempotent**: Re-archiving the same events produces the same Parquet output. The delete-after-upload pattern means duplicate archival is harmless (same data written to R2 twice, then the D1 row is deleted).
-- **Catches up naturally**: If event volume is high, the hourly job processes one batch per run. Over time (hours/days), it drains the backlog without any single invocation needing to handle the full volume.
-
-**Cold tier query** — not served via the real-time Query API. Instead, users can download Parquet files directly via a dedicated endpoint:
-
-```
-GET /api/v1/projects/:projectId/events/archive
-  ?year=2026&month=03
-→ 200 { "files": [
-    { "key": "events/proj-1/year=2026/month=03/day=01/events.parquet", "size": 12345, "url": "..." },
-    ...
-  ]}
-```
-
-Signed R2 URLs are returned for direct download. This keeps the hot-path API simple while providing full historical access.
-
-#### Query API (Hot Tier)
+#### Query API
 
 ```
 GET /api/v1/projects/:projectId/events
@@ -291,7 +478,7 @@ GET /api/v1/projects/:projectId/events
   ?cursor=...
 ```
 
-Returns events newest-first with cursor-based pagination.
+Returns events newest-first with cursor-based pagination. It covers the events in the live database: the last 30 days, or the whole period on a deployment without a warehouse.
 
 ### 3. Webhook Subscriptions
 
@@ -357,9 +544,9 @@ The `secret` is returned only on creation. It can be rotated via `POST /api/v1/p
   "projectId": "proj-1",
   "data": {
     "assetId": "asset-abc",
-    "version": { "id": "ver-xyz", "version": 3, "filename": "data.fgb", "status": "ready" }
+    "version": { "id": "ver-xyz", "version": 3, "status": "ready" }
   },
-  "actor": { "type": "user", "id": "user-123" }
+  "actor": { "type": "user", "id": "act-7Q2M..." }
 }
 ```
 
@@ -501,7 +688,7 @@ System queue messages carry the same event payload as webhooks, without signing:
   "timestamp": 1710100000000,
   "projectId": "proj-1",
   "data": { "assetId": "asset-abc", "version": { ... } },
-  "actor": { "type": "user", "id": "user-123" }
+  "actor": { "type": "user", "id": "act-7Q2M..." }
 }
 ```
 
@@ -712,7 +899,7 @@ Re-deliver a past event to a webhook endpoint.
 
 ### 8. Event Replay API
 
-For programmatic replay (useful for recovery and debugging):
+For programmatic replay (useful for recovery and debugging). Only events still in the live database can be replayed:
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -739,7 +926,7 @@ POST /api/v1/projects/proj-1/webhooks/wh-abc/replay
 | Concern | Re:Earth Serve |
 |---------|---------------|
 | Event production | Emits events on every state change |
-| Event persistence | Stores in D1 with 30-day retention, archived to R2/Parquet |
+| Event persistence | Stores in the live database for 30 days, then in the warehouse for 5 years. Without a warehouse, in the database for the whole period |
 | System queue publishing | Publishes to all bound `EVENT_QUEUE_*` Cloudflare Queues |
 | Webhook registration | CRUD per project |
 | Webhook delivery | Queue-based, at-least-once, signed |
@@ -810,26 +997,44 @@ Store events in KV with TTL for automatic expiration.
 Rejected because:
 - Events need to be queried by type, asset, time range — KV does not support indexed queries.
 - D1 provides SQL filtering, pagination, and aggregation for the event log API.
-- Event retention cleanup is a simple `DELETE WHERE timestamp < ?` in D1.
+- A KV entry expires at its TTL whether or not it was exported. A D1 row stays until the export is confirmed (§2 of "To settle before building").
 
-### Keep All Events in D1 Indefinitely
+### Keep Events in D1 for the Whole Period
 
-Skip cold archival; rely on D1 for the full event history.
+Skip the warehouse and keep 5 years of events in the live database.
+
+Rejected on Cloudflare because:
+- A D1 database holds at most 10 GB, and the event table shares it with the asset metadata. At 1 million events a month, 5 years is about 30 GB.
+- D1 storage costs $0.75 per GB-month, about 40 times the R2 price.
+
+It is what a deployment without a warehouse does, since other SQL databases do not have this limit.
+
+### Keep 30 Days Only
+
+Delete events after the live window and keep no history.
+
+Rejected because events have to be kept for 5 years.
+
+### Keep Every Event Forever
+
+Archive to files that are never deleted.
+
+Rejected because the period is 5 years, and because the log says who did what. It should not outlive its purpose.
+
+### Parquet or NDJSON Files Without a Catalog
+
+Write one file per project and day to R2 and let users download them.
 
 Rejected because:
-- D1 is SQLite-based with row/storage limits. Months of event data across many projects will degrade write performance (index maintenance) and increase storage costs.
-- Historical event queries (analytics, compliance audits) are read-heavy and analytical in nature — columnar Parquet is far more efficient than row-oriented SQLite for these patterns.
-- R2 storage is effectively free (no egress cost), making the hot/cold split a clear cost optimization.
+- Erasing one project means finding and rewriting files by hand, with no atomic commit across them.
+- Appending to a day means reading, merging and uploading the file again, and a crash between the upload and the delete has to be handled for each file.
+- Basin SQL does not read files outside a catalog table.
 
-### Archive to NDJSON Instead of Parquet
+### Load the Warehouse Through Basin Pipelines
 
-Export archived events as newline-delimited JSON files.
+Send each event, or each expired batch, to a Pipelines stream.
 
-Rejected because:
-- NDJSON is easy to produce but inefficient to query — reading a month of events requires scanning the entire file.
-- Parquet's columnar compression typically achieves 5–10× smaller file sizes for structured event data.
-- Parquet is directly queryable by DuckDB, BigQuery, Athena, etc. — NDJSON requires conversion first.
-- The overhead of producing Parquet (via parquet-wasm or a Container) is minimal compared to the long-term query and storage benefits.
+Rejected because nothing in the documentation removes duplicates when a batch is sent again after an unclear failure, events that fail the schema are dropped after they were accepted, and an erasure cannot reach events still in the stream. The exactly-once guarantee is given for the sink, not for the sender. Reconsider it if events ever have to be in the warehouse within minutes.
 
 ### No Event Log (Webhooks Only)
 
@@ -847,12 +1052,14 @@ Rejected because:
 - **Scalability**: Two-queue architecture (fan-out + delivery) handles bursty events (e.g., dirty propagation across 100 assets) with auto-scaling consumers.
 - **Developer experience**: Stripe CLI-inspired tooling (`listen`, `trigger`, `replay`) makes webhook integration fast to develop and debug.
 - **Reliability**: At-least-once delivery with exponential backoff, DLQ for persistent failures, and automatic endpoint disabling prevent runaway retries.
-- **Storage cost**: D1 holds only 30 days of events (hot tier). Older events are archived as Parquet to R2 (cold tier, zero egress cost), keeping D1 lean while preserving full history for audits and analytics.
+- **Retention**: Events are kept for 30 days in the live database and 5 years in the warehouse, then deleted. At 1 million events a month the warehouse costs about $1 a month.
+- **More to operate**: On Cloudflare the export adds two buckets, a second Worker, a container image with Spark, three tokens and several alerts. A deployment without them still works and keeps events in its database.
+- **Older events need an operator**: Projects read the last 30 days through the API. A request for older events goes to an operator.
 - **Latency**: The queue-based pipeline adds latency (seconds) compared to synchronous webhook dispatch, but provides reliability and backpressure.
 
 ## Open Questions
 
 - WebSocket-based `listen` vs. long-polling — depends on Cloudflare Durable Objects availability for WebSocket relay.
 - Event batching — should high-frequency events (e.g., extraction progress) be batched/debounced before webhook delivery?
-- Per-project event retention configuration and billing model.
+- Per-project retention and a billing model. The periods in §2 are set per deployment.
 - IP allowlisting for webhook delivery (some enterprise receivers require known source IPs).
