@@ -1,5 +1,7 @@
 export interface SyntheticEntry {
   name: string;
+  /** The name's bytes when they are not `name` in UTF-8. */
+  rawName?: Uint8Array;
   data: Uint8Array;
   commentPadding?: number;
   method?: number;
@@ -16,7 +18,7 @@ export function writeZip(entries: SyntheticEntry[]): Uint8Array {
   const centrals: Uint8Array[] = [];
   let offset = 0;
   for (const entry of entries) {
-    const name = encoder.encode(entry.name);
+    const name = entry.rawName ?? encoder.encode(entry.name);
     const crc = crc32(entry.data);
     const payload = entry.compressed ?? entry.data;
     const extra = entry.localExtra ?? new Uint8Array(0);
