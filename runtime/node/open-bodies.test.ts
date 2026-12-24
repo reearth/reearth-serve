@@ -3,12 +3,14 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { gzipSync } from "node:zlib";
 import { serve, type HttpBindings } from "@hono/node-server";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { MemoryFileStorage } from "../../adapters/memory/storage";
 import { S3Client } from "../../adapters/s3/client";
 import { ACCESS_KEY_ID, fakeStore, SECRET } from "../../adapters/s3/fake-store";
 import { S3FileStorage } from "../../adapters/s3/storage";
 import { buildNodeRuntime } from "./deps";
 import { createNodeHandler } from "./index";
+import { OpenBodies } from "./open-bodies";
 
 const SIZE = 8 * 1024 * 1024;
 const NEVER_MS = 600_000;
@@ -110,6 +112,7 @@ describe("a stored file nobody will read gives its store connection back", { tim
   });
 
   test("a client that leaves in the middle of the body", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const { store, request, upload } = await start();
     const id = await upload("a.bin");
 
@@ -118,5 +121,16 @@ describe("a stored file nobody will read gives its store connection back", { tim
     expect(await store.openConnections()).toBe(1);
     response.on("error", () => {}).destroy();
     await expect.poll(store.openConnections, POLL).toBe(0);
+    expect(logged).not.toHaveBeenCalled();
+    logged.mockRestore();
   });
+});
+
+test("a read after its request has ended is an error, not the end of the file", async () => {
+  const storage = new MemoryFileStorage();
+  await storage.put("a", new Blob(["abc"]).stream(), "text/plain", 3);
+  const bodies = new OpenBodies();
+  const file = await bodies.during(() => OpenBodies.recordedBy(storage).get("a"));
+  bodies.release();
+  await expect(new Response(file!.body).text()).rejects.toThrow("given up");
 });

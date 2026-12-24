@@ -1,3 +1,4 @@
+import type { FileStorage } from "../asset/repository";
 import { createSingleFlight } from "./single-flight";
 import type { TableView } from "./views";
 import type { DirectoryRefusal } from "./zip/directory";
@@ -13,6 +14,12 @@ export type Built = { ok: true; view: TableView; bytes: number } | { ok: false; 
  * parsed again for every lookup. A missing original is never remembered.
  */
 export interface ArchiveCache {
+  /**
+   * Where a view reads, for a runtime whose request storage gives up its reads
+   * when the client leaves. Requests share those reads, and one cut short looks
+   * like a damaged archive. Unset, the storage of the request that builds it.
+   */
+  readonly storage?: FileStorage;
   load(key: string, build: () => Promise<Built>): Promise<Built>;
   evict(key: string): void;
   distrust(key: string): void;

@@ -36,7 +36,8 @@ function pinClientIp(request: Request, env: HttpBindings | undefined): void {
 export function createNodeHandler(
   runtime: NodeRuntime,
 ): (request: Request, env?: HttpBindings) => Promise<Response> {
-  const app = createApp({ ...runtime.deps, storage: OpenBodies.recordedBy(runtime.deps.storage) });
+  const { storage, archives } = runtime.deps;
+  const app = createApp({ ...runtime.deps, storage: OpenBodies.recordedBy(storage), archives: { ...archives, storage } });
 
   const answer = async (request: Request, env: HttpBindings | undefined): Promise<Response> => {
     const bodies = new OpenBodies();
@@ -44,7 +45,8 @@ export function createNodeHandler(
     const outgoing = env?.outgoing;
     // `close` is not emitted again for a client that has already left.
     if (outgoing?.destroyed) bodies.release();
-    else outgoing?.once("close", () => bodies.release());
+    // The server cancels the response on `close` as well. It goes first, or it would log each release as an error.
+    else outgoing?.once("close", () => setImmediate(() => bodies.release()));
     return response;
   };
 

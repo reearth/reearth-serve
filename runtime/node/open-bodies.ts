@@ -10,7 +10,7 @@ import type { FileStorage } from "../../core/asset/repository";
  */
 export class OpenBodies {
   static readonly #current = new AsyncLocalStorage<OpenBodies>();
-  readonly #readers = new Set<ReadableStreamDefaultReader<Uint8Array>>();
+  readonly #giveUps = new Set<() => void>();
 
   /** `storage`, with each body it opens recorded for the request being answered. */
   static recordedBy(storage: FileStorage): FileStorage {
@@ -34,16 +34,22 @@ export class OpenBodies {
 
   /** Give up whatever was not read. Finished bodies are not affected. */
   release(): void {
-    for (const reader of this.#readers) reader.cancel().catch(() => {});
-    this.#readers.clear();
+    for (const giveUp of this.#giveUps) giveUp();
+    this.#giveUps.clear();
   }
 
   /** Reads through a reader held here, because a stream locked by a decoder cannot be cancelled. */
   #record(file: StoredFile): StoredFile {
     const reader = file.body.getReader();
-    this.#readers.add(reader);
     const body = new ReadableStream<Uint8Array>(
       {
+        start: (controller) => {
+          this.#giveUps.add(() => {
+            // An error, because an early end would pass for a shorter file.
+            controller.error(new Error("the stored file was given up: its request has ended"));
+            reader.cancel().catch(() => {});
+          });
+        },
         async pull(controller) {
           const { done, value } = await reader.read();
           if (done) controller.close();
