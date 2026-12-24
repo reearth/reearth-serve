@@ -10,7 +10,7 @@ import { RunGrantCodec, type RunGrant } from "../../core/container/grant";
 import { buildNodeRuntime, type NodeRuntime } from "./deps";
 import { listen } from "./index";
 
-const SECRET = "internal-secret";
+const SECRET = "internal-secret-of-32-characters";
 const CALLBACK_HOST = "serve.internal:8788";
 const BASE_HOST = "serve.example.test";
 const FILES = "/internal/object-store/files";
@@ -42,6 +42,9 @@ beforeEach(async () => {
     INTERNAL_API_SECRET: SECRET,
     SITE_HOST_SUFFIX: ".sites.example.net",
     SITE_REGISTRABLE_DOMAIN: "example.net",
+    CONTAINER_LAUNCHER: "docker",
+    CONTAINER_NETWORK: "jobs",
+    CONTAINER_EXTRACTOR_IMAGE: "extractor",
     OBJECT_STORE_ENDPOINT: store.config.endpoint,
     OBJECT_STORE_ACCESS_KEY_ID: store.config.accessKeyId,
     OBJECT_STORE_SECRET_ACCESS_KEY: STORE_SECRET,

@@ -227,9 +227,47 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ ...OBJECT_STORE, OBJECT_STORE_BUKCET: "files" })).toThrow("OBJECT_STORE_BUKCET");
   });
 
-  test("an unsupported CONTAINER_LAUNCHER fails loudly instead of silently doing nothing", () => {
-    expect(() => loadConfig({ CONTAINER_LAUNCHER: "docker" })).toThrow(/not supported/);
+  test("an unknown CONTAINER_LAUNCHER fails loudly instead of silently doing nothing", () => {
+    expect(() => loadConfig({ CONTAINER_LAUNCHER: "podman" })).toThrow('CONTAINER_LAUNCHER must be "none" or "docker"');
     expect(loadConfig({ CONTAINER_LAUNCHER: "none" }).containerLauncher).toBe("none");
+  });
+
+  const LAUNCHER = {
+    ...OBJECT_STORE,
+    BASE_URL: "https://serve.example.test",
+    CONTAINER_LAUNCHER: "docker",
+    CONTAINER_NETWORK: "serve-jobs",
+    CONTAINER_EXTRACTOR_IMAGE: "extractor",
+    CONTAINER_CALLBACK_URL: "http://serve:8788",
+    INTERNAL_API_SECRET: "x".repeat(32),
+  };
+
+  test("CONTAINER_LAUNCHER=docker, and stalled jobs are retried sooner with a launcher", () => {
+    expect(loadConfig(LAUNCHER)).toMatchObject({
+      containerLauncher: { kind: "docker", network: "serve-jobs" },
+      containerCallbackUrl: "http://serve:8788",
+      extractionStuckThresholdSeconds: 1800,
+    });
+    expect(loadConfig({}).extractionStuckThresholdSeconds).toBe(86_400);
+    expect(loadConfig({ ...LAUNCHER, EXTRACTION_STUCK_THRESHOLD_SECONDS: "600" }).extractionStuckThresholdSeconds).toBe(600);
+  });
+
+  test.each([
+    ["no network", { CONTAINER_NETWORK: undefined }, "CONTAINER_NETWORK"],
+    ["no image", { CONTAINER_EXTRACTOR_IMAGE: undefined }, "CONTAINER_EXTRACTOR_IMAGE"],
+    ["no object store", Object.fromEntries(Object.keys(OBJECT_STORE).map((name) => [name, undefined])), "OBJECT_STORE_*"],
+    ["no internal secret", { INTERNAL_API_SECRET: undefined }, "INTERNAL_API_SECRET"],
+    ["a short internal secret", { INTERNAL_API_SECRET: "x".repeat(31) }, "INTERNAL_API_SECRET"],
+    ["a loopback callback address", { CONTAINER_CALLBACK_URL: "http://127.0.0.1:8788" }, "CONTAINER_CALLBACK_URL"],
+    ["a server that listens on loopback only", { ANONYMOUS_UPLOAD_ENABLED: "true" }, "loopback"],
+  ])("a launcher with %s refuses to start", (_, settings, message) => {
+    expect(() => loadConfig({ ...LAUNCHER, ...settings })).toThrow(message);
+  });
+
+  test("a launcher that has only BASE_URL to call back to needs one that is not localhost", () => {
+    const settings = { ...LAUNCHER, CONTAINER_CALLBACK_URL: undefined };
+    expect(loadConfig(settings).containerCallbackUrl).toBe("https://serve.example.test");
+    expect(() => loadConfig({ ...settings, BASE_URL: undefined })).toThrow("CONTAINER_CALLBACK_URL");
   });
 
   test("CREDENTIALED_ORIGINS is parsed, and a malformed entry refuses to start", () => {

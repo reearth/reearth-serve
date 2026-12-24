@@ -1,4 +1,5 @@
 import { handleScheduled } from "../../core/cleanup/handler";
+import { retryDelaySeconds } from "../../core/extraction/backoff";
 import { handleQueue } from "../../core/extraction/handler";
 import type { ThumbnailMessage } from "../../core/thumbnail/queue";
 import type { QueueMessage } from "../../core/queue/port";
@@ -7,6 +8,8 @@ import type { NodeRuntime } from "./deps";
 
 /** How many queued messages one tick may claim per queue. */
 const BATCH_SIZE = 50;
+/** Fewer, because the tick waits for each image and a claimed message is lost if the process dies. */
+const THUMBNAIL_BATCH_SIZE = 10;
 
 export type CronResult = {
   extraction: number;
@@ -29,14 +32,16 @@ export async function runCron(runtime: NodeRuntime): Promise<CronResult> {
   const { deps, extractionQueue, thumbnailQueue, kv } = runtime;
   const skipped: string[] = [];
 
+  // Queued work can still run when Docker does not answer this once.
+  await runtime.sweepContainers().catch((e: unknown) => console.error("Could not remove old containers:", e));
   await handleScheduled(deps);
 
   const extraction = await drain(extractionQueue, (messages) => handleQueue(messages, deps));
 
   let thumbnail = 0;
-  const consumeThumbnails = await loadThumbnailConsumer();
+  const consumeThumbnails = (await loadThumbnailConsumer()) ?? (deps.containers.thumbnailGeneratorAvailable ? thumbnailInContainer : null);
   if (consumeThumbnails) {
-    thumbnail = await drain(thumbnailQueue, (messages) => consumeThumbnails(messages, deps));
+    thumbnail = await drain(thumbnailQueue, (messages) => consumeThumbnails(messages, deps), THUMBNAIL_BATCH_SIZE);
   } else {
     skipped.push("thumbnail");
   }
@@ -49,8 +54,9 @@ export async function runCron(runtime: NodeRuntime): Promise<CronResult> {
 async function drain<T>(
   queue: SqlJobQueue<T>,
   consume: (messages: QueueMessage<T>[]) => Promise<void>,
+  batchSize = BATCH_SIZE,
 ): Promise<number> {
-  const messages = await queue.receive(BATCH_SIZE);
+  const messages = await queue.receive(batchSize);
   if (messages.length === 0) return 0;
   try {
     await consume(messages);
@@ -61,6 +67,20 @@ async function drain<T>(
   }
   return messages.length;
 }
+
+/** For a runtime that cannot load the codecs: every image goes to a container, small ones too. */
+const thumbnailInContainer: ThumbnailConsumer = async (messages, deps) => {
+  for (const message of messages) {
+    const { assetId, versionId, sourceKey, contentType } = message.body;
+    try {
+      await deps.containers.generateThumbnails({ assetId, versionId, sourceKey, contentType });
+      message.ack();
+    } catch (e) {
+      console.error(`Failed to generate thumbnails for ${assetId}:`, e);
+      message.retry({ delaySeconds: retryDelaySeconds(message.attempts) });
+    }
+  }
+};
 
 type ThumbnailConsumer = (
   messages: QueueMessage<ThumbnailMessage>[],
