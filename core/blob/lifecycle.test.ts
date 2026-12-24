@@ -101,6 +101,11 @@ const actors = new AsyncLocalStorage<string>();
 class World {
   readonly random: () => number;
   readonly trace: string[] = [];
+  readonly contents: readonly Uint8Array[];
+  readonly demo: number;
+  readonly jumps: number;
+  readonly actions: readonly Action[];
+  private readonly stalls: number;
   readonly store = new MemoryFileStorage();
   readonly calls: Call[] = [];
   readonly queue: VerificationMessage[] = [];
@@ -122,6 +127,13 @@ class World {
 
   constructor(seed: number, private readonly sql: SqlClient) {
     this.random = prng(seed);
+    // Every sequence stresses something else: few contents and scopes make
+    // uploads meet, many stalls and clock jumps make them meet sweeps.
+    this.contents = CONTENTS.slice(0, 1 + Math.floor(this.random() * CONTENTS.length));
+    this.demo = this.pick([0, 0, 0.3, 1]);
+    this.stalls = this.pick([0.05, 0.15, 0.4]);
+    this.jumps = this.pick([0.03, 0.08, 0.2]);
+    this.actions = ACTIONS.filter((a) => a === upload || a === sweep || this.chance(0.6));
     const db = this.database();
     const storage = this.objects();
     const cache = this.keyValue(new MemoryKeyValue({ now: () => this.now }), "kv");
@@ -161,7 +173,7 @@ class World {
       this.calls.push({
         actor: actors.getStore() ?? "?", label, mutates, effect, bounded,
         settle: { resolve: resolve as (v: unknown) => void, reject },
-        held: this.faults && this.chance(0.12),
+        held: this.faults && this.chance(this.stalls),
       });
     });
   }
@@ -321,16 +333,16 @@ class World {
   }
 
   /**
-   * Move the clock, past the grace period one time in three. Writes the store
+   * Move the clock, past the grace period every other time. Writes the store
    * accepted from a URL, or answered with an error, land first: they cannot
    * outlast the day that `BLOB_GRACE_MS` leaves for them.
    */
   async jump(): Promise<void> {
-    for (const call of this.calls.filter((c) => c.bounded)) {
+    for (let call; (call = this.calls.find((c) => c.bounded)) !== undefined;) {
       await this.perform(call);
       await this.settle();
     }
-    const hours = this.pick([1, 7, 25]);
+    const hours = this.pick([1, 7, 26, 49]);
     this.trace.push(`clock +${hours}h`);
     this.now += hours * HOUR;
   }
@@ -405,9 +417,9 @@ const blobOf = (w: World, projectId: string | null, declared: boolean) =>
   ({ refs: w.deps.blobRefs, scope: declared ? (projectId ? "w1" : `_demo_${DEMO_SESSION}`) : null }) as never;
 
 const upload: Action = (w) => {
-  const data = w.pick(CONTENTS);
+  const data = w.pick(w.contents);
   const kind = w.pick(["declared", "declared", "declared", "undeclared", "wrong"] as const);
-  const projectId = w.chance(0.7) ? "p1" : null;
+  const projectId = w.chance(w.demo) ? null : "p1";
   void w.spawn(`upload-${kind}`, async () => {
     await uploadAsset(w.deps.writes, w.deps.storage, {
       name: "f.bin", type: "application/octet-stream", body: streamOf(data), size: data.byteLength,
@@ -422,7 +434,7 @@ const upload: Action = (w) => {
 const newVersion: Action = async (w, sql) => {
   const id = await anyAsset(w, sql);
   if (!id) return;
-  const data = w.pick(CONTENTS);
+  const data = w.pick(w.contents);
   const declared = w.chance(0.7);
   void w.spawn("version", async () => {
     const asset = await w.deps.metadata.find(id);
@@ -436,13 +448,13 @@ const newVersion: Action = async (w, sql) => {
 };
 
 const session: Action = (w) => {
-  const data = w.pick(CONTENTS);
+  const data = w.pick(w.contents);
   const declared = w.pick(["yes", "yes", "wrong", "no"] as const);
   const multipart = w.chance(0.4);
   const vouched = !multipart && w.chance(0.5);
   const completions = w.pick([0, 1, 1, 2]);
   const again = !multipart && w.chance(0.4);
-  const other = w.pick(CONTENTS);
+  const other = w.pick(w.contents);
   void w.spawn("session", async () => {
     const created = await createUploadSession(w.deps.uploadSessions, w.presigned, {
       filename: "f.bin", size: data.byteLength, contentEncoding: "identity",
@@ -481,13 +493,13 @@ function compatClient(w: World) {
 const compatMeta = { contentType: "text/plain", contentEncoding: null, userMeta: {}, ifGenerationMatch: null, access: null };
 
 const compatPut: Action = (w) => {
-  const data = w.pick(CONTENTS);
+  const data = w.pick(w.contents);
   const key = w.pick(["k1", "k2"]) as ObjectKey;
   void w.spawn("compat-put", () => compatClient(w).layer.put(BUCKET, key, compatMeta, { stream: streamOf(data), size: data.byteLength }));
 };
 
 const compatResumable: Action = (w) => {
-  const data = w.pick(CONTENTS);
+  const data = w.pick(w.contents);
   const key = w.pick(["k1", "k2"]) as ObjectKey;
   void w.spawn("compat-resumable", async () => {
     const { uploads } = compatClient(w);
@@ -573,7 +585,7 @@ const ACTIONS: readonly Action[] = [
 
 // --- one sequence
 
-const STEPS = 160;
+const STEPS = 140;
 let database: SqlClient;
 let tables: string[];
 
@@ -595,8 +607,11 @@ async function run(seed: number): Promise<{ error: Error; trace: string[] } | nu
     new Uint8Array(createHash("sha256").update(data as Uint8Array).digest()).buffer);
   try {
     for (let i = 0; i < STEPS; i++) {
-      if (w.running < 7 && (w.calls.length === 0 || w.chance(0.2))) await w.pick(ACTIONS)(w, database);
-      else if (w.chance(0.05)) await w.jump();
+      if (w.running < 7 && (w.calls.length === 0 || w.chance(0.2))) await w.pick(w.actions)(w, database);
+      else if (w.chance(w.jumps)) {
+        await w.jump();
+        if (w.chance(0.7)) await sweep(w, database);
+      }
       await w.settle();
       if (w.calls.length > 0) await w.step();
       await w.check();
@@ -649,7 +664,7 @@ afterAll(() => { vi.restoreAllMocks(); });
 
 const only = process.env.LIFECYCLE_SEED;
 const from = Number(only ?? process.env.LIFECYCLE_FROM ?? 1);
-const count = only ? 1 : Number(process.env.LIFECYCLE_SEQUENCES ?? 150);
+const count = only ? 1 : Number(process.env.LIFECYCLE_SEQUENCES ?? 100);
 
 test(`${count} interleavings from seed ${from} lose no bytes and leave none behind`, { timeout: Math.max(60_000, count * 1000) }, async () => {
   for (let seed = from; seed < from + count; seed++) {

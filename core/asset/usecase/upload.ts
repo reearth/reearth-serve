@@ -53,7 +53,8 @@ export async function uploadAsset(
   const now = Date.now();
   const contentType = storedMediaType(file.type);
   // A declared upload is a blob, one the scope already holds or a new one; any
-  // other is stored at the asset's own key. A declared mismatch throws here, before any row exists, with nothing stored.
+  // other is stored at the asset's own key. A declared mismatch throws here,
+  // before any row exists, with nothing stored.
   const stored = await storeDirectUpload(storage, options.blob, {
     body: file.body, size: file.size, contentType, contentEncoding: file.contentEncoding, sha256: file.sha256,
   }, { key: storageKey(id, file.name), rowId: id }, now);
@@ -140,8 +141,7 @@ export async function uploadAsset(
     });
   } catch (e) {
     if (options.blob && stored.placement) {
-      const failure = await abandonUpload(options.blob.refs, stored.placement, writtenKeys(finalised), id, e);
-      throw failure;
+      throw await abandonUpload(options.blob.refs, stored.placement, writtenKeys(finalised), id, e);
     }
     await dropUnwrittenBytes(storage, [key, ...writtenKeys(finalised)], e, options.publish ?? options.written);
     throw e;
