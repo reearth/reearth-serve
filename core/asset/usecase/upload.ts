@@ -12,6 +12,7 @@ import type { JobQueue } from "../../queue/port";
 import type { ExtractionMessage } from "../../extraction/handler";
 import { failureClassOf } from "../../job/failure-class";
 import { storedMediaType } from "../../file/media-type";
+import { bodyMatchingLabel } from "../compression";
 
 export async function uploadAsset(
   writes: AtomicWrites,
@@ -34,7 +35,8 @@ export async function uploadAsset(
   const contentType = storedMediaType(file.type);
   const key = storageKey(id, file.name);
 
-  await storage.put(key, file.body, contentType, file.size,
+  const body = await bodyMatchingLabel(file.body, file.contentEncoding);
+  await storage.put(key, body, contentType, file.size,
     file.contentEncoding ? { contentEncoding: file.contentEncoding } : undefined,
   );
 
@@ -297,7 +299,7 @@ if (import.meta.vitest) {
       writes, mockStorage(),
       {
         name: "data.json", type: "application/json",
-        body: toStream(new Uint8Array(50)), size: 50,
+        body: toStream(Uint8Array.of(0x1f, 0x8b, 0x08, ...new Uint8Array(47))), size: 50,
         contentEncoding: "gzip", originalSize: 200,
       },
       3600, "https://example.com",

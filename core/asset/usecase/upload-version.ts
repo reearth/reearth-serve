@@ -12,6 +12,7 @@ import type { JobQueue } from "../../queue/port";
 import type { ExtractionMessage } from "../../extraction/handler";
 import { failureClassOf } from "../../job/failure-class";
 import { storedMediaType } from "../../file/media-type";
+import { bodyMatchingLabel } from "../compression";
 
 export interface UploadVersionResult {
   version: AssetVersion;
@@ -45,7 +46,8 @@ export async function uploadVersion(
   const contentType = storedMediaType(file.type);
   const key = versionStorageKey(assetId, versionId, file.name);
 
-  await storage.put(key, file.body, contentType, file.size,
+  const body = await bodyMatchingLabel(file.body, file.contentEncoding);
+  await storage.put(key, body, contentType, file.size,
     file.contentEncoding ? { contentEncoding: file.contentEncoding } : undefined,
   );
 

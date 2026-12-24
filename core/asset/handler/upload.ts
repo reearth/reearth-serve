@@ -1,6 +1,7 @@
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import type { AppEnv } from "../../types";
+import { NotGzipError } from "../compression";
 import { uploadAsset } from "../usecase";
 import { ProjectGone } from "../repository";
 import { denyAnonymousUpload, resolveUploadProject, usageScopes } from "./shared";
@@ -96,6 +97,7 @@ export function registerUploadRoute(app: Hono<AppEnv>) {
 
       return c.json(result, 201);
     } catch (e) {
+      if (e instanceof NotGzipError) return c.json({ error: e.message }, 400);
       if (e instanceof ProjectGone) return c.json({ error: "Project not found" }, 404);
       const msg = e instanceof Error ? e.message : String(e);
       if (msg.includes("exceeds storage capacity")) {

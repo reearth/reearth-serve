@@ -13,6 +13,11 @@ const MIN_UPLOAD_EXPIRY_SECONDS = 3600; // 1 hour
 const MAX_UPLOAD_EXPIRY_SECONDS = 24 * 3600; // 24 hours
 const ASSUMED_UPLOAD_BYTES_PER_SECOND = 2 * 1024 * 1024;
 
+// A client that asks for gzip compresses the whole file before it sends it.
+// Above this it streams the file from disk as it is, so the object must not be
+// labelled gzip.
+const MAX_COMPRESSED_UPLOAD_BYTES = 1024 ** 3;
+
 export function uploadExpirySeconds(size: number): number {
   return Math.min(
     MAX_UPLOAD_EXPIRY_SECONDS,
@@ -32,7 +37,7 @@ export async function createUploadSession(
   const urlExpirySeconds = uploadExpirySeconds(params.size);
   const contentType = storedMediaType(params.contentType);
   const key = storageKey(id, params.filename);
-  const compress = shouldCompress(params.filename, params.size);
+  const compress = params.size <= MAX_COMPRESSED_UPLOAD_BYTES && shouldCompress(params.filename, params.size);
   const encodingOpts = compress ? { contentEncoding: "gzip" as const } : undefined;
 
   // Multipart upload

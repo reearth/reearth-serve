@@ -590,8 +590,8 @@ describe("hosts", () => {
 
 describe("V4 signed URLs", () => {
 
-  const put = (f: Fixture, url: string, body: string, headers: Record<string, string> = {}) =>
-    f.app.request(url, { method: "PUT", headers: { Host: API_HOST, "Content-Length": String(body.length), ...headers }, body });
+  const put = (f: Fixture, url: string, body: string | Buffer, headers: Record<string, string> = {}) =>
+    f.app.request(url, { method: "PUT", headers: { Host: API_HOST, "Content-Length": String(body.length), ...headers }, body: body as BodyInit });
 
   async function editor(overrides: Partial<Deps> = {}) {
     const f = await compatFixture(overrides);
@@ -599,19 +599,51 @@ describe("V4 signed URLs", () => {
     return { f, keyFile, headers: bearer(await accessToken(f, keyFile)) };
   }
 
+  /** "small body", as gzip. */
+  const SMALL_GZIP = Buffer.from("H4sIAAAAAAAA/yvOTczJUUjKT6kEACGClEcKAAAA", "base64");
+  const SMALL_GZIP_HASH = "crc32c=R0zRag==,md5=KX5olY+nfj+YwmezcrdmxA==";
   const cms = { contentType: "application/geo+json", contentEncoding: "gzip" };
   const cmsHeaders = { "Content-Type": cms.contentType, "Content-Encoding": cms.contentEncoding };
 
   test("a signed PUT with an application's options (content type, Content-Encoding, extra query parameters) stores the bytes with the signed content type and encoding", async () => {
     const { f, keyFile, headers } = await editor();
-    const res = await put(f, await signedUrl(keyFile, cms), "small body", cmsHeaders);
+    const res = await put(f, await signedUrl(keyFile, cms), SMALL_GZIP, cmsHeaders);
     expect(res.status).toBe(200);
-    expect(res.headers.get("x-goog-hash")).toBe("crc32c=Yk9x6g==,md5=KJ2vAHjAOf4oawDFYf2glw==");
+    expect(res.headers.get("x-goog-hash")).toBe(SMALL_GZIP_HASH);
     expect(res.headers.get("x-goog-generation")).toMatch(/^\d{16}$/);
     const got = await onApi(f, "/storage/v1/b/media/o/assets%2Fab%2Fsigned.txt", { headers });
     expect(await got.json()).toMatchObject({
-      name: "assets/ab/signed.txt", contentType: "application/geo+json", contentEncoding: "gzip", size: "10", md5Hash: "KJ2vAHjAOf4oawDFYf2glw==",
+      name: "assets/ab/signed.txt", contentType: "application/geo+json", contentEncoding: "gzip", size: String(SMALL_GZIP.length), md5Hash: SMALL_GZIP_HASH.split("md5=")[1],
     });
+  });
+
+  test("a body labelled gzip that is not gzip is 400 InvalidArgument, and neither a new object nor an overwrite lands", async () => {
+    const { f, keyFile, headers } = await editor();
+    const url = await signedUrl(keyFile, cms);
+    const refused = await put(f, url, "small body", cmsHeaders);
+    expect(refused.status).toBe(400);
+    expect(await refused.text()).toContain("<Code>InvalidArgument</Code>");
+    expect(await object(f, headers)).toBe(404);
+    expect((await put(f, url, SMALL_GZIP, cmsHeaders)).status).toBe(200);
+    expect((await put(f, url, "small body", cmsHeaders)).status).toBe(400);
+    expect(await object(f, headers)).toMatchObject({ md5Hash: createHash("md5").update(SMALL_GZIP).digest("base64") });
+  });
+
+  test("a resumable upload labelled gzip is refused when its content is not gzip", async () => {
+    const { f, headers } = await editor();
+    const send = async (content: string | Buffer) => {
+      const begun = await onApi(f, "/upload/storage/v1/b/media/o?uploadType=resumable&name=assets%2Fab%2Fsigned.txt", {
+        method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify({ contentEncoding: "gzip" }),
+      });
+      const location = new URL(begun.headers.get("Location")!);
+      return onApi(f, location.pathname + location.search, {
+        method: "PUT", body: content as BodyInit,
+        headers: { ...headers, "Content-Length": String(content.length), "Content-Range": `bytes 0-${content.length - 1}/${content.length}` },
+      });
+    };
+    expect((await send("small body")).status).toBe(400);
+    expect(await object(f, headers)).toBe(404);
+    expect((await send(SMALL_GZIP)).status).toBe(200);
   });
 
   test("a changed content type is SignatureDoesNotMatch in the XML shape", async () => {
@@ -664,7 +696,7 @@ describe("V4 signed URLs", () => {
     const { f, keyFile, headers } = await editor({ compatSignedPathPrefix: "/uploads" });
     const rewritten = new URL(await signedUrl(keyFile, cms));
     rewritten.pathname = `/uploads${rewritten.pathname}`;
-    expect((await put(f, rewritten.toString(), "small body", cmsHeaders)).status).toBe(200);
+    expect((await put(f, rewritten.toString(), SMALL_GZIP, cmsHeaders)).status).toBe(200);
     expect((await onApi(f, "/storage/v1/b/media/o/assets%2Fab%2Fsigned.txt", { headers })).status).toBe(200);
   });
 
@@ -811,7 +843,7 @@ describe("V4 signed URLs", () => {
       expect(preflight.headers.get("Access-Control-Allow-Origin")).toBe(ORIGIN);
       expect(preflight.headers.get("Access-Control-Allow-Methods")).toContain("PUT");
       expect(preflight.headers.get("Access-Control-Allow-Headers")).toBe("content-type,content-encoding");
-      const res = await put(f, url, "abc", { ...cmsHeaders, Origin: ORIGIN });
+      const res = await put(f, url, SMALL_GZIP, { ...cmsHeaders, Origin: ORIGIN });
       expect(res.status).toBe(200);
       expect(res.headers.get("Access-Control-Allow-Origin")).toBe(ORIGIN);
       const exposed = res.headers.get("Access-Control-Expose-Headers")!.split(", ");
