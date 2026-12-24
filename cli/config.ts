@@ -24,6 +24,9 @@ export interface Credentials {
   accessToken: string;
   refreshToken?: string;
   expiresAt?: number;
+  /** The provider that issued the tokens. A refresh token goes back only there. */
+  issuer?: string;
+  clientId?: string;
 }
 
 function ensureDir(): void {

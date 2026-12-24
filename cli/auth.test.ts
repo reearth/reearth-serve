@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -27,11 +28,15 @@ let issuer: string;
 let scopesSupported: string[] | undefined;
 let authorizeRequest: URLSearchParams | undefined;
 let tokenRequests: URLSearchParams[];
+let refreshReply: Record<string, unknown>;
+let authorizationEndpoint: string | undefined;
 
 beforeEach(async () => {
   scopesSupported = undefined;
   authorizeRequest = undefined;
   tokenRequests = [];
+  refreshReply = { access_token: jwt("renewed"), expires_in: 3600 };
+  authorizationEndpoint = undefined;
   provider = createServer(async (req, res) => {
     const url = new URL(req.url!, issuer);
     const json = (body: unknown) => {
@@ -40,7 +45,7 @@ beforeEach(async () => {
     };
     if (url.pathname === "/.well-known/openid-configuration") {
       return json({
-        authorization_endpoint: `${issuer}/authorize`,
+        authorization_endpoint: authorizationEndpoint ?? `${issuer}/authorize`,
         token_endpoint: `${issuer}/token`,
         scopes_supported: scopesSupported,
       });
@@ -49,7 +54,12 @@ beforeEach(async () => {
     for await (const chunk of req) body += chunk;
     const form = new URLSearchParams(body);
     tokenRequests.push(form);
-    if (form.get("grant_type") === "refresh_token") return json({ access_token: jwt("renewed"), expires_in: 3600 });
+    if (form.get("grant_type") === "refresh_token") return json(refreshReply);
+    const challenge = createHash("sha256").update(form.get("code_verifier") ?? "").digest("base64url");
+    if (authorizeRequest?.get("code_challenge_method") !== "S256" || authorizeRequest.get("code_challenge") !== challenge) {
+      res.writeHead(400).end("invalid_grant");
+      return;
+    }
     const offline = authorizeRequest?.get("scope")?.split(" ").includes("offline_access");
     json({
       access_token: authorizeRequest?.get("audience") ? jwt("user") : "opaque-token",
@@ -130,14 +140,83 @@ test("offline_access is requested only when the provider lists it", async () => 
   expect(loadCredentials()?.refreshToken).toBe("refresh-1");
 });
 
-test("an expired login is renewed with its refresh token", async () => {
+/** Log in with a refresh token, then let the access token expire. */
+async function expiredLogin() {
   scopesSupported = ["offline_access"];
   await logIn({ audience: "api" });
-  saveCredentials({ accessToken: jwt("user"), refreshToken: "refresh-1", expiresAt: Date.now() - 1000 });
+  const expired = { ...loadCredentials()!, expiresAt: Date.now() - 1000 };
+  saveCredentials(expired);
+  return expired;
+}
+
+test("an expired login is renewed with its refresh token", async () => {
+  await expiredLogin();
 
   expect((await commonHeaders()).Authorization).toBe(`Bearer ${jwt("renewed")}`);
   expect(tokenRequests.at(-1)!.get("refresh_token")).toBe("refresh-1");
   expect(loadCredentials()?.refreshToken).toBe("refresh-1");
+});
+
+test("a rotated refresh token replaces the old one", async () => {
+  await expiredLogin();
+  refreshReply.refresh_token = "refresh-2";
+  await commonHeaders();
+  expect(loadCredentials()?.refreshToken).toBe("refresh-2");
+});
+
+test("a refresh token goes only to the provider that issued it", async () => {
+  await expiredLogin();
+  const other: (string | undefined)[] = [];
+  const otherProvider = createServer((req, res) => {
+    other.push(req.url);
+    res.writeHead(404).end();
+  });
+  await new Promise<void>((done) => otherProvider.listen(0, "127.0.0.1", done));
+  setConfigValue("oidcIssuer", `http://127.0.0.1:${(otherProvider.address() as AddressInfo).port}`);
+  setConfigValue("clientId", "other");
+
+  expect((await commonHeaders()).Authorization).toBe(`Bearer ${jwt("renewed")}`);
+  otherProvider.close();
+  expect(other).toEqual([]);
+  expect(tokenRequests.at(-1)!.get("client_id")).toBe("cli");
+});
+
+test("a refresh reply without a JWT keeps the stored login and says that the command runs without it", async () => {
+  const expired = await expiredLogin();
+  const warn = vi.spyOn(console, "error").mockImplementation(() => {});
+  for (const reply of [{}, { access_token: "opaque-token" }]) {
+    refreshReply = reply;
+    expect((await commonHeaders()).Authorization).toBeUndefined();
+    expect(JSON.parse(readFileSync(CREDENTIALS, "utf-8"))).toEqual(expired);
+  }
+  expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("login has expired"));
+});
+
+test("each login has its own state, and the callback closes with it", async () => {
+  const states: string[] = [];
+  const redirects: string[] = [];
+  for (let i = 0; i < 2; i++) {
+    await logIn({ audience: "api" });
+    states.push(authorizeRequest!.get("state")!);
+    redirects.push(authorizeRequest!.get("redirect_uri")!);
+  }
+  expect(states[0]).not.toBe(states[1]);
+  for (const uri of redirects) await expect(fetch(uri)).rejects.toThrow("fetch failed");
+});
+
+test("login goes on when no browser can be opened", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  await logIn({ audience: "api" }, async (callback, state) => {
+    setTimeout(() => void callback({ code: "code-1", state }), 20);
+    throw new Error("spawn open ENOENT");
+  });
+  expect(loadCredentials()?.accessToken).toBe(jwt("user"));
+});
+
+test("an authorization endpoint that is not a web address is never opened", async () => {
+  authorizationEndpoint = "file:///Applications/Example.app";
+  await expect(logIn()).rejects.toThrow(/not a web address/);
+  expect(authorizeRequest).toBeUndefined();
 });
 
 test("a callback with a missing or wrong state is refused and the login goes on", async () => {

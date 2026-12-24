@@ -150,13 +150,20 @@ async function apiError(res: Response): Promise<ApiError> {
 
 const TOKEN_REFRESH_BUFFER_MS = 60 * 1000; // refresh 60s before expiry
 
+let warnedExpired = false;
+
 /** The stored login, refreshed first when it is expired or about to be. */
 export async function freshCredentials(): Promise<ReturnType<typeof loadCredentials>> {
   const creds = loadStoredCredentials();
   if (creds?.expiresAt && creds.expiresAt - Date.now() < TOKEN_REFRESH_BUFFER_MS) {
     await refreshAccessToken();
   }
-  return loadCredentials();
+  const usable = loadCredentials();
+  if (creds && !usable && !warnedExpired) {
+    warnedExpired = true;
+    console.error("Your login has expired and could not be renewed, so this command runs without it. Run: reearth-serve login");
+  }
+  return usable;
 }
 
 export async function commonHeaders(): Promise<Record<string, string>> {

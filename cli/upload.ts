@@ -316,7 +316,7 @@ export async function doUpload(filePath: string, opts: UploadOptions): Promise<v
 async function uploadAndConfigure(filePath: string, opts: UploadOptions): Promise<void> {
   if (await shouldBlockAnonymousUpload(opts.endpoint)) {
     console.error("Error: Anonymous upload is disabled on this server.");
-    console.error("Please log in first: reearth-serve auth login");
+    console.error("Please log in first: reearth-serve login");
     process.exit(1);
   }
 

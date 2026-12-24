@@ -3,10 +3,11 @@ import { randomBytes, createHash } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { decodeJwt } from "jose";
 import open from "open";
-import { loadConfig, saveConfig, loadCredentials, loadStoredCredentials, saveCredentials, clearCredentials } from "./config";
+import { loadConfig, saveConfig, loadStoredCredentials, saveCredentials, clearCredentials, type Credentials } from "./config";
 
 const CALLBACK_PORT = 18920;
 const LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
+const PROVIDER_TIMEOUT_MS = 30 * 1000;
 
 export interface LoginFlags {
   issuer?: string;
@@ -42,6 +43,15 @@ function generatePkce(): { codeVerifier: string; codeChallenge: string } {
   return { codeVerifier, codeChallenge };
 }
 
+/** Call the identity provider, and give up when it does not answer. */
+async function providerFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  try {
+    return await fetch(url, { ...init, signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS) });
+  } catch (e) {
+    throw new Error(`No answer from the identity provider at ${new URL(url).origin}`, { cause: e });
+  }
+}
+
 /**
  * Discover OIDC endpoints from the issuer's well-known configuration.
  */
@@ -51,7 +61,7 @@ export async function discoverOidc(issuer: string): Promise<{
   scopesSupported: string[];
 }> {
   const url = new URL(".well-known/openid-configuration", issuer.endsWith("/") ? issuer : `${issuer}/`);
-  const res = await fetch(url.toString());
+  const res = await providerFetch(url.toString());
   if (!res.ok) {
     throw new Error(`Failed to fetch OIDC configuration from ${url}: ${res.status}`);
   }
@@ -60,6 +70,10 @@ export async function discoverOidc(issuer: string): Promise<{
     token_endpoint: string;
     scopes_supported?: string[];
   };
+  // The system launcher opens this address, and it would open a file or an application too.
+  if (!/^https?:\/\//i.test(config.authorization_endpoint)) {
+    throw new Error("The identity provider's authorization endpoint is not a web address");
+  }
   return {
     authorizationEndpoint: config.authorization_endpoint,
     tokenEndpoint: config.token_endpoint,
@@ -166,7 +180,7 @@ async function exchangeCode(
   codeVerifier: string,
   redirectUri: string,
 ): Promise<{ accessToken: string; refreshToken?: string; expiresIn?: number }> {
-  const res = await fetch(tokenEndpoint, {
+  const res = await providerFetch(tokenEndpoint, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
@@ -202,20 +216,17 @@ async function exchangeCode(
  */
 export async function refreshAccessToken(): Promise<string | null> {
   const creds = loadStoredCredentials();
-  if (!creds?.refreshToken) return null;
-
-  const config = loadConfig();
-  if (!config.oidcIssuer || !config.clientId) return null;
+  if (!creds?.refreshToken || !creds.issuer || !creds.clientId) return null;
 
   try {
-    const endpoints = await discoverOidc(config.oidcIssuer);
-    const res = await fetch(endpoints.tokenEndpoint, {
+    const endpoints = await discoverOidc(creds.issuer);
+    const res = await providerFetch(endpoints.tokenEndpoint, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
         grant_type: "refresh_token",
         refresh_token: creds.refreshToken,
-        client_id: config.clientId,
+        client_id: creds.clientId,
       }),
     });
 
@@ -227,7 +238,10 @@ export async function refreshAccessToken(): Promise<string | null> {
       expires_in?: number;
     };
 
+    // A bad reply must not replace a login that a later refresh can still renew.
+    decodeJwt(data.access_token);
     saveCredentials({
+      ...creds,
       accessToken: data.access_token,
       refreshToken: data.refresh_token ?? creds.refreshToken,
       expiresAt: data.expires_in ? Date.now() + data.expires_in * 1000 : undefined,
@@ -272,7 +286,10 @@ export async function login(
 
     console.log("Opening browser for login...");
     console.log(`If the browser doesn't open, visit:\n  ${authUrl.toString()}`);
-    const [code] = await Promise.all([callback.code, openBrowser(authUrl.toString())]);
+    const [code] = await Promise.all([
+      callback.code,
+      openBrowser(authUrl.toString()).catch(() => console.error("Could not open a browser. Visit the address above.")),
+    ]);
 
     const tokens = await exchangeCode(endpoints.tokenEndpoint, code, clientId, codeVerifier, callback.redirectUri);
     assertJwt(tokens.accessToken, audience);
@@ -281,8 +298,9 @@ export async function login(
       accessToken: tokens.accessToken,
       refreshToken: tokens.refreshToken,
       expiresAt: tokens.expiresIn ? Date.now() + tokens.expiresIn * 1000 : undefined,
+      issuer,
+      clientId,
     });
-    // A later refresh reads the issuer and client ID from the config.
     saveConfig({ ...loadConfig(), oidcIssuer: issuer, clientId, oidcAudience: audience });
   } finally {
     callback.close();
@@ -302,8 +320,7 @@ export function logout(): void {
 /**
  * Show current user info by decoding the JWT payload.
  */
-export function whoami(json: boolean): void {
-  const creds = loadCredentials();
+export function whoami(creds: Credentials | null, json: boolean): void {
   if (!creds) {
     console.log("Not logged in.");
     process.exitCode = 1;
