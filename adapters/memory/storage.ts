@@ -135,6 +135,12 @@ export class MemoryFileStorage implements FileStorage {
     if (entry) entry.uploadedAt = uploadedAt;
   }
 
+  /** Give an object the tag of a multipart upload, which is not the MD5 of its bytes. For tests only. */
+  setMultipartEtag(key: string, parts: number): void {
+    const entry = this.objects.get(key);
+    if (entry) entry.etag = `"${md5(entry.data)}-${parts}"`;
+  }
+
   async delete(key: string): Promise<void> {
     this.release(key);
   }

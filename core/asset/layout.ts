@@ -25,6 +25,8 @@ export interface Layout {
   /** Ledger SHA-256 of the original's stored bytes, when recorded. */
   sha256?: string;
   integrity?: Integrity;
+  /** The original's entity tag where it is not the stored object's own (`storeEtag`). */
+  etag?: string;
 }
 
 /** The version's own layout first. The asset's follows only where a version's files may still lie there. */
@@ -62,6 +64,8 @@ function layoutOf(root: string, row: AssetMetadata | AssetVersion): Layout {
     container: row.container,
     sha256: row.sha256,
     integrity: row.integrity,
+    // Until the row is moved to a blob, the object's own tag is the right one.
+    ...(row.blobKey && "storeEtag" in row && { etag: row.storeEtag }),
   };
 }
 
@@ -76,5 +80,5 @@ export function manifestKey(layout: Layout): string {
 export function archiveSource(layout: Layout): ArchiveSource | null {
   if (layout.archiveFormat !== "zip") return null;
   const index = layout.container && "index" in layout.container ? layout.container.index : undefined;
-  return { key: layout.originalKey, size: layout.size, filename: layout.filename, ...(index && { index }) };
+  return { key: layout.originalKey, size: layout.size, filename: layout.filename, ...(index && { index }), ...(layout.etag && { etag: layout.etag }) };
 }

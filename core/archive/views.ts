@@ -1,6 +1,7 @@
 import type { FileStorage } from "../asset/repository";
 import { createSingleFlight } from "./single-flight";
 import { INDEX_HEAD_BYTES, MAX_PAGE_BYTES, readFence, readHeader, readPage, type IndexFence, type IndexRejection } from "./index-format";
+import type { ArchiveSource } from "./reader";
 import type { Locator } from "./locator";
 import { parseRecord, readAll, readRecordBytes, readRecords, type CdRecord, type Directory } from "./zip/directory";
 import { compare, entryAt, lowerBound, upperBound, listedPath, nameAt, toEntry, type EntryTable, type NameRules, type TableEntry } from "./table";
@@ -109,7 +110,7 @@ export class IndexUnusable extends Error {}
 
 export type IndexedOpen = { ok: true; view: TableView; bytes: number } | { ok: false; reason: IndexRejection | "missing" | "unreadable" };
 
-export async function openIndexedView(storage: FileStorage, key: string, source: { key: string; size: number }): Promise<IndexedOpen> {
+export async function openIndexedView(storage: FileStorage, key: string, source: Pick<ArchiveSource, "key" | "size" | "etag">): Promise<IndexedOpen> {
   let opened: Awaited<ReturnType<typeof readIndexHead>>;
   try {
     opened = await readIndexHead(storage, key, source);
@@ -117,29 +118,33 @@ export async function openIndexedView(storage: FileStorage, key: string, source:
     return { ok: false, reason: "unreadable" };
   }
   if (!opened.ok) return opened;
-  return { ok: true, view: indexedView(storage, key, opened.fence), bytes: opened.fence.header.fenceEnd + MAX_PAGE_BYTES };
+  return { ok: true, view: indexedView(storage, key, opened.fence, opened.etag), bytes: opened.fence.header.fenceEnd + MAX_PAGE_BYTES };
 }
 
 async function readIndexHead(
   storage: FileStorage,
   key: string,
-  source: { key: string; size: number },
-): Promise<{ ok: true; fence: IndexFence } | { ok: false; reason: IndexRejection | "missing" }> {
+  source: Pick<ArchiveSource, "key" | "size" | "etag">,
+): Promise<{ ok: true; fence: IndexFence; etag: string | undefined } | { ok: false; reason: IndexRejection | "missing" }> {
   const [original, first] = await Promise.all([storage.head(source.key), readObject(storage, key, 0, INDEX_HEAD_BYTES)]);
   if (!first) return { ok: false, reason: "missing" };
   if (!original || original.size !== source.size) return { ok: false, reason: "size" };
   const { objectSize } = first;
-  const head = readHeader(first.bytes, { sourceSize: source.size, sourceEtag: original.etag, objectSize });
+  const head = readHeader(first.bytes, { sourceSize: source.size, sourceEtag: source.etag ?? original.etag, objectSize });
   if (!head.ok) return head;
   const { fenceEnd } = head.header;
-  if (fenceEnd <= first.bytes.byteLength) return readFence(first.bytes, head.header, objectSize);
+  const opened = (bytes: Uint8Array) => {
+    const fence = readFence(bytes, head.header, objectSize);
+    return fence.ok ? { ...fence, etag: original.etag } : fence;
+  };
+  if (fenceEnd <= first.bytes.byteLength) return opened(first.bytes);
   if (first.bytes.byteLength < INDEX_HEAD_BYTES) return { ok: false, reason: "truncated" };
   const rest = await readObject(storage, key, first.bytes.byteLength, fenceEnd - first.bytes.byteLength);
   if (!rest) return { ok: false, reason: "missing" };
   const bytes = new Uint8Array(first.bytes.byteLength + rest.bytes.byteLength);
   bytes.set(first.bytes);
   bytes.set(rest.bytes, first.bytes.byteLength);
-  return readFence(bytes, head.header, objectSize);
+  return opened(bytes);
 }
 
 async function readObject(storage: FileStorage, key: string, offset: number, length: number): Promise<{ bytes: Uint8Array; objectSize: number } | null> {
@@ -147,7 +152,7 @@ async function readObject(storage: FileStorage, key: string, offset: number, len
   return file && { bytes: await readAll(file.body, length), objectSize: file.range?.totalSize ?? file.size };
 }
 
-function indexedView(storage: FileStorage, key: string, fence: IndexFence): TableView {
+function indexedView(storage: FileStorage, key: string, fence: IndexFence, etag: string | undefined): TableView {
   const { header, pages } = fence;
   const reads = createSingleFlight<number, EntryTable>(PAGE_SILENCE_MS);
   const loaded = new Map<number, EntryTable>();
@@ -210,7 +215,7 @@ function indexedView(storage: FileStorage, key: string, fence: IndexFence): Tabl
       lowerBound: bound(lowerBound),
       upperBound: bound(upperBound),
     },
-    { entryCount: header.directoryRecordCount, etag: header.sourceEtag, dataEnd: header.directory.offset, rootPrefix: fence.rootPrefix, from: "index" },
+    { entryCount: header.directoryRecordCount, etag, dataEnd: header.directory.offset, rootPrefix: fence.rootPrefix, from: "index" },
   );
 }
 

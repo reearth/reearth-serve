@@ -81,7 +81,7 @@ export async function locateMain(storage: FileStorage, layout: Layout): Promise<
   const file = await storage.get(key);
   if (!file) return null;
   return {
-    file,
+    file: layout.etag ? { ...file, etag: layout.etag } : file,
     mediaType: readStoredType(layout.contentType),
     contentEncoding: layout.contentEncoding,
     displayName: layout.filename,

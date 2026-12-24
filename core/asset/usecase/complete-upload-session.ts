@@ -115,6 +115,7 @@ export async function completeUploadSession(
     createdAt: session.createdAt,
     expiresAt: projectId ? 0 : now + ttlSeconds * 1000,
     ...integrity,
+    ...(head.etag && { storeEtag: head.etag }),
     ...(contentEncoding && { contentEncoding }),
     ...(contentEncoding && session.size && { originalSize: session.size }),
     ...(archiveFormat && {

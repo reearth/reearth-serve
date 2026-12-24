@@ -46,7 +46,8 @@ export function registerListFilesRoute(app: Hono<AppEnv>) {
       const layout = layouts[0];
       if (prefix && !layout.filename.startsWith(prefix)) return ndjson("");
       const head = await storage.head(layout.originalKey);
-      const hash = head?.etag ? `md5:${head.etag.replace(/"/g, "")}` : undefined;
+      const etag = head && (layout.etag ?? head.etag);
+      const hash = etag ? `md5:${etag.replace(/"/g, "")}` : undefined;
       // The ledger's hash of the stored bytes (ADR-017), with its integrity
       // so a client can tell a confirmed hash from a declared one still
       // being verified. `contentEncoding` says whether those stored bytes

@@ -324,8 +324,8 @@ export class SqlJobStore implements JobStore {
  * SQLite evaluates the `VALUES` expressions before the replace, so the
  * subqueries see the row being replaced.
  *
- * `access` is `COALESCE(existing, ?18)`, so an existing row's mode always
- * wins. Only a create sets it (`assetCreateArgs` binds ?18), and only
+ * `access` is `COALESCE(existing, ?19)`, so an existing row's mode always
+ * wins. Only a create sets it (`assetCreateArgs` binds ?19), and only
  * `SqlMetadataStore.setProtection` changes it later.
  *
  * `sha256` / `integrity` (ADR-017) are written from the model when it carries
@@ -334,9 +334,9 @@ export class SqlJobStore implements JobStore {
  * row keeps both no matter what the model says: a copy read while
  * verification was still `pending` must not undo the verdict.
  *
- * `blob_key` (ADR-017 §3): an existing row's value always wins over the
- * model's, so a rewrite from a copy that lacks the field cannot point the row
- * at other bytes.
+ * `blob_key` and `store_etag` (ADR-017 §3, §4): an existing row's value always
+ * wins over the model's, so a rewrite from a copy that lacks the field cannot
+ * point the row at other bytes or change its entity tag.
  */
 export const ASSET_UPSERT_SQL =
   `INSERT OR REPLACE INTO assets
@@ -344,9 +344,9 @@ export const ASSET_UPSERT_SQL =
           type, status, session_id, project_id, meta,
           active_version_id, description, user_meta,
           access, password_hash, password_salt, password_version, spa,
-          sha256, integrity, blob_key)
+          sha256, integrity, blob_key, store_etag)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                 COALESCE((SELECT access FROM assets WHERE id = ?1), ?18),
+                 COALESCE((SELECT access FROM assets WHERE id = ?1), ?19),
                  (SELECT password_hash FROM assets WHERE id = ?1),
                  (SELECT password_salt FROM assets WHERE id = ?1),
                  COALESCE((SELECT password_version FROM assets WHERE id = ?1), 0),
@@ -357,7 +357,8 @@ export const ASSET_UPSERT_SQL =
                  CASE WHEN (SELECT integrity FROM assets WHERE id = ?1) = 'verified'
                       THEN 'verified'
                       ELSE COALESCE(?16, (SELECT integrity FROM assets WHERE id = ?1)) END,
-                 COALESCE((SELECT blob_key FROM assets WHERE id = ?1), ?17))`;
+                 COALESCE((SELECT blob_key FROM assets WHERE id = ?1), ?17),
+                 COALESCE((SELECT store_etag FROM assets WHERE id = ?1), ?18))`;
 
 /**
  * The same row for a create, which never replaces one: a write that is
@@ -385,7 +386,7 @@ function assetRowArgs(asset: Omit<AssetMetadata, "access">): SqlValue[] {
     row.session_id ?? null, row.project_id ?? null, row.meta ?? null,
     row.active_version_id ?? null, row.description ?? null,
     userMeta ? JSON.stringify(userMeta) : null,
-    row.sha256 ?? null, row.integrity ?? null, row.blob_key ?? null,
+    row.sha256 ?? null, row.integrity ?? null, row.blob_key ?? null, row.store_etag ?? null,
   ] as SqlValue[];
 }
 
@@ -557,6 +558,7 @@ function parseAssetRow(row: Record<string, unknown>): AssetMetadata {
   // nothing downstream has to remember that `0` is falsy but `"0"` would not be.
   model.spa = Number(row.spa ?? 0) === 1;
   dropNullIntegrity(model);
+  if (model.storeEtag == null) delete model.storeEtag;
   return model;
 }
 

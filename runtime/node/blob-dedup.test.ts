@@ -14,6 +14,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import { createApp } from "../../core/app";
 import type { PresignedUrlGenerator } from "../../core/asset/repository";
 import type { MemoryFileStorage } from "../../adapters/memory/storage";
+import { writeZip } from "../../adapters/memory/zip";
 import { EMPTY_SHA256 } from "../../core/asset/integrity";
 import { BLOB_GRACE_MS } from "../../core/blob/model";
 import { MAX_UPLOAD_EXPIRY_SECONDS } from "../../core/asset/usecase/create-upload-session";
@@ -31,7 +32,7 @@ let runtime: NodeRuntime;
 let app: ReturnType<typeof createApp>;
 let presigned: PresignedUrlGenerator;
 let sessionId: string;
-let uploaded: string;
+let uploaded: string | Uint8Array<ArrayBuffer>;
 
 const storage = () => runtime.deps.storage as MemoryFileStorage;
 /** The one stored copy of `body` in the session's scope. */
@@ -48,6 +49,7 @@ function fakePresigned(store: MemoryFileStorage): PresignedUrlGenerator {
     generateUploadPartUrl: vi.fn(async (key: string, _id: string, part: number) => `https://store.example/${key}?part=${part}`),
     completeMultipartUpload: vi.fn(async (key: string) => {
       await store.put(key, new Blob([uploaded]).stream(), "application/octet-stream", uploaded.length);
+      store.setMultipartEtag(key, 2);
     }),
     abortMultipartUpload: vi.fn(async () => {}),
   };
@@ -297,6 +299,49 @@ describe("presigned sessions for bytes already stored", () => {
     expect(adoptedRow).toMatchObject({ integrity: "verified", blobKey: await blobKeyOf(uploaded) });
     expect(await runtime.deps.blobRefs.find(`assets/${adopted.id}/a.txt`)).toMatchObject({ state: "retired" });
     expect(await (await call("GET", `/files/${adopted.id}/a.txt`)).text()).toBe(uploaded);
+  });
+
+  test("the entity tags of a multipart upload do not tell whether its bytes were already stored", async () => {
+    const parts = { parts: [{ partNumber: 1, etag: '"e1"' }, { partNumber: 2, etag: '"e2"' }] };
+    const run = async (filename: string, paths: string[]) => {
+      const session = (await (await createSession(filename, uploaded, 2)).json()) as Session;
+      expect((await call("POST", `/api/v1/assets/uploads/${session.uploadId}/complete`, parts)).status).toBe(201);
+      const tags = async () => {
+        const served = [];
+        for (const path of paths) {
+          const res = await call("GET", `/files/${session.uploadId}/${path}`);
+          expect(res.status).toBe(200);
+          served.push(res.headers.get("ETag"));
+          await res.body?.cancel();
+        }
+        const listed = await (await call("GET", `/api/v1/assets/${session.uploadId}/files`)).text();
+        return { served, listed: listed.trim().split("\n").map((line) => (JSON.parse(line) as { hash?: string }).hash) };
+      };
+      const before = await tags();
+      await runCron(runtime);
+      return { id: session.uploadId, before, after: await tags() };
+    };
+
+    uploaded = "a file in two parts";
+    const file = await run("a.txt", ["a.txt"]);
+    await uploadDeclared("held.txt", bytes(uploaded));
+    const sameFile = await run("a.txt", ["a.txt"]);
+
+    uploaded = new Uint8Array(writeZip([{ name: "page.txt", data: bytes("an entry") }]));
+    const site = await run("site.zip", ["site.zip", "page.txt"]);
+    await uploadDeclared("held.zip", uploaded);
+    const sameSite = await run("site.zip", ["site.zip", "page.txt"]);
+
+    for (const [plain, adopted] of [[file, sameFile], [site, sameSite]]) {
+      expect(await runtime.deps.metadata.find(plain.id)).not.toHaveProperty("blobKey");
+      expect(await runtime.deps.metadata.find(adopted.id)).toHaveProperty("blobKey");
+      expect(plain.before.served[0]).toMatch(/^"[0-9a-f]{32}-2"$/);
+      expect(plain.after).toEqual(plain.before);
+      expect(adopted.before).toEqual(plain.before);
+      expect(adopted.after).toEqual(plain.before);
+    }
+    const shown = (await (await call("GET", `/api/v1/assets/${sameFile.id}`)).json()) as object;
+    expect(JSON.stringify(shown)).not.toContain("storeEtag");
   });
 
   test("two sessions in flight for the same bytes both upload and both complete; neither gets a 409", async () => {

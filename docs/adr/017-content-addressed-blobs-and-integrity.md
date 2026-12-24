@@ -196,6 +196,14 @@ many versions — happens **inside a scope only**, and even there it is
   row as if every row were a copy) are the same whether or not the bytes
   were new. No blob creation time, no reference count. A quota that fails to
   move on a duplicate would itself be a signal.
+- **Entity tags stay what they were.** A multipart upload's tag is not the
+  MD5 of its bytes, while a blob written by one `PUT` has a plain MD5. So the
+  tag the store gave a presigned upload is recorded on the row
+  (`store_etag`), and after a switch to a blob the row's `ETag`, its listed
+  `hash` and the tags of zip entries read in place are still built from it.
+  Using the SHA-256 instead was rejected: released versions of the CLI compare
+  only sizes when they do not know a listing's hash scheme, so `file sync`
+  would miss a changed file of the same size.
 - **What a client sees never depends on the ledger.** A presigned URL names
   its object key, so a session's key is always its own classic key; a key
   chosen by what the scope holds would answer the question. A session is

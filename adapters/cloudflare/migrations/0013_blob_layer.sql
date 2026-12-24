@@ -10,6 +10,13 @@
 --     an asset row, `assets/{assetId}/v/{versionId}/{filename}` for a version.
 --     core/blob/model.ts (`originalKey`) is the one reader.
 --
+--   assets.store_etag
+--     The entity tag the store gave a presigned upload. The row may be moved
+--     to a blob with the same bytes later, and the blob's tag can differ (a
+--     multipart upload's tag is not the MD5 of its bytes), so responses keep
+--     this one. NULL for a direct upload, whose tag does not depend on the
+--     copy that serves it.
+--
 -- `blob_refs` is the ledger of stored originals: one row per blob, and one per
 -- classic original that an upload may still write or that is waiting to be
 -- deleted. A key is recorded before anyone can write the object. Two copies of
@@ -37,6 +44,7 @@
 -- and per version row, as if every row held its own copy.
 
 ALTER TABLE assets ADD COLUMN blob_key TEXT;
+ALTER TABLE assets ADD COLUMN store_etag TEXT;
 ALTER TABLE asset_versions ADD COLUMN blob_key TEXT;
 
 CREATE INDEX idx_assets_blob_key ON assets(blob_key) WHERE blob_key IS NOT NULL;
