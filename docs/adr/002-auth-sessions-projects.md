@@ -4,6 +4,12 @@
 - **Date:** 2026-03-12
 - **Deciders:** @rot1024
 
+## Amendment 2026-12-25: An email is carried with its verification
+
+Only `sub` identifies a caller. No role, membership or grant is given by email address. `GET /api/v1/me` shows the address, and nothing else reads it. The `client_email` of a storage-compatible credential is an ID that Serve issues, checked against that credential's own key, and not an address.
+
+An issuer can let people enter any address, so a later feature that admits people by email must accept verified ones only. The caller therefore holds `{ address, verified }`, never the bare address. `verified` is true only when the `email_verified` claim is the boolean `true`, the type OpenID Connect defines. Some issuers send the string `"true"`. It does not count, because a wrong refusal can be seen and fixed at the issuer, and a wrong admission cannot. An `email` or `name` claim that is not a string is dropped.
+
 ## Amendment 2026-11-05: Policy table and tenancy middleware
 
 [ADR-016](016-external-directory-authorization.md) replaces two parts of this ADR. The rest is unchanged.
@@ -76,7 +82,7 @@ Authentication is handled by validating OIDC-compliant JWTs in a Hono middleware
 **Flow:**
 1. Check `Authorization: Bearer <token>` header
 2. Token present → `jose.jwtVerify()` using the JWKS at the `jwks_uri` advertised by OIDC discovery (`{issuer}/.well-known/openid-configuration`), falling back to `{issuer}/.well-known/jwks.json` (with a warning naming the reason) when discovery fails or omits `jwks_uri`. The discovery document's `issuer` must equal `OIDC_ISSUER_URL` exactly, and an `http:` `jwks_uri` is only accepted for an `http:` issuer. Discovery and the key fetch share one 3s timeout, of which discovery may use half while keys are held
-3. Valid → extract user identity (`sub`, `email`, `name`) into request context
+3. Valid → extract user identity (`sub`, `email`, `name`) into request context. The address is carried together with whether the issuer verified it (see the amendment of 2026-12-25)
 4. No token → proceed as demo mode (`user = null`)
 5. Invalid token → 401 Unauthorized
 
