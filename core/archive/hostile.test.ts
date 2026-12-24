@@ -221,13 +221,13 @@ describe("a name whose UTF-8 form outgrows 65,535 bytes (25,000 half-width katak
 });
 
 describe("a record that repeats its Unicode Path field", () => {
-  const pathField = (crc: number, path: string) => {
+  const pathField = (crc: number, path: string, version = 1) => {
     const body = enc.encode(path);
     const field = new Uint8Array(9 + body.byteLength);
     const view = new DataView(field.buffer);
     view.setUint16(0, 0x7075, true);
     view.setUint16(2, 5 + body.byteLength, true);
-    view.setUint8(4, 1);
+    view.setUint8(4, version);
     view.setUint32(5, crc, true);
     field.set(body, 9);
     return field;
@@ -240,14 +240,30 @@ describe("a record that repeats its Unicode Path field", () => {
     expect(await listNames(zipRaw([{ name, extra }]))).toEqual(["last.txt"]);
   });
 
+  // The cost is compared with that of the same entries whose fields, all but
+  // the last, are of a version that is ignored. The two differ only in how often
+  // a name could be checksummed, so the speed of the machine cancels out.
   test("costs one checksum of its name, however many fields it holds", async () => {
-    const field = pathField(0, "");
-    const extra = concat(Array.from({ length: Math.floor(LONGEST / field.byteLength) }, () => field));
-    const records = Array.from({ length: 8 }, (_, i) => ({ name: new Uint8Array(LONGEST).fill(0xe0 + i), extra }));
-    const bytes = zipRaw(records);
-    const before = process.cpuUsage();
-    expect(await listNames(bytes)).toHaveLength(8);
-    const { user } = process.cpuUsage(before);
-    expect(user / 1e6).toBeLessThan(2);
+    const paths = ["0.txt", "1.txt"];
+    const archive = (field: Uint8Array) => zipRaw(paths.map((path, i) => {
+      const name = new Uint8Array(LONGEST).fill(0xe0 + i);
+      const last = pathField(crc32(name), path);
+      return { name, extra: concat([...Array.from({ length: 1000 }, () => field), last]) };
+    }));
+    const cost = async (bytes: Uint8Array) => {
+      const before = process.cpuUsage();
+      expect(await listNames(bytes)).toEqual(paths);
+      const { user, system } = process.cpuUsage(before);
+      return user + system;
+    };
+
+    const once = archive(pathField(0, "", 2));
+    const repeated = archive(pathField(0, ""));
+    const ratios: number[] = [];
+    while (ratios.length < 3 && !ratios.some((r) => r <= 10)) {
+      const baseline = await cost(once);
+      ratios.push((await cost(repeated)) / baseline);
+    }
+    expect(Math.min(...ratios)).toBeLessThanOrEqual(10);
   }, 120_000);
 });
