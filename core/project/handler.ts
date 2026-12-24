@@ -6,7 +6,7 @@ import { createProject, listProjects } from "./usecase";
 import { accessCtx, authorizeProject, authorizeWorkspace, deniedResponse } from "../auth/access";
 import { WorkspaceGone } from "../workspace/repository";
 import {
-  projectResponseSchema, projectListResponseSchema, idParamSchema, projectListQuerySchema, createProjectBodySchema,
+  projectResponseSchema, projectDetailResponseSchema, projectListResponseSchema, idParamSchema, projectListQuerySchema, createProjectBodySchema,
 } from "../../shared/openapi";
 import { registerProjectHostRoutes } from "../site/handler";
 import { registerProjectCompatRoutes } from "../compat/handler";
@@ -14,6 +14,7 @@ import { registerProjectEventRoutes } from "../event/handler";
 import { registerProjectWebhookRoutes } from "../webhook/handler";
 import { WebhookService } from "../webhook/service";
 import { jsonError, jsonResponse } from "../openapi";
+import { projectUsageScope } from "../usage/scope";
 
 export const projectRoutes = new Hono<AppEnv>();
 
@@ -104,7 +105,7 @@ projectRoutes.get("/:id",
     tags: ["Projects"],
     summary: "Get project",
     responses: {
-      200: jsonResponse("Project details", projectResponseSchema),
+      200: jsonResponse("Project details", projectDetailResponseSchema),
       401: jsonError("Authentication required"),
       404: jsonError("Project not found"),
     },
@@ -118,7 +119,8 @@ projectRoutes.get("/:id",
 
     const access = await authorizeProject(accessCtx(c), c.req.valid("param").id, "read");
     if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found" });
-    return c.json({ project: access.value });
+    const storageUsage = await c.get("storageUsage").get(projectUsageScope(access.value.id));
+    return c.json({ project: { ...access.value, storageUsage } });
   },
 );
 

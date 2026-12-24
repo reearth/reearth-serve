@@ -4,8 +4,9 @@ import { validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../../types";
 import { getWorkspace } from "../usecase";
 import { accessCtx, authorizeWorkspace, deniedResponse } from "../../auth/access";
-import { workspaceResponseSchema, idParamSchema } from "../../../shared/openapi";
+import { workspaceDetailResponseSchema, idParamSchema } from "../../../shared/openapi";
 import { jsonError, jsonResponse } from "../../openapi";
+import { workspaceUsageScope } from "../../usage/scope";
 
 export function registerGetRoute(app: Hono<AppEnv>) {
   app.get("/:id",
@@ -13,7 +14,7 @@ export function registerGetRoute(app: Hono<AppEnv>) {
       tags: ["Workspaces"],
       summary: "Get workspace",
       responses: {
-        200: jsonResponse("Workspace details", workspaceResponseSchema),
+        200: jsonResponse("Workspace details", workspaceDetailResponseSchema),
         401: jsonError("Authentication required"),
         404: jsonError("Workspace not found"),
       },
@@ -34,7 +35,8 @@ export function registerGetRoute(app: Hono<AppEnv>) {
         return c.json({ error: "Workspace not found" }, 404);
       }
 
-      return c.json({ workspace });
+      const storageUsage = await c.get("storageUsage").get(workspaceUsageScope(id));
+      return c.json({ workspace: { ...workspace, storageUsage } });
     },
   );
 }
