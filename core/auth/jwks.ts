@@ -1,4 +1,4 @@
-import { createLocalJWKSet, type JWTVerifyGetKey, type JSONWebKeySet } from "jose";
+import { createLocalJWKSet, errors, type JWK, type JWTVerifyGetKey, type JSONWebKeySet } from "jose";
 import type { KeyValue } from "../kv/port";
 
 const DEFAULT_JWKS_CACHE_TTL = 3600;
@@ -6,8 +6,21 @@ const DEFAULT_JWKS_CACHE_TTL = 3600;
 // cold-start auth doesn't block on a slow OIDC provider.
 const JWKS_FETCH_TIMEOUT_MS = 3000;
 
+/** Shortest time between two key fetches an isolate starts for one issuer while it holds usable keys. */
+const REFRESH_INTERVAL_MS = 60 * 1000;
+/** How long the last good keys stay in use while the provider cannot be read. */
+const MAX_OUTAGE_MS = 24 * 60 * 60 * 1000;
+
+interface KeySet {
+  issuer: string;
+  jwks: JWTVerifyGetKey;
+  /** When the provider sent these keys, not when this isolate read them. */
+  fetchedAt: number;
+}
+
 // In-memory cache (per isolate)
-let memoryCache: { issuer: string; jwks: JWTVerifyGetKey; fetchedAt: number } | null = null;
+let memoryCache: KeySet | null = null;
+let lastRefresh: { issuer: string; at: number } | null = null;
 
 function issuerBase(issuer: string): string {
   return issuer.endsWith("/") ? issuer : `${issuer}/`;
@@ -97,36 +110,41 @@ function jwksCacheKey(issuer: string): string {
   return `jwks:${issuer}`;
 }
 
-/**
- * Resolve JWKS with 3-tier cache: in-memory → shared cache → remote fetch.
- *
- * The cross-isolate tier is the generic `KeyValue` port (ADR-012 §2), so the
- * same code caches into Cloudflare KV in production and into the in-memory
- * store in tests. Exported for testing.
- */
-export async function resolveJWKS(
-  issuer: string,
-  opts?: { cache?: KeyValue; ttlSeconds?: number; forceFresh?: boolean },
-): Promise<JWTVerifyGetKey> {
-  const ttl = opts?.ttlSeconds ?? DEFAULT_JWKS_CACHE_TTL;
+interface ResolveOptions {
+  cache?: KeyValue;
+  ttlSeconds?: number;
+}
 
-  // 1. In-memory cache (same isolate, no I/O)
-  if (!opts?.forceFresh && memoryCache && memoryCache.issuer === issuer &&
-      Date.now() - memoryCache.fetchedAt < ttl * 1000) {
-    return memoryCache.jwks;
+function hasPublicKey(key: Partial<JWK> | null): boolean {
+  if (key?.kty === "RSA") return Boolean(key.n && key.e);
+  return (key?.kty === "EC" || key?.kty === "OKP") && Boolean(key.crv && key.x);
+}
+
+/** Null when `body` holds no public key, so that such a response is never kept. */
+function parseKeySet(issuer: string, body: unknown, fetchedAt: number): KeySet | null {
+  const keys = (body as Partial<JSONWebKeySet> | null)?.keys;
+  if (!Array.isArray(keys) || !keys.some(hasPublicKey)) return null;
+  return { issuer, jwks: createLocalJWKSet({ keys }), fetchedAt };
+}
+
+async function readShared(issuer: string, cache: KeyValue | undefined): Promise<KeySet | null> {
+  try {
+    const cached = await cache?.get(jwksCacheKey(issuer));
+    if (!cached) return null;
+    const entry = JSON.parse(cached) as { fetchedAt?: unknown } | null;
+    if (typeof entry?.fetchedAt !== "number") return null;
+    return parseKeySet(issuer, entry, Math.min(entry.fetchedAt, Date.now()));
+  } catch (e) {
+    console.warn(`Reading the cached JWKS for ${issuer} failed:`, e);
+    return null;
   }
+}
 
-  // 2. Shared cache (cross-isolate)
-  if (!opts?.forceFresh && opts?.cache) {
-    const cached = await opts.cache.get(jwksCacheKey(issuer));
-    if (cached) {
-      const jwks = createLocalJWKSet(JSON.parse(cached) as JSONWebKeySet);
-      memoryCache = { issuer, jwks, fetchedAt: Date.now() };
-      return jwks;
-    }
-  }
-
-  // 3. Fetch from remote. Discovery and the key fetch share one timeout budget.
+/** Fetch the keys from the provider and cache them. Throws when it sends no usable set. */
+async function fetchKeys(issuer: string, opts: ResolveOptions): Promise<KeySet> {
+  const fetchedAt = Date.now();
+  lastRefresh = { issuer, at: fetchedAt };
+  // Discovery and the key fetch share one timeout budget.
   const signal = AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS);
   const uri = await discoverJwksUri(issuer, signal);
   let res: Response;
@@ -139,21 +157,96 @@ export async function resolveJWKS(
     await res.body?.cancel().catch(() => {});
     throw new Error(`Failed to fetch JWKS from ${uri}: HTTP ${res.status}`);
   }
-  const jwksJson = await res.json() as JSONWebKeySet;
+  const body = await res.json().catch(() => null) as JSONWebKeySet | null;
+  const set = parseKeySet(issuer, body, fetchedAt);
+  if (!body || !set) throw new Error(`Failed to fetch JWKS from ${uri}: the response holds no public key`);
 
-  // Store in the shared cache
-  if (opts?.cache) {
-    await opts.cache.put(jwksCacheKey(issuer), JSON.stringify(jwksJson), { ttlSeconds: ttl });
+  memoryCache = set;
+  try {
+    await opts.cache?.put(jwksCacheKey(issuer), JSON.stringify({ keys: body.keys, fetchedAt }), {
+      ttlSeconds: Math.max(opts.ttlSeconds ?? DEFAULT_JWKS_CACHE_TTL, MAX_OUTAGE_MS / 1000),
+    });
+  } catch (e) {
+    console.warn(`Caching the JWKS for ${issuer} failed:`, e);
   }
+  return set;
+}
 
-  const jwks = createLocalJWKSet(jwksJson);
-  memoryCache = { issuer, jwks, fetchedAt: Date.now() };
-  return jwks;
+function refreshedRecently(issuer: string): boolean {
+  return lastRefresh?.issuer === issuer && Date.now() - lastRefresh.at < REFRESH_INTERVAL_MS;
+}
+
+/**
+ * The keys to verify with: in-memory, then the shared cache, then the provider.
+ * Keys older than the TTL are used only while the provider cannot be read, and
+ * no longer than `MAX_OUTAGE_MS`.
+ */
+async function currentKeys(issuer: string, opts: ResolveOptions): Promise<KeySet> {
+  const ttlMs = (opts.ttlSeconds ?? DEFAULT_JWKS_CACHE_TTL) * 1000;
+  const youngerThan = (set: KeySet | null, ms: number) => set !== null && Date.now() - set.fetchedAt < ms;
+
+  let last = memoryCache?.issuer === issuer ? memoryCache : null;
+  if (last && youngerThan(last, ttlMs)) return last;
+
+  const shared = await readShared(issuer, opts.cache);
+  if (shared && (!last || shared.fetchedAt > last.fetchedAt)) last = memoryCache = shared;
+  if (last && youngerThan(last, ttlMs)) return last;
+
+  if (last && !youngerThan(last, MAX_OUTAGE_MS)) last = null;
+  if (last && refreshedRecently(issuer)) return last;
+  try {
+    return await fetchKeys(issuer, opts);
+  } catch (e) {
+    if (!last) throw e;
+    console.warn(`Keeping the JWKS fetched at ${new Date(last.fetchedAt).toISOString()}:`, e);
+    return last;
+  }
+}
+
+/**
+ * Newer keys than `current`, for a token that names a key `current` lacks.
+ * Null when there are none, or when this isolate, or another one through the
+ * shared cache, asked the provider within the last `REFRESH_INTERVAL_MS`.
+ */
+async function newerKeys(issuer: string, opts: ResolveOptions, current: KeySet): Promise<KeySet | null> {
+  if (refreshedRecently(issuer)) return null;
+  lastRefresh = { issuer, at: Date.now() };
+  const shared = await readShared(issuer, opts.cache);
+  if (shared && Date.now() - shared.fetchedAt < REFRESH_INTERVAL_MS) {
+    if (shared.fetchedAt <= current.fetchedAt) return null;
+    return memoryCache = shared;
+  }
+  try {
+    return await fetchKeys(issuer, opts);
+  } catch (e) {
+    console.warn("Refreshing the JWKS for an unknown key ID failed:", e);
+    return null;
+  }
+}
+
+/**
+ * Resolve an issuer's signing keys through a 3-tier cache: in-memory, shared
+ * cache, provider. The cross-isolate tier is the generic `KeyValue` port
+ * (ADR-012 §2). A key ID the cached set lacks refreshes the set once (ADR-002).
+ */
+export async function resolveJWKS(issuer: string, opts: ResolveOptions = {}): Promise<JWTVerifyGetKey> {
+  const current = await currentKeys(issuer, opts);
+  return async (header, token) => {
+    try {
+      return await current.jwks(header, token);
+    } catch (e) {
+      if (!(e instanceof errors.JWKSNoMatchingKey) || !header?.kid) throw e;
+      const newer = await newerKeys(issuer, opts, current);
+      if (!newer) throw e;
+      return newer.jwks(header, token);
+    }
+  };
 }
 
 /** Reset in-memory cache (for testing) */
 export function resetJWKSCache(): void {
   memoryCache = null;
+  lastRefresh = null;
 }
 
 if (import.meta.vitest) {
@@ -273,11 +366,7 @@ if (import.meta.vitest) {
 
     const jwks = await resolveJWKS(TEST_ISSUER, { cache, ttlSeconds: 600 });
     expect(fetchedUrls(spy)).toEqual([DISCOVERY_URL, KEYS_URL]);
-    expect(cache.put).toHaveBeenCalledWith(
-      `jwks:${TEST_ISSUER}`,
-      JSON.stringify(jwksJson),
-      { ttlSeconds: 600 },
-    );
+    expect(JSON.parse(cache._store.get(`jwks:${TEST_ISSUER}`)!)).toEqual({ ...jwksJson, fetchedAt: expect.any(Number) });
 
     // Verify the cached JWKS actually works for token verification
     await expectVerifies(jwks);
@@ -286,7 +375,7 @@ if (import.meta.vitest) {
   test("resolveJWKS uses the shared cache with no fetch at all (different isolate)", async () => {
     const cache = mockCache();
     // Pre-populate the shared cache
-    cache._store.set(`jwks:${TEST_ISSUER}`, JSON.stringify(jwksJson));
+    cache._store.set(`jwks:${TEST_ISSUER}`, JSON.stringify({ ...jwksJson, fetchedAt: Date.now() }));
     const spy = routedFetch(discoveryRoutes());
 
     const jwks = await resolveJWKS(TEST_ISSUER, { cache });
@@ -297,7 +386,7 @@ if (import.meta.vitest) {
 
   test("resolveJWKS uses in-memory cache on repeated calls (same isolate)", async () => {
     const cache = mockCache();
-    cache._store.set(`jwks:${TEST_ISSUER}`, JSON.stringify(jwksJson));
+    cache._store.set(`jwks:${TEST_ISSUER}`, JSON.stringify({ ...jwksJson, fetchedAt: Date.now() }));
     const spy = routedFetch(discoveryRoutes());
 
     // First call → reads from the shared cache
@@ -308,19 +397,6 @@ if (import.meta.vitest) {
     await resolveJWKS(TEST_ISSUER, { cache });
     expect(cache.get).toHaveBeenCalledTimes(1);
     expect(fetchedUrls(spy)).toEqual([]);
-  });
-
-  test("resolveJWKS forceFresh bypasses all caches", async () => {
-    const cache = mockCache();
-    cache._store.set(`jwks:${TEST_ISSUER}`, JSON.stringify(jwksJson));
-    const spy = routedFetch(discoveryRoutes());
-
-    // Warm up in-memory cache
-    await resolveJWKS(TEST_ISSUER, { cache });
-    expect(fetchedUrls(spy)).toEqual([]);
-
-    await resolveJWKS(TEST_ISSUER, { cache, forceFresh: true });
-    expect(fetchedUrls(spy)).toEqual([DISCOVERY_URL, KEYS_URL]);
   });
 
   test("resolveJWKS works without a shared cache (in-memory only)", async () => {

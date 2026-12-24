@@ -34,6 +34,7 @@ async function verify(token: string, config: AuthConfig & { issuer: string }): P
     });
     const { payload } = await jwtVerify(token, jwks, {
       issuer: config.issuer,
+      requiredClaims: ["exp"],
       ...(config.audience && { audience: config.audience }),
     });
     if (typeof payload.sub !== "string" || payload.sub === "") return { ok: false, reason: "no_subject" };
