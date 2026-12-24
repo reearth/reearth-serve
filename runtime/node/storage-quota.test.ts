@@ -1,0 +1,355 @@
+// Storage quotas and usage in the API through the real routes
+// and SQLite stores (ADR-004).
+import { beforeEach, describe, expect, test, vi } from "vitest";
+import { createHash } from "node:crypto";
+import { SignJWT, type JWTVerifyGetKey } from "jose";
+import { createApp } from "../../core/app";
+import { handleScheduled } from "../../core/cleanup/handler";
+import { accessToken, API_HOST, bearer, keyFor, multipart, onApi, type Fixture } from "../../adapters/memory/gcs-fixture";
+import { SqlAtomicWrites } from "../../adapters/sql/writes";
+import type { SqlClient } from "../../core/sql/port";
+import type { BucketName } from "../../core/compat/model";
+import { buildNodeRuntime, type NodeRuntime } from "./deps";
+
+// The runtime keeps its database client private; one test needs writes without a quota.
+const database = vi.hoisted((): { client?: SqlClient } => ({}));
+vi.mock("../../adapters/memory/sqlite-node", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../adapters/memory/sqlite-node")>();
+  return {
+    ...original,
+    createSqliteClient: (...args: Parameters<typeof original.createSqliteClient>) =>
+      (database.client = original.createSqliteClient(...args)),
+  };
+});
+
+const SECRET = new TextEncoder().encode("a-test-secret-that-is-long-enough-32");
+const ISSUER = "https://issuer.example.test/";
+
+let runtime: NodeRuntime;
+let app: ReturnType<typeof createApp>;
+let owner: Record<string, string>;
+let stranger: Record<string, string>;
+
+const signIn = async (sub: string) => ({
+  Authorization: `Bearer ${await new SignJWT({}).setProtectedHeader({ alg: "HS256" }).setIssuer(ISSUER).setSubject(sub).setExpirationTime("1h").sign(SECRET)}`,
+});
+
+async function start(quotas: Record<string, string> = {}) {
+  runtime = buildNodeRuntime({ BASE_URL: "https://localhost", SIGNING_SECRET: "x", ANONYMOUS_UPLOAD_ENABLED: "true", COMPAT_GCS_HOST: API_HOST, ...quotas });
+  runtime.deps.presignedUrls = {
+    generatePutUrl: async () => ({ url: "http://storage.invalid/put", headers: {} }),
+    createMultipartUpload: async () => "mpu",
+    generateUploadPartUrl: async () => "http://storage.invalid/part",
+    completeMultipartUpload: async () => {},
+    abortMultipartUpload: async () => {},
+  };
+  runtime.deps.auth = { issuer: ISSUER, jwks: (async () => SECRET) as unknown as JWTVerifyGetKey };
+  app = createApp(runtime.deps);
+  await runtime.deps.projects.save({ id: "p1", name: "P", createdAt: 1, updatedAt: 1, ownerId: "u1" });
+}
+
+beforeEach(async () => {
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  owner = await signIn("u1");
+  stranger = await signIn("u2");
+  return () => { vi.restoreAllMocks(); };
+});
+
+type Shown = { id: string; storageUsage?: unknown };
+type Json = { asset: Shown; version: Shown; project: Shown; workspace: Shown; projects: Shown[]; uploadId: string };
+async function call(method: string, path: string, body?: BodyInit, headers: Record<string, string> = owner) {
+  const res = await app.fetch(new Request(`http://localhost/api/v1${path}`, { method, body, headers, ...(body instanceof ReadableStream && { duplex: "half" }) } as RequestInit));
+  const text = await res.text();
+  return { status: res.status, headers: res.headers, body: (text ? JSON.parse(text) : null) as Json };
+}
+
+const upload = (size: number, { path = "/assets", project = "p1", headers = {} as Record<string, string>, fill = 0 } = {}) =>
+  call("POST", path, new Uint8Array(size).fill(fill), {
+    ...owner, "Content-Type": "application/octet-stream", "Content-Length": String(size), "X-Filename": "f.bin",
+    ...(path === "/assets" && { "X-Project-Id": project }), ...headers,
+  });
+const openSession = (body: object) =>
+  call("POST", "/assets/uploads", JSON.stringify(body), { ...owner, "Content-Type": "application/json", "X-Project-Id": "p1" });
+const arrive = (id: string, size: number) =>
+  runtime.deps.storage.put(`assets/${id}/p.bin`, new Blob([new Uint8Array(size)]).stream(), "application/octet-stream", size);
+
+const stored = async () => (await runtime.deps.storage.list("")).keys;
+const usage = async (scope = "project:p1") => {
+  const counter = await runtime.deps.storageUsage.get(scope);
+  return counter && [counter.totalSize, counter.assetCount];
+};
+/** Holds stored bytes back until `count` uploads have some, so all of them passed the early check. */
+function meetInStorage(count: number): void {
+  const put = runtime.deps.storage.put.bind(runtime.deps.storage);
+  let open!: () => void;
+  const all = new Promise<void>((resolve) => { open = resolve; });
+  vi.spyOn(runtime.deps.storage, "put").mockImplementation(async (...args) => {
+    const result = await put(...args);
+    if (--count === 0) open();
+    await all;
+    return result;
+  });
+}
+const REFUSED = { status: 413, body: { error: "Storage quota exceeded for this project" } };
+
+describe("uploads against a project quota of 100 bytes", () => {
+  beforeEach(() => start({ STORAGE_QUOTA_PROJECT_BYTES: "100" }));
+
+  test("a direct upload over it is refused before anything is stored", async () => {
+    const put = vi.spyOn(runtime.deps.storage, "put");
+    expect(await upload(101)).toMatchObject(REFUSED);
+    expect(put).not.toHaveBeenCalled();
+    expect((await upload(100)).status).toBe(201);
+    expect(await usage()).toEqual([100, 1]);
+  });
+
+  test("of parallel uploads only those that fit are kept, and the refused bytes are deleted", async () => {
+    meetInStorage(8);
+    const results = await Promise.all(Array.from({ length: 8 }, () => upload(40)));
+    expect(results.map((r) => r.status).sort()).toEqual([201, 201, 413, 413, 413, 413, 413, 413]);
+    expect(await usage()).toEqual([80, 2]);
+    expect(await stored()).toHaveLength(2);
+  });
+
+  test("a new version counts too, alone and in parallel, and leaves no bytes when refused", async () => {
+    const { body } = await upload(40);
+    const path = `/assets/${body.asset.id}`;
+    expect(await upload(61, { path })).toMatchObject(REFUSED);
+    meetInStorage(5);
+    const results = await Promise.all(Array.from({ length: 5 }, () => upload(25, { path })));
+    expect(results.map((r) => r.status).sort()).toEqual([201, 201, 413, 413, 413]);
+    expect(await usage()).toEqual([90, 1]);
+    expect(await stored()).toHaveLength(3);
+  });
+
+  test("a declared size that cannot fit gets no session", async () => {
+    expect(await openSession({ filename: "p.bin", size: 101 })).toMatchObject(REFUSED);
+    expect(await openSession({ filename: "p.zip", size: Number.MAX_SAFE_INTEGER })).toMatchObject(REFUSED);
+    expect((await openSession({ filename: "p.bin", size: 100 })).status).toBe(201);
+  });
+
+  test("a file the client compresses gets a session while there is any room, and none once there is not", async () => {
+    const large = { filename: "p.json", size: 1_000_000 };
+    expect((await openSession(large)).body).toMatchObject({ contentEncoding: "gzip" });
+    await upload(100);
+    expect(await openSession(large)).toMatchObject(REFUSED);
+  });
+
+  test.each([-1, 0.5, 2 ** 53, 1e300, "5"])("a session of size %j is a bad request", async (size) => {
+    expect((await openSession({ filename: "p.bin", size })).status).toBe(400);
+  });
+
+  test("a session that declared less than what arrived is refused, stays open, and completes once there is room", async () => {
+    const first = await upload(60);
+    const { uploadId } = (await openSession({ filename: "p.bin", size: 1 })).body;
+    await arrive(uploadId, 70);
+    for (let i = 0; i < 2; i++) expect(await call("POST", `/assets/uploads/${uploadId}/complete`)).toMatchObject(REFUSED);
+    expect(await runtime.deps.metadata.find(uploadId)).toBeNull();
+    expect(await usage()).toEqual([60, 1]);
+    expect(await stored()).toContain(`assets/${uploadId}/p.bin`);
+
+    expect((await call("DELETE", `/assets/${first.body.asset.id}`)).status).toBe(204);
+    expect((await call("POST", `/assets/uploads/${uploadId}/complete`)).status).toBe(201);
+    expect(await usage()).toEqual([70, 1]);
+  });
+
+  test("a body longer or shorter than its Content-Length is refused and not counted", async () => {
+    for (const declared of ["1", "50"]) {
+      const res = await call("POST", "/assets", new Uint8Array(30), {
+        ...owner, "Content-Length": declared, "X-Filename": "f.bin", "X-Project-Id": "p1",
+      });
+      expect(res.status, declared).toBe(400);
+    }
+    expect(await usage()).toBeNull();
+    expect(await stored()).toEqual([]);
+  });
+
+  test.each([undefined, "-5", "0", "abc"])("a streamed body with Content-Length %j is a bad request", async (declared) => {
+    const res = await call("POST", "/assets", new Blob([new Uint8Array(500)]).stream(), {
+      ...owner, "X-Filename": "f.bin", "X-Project-Id": "p1", ...(declared && { "Content-Length": declared }),
+    });
+    expect(res.status).toBe(400);
+    expect(await stored()).toEqual([]);
+  });
+
+  test("deleting one asset many times at once frees its bytes once", async () => {
+    const kept = await upload(50);
+    const gone = await upload(50);
+    await Promise.all(Array.from({ length: 5 }, () => call("DELETE", `/assets/${gone.body.asset.id}`)));
+    expect(await usage()).toEqual([50, 1]);
+    expect((await upload(51)).status).toBe(413);
+    expect((await upload(50)).status).toBe(201);
+    expect((await call("GET", `/assets/${kept.body.asset.id}`)).status).toBe(200);
+  });
+
+  test("deleting one version many times at once frees its bytes once", async () => {
+    const { body } = await upload(50);
+    const version = (await upload(50, { path: `/assets/${body.asset.id}` })).body.version;
+    const results = await Promise.all(Array.from({ length: 5 }, () => call("DELETE", `/assets/${body.asset.id}/versions/${version.id}`)));
+    expect(results.filter((r) => r.status === 204).length).toBeGreaterThan(0);
+    expect(results.every((r) => [204, 404].includes(r.status))).toBe(true);
+    expect(await usage()).toEqual([50, 1]);
+  });
+
+  test("another project and anonymous uploads are not limited by it", async () => {
+    await runtime.deps.projects.save({ id: "p2", name: "P2", createdAt: 1, updatedAt: 1, ownerId: "u1" });
+    await upload(100);
+    expect((await upload(100, { project: "p2" })).status).toBe(201);
+    expect((await call("POST", "/assets", new Uint8Array(200), { "Content-Length": "200", "X-Filename": "f.bin" })).status).toBe(201);
+  });
+});
+
+describe("uploads of bytes the project already holds, against a quota of 100 bytes", () => {
+  const sha256 = (size: number, fill = 0) => createHash("sha256").update(new Uint8Array(size).fill(fill)).digest("hex");
+  const declared = (size: number, options: Parameters<typeof upload>[1] = {}, fill = 0) =>
+    upload(size, { ...options, fill, headers: { "X-Content-SHA256": sha256(size, fill) } });
+  /** As if other uploads took the room after the early check. */
+  const skipEarlyCheck = () => vi.spyOn(runtime.deps.storageUsage, "admit").mockResolvedValue();
+  const references = async (size: number) =>
+    (await database.client!.execute("SELECT ref_count FROM blob_refs WHERE sha256 = ?1", [sha256(size)])).rows[0]?.ref_count;
+
+  beforeEach(() => start({ STORAGE_QUOTA_PROJECT_BYTES: "100" }));
+
+  test("each copy counts in full", async () => {
+    await declared(40);
+    expect((await declared(40)).status).toBe(201);
+    expect(await references(40)).toBe(2);
+    expect(await usage()).toEqual([80, 2]);
+  });
+
+  test.each(["/assets", "version"])("a refusal at %s is the same for a copy and for new bytes, and takes no reference", async (target) => {
+    const first = await declared(60);
+    const path = target === "version" ? `/assets/${first.body.asset.id}` : target;
+    const early = [await declared(60, { path }), await declared(60, { path }, 1)];
+    skipEarlyCheck();
+    const late = [await declared(60, { path }), await declared(60, { path }, 1)];
+    for (const refusal of [...early, ...late]) expect({ status: refusal.status, body: refusal.body }).toEqual(REFUSED);
+
+    expect(await references(60)).toBe(1);
+    expect(await usage()).toEqual([60, 1]);
+    const blobKey = (await runtime.deps.metadata.find(first.body.asset.id))?.blobKey;
+    expect(await runtime.deps.storage.head(blobKey!)).not.toBeNull();
+  });
+
+  test("a copy refused by the quota does not say so differently when the stored bytes went away meanwhile", async () => {
+    await declared(60);
+    skipEarlyCheck();
+    const { blobRefs } = runtime.deps;
+    const find = blobRefs.find.bind(blobRefs);
+    vi.spyOn(blobRefs, "find").mockImplementationOnce(find).mockResolvedValue(null);
+    const refusal = await declared(60);
+    expect({ status: refusal.status, body: refusal.body }).toEqual(REFUSED);
+  });
+
+  test("a refused presigned completion of a copy keeps its own bytes and session, and shares the stored bytes once there is room", async () => {
+    await declared(60);
+    await upload(10);
+    const { uploadId } = (await openSession({ filename: "p.zip", size: 1, sha256: sha256(60) })).body;
+    const key = `assets/${uploadId}/p.zip`;
+    await runtime.deps.storage.put(key, new Blob([new Uint8Array(60)]).stream(), "application/zip", 60);
+
+    expect(await call("POST", `/assets/uploads/${uploadId}/complete`)).toMatchObject(REFUSED);
+    expect(await references(60)).toBe(1);
+    expect(await runtime.deps.blobRefs.find(key)).toBeNull();
+    expect(await runtime.deps.storage.head(key)).not.toBeNull();
+    expect(await usage()).toEqual([70, 2]);
+
+    runtime.deps.writes = new SqlAtomicWrites(database.client!);
+    expect((await call("POST", `/assets/uploads/${uploadId}/complete`)).status).toBe(201);
+    expect(await references(60)).toBe(2);
+    expect(await runtime.deps.blobRefs.find(key)).toMatchObject({ state: "retired" });
+    expect(await usage()).toEqual([130, 3]);
+  });
+});
+
+test("the anonymous quota is shared by every anonymous session", async () => {
+  await start({ STORAGE_QUOTA_ANONYMOUS_BYTES: "100" });
+  const anonymous = () => call("POST", "/assets", new Uint8Array(60), { "Content-Length": "60", "X-Filename": "f.bin" });
+  expect((await anonymous()).status).toBe(201);
+  expect(await anonymous()).toMatchObject({ status: 413, body: { error: "Storage quota exceeded for anonymous uploads" } });
+});
+
+test("the workspace quota adds up its projects", async () => {
+  await start({ STORAGE_QUOTA_WORKSPACE_BYTES: "100" });
+  const { workspace } = (await call("POST", "/workspaces", JSON.stringify({ name: "W" }), { ...owner, "Content-Type": "application/json" })).body;
+  for (const id of ["a", "b"]) await runtime.deps.projects.save({ id, name: id, createdAt: 1, updatedAt: 1, ownerId: "u1", workspaceId: workspace.id });
+  expect((await upload(60, { project: "a" })).status).toBe(201);
+  expect(await upload(60, { project: "b" })).toMatchObject({ status: 413, body: { error: "Storage quota exceeded for this workspace" } });
+
+  expect((await call("GET", `/workspaces/${workspace.id}`)).body.workspace.storageUsage).toMatchObject({ totalSize: 60, assetCount: 1 });
+  const hidden = await call("GET", `/workspaces/${workspace.id}`, undefined, stranger);
+  expect(hidden.status).toBe(404);
+  expect(JSON.stringify(hidden.body)).not.toContain("storageUsage");
+});
+
+describe("the storage-compatible API against a project quota of 100 bytes", () => {
+  let gcs: Fixture;
+  let auth: Record<string, string>;
+  const object = (name: string, size: number) =>
+    onApi(gcs, `/upload/storage/v1/b/media/o?uploadType=multipart&name=${name}`, {
+      method: "POST", ...withAuth(multipart({ name }, "a".repeat(size))),
+    });
+  const withAuth = (init: { headers: Record<string, string>; body: string }) => ({ ...init, headers: { ...init.headers, ...auth } });
+
+  beforeEach(async () => {
+    await start({ STORAGE_QUOTA_PROJECT_BYTES: "100" });
+    await runtime.deps.projects.save({ id: "p1", name: "P", createdAt: 1, updatedAt: 1, ownerId: "u1", workspaceId: "ws1" });
+    await runtime.deps.compat.insertBucket({ name: "media" as BucketName, projectId: "p1", mount: null, upstream: null, createdAt: 1, defaultObjectAccess: "restricted" });
+    gcs = { app, compat: runtime.deps.compat } as unknown as Fixture;
+    auth = bearer(await accessToken(gcs, await keyFor(gcs, "editor")));
+  });
+
+  test("a new object and an overwrite over it answer the API's own 413 and leave no bytes", async () => {
+    expect((await object("a.txt", 60)).status).toBe(200);
+    const before = await stored();
+    for (const name of ["b.txt", "a.txt"]) {
+      const res = await object(name, 41);
+      expect(res.status, name).toBe(413);
+      expect(await res.json()).toMatchObject({ error: { code: 413, message: "Storage quota exceeded for this project." } });
+    }
+    expect(await stored()).toEqual(before);
+    expect(await usage()).toEqual([60, 1]);
+    expect((await object("b.txt", 40)).status).toBe(200);
+  });
+
+  test("a refused resumable upload commits on retry once there is room", async () => {
+    const first = await object("a.txt", 60);
+    expect(first.status).toBe(200);
+    const begun = await onApi(gcs, "/upload/storage/v1/b/media/o?uploadType=resumable&name=r.bin", { method: "POST", headers: auth });
+    const session = new URL(begun.headers.get("Location")!);
+    const send = () => onApi(gcs, session.pathname + session.search, {
+      method: "PUT", body: "b".repeat(70), headers: { ...auth, "Content-Length": "70", "Content-Range": "bytes 0-69/70" },
+    });
+    const finish = () => onApi(gcs, session.pathname + session.search, { method: "PUT", headers: { ...auth, "Content-Length": "0", "Content-Range": "bytes */70" } });
+    expect((await send()).status).toBe(413);
+    expect(await usage()).toEqual([60, 1]);
+    expect((await onApi(gcs, "/storage/v1/b/media/o/a.txt", { method: "DELETE", headers: auth })).status).toBe(204);
+    expect((await finish()).status).toBe(200);
+    expect(await usage()).toEqual([70, 1]);
+  });
+});
+
+describe("usage", () => {
+  beforeEach(() => start());
+
+  test("a project shows its usage, null before its first upload, and only to those who may read it", async () => {
+    expect((await call("GET", "/projects/p1")).body.project.storageUsage).toBeNull();
+    await upload(30);
+    expect((await call("GET", "/projects/p1")).body.project).toMatchObject({
+      id: "p1", storageUsage: { totalSize: 30, assetCount: 1, updatedAt: expect.any(Number) },
+    });
+    const hidden = await call("GET", "/projects/p1", undefined, stranger);
+    expect(hidden.status).toBe(404);
+    expect(JSON.stringify(hidden.body)).not.toContain("storageUsage");
+    expect((await call("GET", "/projects")).body.projects[0]).not.toHaveProperty("storageUsage");
+  });
+
+  test("the scheduled run fills in a counter that was never written", async () => {
+    await runtime.deps.writes.createAsset({ asset: {
+      id: "0123456789abcdef", filename: "f.bin", contentType: "text/plain", size: 12, createdAt: 1, expiresAt: 0, projectId: "p1",
+    } });
+    expect(await usage()).toBeNull();
+    await handleScheduled(runtime.deps);
+    expect(await usage()).toEqual([12, 1]);
+  });
+});

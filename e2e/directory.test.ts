@@ -50,6 +50,25 @@ describe("Serve with an external directory", () => {
     await directory.setOutage(null);
   });
 
+  test("a member sees the storage usage of the project and the workspace, and an outsider sees neither", async () => {
+    const used = (await createProject(owner)).body.project.id;
+    expect((await serve(viewer, "GET", `/projects/${used}`)).body.project.storageUsage).toBeNull();
+    const { id } = await upload(editor, used);
+
+    expect((await serve(viewer, "GET", `/projects/${used}`)).body.project.storageUsage).toMatchObject({ totalSize: BYTES.length, assetCount: 1 });
+    const inWorkspace = (await serve(viewer, "GET", `/workspaces/${workspaceId}`)).body.workspace.storageUsage;
+    expect(inWorkspace.totalSize).toBeGreaterThanOrEqual(BYTES.length);
+    for (const path of [`/projects/${used}`, `/workspaces/${workspaceId}`]) {
+      const hidden = await serve(fixture.outsider, "GET", path);
+      expect(hidden.status).toBe(404);
+      expect(JSON.stringify(hidden.body)).not.toContain("storageUsage");
+    }
+
+    expect(await serve(owner, "DELETE", `/projects/${used}`)).toMatchObject({ status: 409, body: { error: "Project still has assets" } });
+    expect((await serve(editor, "DELETE", `/assets/${id}`)).status).toBe(204);
+    expect((await serve(owner, "DELETE", `/projects/${used}`)).status).toBe(204);
+  });
+
   test("GET /me lists the caller's workspaces with the mapped role", async () => {
     for (const [role, person] of Object.entries(fixture.members)) {
       const { status, body } = await serve(person, "GET", "/me");

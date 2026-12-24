@@ -4,6 +4,7 @@ import { deliverObject } from "../../file/handler";
 import { attributesRefusal } from "../attributes";
 import { browserCors } from "../cors";
 import { createHasher, base64Of, crc32cBase64, fromBase64 } from "../hash";
+import { QuotaExceeded } from "../../usage/quota";
 import { authorizeBucket, objectLayer, type ObjectLayerDeps } from "../layer";
 import { MAX_LIST_RESULTS, type ListQuery } from "../list";
 import { parseObjectKey, type ExactHashes, type ObjectKey, type PutMeta, type SizedBody } from "../model";
@@ -110,6 +111,7 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
   const uploadsOf = (c: Context<GcsEnv>) => resumableUploads(deps, c.get("service"), layerOf(c));
 
   app.onError((err, c) => {
+    if (err instanceof QuotaExceeded) return gcsError(surfaceOf(c.req.path), "too_large", `${err.message}.`);
     console.error(err);
     if (c.req.path === "/token") {
       const body: TokenError = { error: "server_error", error_description: "The token endpoint failed." };

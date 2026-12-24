@@ -29,25 +29,26 @@ export async function admitUsage(db: SqlClient, quotas: StorageQuotas, scopes: s
 }
 
 /**
- * Runs `statements`, which insert `write` and raise its counters, and rolls
+ * Runs `steps`, which insert `write` and raise its counters, and rolls
  * them all back when a counter ends over its quota.
  *
  * A batch cannot branch, so the last statements set such a counter to NULL,
  * which its NOT NULL constraint refuses. They act only when the row is there:
  * a publish that lost its hold inserts nothing and must not report a quota.
  */
-export async function batchWithinQuota(
-  db: SqlClient, quotas: StorageQuotas, write: CountedWrite, statements: SqlStatement[],
+export async function batchWithinQuota<Step>(
+  db: SqlClient, run: (steps: (Step | SqlStatement)[]) => Promise<SqlResult[]>,
+  quotas: StorageQuotas, write: CountedWrite, steps: Step[],
 ): Promise<SqlResult[]> {
   const limited = limitedScopes(quotas, write.scopes ?? []);
-  if (limited.length === 0) return db.batch(statements);
+  if (limited.length === 0) return run(steps);
   const guards = limited.map(({ scope, limit }) => ({
     sql: `UPDATE storage_usage SET total_size = NULL
             WHERE scope = ?1 AND total_size > ?2 AND EXISTS (SELECT 1 FROM ${write.table} WHERE id = ?3)`,
     args: [scope, limit, write.id],
   }));
   try {
-    return await db.batch([...statements, ...guards]);
+    return await run([...steps, ...guards]);
   } catch (error) {
     const full = await refusedBy(db, limited, write).catch(() => null);
     throw full ? new QuotaExceeded(full.kind) : error;

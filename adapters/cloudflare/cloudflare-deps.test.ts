@@ -39,6 +39,18 @@ describe("buildDeps", () => {
     }
   });
 
+  test("the storage quotas reach the uploads, and a malformed one is a config error naming the setting", async () => {
+    const DB = {
+      prepare: () => ({ bind() { return this; }, all: async () => ({ results: [{ scope: "project:p1", total_size: 90 }], meta: {} }) }),
+    };
+    const { storageUsage } = buildDeps({ ...env, DB, STORAGE_QUOTA_PROJECT_BYTES: "100" } as unknown as Env, archives);
+    await expect(storageUsage.admit(["project:p1"], 10)).resolves.toBeUndefined();
+    await expect(storageUsage.admit(["project:p1"], 11)).rejects.toThrow("Storage quota exceeded");
+    for (const setting of ["STORAGE_QUOTA_PROJECT_BYTES", "STORAGE_QUOTA_WORKSPACE_BYTES", "STORAGE_QUOTA_ANONYMOUS_BYTES"]) {
+      expect(() => buildDeps({ ...env, [setting]: "10GB" } as unknown as Env, archives)).toThrow(setting);
+    }
+  });
+
   test("a compat host on the BASE_URL host, or one host for both, is a config error naming the setting", () => {
     expect(() => buildDeps({ ...env, COMPAT_GCS_HOST: "api.example.test" }, archives)).toThrow(/COMPAT_GCS_HOST/);
     expect(() => buildDeps({ ...env, COMPAT_OBJECTS_HOST: "example.test" }, archives)).toThrow(/COMPAT_OBJECTS_HOST/);

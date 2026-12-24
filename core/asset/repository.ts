@@ -224,7 +224,8 @@ export type Publishing<Row> = { of(row: Row): CompatPublish; applied(): Promise<
  * one method here, and the adapter turns it into one batch.
  *
  * `usageScopes` are `project:<id>` / `workspace:<id>` / `anonymous` counters incremented by
- * the size of the asset or version being written.
+ * the size of the asset or version being written. A create that would take one
+ * over its quota throws `QuotaExceeded` and writes nothing (ADR-004).
  */
 export interface AtomicWrites {
   /**
@@ -347,10 +348,11 @@ export interface StorageUsage {
 
 export interface StorageUsageStore {
   get(scope: string): Promise<StorageUsage | null>;
+  /** Throws `QuotaExceeded` when `sizeBytes` more do not fit under a quota of `scopes`. */
+  admit(scopes: string[], sizeBytes: number): Promise<void>;
   /** `assetCount` is the number of assets added or removed: 0 for a version. */
   increment(scope: string, sizeBytes: number, assetCount: number): Promise<void>;
   decrement(scope: string, sizeBytes: number, assetCount: number): Promise<void>;
-  recalculate(scope: string, totalSize: number, assetCount: number): Promise<void>;
 }
 
 /** What a `FileStorage.put` reports about the bytes it stored (ADR-017 §2). */

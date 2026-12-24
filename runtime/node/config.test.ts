@@ -28,6 +28,13 @@ describe("loadConfig", () => {
     expect(loadConfig({ SIGNING_SECRET: "" }).signingSecret).toBeUndefined();
   });
 
+  test("a malformed storage quota fails naming the setting", () => {
+    expect(loadConfig({ STORAGE_QUOTA_WORKSPACE_BYTES: "1024" }).storageQuotas).toEqual({ project: null, workspace: 1024, anonymous: null });
+    for (const setting of ["STORAGE_QUOTA_PROJECT_BYTES", "STORAGE_QUOTA_WORKSPACE_BYTES", "STORAGE_QUOTA_ANONYMOUS_BYTES"]) {
+      expect(() => loadConfig({ [setting]: "10GB" })).toThrow(setting);
+    }
+  });
+
   test("without CERBOS_ENDPOINT the local directory and the policy table decide", () => {
     expect(loadConfig({}).tenancy).toEqual({ kind: "local" });
     expect(loadConfig({ CERBOS_ENDPOINT: "" }).tenancy).toEqual({ kind: "local" });

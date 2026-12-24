@@ -454,7 +454,7 @@ describe("an entry", () => {
     expect(await listed(f, `${F}a/`)).toEqual([`${F}a/2.txt`]);
     await updateAsset(f.metadata, f.versions, asset.id, { activeVersionId: null });
     expect(await listed(f, `${F}a/`)).toEqual([`${F}a/3.txt`]);
-    await deleteVersion(f.versions, f.metadata, f.deps.writes, asset.id, versions[1].id);
+    await deleteVersion(f.versions, f.deps.writes, asset.id, versions[1].id);
     expect(await listed(f, `${F}a/`)).toEqual([`${F}a/2.txt`]);
   });
 });

@@ -3,12 +3,14 @@ import { describeRoute } from "hono-openapi";
 import { validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../../types";
 import { createUploadSession, getAssetMetadata } from "../usecase";
+import { shouldCompress } from "../compression";
 import { UploadUnderVerificationError } from "../integrity";
 import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
 import { waitingOrStopped } from "../../integrity/verification";
 import { uploadErrorResponse } from "./errors";
 import { createUploadSessionExamples, uploadSessionExamples } from "../../openapi-examples";
 import { denyAnonymousUpload, resolveUploadProject, uploadScope } from "./shared";
+import { usageScopes } from "../usecase/shared";
 import {
   uploadSessionResponseSchema, createUploadSessionBodySchema, idParamSchema,
 } from "../../../shared/openapi";
@@ -46,6 +48,7 @@ export function registerCreateUploadSessionRoute(app: Hono<AppEnv>) {
         400: jsonError("Bad request (invalid body, no `sha256` for a single PUT, or X-Project-Id missing for an authenticated caller)"),
         401: jsonError("Anonymous upload disabled, or invalid token / session ID"),
         404: jsonError("Project not found"),
+        413: jsonError("The declared size exceeds a storage quota"),
         501: jsonError("Presigned uploads not available"),
       },
     }),
@@ -69,8 +72,13 @@ export function registerCreateUploadSessionRoute(app: Hono<AppEnv>) {
         return c.json({ error: projectResult.error }, projectResult.status);
       }
 
-      const sessionId = await c.get("startSession")();
       const { project } = projectResult;
+      // A file the client gzips is stored smaller than declared, so only a full scope refuses it here.
+      const gzipped = body.contentEncoding ? body.contentEncoding === "gzip" : shouldCompress(body.filename, body.size);
+      const smallest = gzipped ? 1 : body.size;
+      await c.get("storageUsage").admit(usageScopes(project), smallest);
+
+      const sessionId = await c.get("startSession")();
       const result = await createUploadSession(sessions, presignedUrls, {
         filename: body.filename,
         contentType: body.contentType,

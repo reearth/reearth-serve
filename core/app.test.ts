@@ -140,6 +140,7 @@ function fakeDeps(overrides: Partial<Deps> = {}): Deps {
     limits: { subrequestBudget: 700 },
     backfillSettings: { enabled: false, batchSize: 0 },
     originalVersions: { mode: "off", store: {} as never },
+    usageLedger: strictFake("usageLedger"),
     deliveryTokens: null,
     compatObjectsHost: undefined,
     compatSignedPathPrefix: null,

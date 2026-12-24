@@ -630,7 +630,7 @@ const removeVersion: Action = async (w, sql) => {
     const version = await w.deps.versions.find(id);
     const asset = version && await w.deps.metadata.find(version.assetId);
     if (!asset) return;
-    await deleteVersion(w.deps.versions, w.deps.metadata, w.deps.writes, asset.id, id, {
+    await deleteVersion(w.deps.versions, w.deps.writes, asset.id, id, {
       storage: w.deps.storage, pendingCleanup: w.deps.pendingCleanup, usageScopes: await usageScopesFor(w.deps.projects, asset.projectId),
     });
   });

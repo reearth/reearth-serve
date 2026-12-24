@@ -54,7 +54,7 @@ test("an asset and its versions are read, swept around and deleted as before", a
   await sweep();
   expect((await f.storage.list("assets/")).keys.sort()).toEqual(keys);
 
-  await deleteVersion(f.versions, f.metadata, f.writes, "a1", "v1", { storage: f.storage, pendingCleanup: f.pendingCleanup });
+  await deleteVersion(f.versions, f.writes, "a1", "v1", { storage: f.storage, pendingCleanup: f.pendingCleanup });
   expect((await f.storage.list("assets/")).keys.sort()).toEqual(["assets/a1/f.bin", "assets/a1/v/v2/f.bin"]);
   await deleteAsset(f.writes, f.storage, asset, { pendingCleanup: f.pendingCleanup });
   await sweep();

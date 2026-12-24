@@ -2,6 +2,7 @@ import { cleanupExpiredAssets, drainPendingCleanups, SubrequestBudget } from "./
 import { SWEEP_RESERVE, sweepBlobs } from "../blob/usecase";
 import { hostingOnExtractionComplete } from "../site/hosting";
 import { purgeReleasedSiteHosts, releaseOutstandingCertificates } from "../site/usecase";
+import { reconcileUsage } from "../usage/reconcile";
 import type { Job } from "../job/model";
 import type { JobStore } from "../job/repository";
 import type { FileStorage, MetadataStore, VersionStore } from "../asset/repository";
@@ -120,6 +121,10 @@ export async function handleScheduled(deps: Deps): Promise<void> {
   if (purged.length > 0) {
     console.log(`Cleanup: purged ${purged.length} released site hosts past their cooldown`);
   }
+
+  await reconcileUsage(deps.usageLedger, budget).catch((e) => {
+    console.error("Storage usage: this tick's recount failed, and the next one resumes it:", e);
+  });
 
   // Self-heal: the job row and the asset row are written together now, but
   // rows written before that (or by a partially-applied older release) can
