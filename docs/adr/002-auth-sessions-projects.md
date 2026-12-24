@@ -75,14 +75,20 @@ Authentication is handled by validating OIDC-compliant JWTs in a Hono middleware
 
 **Flow:**
 1. Check `Authorization: Bearer <token>` header
-2. Token present → `jose.jwtVerify()` using the JWKS at the `jwks_uri` advertised by OIDC discovery (`{issuer}/.well-known/openid-configuration`), falling back to `{issuer}/.well-known/jwks.json` (with a warning naming the reason) when discovery fails or omits `jwks_uri`. The discovery document's `issuer` must equal `OIDC_ISSUER_URL` exactly, and an `http:` `jwks_uri` is only accepted for an `http:` issuer. Discovery and the key fetch share one 3s timeout
+2. Token present → `jose.jwtVerify()` using the JWKS at the `jwks_uri` advertised by OIDC discovery (`{issuer}/.well-known/openid-configuration`), falling back to `{issuer}/.well-known/jwks.json` (with a warning naming the reason) when discovery fails or omits `jwks_uri`. The discovery document's `issuer` must equal `OIDC_ISSUER_URL` exactly, and an `http:` `jwks_uri` is only accepted for an `http:` issuer. Discovery and the key fetch share one 3s timeout, of which discovery may use half while keys are held
 3. Valid → extract user identity (`sub`, `email`, `name`) into request context
 4. No token → proceed as demo mode (`user = null`)
 5. Invalid token → 401 Unauthorized
 
 **Key design decisions:**
 - **OIDC not required**: When `OIDC_ISSUER_URL` is not configured, all requests proceed as demo mode. This preserves backward compatibility and allows local development without an IdP.
-- **JWKS caching**: `jose.createRemoteJWKSet` caches internally per Workers isolate. Since Workers isolates are short-lived, JWKS may be re-fetched across isolate recycling. KV-based caching is a future optimization if latency becomes an issue.
+- **JWKS caching**: keys are cached in memory and in the shared `KeyValue` cache (Cloudflare KV, or the SQL table on Node), together with the time the provider sent them and the URL they came from. The rules (`core/auth/jwks.ts`):
+  - A cached set is used for `JWKS_CACHE_TTL_SECONDS` (default one hour) from that time, in every instance (the Node runtime always uses the default). While the provider answers, a withdrawn key therefore stops working within one TTL.
+  - A token that names a key ID the set lacks refreshes the set, so a new key works before the TTL ends. An instance does this at most once a minute, and not at all when the shared cache holds a set less than a minute old. A key that comes into use right after a refresh can therefore be refused for about two minutes. On Workers a refresh runs under `waitUntil`, so it finishes when the request that started it is cancelled.
+  - An expired set starts one refresh at a time in each instance. For the three seconds a refresh can take, other requests use the set they have, so a crowd of requests does not run into the provider's rate limit.
+  - A response without a public key is never stored and counts as a failure. An empty key set is an answer: the provider stands behind no key, so sign-in ends when the TTL does.
+  - When the provider cannot be read, the last good keys stay in use for up to 24 hours after they were fetched (or for the TTL, when that is longer), and the provider is asked again once a minute. A key withdrawn during an outage works until the provider answers or the 24 hours end. While keys are held and discovery fails, they are refreshed from the URL they came from, never from the conventional location instead, so a key change also takes effect when only discovery is down.
+- **An expiry is required**: a token without `exp` is refused, because nothing else would end its use.
 - **No session cookies**: The Worker is stateless. Authentication state is carried entirely in the JWT.
 
 **Environment variables:**
@@ -227,10 +233,6 @@ Rejected because: R2 does not support object rename/move. Changing an asset's pr
 ### D1 for project storage
 
 Deferred. KV is sufficient for the current cardinality (tens of projects per user). D1 would be needed if projects require complex queries (filtering, sorting, pagination across all users), which is a future concern.
-
-### Worker-side OIDC discovery caching in KV
-
-Deferred. `jose.createRemoteJWKSet` handles in-memory caching per isolate. If JWKS fetch latency becomes an issue across isolate recycling, a KV-based cache with TTL can be added without changing the middleware interface.
 
 ## Consequences
 

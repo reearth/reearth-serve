@@ -293,8 +293,6 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   // preview header, and the response stays revalidatable (ADR-013 B4).
   const preview = sitePreview(c.req.header(SITE_PREVIEW_HEADER));
   const pinned = version !== null && id === version.id && preview !== "latest";
-  // Extracting such a version again changes what its URL answers.
-  const immutable = pinned && !mayShareAssetPrefix(version);
 
   if (thumb) {
     return decorate(await serveThumbnail(storage, asset, version, thumb, pinned, policy));
@@ -391,6 +389,12 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
     located = fallback.located;
   }
 
+  // Extracting a version that shares the asset's prefix again changes what its
+  // URL answers. So does extracting one that is read in place: an entry's bytes
+  // stay, but the stored copy has its own ETag and may have another content
+  // type. The original itself stays as it is.
+  const settled = src.inPlace === null || servePath === src.layouts[0].filename;
+  const immutable = pinned && !mayShareAssetPrefix(version) && settled;
   const res = await sendLocated(located, {
     ...conditions,
     cacheControl: cacheControlFor({ pinned: immutable, contentType: sentMediaType(located.mediaType) }, policy),
@@ -466,7 +470,7 @@ const fileHeaders = {
   ETag: stringHeader("The stored object's tag; weak (`W/`) when a gzip-stored file is decompressed. Not sent on thumbnails"),
   "X-Content-SHA256": stringHeader("SHA-256 (lowercase hex) of the stored object, from the ledger (ADR-017). Sent only when the response carries the uploaded object's own bytes (whole, as a `Range` slice of them, or gzip passed through) and a hash is recorded; not sent for extracted archive entries, decompressed bodies, thumbnails or a `404.html` page. Exposed to cross-origin scripts"),
   "Accept-Ranges": stringHeader("`bytes`. Not sent on gzip pass-through responses or thumbnails"),
-  "Cache-Control": stringHeader("`public, max-age=31536000, immutable` at a version-ID URL and for thumbnails; `public, max-age=0, must-revalidate` at an asset-ID URL. A password or restricted asset gets `private` in place of `public`. A delivery token caps `max-age` at its remaining life and keeps `immutable` only at a version-ID URL"),
+  "Cache-Control": stringHeader("`public, max-age=31536000, immutable` at a version-ID URL and for thumbnails; `public, max-age=0, must-revalidate` at an asset-ID URL, and at a version-ID URL while an archive entry is read before its extraction finishes. A password or restricted asset gets `private` in place of `public`. A delivery token caps `max-age` at its remaining life and keeps `immutable` only at a version-ID URL"),
   "Cross-Origin-Resource-Policy": stringHeader("`same-origin` on a cookie-authorized read"),
   "Referrer-Policy": stringHeader("`no-referrer` on a read authorized by a delivery token"),
 };

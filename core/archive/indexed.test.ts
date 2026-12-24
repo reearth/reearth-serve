@@ -284,6 +284,18 @@ describe("an index that does not match falls back to the central directory", () 
   });
 });
 
+test("a listing whose index fails part way goes on from the central directory, with every entry once", async () => {
+  const names = Array.from({ length: 12_000 }, (_, i) => `f${String(i).padStart(5, "0")}`);
+  const h = await harness(writeZip(names.map((name) => ({ name, data: new Uint8Array(0) }))));
+  const listed: string[] = [];
+  for await (const batch of (await h.open()).entries("f")) {
+    listed.push(...batch.map((e) => e.path));
+    await h.memory.delete(h.source.index!);
+  }
+  expect(h.distrusted()).toBe(true);
+  expect(listed).toEqual(names);
+});
+
 test("an index with a page too large to hold is not used", async () => {
   const names = Array.from({ length: 100 }, (_, i) => ({ name: `${"n".repeat(30_000)}${i}`, data: new Uint8Array(1) }));
   const h = await harness(writeZip(names));

@@ -296,10 +296,10 @@ Introduce asset subtypes (uploaded, derived, composite, external) and a dependen
 
 ### Phase 5 — Webhooks & Event Log
 
-Webhook subscriptions per project, durable event log for auditability, and scalable delivery via Cloudflare Queues. Nothing here is built. ADR-007 lists what to settle first, and its recommendations would change several items below (no archive in the first version, Standard Webhooks signatures).
+Webhook subscriptions per project, durable event log for auditability, and scalable delivery via Cloudflare Queues. Nothing here is built. ADR-007 lists what to settle first, and its recommendations would change several items below (Standard Webhooks signatures, no fan-out queue).
 
-- [ ] **Event log**: all state changes persisted to D1 with actor attribution (30-day hot retention)
-- [ ] **Cold archival**: expired events archived to R2 as Parquet files (incremental, hourly cron)
+- [ ] **Event log**: all state changes persisted to D1 with actor attribution, kept there for 30 days
+- [ ] **Event warehouse**: events older than 30 days exported to Basin Catalog, kept for 5 years, then deleted. Without a warehouse they stay in the database for the whole period
 - [ ] **Webhook subscriptions**: per-project CRUD for HTTP endpoints with event type filters
 - [ ] **Signed delivery**: HMAC-SHA256 signatures on every webhook payload
 - [ ] **Scalable delivery**: two-queue architecture (fan-out + delivery) with auto-scaling consumers
@@ -455,7 +455,7 @@ classDiagram
 | **Version** | A point-in-time snapshot of an Asset's content. Each Version is immutable — uploading new content creates a new Version rather than overwriting. The Asset has a configurable "active" Version that is served by default (latest if unset). |
 | **File** | An individual file belonging to a Version. A single-file upload produces one File. A zip upload produces many Files (the extracted contents). Files are addressable by path within their Version. |
 | **Asset Edge** | Planned (ADR-006), undecided. A directed dependency between two Assets, forming a DAG. Used to track transformation lineage (DerivedAsset → source) and composition (CompositeAsset → multiple sources). Carries `user_meta` for caller-defined semantics. |
-| **Event** | Planned (ADR-007). A durable record of a state change (asset created, version uploaded, status changed, etc.). Stored in D1 (30-day hot) and archived to R2 as Parquet (cold). Includes actor attribution for auditability. |
+| **Event** | Planned (ADR-007). A durable record of a state change (asset created, version uploaded, status changed, etc.). Kept in the live database for 30 days, then in an analytics warehouse for 5 years. Includes actor attribution for auditability. |
 | **Webhook Endpoint** | Planned (ADR-007). A registered HTTP URL that receives event notifications. Scoped to a Project, filtered by event types, signed with HMAC-SHA256. |
 | **Webhook Delivery** | Planned (ADR-007). A record of a single delivery attempt of an Event to a Webhook Endpoint. Tracks HTTP status, response, duration, and retry count. |
 | **Job** | Tracks the status of an asynchronous background operation (e.g., zip extraction). Automatically created when a triggering event occurs. Associated with an Asset and/or Version. |

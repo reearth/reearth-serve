@@ -531,7 +531,8 @@ npm run cli -- job retry <id>
 
 # Project management
 npm run cli -- project list
-npm run cli -- project create <name>
+npm run cli -- project create <name>             # in the default workspace, when one is set
+npm run cli -- project create <name> --workspace <id>
 npm run cli -- project show <id>
 npm run cli -- project delete <id>
 npm run cli -- project use <id>                 # set default project
@@ -548,7 +549,8 @@ npm run cli -- workspace member update <userId> --role admin
 npm run cli -- workspace member remove <userId>
 
 # Authentication
-npm run cli -- login --issuer <url> --client-id <id>
+npm run cli -- login --issuer <url> --client-id <id> --audience <value>
+npm run cli -- config set oidcAudience <value>  # also oidcIssuer, clientId; "" removes one
 npm run cli -- whoami
 npm run cli -- logout
 
@@ -556,6 +558,8 @@ npm run cli -- logout
 npm run cli -- --endpoint https://example.com upload myfile.geojson
 npm run cli -- --json asset show <id>           # JSON output
 ```
+
+`login` opens the browser and waits up to five minutes for the answer on `http://localhost:18920/callback`, so register that URL with the provider. `--audience` is the API audience to request: set it to the server's `OIDC_AUDIENCE`. Some providers, such as Auth0, return an opaque access token without it, and `login` then fails and saves nothing. `REEARTH_SERVE_OIDC_ISSUER`, `REEARTH_SERVE_CLIENT_ID` and `REEARTH_SERVE_OIDC_AUDIENCE` work in place of the flags, and a successful login saves all three values for the next one. When the provider lists the `offline_access` scope, `login` requests it and the CLI renews the access token by itself. The tokens are stored in `~/.config/reearth-serve/credentials.json`, readable by you only.
 
 **Hashes on upload.** Every CLI upload declares the SHA-256 of the bytes it sends (`X-Content-SHA256` on a direct upload, `sha256` on an upload session), so the store verifies it (see [ADR-017](./docs/adr/017-content-addressed-blobs-and-integrity.md)). The hash is computed before the first request. A file of up to 1 GiB is read into memory and hashed there; a larger one is streamed from disk twice, once to hash it (with a `hashing …` progress line) and once to upload it. The CLI decides whether to gzip a file and says so (`Content-Encoding`, or `contentEncoding` on a session), and the hash covers the gzipped bytes; files over 1 GiB are sent as they are. Every upload sends the whole file: the server never says whether the workspace already has those bytes.
 

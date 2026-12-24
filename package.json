@@ -27,7 +27,7 @@
     "db:hash": "bash scripts/atlas.sh migrate hash --env d1 && bash scripts/atlas.sh migrate hash --env node",
     "db:check": "bash scripts/db-check.sh",
     "start:node": "NODE_OPTIONS=--experimental-sqlite tsx runtime/node/index.ts",
-    "cli": "tsx cli/index.ts --"
+    "cli": "tsx cli/index.ts"
   },
   "dependencies": {
     "@cloudflare/containers": "^0.1.1",

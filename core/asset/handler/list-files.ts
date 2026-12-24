@@ -80,20 +80,23 @@ export function registerListFilesRoute(app: Hono<AppEnv>) {
   });
 }
 
-const PAGE = 10_000;
-
-function entryLines(reader: ArchiveReader, prefix: string): ReadableStream<Uint8Array> {
+export function entryLines(reader: Pick<ArchiveReader, "entries">, prefix: string): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
-  let after: string | undefined;
+  const batches = reader.entries(prefix)[Symbol.asyncIterator]();
   return new ReadableStream({
     async pull(controller) {
-      const page = await reader.list({ prefix, after, limit: PAGE });
-      const lines = page.entries
-        .map((e) => JSON.stringify({ path: e.path, size: e.size, contentType: e.contentType, hash: `crc32:${e.crc32.toString(16).padStart(8, "0")}` }) + "\n")
-        .join("");
-      if (lines) controller.enqueue(encoder.encode(lines));
-      if (page.next === undefined) controller.close();
-      else after = page.next;
+      for (;;) {
+        const { done, value } = await batches.next();
+        if (done) return controller.close();
+        if (value.length === 0) continue;
+        const lines = value
+          .map((e) => JSON.stringify({ path: e.path, size: e.size, contentType: e.contentType, hash: `crc32:${e.crc32.toString(16).padStart(8, "0")}` }) + "\n")
+          .join("");
+        return controller.enqueue(encoder.encode(lines));
+      }
+    },
+    async cancel() {
+      await batches.return?.();
     },
   });
 }

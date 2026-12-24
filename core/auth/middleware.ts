@@ -19,6 +19,8 @@ export interface AuthConfig {
   jwksCache?: KeyValue;
   /** JWKS cache TTL in seconds (default: 3600) */
   jwksCacheTtlSeconds?: number;
+  /** Keeps a key refresh running after its request ends (Workers). */
+  waitUntil?: (work: Promise<unknown>) => void;
   /** Override JWKS resolution (for testing) */
   jwks?: JWTVerifyGetKey;
 }
@@ -30,10 +32,11 @@ type Verification =
 async function verify(token: string, config: AuthConfig & { issuer: string }): Promise<Verification> {
   try {
     const jwks = config.jwks ?? await resolveJWKS(config.issuer, {
-      cache: config.jwksCache, ttlSeconds: config.jwksCacheTtlSeconds,
+      cache: config.jwksCache, ttlSeconds: config.jwksCacheTtlSeconds, waitUntil: config.waitUntil,
     });
     const { payload } = await jwtVerify(token, jwks, {
       issuer: config.issuer,
+      requiredClaims: ["exp"],
       ...(config.audience && { audience: config.audience }),
     });
     if (typeof payload.sub !== "string" || payload.sub === "") return { ok: false, reason: "no_subject" };
