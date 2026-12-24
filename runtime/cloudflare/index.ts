@@ -50,6 +50,7 @@ export default {
       let deps;
       try {
         deps = buildDeps(env);
+        deps.auth.waitUntil = (work) => ctx.waitUntil(work);
       } catch (err) {
         console.error(err);
         return Response.json({ error: "Server misconfigured" }, { status: 500 });
