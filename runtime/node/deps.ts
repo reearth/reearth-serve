@@ -16,6 +16,9 @@ import { apexHost } from "../../core/site/middleware";
 import { SqlJobQueue } from "../../adapters/sql/queue";
 import { SqlKeyValue } from "../../adapters/sql/kv";
 import { MemoryFileStorage } from "../../adapters/memory/storage";
+import { S3Client } from "../../adapters/s3/client";
+import { S3PresignedUrlGenerator } from "../../adapters/s3/presigned";
+import { S3FileStorage } from "../../adapters/s3/storage";
 import {
   createSqliteClient,
   DOMAIN_MIGRATIONS,
@@ -50,8 +53,8 @@ export type NodeRuntime = {
  *
  * The backing services are the provider-independent adapters — SQLite for the
  * repositories, the `kv` table for sessions and the JWKS cache, the
- * `queue_messages` outbox for jobs, and an in-process object store until an S3
- * adapter lands.
+ * `queue_messages` outbox for jobs, and an S3-compatible store for files, which
+ * stay in memory when none is configured.
  */
 export function buildNodeRuntime(env: Env = process.env): NodeRuntime {
   const config = loadConfig(env);
@@ -59,11 +62,7 @@ export function buildNodeRuntime(env: Env = process.env): NodeRuntime {
   // The domain schema plus the queue/kv tables that only exist off Cloudflare.
   const sql = createSqliteClient(config.sqlitePath, [DOMAIN_MIGRATIONS, NODE_MIGRATIONS]);
 
-  if (config.objectStore) {
-    console.warn(
-      "OBJECT_STORE_* is set but no S3 adapter exists yet; falling back to in-process file storage.",
-    );
-  }
+  const s3 = config.objectStore && new S3Client(config.objectStore);
 
   const kv = new SqlKeyValue(sql);
   const extractionQueue = new SqlJobQueue<ExtractionMessage>(sql, "extraction");
@@ -73,12 +72,12 @@ export function buildNodeRuntime(env: Env = process.env): NodeRuntime {
     metadata: new SqlMetadataStore(sql),
     versions: new SqlVersionStore(sql),
     writes: new SqlAtomicWrites(sql),
-    storage: new MemoryFileStorage(),
+    storage: s3 ? new S3FileStorage(s3) : new MemoryFileStorage(),
     uploadSessions: new KeyValueUploadSessionStore(kv),
     // No presigned uploads without an object store that can sign URLs; the
     // create-session route reports the feature off, as it does on a Cloudflare
     // deployment without R2 S3 credentials.
-    presignedUrls: null,
+    presignedUrls: s3 && new S3PresignedUrlGenerator(s3),
     jobs: new SqlJobStore(sql),
     ttlSeconds: config.assetTtlSeconds,
     baseUrl: config.baseUrl,

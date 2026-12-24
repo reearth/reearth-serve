@@ -2,6 +2,8 @@
 # Run the e2e suite against the Node runtime (runtime/node), with no cloud
 # credentials and no wrangler: SQLite in memory, in-process file storage, the
 # SQL-backed kv/queue tables. See scripts/e2e.sh for the Cloudflare variant.
+# To keep files in an S3-compatible store instead, export OBJECT_STORE_* for an
+# existing bucket and E2E_PRESIGNED=true.
 set -euo pipefail
 
 PORT="${E2E_PORT:-8788}"
@@ -139,7 +141,7 @@ E2E_COMPAT_GCS_HOST="${COMPAT_GCS_HOST}" \
 E2E_COMPAT_SIGNED_PATH_PREFIX="${COMPAT_SIGNED_PATH_PREFIX}" \
 E2E_COMPAT_OBJECTS_HOST="${COMPAT_OBJECTS_HOST}" \
 E2E_MOCK_DOH="http://localhost:${MOCK_DOH_PORT}" \
-E2E_PRESIGNED="false" \
+E2E_PRESIGNED="${E2E_PRESIGNED:-false}" \
 E2E_CONTAINER="false" \
 E2E_THUMBNAILS="false" \
 E2E_NODE_RUNTIME="true" \

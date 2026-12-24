@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { loadConfig } from "./config";
 
+const OBJECT_STORE = {
+  OBJECT_STORE_ENDPOINT: "https://s3.test",
+  OBJECT_STORE_ACCESS_KEY_ID: "key",
+  OBJECT_STORE_SECRET_ACCESS_KEY: "secret",
+  OBJECT_STORE_BUCKET: "files",
+};
+
 describe("loadConfig", () => {
   afterEach(() => vi.restoreAllMocks());
 
@@ -183,22 +190,22 @@ describe("loadConfig", () => {
     expect(loadConfig({ ASSET_TTL_SECONDS: "0" }).assetTtlSeconds).toBe(3600);
   });
 
-  test("OBJECT_STORE_* is parsed only when the three required values are present", () => {
-    expect(loadConfig({ OBJECT_STORE_ENDPOINT: "https://s3.test" }).objectStore).toBeNull();
-    expect(
-      loadConfig({
-        OBJECT_STORE_ENDPOINT: "https://s3.test",
-        OBJECT_STORE_ACCESS_KEY_ID: "key",
-        OBJECT_STORE_SECRET_ACCESS_KEY: "secret",
-      }).objectStore,
-    ).toEqual({
+  test("OBJECT_STORE_* selects the object store, with path-style addressing by default", () => {
+    expect(loadConfig(OBJECT_STORE).objectStore).toMatchObject({
       endpoint: "https://s3.test",
       accessKeyId: "key",
-      secretAccessKey: "secret",
-      bucket: "reearth-serve",
+      bucket: "files",
       region: "auto",
-      pathStyle: false,
+      pathStyle: true,
     });
+  });
+
+  test.each(Object.keys(OBJECT_STORE))("object storage without %s refuses to start", (name) => {
+    expect(() => loadConfig({ ...OBJECT_STORE, [name]: undefined })).toThrow(name);
+  });
+
+  test("an unknown OBJECT_STORE_* setting refuses to start", () => {
+    expect(() => loadConfig({ ...OBJECT_STORE, OBJECT_STORE_BUKCET: "files" })).toThrow("OBJECT_STORE_BUKCET");
   });
 
   test("an unsupported CONTAINER_LAUNCHER fails loudly instead of silently doing nothing", () => {

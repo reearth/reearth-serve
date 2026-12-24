@@ -161,7 +161,7 @@ describe("Presigned URL upload", () => {
 
     test("Create multipart upload session returns part URLs", async () => {
       const res = await postJson("/api/v1/assets/uploads", {
-        filename: "multipart.bin",
+        filename: "multipart.mp4",
         contentType: "application/octet-stream",
         size: totalSize,
         partCount: PART_COUNT,
@@ -212,7 +212,7 @@ describe("Presigned URL upload", () => {
       const body = await completeRes.json() as any;
       expect(body.asset).toBeDefined();
       expect(body.asset.id).toBe(uploadId);
-      expect(body.asset.filename).toBe("multipart.bin");
+      expect(body.asset.filename).toBe("multipart.mp4");
       expect(body.asset.size).toBe(totalSize);
       expect(body.url).toContain("/files/");
 
