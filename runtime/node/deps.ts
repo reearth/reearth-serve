@@ -39,6 +39,7 @@ import {
 import { WebCryptoDeliveryTokenCodec } from "../../adapters/webcrypto/delivery-token";
 import { UnavailableContainerLauncher } from "./container";
 import { loadConfig, type Env, type NodeConfig } from "./config";
+import { ThumbnailThread } from "./thumbnail/generator";
 import { createArchiveCache } from "../../core/archive";
 
 // The domain schema plus the queue/kv tables that only exist off Cloudflare.
@@ -67,6 +68,8 @@ export type NodeRuntime = {
   kv: SqlKeyValue;
   /** The object store as containers see it. Null without a launcher. */
   objectGateway: ObjectGateway | null;
+  /** Makes thumbnails outside the thread that serves requests. */
+  thumbnailThread: ThumbnailThread;
   /** Removes containers that ended or ran for too long. */
   sweepContainers: () => Promise<void>;
 };
@@ -180,7 +183,7 @@ export function buildNodeRuntime(env: Env = process.env, database?: SqlClient): 
     })
     : null;
 
-  return { config, deps, extractionQueue, thumbnailQueue, kv, objectGateway, sweepContainers: async () => launcher?.sweep() };
+  return { config, deps, extractionQueue, thumbnailQueue, kv, objectGateway, thumbnailThread: new ThumbnailThread(), sweepContainers: async () => launcher?.sweep() };
 }
 
 /** `buildNodeRuntime` for every configuration, `DATABASE_URL` included. */
