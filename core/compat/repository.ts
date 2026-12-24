@@ -94,7 +94,8 @@ export interface CompatStore {
   bind(bucket: BucketName, key: BindingKey, token: ClaimToken, assetId: string): Promise<boolean>;
   /** Drop the claim `token` this writer failed to fill. No-op once bound or taken over. */
   releaseClaim(bucket: BucketName, key: BindingKey, token: ClaimToken): Promise<void>;
-  deleteBinding(bucket: BucketName, key: BindingKey): Promise<void>;
+  /** Nothing happens once the key names another asset. */
+  deleteBinding(bucket: BucketName, key: BindingKey, assetId: string): Promise<void>;
   /**
    * Lease the bound `key` at `now` for one overwrite or delete. False while
    * another fresh lease (not older than `staleBefore`) holds it, or when the

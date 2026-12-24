@@ -137,7 +137,7 @@ async function claimRow(
   if (claim.kind === "claimed") return { kind: "claimed", key, token: claim.token };
   if (claim.kind === "busy") return { kind: "busy" };
   if (await loadBound(deps, bucket, claim.binding)) return { kind: "taken", binding: claim.binding };
-  await deps.compat.deleteBinding(bucket.name, key);
+  await deps.compat.deleteBinding(bucket.name, key, claim.binding.assetId);
   return { kind: "retry" };
 }
 

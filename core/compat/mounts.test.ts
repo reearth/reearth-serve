@@ -222,6 +222,26 @@ describe("racing writers", () => {
     expect(f.bindings()).toEqual([`folder ${F}`]);
   });
 
+  test("a writer that finds the folder's asset gone leaves alone what another writer bound meanwhile", async () => {
+    const f = await mountFixture();
+    await f.put(`${F}one.txt`, "1");
+    const claim = f.compat.claim.bind(f.compat);
+    let raced = false;
+    vi.spyOn(f.compat, "claim").mockImplementation(async (...args) => {
+      const answer = await claim(...args);
+      if (args[1] === F && !raced) {
+        raced = true;
+        f.metadata.assets.delete(f.assets()[0].id);
+        await f.put(`${F}two.txt`, "2");
+      }
+      return answer;
+    });
+    await f.put(`${F}third.txt`, "3");
+    expect(raced).toBe(true);
+    expect(await read(f, `${F}two.txt`)).toBe("2");
+    expect(await listed(f)).toEqual([`${F}third.txt`, `${F}two.txt`]);
+  });
+
   test("a folder whose asset is gone is bound afresh", async () => {
     const f = await mountFixture();
     await f.put(`${F}a.txt`, "1");

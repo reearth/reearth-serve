@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { after, compareKeys, listPage, prefixEnd, type KeyScan, type ListedPage, type ListQuery } from "./list";
+import { after, at, compareKeys, listPage, prefixEnd, type KeyScan, type ListedPage, type ListQuery } from "./list";
 
 function store(keys: string[]) {
   const rows = [...new Set(keys)].sort(compareKeys).map((key) => ({ key }));
@@ -90,6 +90,21 @@ describe("paging", () => {
     expect(first.prefixes).toEqual(["a/"]);
     const { seen } = await everything(mixed, { delimiter: "/", maxResults: 1 });
     expect(seen).toEqual(["a/", "b", "c/", "d"]);
+  });
+
+  test("a page that pauses where it began does not give that key again", async () => {
+    const answers = [
+      { rows: [{ key: "a" }, { key: "b" }], rest: after("b") },
+      { rows: [], rest: at("b"), paused: true },
+      { rows: [{ key: "b" }, { key: "c" }], rest: null },
+    ];
+    const scan: KeyScan<{ key: string }> = async () => ({ ok: true, value: answers.shift()! });
+    const first = await listPage(query(), scan);
+    if (!first.ok) throw new Error(first.error.code);
+    expect(first.value.objects).toEqual([{ key: "a" }, { key: "b" }]);
+    expect(await listPage(query({ pageToken: first.value.nextPageToken }), scan)).toMatchObject({
+      ok: true, value: { objects: [{ key: "c" }], nextPageToken: null },
+    });
   });
 
   test("a token that was not issued here is refused", async () => {

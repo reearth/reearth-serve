@@ -1,6 +1,6 @@
 import type { FileStorage } from "../asset/repository";
 import {
-  CONTAINER_LIMITS, crc32, holdDirectory, locateDirectory, MEMORY_TABLE_LIMIT, readRecords,
+  CONTAINER_LIMITS, crc32, holdDirectory, locateDirectory, MEMORY_TABLE_LIMIT, readRecords, toArchivePath,
   type CdRecord, type OpenRefusal,
 } from "../archive";
 import { isMeta, mountedName, splitObjectName, stripsTop, underTop, zipEntryName } from "./entry-names";
@@ -63,7 +63,8 @@ export async function buildEntryTable(
   const read = await readRecords(storage, key, directory, (record) => {
     const raw = fileName(record);
     const name = raw === null ? null : mountedName(raw, archiveName, strip);
-    if (name === null || name === rule.objectName || !parseObjectKey(keyIn(rule.folder, name))) return;
+    if (name === null || name === rule.objectName || !parseObjectKey(keyIn(rule.folder, name)) || !toArchivePath(name)) return;
+    if (![record.size, record.compressedSize, record.localHeaderOffset].every(Number.isSafeInteger)) return;
     writer.add(encoder.encode(name), {
       size: record.size,
       compressedSize: record.compressedSize,

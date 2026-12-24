@@ -385,13 +385,13 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
   }
 
   /** The binding a delete of `key` acts on, with its asset unless that is gone. Null for an entry and for a key that names nothing. */
-  async function deletable(bucket: CompatBucket, key: ObjectKey): Promise<{ key: BindingKey; asset: AssetMetadata | null } | null> {
+  async function deletable(bucket: CompatBucket, key: ObjectKey): Promise<{ key: BindingKey; assetId: string; asset: AssetMetadata | null } | null> {
     const { exact, inFolder } = await bindingsAt(deps, bucket, key);
     const binding = exact ?? inFolder?.binding;
     if (!binding) return null;
     const found = await deps.metadata.find(binding.assetId);
     const asset = found?.projectId === bucket.projectId ? found : null;
-    return exact || !asset || inFolder?.name === asset.filename ? { key: binding.key, asset } : null;
+    return exact || !asset || inFolder?.name === asset.filename ? { key: binding.key, assetId: binding.assetId, asset } : null;
   }
 
   async function resolvedOf(bucket: CompatBucket, item: Listed): Promise<Resolved | null> {
@@ -487,7 +487,7 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
         if (!held) return { ok: true, value: undefined };
         if (held.key !== target.key) return fail({ code: "busy" });
         if (held.asset) await removeAsset(held.asset, scopesOf(project));
-        else await compat.deleteBinding(bucket.name, held.key);
+        else await compat.deleteBinding(bucket.name, held.key, held.assetId);
         return { ok: true, value: undefined };
       });
     },

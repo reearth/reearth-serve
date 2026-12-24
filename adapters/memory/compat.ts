@@ -103,8 +103,9 @@ export class MemoryCompatStore implements CompatStore {
     const row = this.bindings.get(id);
     if (row && row.assetId === null && row.claimToken === token) this.bindings.delete(id);
   }
-  async deleteBinding(bucket: BucketName, key: BindingKey): Promise<void> {
-    this.bindings.delete(rowKey(bucket, key));
+  async deleteBinding(bucket: BucketName, key: BindingKey, assetId: string): Promise<void> {
+    const id = rowKey(bucket, key);
+    if (this.bindings.get(id)?.assetId === assetId) this.bindings.delete(id);
   }
   async lease(bucket: BucketName, key: BindingKey, token: LeaseToken, now: number, staleBefore: number): Promise<boolean> {
     const row = this.bindings.get(rowKey(bucket, key));

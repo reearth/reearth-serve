@@ -134,8 +134,8 @@ export class SqlCompatStore implements CompatStore {
     );
   }
 
-  async deleteBinding(bucket: BucketName, key: BindingKey): Promise<void> {
-    await this.db.execute("DELETE FROM compat_bindings WHERE bucket = ?1 AND key = ?2", [bucket, key]);
+  async deleteBinding(bucket: BucketName, key: BindingKey, assetId: string): Promise<void> {
+    await this.db.execute("DELETE FROM compat_bindings WHERE bucket = ?1 AND key = ?2 AND asset_id = ?3", [bucket, key, assetId]);
   }
 
   async lease(bucket: BucketName, key: BindingKey, token: LeaseToken, now: number, staleBefore: number): Promise<boolean> {

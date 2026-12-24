@@ -168,10 +168,14 @@ extension (`.zip`) has an empty `archiveName`, and there `..` at the start
 of an absolute entry name is dropped rather than an escape. Under strip a
 file named exactly `archiveName` keeps that name. Shift-JIS is decoded as
 `golang.org/x/text` does, which differs from the platform's decoder on
-control bytes, user-defined characters and unmapped pairs. Two kinds of
-entry have a name and no key, so the table leaves them out: one that
-would take the original's own key, and one whose key is not a valid
-object key (over 1,024 bytes, or with a line break).
+control bytes, user-defined characters and unmapped pairs. Some entries
+have a name that is no use as a key, so the table leaves them out: one
+that would take the original's own key, one whose key is not a valid
+object key (over 1,024 bytes, or with a line break), and every entry of an
+archive with a backslash in its own name, which the archive reader does
+not take in a path. An entry that declares a size over 2^53 - 1 bytes is
+left out too. No archive holds one, and clients fail on the whole list page
+that names such a number.
 
 **Storing the table.** The table is built the first time something needs
 it: a read, a list, or a write of another key in the folder. It is one
@@ -278,7 +282,8 @@ its read answers `501`.
 **A list is merged and bounded.** Keys come in UTF-8 byte order: the
 exact bindings, each mounted folder's original, and its entries, with an
 exact binding winning over an entry of the same name. A folder whose
-keys all fold into one common prefix is not opened. A page describes at
+keys all fold into one common prefix is not opened, so the prefix shows for
+as long as the folder is bound, whatever is in it. A page describes at
 most 200 results and opens at most 20 archives and 200 folders; it then
 ends early, with a token that resumes at the next folder. A page
 therefore costs at most two storage reads per archive whose table is

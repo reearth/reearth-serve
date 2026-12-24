@@ -196,6 +196,19 @@ describe("hostile and broken directories", () => {
     expect((await build(bytes)).built.ok).toBe(false);
   });
 
+  test("an entry whose declared size no reader can hold is left out, and the others stay", async () => {
+    const zip = (zip64Size: bigint) => writeZip([{ name: "big", data: text("x"), zip64Size }, entryOf("small", 1)]);
+    const paths = async (size: bigint) =>
+      (await (await tableOf(zip(size))).table.list({ prefix: "", delimiter: "", after: "", limit: 10 })).entries.map((e) => e.path);
+    expect(await paths(2n ** 53n - 1n)).toEqual(["site/big", "site/small"]);
+    expect(await paths(2n ** 53n)).toEqual(["site/small"]);
+    expect(await paths(2n ** 64n - 1n)).toEqual(["site/small"]);
+  });
+
+  test("an archive named with a backslash has no entries, since none could be read", async () => {
+    expect(await namesOf(["x.txt"], { objectName: "a\\b.zip" })).toEqual([]);
+  });
+
   test("random damage in the directory either fails or gives a table that is well formed", async () => {
     const zip = writeZip(["a", "b/c", "site/d", "../e"].map(entryOf));
     let seed = 7;

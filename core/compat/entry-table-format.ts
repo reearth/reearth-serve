@@ -125,10 +125,12 @@ function wellFormed(table: Table, size: number): boolean {
     const at = recordAt(table, i);
     if (table.view.getUint32(at + NAME_OFFSET, true) + table.view.getUint32(at + NAME_LENGTH, true) > table.namesLength) return false;
     if (i > 0 && compare(nameAt(table, i - 1), nameAt(table, i)) >= 0) return false;
-    if ([COMPRESSED_SIZE, SIZE, LOCAL_HEADER_OFFSET].some((field) => !(table.view.getFloat64(at + field, true) >= 0))) return false;
+    if ([COMPRESSED_SIZE, SIZE, LOCAL_HEADER_OFFSET].some((field) => !isLength(table.view.getFloat64(at + field, true)))) return false;
   }
   return true;
 }
+
+const isLength = (n: number) => Number.isSafeInteger(n) && n >= 0;
 
 const recordAt = (table: Table, i: number) => table.records + i * RECORD_BYTES;
 

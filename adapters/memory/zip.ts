@@ -8,6 +8,8 @@ export interface SyntheticEntry {
   flags?: number;
   compressed?: Uint8Array;
   localExtra?: Uint8Array;
+  /** Declared in the central directory in place of the data's size. */
+  zip64Size?: bigint;
 }
 
 const encoder = new TextEncoder();
@@ -39,7 +41,8 @@ export function writeZip(entries: SyntheticEntry[]): Uint8Array {
     locals.push(local);
 
     const comment = entry.commentPadding ?? 0;
-    const central = new Uint8Array(46 + name.byteLength + comment);
+    const zip64Extra = entry.zip64Size === undefined ? 0 : 12;
+    const central = new Uint8Array(46 + name.byteLength + zip64Extra + comment);
     const cv = new DataView(central.buffer);
     cv.setUint32(0, 0x02014b50, true);
     cv.setUint16(4, 20, true);
@@ -53,6 +56,13 @@ export function writeZip(entries: SyntheticEntry[]): Uint8Array {
     cv.setUint16(32, comment, true);
     cv.setUint32(42, offset, true);
     central.set(name, 46);
+    if (entry.zip64Size !== undefined) {
+      cv.setUint32(24, 0xffffffff, true);
+      cv.setUint16(30, zip64Extra, true);
+      cv.setUint16(46 + name.byteLength, 1, true);
+      cv.setUint16(48 + name.byteLength, 8, true);
+      cv.setBigUint64(50 + name.byteLength, entry.zip64Size, true);
+    }
     centrals.push(central);
     offset += local.byteLength;
   }
