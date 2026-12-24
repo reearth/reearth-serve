@@ -293,7 +293,7 @@ export function resumableUploads(
     async begin(raw, key, meta) {
       const auth = await authorizeBucket(deps, service, raw, "create_asset");
       if (!auth.ok) return auth;
-      if (meta.access !== null) {
+      if (meta.access !== null || auth.value.bucket.mount !== null) {
         const admitted = await layer.admitsOverwrite(raw, key, meta);
         if (!admitted.ok) return admitted;
       }
