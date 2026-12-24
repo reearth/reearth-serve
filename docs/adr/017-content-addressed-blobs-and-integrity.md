@@ -1,7 +1,6 @@
 # ADR-017: Content-Addressed Blobs, Upload Integrity, and the Scope of Deduplication
 
-- **Status:** Accepted; P1a to P5 implemented (see Implementation status),
-  storage by hash off by default (see §7, Rollout)
+- **Status:** Proposed
 - **Date:** 2026-09-16
 - **Deciders:** @rot1024
 - **Related:** ADR-000 (upload paths), ADR-005 (versions), ADR-010 (large
