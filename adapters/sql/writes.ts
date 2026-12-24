@@ -60,9 +60,10 @@ export class SqlAtomicWrites implements AtomicWrites {
     return { generation };
   }
 
-  async createVersion({ version, job, usageScopes, publish, original }: Parameters<AtomicWrites["createVersion"]>[0]) {
+  async createVersion({ version, job, verificationJob, usageScopes, publish, original }: Parameters<AtomicWrites["createVersion"]>[0]) {
     const statements: SqlStatement[] = [];
     if (job) statements.push({ sql: JOB_UPSERT_SQL, args: jobUpsertArgs(job) });
+    if (verificationJob) statements.push({ sql: JOB_UPSERT_SQL, args: jobUpsertArgs(verificationJob) });
     const versionIndex = statements.length;
     statements.push({ sql: VERSION_INSERT_SQL, args: versionInsertArgs(version) });
     statements.push(...usageStatements(usageScopes, version.size, 0));
@@ -146,7 +147,17 @@ export class SqlAtomicWrites implements AtomicWrites {
     await this.events.batch(steps);
   }
 
-  async saveVerified({ job, assetId, sha256, adopt }: Parameters<AtomicWrites["saveVerified"]>[0]): Promise<void> {
+  async saveVerified({ job, assetId, versionId, sha256, adopt }: Parameters<AtomicWrites["saveVerified"]>[0]): Promise<void> {
+    if (versionId) {
+      await this.events.batch([
+        { sql: JOB_UPSERT_SQL, args: jobUpsertArgs(job) },
+        {
+          sql: "UPDATE asset_versions SET sha256 = ?3, integrity = 'verified' WHERE id = ?1 AND asset_id = ?2 AND integrity = 'pending'",
+          args: [versionId, assetId, sha256],
+        },
+      ]);
+      return;
+    }
     await this.events.batch([
       { sql: JOB_UPSERT_SQL, args: jobUpsertArgs(job) },
       { sql: "UPDATE assets SET sha256 = ?2, integrity = 'verified' WHERE id = ?1 AND integrity = 'pending'", args: [assetId, sha256] },

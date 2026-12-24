@@ -243,6 +243,17 @@ describe("workspace list scope", () => {
   });
 });
 
+test("the columns of version 0 are no fields of the asset", async () => {
+  const sql = db();
+  const store = new SqlMetadataStore(sql);
+  await store.save(asset({ id: "a1" }), 3600);
+  await sql.execute("UPDATE assets SET original_version_id = 'v0', original_user_meta = '{}', version_mark = 2");
+  const internal = ["originalVersionId", "originalUserMeta", "originalDeletedAt", "versionMark"];
+  const found = await store.find("a1");
+  expect(found).not.toBeNull();
+  for (const name of internal) expect(found).not.toHaveProperty(name);
+});
+
 describe("SqlVersionStore", () => {
   test("save assigns increasing version numbers per asset", async () => {
     const store = new SqlVersionStore(db());

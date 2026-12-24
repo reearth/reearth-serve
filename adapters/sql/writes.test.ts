@@ -131,9 +131,11 @@ describe("SqlAtomicWrites.createVersion", () => {
 
   test("writes nothing when the version's asset is gone", async () => {
     const f = await fixture();
-    await expect(f.writes.createVersion({ version, job, usageScopes: ["project:p1", "workspace:ws1"] })).rejects.toThrow("the asset no longer exists");
+    await expect(f.writes.createVersion({
+      version, job, verificationJob: { ...job, id: "verify" }, usageScopes: ["project:p1", "workspace:ws1"],
+    })).rejects.toThrow("the asset no longer exists");
     expect(await f.versions.find("v1")).toBeNull();
-    expect(await f.jobs.find("a1")).toBeNull();
+    expect([await f.jobs.find("a1"), await f.jobs.find("verify")]).toEqual([null, null]);
     expect(await f.usage.get("project:p1")).toBeNull();
     expect(await f.usage.get("workspace:ws1")).toBeNull();
   });
@@ -285,12 +287,12 @@ describe("SqlAtomicWrites.saveJob", () => {
     expect(await f.assets.find("a1")).toMatchObject({ status: "extracting", description: "edited", userMeta: { k: "v" } });
   });
 
-  test("a job status update keeps the container record on the asset and the version", async () => {
+  test("a job status update keeps the container record on the asset and the version, and the version's own entity tag", async () => {
     const f = await fixture();
     const container = { index: "assets/a1/_archive/container.v1", directory: { offset: 10, size: 20 }, rootPrefix: "" };
     const versionContainer = { ...container, index: "assets/a1/v/v1/_archive/container.v1" };
     await f.writes.createAsset({ asset: { ...asset, container } });
-    await f.writes.createVersion({ version: { ...version, container: versionContainer } });
+    await f.writes.createVersion({ version: { ...version, container: versionContainer, storeEtag: '"tag-2"' } });
 
     const storedAsset = (await f.assets.find("a1"))!;
     const storedVersion = (await f.versions.find("v1"))!;
@@ -301,7 +303,7 @@ describe("SqlAtomicWrites.saveJob", () => {
     });
 
     expect((await f.assets.find("a1"))?.container).toEqual(container);
-    expect((await f.versions.find("v1"))?.container).toEqual(versionContainer);
+    expect(await f.versions.find("v1")).toMatchObject({ container: versionContainer, storeEtag: '"tag-2"' });
   });
 
   test("writes the job alone when the asset is gone", async () => {

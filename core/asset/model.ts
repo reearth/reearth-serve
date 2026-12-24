@@ -32,17 +32,17 @@ import type { ArchiveSettings } from "./archive-settings";
  */
 interface StorageFields {
   blobKey?: string;
-}
-
-export type AssetVersion = ApiAssetVersion & StorageFields;
-export type AssetMetadata = Omit<ApiAssetMetadata, "currentVersion"> & StorageFields & {
-  currentVersion?: AssetVersion;
   /**
    * The entity tag the store gave a presigned upload (quoted, as `head`
    * returns it). Responses keep it when the row is moved to a blob, whose own
    * tag would tell the uploader that the bytes were already there (ADR-017 §4).
    */
   storeEtag?: string;
+}
+
+export type AssetVersion = ApiAssetVersion & StorageFields;
+export type AssetMetadata = Omit<ApiAssetMetadata, "currentVersion"> & StorageFields & {
+  currentVersion?: AssetVersion;
 };
 
 const archiveExtensions: Record<string, ArchiveFormat> = {
