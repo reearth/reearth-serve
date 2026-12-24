@@ -176,6 +176,20 @@ Decode memory follows pixel count, not file size. RGBA costs 4 bytes per pixel a
 - Go and libvips through `govips`. libvips streams JPEG/PNG decode with bounded memory.
 - Follows `archive-extractor`'s shape: Dockerfile and a `[[containers]]` binding in `wrangler.toml`, on `standard-1` with at most 20 instances.
 - The queue consumer calls the container through a Durable Object and waits for the answer. The container reads the source and writes the thumbnails itself.
+- **Credentials.** On Cloudflare the container holds no object store key. The Worker signs one GET URL for the source and one PUT URL for each of the four sizes, valid for 15 minutes, the longest a queue consumer may run, and sends them in the request. The container never logs or returns them. A request with some of the URLs missing answers 400. A request with none makes the container use its `OBJECT_STORE_*` settings, which is how it runs off Cloudflare (ADR-012).
+- **Accepted formats.** The first bytes must be those of a JPEG, PNG, WebP or GIF. The declared type is not used. The format read from the bytes names the libvips loader, so libvips does not search for one. `VIPS_BLOCK_UNTRUSTED=1` in the image also makes libvips refuse the loaders it marks as unsafe for untrusted input.
+- **Limits.** The source is at most 256 MiB and 16383 × 16383 pixels, the largest canvas WebP allows. Pixels are checked from the header, before any are decoded. Only the first frame of an animation is decoded, so the frame count does not multiply the pixels. In local runs with 4 GiB, the memory of `standard-1`, images of that size used up to 2.9 GiB, file cache included. Those runs were stopped after ten minutes, so it is not known whether so large an image finishes within the 15 minutes on `standard-1`. One that does not is retried and then dead-lettered.
+- **Answers.** A source over a limit or in another format answers 422 with `{"ok":false,"permanent":true,"error":"…"}`. Every other failure answers 500. The consumer treats both as an error today: it retries after one, two and four minutes, and then the message goes to the dead-letter queue.
+- The image runs as uid 65532.
+
+**During a rollout** the Worker and the container image change at different times. Either order gives the right thumbnails or an error that is retried:
+
+| Worker | Container | Result |
+|---|---|---|
+| Signs URLs | Older image, started with keys in its environment | It ignores the URLs and uses its keys. Correct thumbnails |
+| Signs URLs | Older image, started without keys | Answers 500 because no object store is configured. Retried. The three retries span seven minutes, and a container rollout takes one to two |
+| Older, sends keys and no URLs | New image, started with those keys | It uses the keys. Correct thumbnails |
+| Older, sends keys and no URLs | New image that is already running without keys | Answers 500 because no object store is configured. Retried |
 
 ### 5. Delivery
 
