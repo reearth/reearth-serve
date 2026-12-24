@@ -12,10 +12,10 @@ type Entry = {
 /**
  * Map-backed `FileStorage` (ADR-012 §1).
  *
- * The default object store for the Node runtime until an S3 adapter exists,
- * and the fixture that lets the e2e suite run with no cloud credentials at
- * all. Everything lives in the process heap, so it dies with the process and
- * is only appropriate for local runs and tests.
+ * What the Node runtime uses when no object store is configured, and the
+ * fixture that lets the e2e suite run with no cloud credentials at all.
+ * Everything lives in the process heap, so it dies with the process and is only
+ * appropriate for local runs and tests.
  *
  * It enforces the declared size the way R2's `FixedLengthStream` does: a body
  * that does not deliver exactly `size` bytes is a client error, and the upload

@@ -54,7 +54,7 @@ if (import.meta.vitest) {
   const realm = { issuer: "https://idp.example.test/", origin: "http://directory.test" };
   const teamProject = { id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "acc-alice", workspaceId: "ws1" };
   const projects: ProjectStore = {
-    save: async () => {}, list: async () => [], delete: async () => {},
+    save: async () => {}, list: async () => [], delete: async () => "deleted",
     find: async (id) => (id === teamProject.id ? teamProject : null),
   };
 

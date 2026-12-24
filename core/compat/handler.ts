@@ -2,6 +2,7 @@ import type { Hono } from "hono";
 import { describeRoute, validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../types";
 import { accessCtx, authorizeProject, deniedResponse } from "../auth/access";
+import { ProjectGone } from "../asset/repository";
 import { jsonError, jsonResponse } from "../openapi";
 import { idParamSchema } from "../../shared/openapi";
 import type { z } from "zod";
@@ -85,7 +86,12 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
         name, projectId: access.value.id, mount: body.mount ?? null, createdAt: Date.now(),
         defaultObjectAccess: body.defaultObjectAccess ?? "restricted",
       };
-      if (!await c.get("compat").insertBucket(bucket)) return c.json({ error: "Bucket name is taken" }, 409);
+      try {
+        if (!await c.get("compat").insertBucket(bucket)) return c.json({ error: "Bucket name is taken" }, 409);
+      } catch (e) {
+        if (e instanceof ProjectGone) return c.json({ error: "Project not found" }, 404);
+        throw e;
+      }
       logDefaultAccess(name, access.value.id, null, bucket.defaultObjectAccess, c.get("user")!.id);
       return c.json({ bucket }, 201);
     },

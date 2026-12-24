@@ -1,7 +1,7 @@
 import type { StoredFile } from "../asset/model";
 import type { FileStorage } from "../asset/repository";
 import { resolveRange, type RangeRequest } from "../file/stream";
-import type { ArchiveCache, Built } from "./cache";
+import type { ArchiveCache, Built, IndexFault } from "./cache";
 import { contentTypeOf } from "./content-type";
 import { createLocatorBuilder } from "./locator";
 import { createSurvey, createTableBuilder, listedPath, tableBytes, type EntryTable, type NameRules, type Survey, type TableEntry } from "./table";
@@ -110,7 +110,7 @@ export async function openArchive(deps: ArchiveDeps, source: ArchiveSource): Pro
   let builtThisRequest = false;
   const built = await deps.archives.load(cacheKey, () => {
     builtThisRequest = true;
-    return buildView(deps.storage, trusted, evict);
+    return buildView(deps.archives.storage ?? deps.storage, trusted, evict);
   });
   if (!built.ok) return built;
   const archive: ArchiveObject = { storage: deps.storage, key: source.key, dataEnd: built.view.dataEnd, etag: built.view.etag };
@@ -118,21 +118,21 @@ export async function openArchive(deps: ArchiveDeps, source: ArchiveSource): Pro
   if (built.view.from !== "index") return { ok: true, reader };
   return {
     ok: true,
-    reader: fallingBack(reader, (reason) => {
+    reader: fallingBack(reader, (reason, fault) => {
       console.warn(`archive: index ${source.index} for ${source.key} distrusted (${reason})`);
-      deps.archives.distrust(cacheKey);
+      deps.archives.distrust(cacheKey, fault);
       return openArchive(deps, source);
     }),
   };
 }
 
-function fallingBack(indexed: ArchiveReader, reopen: (reason: string) => Promise<OpenResult>): ArchiveReader {
+function fallingBack(indexed: ArchiveReader, reopen: (reason: string, fault: IndexFault) => Promise<OpenResult>): ArchiveReader {
   const guarded = async <T, F = T>(answer: () => Promise<T>, fallback: (reader: ArchiveReader) => Promise<F>): Promise<T | F> => {
     try {
       return await answer();
     } catch (e) {
       if (!(e instanceof IndexUnusable)) throw e;
-      const opened = await reopen(e.message);
+      const opened = await reopen(e.message, e.fault);
       if (!opened.ok) throw new Error(`archive is not readable from its central directory (${opened.reason})`);
       return fallback(opened.reader);
     }
@@ -156,6 +156,7 @@ function fallingBack(indexed: ArchiveReader, reopen: (reason: string) => Promise
     },
     async open(path, options) {
       let reason: string;
+      let fault: IndexFault = "damaged";
       try {
         const read = await indexed.open(path, options);
         if (read.ok || (read.reason !== "changed" && read.reason !== "corrupt")) return read;
@@ -163,8 +164,9 @@ function fallingBack(indexed: ArchiveReader, reopen: (reason: string) => Promise
       } catch (e) {
         if (!(e instanceof IndexUnusable)) throw e;
         reason = e.message;
+        fault = e.fault;
       }
-      const reopened = await reopen(reason);
+      const reopened = await reopen(reason, fault);
       return reopened.ok ? reopened.reader.open(path, options) : { ok: false, reason: "changed" };
     },
   };
