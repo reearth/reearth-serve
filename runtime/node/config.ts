@@ -117,6 +117,20 @@ const MAX_THUMBNAIL_MEGAPIXELS = 30;
 
 export type Env = Record<string, string | undefined>;
 
+/** Each setting that can be wrong on its own. `loadConfig` stops at the first mistake. */
+export const SETTING_PARSERS: readonly ((env: Env) => unknown)[] = [
+  checkSiteIsolation,
+  containerLauncher,
+  parseS3Config,
+  parseLibsqlConfig,
+  parseTenancyConfig,
+  (env) => anonymousUploadEnabled(env, env.BASE_URL || "http://localhost"),
+  (env) => parseCredentialedOrigins(env.CREDENTIALED_ORIGINS),
+  (env) => env.DELIVERY_TOKEN_KEYS && parseDeliveryTokenKeys(env.DELIVERY_TOKEN_KEYS),
+  (env) => parseSignedPathPrefix(env.COMPAT_SIGNED_PATH_PREFIX),
+  (env) => thumbnailMegapixels(env.THUMBNAIL_MAX_MEGAPIXELS),
+];
+
 export function loadConfig(env: Env): NodeConfig {
   const port = intOr(env.PORT, DEFAULT_PORT);
   const isolation = checkSiteIsolation(env);

@@ -9,6 +9,8 @@
  * Start it with `npm run start:node` (tsx). Configuration is environment
  * variables only; see `config.ts` and the README's "Running on Node" section.
  */
+import { isIP } from "node:net";
+import { setTimeout as sleep } from "node:timers/promises";
 import { serve, type HttpBindings, type ServerType } from "@hono/node-server";
 import { createApp } from "../../core/app";
 import { GATEWAY_PATH } from "../../adapters/object-gateway/gateway";
@@ -17,6 +19,7 @@ import { classifyCompatHost } from "../../core/compat/hosts";
 import { PUBLIC_SUFFIX_OVERRIDE_NOTICE } from "../../core/site/isolation";
 import { openNodeRuntime, type NodeRuntime } from "./deps";
 import { runCron } from "./cron";
+import { checkSettings } from "./settings";
 import { OpenBodies } from "./open-bodies";
 import type { NodeConfig } from "./config";
 
@@ -66,6 +69,11 @@ export function createNodeHandler(
         // To the app, any host but its own is a site.
         if (baseHost) request.headers.set("Host", baseHost);
       }
+    }
+
+    // Load balancers and Docker probe by address, which the app would take for a site.
+    if (baseHost && url.pathname === "/api/v1/health" && isIP(url.hostname.replace(/^\[|\]$/g, ""))) {
+      request.headers.set("Host", baseHost);
     }
 
     // Site hosts (ADR-013 B1) serve files at every path, so they are decided
@@ -142,6 +150,7 @@ function timingSafeEqual(a: string, b: string): boolean {
 
 /** A file of a few gigabytes from a container takes longer than Node's limit of five minutes. */
 const UPLOAD_TIMEOUT_MS = 60 * 60 * 1000;
+const STOP_TIMEOUT_MS = 9_000;
 
 /** Opens the server's sockets; `onListen` runs once the first accepts connections. */
 export function listen(runtime: NodeRuntime, onListen: () => void): ServerType[] {
@@ -171,10 +180,14 @@ export function describeFileStorage({ objectStore, sqlitePath, remoteDatabase }:
 }
 
 export async function main(): Promise<void> {
+  const { errors, warnings } = checkSettings(process.env);
+  if (errors.length > 0) throw new Error(["the settings are not valid:", ...errors].join("\n  "));
+  for (const warning of warnings) console.warn(`Warning: ${warning}`);
+
   const runtime = await openNodeRuntime();
   const { config } = runtime;
   if (config.siteDomainIsPublicSuffix) console.warn(PUBLIC_SUFFIX_OVERRIDE_NOTICE);
-  listen(runtime, () => {
+  const servers = listen(runtime, () => {
     console.log(`reearth-serve (node runtime) listening on http://localhost:${config.port}`);
     console.log(`  base URL:  ${config.baseUrl}`);
     console.log(`  database:  ${config.remoteDatabase?.origin ?? `sqlite ${config.sqlitePath}`}`);
@@ -184,9 +197,12 @@ export async function main(): Promise<void> {
       console.log('  loopback only: anonymous upload is on without ANONYMOUS_UPLOAD_IN_PRODUCTION="true", so other machines cannot connect');
     }
   });
+  // As the first process of a container, Node would ignore the signal.
+  process.once("SIGTERM", () => void stop(servers).then(() => process.exit(0)));
 }
 
-// `tsx runtime/node/index.ts` runs the server; importing the module does not.
-if (process.argv[1] && import.meta.url === `file://${process.argv[1]}`) {
-  await main();
+/** Lets running requests end, within the time that Docker and most schedulers allow. */
+async function stop(servers: ServerType[]): Promise<void> {
+  const closed = Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
+  await Promise.race([closed, sleep(STOP_TIMEOUT_MS)]);
 }
