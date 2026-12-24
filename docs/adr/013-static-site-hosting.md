@@ -555,7 +555,7 @@ The `custom` kind of `site_hosts`. Differences from `subdomain`:
   subdomain form.
 
 Resolution, publish state, quota, the release cooldown of a verified
-domain, API and CLI are shared with B2–B3.
+domain, API and CLI are shared with B2 and B3.
 
 **Implementation notes.**
 
