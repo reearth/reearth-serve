@@ -34,7 +34,11 @@ beforeEach(async () => {
   [committed, blind] = [true, false];
   const loses = <A, R>(write: (input: A) => Promise<R>) => async (input: A): Promise<R> => {
     if (committed) await write(input);
-    if (blind) for (const [store, name] of [[refs, "giveUp"], [refs, "find"], [metadata, "find"]] as [never, never][]) vi.spyOn(store, name).mockImplementation(down as never);
+    if (blind) {
+      vi.spyOn(refs, "giveUp").mockImplementation(down);
+      vi.spyOn(refs, "find").mockImplementation(down);
+      vi.spyOn(metadata, "find").mockImplementation(down);
+    }
     throw new Error("answer lost");
   };
   writes = Object.assign(Object.create(real) as SqlAtomicWrites, {
