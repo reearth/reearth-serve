@@ -64,18 +64,18 @@ describe("SqlSiteHostStore", () => {
     const hostname = `flood-map${SUFFIX}`;
     await s.insert(host());
 
-    await s.update(hostname, { disabledAt: 4000 });
+    await s.update(hostname, "3f9a1c2b4d5e6f70", { disabledAt: 4000 });
     expect(await s.find(hostname)).toEqual(host({ disabledAt: 4000 }));
 
     // previews alone leaves disabled_at where it was, and the other way round.
-    await s.update(hostname, { previews: true });
+    await s.update(hostname, "3f9a1c2b4d5e6f70", { previews: true });
     expect(await s.find(hostname)).toEqual(host({ disabledAt: 4000, previews: true }));
 
-    await s.update(hostname, { disabledAt: null });
+    await s.update(hostname, "3f9a1c2b4d5e6f70", { disabledAt: null });
     expect(await s.find(hostname)).toEqual(host({ disabledAt: null, previews: true }));
 
     // An empty patch issues no statement at all.
-    await s.update(hostname, {});
+    await s.update(hostname, "3f9a1c2b4d5e6f70", {});
     expect(await s.find(hostname)).toEqual(host({ previews: true }));
   });
 
@@ -90,20 +90,20 @@ describe("SqlSiteHostStore", () => {
     expect(await s.find("map.city.example.jp")).toEqual(host(custom));
 
     // Verification writes both columns at once…
-    await s.update("map.city.example.jp", { verifiedAt: 7000, certificateStatus: "pending" });
+    await s.update("map.city.example.jp", "3f9a1c2b4d5e6f70", { verifiedAt: 7000, certificateStatus: "pending" });
     expect(await s.find("map.city.example.jp")).toEqual(
       host({ ...custom, verifiedAt: 7000, certificateStatus: "pending" }),
     );
 
     // …and the single-row GET refreshes only the certificate afterwards.
-    await s.update("map.city.example.jp", { certificateStatus: "active" });
+    await s.update("map.city.example.jp", "3f9a1c2b4d5e6f70", { certificateStatus: "active" });
     expect(await s.find("map.city.example.jp")).toEqual(
       host({ ...custom, verifiedAt: 7000, certificateStatus: "active" }),
     );
 
     // A subdomain keeps both columns null through a B3/B4 patch.
     await s.insert(host());
-    await s.update(`flood-map${SUFFIX}`, { previews: true });
+    await s.update(`flood-map${SUFFIX}`, "3f9a1c2b4d5e6f70", { previews: true });
     const row = await s.find(`flood-map${SUFFIX}`);
     expect(row?.verificationToken).toBeNull();
     expect(row?.certificateStatus).toBeNull();
@@ -115,7 +115,7 @@ describe("SqlSiteHostStore", () => {
     await s.insert(host({ disabledAt: 4000 }));
     await s.release(hostname, 9000);
 
-    await s.update(hostname, { disabledAt: null, previews: true });
+    await s.update(hostname, "3f9a1c2b4d5e6f70", { disabledAt: null, previews: true });
     const row = await s.find(hostname);
     expect(row?.releasedAt).toBe(9000);
     expect(row?.disabledAt).toBe(4000);
@@ -225,9 +225,28 @@ describe("SqlSiteHostStore", () => {
   test("remove drops a row outright", async () => {
     const s = store();
     await s.insert(host());
-    await s.remove(`flood-map${SUFFIX}`);
+    await s.remove(host());
     expect(await s.find(`flood-map${SUFFIX}`)).toBeNull();
     // …and the name is claimable again.
     expect(await s.insert(host())).toBe(true);
+  });
+
+  test("remove leaves a row that changed since it was read", async () => {
+    const s = store();
+    await s.insert(host({ verifiedAt: 7000 }));
+    for (const change of [{ verifiedAt: null }, { projectId: "p2" }, { assetId: null }, { releasedAt: 1 }, { createdAt: 1 }]) {
+      await s.remove(host({ verifiedAt: 7000, ...change }));
+    }
+    expect(await s.find(`flood-map${SUFFIX}`)).not.toBeNull();
+    await s.remove(host({ verifiedAt: 7000 }));
+    expect(await s.find(`flood-map${SUFFIX}`)).toBeNull();
+  });
+
+  test("update changes nothing for an asset that does not hold the name", async () => {
+    const s = store();
+    await s.insert(host());
+    expect(await s.update(`flood-map${SUFFIX}`, "fedcba9876543210", { verifiedAt: 7000 })).toBe(false);
+    expect(await s.find(`flood-map${SUFFIX}`)).toEqual(host());
+    expect(await s.update(`flood-map${SUFFIX}`, "3f9a1c2b4d5e6f70", { verifiedAt: 7000 })).toBe(true);
   });
 });

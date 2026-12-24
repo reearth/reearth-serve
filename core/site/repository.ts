@@ -23,8 +23,8 @@ export interface SiteHost {
   /** Null for `subdomain` — nothing to verify; the TXT check for `custom` (B5). */
   verifiedAt: number | null;
   /**
-   * The secret the customer publishes as `TXT _reearth-serve-verify.{hostname}`
-   * (B5). Issued when a `custom` row is created and compared on every verify
+   * The value the customer publishes as `TXT _reearth-serve-verify.{hostname}`
+   * (B5). Set when a `custom` row is created and compared on every verify
    * attempt; null on `subdomain` rows.
    */
   verificationToken: string | null;
@@ -73,13 +73,17 @@ export interface SiteHostStore {
    */
   insert(host: SiteHost): Promise<boolean>;
   /**
-   * Change the two switches of an active row (B3 disable/enable, B4 previews).
-   * Released rows are never touched: the caller rejects them before getting
-   * here, and the `released_at IS NULL` guard keeps a race from reviving one.
+   * Change an active row of `assetId`. False, and no change, when the asset no
+   * longer holds the name: a race must neither revive a released row nor patch
+   * a row that another asset has claimed since the caller read it.
    */
-  update(hostname: string, patch: SiteHostPatch): Promise<void>;
-  /** Hard-remove a row. Only for a cooldown that has run out, and for the cron. */
-  remove(hostname: string): Promise<void>;
+  update(hostname: string, assetId: string, patch: SiteHostPatch): Promise<boolean>;
+  /**
+   * Hard-remove a row that no longer holds its name, so that it can be claimed.
+   * Does nothing when the row changed hands, was verified or was released since
+   * `seen` was read.
+   */
+  remove(seen: SiteHost): Promise<void>;
   /** Start the cooldown: set `released_at`, null `asset_id`. */
   release(hostname: string, releasedAt: number): Promise<void>;
   /**

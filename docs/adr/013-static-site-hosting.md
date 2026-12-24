@@ -542,8 +542,11 @@ latest--kawasaki-flood-map.sites.example.net    newest version, ignoring the act
 The `custom` kind of `site_hosts`. Differences from `subdomain`:
 
 - **Verification.** A `TXT` record `_reearth-serve-verify.<host>` carrying
-  a token issued at registration; `verified_at` is set when the check
-  passes, and the host does not resolve before that.
+  a token that names the claiming project; `verified_at` is set when the
+  check passes, and the host does not resolve before that.
+- **Only a verified claim holds a domain.** An unverified claim yields to
+  another project whose own record is already published. Released, it has
+  no cooldown.
 - **Certificate.** Cloudflare for SaaS custom hostnames on Cloudflare; the
   platform's equivalent on other clouds (ADR-012). The customer CNAMEs
   their host to `{name}.sites.example.net` or to the SaaS fallback
@@ -551,8 +554,8 @@ The `custom` kind of `site_hosts`. Differences from `subdomain`:
 - **No previews.** `v{n}--` has no meaning on a customer's domain; use the
   subdomain form.
 
-Resolution, publish state, quota, release cooldown, API and CLI are
-shared with B2–B3.
+Resolution, publish state, quota, the release cooldown of a verified
+domain, API and CLI are shared with B2–B3.
 
 **Implementation notes.**
 
@@ -575,6 +578,18 @@ shared with B2–B3.
     the fallback origin — the truth on a deployment that terminates TLS some
     other way, which the **Node runtime always does**. The token lives only in
     a per-call `Authorization` header and is never logged.
+- **Who holds a domain.** The DNS record decides, not the order of claims.
+  The token is a hash of the project ID and the hostname, so it is the same
+  on every claim and can be published before the project holds the row. It
+  is not a secret: the proof is that the domain's DNS carries it, and it
+  counts for that project only. When another project's claim is unverified,
+  a claim looks the record up. With the record there, the new claim replaces
+  the old one, and its owner runs verify as usual. Without it, the `400`
+  names the record to publish. Rows claimed earlier keep the random token
+  they were given. The removal and the later update both name the row they
+  read, so a claim that is verified or replaced in between is left alone.
+  A verified claim is never replaced, also when the domain changes owner:
+  the project that holds it, or the operator, has to release it.
 - **HTTP DV, not TXT DV**, for the certificate: by the time issuance starts
   the customer has already pointed their CNAME at us, so the challenge is
   served by the very deployment the certificate is for and there is nothing
@@ -605,7 +620,7 @@ shared with B2–B3.
   refreshes its certificate status, because "is it live yet?" is answered by
   running verify again. **One matching TXT record among the domain's many is
   the proof** — a real domain has SPF and other vendors' records at the same
-  name. Attempts are rate limited to 10 per hostname per hour through the
+  name. Attempts are rate limited to 10 per project and hostname per hour through the
   `KeyValue` port; a fixed-window counter, deliberately minimal, since the
   port has no atomic increment to build anything stronger on.
 - **A provider outage never blocks the domain.** The TXT check is what
@@ -623,8 +638,7 @@ shared with B2–B3.
 - **`POST …/hosts/:hostname/verify`** and **`GET …/hosts/:hostname`** are the
   two new routes; the 409 from verify repeats the record to publish, since the
   caller is standing at their DNS console. The instructions are withheld once
-  the row is verified — the token has served its purpose and echoing it back
-  on every read would spread a secret for nothing. `verified_at` and
+  the row is verified, because there is nothing left to publish. `verified_at` and
   `certificate_status` are now shown on the row (B6 said `verified_at` stayed
   internal; it is how a custom domain reports whether it resolves, so it had
   to come out). The token itself never appears as a column.

@@ -24,6 +24,10 @@ export const CUSTOM_HOST_ERRORS = {
   notCustom: "host is not a custom domain",
   unverified: "verification record not found",
   previews: "previews are not available on custom domains",
+  /** The name is claimed, but its owner has not proved it: publish and claim again. */
+  contested: (hostname: string, token: string) =>
+    `${hostname} is claimed by another project but not verified; to take it over, publish the TXT record ` +
+    `${verificationRecordName(hostname)} with the value ${verificationRecordValue(token)} and claim it again`,
   rateLimited: "too many verification attempts for this hostname; try again later",
 } as const;
 
@@ -104,17 +108,16 @@ export function customHostInstructions(
 }
 
 /**
- * A fresh verification token: 32 hex characters from the platform CSPRNG.
+ * The token a project publishes to prove a domain: 32 hex characters that name
+ * the project and the hostname.
  *
- * `crypto.getRandomValues` is the one randomness API both Workers and Node
- * expose as a global, so this stays cloud-free (ADR-012). The token is a
- * bearer proof of domain control, so it must not be derived from the hostname
- * or the clock.
+ * It is not a secret. The proof is that whoever controls the domain's DNS
+ * published it, and it stands for one project only. It is the same on every
+ * claim, so a project can publish it before it holds the row.
  */
-export function newVerificationToken(): string {
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+export async function verificationToken(projectId: string, hostname: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${projectId}\n${hostname}`));
+  return [...new Uint8Array(digest, 0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 if (import.meta.vitest) {
@@ -196,9 +199,11 @@ if (import.meta.vitest) {
     expect(verificationRecordValue("abc")).toBe("reearth-serve-verify=abc");
   });
 
-  test("newVerificationToken is 32 hex characters and does not repeat", () => {
-    const a = newVerificationToken();
+  test("verificationToken is 32 hex characters, fixed for one project and hostname", async () => {
+    const a = await verificationToken("p1", "map.example.jp");
     expect(a).toMatch(/^[0-9a-f]{32}$/);
-    expect(newVerificationToken()).not.toBe(a);
+    expect(await verificationToken("p1", "map.example.jp")).toBe(a);
+    expect(await verificationToken("p2", "map.example.jp")).not.toBe(a);
+    expect(await verificationToken("p1", "other.example.jp")).not.toBe(a);
   });
 }
