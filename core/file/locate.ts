@@ -1,4 +1,4 @@
-import { openArchive, toArchivePath, type ArchiveCache, type ArchiveOpenFailure } from "../archive";
+import { openArchive, toArchivePath, type ArchiveCache, type ArchiveDeps, type ArchiveOpenFailure, type ArchivePath, type ArchiveSource } from "../archive";
 import { entryKey, mainKey, servedLayouts, type Layout, type ServedLayouts } from "../asset/layout";
 import type { AssetMetadata, AssetVersion, StoredFile } from "../asset/model";
 import type { FileStorage } from "../asset/repository";
@@ -115,11 +115,17 @@ const REFUSALS: Record<Exclude<ArchiveOpenFailure, "not-found" | "changed">, Ref
 
 async function locateInPlace(src: FileSource, entryPath: string, range: RangeRequest | null): Promise<Lookup> {
   const path = toArchivePath(entryPath);
-  if (!src.inPlace || !path) return null;
+  return src.inPlace && path ? locateArchiveEntry(src, src.inPlace, path, range) : null;
+}
+
+/** An entry read from the original archive at `source` (ADR-018). */
+export async function locateArchiveEntry(
+  deps: ArchiveDeps, source: ArchiveSource, path: ArchivePath, range: RangeRequest | null,
+): Promise<Lookup> {
   for (let attempt = 0; attempt < 2; attempt++) {
-    const opened = await openArchive(src, src.inPlace);
+    const opened = await openArchive(deps, source);
     if (!opened.ok) {
-      if (opened.reason !== "missing" && opened.reason !== "not-zip") console.warn(`files: ${src.inPlace.key} is not readable in place (${opened.reason})`);
+      if (opened.reason !== "missing" && opened.reason !== "not-zip") console.warn(`files: ${source.key} is not readable in place (${opened.reason})`);
       return null;
     }
     const read = await opened.reader.open(path, { range });
