@@ -1,5 +1,5 @@
 import { isCompressiblePath } from "@reearth/compressible";
-import { chunksOf, inflate } from "../archive";
+import { allOf, chunksOf, inflate } from "../archive";
 
 const MIN_SIZE = 1024; // 1KB
 
@@ -10,8 +10,8 @@ export function shouldCompress(filename: string, size: number): boolean {
 
 /** Decodes no further ahead than the reader has asked for. The source ends with a reader that leaves, and with data that does not decode. */
 export function decompressStream(stream: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
-  const source = stream.getReader();
-  const chunks = inflate(chunksOf(source), { format: "gzip", toEnd: true });
+  const source = chunksOf(stream);
+  const chunks = inflate(allOf(source), { format: "gzip", toEnd: true });
   return new ReadableStream<Uint8Array>(
     {
       async pull(controller) {

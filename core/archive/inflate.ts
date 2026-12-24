@@ -14,6 +14,7 @@ export interface InflateOptions {
  * Decodes `input` with the platform's decoder at the pace of its caller. A
  * write to the decoder does not say how much output waits to be read, so input
  * goes in piece by piece, and only while a read finds nothing decoded already.
+ * The output of several pieces leaves as one chunk while input is at hand.
  */
 export async function* inflate(input: AsyncGenerator<Uint8Array>, { format, toEnd, stallMs = STALL_MS }: InflateOptions): AsyncGenerator<Uint8Array> {
   const decoder = new DecompressionStream(format);
@@ -22,6 +23,7 @@ export async function* inflate(input: AsyncGenerator<Uint8Array>, { format, toEn
   writer.closed.catch(() => {});
   const pieces = cutTo(input, FEED_BYTES);
   let next: Promise<IteratorResult<Uint8Array, void>> | null = null;
+  let arrived = false;
   let fed = false;
   let failed = false;
   let ready: Uint8Array[] = [];
@@ -36,11 +38,16 @@ export async function* inflate(input: AsyncGenerator<Uint8Array>, { format, toEn
     for (;;) {
       const read = pendingRead(reader);
       await microtasks(() => read.settled);
-      if (!read.settled && readyBytes > 0) yield gathered();
       while (!read.settled && !fed) {
         if (!next) {
+          arrived = false;
           next = pieces.next();
-          next.catch(() => {});
+          const arrive = () => void (arrived = true);
+          next.then(arrive, arrive);
+        }
+        if (readyBytes > 0) {
+          await microtasks(() => arrived || read.settled);
+          if (!arrived && !read.settled) yield gathered();
         }
         // The decoder may answer late, and the input may take long to go on.
         const piece = await Promise.race([next, read.settling]);
@@ -58,6 +65,7 @@ export async function* inflate(input: AsyncGenerator<Uint8Array>, { format, toEn
       }
       // Input that stops between blocks leaves the decoder waiting for more, with
       // no sign of it when it decodes to less than the caller expects.
+      if (fed && !toEnd && !read.settled && readyBytes > 0) yield gathered();
       const { done, value } = await (fed && !toEnd ? within(stallMs, read.result) : read.result);
       if (done) break;
       ready.push(value);
@@ -67,6 +75,7 @@ export async function* inflate(input: AsyncGenerator<Uint8Array>, { format, toEn
     if (readyBytes > 0) yield gathered();
   } catch (e) {
     failed = true;
+    if (readyBytes > 0) yield gathered();
     throw e;
   } finally {
     reader.cancel().catch(() => {});
@@ -83,7 +92,7 @@ export async function* inflate(input: AsyncGenerator<Uint8Array>, { format, toEn
 const FEED_BYTES = 8 * 1024;
 /** workerd's decoder gives 4 KiB at a time, and each chunk costs every stream after it a step. */
 const CHUNK_BYTES = 64 * 1024;
-/** Output that is ready reaches a read within two in workerd. */
+/** Output that is ready reaches a read within two in workerd, and input at hand arrives in fewer than this. */
 const READY_MICROTASKS = 8;
 
 function pendingRead(reader: ReadableStreamDefaultReader<Uint8Array>) {
@@ -134,14 +143,6 @@ async function within<T>(ms: number, result: Promise<T>): Promise<T> {
     return await Promise.race([result, late]);
   } finally {
     clearTimeout(timer);
-  }
-}
-
-export async function* chunksOf(body: ReadableStreamDefaultReader<Uint8Array>): AsyncGenerator<Uint8Array> {
-  for (;;) {
-    const { done, value } = await body.read();
-    if (done) return;
-    yield value;
   }
 }
 
