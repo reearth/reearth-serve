@@ -30,7 +30,7 @@ async function objectBytes(storage: FileStorage, key: string): Promise<Uint8Arra
   return file ? new Uint8Array(await new Response(file.body).arrayBuffer()) : null;
 }
 
-const input = (size: number, archiveFormat: "zip" | "tar" | null = "zip") => ({ root: ROOT, filename: FILENAME, size, archiveFormat });
+const input = (size: number, archiveFormat: "zip" | "tar" | null = "zip") => ({ root: ROOT, key: `${ROOT}/${FILENAME}`, filename: FILENAME, size, archiveFormat });
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -65,6 +65,7 @@ describe("finaliseArchive", { timeout: 60_000 }, () => {
         if (key === containerIndexKey(ROOT)) throw new Error("injected put failure");
         return memory.put(key, ...rest);
       },
+      digest: (b, n) => memory.digest(b, n),
       get: (k, r) => memory.get(k, r),
       head: (k) => memory.head(k),
       delete: (k) => memory.delete(k),
@@ -126,6 +127,8 @@ describe("upload paths", { timeout: 60_000 }, () => {
     createAsset: async () => { throw new Error("D1 down"); },
     createVersion: async () => { throw new Error("D1 down"); },
     saveJob: async () => {},
+    saveVerified: async () => {},
+    deleteVersion: async () => false,
     deleteAsset: async () => ({ deleted: false }) as never,
   };
   const zipBody = () => {

@@ -18,6 +18,8 @@ export interface FinaliseArchiveDeps {
 
 export interface FinaliseArchiveInput {
   root: string;
+  /** Where the original is: under `root`, or a blob outside it (ADR-017 §3). */
+  key: string;
   filename: string;
   size: number;
   archiveFormat: ArchiveFormat | null;
@@ -41,7 +43,7 @@ const QUIET_REFUSALS = new Set(["missing", "not-zip", "encoded-original"]);
 export async function finaliseArchive(deps: FinaliseArchiveDeps, input: FinaliseArchiveInput): Promise<ArchiveFinalisation> {
   if (input.archiveFormat !== "zip") return {};
   const archives = deps.archives ?? createArchiveCache();
-  const source: ArchiveSource = { key: `${input.root}/${input.filename}`, size: input.size, filename: input.filename };
+  const source: ArchiveSource = { key: input.key, size: input.size, filename: input.filename };
 
   const container = await recordContainer(deps, source, containerIndexKey(input.root));
   const indexed = container && "index" in container ? { ...source, index: container.index } : source;

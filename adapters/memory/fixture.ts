@@ -421,7 +421,10 @@ export async function fixture(overrides?: Partial<Deps>) {
     fileCount: 3,
   });
   const prefix = `assets/${ASSET_ID}/v/${VERSION_ID}`;
-  await storage.put(`${prefix}/site.zip`, stream(bytes("PK\x03")), "application/zip", 3);
+  // The version records the hash of its archive object, as an ADR-017 upload
+  // would; the legacy single-file asset below predates ADR-017 and has none.
+  const archive = await storage.put(`${prefix}/site.zip`, stream(bytes("PK\x03")), "application/zip", 3);
+  versions.versions.set(VERSION_ID, { ...versions.versions.get(VERSION_ID)!, sha256: archive.sha256, integrity: "verified" });
   await storage.put(`${prefix}/files/index.html`, stream(bytes(INDEX_HTML)), "text/html; charset=utf-8", INDEX_HTML.length);
   await storage.put(`${prefix}/files/docs/index.html`, stream(bytes(DOCS_HTML)), "text/html; charset=utf-8", DOCS_HTML.length);
   await storage.put(`${prefix}/files/assets/app.js`, stream(APP_JS_GZIP), "text/javascript", APP_JS_GZIP.byteLength, { contentEncoding: "gzip" });
@@ -479,6 +482,8 @@ export async function fixture(overrides?: Partial<Deps>) {
         return { ...saved, generation: done?.generation ?? null };
       },
       saveJob: () => { throw new Error('fake dependency "writes.saveJob" was called unexpectedly'); },
+      saveVerified: () => { throw new Error('fake dependency "writes.saveVerified" was called unexpectedly'); },
+      deleteVersion: async ({ version }) => versions.versions.delete(version.id),
       async deleteAsset({ asset, releasedAt }) {
         metadata.assets.delete(asset.id);
         for (const [id, v] of versions.versions) if (v.assetId === asset.id) versions.versions.delete(id);
@@ -495,8 +500,12 @@ export async function fixture(overrides?: Partial<Deps>) {
     tenancy: memberTenancy(unused("members")),
     extractionQueue: null,
     thumbnailQueue: null,
+    verificationQueue: null,
+    backfillQueue: null,
+    integrityBackfills: unused("integrityBackfills"),
     storageUsage: unused("storageUsage"),
     pendingCleanup: { add: async () => {}, list: async () => [], remove: async () => {} },
+    blobRefs: unused("blobRefs"),
     anonymousUploadEnabled: false,
     siteHostSuffix: undefined,
     siteHosts,
@@ -516,6 +525,7 @@ export async function fixture(overrides?: Partial<Deps>) {
     containers: unused("containers"),
     extractionStuckThresholdMs: 1000,
     limits: { subrequestBudget: 700 },
+    backfillSettings: { enabled: false, batchSize: 0 },
     deliveryTokens: null,
     compatObjectsHost: undefined,
     compatSignedPathPrefix: null,

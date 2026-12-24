@@ -18,6 +18,7 @@ async function harness(entries: SyntheticEntry[], options: { etags?: boolean } =
   const reads: { offset?: number; length?: number }[] = [];
   const storage: FileStorage = {
     put: (...a) => memory.put(...a),
+    digest: (b, n) => memory.digest(b, n),
     head: (k) => memory.head(k),
     delete: (k) => memory.delete(k),
     list: (p, o) => memory.list(p, o),

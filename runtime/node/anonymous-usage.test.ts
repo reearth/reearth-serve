@@ -24,7 +24,7 @@ let app: ReturnType<typeof createApp>;
 let sessionId: string;
 
 const presignedUrls: PresignedUrlGenerator = {
-  generatePutUrl: async () => "http://storage.invalid/put",
+  generatePutUrl: async () => ({ url: "http://storage.invalid/put", headers: {} }),
   createMultipartUpload: async () => "mpu",
   generateUploadPartUrl: async () => "http://storage.invalid/part",
   completeMultipartUpload: async () => {},

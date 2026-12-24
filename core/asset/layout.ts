@@ -1,5 +1,6 @@
 import type { ArchiveSource } from "../archive";
-import { extractionCompleted, type AssetMetadata, type AssetVersion, type ContainerMeta } from "./model";
+import { originalKey } from "../blob/model";
+import { extractionCompleted, type AssetMetadata, type AssetVersion, type ContainerMeta, type Integrity } from "./model";
 import { mayShareAssetPrefix } from "./usecase/resolve-version";
 
 /**
@@ -7,10 +8,12 @@ import { mayShareAssetPrefix } from "./usecase/resolve-version";
  * `assets/{asset}/v/{version}/…`; assets that predate ADR-005 use
  * `assets/{asset}/…`. They differ only in prefix and in which row describes
  * the uploaded object, so delivery and listing work against this shape and
- * never against the raw asset and version rows.
+ * never against the raw asset and version rows. The original itself may be a
+ * blob outside either prefix (ADR-017 §3); `originalKey` names it.
  */
 export interface Layout {
   root: string;
+  originalKey: string;
   filename: string;
   size: number;
   contentType: string;
@@ -19,6 +22,9 @@ export interface Layout {
   archive: boolean;
   archiveFormat?: string;
   container?: ContainerMeta;
+  /** Ledger SHA-256 of the original's stored bytes, when recorded. */
+  sha256?: string;
+  integrity?: Integrity;
 }
 
 /** The version's own layout first. The asset's follows only where a version's files may still lie there. */
@@ -45,6 +51,7 @@ export function servedLayouts(asset: AssetMetadata, version: AssetVersion | null
 function layoutOf(root: string, row: AssetMetadata | AssetVersion): Layout {
   return {
     root,
+    originalKey: originalKey(row),
     filename: row.filename,
     size: row.size,
     contentType: row.contentType,
@@ -53,11 +60,9 @@ function layoutOf(root: string, row: AssetMetadata | AssetVersion): Layout {
     archive: row.type === "archive",
     archiveFormat: row.archiveFormat,
     container: row.container,
+    sha256: row.sha256,
+    integrity: row.integrity,
   };
-}
-
-export function mainKey(layout: Layout): string {
-  return `${layout.root}/${layout.filename}`;
 }
 
 export function entryKey(layout: Layout, path: string): string {
@@ -71,5 +76,5 @@ export function manifestKey(layout: Layout): string {
 export function archiveSource(layout: Layout): ArchiveSource | null {
   if (layout.archiveFormat !== "zip") return null;
   const index = layout.container && "index" in layout.container ? layout.container.index : undefined;
-  return { key: mainKey(layout), size: layout.size, filename: layout.filename, ...(index && { index }) };
+  return { key: layout.originalKey, size: layout.size, filename: layout.filename, ...(index && { index }) };
 }

@@ -74,7 +74,7 @@ function stallVersionPut(deps: Deps) {
       reached.open();
       await release.opened;
     }
-    return (put as (...a: unknown[]) => Promise<void>)(key, ...rest);
+    return (put as (...a: unknown[]) => Promise<unknown>)(key, ...rest);
   }) as never);
   return { reached: reached.opened, release: release.open };
 }
@@ -137,7 +137,7 @@ describe("a new-key owner keeps its claim while it copies", () => {
         c.clock.now += HOLD_STALE_MS / 2;
       }
       swept = await sweepUploads(deps, c.clock.now);
-      return (put as (...a: unknown[]) => Promise<void>)(key, new Blob(chunks.map((b) => new Uint8Array(b))).stream(), ...rest);
+      return (put as (...a: unknown[]) => Promise<unknown>)(key, new Blob(chunks.map((b) => new Uint8Array(b))).stream(), ...rest);
     }) as never);
     const result = await c.uploads.append(id, BUCKET, { start: null, size: 0, total: 30 }, null, NO_HASH);
     expect(swept).toMatchObject({ claims: 0 });

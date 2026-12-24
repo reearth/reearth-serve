@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { beforeAll, describe, expect, test } from "vitest";
 import type { FileStorage, PresignedUrlGenerator } from "../../core/asset/repository";
 import { bytes, readText } from "./bytes";
@@ -28,12 +29,28 @@ export function presignedUrlContract(create: () => PresignedFixture | Promise<Pr
 
     test("a PUT URL stores the object with the headers it was made for", async () => {
       const key = unique();
-      const url = await fixture.generator.generatePutUrl(key, "application/json", 60, { contentEncoding: "gzip" });
+      const { url, headers: extra } = await fixture.generator.generatePutUrl(key, "application/json", 60, { contentEncoding: "gzip" });
+      expect(extra).toEqual({});
       const headers = { "Content-Type": "application/json", "Content-Encoding": "gzip" };
       expect((await fetch(url, { method: "PUT", headers, body: bytes("{}") })).status).toBe(200);
       const file = await fixture.storage.get(key);
       expect(file).toMatchObject({ size: 2, contentType: "application/json", contentEncoding: "gzip" });
       expect(await readText(file!.body)).toBe("{}");
+    });
+
+    test("a PUT URL made for a SHA-256 takes only the bytes that hash to it", async () => {
+      const key = unique();
+      const right = bytes("right");
+      const sha256 = createHash("sha256").update(right).digest("hex");
+      const { url, headers: extra } = await fixture.generator.generatePutUrl(key, "text/plain", 60, { sha256 });
+      const headers = { "Content-Type": "text/plain", ...extra };
+      const wrong = await fetch(url, { method: "PUT", headers, body: bytes("wrong") });
+      expect(wrong.ok).toBe(false);
+      const undeclared = await fetch(url, { method: "PUT", headers: { "Content-Type": "text/plain" }, body: right });
+      expect(undeclared.ok).toBe(false);
+      expect(await fixture.storage.head(key)).toBeNull();
+      expect((await fetch(url, { method: "PUT", headers, body: right })).status).toBe(200);
+      expect(await fixture.storage.head(key)).toMatchObject({ size: 5, sha256 });
     });
 
     test("parts reported out of order become one object in part order", async () => {

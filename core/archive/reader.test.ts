@@ -23,6 +23,7 @@ function counting(inner: FileStorage) {
   const reads: { offset?: number; length?: number }[] = [];
   const storage: FileStorage = {
     put: (...a) => inner.put(...a),
+    digest: (b, n) => inner.digest(b, n),
     head: (k) => inner.head(k),
     delete: (k) => inner.delete(k),
     list: (p, o) => inner.list(p, o),
