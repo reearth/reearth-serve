@@ -173,3 +173,55 @@ func TestLoadConfigMissingExtractionVar(t *testing.T) {
 		t.Fatal("expected an error for the missing ARCHIVE_KEY")
 	}
 }
+
+func extractorVars() map[string]string {
+	vars := requiredExtractionVars()
+	vars["OBJECT_STORE_ENDPOINT"] = "https://s3.example.com"
+	vars["OBJECT_STORE_ACCESS_KEY_ID"] = "key"
+	vars["OBJECT_STORE_SECRET_ACCESS_KEY"] = "secret"
+	vars["OBJECT_STORE_BUCKET"] = "bucket"
+	return vars
+}
+
+func TestLoadConfigExtractionLimitDefaults(t *testing.T) {
+	cfg, err := loadConfig(envFrom(extractorVars()))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := ExtractionLimits{MaxEntries: 1_000_000, MaxTotalBytes: 4 << 40, MaxRatio: 100}
+	if cfg.Limits != want {
+		t.Errorf("limits = %+v, want %+v", cfg.Limits, want)
+	}
+}
+
+func TestLoadConfigExtractionLimitOverrides(t *testing.T) {
+	vars := extractorVars()
+	vars["MAX_ARCHIVE_ENTRIES"] = "5000"
+	vars["MAX_EXTRACTED_BYTES"] = "1099511627776"
+	vars["MAX_COMPRESSION_RATIO"] = "20"
+	cfg, err := loadConfig(envFrom(vars))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := ExtractionLimits{MaxEntries: 5000, MaxTotalBytes: 1 << 40, MaxRatio: 20}
+	if cfg.Limits != want {
+		t.Errorf("limits = %+v, want %+v", cfg.Limits, want)
+	}
+}
+
+func TestLoadConfigRejectsInvalidExtractionLimits(t *testing.T) {
+	for _, name := range []string{"MAX_ARCHIVE_ENTRIES", "MAX_EXTRACTED_BYTES", "MAX_COMPRESSION_RATIO"} {
+		for _, v := range []string{"lots", "1.5", "0", "-1"} {
+			vars := extractorVars()
+			vars[name] = v
+			_, err := loadConfig(envFrom(vars))
+			if err == nil {
+				t.Errorf("%s=%q: expected a config error", name, v)
+				continue
+			}
+			if !strings.Contains(err.Error(), name) {
+				t.Errorf("%s=%q: error does not name the variable: %v", name, v, err)
+			}
+		}
+	}
+}

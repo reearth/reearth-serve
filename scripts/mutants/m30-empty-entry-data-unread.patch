@@ -1,0 +1,15 @@
+Data in an entry declared empty is not looked for.
+kills: ^TestOversizedEntryIsReportedThroughTheS3Client$/^declared_empty,_deflated$
+kills: ^TestOversizedEntryIsReportedThroughTheS3Client$/^declared_empty,_stored$
+diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
+--- a/container/archive-extractor/worker.go
++++ b/container/archive-extractor/worker.go
+@@ -724,7 +724,7 @@
+ 		// Uncompressed: use size from archive metadata
+ 		contentLength = entry.Size
+ 	}
+-	if contentLength == 0 {
++	if contentLength == 0 && false {
+ 		// The S3 client never reads the body of an empty upload, so data in an
+ 		// entry declared empty would go unnoticed.
+ 		if _, err := io.Copy(io.Discard, body); err != nil {

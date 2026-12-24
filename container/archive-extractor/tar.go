@@ -14,12 +14,13 @@ type TarExtractor struct {
 	storage   ObjectStorage
 	key       string
 	isGzipped bool
+	limits    ExtractionLimits
 }
 
 // NewTarExtractor creates a TarExtractor.
 // Set isGzipped to true for .tar.gz / .tgz files.
-func NewTarExtractor(storage ObjectStorage, key string, isGzipped bool) *TarExtractor {
-	return &TarExtractor{storage: storage, key: key, isGzipped: isGzipped}
+func NewTarExtractor(storage ObjectStorage, key string, isGzipped bool, limits ExtractionLimits) *TarExtractor {
+	return &TarExtractor{storage: storage, key: key, isGzipped: isGzipped, limits: limits}
 }
 
 // ListEntries streams tar headers through the callback one at a time.
@@ -98,7 +99,7 @@ func (t *TarExtractor) ExtractEntry(ctx context.Context, entry ArchiveEntry) (io
 }
 
 // ExtractAllSequential opens the tar archive once and invokes fn for every
-// non-directory entry in archive order. This avoids the O(N²) re-scan that
+// entry in archive order. This avoids the O(N²) re-scan that
 // per-entry ExtractEntry would incur for tar/tar.gz.
 func (t *TarExtractor) ExtractAllSequential(ctx context.Context, fn func(entry ArchiveEntry, r io.Reader) error) error {
 	tr, cleanup, err := t.openTarReader(ctx)
@@ -131,10 +132,6 @@ func (t *TarExtractor) ExtractAllSequential(ctx context.Context, fn func(entry A
 		}
 		index++
 
-		if entry.IsDirectory {
-			continue
-		}
-
 		// io.LimitReader keeps fn from over-reading into the next header.
 		if err := fn(entry, io.LimitReader(tr, hdr.Size)); err != nil {
 			return err
@@ -143,6 +140,10 @@ func (t *TarExtractor) ExtractAllSequential(ctx context.Context, fn func(entry A
 }
 
 func (t *TarExtractor) openTarReader(ctx context.Context) (*tar.Reader, func(), error) {
+	size, err := t.storage.HeadObject(ctx, t.key)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to get archive size: %w", err)
+	}
 	body, err := t.storage.GetObject(ctx, t.key)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to get tar archive: %w", err)
@@ -158,7 +159,7 @@ func (t *TarExtractor) openTarReader(ctx context.Context) (*tar.Reader, func(), 
 			_ = body.Close()
 			return nil, nil, fmt.Errorf("failed to create gzip reader: %w", err)
 		}
-		reader = gz
+		reader = t.limits.capTarStream(gz, size)
 		closers = append(closers, gz)
 	}
 
