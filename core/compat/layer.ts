@@ -247,7 +247,10 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
       if (await compat.bind(bucket.name, key, token, asset.id)) return { ok: true, value: info };
     } catch (e) {
       // The bind may have been stored although the call failed, and a later write may already use the asset.
-      const boundTo = await compat.findBinding(bucket.name, key).then((b) => b?.assetId, () => asset.id);
+      // Without its claim, a bind that is still on its way finds no row to fill.
+      const boundTo = await compat.releaseClaim(bucket.name, key, token)
+        .then(() => compat.findBinding(bucket.name, key))
+        .then((b) => b?.assetId, () => asset.id);
       if (boundTo !== asset.id) await removeAsset(asset, scopes);
       throw e;
     }
