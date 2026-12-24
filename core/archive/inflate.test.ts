@@ -1,0 +1,107 @@
+import { deflateRawSync } from "node:zlib";
+import { describe, expect, test, vi } from "vitest";
+import { inflate, Undecodable, type InflateOptions } from "./inflate";
+
+async function* pieces(...parts: Uint8Array[]): AsyncGenerator<Uint8Array> {
+  yield* parts;
+}
+
+async function decoded(input: AsyncGenerator<Uint8Array>, options: InflateOptions, upTo = Infinity): Promise<Buffer> {
+  const out: Uint8Array[] = [];
+  let length = 0;
+  for await (const chunk of inflate(input, options)) {
+    out.push(chunk);
+    if ((length += chunk.byteLength) >= upTo) break;
+  }
+  return Buffer.concat(out);
+}
+
+const raw = deflateRawSync(Buffer.from(Array.from({ length: 60_000 }, (_, i) => `<pos>${(i * 7919) % 100_003}</pos>`).join("\n")));
+
+describe("inflate", () => {
+  test("fails on damage, and on input that stops short of the end it promises", async () => {
+    const damaged = Uint8Array.from(raw);
+    damaged[0] = 0b111;
+    await expect(decoded(pieces(damaged), { format: "deflate-raw", toEnd: true })).rejects.toThrow(Undecodable);
+    await expect(decoded(pieces(raw.subarray(0, 5000)), { format: "deflate-raw", toEnd: true })).rejects.toThrow(Undecodable);
+  });
+
+  test("does not wait for ever when input cut at a block decodes to less than its caller wants", async () => {
+    // One stored block, and no final one.
+    const block = Buffer.from([0, 5, 0, 0xfa, 0xff, ...Buffer.from("hello")]);
+    const read = decoded(pieces(block), { format: "deflate-raw", toEnd: false, stallMs: 40 }, 6);
+    await expect(read).rejects.toThrow(/less than expected/);
+  });
+
+  test("a failed read is reported as it is", async () => {
+    const failing = async function* () {
+      yield raw.subarray(0, 100);
+      throw new Error("storage is down");
+    };
+    await expect(decoded(failing(), { format: "deflate-raw", toEnd: true })).rejects.toThrow("storage is down");
+  });
+
+  test("a caller that stops ends the input", async () => {
+    let given = 0;
+    let ended = false;
+    const endless = async function* () {
+      try {
+        for (;;) {
+          given++;
+          yield Buffer.from([0, 0xff, 0xff, 0, 0, ...new Uint8Array(0xffff)]);
+        }
+      } finally {
+        ended = true;
+      }
+    };
+    await decoded(endless(), { format: "deflate-raw", toEnd: true }, 100_000);
+    expect(ended).toBe(true);
+    const atStop = given;
+    await new Promise((r) => setTimeout(r, 20));
+    expect(given).toBe(atStop);
+    expect(given).toBeLessThan(20);
+  });
+
+  test("feeds the decoder at the pace of its caller", async () => {
+    vi.stubGlobal("DecompressionStream", EagerDecoder);
+    try {
+      let given = 0;
+      const input = async function* () {
+        for (;;) {
+          given += 64 * 1024;
+          yield new Uint8Array(64 * 1024);
+        }
+      };
+      const chunks = inflate(input(), { format: "gzip", toEnd: true });
+      EagerDecoder.fed = 0;
+      await chunks.next();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(EagerDecoder.fed).toBeLessThanOrEqual(8 * 1024);
+      for (let read = 0; read < 10_000_000; ) read += (await chunks.next()).value!.byteLength;
+      expect(EagerDecoder.fed).toBeLessThanOrEqual(16 * 1024);
+      expect(given).toBe(64 * 1024);
+      await chunks.return(undefined);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+/** Its writes resolve at once. Each byte becomes 1000, read 4096 at a time. */
+class EagerDecoder {
+  static fed = 0;
+  readonly readable: ReadableStream<Uint8Array>;
+  readonly writable: WritableStream<Uint8Array>;
+  constructor() {
+    let output!: ReadableStreamDefaultController<Uint8Array>;
+    this.readable = new ReadableStream({ start: (c) => void (output = c) });
+    this.writable = new WritableStream({
+      write(chunk) {
+        EagerDecoder.fed += chunk.byteLength;
+        setTimeout(() => {
+          for (let left = chunk.byteLength * 1000; left > 0; left -= 4096) output.enqueue(new Uint8Array(Math.min(left, 4096)));
+        });
+      },
+    });
+  }
+}

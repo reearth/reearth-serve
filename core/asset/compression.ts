@@ -1,4 +1,5 @@
 import { isCompressiblePath } from "@reearth/compressible";
+import { chunksOf, inflate } from "../archive/inflate";
 
 const MIN_SIZE = 1024; // 1KB
 
@@ -7,8 +8,24 @@ export function shouldCompress(filename: string, size: number): boolean {
   return isCompressiblePath(filename);
 }
 
+/** Decodes no further ahead than the reader has asked for, and a reader that leaves ends the source. */
 export function decompressStream(stream: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
-  return stream.pipeThrough(new DecompressionStream("gzip") as unknown as TransformStream<Uint8Array, Uint8Array>);
+  const source = stream.getReader();
+  const chunks = inflate(chunksOf(source), { format: "gzip", toEnd: true });
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        const { done, value } = await chunks.next();
+        if (done) controller.close();
+        else controller.enqueue(value);
+      },
+      async cancel(reason) {
+        await source.cancel(reason);
+        await chunks.return(undefined);
+      },
+    },
+    { highWaterMark: 0 },
+  );
 }
 
 if (import.meta.vitest) {
