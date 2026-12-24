@@ -2,7 +2,7 @@ import type { KeyValue } from "../../core/kv/port";
 import type { AuthUser, VerifiedCaller } from "../../core/auth/types";
 import type { Tenancy, TenantScope } from "../../core/tenancy/port";
 import type { DirectoryClient } from "./client";
-import { forgetDirectoryUserId, resolveDirectoryUserId, type IdentityMemory } from "./identity";
+import { forgetDirectoryUserId, resolveDirectoryUserId, type IdentityMemory, type IdentityRealm } from "./identity";
 import { DirectorySession } from "./session";
 import { DirectoryMemberStore, DirectoryWorkspaceStore } from "./stores";
 import { DirectoryAuthorizer } from "./authorizer";
@@ -15,7 +15,7 @@ const ANONYMOUS_SCOPE: TenantScope = {
 };
 
 export class DirectoryTenancy implements Tenancy {
-  constructor(private readonly deps: { client: DirectoryClient; kv: KeyValue; memory?: IdentityMemory }) {}
+  constructor(private readonly deps: { client: DirectoryClient; kv: KeyValue; realm: IdentityRealm; memory?: IdentityMemory }) {}
 
   async enter(caller: VerifiedCaller | null): Promise<{ user: AuthUser | null; scope: TenantScope }> {
     if (!caller) return { user: null, scope: ANONYMOUS_SCOPE };
@@ -51,6 +51,7 @@ if (import.meta.vitest) {
     ({ id: "a1", filename: "f.txt", contentType: "text/plain", size: 1, createdAt: 0, expiresAt: 0, ...owner });
 
   const caller: VerifiedCaller = { kind: "user", sub: "idp|will", email: "will@example.test", credential: new BearerCredential("t") };
+  const realm = { issuer: "https://idp.example.test/", origin: "http://directory.test" };
   const teamProject = { id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "acc-alice", workspaceId: "ws1" };
   const projects: ProjectStore = {
     save: async () => {}, list: async () => [], delete: async () => {},
@@ -109,7 +110,7 @@ if (import.meta.vitest) {
   describe("DirectoryTenancy call budget", () => {
     test("warm identity cache: a project route makes 2 calls, /me 1, a session asset read and health 0", async () => {
       const { calls, client } = fakeDirectory();
-      const app = serve(new DirectoryTenancy({ client, kv: new MemoryKeyValue(), memory: identityMemory() }));
+      const app = serve(new DirectoryTenancy({ client, kv: new MemoryKeyValue(), realm, memory: identityMemory() }));
       await app.request("/api/v1/health");
       await callsFor(app, calls, "/api/v1/me");
       expect(await callsFor(app, calls, "/api/v1/assets", "POST")).toEqual(["GET /api/workspaces", "POST /api/permissions/check"]);
@@ -120,7 +121,7 @@ if (import.meta.vitest) {
 
     test("a cold identity cache adds the one /me lookup", async () => {
       const { calls, client } = fakeDirectory();
-      const app = serve(new DirectoryTenancy({ client, kv: new MemoryKeyValue(), memory: identityMemory() }));
+      const app = serve(new DirectoryTenancy({ client, kv: new MemoryKeyValue(), realm, memory: identityMemory() }));
       expect(await callsFor(app, calls, "/api/v1/assets", "POST")).toEqual([
         "GET /api/users/me", "GET /api/workspaces", "POST /api/permissions/check",
       ]);
@@ -128,14 +129,14 @@ if (import.meta.vitest) {
 
     test("a restricted file read that binds the caller costs 2 calls warm and 3 cold", async () => {
       const { calls, client } = fakeDirectory();
-      const app = serve(new DirectoryTenancy({ client, kv: new MemoryKeyValue(), memory: identityMemory() }));
+      const app = serve(new DirectoryTenancy({ client, kv: new MemoryKeyValue(), realm, memory: identityMemory() }));
       expect(await callsFor(app, calls, "/files/restricted")).toHaveLength(3);
       expect(await callsFor(app, calls, "/files/restricted")).toEqual(["GET /api/workspaces", "POST /api/permissions/check"]);
     });
 
     test("the bound directory user is the directory's user, keeping the token's profile", async () => {
       const { client } = fakeDirectory();
-      const { user, scope } = await new DirectoryTenancy({ client, kv: new MemoryKeyValue(), memory: identityMemory() }).enter(caller);
+      const { user, scope } = await new DirectoryTenancy({ client, kv: new MemoryKeyValue(), realm, memory: identityMemory() }).enter(caller);
       expect(user).toEqual({ id: "acc-will", sub: "idp|will", email: "will@example.test", name: undefined });
       expect(scope.admin).toBeNull();
     });
@@ -146,7 +147,7 @@ if (import.meta.vitest) {
         id: "ws1", name: "Team", alias: "team", deleted_at: "2026-11-01T00:00:00Z",
         members: [{ user_id: "acc-will", role: "writer" }, { user_id: "acc-alice", role: "owner" }],
       }];
-      const app = serve(new DirectoryTenancy({ client, kv: new MemoryKeyValue(), memory: identityMemory() }));
+      const app = serve(new DirectoryTenancy({ client, kv: new MemoryKeyValue(), realm, memory: identityMemory() }));
       const res = await app.request("/api/v1/assets", { method: "POST" });
       expect(await res.json()).toEqual({ ok: false, reason: "not_found" });
       expect(calls).not.toContain("POST /api/permissions/check");
@@ -154,7 +155,7 @@ if (import.meta.vitest) {
 
     test("a 401 after the identity lookup forgets the cached user id", async () => {
       const { calls, answers, client } = fakeDirectory();
-      const deps = { client, kv: new MemoryKeyValue(), memory: identityMemory() };
+      const deps = { client, kv: new MemoryKeyValue(), realm, memory: identityMemory() };
       const tenancy = new DirectoryTenancy(deps);
       await tenancy.enter(caller);
       answers["GET /api/workspaces"] = 401;
@@ -168,7 +169,7 @@ if (import.meta.vitest) {
 
     test("an anonymous request makes no call and sees nothing", async () => {
       const { calls, client } = fakeDirectory();
-      const { user, scope } = await new DirectoryTenancy({ client, kv: new MemoryKeyValue() }).enter(null);
+      const { user, scope } = await new DirectoryTenancy({ client, kv: new MemoryKeyValue(), realm }).enter(null);
       expect(user).toBeNull();
       expect(await scope.members.listForCaller()).toEqual([]);
       expect(calls).toEqual([]);

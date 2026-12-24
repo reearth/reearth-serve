@@ -7,20 +7,28 @@ import { DIRECTORY_SERVICE } from "./roles";
 export const DIRECTORY_TIMEOUT_MS = 3000;
 export const RESOURCE_ID_FIELD = "resource_id";
 
-const meWire = z.object({ id: z.string() });
+const meWire = z.object({ id: z.string().min(1) });
 
 const aliasWire = z.string().min(1).brand<"WorkspaceAlias">();
 
 export type WorkspaceAlias = z.infer<typeof aliasWire>;
 
+function unique(keys: (string | undefined)[]): boolean {
+  const named = keys.filter(Boolean);
+  return new Set(named).size === named.length;
+}
+
 const workspaceWire = z.object({
-  id: z.string(),
+  id: z.string().min(1),
   name: z.string(),
   alias: aliasWire,
   created_at: z.iso.datetime({ offset: true }).nullish(),
   deleted_at: z.iso.datetime({ offset: true }).nullish(),
-  members: z.array(z.object({ user_id: z.string().optional(), role: z.string() })),
+  members: z.array(z.object({ user_id: z.string().optional(), role: z.string() }))
+    .refine((members) => unique(members.map((m) => m.user_id))),
 });
+
+const workspacesWire = z.array(workspaceWire).refine((workspaces) => unique(workspaces.map((ws) => ws.id)));
 
 const checkWire = z.object({ allowed: z.boolean() });
 
@@ -57,7 +65,7 @@ export class DirectoryClient {
 
   async workspacesOf(credential: BearerCredential, userId: string): Promise<DirectoryWorkspace[]> {
     const path = `/api/workspaces?user_id=${encodeURIComponent(userId)}`;
-    const wire = await this.request(credential, "GET", path, undefined, z.array(workspaceWire));
+    const wire = await this.request(credential, "GET", path, undefined, workspacesWire);
     return wire.map((ws) => ({
       id: ws.id,
       name: ws.name,
@@ -104,7 +112,7 @@ export class DirectoryClient {
       throw new TenancyUnavailableError(`The external directory did not answer ${route}`, { cause });
     }
     if (res.status === 401) throw new UnknownAccountError();
-    if (!res.ok) throw new TenancyUnavailableError(`The external directory answered ${res.status} to ${route}`);
+    if (res.status !== 200) throw new TenancyUnavailableError(`The external directory answered ${res.status} to ${route}`);
     let text: string;
     try {
       text = await res.text();
@@ -161,6 +169,11 @@ if (import.meta.vitest) {
       expect(new Headers(init.headers).get("Authorization")).toBe(`Bearer ${TOKEN}`);
     });
 
+    test("an empty user id makes the directory unavailable", async () => {
+      const { client } = clientAnswering(async () => Response.json({ id: "" }));
+      await expect(client.me(credential)).rejects.toBeInstanceOf(TenancyUnavailableError);
+    });
+
     test("workspacesOf reads the caller's workspaces unpaged and keeps user members only", async () => {
       const { client, fetchMock } = clientAnswering(async () => Response.json([workspace]));
       expect(await client.workspacesOf(credential, "u 1")).toEqual([{
@@ -176,11 +189,26 @@ if (import.meta.vitest) {
     });
 
     test.each([
+      ["an empty id", { id: "" }],
       ["an empty alias", { alias: "" }],
       ["a deleted_at that is not a timestamp", { deleted_at: "yes" }],
     ])("%s makes the directory unavailable", async (_, patch) => {
       const { client } = clientAnswering(async () => Response.json([{ ...workspace, ...patch }]));
       await expect(client.workspacesOf(credential, "u1")).rejects.toBeInstanceOf(TenancyUnavailableError);
+    });
+
+    test.each([
+      ["a member", [{ ...workspace, members: [{ user_id: "u1", role: "reader" }, { user_id: "u1", role: "owner" }] }]],
+      ["a workspace", [workspace, { ...workspace, name: "Again" }]],
+    ])("%s listed twice makes the directory unavailable, because its role is ambiguous", async (_, answer) => {
+      const { client } = clientAnswering(async () => Response.json(answer));
+      await expect(client.workspacesOf(credential, "u1")).rejects.toBeInstanceOf(TenancyUnavailableError);
+    });
+
+    test("several integration members are not a repeated member", async () => {
+      const members = [...workspace.members, { integration_id: "i2", role: "writer" }];
+      const { client } = clientAnswering(async () => Response.json([{ ...workspace, members }]));
+      expect((await client.workspacesOf(credential, "u1"))[0].members).toEqual([{ userId: "u1", role: "owner" }]);
     });
 
     test("checkPermission sends the serve service, the alias and the project under resource_id", async () => {
@@ -204,6 +232,8 @@ if (import.meta.vitest) {
 
     test.each([
       [500, TenancyUnavailableError],
+      [201, TenancyUnavailableError],
+      [206, TenancyUnavailableError],
       [403, TenancyUnavailableError],
       [204, TenancyUnavailableError],
       [401, UnknownAccountError],

@@ -49,7 +49,7 @@ async function createProject(name: Name, workspaceId: string) {
   return serve(name, "POST", "/projects", { name: `p-${Date.now()}`, workspaceId });
 }
 
-describe.runIf(accountsUp && serveUp && PHASE === "fresh")("Serve with ACCOUNTS_URL", () => {
+describe.runIf(accountsUp && serveUp && PHASE === "fresh")("Serve with EXTERNAL_DIRECTORY_URL", () => {
   const users = {} as Record<Name, AccountsUser>;
   let workspaceId = "";
   let teamProject = "";

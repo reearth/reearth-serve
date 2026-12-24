@@ -180,7 +180,7 @@ run_phase() {
 migrate
 start_accounts
 
-echo "Starting Serve on ${SERVE_PORT} with ACCOUNTS_URL=${ACCOUNTS}..."
+echo "Starting Serve on ${SERVE_PORT} with EXTERNAL_DIRECTORY_URL=${ACCOUNTS}..."
 refuse_taken Serve "${SERVE_PORT}"
 background env \
   PORT="${SERVE_PORT}" \
@@ -191,7 +191,7 @@ background env \
   OIDC_ISSUER_URL="${ISSUER}" \
   OIDC_AUDIENCE=e2e-audience \
   CONTAINER_LAUNCHER=none \
-  ACCOUNTS_URL="${ACCOUNTS}" \
+  EXTERNAL_DIRECTORY_URL="${ACCOUNTS}" \
   npm run start:node > "${WORK}/serve.log" 2>&1
 wait_until Serve "$!" curl -sf "${SERVE}/api/v1/health"
 
