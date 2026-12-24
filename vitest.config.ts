@@ -21,7 +21,7 @@ export default defineConfig({
       {
         test: {
           name: "s3",
-          include: ["adapters/s3/**/*.integration.test.ts"],
+          include: ["adapters/s3/**/*.integration.test.ts", "runtime/node/**/*.integration.test.ts"],
           testTimeout: 30000,
           hookTimeout: 10000,
         },
