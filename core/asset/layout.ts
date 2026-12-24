@@ -1,5 +1,5 @@
 import type { ArchiveSource } from "../archive";
-import type { AssetMetadata, AssetVersion, ContainerMeta } from "./model";
+import { extractionCompleted, type AssetMetadata, type AssetVersion, type ContainerMeta } from "./model";
 import { mayShareAssetPrefix } from "./usecase/resolve-version";
 
 /**
@@ -38,8 +38,7 @@ export interface ServedLayouts {
 /** A zip read in place holds every file of its version, so nothing stored for another upload may answer for it. */
 export function servedLayouts(asset: AssetMetadata, version: AssetVersion | null): ServedLayouts {
   const layouts = assetLayouts(asset, version);
-  const extracted = (version ?? asset).status === "ready";
-  const inPlace = layouts[0].archive && !extracted ? archiveSource(layouts[0]) : null;
+  const inPlace = layouts[0].archive && !extractionCompleted(version ?? asset) ? archiveSource(layouts[0]) : null;
   return { layouts: inPlace ? [layouts[0]] : layouts, inPlace };
 }
 
