@@ -116,7 +116,7 @@ A value is a whole number of bytes from 1 to 2^53 - 1. Anything else, including 
 
 A failed batch says nothing portable about its cause, so the store reads the row and the counters again: when the row is absent and a counter has no room, the failure is a quota refusal. If space was freed in between, the original error is returned as a server error and a retry succeeds.
 
-**An early check saves the transfer.** Direct uploads, new versions and new presigned sessions are refused before any bytes move when the declared size does not fit. For a file that the client compresses before sending, the declared size is larger than what is stored, so only a scope with no room at all refuses it at that point.
+**An early check saves the transfer.** Direct uploads, new versions and new presigned sessions are refused before any bytes move when the declared size does not fit. A resumable upload through the storage-compatible API is refused at its start when there is no room at all, and at each chunk when the bytes received so far no longer fit. For a file that the client compresses before sending, the declared size is larger than what is stored, so only a scope with no room at all refuses it at that point.
 
 **What the caller sees.** `413` with `{"error":"Storage quota exceeded for this project"}` (or `this workspace`, or `anonymous uploads`). The storage-compatible API answers its own `413` error body. The stored bytes of a refused direct upload are deleted, or, when it declared a SHA-256, left without a reference for the cleanup of unreferenced blobs, because another upload may be about to use them. A refused presigned completion keeps its session and its bytes, so completing it again works once there is room, until the session expires. A scope over its limit can still be read, deleted from and shrunk.
 
@@ -126,6 +126,8 @@ A failed batch says nothing portable about its cause, so the store reads the row
 
 - **Extracted files and thumbnails are not counted.** A small archive can expand to many times its size, and only the extraction limits bound that.
 - Bytes of a presigned upload count when it completes. An unfinished one holds storage until it is cleaned up.
+- Chunks of a resumable upload count when the upload is committed. Each upload is checked against the quota on its own, so several open ones together can hold more than the quota until they end or expire after seven days. It takes a credential that may create objects in the bucket.
+- Bytes stored by hash are kept for a day after their last asset is deleted, and are not counted during that day (ADR-017 §5). Uploading and deleting in turn can hold more than the quota for that long.
 - A presigned upload URL works until it expires, also after its session completed. Unless the session declared a SHA-256, its holder can replace the object with a larger one, and neither the counter nor the recount sees that, because both use the size recorded at completion.
 - A project outside any workspace has only the project quota, and a user can create more projects.
 - The anonymous quota is shared, so one visitor can use it up for all of them until the uploads expire.

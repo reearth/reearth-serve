@@ -73,7 +73,7 @@ const openSession = (body: object) =>
 const arrive = (id: string, size: number) =>
   runtime.deps.storage.put(`assets/${id}/p.bin`, new Blob([new Uint8Array(size)]).stream(), "application/octet-stream", size);
 
-const stored = async () => (await runtime.deps.storage.list("")).keys;
+const stored = async (prefix = "") => (await runtime.deps.storage.list(prefix)).keys;
 const usage = async (scope = "project:p1") => {
   const counter = await runtime.deps.storageUsage.get(scope);
   return counter && [counter.totalSize, counter.assetCount];
@@ -312,20 +312,43 @@ describe("the storage-compatible API against a project quota of 100 bytes", () =
     expect((await object("b.txt", 40)).status).toBe(200);
   });
 
-  test("a refused resumable upload commits on retry once there is room", async () => {
-    const first = await object("a.txt", 60);
-    expect(first.status).toBe(200);
-    const begun = await onApi(gcs, "/upload/storage/v1/b/media/o?uploadType=resumable&name=r.bin", { method: "POST", headers: auth });
-    const session = new URL(begun.headers.get("Location")!);
-    const send = () => onApi(gcs, session.pathname + session.search, {
-      method: "PUT", body: "b".repeat(70), headers: { ...auth, "Content-Length": "70", "Content-Range": "bytes 0-69/70" },
+  const begin = (name: string) =>
+    onApi(gcs, `/upload/storage/v1/b/media/o?uploadType=resumable&name=${name}`, { method: "POST", headers: auth });
+  const resumable = async (name: string) => {
+    const session = new URL((await begin(name)).headers.get("Location")!);
+    return (range: string, body = "") => onApi(gcs, session.pathname + session.search, {
+      method: "PUT", ...(body && { body }), headers: { ...auth, "Content-Length": String(body.length), "Content-Range": `bytes ${range}` },
     });
-    const finish = () => onApi(gcs, session.pathname + session.search, { method: "PUT", headers: { ...auth, "Content-Length": "0", "Content-Range": "bytes */70" } });
-    expect((await send()).status).toBe(413);
+  };
+
+  test("a resumable upload whose room went away is refused at its commit, and commits on retry once there is room", async () => {
+    const put = await resumable("r.bin");
+    expect((await put("0-69/*", "b".repeat(70))).status).toBe(308);
+    expect((await object("a.txt", 60)).status).toBe(200);
+    expect((await put("*/70")).status).toBe(413);
     expect(await usage()).toEqual([60, 1]);
     expect((await onApi(gcs, "/storage/v1/b/media/o/a.txt", { method: "DELETE", headers: auth })).status).toBe(204);
-    expect((await finish()).status).toBe(200);
+    expect((await put("*/70")).status).toBe(200);
     expect(await usage()).toEqual([70, 1]);
+  });
+
+  test("a chunk that no longer fits is refused before it is staged, and accepted once there is room", async () => {
+    expect((await object("a.txt", 40)).status).toBe(200);
+    const put = await resumable("r.bin");
+    expect((await put("0-49/*", "b".repeat(50))).status).toBe(308);
+    const staged = await stored("compat-staging/");
+    const refused = await put("50-60/61", "b".repeat(11));
+    expect(refused.status).toBe(413);
+    expect(await refused.text()).toContain("Storage quota exceeded for this project");
+    expect(await stored("compat-staging/")).toEqual(staged);
+    expect((await onApi(gcs, "/storage/v1/b/media/o/a.txt", { method: "DELETE", headers: auth })).status).toBe(204);
+    expect((await put("50-60/61", "b".repeat(11))).status).toBe(200);
+    expect(await usage()).toEqual([61, 1]);
+  });
+
+  test("a full project gets no resumable upload", async () => {
+    expect((await object("a.txt", 100)).status).toBe(200);
+    expect((await begin("r.bin")).status).toBe(413);
   });
 });
 

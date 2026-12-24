@@ -1,4 +1,5 @@
 import type { Deps } from "../types";
+import { usageScopesFor } from "../asset/usecase/shared";
 import type { ProjectAction } from "../auth/permissions";
 import type { ServicePrincipal } from "../auth/types";
 import { commitEngine, stagingPrefix, type Held } from "./commit";
@@ -97,12 +98,17 @@ export function resumableUploads(
   const { compat, storage } = deps;
   const engine = commitEngine(deps, layer, now);
 
-  async function sessionFor(id: string, bucket: string, action: ProjectAction): Promise<Result<UploadSession>> {
+  async function sessionFor(id: string, bucket: string, action: ProjectAction): Promise<Result<{ session: UploadSession; projectId: string }>> {
     const auth = await authorizeBucket(deps, service, bucket, action);
     if (!auth.ok) return auth;
     const session = await compat.findUpload(id as UploadId);
     if (session?.protocol !== "gcs" || session.bucket !== bucket || session.credentialId !== service.id) return fail({ code: "no_such_upload" });
-    return { ok: true, value: session };
+    return { ok: true, value: { session, projectId: auth.value.project.id } };
+  }
+
+  /** Refuses bytes the project has no room for before they are staged. The commit decides again, and only it counts them. */
+  async function admit(projectId: string, size: number): Promise<void> {
+    await deps.storageUsage.admit(await usageScopesFor(deps.projects, projectId), size);
   }
 
   async function settled(id: UploadId): Promise<Result<UploadStatus>> {
@@ -175,6 +181,7 @@ export function resumableUploads(
         const admitted = await layer.admitsOverwrite(raw, key, meta);
         if (!admitted.ok) return admitted;
       }
+      await admit(auth.value.project.id, 1);
       const session: UploadSession = {
         id: crypto.randomUUID().replaceAll("-", "") as UploadId,
         protocol: "gcs",
@@ -195,10 +202,16 @@ export function resumableUploads(
         await body?.cancel();
         return found;
       }
-      const session = found.value;
+      const { session, projectId } = found.value;
       const { phase } = session;
       const decision = applyChunk(session, chunk, now(), { chunk: largestHashed(deps), upload: largestStored(deps) });
       if (decision.kind === "stage" && phase.state === "open" && chunk.start !== null) {
+        try {
+          await admit(projectId, chunk.start + chunk.size);
+        } catch (e) {
+          await body?.cancel();
+          throw e;
+        }
         return stage(session, phase, chunk.start, chunk.size, body, decision, declared);
       }
       await body?.cancel();
@@ -214,15 +227,16 @@ export function resumableUploads(
 
     async status(id, bucket) {
       const found = await sessionFor(id, bucket, "read_asset");
-      return found.ok ? answer(found.value) : found;
+      return found.ok ? answer(found.value.session) : found;
     },
 
     async cancel(id, bucket) {
       const found = await sessionFor(id, bucket, "create_asset");
       if (!found.ok) return found;
-      const { phase } = found.value;
+      const { session } = found.value;
+      const { phase } = session;
       if (phase.state === "committed") return { ok: true, value: { kind: "committed", info: phase.result } };
-      if (!(await engine.abandon(found.value))) return fail({ code: "busy" });
+      if (!(await engine.abandon(session))) return fail({ code: "busy" });
       return { ok: true, value: { kind: "cancelled" } };
     },
   };
