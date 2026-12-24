@@ -173,7 +173,7 @@ describe("version extraction jobs", () => {
     expect((await runtime.deps.jobs.find(versionJobId))!.error).toBe("1 of 3 entries failed");
   });
 
-  test("exhausting the retry budget fails the version, not the asset", async () => {
+  test("exhausting a version job's retry budget leaves the asset alone", async () => {
     runtime.deps.extractionStuckThresholdMs = -1000;
     const rootJob = (await runtime.deps.jobs.find(assetId))!;
     await runtime.deps.jobs.save({ ...rootJob, status: "completed" });
