@@ -1,0 +1,31 @@
+{
+  "service": "serve",
+  "roles": {
+    "owner": "owner",
+    "admin": "maintainer",
+    "editor": "writer",
+    "viewer": "reader"
+  },
+  "lowestRole": {
+    "workspace": {
+      "read": "reader",
+      "delete": "owner",
+      "manage_members": "maintainer",
+      "create_project": "maintainer"
+    },
+    "project": {
+      "read": "reader",
+      "delete": "owner",
+      "read_asset": "reader",
+      "create_asset": "writer",
+      "update_asset": "writer",
+      "manage_hosts": "writer",
+      "delete_asset": "writer",
+      "extract_asset": "writer",
+      "read_job": "reader",
+      "retry_job": "writer",
+      "manage_webhooks": "maintainer",
+      "manage_compat": "maintainer"
+    }
+  }
+}
