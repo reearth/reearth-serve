@@ -1,0 +1,14 @@
+Every entry gets an allowance of its own.
+kills: ^TestBytesBeyondDeclaredSizesShareOneAllowance$
+diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
+--- a/container/archive-extractor/worker.go
++++ b/container/archive-extractor/worker.go
+@@ -297,7 +297,7 @@
+ 			defer wg.Done()
+ 			defer func() { <-sem }()
+ 
+-			fileHash, err := w.extractAndUpload(ctx, extractor, e, overage, retries)
++			fileHash, err := w.extractAndUpload(ctx, extractor, e, newOverageAllowance(w.cfg.Limits, archiveSize+0*overage.left.Load()), retries)
+ 			if err != nil && ctx.Err() != nil {
+ 				return // the run was stopped, so the entry did not get its attempts
+ 			}

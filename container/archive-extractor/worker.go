@@ -38,6 +38,7 @@ type ExtractionConfig struct {
 	InternalAPISecret string // shared bearer secret for /api/internal/* callbacks
 	MaxConcurrency    int    // max parallel uploads (default: 48)
 	CheckpointEvery   int    // checkpoint interval in entries (default: 100)
+	Limits            ExtractionLimits
 }
 
 // keyRoot is the prefix a run reads and writes under: the version's for a
@@ -64,6 +65,11 @@ type ExtractionWorker struct {
 	checkpoint *CheckpointManager
 	manifest   *ManifestWriter
 	httpClient *http.Client
+
+	now   func() time.Time
+	sleep func(ctx context.Context, d time.Duration) error
+
+	retryLimit int
 }
 
 // NewExtractionWorker creates a new ExtractionWorker.
@@ -74,6 +80,7 @@ func NewExtractionWorker(storage ObjectStorage, cfg ExtractionConfig) *Extractio
 	if cfg.CheckpointEvery <= 0 {
 		cfg.CheckpointEvery = 100
 	}
+	cfg.Limits = cfg.Limits.withDefaults()
 
 	return &ExtractionWorker{
 		cfg:        cfg,
@@ -81,6 +88,20 @@ func NewExtractionWorker(storage ObjectStorage, cfg ExtractionConfig) *Extractio
 		checkpoint: NewCheckpointManager(storage, cfg.keyRoot()),
 		manifest:   NewManifestWriter(storage, cfg.keyRoot()),
 		httpClient: &http.Client{Timeout: workerAPITimeout},
+		now:        time.Now,
+		sleep:      sleepContext,
+		retryLimit: extractRetryLimit,
+	}
+}
+
+func sleepContext(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
 	}
 }
 
@@ -115,7 +136,7 @@ func (w *ExtractionWorker) Run(ctx context.Context) error {
 		if err := w.phaseB(ctx, cp); err != nil {
 			return fmt.Errorf("phase B (extract): %w", err)
 		}
-		log.Printf("phase B complete: processedCount=%d processedBytes=%d errors=%d", cp.ProcessedCount, cp.ProcessedBytes, len(cp.Errors))
+		log.Printf("phase B complete: processedCount=%d processedBytes=%d errors=%d", cp.ProcessedCount, cp.ProcessedBytes, cp.ErrorCount)
 	}
 
 	if cp.Phase == "completing" || cp.Phase == "reporting" {
@@ -138,9 +159,22 @@ func (w *ExtractionWorker) phaseA(ctx context.Context, cp *JobCheckpoint) error 
 
 	log.Println("phase A: listing entries...")
 
+	archiveSize, err := w.storage.HeadObject(ctx, w.cfg.ArchiveKey)
+	if err != nil {
+		return fmt.Errorf("failed to get archive size: %w", err)
+	}
+	budget := newExtractionBudget(w.cfg.Limits, archiveSize)
+
 	extractor, err := w.createExtractor(ctx)
 	if err != nil {
 		return err
+	}
+
+	// Listing a zip costs one ranged GET per entry, but its count is known.
+	if z, ok := extractor.(*ZipExtractor); ok {
+		if err := budget.checkEntryCount(len(z.reader.File)); err != nil {
+			return err
+		}
 	}
 
 	// Stream entries straight into R2 via io.Pipe instead of materializing a
@@ -156,6 +190,9 @@ func (w *ExtractionWorker) phaseA(ctx context.Context, cp *JobCheckpoint) error 
 	go func() {
 		enc := json.NewEncoder(pw)
 		err := extractor.ListEntries(ctx, func(entry ArchiveEntry) error {
+			if err := budget.admit(entry); err != nil {
+				return err
+			}
 			detector.Observe(entry.Path)
 			if !entry.IsDirectory && !entry.Superseded {
 				fileCount++
@@ -168,8 +205,11 @@ func (w *ExtractionWorker) phaseA(ctx context.Context, cp *JobCheckpoint) error 
 	}()
 
 	putErr := w.storage.PutObject(ctx, entryListKey, pr, -1, "application/x-ndjson", nil)
+	// Unblocks a listing whose upload ended before it read everything.
+	_ = pr.Close()
 	listErr := <-listDone
-	if listErr != nil {
+	uploadFailedFirst := putErr != nil && errors.Is(listErr, io.ErrClosedPipe)
+	if listErr != nil && !uploadFailedFirst {
 		// Abandon any partial object — phaseA re-runs will start clean.
 		_ = w.storage.DeleteObject(ctx, entryListKey)
 		return fmt.Errorf("failed to list entries: %w", listErr)
@@ -198,48 +238,32 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 		return err
 	}
 
+	archiveSize, err := w.storage.HeadObject(ctx, w.cfg.ArchiveKey)
+	if err != nil {
+		return fmt.Errorf("failed to get archive size: %w", err)
+	}
+
 	// Formats without random access (tar, tar.gz) take a sequential path so
 	// we open and decompress the archive once instead of N times. Both
 	// paths stream the entry list from R2 so we never hold the full
 	// []ArchiveEntry in memory.
 	if seq, ok := extractor.(SequentialExtractor); ok {
-		return w.phaseBSequential(ctx, cp, seq)
+		return w.phaseBSequential(ctx, cp, seq, archiveSize)
 	}
+
+	overage := newOverageAllowance(w.cfg.Limits, archiveSize)
 
 	sem := make(chan struct{}, w.cfg.MaxConcurrency)
-	var mu sync.Mutex
 	var wg sync.WaitGroup
 	var extractErr atomic.Value
-	chunkIndex := cp.ManifestChunksWritten
 	resumeAfter := cp.LastProcessedIndex
 	rootPrefix := cp.RootPrefix
-	lastStatusAt := time.Now()
-
-	// Resume low-water mark. Goroutines complete out of index order, so the
-	// highest finished index is NOT safe to persist as LastProcessedIndex: a
-	// crash would make resume skip lower-indexed entries that were still in
-	// flight (observed as files missing after a deploy-rollout resume). Track
-	// the contiguous prefix of settled indexes instead and only persist that.
-	// Directories and resume-skipped entries settle immediately; extracted
-	// and errored entries settle on completion.
-	loWater := resumeAfter
-	settled := make(map[int]struct{})
-	settle := func(idx int) {
-		settled[idx] = struct{}{}
-		for {
-			if _, ok := settled[loWater+1]; !ok {
-				break
-			}
-			delete(settled, loWater+1)
-			loWater++
-		}
-	}
+	progress := newRunProgress(w, cp, false)
+	retries := &retryBudget{limit: w.retryLimit, stopAtLimit: cp.RetryLimitStops < maxRetryLimitStops}
 
 	err = w.streamEntryList(ctx, func(entry ArchiveEntry) error {
 		if entry.IsDirectory || entry.Superseded {
-			mu.Lock()
-			settle(entry.Index)
-			mu.Unlock()
+			progress.directory(entry.Index)
 			return nil
 		}
 		if entry.Index <= resumeAfter {
@@ -257,98 +281,37 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 		// e.NormalizedPath for storage keys and manifest entries.
 		keyPath, err := EntryKeyPath(entry.Path, rootPrefix)
 		if err != nil {
-			log.Printf("skipping entry %d: %v", entry.Index, err)
-			mu.Lock()
-			cp.Errors = append(cp.Errors, EntryError{Index: entry.Index, Path: entry.Path, Error: err.Error()})
-			settle(entry.Index)
-			mu.Unlock()
-			return nil
+			log.Printf("skipping entry %d: %v", entry.Index, cutText(err.Error()))
+			return progress.failed(ctx, EntryError{Index: entry.Index, Path: entry.Path, Error: err.Error()})
 		}
 		entry.NormalizedPath = keyPath
 
 		sem <- struct{}{}
+		if retries.stopCause() != nil {
+			<-sem
+			return errRetryLimitReached
+		}
 		wg.Add(1)
 
 		go func(e ArchiveEntry) {
 			defer wg.Done()
 			defer func() { <-sem }()
 
-			fileHash, err := w.extractAndUpload(ctx, extractor, e)
+			fileHash, err := w.extractAndUpload(ctx, extractor, e, overage, retries)
+			if err != nil && ctx.Err() != nil {
+				return // the run was stopped, so the entry did not get its attempts
+			}
+			if errors.Is(err, errRetryLimitReached) {
+				return // the next run extracts the entry again
+			}
 			if err != nil {
-				log.Printf("error extracting %q: %v", e.NormalizedPath, err)
-				mu.Lock()
-				cp.Errors = append(cp.Errors, EntryError{
-					Index: e.Index,
-					Path:  e.NormalizedPath,
-					Error: err.Error(),
-				})
-				settle(e.Index)
-				mu.Unlock()
-				return
+				log.Printf("error extracting %q: %v", cutText(e.NormalizedPath), cutText(err.Error()))
+				err = progress.failed(ctx, EntryError{Index: e.Index, Path: e.NormalizedPath, Error: err.Error()})
+			} else {
+				err = progress.stored(ctx, e, fileHash)
 			}
-
-			fe := FileEntry{
-				Path:        e.NormalizedPath,
-				Size:        e.Size,
-				ContentType: DetectContentType(e.NormalizedPath),
-				Hash:        fileHash,
-			}
-			if ShouldCompress(e.NormalizedPath, e.Size) {
-				fe.ContentEncoding = "gzip"
-			}
-
-			mu.Lock()
-			cp.ProcessedCount++
-			cp.ProcessedBytes += e.Size
-			settle(e.Index)
-			// Persist only the contiguous low-water mark: entries above it
-			// may still be in flight, and resume skips everything ≤ this
-			// index.
-			cp.LastProcessedIndex = loWater
-
-			if err := w.manifest.Add(ctx, fe, &chunkIndex); err != nil {
-				log.Printf("failed to add manifest entry: %v", err)
-			}
-
-			// Snapshot the values needed for the checkpoint/callback so we
-			// can release the lock before doing slow R2/HTTP I/O. Holding
-			// the mutex across those calls previously froze every other
-			// upload goroutine when the Worker API hung.
-			doCheckpoint := cp.ProcessedCount%w.cfg.CheckpointEvery == 0 ||
-				time.Since(lastStatusAt) >= statusUpdateInterval
-			if doCheckpoint {
-				lastStatusAt = time.Now()
-				// Flush the in-memory manifest buffer (even partially full)
-				// before the checkpoint records ManifestChunksWritten — a
-				// checkpoint that claims more progress than the persisted
-				// manifest chunks loses every buffered entry on restart
-				// (observed: a resumed 595-file extraction finished with a
-				// 406-line manifest).
-				if err := w.manifest.FlushChunk(ctx, &chunkIndex); err != nil {
-					log.Printf("failed to flush manifest chunk at checkpoint: %v", err)
-				}
-				cp.ManifestChunksWritten = chunkIndex
-			}
-			processedCount := cp.ProcessedCount
-			processedBytes := cp.ProcessedBytes
-			totalEntries := cp.TotalEntries
-			cpSnapshot := *cp
-			mu.Unlock()
-
-			if doCheckpoint {
-				if err := w.checkpoint.Save(ctx, &cpSnapshot); err != nil {
-					log.Printf("failed to save checkpoint: %v", err)
-				}
-				log.Printf("checkpoint: %d/%d files processed", processedCount, totalEntries)
-
-				// Report progress
-				_ = w.updateJobStatus(ctx, "running", processedCount, processedBytes)
-
-				// Check if asset still exists (TTL may have expired)
-				if !w.checkAssetExists(ctx) {
-					log.Printf("asset %s no longer exists (TTL expired), aborting extraction", w.cfg.AssetID)
-					extractErr.Store(fmt.Errorf("asset expired during extraction"))
-				}
+			if err != nil {
+				extractErr.Store(err)
 			}
 		}(entry)
 		return nil
@@ -356,16 +319,25 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 
 	// Wait for all in-flight uploads before reporting list-time errors.
 	wg.Wait()
+	if cause := retries.stopCause(); cause != nil && ctx.Err() == nil {
+		if err := progress.stopAtRetryLimit(ctx); err != nil {
+			return err
+		}
+		return fmt.Errorf("%w: %d retries used, the next run continues from the checkpoint; stopped on: %s", errRetryLimitReached, w.retryLimit, cutText(cause.Error()))
+	}
 	if err != nil {
 		return fmt.Errorf("failed to stream entry list: %w", err)
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
-	if err := w.manifest.FlushChunk(ctx, &chunkIndex); err != nil {
+	if err := w.manifest.FlushChunk(ctx, &progress.chunkIndex); err != nil {
 		return fmt.Errorf("failed to flush final manifest chunk: %w", err)
 	}
 
 	cp.Phase = "completing"
-	cp.ManifestChunksWritten = chunkIndex
+	cp.ManifestChunksWritten = progress.chunkIndex
 	if err := w.checkpoint.Save(ctx, cp); err != nil {
 		return fmt.Errorf("failed to save checkpoint: %w", err)
 	}
@@ -374,7 +346,7 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 		return errVal.(error)
 	}
 
-	log.Printf("phase B: extracted %d files, %d errors", cp.ProcessedCount, len(cp.Errors))
+	log.Printf("phase B: extracted %d files, %d errors", cp.ProcessedCount, cp.ErrorCount)
 	return nil
 }
 
@@ -382,15 +354,37 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 // The archive is opened once; uploads happen synchronously per entry.
 // This is slower than the parallel path but avoids the O(N²) re-scan that
 // the random-access ExtractEntry path would force on tar formats.
-func (w *ExtractionWorker) phaseBSequential(ctx context.Context, cp *JobCheckpoint, ext SequentialExtractor) error {
-	chunkIndex := cp.ManifestChunksWritten
+func (w *ExtractionWorker) phaseBSequential(ctx context.Context, cp *JobCheckpoint, ext SequentialExtractor, archiveSize int64) error {
 	resumeAfter := cp.LastProcessedIndex
 	rootPrefix := cp.RootPrefix
-	lastStatusAt := time.Now()
+	progress := newRunProgress(w, cp, true)
+
+	// A failed upload settles only once the archive has been read past the
+	// entry. When the archive's own connection drops, the run ends here and
+	// the next run extracts the entry again.
+	var failed *EntryError
+	settleFailed := func() error {
+		if failed == nil {
+			return nil
+		}
+		e := *failed
+		failed = nil
+		return progress.failed(ctx, e)
+	}
+
+	// This pass reads the archive's own headers, not the entry list, and the
+	// archive may have been replaced since it was listed.
+	budget := newExtractionBudget(w.cfg.Limits, archiveSize)
 
 	err := ext.ExtractAllSequential(ctx, func(rawEntry ArchiveEntry, r io.Reader) error {
+		if err := settleFailed(); err != nil {
+			return err
+		}
 		e := rawEntry
 
+		if err := budget.admit(e); err != nil {
+			return err
+		}
 		if e.IsDirectory {
 			_, _ = io.Copy(io.Discard, r)
 			return nil
@@ -406,75 +400,40 @@ func (w *ExtractionWorker) phaseBSequential(ctx context.Context, cp *JobCheckpoi
 		}
 		keyPath, err := EntryKeyPath(rawEntry.Path, rootPrefix)
 		if err != nil {
-			log.Printf("skipping entry %d: %v", e.Index, err)
-			cp.Errors = append(cp.Errors, EntryError{Index: e.Index, Path: rawEntry.Path, Error: err.Error()})
-			return nil
+			log.Printf("skipping entry %d: %v", e.Index, cutText(err.Error()))
+			return progress.failed(ctx, EntryError{Index: e.Index, Path: rawEntry.Path, Error: err.Error()})
 		}
 		e.NormalizedPath = keyPath
 
 		fileHash, err := w.uploadFromReader(ctx, e, r)
 		if err != nil {
-			log.Printf("error extracting %q: %v", e.NormalizedPath, err)
-			cp.Errors = append(cp.Errors, EntryError{
-				Index: e.Index,
-				Path:  e.NormalizedPath,
-				Error: err.Error(),
-			})
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			log.Printf("error extracting %q: %v", cutText(e.NormalizedPath), cutText(err.Error()))
+			failed = &EntryError{Index: e.Index, Path: e.NormalizedPath, Error: err.Error()}
 			return nil // continue with the next entry
 		}
-
-		fe := FileEntry{
-			Path:        e.NormalizedPath,
-			Size:        e.Size,
-			ContentType: DetectContentType(e.NormalizedPath),
-			Hash:        fileHash,
-		}
-		if ShouldCompress(e.NormalizedPath, e.Size) {
-			fe.ContentEncoding = "gzip"
-		}
-
-		cp.ProcessedCount++
-		cp.ProcessedBytes += e.Size
-		cp.LastProcessedIndex = e.Index
-		if err := w.manifest.Add(ctx, fe, &chunkIndex); err != nil {
-			log.Printf("failed to add manifest entry: %v", err)
-		}
-
-		if cp.ProcessedCount%w.cfg.CheckpointEvery == 0 ||
-			time.Since(lastStatusAt) >= statusUpdateInterval {
-			lastStatusAt = time.Now()
-			// Persist buffered manifest entries before the checkpoint claims
-			// them as written (see the parallel path for the failure mode).
-			if err := w.manifest.FlushChunk(ctx, &chunkIndex); err != nil {
-				log.Printf("failed to flush manifest chunk at checkpoint: %v", err)
-			}
-			cp.ManifestChunksWritten = chunkIndex
-			if err := w.checkpoint.Save(ctx, cp); err != nil {
-				log.Printf("failed to save checkpoint: %v", err)
-			}
-			log.Printf("checkpoint: %d/%d files processed", cp.ProcessedCount, cp.TotalEntries)
-			_ = w.updateJobStatus(ctx, "running", cp.ProcessedCount, cp.ProcessedBytes)
-			if !w.checkAssetExists(ctx) {
-				return fmt.Errorf("asset expired during extraction")
-			}
-		}
-		return nil
+		return progress.stored(ctx, e, fileHash)
 	})
 	if err != nil {
 		return err
 	}
+	if err := settleFailed(); err != nil {
+		return err
+	}
 
-	if err := w.manifest.FlushChunk(ctx, &chunkIndex); err != nil {
+	if err := w.manifest.FlushChunk(ctx, &progress.chunkIndex); err != nil {
 		return fmt.Errorf("failed to flush final manifest chunk: %w", err)
 	}
 
 	cp.Phase = "completing"
-	cp.ManifestChunksWritten = chunkIndex
+	cp.ManifestChunksWritten = progress.chunkIndex
 	if err := w.checkpoint.Save(ctx, cp); err != nil {
 		return fmt.Errorf("failed to save checkpoint: %w", err)
 	}
 
-	log.Printf("phase B (sequential): extracted %d files, %d errors", cp.ProcessedCount, len(cp.Errors))
+	log.Printf("phase B (sequential): extracted %d files, %d errors", cp.ProcessedCount, cp.ErrorCount)
 	return nil
 }
 
@@ -503,7 +462,7 @@ func (w *ExtractionWorker) phaseC(ctx context.Context, cp *JobCheckpoint) error 
 	// entries that exhausted their retries were only visible in the R2 log —
 	// the job reported plain "completed" and the missing files went unnoticed.
 	var opts []jobStatusOption
-	if n := len(cp.Errors); n > 0 {
+	if n := cp.ErrorCount; n > 0 {
 		first := cp.Errors[0]
 		opts = append(opts, withError(fmt.Sprintf("%d of %d entries failed to extract; first: %s: %s", n, cp.TotalEntries, first.Path, first.Error)))
 	}
@@ -529,14 +488,7 @@ func (w *ExtractionWorker) phaseC(ctx context.Context, cp *JobCheckpoint) error 
 // heartbeats let the stuck threshold be minutes instead of a day.
 const statusUpdateInterval = 2 * time.Minute
 
-// extractEntryAttempts bounds per-entry retries. Multi-GB entries hold their
-// archive range-GET open for however long the decompress+reupload pipeline
-// takes; R2 occasionally drops those long-lived connections mid-stream
-// ("unexpected EOF" from flate), and without a retry the entry was recorded
-// as a permanent error and silently missing from the extracted asset.
-const extractEntryAttempts = 3
-
-func (w *ExtractionWorker) extractAndUpload(ctx context.Context, extractor ArchiveExtractor, entry ArchiveEntry) (string, error) {
+func (w *ExtractionWorker) extractAndUpload(ctx context.Context, extractor ArchiveExtractor, entry ArchiveEntry, overage *overageAllowance, retries *retryBudget) (string, error) {
 	rde, transmuxable := extractor.(RawDeflateExtractor)
 	transmuxable = transmuxable && ShouldCompress(entry.NormalizedPath, entry.Size)
 
@@ -547,7 +499,7 @@ func (w *ExtractionWorker) extractAndUpload(ctx context.Context, extractor Archi
 		}
 		hash, err := func() (string, error) {
 			if transmuxable {
-				hash, handled, err := w.transmuxUpload(ctx, rde, entry)
+				hash, handled, err := w.transmuxUpload(ctx, rde, entry, overage)
 				if handled {
 					return hash, err
 				}
@@ -560,15 +512,30 @@ func (w *ExtractionWorker) extractAndUpload(ctx context.Context, extractor Archi
 				return "", fmt.Errorf("extract: %w", err)
 			}
 			defer func() { _ = rc.Close() }()
-			return w.uploadFromReader(ctx, entry, rc)
+			body := newEntryReader(rc, entry)
+			hash, err := w.uploadFromReader(ctx, entry, body)
+			if err != nil && body.overflowed.Load() {
+				// The S3 client reports that it cannot rewind the body instead.
+				return "", fmt.Errorf("upload: %w", body.overflow)
+			}
+			return hash, err
 		}()
 		if err == nil {
+			retries.giveBack(attempt - 1)
 			return hash, nil
 		}
 		lastErr = err
 		if attempt < extractEntryAttempts {
-			log.Printf("retrying %q (attempt %d/%d) after error: %v", entry.NormalizedPath, attempt+1, extractEntryAttempts, err)
-			time.Sleep(time.Duration(attempt) * 2 * time.Second)
+			if !retries.take(err) {
+				if retries.stopAtLimit {
+					return "", errRetryLimitReached
+				}
+				break
+			}
+			log.Printf("retrying %q (attempt %d/%d) after error: %v", cutText(entry.NormalizedPath), attempt+1, extractEntryAttempts, cutText(err.Error()))
+			if err := w.sleep(ctx, time.Duration(attempt)*2*time.Second); err != nil {
+				return "", err
+			}
 		}
 	}
 	return "", lastErr
@@ -590,9 +557,13 @@ const singlePutMaxBytes = 4 << 30
 // compute the manifest MD5 and to verify the central-directory CRC-32, which
 // covers the integrity check that skipping archive/zip's reader gave up.
 //
+// Writers without zip64 store the size of an entry over 4 GiB modulo 2^32, so
+// the decoded length has to match the declared one only to that extent. The
+// gzip trailer holds the length modulo 2^32 as well.
+//
 // handled=false means the entry isn't raw-deflate-accessible and the caller
 // must extract it the normal way.
-func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExtractor, entry ArchiveEntry) (hash string, handled bool, err error) {
+func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExtractor, entry ArchiveEntry, overage *overageAllowance) (hash string, handled bool, err error) {
 	rc, wantCRC, ok, err := rde.OpenRawDeflate(ctx, entry)
 	if !ok || err != nil {
 		return "", ok, err
@@ -613,11 +584,18 @@ func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExt
 		h := md5.New()
 		c := crc32.NewIEEE()
 		fr := flate.NewReader(pr)
-		_, err := io.Copy(io.MultiWriter(h, c), fr)
+		n, err := io.Copy(io.MultiWriter(h, c), &overageReader{r: fr, declared: entry.Size, allowance: overage})
 		if cerr := fr.Close(); err == nil {
 			err = cerr
 		}
-		if err == nil && c.Sum32() != wantCRC {
+		lengthDiffers := uint32(n) != uint32(entry.Size)
+		switch {
+		case err != nil:
+		case lengthDiffers && n > entry.Size:
+			err = errLargerThanDeclared(entry)
+		case lengthDiffers:
+			err = fmt.Errorf("entry decodes to %d bytes, central directory declares %d", n, entry.Size)
+		case c.Sum32() != wantCRC:
 			err = fmt.Errorf("crc32 mismatch: central directory %08x, decoded %08x", wantCRC, c.Sum32())
 		}
 		_, _ = io.Copy(io.Discard, pr)
@@ -646,7 +624,7 @@ func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExt
 		// through the manifest, so leaving it would serve a gzip body that
 		// fails its CRC. A missing file 404s cleanly instead.
 		if delErr := w.storage.DeleteObject(ctx, r2Key); delErr != nil {
-			log.Printf("warning: failed to delete unverified object %s: %v", r2Key, delErr)
+			log.Printf("warning: failed to delete unverified object %s: %v", cutText(r2Key), cutText(delErr.Error()))
 		}
 		return "", true, fmt.Errorf("verify deflate stream: %w", res.err)
 	}
@@ -668,12 +646,21 @@ func (w *ExtractionWorker) uploadFromReader(ctx context.Context, entry ArchiveEn
 
 	if ShouldCompress(entry.NormalizedPath, entry.Size) {
 		// Gzip compressed: size unknown upfront, use -1 to trigger multipart upload
-		body = GzipReader(body)
+		gz := GzipReader(body)
+		defer func() { _ = gz.Close() }()
+		body = gz
 		opts = &PutOptions{ContentEncoding: "gzip"}
 		contentLength = -1
 	} else {
 		// Uncompressed: use size from archive metadata
 		contentLength = entry.Size
+	}
+	if contentLength == 0 {
+		// The S3 client never reads the body of an empty upload, so data in an
+		// entry declared empty would go unnoticed.
+		if _, err := io.Copy(io.Discard, body); err != nil {
+			return "", fmt.Errorf("upload: %w", err)
+		}
 	}
 
 	if err := w.storage.PutObject(ctx, r2Key, body, contentLength, contentType, opts); err != nil {
@@ -722,9 +709,9 @@ func (w *ExtractionWorker) createExtractor(ctx context.Context) (ArchiveExtracto
 	case "zip":
 		return NewZipExtractor(ctx, w.storage, w.cfg.ArchiveKey)
 	case "tar":
-		return NewTarExtractor(w.storage, w.cfg.ArchiveKey, false), nil
+		return NewTarExtractor(w.storage, w.cfg.ArchiveKey, false, w.cfg.Limits), nil
 	case "tar.gz", "tgz":
-		return NewTarExtractor(w.storage, w.cfg.ArchiveKey, true), nil
+		return NewTarExtractor(w.storage, w.cfg.ArchiveKey, true, w.cfg.Limits), nil
 	default:
 		return nil, fmt.Errorf("unsupported archive format: %s", w.cfg.ArchiveFormat)
 	}

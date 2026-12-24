@@ -1,0 +1,15 @@
+An entry that was denied a retry is recorded as failed when the run stops.
+kills: ^TestEntryDeniedARetryIsExtractedByTheNextRun$
+diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
+--- a/container/archive-extractor/worker.go
++++ b/container/archive-extractor/worker.go
+@@ -300,9 +300,6 @@
+ 			fileHash, err := w.extractAndUpload(ctx, extractor, e, overage, retries)
+ 			if err != nil && ctx.Err() != nil {
+ 				return // the run was stopped, so the entry did not get its attempts
+-			}
+-			if errors.Is(err, errRetryLimitReached) {
+-				return // the next run extracts the entry again
+ 			}
+ 			if err != nil {
+ 				log.Printf("error extracting %q: %v", cutText(e.NormalizedPath), cutText(err.Error()))

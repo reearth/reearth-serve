@@ -1,0 +1,14 @@
+The transmux decoder takes nothing from the run's allowance.
+kills: ^TestBytesBeyondDeclaredSizesShareOneAllowance$
+diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
+--- a/container/archive-extractor/worker.go
++++ b/container/archive-extractor/worker.go
+@@ -642,7 +642,7 @@
+ 		h := md5.New()
+ 		c := crc32.NewIEEE()
+ 		fr := flate.NewReader(pr)
+-		n, err := io.Copy(io.MultiWriter(h, c), &overageReader{r: fr, declared: entry.Size, allowance: overage})
++		n, err := io.Copy(io.MultiWriter(h, c), fr)
+ 		if cerr := fr.Close(); err == nil {
+ 			err = cerr
+ 		}

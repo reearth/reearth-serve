@@ -109,6 +109,21 @@ describe("version extraction jobs", () => {
     expect(asset.fileCount).toBeUndefined();
   });
 
+  test("a job that completes on a later run no longer shows the error of an earlier one", async () => {
+    await postStatus(versionJobId, { status: "failed", error: "retry limit reached" });
+    await postStatus(versionJobId, { status: "running" });
+    expect((await runtime.deps.jobs.find(versionJobId))!.error).toBe("retry limit reached");
+
+    await postStatus(versionJobId, { status: "completed", fileCount: 2 });
+    expect((await runtime.deps.jobs.find(versionJobId))!.error).toBeUndefined();
+  });
+
+  test("a job that completes with entry errors reports them", async () => {
+    await postStatus(versionJobId, { status: "failed", error: "retry limit reached" });
+    await postStatus(versionJobId, { status: "completed", fileCount: 2, error: "1 of 3 entries failed" });
+    expect((await runtime.deps.jobs.find(versionJobId))!.error).toBe("1 of 3 entries failed");
+  });
+
   test("exhausting a version job's retry budget leaves the asset alone", async () => {
     runtime.deps.extractionStuckThresholdMs = -1000;
     const rootJob = (await runtime.deps.jobs.find(assetId))!;
@@ -121,6 +136,19 @@ describe("version extraction jobs", () => {
     expect((await runtime.deps.jobs.find(versionJobId))!.status).toBe("failed");
     expect((await runtime.deps.versions.find(versionId))!.status).toBe("failed");
     expect((await runtime.deps.metadata.find(assetId))!.status).not.toBe("failed");
+  });
+
+  test.each([
+    ["archive exceeds extraction limits", "Max retries (5) exceeded; last reported error: archive exceeds extraction limits"],
+    [undefined, "Max retries (5) exceeded"],
+    ["Max retries (5) exceeded; last reported error: boom", "Max retries (5) exceeded; last reported error: boom"],
+  ])("exhausting the retry budget keeps the last reported error: %s", async (error, expected) => {
+    const job = (await runtime.deps.jobs.find(versionJobId))!;
+    await runtime.deps.jobs.save({ ...job, status: "failed", retryCount: 5, error });
+
+    await handleScheduled(runtime.deps);
+
+    expect((await runtime.deps.jobs.find(versionJobId))!.error).toBe(expected);
   });
 
   test("a completed version job does not mark the extracting asset ready", async () => {

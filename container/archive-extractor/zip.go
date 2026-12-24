@@ -57,7 +57,7 @@ func NewZipExtractor(ctx context.Context, storage ObjectStorage, key string) (*Z
 	log.Printf("zip: central directory has %d files", len(zr.File))
 	for i, f := range zr.File {
 		if i < 10 {
-			log.Printf("zip: file[%d] name=%q size=%d isDir=%v", i, f.Name, f.UncompressedSize64, f.FileInfo().IsDir())
+			log.Printf("zip: file[%d] name=%q size=%d isDir=%v", i, cutText(f.Name), f.UncompressedSize64, f.FileInfo().IsDir())
 		}
 	}
 
