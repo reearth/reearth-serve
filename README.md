@@ -65,7 +65,7 @@ Point the CLI at a deployment with `REEARTH_SERVE_ENDPOINT=https://api.example.c
 | Storage | Cloudflare R2 (zero egress) |
 | Metadata | Cloudflare D1 (SQLite) |
 | Sessions | Cloudflare KV (TTL auto-expiry) |
-| Queues | Cloudflare Queues (extraction, webhooks) |
+| Queues | Cloudflare Queues (extraction, thumbnails) |
 | Containers | Cloudflare Containers (Go) |
 | API | Hono |
 | UI | React Router (SSR) + Tailwind CSS |
