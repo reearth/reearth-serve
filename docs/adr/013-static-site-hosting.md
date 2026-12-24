@@ -585,11 +585,19 @@ domain, API and CLI are shared with B2–B3.
   counts for that project only. When another project's claim is unverified,
   a claim looks the record up. With the record there, the new claim replaces
   the old one, and its owner runs verify as usual. Without it, the `400`
-  names the record to publish. Rows claimed earlier keep the random token
-  they were given. The removal and the later update both name the row they
-  read, so a claim that is verified or replaced in between is left alone.
+  names the record to publish. The quota is checked before any lookup. Rows
+  claimed earlier keep the random token they were given. Removal, update and
+  release all name the row they read, so a claim that is verified or replaced
+  in between is left alone.
   A verified claim is never replaced, also when the domain changes owner:
   the project that holds it, or the operator, has to release it.
+- **The TXT record stands for as long as it is published.** While it is in
+  the DNS, its project can claim and verify the domain again whenever no
+  verified claim holds it. When a domain moves to another project, its owner
+  should delete the old record; `asset host remove` says so.
+- **The row is verified before its certificate is requested**, so a claim
+  that lost the domain never requests one, and one that is released during
+  the request gives the certificate up again.
 - **HTTP DV, not TXT DV**, for the certificate: by the time issuance starts
   the customer has already pointed their CNAME at us, so the challenge is
   served by the very deployment the certificate is for and there is nothing
@@ -614,15 +622,15 @@ domain, API and CLI are shared with B2–B3.
   store that throws when read.
 - **An unverified `custom` row resolves to nothing — 404, not 503.** Until the
   customer has proved they own the domain, the service must not admit that
-  anyone registered it here. The miss is cached like any other (60 s), and
+  anyone registered it here, also after its release. The miss is cached like any other (60 s), and
   verification drops the key so the domain comes up at once.
 - **Verification is idempotent**: an already-verified row answers `200` and
   refreshes its certificate status, because "is it live yet?" is answered by
   running verify again. **One matching TXT record among the domain's many is
   the proof** — a real domain has SPF and other vendors' records at the same
-  name. Attempts are rate limited to 10 per project and hostname per hour through the
-  `KeyValue` port; a fixed-window counter, deliberately minimal, since the
-  port has no atomic increment to build anything stronger on.
+  name. Lookups are limited to 10 per project and hostname per hour through
+  the `KeyValue` port; a fixed-window counter, deliberately minimal, since
+  the port has no atomic increment to build anything stronger on.
 - **A provider outage never blocks the domain.** The TXT check is what
   verification *means*, so a `provision` that throws stores `pending` and the
   single-row `GET` retries `status` while it is not `active`; a `deprovision`
@@ -687,7 +695,8 @@ disable|enable <id> <name> [--all]`, `asset host update <id> <name>
 prints the site URL. Errors are specific: `name is reserved`, `name is
 taken`, `name was recently released and is on cooldown until …`, `name
 must be 3–63 lowercase letters, digits or hyphens and may not contain
-"--"`.
+"--"`, and for a custom domain that another project claimed without
+verifying it, the TXT record to publish before claiming again (B5).
 
 **Event log.** Claim, disable, enable, release and preview toggles are
 events (ADR-007) with actor attribution — a name change on a public site

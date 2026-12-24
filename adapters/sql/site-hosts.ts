@@ -99,11 +99,13 @@ export class SqlSiteHostStore implements SiteHostStore {
     );
   }
 
-  async release(hostname: string, releasedAt: number): Promise<void> {
-    await this.db.execute(
-      "UPDATE site_hosts SET released_at = ?2, asset_id = NULL WHERE hostname = ?1 AND released_at IS NULL",
-      [hostname, releasedAt],
+  async release(hostname: string, assetId: string, releasedAt: number): Promise<boolean> {
+    const result = await this.db.execute(
+      `UPDATE site_hosts SET released_at = ?3, asset_id = NULL
+         WHERE hostname = ?1 AND asset_id = ?2 AND released_at IS NULL`,
+      [hostname, assetId, releasedAt],
     );
+    return result.rowsAffected > 0;
   }
 
   async listCertificatesToRelease(limit: number): Promise<SiteHost[]> {

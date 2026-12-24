@@ -28,7 +28,7 @@ export const CUSTOM_HOST_ERRORS = {
   contested: (hostname: string, token: string) =>
     `${hostname} is claimed by another project but not verified; to take it over, publish the TXT record ` +
     `${verificationRecordName(hostname)} with the value ${verificationRecordValue(token)} and claim it again`,
-  rateLimited: "too many verification attempts for this hostname; try again later",
+  rateLimited: "too many verification lookups for this hostname; try again later",
 } as const;
 
 export type CustomHostCheck =

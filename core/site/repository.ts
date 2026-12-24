@@ -84,8 +84,11 @@ export interface SiteHostStore {
    * `seen` was read.
    */
   remove(seen: SiteHost): Promise<void>;
-  /** Start the cooldown: set `released_at`, null `asset_id`. */
-  release(hostname: string, releasedAt: number): Promise<void>;
+  /**
+   * Release an active row of `assetId`: set `released_at`, null `asset_id`.
+   * False, and no change, when the asset no longer holds the name.
+   */
+  release(hostname: string, assetId: string, releasedAt: number): Promise<boolean>;
   /**
    * Released verified custom domains whose certificate has not been given up
    * yet, oldest release first. The cleanup cron retries them, so a deprovision

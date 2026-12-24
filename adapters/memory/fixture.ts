@@ -242,10 +242,11 @@ export class MemorySiteHostStore implements SiteHostStore {
       .every((key) => host[key] === seen[key]);
     if (same) this.hosts.delete(seen.hostname);
   }
-  async release(hostname: string, releasedAt: number): Promise<void> {
+  async release(hostname: string, assetId: string, releasedAt: number): Promise<boolean> {
     const host = this.hosts.get(hostname);
-    if (!host || host.releasedAt !== null) return;
+    if (!host || host.assetId !== assetId || host.releasedAt !== null) return false;
     this.hosts.set(hostname, { ...host, releasedAt, assetId: null });
+    return true;
   }
   /** What `SqlAtomicWrites.deleteAsset` does to `site_hosts`; not on the port. */
   releaseByAsset(assetId: string, releasedAt: number): SiteHost[] {

@@ -26,7 +26,7 @@ export const SITE_HOST_QUOTA = 20;
 /** How long a released name is held before it can be claimed again (B3). */
 export const RELEASE_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000;
 
-/** How many verify attempts one hostname gets per window (B5). */
+/** How many TXT lookups a project gets per hostname and window (B5). */
 export const VERIFY_ATTEMPT_LIMIT = 10;
 export const VERIFY_ATTEMPT_WINDOW_SECONDS = 60 * 60;
 
@@ -114,18 +114,18 @@ export async function claimSiteHost(deps: SiteHostDeps, params: ClaimParams): Pr
     hostname = `${check.name}${deps.suffix}`;
   }
 
+  if (await deps.hosts.countActiveByProject(params.asset.projectId) >= SITE_HOST_QUOTA) {
+    return { ok: false, status: 400, error: SITE_HOST_ERRORS.quota };
+  }
+
   const token = kind === "custom" ? await verificationToken(params.asset.projectId, hostname) : null;
 
   const existing = await deps.hosts.find(hostname);
   if (existing) {
     const held = await holdError(deps, existing, params.asset.projectId, token, now);
     if (held) return { ok: false, status: 400, error: held };
+    await deps.hosts.remove(existing);
   }
-
-  if (await deps.hosts.countActiveByProject(params.asset.projectId) >= SITE_HOST_QUOTA) {
-    return { ok: false, status: 400, error: SITE_HOST_ERRORS.quota };
-  }
-  if (existing) await deps.hosts.remove(existing);
 
   const host: SiteHost = {
     hostname,
@@ -264,7 +264,8 @@ export type ReleaseResult = { ok: true } | { ok: false; status: 404; error: stri
 
 /**
  * Release a name (B3): the row survives with `released_at` set and no asset,
- * so the host answers 410 and nobody else can claim it for 30 days.
+ * so the host answers 410 and nobody else can claim it for 30 days. A custom
+ * domain that was never verified has no cooldown (B5).
  */
 export async function releaseSiteHost(
   deps: SiteHostDeps,
@@ -280,7 +281,9 @@ export async function releaseSiteHost(
     return { ok: false, status: 404, error: "Host not found" };
   }
 
-  await deps.hosts.release(hostname, now);
+  if (!await deps.hosts.release(hostname, params.assetId, now)) {
+    return { ok: false, status: 404, error: "Host not found" };
+  }
   await dropCache(deps.cache, [hostname]);
   // B5: give the certificate up too. The name is released either way; a
   // deprovision that fails here is retried by the cleanup cron.
@@ -361,13 +364,23 @@ export async function verifySiteHost(deps: SiteHostDeps, params: VerifyParams): 
     return { ok: false, status: 409, error: CUSTOM_HOST_ERRORS.unverified };
   }
 
-  const certificateStatus = await provisionCertificate(deps, hostname);
-  if (!await deps.hosts.update(hostname, params.assetId, { verifiedAt: now, certificateStatus })) {
+  // Verified first, so that a certificate is only ever requested for a row that
+  // keeps the name, and the cleanup cron finds it if this process dies here.
+  const pending = deps.provisioner ? "pending" : null;
+  if (!await deps.hosts.update(hostname, params.assetId, { verifiedAt: now, certificateStatus: pending })) {
     return { ok: false, status: 404, error: "Host not found" };
   }
   // The resolver caches the unverified row as a miss, so the host would stay
   // 404 for up to a minute without this.
   await dropCache(deps.cache, [hostname]);
+
+  const certificateStatus = await provisionCertificate(deps, hostname);
+  if (!await deps.hosts.update(hostname, params.assetId, { certificateStatus })) {
+    // Released in the meantime. The cooldown keeps the name from a new holder,
+    // so the certificate is still this row's to give up.
+    await deprovision(deps, hostname);
+    return { ok: false, status: 404, error: "Host not found" };
+  }
 
   // ADR-007: emit site_host.verified here — there is no event store in core yet.
 
@@ -432,9 +445,10 @@ async function provisionCertificate(deps: SiteHostDeps, hostname: string): Promi
 
 /**
  * A fixed-window counter over the `KeyValue` port: `limit` attempts per
- * project and hostname per hour, so one project cannot use up another's. Deliberately minimal — it is a brake on a loop, not a
- * defence against a distributed attacker, and the port has no atomic increment
- * to build anything stronger on (ADR-012 §2).
+ * project and hostname per hour, so one project cannot use up another's.
+ * Deliberately minimal: it is a brake on a loop, not a defence against a
+ * distributed attacker, and the port has no atomic increment to build anything
+ * stronger on (ADR-012 §2).
  */
 async function takeVerifyAttempt(
   cache: KeyValue | undefined,
