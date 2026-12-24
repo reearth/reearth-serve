@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { beforeAll, describe, expect, test } from "vitest";
+import { ChecksumMismatchError, EMPTY_SHA256 } from "../../core/asset/integrity";
 import type { FileStorage } from "../../core/asset/repository";
 import { bytes, failingStream, readBytes, readText, streamOf } from "./bytes";
 
@@ -62,8 +64,32 @@ export function fileStorageContract(create: () => FileStorage | Promise<FileStor
       await storage.put(a, streamOf(bytes("hello")), "text/plain", 5, { contentEncoding: "gzip" });
       await store(b, "world");
       const head = await storage.head(a);
-      expect(head).toEqual({ size: 5, contentEncoding: "gzip", etag: expect.any(String) });
+      expect(head).toMatchObject({ size: 5, contentEncoding: "gzip", etag: expect.any(String) });
+      expect(Math.abs(head!.uploadedAt! - Date.now())).toBeLessThan(60_000);
       expect(head!.etag).not.toBe((await storage.head(b))!.etag);
+    });
+
+    test("put and digest answer the SHA-256 of the body", async () => {
+      const key = unique();
+      const sha256 = createHash("sha256").update("hello world").digest("hex");
+      expect(await storage.put(key, streamOf(bytes("hello "), bytes("world")), "text/plain", 11)).toEqual({ sha256 });
+      expect(await storage.digest((await storage.get(key))!.body, 11)).toEqual({ sha256 });
+      expect(await storage.put(key, streamOf(), "text/plain", 0)).toEqual({ sha256: EMPTY_SHA256 });
+      expect(await storage.digest(streamOf(), 0)).toEqual({ sha256: EMPTY_SHA256 });
+      await expect(storage.digest(streamOf(bytes("hello")), 4)).rejects.toThrow("exceeds declared Content-Length");
+      await expect(storage.digest(streamOf(bytes("hello")), 6)).rejects.toThrow("shorter than declared Content-Length");
+    });
+
+    test("a body that does not hash to its declared SHA-256 leaves the key as it was", async () => {
+      const key = unique();
+      const sha256 = createHash("sha256").update("hello").digest("hex");
+      await expect(storage.put(key, streamOf(bytes("other")), "text/plain", 5, { sha256 })).rejects.toThrow(ChecksumMismatchError);
+      await expect(storage.put(key, streamOf(), "text/plain", 0, { sha256 })).rejects.toThrow(ChecksumMismatchError);
+      expect(await storage.head(key)).toBeNull();
+      expect(await storage.put(key, streamOf(bytes("hello")), "text/plain", 5, { sha256: sha256.toUpperCase() })).toEqual({ sha256 });
+      await expect(storage.put(key, streamOf(bytes("other")), "text/plain", 5, { sha256 })).rejects.toThrow(ChecksumMismatchError);
+      expect(await readText((await storage.get(key))!.body)).toBe("hello");
+      expect(await storage.head(key)).toMatchObject({ sha256 });
     });
 
     test("an encoded object comes back as stored, whole and in part", async () => {

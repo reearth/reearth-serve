@@ -104,7 +104,8 @@ export interface ArchiveReader {
  * It never reads extracted objects or the manifest.
  */
 export async function openArchive(deps: ArchiveDeps, source: ArchiveSource): Promise<OpenResult> {
-  const cacheKey = `${source.key}#${source.size}`;
+  // Rows that share a blob share its key, but the filename decides the root prefix.
+  const cacheKey = `${source.key}#${source.size}#${source.filename}`;
   const evict = () => deps.archives.evict(cacheKey);
   const trusted = source.index && !deps.archives.distrusted(cacheKey) ? source : { ...source, index: undefined };
   let builtThisRequest = false;

@@ -2,11 +2,11 @@ import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../../types";
+import { toAssetResponse } from "../response";
 import { getAssetMetadata, updateAsset, enrichAssetWithVersion } from "../usecase";
 import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
 import { assetResponseSchema, idParamSchema, setActiveVersionBodySchema } from "../../../shared/openapi";
 import { jsonError, jsonResponse } from "../../openapi";
-import { assetView } from "./shared";
 
 export function registerSetActiveVersionRoute(app: Hono<AppEnv>) {
   app.put("/:id/active-version",
@@ -37,7 +37,7 @@ export function registerSetActiveVersionRoute(app: Hono<AppEnv>) {
       }
 
       const enriched = await enrichAssetWithVersion(metadata, versions, id);
-      return c.json({ asset: assetView(enriched ?? updated) });
+      return c.json({ asset: toAssetResponse(enriched ?? updated) });
     },
   );
 }

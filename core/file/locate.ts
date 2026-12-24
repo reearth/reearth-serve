@@ -1,5 +1,5 @@
 import { openArchive, toArchivePath, type ArchiveCache, type ArchiveOpenFailure } from "../archive";
-import { entryKey, mainKey, servedLayouts, type Layout, type ServedLayouts } from "../asset/layout";
+import { entryKey, servedLayouts, type Layout, type ServedLayouts } from "../asset/layout";
 import type { AssetMetadata, AssetVersion, StoredFile } from "../asset/model";
 import type { FileStorage } from "../asset/repository";
 import { readStoredType, type StoredType } from "./media-type";
@@ -19,6 +19,8 @@ export interface Located {
   contentEncoding?: string;
   displayName: string;
   originalSize: OriginalSize;
+  /** The ledger's SHA-256 of these stored bytes (ADR-017 §2): only on the original, never on an entry. */
+  sha256?: string;
   rangeRead?: (range: Span) => Promise<StoredFile | null>;
 }
 
@@ -75,7 +77,7 @@ export async function locate(src: FileSource, filePath: string, range: RangeRequ
 
 /** The uploaded object itself, whatever the asset's type. */
 export async function locateMain(storage: FileStorage, layout: Layout): Promise<Located | null> {
-  const key = mainKey(layout);
+  const key = layout.originalKey;
   const file = await storage.get(key);
   if (!file) return null;
   return {
@@ -84,6 +86,7 @@ export async function locateMain(storage: FileStorage, layout: Layout): Promise<
     contentEncoding: layout.contentEncoding,
     displayName: layout.filename,
     originalSize: declaredSize(layout.originalSize),
+    sha256: layout.sha256,
     rangeRead: (range) => storage.get(key, range),
   };
 }

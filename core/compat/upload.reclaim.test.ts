@@ -98,7 +98,7 @@ function stallAfterPut(deps: Deps, match: (key: string) => boolean) {
   const original = deps.storage.put.bind(deps.storage);
   let stalled = "";
   vi.spyOn(deps.storage, "put").mockImplementation((async (key: string, ...rest: unknown[]) => {
-    const out = await (original as (...a: unknown[]) => Promise<void>)(key, ...rest);
+    const out = await (original as (...a: unknown[]) => Promise<unknown>)(key, ...rest);
     if (!stalled && match(key)) {
       stalled = key;
       reached.open();

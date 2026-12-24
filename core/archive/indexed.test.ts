@@ -17,6 +17,7 @@ function counting(inner: FileStorage, options: { etags?: boolean } = {}) {
   const heads: string[] = [];
   const storage: FileStorage = {
     put: (...a) => inner.put(...a),
+    digest: (b, n) => inner.digest(b, n),
     head: async (k) => {
       heads.push(k);
       const head = await inner.head(k);
@@ -60,7 +61,7 @@ async function harness(bytes: Uint8Array, filename = "a.zip", options: { etags?:
     return opened.reader;
   };
   const indexReads = () => reads.filter((r) => r.key === source.index).length;
-  const distrusted = () => archives.distrusted(`${source.key}#${source.size}`);
+  const distrusted = () => archives.distrusted(`${source.key}#${source.size}#${source.filename}`);
   return { memory, storage, reads, heads, source, archives, open, indexReads, distrusted };
 }
 

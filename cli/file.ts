@@ -11,7 +11,6 @@ import {
   downloadFile,
   formatBytes,
   listLocalFiles,
-  matchesListing,
   output,
   parseSrc,
   resolveSitePassword,
@@ -20,6 +19,7 @@ import {
   unservable,
   unservableSummary,
 } from "./helpers";
+import { isUnchanged } from "./sync-compare";
 
 /**
  * `--password` on the download commands (ADR-013 B7).
@@ -226,7 +226,7 @@ export function registerFileCommands(program: Command, file: Command) {
 
   file
     .command("sync")
-    .description("Sync asset files to a local directory (hash-based diff)")
+    .description("Sync asset files to a local directory (SHA-256 / MD5 / size diff)")
     .argument("<asset-id>", "Asset ID")
     .argument("<dest-dir>", "Local destination directory")
     .option("--delete", "Remove local files not present in the remote asset")
@@ -260,7 +260,7 @@ export function registerFileCommands(program: Command, file: Command) {
         remotePaths.add(entry.path);
         const localPath = join(destDir, entry.path);
 
-        if (existsSync(localPath) && matchesListing(localPath, entry)) {
+        if (await isUnchanged(entry, localPath)) {
           skipped++;
           continue;
         }

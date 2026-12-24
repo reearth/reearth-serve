@@ -110,7 +110,7 @@ test("R6-9 (memory): a reclaim queue that fails after the publish neither fails 
   const reached = gate(); const release = gate();
   let stalled = false;
   vi.spyOn(deps.storage, "put").mockImplementation((async (key: string, ...rest: unknown[]) => {
-    const out = await (original as (...a: unknown[]) => Promise<void>)(key, ...rest);
+    const out = await (original as (...a: unknown[]) => Promise<unknown>)(key, ...rest);
     if (!stalled && key.startsWith("assets/") && !key.includes("/v/")) { stalled = true; reached.open(); await release.opened; }
     return out;
   }) as never);

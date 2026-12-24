@@ -12,6 +12,7 @@ import { parseCompatHosts } from "../../core/compat/hosts";
 import { parseSignedPathPrefix } from "../../core/compat/gcs/signed-url";
 import { checkSiteIsolation } from "../../core/site/isolation";
 import { anonymousUploadEnabled } from "../../core/auth/anonymous-upload";
+import { DEFAULT_BACKFILL_BATCH_SIZE } from "../../core/integrity/backfill";
 
 export type ContainerLauncherKind = "none";
 
@@ -72,6 +73,12 @@ export type NodeConfig = {
   /** Parsed `OBJECT_STORE_*`. Null keeps files in memory. */
   objectStore: S3Config | null;
   containerLauncher: ContainerLauncherKind;
+  /**
+   * `INTEGRITY_BACKFILL_ENABLED=true`: the cron hashes rows stored before
+   * ADR-017, at most `INTEGRITY_BACKFILL_BATCH_SIZE` jobs open at once
+   * (ADR-017 P4). Off by default.
+   */
+  backfill: { enabled: boolean; batchSize: number };
   deliveryTokenKeys: DeliveryKeyRing | null;
   compatApiHost: string | undefined;
   compatObjectsHost: string | undefined;
@@ -112,6 +119,10 @@ export function loadConfig(env: Env): NodeConfig {
     tenancy: parseTenancyConfig(env),
     objectStore: parseS3Config(env),
     containerLauncher: containerLauncher(env.CONTAINER_LAUNCHER),
+    backfill: {
+      enabled: env.INTEGRITY_BACKFILL_ENABLED === "true",
+      batchSize: intOr(env.INTEGRITY_BACKFILL_BATCH_SIZE, DEFAULT_BACKFILL_BATCH_SIZE),
+    },
     deliveryTokenKeys: env.DELIVERY_TOKEN_KEYS ? parseDeliveryTokenKeys(env.DELIVERY_TOKEN_KEYS) : null,
     compatApiHost: compatHosts.api,
     compatObjectsHost: compatHosts.objects,

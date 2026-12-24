@@ -100,6 +100,7 @@ describe("buildContainerIndex", () => {
     const { storage, source, target } = await stored(big());
     const failing: FileStorage = {
       put: () => Promise.reject(new Error("bucket unavailable")),
+      digest: (b, n) => storage.digest(b, n),
       get: (k, r) => storage.get(k, r),
       head: (k) => storage.head(k),
       delete: (k) => storage.delete(k),

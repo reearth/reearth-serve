@@ -46,7 +46,7 @@ async function put(storage: FileStorage, key: string, bytes: Uint8Array) {
 }
 
 function wrapped(inner: FileStorage, get: FileStorage["get"], head: FileStorage["head"] = (k) => inner.head(k)): FileStorage {
-  return { put: (...a) => inner.put(...a), delete: (k) => inner.delete(k), list: (p, o) => inner.list(p, o), head, get };
+  return { put: (...a) => inner.put(...a), digest: (b, n) => inner.digest(b, n), delete: (k) => inner.delete(k), list: (p, o) => inner.list(p, o), head, get };
 }
 
 async function indexOf(zip: Uint8Array, filename = "x.zip"): Promise<Uint8Array> {
