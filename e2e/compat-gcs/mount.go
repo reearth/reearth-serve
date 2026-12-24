@@ -193,7 +193,7 @@ func readsCompressed(ctx context.Context, entry *storage.ObjectHandle, want []by
 }
 
 func readsWithGocloud(ctx context.Context, cfg config, folder string, keys []string, geo []byte) error {
-	hc, _, err := htransport.NewClient(ctx, option.WithCredentialsFile(cfg.keyFile), option.WithScopes(storage.ScopeFullControl))
+	hc, _, err := htransport.NewClient(ctx, option.WithAuthCredentialsFile(option.ServiceAccount, cfg.keyFile), option.WithScopes(storage.ScopeFullControl))
 	if err != nil {
 		return fmt.Errorf("gocloud http client: %w", err)
 	}
