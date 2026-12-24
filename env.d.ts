@@ -49,6 +49,12 @@ interface Env {
   // the batch size caps how many backfill jobs are open at once (default 2).
   INTEGRITY_BACKFILL_ENABLED?: string;
   INTEGRITY_BACKFILL_BATCH_SIZE?: string;
+  // Event log and webhooks (ADR-007 §9). WEBHOOK_SECRET_KEYS is a secret; unset, webhooks are off.
+  WEBHOOK_SECRET_KEYS?: string;
+  WEBHOOK_ALLOWED_INTERNAL_HOSTS?: string;
+  WEBHOOK_QUEUE?: Queue;
+  EVENT_LIVE_DAYS?: string;
+  EVENT_ARCHIVE_DAYS?: string;
   // Anonymous (demo-mode) upload: "true" to allow uploads without a token.
   // Unset ⇒ off. On a BASE_URL that is not loopback it also needs
   // ANONYMOUS_UPLOAD_IN_PRODUCTION="true", or everything but the UI pages

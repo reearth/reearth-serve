@@ -135,6 +135,9 @@ function fakeDeps(overrides: Partial<Deps> = {}): Deps {
     deliveryTokens: null,
     compatObjectsHost: undefined,
     compatSignedPathPrefix: null,
+    recordAs() { return this; },
+    eventLog: strictFake("eventLog"),
+    webhooks: null,
     serviceAuthorizer: strictFake("serviceAuthorizer"),
     ...overrides,
   };

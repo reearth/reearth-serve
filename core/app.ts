@@ -6,6 +6,7 @@ import { SIGNED_URLS_PATH, signedUrlCors } from "./asset/handler/signed-urls";
 import { fileRoutes } from "./file/handler";
 import { jobRoutes, jobInternalRoutes } from "./job/handler";
 import { projectRoutes } from "./project/handler";
+import { registerInternalEventRoutes } from "./event/handler";
 import { workspaceRoutes } from "./workspace/handler";
 import { meRoutes } from "./me/handler";
 import { authMiddleware, verifyAccessToken } from "./auth/middleware";
@@ -24,6 +25,9 @@ import { objectReader } from "./compat/layer";
 import { objectsHost } from "./compat/objects-host";
 import { healthExamples } from "./openapi-examples";
 import { healthResponseSchema } from "../shared/openapi";
+
+const eventInternalRoutes = new Hono<AppEnv>();
+registerInternalEventRoutes(eventInternalRoutes, (c) => c.get("eventLog").erasure);
 
 /**
  * Builds the HTTP application from an already-assembled dependency set.
@@ -142,6 +146,7 @@ export function createApp(deps: Deps) {
   // with bogus metadata.
   app.use("/api/internal/*", internalApiAuth(deps.internalApiSecret));
   app.route("/api/internal/jobs", jobInternalRoutes);
+  app.route("/api/internal/events", eventInternalRoutes);
 
   // Internal asset existence check (for container TTL checks). An extractor
   // stops at the first 404, which is also how it learns that its upload was
@@ -258,8 +263,10 @@ function injectDeps(
   opts: { deliveryHost: DeliveryHost; bearerVerifier: BearerVerifier | null },
 ): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
-    c.set("metadata", deps.metadata);
-    c.set("versions", deps.versions);
+    const user = c.get("user");
+    const recording = user ? deps.recordAs({ type: "user", userId: user.id }) : deps;
+    c.set("metadata", recording.metadata);
+    c.set("versions", recording.versions);
     c.set("storage", deps.storage);
     c.set("uploadSessions", deps.uploadSessions);
     c.set("presignedUrls", deps.presignedUrls);
@@ -272,14 +279,14 @@ function injectDeps(
     c.set("verificationQueue", deps.verificationQueue);
     c.set("backfillQueue", deps.backfillQueue);
     c.set("integrityBackfills", deps.integrityBackfills);
-    c.set("writes", deps.writes);
+    c.set("writes", recording.writes);
     c.set("storageUsage", deps.storageUsage);
     c.set("pendingCleanup", deps.pendingCleanup);
     c.set("blobRefs", deps.blobRefs);
     c.set("anonymousUploadEnabled", deps.anonymousUploadEnabled);
     c.set("blobStorageEnabled", deps.blobStorageEnabled);
     c.set("siteHostSuffix", deps.siteHostSuffix);
-    c.set("siteHosts", deps.siteHosts);
+    c.set("siteHosts", recording.siteHosts);
     c.set("dns", deps.dns);
     c.set("customHostnames", deps.customHostnames);
     c.set("siteFallbackOrigin", deps.siteFallbackOrigin);
@@ -289,6 +296,8 @@ function injectDeps(
     c.set("archives", deps.archives);
     c.set("deliveryTokens", deps.deliveryTokens);
     c.set("compat", deps.compat);
+    c.set("eventLog", deps.eventLog);
+    c.set("webhooks", deps.webhooks);
     c.set("compatApiHost", deps.compatApiHost);
     c.set("deliveryHost", opts.deliveryHost);
     c.set("bearerVerifier", opts.bearerVerifier);

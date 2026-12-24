@@ -22,6 +22,11 @@ enabled = true
 [vars]
 ASSET_TTL_SECONDS = "3600"
 BASE_URL = "https://serve.reearth.land"
+# How long events are kept, in days (ADR-007): in this database, then in the
+# warehouse, or here as well without one. Change them in this file only. A deploy
+# drops a value set in the dashboard, and the schedule then deletes the difference.
+EVENT_LIVE_DAYS = "30"
+EVENT_ARCHIVE_DAYS = "1825"
 # ANONYMOUS_UPLOAD_ENABLED is intentionally NOT defined here. It is managed
 # as a wrangler secret so it can be flipped without a redeploy and survives
 # deploys: `wrangler secret put ANONYMOUS_UPLOAD_ENABLED` ("true" enables),
@@ -190,5 +195,22 @@ dead_letter_queue = "reearth-serve-thumbnail-dlq"
 # dispatch to the container with its own concurrency limit.
 max_concurrency = 10
 
+# Webhook deliveries (ADR-007 §5). Commented out on purpose: a deploy fails while
+# the queue does not exist. Create it, then uncomment, then set the secret
+# WEBHOOK_SECRET_KEYS. Without the queue, at most 200 are sent every ten minutes.
+# A message only says "look now" and the database holds what is owed, so there is
+# no dead letter queue.
+# [[queues.producers]]
+# binding = "WEBHOOK_QUEUE"
+# queue = "reearth-serve-webhooks"
+#
+# [[queues.consumers]]
+# queue = "reearth-serve-webhooks"
+# max_batch_size = 100
+# max_batch_timeout = 1
+# max_retries = 2
+
 [triggers]
-crons = ["*/10 * * * *"]
+# The second one is for the event log and webhooks (ADR-007), and is matched by
+# its text in runtime/cloudflare/index.ts.
+crons = ["*/10 * * * *", "5-55/10 * * * *"]

@@ -1,8 +1,8 @@
 import type { Deps } from "../../core/types";
 import { R2FileStorage } from "./storage";
 import {
-  SqlMetadataStore, SqlJobStore, SqlProjectStore,
-  SqlStorageUsageStore, SqlVersionStore,
+  SqlJobStore, SqlProjectStore,
+  SqlStorageUsageStore,
   SqlCleanupPendingStore,
 } from "../sql/stores";
 import { R2PresignedUrlGenerator } from "./presigned";
@@ -16,8 +16,14 @@ import type { VerificationMessage } from "../../core/integrity/verification";
 import { DEFAULT_BACKFILL_BATCH_SIZE, type BackfillMessage } from "../../core/integrity/backfill";
 import { SqlIntegrityBackfillStore } from "../sql/integrity-backfill";
 import { D1SqlClient } from "./sql";
-import { SqlAtomicWrites } from "../sql/writes";
-import { SqlSiteHostStore } from "../sql/site-hosts";
+import { buildEventLog } from "../events";
+import { buildWebhooks } from "../webhooks";
+import { EventRecorder } from "../sql/events";
+import { recordingStores } from "../sql/recording-stores";
+import { MIN_LIVE_DAYS_ON_D1, parseEventRetention } from "../../core/event/settings";
+import type { WebhookWake } from "../../core/webhook/deliver";
+import { DohAddressResolver } from "../doh/addresses";
+import { CloudflareWebhookTransport } from "./webhook-transport";
 import { SqlCompatStore } from "../sql/compat";
 import { SqlBlobRefStore } from "../sql/blob-refs";
 import { DohDnsResolver } from "../doh/dns";
@@ -74,10 +80,26 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     : null;
 
   const blobStorageEnabled = env.BLOB_STORAGE_ENABLED === "true";
+  const webhookQueue = env.WEBHOOK_QUEUE ? new CloudflareJobQueue<WebhookWake>(env.WEBHOOK_QUEUE) : null;
+  const recorder = new EventRecorder(sql, {
+    webhooks: Boolean(env.WEBHOOK_SECRET_KEYS),
+    wake: async () => { await webhookQueue?.send({ kind: "webhook-wake" }); },
+  });
+  const stores = recordingStores(sql, recorder);
+
   return {
-    metadata: new SqlMetadataStore(sql),
-    versions: new SqlVersionStore(sql),
-    writes: new SqlAtomicWrites(sql),
+    ...stores,
+    eventLog: buildEventLog(sql, parseEventRetention(env, MIN_LIVE_DAYS_ON_D1)),
+    webhooks: buildWebhooks(env, {
+      sql, events: recorder, siteHosts: stores.siteHosts,
+      hosts: {
+        baseUrl: env.BASE_URL, siteHostSuffix: env.SITE_HOST_SUFFIX, siteFallbackOrigin: env.SITE_FALLBACK_ORIGIN,
+        compatApiHost: compatHosts.api, compatObjectsHost: compatHosts.objects,
+      },
+      transport: (allowed) => new CloudflareWebhookTransport(new DohAddressResolver(env.SITE_DNS_RESOLVER_URL || undefined), allowed),
+      // Without the queue only the schedule sends, a bounded number each time.
+      wake: webhookQueue ?? { send: async () => {} },
+    }),
     storage: new R2FileStorage(env.STORAGE),
     uploadSessions: new KeyValueUploadSessionStore(kv),
     presignedUrls: objectStore ? new R2PresignedUrlGenerator(objectStore) : null,
@@ -103,7 +125,6 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     // Named sites (ADR-013 B2). The table is always wired up: reading and
     // listing names works even where the suffix is unset, so enabling the
     // feature later does not lose rows.
-    siteHosts: new SqlSiteHostStore(sql),
     // Custom domains (ADR-013 B5). DNS-over-HTTPS rather than a Cloudflare
     // binding, so the identical resolver runs on Node.
     dns: new DohDnsResolver(env.SITE_DNS_RESOLVER_URL || undefined),

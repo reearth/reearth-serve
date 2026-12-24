@@ -7,11 +7,16 @@ import { SqlIntegrityBackfillStore } from "../../adapters/sql/integrity-backfill
 import { KeyValueSessionStore, KeyValueUploadSessionStore } from "../../core/kv/stores";
 import {
   SqlCleanupPendingStore, SqlJobStore, SqlMetadataStore,
-  SqlProjectStore, SqlStorageUsageStore, SqlVersionStore,
+  SqlProjectStore, SqlStorageUsageStore,
 } from "../../adapters/sql/stores";
 import { buildTenancy, serviceAuthorizer } from "../../adapters/tenancy";
-import { SqlAtomicWrites } from "../../adapters/sql/writes";
-import { SqlSiteHostStore } from "../../adapters/sql/site-hosts";
+import { buildEventLog } from "../../adapters/events";
+import { buildWebhooks } from "../../adapters/webhooks";
+import { EventRecorder } from "../../adapters/sql/events";
+import { recordingStores } from "../../adapters/sql/recording-stores";
+import { deliverDue, type DeliveryBudget, type WebhookDeps } from "../../core/webhook/deliver";
+import { NodeWebhookTransport, SystemAddressResolver } from "./webhook-transport";
+import { WebhookWaker } from "./webhook-waker";
 import { SqlCompatStore } from "../../adapters/sql/compat";
 import { SqlBlobRefStore } from "../../adapters/sql/blob-refs";
 import { DohDnsResolver } from "../../adapters/doh/dns";
@@ -40,6 +45,8 @@ const STUCK_THRESHOLD_MS = 24 * 60 * 60 * 1000;
 // larger budget than Cloudflare's 700. It is still finite: the number bounds how
 // much work one cron tick does before yielding.
 const CLEANUP_SUBREQUEST_BUDGET = 100_000;
+
+const WEBHOOK_BUDGET: DeliveryBudget = { attempts: 1000, concurrency: 20 };
 
 export type NodeRuntime = {
   config: NodeConfig;
@@ -77,10 +84,18 @@ export function buildNodeRuntime(env: Env = process.env): NodeRuntime {
   const storage = s3 ? new S3FileStorage(s3) : new MemoryFileStorage();
   const thumbnailQueue = new SqlJobQueue<ThumbnailMessage>(sql, "thumbnail");
 
+  const waker = new WebhookWaker(async (woken) => { if (webhooks) await deliverDue(webhooks, WEBHOOK_BUDGET, woken); });
+  const recorder = new EventRecorder(sql, { webhooks: Boolean(env.WEBHOOK_SECRET_KEYS), wake: () => waker.send({ kind: "webhook-wake" }) });
+  const stores = recordingStores(sql, recorder);
+  const webhooks: WebhookDeps | null = buildWebhooks(env, {
+    sql, events: recorder, siteHosts: stores.siteHosts, hosts: config,
+    transport: (allowed) => new NodeWebhookTransport(new SystemAddressResolver(allowed), allowed), wake: waker,
+  });
+
   const deps: Deps = {
-    metadata: new SqlMetadataStore(sql),
-    versions: new SqlVersionStore(sql),
-    writes: new SqlAtomicWrites(sql),
+    ...stores,
+    eventLog: buildEventLog(sql, config.eventRetention),
+    webhooks,
     storage,
     uploadSessions: new KeyValueUploadSessionStore(kv),
     // No presigned uploads without an object store that can sign URLs; the
@@ -102,7 +117,6 @@ export function buildNodeRuntime(env: Env = process.env): NodeRuntime {
     anonymousUploadEnabled: config.anonymousUploadEnabled,
     blobStorageEnabled: config.blobStorageEnabled,
     siteHostSuffix: config.siteHostSuffix,
-    siteHosts: new SqlSiteHostStore(sql),
     // Custom domains (ADR-013 B5). The same DNS-over-HTTPS resolver the Worker
     // uses — `node:dns` would work here and nowhere else.
     dns: new DohDnsResolver(config.siteDnsResolverUrl),
