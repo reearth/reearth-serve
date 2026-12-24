@@ -55,6 +55,8 @@ import { previousVersion } from "./previous-version.testing";
 import { sweepBlobs } from "./usecase";
 
 const HOUR = 3600_000;
+/** How long a request may take where `World.outlasts` limits it. */
+const REQUEST_LIMIT = 11 * HOUR;
 const START = Date.UTC(2026, 0, 1);
 const TTL_SECONDS = 6 * 3600;
 const BASE = "https://serve.example";
@@ -100,7 +102,7 @@ interface Call {
   mutates: boolean;
   /** Not picked until the scheduler has nothing else, or feels like it. */
   held: boolean;
-  /** Ends within the grace period of being sent: see `World.jump`. */
+  /** Lands before the clock moves: see `World.jump`. */
   bounded: boolean;
 }
 
@@ -147,6 +149,7 @@ class World {
    */
   readonly reappeared = new Set<string>();
   private readonly live = new Set<string>();
+  private readonly started = new Map<string, number>();
   private readonly gone = new Set<string>();
   readonly previous: ReturnType<typeof previousVersion>;
   readonly deps: Deps;
@@ -201,17 +204,19 @@ class World {
 
   /**
    * Requests of the previous release, and those that create a session it may
-   * complete: it does not see that the sweep has taken the reservation.
+   * complete: it does not see that the sweep has taken the reservation. The
+   * delays of the two together stay under a day (ADR-017 §7).
    */
-  private endsWithinADay(actor: string): boolean {
-    return actor.startsWith("previous") || (this.setting === "previous version" && actor.startsWith("session"));
+  private outlasts(actor: string, hours: number): boolean {
+    const limited = actor.startsWith("previous") || (this.setting === "previous version" && actor.startsWith("session"));
+    return limited && this.now + hours * HOUR - this.started.get(actor)! > REQUEST_LIMIT;
   }
 
   private call<T>(label: string, mutates: boolean, effect: () => Promise<T>, bounded = false): Promise<T> {
     const actor = actors.getStore() ?? "?";
     return new Promise<T>((resolve, reject) => {
       this.calls.push({
-        actor, label, mutates, effect, bounded: bounded || this.endsWithinADay(actor),
+        actor, label, mutates, effect, bounded,
         settle: { resolve: resolve as (v: unknown) => void, reject },
         held: this.faults && this.chance(this.stalls),
       });
@@ -291,6 +296,7 @@ class World {
   spawn(name: string, work: () => Promise<unknown>): Promise<void> {
     const actor = `${name}#${++this.spawned}`;
     this.running++;
+    this.started.set(actor, this.now);
     this.trace.push(`${actor} starts`);
     return actors.run(actor, async () => {
       try {
@@ -390,14 +396,15 @@ class World {
   /**
    * Move the clock, past the grace period every other time. Writes the store
    * accepted from a URL, or answered with an error, land first: they cannot
-   * outlast the day that `BLOB_GRACE_MS` leaves for them.
+   * outlast the day that `BLOB_GRACE_MS` leaves for them. So do the calls of
+   * a request that would outlast its limit.
    */
   async jump(): Promise<void> {
-    for (let call; (call = this.calls.find((c) => c.bounded)) !== undefined;) {
+    const hours = this.pick([1, 7, 26, 49]);
+    for (let call; (call = this.calls.find((c) => c.bounded || this.outlasts(c.actor, hours))) !== undefined;) {
       await this.perform(call);
       await this.settle();
     }
-    const hours = this.pick([1, 7, 26, 49]);
     this.trace.push(`clock +${hours}h`);
     this.now += hours * HOUR;
   }

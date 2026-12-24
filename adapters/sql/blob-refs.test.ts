@@ -210,7 +210,10 @@ describe("where a new row may take its bytes from (ADR-017 §5)", () => {
     }],
     ["a retired record", async (f, key) => { await f.refs.giveUp([key], "a2", 1); }],
   ];
-  const wrongState: typeof refused = [["another upload's reservation", async (f) => { await f.refs.reserve(REF, 1); }]];
+  const wrongState: typeof refused = [
+    ["another upload's reservation", async (f) => { await f.refs.reserve(REF, 1); }],
+    ["a blob that is not shared any more", async (f) => { await store(f, "a0"); await f.refs.stopReuse(REF.key, 1); }],
+  ];
   const used: typeof refused = [["a reservation used up already", async (f) => { await store(f, "a0"); }]];
 
   for (const [kind, original, key] of sources) {

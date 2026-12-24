@@ -162,9 +162,19 @@ describe("new versions while the first upload is verified", () => {
   test("gives up at the deadline with an explanation", async () => {
     let t = 0;
     const d = { sleep: vi.fn(async (ms: number) => { t += ms; }), log: vi.fn(), now: () => t };
-    fakeServer((req) => (req.method === "GET" ? { status: 200, json: { asset: { integrity: "pending" } } } : conflict("upload_under_verification")));
+    const requests = fakeServer((req) => (req.method === "GET" ? { status: 200, json: { asset: { integrity: "pending" } } } : conflict("upload_under_verification")));
     await expect(uploadVersionDirect("http://srv", "a1", p(), 120_000, d)).rejects.toThrow(/still being verified.*asset show a1/);
     expect(t).toBe(120_000);
+    expect(requests.filter((r) => r.method === "POST")).toHaveLength(2);
+  });
+
+  test("reports a verification that stopped while it waited", async () => {
+    let t = 0;
+    const d = { sleep: vi.fn(async (ms: number) => { t += ms; }), log: vi.fn(), now: () => t };
+    fakeServer((req) => (req.method === "GET"
+      ? { status: 200, json: { asset: { integrity: "pending" } } }
+      : conflict(t === 0 ? "upload_under_verification" : "verification_stopped")));
+    await expect(uploadVersionDirect("http://srv", "a1", p(), 120_000, d)).rejects.toMatchObject({ code: "verification_stopped" });
   });
 
   test("does not wait for a verification that has stopped", async () => {

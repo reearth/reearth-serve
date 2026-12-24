@@ -400,9 +400,9 @@ It does not know the ledger, however:
 - A session it created has no reservation and is completed under the weaker
   check for unmarked sessions (§5).
 - It completes a session whose reservation the sweep has already taken. That
-  needs a request that creates the session and hangs for more than a day while
-  both releases serve. The row could then lose its bytes; this release refuses
-  the completion.
+  needs a request that creates the session and one that completes it, whose
+  delays add up to more than a day while both releases serve. The row could
+  then lose its bytes; this release refuses the completion.
 - It can leave an object that no row uses, as it always could: when a row
   write of its own or a cleanup of its own fails, when a session it created
   is never completed, when a version arrives for an asset that was just
@@ -690,9 +690,11 @@ already holds does not keep a second copy.
   write that happens anyway. The same batch retires the classic object, guarded
   on the asset still having no `blob_key` and the blob's hash. The P1b job adopts
   only if the object still has the entity tag recorded at completion, which
-  costs one `head` for every declared match, adopted or not. If the blob is no
-  longer `ready`, the write is repeated without adoption and the row stays on
-  its classic key. Responses, jobs, usage and the request's store round trips
+  costs one `head` for every declared match, adopted or not. The blob's object
+  is `head`ed before the row gives up its own, or the row's own when there is no
+  blob. A blob whose object is missing is not adopted and not offered again. If
+  the blob is no longer `ready`, or no longer offered, when the row is written,
+  the write is repeated without adoption and the row stays on its classic key. Responses, jobs, usage and the request's store round trips
   are the same with and without adoption. Undeclared uploads are never adopted.
 - The classic object goes after its grace period, not inline: an extraction
   launched at completion can read it for hours, and an inline delete would be a

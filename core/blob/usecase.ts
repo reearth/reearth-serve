@@ -92,12 +92,12 @@ export const BLOB_UNAVAILABLE_MESSAGE =
 
 /**
  * Why a row write that was to share a blob failed: `BlobUnavailableError` when
- * the blob is no longer `ready`, else the error itself. Reading the ledger
+ * the blob is no longer `ready` or no longer shared, else the error itself. Reading the ledger
  * again tells the two apart without parsing a driver's message.
  */
 export async function sharingFailure(refs: BlobRefStore, key: string, error: unknown): Promise<unknown> {
   const row = await refs.find(key).catch(() => undefined);
-  if (row === undefined || row?.state === "ready") return error;
+  if (row === undefined || (row?.state === "ready" && row.sha256)) return error;
   return new BlobUnavailableError(key);
 }
 

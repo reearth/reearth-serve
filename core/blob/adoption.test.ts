@@ -60,6 +60,11 @@ async function sessionUpload(body: Uint8Array<ArrayBuffer>, filename = "data.txt
   return { created, result: result!, key };
 }
 
+/** The bytes enter the blob layer through a direct upload in the same workspace. */
+const hold = (body: Uint8Array<ArrayBuffer>) =>
+  uploadAsset(writes, storage, { name: "held.txt", type: "text/plain", body: new Blob([body]).stream(), size: body.byteLength, sha256: sha256(body) },
+    3600, BASE, { projectId: "p1", usageScopes: SCOPES, access: "unset", blob: { refs, scope: "w1" } });
+
 function withoutIdentity(asset: AssetMetadata) {
   const { id: _i, createdAt: _c, blobKey: _b, ...rest } = asset;
   return rest;
@@ -73,9 +78,7 @@ describe("completeUploadSession with adoption", () => {
     const plain = await sessionUpload(body);
     const afterPlain = await usage.get("workspace:w1");
 
-    // The bytes enter the blob layer through a direct upload in the same workspace.
-    const held = await uploadAsset(writes, storage, { name: "held.txt", type: "text/plain", body: new Blob([body]).stream(), size: body.byteLength, sha256: sha256(body) },
-      3600, BASE, { projectId: "p1", usageScopes: SCOPES, access: "unset", blob: { refs, scope: "w1" } });
+    const held = await hold(body);
 
     const beforeAdopted = await usage.get("workspace:w1");
     const adopted = await sessionUpload(body);
@@ -101,20 +104,58 @@ describe("completeUploadSession with adoption", () => {
     expect(await refs.find(plain.key)).toBeNull();
   });
 
-  test("adoption adds no store round trip to the request: the classic object is left for the sweep", async () => {
+  test("adoption leaves the classic object to the sweep", async () => {
     const body = bytes("no inline delete");
-    await uploadAsset(writes, storage, { name: "held.txt", type: "text/plain", body: new Blob([body]).stream(), size: body.byteLength, sha256: sha256(body) },
-      3600, BASE, { projectId: "p1", usageScopes: SCOPES, access: "unset", blob: { refs, scope: "w1" } });
+    await hold(body);
     const del = vi.spyOn(storage, "delete");
     const { key } = await sessionUpload(body);
     expect(del).not.toHaveBeenCalled();
     expect(await storage.head(key)).not.toBeNull();
   });
 
+  test("a completion makes the same store calls with and without a blob to adopt", async () => {
+    const body = bytes("counted calls");
+    const head = vi.spyOn(storage, "head");
+    await sessionUpload(body);
+    const without = head.mock.calls.length;
+    await hold(body);
+    head.mockClear();
+    const { result } = await sessionUpload(body);
+    expect(result.asset.blobKey).toBeDefined();
+    expect(head).toHaveBeenCalledTimes(without);
+  });
+
+  test("a blob whose object is missing is not adopted: the upload keeps its own bytes, and the next one does not find the blob", async () => {
+    const body = bytes("lost by the store");
+    const held = await hold(body);
+    await storage.delete(held.asset.blobKey!);
+    const { created, key } = await sessionUpload(body);
+    expect(await metadata.find(created.uploadId)).not.toHaveProperty("blobKey");
+    expect(await refs.find(key)).toBeNull();
+    expect(await storage.head(key)).not.toBeNull();
+    expect(await refs.findReusable("w1", sha256(body))).toBeNull();
+  });
+
+  test("a blob that stops being shared between the lookup and the write is not adopted", async () => {
+    const body = bytes("raced");
+    const held = await hold(body);
+    const find = refs.findReusable.bind(refs);
+    vi.spyOn(refs, "findReusable").mockImplementationOnce(async (scope, sha) => {
+      const found = await find(scope, sha);
+      await refs.stopReuse(held.asset.blobKey!, Date.now());
+      return found;
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { created, key } = await sessionUpload(body);
+    warn.mockRestore();
+    expect(await metadata.find(created.uploadId)).not.toHaveProperty("blobKey");
+    expect(await refs.find(key)).toBeNull();
+    expect(await refs.find(held.asset.blobKey!)).toMatchObject({ refCount: 1 });
+  });
+
   test("a store-reported mismatch is still 422 and leaves the object to the sweep, whatever the scope holds", async () => {
     const body = bytes("held");
-    const held = await uploadAsset(writes, storage, { name: "held.txt", type: "text/plain", body: new Blob([body]).stream(), size: body.byteLength, sha256: sha256(body) },
-      3600, BASE, { projectId: "p1", usageScopes: SCOPES, access: "unset", blob: { refs, scope: "w1" } });
+    const held = await hold(body);
     const created = await createUploadSession(sessions, presigned, {
       filename: "x.txt", contentType: "text/plain", size: body.byteLength, sha256: sha256(body),
     }, 3600, { projectId: "p1", blobScope: "w1", blobRefs: refs });

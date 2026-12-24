@@ -34,7 +34,8 @@ function noRow(id: string): SqlGuard {
 }
 
 /**
- * Fail the batch unless `key` is in `state`. D1 has no interactive
+ * Fail the batch unless `key` is in `state` and, if that is `ready`, still
+ * shared (`stopReuse` takes its hash). D1 has no interactive
  * transaction and SQLite's `RAISE()` works only inside triggers, so the
  * failure is a row whose NULL `state` the NOT NULL constraint refuses.
  */
@@ -43,7 +44,7 @@ function requireState(key: string, state: BlobState, now: number, guard: SqlGuar
   return {
     sql: `INSERT INTO blob_refs (key, ref_count, state, created_at, updated_at)
             SELECT ?1, 0, NULL, ?3, ?3
-             WHERE NOT EXISTS (SELECT 1 FROM blob_refs WHERE key = ?1 AND state = ?2) AND ${g.sql}`,
+             WHERE NOT EXISTS (SELECT 1 FROM blob_refs WHERE key = ?1 AND state = ?2 AND (state <> 'ready' OR sha256 IS NOT NULL)) AND ${g.sql}`,
     args: [key, state, now, ...g.args],
   };
 }

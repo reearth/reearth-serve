@@ -156,7 +156,7 @@ export async function completeUploadSession(
   // confirmed declared upload, so the request does the same work either way;
   // an unconfirmed one is adopted, if at all, when its verification matches.
   const adoption = options.blobStorage && session.sha256 && asset.integrity === "verified" && asset.sha256 === session.sha256
-    ? await findAdoption(blobRefs, session.blobScope, asset, session.sha256, now)
+    ? await findAdoption({ blobRefs, storage }, session.blobScope, asset, session.sha256, now)
     : null;
 
   // Job row, asset row and storage-usage counters in one atomic write (ADR-012 §3).
@@ -165,7 +165,7 @@ export async function completeUploadSession(
   // The sweep takes the object of a client that never retries.
   //
   // With an adoption the blob reference and the classic object's retirement
-  // ride in the same write; if the blob is not ready any more, the write is
+  // ride in the same write; if the blob cannot be shared any more, the write is
   // made again without them and the row keeps its own key.
   //
   // A session from before reservations existed has nothing to use up; there

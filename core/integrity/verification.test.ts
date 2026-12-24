@@ -215,12 +215,23 @@ describe("applyVerificationResult", () => {
       expect(await deps.metadata.find("a1")).not.toHaveProperty("blobKey");
     });
 
-    test("a matching upload makes the same store calls whether or not there is a blob to adopt", async () => {
+    test.each([false, true])("a matching upload makes the same store calls whether or not there is a blob to adopt (%s)", async (held) => {
+      if (held) await seedExistingBlob();
       const { job } = await seed({ declared: ACTUAL });
       const head = vi.spyOn(storage, "head");
       await applyVerificationResult(deps, job, { status: "completed", sha256: ACTUAL });
+      expect((await deps.metadata.find("a1"))?.blobKey).toBe(held ? BLOB : undefined);
+      expect(head).toHaveBeenCalledTimes(2);
+    });
+
+    test("a blob whose object is missing is not adopted, and not offered again", async () => {
+      await seedExistingBlob();
+      await storage.delete(BLOB);
+      const { job } = await seed({ declared: ACTUAL });
+      expect(await applyVerificationResult(deps, job, { status: "completed", sha256: ACTUAL })).toBe("verified");
       expect(await deps.metadata.find("a1")).not.toHaveProperty("blobKey");
-      expect(head).toHaveBeenCalledOnce();
+      expect(await deps.blobRefs.find("assets/a1/data.bin")).toBeNull();
+      expect(await deps.blobRefs.findReusable("w1", ACTUAL)).toBeNull();
     });
 
     test("a blob in another workspace is never adopted", async () => {

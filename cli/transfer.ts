@@ -157,7 +157,9 @@ export async function uploadDirect(endpoint: string, p: Payload, deps: TransferD
  * hash (a large presigned upload, minutes per hundred GiB), the server refuses
  * new versions with `upload_under_verification`. The CLI then waits — polling
  * the asset, not re-sending the body — for up to `waitMs`, and uploads once
- * the asset is `verified`. A 0 wait fails at once with the same explanation.
+ * the asset is `verified`. When the wait ends it uploads once more all the
+ * same: the asset does not show a verification that has stopped, the answer
+ * does. A 0 wait fails at once.
  */
 export async function uploadVersionDirect(
   endpoint: string,
@@ -202,7 +204,7 @@ async function waitForVerification(
   let delay = VERIFICATION_POLL_MIN_MS;
   for (;;) {
     const remaining = deadline - deps.now();
-    if (remaining <= 0) throw stillPending();
+    if (remaining <= 0) return;
     await deps.sleep(Math.min(delay, remaining));
     delay = Math.min(delay * 2, VERIFICATION_POLL_MAX_MS);
     const res = await fetch(`${endpoint}${PATHS.asset(assetId)}`, { headers: { ...(await commonHeaders()) } });
