@@ -1,10 +1,14 @@
+import type { StoredFile } from "../asset/model";
 import type { FileStorage } from "../asset/repository";
+import { resolveRange, type RangeRequest } from "../file/stream";
 import type { ArchiveCache, Built } from "./cache";
 import { contentTypeOf } from "./content-type";
 import { createLocatorBuilder } from "./locator";
 import { createSurvey, createTableBuilder, listedPath, tableBytes, type TableEntry } from "./table";
+import { gzipMember, GZIP_HEADER_BYTES, GZIP_TRAILER_BYTES } from "./transmux";
 import { memoryView, scanView, type TableView } from "./views";
 import { locateDirectory, readAll, readRecords, type Directory, type DirectoryRefusal, type RecordsRead } from "./zip/directory";
+import { readEntryBytes, type ArchiveObject } from "./zip/entry";
 
 const MIB = 1024 * 1024;
 /** Held as a sorted table up to this size, and as a locator above it. A Worker isolate has 128 MiB for everything. */
@@ -71,6 +75,14 @@ export interface ArchiveListPage {
   next?: string;
 }
 
+export type ArchiveOpenFailure = "not-found" | "unsupported-method" | "encrypted" | "corrupt" | "changed";
+
+export type ArchiveOpenResult =
+  | { ok: true; file: StoredFile; originalSize: number }
+  | { ok: false; reason: ArchiveOpenFailure }
+  /** The range starts past the entry. `file` describes the entry, for the headers of a 304 or a 416, and has no bytes. */
+  | { ok: false; reason: "unsatisfiable"; file: StoredFile; originalSize: number };
+
 export interface ArchiveReader {
   /** The lone root folder stripped from every path, "" when none. */
   readonly rootPrefix: string;
@@ -78,6 +90,7 @@ export interface ArchiveReader {
   readonly entryCount: number;
   stat(path: ArchivePath): Promise<ArchiveEntryInfo | null>;
   list(query: ArchiveListQuery): Promise<ArchiveListPage>;
+  open(path: ArchivePath, options?: { range?: RangeRequest | null }): Promise<ArchiveOpenResult>;
 }
 
 /**
@@ -88,11 +101,15 @@ export interface ArchiveReader {
  */
 export async function openArchive(deps: ArchiveDeps, source: ArchiveSource): Promise<OpenResult> {
   const cacheKey = `${source.key}#${source.size}`;
-  const built = await deps.archives.load(cacheKey, () =>
-    buildView(deps.storage, source, () => deps.archives.evict(cacheKey)),
-  );
+  const evict = () => deps.archives.evict(cacheKey);
+  let builtThisRequest = false;
+  const built = await deps.archives.load(cacheKey, () => {
+    builtThisRequest = true;
+    return buildView(deps.storage, source, evict);
+  });
   if (!built.ok) return built;
-  return { ok: true, reader: readerOver(built.view) };
+  const archive: ArchiveObject = { storage: deps.storage, key: source.key, dataEnd: built.view.dataEnd, etag: built.view.etag };
+  return { ok: true, reader: readerOver(built.view, archive, { builtThisRequest, evict }) };
 }
 
 export async function buildView(
@@ -128,7 +145,7 @@ export async function buildView(
   const builder = createTableBuilder(plan);
   const read = await readRecords(storage, source.key, directory, builder.add);
   if (!read.ok) return refusal(read);
-  return { ok: true, view: memoryView(builder.build(), read.count, rules.rootPrefix), bytes: tableBytes(plan) };
+  return { ok: true, view: memoryView(builder.build(), read.count, rules.rootPrefix, directory), bytes: tableBytes(plan) };
 }
 
 /** An original replaced under the read is as good as gone for this view, and like a missing one is looked at afresh next time. */
@@ -142,7 +159,11 @@ async function holdDirectory(storage: FileStorage, key: string, directory: Direc
   return file && { ...directory, bytesFromTail: await readAll(file.body, directory.size) };
 }
 
-function readerOver(view: TableView): ArchiveReader {
+function readerOver(view: TableView, archive: ArchiveObject, cached: { builtThisRequest: boolean; evict: () => void }): ArchiveReader {
+  const stale = (): ArchiveOpenResult => {
+    cached.evict();
+    return { ok: false, reason: "changed" };
+  };
   return {
     rootPrefix: view.rootPrefix,
     entryCount: view.entryCount,
@@ -159,7 +180,53 @@ function readerOver(view: TableView): ArchiveReader {
       });
       return { entries: page.entries.map(toInfo), commonPrefixes: page.commonPrefixes, ...(page.next !== undefined && { next: page.next }) };
     },
+    async open(path, options) {
+      const entry = await view.find(path);
+      if (!entry) return { ok: false, reason: "not-found" };
+      const info = toInfo(entry);
+      if (!info.readable) return { ok: false, reason: info.unreadableReason === "encrypted" ? "encrypted" : "unsupported-method" };
+      if (!sizesAgree(entry)) return { ok: false, reason: "corrupt" };
+      const part = resolveRange(options?.range ?? null, entry.size);
+      const etag = entryEtag(view.etag, entry);
+      const describe = (body: ReadableStream<Uint8Array>): StoredFile => entry.method === STORED || entry.size === 0
+        ? { body, size: entry.size, contentType: info.contentType, etag }
+        : {
+            body,
+            size: GZIP_HEADER_BYTES + entry.compressedSize + GZIP_TRAILER_BYTES,
+            contentType: info.contentType,
+            contentEncoding: "gzip",
+            etag,
+          };
+      if (part.kind === "unsatisfiable") {
+        return { ok: false, reason: "unsatisfiable", file: describe(new Blob([]).stream()), originalSize: entry.size };
+      }
+      if (entry.size === 0) return { ok: true, file: describe(new Blob([]).stream()), originalSize: 0 };
+
+      const range = entry.method === STORED && part.kind === "part" ? { offset: part.offset, length: part.length } : null;
+      const read = await readEntryBytes(archive, entry, range ?? undefined);
+      if (!read.ok) {
+        if (read.reason === "corrupt" || (read.reason === "mismatch" && cached.builtThisRequest)) return { ok: false, reason: "corrupt" };
+        return stale();
+      }
+
+      const file = entry.method === STORED
+        ? { ...describe(read.body), ...(range && { range: { ...range, totalSize: entry.size } }) }
+        : describe(gzipMember(read.body, entry.crc32, entry.size));
+      return { ok: true, file, originalSize: entry.size };
+    },
   };
+}
+
+/** A stored entry's bytes are its data, and deflate never encodes a non-empty entry in zero bytes. */
+function sizesAgree(entry: TableEntry): boolean {
+  if (entry.method === STORED) return entry.compressedSize === entry.size;
+  return entry.compressedSize > 0 || entry.size === 0;
+}
+
+function entryEtag(archiveEtag: string | undefined, entry: TableEntry): string {
+  const crc = entry.crc32.toString(16).padStart(8, "0");
+  const original = archiveEtag?.replace(/^W\//, "").replace(/"/g, "");
+  return original ? `"${original}-${crc}"` : `"${crc}-${entry.size.toString(16)}"`;
 }
 
 function toInfo(entry: TableEntry): ArchiveEntryInfo {

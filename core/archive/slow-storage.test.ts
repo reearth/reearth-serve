@@ -1,8 +1,8 @@
 import { expect, test } from "vitest";
 import { MemoryFileStorage } from "../../adapters/memory/storage";
+import { writeZip } from "../../adapters/memory/zip";
 import type { FileStorage } from "../asset/repository";
 import { createArchiveCache, openArchive } from "./index";
-import { writeZip } from "./testing";
 
 const SILENCE_MS = 100;
 

@@ -25,6 +25,8 @@ export interface ListResult {
  */
 export interface TableView {
   readonly entryCount: number;
+  readonly etag: string | undefined;
+  readonly dataEnd: number;
   readonly rootPrefix: string;
   find(path: string): Promise<TableEntry | null>;
   list(query: ListQuery): Promise<ListResult>;
@@ -36,9 +38,11 @@ const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 const MAX_CANDIDATE_READS = 8;
 const PAGE_NAME_BYTES = 8 * 1024 * 1024;
 
-export function memoryView(table: EntryTable, entryCount: number, rootPrefix: string): TableView {
+export function memoryView(table: EntryTable, entryCount: number, rootPrefix: string, directory: Pick<Directory, "offset" | "etag">): TableView {
   return {
     entryCount,
+    etag: directory.etag,
+    dataEnd: directory.offset,
     rootPrefix,
     async find(path) {
       const key = encoder.encode(path);
@@ -107,6 +111,8 @@ export function scanView(
 
   return {
     entryCount,
+    etag: directory.etag,
+    dataEnd: directory.offset,
     rootPrefix: rules.rootPrefix,
     async find(path) {
       let reads = 0;
