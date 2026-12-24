@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { IncomingMessage } from "node:http";
 import { AwsV4Signer } from "aws4fetch";
-import type { S3Config } from "./config";
+import type { CredentialSource, S3ClientConfig, S3Location } from "./config";
 import { S3Error } from "./error";
 import { isSuccess, Transport, type RequestBody, type Timeouts } from "./transport";
 import { errorCode } from "./xml";
@@ -54,15 +54,17 @@ export type S3ClientOptions = Partial<Timeouts> & {
 /** Signs and sends requests to one bucket. */
 export class S3Client {
   readonly timeouts: Timeouts;
-  readonly #config: S3Config;
+  readonly #location: S3Location;
+  readonly #credentials: CredentialSource;
   readonly #transport: Transport;
   readonly #retryDelaysMs: readonly number[];
   readonly #now: () => Date;
   /** Kept by the signer. Its keys contain the secret, so it must never leave this field. */
   readonly #signingKeys = new Map<string, ArrayBuffer>();
 
-  constructor(config: S3Config, options: S3ClientOptions = {}) {
-    this.#config = config;
+  constructor(config: S3ClientConfig, options: S3ClientOptions = {}) {
+    this.#location = config;
+    this.#credentials = "credentials" in config ? config.credentials : async () => config;
     this.timeouts = {
       connectMs: options.connectMs ?? 10_000,
       responseMs: options.responseMs ?? 120_000,
@@ -104,14 +106,16 @@ export class S3Client {
       throw new RangeError(`a presigned URL must expire after 1 to ${MAX_PRESIGN_SECONDS} whole seconds`);
     }
     const query = { ...target.query, "X-Amz-Expires": String(expiresInSeconds) };
-    const { url } = await this.#signer({ ...target, query }, this.#config.publicEndpoint, true).sign();
+    const signer = await this.#signer({ ...target, query }, this.#location.publicEndpoint, true);
+    const { url } = await signer.sign();
     // The signer rewrites the query as a form, where a space becomes `+`.
     return url.href.replace(/\+/g, "%20");
   }
 
   async #attempt(request: S3Request): Promise<IncomingMessage> {
     const { operation, body } = request;
-    const { method, url, headers } = await this.#signer(request, this.#config.endpoint, false).sign();
+    const signer = await this.#signer(request, this.#location.endpoint, false);
+    const { method, url, headers } = await signer.sign();
     const { response, abort } = await this.#transport.exchange({
       operation,
       method,
@@ -129,16 +133,17 @@ export class S3Client {
     throw new S3Error({ operation, status: response.statusCode ?? null, code });
   }
 
-  #signer(target: Target, endpoint: string, signQuery: boolean): AwsV4Signer {
-    const { accessKeyId, secretAccessKey, region } = this.#config;
+  async #signer(target: Target, endpoint: string, signQuery: boolean): Promise<AwsV4Signer> {
+    const { accessKeyId, secretAccessKey, sessionToken } = await this.#credentials();
     return new AwsV4Signer({
       method: target.method,
       url: this.#url(endpoint, target),
       headers: target.headers,
       accessKeyId,
       secretAccessKey: secretAccessKey.reveal(),
+      sessionToken: sessionToken?.reveal(),
       service: "s3",
-      region,
+      region: this.#location.region,
       cache: this.#signingKeys,
       datetime: this.#now().toISOString().replace(/[:-]|\.\d{3}/g, ""),
       signQuery,
@@ -148,7 +153,7 @@ export class S3Client {
   }
 
   #url(endpoint: string, { path, query = {} }: Target): string {
-    const { bucket, pathStyle } = this.#config;
+    const { bucket, pathStyle } = this.#location;
     const base = pathStyle ? `${endpoint}/${bucket}` : endpoint.replace("://", `://${bucket}.`);
     const search = Object.entries(query).map(([name, value]) => `${encode(name)}=${encode(value)}`);
     return `${base}${path === "bucket" ? "" : `/${path}`}${search.length > 0 ? `?${search.join("&")}` : ""}`;

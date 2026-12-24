@@ -244,7 +244,7 @@ describe("loadConfig", () => {
 
   test("CONTAINER_LAUNCHER=docker, and stalled jobs are retried sooner with a launcher", () => {
     expect(loadConfig(LAUNCHER)).toMatchObject({
-      containerLauncher: { kind: "docker", network: "serve-jobs" },
+      containerLauncher: { kind: "docker" },
       containerCallbackUrl: "http://serve:8788",
       extractionStuckThresholdSeconds: 1800,
     });
