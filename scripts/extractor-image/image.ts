@@ -17,6 +17,8 @@ import type { ArchiveExtractorParams } from "../../core/container/port";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
 const HOST = "host.docker.internal";
+/** The only region R2 has, and the one the extractor signs for. */
+const REGION = "auto";
 /** What Cloudflare gives an instance: https://developers.cloudflare.com/containers/platform-details/limits/ */
 const INSTANCES: Record<string, { cpus: number; memoryMiB: number }> = {
   "standard-4": { cpus: 4, memoryMiB: 12 * 1024 },
@@ -91,7 +93,7 @@ export async function startStand(settings: Record<string, string>) {
     await docker("network", "create", network);
     await docker("run", "--detach", "--name", s3, "--network", network, "--publish", "127.0.0.1::7070", "--volume", "/data", "--volume", "/meta",
       "--env", `ROOT_ACCESS_KEY=${keys.id}`, "--env", `ROOT_SECRET_KEY=${keys.secret}`,
-      s3Image(), "--port", ":7070", "--region", "auto", "posix", "--sidecar", "/meta", "/data");
+      s3Image(), "--port", ":7070", "--region", REGION, "posix", "--sidecar", "/meta", "/data");
     const endpoint = `http://${(await docker("port", s3, "7070/tcp")).split("\n")[0]}`;
     await answers(endpoint, 30);
 
@@ -109,9 +111,11 @@ export async function startStand(settings: Record<string, string>) {
 
     const client = new S3Client(parseS3Config({
       OBJECT_STORE_ENDPOINT: endpoint, OBJECT_STORE_ACCESS_KEY_ID: keys.id, OBJECT_STORE_SECRET_ACCESS_KEY: keys.secret,
-      OBJECT_STORE_REGION: "auto", OBJECT_STORE_BUCKET: String(config.vars.R2_BUCKET_NAME ?? "reearth-serve"),
+      OBJECT_STORE_REGION: REGION, OBJECT_STORE_BUCKET: String(config.vars.R2_BUCKET_NAME ?? "reearth-serve"),
     })!);
-    await client.sendForHeaders({ operation: "CreateBucket", method: "PUT", path: "bucket" });
+    // A server of any other region than us-east-1 wants to hear its name here.
+    const where = Buffer.from(`<CreateBucketConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><LocationConstraint>${REGION}</LocationConstraint></CreateBucketConfiguration>`);
+    await client.sendForHeaders({ operation: "CreateBucket", method: "PUT", path: "bucket", headers: { "Content-Type": "application/xml", "Content-Length": String(where.byteLength) }, body: [where] });
 
     const extract = async (params: ArchiveExtractorParams, limitSeconds: number): Promise<Run> => {
       await deps.containers.launchArchiveExtractor(params);
