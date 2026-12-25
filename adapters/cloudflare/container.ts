@@ -1,11 +1,13 @@
 import { Container } from "@cloudflare/containers";
-import { archiveExtractorEnv, objectStoreEnv, type ObjectStoreCredentials } from "./container-env";
+import { archiveExtractorEnv, integrityVerifierEnv, objectStoreEnv, type ObjectStoreCredentials } from "./container-env";
 import { R2PresignedUrlGenerator } from "./presigned";
 import { legacyThumbKey, versionThumbKey } from "../../core/asset/usecase/shared";
 import { THUMBNAIL_CONTENT_TYPE, THUMBNAIL_SIZES, thumbnailFilename } from "../../core/thumbnail/sizes";
 import type {
   ArchiveExtractorParams,
   ContainerLauncher,
+  IntegrityVerifierOutcome,
+  IntegrityVerifierParams,
   ThumbnailGeneratorParams,
 } from "../../core/container/port";
 
@@ -146,6 +148,35 @@ export class CloudflareContainerLauncher implements ContainerLauncher {
     }
   }
 
+  // Hash verification (ADR-017 §2) runs in the extractor's image and Durable
+  // Object class, with MODE=verify. It needs exactly what extraction needs —
+  // S3 credentials to stream the object and the secret to call back — and is
+  // as long-running (a 250 GiB object), so a separate class would duplicate
+  // the image, the lifetime handling and the capacity settings for no gain.
+  get integrityVerifierAvailable(): boolean {
+    return this.archiveExtractorAvailable;
+  }
+
+  async verifyIntegrity(params: IntegrityVerifierParams): Promise<IntegrityVerifierOutcome> {
+    const { archiveExtractor, objectStore, internalApiSecret } = this.config;
+    if (!archiveExtractor || !objectStore || !internalApiSecret) {
+      throw new Error("archive extractor container is not configured");
+    }
+    // Its own instance per job, never the one extracting the same asset.
+    const stub = archiveExtractor.get(archiveExtractor.idFromName(`verify:${params.jobId}`)) as
+      DurableObjectStub & ArchiveExtractorContainer;
+    const result = await stub.startExtraction({
+      ...objectStoreEnv(objectStore),
+      ...integrityVerifierEnv(params),
+      WORKER_API_URL: this.config.baseUrl,
+      INTERNAL_API_SECRET: internalApiSecret,
+    });
+    if (result !== "started") {
+      throw new Error(`verifier container failed to start: ${result}`);
+    }
+    return { started: true };
+  }
+
   get thumbnailGeneratorAvailable(): boolean {
     return Boolean(this.config.thumbnailGenerator && this.config.objectStore);
   }
@@ -191,7 +222,8 @@ async function signThumbnailUrls(signer: R2PresignedUrlGenerator, params: Thumbn
       const key = params.versionId
         ? versionThumbKey(params.assetId, params.versionId, filename)
         : legacyThumbKey(params.assetId, filename);
-      return [size, await signer.generatePutUrl(key, THUMBNAIL_CONTENT_TYPE, THUMBNAIL_URL_TTL_SECONDS)] as const;
+      const { url } = await signer.generatePutUrl(key, THUMBNAIL_CONTENT_TYPE, THUMBNAIL_URL_TTL_SECONDS);
+      return [size, url] as const;
     }),
   );
   return {

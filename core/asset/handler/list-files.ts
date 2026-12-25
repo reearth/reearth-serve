@@ -3,7 +3,7 @@ import { describeRoute } from "hono-openapi";
 import { resolver, validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../../types";
 import { activeVersion, getAssetMetadata } from "../usecase";
-import { archiveSource, mainKey, manifestKey, servedLayouts } from "../layout";
+import { archiveSource, manifestKey, servedLayouts } from "../layout";
 import { openArchive, type ArchiveReader } from "../../archive";
 import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
 import { fileListExamples } from "../../openapi-examples";
@@ -45,9 +45,20 @@ export function registerListFilesRoute(app: Hono<AppEnv>) {
     if (!layouts[0].archive) {
       const layout = layouts[0];
       if (prefix && !layout.filename.startsWith(prefix)) return ndjson("");
-      const head = await storage.head(mainKey(layout));
-      const hash = head?.etag ? `md5:${head.etag.replace(/"/g, "")}` : undefined;
-      const entry = { path: layout.filename, size: layout.size, contentType: storedMediaType(layout.contentType), ...(hash && { hash }) };
+      const head = await storage.head(layout.originalKey);
+      const etag = head && (layout.etag ?? head.etag);
+      const hash = etag ? `md5:${etag.replace(/"/g, "")}` : undefined;
+      // The ledger's hash of the stored bytes (ADR-017), with its integrity
+      // so a client can tell a confirmed hash from a declared one still
+      // being verified. `contentEncoding` says whether those stored bytes
+      // are what a download gives a decompressing client.
+      const entry = {
+        path: layout.filename, size: layout.size, contentType: storedMediaType(layout.contentType),
+        ...(layout.contentEncoding && { contentEncoding: layout.contentEncoding }),
+        ...(hash && { hash }),
+        ...(layout.sha256 && { sha256: layout.sha256 }),
+        ...(layout.integrity && { integrity: layout.integrity }),
+      };
       return ndjson(JSON.stringify(entry) + "\n");
     }
 

@@ -1,8 +1,13 @@
 // A file labelled gzip is served by decoding it, so its bytes must be gzip.
+import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { beforeEach, describe, expect, test, vi } from "vitest";
+import { MemoryKeyValue } from "../../adapters/memory/memory-kv";
 import { createApp } from "../../core/app";
 import { storageKey } from "../../core/asset/usecase/shared";
+import { BLOB_GRACE_MS } from "../../core/blob/model";
+import { sweepBlobs } from "../../core/blob/usecase";
+import { SubrequestBudget } from "../../core/cleanup/usecase";
 import { buildNodeRuntime, type NodeRuntime } from "./deps";
 
 const TEXT = JSON.stringify({ items: Array.from({ length: 200 }, (_, id) => ({ id })) });
@@ -14,10 +19,10 @@ let runtime: NodeRuntime;
 let app: ReturnType<typeof createApp>;
 let session: Record<string, string>;
 
-beforeEach(() => {
-  runtime = buildNodeRuntime({ ANONYMOUS_UPLOAD_ENABLED: "true" });
+function start(env: Record<string, string> = {}) {
+  runtime = buildNodeRuntime({ ANONYMOUS_UPLOAD_ENABLED: "true", ...env });
   runtime.deps.presignedUrls = {
-    generatePutUrl: async (key) => `https://storage.example.test/${key}`,
+    generatePutUrl: async (key) => ({ url: `https://storage.example.test/${key}`, headers: {} }),
     createMultipartUpload: async () => "multipart-1",
     generateUploadPartUrl: async (key, _id, part) => `https://storage.example.test/${key}?partNumber=${part}`,
     completeMultipartUpload: async () => {},
@@ -25,7 +30,8 @@ beforeEach(() => {
   };
   app = createApp(runtime.deps);
   session = {};
-});
+}
+beforeEach(() => start());
 
 async function call(method: string, path: string, headers: Record<string, string> = {}, body?: BodyInit) {
   const res = await app.fetch(new Request(`http://localhost${path}`, {
@@ -49,7 +55,13 @@ const upload = (path: string, bytes: Uint8Array, headers: Record<string, string>
     "Content-Length": String(bytes.length), "X-Original-Size": String(PLAIN.length), ...headers,
   }, body);
 
-const storedKeys = async () => (await runtime.deps.storage.list("assets/")).keys;
+const storedKeys = async () => (await runtime.deps.storage.list("")).keys;
+/** What is left once the sweep has deleted every object that no row uses. */
+async function keptKeys() {
+  const { blobRefs, storage } = runtime.deps;
+  await sweepBlobs({ blobRefs, storage, cache: new MemoryKeyValue() }, new SubrequestBudget(1000), Date.now() + 3 * BLOB_GRACE_MS);
+  return storedKeys();
+}
 
 async function read(id: string, headers: Record<string, string> = {}, method = "GET") {
   return call(method, `/files/${id}/data.json`, { "Accept-Encoding": "identity", ...headers });
@@ -102,38 +114,42 @@ test("a new version labelled gzip is refused when its body is not, and the curre
   expect((await upload(`/api/v1/assets/${asset.id}`, GZIP)).status).toBe(201);
 });
 
-describe("completing a presigned upload", () => {
-  async function begin(bytes: Uint8Array, contentEncoding: string | undefined, partCount?: number) {
-    const res = await call("POST", "/api/v1/assets/uploads", { "Content-Type": "application/json" },
-      JSON.stringify({ filename: "data.json", contentType: "application/json", size: PLAIN.length, ...(partCount && { partCount }) }));
-    expect(res.status).toBe(201);
-    const { uploadId } = await res.json() as { uploadId: string };
-    const put = () => runtime.deps.storage.put(
+async function begin(bytes: Uint8Array, contentEncoding: string | undefined, { partCount, sha256 }: { partCount?: number; sha256?: string } = {}) {
+  const res = await call("POST", "/api/v1/assets/uploads", { "Content-Type": "application/json" },
+    JSON.stringify({ filename: "data.json", contentType: "application/json", size: PLAIN.length, ...(partCount && { partCount }), ...(sha256 && { sha256 }) }));
+  expect(res.status).toBe(201);
+  const { uploadId } = await res.json() as { uploadId: string };
+  const put = async () => {
+    await runtime.deps.storage.put(
       storageKey(uploadId, "data.json"), chunked(bytes, 1 << 20), "application/json", bytes.length,
       contentEncoding ? { contentEncoding } : undefined,
     );
-    if (partCount) runtime.deps.presignedUrls!.completeMultipartUpload = put;
-    else await put();
-    return uploadId;
-  }
-  const complete = (id: string, parts?: object[]) => call("POST", `/api/v1/assets/uploads/${id}/complete`,
-    parts ? { "Content-Type": "application/json" } : {}, parts && JSON.stringify({ parts }));
+  };
+  if (partCount) runtime.deps.presignedUrls!.completeMultipartUpload = put;
+  else await put();
+  return uploadId;
+}
+const complete = (id: string, parts?: object[]) => call("POST", `/api/v1/assets/uploads/${id}/complete`,
+  parts ? { "Content-Type": "application/json" } : {}, parts && JSON.stringify({ parts }));
 
+describe("completing a presigned upload", () => {
   test.each([["plain text", PLAIN], ["two bytes", GZIP.slice(0, 2)], ["nothing", new Uint8Array(0)]])(
     "is refused with 400 when the stored object is labelled gzip and holds %s, and the object is gone", async (_, bytes) => {
       const id = await begin(bytes, "gzip");
       const res = await complete(id);
       expect([res.status, await res.json()]).toEqual([400, REFUSAL]);
-      expect(await storedKeys()).toEqual([]);
+      // No other completion of this session can use the object any more.
+      expect(await runtime.deps.blobRefs.find(storageKey(id, "data.json"))).toMatchObject({ state: "retired" });
+      expect(await keptKeys()).toEqual([]);
       expect((await call("GET", `/api/v1/assets/${id}`)).status).toBe(404);
       expect((await complete(id)).status).toBe(404);
     });
 
   test("is refused the same way for a multipart upload", async () => {
-    const id = await begin(PLAIN, "gzip", 2);
+    const id = await begin(PLAIN, "gzip", { partCount: 2 });
     const res = await complete(id, [{ partNumber: 1, etag: '"e"' }]);
     expect([res.status, await res.json()]).toEqual([400, REFUSAL]);
-    expect(await storedKeys()).toEqual([]);
+    expect(await keptKeys()).toEqual([]);
   });
 
   // A file over 1 GiB is too large to compress in memory, so clients send it as it is.
@@ -145,17 +161,49 @@ describe("completing a presigned upload", () => {
     expect(created.mock.calls[0]![2]?.contentEncoding).toBe(label);
   });
 
-  test("does not delete an object that was replaced while the first one was checked", async () => {
+  test("keeps an object that was replaced and completed while the first one was checked", async () => {
     const id = await begin(PLAIN, "gzip");
     const { storage } = runtime.deps;
     const get = storage.get.bind(storage);
     vi.spyOn(storage, "get").mockImplementationOnce(async (key, range) => {
       const mislabelled = await get(key, range);
       await storage.put(key, chunked(GZIP, 1 << 20), "application/json", GZIP.length, { contentEncoding: "gzip" });
+      expect((await complete(id)).status).toBe(201);
       return mislabelled;
     });
+    expect((await complete(id)).status).toBe(201);
+    expect(await keptKeys()).toEqual([storageKey(id, "data.json")]);
+    expect(await (await read(id)).text()).toBe(TEXT);
+  });
+
+  test("a second completion with better bytes is kept when it ends before the first gives the key up", async () => {
+    const id = await begin(PLAIN, "gzip");
+    const { storage, blobRefs } = runtime.deps;
+    const key = storageKey(id, "data.json");
+    const giveUp = blobRefs.giveUp.bind(blobRefs);
+    vi.spyOn(blobRefs, "giveUp").mockImplementationOnce(async (...args) => {
+      await storage.put(key, chunked(GZIP, 1 << 20), "application/json", GZIP.length, { contentEncoding: "gzip" });
+      expect((await complete(id)).status).toBe(201);
+      return giveUp(...args);
+    });
+    expect((await complete(id)).status).toBe(201);
+    expect(await keptKeys()).toEqual([key]);
+    expect(await (await read(id)).text()).toBe(TEXT);
+  });
+
+  test("a second completion with better bytes gets no row once the first has given the key up", async () => {
+    const id = await begin(PLAIN, "gzip");
+    const { storage, uploadSessions } = runtime.deps;
+    const drop = uploadSessions.delete.bind(uploadSessions);
+    // The session is still readable while its delete is under way.
+    vi.spyOn(uploadSessions, "delete").mockImplementationOnce(async (session) => {
+      await storage.put(storageKey(id, "data.json"), chunked(GZIP, 1 << 20), "application/json", GZIP.length, { contentEncoding: "gzip" });
+      expect((await complete(id)).status).toBe(404);
+      return drop(session);
+    });
     expect((await complete(id)).status).toBe(400);
-    expect(await storedKeys()).toEqual([storageKey(id, "data.json")]);
+    expect((await call("GET", `/api/v1/assets/${id}`)).status).toBe(404);
+    expect(await keptKeys()).toEqual([]);
   });
 
   test.each([["gzip data labelled gzip", GZIP, "gzip"], ["plain data without the label", PLAIN, undefined]] as const)(
@@ -164,6 +212,49 @@ describe("completing a presigned upload", () => {
       expect((await complete(id)).status).toBe(201);
       expect(await (await read(id)).text()).toBe(TEXT);
     });
+});
+
+describe.each(["false", "true"])("a mislabelled upload with the right declared hash, storage by hash %s", (setting) => {
+  const sha256 = createHash("sha256").update(PLAIN).digest("hex");
+  const assets = async () => (await runtime.deps.metadata.list({ scope: { kind: "session", sessionId: session["X-Session-Id"]! } })).items;
+  beforeEach(() => start({ BLOB_STORAGE_ENABLED: setting }));
+
+  const uploads: [string, () => Promise<Response>][] = [
+    ["direct", () => upload("/api/v1/assets", PLAIN, { "X-Content-SHA256": sha256 })],
+    ["presigned", async () => complete(await begin(PLAIN, "gzip", { sha256 }))],
+    ["multipart", async () => complete(await begin(PLAIN, "gzip", { sha256, partCount: 2 }), [{ partNumber: 1, etag: '"e"' }])],
+  ];
+
+  test.each(uploads)("%s: is refused with 400, has no row and leaves nothing", async (_, send) => {
+    const res = await send();
+    expect([res.status, await res.json()]).toEqual([400, REFUSAL]);
+    expect(await assets()).toEqual([]);
+    expect(await keptKeys()).toEqual([]);
+  });
+
+  test.each(uploads)("%s: is refused the same way when the same bytes are stored already, and leaves those alone", async (_, send) => {
+    const held = await call("POST", "/api/v1/assets", {
+      "X-Filename": "data.json", "Content-Type": "application/json", "Content-Length": String(PLAIN.length), "X-Content-SHA256": sha256,
+    }, PLAIN);
+    expect(held.status).toBe(201);
+    const { asset } = await held.json() as { asset: { id: string } };
+    const before = await storedKeys();
+
+    const res = await send();
+    expect([res.status, await res.json()]).toEqual([400, REFUSAL]);
+    expect((await assets()).map(({ id }) => id)).toEqual([asset.id]);
+    expect(await keptKeys()).toEqual(before);
+    expect(await (await read(asset.id)).text()).toBe(TEXT);
+  });
+
+  test("a new version is refused with 400 and leaves nothing", async () => {
+    const { asset } = await (await upload("/api/v1/assets", GZIP)).json() as { asset: { id: string } };
+    const before = await storedKeys();
+    const res = await upload(`/api/v1/assets/${asset.id}`, PLAIN, { "X-Content-SHA256": sha256 });
+    expect([res.status, await res.json()]).toEqual([400, REFUSAL]);
+    expect((await runtime.deps.versions.findByAssetId(asset.id)).items).toEqual([]);
+    expect(await keptKeys()).toEqual(before);
+  });
 });
 
 describe("a stored file labelled gzip that cannot be decoded", () => {

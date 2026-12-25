@@ -64,7 +64,7 @@ const GCS_HOST = "gcs.example.test";
 const INTERNAL_SECRET = "internal-api-secret";
 
 const presignedUrls: PresignedUrlGenerator = {
-  generatePutUrl: async (key) => `https://uploads.example.test/${key}`,
+  generatePutUrl: async (key) => ({ url: `https://uploads.example.test/${key}`, headers: {} }),
   createMultipartUpload: async () => "multipart-upload",
   generateUploadPartUrl: async (key, _uploadId, part) => `https://uploads.example.test/${key}?part=${part}`,
   completeMultipartUpload: async () => {},

@@ -100,9 +100,9 @@ describe.each(stores)("an asset created restricted is never observable as public
     const s = await open();
     await s.writes.createAsset({ asset: base });
     await s.metadata.setProtection(base.id, { access: "restricted" });
-    await s.writes.createAsset({ asset: base });
+    await s.writes.createAsset({ asset: base }).catch(() => {});
     expect(await accessOf(s)).toBe("restricted");
-    await s.writes.createAsset({ asset: { ...base, access: "public" } });
+    await s.writes.createAsset({ asset: { ...base, access: "public" } }).catch(() => {});
     expect(await accessOf(s)).toBe("restricted");
   });
 

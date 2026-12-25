@@ -34,7 +34,6 @@ bytes live in process memory and are lost.
 3. **Hrana over HTTP is the off-Cloudflare database**, with self-hosted sqld
    first. One primary instance, run by the operator.
 4. **Multi-row writes are one atomic `batch()`.** No interactive transactions.
-   Version delete does not follow this yet and has to.
 5. **Off Cloudflare, queues are a table drained by a cron call.** Managed
    queues come later, behind the same port.
 6. **The Node runtime stays working.** Its e2e suite runs in CI on every
@@ -105,6 +104,7 @@ table at the top.
 
 - The thumbnail container gets no key. It touches one source and four known outputs, so the Worker signs a URL for each (ADR-009 §4).
 - The archive extractor gets a key for the whole bucket. It writes `files/<entry path>`, and it learns the entry paths only by reading the archive. It also reads, writes and deletes its checkpoint, entry list and manifest chunks, and uses multipart uploads. Presigned URLs cannot name those objects in advance.
+- Hash verification (ADR-017 §2) runs in the extractor's image and gets the same key, although it only reads one object.
 
 Two ways could narrow the extractor's key. Neither is built.
 
@@ -209,7 +209,7 @@ Run the SQL server on `localhost` next to each Serve instance (the usual sidecar
 - Provider code is confined to `adapters/<cloud>/` and `runtime/<cloud>/`; `core/` compiles without `@cloudflare/workers-types`.
 - The e2e suite runs against `runtime/node` + `adapters/memory/` with no cloud credentials, in CI on every change. Presigned upload, container and thumbnail tests are skipped there. A separate CI job runs the S3 adapter, and the Node runtime on it, against an S3-compatible server.
 - SQL stays a single dialect. The off-Cloudflare database backend can change (any Hrana server) without a Serve release.
-- Asset create, version create, job status and asset delete are atomic on every runtime, including D1 (`AtomicWrites`, `adapters/sql/writes.ts`). The expiry cleanup deletes an asset through the same write. Version delete still runs as separate statements.
+- Asset create, version create, job status, asset delete and version delete are atomic on every runtime, including D1 (`AtomicWrites`, `adapters/sql/writes.ts`). The expiry cleanup deletes an asset through the same write.
 
 **Negative**
 
