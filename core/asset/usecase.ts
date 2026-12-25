@@ -9,7 +9,7 @@ export { abandonVersionUpload, completeVersionUpload, isVersionUploadSession, ty
 export { listVersions } from "./usecase/list-versions";
 export { getVersion } from "./usecase/get-version";
 export { deleteVersion } from "./usecase/delete-version";
-export { updateAsset } from "./usecase/update-asset";
+export { canActivate, updateAsset } from "./usecase/update-asset";
 export { setAssetAccess } from "./usecase/set-access";
 export { checkSpaChange } from "./usecase/set-spa";
 export { updateVersion } from "./usecase/update-version";

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { ASSET_ID, VERSION_ID } from "../../../adapters/memory/fixture";
+import { ASSET_ID, protect, VERSION_ID } from "../../../adapters/memory/fixture";
 import { siteFixture } from "../../../adapters/memory/site-fixture";
 
 const OTHER = "otherversion0001";
@@ -42,5 +42,39 @@ describe.each([
     };
     expect((await send(f, VERSION_ID)).status).toBe(404);
     expect(f.metadata.assets.has(ASSET_ID)).toBe(false);
+  });
+});
+
+describe("a PATCH with a version it cannot activate", () => {
+  const patch = async (before: "restricted" | "password", body: object) => {
+    const f = await twoAssets();
+    if (before === "password") await protect(f.metadata, ASSET_ID, "correct-horse-battery");
+    else await f.metadata.setProtection(ASSET_ID, { access: before });
+    const state = async () => structuredClone([f.metadata.assets.get(ASSET_ID), await f.metadata.findProtection(ASSET_ID)]);
+    const unchanged = await state();
+    const res = await f.app.request(`/api/v1/assets/${ASSET_ID}`, {
+      method: "PATCH", headers: { ...f.auth, "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    return { status: res.status, state: await state(), unchanged };
+  };
+
+  test.each([
+    ["restricted", { access: "public" }],
+    ["password", { access: "public" }],
+    ["password", { access: "restricted" }],
+    ["password", { access: "password", password: "another-long-password" }],
+  ] as const)("leaves a %s asset as it was when it asks for %o", async (before, access) => {
+    for (const activeVersionId of [OTHER, "unknownversion01"]) {
+      const { status, state, unchanged } = await patch(before, { ...access, activeVersionId, description: "new" });
+      expect(status).toBe(404);
+      expect(state).toEqual(unchanged);
+    }
+  });
+
+  test("applies both when the version is its own", async () => {
+    const { status, state: [asset, protection] } = await patch("password", { access: "restricted", activeVersionId: VERSION_ID, description: "new" });
+    expect(status).toBe(200);
+    expect(asset).toMatchObject({ access: "restricted", activeVersionId: VERSION_ID, description: "new" });
+    expect(protection).toBeNull();
   });
 });
