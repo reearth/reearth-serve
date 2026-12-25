@@ -36,7 +36,7 @@ export type ObjectLayerDeps = Pick<
   Deps,
   | "compat" | "projects" | "serviceAuthorizer" | "metadata" | "versions" | "writes" | "storage" | "ttlSeconds"
   | "baseUrl" | "extractionQueue" | "thumbnailQueue" | "pendingCleanup" | "siteHosts" | "cache" | "siteHostSuffix"
-  | "dns" | "customHostnames" | "siteFallbackOrigin" | "archives" | "archiveSettings" | "blobRefs" | "recordAs"
+  | "dns" | "customHostnames" | "siteFallbackOrigin" | "archives" | "archiveSettings" | "blobRefs" | "recordAs" | "limits"
 >;
 
 export type ListPage = { objects: ObjectInfo[]; prefixes: string[]; nextPageToken: string | null };
@@ -100,6 +100,11 @@ const ACCESS_CONTRADICTED: CompatError = {
 const ENTRY_HAS_NO_ACL: CompatError = {
   code: "conflict", message: "The object is an entry of a mounted archive and has the archive's access. Change the archive's ACL instead.",
 };
+
+/** Whether one request can hash `size` bytes within its processor time. */
+export function hashable({ limits }: Pick<ObjectLayerDeps, "limits">, size: number): boolean {
+  return limits.hashedBytesPerRequest === undefined || size <= limits.hashedBytesPerRequest;
+}
 
 export async function authorizeBucket(
   deps: Pick<ObjectLayerDeps, "compat" | "serviceAuthorizer" | "projects">, service: ServicePrincipal, raw: string, action: ProjectAction,
@@ -459,6 +464,7 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
       const auth = await authorized(raw, "create_asset");
       if (!auth.ok) return auth;
       const { bucket, project } = auth.value;
+      if (!commit && !hashable(deps, body.size)) return fail({ code: "too_large" });
       const scopes = scopesOf(project);
       for (let attempt = 0; attempt < CLAIM_ATTEMPTS; attempt++) {
         const found = await resolve(bucket, key);

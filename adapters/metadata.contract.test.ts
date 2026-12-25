@@ -53,7 +53,7 @@ async function claimedPublish(s: Stores): Promise<CompatPublish> {
   const claim = await s.compat.claim(media, key, "object", 1000, 0);
   if (claim.kind !== "claimed") throw new Error(claim.kind);
   await s.compat.createUpload({
-    id: "up1" as UploadId, bucket: media, key, credentialId: "c1" as CredentialId,
+    id: "up1" as UploadId, protocol: "gcs", bucket: media, key, credentialId: "c1" as CredentialId,
     meta: { contentType: "application/zip", contentEncoding: null, userMeta: {}, ifGenerationMatch: null, access: null },
     expiresAt: 10_000, revision: 1, phase: { state: "failed", error: { code: "busy" } },
   });

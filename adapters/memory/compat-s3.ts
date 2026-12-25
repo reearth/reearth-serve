@@ -1,6 +1,7 @@
 import type { AccessKey, AccessKeyStore, SealedSecret } from "../../core/compat/access-key";
 import type { KeyId } from "../../core/auth/key-ring";
-import type { CredentialId } from "../../core/compat/model";
+import type { CredentialId, UploadId, UploadSession } from "../../core/compat/model";
+import type { PartWrite, Sealed, UploadPart, UploadPartStore } from "../../core/compat/parts";
 
 export class MemoryAccessKeyStore implements AccessKeyStore {
   readonly keys = new Map<string, AccessKey>();
@@ -42,5 +43,40 @@ export class MemoryAccessKeyStore implements AccessKeyStore {
   }
   deleteProject(projectId: string): void {
     for (const [id, k] of this.keys) if (k.projectId === projectId) this.keys.delete(id);
+  }
+}
+
+export class MemoryUploadPartStore implements UploadPartStore {
+  private readonly parts = new Map<string, Map<number, UploadPart>>();
+
+  constructor(private readonly uploads: Map<string, UploadSession>) {}
+
+  async put(id: UploadId, part: UploadPart, now: number, maxParts: number): Promise<PartWrite> {
+    const session = this.uploads.get(id);
+    if (session?.protocol !== "s3" || session.phase.state !== "open" || session.expiresAt <= now) return { kind: "closed" };
+    const parts = this.parts.get(id) ?? new Map<number, UploadPart>();
+    const before = parts.get(part.partNumber);
+    if (!before && parts.size >= maxParts) return { kind: "full" };
+    parts.set(part.partNumber, { ...part });
+    this.parts.set(id, parts);
+    return { kind: "stored", replaced: before?.stagedKey ?? null };
+  }
+  async list(id: UploadId, after: number, limit: number): Promise<UploadPart[]> {
+    return [...(this.parts.get(id)?.values() ?? [])]
+      .filter((p) => p.partNumber > after).sort((a, b) => a.partNumber - b.partNumber).slice(0, limit);
+  }
+  async seal(id: UploadId, revision: number, phase: Sealed, stagedKeys: string[]): Promise<boolean> {
+    const session = this.uploads.get(id);
+    const parts = this.parts.get(id) ?? new Map<number, UploadPart>();
+    const wanted = new Set(stagedKeys);
+    const held = [...parts.values()].filter((p) => wanted.has(p.stagedKey));
+    if (session?.revision !== revision || session.phase.state !== "open" || held.length !== stagedKeys.length) return false;
+    this.uploads.set(id, { ...session, revision: revision + 1, phase: structuredClone(phase) });
+    for (const p of parts.values()) if (!wanted.has(p.stagedKey)) parts.delete(p.partNumber);
+    return true;
+  }
+
+  drop(id: string): void {
+    this.parts.delete(id);
   }
 }

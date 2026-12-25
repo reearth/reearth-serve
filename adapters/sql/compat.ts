@@ -12,7 +12,7 @@ import { ProjectGone } from "../../core/asset/repository";
 import type { Row, SqlClient, SqlStatement, SqlValue } from "../../core/sql/port";
 import type { SqlGuard } from "./blob-refs";
 import { queryAll, queryFirst, toBytes } from "./helpers";
-import { SqlAccessKeyStore } from "./compat-s3";
+import { SqlAccessKeyStore, SqlUploadPartStore } from "./compat-s3";
 import { VERSION_ROWS } from "./original-versions";
 import { isServiceRole } from "../../core/auth/types";
 
@@ -20,16 +20,18 @@ const BUCKET_COLUMNS = "name, project_id, mount_rule, created_at, default_object
 const BINDING_COLUMNS = "bucket, key, binding, asset_id";
 const CREDENTIAL_COLUMNS =
   "id, project_id, bucket, role, client_email, public_jwk, label, created_by, created_at, revoked_at";
-const UPLOAD_COLUMNS = "id, bucket, key, credential_id, meta, expires_at, revision, phase";
+const UPLOAD_COLUMNS = "id, bucket, key, credential_id, meta, expires_at, revision, phase, protocol";
 
 const BUCKET_IS_EMPTY = "NOT EXISTS (SELECT 1 FROM compat_bindings WHERE bucket = ?2)";
 const BUCKET_IN_PROJECT = "EXISTS (SELECT 1 FROM compat_buckets WHERE name = ?2 AND project_id = ?1)";
 
 export class SqlCompatStore implements CompatStore {
   readonly accessKeys: SqlAccessKeyStore;
+  readonly parts: SqlUploadPartStore;
 
   constructor(private db: SqlClient) {
     this.accessKeys = new SqlAccessKeyStore(db);
+    this.parts = new SqlUploadPartStore(db, encodePhase);
   }
 
   async findBucket(name: BucketName): Promise<CompatBucket | null> {
@@ -83,7 +85,7 @@ export class SqlCompatStore implements CompatStore {
         sql: `UPDATE compat_access_keys SET revoked_at = ?3 WHERE bucket = ?2 AND revoked_at IS NULL AND ${guard}`,
         args: [projectId, name, revokedAt],
       },
-      { sql: `DELETE FROM compat_uploads WHERE bucket = ?2 AND ${guard}`, args: [projectId, name] },
+      ...dropUploads(`bucket = ?2 AND ${guard}`, [projectId, name], revokedAt),
       {
         sql: `DELETE FROM compat_buckets WHERE name = ?2 AND project_id = ?1 AND ${BUCKET_IS_EMPTY} RETURNING name`,
         args: [projectId, name],
@@ -264,8 +266,8 @@ export class SqlCompatStore implements CompatStore {
 
   async createUpload(u: UploadSession): Promise<void> {
     await this.db.execute(
-      `INSERT INTO compat_uploads (${UPLOAD_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
-      [u.id, u.bucket, u.key, u.credentialId, JSON.stringify(u.meta), u.expiresAt, u.revision, encodePhase(u.phase)],
+      `INSERT INTO compat_uploads (${UPLOAD_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
+      [u.id, u.bucket, u.key, u.credentialId, JSON.stringify(u.meta), u.expiresAt, u.revision, encodePhase(u.phase), u.protocol],
     );
   }
 
@@ -292,10 +294,16 @@ export class SqlCompatStore implements CompatStore {
   }
 
   async deleteUpload(id: UploadId, revision?: number): Promise<boolean> {
-    const result = revision === undefined
-      ? await this.db.execute("DELETE FROM compat_uploads WHERE id = ?1", [id])
-      : await this.db.execute("DELETE FROM compat_uploads WHERE id = ?1 AND revision = ?2", [id, revision]);
-    return result.rowsAffected > 0;
+    const [deleted] = await this.db.batch([
+      revision === undefined
+        ? { sql: "DELETE FROM compat_uploads WHERE id = ?1", args: [id] }
+        : { sql: "DELETE FROM compat_uploads WHERE id = ?1 AND revision = ?2", args: [id, revision] },
+      {
+        sql: "DELETE FROM compat_upload_parts WHERE upload_id = ?1 AND NOT EXISTS (SELECT 1 FROM compat_uploads WHERE id = ?1)",
+        args: [id],
+      },
+    ]);
+    return deleted.rowsAffected > 0;
   }
 
   async sweepStaleHolds(staleBefore: number): Promise<{ claims: number; leases: number }> {
@@ -308,6 +316,27 @@ export class SqlCompatStore implements CompatStore {
     ]);
     return { claims: claims.rowsAffected, leases: leases.rowsAffected };
   }
+}
+
+/**
+ * Drop the upload sessions matching `where` with their parts, and queue what
+ * they staged and what an owner that never published may have streamed.
+ */
+function dropUploads(where: string, args: SqlValue[], at: number): SqlStatement[] {
+  const queuedAt = `?${args.length + 1}`;
+  const queue = (prefix: string, from: string, and = ""): SqlStatement => ({
+    sql: `INSERT OR REPLACE INTO cleanup_pending (prefix, created_at) SELECT ${prefix}, ${queuedAt} FROM ${from} WHERE ${where}${and}`,
+    args: [...args, at],
+  });
+  const owners = "compat_uploads, json_each(compat_uploads.phase, '$.owners') AS o";
+  const overwriting = "json_extract(compat_uploads.phase, '$.overwritingAssetId')";
+  return [
+    queue("'compat-staging/' || compat_uploads.id || '/'", "compat_uploads"),
+    queue("'assets/' || json_extract(o.value, '$.assetId') || '/'", owners),
+    queue(`'assets/' || ${overwriting} || '/v/' || json_extract(o.value, '$.versionId') || '/'`, owners, ` AND ${overwriting} IS NOT NULL`),
+    { sql: `DELETE FROM compat_upload_parts WHERE upload_id IN (SELECT id FROM compat_uploads WHERE ${where})`, args },
+    { sql: `DELETE FROM compat_uploads WHERE ${where}`, args },
+  ];
 }
 
 /**
@@ -444,14 +473,15 @@ export function compatDeleteByAsset(assetId: string): SqlStatement[] {
 
 /** Runs inside `SqlProjectStore.delete`'s batch. `guard` is the condition on the project, bound as ?1, that lets the rows go. */
 export function compatDeleteByProject(projectId: string, guard: string): SqlStatement[] {
-  const ofProject = "bucket IN (SELECT name FROM compat_buckets WHERE project_id = ?1)";
+  const args = [projectId];
+  const ofProject = `bucket IN (SELECT name FROM compat_buckets WHERE project_id = ?1) AND ${guard}`;
   return [
-    `DELETE FROM compat_bindings WHERE ${ofProject} AND ${guard}`,
-    `DELETE FROM compat_uploads WHERE ${ofProject} AND ${guard}`,
-    `DELETE FROM compat_credentials WHERE project_id = ?1 AND ${guard}`,
-    `DELETE FROM compat_access_keys WHERE project_id = ?1 AND ${guard}`,
-    `DELETE FROM compat_buckets WHERE project_id = ?1 AND ${guard}`,
-  ].map((sql) => ({ sql, args: [projectId] }));
+    { sql: `DELETE FROM compat_bindings WHERE ${ofProject}`, args },
+    ...dropUploads(ofProject, args, Date.now()),
+    ...["compat_credentials", "compat_access_keys", "compat_buckets"].map((table) => ({
+      sql: `DELETE FROM ${table} WHERE project_id = ?1 AND ${guard}`, args,
+    })),
+  ];
 }
 
 function hashesOf(row: Row): VersionRecord["hashes"] {
@@ -502,6 +532,7 @@ function parseUpload(row: Row): UploadSession {
     expiresAt: row.expires_at as number,
     revision: row.revision as number,
     phase: decodePhase(row.phase as string),
+    protocol: row.protocol === "s3" ? "s3" : "gcs",
   };
 }
 
