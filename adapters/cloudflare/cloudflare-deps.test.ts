@@ -28,6 +28,13 @@ describe("buildDeps", () => {
     expect(() => buildDeps({ ...env, [setting]: { get() {} } } as unknown as Env, archives)).toThrow(`${setting} must be a string`);
   });
 
+  test("a SIGNING_SECRET under 32 characters is not used", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const secretOf = (SIGNING_SECRET: string) => buildDeps({ ...env, SIGNING_SECRET }, archives).signingSecret;
+    expect([secretOf("s".repeat(31)), secretOf("s".repeat(32))]).toEqual([undefined, "s".repeat(32)]);
+    vi.restoreAllMocks();
+  });
+
   test("COMPAT_GCS_HOST takes a bare host[:port]", () => {
     expect(buildDeps(env, archives).compatApiHost).toBeUndefined();
     expect(buildDeps({ ...env, COMPAT_GCS_HOST: "storage.example.test:8443" }, archives).compatApiHost).toBe("storage.example.test:8443");

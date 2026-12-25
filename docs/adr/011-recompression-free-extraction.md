@@ -45,11 +45,13 @@ gzip-recompress anyway (`ShouldCompress` — includes `.gml`), the worker now:
 
 Data moved per entry drops from `compressed + 2×uncompressed` of CPU work to
 a network copy of the compressed bytes plus one decode pass. Stored-method or
-exotic entries fall back to the old decompress path automatically.
+exotic entries fall back to the old decompress path automatically. So do
+the entries named in the follow-up on data that is compressed again.
 
 ### 2. klauspost/compress for the remaining encode/decode
 
-The side-channel decode and every remaining `GzipReader` /
+The side-channel decode (until the follow-up on data that is compressed again)
+and every remaining `GzipReader` /
 `ZipExtractor.ExtractEntry` flate path now use `github.com/klauspost/compress`
 (same library gcs-unzip uses; ~2× faster decode, much faster encode).
 `GzipReader` additionally drops to `BestSpeed` — it only runs for entries
@@ -105,3 +107,37 @@ can be copied through when they are extracted:
   middle as it is.
 
 Every gzip body, transmuxed, extracted or repacked, is a single gzip member.
+
+## Follow-up (2026-12-25): zip data that is compressed again
+
+§1 copies the DEFLATE data of a zip entry as it is, and with it whatever makes
+the data slow to decode, such as tiny blocks.
+
+So the extractor counts the blocks. When an entry has more than 1,024 blocks and
+one more for every 256 bytes it decodes to, the extractor replaces the object
+through the ordinary path, which decodes the entry and compresses it at
+`BestSpeed`. That reads the entry a second time, and the result has to match
+the MD5 of the first. Such data is no reason to refuse a file. Programs that flush after every
+short line produce such data too, and their files only become smaller.
+
+| Written by | Bytes for each block, on average |
+|---|---|
+| zlib, Info-ZIP and bsdtar with default settings | 19,000 and more |
+| zlib with the least memory (`memLevel` 1) | 610 and more |
+| zlib with a flush every 1 KiB | 510 |
+| zlib with a flush after each line | 16 to 120 |
+
+An entry is also stored through the ordinary path when its data ends before the
+length in the directory. The bytes after it would stand in front of the gzip
+trailer, and no client could read the object to its end. So that object is
+deleted first. An object that only has tiny blocks is readable. It stays until it
+is replaced, and for good if the second read or upload fails each time. The entry
+then counts as failed.
+
+The manifest now has the size that an entry decodes to, also when the directory
+holds it modulo 2^32.
+
+klauspost/compress does not show where blocks start. The decode on the side now
+uses the extractor's own decoder, which already finds the access points of a
+tar.gz. It takes about 10% longer for XML and 20 µs more for each entry. The
+uploaded bytes are still the archive's own.

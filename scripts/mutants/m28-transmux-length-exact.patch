@@ -3,10 +3,10 @@ kills: ^TestEntrySizeWrappedAt4GiBExtracts$
 diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
 --- a/container/archive-extractor/worker.go
 +++ b/container/archive-extractor/worker.go
-@@ -646,7 +646,7 @@
- 		if cerr := fr.Close(); err == nil {
- 			err = cerr
- 		}
+@@ -632,7 +632,7 @@
+ 		c := crc32.NewIEEE()
+ 		data, blocks := newDeflateReader(pr)
+ 		n, err := io.Copy(io.MultiWriter(h, c), &overageReader{r: data, declared: entry.Size, allowance: overage})
 -		lengthDiffers := uint32(n) != uint32(entry.Size)
 +		lengthDiffers := n != entry.Size
  		switch {

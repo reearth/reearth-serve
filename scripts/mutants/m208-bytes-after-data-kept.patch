@@ -1,0 +1,14 @@
+Bytes after the data of a zip entry are stored before the gzip trailer.
+kills: ^TestZipDataThatIsNotStoredAsItIs$
+diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
+--- a/container/archive-extractor/worker.go
++++ b/container/archive-extractor/worker.go
+@@ -689,7 +689,7 @@
+ 		_, _ = io.Copy(io.Discard, pr)
+ 		hashCh <- hashResult{
+ 			sum: fmt.Sprintf("md5:%x", h.Sum(nil)), size: n, err: err,
+-			followed: blocks.end != entry.CompressedSize, wasteful: blocks.wasteful(n),
++			followed: blocks.end < 0, wasteful: blocks.wasteful(n),
+ 		}
+ 	}()
+ 
