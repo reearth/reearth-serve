@@ -110,7 +110,8 @@ export const uploadEncodingSchema = enumComponent("UploadEncoding", z.enum(["gzi
  *
  * - `checksum_mismatch` (422) — the declared SHA-256 does not match the bytes;
  *   nothing was stored. An empty body with a declared hash other than the
- *   hash of zero bytes always gets this: there is no hash-only upload.
+ *   hash of zero bytes gets this too: there is no hash-only upload. Labelled
+ *   gzip, an empty body answers 400 without a code instead.
  * - `upload_under_verification` (409) — a new version while the asset's
  *   declared first upload is still `integrity: pending`. Retry once the
  *   asset's `integrity` is `verified`; if the asset is gone, the first upload

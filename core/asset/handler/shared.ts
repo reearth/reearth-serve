@@ -111,7 +111,8 @@ export async function uploadScope(
  * (or no body at all) is an upload of an empty file. The use case checks the
  * empty body against the declaration like any other body: it is stored only
  * when the declaration is the SHA-256 of zero bytes, and answers 422
- * otherwise, whatever the workspace holds (ADR-017 §4).
+ * otherwise (400 when it is labelled gzip), whatever the workspace holds
+ * (ADR-017 §4).
  */
 export function parseDirectUploadHeaders(c: Context<AppEnv>):
   | { ok: true; filename: string; size: number; sha256: string | undefined; body: ReadableStream<Uint8Array> }

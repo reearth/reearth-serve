@@ -182,7 +182,8 @@ shows it to the uploader**. The time an upload takes can (see below).
 - **The bytes are always transferred.** Every upload sends the whole file,
   and the server reads all of it, even once a match is certain. There is no
   hash-only request: an empty body with a declared hash is an upload of zero
-  bytes, checked like any other (422 unless the hash is that of zero bytes),
+  bytes, checked like any other (422 unless the hash is that of zero bytes;
+  400 if it is labelled gzip),
   and the answer is decided without consulting the ledger. A presigned
   session always issues upload URLs.
 - **What a duplicate saves is storage, never bandwidth or time.** A direct
@@ -690,7 +691,7 @@ already holds does not keep a second copy.
   serves an original by its row, never by the object's metadata.
 - An empty body with a declared hash is checked before the ledger is looked at:
   422 unless the hash is that of zero bytes, which stores (or shares) an empty
-  file. Without a declaration `Content-Length: 0` is 400.
+  file. Without a declaration, or labelled gzip, `Content-Length: 0` is 400.
 - If the blob is no longer `ready` when the row is written, the batch fails and
   the route answers **409** (`BlobUnavailableError`, code `blob_unavailable`):
   the body is gone by then and was not stored, and the client uploads again.
