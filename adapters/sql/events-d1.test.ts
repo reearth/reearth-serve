@@ -14,7 +14,12 @@ import { DOMAIN_MIGRATIONS } from "../memory/sqlite-node";
 import { eventReads } from "./event-reads-fixture";
 import { EventRecorder } from "./events";
 import { recordingStores } from "./recording-stores";
+import { SqlCompatStore } from "./compat";
+import { SqlStorageUsageStore } from "./stores";
 import { SqlWebhookStore } from "./webhooks";
+import { initialHashState } from "../../core/compat/hash";
+import type { BucketName, CredentialId, ObjectKey, UploadId } from "../../core/compat/model";
+import { NO_QUOTAS } from "../../core/usage/quota";
 
 // Simulations and real servers: they need longer than the default on a busy machine.
 vi.setConfig({ testTimeout: 60_000 });
@@ -97,4 +102,24 @@ test("assets from before the event log get events, deliveries are owed with them
   ];
   expect(await log.erasure.withWork(entries)).toEqual(new Set(["project", "person"]));
   expect(await webhookUpkeep(log.deliveries)).toEqual({ expired: 0, deleted: 0 });
+}, 60_000);
+
+test("a part without room under a quota is refused as such, and counts for nothing", async () => {
+  const quotas = { ...NO_QUOTAS, project: 100 };
+  const db = new D1SqlClient(platform.env.DB);
+  const compat = new SqlCompatStore(db, quotas);
+  const usage = new SqlStorageUsageStore(db, quotas);
+  const id = "u1" as UploadId;
+  await compat.createUpload({
+    id, protocol: "s3", bucket: "media" as BucketName, key: "k" as ObjectKey, credentialId: "c" as CredentialId, expiresAt: 5000, revision: 0,
+    phase: { state: "open", received: 0, total: null, hashState: initialHashState, parts: [] },
+    meta: { contentType: "a/b", contentEncoding: null, userMeta: {}, ifGenerationMatch: null, access: null },
+  }, 0, ["project:p9"]);
+  const put = (partNumber: number, size: number) => compat.parts.put(
+    id, { partNumber, size, stagedKey: `s/${partNumber}`, md5: new Uint8Array(16), checksum: null, restrictedSource: false, uploadedAt: 0 }, 0, { parts: 10, bytes: 1000 },
+  );
+  expect(await put(1, 60)).toMatchObject({ kind: "stored" });
+  await expect(put(2, 41)).rejects.toMatchObject({ name: "QuotaExceeded", kind: "project" });
+  await expect(usage.admit(["project:p9"], 41)).rejects.toMatchObject({ kind: "project" });
+  await usage.admit(["project:p9"], 40);
 }, 60_000);

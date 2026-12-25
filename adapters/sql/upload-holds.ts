@@ -28,16 +28,25 @@ export function heldBytes(scope: string, except = "NULL"): string {
 
 const usedBytes = (scope: string) => `COALESCE((SELECT total_size FROM storage_usage WHERE scope = ${scope}), 0)`;
 
-/** The first of `limited` that `size` more bytes would take over its limit. `upload` is the one they belong to. */
-export async function scopeWithoutRoom(db: SqlClient, limited: LimitedScope[], size: number, upload?: string): Promise<LimitedScope | null> {
+/** What is stored and held in each of `limited`, without what `upload` holds. */
+async function bytesIn(db: SqlClient, limited: LimitedScope[], upload?: string): Promise<(of: LimitedScope) => number> {
   const rows = await queryAll(
     db,
     `SELECT value AS scope, ${usedBytes("value")} + ${heldBytes("value", "?2")} AS used FROM json_each(?1)`,
     [JSON.stringify(limited.map((l) => l.scope)), upload ?? null],
   );
   const used = new Map(rows.map((row) => [row.scope, Number(row.used)]));
-  return limited.find(({ scope, limit }) => (used.get(scope) ?? 0) + size > limit) ?? null;
+  return ({ scope }) => used.get(scope) ?? 0;
 }
+
+/** The first of `limited` that `size` more bytes would take over its limit. `upload` is the one they belong to. */
+export async function scopeWithoutRoom(db: SqlClient, limited: LimitedScope[], size: number, upload?: string): Promise<LimitedScope | null> {
+  const used = await bytesIn(db, limited, upload);
+  return limited.find((l) => used(l) + size > l.limit) ?? null;
+}
+
+/** How the errors of SQLite and of D1 name the column that refused. */
+const REFUSAL = "constraint failed: upload_holds.bytes";
 
 export class UploadHolds {
   constructor(private db: SqlClient, private quotas: StorageQuotas) {}
@@ -62,14 +71,14 @@ export class UploadHolds {
    * that takes a scope over its quota.
    *
    * A batch cannot branch, so the last step then sets NULL, which the column
-   * refuses. `wanted` is what the upload would have stored, or null when `steps`
-   * did apply, for the check that tells a refusal from another failure. An
-   * upload that began before a quota was set has no hold.
+   * refuses. The database names that column in its error, so a refusal is told
+   * apart from a failure that leaves open whether the steps applied. An upload
+   * that began before a quota was set has no hold.
    *
    * A commit drops the parts it does not use from the record, while their bytes
    * stay until it is done. So the hold of a sealed upload does not shrink.
    */
-  async batch(steps: SqlStatement[], upload: string, wanted: () => Promise<number | null>): Promise<SqlResult[]> {
+  async batch(steps: SqlStatement[], upload: string): Promise<SqlResult[]> {
     const { project, workspace, anonymous } = this.quotas;
     if (project === null && workspace === null && anonymous === null) return this.db.batch(steps);
     const limit = "CASE WHEN scope LIKE 'project:%' THEN ?2 WHEN scope LIKE 'workspace:%' THEN ?3 ELSE ?4 END";
@@ -83,16 +92,18 @@ export class UploadHolds {
     try {
       return await this.db.batch([...steps, raise]);
     } catch (error) {
-      const full = await this.refusedBy(upload, wanted).catch(() => null);
-      throw full ? new QuotaExceeded(full.kind) : error;
+      if (!String(error).includes(REFUSAL)) throw error;
+      // The hold is gone when the upload has ended since. That does not make the refusal uncertain.
+      const full = await this.fullest(upload).catch(() => undefined);
+      throw new QuotaExceeded(full?.kind ?? "project");
     }
   }
 
-  private async refusedBy(upload: string, wanted: () => Promise<number | null>): Promise<LimitedScope | null> {
-    const rows = await queryAll(this.db, "SELECT scope FROM upload_holds WHERE upload = ?1", [upload]);
-    const limited = limitedScopes(this.quotas, rows.map((row) => String(row.scope)));
-    if (limited.length === 0) return null;
-    const size = await wanted();
-    return size === null ? null : scopeWithoutRoom(this.db, limited, size, upload);
+  /** The scope of `upload` with the least room, which is the one that a refusal is about. */
+  private async fullest(upload: string): Promise<LimitedScope | undefined> {
+    const held = await queryAll(this.db, "SELECT scope FROM upload_holds WHERE upload = ?1", [upload]);
+    const limited = limitedScopes(this.quotas, held.map((row) => String(row.scope)));
+    const used = await bytesIn(this.db, limited, upload);
+    return limited.sort((a, b) => a.limit - used(a) - (b.limit - used(b)))[0];
   }
 }

@@ -90,10 +90,7 @@ export class SqlUploadPartStore implements UploadPartStore {
                 FROM compat_uploads WHERE id = ?1 AND protocol = 's3' AND expires_at > ?2 AND ${SESSION_OPEN}`,
         args: [id, now, part.partNumber],
       },
-    ], id, async () => {
-      const [applied] = await queryAll(this.db, "SELECT 1 FROM compat_upload_parts WHERE upload_id = ?1 AND staged_key = ?2", [id, part.stagedKey]);
-      return applied ? null : await this.bytesBeside(id, part.partNumber) + part.size;
-    });
+    ], id);
     if (stored.rows.length > 0) return { kind: "stored", replaced: (before.rows[0]?.staged_key as string | undefined) ?? null };
     const [open] = session.rows;
     if (!open) return { kind: "closed" };

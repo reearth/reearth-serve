@@ -315,8 +315,7 @@ export class SqlCompatStore implements CompatStore {
     };
     if (reclaim.length === 0) {
       if (phase.state !== "open" && phase.state !== "committing") return (await this.db.execute(update.sql, update.args)).rowsAffected > 0;
-      const stored = phase.state === "open" ? phase.received : phase.size;
-      return (await this.holds.batch([update], id, async () => ((await this.findUpload(id))?.revision === revision ? stored : null)))[0].rowsAffected > 0;
+      return (await this.holds.batch([update], id))[0].rowsAffected > 0;
     }
     const results = await this.db.batch([
       {

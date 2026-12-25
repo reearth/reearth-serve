@@ -110,6 +110,24 @@ describe("the bytes of unfinished uploads under a quota", () => {
     }
   });
 
+  test.each((["s3", "gcs"] as const).flatMap((protocol) => ([
+    ["room is free again", (usage: SqlStorageUsageStore) => usage.decrement("project:p1", 100, 0)],
+    ["the upload has ended", () => sql.execute("DELETE FROM compat_uploads")],
+    ["the upload has ended and its hold is gone", () => sql.execute("DELETE FROM upload_holds")],
+    ["the database no longer answers", () => vi.spyOn(sql, "execute").mockRejectedValue(new Error("down"))],
+  ] as const).map(([when, change]) => ({ protocol, when, change }))))("a refusal over $protocol stays one when $when before it is reported", async ({ protocol, change }) => {
+    const { compat, usage } = stores({ project: 100 });
+    await compat.createUpload(upload("u", protocol), 0, SCOPES);
+    await usage.increment("project:p1", 100, 0);
+    const batch = sql.batch.bind(sql);
+    vi.spyOn(sql, "batch").mockImplementationOnce((statements) => batch(statements).catch(async (error: unknown) => {
+      await change(usage);
+      throw error;
+    }));
+    const write = protocol === "s3" ? compat.parts.put("u" as UploadId, part("u", 1, 90), 0, LIMITS) : compat.updateUpload("u" as UploadId, 0, open(90));
+    await expect(write).rejects.toMatchObject({ name: "QuotaExceeded", kind: "project" });
+  });
+
   test("a write that applied although its answer was lost is not reported as a refusal", async () => {
     const { compat, usage } = stores({ project: 100 });
     for (const id of ["u1", "u2"]) await compat.createUpload(upload(id, id === "u1" ? "s3" : "gcs"), 0, SCOPES);
