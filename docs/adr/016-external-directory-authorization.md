@@ -89,9 +89,9 @@ A list scoped by project checks the item action, so `GET /api/v1/assets?projectI
 
 ### 5. No cross-request cache of aliases, memberships or decisions
 
-Aliases are mutable and reusable, so a cached alias could send a check to another tenant. A removal in the directory takes effect on the next request. Membership comes from one unpaginated `GET /api/workspaces?user_id=<self>`, fetched on first use and memoized for the request. The adapter drops a workspace whose `members` does not include the caller or where the caller's own role does not map, such as `limited`, drops a workspace whose `deleted_at` is set, and drops members that are not users. It refuses an answer that lists one workspace or one user twice, because the role would be ambiguous. Only the mapping from `sub` to directory user id is cached, under a key that also holds the issuer and the directory origin, in memory (at most 10,000 entries per isolate) and then KV, for one hour from the fetch. Both entries carry that expiry, so a KV hit cannot extend it. A miss is never cached. Concurrent lookups for one `sub` in an isolate share one `GET /api/users/me`. A KV read failure is a miss, and a KV write failure is logged and ignored. A 401 from the membership read or the check drops the cached mapping from memory and KV.
+Aliases are mutable and reusable, so a cached alias could send a check to another tenant. A removal in the directory takes effect on the next request. Membership comes from one unpaginated `GET /api/workspaces?user_id=<self>`, memoized for the request. For a `GET` or `HEAD` it starts as soon as the caller's directory user id is known, beside the request's own database reads. An answer that does not need it neither waits for it nor depends on its result. A request with another method reads it when a decision first needs it, after its body has arrived. A client that sends its body slowly could otherwise be decided on an old membership, or on an alias that names another workspace by then. The adapter drops a workspace whose `members` does not include the caller or where the caller's own role does not map, such as `limited`, drops a workspace whose `deleted_at` is set, and drops members that are not users. It refuses an answer that lists one workspace or one user twice, because the role would be ambiguous. Only the mapping from `sub` to directory user id is cached, under a key that also holds the issuer and the directory origin, in memory (at most 10,000 entries per isolate) and then KV, for one hour from the fetch. Both entries carry that expiry, so a KV hit cannot extend it. A miss is never cached. Concurrent lookups for one `sub` in an isolate share one `GET /api/users/me`. A KV read failure is a miss, and a KV write failure is logged and ignored. A 401 from the membership read or the check drops the cached mapping from memory and KV.
 
-A project-scoped request makes two directory calls, the membership read and the check. A restricted `/files` read with an OIDC bearer makes the same two. `GET /me` and unscoped lists make one. A public file read, a delivery-token read, an anonymous request and a service caller make none.
+A project-scoped request makes two directory calls, the membership read and the check. A restricted `/files` read with an OIDC bearer makes the same two. So does a request that is decided in one workspace: the workspace itself, its members, and a list narrowed with `workspaceId`. Every other `GET` under `/api/v1` with an OIDC bearer makes one, the membership read, also when it ends without a decision, such as a read of an asset that does not exist. The health check and the API documentation make none. A public file read, a delivery-token read, an anonymous request and a service caller make none.
 
 ### 6. An external directory is read-only in Serve
 
@@ -193,7 +193,7 @@ Serve calls the directory only while it handles a request with a verified token,
 
 **Negative**
 
-- A project-scoped request with an external directory makes two sequential round trips. A directory that limits lookups per user must leave room for one membership read per request.
+- A project-scoped request with an external directory makes two sequential round trips. For a `GET` the first one overlaps the reads of the asset and the project. A directory that limits lookups per user must leave room for one membership read per request.
 - Workspace and member writes answer 405 with an external directory.
 - The floor can be stricter than the directory. A platform-wide role grants nothing outside the caller's workspaces and nothing above the member's own role. A member with a role outside the contract is treated as a non-member.
 - Each directory mirrors `POLICY` by hand, and Serve's CI does not fail when one falls behind, except for the one directory described under Implementation reconciliation.
@@ -230,9 +230,9 @@ Serve calls the directory only while it handles a request with a verified token,
 {"event":"authorization_decision","kind":"project","action":"read","outcome":"allowed","ms":5}
 ```
 
-`ms` covers the membership read and the check together. `outcome` is `allowed`, `not_found`, `forbidden` or `error`. The line names no caller, workspace or project. The time is not in a response header, because it would tell a caller whether a refusal came from the membership read or from the check. Three things are not in `ms`: the lookup of the directory user id (cached for an hour, decision 5), the read of the project row, and the membership read of unscoped lists, which decide nothing per item. Two kinds of decision are not logged, because they make no directory call: those for storage-compatible credentials, and those on a project that has no workspace or does not exist.
+`ms` covers the wait for the membership read and the check. For a `GET` the read started earlier (decision 5), so `ms` holds only what was left of it, and is less than the time the two calls took. `outcome` is `allowed`, `not_found`, `forbidden` or `error`. The line names no caller, workspace or project. The time is not in a response header, because it would tell a caller whether a refusal came from the membership read or from the check. Three things are not in `ms`: the lookup of the directory user id (cached for an hour, decision 5), the read of the project row, and the membership read of unscoped lists, which decide nothing per item. Two kinds of decision are not logged, because they make no directory call: those for storage-compatible credentials, and those on a project that has no workspace or does not exist.
 
-Measured on 2026-12-25 with sequential `GET /api/v1/projects/:id` requests by a workspace owner. Serve ran on Node 26 with in-memory SQLite, against `e2e/mock-directory.ts` on the same machine (Apple M3 Pro):
+Measured on 2026-12-25, before the membership read of a `GET` started early, with sequential `GET /api/v1/projects/:id` requests by a workspace owner. Serve ran on Node 26 with in-memory SQLite, against `e2e/mock-directory.ts` on the same machine (Apple M3 Pro):
 
 | Directory | Decisions | Median decision | Median request |
 |---|---|---|---|
@@ -248,7 +248,7 @@ To measure on Workers, an operator:
 2. collects the `authorization_decision` lines from Workers Logs for a day, and takes the median and the 95th percentile of `ms` for `outcome` `allowed`;
 3. sets it to a limit above that 95th percentile, so that only slow decisions stay in the log.
 
-A Worker's clock moves only when it waits for I/O. `ms` there is the time spent waiting for the directory, which is the part a cache could save.
+A Worker's clock moves only when it waits for I/O. `ms` there is the time spent waiting for the directory.
 
 ## Implementation reconciliation
 
