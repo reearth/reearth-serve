@@ -27,6 +27,9 @@ import { DohAddressResolver } from "../doh/addresses";
 import { CloudflareWebhookTransport } from "./webhook-transport";
 import { parseOriginalVersions } from "../../core/asset/original-versions";
 import { SqlOriginalVersionStore } from "../sql/original-versions";
+import { SqlRequestLimits } from "../sql/request-limits";
+import { SqlThumbnailRows } from "../sql/thumbnails";
+import { ISOLATE_INLINE_LIMITS } from "../../core/thumbnail/port";
 import { SqlCompatStore } from "../sql/compat";
 import { SqlBlobRefStore } from "../sql/blob-refs";
 import { DohDnsResolver } from "../doh/dns";
@@ -109,6 +112,15 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
 
   const blobStorageEnabled = env.BLOB_STORAGE_ENABLED === "true";
   const storage = new R2FileStorage(env.STORAGE);
+  const containers = new CloudflareContainerLauncher({
+    archiveExtractor: env.ARCHIVE_EXTRACTOR ?? null,
+    thumbnailGenerator: env.THUMBNAIL_GENERATOR ?? null,
+    baseUrl: env.BASE_URL,
+    objectStore,
+    internalApiSecret: env.INTERNAL_API_SECRET ?? null,
+    storage,
+    archiveIndex: needsArchiveIndex(archiveSettings),
+  });
   const webhookQueue = env.WEBHOOK_QUEUE ? new CloudflareJobQueue<WebhookWake>(env.WEBHOOK_QUEUE) : null;
   const webhookSettings = parseWebhookSettings(env);
   const recorder = new EventRecorder(sql, {
@@ -143,6 +155,11 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     backfillQueue: containerJobs,
     integrityBackfills: new SqlIntegrityBackfillStore(sql),
     thumbnailQueue: env.THUMBNAIL_QUEUE ? new CloudflareJobQueue(env.THUMBNAIL_QUEUE) : null,
+    thumbnails: {
+      generators: { inline: ISOLATE_INLINE_LIMITS, container: containers.thumbnailGeneratorAvailable },
+      rows: new SqlThumbnailRows(sql),
+    },
+    requestLimits: new SqlRequestLimits(sql),
     storageUsage: new SqlStorageUsageStore(sql),
     pendingCleanup: new SqlCleanupPendingStore(sql),
     blobRefs: new SqlBlobRefStore(sql),
@@ -192,15 +209,7 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     },
     tenancy: buildTenancy(tenancyConfig, { sql, kv }),
     serviceAuthorizer: serviceAuthorizer(tenancyConfig),
-    containers: new CloudflareContainerLauncher({
-      archiveExtractor: env.ARCHIVE_EXTRACTOR ?? null,
-      thumbnailGenerator: env.THUMBNAIL_GENERATOR ?? null,
-      baseUrl: env.BASE_URL,
-      objectStore,
-      internalApiSecret: env.INTERNAL_API_SECRET ?? null,
-      storage,
-      archiveIndex: needsArchiveIndex(archiveSettings),
-    }),
+    containers,
     extractionStuckThresholdMs:
       parseInt(env.EXTRACTION_STUCK_THRESHOLD_SECONDS || "", 10) * 1000 || DEFAULT_STUCK_THRESHOLD_MS,
     limits: {

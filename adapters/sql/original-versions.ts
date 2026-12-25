@@ -104,7 +104,7 @@ const SETTLED = "(integrity IS NOT 'pending' OR sha256 IS NULL)";
 
 // An older release rewrites a row without the columns it does not know, so
 // `original_deleted_at` can be gone. No other row is verified without a hash.
-const ORIGINAL_GONE = "(a.original_deleted_at IS NOT NULL OR (a.integrity IS 'verified' AND a.sha256 IS NULL))";
+export const ORIGINAL_GONE = "(a.original_deleted_at IS NOT NULL OR (a.integrity IS 'verified' AND a.sha256 IS NULL))";
 
 const LAST_LATER_VERSION =
   `SELECT 1 FROM assets AS a JOIN asset_versions AS v ON v.asset_id = a.id

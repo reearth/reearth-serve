@@ -41,6 +41,12 @@ export const meResponseSchema = component("MeResponse", z.object({
 }));
 
 export const versionResponseSchema = component("VersionResponse", z.object({ version: assetVersionSchema }));
+export const thumbnailRequestResponseSchema = component("ThumbnailRequestResponse", z.object({
+  assetId: z.string(),
+  versionId: z.string().optional().describe("Absent for a first upload that has no version 0"),
+  requestedAt: z.number(),
+}));
+export type ThumbnailRequestResponse = z.infer<typeof thumbnailRequestResponseSchema>;
 export const versionListResponseSchema = component("VersionListResponse", z.object({
   versions: z.array(assetVersionSchema),
   cursor: z.string().optional(),

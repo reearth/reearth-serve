@@ -20,6 +20,8 @@ import { NodeWebhookTransport, SystemAddressResolver } from "./webhook-transport
 import { WebhookWaker } from "./webhook-waker";
 import { SqlOriginalVersionStore } from "../../adapters/sql/original-versions";
 import { MAX_DELETES } from "../../core/compat/s3/write";
+import { SqlRequestLimits } from "../../adapters/sql/request-limits";
+import { SqlThumbnailRows } from "../../adapters/sql/thumbnails";
 import { SqlCompatStore } from "../../adapters/sql/compat";
 import { SqlBlobRefStore } from "../../adapters/sql/blob-refs";
 import { DohDnsResolver } from "../../adapters/doh/dns";
@@ -119,6 +121,9 @@ export function buildNodeRuntime(env: Env = process.env): NodeRuntime {
     backfillQueue: extractionQueue,
     integrityBackfills: new SqlIntegrityBackfillStore(sql),
     thumbnailQueue,
+    // `cron.ts` cannot load the codecs here, and there is no container.
+    thumbnails: { generators: { inline: null, container: false }, rows: new SqlThumbnailRows(sql) },
+    requestLimits: new SqlRequestLimits(sql),
     storageUsage: new SqlStorageUsageStore(sql),
     pendingCleanup: new SqlCleanupPendingStore(sql),
     blobRefs: new SqlBlobRefStore(sql),

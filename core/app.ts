@@ -316,6 +316,8 @@ function injectDeps(
     c.set("verificationQueue", deps.verificationQueue);
     c.set("backfillQueue", deps.backfillQueue);
     c.set("integrityBackfills", deps.integrityBackfills);
+    c.set("thumbnails", deps.thumbnails);
+    c.set("requestLimits", deps.requestLimits);
     c.set("writes", recording.writes);
     c.set("storageUsage", deps.storageUsage);
     c.set("pendingCleanup", deps.pendingCleanup);

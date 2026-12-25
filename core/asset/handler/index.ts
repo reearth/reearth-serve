@@ -16,6 +16,7 @@ import { registerUpdateVersionRoute } from "./update-version";
 import { registerDeleteVersionRoute } from "./delete-version";
 import { registerSetActiveVersionRoute } from "./set-active-version";
 import { registerSignedUrlsRoute } from "./signed-urls";
+import { registerThumbnailRoutes } from "../../thumbnail/routes";
 import { registerAssetHostRoutes } from "../../site/handler";
 
 export const assetRoutes = new Hono<AppEnv>();
@@ -43,6 +44,7 @@ registerAssetHostRoutes(assetRoutes);
 registerListFilesRoute(assetRoutes);
 registerExtractRoute(assetRoutes);
 registerSignedUrlsRoute(assetRoutes);
+registerThumbnailRoutes(assetRoutes);
 registerUploadVersionRoute(assetRoutes);
 registerCreateVersionUploadSessionRoute(assetRoutes);
 registerUpdateAssetRoute(assetRoutes);

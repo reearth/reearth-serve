@@ -198,7 +198,11 @@ queue = "reearth-serve-thumbnail"
 # just stack memory usage inside the Worker without throughput benefit.
 max_batch_size = 1
 max_batch_timeout = 5
-max_retries = 3
+# The delay between attempts grows from 1 to 20 minutes, so 10 retries cover
+# about two hours without a free container instance.
+max_retries = 10
+# For an attempt that ended before it could name its own delay.
+retry_delay = 60
 dead_letter_queue = "reearth-serve-thumbnail-dlq"
 # Headroom for bursty uploads (an archive expansion may release many small
 # images at once). Lower than extraction since each generation may also

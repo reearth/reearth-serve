@@ -17,6 +17,8 @@ import type { DnsResolver } from "./site/dns";
 import type { CustomHostnameProvisioner } from "./site/provisioner";
 import type { ExtractionMessage } from "./extraction/handler";
 import type { ThumbnailMessage } from "./thumbnail/queue";
+import type { ThumbnailGenerators, ThumbnailRows } from "./thumbnail/port";
+import type { RequestLimits } from "./limits/port";
 import type { BearerVerifier } from "./access/restricted";
 import type { VerificationMessage } from "./integrity/verification";
 import type { BackfillMessage, BackfillSettings } from "./integrity/backfill";
@@ -69,6 +71,8 @@ export type ContextDeps = {
   backfillQueue: JobQueue<BackfillMessage> | null;
   /** Selection and the conditional write of the backfill (ADR-017 P4). */
   integrityBackfills: IntegrityBackfillStore;
+  thumbnails: { generators: ThumbnailGenerators; rows: ThumbnailRows };
+  requestLimits: RequestLimits;
   storageUsage: StorageUsageStore;
   pendingCleanup: CleanupPendingStore;
   /** The ledger of stored originals (ADR-017 §3, §5): reservations, references and the sweep. */

@@ -239,6 +239,14 @@ export const containerSchema = component("Container", z.union([
   z.object({ skipped: z.enum(["small", "too-large"]), directory: directorySpanSchema, rootPrefix: z.string() }),
 ]));
 
+export const thumbnailSizeSchema = enumComponent("ThumbnailSize", z.enum(["xs", "sm", "md", "lg"]));
+
+/** The WebP thumbnails that exist. Absent until they are first generated; read-only. */
+export const thumbnailsSchema = component("Thumbnails", z.object({
+  generatedAt: z.number(),
+  sizes: z.array(thumbnailSizeSchema),
+}));
+
 // --- Asset ---
 
 export const assetVersionSchema = component("AssetVersion", z.object({
@@ -273,6 +281,7 @@ export const assetVersionSchema = component("AssetVersion", z.object({
    */
   hosting: siteHostingSchema.optional(),
   container: containerSchema.optional(),
+  thumbnails: thumbnailsSchema.optional(),
 }));
 
 export const assetMetadataSchema = component("Asset", z.object({
@@ -329,6 +338,7 @@ export const assetMetadataSchema = component("Asset", z.object({
    */
   hosting: siteHostingSchema.optional(),
   container: containerSchema.optional(),
+  thumbnails: thumbnailsSchema.optional(),
 }));
 
 export const assetUploadResultSchema = component("AssetUploadResponse", z.object({
