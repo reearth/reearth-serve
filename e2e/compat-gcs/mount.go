@@ -60,10 +60,12 @@ func mount(ctx context.Context, client *storage.Client, cfg config) error {
 	folder := path.Join("assets", uuid[:2], uuid[2:]) + "/"
 	geo := []byte(`{"type":"FeatureCollection","features":[` + strings.Repeat(`{"type":"Feature"},`, 200) + `{}]}`)
 	tile := pattern(100_000, 9)
+	far := bytes.Repeat([]byte("0123456789abcdef"), 65<<16)
 	archive, err := zipOf([]zipEntry{
 		{"tiles/", zip.Store, nil},
 		{"tiles/a/0.b3dm", zip.Store, tile},
 		{"tiles/data.geojson", zip.Deflate, geo},
+		{"tiles/far.json", zip.Deflate, far},
 		{"__MACOSX/tiles/._data.geojson", zip.Store, []byte("x")},
 		{"tiles/.DS_Store", zip.Store, []byte("x")},
 	})
@@ -75,7 +77,7 @@ func mount(ctx context.Context, client *storage.Client, cfg config) error {
 	if err != nil {
 		return fmt.Errorf("write: %w", err)
 	}
-	keys := []string{folder + "tiles.zip", folder + "tiles/a/0.b3dm", folder + "tiles/data.geojson"}
+	keys := []string{folder + "tiles.zip", folder + "tiles/a/0.b3dm", folder + "tiles/data.geojson", folder + "tiles/far.json"}
 
 	if err := listsAs(ctx, bucket, &storage.Query{Prefix: folder}, keys); err != nil {
 		return err
@@ -86,7 +88,7 @@ func mount(ctx context.Context, client *storage.Client, cfg config) error {
 	if err := listsAs(ctx, bucket, &storage.Query{Prefix: folder, StartOffset: folder + "tiles/b"}, keys[2:]); err != nil {
 		return err
 	}
-	fmt.Println("listed: the archive and its 2 entries, whole, delimited and from an offset")
+	fmt.Println("listed: the archive and its 3 entries, whole, delimited and from an offset")
 
 	entry := bucket.Object(folder + "tiles/data.geojson")
 	attrs, err := entry.Attrs(ctx)
@@ -117,6 +119,15 @@ func mount(ctx context.Context, client *storage.Client, cfg config) error {
 		}
 	}
 	fmt.Println("entries: attributes, whole reads and ranges match")
+
+	last := len(far) - 9
+	for _, offset := range []int{last, -9} {
+		got, _, err := readAll(bucket.Object(keys[3]).NewRangeReader(ctx, int64(offset), -1))
+		if err != nil || !bytes.Equal(got, far[last:]) {
+			return fmt.Errorf("range from %d of a %d byte entry: got %d bytes, %v", offset, len(far), len(got), err)
+		}
+	}
+	fmt.Println("a range more than 64 MiB into a deflated entry: the part")
 
 	if err := readsCompressed(ctx, entry, geo); err != nil {
 		return err
