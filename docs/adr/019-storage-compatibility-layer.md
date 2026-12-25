@@ -1020,14 +1020,48 @@ the CMS asset id is not part of the object key. Serve sends the notify
 once the entry table is built, and the remaining choice is how CMS
 accepts it: a small CMS change that accepts a shared-secret variant of
 the endpoint, or CMS pointing its M2M issuer at a JWKS Serve publishes,
-which replaces Google as the only issuer. CMS creates its asset id only
+which replaces Google as the only issuer. Serve does the second, below. CMS creates its asset id only
 after the upload returns (`interactor/asset.go`, upload at line 425,
 `NewID` at 469), so Serve needs it from a CMS change as well: metadata
-patched onto the object after the asset is created, or a lookup from
-the folder's UUID to the asset id. Leaving `REEARTH_CMS_TASK_GCPPROJECT`
+patched onto the object after the asset is created. Leaving `REEARTH_CMS_TASK_GCPPROJECT`
 unset is the only CMS setting that stops the Cloud Build job today, and
 it also stops CMS's import and copy tasks, so a decompression-only
 switch is a CMS change too.
+
+**The completion notice.** Serve sends it as a generic feature that knows no
+application. `COMPAT_ARCHIVE_NOTICE` names the URL, the audience, the project
+and bucket, the `type` to send, the object metadata name that holds the
+application's own id, and the field that id is sent under. It is off while
+unset. For CMS that is `assetDecompressed`, `assetId`, and a metadata name of
+its choice.
+
+- The body is a Pub/Sub push envelope whose data is
+  `{"type", "<id field>", "status": "done" | "failed"}`, with the archive's
+  `bucketId` and `objectId` as attributes, named as in a Cloud Storage
+  notification. The id is whatever the writer of the object set, so an
+  application whose writers do not trust each other has to check that its
+  record of that id names this object.
+- The bearer is an RS256 token of 5 minutes, signed with `COMPAT_NOTICE_KEY`,
+  up to 3 private keys of which the first signs. The public halves are served at
+  `/.well-known/jwks.json` on the GCS API host, whose origin is the issuer. It
+  carries `email` (`archive-notice@<that host>`) and `email_verified`, which a
+  push consumer compares with the service account it expects. To rotate, add the
+  new key second, deploy, wait for consumers' caches, then put it first.
+- A version of a mounted archive that carries the id is owed one notice,
+  whether the id came with the write or was patched on later. `done` means its
+  entries can be read and listed. `failed` means they never will be: a 7z, an
+  unreadable zip, or one over the limits of §2. A `.ZIP` is owed none: the case
+  counts, as in §2, so it is an ordinary file.
+- One notice is one message id. A send that fails, answers other than 2xx or
+  redirects is repeated under that id with growing pauses, up to 14 times.
+  Waiting for the version to be written uses none of them. A
+  sender that dies after the send repeats it too, so a consumer may see one
+  message twice and tells by its id. The answer's body is never read.
+- It leaves with the scheduled pass, so it can take ten minutes on Cloudflare.
+- An import sends none: its application already knows the object. An id
+  patched on later does.
+
+The two settings come together or not at all, and need `COMPAT_GCS_HOST`.
 
 ### 8. 7z and the limits of servable on arrival
 
@@ -1109,7 +1143,8 @@ Copying them multiplies object count and GCS egress for no gain.
 - Resumable uploads write their bytes twice (staged chunks, then the
   asset), the price of keeping the storage ports unchanged on both
   runtimes.
-- Archive completion needs a CMS-side change (§7).
+- Archive completion needs CMS-side changes (§7): its M2M issuer, audience,
+  key set and email pointed at Serve, and its asset id patched onto the object.
 - While a bucket has an upstream, reads of missing keys depend on another
   store's availability, and an upstream object has no entry in listings.
 - 7z entries are not servable on arrival (§8).
@@ -1174,11 +1209,11 @@ Copying them multiplies object count and GCS egress for no gain.
   (§7). Listings do not merge them, and deletes are remembered against them.
 - **Imports** run in the scheduled pass of the runtime, not a container, up to
   1 GiB each (§7).
+- **Archive completion** is a push that Serve signs as its own issuer (§7),
+  rather than a shared-secret variant of the consumer's endpoint. The
+  application says which object is which by patching its id onto it (§3).
 
 ## Open Questions
 
-- How CMS accepts the archive-completion notify (§7): a shared-secret
-  variant of `/api/notify`, or Serve as its M2M issuer. How Serve learns
-  the CMS asset id, which CMS creates after the upload.
 - Spike 3, on a sample of CMS's 7z originals.
 - The §2 rule against a real CMS bucket listing.

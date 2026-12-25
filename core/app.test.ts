@@ -127,6 +127,7 @@ function fakeDeps(overrides: Partial<Deps> = {}): Deps {
     compatApiHost: undefined,
     compatS3: null,
     compatUpstreams: null,
+    compatNotice: null,
     sessions: new MemorySessionStore(),
     sessionTtlSeconds: 60,
     internalApiSecret: undefined,

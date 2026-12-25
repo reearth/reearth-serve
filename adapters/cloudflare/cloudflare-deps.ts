@@ -37,6 +37,8 @@ import { parseCredentialedOrigins } from "../../core/file/cors";
 import { parseCompatHosts } from "../../core/compat/hosts";
 import { parseS3Settings } from "../../core/compat/s3/settings";
 import { parseSignedPathPrefix } from "../../core/compat/gcs/signed-url";
+import { compatApiOrigin } from "../../core/compat/handler";
+import { parseNoticeConfig } from "../../core/compat/notice-config";
 import { parseUpstreams } from "../../core/compat/upstream";
 import { upstreamsOf } from "../../core/compat/upstream-client";
 import { rawFetch } from "./raw-fetch";
@@ -170,6 +172,7 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     compatApiHost: compatHosts.api,
     compatS3: compatS3 && { ...compatS3, deletesPerRequest: S3_DELETES_PER_REQUEST },
     compatUpstreams: upstreams && upstreamsOf(upstreams, rawFetch, MAX_IMPORT_BYTES),
+    compatNotice: parseNoticeConfig({ notice: env.COMPAT_ARCHIVE_NOTICE, key: env.COMPAT_NOTICE_KEY }, compatApiOrigin(compatHosts.api, env.BASE_URL)),
     compatObjectsHost: compatHosts.objects,
     compatSignedPathPrefix: parseSignedPathPrefix(env.COMPAT_SIGNED_PATH_PREFIX),
 

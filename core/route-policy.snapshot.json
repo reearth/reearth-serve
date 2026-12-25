@@ -87,6 +87,7 @@
     "DELETE /storage/v1/b/:bucket/o/:object/acl/:entity": "compat-credential",
     "DELETE /upload/storage/v1/b/:bucket/o": "compat-credential",
     "GET /*": "compat-credential",
+    "GET /.well-known/jwks.json": "public",
     "GET /download/storage/v1/b/:bucket/o/:object": "compat-credential",
     "GET /storage/v1/b/:bucket/o": "compat-credential",
     "GET /storage/v1/b/:bucket/o/:object": "compat-credential",

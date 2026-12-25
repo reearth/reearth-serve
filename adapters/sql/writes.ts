@@ -19,6 +19,7 @@ import {
 } from "./original-versions";
 import { parseSiteHost, SITE_HOSTS_RELEASE_BY_ASSET_SQL } from "./site-hosts";
 import { compatDeleteByAsset, compatHolds, compatPublish, replacing } from "./compat";
+import { insertNotice } from "./compat-upstream";
 import {
   blobAdoptStatements, blobReleaseForAssetStatements, blobReleaseForVersionStatements, classicRetireForVersionsStatement, classicRetireStatement, originalStatements,
   type SqlGuard,
@@ -96,13 +97,15 @@ export class SqlAtomicWrites implements AtomicWrites {
     return { ...version, version: assignedVersion(results[versionIndex].rows), generation };
   }
 
-  async editUserMeta({ target: { assetId, versionId }, edit }: Parameters<AtomicWrites["editUserMeta"]>[0]) {
+  async editUserMeta({ target: { assetId, versionId }, edit, notice, now }: Parameters<AtomicWrites["editUserMeta"]>[0]) {
     const values = JSON.stringify(edit.values);
     const into = (column: string, param: string) => (edit.mode === "merge" ? `json_patch(COALESCE(${column}, '{}'), ${param})` : param);
     const change = (row: string) => {
       const column = `${row}.user_meta`;
       return [{ field: "userMeta" as const, column: `COALESCE(${column}, '{}')`, to: values, as: (param: string) => into(column, param) }];
     };
+    // A notice is owed only for an edit that was made.
+    const owed = (written: SqlGuard) => (notice ? [guarded(insertNotice(notice, now), written)] : []);
     const [edited] = await this.events.batch(versionId === null
       ? [
         assetUpdated(assetId, change("a"), "a.original_deleted_at IS NULL"),
@@ -110,6 +113,7 @@ export class SqlAtomicWrites implements AtomicWrites {
           sql: `UPDATE assets SET user_meta = ${into("user_meta", "?2")} WHERE id = ?1 AND original_deleted_at IS NULL RETURNING user_meta`,
           args: [assetId, values],
         },
+        ...owed((first) => ({ sql: `EXISTS (SELECT 1 FROM assets WHERE id = ?${first} AND original_deleted_at IS NULL)`, args: [assetId] })),
       ]
       : [
         versionUpdated(versionId, change("v")),
@@ -117,6 +121,7 @@ export class SqlAtomicWrites implements AtomicWrites {
           sql: `UPDATE asset_versions SET user_meta = ${into("user_meta", "?2")} WHERE id = ?1 RETURNING user_meta`,
           args: [versionId, values],
         },
+        ...owed(rowExists("asset_versions", versionId)),
       ]);
     const [row] = edited.rows;
     return row ? JSON.parse(row.user_meta as string) as Record<string, unknown> : null;
