@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { FileStorage } from "../../asset/repository";
 import { openArchive } from "../index";
 import { listing, pacedStorage, readEntry, stored } from "../testing/harness";
-import { concat, END, gzipOf, padded, tarHeader, tarOf, type TarFile } from "../testing/tar-index";
+import { concat, END, gzipOf, padded, pax, tarHeader, tarOf, type TarFile } from "../testing/tar-index";
 import { SCAN_LIMITS, scanTar, type ScanLimits } from "./scan";
 
 const MIB = 1024 * 1024;
@@ -169,4 +169,33 @@ describe("limits", () => {
     expect(await scan("tar", long, { maxTableBytes: 2000 * 52 + 2000 * 80 })).toEqual({ ok: false, reason: "too-large" });
     expect(SCAN_LIMITS.maxTableBytes).toBe(32 * MIB);
   });
+});
+
+test("long names are listed in batches that stay small", async () => {
+  const name = (i: number) => `${String(i).padStart(4, "0")}${"/n".repeat(3_900)}`;
+  const many = concat(
+    ...Array.from({ length: 600 }, (_, i) => [pax({ path: name(i) }), tarHeader({ name: "short", data: Buffer.alloc(0) })]).flat(),
+    END,
+  );
+  const reader = await (await stored(gzSource, { original: gzipOf(many) })).reader();
+  const paths: string[] = [];
+  for await (const batch of reader.entries("")) {
+    const batchBytes = batch.reduce((sum, e) => sum + e.path.length, 0);
+    expect(batchBytes).toBeLessThan(MIB + 8_000);
+    paths.push(...batch.map((e) => e.path));
+  }
+  expect(paths.every((path, i) => path === name(i))).toBe(true);
+  expect(paths).toHaveLength(600);
+});
+
+test("a tar.gz filled with empty deflate blocks waits for its index", async () => {
+  const withEmptyBlocks = (bytes: number) => {
+    const gz = gzipOf(TAR);
+    const empty = Buffer.alloc(bytes - (bytes % 5));
+    for (let at = 3; at < empty.length; at += 5) empty.writeUInt16LE(0xffff, at);
+    // After the 10 bytes of the gzip header, which gzipOf writes without a filename.
+    return concat(gz.subarray(0, 10), empty, gz.subarray(10));
+  };
+  expect(await scan("tar.gz", withEmptyBlocks(MIB))).toMatchObject({ ok: true });
+  expect(await scan("tar.gz", withEmptyBlocks(9 * MIB))).toEqual({ ok: false, reason: "too-large" });
 });

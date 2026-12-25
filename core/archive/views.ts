@@ -27,8 +27,8 @@ export interface EntriesQuery {
 }
 
 /**
- * What both views answer, identically, except that a page of the scan view
- * may end early when its names are long. A listing is in UTF-8 byte order with
+ * What both views answer, identically, except for where a page ends early
+ * because its names are long. A listing is in UTF-8 byte order with
  * S3 ListObjectsV2 semantics: `after` is exclusive, a common prefix equal to
  * `after` was already returned, and `next` is the last key or common prefix
  * of a page when more remain.
@@ -57,12 +57,14 @@ const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 const MAX_CANDIDATE_READS = 8;
 const PAGE_NAME_BYTES = 8 * 1024 * 1024;
 const ENTRIES_PAGE = 10_000;
+/** A batch of entries is held several times over: as names, as entries and as what its reader makes of it. */
+const ENTRIES_NAME_BYTES = 1024 * 1024;
 const HELD_ENTRY_BYTES = 16 * 1024 * 1024;
 const ENTRY_OVERHEAD = 200;
 
-async function* entriesByPath(list: TableView["list"], { prefix, after }: EntriesQuery): AsyncGenerator<TableEntry[]> {
+async function* entriesByPath(sorted: SortedEntries, { prefix, after }: EntriesQuery): AsyncGenerator<TableEntry[]> {
   for (;;) {
-    const page = await list({ prefix, delimiter: "", after, limit: ENTRIES_PAGE });
+    const page = await listIn(sorted, { prefix, delimiter: "", after, limit: ENTRIES_PAGE }, ENTRIES_NAME_BYTES);
     yield page.entries;
     if (page.next === undefined) return;
     after = page.next;
@@ -79,8 +81,12 @@ interface SortedEntries {
 type ViewFields = Pick<TableView, "entryCount" | "etag" | "dataEnd" | "rootPrefix" | "from" | "content">;
 
 function sortedView(sorted: SortedEntries, fields: ViewFields): TableView {
-  const list = (query: ListQuery) => listIn(sorted, query);
-  return { ...fields, find: (path) => findIn(sorted, path), list, entries: (query) => entriesByPath(list, query) };
+  return {
+    ...fields,
+    find: (path) => findIn(sorted, path),
+    list: (query) => listIn(sorted, query, PAGE_NAME_BYTES),
+    entries: (query) => entriesByPath(sorted, query),
+  };
 }
 
 async function findIn(sorted: SortedEntries, path: string): Promise<TableEntry | null> {
@@ -91,13 +97,15 @@ async function findIn(sorted: SortedEntries, path: string): Promise<TableEntry |
   return compare(nameAt(table, i - start), key) === 0 ? entryAt(table, i - start) : null;
 }
 
-async function listIn(sorted: SortedEntries, query: ListQuery): Promise<ListResult> {
+async function listIn(sorted: SortedEntries, query: ListQuery, maxNameBytes: number): Promise<ListResult> {
   const prefix = encoder.encode(query.prefix);
   const delimiter = encoder.encode(query.delimiter);
   const result: ListResult = { entries: [], commonPrefixes: [] };
   let i = await sorted.lowerBound(prefix);
   if (query.after) i = Math.max(i, await sorted.upperBound(encoder.encode(query.after)));
   let last = "";
+  let nameBytes = 0;
+  const full = () => result.entries.length + result.commonPrefixes.length === query.limit || nameBytes >= maxNameBytes;
   while (i < sorted.count) {
     const { table, start } = await sorted.tableAt(i);
     const name = nameAt(table, i - start);
@@ -108,12 +116,14 @@ async function listIn(sorted: SortedEntries, query: ListQuery): Promise<ListResu
       i = await sorted.lowerBound(successor(common));
       const value = decoder.decode(common);
       if (value === query.after) continue;
-      if (result.entries.length + result.commonPrefixes.length === query.limit) return { ...result, next: last };
+      if (full()) return { ...result, next: last };
       result.commonPrefixes.push(value);
+      nameBytes += common.byteLength;
       last = value;
       continue;
     }
-    if (result.entries.length + result.commonPrefixes.length === query.limit) return { ...result, next: last };
+    if (full()) return { ...result, next: last };
+    nameBytes += name.byteLength;
     const entry = entryAt(table, i++ - start);
     result.entries.push(entry);
     last = entry.path;
