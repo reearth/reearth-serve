@@ -67,7 +67,7 @@ beforeEach(async () => {
   const { deps } = runtime;
   app = createApp(deps);
   await deps.projects.save({ id: "p1", name: "p", createdAt: 1, updatedAt: 1, ownerId: "u1", workspaceId: "w1" });
-  await deps.compat.insertBucket({ name: media, projectId: "p1", mount: null, createdAt: 1, defaultObjectAccess: "restricted" });
+  await deps.compat.insertBucket({ name: media, projectId: "p1", mount: null, createdAt: 1, defaultObjectAccess: "restricted", upstream: null });
   const issued = await issueAccessKey({ projectId: "p1", bucket: media, role: "editor", label: null, createdBy: "u1", now: Date.now() }, deps.compatS3!.secrets);
   await deps.compat.accessKeys.insert(issued.key);
   key = { accessKeyId: issued.key.id, secretAccessKey: issued.secretAccessKey };

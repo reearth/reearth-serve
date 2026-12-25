@@ -153,7 +153,7 @@ beforeEach(async () => {
   };
   vouched = false;
   await runtime.deps.projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "w1" });
-  await runtime.deps.compat.insertBucket({ name: BUCKET, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "public" });
+  await runtime.deps.compat.insertBucket({ name: BUCKET, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "public", upstream: null });
   app = createApp(runtime.deps);
   sessionId = "";
   const seed = await upload("/api/v1/assets", "seed.txt", text("seed"));
