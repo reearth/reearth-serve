@@ -4,14 +4,13 @@ kills: ^TestResumeCountsAnErrorAboveTheResumeIndexOnce$
 diff --git a/container/archive-extractor/progress.go b/container/archive-extractor/progress.go
 --- a/container/archive-extractor/progress.go
 +++ b/container/archive-extractor/progress.go
-@@ -124,8 +124,9 @@
- func (p *runProgress) failed(ctx context.Context, e EntryError) error {
- 	p.mu.Lock()
+@@ -175,7 +175,8 @@
+ // settleFailed records an entry as lost. The caller holds mu.
+ func (p *runProgress) settleFailed(ctx context.Context, e EntryError) {
  	p.cp.keepError(e)
 -	p.settle(e.Index, outcome{errors: 1})
 +	p.cp.ErrorCount++
 +	p.settle(e.Index, outcome{})
  	p.w.manifest.AddFailed(ctx, e.Path, &p.chunkIndex)
- 	cp, due := p.takeCheckpoint(ctx, false)
- 	p.mu.Unlock()
- 	if !due {
+ }
+ 

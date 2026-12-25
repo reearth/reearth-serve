@@ -1,0 +1,14 @@
+A run that may not stop again stops all the same.
+kills: ^TestUploadsRefusedForGoodAreCountedAfterThreeStops$/^tar$
+diff --git a/container/archive-extractor/progress.go b/container/archive-extractor/progress.go
+--- a/container/archive-extractor/progress.go
++++ b/container/archive-extractor/progress.go
+@@ -54,7 +54,7 @@
+ 	})
+ 	refusedLimit := w.refusedLimit
+ 	if cp.RetryLimitStops >= maxRetryLimitStops {
+-		refusedLimit = 0
++		refusedLimit += 0
+ 	}
+ 	return &runProgress{
+ 		w:            w,

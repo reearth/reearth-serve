@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"slices"
 	"sync"
@@ -25,7 +26,17 @@ type runProgress struct {
 	lastStatusAt time.Time
 	storedCount  int             // files stored by this run
 	settled      map[int]outcome // settled indexes above cp.LastProcessedIndex
+
+	// refused holds the failed entries since the store refused an upload, until
+	// it takes one again. They do not count as lost before that, so a run that
+	// stops leaves them to the next one. A limit of 0 holds none back.
+	refused      []EntryError
+	refusedCount int // those that were refused by the store
+	refusedLimit int
 }
+
+// maxHeldBack bounds the entries held back when most fail for other reasons.
+const maxHeldBack = 1000
 
 // outcome is what a settled entry adds to the checkpoint's counts. It is zero
 // for a directory.
@@ -41,8 +52,13 @@ func newRunProgress(w *ExtractionWorker, cp *JobCheckpoint, inOrder bool) *runPr
 	cp.Errors = slices.DeleteFunc(cp.Errors, func(e EntryError) bool {
 		return e.Index > cp.LastProcessedIndex
 	})
+	refusedLimit := w.refusedLimit
+	if cp.RetryLimitStops >= maxRetryLimitStops {
+		refusedLimit = 0
+	}
 	return &runProgress{
 		w:            w,
+		refusedLimit: refusedLimit,
 		inOrder:      inOrder,
 		cp:           cp,
 		chunkIndex:   cp.ManifestChunksWritten,
@@ -106,6 +122,9 @@ func (p *runProgress) stored(ctx context.Context, e ArchiveEntry, hashes entryHa
 	}
 
 	p.mu.Lock()
+	if !p.stopping() {
+		p.settleRefused(ctx)
+	}
 	p.storedCount++
 	p.settle(e.Index, outcome{files: 1, bytes: e.Size})
 	if err := p.w.manifest.Add(ctx, fe, &p.chunkIndex); err != nil {
@@ -121,21 +140,68 @@ func (p *runProgress) stored(ctx context.Context, e ArchiveEntry, hashes entryHa
 
 // failed records a failed or skipped entry. It never counts toward
 // CheckpointEvery: a checkpoint holds the kept errors, so one per N failures
-// would write the same list again and again.
-func (p *runProgress) failed(ctx context.Context, e EntryError) error {
+// would write the same list again and again. The error is errUploadsRefused when
+// the run must stop because the store refuses one upload after the other.
+func (p *runProgress) failed(ctx context.Context, e EntryError, cause error) error {
+	var refused *refusedError
+	byStore := errors.As(cause, &refused) && p.refusedLimit > 0
 	p.mu.Lock()
+	switch {
+	case byStore || len(p.refused) > 0:
+		p.refused = append(p.refused, e.cut())
+		if byStore {
+			p.refusedCount++
+		}
+		if !p.stopping() && len(p.refused) >= maxHeldBack {
+			p.settleRefused(ctx)
+		}
+	default:
+		p.settleFailed(ctx, e)
+	}
+	stopping := p.stopping()
+	cp, due := p.takeCheckpoint(ctx, false)
+	p.mu.Unlock()
+	if due {
+		if err := p.publish(ctx, cp); err != nil {
+			return err
+		}
+	}
+	if stopping {
+		return fmt.Errorf("%w: %d in a row, the next run continues from the checkpoint; stopped on: %s", errUploadsRefused, p.refusedLimit, p.w.errorText(cause))
+	}
+	return nil
+}
+
+// settleFailed records an entry as lost. The caller holds mu.
+func (p *runProgress) settleFailed(ctx context.Context, e EntryError) {
 	p.cp.keepError(e)
 	p.settle(e.Index, outcome{errors: 1})
 	p.w.manifest.AddFailed(ctx, e.Path, &p.chunkIndex)
-	cp, due := p.takeCheckpoint(ctx, false)
-	p.mu.Unlock()
-	if !due {
-		return nil
-	}
-	return p.publish(ctx, cp)
 }
 
-// stopAtRetryLimit saves the progress of a run that stops at the retry limit.
+// stopping is whether the store refused so many uploads in a row that the run
+// ends. The caller holds mu.
+func (p *runProgress) stopping() bool {
+	return p.refusedLimit > 0 && p.refusedCount >= p.refusedLimit
+}
+
+// settleRefused records the entries held back as lost. The caller holds mu.
+func (p *runProgress) settleRefused(ctx context.Context) {
+	for _, e := range p.refused {
+		p.settleFailed(ctx, e)
+	}
+	p.refused, p.refusedCount = nil, 0
+}
+
+// finish records what is still held back once every entry had its turn.
+func (p *runProgress) finish(ctx context.Context) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.settleRefused(ctx)
+}
+
+// stopAtRetryLimit saves the progress of a run that stops at the retry limit or
+// because the store refuses uploads.
 func (p *runProgress) stopAtRetryLimit(ctx context.Context) error {
 	p.mu.Lock()
 	p.cp.RetryLimitStops++

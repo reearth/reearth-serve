@@ -1,12 +1,11 @@
 Stored entries above the resume index are counted at once.
 kills: ^TestStoredEntriesAboveTheResumeIndexAreNotCounted$
 diff --git a/container/archive-extractor/progress.go b/container/archive-extractor/progress.go
-index 8742e2b..e059f04 100644
 --- a/container/archive-extractor/progress.go
 +++ b/container/archive-extractor/progress.go
-@@ -104,7 +104,9 @@ func (p *runProgress) stored(ctx context.Context, e ArchiveEntry, hash string) e
- 
- 	p.mu.Lock()
+@@ -126,7 +126,9 @@
+ 		p.settleRefused(ctx)
+ 	}
  	p.storedCount++
 -	p.settle(e.Index, outcome{files: 1, bytes: e.Size})
 +	p.cp.ProcessedCount++

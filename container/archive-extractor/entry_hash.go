@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"hash"
 	"io"
 	"log"
+	"sync/atomic"
 )
 
 // integrityVerified is what the Worker's ledger calls a hash that was computed
@@ -27,6 +29,8 @@ type storedReader struct {
 	r io.Reader
 	h hash.Hash
 	n int64
+	// broken is set when r itself fails, so that the store is not to blame.
+	broken atomic.Bool
 }
 
 func newStoredReader(body io.Reader) *storedReader {
@@ -41,7 +45,24 @@ func (s *storedReader) Read(p []byte) (int, error) {
 		_, _ = s.h.Write(p[:n])
 		s.n += int64(n)
 	}
+	if err != nil && err != io.EOF {
+		s.broken.Store(true)
+	}
 	return n, err
+}
+
+// refusedError is an upload that the store may accept later: its data could be
+// read, and its key is not too long.
+type refusedError struct{ err error }
+
+func (e *refusedError) Error() string { return "upload: " + e.err.Error() }
+func (e *refusedError) Unwrap() error { return e.err }
+
+func (s *storedReader) uploadError(key string, err error) error {
+	if s.broken.Load() || len(key) > maxKeyBytes {
+		return fmt.Errorf("upload: %w", err)
+	}
+	return &refusedError{err}
 }
 
 // sum is empty when the client did not read exactly the length it was given.

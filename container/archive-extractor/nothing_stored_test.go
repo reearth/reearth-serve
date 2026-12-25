@@ -34,7 +34,7 @@ func TestNextRunExtractsAnArchiveWhoseUploadsAllFailed(t *testing.T) {
 				cfg := storeArchive(t, storage, format, buildArchive(t, format, names))
 				cfg.WorkerAPIURL = ts.URL
 				run := func() error {
-					return (&fakeClock{}).use(NewExtractionWorker(storage, cfg)).Run(context.Background())
+					return (&fakeClock{}).use(withoutStop(NewExtractionWorker(storage, cfg))).Run(context.Background())
 				}
 
 				storage.onPut = func(context.Context, string) error { return errInjected }

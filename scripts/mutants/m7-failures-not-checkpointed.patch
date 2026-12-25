@@ -8,18 +8,17 @@ kills: ^TestDeletedAssetStopsARunOfFailures$/^tar$/^skipped$
 diff --git a/container/archive-extractor/progress.go b/container/archive-extractor/progress.go
 --- a/container/archive-extractor/progress.go
 +++ b/container/archive-extractor/progress.go
-@@ -125,13 +125,9 @@
- 	p.mu.Lock()
- 	p.cp.keepError(e)
- 	p.settle(e.Index, outcome{errors: 1})
- 	p.w.manifest.AddFailed(ctx, e.Path, &p.chunkIndex)
+@@ -159,13 +159,7 @@
+ 		p.settleFailed(ctx, e)
+ 	}
+ 	stopping := p.stopping()
 -	cp, due := p.takeCheckpoint(ctx, false)
  	p.mu.Unlock()
--	if !due {
--		return nil
+-	if due {
+-		if err := p.publish(ctx, cp); err != nil {
+-			return err
+-		}
 -	}
--	return p.publish(ctx, cp)
-+	return nil
- }
- 
- // stopAtRetryLimit saves the progress of a run that stops at the retry limit.
+ 	if stopping {
+ 		return fmt.Errorf("%w: %d in a row, the next run continues from the checkpoint; stopped on: %s", errUploadsRefused, p.refusedLimit, p.w.errorText(cause))
+ 	}

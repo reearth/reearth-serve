@@ -26,6 +26,13 @@ const maxRetryLimitStops = 3
 
 var errRetryLimitReached = errors.New("retry limit reached")
 
+// refusedInARow is how many uploads the store may refuse, with none stored in
+// between, before the run stops and leaves those files to the next run. Such
+// stops count toward maxRetryLimitStops.
+const refusedInARow = 20
+
+var errUploadsRefused = errors.New("the storage refuses uploads")
+
 // retryBudget holds the retries that all workers of a run share.
 type retryBudget struct {
 	limit       int
@@ -52,6 +59,15 @@ func (b *retryBudget) take(err error) bool {
 		log.Printf("retry limit of %d reached", b.limit)
 	}
 	return false
+}
+
+// stop makes the run stop as it does at the limit.
+func (b *retryBudget) stop(cause error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.deniedFor == nil {
+		b.deniedFor = cause
+	}
 }
 
 // giveBack returns the retries of an entry that succeeded, so that a large
