@@ -59,18 +59,23 @@ export function startOf(grant: RunGrant): number {
 
 export type ObjectAction = "read" | "write" | "delete";
 
+const outputRoot = ({ assetId, versionId }: RunGrant) => (versionId ? versionRoot(assetId, versionId) : assetRoot(assetId));
+
+/** The key prefixes a run may read, write and delete under. */
+export function grantFolders(grant: RunGrant): string[] {
+  return grant.kind === "extract" ? ["files", "_archive"].map((folder) => `${outputRoot(grant)}/${folder}/`) : [];
+}
+
 /** The only rule for which objects a run may touch. `key` must hold no dot segment. */
 export function grantAllows(grant: RunGrant, action: ObjectAction, key: string): boolean {
   if (action === "read" && key === grant.sourceKey) return true;
-  const root = grant.versionId ? versionRoot(grant.assetId, grant.versionId) : assetRoot(grant.assetId);
-  const inside = (folder: string) => key.startsWith(`${root}/${folder}/`) && key.length > `${root}/${folder}/`.length;
   switch (grant.kind) {
     case "extract":
-      return inside("files") || inside("_archive");
+      return grantFolders(grant).some((folder) => key.startsWith(folder) && key.length > folder.length);
     case "verify":
       return false;
     case "thumbnail":
-      return action === "write" && THUMBNAIL_SIZES.some((size) => key === `${root}/_thumbs/${thumbnailFilename(size)}`);
+      return action === "write" && THUMBNAIL_SIZES.some((size) => key === `${outputRoot(grant)}/_thumbs/${thumbnailFilename(size)}`);
   }
 }
 

@@ -115,13 +115,36 @@ needed do not justify an SDK in the server.
 **Container credentials.** Both containers accept `OBJECT_STORE_*` keys. On Cloudflare:
 
 - The thumbnail container gets no key. It touches one source and four known outputs, so the Worker signs a URL for each (ADR-009 §4).
-- The archive extractor gets a key for the whole bucket. It writes `files/<entry path>`, and it learns the entry paths only by reading the archive. It also reads, writes and deletes its checkpoint, entry list and manifest chunks, and uses multipart uploads. Presigned URLs cannot name those objects in advance.
-- Hash verification (ADR-017 §2) runs in the extractor's image and gets the same key, although it only reads one object.
+- The archive extractor writes `files/<entry path>`, and it learns the entry paths only by reading the archive. It also reads, writes and deletes its checkpoint, entry list, manifest, container index, repacked copy and log under `_archive/`, and uses multipart uploads. Presigned URLs cannot name those objects in advance, so it gets a key.
+- Hash verification (ADR-017 §2) runs in the extractor's image and gets a key too, although it only reads one object.
 
-Two ways could narrow the extractor's key on Cloudflare. Neither is built there.
+`R2_SCOPED_CREDENTIALS` decides which key. Unset or `"false"`, it is the Worker's own key for the whole bucket. With `"true"`, each run gets [temporary R2 credentials](https://developers.cloudflare.com/r2/api/s3/temporary-credentials/) that the Worker signs with its own key, without a call to Cloudflare:
 
-1. [R2 temporary credentials](https://developers.cloudflare.com/r2/api/s3/temporary-credentials/), limited to the run's prefix and the archive's key. They can come from the Cloudflare API, which needs an API token in the Worker, or the Worker can sign them itself with the R2 key it already has. The extractor would have to accept a session token, and the lifetime would have to cover the longest run, which is 24 hours. This is the smaller change.
-2. A gateway in the Worker that checks the prefix and forwards each object call to the R2 binding. The container would then hold no store key at all, but every extracted byte would pass through the Worker. Off Cloudflare, Serve does this (§6).
+| Run | Credential | Operations | Objects |
+|---|---|---|---|
+| Extraction | For its files | Get, head, put, delete, multipart | Keys under `files/` and `_archive/` of its asset or version |
+| Extraction | For the archive | Get, head | The archive |
+| Verification | One | Get, head | The object to hash |
+
+- **Scope.** The prefixes come from the rule that the run grant is checked with (§6). An extraction has two credentials because R2 allows the same operations on every object that one names, and an archive stored by hash can belong to several assets. No run can list or copy.
+- **Life.** Credentials end with the grant, 25 hours after the launch. A container is stopped after 24 hours, and the hour on top covers a slow start and that check. If a run lives longer, R2 refuses its requests and Serve refuses its reports. It ends without a result, the cron starts the job again as it does for a lost container, and the next run gets new credentials and continues from the last checkpoint.
+- **No fallback.** If the setting has another value, or `R2_S3_ENDPOINT` is not R2's own address, no extraction or verification container starts. The Worker logs the reason at each try. After one to two days the job is out of retries and is marked as failed, so watch the log after a change.
+- **Order.** The extractor's image must be live first. An older image ignores the session token, and R2 then refuses every request. A container that runs while the setting is turned on keeps the Worker's key until it ends.
+- **What stays open.** Credentials are valid until they end, also after the job is over. Only revoking the Worker's key ends them earlier, and that ends all of them. Nothing limits how much a run stores.
+
+**This was not yet tried on R2.** Tests compare the claims with the example in Cloudflare's documentation, and complete runs against a local store that checks signatures and enforces the documented rules for operations and keys. A trial extraction must show three things before the setting is turned on for good:
+
+1. R2 refuses a request for a key under another prefix.
+2. A multipart upload works.
+3. A delete works.
+
+For the first point, also try a key that leaves the prefix with `../`, plain and as `%2e%2e%2f`. The documentation does not say how R2 reads such a key. It must refuse it or keep it as a literal name.
+
+Also verify the hash of an object over 32 MiB, because the Worker hashes smaller ones itself.
+
+The first run also shows how R2 answers for an object that does not exist, because it looks for a checkpoint. The extractor needs a 404. The documentation does not say whether a credential that cannot list gets a 403 instead.
+
+A gateway in the Worker, as Serve has off Cloudflare (§6), would end access with the job and could count bytes. But every extracted byte would pass through the Worker, so it is not built.
 
 ### 3. `SqlClient`: SQLite dialect, Hrana on the wire
 
@@ -231,9 +254,9 @@ Left as they are, with the reason:
 Hashing for integrity checks (ADR-017) reads bytes without parsing them, so off
 Cloudflare the server does it itself.
 
-On Cloudflare, callbacks use the same grants. The containers there still get the
-R2 key, because a Worker would have to carry every byte of large archives. Limiting
-that key is left open.
+On Cloudflare, callbacks use the same grants. The containers there use R2 directly,
+because a Worker would have to carry every byte of large archives. §2 says which key
+they get.
 
 ### 7. Thumbnails on Node
 

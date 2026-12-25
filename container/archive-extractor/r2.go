@@ -72,7 +72,9 @@ type R2Config struct {
 	Endpoint        string
 	AccessKeyID     string
 	SecretAccessKey string
-	Bucket          string
+	// SessionToken belongs to temporary keys; empty for a lasting key.
+	SessionToken string
+	Bucket       string
 	// Region is the signing region; empty means "auto" (what R2 expects).
 	Region string
 	// PathStyle addresses buckets as <endpoint>/<bucket> instead of using a
@@ -88,7 +90,7 @@ func NewR2Client(ctx context.Context, cfg R2Config) (*R2Client, error) {
 	}
 	awsCfg, err := config.LoadDefaultConfig(ctx,
 		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(
-			cfg.AccessKeyID, cfg.SecretAccessKey, "",
+			cfg.AccessKeyID, cfg.SecretAccessKey, cfg.SessionToken,
 		)),
 		config.WithRegion(region),
 		config.WithHTTPClient(stallTimeoutHTTPClient()),

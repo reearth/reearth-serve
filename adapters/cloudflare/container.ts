@@ -1,8 +1,9 @@
 import { Container } from "@cloudflare/containers";
-import { extractionGrant, MIN_GRANT_SECRET_LENGTH, RunGrantCodec, verificationGrant } from "../../core/container/grant";
+import { extractionGrant, MIN_GRANT_SECRET_LENGTH, RunGrantCodec, verificationGrant, type RunGrant } from "../../core/container/grant";
 import { archiveExtractorEnv } from "../container/run-env";
 import { integrityVerifierEnv, objectStoreEnv, type ObjectStoreCredentials } from "./container-env";
 import { R2PresignedUrlGenerator } from "./presigned";
+import { scopedObjectStoreEnv, scopedCredentialsOn } from "./scoped-credentials";
 import { legacyThumbKey, versionThumbKey } from "../../core/asset/usecase/shared";
 import { THUMBNAIL_CONTENT_TYPE, THUMBNAIL_SIZES, thumbnailFilename, type ThumbnailSize } from "../../core/thumbnail/sizes";
 import { readThumbnailResult } from "./thumbnail-result";
@@ -162,6 +163,8 @@ export interface CloudflareContainerConfig {
   thumbnailGenerator: DurableObjectNamespace | null;
   baseUrl: string;
   objectStore: ObjectStoreCredentials | null;
+  /** R2_SCOPED_CREDENTIALS as set. Read at each launch, so a wrong value stops these runs and nothing else. */
+  scopedCredentials: string | undefined;
   internalApiSecret: string | null;
   /** Read directly to hash small objects without a container. */
   storage: FileStorage;
@@ -182,10 +185,8 @@ export class CloudflareContainerLauncher implements ContainerLauncher {
   }
 
   async launchArchiveExtractor(params: ArchiveExtractorParams): Promise<void> {
-    const { archiveExtractor, objectStore, internalApiSecret } = this.config;
-    if (!archiveExtractor || !objectStore || !internalApiSecret) {
-      throw new Error("archive extractor container is not configured");
-    }
+    const { archiveExtractor } = this.config;
+    if (!archiveExtractor) throw new Error("archive extractor container is not configured");
 
     // One instance per job, so a version's run never lands on the instance
     // extracting the asset's own archive. An asset's job ID is its asset ID,
@@ -193,14 +194,9 @@ export class CloudflareContainerLauncher implements ContainerLauncher {
     const id = archiveExtractor.idFromName(params.jobId);
     const stub = archiveExtractor.get(id) as DurableObjectStub & ArchiveExtractorContainer;
 
-    // The container parses an untrusted archive, so it may report on this job
-    // only, and never sees the shared secret.
-    const grant = await codecOf(internalApiSecret).bearer(extractionGrant(params, Date.now()));
     const envVars = {
-      ...objectStoreEnv(objectStore),
+      ...(await this.accessEnv(extractionGrant(params, Date.now()))),
       ...archiveExtractorEnv(params, { archiveIndex: this.config.archiveIndex }),
-      WORKER_API_URL: this.config.baseUrl,
-      INTERNAL_API_SECRET: grant,
     };
 
     // startExtraction catches container.start() failures internally (a thrown
@@ -214,6 +210,19 @@ export class CloudflareContainerLauncher implements ContainerLauncher {
     }
   }
 
+  /**
+   * What a run may reach. The container parses an untrusted archive, so it may
+   * report on its own job only, and never sees the shared secret.
+   */
+  private async accessEnv(grant: RunGrant): Promise<Record<string, string>> {
+    const { objectStore, internalApiSecret, scopedCredentials, baseUrl } = this.config;
+    if (!objectStore || !internalApiSecret) throw new Error("archive extractor container is not configured");
+    // First, because it refuses a grant with an ID that is not safe in a key prefix.
+    const bearer = await codecOf(internalApiSecret).bearer(grant);
+    const store = scopedCredentialsOn(scopedCredentials) ? await scopedObjectStoreEnv(objectStore, grant, Date.now()) : objectStoreEnv(objectStore);
+    return { ...store, WORKER_API_URL: baseUrl, INTERNAL_API_SECRET: bearer };
+  }
+
   // Hash verification (ADR-017 §2) runs in the extractor's image and Durable
   // Object class, with MODE=verify. It needs exactly what extraction needs —
   // S3 credentials to stream the object and the secret to call back — and is
@@ -224,20 +233,16 @@ export class CloudflareContainerLauncher implements ContainerLauncher {
   }
 
   async verifyIntegrity(params: IntegrityVerifierParams): Promise<IntegrityVerifierOutcome> {
-    const { archiveExtractor, objectStore, internalApiSecret } = this.config;
-    if (!archiveExtractor || !objectStore || !internalApiSecret) {
-      throw new Error("archive extractor container is not configured");
-    }
+    const { archiveExtractor } = this.config;
+    if (!archiveExtractor) throw new Error("archive extractor container is not configured");
     const sha256 = await hashSmallObject(this.config.storage, params.objectKey);
     if (sha256) return { sha256 };
     // Its own instance per job, never the one extracting the same asset.
     const stub = archiveExtractor.get(archiveExtractor.idFromName(`verify:${params.jobId}`)) as
       DurableObjectStub & ArchiveExtractorContainer;
     const result = await stub.startExtraction({
-      ...objectStoreEnv(objectStore),
+      ...(await this.accessEnv(verificationGrant(params, Date.now()))),
       ...integrityVerifierEnv(params),
-      WORKER_API_URL: this.config.baseUrl,
-      INTERNAL_API_SECRET: await codecOf(internalApiSecret).bearer(verificationGrant(params, Date.now())),
     });
     if (result !== "started") {
       throw new Error(`verifier container failed to start: ${result}`);

@@ -34,14 +34,7 @@ func main() {
 
 	ctx := context.Background()
 
-	r2, err := NewR2Client(ctx, R2Config{
-		Endpoint:        cfg.ObjectStore.Endpoint,
-		AccessKeyID:     cfg.ObjectStore.AccessKeyID,
-		SecretAccessKey: cfg.ObjectStore.SecretAccessKey,
-		Bucket:          cfg.ObjectStore.Bucket,
-		Region:          cfg.ObjectStore.Region,
-		PathStyle:       cfg.ObjectStore.PathStyle,
-	})
+	storage, err := newRunStorage(ctx, cfg)
 	if err != nil {
 		log.Fatalf("failed to create R2 client: %v", err)
 	}
@@ -72,7 +65,7 @@ func main() {
 
 	log.Printf("memory limit of the Go runtime: %d MiB", debug.SetMemoryLimit(-1)>>20)
 
-	if err := NewExtractionWorker(r2, extraction).RunAndReport(ctx, logBuf); err != nil {
+	if err := NewExtractionWorker(storage, extraction).RunAndReport(ctx, logBuf); err != nil {
 		os.Exit(1)
 	}
 }
@@ -97,6 +90,7 @@ func runVerify(ctx context.Context) {
 type envConfig struct {
 	// Object store connection
 	ObjectStore objectStoreConfig
+	SourceStore objectStoreConfig
 
 	// Extraction parameters
 	JobID           string
@@ -128,9 +122,14 @@ func loadConfig(env getenv) (*envConfig, error) {
 	if err != nil {
 		return nil, err
 	}
+	sourceStore, err := loadSourceStoreConfig(env, objectStore)
+	if err != nil {
+		return nil, err
+	}
 
 	cfg := &envConfig{
 		ObjectStore:       objectStore,
+		SourceStore:       sourceStore,
 		JobID:             env("JOB_ID"),
 		AssetID:           env("ASSET_ID"),
 		VersionID:         env("VERSION_ID"),

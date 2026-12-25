@@ -9,6 +9,10 @@ interface Env {
   R2_ACCESS_KEY_ID?: string;
   R2_SECRET_ACCESS_KEY?: string;
   R2_BUCKET_NAME?: string;
+  // "true" gives each run of the archive extractor temporary R2 credentials for
+  // its own objects (ADR-012, Container credentials). Unset or "false": the key
+  // above. With any other value no such run starts.
+  R2_SCOPED_CREDENTIALS?: string;
   // OIDC authentication. Only issuer + audience are needed server-side: the
   // Worker verifies inbound JWTs (issuer match + JWKS signature + optional
   // audience) and never initiates an OAuth flow itself, so there is no

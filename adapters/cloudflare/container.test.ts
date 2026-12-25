@@ -46,6 +46,7 @@ function launcherWith(answer: Response) {
     thumbnailGenerator,
     baseUrl: "https://serve.example",
     objectStore,
+    scopedCredentials: undefined,
     internalApiSecret: null,
     archiveIndex: false,
   });
@@ -280,7 +281,7 @@ const day = 24 * 60 * 60 * 1000;
 const SECRET = "shared-secret-of-32-characters-or-more";
 const codec = new RunGrantCodec(SECRET);
 
-function extractionLauncher(internalApiSecret = SECRET) {
+function extractionLauncher(internalApiSecret = SECRET, own: { scopedCredentials?: string; endpoint?: string } = {}) {
   const startExtraction = vi.fn(async (_env: Record<string, string>) => "started");
   const namespace = { idFromName: (name: string) => name, get: () => ({ startExtraction }) };
   const containers = new CloudflareContainerLauncher({
@@ -288,7 +289,8 @@ function extractionLauncher(internalApiSecret = SECRET) {
     thumbnailGenerator: null,
     storage: new MemoryFileStorage(),
     baseUrl: "https://serve.example.test",
-    objectStore: { endpoint: "https://store.example.test", accessKeyId: "key", secretAccessKey: "secret", bucket: "bucket" },
+    objectStore: { endpoint: own.endpoint ?? "https://store.example.test", accessKeyId: "key", secretAccessKey: "secret", bucket: "bucket" },
+    scopedCredentials: own.scopedCredentials,
     internalApiSecret,
     archiveIndex: false,
   });
@@ -325,4 +327,41 @@ test("a secret that a container could guess signs nothing", async () => {
   await expect(containers.launchArchiveExtractor(extraction)).rejects.toThrow("INTERNAL_API_SECRET with at least 32");
   await expect(containers.verifyIntegrity({ jobId: "j2", assetId: "a1", objectKey: "blobs/ab/cd" })).rejects.toThrow("INTERNAL_API_SECRET with at least 32");
   expect(startExtraction).not.toHaveBeenCalled();
+});
+
+describe("R2_SCOPED_CREDENTIALS", () => {
+  const extraction = { jobId: "j1", assetId: "a1", archiveKey: "blobs/ab/cd", archiveFilename: "data.zip", archiveFormat: "zip" as const };
+  const verification = { jobId: "j2", assetId: "a1", objectKey: "blobs/ab/cd" };
+  const endpoint = "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com";
+  const stored = ({ calls }: { calls: [Record<string, string>][] }) =>
+    calls.map(([env]) => Object.fromEntries(Object.entries(env).filter(([name]) => name.startsWith("OBJECT_STORE_"))));
+
+  test.each([undefined, "false"])("%s: a run gets the key as before", async (scopedCredentials) => {
+    const { containers, startExtraction } = extractionLauncher(SECRET, { scopedCredentials, endpoint });
+    await containers.launchArchiveExtractor(extraction);
+    await containers.verifyIntegrity(verification);
+    const key = { OBJECT_STORE_ENDPOINT: endpoint, OBJECT_STORE_ACCESS_KEY_ID: "key", OBJECT_STORE_SECRET_ACCESS_KEY: "secret", OBJECT_STORE_BUCKET: "bucket" };
+    expect(stored(startExtraction.mock)).toEqual([key, key]);
+  });
+
+  test("true: no run gets the key itself", async () => {
+    const { containers, startExtraction } = extractionLauncher(SECRET, { scopedCredentials: "true", endpoint });
+    await containers.launchArchiveExtractor(extraction);
+    await containers.verifyIntegrity(verification);
+    const runs = stored(startExtraction.mock);
+    expect(runs.map((env) => Object.values(env).includes("secret"))).toEqual([false, false]);
+    expect(runs.map((env) => Object.keys(env).filter((name) => name.endsWith("SESSION_TOKEN")))).toEqual([
+      ["OBJECT_STORE_SESSION_TOKEN", "OBJECT_STORE_SOURCE_SESSION_TOKEN"], ["OBJECT_STORE_SESSION_TOKEN"],
+    ]);
+  });
+
+  test.each([
+    ["the endpoint is not R2's", { scopedCredentials: "true" }, "R2_S3_ENDPOINT"],
+    ["the setting is neither true nor false", { scopedCredentials: "yes", endpoint }, "R2_SCOPED_CREDENTIALS"],
+  ])("no run starts when %s", async (_, own, reason) => {
+    const { containers, startExtraction } = extractionLauncher(SECRET, own);
+    await expect(containers.launchArchiveExtractor(extraction)).rejects.toThrow(reason);
+    await expect(containers.verifyIntegrity(verification)).rejects.toThrow(reason);
+    expect(startExtraction).not.toHaveBeenCalled();
+  });
 });

@@ -15,6 +15,12 @@ const (
 	envRegion      = "OBJECT_STORE_REGION"
 	envPathStyle   = "OBJECT_STORE_PATH_STYLE"
 	defaultRegion  = "auto"
+
+	// Set when the keys are temporary ones. An extraction then has a second one,
+	// with the same access key ID, that reads the archive and nothing else.
+	envSessionToken       = "OBJECT_STORE_SESSION_TOKEN"
+	envSourceSecretKey    = "OBJECT_STORE_SOURCE_SECRET_ACCESS_KEY"
+	envSourceSessionToken = "OBJECT_STORE_SOURCE_SESSION_TOKEN"
 )
 
 // objectStoreConfig is the S3-compatible connection configuration read from the
@@ -23,6 +29,7 @@ type objectStoreConfig struct {
 	Endpoint        string
 	AccessKeyID     string
 	SecretAccessKey string
+	SessionToken    string
 	Bucket          string
 	Region          string
 	PathStyle       bool
@@ -37,6 +44,8 @@ func loadObjectStoreConfig(env getenv, pathStyleDefault bool) (objectStoreConfig
 	cfg := objectStoreConfig{
 		Region:    defaultRegion,
 		PathStyle: pathStyleDefault,
+
+		SessionToken: env(envSessionToken),
 	}
 
 	for _, f := range []struct {
@@ -67,4 +76,17 @@ func loadObjectStoreConfig(env getenv, pathStyleDefault bool) (objectStoreConfig
 	}
 
 	return cfg, nil
+}
+
+// loadSourceStoreConfig is the configuration that reads the archive: store with
+// the second key, or store itself when there is none.
+func loadSourceStoreConfig(env getenv, store objectStoreConfig) (objectStoreConfig, error) {
+	secret, token := env(envSourceSecretKey), env(envSourceSessionToken)
+	if (secret == "") != (token == "") {
+		return objectStoreConfig{}, fmt.Errorf("%s and %s must be set together", envSourceSecretKey, envSourceSessionToken)
+	}
+	if secret != "" {
+		store.SecretAccessKey, store.SessionToken = secret, token
+	}
+	return store, nil
 }
