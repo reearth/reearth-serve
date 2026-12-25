@@ -113,7 +113,7 @@ jobRoutes.post("/:id/retry",
     if (job.status === "completed") {
       return c.json({ error: "Job already completed" }, 400);
     }
-    const restarted: Job = { ...job, status: "pending", retryCount: 0, updatedAt: Date.now() };
+    const restarted: Job = { ...job, status: "pending", retryCount: 0, restarts: 0, updatedAt: Date.now() };
 
     if (job.type === VERIFICATION_JOB_TYPE) {
       // A rejected upload is gone and a verified one is settled: either way
