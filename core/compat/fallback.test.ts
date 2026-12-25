@@ -373,6 +373,25 @@ describe("an archive that Serve holds", () => {
     expect((await f.get("assets/aa/bb/city/a.json")).status).toBe(200);
     expect((await f.anyone("assets/aa/bb/city/a.json")).status).toBe(404);
   });
+
+  test.each(["S3", "GCS"])("and is restricted keeps such a file restricted when it is copied onto itself over %s", async (api) => {
+    const file = "assets/aa/bb/city/a.json";
+    server.put(file, "{}");
+    const f = await fallenBack();
+    await f.put("assets/aa/bb/city.7z", "7z", { "x-goog-acl": "private" });
+    const [asset] = [...f.metadata.assets.values()].filter((a) => a.filename === "city.7z");
+    const key = "assets/aa/bb/city.7z" as ObjectKey;
+    await f.compat.imports.enqueue(media, [key], 0, false);
+    Object.assign([...f.compat.imports.rows.values()].find((r) => r.key === key)!, { state: "done", assetId: asset.id });
+    expect((await f.anyone(file)).status).toBe(404);
+    const copied = api === "S3"
+      ? await f.s3("PUT", file, { "x-amz-copy-source": `/media/${file}`, "x-amz-metadata-directive": "REPLACE", "Content-Type": "application/json" })
+      : await f.json("POST", file, { query: `/copyTo/b/media/o/${encodeURIComponent(file)}` });
+    expect(copied.status).toBe(200);
+    server.objects.clear();
+    expect(await (await f.get(file)).text()).toBe("{}");
+    expect((await f.anyone(file)).status).toBe(404);
+  });
 });
 
 describe("an upstream that cannot answer", () => {

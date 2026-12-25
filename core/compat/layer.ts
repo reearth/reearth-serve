@@ -71,7 +71,8 @@ export interface ObjectLayer {
   put(bucket: string, key: ObjectKey, meta: PutMeta, body: SizedBody, commit?: UploadCommit): Promise<Result<ObjectInfo>>;
   admitsOverwrite(bucket: string, key: ObjectKey, meta: PutMeta): Promise<Result<void>>;
   delete(bucket: string, key: ObjectKey): Promise<Result<void>>;
-  grant(bucket: string, key: ObjectKey): Promise<Result<ObjectGrant>>;
+  /** `stored` is false for an object that only the bucket's upstream has. */
+  grant(bucket: string, key: ObjectKey): Promise<Result<ObjectGrant & { stored: boolean }>>;
   changeGrant(bucket: string, key: ObjectKey, authorizedRequest: () => Promise<Result<GrantRequest>>): Promise<Result<ObjectGrant>>;
   /** Change the object's metadata, never its bytes, access or generation. */
   editMetadata(bucket: string, key: ObjectKey, authorizedRequest: () => Promise<Result<EditRequest>>): Promise<Result<ObjectInfo>>;
@@ -581,7 +582,9 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
       const found = await described(raw, key, "read_asset");
       if (!found.ok) return found;
       const { value } = found;
-      return { ok: true, value: { info: value.info, public: value.kind === "upstream" ? value.public : accessModeOf(value.r.asset) === "public" } };
+      return value.kind === "upstream"
+        ? { ok: true, value: { info: value.info, public: value.public, stored: false } }
+        : { ok: true, value: { info: value.info, public: accessModeOf(value.r.asset) === "public", stored: true } };
     },
 
     async changeGrant(raw, key, authorizedRequest) {

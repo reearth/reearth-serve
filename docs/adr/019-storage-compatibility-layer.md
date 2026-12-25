@@ -579,8 +579,9 @@ instead is a later change behind the same use case.
   none cannot land on a public object from a source that is not public; it
   answers 400.
 - A copy onto itself is held to the generation it read, so bytes written in
-  between are never replaced by older ones, and it keeps its access. S3
-  refuses one that changes nothing.
+  between are never replaced by older ones, and it keeps its access. One of
+  an object that only the upstream has (§7) stores it for the first time, so
+  it follows the rule above. S3 refuses one that changes nothing.
 - `rewrite` finishes in one call (`done: true`), so a `rewriteToken` answers
   `501`. Source and target generations and `destinationPredefinedAcl` are
   honoured; the other preconditions, keys and storage classes answer `501`,
