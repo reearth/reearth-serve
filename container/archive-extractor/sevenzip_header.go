@@ -40,6 +40,9 @@ const (
 	// maxSevenZipCoders bounds the decoders open at one time. A usual archive
 	// chains a filter and a compression method.
 	maxSevenZipCoders = 8
+	// codersPerSevenZipFile bounds the coders of a header with many folders. A
+	// folder of one file has a compressor and at most one filter.
+	codersPerSevenZipFile = 2
 	// maxSevenZipName is the longest path Windows accepts, in UTF-16 units.
 	maxSevenZipName = 32767
 )
@@ -135,6 +138,7 @@ type sevenZipParser struct {
 	b           []byte
 	archiveSize int64
 	limits      ExtractionLimits
+	coders      int
 }
 
 func (p *sevenZipParser) take(n uint64) ([]byte, error) {
@@ -516,6 +520,10 @@ func (p *sevenZipParser) folder(f *sevenZipFolder) (order []int, err error) {
 		return nil, fmt.Errorf("%w: a 7z folder has %d coders, more than %d", errArchiveLimit, n, maxSevenZipCoders)
 	}
 	count := int(n)
+	p.coders += count
+	if most := codersPerSevenZipFile*p.limits.MaxEntries + maxSevenZipCoders; p.coders > most {
+		return nil, fmt.Errorf("%w: more than %d coders in one 7z (%s)", errArchiveLimit, most, envMaxArchiveEntries)
+	}
 	listed := make([]sevenZipCoder, count)
 	for i := range listed {
 		if listed[i], err = p.coder(); err != nil {

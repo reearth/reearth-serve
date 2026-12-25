@@ -363,3 +363,29 @@ func TestSevenZipNumbers(t *testing.T) {
 		}
 	}
 }
+
+func TestSevenZipCodersOfAllFoldersAreBounded(t *testing.T) {
+	const maxEntries = 100
+	header := func(folders, coders int) []byte {
+		parts := []any{byte(sevenZipMainStreams), byte(sevenZipUnpackInfo), byte(sevenZipFolderID), folders, byte(0)}
+		for range folders {
+			parts = append(parts, coders)
+			for range coders {
+				parts = append(parts, []byte{1, 0})
+			}
+			for i := range coders - 1 {
+				parts = append(parts, i+1, i)
+			}
+		}
+		return szHeader(parts...)
+	}
+	for _, tc := range []struct {
+		folders, coders int
+		refused         bool
+	}{{1, maxSevenZipCoders, false}, {maxEntries, codersPerSevenZipFile, false}, {maxEntries, codersPerSevenZipFile + 1, true}} {
+		_, err := parseSevenZipHeader(header(tc.folders, tc.coders), 1<<20, ExtractionLimits{MaxEntries: maxEntries}.withDefaults())
+		if err == nil || errors.Is(err, errArchiveLimit) != tc.refused {
+			t.Errorf("%d folders of %d coders: %v, want refused for its coders = %v", tc.folders, tc.coders, err, tc.refused)
+		}
+	}
+}

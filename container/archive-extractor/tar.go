@@ -180,6 +180,12 @@ func (s *tarStream) next() (*tar.Header, error) {
 			return nil, err
 		}
 	}
+	// archive/tar applies the records of a global header in random order, and
+	// drops the error of one it cannot parse. The name may then differ from one
+	// read to the next. Only a header whose records were all applied has them.
+	if err == nil && hdr.Typeflag == tar.TypeXGlobalHeader && hdr.PAXRecords == nil {
+		return nil, fmt.Errorf("%w: a global extended header has a malformed record", tar.ErrHeader)
+	}
 	return hdr, err
 }
 
