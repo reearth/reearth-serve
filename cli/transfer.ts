@@ -130,8 +130,13 @@ async function sameCaller(): Promise<Caller> {
 }
 
 function userOf(authorization: string): string {
-  const { iss, sub } = decodeJwt(authorization.slice("Bearer ".length));
-  return JSON.stringify([iss, sub]);
+  try {
+    const { iss, sub } = decodeJwt(authorization.slice("Bearer ".length));
+    return JSON.stringify([iss, sub]);
+  } catch {
+    // An old login may hold a token that is not a JWT. The server says what it makes of it.
+    return authorization;
+  }
 }
 
 // --- Direct uploads (through the Worker) ---
@@ -337,7 +342,7 @@ async function runSession<T>(endpoint: string, path: string, u: SessionUpload, c
       ...(u.skipExtraction && { skipExtraction: true }),
     }),
   });
-  // The server starts a session when it does not know ours.
+  // The server starts a session when it knows neither our session nor our login.
   adoptSessionId(initRes, asked);
   const owner = initRes.headers.get("X-Session-Id") ?? asked["X-Session-Id"];
   if (initRes.status === 501) return null;

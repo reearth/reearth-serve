@@ -172,7 +172,6 @@ describe("new versions while the first upload is verified", () => {
     ["directly", () => uploadVersionDirect("http://srv", "a1", p(), 60_000, deps())],
     ["through a session", () => uploadVersionViaSession("http://srv", "a1", viaSession(), 60_000, deps())],
   ];
-  /** Refuses the first upload as under verification, runs `meanwhile`, and accepts what follows. */
   const verifiedAfter = (meanwhile: () => void) => {
     let refused = false;
     return fakeServer((req) => {
@@ -209,6 +208,12 @@ describe("new versions while the first upload is verified", () => {
     const requests = verifiedAfter(() => { saved.login = login; });
     await expect(uploadVersionDirect("http://srv", "a1", p(), 60_000, deps())).rejects.toThrow(/login ended or changed/);
     expect(requests).toHaveLength(1);
+  });
+
+  test("leaves it to the server to refuse a stored token that is not a JWT", async () => {
+    saved.login = "Bearer opaque";
+    fakeServer(() => ({ status: 401, json: { error: "Invalid token" } }));
+    await expect(uploadVersionDirect("http://srv", "a1", p(), 60_000, deps())).rejects.toMatchObject({ status: 401 });
   });
 
   test("does not complete a version as another user who signed in during the upload", async () => {
