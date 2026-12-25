@@ -76,7 +76,7 @@ export function parseS3Config(env: Env): S3Config | null {
   };
 }
 
-function flag(env: Env, name: string, fallback: boolean): boolean {
+export function flag(env: Env, name: string, fallback: boolean): boolean {
   const value = env[name];
   if (!value) return fallback;
   if (value !== "true" && value !== "false") throw new Error(`${name} must be "true" or "false"`);
@@ -103,12 +103,12 @@ function origin(env: Env, name: string, rules: { allowHttp: boolean; pathStyle: 
   return url.origin;
 }
 
-function isLoopback(host: string): boolean {
+export function isLoopback(host: string): boolean {
   return host === "localhost" || host === "::1" || (isIP(host) === 4 && host.startsWith("127."));
 }
 
 /** Rejected here because the HTTP layer quotes a header it refuses, key ID included. */
-function credential(env: Env, name: string): string {
+export function credential(env: Env, name: string): string {
   const value = env[name] ?? "";
   if (!/^[\x21-\x7e]+$/.test(value)) throw new Error(`${name} must be printable ASCII without spaces`);
   return value;

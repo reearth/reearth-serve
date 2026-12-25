@@ -1,3 +1,4 @@
+import type { SqlClient } from "../../core/sql/port";
 import type { Deps } from "../../core/types";
 import type { ExtractionMessage } from "../../core/extraction/handler";
 import type { ThumbnailMessage } from "../../core/thumbnail/queue";
@@ -31,6 +32,7 @@ import { NoopProvisioner } from "../../core/site/provisioner";
 import { apexHost } from "../../core/site/middleware";
 import { SqlJobQueue } from "../../adapters/sql/queue";
 import { SqlKeyValue } from "../../adapters/sql/kv";
+import { openLibsqlClient } from "../../adapters/libsql/migrate";
 import { MemoryFileStorage } from "../../adapters/memory/storage";
 import { S3Client } from "../../adapters/s3/client";
 import { S3PresignedUrlGenerator } from "../../adapters/s3/presigned";
@@ -46,6 +48,9 @@ import { loadConfig, type Env, type NodeConfig } from "./config";
 import { createArchiveCache } from "../../core/archive";
 import { upstreamsOf } from "../../core/compat/upstream-client";
 import { rawFetch } from "./raw-fetch";
+
+// The domain schema plus the queue/kv tables that only exist off Cloudflare.
+const MIGRATIONS = [DOMAIN_MIGRATIONS, NODE_MIGRATIONS];
 
 const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
 const STUCK_THRESHOLD_MS = 24 * 60 * 60 * 1000;
@@ -81,12 +86,16 @@ export type NodeRuntime = {
  * repositories, the `kv` table for sessions and the JWKS cache, the
  * `queue_messages` outbox for jobs, and an S3-compatible store for files, which
  * stay in memory when none is configured.
+ *
+ * `database` is an open, migrated database to use instead of `SQLITE_PATH`.
+ * `DATABASE_URL` needs one, because connecting is asynchronous; see
+ * `openNodeRuntime`.
  */
-export function buildNodeRuntime(env: Env = process.env): NodeRuntime {
+export function buildNodeRuntime(env: Env = process.env, database?: SqlClient): NodeRuntime {
   const config = loadConfig(env);
+  if (config.remoteDatabase && !database) throw new Error("DATABASE_URL is set; open the runtime with openNodeRuntime");
 
-  // The domain schema plus the queue/kv tables that only exist off Cloudflare.
-  const sql = createSqliteClient(config.sqlitePath, [DOMAIN_MIGRATIONS, NODE_MIGRATIONS]);
+  const sql = database ?? createSqliteClient(config.sqlitePath, MIGRATIONS);
 
   const s3 = config.objectStore && new S3Client(config.objectStore);
 
@@ -176,4 +185,10 @@ export function buildNodeRuntime(env: Env = process.env): NodeRuntime {
   };
 
   return { config, deps, extractionQueue, thumbnailQueue, kv };
+}
+
+/** `buildNodeRuntime` for every configuration, `DATABASE_URL` included. */
+export async function openNodeRuntime(env: Env = process.env): Promise<NodeRuntime> {
+  const { remoteDatabase } = loadConfig(env);
+  return buildNodeRuntime(env, remoteDatabase ? await openLibsqlClient(remoteDatabase, MIGRATIONS) : undefined);
 }

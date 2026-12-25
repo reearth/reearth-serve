@@ -14,7 +14,7 @@ import { createApp } from "../../core/app";
 import { isSiteHost } from "../../core/site/middleware";
 import { classifyCompatHost } from "../../core/compat/hosts";
 import { PUBLIC_SUFFIX_OVERRIDE_NOTICE } from "../../core/site/isolation";
-import { buildNodeRuntime, type NodeRuntime } from "./deps";
+import { openNodeRuntime, type NodeRuntime } from "./deps";
 import { runCron } from "./cron";
 import { OpenBodies } from "./open-bodies";
 import type { NodeConfig } from "./config";
@@ -150,20 +150,23 @@ export function listen(runtime: NodeRuntime, onListen: () => void): ServerType[]
   return [ipv4, ipv6];
 }
 
-export function describeFileStorage({ objectStore, sqlitePath }: NodeConfig): string {
-  if (!objectStore) return "in memory, lost on restart (set OBJECT_STORE_* and SQLITE_PATH to keep them)";
+export function describeFileStorage({ objectStore, sqlitePath, remoteDatabase }: NodeConfig): string {
+  const databaseIsKept = remoteDatabase !== null || sqlitePath !== ":memory:";
+  if (!objectStore) {
+    return `in memory, lost on restart (set OBJECT_STORE_*${remoteDatabase ? "" : " and SQLITE_PATH"} to keep them)`;
+  }
   const bucket = `bucket ${objectStore.bucket} at ${objectStore.endpoint}`;
-  return sqlitePath === ":memory:" ? `${bucket}, not served after a restart (set SQLITE_PATH to keep them)` : bucket;
+  return databaseIsKept ? bucket : `${bucket}, not served after a restart (set SQLITE_PATH to keep them)`;
 }
 
-export function main(): void {
-  const runtime = buildNodeRuntime();
+export async function main(): Promise<void> {
+  const runtime = await openNodeRuntime();
   const { config } = runtime;
   if (config.siteDomainIsPublicSuffix) console.warn(PUBLIC_SUFFIX_OVERRIDE_NOTICE);
   listen(runtime, () => {
     console.log(`reearth-serve (node runtime) listening on http://localhost:${config.port}`);
     console.log(`  base URL:  ${config.baseUrl}`);
-    console.log(`  sqlite:    ${config.sqlitePath}`);
+    console.log(`  database:  ${config.remoteDatabase?.origin ?? `sqlite ${config.sqlitePath}`}`);
     console.log(`  files:     ${describeFileStorage(config)}`);
     console.log(`  API only:  /api/*, /files/*  (UI is not served by this runtime)`);
     if (config.loopbackOnly) {
@@ -174,5 +177,5 @@ export function main(): void {
 
 // `tsx runtime/node/index.ts` runs the server; importing the module does not.
 if (process.argv[1] && import.meta.url === `file://${process.argv[1]}`) {
-  main();
+  await main();
 }
