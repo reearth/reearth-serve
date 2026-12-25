@@ -655,7 +655,9 @@ not vouch for is now hashed once by Serve.
   extraction needs (S3 credentials, the callback secret, long lifetimes), so a
   separate container class would duplicate the image and the lifetime
   handling for nothing. It streams the object over the S3 API, resumes a
-  broken read at the offset it reached (up to five attempts), posts
+  broken read at the offset it reached (up to five attempts), and starts over
+  when the ETag or the size shows that the object was replaced meanwhile, or
+  when the store sends no ETag. It posts
   `running` every two minutes, and reports `completed` with `sha256` or
   `failed` to `POST /api/internal/jobs/:id/status` with
   `INTERNAL_API_SECRET`. Node: `ContainerLauncher.verifyIntegrity` hashes in

@@ -165,6 +165,8 @@ jobInternalRoutes.post("/:id/status", async (c) => {
     status: "running" | "completed" | "failed";
     totalFiles?: number;
     fileCount?: number;
+    /** Files that a completed extraction could not store. */
+    failedFiles?: number;
     extractedSize?: number;
     error?: string;
     /** The archive itself is refused, so the cron must not run it again. */
@@ -228,6 +230,7 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   if (body.status === "completed") {
     job.fileCount ??= 0;
     job.extractedSize ??= 0;
+    job.failedFiles = body.failedFiles;
   }
 
   // Demo-mode assets expire `ttlSeconds` after upload, but extraction of a

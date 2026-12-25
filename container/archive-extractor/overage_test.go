@@ -120,15 +120,15 @@ func TestBytesBeyondDeclaredSizesShareOneAllowance(t *testing.T) {
 		deflatedZeros(t, "a.gml", 2048, mib),
 		deflatedZeros(t, "b.gml", 2048, mib),
 	), ExtractionConfig{Limits: ExtractionLimits{MaxTotalBytes: 7 * mib / 2}, MaxConcurrency: 2})
-	assertExtracted(t, err, storage.MemoryStorage, "a", 0)
+	assertNothingStored(t, err, storage.MemoryStorage, "a", 2, "MAX_EXTRACTED_BYTES")
 
-	errs := entryErrors(storage)
+	errs := beforeStartingOver(t, storage.checkpoints).Errors
 	if len(errs) != 2 {
-		t.Fatalf("entry errors = %q, want 2", errs)
+		t.Fatalf("entry errors = %v, want 2", errs)
 	}
 	for _, e := range errs {
-		if !strings.Contains(e, errArchiveLimit.Error()) || !strings.Contains(e, "MAX_EXTRACTED_BYTES") {
-			t.Errorf("entry error = %q, want the byte cap named", e)
+		if !strings.Contains(e.Error, errArchiveLimit.Error()) || !strings.Contains(e.Error, "MAX_EXTRACTED_BYTES") {
+			t.Errorf("entry error = %q, want the byte cap named", e.Error)
 		}
 	}
 }
@@ -137,8 +137,5 @@ func TestEntrySmallerThanDeclaredIsNotStored(t *testing.T) {
 	t.Parallel()
 	storage := &checkpointStorage{MemoryStorage: NewMemoryStorage()}
 	err := runArchive(t, storage, "a", "a.zip", rawZip(t, deflatedZeros(t, "a.gml", 4096, 2048)), ExtractionConfig{})
-	assertExtracted(t, err, storage.MemoryStorage, "a", 0)
-	if errs := entryErrors(storage); len(errs) != 1 || !strings.Contains(errs[0], "decodes to 2048 bytes, central directory declares 4096") {
-		t.Errorf("entry errors = %q, want the short entry reported", errs)
-	}
+	assertNothingStored(t, err, storage.MemoryStorage, "a", 1, "decodes to 2048 bytes, central directory declares 4096")
 }

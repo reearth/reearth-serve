@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"strconv"
-	"strings"
 )
 
 func main() {
@@ -64,15 +63,6 @@ func main() {
 	// Set up log writer that captures output for R2
 	logBuf := &logBuffer{}
 	log.SetOutput(io.MultiWriter(os.Stderr, logBuf))
-	flushLogs := func() {
-		logKey := extraction.keyRoot() + "/_archive/_log.txt"
-		logStr := logBuf.String()
-		if err := r2.PutObject(ctx, logKey, strings.NewReader(logStr), int64(len(logStr)), "text/plain", nil); err != nil {
-			log.Printf("WARNING: failed to write log to R2: %v", err)
-		} else {
-			log.Printf("Log written to R2: %s", logKey)
-		}
-	}
 
 	if msg := deprecationMessage(cfg.Deprecations); msg != "" {
 		log.Print(msg)
@@ -83,24 +73,9 @@ func main() {
 		extraction.jobID(), cfg.AssetID, cfg.VersionID, cfg.ArchiveKey, cfg.ArchiveFormat, cfg.WorkerAPIURL,
 		maskString(cfg.ObjectStore.AccessKeyID))
 
-	worker := NewExtractionWorker(r2, extraction)
-
-	if err := worker.Run(ctx); err != nil {
-		log.Printf("extraction failed: %v", err)
-		flushLogs()
-		if errors.Is(err, errCompletionNotReported) {
-			// Extraction finished; only the callback failed. Reporting
-			// "failed" would be wrong, and the checkpoint lets the
-			// re-enqueued job finish phase C alone.
-			os.Exit(1)
-		}
-		if err := worker.reportFailure(ctx, err, logBuf.String()); err != nil {
-			log.Printf("warning: failed to report job failure: %v", err)
-		}
+	if err := NewExtractionWorker(r2, extraction).RunAndReport(ctx, logBuf); err != nil {
 		os.Exit(1)
 	}
-
-	flushLogs()
 }
 
 // runVerify is the MODE=verify entry point: hash one object and report it
