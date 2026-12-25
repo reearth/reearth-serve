@@ -32,12 +32,13 @@ export async function keyFor(f: Fixture, role: ServiceRole = "viewer", bucket = 
 }
 
 export async function assertion(keyFile: KeyFile, aud = keyFile.token_uri): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
   return new SignJWT({ scope: "https://www.googleapis.com/auth/devstorage.full_control" })
     .setProtectedHeader({ alg: "RS256", kid: keyFile.private_key_id, typ: "JWT" })
     .setIssuer(keyFile.client_email)
     .setAudience(aud)
-    .setIssuedAt()
-    .setExpirationTime("1h")
+    .setIssuedAt(now)
+    .setExpirationTime(now + 3600)
     .sign(await importPKCS8(keyFile.private_key, "RS256"));
 }
 

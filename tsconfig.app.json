@@ -13,6 +13,7 @@
     "e2e/**/*",
     "scripts/*.ts",
     "scripts/perf/budgets/*.ts",
+    "scripts/extractor-image/*.ts",
     "env.d.ts",
     "wasm.d.ts"
   ],
