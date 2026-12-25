@@ -203,8 +203,27 @@ describe("completing a session", () => {
     expect(await usage.get("project:p1")).toMatchObject({ totalSize: BODY.length, assetCount: 1 });
   });
 
-  test("a row write that fails leaves the session and its reservation for the client's retry", async () => {
-    const { id, key } = await create();
+  test("a session without a reservation cannot adopt a blob for an asset that was deleted", async () => {
+    await uploadAsset(writes, storage, {
+      name: "h", type: "text/plain", body: new Blob([BODY]).stream(), size: BODY.length, sha256: SHA,
+    }, HOUR_SECONDS, "https://serve.example", { projectId: "p1", usageScopes: SCOPES, access: "unset", blob: { refs, scope: "w1" } });
+    const { id, key } = await create({ reserved: false, sha256: SHA });
+    await storage.put(key, new Blob([BODY]).stream(), "text/plain", BODY.length, { sha256: SHA });
+    const stalled = stalledWrites();
+    const slow = complete(id, stalled.writer);
+    await stalled.reached;
+    const blobKey = (await complete(id))?.asset.blobKey;
+    expect(await refs.find(blobKey!)).toMatchObject({ refCount: 2 });
+    await deleteAsset(id);
+    stalled.release();
+    expect(await slow).toBeNull();
+    expect(await metadata.find(id)).toBeNull();
+    expect(await refs.find(blobKey!)).toMatchObject({ refCount: 1 });
+    expect(await usage.get("project:p1")).toMatchObject({ totalSize: BODY.length, assetCount: 1 });
+  });
+
+  test.each([[true], [false]])("a row write that fails leaves the session for the client's retry (reserved: %s)", async (reserved) => {
+    const { id, key } = await create({ reserved });
     await put(key);
     await expect(complete(id, { createAsset: async () => { throw new Error("D1 timeout"); } })).rejects.toThrow("D1 timeout");
     expect((await complete(id))?.asset.id).toBe(id);

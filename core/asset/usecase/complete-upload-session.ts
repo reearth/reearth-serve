@@ -43,8 +43,9 @@ export async function completeUploadSession(
   const session = await sessions.find(id);
   if (!session) return null;
 
-  // Verify session ownership
-  if (session.sessionId && options.sessionId && session.sessionId !== options.sessionId) return null;
+  // An anonymous upload is completed by the anonymous session that started it.
+  // The caller of a project's upload was authorized for the project.
+  if (session.sessionId && session.sessionId !== options.sessionId) return null;
 
   // Every session uploads to the asset's own key (ADR-017 §4).
   const key = storageKey(id, session.filename);
@@ -172,13 +173,14 @@ export async function completeUploadSession(
   // ride in the same write; if the blob cannot be shared any more, the write is
   // made again without them and the row keeps its own key.
   //
-  // A session from before reservations existed has nothing to use up; there
-  // only the insert itself refuses a second completion.
+  // A session from before reservations existed has nothing to use up. There the
+  // insert refuses a second completion, and the record that a delete leaves of
+  // the key refuses one after the asset is gone.
   const reserved = session.reserved === true;
   let adopted: BlobAdoption | null;
   try {
     adopted = await writeWithAdoption(blobRefs, adoption, async (a) => {
-      const original: OriginalSource | undefined = a ? { kind: "adopted", ...a, reserved } : reserved ? { kind: "classic", key } : undefined;
+      const original: OriginalSource = a ? { kind: "adopted", ...a, reserved } : { kind: reserved ? "classic" : "unreserved", key };
       await writes.createAsset({
         asset: a ? { ...asset, blobKey: a.ref.key } : asset,
         job, verificationJob, usageScopes: options.usageScopes, original,
@@ -187,9 +189,11 @@ export async function completeUploadSession(
   } catch (e) {
     const faster = await alreadyCompleted();
     if (faster) return faster;
-    if (!(e instanceof ProjectGone) && (!reserved || (await blobRefs.find(key))?.state === "uploading")) throw e;
-    // No retry can succeed. The project is gone, or the reservation is and
-    // there is no asset: the sweep took it, or another completion used it and
+    // Whether the ledger still lets this upload become an asset.
+    const claimable = async () => (await blobRefs.find(key))?.state === (reserved ? "uploading" : undefined);
+    if (!(e instanceof ProjectGone) && (await claimable())) throw e;
+    // No retry can succeed. The project is gone, or the key is and there is no
+    // asset: the sweep took its reservation, or another completion used it and
     // its asset has been deleted since. The object may be there all the same.
     await blobRefs.giveUp([key, ...writtenKeys(finalised)], id, Date.now());
     await sessions.delete(id);
