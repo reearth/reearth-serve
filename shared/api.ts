@@ -494,6 +494,7 @@ export const jobSchema = component("Job", z.object({
   // deaths (deploy rollouts would otherwise exhaust it on long extractions).
   retryFileCount: z.number().optional(),
   retryExtractedSize: z.number().optional(),
+  restarts: z.number().optional().describe("How often the server has started the job over. It stops at 100. A retry by hand counts from 0 again."),
   sessionId: z.string().optional(),
   projectId: z.string().optional(),
   versionId: z.string().optional(),

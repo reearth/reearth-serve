@@ -25,7 +25,7 @@ import { sweepUploads } from "../compat/upload";
 import { IMPORT_COST, runImports } from "../compat/import";
 import { NOTICE_COST, sendNotices } from "../compat/notice";
 import { purgeRequestLimits } from "../limits/usecase";
-import { MAX_RETRIES, outOfRetries } from "../job/retry-budget";
+import { MAX_RESTARTS, MAX_RETRIES, outOfRetries } from "../job/retry-budget";
 
 // As many small ones as the budget pays for, so more than the prefixes that the
 // upload sweep can queue in one run.
@@ -252,8 +252,14 @@ export function effectiveRetryCount(
   return progressed ? 0 : (job.retryCount ?? 0);
 }
 
-function retriesExceededError(lastError?: string): string {
-  const message = `Max retries (${MAX_RETRIES}) exceeded`;
+/** Which limit the job has reached, if any. */
+function reachedLimit(job: Job, retryCount: number): string | null {
+  if (retryCount >= MAX_RETRIES) return `Max retries (${MAX_RETRIES}) exceeded`;
+  if ((job.restarts ?? 0) >= MAX_RESTARTS) return `Stopped after ${MAX_RESTARTS} restarts`;
+  return null;
+}
+
+function limitError(message: string, lastError?: string): string {
   if (!lastError) return message;
   return lastError.startsWith(message) ? lastError : `${message}; last reported error: ${lastError}`;
 }
@@ -295,26 +301,27 @@ async function retriggerJob(job: Job, deps: Deps, queues: RetryQueues): Promise<
   const { metadata, versions, jobs, writes } = deps;
   const retryCount = effectiveRetryCount(job);
 
-  // Mark as permanently failed if max retries exceeded (plain `failed` jobs
-  // with budget left are retriable by design).
-  if (retryCount >= MAX_RETRIES) {
+  // Mark as permanently failed at a limit (plain `failed` jobs with budget
+  // left are retriable by design).
+  const limit = reachedLimit(job, retryCount);
+  if (limit) {
     const updatedJob: Job = {
       ...job,
       status: "failed",
       ...outOfRetries(job),
-      error: retriesExceededError(job.error),
+      error: limitError(limit, job.error),
       updatedAt: Date.now(),
       completedAt: Date.now(),
     };
     if (!reportsStatus(job)) {
       // Out of retries means the object could not be read, not that it is
       // wrong: the row stays as it was, and the closed job says so.
-      if (await jobs.replace(job, updatedJob)) console.log(`Marked ${job.type} job ${job.id} (asset ${job.assetId}) as permanently failed: max retries exceeded`);
+      if (await jobs.replace(job, updatedJob)) console.log(`Marked ${job.type} job ${job.id} (asset ${job.assetId}) as permanently failed: ${limit}`);
       return;
     }
     const asset = await metadata.find(job.assetId);
     const version = job.versionId ? await versions.find(job.versionId) : null;
-    await failMirror(deps, updatedJob, { asset, version }, "max retries exceeded");
+    await failMirror(deps, updatedJob, { asset, version }, limit);
     await queueLeftovers(deps, job);
     // Job and its mirror in one atomic write (ADR-012 §3).
     await writes.saveJob({ job: updatedJob, ...(job.versionId ? { version: version ?? undefined } : { asset: asset ?? undefined }), seen: job });
@@ -338,6 +345,7 @@ async function retriggerJob(job: Job, deps: Deps, queues: RetryQueues): Promise<
   const updatedJob: Job = {
     ...job,
     retryCount: retryCount + 1,
+    restarts: (job.restarts ?? 0) + 1,
     retryFileCount: job.fileCount ?? 0,
     retryExtractedSize: job.extractedSize ?? 0,
     status: "pending",
