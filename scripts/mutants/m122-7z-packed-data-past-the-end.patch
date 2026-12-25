@@ -1,0 +1,14 @@
+Packed 7z streams may lie outside the archive.
+kills: ^TestSevenZipInvalidHeaders$/^packed_data_past_the_end$
+diff --git a/container/archive-extractor/sevenzip_header.go b/container/archive-extractor/sevenzip_header.go
+--- a/container/archive-extractor/sevenzip_header.go
++++ b/container/archive-extractor/sevenzip_header.go
+@@ -423,7 +423,7 @@
+ 		if sizes[i], err = p.size(); err != nil {
+ 			return 0, nil, err
+ 		}
+-		if sizes[i] > left {
++		if sizes[i] < 0 {
+ 			return 0, nil, errSevenZipCutShort
+ 		}
+ 		left -= sizes[i]

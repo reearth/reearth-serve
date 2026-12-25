@@ -1,0 +1,14 @@
+An entry may deliver more than it declares.
+kills: ^TestAnEntryLongerThanDeclaredIsRefused$
+diff --git a/container/archive-extractor/index_build.go b/container/archive-extractor/index_build.go
+--- a/container/archive-extractor/index_build.go
++++ b/container/archive-extractor/index_build.go
+@@ -250,7 +250,7 @@ func (b *indexBuild) addEntries(ext SequentialExtractor, locate func(e ArchiveEn
+ 		var size int64
+ 		offset, err := locate(e, func(sink io.Writer) (int64, error) {
+ 			var err error
+-			size, err = io.Copy(io.MultiWriter(sink, crc), newEntryReader(b.watched(r), e))
++			size, err = io.Copy(io.MultiWriter(sink, crc), b.watched(r))
+ 			return size, err
+ 		})
+ 		if err != nil {

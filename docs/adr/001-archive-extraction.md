@@ -272,3 +272,39 @@ npx wrangler r2 object get reearth-serve/assets/{assetId}/_archive/_log.txt --pi
 - Path normalization handles Windows-created archives transparently
 - Compressible files (JSON, GeoJSON, CSV, etc.) are gzip-compressed before upload, saving storage and transfer costs
 - Cron trigger re-starts failed/stalled jobs every 10 minutes
+
+## Follow-up (2026-12-25): more formats, and reading before extraction
+
+**Formats.** The extractor unpacks zip, tar, tar.gz and tar.bz2. With
+`ACCEPT_MORE_ARCHIVE_FORMATS=true` on the Worker, uploads named `.7z`,
+`.tar.xz`, `.txz`, `.tar.zst` or `.tzst` are archives too. All of them except
+zip use the sequential single pass described above. A 7z file keeps its
+directory at its end, so its headers are read with range requests first, and
+its folders are then decoded in order. ADR-018 §2 lists the 7z features that
+are refused. The caps of ADR-010 apply to every format.
+
+**`ready` no longer means "extracted" for every archive.** ADR-018 lets Serve
+list and read an archive from its original:
+
+- A zip is served that way from the moment its upload completes until its
+  extraction finishes. If the extraction fails, it stays `ready` and is still
+  served from the original, as long as it can be read in place.
+- The other formats behave as this ADR describes, unless
+  `SERVE_ALL_ARCHIVES_ON_ARRIVAL` is on. They then follow the same rule as zip.
+- After extraction, a path with no extracted file answers `404`, unless
+  `SERVE_MISSED_ENTRIES_FROM_ORIGINAL` is on.
+
+**A step before Phase A.** When either of those two settings is on, the Worker
+starts the extractor with `ARCHIVE_INDEX=true`. For an archive that is not a
+zip, the job first writes an index of it, and reports the index with a
+`running` status update so that the archive can be read while it is extracted.
+The step adds two objects to the storage layout:
+
+```
+assets/{assetId}/_archive/container.v2   # Index of an archive that is not a zip
+assets/{assetId}/_archive/pack.v1        # Repacked contents, only when the original cannot be read from the middle
+```
+
+The step is tried at most twice per job. If it fails, the extraction goes on
+without an index. An archive can hold as much compressed data in `pack.v1` as in
+its extracted files, so repacking takes storage as well as time.

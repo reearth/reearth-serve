@@ -1,0 +1,13 @@
+A long index build sends no status.
+kills: ^TestALongIndexBuildKeepsTheJobFresh$
+diff --git a/container/archive-extractor/index_build.go b/container/archive-extractor/index_build.go
+--- a/container/archive-extractor/index_build.go
++++ b/container/archive-extractor/index_build.go
+@@ -208,7 +208,6 @@
+ 		if err := b.ctx.Err(); err != nil {
+ 			return 0, err
+ 		}
+-		b.w.reportIfSilent(b.ctx)
+ 		return r.Read(p)
+ 	})
+ }

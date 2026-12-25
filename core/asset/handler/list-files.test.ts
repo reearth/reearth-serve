@@ -3,6 +3,7 @@ import { describe, expect, test, vi } from "vitest";
 import { ASSET_ID, VERSION_ID } from "../../../adapters/memory/fixture";
 import { siteFixture } from "../../../adapters/memory/site-fixture";
 import type { MemoryFileStorage } from "../../../adapters/memory/storage";
+import { writeZip } from "../../../adapters/memory/zip";
 import { toArchivePath } from "../../archive";
 import { entryLines } from "./list-files";
 
@@ -85,6 +86,20 @@ describe("GET /api/v1/assets/:id/files on a zip nobody extracted", () => {
   });
 });
 
+test("a zip with too many replaced entries lists nothing until it is extracted, and still serves them", async () => {
+  const f = await unextracted("deflate.zip");
+  const names = Array.from({ length: 700 }, (_, i) => `${String(i).padStart(6, "0")}${"x".repeat(60_000)}`);
+  const bytes = writeZip([1, 2].flatMap((size) => names.map((name) => ({ name, data: new Uint8Array(size) }))));
+  f.versions.versions.set(VERSION_ID, { ...f.versions.versions.get(VERSION_ID)!, size: bytes.byteLength });
+  await put(f.storage, `assets/${ASSET_ID}/v/${VERSION_ID}/deflate.zip`, bytes);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  expect(await listing(f)).toEqual([]);
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining("too many replaced entries"));
+  warn.mockRestore();
+  const served = await f.app.request(`/files/${ASSET_ID}/${names[3]}`, { headers: f.auth });
+  expect([served.status, (await served.arrayBuffer()).byteLength]).toEqual([200, 2]);
+}, 60_000);
+
 describe("GET /api/v1/assets/:id/files when the active version cannot be listed in place", () => {
   async function overFirstUpload(activeName: string, activeBytes: Uint8Array, archiveFormat: "zip" | "tar.gz") {
     const f = await unextracted("deflate.zip");
@@ -123,6 +138,17 @@ test("an extracted archive's manifest still answers first, byte for byte", async
   await f.storage.put(`assets/${ASSET_ID}/v/${VERSION_ID}/_archive/_manifest.jsonl`, new Blob([manifest]).stream(), "application/x-ndjson", manifest.length);
   const res = await f.app.request(`/api/v1/assets/${ASSET_ID}/files`, { headers: f.auth });
   expect(await res.text()).toBe(manifest);
+});
+
+test("a listing that fails part way breaks off, and does not end as a complete one", async () => {
+  const body = new Response(entryLines({
+    async *entries() {
+      yield [{ path: toArchivePath("a.txt")!, size: 1, crc32: 0, contentType: "text/plain", readable: true }];
+      throw new Error("archive is not listable from its central directory");
+    },
+  }, "")).body!.getReader();
+  expect(new TextDecoder().decode((await body.read()).value)).toContain('"path":"a.txt"');
+  await expect(body.read()).rejects.toThrow("not listable");
 });
 
 test("a client that leaves part way ends the read of the archive", async () => {

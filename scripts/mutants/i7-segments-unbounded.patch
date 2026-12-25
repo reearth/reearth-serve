@@ -1,0 +1,14 @@
+The number of segments is not limited.
+kills: ^TestIndexCaps$
+diff --git a/container/archive-extractor/index_format.go b/container/archive-extractor/index_format.go
+--- a/container/archive-extractor/index_format.go
++++ b/container/archive-extractor/index_format.go
+@@ -165,7 +165,7 @@ func (t *segmentTable) add(s segment) error {
+ 	if s.dataLen > t.caps.segmentData {
+ 		return fmt.Errorf("%w: a segment has %d bytes of data", errNeedsPack, s.dataLen)
+ 	}
+-	if t.len() >= t.caps.segments || int64(len(s.window)) > t.caps.windowBytes-t.windowBytes {
++	if  int64(len(s.window)) > t.caps.windowBytes-t.windowBytes {
+ 		return fmt.Errorf("%w: too many segments", errNeedsPack)
+ 	}
+ 	var r [segmentRecordBytes]byte

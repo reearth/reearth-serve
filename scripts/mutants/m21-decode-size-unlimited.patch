@@ -3,7 +3,7 @@ kills: ^TestEntryLargerThanDeclaredIsNotStored$/^a.png$
 diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
 --- a/container/archive-extractor/worker.go
 +++ b/container/archive-extractor/worker.go
-@@ -512,7 +512,7 @@
+@@ -592,7 +592,7 @@
  				return entryHashes{}, fmt.Errorf("extract: %w", err)
  			}
  			defer func() { _ = rc.Close() }()

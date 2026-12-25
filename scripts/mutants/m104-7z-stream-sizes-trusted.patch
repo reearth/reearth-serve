@@ -1,0 +1,14 @@
+The stream count of all 7z folders is not checked against the header length.
+kills: ^TestSevenZipStreamSizesAreCheckedBeforeAllocating$
+diff --git a/container/archive-extractor/sevenzip_header.go b/container/archive-extractor/sevenzip_header.go
+--- a/container/archive-extractor/sevenzip_header.go
++++ b/container/archive-extractor/sevenzip_header.go
+@@ -681,7 +681,7 @@
+ 			return nil, fmt.Errorf("%w: more than %d entries (%s)", errArchiveLimit, p.limits.MaxEntries, envMaxArchiveEntries)
+ 		}
+ 	}
+-	if listedSizes > len(p.b) || (listedSizes > 0 && id != sevenZipSize) {
++	if (listedSizes > 0 && id != sevenZipSize) {
+ 		return nil, errSevenZipShort
+ 	}
+ 

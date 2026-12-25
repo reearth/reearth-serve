@@ -22,6 +22,7 @@ import type { BackfillMessage, BackfillSettings } from "./integrity/backfill";
 import type { IntegrityBackfillStore } from "./integrity/repository";
 import type { DeliveryTokenCodec } from "./access/token";
 import type { ArchiveCache } from "./archive";
+import type { ArchiveSettings } from "./asset/archive-settings";
 import type { CompatStore } from "./compat/repository";
 import type { MountedEntry } from "./compat/mounts";
 import type { Authorizer } from "./auth/authorizer";
@@ -127,6 +128,7 @@ export type ContextDeps = {
    */
   credentialedOrigins: readonly string[];
   archives: ArchiveCache;
+  archiveSettings: ArchiveSettings;
   /**
    * Signs and verifies delivery tokens (ADR-014 §4). Null when
    * `DELIVERY_TOKEN_KEYS` is unset: the mint route answers `501` and a token

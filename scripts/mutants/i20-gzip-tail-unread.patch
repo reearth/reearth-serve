@@ -1,0 +1,14 @@
+The gzip data after the end of the tar is not read.
+kills: ^TestGzipDataAfterTheTarIsChecked$
+diff --git a/container/archive-extractor/index_build.go b/container/archive-extractor/index_build.go
+--- a/container/archive-extractor/index_build.go
++++ b/container/archive-extractor/index_build.go
+@@ -316,7 +316,7 @@ func (b *indexBuild) readTar(source *pinnedArchive, body io.Reader, size int64)
+ 	if b.format == formatTarGz {
+ 		// The tar may end before the gzip file does, whose last checksum is
+ 		// still to be compared.
+-		if _, err := io.Copy(io.Discard, stream); err != nil {
++		if err := error(nil); err != nil {
+ 			return err
+ 		}
+ 		b.logicalSize = stream.n

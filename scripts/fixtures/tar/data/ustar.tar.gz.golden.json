@@ -1,0 +1,25 @@
+{
+  "archive": "ustar.tar.gz",
+  "entries": [
+    {
+      "path": "a.txt",
+      "size": 6000,
+      "crc32": "6e70f0b5"
+    },
+    {
+      "path": "dir/b.geojson",
+      "size": 42,
+      "crc32": "90b4e9f7"
+    },
+    {
+      "path": "dir/sub/c.bin",
+      "size": 700,
+      "crc32": "f7bbcb93"
+    },
+    {
+      "path": "empty.txt",
+      "size": 0,
+      "crc32": "00000000"
+    }
+  ]
+}

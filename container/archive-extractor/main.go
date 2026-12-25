@@ -58,6 +58,7 @@ func main() {
 		MaxConcurrency:    cfg.MaxConcurrency,
 		CheckpointEvery:   cfg.CheckpointEvery,
 		Limits:            cfg.Limits,
+		ArchiveIndex:      cfg.ArchiveIndex,
 	}
 
 	// Set up log writer that captures output for R2
@@ -146,6 +147,7 @@ type envConfig struct {
 	MaxConcurrency  int
 	CheckpointEvery int
 	Limits          ExtractionLimits
+	ArchiveIndex    bool
 }
 
 func loadConfigFromEnv() (*envConfig, error) {
@@ -211,10 +213,18 @@ func loadConfig(env getenv) (*envConfig, error) {
 		}
 		cfg.CheckpointEvery = n
 	}
+	if v := env("ARCHIVE_INDEX"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return nil, fmt.Errorf("invalid ARCHIVE_INDEX: %q is not a boolean", v)
+		}
+		cfg.ArchiveIndex = b
+	}
 	if err := errors.Join(
 		setPositive(env, envMaxArchiveEntries, &cfg.Limits.MaxEntries),
 		setPositive(env, envMaxExtractedBytes, &cfg.Limits.MaxTotalBytes),
 		setPositive(env, envMaxCompressionRatio, &cfg.Limits.MaxRatio),
+		setPositive(env, envMaxDecoderMemory, &cfg.Limits.MaxDecoderMemory),
 	); err != nil {
 		return nil, err
 	}

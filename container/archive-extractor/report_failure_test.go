@@ -147,3 +147,21 @@ func TestACompletedJobWithFailedEntriesDoesNotSayWhereTheArchiveIsStored(t *test
 		}
 	}
 }
+
+// unreadableStorage fails every read, naming the key as the S3 client does.
+type unreadableStorage struct{ *MemoryStorage }
+
+func (s unreadableStorage) GetObject(_ context.Context, key string) (io.ReadCloser, error) {
+	return nil, fmt.Errorf("failed to get object %s: Get \"https://store.example/bucket/%s\": refused", key, key)
+}
+
+func TestAFailedIndexDoesNotLogWhereTheArchiveIsStored(t *testing.T) {
+	logged := captureLog(t)
+	w := NewExtractionWorker(unreadableStorage{NewMemoryStorage()}, ExtractionConfig{
+		AssetID: "a", ArchiveKey: sharedKey, ArchiveFilename: "x.tar", ArchiveFormat: "tar", ArchiveIndex: true,
+	})
+	w.ensureContainerIndex(context.Background(), &JobCheckpoint{})
+	if text := logged.String(); !strings.Contains(text, "not built") || strings.Contains(text, "blobs/") {
+		t.Errorf("log = %q, want the failure without the key", text)
+	}
+}

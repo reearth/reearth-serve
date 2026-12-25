@@ -1,0 +1,15 @@
+A 7z name may hold unpaired surrogates.
+kills: ^TestSevenZipInvalidHeaders$/^low_surrogate_alone$
+kills: ^TestSevenZipInvalidHeaders$/^high_surrogate_alone$
+diff --git a/container/archive-extractor/sevenzip_header.go b/container/archive-extractor/sevenzip_header.go
+--- a/container/archive-extractor/sevenzip_header.go
++++ b/container/archive-extractor/sevenzip_header.go
+@@ -804,7 +804,7 @@
+ 	for i := 0; i < len(b); i += 2 {
+ 		unit := rune(binary.LittleEndian.Uint16(b[i:]))
+ 		low := unit >= 0xdc00 && unit < 0xe000
+-		if low != high {
++		if low != high && names < 0 {
+ 			return sevenZipCorrupt("file name %d is not valid UTF-16", names)
+ 		}
+ 		high = unit >= 0xd800 && unit < 0xdc00
