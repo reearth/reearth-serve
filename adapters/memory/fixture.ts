@@ -150,7 +150,8 @@ export class MemoryVersionStore implements VersionStore {
     return version;
   }
   async find(id: string): Promise<AssetVersion | null> {
-    return this.versions.get(id) ?? null;
+    const version = this.versions.get(id);
+    return version ? { ...version } : null;
   }
   async findByAssetId(assetId: string): Promise<ListResult<AssetVersion>> {
     return { items: [...this.versions.values()].filter((v) => v.assetId === assetId) };

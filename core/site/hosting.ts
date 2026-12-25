@@ -204,20 +204,17 @@ async function parseControlFiles(read: (name: string) => Promise<ControlFile>): 
 /**
  * The completion hook: one function, called from the internal job-status
  * route, which is the only place a job becomes `completed` (the Node runtime's
- * only launcher is `none`, and the cleanup cron can only fail a job).
+ * only launcher is `none`, and the cleanup cron can only fail a job). The cron
+ * calls it for an asset that missed the status of its completed job.
  *
- * `row` is the one the job reports to, the version for a version's job. The
- * rules are returned and not written, so that they join the atomic write of
- * its status (ADR-012 §3). Anything that goes wrong here is
- * logged and swallowed: a site whose `_redirects` could not be read is a site
+ * The rules are returned and not written, so that they join the atomic write of
+ * the status (ADR-012 §3). Anything that goes wrong here is logged and swallowed: a site whose `_redirects` could not be read is a site
  * without redirects, not a failed extraction.
  */
 export async function hostingOnExtractionComplete(
   storage: FileStorage,
   job: { assetId: string; versionId?: string },
-  row: { type?: string } | null,
 ): Promise<SiteHosting | null> {
-  if (row?.type !== "archive") return null;
   try {
     return await readSiteHosting(storage, { assetId: job.assetId, versionId: job.versionId });
   } catch (e) {

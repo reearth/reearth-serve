@@ -123,6 +123,17 @@ async function expectEveryEntry(f: Awaited<ReturnType<typeof arrive>>, name: str
 }
 
 describe("before extraction", () => {
+  test("a file served while its archive is still being extracted is not kept for good", async () => {
+    const f = await arrive(TAR, { settings: NO_ARCHIVE_SETTINGS, withIndex: false });
+    f.versions.versions.set(VERSION_ID, { ...f.row(), status: "extracting", createdAt: Date.UTC(2026, 11, 1) });
+    await f.put(`${ROOT}/files/early.txt`, new TextEncoder().encode("x"), "text/plain");
+    const cacheOf = async (path: string) => (await f.app.request(`/files/${VERSION_ID}/${path}`)).headers.get("Cache-Control");
+    expect(await cacheOf("early.txt")).toBe("public, max-age=0, must-revalidate");
+    expect(await cacheOf(TAR.name)).toContain("immutable");
+    f.versions.versions.set(VERSION_ID, { ...f.row(), status: "ready", fileCount: 1 });
+    expect(await cacheOf("early.txt")).toContain("immutable");
+  });
+
   test.each(ALL)("$name is listed and served from its index", async (fixture) => {
     const f = await arrive(fixture);
     expect(await f.list()).toEqual(listed(fixture.name).map((e) => expect.objectContaining(e)));

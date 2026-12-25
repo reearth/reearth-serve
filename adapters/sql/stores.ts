@@ -903,8 +903,8 @@ export class SqlCleanupPendingStore implements CleanupPendingStore {
     return rows.map((row) => ({ prefix: row.prefix as string, createdAt: row.created_at as number }));
   }
 
-  async remove(prefix: string): Promise<void> {
-    await this.db.execute("DELETE FROM cleanup_pending WHERE prefix = ?1", [prefix]);
+  async remove(prefix: string, queuedBy: number): Promise<void> {
+    await this.db.execute("DELETE FROM cleanup_pending WHERE prefix = ?1 AND created_at <= ?2", [prefix, queuedBy]);
   }
 }
 

@@ -288,8 +288,8 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   // exist once extraction has written them, so this is the moment to read and
   // parse them. They join the atomic write below: a row that is `ready` without
   // its rules would be served, and cached, without them.
-  const hosting = body.status === "completed"
-    ? await hostingOnExtractionComplete(c.get("storage"), job, mirror)
+  const hosting = body.status === "completed" && (mirror || mirrorReadFailed)
+    ? await hostingOnExtractionComplete(c.get("storage"), job)
     : null;
   if (hosting && mirror) mirror.hosting = hosting;
 
@@ -298,6 +298,13 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   const permanent = body.status === "failed" && body.permanent === true && mirror !== null;
 
   const writes = c.get("writes");
+  // The extractor sends no report again once its completion is saved, and the
+  // cron repairs only an asset. So a version whose row is not written with the
+  // job gets its rules before the job is saved.
+  const keepVersionRules = async () => {
+    if (hosting && job.versionId) await c.get("versions").update(job.versionId, { hosting });
+  };
+  if (mirrorReadFailed && !version) await keepVersionRules();
   if (!asset && !version) {
     await writes.saveJob({ job });
   } else {
@@ -305,6 +312,7 @@ jobInternalRoutes.post("/:id/status", async (c) => {
       await writes.saveJob({ job: permanent ? { ...job, ...outOfRetries(job) } : job, asset: asset ?? undefined, version: version ?? undefined });
     } catch (e) {
       console.warn(`job ${job.id}: job+mirror write failed, saving job only:`, e);
+      await keepVersionRules();
       await writes.saveJob({ job });
     }
   }
