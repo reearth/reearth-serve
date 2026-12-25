@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { describe, expect, test, vi } from "vitest";
 import type { Hono } from "hono";
@@ -67,6 +67,10 @@ const BASE_URL = "https://serve.example.test";
 const SITE_SUFFIX = ".sites.example.net";
 const GCS_HOST = "gcs.example.test";
 const S3_HOST = "s3.example.test";
+const NOTICE = {
+  url: "https://app.example.test/", audience: "app", projectId: "p", bucket: "media", messageType: "t", metadataKey: "k", idField: "id",
+};
+const NOTICE_KEYS = { keys: [{ ...generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ format: "jwk" }), kid: "k1" }] };
 const INTERNAL_SECRET = "internal-api-secret";
 
 const presignedUrls: PresignedUrlGenerator = {
@@ -84,6 +88,8 @@ function runtimeDeps(): Deps {
     COMPAT_GCS_HOST: GCS_HOST,
     COMPAT_S3_HOST: S3_HOST,
     COMPAT_SECRET_KEYS: JSON.stringify({ active: "k1", keys: { k1: Buffer.alloc(32, 9).toString("base64") } }),
+    COMPAT_ARCHIVE_NOTICE: JSON.stringify(NOTICE),
+    COMPAT_NOTICE_KEY: JSON.stringify(NOTICE_KEYS),
     INTERNAL_API_SECRET: INTERNAL_SECRET,
     WEBHOOK_SECRET_KEYS: JSON.stringify({ active: "k1", keys: { k1: Buffer.alloc(32, 9).toString("base64") } }),
     DELIVERY_TOKEN_KEYS: JSON.stringify({ active: "k1", keys: { k1: Buffer.alloc(32, 7).toString("base64") } }),

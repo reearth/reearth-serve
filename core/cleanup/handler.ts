@@ -20,6 +20,7 @@ import { failMirror, reportsStatus } from "../job/failure-class";
 import { resealAccessKeys } from "../compat/access-key";
 import { sweepUploads } from "../compat/upload";
 import { runImports } from "../compat/import";
+import { sendNotices } from "../compat/notice";
 import { MAX_RETRIES, outOfRetries } from "../job/retry-budget";
 
 // Cap per-tick re-enqueue work so a backlog of failed jobs cannot blow the
@@ -132,6 +133,11 @@ export async function handleScheduled(deps: Deps): Promise<void> {
       verification: deps.verificationQueue,
       backfill: deps.backfillQueue,
     });
+  }
+
+  const notices = await sendNotices(deps, budget);
+  if (notices.sent + notices.dropped + notices.failed > 0) {
+    console.log(`Compat: ${notices.sent} archive notices sent, ${notices.dropped} dropped, ${notices.failed} given up`);
   }
 
   // Last, because one import may read for minutes.

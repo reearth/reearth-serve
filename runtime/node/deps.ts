@@ -147,6 +147,7 @@ export function buildNodeRuntime(env: Env = process.env): NodeRuntime {
     compatApiHost: config.compatApiHost,
     compatS3: config.compatS3 && { ...config.compatS3, deletesPerRequest: MAX_DELETES },
     compatUpstreams: config.compatUpstreams && upstreamsOf(config.compatUpstreams, rawFetch, MAX_IMPORT_BYTES),
+    compatNotice: config.compatNotice,
     compatObjectsHost: config.compatObjectsHost,
     compatSignedPathPrefix: config.compatSignedPathPrefix,
     serviceAuthorizer: serviceAuthorizer(config.tenancy),
