@@ -310,14 +310,17 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS"
-          if echo "$RESULTS" | grep -Eq '"result": *"(failure|cancelled)"'; then
-            echo "One or more CI jobs failed." >&2
+          # Only "success" passes: a skipped job has checked nothing.
+          if ! jq -e 'all(.[]; .result == "success")' <<<"$RESULTS" >/dev/null; then
+            echo "One or more CI jobs did not succeed." >&2
             exit 1
           fi
 
   deploy:
     name: Deploy
-    needs: [check, build, migrations]
+    # The CI job passes only when every job above succeeded. A status function
+    # such as always() in the condition would let a deploy start without that.
+    needs: [ci]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     concurrency:
       group: deploy-production

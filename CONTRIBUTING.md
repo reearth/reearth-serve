@@ -182,7 +182,7 @@ CI runs on push/PR to `main`:
 - Go lint + tests for containers
 - Migration checks (`npm run db:check`)
 
-Deployment is triggered on push to `main`, once the type check, build and migration checks pass, via `scripts/deploy.sh`:
+Deployment is triggered on push to `main`, once the `CI` job passes, which needs every other check to succeed, via `scripts/deploy.sh`:
 1. D1 migrations are applied (`--remote`)
 2. Code is built and deployed to Cloudflare Workers
 
