@@ -304,10 +304,14 @@ describe("an entry whose central directory claims do not fit the original", () =
 });
 
 test("a deflate entry that decodes past its recorded size fails instead of sending more than its Content-Length", async () => {
-  const f = await arrivedBytes(writeZip([{ ...deflated("a.txt", "abc ".repeat(40)), data: text("abc a") }]));
-  const res = await f.get("a.txt");
-  expect(res.headers.get("Content-Length")).toBe("5");
-  await expect(res.text()).rejects.toThrow();
+  const get = async (decoded: string) => {
+    const f = await arrivedBytes(writeZip([{ ...deflated("a.txt", decoded), data: text("abc a") }]));
+    return f.get("a.txt");
+  };
+  expect((await get("abc ".repeat(40))).status).toBe(502);
+  const long = await get("abc ".repeat(40_000));
+  expect(long.headers.get("Content-Length")).toBe("5");
+  await expect(long.text()).rejects.toThrow();
 });
 
 describe("a Range an in-place entry cannot satisfy", () => {

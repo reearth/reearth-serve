@@ -34,15 +34,19 @@ describe("inflate", () => {
     await expect(read).rejects.toThrow(/less than expected/);
   });
 
-  test("gives what was decoded before it fails", async () => {
-    const chunks: Uint8Array[] = [];
-    const wrongEnd = gzipSync("decoded before the end");
+  test.each([
+    [100_000, "gives what was decoded before it fails"],
+    [1_000, "fails at once when nothing has left yet"],
+  ])("with damage after %d bytes, %s", async (size) => {
+    const data = randomBytes(size);
+    const wrongEnd = gzipSync(data);
     wrongEnd[wrongEnd.byteLength - 1] ^= 1;
+    const chunks: Uint8Array[] = [];
     const read = async () => {
       for await (const chunk of inflate(pieces(wrongEnd.subarray(0, -8), wrongEnd.subarray(-8)), { format: "gzip", toEnd: true })) chunks.push(chunk);
     };
     await expect(read()).rejects.toThrow(Undecodable);
-    expect(Buffer.concat(chunks).toString()).toBe("decoded before the end");
+    expect(Buffer.concat(chunks).equals(size > 64 * 1024 ? data : Buffer.alloc(0))).toBe(true);
   });
 
   test("gives all that input cut at a block decodes to without waiting for more", async () => {

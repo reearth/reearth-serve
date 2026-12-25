@@ -15,6 +15,9 @@ export interface InflateOptions {
  * write to the decoder does not say how much output waits to be read, so input
  * goes in piece by piece, and only while a read finds nothing decoded already.
  * The output of several pieces leaves as one chunk while input is at hand.
+ *
+ * What was decoded before a failure is given first, unless nothing has left
+ * yet: the caller can then still answer with an error.
  */
 export async function* inflate(input: AsyncGenerator<Uint8Array>, { format, toEnd, stallMs = STALL_MS }: InflateOptions): AsyncGenerator<Uint8Array> {
   const decoder = new DecompressionStream(format);
@@ -26,12 +29,14 @@ export async function* inflate(input: AsyncGenerator<Uint8Array>, { format, toEn
   let arrived = false;
   let fed = false;
   let failed = false;
+  let begun = false;
   let ready: Uint8Array[] = [];
   let readyBytes = 0;
   const gathered = () => {
     const chunk = ready.length === 1 ? ready[0] : joined(ready, readyBytes);
     ready = [];
     readyBytes = 0;
+    begun = true;
     return chunk;
   };
   try {
@@ -75,7 +80,7 @@ export async function* inflate(input: AsyncGenerator<Uint8Array>, { format, toEn
     if (readyBytes > 0) yield gathered();
   } catch (e) {
     failed = true;
-    if (readyBytes > 0) yield gathered();
+    if (begun && readyBytes > 0) yield gathered();
     throw e;
   } finally {
     reader.cancel().catch(() => {});
