@@ -1,5 +1,7 @@
 import type { CompatHost } from "./hosts";
+import type { UpstreamHit } from "./fallback";
 import type { ObjectReader, UnauthorizedLookup } from "./layer";
+import type { MountedEntry } from "./mounts";
 import { parseBucketName, parseObjectKey, type BucketName, type ObjectKey } from "./model";
 import { TOKEN_QUERY } from "../access/request";
 import { SITE_PREVIEW_HEADER } from "../site/middleware";
@@ -7,16 +9,23 @@ import { missingObjectResponse } from "../file/missing-object";
 
 export type ObjectsHost = Extract<CompatHost, { kind: "objects-path-style" | "objects-virtual-host" | "objects-no-bucket" }>;
 
-export function objectsHost(reader: ObjectReader, deliver: (request: Request) => Response | Promise<Response>) {
+export function objectsHost(
+  reader: ObjectReader,
+  deliver: (request: Request, entry: MountedEntry | null) => Response | Promise<Response>,
+  deliverUpstream: (request: Request, hit: UpstreamHit) => Promise<Response>,
+) {
   return async (host: ObjectsHost, request: Request): Promise<Response> => {
     if (request.method !== "GET" && request.method !== "HEAD") return methodNotAllowed();
     const url = new URL(request.url);
     const target = targetOf(host, url.pathname);
     if (!target) return missingObjectResponse();
-    const res = await deliver(filesRequest(request, url, await reader.locate(target.bucket, target.key)));
+    const found = await reader.locate(target.bucket, target.key);
+    const res = await deliver(filesRequest(request, url, found), found.entry);
     if (res.status !== 404) return res;
     await res.body?.cancel().catch(() => {});
-    return missingObjectResponse();
+    const upstream = await reader.locateUpstream(target.bucket, target.key);
+    if (!upstream.ok) return unavailable();
+    return upstream.value ? deliverUpstream(request, upstream.value) : missingObjectResponse();
   };
 }
 
@@ -44,6 +53,12 @@ function filesRequest(request: Request, url: URL, { assetId }: UnauthorizedLooku
   const headers = new Headers(request.headers);
   headers.delete(SITE_PREVIEW_HEADER);
   return new Request(files, { method: request.method, headers });
+}
+
+function unavailable(): Response {
+  return Response.json({ error: "The object's store did not answer" }, {
+    status: 503, headers: { "Cache-Control": "no-store", "Retry-After": "1", "X-Content-Type-Options": "nosniff" },
+  });
 }
 
 function methodNotAllowed(): Response {

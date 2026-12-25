@@ -1,0 +1,14 @@
+The manifest names a path that was cut.
+kills: ^TestLongPathHeldBackIsNotInTheManifest$
+diff --git a/container/archive-extractor/progress.go b/container/archive-extractor/progress.go
+--- a/container/archive-extractor/progress.go
++++ b/container/archive-extractor/progress.go
+@@ -197,7 +197,7 @@
+ // settleHeldBack records the entries held back as lost. The caller holds mu.
+ func (p *runProgress) settleHeldBack(ctx context.Context) {
+ 	for _, e := range p.heldBack {
+-		p.settleFailed(ctx, e.EntryError, e.pathTooLong)
++		p.settleFailed(ctx, e.EntryError, false)
+ 	}
+ 	p.heldBack, p.refusedCount = nil, 0
+ }

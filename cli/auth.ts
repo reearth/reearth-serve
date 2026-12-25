@@ -1,16 +1,28 @@
 import { createServer } from "node:http";
 import { randomBytes, createHash } from "node:crypto";
+import type { AddressInfo } from "node:net";
+import { decodeJwt } from "jose";
 import open from "open";
-import { loadConfig, saveConfig, loadCredentials, saveCredentials, clearCredentials } from "./config";
-import type { Config } from "./config";
+import { loadConfig, saveConfig, loadStoredCredentials, saveCredentials, clearCredentials, type Credentials } from "./config";
+
+const CALLBACK_PORT = 18920;
+const LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
+const PROVIDER_TIMEOUT_MS = 30 * 1000;
+
+export interface LoginFlags {
+  issuer?: string;
+  clientId?: string;
+  audience?: string;
+}
 
 /**
- * Resolve OIDC issuer and client ID from flags, env vars, or config file.
+ * Resolve OIDC issuer, client ID and API audience from flags, env vars, or config file.
  */
-function resolveOidc(flags: { issuer?: string; clientId?: string }): { issuer: string; clientId: string } {
+function resolveOidc(flags: LoginFlags): { issuer: string; clientId: string; audience?: string } {
   const config = loadConfig();
   const issuer = flags.issuer || process.env.REEARTH_SERVE_OIDC_ISSUER || config.oidcIssuer;
   const clientId = flags.clientId || process.env.REEARTH_SERVE_CLIENT_ID || config.clientId;
+  const audience = flags.audience || process.env.REEARTH_SERVE_OIDC_AUDIENCE || config.oidcAudience;
 
   if (!issuer) {
     throw new Error("OIDC issuer not configured. Use --issuer, REEARTH_SERVE_OIDC_ISSUER env var, or run: reearth-serve config set oidcIssuer <url>");
@@ -19,7 +31,7 @@ function resolveOidc(flags: { issuer?: string; clientId?: string }): { issuer: s
     throw new Error("Client ID not configured. Use --client-id, REEARTH_SERVE_CLIENT_ID env var, or run: reearth-serve config set clientId <id>");
   }
 
-  return { issuer, clientId };
+  return { issuer, clientId, audience };
 }
 
 /**
@@ -31,49 +43,131 @@ function generatePkce(): { codeVerifier: string; codeChallenge: string } {
   return { codeVerifier, codeChallenge };
 }
 
+/** Call the identity provider, and give up when it does not answer. */
+async function providerFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  try {
+    return await fetch(url, { ...init, signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS) });
+  } catch (e) {
+    throw new Error(`No answer from the identity provider at ${new URL(url).origin}`, { cause: e });
+  }
+}
+
 /**
  * Discover OIDC endpoints from the issuer's well-known configuration.
  */
-export async function discoverOidc(issuer: string): Promise<{ authorizationEndpoint: string; tokenEndpoint: string }> {
+export async function discoverOidc(issuer: string): Promise<{
+  authorizationEndpoint: string;
+  tokenEndpoint: string;
+  scopesSupported: string[];
+}> {
   const url = new URL(".well-known/openid-configuration", issuer.endsWith("/") ? issuer : `${issuer}/`);
-  const res = await fetch(url.toString());
+  const res = await providerFetch(url.toString());
   if (!res.ok) {
     throw new Error(`Failed to fetch OIDC configuration from ${url}: ${res.status}`);
   }
-  const config = await res.json() as { authorization_endpoint: string; token_endpoint: string };
+  const config = await res.json() as {
+    authorization_endpoint: string;
+    token_endpoint: string;
+    scopes_supported?: string[];
+  };
+  // The system launcher opens this address, and it would open a file or an application too.
+  if (!/^https?:\/\//i.test(config.authorization_endpoint)) {
+    throw new Error("The identity provider's authorization endpoint is not a web address");
+  }
   return {
     authorizationEndpoint: config.authorization_endpoint,
     tokenEndpoint: config.token_endpoint,
+    scopesSupported: config.scopes_supported ?? [],
   };
 }
 
 /**
- * Start a temporary local HTTP server to receive the OAuth callback.
+ * Listen on the loopback address for the OAuth callback.
+ *
+ * Only a request that carries this login's `state` settles `code`. Any other
+ * request is refused and the wait goes on, so another page in the browser can
+ * neither supply a code nor end the login.
  */
-function startCallbackServer(port: number): Promise<{ code: string; close: () => void }> {
-  return new Promise((resolve, reject) => {
-    const server = createServer((req, res) => {
-      const url = new URL(req.url!, `http://localhost:${port}`);
-      const code = url.searchParams.get("code");
-      const error = url.searchParams.get("error");
-
-      if (error) {
-        res.writeHead(400, { "Content-Type": "text/html" });
-        res.end(`<html><body><h1>Login failed</h1><p>${error}</p><p>You can close this tab.</p></body></html>`);
-        reject(new Error(`OAuth error: ${error}`));
-        return;
-      }
-
-      if (code) {
-        res.writeHead(200, { "Content-Type": "text/html" });
-        res.end("<html><body><h1>Login successful!</h1><p>You can close this tab.</p></body></html>");
-        resolve({ code, close: () => server.close() });
-      }
-    });
-
-    server.listen(port, "127.0.0.1");
-    server.on("error", reject);
+async function startCallbackServer(
+  port: number,
+  state: string,
+  timeoutMs: number,
+): Promise<{ redirectUri: string; code: Promise<string>; close: () => void }> {
+  let resolve!: (code: string) => void;
+  let reject!: (reason: Error) => void;
+  const code = new Promise<string>((res, rej) => {
+    resolve = res;
+    reject = rej;
   });
+
+  const server = createServer((req, res) => {
+    const reply = (status: number, message: string, settle?: () => void) => {
+      if (settle) res.once("close", settle);
+      res.writeHead(status, {
+        "Content-Type": "text/plain; charset=utf-8",
+        "X-Content-Type-Options": "nosniff",
+        Connection: "close",
+      });
+      res.end(message);
+    };
+
+    const target = req.url ?? "/";
+    const url = URL.canParse(target, "http://localhost") ? new URL(target, "http://localhost") : null;
+    if (url?.pathname !== "/callback") return reply(404, "Not found");
+    if (url.searchParams.get("state") !== state) {
+      return reply(400, "This response does not belong to the login in progress. Run login again.");
+    }
+
+    const error = url.searchParams.get("error");
+    if (error) {
+      const description = url.searchParams.get("error_description");
+      const detail = (description ? `${error}: ${description}` : error).replace(/\p{Cc}/gu, " ");
+      return reply(400, "Login failed. The terminal shows the reason. You can close this tab.", () =>
+        reject(new Error(`The identity provider refused the login: ${detail}`)));
+    }
+
+    const value = url.searchParams.get("code");
+    if (!value) return reply(400, "The response has no authorization code.");
+    reply(200, "Login received. Return to the terminal. You can close this tab.", () => resolve(value));
+  });
+
+  await new Promise<void>((listening, failed) => {
+    server.once("error", (e: NodeJS.ErrnoException) =>
+      failed(e.code === "EADDRINUSE"
+        ? new Error(`Port ${port} is in use, and login needs it for the callback. Is another login running?`)
+        : e));
+    server.listen(port, "127.0.0.1", listening);
+  });
+
+  const timer = setTimeout(
+    () => reject(new Error(`Login timed out after ${timeoutMs / 1000} seconds without a response from the browser. Run login again.`)),
+    timeoutMs,
+  );
+
+  return {
+    redirectUri: `http://localhost:${(server.address() as AddressInfo).port}/callback`,
+    code,
+    close: () => {
+      clearTimeout(timer);
+      server.close();
+      // A browser may hold a spare connection open, which would keep the process alive.
+      server.closeAllConnections();
+    },
+  };
+}
+
+/** The server verifies access tokens as JWTs, so an opaque one would fail on every request. */
+function assertJwt(accessToken: string, audience: string | undefined): void {
+  try {
+    decodeJwt(accessToken);
+  } catch {
+    throw new Error(
+      "Login failed: the identity provider returned an access token that is not a JWT, so the server cannot verify it. " +
+      (audience
+        ? `Check that --audience names an API registered with the provider (sent: ${audience}).`
+        : "Pass --audience <value> with the API audience the server expects (its OIDC_AUDIENCE)."),
+    );
+  }
 }
 
 /**
@@ -86,7 +180,7 @@ async function exchangeCode(
   codeVerifier: string,
   redirectUri: string,
 ): Promise<{ accessToken: string; refreshToken?: string; expiresIn?: number }> {
-  const res = await fetch(tokenEndpoint, {
+  const res = await providerFetch(tokenEndpoint, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
@@ -121,21 +215,18 @@ async function exchangeCode(
  * Returns the new access token, or null if refresh is not possible.
  */
 export async function refreshAccessToken(): Promise<string | null> {
-  const creds = loadCredentials();
-  if (!creds?.refreshToken) return null;
-
-  const config = loadConfig();
-  if (!config.oidcIssuer || !config.clientId) return null;
+  const creds = loadStoredCredentials();
+  if (!creds?.refreshToken || !creds.issuer || !creds.clientId) return null;
 
   try {
-    const endpoints = await discoverOidc(config.oidcIssuer);
-    const res = await fetch(endpoints.tokenEndpoint, {
+    const endpoints = await discoverOidc(creds.issuer);
+    const res = await providerFetch(endpoints.tokenEndpoint, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
         grant_type: "refresh_token",
         refresh_token: creds.refreshToken,
-        client_id: config.clientId,
+        client_id: creds.clientId,
       }),
     });
 
@@ -147,7 +238,10 @@ export async function refreshAccessToken(): Promise<string | null> {
       expires_in?: number;
     };
 
+    // A bad reply must not replace a login that a later refresh can still renew.
+    decodeJwt(data.access_token);
     saveCredentials({
+      ...creds,
       accessToken: data.access_token,
       refreshToken: data.refresh_token ?? creds.refreshToken,
       expiresAt: data.expires_in ? Date.now() + data.expires_in * 1000 : undefined,
@@ -162,45 +256,56 @@ export async function refreshAccessToken(): Promise<string | null> {
 /**
  * Login via OAuth2 Authorization Code Flow with PKCE.
  */
-export async function login(flags: { issuer?: string; clientId?: string }): Promise<void> {
-  const { issuer, clientId } = resolveOidc(flags);
+export async function login(
+  flags: LoginFlags,
+  {
+    openBrowser = open as (url: string) => Promise<unknown>,
+    port = CALLBACK_PORT,
+    timeoutMs = LOGIN_TIMEOUT_MS,
+  } = {},
+): Promise<void> {
+  const { issuer, clientId, audience } = resolveOidc(flags);
   const { codeVerifier, codeChallenge } = generatePkce();
+  const state = randomBytes(32).toString("base64url");
   const endpoints = await discoverOidc(issuer);
 
-  const port = 18920;
-  const redirectUri = `http://localhost:${port}/callback`;
+  const scopes = ["openid", "email", "profile"];
+  if (endpoints.scopesSupported.includes("offline_access")) scopes.push("offline_access");
 
-  const callbackPromise = startCallbackServer(port);
+  const callback = await startCallbackServer(port, state, timeoutMs);
+  try {
+    const authUrl = new URL(endpoints.authorizationEndpoint);
+    authUrl.searchParams.set("response_type", "code");
+    authUrl.searchParams.set("client_id", clientId);
+    authUrl.searchParams.set("redirect_uri", callback.redirectUri);
+    authUrl.searchParams.set("scope", scopes.join(" "));
+    authUrl.searchParams.set("state", state);
+    authUrl.searchParams.set("code_challenge", codeChallenge);
+    authUrl.searchParams.set("code_challenge_method", "S256");
+    if (audience) authUrl.searchParams.set("audience", audience);
 
-  const authUrl = new URL(endpoints.authorizationEndpoint);
-  authUrl.searchParams.set("response_type", "code");
-  authUrl.searchParams.set("client_id", clientId);
-  authUrl.searchParams.set("redirect_uri", redirectUri);
-  authUrl.searchParams.set("scope", "openid email profile");
-  authUrl.searchParams.set("code_challenge", codeChallenge);
-  authUrl.searchParams.set("code_challenge_method", "S256");
+    console.log("Opening browser for login...");
+    console.log(`If the browser doesn't open, visit:\n  ${authUrl.toString()}`);
+    const [code] = await Promise.all([
+      callback.code,
+      openBrowser(authUrl.toString()).catch(() => console.error("Could not open a browser. Visit the address above.")),
+    ]);
 
-  console.log("Opening browser for login...");
-  console.log(`If the browser doesn't open, visit:\n  ${authUrl.toString()}`);
-  await open(authUrl.toString());
+    const tokens = await exchangeCode(endpoints.tokenEndpoint, code, clientId, codeVerifier, callback.redirectUri);
+    assertJwt(tokens.accessToken, audience);
 
-  const { code, close } = await callbackPromise;
+    saveCredentials({
+      accessToken: tokens.accessToken,
+      refreshToken: tokens.refreshToken,
+      expiresAt: tokens.expiresIn ? Date.now() + tokens.expiresIn * 1000 : undefined,
+      issuer,
+      clientId,
+    });
+    saveConfig({ ...loadConfig(), oidcIssuer: issuer, clientId, oidcAudience: audience });
+  } finally {
+    callback.close();
+  }
 
-  const tokens = await exchangeCode(endpoints.tokenEndpoint, code, clientId, codeVerifier, redirectUri);
-
-  saveCredentials({
-    accessToken: tokens.accessToken,
-    refreshToken: tokens.refreshToken,
-    expiresAt: tokens.expiresIn ? Date.now() + tokens.expiresIn * 1000 : undefined,
-  });
-
-  // Save issuer and clientId to config for future use
-  const config = loadConfig();
-  config.oidcIssuer = issuer;
-  config.clientId = clientId;
-  saveConfig(config);
-
-  close();
   console.log("Login successful!");
 }
 
@@ -215,8 +320,7 @@ export function logout(): void {
 /**
  * Show current user info by decoding the JWT payload.
  */
-export function whoami(json: boolean): void {
-  const creds = loadCredentials();
+export function whoami(creds: Credentials | null, json: boolean): void {
   if (!creds) {
     console.log("Not logged in.");
     process.exitCode = 1;

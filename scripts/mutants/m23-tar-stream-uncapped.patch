@@ -1,15 +1,15 @@
 The decompressed tar stream has no cap.
 kills: ^TestTarGzAboveTheByteCapStopsEarly$/^headers$
+kills: ^TestDecompressedTarStreamIsCapped$
 diff --git a/container/archive-extractor/tar.go b/container/archive-extractor/tar.go
-index 6188a39..cbbeb00 100644
 --- a/container/archive-extractor/tar.go
 +++ b/container/archive-extractor/tar.go
-@@ -163,7 +163,7 @@ func (t *TarExtractor) openTarReader(ctx context.Context) (*tar.Reader, func(),
- 			_ = body.Close()
- 			return nil, nil, fmt.Errorf("failed to create gzip reader: %w", err)
- 		}
--		reader = t.limits.capTarStream(gz, size)
-+		_, reader = size, gz
- 		closers = append(closers, gz)
+@@ -163,7 +163,7 @@
+ 		_ = body.Close()
+ 		return nil, fmt.Errorf("failed to create %s reader: %w", t.compression.name, err)
  	}
- 
+-	capped := t.limits.capTarStream(decoded, size)
++	_, capped := size, io.Reader(decoded)
+ 	s := &tarStream{Reader: tar.NewReader(capped), closers: []io.Closer{body, decoded}}
+ 	if t.compression.checkTail {
+ 		s.tail = capped

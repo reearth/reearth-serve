@@ -3,7 +3,9 @@ import { grantAllows, hasEnded, type RunGrant, type RunGrantCodec } from "../../
 import { requireObjectPath, type ObjectPath, type S3Client } from "../s3/client";
 import { S3Error } from "../s3/error";
 import { abortUpload, completeUpload, createUpload } from "../s3/multipart";
+import { readOriginalSize } from "../original-size";
 import { contentHeaders } from "../s3/presigned";
+import { ORIGINAL_SIZE_HEADER } from "../s3/storage";
 import { SizedBody } from "../s3/sized-body";
 import { S3FileStorage } from "../s3/storage";
 import { completedParts } from "../s3/xml";
@@ -221,7 +223,12 @@ function storedHeaders(headers: Headers): Record<string, string> {
   const encoding = headers.get("content-encoding") ?? undefined;
   // `aws-chunked` frames the body, and the frames would be stored with it.
   if (encoding !== undefined && encoding !== "gzip") throw denied("the content encoding is not supported");
-  return contentHeaders(headers.get("content-type") ?? "application/octet-stream", encoding);
+  // File delivery needs it to answer a byte range of a file that is stored compressed.
+  const originalSize = readOriginalSize(headers.get(ORIGINAL_SIZE_HEADER) ?? undefined);
+  return {
+    ...contentHeaders(headers.get("content-type") ?? "application/octet-stream", encoding),
+    ...(originalSize !== undefined && { [ORIGINAL_SIZE_HEADER]: String(originalSize) }),
+  };
 }
 
 function declaredLength(headers: Headers): number {

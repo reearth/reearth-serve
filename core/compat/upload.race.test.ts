@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { fixture } from "../../adapters/memory/fixture";
+import { storeCredentials } from "../../adapters/memory/service-fixture";
 import { MemoryProjectStore } from "../../adapters/memory/site-fixture";
 import { buildNodeRuntime } from "../../runtime/node/deps";
 import { contentRangeOf } from "./gcs/app";
@@ -37,32 +38,67 @@ function gated(b: Uint8Array) {
   return { stream: s, release: g.open };
 }
 
-function twoCallerBarrier() {
-  let first: (() => void) | null = null;
-  let arrived = 0;
-  return async () => {
-    if (++arrived > 2) return;
-    if (first) {
-      first();
-      return;
-    }
-    await Promise.race([new Promise<void>((r) => { first = r; }), new Promise((r) => setTimeout(r, 50))]);
-  };
+/**
+ * Two calls of `replay` that both read the upload before either changes it. The
+ * one that loses the upload goes on only once the other has stored its bytes, so
+ * it could delete them. The one that commits is held before it writes its row
+ * until the other has its answer, or gets there too, which would be a second commit.
+ * `chunksKept` counts the staged chunks left when the first answer came.
+ */
+async function replayTwiceAtOnce<T>(deps: Deps, row: "createAsset" | "createVersion", replay: () => Promise<T>) {
+  vi.restoreAllMocks();
+  const bothRead = gate();
+  let reads = 0;
+  const findUpload = deps.compat.findUpload.bind(deps.compat);
+  vi.spyOn(deps.compat, "findUpload").mockImplementation(async (id) => {
+    const session = await findUpload(id);
+    if (++reads === 2) bothRead.open();
+    await bothRead.opened;
+    return session;
+  });
+  const stored = gate();
+  const updateUpload = deps.compat.updateUpload.bind(deps.compat);
+  vi.spyOn(deps.compat, "updateUpload").mockImplementation(async (...a) => {
+    const updated = await updateUpload(...a);
+    if (!updated) await stored.opened;
+    return updated;
+  });
+  const goOn = gate();
+  let writes = 0;
+  const writer = deps.writes as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+  const write = writer[row].bind(writer);
+  vi.spyOn(writer, row).mockImplementation(async (...a) => {
+    stored.open();
+    if (++writes === 2) goOn.open();
+    await goOn.opened;
+    return write(...a);
+  });
+  const both = [replay(), replay()];
+  const first = await Promise.race(both);
+  const chunksKept = (await staged(deps)).length;
+  stored.open();
+  goOn.open();
+  const results = await Promise.all(both);
+  vi.restoreAllMocks();
+  return { first, chunksKept, writes, results };
 }
 
 async function memoryDeps(): Promise<Deps> {
   const projects = new MemoryProjectStore();
   await projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
   const f = await fixture({ projects });
-  await f.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
+  await f.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
+  await storeCredentials(f.compat, ["cred-a"]);
   f.deps.pendingCleanup = { add: async () => {}, list: async () => [], remove: async () => {} };
   return f.deps as Deps;
 }
 
 async function sqlDeps(): Promise<Deps> {
   const { deps } = buildNodeRuntime({ SIGNING_SECRET: "x" });
+  deps.recordAs = () => deps;
   await deps.projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
-  await deps.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
+  await deps.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
+  await storeCredentials(deps.compat, ["cred-a"]);
   return deps;
 }
 
@@ -158,26 +194,20 @@ describe("chunks racing on one offset", () => {
 describe("one commit at a time", () => {
   const CRASH = new Error("simulated crash");
 
-  test.each(STORES)("(%s) two replays of a failed commit of a new key: one writes, the other waits", async (store, mk) => {
+  test.each(STORES)("(%s) two replays of a failed commit of a new key: one writes, the other is told it is busy", async (store, mk) => {
     const deps = await mk();
     const c = client(deps);
     const id = await begin(c, "n.bin");
     const d = fill(10, "n");
     vi.spyOn(deps.writes, "createAsset").mockRejectedValueOnce(CRASH);
     await expect(c.uploads.append(id, BUCKET, { start: 0, size: 10, total: 10 }, stream(d), NO_HASH)).rejects.toThrow(CRASH);
-    const meet = twoCallerBarrier();
-    const find = deps.metadata.find.bind(deps.metadata);
-    vi.spyOn(deps.metadata, "find").mockImplementation(async (assetId) => {
-      const found = await find(assetId);
-      await meet();
-      return found;
-    });
     const replay = () => c.uploads.append(id, BUCKET, { start: null, size: 0, total: 10 }, null, NO_HASH).catch((e) => String(e));
-    const results = await Promise.all([replay(), replay()]);
-    vi.restoreAllMocks();
+    const { first, chunksKept, writes, results } = await replayTwiceAtOnce(deps, "createAsset", replay);
+    expect(writes).toBe(1);
     const winners = results.map(committed).filter((g) => g !== null);
     expect(winners).toHaveLength(1);
-    expect(results).toContainEqual({ ok: false, error: { code: "busy" } });
+    expect(first).toEqual({ ok: false, error: { code: "busy" } });
+    expect(chunksKept).toBe(1);
     expect(text((await read(deps, "n.bin")).bytes)).toBe("nnnnnnnnnn");
     expect(await usageOn(store, deps)).toBe(store === "sql" ? 10 : "not tracked");
     expect(committed(await c.uploads.append(id, BUCKET, { start: null, size: 0, total: 10 }, null, NO_HASH))).toBe(winners[0]);
@@ -190,20 +220,18 @@ describe("one commit at a time", () => {
     const id = await begin(c, "w.bin");
     vi.spyOn(deps.writes, "createVersion").mockRejectedValueOnce(CRASH);
     await expect(c.uploads.append(id, BUCKET, { start: 0, size: 10, total: 10 }, stream(fill(10, "w")), NO_HASH)).rejects.toThrow(CRASH);
-    const meet = twoCallerBarrier();
-    const find = deps.versions.find.bind(deps.versions);
-    vi.spyOn(deps.versions, "find").mockImplementation(async (versionId) => {
-      const found = await find(versionId);
-      await meet();
-      return found;
-    });
     const replay = () => c.uploads.append(id, BUCKET, { start: null, size: 0, total: 10 }, null, NO_HASH).catch((e) => String(e));
-    const results = await Promise.all([replay(), replay()]);
-    vi.restoreAllMocks();
-    expect(results.map(committed).filter((g) => g !== null)).toHaveLength(1);
+    const { first, chunksKept, writes, results } = await replayTwiceAtOnce(deps, "createVersion", replay);
+    expect(writes).toBe(1);
+    const winners = results.map(committed).filter((g) => g !== null);
+    expect(winners).toHaveLength(1);
+    expect(first).toEqual({ ok: false, error: { code: "busy" } });
+    expect(chunksKept).toBe(1);
     const { head, bytes } = await read(deps, "w.bin");
     expect(head).toMatchObject({ ok: true, value: { size: 10 } });
     expect(text(bytes)).toBe("wwwwwwwwww");
+    expect(await usageOn(store, deps)).toBe(store === "sql" ? 15 : "not tracked");
+    expect(committed(await replay())).toBe(winners[0]);
     expect(await usageOn(store, deps)).toBe(store === "sql" ? 15 : "not tracked");
   });
 

@@ -1,0 +1,14 @@
+A 7z anti-item is extracted as a file.
+kills: ^TestSevenZipEntriesWithoutData$
+diff --git a/container/archive-extractor/sevenzip_header.go b/container/archive-extractor/sevenzip_header.go
+--- a/container/archive-extractor/sevenzip_header.go
++++ b/container/archive-extractor/sevenzip_header.go
+@@ -836,7 +836,7 @@
+ 		if h.emptyStream.get(i) {
+ 			n := empty
+ 			empty++
+-			if h.anti.get(n) {
++			if h.anti.get(n) && h.files == 0 {
+ 				continue
+ 			}
+ 			f.isDirectory = !h.emptyFile.get(n)

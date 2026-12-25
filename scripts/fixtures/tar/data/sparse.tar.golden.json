@@ -1,0 +1,20 @@
+{
+  "archive": "sparse.tar",
+  "entries": [
+    {
+      "path": "after.txt",
+      "size": 5,
+      "crc32": "89444e41"
+    },
+    {
+      "path": "before.txt",
+      "size": 6,
+      "crc32": "d83b5dae"
+    },
+    {
+      "path": "sparse.bin",
+      "size": 10240,
+      "crc32": "1f04dbc3"
+    }
+  ]
+}

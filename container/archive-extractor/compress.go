@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"fmt"
 	"io"
 
 	"github.com/klauspost/compress/gzip"
@@ -41,6 +42,26 @@ func GzipReader(r io.Reader) io.ReadCloser {
 	}()
 
 	return &gzipReader{PipeReader: pr, done: done}
+}
+
+// wholeEntryReader fails instead of ending before size bytes.
+type wholeEntryReader struct {
+	r    io.Reader
+	size int64
+	left int64
+}
+
+func newWholeEntryReader(r io.Reader, size int64) *wholeEntryReader {
+	return &wholeEntryReader{r: r, size: size, left: size}
+}
+
+func (w *wholeEntryReader) Read(p []byte) (int, error) {
+	n, err := w.r.Read(p)
+	w.left -= int64(n)
+	if err == io.EOF && w.left > 0 {
+		err = fmt.Errorf("entry is %d bytes short of its declared %d", w.left, w.size)
+	}
+	return n, err
 }
 
 type gzipReader struct {

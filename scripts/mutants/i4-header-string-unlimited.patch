@@ -1,0 +1,14 @@
+A gzip header may hold a name of any length.
+kills: ^TestGzipStreamReadsHeaderFields$
+diff --git a/container/archive-extractor/index_inflate.go b/container/archive-extractor/index_inflate.go
+--- a/container/archive-extractor/index_inflate.go
++++ b/container/archive-extractor/index_inflate.go
+@@ -214,7 +214,7 @@ func (z *gzipStream) headerUint16() (uint16, error) {
+ }
+ 
+ func (z *gzipStream) skipHeaderString() error {
+-	for range maxGzipString {
++	for {
+ 		b, err := z.headerByte()
+ 		if err != nil || b == 0 {
+ 			return err

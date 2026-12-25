@@ -34,6 +34,12 @@ describe("presigned URLs", () => {
     expect(new URL(url).searchParams.get("X-Amz-SignedHeaders")).toBe("content-type;host;x-amz-checksum-sha256");
   });
 
+  test("the condition of a URL that may only create is signed and handed back", async () => {
+    const { url, headers } = await generator().generatePutUrl("a", "text/plain", 60, { createOnly: true });
+    expect(headers).toEqual({ "If-None-Match": "*" });
+    expect(new URL(url).searchParams.get("X-Amz-SignedHeaders")).toBe("content-type;host;if-none-match");
+  });
+
   test.each([0, -1, 1.5, 604_801, Number.NaN, Number.POSITIVE_INFINITY])("an expiry of %s seconds is refused", async (seconds) => {
     await expect(generator().generatePutUrl("a", "text/plain", seconds)).rejects.toThrow(RangeError);
     await expect(generator().generateUploadPartUrl("a", "id", 1, seconds)).rejects.toThrow(RangeError);

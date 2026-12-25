@@ -33,12 +33,13 @@ type ExtractionConfig struct {
 	VersionID         string // set for a version's job
 	ArchiveKey        string // storage key for the archive file
 	ArchiveFilename   string // original filename (for root prefix detection)
-	ArchiveFormat     string // "zip", "tar", "tar.gz"
+	ArchiveFormat     string // "zip", "7z", "tar", "tar.gz", "tar.bz2", "tar.xz", "tar.zst"
 	WorkerAPIURL      string // Worker API base URL for status updates
 	InternalAPISecret string // shared bearer secret for /api/internal/* callbacks
 	MaxConcurrency    int    // max parallel uploads (default: 48)
 	CheckpointEvery   int    // checkpoint interval in entries (default: 100)
 	Limits            ExtractionLimits
+	ArchiveIndex      bool // write a container index before extracting
 }
 
 // keyRoot is the prefix a run reads and writes under: the version's for a
@@ -69,7 +70,13 @@ type ExtractionWorker struct {
 	now   func() time.Time
 	sleep func(ctx context.Context, d time.Duration) error
 
-	retryLimit int
+	retryLimit   int
+	refusedLimit int
+	lastStatus   *atomic.Int64 // when the last status update was sent, in Unix milliseconds
+
+	container *atomic.Pointer[containerReport] // the index of this archive, once there is one
+
+	beforeCompletion func() // stores what has to be there before "completed" is reported
 }
 
 // NewExtractionWorker creates a new ExtractionWorker.
@@ -91,6 +98,11 @@ func NewExtractionWorker(storage ObjectStorage, cfg ExtractionConfig) *Extractio
 		now:        time.Now,
 		sleep:      sleepContext,
 		retryLimit: extractRetryLimit,
+		lastStatus: &atomic.Int64{},
+		container:  new(atomic.Pointer[containerReport]),
+
+		refusedLimit:     refusedInARow,
+		beforeCompletion: func() {},
 	}
 }
 
@@ -124,6 +136,8 @@ func (w *ExtractionWorker) Run(ctx context.Context) error {
 	// Report running status (totalFiles will be set after phaseA)
 	_ = w.updateJobStatus(ctx, "running", 0, 0)
 
+	w.ensureContainerIndex(ctx, cp)
+
 	if cp.Phase == "entries_listing" || cp.Phase == "" {
 		if err := w.phaseA(ctx, cp); err != nil {
 			return fmt.Errorf("phase A (list entries): %w", err)
@@ -149,14 +163,11 @@ func (w *ExtractionWorker) Run(ctx context.Context) error {
 	return nil
 }
 
+// phaseA lists the entries. Without a checkpoint that says so, a list that is
+// already there does not count as done: its total and the root prefix were lost
+// with the checkpoint, so the archive is listed again.
 func (w *ExtractionWorker) phaseA(ctx context.Context, cp *JobCheckpoint) error {
 	entryListKey := w.cfg.keyRoot() + "/_archive/_entry_list.jsonl"
-	if _, err := w.storage.HeadObject(ctx, entryListKey); err == nil {
-		log.Println("phase A: entry list already exists, skipping")
-		cp.Phase = "entries_listed"
-		return nil
-	}
-
 	log.Println("phase A: listing entries...")
 
 	archiveSize, err := w.storage.HeadObject(ctx, w.cfg.ArchiveKey)
@@ -170,7 +181,7 @@ func (w *ExtractionWorker) phaseA(ctx context.Context, cp *JobCheckpoint) error 
 		return err
 	}
 
-	// Listing a zip costs one ranged GET per entry, but its count is known.
+	// A zip's entry count is known before anything is listed.
 	if z, ok := extractor.(*ZipExtractor); ok {
 		if err := budget.checkEntryCount(len(z.reader.File)); err != nil {
 			return err
@@ -281,8 +292,8 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 		// e.NormalizedPath for storage keys and manifest entries.
 		keyPath, err := EntryKeyPath(entry.Path, rootPrefix)
 		if err != nil {
-			log.Printf("skipping entry %d: %v", entry.Index, cutText(err.Error()))
-			return progress.failed(ctx, EntryError{Index: entry.Index, Path: entry.Path, Error: err.Error()})
+			log.Printf("skipping entry %d: %v", entry.Index, w.errorText(err))
+			return progress.failed(ctx, EntryError{Index: entry.Index, Path: entry.Path, Error: w.withoutArchiveKey(err.Error())}, err)
 		}
 		entry.NormalizedPath = keyPath
 
@@ -297,7 +308,7 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 			defer wg.Done()
 			defer func() { <-sem }()
 
-			fileHash, err := w.extractAndUpload(ctx, extractor, e, overage, retries)
+			hashes, err := w.extractAndUpload(ctx, extractor, e, overage, retries)
 			if err != nil && ctx.Err() != nil {
 				return // the run was stopped, so the entry did not get its attempts
 			}
@@ -305,10 +316,14 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 				return // the next run extracts the entry again
 			}
 			if err != nil {
-				log.Printf("error extracting %q: %v", cutText(e.NormalizedPath), cutText(err.Error()))
-				err = progress.failed(ctx, EntryError{Index: e.Index, Path: e.NormalizedPath, Error: err.Error()})
+				log.Printf("error extracting %q: %v", cutText(e.NormalizedPath), w.errorText(err))
+				err = progress.failed(ctx, EntryError{Index: e.Index, Path: e.NormalizedPath, Error: w.withoutArchiveKey(err.Error())}, err)
+				if errors.Is(err, errUploadsRefused) {
+					retries.stop(err)
+					return
+				}
 			} else {
-				err = progress.stored(ctx, e, fileHash)
+				err = progress.stored(ctx, e, hashes)
 			}
 			if err != nil {
 				extractErr.Store(err)
@@ -323,7 +338,10 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 		if err := progress.stopAtRetryLimit(ctx); err != nil {
 			return err
 		}
-		return fmt.Errorf("%w: %d retries used, the next run continues from the checkpoint; stopped on: %s", errRetryLimitReached, w.retryLimit, cutText(cause.Error()))
+		if errors.Is(cause, errUploadsRefused) {
+			return cause
+		}
+		return fmt.Errorf("%w: %d retries used; %s; stopped on: %s", errRetryLimitReached, w.retryLimit, nextRun, w.errorText(cause))
 	}
 	if err != nil {
 		return fmt.Errorf("failed to stream entry list: %w", err)
@@ -332,6 +350,15 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 		return err
 	}
 
+	if errVal := extractErr.Load(); errVal != nil {
+		return errVal.(error)
+	}
+	if err := progress.heldBackAtTheEnd(); err != nil {
+		if saveErr := progress.stopAtRetryLimit(ctx); saveErr != nil {
+			return saveErr
+		}
+		return err
+	}
 	if err := w.manifest.FlushChunk(ctx, &progress.chunkIndex); err != nil {
 		return fmt.Errorf("failed to flush final manifest chunk: %w", err)
 	}
@@ -340,10 +367,6 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 	cp.ManifestChunksWritten = progress.chunkIndex
 	if err := w.checkpoint.Save(ctx, cp); err != nil {
 		return fmt.Errorf("failed to save checkpoint: %w", err)
-	}
-
-	if errVal := extractErr.Load(); errVal != nil {
-		return errVal.(error)
 	}
 
 	log.Printf("phase B: extracted %d files, %d errors", cp.ProcessedCount, cp.ErrorCount)
@@ -363,13 +386,14 @@ func (w *ExtractionWorker) phaseBSequential(ctx context.Context, cp *JobCheckpoi
 	// entry. When the archive's own connection drops, the run ends here and
 	// the next run extracts the entry again.
 	var failed *EntryError
+	var failedOn error
 	settleFailed := func() error {
 		if failed == nil {
 			return nil
 		}
 		e := *failed
 		failed = nil
-		return progress.failed(ctx, e)
+		return progress.failed(ctx, e, failedOn)
 	}
 
 	// This pass reads the archive's own headers, not the entry list, and the
@@ -400,26 +424,35 @@ func (w *ExtractionWorker) phaseBSequential(ctx context.Context, cp *JobCheckpoi
 		}
 		keyPath, err := EntryKeyPath(rawEntry.Path, rootPrefix)
 		if err != nil {
-			log.Printf("skipping entry %d: %v", e.Index, cutText(err.Error()))
-			return progress.failed(ctx, EntryError{Index: e.Index, Path: rawEntry.Path, Error: err.Error()})
+			log.Printf("skipping entry %d: %v", e.Index, w.errorText(err))
+			return progress.failed(ctx, EntryError{Index: e.Index, Path: rawEntry.Path, Error: w.withoutArchiveKey(err.Error())}, err)
 		}
 		e.NormalizedPath = keyPath
 
-		fileHash, err := w.uploadFromReader(ctx, e, r)
+		hashes, err := w.uploadFromReader(ctx, e, r)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			log.Printf("error extracting %q: %v", cutText(e.NormalizedPath), cutText(err.Error()))
-			failed = &EntryError{Index: e.Index, Path: e.NormalizedPath, Error: err.Error()}
+			log.Printf("error extracting %q: %v", cutText(e.NormalizedPath), w.errorText(err))
+			failedOn = err
+			failed = &EntryError{Index: e.Index, Path: e.NormalizedPath, Error: w.withoutArchiveKey(err.Error())}
 			return nil // continue with the next entry
 		}
-		return progress.stored(ctx, e, fileHash)
+		return progress.stored(ctx, e, hashes)
 	})
-	if err != nil {
-		return err
+	if err == nil {
+		err = settleFailed()
 	}
-	if err := settleFailed(); err != nil {
+	if err == nil {
+		err = progress.heldBackAtTheEnd()
+	}
+	if errors.Is(err, errUploadsRefused) {
+		if saveErr := progress.stopAtRetryLimit(ctx); saveErr != nil {
+			return saveErr
+		}
+	}
+	if err != nil {
 		return err
 	}
 
@@ -438,6 +471,10 @@ func (w *ExtractionWorker) phaseBSequential(ctx context.Context, cp *JobCheckpoi
 }
 
 func (w *ExtractionWorker) phaseC(ctx context.Context, cp *JobCheckpoint) error {
+	if cp.ProcessedCount == 0 && cp.ErrorCount > 0 {
+		return w.failWithNothingStored(ctx, cp)
+	}
+
 	// "reporting" marks that the manifest is final and only the completion
 	// callback is left. The inputs (chunks, entry list) are deleted only after
 	// that checkpoint is saved, so a crash anywhere here can rerun Finalize.
@@ -461,11 +498,14 @@ func (w *ExtractionWorker) phaseC(ctx context.Context, cp *JobCheckpoint) error 
 	// Surface partial failures on the otherwise-completed job. Before this,
 	// entries that exhausted their retries were only visible in the R2 log —
 	// the job reported plain "completed" and the missing files went unnoticed.
-	var opts []jobStatusOption
+	// The total goes with it, because the report after phase A may have been lost.
+	opts := []jobStatusOption{withTotalFiles(cp.TotalEntries)}
 	if n := cp.ErrorCount; n > 0 {
 		first := cp.Errors[0]
-		opts = append(opts, withError(fmt.Sprintf("%d of %d entries failed to extract; first: %s: %s", n, cp.TotalEntries, first.Path, first.Error)))
+		opts = append(opts, withFailedFiles(n), withError(fmt.Sprintf("%d of %d entries failed to extract; first: %s: %s", n, cp.TotalEntries, first.Path, first.Error)))
 	}
+	log.Printf("phase C: reporting the completion: %d files, %d bytes, %d errors", cp.ProcessedCount, cp.ProcessedBytes, cp.ErrorCount)
+	w.beforeCompletion()
 	if err := w.updateJobStatusWithRetry(ctx, "completed", cp.ProcessedCount, cp.ProcessedBytes, opts...); err != nil {
 		// Keep the "reporting" checkpoint: when the cron re-enqueues the
 		// still-running job, the next container only retries this callback
@@ -480,6 +520,35 @@ func (w *ExtractionWorker) phaseC(ctx context.Context, cp *JobCheckpoint) error 
 	return nil
 }
 
+var errNothingStored = errors.New("no file could be extracted")
+
+// failWithNothingStored ends a run in which every file failed. The checkpoint
+// has passed all of them, so it starts over, or the next run would have nothing
+// left to extract. If it cannot be saved, the next run ends here again and
+// starts over then.
+func (w *ExtractionWorker) failWithNothingStored(ctx context.Context, cp *JobCheckpoint) error {
+	first := cp.Errors[0]
+	err := fmt.Errorf("%w; the first of %d: %s: %s", errNothingStored, cp.ErrorCount, first.Path, first.Error)
+
+	chunks := cp.ManifestChunksWritten
+	*cp = JobCheckpoint{
+		Phase:              "entries_listing",
+		LastProcessedIndex: -1,
+		RetryLimitStops:    cp.RetryLimitStops,
+		Container:          cp.Container,
+		IndexAttempts:      cp.IndexAttempts,
+	}
+	if saveErr := w.checkpoint.Save(ctx, cp); saveErr != nil {
+		log.Printf("no checkpoint saved: %v", saveErr)
+		return err
+	}
+	w.manifest.DeleteChunks(ctx, chunks)
+	// An earlier version wrote an empty one, which would hide the entries that
+	// can be listed from the original.
+	_ = w.storage.DeleteObject(ctx, w.manifest.finalKey())
+	return err
+}
+
 // statusUpdateInterval forces a checkpoint + status update even when fewer
 // than CheckpointEvery entries completed. Large entries make count-based
 // checkpoints arbitrarily sparse (100 multi-GB files can span an hour), and
@@ -488,20 +557,20 @@ func (w *ExtractionWorker) phaseC(ctx context.Context, cp *JobCheckpoint) error 
 // heartbeats let the stuck threshold be minutes instead of a day.
 const statusUpdateInterval = 2 * time.Minute
 
-func (w *ExtractionWorker) extractAndUpload(ctx context.Context, extractor ArchiveExtractor, entry ArchiveEntry, overage *overageAllowance, retries *retryBudget) (string, error) {
+func (w *ExtractionWorker) extractAndUpload(ctx context.Context, extractor ArchiveExtractor, entry ArchiveEntry, overage *overageAllowance, retries *retryBudget) (entryHashes, error) {
 	rde, transmuxable := extractor.(RawDeflateExtractor)
 	transmuxable = transmuxable && ShouldCompress(entry.NormalizedPath, entry.Size)
 
 	var lastErr error
 	for attempt := 1; attempt <= extractEntryAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
-			return "", err
+			return entryHashes{}, err
 		}
-		hash, err := func() (string, error) {
+		hashes, err := func() (entryHashes, error) {
 			if transmuxable {
-				hash, handled, err := w.transmuxUpload(ctx, rde, entry, overage)
+				hashes, handled, err := w.transmuxUpload(ctx, rde, entry, overage)
 				if handled {
-					return hash, err
+					return hashes, err
 				}
 				// Entry turned out not to be raw-deflate (stored, exotic
 				// method) — take the decompress path below from now on.
@@ -509,36 +578,36 @@ func (w *ExtractionWorker) extractAndUpload(ctx context.Context, extractor Archi
 			}
 			rc, err := extractor.ExtractEntry(ctx, entry)
 			if err != nil {
-				return "", fmt.Errorf("extract: %w", err)
+				return entryHashes{}, fmt.Errorf("extract: %w", err)
 			}
 			defer func() { _ = rc.Close() }()
 			body := newEntryReader(rc, entry)
-			hash, err := w.uploadFromReader(ctx, entry, body)
+			hashes, err := w.uploadFromReader(ctx, entry, body)
 			if err != nil && body.overflowed.Load() {
 				// The S3 client reports that it cannot rewind the body instead.
-				return "", fmt.Errorf("upload: %w", body.overflow)
+				return entryHashes{}, fmt.Errorf("upload: %w", body.overflow)
 			}
-			return hash, err
+			return hashes, err
 		}()
 		if err == nil {
 			retries.giveBack(attempt - 1)
-			return hash, nil
+			return hashes, nil
 		}
 		lastErr = err
 		if attempt < extractEntryAttempts {
 			if !retries.take(err) {
 				if retries.stopAtLimit {
-					return "", errRetryLimitReached
+					return entryHashes{}, errRetryLimitReached
 				}
 				break
 			}
-			log.Printf("retrying %q (attempt %d/%d) after error: %v", cutText(entry.NormalizedPath), attempt+1, extractEntryAttempts, cutText(err.Error()))
+			log.Printf("retrying %q (attempt %d/%d) after error: %v", cutText(entry.NormalizedPath), attempt+1, extractEntryAttempts, w.errorText(err))
 			if err := w.sleep(ctx, time.Duration(attempt)*2*time.Second); err != nil {
-				return "", err
+				return entryHashes{}, err
 			}
 		}
 	}
-	return "", lastErr
+	return entryHashes{}, lastErr
 }
 
 // singlePutMaxBytes is the largest object we upload with one PutObject call.
@@ -563,10 +632,10 @@ const singlePutMaxBytes = 4 << 30
 //
 // handled=false means the entry isn't raw-deflate-accessible and the caller
 // must extract it the normal way.
-func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExtractor, entry ArchiveEntry, overage *overageAllowance) (hash string, handled bool, err error) {
+func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExtractor, entry ArchiveEntry, overage *overageAllowance) (hashes entryHashes, handled bool, err error) {
 	rc, wantCRC, ok, err := rde.OpenRawDeflate(ctx, entry)
 	if !ok || err != nil {
-		return "", ok, err
+		return entryHashes{}, ok, err
 	}
 	defer func() { _ = rc.Close() }()
 
@@ -576,8 +645,9 @@ func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExt
 	// the TeeReader can never block on a stalled pipe.
 	pr, pw := io.Pipe()
 	type hashResult struct {
-		sum string
-		err error
+		sum  string
+		size int64
+		err  error
 	}
 	hashCh := make(chan hashResult, 1)
 	go func() {
@@ -599,42 +669,63 @@ func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExt
 			err = fmt.Errorf("crc32 mismatch: central directory %08x, decoded %08x", wantCRC, c.Sum32())
 		}
 		_, _ = io.Copy(io.Discard, pr)
-		hashCh <- hashResult{sum: fmt.Sprintf("md5:%x", h.Sum(nil)), err: err}
+		hashCh <- hashResult{sum: fmt.Sprintf("md5:%x", h.Sum(nil)), size: n, err: err}
 	}()
 
 	size := int64(len(gzipMemberHeader)) + entry.CompressedSize + gzipTrailerSize
 	if size >= singlePutMaxBytes {
 		size = -1
 	}
-	body := io.MultiReader(
+	body := newStoredReader(io.MultiReader(
 		bytes.NewReader(gzipMemberHeader),
 		io.TeeReader(rc, pw),
 		bytes.NewReader(gzipTrailer(wantCRC, entry.Size)),
-	)
+	), size)
 
 	r2Key := w.cfg.keyRoot() + "/files/" + entry.NormalizedPath
-	putErr := w.storage.PutObject(ctx, r2Key, body, size, DetectContentType(entry.NormalizedPath), &PutOptions{ContentEncoding: "gzip"})
+	putErr := w.storage.PutObject(ctx, r2Key, body, size, DetectContentType(entry.NormalizedPath), &PutOptions{ContentEncoding: "gzip", OriginalSize: entry.Size})
+	if putErr != nil {
+		// The store may still read the body, which fails once pw is closed.
+		putErr = body.uploadError(r2Key, putErr)
+	}
 	_ = pw.CloseWithError(putErr) // nil → clean EOF for the decoder
 	res := <-hashCh
+	// Delivery trusts the size stored with the object, and nothing else can
+	// change one that had wrapped. The object goes first, because it would stay
+	// if storing it again failed. A failed upload may have stored it too.
+	wrapped := res.err == nil && res.size != entry.Size
+	var delErr error
+	if wrapped {
+		if delErr = w.storage.DeleteObject(ctx, r2Key); delErr != nil {
+			log.Printf("warning: failed to delete object %s with a wrapped size: %v", cutText(r2Key), w.errorText(delErr))
+		}
+	}
 	if putErr != nil {
-		return "", true, fmt.Errorf("upload: %w", putErr)
+		return entryHashes{}, true, putErr
 	}
 	if res.err != nil {
 		// The object is already committed. File serving resolves by key, not
 		// through the manifest, so leaving it would serve a gzip body that
 		// fails its CRC. A missing file 404s cleanly instead.
 		if delErr := w.storage.DeleteObject(ctx, r2Key); delErr != nil {
-			log.Printf("warning: failed to delete unverified object %s: %v", cutText(r2Key), cutText(delErr.Error()))
+			log.Printf("warning: failed to delete unverified object %s: %v", cutText(r2Key), w.errorText(delErr))
 		}
-		return "", true, fmt.Errorf("verify deflate stream: %w", res.err)
+		return entryHashes{}, true, fmt.Errorf("verify deflate stream: %w", res.err)
 	}
-	return res.sum, true, nil
+	if wrapped {
+		if delErr != nil {
+			return entryHashes{}, true, fmt.Errorf("replace object: %w", delErr)
+		}
+		entry.Size = res.size
+		return w.transmuxUpload(ctx, rde, entry, overage)
+	}
+	return entryHashes{md5: res.sum, sha256: body.sum()}, true, nil
 }
 
 // uploadFromReader uploads a single entry's bytes to storage. Caller owns
 // the reader's lifetime; this function only consumes from it. Used by both
 // the parallel ExtractEntry path and the sequential ExtractAllSequential path.
-func (w *ExtractionWorker) uploadFromReader(ctx context.Context, entry ArchiveEntry, rc io.Reader) (string, error) {
+func (w *ExtractionWorker) uploadFromReader(ctx context.Context, entry ArchiveEntry, rc io.Reader) (entryHashes, error) {
 	r2Key := w.cfg.keyRoot() + "/files/" + entry.NormalizedPath
 	contentType := DetectContentType(entry.NormalizedPath)
 
@@ -646,10 +737,10 @@ func (w *ExtractionWorker) uploadFromReader(ctx context.Context, entry ArchiveEn
 
 	if ShouldCompress(entry.NormalizedPath, entry.Size) {
 		// Gzip compressed: size unknown upfront, use -1 to trigger multipart upload
-		gz := GzipReader(body)
+		gz := GzipReader(newWholeEntryReader(body, entry.Size))
 		defer func() { _ = gz.Close() }()
 		body = gz
-		opts = &PutOptions{ContentEncoding: "gzip"}
+		opts = &PutOptions{ContentEncoding: "gzip", OriginalSize: entry.Size}
 		contentLength = -1
 	} else {
 		// Uncompressed: use size from archive metadata
@@ -659,15 +750,16 @@ func (w *ExtractionWorker) uploadFromReader(ctx context.Context, entry ArchiveEn
 		// The S3 client never reads the body of an empty upload, so data in an
 		// entry declared empty would go unnoticed.
 		if _, err := io.Copy(io.Discard, body); err != nil {
-			return "", fmt.Errorf("upload: %w", err)
+			return entryHashes{}, fmt.Errorf("upload: %w", err)
 		}
 	}
 
-	if err := w.storage.PutObject(ctx, r2Key, body, contentLength, contentType, opts); err != nil {
-		return "", fmt.Errorf("upload: %w", err)
+	stored := newStoredReader(body, contentLength)
+	if err := w.storage.PutObject(ctx, r2Key, stored, contentLength, contentType, opts); err != nil {
+		return entryHashes{}, stored.uploadError(r2Key, err)
 	}
 
-	return fmt.Sprintf("md5:%x", hash.Sum(nil)), nil
+	return entryHashes{md5: fmt.Sprintf("md5:%x", hash.Sum(nil)), sha256: stored.sum()}, nil
 }
 
 // streamEntryList reads the JSONL entry list from R2 and yields each entry
@@ -705,13 +797,22 @@ func (w *ExtractionWorker) streamEntryList(ctx context.Context, yield func(entry
 }
 
 func (w *ExtractionWorker) createExtractor(ctx context.Context) (ArchiveExtractor, error) {
+	storage := reportingStorage{ObjectStorage: w.storage, w: w}
 	switch w.cfg.ArchiveFormat {
 	case "zip":
-		return NewZipExtractor(ctx, w.storage, w.cfg.ArchiveKey)
+		return NewZipExtractor(ctx, w.storage, w.cfg.ArchiveKey, w.cfg.ArchiveFilename)
+	case "7z":
+		return NewSevenZipExtractor(ctx, storage, w.cfg.ArchiveKey, w.cfg.Limits)
 	case "tar":
-		return NewTarExtractor(w.storage, w.cfg.ArchiveKey, false, w.cfg.Limits), nil
+		return NewTarExtractor(storage, w.cfg.ArchiveKey, uncompressed, w.cfg.Limits), nil
 	case "tar.gz", "tgz":
-		return NewTarExtractor(w.storage, w.cfg.ArchiveKey, true, w.cfg.Limits), nil
+		return NewTarExtractor(storage, w.cfg.ArchiveKey, gzipCompression, w.cfg.Limits), nil
+	case "tar.bz2":
+		return NewTarExtractor(storage, w.cfg.ArchiveKey, bzip2Compression, w.cfg.Limits), nil
+	case "tar.xz":
+		return NewTarExtractor(storage, w.cfg.ArchiveKey, xzCompression, w.cfg.Limits), nil
+	case "tar.zst":
+		return NewTarExtractor(storage, w.cfg.ArchiveKey, zstdCompression, w.cfg.Limits), nil
 	default:
 		return nil, fmt.Errorf("unsupported archive format: %s", w.cfg.ArchiveFormat)
 	}
@@ -778,9 +879,12 @@ type jobStatusPayload struct {
 	// omitempty: a zero is "no report", never a reset. Posting 0 over the
 	// job's real progress defeats the cron's progress-based retry-budget reset.
 	FileCount     int    `json:"fileCount,omitempty"`
+	FailedFiles   int    `json:"failedFiles,omitempty"`
 	ExtractedSize int64  `json:"extractedSize,omitempty"`
 	Error         string `json:"error,omitempty"`
 	Permanent     bool   `json:"permanent,omitempty"`
+
+	Container *containerReport `json:"container,omitempty"`
 }
 
 type jobStatusOption func(*jobStatusPayload)
@@ -789,21 +893,44 @@ func withTotalFiles(n int) jobStatusOption {
 	return func(p *jobStatusPayload) { p.TotalFiles = n }
 }
 
+func withFailedFiles(n int) jobStatusOption {
+	return func(p *jobStatusPayload) { p.FailedFiles = n }
+}
+
 func withError(msg string) jobStatusOption {
 	return func(p *jobStatusPayload) { p.Error = msg }
 }
 
 // reportFailure sends runErr with the end of the log. An archive over a limit
-// is a permanent failure, because another run would meet the same limit.
+// or of an unsupported kind is a permanent failure, because another run would
+// refuse it too.
+//
+// The key is replaced before the log is cut, or its length would show in what is
+// left.
 func (w *ExtractionWorker) reportFailure(ctx context.Context, runErr error, logText string) error {
+	errText := w.withoutArchiveKey(runErr.Error())
+	logText = w.withoutArchiveKey(logText)
 	if len(logText) > 500 {
 		logText = logText[len(logText)-500:]
 	}
 	return w.updateJobStatusWithRetry(ctx, "failed", 0, 0,
-		withError(runErr.Error()+"\n---LOG---\n"+logText),
-		func(p *jobStatusPayload) { p.Permanent = errors.Is(runErr, errArchiveLimit) })
+		withError(errText+"\n---LOG---\n"+logText),
+		func(p *jobStatusPayload) {
+			p.Permanent = errors.Is(runErr, errArchiveLimit) || errors.Is(runErr, errArchiveUnsupported)
+		})
 }
 
+func (w *ExtractionWorker) withoutArchiveKey(text string) string {
+	return withoutKey(text, w.cfg.ArchiveKey)
+}
+
+// errorText is err for a log line. The key goes first: a cut could leave part of it.
+func (w *ExtractionWorker) errorText(err error) string {
+	return cutText(w.withoutArchiveKey(err.Error()))
+}
+
+// updateJobStatus reports to a job its owner can read, so no error in it says
+// where the archive is stored.
 func (w *ExtractionWorker) updateJobStatus(ctx context.Context, status string, fileCount int, extractedBytes int64, opts ...jobStatusOption) error {
 	if w.cfg.WorkerAPIURL == "" {
 		return nil
@@ -813,15 +940,20 @@ func (w *ExtractionWorker) updateJobStatus(ctx context.Context, status string, f
 		Status:        status,
 		FileCount:     fileCount,
 		ExtractedSize: extractedBytes,
+		// In every report, because the Worker API may acknowledge one that it
+		// could not record on the archive's row.
+		Container: w.container.Load(),
 	}
 	for _, opt := range opts {
 		opt(&p)
 	}
+	p.Error = w.withoutArchiveKey(p.Error)
 
 	payload, _ := json.Marshal(p)
+	w.lastStatus.Store(w.now().UnixMilli())
 
-	url := strings.TrimRight(w.cfg.WorkerAPIURL, "/") + fmt.Sprintf("/api/internal/jobs/%s/status", w.cfg.jobID())
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+	endpoint := strings.TrimRight(w.cfg.WorkerAPIURL, "/") + fmt.Sprintf("/api/internal/jobs/%s/status", w.cfg.jobID())
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}

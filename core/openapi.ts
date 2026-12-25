@@ -4,6 +4,7 @@ import type { z } from "zod";
 import type { AppEnv } from "./types";
 import { contentEncodingHeaderSchema, openApiComponentSchemas, skipExtractionHeaderSchema } from "../shared/api";
 import { compatBucketParamSchema } from "../shared/compat";
+import { webhookParamSchema } from "../shared/webhooks";
 import {
   errorResponseSchema, idParamSchema, scopedListQuerySchema, siteHostParamSchema, versionParamSchema,
   workspaceMemberParamSchema,
@@ -69,7 +70,7 @@ export const contentLengthHeaderParam: ParameterSpec = {
   in: "header",
   required: true,
   schema: { type: "integer" },
-  description: "File size in bytes. 0 (or no body) only with `X-Content-SHA256`, which must then be the SHA-256 of zero bytes (an empty file); any other hash answers 422.",
+  description: "File size in bytes. 0 (or no body) only with `X-Content-SHA256`, which must then be the SHA-256 of zero bytes (an empty file); any other hash answers 422. With `Content-Encoding: gzip` it answers 400, because an empty body is not gzip data.",
 };
 
 export const contentEncodingHeaderParam: ParameterSpec = {
@@ -106,7 +107,7 @@ export const contentSha256HeaderParam: ParameterSpec = {
   required: false,
   schema: { type: "string", pattern: "^[0-9a-fA-F]{64}$" },
   description:
-    "SHA-256 of the request body, 64 hex characters (case-insensitive; stored lowercase). The store verifies the body against it and writes nothing on a mismatch (422). Malformed → 400. Without it Serve hashes the body itself; either way the result is recorded as the asset's or version's `sha256` with `integrity: verified`. An empty body is checked against it like any other (422 unless it is the SHA-256 of zero bytes, which stores an empty file); there is no hash-only upload. Whether the workspace already stores the bytes never changes the response.",
+    "SHA-256 of the request body, 64 hex characters (case-insensitive; stored lowercase). The store verifies the body against it and writes nothing on a mismatch (422). Malformed → 400. Without it Serve hashes the body itself; either way the result is recorded as the asset's or version's `sha256` with `integrity: verified`. An empty body is checked against it like any other (422 unless it is the SHA-256 of zero bytes, which stores an empty file; 400 with `Content-Encoding: gzip`); there is no hash-only upload. Whether the workspace already stores the bytes never changes the response.",
 };
 
 // --- Shared parameters and responses ---
@@ -135,10 +136,14 @@ const sharedErrorResponses = {
   ProjectOrBucketNotFound: "Project or bucket not found",
   WorkspaceNotFound: "Workspace not found",
   ScopeNotAccessible: "Scope not accessible",
-  StorageCapacityExceeded: "Upload exceeds storage capacity",
+  StorageCapacityExceeded: "Upload exceeds storage capacity or a storage quota",
   ChecksumMismatch: "Declared SHA-256 does not match the uploaded bytes; nothing was stored",
   MembersManagedExternally: "Members are managed by an external directory",
   WorkspacesManagedExternally: "Workspaces are managed by an external directory",
+  ProjectOrWebhookNotFound: "Project or webhook not found",
+  WebhookDisabled: "The webhook is disabled",
+  WebhookManualLimit: "More than 100 test and replay deliveries in the project within a minute",
+  WebhooksNotConfigured: "Webhooks are not configured on this server",
 } satisfies Record<string, string>;
 
 const OPENAPI_DOCUMENTATION: GenerateSpecOptions["documentation"] = {
@@ -154,6 +159,7 @@ const OPENAPI_DOCUMENTATION: GenerateSpecOptions["documentation"] = {
     { name: "Jobs", description: "Background job tracking" },
     { name: "Projects", description: "Project management" },
     { name: "Workspaces", description: "Workspace and member management" },
+    { name: "Webhooks", description: "Signed delivery of project events to HTTPS endpoints" },
     { name: "Auth", description: "Authentication and user info" },
     { name: "Files", description: "Public file delivery (permalink URLs)" },
     { name: "System", description: "Service health" },
@@ -175,7 +181,7 @@ const OPENAPI_DOCUMENTATION: GenerateSpecOptions["documentation"] = {
         type: "apiKey",
         in: "header",
         name: "X-Session-Id",
-        description: "Anonymous (demo-mode) session. Malformed ID → 401; unknown ID → a new session is minted and returned in the X-Session-Id response header. Ignored when bearerAuth is present.",
+        description: "Anonymous (demo-mode) session. Malformed ID → 401; unknown ID → no session. An anonymous upload without a session starts one and returns it in the X-Session-Id response header; send that ID to read, change or delete what it owns. Ignored when bearerAuth is present.",
       },
       // Delivery tokens (ADR-014 §4), read by `/files` on restricted assets only.
       serveTokenQuery: {
@@ -250,6 +256,7 @@ async function sharedParameters(): Promise<Record<string, Parameter>> {
     ...await parametersFrom("path", workspaceMemberParamSchema, { userId: "UserId" }),
     ...await parametersFrom("path", siteHostParamSchema, { hostname: "Hostname" }),
     ...await parametersFrom("path", compatBucketParamSchema, { bucket: "Bucket" }),
+    ...await parametersFrom("path", webhookParamSchema, { webhookId: "WebhookId" }),
     ...await parametersFrom("query", scopedListQuerySchema, {
       limit: "Limit", cursor: "Cursor", workspaceId: "WorkspaceFilter", projectId: "ProjectFilter",
     }),

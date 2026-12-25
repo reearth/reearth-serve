@@ -1,0 +1,14 @@
+A panic during the build ends the job.
+kills: ^TestAFailedIndexDoesNotFailTheJob$
+diff --git a/container/archive-extractor/index_build.go b/container/archive-extractor/index_build.go
+--- a/container/archive-extractor/index_build.go
++++ b/container/archive-extractor/index_build.go
+@@ -76,7 +76,7 @@ func withContainer(r *containerReport) jobStatusOption {
+ 
+ func (w *ExtractionWorker) buildContainerIndex(ctx context.Context, caps indexCaps) (report *containerReport, err error) {
+ 	defer func() {
+-		if r := recover(); r != nil {
++		if r := error(nil); r != nil {
+ 			report, err = nil, fmt.Errorf("panic: %v\n%s", r, debug.Stack())
+ 		}
+ 		if err != nil {

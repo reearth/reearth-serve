@@ -1,0 +1,14 @@
+A segment may decode to any size while it is read.
+kills: ^TestABlockOverTheSegmentLimitGetsAPack$
+diff --git a/container/archive-extractor/index_segments.go b/container/archive-extractor/index_segments.go
+--- a/container/archive-extractor/index_segments.go
++++ b/container/archive-extractor/index_segments.go
+@@ -52,7 +52,7 @@ func (g *gzipSegments) decoded(p []byte) error {
+ 	g.logical += int64(len(p))
+ 	g.current.logicalLen += int64(len(p))
+ 	g.current.crc = crc32.Update(g.current.crc, crc32.IEEETable, p)
+-	if g.current.logicalLen > g.table.caps.segmentBytes {
++	if false {
+ 		return errSegmentTooLong
+ 	}
+ 	return nil
