@@ -28,11 +28,12 @@ async function editorKey() {
 type Setup = Awaited<ReturnType<typeof editorKey>>;
 
 async function signed(keyFile: KeyFile, scope: string, aud?: string): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
   const jwt = new SignJWT({ scope })
     .setProtectedHeader({ alg: "RS256", kid: keyFile.private_key_id, typ: "JWT" })
     .setIssuer(keyFile.client_email)
-    .setIssuedAt()
-    .setExpirationTime("1h");
+    .setIssuedAt(now)
+    .setExpirationTime(now + 3600);
   if (aud) jwt.setAudience(aud);
   return jwt.sign(await importPKCS8(keyFile.private_key, "RS256"));
 }

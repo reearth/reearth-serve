@@ -272,6 +272,16 @@ describe("OpenAPI document", () => {
     expect(paths["/files/{id}/{path}"].get.responses["503"]).not.toEqual({ $ref: "#/components/responses/TenancyUnavailable" });
   });
 
+  test("every operation with a JSON body declares 413, and the uploads of a file keep their own", async () => {
+    const { paths } = await loadSpec();
+    const shared = { $ref: "#/components/responses/BodyTooLarge" };
+    const json = Object.values(paths).flatMap((item) => Object.values(item))
+      .filter((op) => "application/json" in ((op as { requestBody?: { content?: object } }).requestBody?.content ?? {}));
+    expect(json.length).toBeGreaterThan(10);
+    for (const op of json) expect(op.responses["413"]).toEqual(shared);
+    expect(paths["/api/v1/assets"].post.responses["413"]).not.toEqual(shared);
+  });
+
   test("documents file delivery as anonymous, or a delivery token or bearer for a restricted asset", async () => {
     const spec = await loadSpec();
     const op = spec.paths["/files/{id}/{path}"]?.get;

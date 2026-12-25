@@ -3,6 +3,7 @@ import { describeRoute, validator as zValidator } from "hono-openapi";
 import { EVENTS_DEFAULT_LIMIT, LATEST_CURSOR, eraseEventsBodySchema, eventListQuerySchema, eventListResponseSchema } from "../../shared/events";
 import { idParamSchema } from "../../shared/openapi";
 import { accessCtx, authorizeProject, deniedResponse } from "../auth/access";
+import { limitedBody } from "../body-limit";
 import { jsonError, jsonResponse } from "../openapi";
 import type { AppEnv } from "../types";
 import { decodeEventCursor } from "./cursor";
@@ -63,7 +64,7 @@ export function registerProjectEventRoutes(app: Hono<AppEnv>, get: (c: Context<A
 
 /** Mount under `/api/internal/events`, before the internal API's own check. The route has a secret of its own. */
 export function registerInternalEventRoutes(app: Hono<AppEnv>, get: (c: Context<AppEnv>) => Pick<EventLog, "erasure" | "erasureSecret">) {
-  app.post("/erasures", describeRoute({ hide: true }), requireOperator("EVENT_ERASURE_SECRET", (c: Context<AppEnv>) => get(c).erasureSecret), zValidator("json", eraseEventsBodySchema), async (c) => {
+  app.post("/erasures", describeRoute({ hide: true }), requireOperator("EVENT_ERASURE_SECRET", (c: Context<AppEnv>) => get(c).erasureSecret), limitedBody, zValidator("json", eraseEventsBodySchema), async (c) => {
     const store = get(c).erasure;
     if (await store.hasExporter()) {
       return c.json({ error: "Events are exported to a warehouse. Send this request to the event exporter's POST /erasures" }, 409);
