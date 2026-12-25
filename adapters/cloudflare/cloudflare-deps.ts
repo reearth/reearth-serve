@@ -57,6 +57,12 @@ const DEFAULT_STUCK_THRESHOLD_MS = 24 * 60 * 60 * 1000; // 24 hours
 const CLEANUP_SUBREQUEST_BUDGET = 700;
 
 /**
+ * A request has 30 seconds of processor time by default. MD5, CRC32C and a
+ * checksum the client asked for take about 16 of them for 2 GiB on a fast core.
+ */
+const HASHED_BYTES_PER_REQUEST = 2 * 1024 * 1024 * 1024;
+
+/**
  * Cloudflare composition root: the one place that turns Workers bindings into
  * the provider-independent `Deps` the app and the queue/cron handlers run on
  * (ADR-012 §1). Called once per invocation from `runtime/cloudflare/index.ts`.
@@ -177,7 +183,7 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     }),
     extractionStuckThresholdMs:
       parseInt(env.EXTRACTION_STUCK_THRESHOLD_SECONDS || "", 10) * 1000 || DEFAULT_STUCK_THRESHOLD_MS,
-    limits: { subrequestBudget: CLEANUP_SUBREQUEST_BUDGET },
+    limits: { subrequestBudget: CLEANUP_SUBREQUEST_BUDGET, hashedBytesPerRequest: HASHED_BYTES_PER_REQUEST },
     archiveSettings,
     // Hashing rows stored before ADR-017 (P4). Off unless "true": each run
     // reads a whole object in the extractor container, so turning it on is an

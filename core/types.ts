@@ -154,6 +154,8 @@ export type ContextDeps = {
 export type Limits = {
   /** Storage/database calls one scheduled invocation may spend. */
   subrequestBudget: number;
+  /** Bytes one request may hash, where its processor time is limited. */
+  hashedBytesPerRequest?: number;
 };
 
 /**
