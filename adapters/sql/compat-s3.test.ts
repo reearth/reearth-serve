@@ -69,7 +69,7 @@ function memory(): Made {
 
 async function withBucket(made: Made): Promise<Made> {
   await made.projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1" });
-  await made.store.insertBucket({ name: media, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
+  await made.store.insertBucket({ name: media, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
   return made;
 }
 

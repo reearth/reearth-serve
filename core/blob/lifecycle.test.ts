@@ -734,7 +734,7 @@ let tables: string[];
 async function reset(): Promise<void> {
   await database.batch(tables.map((t) => ({ sql: `DELETE FROM ${t}` })));
   await new SqlProjectStore(database).save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "w1" });
-  await new SqlCompatStore(database).insertBucket({ name: BUCKET, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
+  await new SqlCompatStore(database).insertBucket({ name: BUCKET, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
 }
 
 /** Run a sequence to its end. Returns what broke, or null. */

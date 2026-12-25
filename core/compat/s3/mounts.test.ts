@@ -13,7 +13,7 @@ let as: Awaited<ReturnType<S3Fixture["keyFor"]>>;
 
 beforeEach(async () => {
   f = await s3Fixture();
-  await f.compat.insertBucket({ name: "mounted" as BucketName, projectId: "p1", mount: MOUNT, createdAt: 0, defaultObjectAccess: "restricted" });
+  await f.compat.insertBucket({ name: "mounted" as BucketName, projectId: "p1", mount: MOUNT, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
   as = await f.keyFor("editor", "mounted");
   const zip = writeZip([deflated("deflated.txt", TEXT), stored("stored.txt", TEXT)]);
   expect(await send("PUT", `${DIR}/a.zip`, { body: new Uint8Array(zip) })).toHaveProperty("status", 200);

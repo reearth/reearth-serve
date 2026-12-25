@@ -26,6 +26,7 @@ export const compatBucketSchema = component("CompatBucket", z.object({
   mount: compatMountRuleSchema.nullable(),
   createdAt: z.number(),
   defaultObjectAccess: compatObjectAccessSchema,
+  upstream: z.string().nullable().describe("The store read for a key this bucket has nothing under. Null: there is none."),
 }));
 
 

@@ -49,7 +49,7 @@ const media = "media" as BucketName;
 const key = "assets/c0/data.zip" as ObjectKey;
 
 async function claimedPublish(s: Stores): Promise<CompatPublish> {
-  await s.compat.insertBucket({ name: media, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
+  await s.compat.insertBucket({ name: media, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
   const claim = await s.compat.claim(media, key, "object", 1000, 0);
   if (claim.kind !== "claimed") throw new Error(claim.kind);
   await s.compat.createUpload({

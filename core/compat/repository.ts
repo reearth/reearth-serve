@@ -6,11 +6,13 @@
  * racing on one key or one upload session cannot both win.
  */
 import type {
-  Binding, BindingKind, BucketName, CompatBucket, CompatCredential, CredentialId, ObjectAccess,
+  Binding, BindingKind, BucketName, CompatBucket, CompatCredential, CredentialId,
   ExactHashes, FolderKey, ObjectInfo, ObjectKey, UploadId, UploadPhase, UploadSession,
 } from "./model";
 import type { AccessKeyStore } from "./access-key";
 import type { UploadPartStore } from "./parts";
+import type { ImportStore, TombstoneStore } from "./import-store";
+import type { NoticeStore } from "./notice-store";
 
 export type BindingKey = ObjectKey | FolderKey;
 
@@ -44,7 +46,9 @@ export type ClaimResult =
 
 export type DeleteBucketResult = "deleted" | "absent" | "not_empty";
 
-export type BucketUpdate = { previous: ObjectAccess; bucket: CompatBucket };
+export type BucketPatch = Partial<Pick<CompatBucket, "defaultObjectAccess" | "upstream">>;
+
+export type BucketUpdate = { previous: CompatBucket; bucket: CompatBucket };
 
 /**
  * A resumable commit's publish (ADR-019 §3), applied by `AtomicWrites` in the
@@ -72,6 +76,11 @@ export interface CompatStore {
   /** Access key pairs of the S3 front end. `deleteBucket` revokes them and `deleteProject` deletes them. */
   readonly accessKeys: AccessKeyStore;
   readonly parts: UploadPartStore;
+  /** Deleting an asset also adds the tombstones of its keys, in the same atomic write, in a bucket with an upstream. */
+  readonly tombstones: TombstoneStore;
+  readonly imports: ImportStore;
+  /** Deleting an asset drops its notices in the same atomic write. */
+  readonly notices: NoticeStore;
 
   findBucket(name: BucketName): Promise<CompatBucket | null>;
   listBuckets(projectId: string): Promise<CompatBucket[]>;
@@ -87,7 +96,7 @@ export interface CompatStore {
    * still binds a key is left alone.
    */
   deleteBucket(projectId: string, name: BucketName, revokedAt: number): Promise<DeleteBucketResult>;
-  updateBucket(projectId: string, name: BucketName, patch: { defaultObjectAccess: ObjectAccess }): Promise<BucketUpdate | null>;
+  updateBucket(projectId: string, name: BucketName, patch: BucketPatch): Promise<BucketUpdate | null>;
 
   /** Bound rows only; a claim with no asset yet reads as absent. */
   findBinding(bucket: BucketName, key: BindingKey): Promise<Binding | null>;

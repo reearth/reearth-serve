@@ -93,7 +93,7 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
       if (!name) return c.json({ error: "Invalid bucket name" }, 400);
       const bucket = {
         name, projectId: access.value.id, mount: body.mount ?? null, createdAt: Date.now(),
-        defaultObjectAccess: body.defaultObjectAccess ?? "restricted",
+        defaultObjectAccess: body.defaultObjectAccess ?? "restricted", upstream: null,
       };
       try {
         if (!await c.get("compat").insertBucket(bucket)) return c.json({ error: "Bucket name is taken" }, 409);
@@ -134,7 +134,7 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
       const { defaultObjectAccess } = c.req.valid("json");
       const updated = name ? await c.get("compat").updateBucket(access.value.id, name, { defaultObjectAccess }) : null;
       if (!name || !updated) return c.json({ error: "Bucket not found" }, 404);
-      logDefaultAccess(name, access.value.id, updated.previous, updated.bucket.defaultObjectAccess, user.id);
+      logDefaultAccess(name, access.value.id, updated.previous.defaultObjectAccess, updated.bucket.defaultObjectAccess, user.id);
       return c.json({ bucket: updated.bucket });
     },
   );

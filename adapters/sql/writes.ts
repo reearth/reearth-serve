@@ -161,7 +161,7 @@ export class SqlAtomicWrites implements AtomicWrites {
     const releaseIndex = statements.length;
     statements.push(
       { sql: SITE_HOSTS_RELEASE_BY_ASSET_SQL, args: [asset.id, releasedAt ?? now] },
-      ...compatDeleteByAsset(asset.id),
+      ...compatDeleteByAsset(asset, now),
       { sql: "DELETE FROM asset_versions WHERE asset_id = ?1", args: [asset.id] },
       { sql: "DELETE FROM assets WHERE id = ?1", args: [asset.id] },
     );

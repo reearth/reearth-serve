@@ -140,7 +140,7 @@ describe("a key that may not", () => {
 
   test("a bucket of another project does not exist for it", async () => {
     await f.deps.projects.save({ id: "p2", name: "Q", createdAt: 0, updatedAt: 0, ownerId: "u2", workspaceId: "ws2" });
-    await f.compat.insertBucket({ name: "theirs" as never, projectId: "p2", mount: null, createdAt: 0, defaultObjectAccess: "public" });
+    await f.compat.insertBucket({ name: "theirs" as never, projectId: "p2", mount: null, createdAt: 0, defaultObjectAccess: "public", upstream: null });
     const theirs = await f.keyFor("editor", "theirs", "p2");
     expect((await f.send("PUT", "/theirs/a.txt", { body: "x" }, theirs)).status).toBe(200);
     expect(await get({}, "/theirs/a.txt")).toBe("404 NoSuchBucket");

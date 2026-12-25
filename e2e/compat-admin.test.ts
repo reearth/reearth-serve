@@ -33,7 +33,7 @@ describe("compat buckets", () => {
     const res = await api(p.admin, "POST", `/projects/${p.id}/compat/buckets`, { name: p.bucket, mount });
     expect(res.status).toBe(201);
     expect(await res.json()).toEqual({
-      bucket: { name: p.bucket, projectId: p.id, mount, createdAt: expect.any(Number), defaultObjectAccess: "restricted" },
+      bucket: { name: p.bucket, projectId: p.id, mount, createdAt: expect.any(Number), defaultObjectAccess: "restricted", upstream: null },
     });
 
     const patch = (token: string, body: unknown) => api(token, "PATCH", `/projects/${p.id}/compat/buckets/${p.bucket}`, body);

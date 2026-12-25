@@ -17,7 +17,7 @@ const key = "assets/aa/bb/photo.jpg" as ObjectKey;
 const folder = "assets/aa/bb/" as FolderKey;
 
 function bucket(over: Partial<CompatBucket> = {}): CompatBucket {
-  return { name: media, projectId: "p1", mount: { prefix: "assets/", depth: 2, strip: "skip-top" }, createdAt: 1000, defaultObjectAccess: "restricted", ...over };
+  return { name: media, projectId: "p1", mount: { prefix: "assets/", depth: 2, strip: "skip-top" }, createdAt: 1000, defaultObjectAccess: "restricted", upstream: null, ...over };
 }
 
 function credential(over: Partial<CompatCredential> = {}): CompatCredential {
@@ -116,9 +116,9 @@ describe.each([
       const s = await make();
       await s.insertBucket(bucket());
       expect(await s.updateBucket("p1", media, { defaultObjectAccess: "public" }))
-        .toMatchObject({ previous: "restricted", bucket: { name: media, defaultObjectAccess: "public" } });
+        .toMatchObject({ previous: { defaultObjectAccess: "restricted" }, bucket: { name: media, defaultObjectAccess: "public" } });
       expect(await s.updateBucket("p1", media, { defaultObjectAccess: "public" }))
-        .toMatchObject({ previous: "public", bucket: { defaultObjectAccess: "public" } });
+        .toMatchObject({ previous: { defaultObjectAccess: "public" }, bucket: { defaultObjectAccess: "public" } });
       expect(await s.updateBucket("p2", media, { defaultObjectAccess: "restricted" })).toBeNull();
       expect(await s.findBucket(media)).toMatchObject({ defaultObjectAccess: "public" });
     });
