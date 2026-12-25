@@ -306,8 +306,9 @@ describe("handleThumbnailQueue (thumbnail consumer)", () => {
     expect(queue.size).toBe(0);
   });
 
-  test("retries the failing message without delay", async () => {
-    const queue = new MemoryJobQueue<ThumbnailMessage>();
+  test("retries a failing message after a delay", async () => {
+    let now = 0;
+    const queue = new MemoryJobQueue<ThumbnailMessage>({ now: () => now });
     await queue.send(big);
     vi.spyOn(console, "error").mockImplementation(() => {});
 
@@ -322,6 +323,8 @@ describe("handleThumbnailQueue (thumbnail consumer)", () => {
       }),
     );
 
+    expect(queue.receive()).toEqual([]);
+    now += retryDelaySeconds(1) * 1000;
     const redelivered = queue.receive();
     expect(redelivered).toHaveLength(1);
     expect(redelivered[0].attempts).toBe(2);

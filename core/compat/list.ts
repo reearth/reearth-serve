@@ -1,3 +1,5 @@
+import type { Result } from "./model";
+
 export type ListQuery = {
   prefix: string;
   delimiter: "/" | null;
@@ -13,10 +15,19 @@ export const MAX_LIST_RESULTS = 1000;
 
 export type ListedPage<T> = { objects: T[]; prefixes: string[]; nextPageToken: string | null };
 
-/** Rows with key in [from, until), ascending by key, at most `limit`. */
-export type KeyScan<T> = (from: string, until: string | null, limit: number) => Promise<T[]>;
+/** Where to read on: every key from `from` but `skip`. */
+export type Cursor = { from: string; skip: string | null };
 
-type Cursor = { from: string; skip: string | null };
+export const at = (key: string): Cursor => ({ from: key, skip: null });
+export const after = (key: string): Cursor => ({ from: key, skip: key });
+
+/** `rest` is null once no key is left. A `paused` scan did as much work as one page may, so the page ends there. */
+export type Scanned<T> = { rows: T[]; rest: Cursor | null; paused?: boolean };
+
+/** Rows with key in [from, until), ascending by key, at most `limit`. A scan may stop early, `limit` being 2 or more. */
+export type KeyScan<T> = (from: string, until: string | null, limit: number) => Promise<Result<Scanned<T>>>;
+
+const INVALID_TOKEN = { ok: false, error: { code: "invalid", message: "Invalid pageToken." } } as const;
 
 /** SQLite orders TEXT by UTF-8 bytes, which is code point order, not UTF-16 code unit order. */
 export function compareKeys(a: string, b: string): number {
@@ -34,8 +45,11 @@ export function prefixEnd(prefix: string): string | null {
   return prefix.slice(0, -1) + String.fromCharCode(last + 1);
 }
 
-function encodeToken(name: string, isPrefix: boolean): string {
-  const bytes = new TextEncoder().encode(`${isPrefix ? "p" : "o"}:${name}`);
+/** After the object `o`, after the common prefix `p`, or from the key `f`. */
+type Token = { kind: "o" | "p" | "f"; name: string };
+
+function encodeToken({ kind, name }: Token): string {
+  const bytes = new TextEncoder().encode(`${kind}:${name}`);
   let s = "";
   for (const b of bytes) s += String.fromCharCode(b);
   return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -50,8 +64,9 @@ function decodeToken(token: string): Cursor | null {
     return null;
   }
   const name = text.slice(2);
-  if (text.startsWith("o:")) return { from: name, skip: name };
-  if (text.startsWith("p:") && name.endsWith("/")) return { from: prefixEnd(name)!, skip: null };
+  if (text.startsWith("o:")) return after(name);
+  if (text.startsWith("p:") && name.endsWith("/")) return at(prefixEnd(name)!);
+  if (text.startsWith("f:")) return at(name);
   return null;
 }
 
@@ -68,11 +83,11 @@ export async function listPage<T extends { key: string }>(
   query: ListQuery,
   scan: KeyScan<T>,
   batch = MAX_LIST_RESULTS,
-): Promise<ListedPage<T> | null> {
+): Promise<Result<ListedPage<T>>> {
   const { prefix, delimiter, startOffset, endOffset, maxResults } = query;
   if (!Number.isInteger(maxResults) || maxResults < 1) throw new RangeError(`maxResults ${maxResults} is not a positive integer`);
-  const resume = query.pageToken === null ? { from: "", skip: null } : decodeToken(query.pageToken);
-  if (!resume) return null;
+  const resume = query.pageToken === null ? at("") : decodeToken(query.pageToken);
+  if (!resume) return INVALID_TOKEN;
   const until = minKey(prefixEnd(prefix), endOffset);
   let from = maxKey(prefix, startOffset ?? "", resume.from);
   let skip = resume.skip;
@@ -80,21 +95,22 @@ export async function listPage<T extends { key: string }>(
   const objects: T[] = [];
   const prefixes: string[] = [];
   let lastPrefix: string | null = null;
-  let last: { name: string; isPrefix: boolean } | null = null;
-  let more = false;
+  let last: Token | null = null;
+  let next: Token | null = null;
 
   scanning: while (until === null || compareKeys(from, until) < 0) {
-    const skipRow = skip === null ? 0 : 1;
-    const scanLimit = batch + skipRow;
-    const rows = await scan(from, until, scanLimit);
+    const scanned = await scan(from, until, Math.max(batch, 1) + 1);
+    if (!scanned.ok) return scanned;
+    const { rows, rest, paused } = scanned.value;
     for (const row of rows) {
       const key = row.key;
-      if (key === skip || !key.startsWith(prefix)) continue;
+      if (key === skip) continue;
+      if (!key.startsWith(prefix)) break scanning;
       const cut = delimiter ? key.indexOf(delimiter, prefix.length) : -1;
       const name = cut >= 0 ? key.slice(0, cut + 1) : key;
       if (cut >= 0 && name === lastPrefix) continue;
       if (objects.length + prefixes.length >= maxResults) {
-        more = true;
+        next = last;
         break scanning;
       }
       if (cut >= 0) {
@@ -103,18 +119,18 @@ export async function listPage<T extends { key: string }>(
       } else {
         objects.push(row);
       }
-      last = { name, isPrefix: cut >= 0 };
+      last = { kind: cut >= 0 ? "p" : "o", name };
     }
-    if (rows.length < scanLimit) break;
-    const lastRow = rows[rows.length - 1].key;
-    if (lastPrefix !== null && lastRow.startsWith(lastPrefix)) {
-      from = prefixEnd(lastPrefix)!;
-      skip = null;
+    if (!rest) break;
+    if (lastPrefix !== null && rest.from.startsWith(lastPrefix)) {
+      ({ from, skip } = at(prefixEnd(lastPrefix)!));
+    } else if (paused) {
+      next = { kind: rest.from === skip ? "o" : "f", name: rest.from };
+      break;
     } else {
-      from = lastRow;
-      skip = lastRow;
+      ({ from, skip } = rest);
     }
   }
 
-  return { objects, prefixes, nextPageToken: more && last ? encodeToken(last.name, last.isPrefix) : null };
+  return { ok: true, value: { objects, prefixes, nextPageToken: next && encodeToken(next) } };
 }
