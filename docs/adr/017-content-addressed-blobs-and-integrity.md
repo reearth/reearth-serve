@@ -840,9 +840,19 @@ ledger has a confirmed one. Code: `cli/transfer.ts` (uploads), `cli/hash.ts`
 **Open issues.**
 
 - R2's store-side check on a presigned single `PUT` is still unconfirmed
-  against a real bucket. Upload with `x-amz-checksum-sha256`, then head the
-  object: if R2 keeps the hash, such uploads are `verified` at completion;
-  if not, they all go through the verification job.
+  against a real bucket. Nothing depends on the answer: without it, such
+  uploads go through the verification job. **To check R2**, or another store that
+  accepts the signing region `auto`, take a bucket
+  that holds nothing of value and a key that may read, write and delete in it,
+  put them into `CHECK_S3_ENDPOINT`, `CHECK_S3_BUCKET`, `CHECK_S3_ACCESS_KEY_ID`
+  and `CHECK_S3_SECRET_ACCESS_KEY`, and run
+  `npx tsx scripts/check-presigned-checksum.ts`. For R2 the endpoint is
+  `https://<account>.r2.cloudflarestorage.com`. Four times `yes` means that the
+  store refuses other bytes, a missing header and a changed one, and keeps the
+  hash. The Worker reads the hash through its R2 binding, not through the S3
+  API, so finish with Serve itself: upload a file through a session that
+  declares `sha256` and complete it. `integrity` is `verified` in that answer
+  if the binding reports the hash, and `pending` or absent if not.
 - The R2 adapter recognises a checksum mismatch by the error message
   (`/sha-?256|checksum|digest|10037/i`). R2 has no typed error for it; if
   the wording changes, a mismatch surfaces as 500 instead of 422.
