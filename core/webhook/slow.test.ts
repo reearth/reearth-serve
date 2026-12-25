@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { webhookWorld, type WebhookWorld } from "../../adapters/memory/webhook-fixture";
+import { simulate } from "../../adapters/memory/webhook-simulation";
 import { WebhookWaker } from "../../runtime/node/webhook-waker";
 import { deliverDue } from "./deliver";
 import type { AttemptOutcome } from "./transport";
@@ -9,7 +10,6 @@ vi.setConfig({ testTimeout: 60_000 });
 
 const START = Date.UTC(2026, 11, 24);
 const OK: AttemptOutcome = { status: 200, retryAfter: null };
-const turn = () => new Promise((resolve) => setImmediate(resolve));
 let w: WebhookWorld;
 
 beforeEach(async () => {
@@ -21,34 +21,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** Runs senders on a simulated clock for `seconds`. The host name says how long a receiver takes: `<name>-<ms>.example.com`. */
-async function simulate(seconds: number, senders: { concurrency: number }[], onStep: () => Promise<void> = async () => {}): Promise<Map<string, number>> {
-  const waiting: { at: number; done: () => void }[] = [];
-  const served = new Map<string, number>();
-  w.transport.answer = ({ url }) => new Promise((resolve) => {
-    const host = new URL(url).hostname.split(".")[0];
-    const done = () => { served.set(host, (served.get(host) ?? 0) + 1); resolve(OK); };
-    waiting.push({ at: Date.now() + Number(host.split("-").at(-1)), done });
+/** The host name says how long a receiver takes: `<name>-<ms>.example.com`. The result has the names without the domain. */
+async function served(seconds: number, senders: number[], onStep?: () => Promise<void>): Promise<Map<string, number>> {
+  const label = (hostname: string) => hostname.split(".")[0];
+  const answered = await simulate(w, {
+    seconds, senders, onStep, setTime: (at) => vi.setSystemTime(at),
+    answersAfter: (hostname) => Number(label(hostname).split("-").at(-1)),
   });
-  let running = senders.length;
-  const runs = senders.map(({ concurrency }) => deliverDue(w.deps, { attempts: 1e6, concurrency }).finally(() => { running--; }));
-  while (running > 0 && Date.now() < START + seconds * 1000) {
-    for (let i = 0; i < 40; i++) await turn();
-    await onStep();
-    waiting.sort((a, b) => a.at - b.at);
-    const next = waiting.shift();
-    if (!next) continue;
-    vi.setSystemTime(Math.max(Date.now(), next.at));
-    next.done();
-  }
-  const counted = new Map(served);
-  await w.db.execute("DELETE FROM webhook_deliveries WHERE state = 'pending'");
-  while (running > 0) {
-    waiting.splice(0).forEach(({ done }) => done());
-    await turn();
-  }
-  await Promise.all(runs);
-  return counted;
+  return new Map([...answered].map(([hostname, count]) => [label(hostname), count]));
 }
 
 async function endpoint(project: string, host: string, type: "asset.created" | "asset.deleted", slow = false) {
@@ -71,9 +51,9 @@ describe("a project with traffic of its own keeps its turn", () => {
       await endpoint("p", "busy-500", "asset.created");
       await w.addEvents("p", 600, "asset.created");
     }
-    const served = await simulate(120, [{ concurrency: 20 }]);
-    const others = [...served].filter(([host]) => host.startsWith("o")).reduce((sum, [, n]) => sum + n, 0) / 30;
-    expect(served.get("cold-14000") ?? 0, `others got ${others.toFixed(1)} on average, busy ${served.get("busy-500")}`).toBeGreaterThanOrEqual(2);
+    const counts = await served(120, [20]);
+    const others = [...counts].filter(([host]) => host.startsWith("o")).reduce((sum, [, n]) => sum + n, 0) / 30;
+    expect(counts.get("cold-14000") ?? 0, `others got ${others.toFixed(1)} on average, busy ${counts.get("busy-500")}`).toBeGreaterThanOrEqual(2);
   }, 120_000);
 
   test.each([[0, 20], [3, 20], [0, 5], [3, 5]])("its quick webhook, with %i slow ones beside it and busy projects around, concurrency %i", async (slow, concurrency) => {
@@ -87,9 +67,9 @@ describe("a project with traffic of its own keeps its turn", () => {
     if (slow) await w.addEvents("p", 20, "asset.deleted");
     await endpoint("p", "mine-500", "asset.created");
     await w.addEvents("p", 30, "asset.created");
-    const served = await simulate(12, [{ concurrency }]);
-    const others = [...served].filter(([host]) => host.startsWith("o")).reduce((sum, [, n]) => sum + n, 0) / 10;
-    expect(served.get("mine-500") ?? 0, `others got ${others.toFixed(1)} on average`).toBeGreaterThanOrEqual(5);
+    const counts = await served(12, [concurrency]);
+    const others = [...counts].filter(([host]) => host.startsWith("o")).reduce((sum, [, n]) => sum + n, 0) / 10;
+    expect(counts.get("mine-500") ?? 0, `others got ${others.toFixed(1)} on average`).toBeGreaterThanOrEqual(5);
   }, 120_000);
 });
 
@@ -104,7 +84,7 @@ test("four senders at once keep every limit, and all is sent", async () => {
     await w.addEvents(`p${p}`, 12);
   }
   const worst = { endpoint: 0, project: 0, slow: 0 };
-  const served = await simulate(3600, Array.from({ length: 4 }, () => ({ concurrency: 7 })), async () => {
+  const counts = await served(3600, [7, 7, 7, 7], async () => {
     const rows = await w.rows("SELECT endpoint_id AS e, project_id AS p FROM webhook_deliveries WHERE state = 'sending'");
     const most = (keys: unknown[]) => Math.max(0, ...keys.map((k) => keys.filter((other) => other === k).length));
     worst.endpoint = Math.max(worst.endpoint, most(rows.map((r) => r.e)));
@@ -112,7 +92,7 @@ test("four senders at once keep every limit, and all is sent", async () => {
     worst.slow = Math.max(worst.slow, most(rows.filter((r) => ids.get(String(r.e))).map((r) => r.p)));
   });
   expect(worst).toEqual({ endpoint: 2, project: 4, slow: 3 });
-  expect([...served.values()].reduce((a, b) => a + b, 0)).toBe(6 * 5 * 12);
+  expect([...counts.values()].reduce((a, b) => a + b, 0)).toBe(6 * 5 * 12);
 }, 120_000);
 
 const slowAt = async (id: string) => (await w.db.execute("SELECT slow_at FROM webhook_endpoints WHERE id = ?1", [id])).rows[0].slow_at;
