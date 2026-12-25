@@ -1,8 +1,20 @@
 # ADR-002: Authentication, Anonymous Sessions & Project Model
 
-- **Status:** Accepted (Revised 2026-04-17; amended 2026-11-05)
+- **Status:** Accepted (Revised 2026-04-17; amended 2026-12-25)
 - **Date:** 2026-03-12
 - **Deciders:** @rot1024
+
+## Amendment 2026-12-25: A session starts with an upload
+
+The session middleware used to create a session, and wait for the KV write, for every API request that had no caller and no known session. A read, a refused upload and a health check each caused a paid write, which any plain request could trigger, and the write was most of the time such a request took.
+
+A session exists to own what an anonymous caller uploads. It is now created by `POST /api/v1/assets` and `POST /api/v1/assets/uploads`, once anonymous uploads are allowed and the headers and body of the request are valid. It comes before the bytes are stored, because the place of a file stored by hash depends on it, so an upload that fails later, for example on its hash, has started a session too. The response carries the ID in `X-Session-Id`, also when it is an error, and the client sends it on later requests.
+
+- A request without a session, or with an ID the server never issued, has none. Lists are empty and every other asset and job answers `404`, as before.
+- An ID the server never issued is still not adopted. An upload that sends one gets a new ID.
+- Uploading a new version, extracting and completing a direct upload act on something a session already owns, so they never start one.
+- A client can no longer get an ID from a read. It takes the ID from its first upload. Several first uploads at once each start a session, as before.
+- `GET /api/v1/health` runs before sign-in and sessions. It uses no store and ignores credentials.
 
 ## Amendment 2026-12-25: An email is carried with its verification
 
@@ -53,8 +65,8 @@ scoped, not from per-request auth at the file edge.
 Additionally, the session middleware no longer silently accepts any
 client-asserted `X-Session-Id`. The header is now only honored when the
 ID already exists in KV (i.e. the server issued it earlier). Unknown
-well-formed IDs are ignored — a fresh session is minted and returned in
-the response header. This closes the replay path where a leaked session
+well-formed IDs are ignored (since the amendment of 2026-12-25 only an upload
+then starts a session). This closes the replay path where a leaked session
 ID (from logs, shared URLs, or prior enumeration bugs) let an attacker
 inherit the victim's demo-mode assets and jobs.
 
@@ -110,7 +122,7 @@ Demo-mode users (not logged in) receive a temporary session ID so they can track
 
 **Flow:**
 1. If `X-Session-Id` header is present → validate against KV
-2. If absent → generate a new session ID, store in KV with asset TTL, return in `X-Session-Id` response header
+2. If absent or unknown → no session. An accepted anonymous upload then generates a session ID, stores it in KV, and returns it in the `X-Session-Id` response header (see the amendment of 2026-12-25)
 3. Record `sessionId` in asset metadata
 4. Authenticated users (`user != null`) skip session creation — `sessionId = null`
 
@@ -221,7 +233,7 @@ Role definitions are in `shared/api.ts` (`roleSchema`). The permission map is in
 Middleware is registered in the following order on the Hono app:
 
 1. **Auth middleware** — extracts `user` from JWT (or sets `null`)
-2. **Session middleware** — generates/validates anonymous session (skipped if `user` is set)
+2. **Session middleware**: looks up the anonymous session (skipped if `user` is set)
 3. **DI middleware** — injects repository instances into request context
 
 This ordering ensures that the session middleware can inspect the `user` set by auth middleware.

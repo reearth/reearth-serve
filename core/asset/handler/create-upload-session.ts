@@ -50,13 +50,13 @@ export function registerCreateUploadSessionRoute(app: Hono<AppEnv>) {
 
       const sessions = c.get("uploadSessions");
       const ttlSeconds = c.get("ttlSeconds");
-      const sessionId = c.get("sessionId");
 
       const projectResult = await resolveUploadProject(c);
       if (!projectResult.ok) {
         return c.json({ error: projectResult.error }, projectResult.status);
       }
 
+      const sessionId = await c.get("startSession")();
       const blobScope = await uploadScope(c, projectResult.projectId, sessionId, body.sha256);
       const result = await createUploadSession(sessions, presignedUrls, {
         filename: body.filename,

@@ -62,9 +62,8 @@ export function createApp(deps: Deps) {
   // route: a request whose Host is `{id}{SITE_HOST_SUFFIX}` must resolve
   // through file delivery and nothing else, so it is dispatched into a
   // file-only app instead of continuing down this router. It also runs before
-  // OIDC and session tracking — a hosted page is pure file delivery, and
-  // minting an anonymous session per page view would burn a KV write for an
-  // identity nothing reads.
+  // OIDC and session tracking: a hosted page is pure file delivery, and
+  // nothing there reads an identity.
   // The resolver decides ID hosts, preview hosts and named hosts in that order
   // (ADR-013 B6). It needs the normalised suffix to rebuild the full hostname
   // a `site_hosts` row is keyed by; when site hosts are off the middleware
@@ -83,6 +82,20 @@ export function createApp(deps: Deps) {
       })
       : undefined,
   }));
+
+  // Ahead of sign-in and sessions, so a probe asks nothing of any store.
+  app.get("/api/v1/health",
+    describeRoute({
+      tags: ["System"],
+      summary: "Health check",
+      security: [],
+      description: "Liveness probe. `anonymousUploadEnabled` tells clients whether uploads without credentials (demo mode) are accepted.",
+      responses: {
+        200: jsonResponse("Service is up", healthResponseSchema, healthExamples),
+      },
+    }),
+    (c) => c.json({ ok: true, anonymousUploadEnabled: deps.anonymousUploadEnabled }),
+  );
 
   // The mint route's CORS wraps auth and tenancy, so a browser reads their
   // refusals too (ADR-014 §4 Mint).
@@ -109,8 +122,7 @@ export function createApp(deps: Deps) {
   app.use("*", tenancyMiddleware(deps.tenancy));
 
   // Anonymous session tracking (for unauthenticated users). Internal callers
-  // are machines with their own credential; minting a demo session per
-  // container callback would only burn a KV write.
+  // are machines with their own credential and own no demo session.
   app.use("*", exceptInternalApi(exceptFileDelivery(sessionMiddleware(deps.sessions, deps.sessionTtlSeconds))));
 
   // Inject dependencies into all routes
@@ -120,19 +132,6 @@ export function createApp(deps: Deps) {
   app.use("*", injectDeps(deps, { deliveryHost: "apex", bearerVerifier }));
 
   // Public API (versioned)
-  app.get("/api/v1/health",
-    describeRoute({
-      tags: ["System"],
-      summary: "Health check",
-      description: "Liveness probe. `anonymousUploadEnabled` tells clients whether uploads without credentials (demo mode) are accepted.",
-      responses: {
-        200: jsonResponse("Service is up", healthResponseSchema, healthExamples),
-        // From authMiddleware / sessionMiddleware, which run here like on every public route.
-        401: jsonError("Malformed Authorization header, invalid or expired token, or malformed X-Session-Id"),
-      },
-    }),
-    (c) => c.json({ ok: true, anonymousUploadEnabled: deps.anonymousUploadEnabled }),
-  );
   app.route("/api/v1/assets", assetRoutes);
   app.route("/api/v1/jobs", jobRoutes);
   app.route("/api/v1/me", meRoutes);
