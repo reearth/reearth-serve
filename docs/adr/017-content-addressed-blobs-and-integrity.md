@@ -860,10 +860,14 @@ an original uses, and the file listing passes them on.
   with different bytes, or one upload of it failed and another succeeded, in
   either order, the manifest lists the path without `sha256` and `integrity`.
   A failed upload may still have been written, and last. This happens when a tar
-  repeats a name, when two zip names become equal once the root folder is
-  removed, and when a resumed run stores other bytes than the run before it. A
-  zip that repeats a name exactly stores only the last entry, which keeps its
-  hash. A path stored again with the same bytes keeps its hash too.
+  repeats a name, and when a resumed run stores other bytes than the run before
+  it. Of the zip entries that end up under one path, only the last is stored,
+  and it keeps its hash. A path stored again with the same bytes keeps its hash
+  too.
+- One case is not covered. A tar repeats a name, the run stops after it stored
+  the later entry and before it noted that, and the client replaces the
+  archive through a URL that is still valid. If the new archive has the name
+  once, the next run may list the hash of bytes that were replaced.
 - When lines for a path disagree, the last stored one gives the size and MD5.
   The final manifest is then built in a second pass, and the first pass stores
   nothing, so a listing never shows a hash that is taken back later.

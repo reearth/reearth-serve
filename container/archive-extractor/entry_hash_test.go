@@ -256,7 +256,7 @@ func TestRepeatedNames(t *testing.T) {
 		{"tar with different bytes", "tar", []entryFile{{"a.txt", "first"}, {"b.txt", "b"}, {"a.txt", "second!"}}, "a.txt", 7, false},
 		{"tar three times, the last as the first", "tar", []entryFile{{"a.txt", "first"}, {"a.txt", "second!"}, {"a.txt", "first"}}, "a.txt", 5, false},
 		{"tar with the same bytes", "tar", []entryFile{{"a.txt", "same"}, {"b.txt", "b"}, {"./a.txt", "same"}}, "a.txt", 4, true},
-		{"zip names equal without the root folder", "zip", []entryFile{{"upload", "short"}, {"upload/upload", "longer."}}, "upload", 0, false},
+		{"zip names equal without the root folder", "zip", []entryFile{{"upload", "short"}, {"upload/upload", "longer."}}, "upload", 7, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			storage := NewMemoryStorage()
