@@ -84,7 +84,7 @@ export async function buildWorld(server: Server, { large, entries }: { large: bo
   };
   const extracted = { small: await extractedOf(100), large: await extractedOf(manyEntries) };
 
-  const session = (await server.send({ path: "/api/v1/assets" })).headers["x-session-id"] as string;
+  const session = (await server.send({ method: "POST", path: "/api/v1/assets", headers: { "X-Filename": "first.txt" }, body: "first" })).headers["x-session-id"] as string;
   await fillAssets(server, file1k, { project_id: small, session_id: null }, 10);
   await fillAssets(server, file1k, { project_id: big, session_id: null }, many);
   await fillAssets(server, file1k, { project_id: null, session_id: session }, many);
