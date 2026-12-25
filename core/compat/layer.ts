@@ -36,7 +36,7 @@ export type ObjectLayerDeps = Pick<
   Deps,
   | "compat" | "projects" | "serviceAuthorizer" | "metadata" | "versions" | "writes" | "storage" | "ttlSeconds"
   | "baseUrl" | "extractionQueue" | "thumbnailQueue" | "pendingCleanup" | "siteHosts" | "cache" | "siteHostSuffix"
-  | "dns" | "customHostnames" | "siteFallbackOrigin" | "archives" | "archiveSettings" | "recordAs"
+  | "dns" | "customHostnames" | "siteFallbackOrigin" | "archives" | "archiveSettings" | "blobRefs" | "recordAs"
 >;
 
 export type ListPage = { objects: ObjectInfo[]; prefixes: string[]; nextPageToken: string | null };
@@ -151,6 +151,8 @@ export function objectReader(deps: BindingDeps & Pick<ObjectLayerDeps, "storage"
 export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, now: () => number = Date.now): ObjectLayer {
   const deps = { ...base, ...base.recordAs({ type: "service", id: service.id }) };
   const { compat } = deps;
+  /** An object is stored at its asset's own key, which the ledger reserves until the row is written (ADR-017 §5). */
+  const atOwnKey = { refs: deps.blobRefs, scope: null };
   const authorized = (raw: string, action: ProjectAction, as = service) => authorizeBucket(deps, as, raw, action);
   const resolve = (bucket: CompatBucket, key: ObjectKey) => resolveKey(deps, bucket, key);
 
@@ -191,7 +193,7 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
         versionId,
         ...(held
           ? { publish: held.publish }
-          : { replaces: replacedBy(meta, live), written: { applied: async () => (await deps.versions.find(versionId)) !== null } }),
+          : { replaces: replacedBy(meta, live), blob: atOwnKey }),
       });
     } catch (e) {
       if (e instanceof NotCurrent) return fail({ code: "precondition_failed" });
@@ -224,7 +226,6 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
     if (beat) body = { ...body, stream: beat.stream };
     const checked = lengthCheckedBody(body);
     const id = commit?.assetId ?? generateId();
-    const applied = async () => (await deps.metadata.find(id)) !== null;
     try {
       const { asset, generation } = await uploadAsset(deps.writes, deps.storage, fileOf(key, meta, body, checked.stream), deps.ttlSeconds, deps.baseUrl, {
         projectId: bucket.projectId,
@@ -240,10 +241,10 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
           ? {
             publish: {
               of: (asset) => publishing(bucket, key, commit, { kind: "claim", key: held.key, token: held.token, assetId: asset.id }, asset, null),
-              applied,
+              applied: async () => (await deps.metadata.find(id)) !== null,
             },
           }
-          : { written: { applied } }),
+          : { blob: atOwnKey }),
       });
       const hashes = await checked.digest();
       if (generation !== undefined) return { ok: true, value: infoOf(bucket, key, asset, null, { generation, hashes }) };

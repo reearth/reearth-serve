@@ -71,6 +71,9 @@ function gate() {
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
+/** Near the database's own clock, which decides whether a reservation comes too late. */
+const AT = Date.now();
+
 describe("an original that is also version 0 (ADR-005)", () => {
   test("keeps its ETag and generation, also when it is made active again, and undoing it changes neither", async () => {
     const deps = await sqlDeps(); const c = client(deps);
@@ -105,12 +108,12 @@ describe.each(STORES)("generations (%s)", (_, mk) => {
 
   test("a key written after its bucket is deleted and recreated gets a higher generation (R7-1)", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(1_700_000_000_000);
+    vi.setSystemTime(AT);
     const deps = await mk(); const c = client(deps);
     const first = written(await c.put("k", "old"));
     expect((await c.layer.delete(BUCKET, "k" as ObjectKey)).ok).toBe(true);
     expect(await deps.compat.deleteBucket("p1", BUCKET as BucketName, Date.now())).toBe("deleted");
-    vi.setSystemTime(1_700_000_000_001);
+    vi.setSystemTime(AT + 1);
     expect(await deps.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: Date.now(), defaultObjectAccess: "restricted" })).toBe(true);
     expect(written(await c.put("k", "new")).generation).toBeGreaterThan(first.generation);
   });
@@ -137,9 +140,9 @@ describe.each(STORES)("generations (%s)", (_, mk) => {
   test("a REST version in the same millisecond as a layer write is live at a higher generation (R6-12)", async () => {
     const deps = await mk(); const c = client(deps);
     vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(1_700_000_000_000);
+    vi.setSystemTime(AT);
     written(await c.put("o.bin", "o"));
-    vi.setSystemTime(1_700_000_001_000);
+    vi.setSystemTime(AT + 1000);
     written(await c.put("other.bin", "x"));
     const put = written(await c.put("o.bin", "w"));
     await c.restVersion(await c.assetOf("o.bin"), "rest", "o.bin");
@@ -267,13 +270,15 @@ describe.each(STORES)("a plain overwrite that fails after streaming (%s)", (_, m
     expect(await c.content("o.bin")).toBe("p");
   });
 
-  test("deletes its bytes when the version row never landed", async () => {
+  test("gives its bytes up when the version row never landed", async () => {
     const deps = await mk(); const c = client(deps);
     written(await c.put("o.bin", "o"));
     const before = (await deps.storage.list("assets/")).keys.sort();
     vi.spyOn(deps.writes, "createVersion").mockRejectedValueOnce(new Error("down"));
     await expect(c.put("o.bin", "p")).rejects.toThrow("down");
-    expect((await deps.storage.list("assets/")).keys.sort()).toEqual(before);
+    const left = (await deps.storage.list("assets/")).keys.filter((key) => !before.includes(key));
+    // Where there is a ledger, the bytes stay until the sweep comes for them.
+    for (const key of left) expect(await deps.blobRefs.find(key)).toMatchObject({ state: "retired", refCount: 0 });
     expect(await c.content("o.bin")).toBe("o");
   });
 });

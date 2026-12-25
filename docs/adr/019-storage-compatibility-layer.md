@@ -301,9 +301,14 @@ object stored as gzip, and so does the layer, but an entry is not such
 an object: its `Range` counts uncompressed bytes. On the public objects
 host, and through a signed URL, a `Range` that starts more than 64 MiB into
 a deflated entry is answered with `200` and the whole entry (ADR-000); a
-service that sends its own token gets the part it asked for. An encrypted
-entry, or one compressed with a method other than store and deflate, is
-listed and its read answers `501`.
+service that sends its own token gets the part it asked for. Over the storage
+APIs the strong ETag of an entry names its decoded bytes, whole or in part. Its gzip form goes out under the weak one,
+so no client joins parts of the two. For an object stored as gzip it is the
+other way round, and on the public objects host it is so for both, as under
+`/files`. A read whose `If-Match` does not name the strong tag of what it would
+get answers `412`. The tag may come without quotes, as clients send the `etag`
+of an object resource. An encrypted entry, or one compressed with a method other
+than store and deflate, is listed and its read answers `501`.
 
 **A list is merged and bounded.** Keys come in UTF-8 byte order: the
 exact bindings, each mounted folder's original, and its entries, with an
