@@ -185,10 +185,10 @@ CI runs on push/PR to `main`:
 - Migration checks (`npm run db:check`)
 
 Deployment is triggered on push to `main`, once the `CI` job passes, which needs every other check to succeed, via `scripts/deploy.sh`:
-1. D1 migrations are applied (`--remote`)
-2. Code is built and deployed to Cloudflare Workers
+1. `deploy.sh build` builds the code. This step does not get `CLOUDFLARE_API_TOKEN`
+2. `deploy.sh deploy` applies the D1 migrations (`--remote`) and deploys the build to Cloudflare Workers
 
-Before both steps, `scripts/deploy-order.ts` compares the commit with the one production runs. Each deploy stores its commit in the Worker variable `DEPLOYED_COMMIT`.
+Before the migrations, `scripts/deploy-order.ts` compares the commit with the one production runs. Each deploy stores its commit in the Worker variable `DEPLOYED_COMMIT`.
 
 | Production runs | The deploy job |
 |---|---|
@@ -225,7 +225,7 @@ Set via `npx wrangler secret put <NAME>`:
 | `OIDC_ISSUER_URL` | No | OIDC Issuer URL for JWT authentication |
 | `OIDC_AUDIENCE` | No | JWT audience claim for token validation |
 | `CERBOS_ENDPOINT` | No | Cerbos PDP endpoint URL (http or https) for authorization; starting policies in `docs/examples/cerbos/`. An outage answers 503 with `Retry-After: 5`. An invalid value stops Node at startup; on Workers every `/api/` and `/files` request answers `500`. |
-| `SIGNING_SECRET` | No‡ | HMAC key for the viewer-authentication cookie of password-protected sites (ADR-013 B7), not used for delivery tokens (ADR-014 §4). A secret (`wrangler secret put SIGNING_SECRET`), not a var |
+| `SIGNING_SECRET` | No‡ | HMAC key for the viewer-authentication cookie of password-protected sites (ADR-013 B7), not used for delivery tokens (ADR-014 §4). Also signs GCS access tokens (ADR-019). At least 32 random characters: a shorter one is not used, which is logged. A secret (`wrangler secret put SIGNING_SECRET`), not a var |
 | `DELIVERY_TOKEN_KEYS` | No | Delivery token key ring, `{"active":"<kid>","keys":{"<kid>":"<base64 secret>"}}`, at most two keys of 32 bytes or more. Generate a secret with `openssl rand -base64 32`. An invalid value stops Node at startup; on Workers every `/api/` and `/files` request answers `500`. |
 | `CREDENTIALED_ORIGINS` | No | Comma-separated exact origins, besides Serve's own, whose pages may read a protected file with the visitor's cookie. An entry with a path, a wildcard or `null` fails at start |
 | `SITE_HOST_SUFFIX` | No | Wildcard suffix site hosts live under, e.g. `.sites.example.net` (ADR-013 B1). Unset ⇒ site hosts and custom domains are off. Set in `wrangler.toml` once the zone is ready |

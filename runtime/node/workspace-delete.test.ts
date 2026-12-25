@@ -9,7 +9,7 @@ const WORKSPACE = "ws-doomed";
 
 async function setup() {
   const site = await siteFixture();
-  const { deps: nodeDeps } = buildNodeRuntime({ SIGNING_SECRET: "x" });
+  const { deps: nodeDeps } = buildNodeRuntime({ SIGNING_SECRET: "x".repeat(32) });
   const { scope } = await nodeDeps.tenancy.enter(null);
   const { workspaces, members } = scope.admin!;
   const deps: Deps = { ...nodeDeps, auth: site.deps.auth };
