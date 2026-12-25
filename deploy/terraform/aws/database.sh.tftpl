@@ -1,0 +1,38 @@
+#!/bin/bash
+set -euo pipefail
+
+disk=/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_${volume}
+until [ -e "$disk" ]; do sleep 2; done
+# A new disk is empty. mkfs.xfs refuses one that holds a file system.
+blkid "$disk" || mkfs.xfs "$disk"
+mkdir -p /srv/database
+echo "$disk /srv/database xfs defaults,nofail 0 2" >> /etc/fstab
+mount /srv/database
+mkdir -p /srv/database/sqld
+chown 666:666 /srv/database/sqld
+
+dnf install --assumeyes docker
+systemctl enable --now docker
+
+cat > /etc/systemd/system/sqld.service <<'UNIT'
+[Unit]
+After=docker.service network-online.target
+Requires=docker.service
+RequiresMountsFor=/srv/database
+
+[Service]
+ExecStart=/usr/bin/docker run --rm --name sqld \
+  --user 666:666 --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
+  --publish 8080:8080 --volume /srv/database/sqld:/var/lib/sqld \
+  --env SQLD_NODE=standalone --env SQLD_AUTH_JWT_KEY=${public_key} \
+  --log-driver awslogs --log-opt awslogs-region=${region} --log-opt awslogs-group=${log_group} \
+  --entrypoint docker-entrypoint.sh ${image} /bin/sqld
+ExecStop=/usr/bin/docker stop --time 60 sqld
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now sqld

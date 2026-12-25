@@ -1,0 +1,96 @@
+# Plans against a mock, so it needs no project: terraform test, with Terraform 1.11 or later
+
+mock_provider "google" {
+  mock_data "google_client_config" { defaults = { project = "example" } }
+  mock_data "google_project" { defaults = { number = "123456789012" } }
+  mock_data "google_compute_zones" { defaults = { names = ["europe-west1-b", "europe-west1-c"] } }
+}
+
+override_resource {
+  target          = google_compute_address.internal
+  values          = { address = "10.88.0.5" }
+  override_during = plan
+}
+
+variables {
+  region      = "europe-west1"
+  bucket_name = "example-files"
+  database    = { public_key = "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo", digest = "sha256:3333333333333333333333333333333333333333333333333333333333333333" }
+}
+
+run "nothing_runs_before_there_is_an_image" {
+  command = plan
+  variables { database = {} }
+
+  assert {
+    condition     = length(google_cloud_run_v2_service.server) == 0 && length(google_compute_instance.database) == 0 && length(google_cloud_scheduler_job.cron) == 0
+    error_message = "Nothing runs before the digests are set."
+  }
+}
+
+run "nothing_is_reachable_by_default" {
+  command = plan
+  variables { server_digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000" }
+
+  assert {
+    condition     = google_cloud_run_v2_service.server[0].ingress == "INGRESS_TRAFFIC_INTERNAL_ONLY"
+    error_message = "The service must be internal."
+  }
+
+  assert {
+    condition     = google_storage_bucket.files.public_access_prevention == "enforced"
+    error_message = "The bucket must be private."
+  }
+
+  assert {
+    condition     = length(google_compute_instance.database[0].network_interface[0].access_config) == 0
+    error_message = "The database must have no public address."
+  }
+}
+
+run "jobs_reach_only_the_server" {
+  command = plan
+
+  variables {
+    server_digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    job_digests = {
+      extractor = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+      thumbnail = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+    }
+    settings = { CONTAINER_CALLBACK_URL = "https://elsewhere.example" }
+  }
+
+  assert {
+    condition = alltrue([for job in google_cloud_run_v2_job.job :
+      job.template[0].template[0].vpc_access[0].egress == "ALL_TRAFFIC" &&
+      job.template[0].template[0].vpc_access[0].network_interfaces[0].tags == tolist([local.job_tag])
+    ])
+    error_message = "All traffic of a job must pass the firewall rules for jobs."
+  }
+
+  assert {
+    condition     = google_compute_firewall.jobs_to_server.priority < google_compute_firewall.jobs_to_nothing_else.priority && google_compute_firewall.jobs_to_nothing_else.destination_ranges == toset(["0.0.0.0/0"])
+    error_message = "Everything but the server's address must be refused."
+  }
+
+  assert {
+    condition     = google_compute_firewall.jobs_to_server.destination_ranges == toset(["10.88.0.5/32"]) && !google_compute_subnetwork.main["jobs"].private_ip_google_access
+    error_message = "Jobs must reach one address, and not those of Google's services."
+  }
+
+  assert {
+    condition     = local.server_settings.CONTAINER_CALLBACK_URL == "http://serve.private"
+    error_message = "settings must not replace what the module decides."
+  }
+
+  assert {
+    condition     = one(google_compute_region_url_map.internal[0].host_rule).hosts == toset(["serve.private"]) && google_dns_record_set.internal.rrdatas == tolist(["10.88.0.5"])
+    error_message = "The load balancer must know the host that jobs and the cron use."
+  }
+}
+
+run "secrets_are_refused_as_settings" {
+  command = plan
+  variables { settings = { INTERNAL_API_SECRET = "x" } }
+  expect_failures = [var.settings]
+}
