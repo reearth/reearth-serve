@@ -1,4 +1,5 @@
 import type { FileStorage } from "../../asset/repository";
+import { chunksOf, type Chunks } from "../chunks";
 import type { TableEntry } from "../table";
 import { crc32 } from "./directory";
 
@@ -32,26 +33,27 @@ export async function readEntryBytes(archive: ArchiveObject, entry: TableEntry, 
   if (span.offset > SINGLE_READ_DEPTH) {
     const probe = await fetchRange(archive, entry.localHeaderOffset, headerEnd);
     if (!probe.ok) return probe;
-    const head = await take(probe.body, headerEnd);
-    await probe.body.cancel().catch(() => {});
-    const extra = head && localExtraLength(head, entry);
+    const chunks = chunksOf(probe.body);
+    const head = await takeFrom(chunks, headerEnd);
+    await chunks.cancel().catch(() => {});
+    const extra = head && localExtraLength(head.bytes, entry);
     if (extra === null) return { ok: false, reason: "mismatch" };
     if (!fits(extra)) return { ok: false, reason: "corrupt" };
     const data = await fetchRange(archive, entry.localHeaderOffset + headerEnd + extra + span.offset, span.length);
     if (!data.ok) return data;
-    return { ok: true, body: exactly(data.body, 0, span.length) };
+    return { ok: true, body: exactly(chunksOf(data.body), 0, span.length) };
   }
 
   const read = await fetchRange(archive, entry.localHeaderOffset, headerEnd + MAX_LOCAL_EXTRA + span.offset + span.length);
   if (!read.ok) return read;
-  const reader = read.body.getReader();
-  const head = await takeFrom(reader, headerEnd);
+  const chunks = chunksOf(read.body);
+  const head = await takeFrom(chunks, headerEnd);
   const extra = head && localExtraLength(head.bytes, entry);
   if (!head || extra === null || !fits(extra)) {
-    await reader.cancel().catch(() => {});
+    await chunks.cancel().catch(() => {});
     return { ok: false, reason: head && extra !== null ? "corrupt" : "mismatch" };
   }
-  return { ok: true, body: exactly(resume(reader, head.rest), extra + span.offset, span.length) };
+  return { ok: true, body: exactly(resume(chunks, head.rest), extra + span.offset, span.length) };
 }
 
 async function fetchRange(archive: ArchiveObject, offset: number, length: number): Promise<EntryBytes> {
@@ -75,21 +77,14 @@ function localExtraLength(head: Uint8Array, entry: TableEntry): number | null {
   return view.getUint16(28, true);
 }
 
-async function take(body: ReadableStream<Uint8Array>, length: number): Promise<Uint8Array | null> {
-  const reader = body.getReader();
-  const head = await takeFrom(reader, length);
-  reader.releaseLock();
-  return head?.bytes ?? null;
-}
-
-async function takeFrom(reader: ReadableStreamDefaultReader<Uint8Array>, length: number): Promise<{ bytes: Uint8Array; rest: Uint8Array } | null> {
+async function takeFrom(chunks: Chunks, length: number): Promise<{ bytes: Uint8Array; rest: Uint8Array } | null> {
   const parts: Uint8Array[] = [];
   let have = 0;
   while (have < length) {
-    const { done, value } = await reader.read();
-    if (done) return null;
-    parts.push(value);
-    have += value.byteLength;
+    const chunk = await chunks.next();
+    if (!chunk) return null;
+    parts.push(chunk);
+    have += chunk.byteLength;
   }
   const all = parts.length === 1 ? parts[0] : concat(parts, have);
   return { bytes: all.subarray(0, length), rest: all.subarray(length) };
@@ -105,32 +100,26 @@ function concat(parts: Uint8Array[], total: number): Uint8Array {
   return out;
 }
 
-function resume(reader: ReadableStreamDefaultReader<Uint8Array>, first: Uint8Array): ReadableStream<Uint8Array> {
+function resume(chunks: Chunks, first: Uint8Array): Chunks {
   let pending: Uint8Array | null = first.byteLength > 0 ? first : null;
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      if (pending) {
-        controller.enqueue(pending);
-        pending = null;
-        return;
-      }
-      const { done, value } = await reader.read();
-      if (done) controller.close();
-      else controller.enqueue(value);
+  return {
+    async next() {
+      const chunk = pending ?? (await chunks.next());
+      pending = null;
+      return chunk;
     },
-    cancel: (reason) => reader.cancel(reason),
-  });
+    cancel: (reason) => chunks.cancel(reason),
+  };
 }
 
-function exactly(source: ReadableStream<Uint8Array>, skip: number, length: number): ReadableStream<Uint8Array> {
-  const reader = source.getReader();
+function exactly(source: Chunks, skip: number, length: number): ReadableStream<Uint8Array> {
   let skipped = 0;
   let sent = 0;
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
       while (sent < length) {
-        const { done, value } = await reader.read();
-        if (done) {
+        const value = await source.next();
+        if (!value) {
           controller.error(new Error(`zip entry ended ${length - sent} bytes short`));
           return;
         }
@@ -143,8 +132,8 @@ function exactly(source: ReadableStream<Uint8Array>, skip: number, length: numbe
         if (sent < length) return;
       }
       controller.close();
-      await reader.cancel().catch(() => {});
+      await source.cancel().catch(() => {});
     },
-    cancel: (reason) => reader.cancel(reason),
+    cancel: (reason) => source.cancel(reason),
   });
 }
