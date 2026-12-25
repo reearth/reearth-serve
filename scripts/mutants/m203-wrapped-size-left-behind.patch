@@ -3,15 +3,12 @@ kills: ^TestWrappedSizeIsNotLeftWhenStoringFails$
 diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
 --- a/container/archive-extractor/worker.go
 +++ b/container/archive-extractor/worker.go
-@@ -689,11 +689,6 @@
- 	// if storing it again failed. A failed upload may have stored it too.
+@@ -717,7 +717,7 @@
+ 	// cannot be deleted, storing it again overwrites it.
  	wrapped := res.err == nil && res.size != entry.Size
- 	var delErr error
--	if wrapped {
--		if delErr = w.storage.DeleteObject(ctx, r2Key); delErr != nil {
--			log.Printf("warning: failed to delete object %s with a wrapped size: %v", cutText(r2Key), w.errorText(delErr))
--		}
--	}
- 	if putErr != nil {
- 		return entryHashes{}, true, putErr
- 	}
+ 	replace := wrapped || res.err == nil && res.followed
+-	if replace {
++	if replace && ctx.Err() != nil {
+ 		if delErr := w.storage.DeleteObject(ctx, r2Key); delErr != nil {
+ 			log.Printf("warning: failed to delete object %s to replace it: %v", cutText(r2Key), w.errorText(delErr))
+ 		}
