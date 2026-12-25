@@ -33,7 +33,7 @@ if (import.meta.vitest) {
   const { BearerCredential } = await import("../../core/auth/types");
 
   const caller: VerifiedCaller = {
-    kind: "user", sub: "u1", email: "u1@example.test", name: "U1", credential: new BearerCredential("t"),
+    kind: "user", sub: "u1", email: { address: "u1@example.test", verified: false }, name: "U1", credential: new BearerCredential("t"),
   };
 
   async function seeded(memberships: number) {
@@ -55,7 +55,7 @@ if (import.meta.vitest) {
 
     test("enter(caller) keys the directory user by sub and keeps the profile", async () => {
       const { user } = await (await seeded(0)).enter(caller);
-      expect(user).toEqual({ id: "u1", sub: "u1", email: "u1@example.test", name: "U1" });
+      expect(user).toEqual({ id: "u1", sub: "u1", email: { address: "u1@example.test", verified: false }, name: "U1" });
     });
 
     test("listForCaller returns only the caller's memberships, past the old 200-row cap", async () => {

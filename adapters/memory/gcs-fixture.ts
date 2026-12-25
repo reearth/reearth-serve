@@ -16,7 +16,7 @@ export async function compatFixture(overrides: Partial<Deps> = {}) {
   await projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
   const f = await fixture({ projects, compatApiHost: API_HOST, compatObjectsHost: "objects.example.test", ...overrides });
   for (const name of ["media", "other"]) {
-    await f.compat.insertBucket({ name: name as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
+    await f.compat.insertBucket({ name: name as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
   }
   return f;
 }
@@ -32,12 +32,13 @@ export async function keyFor(f: Fixture, role: ServiceRole = "viewer", bucket = 
 }
 
 export async function assertion(keyFile: KeyFile, aud = keyFile.token_uri): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
   return new SignJWT({ scope: "https://www.googleapis.com/auth/devstorage.full_control" })
     .setProtectedHeader({ alg: "RS256", kid: keyFile.private_key_id, typ: "JWT" })
     .setIssuer(keyFile.client_email)
     .setAudience(aud)
-    .setIssuedAt()
-    .setExpirationTime("1h")
+    .setIssuedAt(now)
+    .setExpirationTime(now + 3600)
     .sign(await importPKCS8(keyFile.private_key, "RS256"));
 }
 

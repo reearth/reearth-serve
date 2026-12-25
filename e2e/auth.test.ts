@@ -175,6 +175,28 @@ describe("project API (requires auth)", { skip: !mockOidcAvailable }, () => {
     expect(afterDel.status).toBe(404);
   });
 
+  test("a project shows its storage usage", async () => {
+    const headers = { Authorization: `Bearer ${await signToken({ sub: "usage-user-1" })}` };
+    const created = await fetch(`${BASE}/api/v1/projects`, {
+      method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify({ name: "Usage" }),
+    });
+    const { project } = await created.json() as { project: { id: string } };
+    const url = `${BASE}/api/v1/projects/${project.id}`;
+    const usage = async () => (await (await fetch(url, { headers })).json() as { project: { storageUsage: unknown } }).project.storageUsage;
+    expect(await usage()).toBeNull();
+
+    const uploaded = await fetch(`${BASE}/api/v1/assets`, {
+      method: "POST", headers: { ...headers, "X-Filename": "a.txt", "Content-Type": "text/plain", "X-Project-Id": project.id }, body: "12345",
+    });
+    expect(uploaded.status).toBe(201);
+    const { asset } = await uploaded.json() as { asset: { id: string } };
+    expect(await usage()).toMatchObject({ totalSize: 5, assetCount: 1 });
+
+    expect((await fetch(`${BASE}/api/v1/assets/${asset.id}`, { method: "DELETE", headers })).status).toBe(204);
+    expect(await usage()).toMatchObject({ totalSize: 0, assetCount: 0 });
+    expect((await fetch(url, { method: "DELETE", headers })).status).toBe(204);
+  });
+
   test("delete project by non-owner → 404", async () => {
     const ownerToken = await signToken({ sub: "owner-1" });
     const otherToken = await signToken({ sub: "other-1" });

@@ -1,13 +1,16 @@
 import { Command } from "commander";
 import { PATHS } from "../shared/paths";
 import type { AssetMetadata, AssetVersion, CreateSignedUrlBody, Job, SignedUrl } from "../shared/api";
-import { apiGet, apiPost, apiPatch, apiPut, apiDelete, output, formatAsset, formatJob, formatVersion, formatBytes, parseDuration, parseOnOff, promptPasswordTwice } from "./helpers";
+import { apiGet, apiPost, apiPatch, apiPut, apiDelete, output, formatAsset, formatJob, formatVersion, formatBytes, lostFiles, freshCredentials, parseDuration, parseOnOff, printError, promptPasswordTwice } from "./helpers";
 import { doUpload, doUploadVersion } from "./upload";
 import { registerFileCommands } from "./file";
 import { registerHostCommands } from "./host";
-import { login, logout, whoami } from "./auth";
+import { login, logout, whoami, type LoginFlags } from "./auth";
+import { setConfigValue, SETTABLE_KEYS } from "./config";
 import { registerProjectCommands } from "./project";
 import { registerWorkspaceCommands } from "./workspace";
+import { registerEventCommands } from "./event";
+import { registerWebhookCommands } from "./webhook";
 
 const DEFAULT_ENDPOINT = process.env.REEARTH_SERVE_ENDPOINT || "http://localhost:8787";
 
@@ -145,13 +148,14 @@ asset
   .description("Upload a new version to an existing asset")
   .argument("<id>", "Asset ID")
   .argument("<file>", "File to upload")
+  .option("--direct", "Force direct upload (skip presigned URL)")
   .option("--no-extract", "Skip automatic archive extraction")
   .option(
     "--wait <minutes>",
     "While the asset's first upload is still being verified, wait this long before giving up (0: fail at once)",
     "30",
   )
-  .action(async (id: string, file: string, cmdOpts: { extract?: boolean; wait: string }) => {
+  .action(async (id: string, file: string, cmdOpts: { direct?: boolean; extract?: boolean; wait: string }) => {
     const opts = program.opts<{ endpoint: string; json: boolean }>();
     const waitMinutes = Number(cmdOpts.wait);
     if (!Number.isFinite(waitMinutes) || waitMinutes < 0) {
@@ -159,7 +163,8 @@ asset
       process.exit(1);
     }
     await doUploadVersion(id, file, {
-      endpoint: opts.endpoint, json: opts.json, skipExtraction: cmdOpts.extract === false, waitMinutes,
+      endpoint: opts.endpoint, json: opts.json, direct: cmdOpts.direct ?? false,
+      skipExtraction: cmdOpts.extract === false, waitMinutes,
     });
   });
 
@@ -421,7 +426,7 @@ job
       }
       for (const j of data.jobs) {
         const updated = new Date(j.updatedAt).toISOString().replace("T", " ").slice(0, 19);
-        console.log(`${j.id}  ${j.status.padEnd(10)}  ${j.type}  ${updated}`);
+        console.log(`${j.id}  ${j.status.padEnd(10)}  ${j.type}  ${updated}${lostFiles(j)}`);
       }
       if (data.cursor) {
         console.log(`\nNext page: --cursor ${data.cursor}`);
@@ -471,6 +476,12 @@ const project = program
 
 registerProjectCommands(program, project);
 
+// event
+registerEventCommands(program, program.command("event").description("Read the event log of a project"));
+
+// webhook
+registerWebhookCommands(program, program.command("webhook").description("Manage and test the webhooks of a project"));
+
 // workspace
 const workspace = program
   .command("workspace")
@@ -484,9 +495,20 @@ program
   .description("Log in via OAuth2 (opens browser)")
   .option("--issuer <url>", "OIDC issuer URL")
   .option("--client-id <id>", "OAuth2 client ID")
-  .action(async (cmdOpts: { issuer?: string; clientId?: string }) => {
+  .option("--audience <value>", "API audience to request, the server's OIDC_AUDIENCE")
+  .action(async (cmdOpts: LoginFlags) => {
     await login(cmdOpts);
   });
+
+// config
+program
+  .command("config")
+  .description("Manage CLI settings")
+  .command("set")
+  .description("Save a setting; an empty value removes it")
+  .argument("<key>", SETTABLE_KEYS.join(", "))
+  .argument("<value>", "Value to save")
+  .action(setConfigValue);
 
 // logout
 program
@@ -500,9 +522,9 @@ program
 program
   .command("whoami")
   .description("Show current user info")
-  .action(() => {
+  .action(async () => {
     const opts = program.opts<{ json: boolean }>();
-    whoami(opts.json);
+    whoami(await freshCredentials(), opts.json);
   });
 
 // health
@@ -522,4 +544,8 @@ program
     }
   });
 
-program.parse();
+program.parseAsync().catch((e: unknown) => {
+  printError(e);
+  // Exit at once: a failed upload may still have other parts in flight.
+  process.exit(1);
+});

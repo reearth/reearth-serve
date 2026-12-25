@@ -1,9 +1,11 @@
 import { describe, expect, test } from "vitest";
 import { createSqliteClient } from "../memory/sqlite-node";
 import { MemoryCompatStore } from "../memory/compat";
+import { MemoryProjectStore } from "../memory/site-fixture";
 import { SqlCompatStore } from "./compat";
 import { SqlAtomicWrites } from "./writes";
-import { SqlMetadataStore } from "./stores";
+import { SqlMetadataStore, SqlProjectStore } from "./stores";
+import { BUCKET_QUOTA, BucketQuotaReached, OPEN_UPLOADS_PER_CREDENTIAL } from "../../core/compat/repository";
 import type { BindingKey, ClaimToken, CompatStore, LeaseToken } from "../../core/compat/repository";
 import type {
   BucketName, CompatBucket, CompatCredential, CredentialId, FolderKey, ObjectKey, UploadId, UploadPhase, UploadSession,
@@ -16,7 +18,7 @@ const key = "assets/aa/bb/photo.jpg" as ObjectKey;
 const folder = "assets/aa/bb/" as FolderKey;
 
 function bucket(over: Partial<CompatBucket> = {}): CompatBucket {
-  return { name: media, projectId: "p1", mount: { prefix: "assets/", depth: 2, strip: "skip-top" }, createdAt: 1000, defaultObjectAccess: "restricted", ...over };
+  return { name: media, projectId: "p1", mount: { prefix: "assets/", depth: 2, strip: "skip-top" }, createdAt: 1000, defaultObjectAccess: "restricted", upstream: null, ...over };
 }
 
 function credential(over: Partial<CompatCredential> = {}): CompatCredential {
@@ -35,6 +37,13 @@ function credential(over: Partial<CompatCredential> = {}): CompatCredential {
   };
 }
 
+async function sqlWithProjects() {
+  const sql = createSqliteClient();
+  const projects = new SqlProjectStore(sql);
+  for (const id of ["p1", "p2"]) await projects.save({ id, name: id, createdAt: 0, updatedAt: 0, ownerId: "u1" });
+  return sql;
+}
+
 async function claimed(s: CompatStore, k: BindingKey, now: number, staleBefore = 0): Promise<ClaimToken> {
   const result = await s.claim(media, k, k.endsWith("/") ? "folder" : "object", now, staleBefore);
   if (result.kind !== "claimed") throw new Error(`expected a claim, got ${result.kind}`);
@@ -43,7 +52,7 @@ async function claimed(s: CompatStore, k: BindingKey, now: number, staleBefore =
 
 function upload(over: Partial<UploadSession> = {}): UploadSession {
   return {
-    id: "up1" as UploadId,
+    id: "up1" as UploadId, protocol: "gcs",
     bucket: media,
     key,
     credentialId: "c1" as CredentialId,
@@ -55,13 +64,48 @@ function upload(over: Partial<UploadSession> = {}): UploadSession {
   };
 }
 
+test.each([
+  ["SqlProjectStore", async () => {
+    const sql = await sqlWithProjects();
+    return { s: new SqlCompatStore(sql), projects: new SqlProjectStore(sql) };
+  }],
+  ["MemoryProjectStore", async () => {
+    const s = new MemoryCompatStore();
+    return { s, projects: new MemoryProjectStore(() => false, (id) => s.dropProject(id)) };
+  }],
+])("(%s) deleting a project removes its buckets, bindings, uploads and credentials, and frees the names", async (_, make) => {
+  const { s, projects } = await make();
+  const other = "other" as BucketName;
+  await s.insertBucket(bucket());
+  await s.insertBucket(bucket({ name: other, projectId: "p2" }));
+  await s.insertCredential(credential());
+  await s.insertCredential(credential({ id: "c2" as CredentialId, clientEmail: "c2@x", projectId: "p2", bucket: other }));
+  await s.bind(media, key, await claimed(s, key, 1000), "a1");
+  await s.claim(other, key, "object", 1000, 0);
+  await s.createUpload(upload(), 0);
+  await s.createUpload(upload({ id: "up2" as UploadId, bucket: other }), 0);
+
+  expect(await projects.delete("p1")).toBe("deleted");
+
+  expect(await s.listBuckets("p1")).toEqual([]);
+  expect(await s.listCredentials("p1")).toEqual([]);
+  expect(await s.findBinding(media, key)).toBeNull();
+  expect(await s.findUpload("up1" as UploadId)).toBeNull();
+  expect(await s.insertBucket(bucket({ projectId: "p2" }))).toBe(true);
+  expect(await s.findBinding(media, key)).toBeNull();
+  expect(await s.listBuckets("p2")).toHaveLength(2);
+  expect(await s.listCredentials("p2")).toHaveLength(1);
+  expect(await s.claim(other, key, "object", 1000, 0)).toEqual({ kind: "busy" });
+  expect(await s.findUpload("up2" as UploadId)).not.toBeNull();
+});
+
 describe.each([
-  ["SqlCompatStore", (): CompatStore => new SqlCompatStore(createSqliteClient())],
-  ["MemoryCompatStore", (): CompatStore => new MemoryCompatStore()],
+  ["SqlCompatStore", async (): Promise<CompatStore> => new SqlCompatStore(await sqlWithProjects())],
+  ["MemoryCompatStore", async (): Promise<CompatStore> => new MemoryCompatStore()],
 ])("%s", (_, make) => {
   describe("buckets", () => {
     test("insert and find round-trip, and a taken name is refused in any project", async () => {
-      const s = make();
+      const s = await make();
       expect(await s.insertBucket(bucket())).toBe(true);
       expect(await s.insertBucket(bucket({ projectId: "p2", mount: null }))).toBe(false);
       expect(await s.findBucket(media)).toEqual(bucket());
@@ -69,23 +113,38 @@ describe.each([
       expect(await s.listBuckets("p2")).toEqual([]);
     });
 
+    test("requests at once cannot pass a project's limit, a taken name is still told, and a deleted bucket makes room", async () => {
+      const s = await make();
+      const named = (i: number) => bucket({ name: `b-${i}` as BucketName });
+      const made = await Promise.allSettled(Array.from({ length: BUCKET_QUOTA + 5 }, (_, i) => s.insertBucket(named(i))));
+      expect(made.filter((r) => r.status === "fulfilled" && r.value)).toHaveLength(BUCKET_QUOTA);
+      expect(made.filter((r) => r.status === "rejected" && r.reason instanceof BucketQuotaReached)).toHaveLength(5);
+      const [{ name }] = await s.listBuckets("p1");
+      expect(await s.insertBucket(bucket({ name }))).toBe(false);
+      expect(await s.insertBucket(bucket({ projectId: "p2" }))).toBe(true);
+
+      expect(await s.deleteBucket("p1", name, 1)).toBe("deleted");
+      expect(await s.insertBucket(bucket({ name }))).toBe(true);
+      await expect(s.insertBucket(bucket({ name: "late" as BucketName }))).rejects.toThrow(BucketQuotaReached);
+    });
+
     test("changing a bucket's default answers the value it replaced, and another project's bucket is not found", async () => {
-      const s = make();
+      const s = await make();
       await s.insertBucket(bucket());
       expect(await s.updateBucket("p1", media, { defaultObjectAccess: "public" }))
-        .toMatchObject({ previous: "restricted", bucket: { name: media, defaultObjectAccess: "public" } });
+        .toMatchObject({ previous: { defaultObjectAccess: "restricted" }, bucket: { name: media, defaultObjectAccess: "public" } });
       expect(await s.updateBucket("p1", media, { defaultObjectAccess: "public" }))
-        .toMatchObject({ previous: "public", bucket: { defaultObjectAccess: "public" } });
+        .toMatchObject({ previous: { defaultObjectAccess: "public" }, bucket: { defaultObjectAccess: "public" } });
       expect(await s.updateBucket("p2", media, { defaultObjectAccess: "restricted" })).toBeNull();
       expect(await s.findBucket(media)).toMatchObject({ defaultObjectAccess: "public" });
     });
 
     test("deleting an empty bucket revokes its credentials and drops its uploads", async () => {
-      const s = make();
+      const s = await make();
       await s.insertBucket(bucket());
       await s.insertCredential(credential());
       await s.insertCredential(credential({ id: "c2" as CredentialId, clientEmail: "c2@x", revokedAt: 10 }));
-      await s.createUpload(upload());
+      await s.createUpload(upload(), 0);
       expect(await s.deleteBucket("p1", media, 2000)).toBe("deleted");
       expect(await s.findBucket(media)).toBeNull();
       expect((await s.findCredential("c1" as CredentialId))?.revokedAt).toBe(2000);
@@ -94,7 +153,7 @@ describe.each([
     });
 
     test("a bucket that binds a key, or is claimed, is not deleted and nothing is revoked", async () => {
-      const s = make();
+      const s = await make();
       await s.insertBucket(bucket());
       await s.insertCredential(credential());
       await s.claim(media, key, "object", 1000, 0);
@@ -103,34 +162,8 @@ describe.each([
       expect((await s.findCredential("c1" as CredentialId))?.revokedAt).toBeNull();
     });
 
-    test("deleting a project removes its buckets, bindings, uploads and credentials, and frees the names", async () => {
-      const s = make();
-      const other = "other" as BucketName;
-      await s.insertBucket(bucket());
-      await s.insertBucket(bucket({ name: other, projectId: "p2" }));
-      await s.insertCredential(credential());
-      await s.insertCredential(credential({ id: "c2" as CredentialId, clientEmail: "c2@x", projectId: "p2", bucket: other }));
-      await s.bind(media, key, await claimed(s, key, 1000), "a1");
-      await s.claim(other, key, "object", 1000, 0);
-      await s.createUpload(upload());
-      await s.createUpload(upload({ id: "up2" as UploadId, bucket: other }));
-
-      await s.deleteProject("p1");
-
-      expect(await s.listBuckets("p1")).toEqual([]);
-      expect(await s.listCredentials("p1")).toEqual([]);
-      expect(await s.findBinding(media, key)).toBeNull();
-      expect(await s.findUpload("up1" as UploadId)).toBeNull();
-      expect(await s.insertBucket(bucket())).toBe(true);
-      expect(await s.findBinding(media, key)).toBeNull();
-      expect(await s.listBuckets("p2")).toHaveLength(1);
-      expect(await s.listCredentials("p2")).toHaveLength(1);
-      expect(await s.claim(other, key, "object", 1000, 0)).toEqual({ kind: "busy" });
-      expect(await s.findUpload("up2" as UploadId)).not.toBeNull();
-    });
-
     test("another project's bucket, or a missing one, is absent", async () => {
-      const s = make();
+      const s = await make();
       await s.insertBucket(bucket());
       expect(await s.deleteBucket("p2", media, 2000)).toBe("absent");
       expect(await s.deleteBucket("p1", "nope" as BucketName, 2000)).toBe("absent");
@@ -140,14 +173,14 @@ describe.each([
 
   describe("claims and bindings", () => {
     test("a fresh claim wins, and a second writer is busy while it is fresh", async () => {
-      const s = make();
+      const s = await make();
       expect(await s.claim(media, key, "object", 1000, 500)).toEqual({ kind: "claimed", token: expect.any(String) });
       expect(await s.claim(media, key, "object", 1100, 600)).toEqual({ kind: "busy" });
       expect(await s.findBinding(media, key)).toBeNull();
     });
 
     test("a stale claim is taken over, and the old holder can no longer bind or release it", async () => {
-      const s = make();
+      const s = await make();
       const old = await claimed(s, key, 1000);
       const fresh = await claimed(s, key, 9000, 2000);
       expect(await s.bind(media, key, old, "old-asset")).toBe(false);
@@ -157,7 +190,7 @@ describe.each([
     });
 
     test("claims in the same millisecond get distinct tokens, so a late release cannot free a newer claim", async () => {
-      const s = make();
+      const s = await make();
       const first = await claimed(s, key, 1000);
       await s.releaseClaim(media, key, first);
       const second = await claimed(s, key, 1000);
@@ -169,16 +202,19 @@ describe.each([
     });
 
     test("bind is idempotent for the same asset and refuses another", async () => {
-      const s = make();
+      const s = await make();
       const token = await claimed(s, folder, 1000);
       expect(await s.bind(media, folder, token, "a1")).toBe(true);
       expect(await s.bind(media, folder, token, "a1")).toBe(true);
       expect(await s.bind(media, folder, token, "a2")).toBe(false);
       expect(await s.findBinding(media, folder)).toEqual({ kind: "folder", bucket: media, key: folder, assetId: "a1" });
+      await claimed(s, key, 1000);
+      expect(await s.findBindings(media, [key, folder])).toEqual([{ kind: "folder", bucket: media, key: folder, assetId: "a1" }]);
+      expect(await s.findBindings("other" as BucketName, [folder])).toEqual([]);
     });
 
     test("a bound key is reported as bound, never taken over however old", async () => {
-      const s = make();
+      const s = await make();
       await s.bind(media, key, await claimed(s, key, 1000), "a1");
       expect(await s.claim(media, key, "object", 99_000, 98_000)).toEqual({
         kind: "bound", binding: { kind: "object", bucket: media, key, assetId: "a1" },
@@ -186,18 +222,25 @@ describe.each([
     });
 
     test("releasing a claim frees the key; releasing a bound key does nothing", async () => {
-      const s = make();
+      const s = await make();
       await s.releaseClaim(media, key, await claimed(s, key, 1000));
       const token = await claimed(s, key, 1100);
       await s.bind(media, key, token, "a1");
       await s.releaseClaim(media, key, token);
       expect(await s.findBinding(media, key)).not.toBeNull();
-      await s.deleteBinding(media, key);
+    });
+
+    test("a binding is deleted only while it names the asset the caller found", async () => {
+      const s = await make();
+      await s.bind(media, key, await claimed(s, key, 1000), "a1");
+      await s.deleteBinding(media, key, "a0");
+      expect(await s.findBinding(media, key)).toMatchObject({ assetId: "a1" });
+      await s.deleteBinding(media, key, "a1");
       expect(await s.findBinding(media, key)).toBeNull();
     });
 
     test("scan returns bound rows in byte order within the range, skipping claims", async () => {
-      const s = make();
+      const s = await make();
       for (const [i, k] of ["b/2", "b/1", "a/1", "b/é", "c/1", "b/3"].entries()) {
         const token = await claimed(s, k as ObjectKey, 1000 + i);
         if (k !== "b/3") await s.bind(media, k as ObjectKey, token, `asset-${k}`);
@@ -209,7 +252,7 @@ describe.each([
   });
 
   test("records store the exact hash bytes, and a record stored first keeps its generation", async () => {
-    const s = make();
+    const s = await make();
     await s.insertBucket(bucket());
     const md5 = new Uint8Array([0, 1, 2, 250, 255, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
     const generation = (await s.records(media, [{ objectRef: "v1", assetId: "a1" }])).get("v1")!.generation;
@@ -220,7 +263,7 @@ describe.each([
   });
 
   test("a bucket issues each missing record the next generation above its high mark, and none for a bucket that is gone", async () => {
-    const s = make();
+    const s = await make();
     const seed = Date.now() * 1000;
     await s.insertBucket(bucket());
     const page = await s.records(media, ["v1", "v2", "v1", "v3"].map((objectRef) => ({ objectRef, assetId: "a1" })));
@@ -232,7 +275,7 @@ describe.each([
   });
 
   test("concurrent first observers of one record agree on its generation", async () => {
-    const s = make();
+    const s = await make();
     await s.insertBucket(bucket());
     const seen = await Promise.all([1, 2, 3, 4].map(() => s.records(media, [{ objectRef: "v1", assetId: "a1" }])));
     const generations = new Set(seen.map((m) => m.get("v1")!.generation));
@@ -243,7 +286,7 @@ describe.each([
 
   describe("leases", () => {
     test("one holder at a time, taken over only once stale, and only on a bound key", async () => {
-      const s = make();
+      const s = await make();
       const k = "k" as ObjectKey;
       const [a, b] = ["lease-a", "lease-b"] as LeaseToken[];
       expect(await s.lease(media, k, a, 1000, 0)).toBe(false);
@@ -262,7 +305,7 @@ describe.each([
 
   describe("holds", () => {
     test("the sweep drops stale claims and clears stale leases, and leaves fresh ones and bound keys", async () => {
-      const s = make();
+      const s = await make();
       await claimed(s, "stale" as ObjectKey, 1000);
       await claimed(s, "fresh" as ObjectKey, 5000);
       const bound = await claimed(s, "bound" as ObjectKey, 1000);
@@ -278,7 +321,7 @@ describe.each([
 
   describe("credentials", () => {
     test("insert, find by id and email, and list by project", async () => {
-      const s = make();
+      const s = await make();
       await s.insertBucket(bucket());
       expect(await s.insertCredential(credential())).toBe(true);
       expect(await s.findCredential("c1" as CredentialId)).toEqual(credential());
@@ -288,7 +331,7 @@ describe.each([
     });
 
     test("a credential is not inserted for a missing bucket or another project's bucket", async () => {
-      const s = make();
+      const s = await make();
       expect(await s.insertCredential(credential())).toBe(false);
       await s.insertBucket(bucket({ projectId: "p2" }));
       expect(await s.insertCredential(credential())).toBe(false);
@@ -296,7 +339,7 @@ describe.each([
     });
 
     test("a credential issued against a bucket deleted before the insert never exists, so a recreated bucket inherits nothing", async () => {
-      const s = make();
+      const s = await make();
       await s.insertBucket(bucket());
       expect(await s.deleteBucket("p1", media, 2000)).toBe("deleted");
       expect(await s.insertCredential(credential())).toBe(false);
@@ -305,7 +348,7 @@ describe.each([
     });
 
     test("a role above editor is refused like the SQL CHECK", async () => {
-      const s = make();
+      const s = await make();
       await s.insertBucket(bucket());
       for (const role of ["admin", "owner"]) {
         await expect(s.insertCredential(credential({ role: role as CompatCredential["role"] }))).rejects.toThrow(/CHECK/);
@@ -314,7 +357,7 @@ describe.each([
     });
 
     test("revoke keeps the first time and refuses another project's credential", async () => {
-      const s = make();
+      const s = await make();
       await s.insertBucket(bucket());
       await s.insertCredential(credential());
       expect(await s.revokeCredential("p2", "c1" as CredentialId, 50)).toBe(false);
@@ -327,8 +370,8 @@ describe.each([
 
   describe("upload sessions", () => {
     test("updateUpload moves the session only from the revision it read", async () => {
-      const s = make();
-      await s.createUpload(upload());
+      const s = await make();
+      await s.createUpload(upload(), 0);
       expect(await s.findUpload("up1" as UploadId)).toEqual(upload());
       const hasher = createHasher();
       hasher.update(new Uint8Array(300).fill(7));
@@ -342,8 +385,8 @@ describe.each([
     });
 
     test("a committed session keeps the object it became, hashes and dates intact", async () => {
-      const s = make();
-      await s.createUpload(upload());
+      const s = await make();
+      await s.createUpload(upload(), 0);
       const result = {
         bucket: media, key, size: 300, contentType: "image/jpeg", contentEncoding: null, generation: 1_700_000_000_000_001,
         metageneration: 1, etag: "e1", created: new Date(1000), updated: new Date(2000),
@@ -353,23 +396,65 @@ describe.each([
       expect(await s.findUpload("up1" as UploadId)).toEqual(upload({ revision: 1, phase: { state: "committed", result } }));
     });
 
-    test("expired sessions are listed oldest first, and delete removes one, from its revision when given", async () => {
-      const s = make();
-      await s.createUpload(upload({ id: "late" as UploadId, expiresAt: 3000 }));
-      await s.createUpload(upload({ id: "early" as UploadId, expiresAt: 2000 }));
-      await s.createUpload(upload({ id: "live" as UploadId, expiresAt: 9000 }));
-      expect((await s.listExpiredUploads(5000, 10)).map((u) => u.id)).toEqual(["early", "late"]);
-      expect(await s.deleteUpload("early" as UploadId)).toBe(true);
+    test("delete removes a session, only from its revision", async () => {
+      const s = await make();
+      await s.createUpload(upload({ id: "early" as UploadId }), 0);
+      await s.createUpload(upload({ id: "late" as UploadId }), 0);
+      expect(await s.deleteUpload("early" as UploadId, 0)).toBe(true);
       expect(await s.deleteUpload("late" as UploadId, 3)).toBe(false);
-      expect((await s.listExpiredUploads(5000, 10)).map((u) => u.id)).toEqual(["late"]);
       expect(await s.deleteUpload("late" as UploadId, 0)).toBe(true);
+      expect([await s.findUpload("early" as UploadId), await s.findUpload("late" as UploadId)]).toEqual([null, null]);
     });
+
+    test("the sweep takes expired sessions, oldest first, and leaves one that a commit still owns", async () => {
+      const s = await make();
+      await s.createUpload(upload({ id: "late" as UploadId, expiresAt: 3000 }), 0);
+      await s.createUpload(upload({ id: "early" as UploadId, expiresAt: 2000 }), 0);
+      await s.createUpload(upload({ id: "live" as UploadId, expiresAt: 9000 }), 0);
+      const committing = (since: number | null) => ({
+        state: "committing" as const, size: 0, hashState: null, parts: [], owners: [], overwritingAssetId: null, owner: since === null ? null : { token: "t", since },
+      });
+      await s.createUpload(upload({ id: "owned" as UploadId, expiresAt: 1000, phase: committing(4000) }), 0);
+      await s.createUpload(upload({ id: "left" as UploadId, expiresAt: 1000, phase: committing(3999) }), 0);
+      await s.createUpload(upload({ id: "released" as UploadId, expiresAt: 1001, phase: committing(null) }), 0);
+      const ids = async () => {
+        const all = ["owned", "left", "released", "early", "late", "live"];
+        return (await Promise.all(all.map((id) => s.findUpload(id as UploadId)))).flatMap((u) => u ? [u.id as string] : []);
+      };
+      expect(await s.sweepUploads(5000, 4000, 2)).toBe(2);
+      expect(await ids()).toEqual(["owned", "early", "late", "live"]);
+      expect(await s.sweepUploads(5000, 4000, 1)).toBe(1);
+      expect(await ids()).toEqual(["owned", "late", "live"]);
+      expect(await s.sweepUploads(5000, 4000, 100)).toBe(1);
+      expect(await s.sweepUploads(5000, 4000, 100)).toBe(0);
+      expect(await ids()).toEqual(["owned", "live"]);
+    });
+
+    test("a credential's unfinished uploads are limited, however many begin at once", async () => {
+      const s = await make();
+      const begin = (id: string, over: Partial<UploadSession> = {}, now = 0) => s.createUpload(upload({ id: id as UploadId, expiresAt: 3000, ...over }), now);
+      const made = await Promise.all(Array.from({ length: OPEN_UPLOADS_PER_CREDENTIAL + 5 }, (_, i) => begin(`u${i}`)));
+      expect(made.filter(Boolean)).toHaveLength(OPEN_UPLOADS_PER_CREDENTIAL);
+      expect(await s.findUpload(`u${made.indexOf(false)}` as UploadId)).toBeNull();
+      expect(await begin("s3", { protocol: "s3" })).toBe(false);
+      expect(await begin("other", { credentialId: "another" as CredentialId })).toBe(true);
+      expect(await begin("after they expired", {}, 3000)).toBe(true);
+      expect(await s.deleteUpload("after they expired" as UploadId, 0)).toBe(true);
+
+      const [first, second] = made.flatMap((ok, i) => ok ? [`u${i}` as UploadId] : []);
+      expect(await s.updateUpload(first, 0, { state: "committing", size: 0, hashState: null, parts: [], owners: [], overwritingAssetId: null, owner: null })).toBe(true);
+      expect(await begin("while one commits")).toBe(false);
+      expect(await s.updateUpload(first, 1, { state: "failed", error: { code: "invalid_part" } })).toBe(true);
+      expect([await begin("one failed"), await begin("no more")]).toEqual([true, false]);
+      expect(await s.deleteUpload(second, 0)).toBe(true);
+      expect([await begin("one cancelled"), await begin("still no more")]).toEqual([true, false]);
+    }, 60_000);
   });
 });
 
 describe("SqlAtomicWrites.deleteAsset", () => {
   test("drops the asset's bindings and hashes and leaves other assets' rows", async () => {
-    const sql = createSqliteClient();
+    const sql = await sqlWithProjects();
     const store = new SqlCompatStore(sql);
     const metadata = new SqlMetadataStore(sql);
     const asset: AssetMetadata = { id: "a1", filename: "f.zip", contentType: "application/zip", size: 3, createdAt: 0, expiresAt: 0, projectId: "p1" };
@@ -393,7 +478,7 @@ describe("SqlAtomicWrites.deleteAsset", () => {
 
 describe("SqlCompatStore read cost", () => {
   test("recording refs that are all recorded already writes no row (R7-5)", async () => {
-    const db = createSqliteClient();
+    const db = await sqlWithProjects();
     const s = new SqlCompatStore(db);
     await s.insertBucket(bucket());
     const refs = [{ objectRef: "v1", assetId: "a1" }, { objectRef: "v2", assetId: "a1" }];
@@ -415,7 +500,7 @@ describe("SqlCompatStore upload sessions stored before writes carried an access 
   test("read as naming no ACL, and an unknown mode reads as restricted", async () => {
     const sql = createSqliteClient();
     const store = new SqlCompatStore(sql);
-    await store.createUpload(upload());
+    await store.createUpload(upload(), 0);
     const { access: _, ...older } = upload().meta;
     await sql.execute("UPDATE compat_uploads SET meta = ?1 WHERE id = ?2", [JSON.stringify(older), "up1"]);
     expect((await store.findUpload("up1" as UploadId))?.meta.access).toBeNull();

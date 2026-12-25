@@ -4,6 +4,23 @@
 - **Date:** 2026-03-17
 - **Deciders:** @rot1024
 
+## State of the code (2026-12-25)
+
+All phases are done. The KV stores are gone, and every table above the line "What Stays on KV" is in SQL. The plan below names files and classes as they were when it was written. What differs now:
+
+| Text below | Now |
+|---|---|
+| `D1WorkspaceStore`, `D1JobStore` and the others in `worker/infra/d1.ts` | `SqlWorkspaceStore`, `SqlJobStore` and the others in `adapters/sql/`. They speak a `SqlClient` port, so the Node runtime uses the same classes on SQLite ([ADR-012](./012-multi-cloud-portability.md)) |
+| `worker/infra/migrations/` | `adapters/cloudflare/migrations/`, checked by Atlas ([ADR-020](./020-atlas-migrations.md)). The Node runtime applies the same files itself |
+| The tables under "D1 Schema" | The first migration. Later migrations are the schema |
+| `ProjectStore.delete(id, ownerId)` | `delete(id)` |
+| `jobs.listRetriable` picks up `pending` jobs at once, with `retry_count < ?` | A `pending` job waits for the stuck threshold, and a job that made progress gets its retries back ([ADR-010](./010-large-archive-extraction-hardening.md)) |
+| The cleanup deletes objects, then rows, in separate statements | The rows of an asset go first, in one atomic write that also queues its files, and then the objects. [ADR-000](./000-ephemeral-asset-hosting.md) describes the cleanup |
+| Atomic counters need no reconciliation | They no longer lose concurrent updates. A scheduled recount still corrects counters that were wrong before, or edited by hand ([ADR-004](./004-storage-usage-tracking.md)) |
+| Unit tests mock `D1Database` | They run the SQL stores on a real in-memory SQLite (`adapters/memory/sqlite-node.ts`) |
+
+The list cursor is the base64 form of `{createdAt}:{id}`, as planned.
+
 ## Context
 
 Re:Earth Serve uses Cloudflare KV for all metadata storage. Several KV usage patterns are fragile or limiting:
@@ -420,7 +437,7 @@ Rejected because: Using Durable Objects as a coordination layer for KV writes ad
 
 ### Use D1 for everything (including sessions)
 
-Rejected because: Sessions and upload sessions are ephemeral (1-hour TTL) and only need get/put/delete. KV's TTL auto-expiration is a perfect fit. Adding cron-based cleanup for sessions in D1 would be unnecessary overhead.
+Rejected because: Sessions and upload sessions are ephemeral (a session lasts 7 days, an upload session 1 to 24 hours) and only need get/put/delete. KV's TTL auto-expiration is a perfect fit. Adding cron-based cleanup for sessions in D1 would be unnecessary overhead.
 
 ## Consequences
 

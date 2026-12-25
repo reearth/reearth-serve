@@ -14,6 +14,7 @@ MOCK_OIDC_PORT="${MOCK_OIDC_PORT:-18998}"
 # not own.
 MOCK_DOH_PORT="${MOCK_DOH_PORT:-18997}"
 INTERNAL_API_SECRET="${INTERNAL_API_SECRET:-e2e-internal-secret}"
+EVENT_ERASURE_SECRET="${EVENT_ERASURE_SECRET:-e2e-event-erasure-secret-32-chars}"
 # Password-protected sites (ADR-013 B7). Without it a protected asset is
 # fail-closed 503 and the PATCH that protects one is refused, so the access
 # suite would be testing the missing-secret path rather than the feature.
@@ -22,6 +23,9 @@ SIGNING_SECRET="${SIGNING_SECRET:-e2e-signing-secret}"
 # runtime parses one and still serves.
 E2E_DELIVERY_TOKEN_KEYS='{"active":"e2e","keys":{"e2e":"ZTJlLWRlbGl2ZXJ5LXRva2VuLWtleS0zMi1ieXRlcyE="}}'
 DELIVERY_TOKEN_KEYS="${DELIVERY_TOKEN_KEYS:-$E2E_DELIVERY_TOKEN_KEYS}"
+# Turns webhooks on (ADR-007). No test registers a URL that would be looked up.
+E2E_WEBHOOK_SECRET_KEYS='{"active":"e2e","keys":{"e2e":"ZTJlLXdlYmhvb2stc2VjcmV0LWtleS0zMi1ieXRlcyE="}}'
+WEBHOOK_SECRET_KEYS="${WEBHOOK_SECRET_KEYS:-$E2E_WEBHOOK_SECRET_KEYS}"
 # Site hosts (ADR-013 B1). The suffix carries the port because it is compared
 # against the Host header verbatim; the apex ("localhost:PORT") does not end
 # with it, so every other test is unaffected. Browsers treat an unlisted TLD
@@ -31,6 +35,9 @@ SITE_HOST_SUFFIX="${SITE_HOST_SUFFIX:-.localhost:${PORT}}"
 COMPAT_GCS_HOST="${COMPAT_GCS_HOST:-storage.localhost:${PORT}}"
 COMPAT_SIGNED_PATH_PREFIX="${COMPAT_SIGNED_PATH_PREFIX:-/gcs-uploads}"
 COMPAT_OBJECTS_HOST="${COMPAT_OBJECTS_HOST:-objects.serve-e2e.test:${PORT}}"
+COMPAT_S3_HOST="${COMPAT_S3_HOST:-s3.serve-e2e.test:${PORT}}"
+E2E_COMPAT_SECRET_KEYS='{"active":"e2e","keys":{"e2e":"ZTJlLWNvbXBhdC1zZWNyZXQta2V5LTMyLWJ5dGVzISE="}}'
+COMPAT_SECRET_KEYS="${COMPAT_SECRET_KEYS:-$E2E_COMPAT_SECRET_KEYS}"
 
 cleanup() {
   if [ -n "${SERVER_PID:-}" ]; then
@@ -92,9 +99,12 @@ PORT="${PORT}" \
 BASE_URL="${ENDPOINT}" \
 SQLITE_PATH=":memory:" \
 INTERNAL_API_SECRET="${INTERNAL_API_SECRET}" \
+EVENT_ERASURE_SECRET="${EVENT_ERASURE_SECRET}" \
 SIGNING_SECRET="${SIGNING_SECRET}" \
 DELIVERY_TOKEN_KEYS="${DELIVERY_TOKEN_KEYS}" \
+WEBHOOK_SECRET_KEYS="${WEBHOOK_SECRET_KEYS}" \
 ANONYMOUS_UPLOAD_ENABLED="true" \
+BLOB_STORAGE_ENABLED="${BLOB_STORAGE_ENABLED:-true}" \
 OIDC_ISSUER_URL="${OIDC_ISSUER}" \
 OIDC_AUDIENCE="e2e-audience" \
 CONTAINER_LAUNCHER="none" \
@@ -105,6 +115,8 @@ SITE_DNS_RESOLVER_URL="${DOH_URL}" \
 COMPAT_GCS_HOST="${COMPAT_GCS_HOST}" \
 COMPAT_SIGNED_PATH_PREFIX="${COMPAT_SIGNED_PATH_PREFIX}" \
 COMPAT_OBJECTS_HOST="${COMPAT_OBJECTS_HOST}" \
+COMPAT_S3_HOST="${COMPAT_S3_HOST}" \
+COMPAT_SECRET_KEYS="${COMPAT_SECRET_KEYS}" \
   npm run start:node &
 SERVER_PID=$!
 
@@ -136,10 +148,12 @@ echo "Running E2E tests against the Node runtime..."
 E2E_ENDPOINT="${ENDPOINT}" \
 E2E_MOCK_OIDC="http://localhost:${MOCK_OIDC_PORT}" \
 E2E_INTERNAL_API_SECRET="${INTERNAL_API_SECRET}" \
+E2E_EVENT_ERASURE_SECRET="${EVENT_ERASURE_SECRET}" \
 E2E_SITE_HOST_SUFFIX="${SITE_HOST_SUFFIX}" \
 E2E_COMPAT_GCS_HOST="${COMPAT_GCS_HOST}" \
 E2E_COMPAT_SIGNED_PATH_PREFIX="${COMPAT_SIGNED_PATH_PREFIX}" \
 E2E_COMPAT_OBJECTS_HOST="${COMPAT_OBJECTS_HOST}" \
+E2E_COMPAT_S3_HOST="${COMPAT_S3_HOST}" \
 E2E_MOCK_DOH="http://localhost:${MOCK_DOH_PORT}" \
 E2E_PRESIGNED="${E2E_PRESIGNED:-false}" \
 E2E_CONTAINER="false" \

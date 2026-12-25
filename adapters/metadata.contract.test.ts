@@ -1,8 +1,9 @@
 import { describe, expect, test } from "vitest";
 import { fixture } from "./memory/fixture";
+import { MemoryProjectStore } from "./memory/site-fixture";
 import { createSqliteClient } from "./memory/sqlite-node";
 import { SqlAtomicWrites } from "./sql/writes";
-import { SqlMetadataStore, SqlVersionStore } from "./sql/stores";
+import { SqlMetadataStore, SqlProjectStore, SqlVersionStore } from "./sql/stores";
 import { SqlCompatStore } from "./sql/compat";
 import type { AssetMetadata, AssetVersion } from "../core/asset/model";
 import type { AtomicWrites, MetadataStore, VersionStore } from "../core/asset/repository";
@@ -11,13 +12,18 @@ import type { BucketName, CredentialId, ObjectKey, UploadId } from "../core/comp
 
 type Stores = { writes: AtomicWrites; metadata: MetadataStore; versions: VersionStore; compat: CompatStore };
 
+const project = { id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1" };
+
 const stores: [string, () => Promise<Stores>][] = [
   ["memory", async () => {
-    const f = await fixture();
+    const projects = new MemoryProjectStore();
+    await projects.save(project);
+    const f = await fixture({ projects });
     return { writes: f.deps.writes, metadata: f.deps.metadata, versions: f.deps.versions, compat: f.deps.compat };
   }],
   ["sql", async () => {
     const sql = createSqliteClient();
+    await new SqlProjectStore(sql).save(project);
     return { writes: new SqlAtomicWrites(sql), metadata: new SqlMetadataStore(sql), versions: new SqlVersionStore(sql), compat: new SqlCompatStore(sql) };
   }],
 ];
@@ -43,14 +49,14 @@ const media = "media" as BucketName;
 const key = "assets/c0/data.zip" as ObjectKey;
 
 async function claimedPublish(s: Stores): Promise<CompatPublish> {
-  await s.compat.insertBucket({ name: media, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
+  await s.compat.insertBucket({ name: media, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
   const claim = await s.compat.claim(media, key, "object", 1000, 0);
   if (claim.kind !== "claimed") throw new Error(claim.kind);
   await s.compat.createUpload({
-    id: "up1" as UploadId, bucket: media, key, credentialId: "c1" as CredentialId,
+    id: "up1" as UploadId, protocol: "gcs", bucket: media, key, credentialId: "c1" as CredentialId,
     meta: { contentType: "application/zip", contentEncoding: null, userMeta: {}, ifGenerationMatch: null, access: null },
     expiresAt: 10_000, revision: 1, phase: { state: "failed", error: { code: "busy" } },
-  });
+  }, 0);
   const hashes = { md5: new Uint8Array(16), crc32c: 0 };
   return {
     upload: { id: "up1" as UploadId, revision: 1 },
@@ -94,9 +100,9 @@ describe.each(stores)("an asset created restricted is never observable as public
     const s = await open();
     await s.writes.createAsset({ asset: base });
     await s.metadata.setProtection(base.id, { access: "restricted" });
-    await s.writes.createAsset({ asset: base });
+    await s.writes.createAsset({ asset: base }).catch(() => {});
     expect(await accessOf(s)).toBe("restricted");
-    await s.writes.createAsset({ asset: { ...base, access: "public" } });
+    await s.writes.createAsset({ asset: { ...base, access: "public" } }).catch(() => {});
     expect(await accessOf(s)).toBe("restricted");
   });
 

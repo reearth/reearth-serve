@@ -1,3 +1,5 @@
+import { chunksOf } from "./chunks";
+
 export const GZIP_HEADER_BYTES = 10;
 export const GZIP_TRAILER_BYTES = 8;
 
@@ -10,11 +12,18 @@ export function gzipMember(rawDeflate: ReadableStream<Uint8Array>, crc32: number
   const view = new DataView(trailer.buffer);
   view.setUint32(0, crc32 >>> 0, true);
   view.setUint32(4, size % 0x1_0000_0000, true);
-  return rawDeflate.pipeThrough(
-    new TransformStream<Uint8Array, Uint8Array>({
+  const raw = chunksOf(rawDeflate);
+  return new ReadableStream<Uint8Array>(
+    {
       start: (controller) => controller.enqueue(header),
-      transform: (chunk, controller) => controller.enqueue(chunk),
-      flush: (controller) => controller.enqueue(trailer),
-    }),
+      async pull(controller) {
+        const chunk = await raw.next();
+        if (chunk) return controller.enqueue(chunk);
+        controller.enqueue(trailer);
+        controller.close();
+      },
+      cancel: (reason) => raw.cancel(reason),
+    },
+    { highWaterMark: 0 },
   );
 }

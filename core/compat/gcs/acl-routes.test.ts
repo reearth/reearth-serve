@@ -229,7 +229,7 @@ describe("the XML API's object subresources", () => {
   test.each([
     ["?acl", false], ["?acl=", false], ["?uploadId=u&partNumber=1", false], ["?retention", false], ["?legalHold", false],
     ["?encryption", false], ["?compose", false], ["?upload_id=abc", false],
-    ["", true], ["?userProject=p", true], ["?ACL", true],
+    ["", true], ["?userProject=p", true],
   ] as [string, boolean][])("a PUT with %s writes the object: %s", async (query, writes) => {
     const { f, id, editor } = await seeded("restricted");
     const body = "<AccessControlList/>";
@@ -356,7 +356,7 @@ describe("keys the ACL routes do not resolve", () => {
     expect((await call(f, editor, "DELETE", `${missing}/allUsers`)).status).toBe(404);
   });
 
-  test("a folder mount key and a key inside it answer 404 and leave the mounted asset's mode alone", async () => {
+  test("a folder binding in a bucket that mounts no folders answers 404 and leaves its asset's mode alone", async () => {
     const { f, id, editor } = await seeded("restricted");
     const folder = "assets/cd/ef/" as ObjectKey;
     const claim = await f.compat.claim("media" as BucketName, folder, "folder", Date.now(), 0);
@@ -374,18 +374,18 @@ describe("keys the ACL routes do not resolve", () => {
 describe("an access change that lands while an ACL call is in flight", () => {
   test("a REST password set between the ACL read and its write is kept: the grant answers 503 and writes nothing", async () => {
     const { f, id, editor } = await seeded("restricted");
-    const find = f.metadata.find.bind(f.metadata);
-    let raced = false;
-    f.metadata.find = async (assetId) => {
+    const find = f.versions.findServed.bind(f.versions);
+    let reads = 0;
+    f.versions.findServed = async (assetId) => {
       const read = await find(assetId);
-      if (!raced && assetId === id) {
-        raced = true;
+      // The route reads the asset twice. The change lands after the last read.
+      if (assetId === id && ++reads === 2) {
         await protect(f.metadata, id, "pw");
       }
       return read;
     };
     const res = await setAllUsers(f, editor);
-    expect(raced).toBe(true);
+    expect(reads).toBe(2);
     expect(res.status).toBe(503);
     expect(await accessOf(f, id)).toBe("password");
     expect(await f.metadata.findProtection(id)).not.toBeNull();
@@ -393,17 +393,18 @@ describe("an access change that lands while an ACL call is in flight", () => {
 
   test("a REST restrict between the read and the revoke's write answers 503 and the asset stays restricted", async () => {
     const { f, id, editor } = await seeded("public");
-    const find = f.metadata.find.bind(f.metadata);
-    let raced = false;
-    f.metadata.find = async (assetId) => {
+    const find = f.versions.findServed.bind(f.versions);
+    let reads = 0;
+    f.versions.findServed = async (assetId) => {
       const read = await find(assetId);
-      if (!raced && assetId === id) {
-        raced = true;
+      // The route reads the asset twice. The change lands after the last read.
+      if (assetId === id && ++reads === 2) {
         await f.metadata.setProtection(id, { access: "restricted" });
       }
       return read;
     };
     expect((await deleteAllUsers(f, editor)).status).toBe(503);
+    expect(reads).toBe(2);
     expect(await accessOf(f, id)).toBe("restricted");
   });
 });

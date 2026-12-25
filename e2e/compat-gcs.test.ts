@@ -16,7 +16,7 @@ const GO = await run("go", ["version"]).then(() => true, () => false);
 const NODE_RUNTIME = process.env.E2E_NODE_RUNTIME === "true";
 
 if (COMPAT_HOST && !GO) {
-  console.warn("compat-gcs: `go` is not on PATH, so the Go client scenarios are skipped. Install Go 1.26 to run them.");
+  console.warn("compat-gcs: `go` is not on PATH, so the Go client scenarios are skipped. Install Go 1.27 to run them.");
 }
 
 function onCompatHost(path: string, headers: Record<string, string>, method = "GET", body?: string): Promise<HostResponse> {
@@ -47,7 +47,7 @@ describe.runIf(COMPAT_HOST)("GCS API bearer auth", () => {
     const chunk = { "Content-Range": "bytes 0-2/3", "Content-Length": "3" };
 
     const hijack = await onCompatHost(session, { ...other, ...chunk }, "PUT", "abc");
-    expect(hijack.status).toBe(403);
+    expect(hijack.status).toBe(404);
     const finished = await onCompatHost(session, { ...owner, ...chunk }, "PUT", "abc");
     expect(finished.status).toBe(200);
     expect(JSON.parse(finished.body)).toMatchObject({ name: "hijack.txt", size: "3", md5Hash: "kAFQmDzST7DWlj99KOF/cg==" });
@@ -152,7 +152,8 @@ describe.runIf(COMPAT_HOST)("GCS API visibility", () => {
       status = (await (await api(issued.admin, "GET", `/assets/${zip}`)).json() as { asset: { status?: string } }).asset.status;
     }
     expect(await anonymous(zip, "a.zip")).toBe(401);
-  });
+    // A local Worker does not start the extractor, so the wait above takes its whole 10 s.
+  }, 30_000);
 
   test("a bucket made public by its admin makes later writes public, keeps earlier ones, and an explicit private ACL still wins", async () => {
     const issued = await issuedKeyFile();
@@ -193,8 +194,8 @@ describe.runIf(COMPAT_HOST && GO)("Go storage client v1.69 (e2e/compat-gcs)", ()
     return run(binary, [name], { env: { ...process.env, E2E_ENDPOINT: BASE, E2E_COMPAT_GCS_HOST: COMPAT_HOST, ...env } });
   }
 
-  async function keyFileOnDisk() {
-    const issued = await issuedKeyFile();
+  async function keyFileOnDisk(bucketSettings?: Record<string, unknown>) {
+    const issued = await issuedKeyFile(bucketSettings);
     const path = join(dir, `${issued.keyFile.private_key_id}.json`);
     await writeFile(path, JSON.stringify(issued.keyFile), { mode: 0o600 });
     return { ...issued, path };
@@ -287,7 +288,7 @@ describe.runIf(COMPAT_HOST && GO)("Go storage client v1.69 (e2e/compat-gcs)", ()
       "unsigned x-goog-acl: 400 InvalidArgument",
       "signed x-goog-acl public-read: 200 ",
       "signed x-goog-acl private on the public object: 400 InvalidArgument",
-      "revoked: 403 AccessDenied",
+      "revoked: 403 SignatureDoesNotMatch",
     ]);
     const listed = await api(admin, "GET", `/assets?projectId=${projectId}`);
     const assets = (await listed.json() as { assets: { id: string; filename: string }[] }).assets;
@@ -331,6 +332,27 @@ describe.runIf(COMPAT_HOST && GO)("Go storage client v1.69 (e2e/compat-gcs)", ()
     const { stdout } = await scenario("race", { E2E_GCS_KEY_FILE: path, E2E_GCS_BUCKET: bucket });
     expect(stdout.trim()).toBe("generation: the later of two distinct writes");
     expect((await assetsOf(admin, projectId)).map((a) => a.filename)).toEqual(["new.txt"]);
+  }, 120_000);
+
+  test("Update changes an object's metadata alone, under its preconditions", async () => {
+    const { bucket, path } = await keyFileOnDisk();
+    const { stdout } = await scenario("metadata", { E2E_GCS_KEY_FILE: path, E2E_GCS_BUCKET: bucket });
+    expect(stdout.trim().split("\n")).toEqual(["metadata merged", "metadata matched", "metadata cleared", "refused with 412", "refused with 501"]);
+  }, 120_000);
+
+  test("mount: an archive's entries list, read whole, in ranges and as gzip, refuse a write, and go with the folder", async () => {
+    const { admin, bucket, path, projectId } = await keyFileOnDisk({ mount: { prefix: "assets/", depth: 2, strip: "skip-top" } });
+    const { stdout } = await scenario("mount", { E2E_GCS_KEY_FILE: path, E2E_GCS_BUCKET: bucket, E2E_GZIP_PASSTHROUGH: String(NODE_RUNTIME) });
+    expect(stdout.trim().split("\n")).toEqual([
+      "listed: the archive and its 3 entries, whole, delimited and from an offset",
+      "entries: attributes, whole reads and ranges match",
+      "a range more than 64 MiB into a deflated entry: the part",
+      NODE_RUNTIME ? "gzip passthrough: the entry's own deflate stream" : "gzip passthrough: not checked behind a decoding proxy",
+      "gocloud blob: list, attributes, read and range match",
+      "write over an entry: 409",
+      "deleted in a random order: nothing is left",
+    ]);
+    expect(await assetsOf(admin, projectId)).toEqual([]);
   }, 120_000);
 
   test.runIf(OBJECTS)("acl: ACL().Set and ACL().Delete for allUsers open and close anonymous reads on the objects host, and another entity is 501", async () => {

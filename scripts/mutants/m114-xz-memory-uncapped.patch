@@ -1,0 +1,14 @@
+An xz dictionary may have any size.
+kills: ^TestDecoderMemoryCap$/^xz_above_the_cap$
+diff --git a/container/archive-extractor/xz.go b/container/archive-extractor/xz.go
+--- a/container/archive-extractor/xz.go
++++ b/container/archive-extractor/xz.go
+@@ -341,7 +341,7 @@
+ 		return nil, xzCorrupt("invalid dictionary size")
+ 	}
+ 	dict := usableDictionary(declared, uncompressed)
+-	if dict > x.maxMemory {
++	if dict > 1<<62 {
+ 		return nil, errDecoderMemory(x.maxMemory)
+ 	}
+ 	return lzma.Reader2Config{DictCap: int(dict)}.NewReader2(x.in)

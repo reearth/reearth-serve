@@ -69,9 +69,9 @@ type IntegrityVerifier struct {
 	storage    ObjectStorage
 	httpClient *http.Client
 
-	// readAttempts bounds how many times a broken read is resumed. Each resume
-	// continues from the last byte hashed, so a 250 GiB object is never read
-	// twice over one dropped connection.
+	// readAttempts bounds how many times the object is read. A read after a dropped
+	// connection continues from the last byte hashed, so a 250 GiB object is not
+	// read twice for that.
 	readAttempts int
 	retryDelay   time.Duration
 	// heartbeat is how often "running" is posted while hashing, so the
@@ -111,7 +111,7 @@ func (v *IntegrityVerifier) Run(ctx context.Context) error {
 
 	if err != nil {
 		log.Printf("verify: read failed: %v", err)
-		if rerr := v.reportWithRetry(ctx, verifyPayload{Status: "failed", Error: "integrity verification read failed: " + err.Error()}); rerr != nil {
+		if rerr := v.reportWithRetry(ctx, verifyPayload{Status: "failed", Error: "integrity verification read failed: " + withoutKey(err.Error(), v.cfg.ObjectKey)}); rerr != nil {
 			log.Printf("warning: failed to report verification failure: %v", rerr)
 		}
 		return err
@@ -124,55 +124,87 @@ func (v *IntegrityVerifier) Run(ctx context.Context) error {
 	return nil
 }
 
-// hashObject streams the object through SHA-256, resuming a broken read at the
-// offset it reached. Returns the lowercase hex digest and the bytes hashed.
-func (v *IntegrityVerifier) hashObject(ctx context.Context) (string, int64, error) {
-	size, err := v.storage.HeadObject(ctx, v.cfg.ObjectKey)
-	if err != nil {
-		return "", 0, fmt.Errorf("head %s: %w", v.cfg.ObjectKey, err)
-	}
+var errObjectChanged = errors.New("object changed while it was hashed")
 
-	h := sha256.New()
-	var offset int64
+// hashObject streams the object through SHA-256. A broken read resumes at the
+// offset it reached, and starts over when the object was replaced meanwhile: a
+// hash over parts of two objects belongs to neither. Returns the lowercase hex
+// digest and the bytes hashed.
+func (v *IntegrityVerifier) hashObject(ctx context.Context) (string, int64, error) {
+	pass := newHashPass()
 	var lastErr error
 	for attempt := 1; attempt <= v.readAttempts; attempt++ {
-		n, err := v.hashFrom(ctx, h, offset, size)
-		offset += n
-		if err == nil && offset == size {
-			return hex.EncodeToString(h.Sum(nil)), offset, nil
-		}
+		err := pass.read(ctx, v.storage, v.cfg.ObjectKey)
 		if err == nil {
-			err = fmt.Errorf("object ended at %d of %d bytes", offset, size)
+			return hex.EncodeToString(pass.hash.Sum(nil)), pass.offset, nil
 		}
 		if errors.Is(err, ErrObjectNotFound) {
-			return "", offset, err
+			return "", pass.offset, err
 		}
 		lastErr = err
-		log.Printf("verify: read attempt %d/%d stopped at %d/%d bytes: %v", attempt, v.readAttempts, offset, size, err)
+		log.Printf("verify: read attempt %d/%d stopped at %d/%d bytes: %v", attempt, v.readAttempts, pass.offset, pass.object.size, err)
+		if errors.Is(err, errObjectChanged) {
+			pass = newHashPass()
+		}
 		select {
 		case <-ctx.Done():
-			return "", offset, ctx.Err()
+			return "", pass.offset, ctx.Err()
 		case <-time.After(v.retryDelay):
 		}
 	}
-	return "", offset, lastErr
+	return "", pass.offset, lastErr
 }
 
-func (v *IntegrityVerifier) hashFrom(ctx context.Context, h hash.Hash, offset, size int64) (int64, error) {
-	var (
-		body io.ReadCloser
-		err  error
-	)
-	if offset == 0 {
-		body, err = v.storage.GetObject(ctx, v.cfg.ObjectKey)
+// hashPass is the hash of the first offset bytes of one version of an object.
+type hashPass struct {
+	hash   hash.Hash
+	offset int64
+	object objectInfo
+}
+
+func newHashPass() *hashPass {
+	return &hashPass{hash: sha256.New()}
+}
+
+// read hashes the rest of the object. The size comes with the bytes, because
+// the object may be replaced between any two requests. The first response
+// decides which version it is; without an etag no later one can be matched to it.
+func (p *hashPass) read(ctx context.Context, storage ObjectStorage, key string) error {
+	var body io.ReadCloser
+	var err error
+	if p.offset == 0 {
+		body, err = storage.GetObject(ctx, key)
 	} else {
-		body, err = v.storage.GetObjectRange(ctx, v.cfg.ObjectKey, offset, size-offset)
+		body, err = storage.GetObjectRange(ctx, key, p.offset, p.object.size-p.offset)
+	}
+	if errors.Is(err, errRangeNotServed) {
+		return fmt.Errorf("%w: %w", errObjectChanged, err)
 	}
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer func() { _ = body.Close() }()
-	return io.Copy(h, body)
+
+	object := infoOf(body)
+	if p.offset == 0 {
+		if object.size < 0 {
+			return errors.New("the store did not send the size of the object")
+		}
+		p.object = object
+	} else if object.etag == "" || object != p.object {
+		return errObjectChanged
+	}
+	n, err := io.Copy(p.hash, body)
+	p.offset += n
+	switch {
+	case err != nil:
+		return err
+	case p.offset > p.object.size:
+		return errObjectChanged
+	case p.offset < p.object.size:
+		return fmt.Errorf("object ended at %d of %d bytes", p.offset, p.object.size)
+	}
+	return nil
 }
 
 func (v *IntegrityVerifier) startHeartbeat(ctx context.Context) func() {

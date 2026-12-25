@@ -64,10 +64,7 @@ func TestOversizedEntryIsReportedThroughTheS3Client(t *testing.T) {
 			t.Parallel()
 			storage := newS3UploadStorage(t)
 			err := runArchive(t, storage, "a", "a.zip", rawZip(t, tc.entry), ExtractionConfig{})
-			assertExtracted(t, err, storage.MemoryStorage, "a", 0)
-			if errs := entryErrors(storage.checkpointStorage); len(errs) != 1 || !strings.Contains(errs[0], tc.want) {
-				t.Errorf("entry errors = %q, want %q", errs, tc.want)
-			}
+			assertNothingStored(t, err, storage.MemoryStorage, "a", 1, tc.want)
 		})
 	}
 }

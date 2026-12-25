@@ -28,6 +28,13 @@ describe("loadConfig", () => {
     expect(loadConfig({ SIGNING_SECRET: "" }).signingSecret).toBeUndefined();
   });
 
+  test("a malformed storage quota fails naming the setting", () => {
+    expect(loadConfig({ STORAGE_QUOTA_WORKSPACE_BYTES: "1024" }).storageQuotas).toEqual({ project: null, workspace: 1024, anonymous: null });
+    for (const setting of ["STORAGE_QUOTA_PROJECT_BYTES", "STORAGE_QUOTA_WORKSPACE_BYTES", "STORAGE_QUOTA_ANONYMOUS_BYTES"]) {
+      expect(() => loadConfig({ [setting]: "10GB" })).toThrow(setting);
+    }
+  });
+
   test("without CERBOS_ENDPOINT the local directory and the policy table decide", () => {
     expect(loadConfig({}).tenancy).toEqual({ kind: "local" });
     expect(loadConfig({ CERBOS_ENDPOINT: "" }).tenancy).toEqual({ kind: "local" });
@@ -257,6 +264,27 @@ describe("loadConfig", () => {
       SITE_HOST_SUFFIX: ".localhost:8788", BASE_URL: "http://localhost:8788",
       SITE_REGISTRABLE_DOMAIN: "localhost", SITE_DOMAIN_IS_PUBLIC_SUFFIX: "true",
     }).siteDomainIsPublicSuffix).toBe(true);
+  });
+
+  test("the S3 API is off when unset, and half of its settings refuses to start", () => {
+    const COMPAT_SECRET_KEYS = JSON.stringify({ active: "a", keys: { a: btoa("x".repeat(32)) } });
+    expect(loadConfig({}).compatS3).toBeNull();
+    expect(loadConfig({ COMPAT_S3_HOST: "s3.example.test", COMPAT_SECRET_KEYS }).compatS3).toMatchObject({ host: "s3.example.test", region: "us-east-1" });
+    expect(() => loadConfig({ COMPAT_S3_HOST: "s3.example.test" })).toThrow(/COMPAT_SECRET_KEYS/);
+    expect(() => loadConfig({ COMPAT_SECRET_KEYS })).toThrow(/COMPAT_S3_HOST/);
+    expect(() => loadConfig({ COMPAT_S3_HOST: "s3.example.test", COMPAT_GCS_HOST: "s3.example.test", COMPAT_SECRET_KEYS })).toThrow(/COMPAT_S3_HOST/);
+  });
+
+  test("upstreams and the archive notice are off when unset, and a broken setting refuses to start without repeating it", () => {
+    expect(loadConfig({})).toMatchObject({ compatUpstreams: null, compatNotice: null });
+    const profile = { endpoint: "https://store.example.test", region: "auto", bucket: "old", accessKeyId: "AK", secretAccessKey: "upstream-secret", projectId: "p1" };
+    expect(loadConfig({ COMPAT_UPSTREAMS: JSON.stringify({ old: profile }) }).compatUpstreams?.has("old")).toBe(true);
+    for (const broken of [{ ...profile, endpoint: "http://store.example.test" }, { ...profile, projectId: undefined }, { ...profile, extra: 1 }]) {
+      const start = () => loadConfig({ COMPAT_UPSTREAMS: JSON.stringify({ old: broken }) });
+      expect(start).toThrow(/COMPAT_UPSTREAMS/);
+      expect(start).not.toThrow(/upstream-secret/);
+    }
+    expect(() => loadConfig({ COMPAT_ARCHIVE_NOTICE: "{}" })).toThrow(/COMPAT_NOTICE_KEY/);
   });
 
   test("DELIVERY_TOKEN_KEYS is off when unset and refuses a short key at startup", () => {

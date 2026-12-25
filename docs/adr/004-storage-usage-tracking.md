@@ -8,7 +8,7 @@
 
 With Phase 2 (projects, workspaces, persistent assets) complete, Re:Earth Serve needs to track storage consumption per project and per workspace. This enables:
 - Displaying storage usage on dashboards
-- Enforcing storage quotas (future)
+- Enforcing storage quotas
 - Usage metering for billing integration (Phase 8)
 
 The system runs on Cloudflare KV, which is eventually consistent and does not support atomic read-modify-write operations.
@@ -33,6 +33,7 @@ storage_usage:workspace:{workspaceId} → { totalSize, assetCount, updatedAt }
 - The sum of `size` (bytes stored in R2) for all assets in the scope
 - For archives, this is the original upload size, not `extractedSize` — extracted files are stored separately
 - `extractedSize` tracking can be added later if needed
+- Files with the same bytes can share one stored object ([ADR-017](./017-content-addressed-blobs-and-integrity.md)). Each asset and version still counts in full, so a counter shows what was uploaded, which can be more than what is stored
 
 ### Repository Interface
 
@@ -47,11 +48,12 @@ interface StorageUsageStore {
   get(scope: string): Promise<StorageUsage | null>;
   increment(scope: string, sizeBytes: number, assetCount: number): Promise<void>;
   decrement(scope: string, sizeBytes: number, assetCount: number): Promise<void>;
-  recalculate(scope: string, totalSize: number, assetCount: number): Promise<void>;
+  /** Refuses early when `sizeBytes` more do not fit a quota. */
+  admit(scopes: string[], sizeBytes: number): Promise<void>;
 }
 ```
 
-The `scope` parameter is the full KV key (e.g., `storage_usage:project:{id}`).
+The original design passed the full KV key as `scope` and had a `recalculate()` that took a sum computed by the caller. Since ADR-003 a scope is `project:{id}`, `workspace:{id}` or `anonymous`, the key of a row in `storage_usage`. `recalculate()` is gone: a sum read into code and written back loses the uploads that commit in between.
 
 ### Increment/Decrement Points
 
@@ -77,11 +79,59 @@ Counters moved to D1 with [ADR-003](./003-kv-to-d1-migration.md), where each upd
 
 ### Accuracy
 
-The counters are approximate. No job recalculates them: this ADR planned a scheduled reconciliation, and it was never built. `recalculate()` exists in the store interface, but nothing calls it.
+Each upload, version upload, delete, version delete and expiry changes its counters in the same atomic write as the rows, so a counter cannot drift from a failed or repeated request. A version delete subtracts only while the version row exists, so concurrent deletes of one version subtract once. The same write clears the asset's active version when it was the deleted one.
 
-- An over-count persists until someone corrects the row by hand.
-- `assetCount` rows written before 2026-12-24 also counted versions, so they can be too high.
-- Quota enforcement should use the counter value as it is, accepting that it may be inflated.
+The scheduled run recounts the counters, on both runtimes:
+
+- One SQL statement per scope computes the size and count from the asset and version rows and writes the counter, so an upload that commits at the same moment is not lost.
+- It covers scopes that have rows and no counter (the backfill), and removes the counter of a project or workspace that is gone. With an external directory a workspace exists only as `projects.workspace_id`, and that is what the recount reads.
+- A run handles at most 100 scopes and stays inside the run's subrequest budget. The position is kept in `maintenance_state`, so the next run continues there. A new pass starts at most once a day.
+- A scope whose recount fails is counted in the log and tried again in the next pass. It does not hold up the others.
+- At the end of a pass the log says how many counters were checked and corrected and by how many bytes, and how many assets belong to projects that no longer exist. It names no project, workspace or asset.
+
+What can still be off, until the next pass:
+
+- Two completions of one presigned upload that run at the same time can both count it.
+- A version uploaded to an asset that is being deleted can stay counted.
+
+What a counter never holds:
+
+- Extracted files and thumbnails.
+- Presigned uploads that have not completed, blobs that no asset or version references, and the staged parts of unfinished uploads through the storage-compatible API.
+- Assets whose project no longer exists.
+
+### Quotas
+
+Three settings cap the counters. Each is off unless it is set:
+
+| Setting | Limits |
+|---------|--------|
+| `STORAGE_QUOTA_PROJECT_BYTES` | each project |
+| `STORAGE_QUOTA_WORKSPACE_BYTES` | each workspace, all its projects together |
+| `STORAGE_QUOTA_ANONYMOUS_BYTES` | all anonymous uploads together |
+
+A value is a whole number of bytes from 1 to 2^53 - 1. Anything else, including an empty value, is a configuration error that names the setting.
+
+**The write decides.** The batch that inserts an asset or version row and raises its counters ends with one more statement per limited scope. It sets the counter to NULL when the counter is now over its limit. The column is `NOT NULL`, so the statement fails and the whole batch rolls back. Parallel uploads therefore cannot pass the limit together. This covers direct uploads, new versions, completed presigned uploads and objects written through the storage-compatible API, because all of them use the same batches.
+
+A failed batch says nothing portable about its cause, so the store reads the row and the counters again: when the row is absent and a counter has no room, the failure is a quota refusal. If space was freed in between, the original error is returned as a server error and a retry succeeds.
+
+**An early check saves the transfer.** Direct uploads, new versions, new presigned sessions (of an asset or of a version) and objects written through the storage-compatible APIs are refused before any bytes move when the declared size does not fit. A resumable or multipart upload through those APIs is refused at its start when there is no room at all, a chunk when the bytes received so far no longer fit, and a part when it does not fit by itself. The commit of such an upload is checked with its full size before it copies the staged bytes. An import asks its upstream for the size and copies nothing that does not fit; it is tried again later like any other failed import (ADR-019), and fails for good after the last attempt. For a file that the client compresses before sending, the declared size is larger than what is stored, so only a scope with no room at all refuses it at that point.
+
+A presigned upload is checked again when it completes, with the size that arrived, before the index of a zip is written. The write decides, as for every upload.
+
+**What the caller sees.** `413` with `{"error":"Storage quota exceeded for this project"}` (or `this workspace`, or `anonymous uploads`). The GCS API answers its own `413` error body, and the S3 API `403` with the code `QuotaExceeded`. The early check refuses before anything is stored. When uploads race past it, the stored bytes of a refused direct upload have no owner, and the sweep of unowned objects deletes them a day later (ADR-017). A refused presigned completion keeps its session and its bytes, so completing it again works once there is room, until the session expires. A scope over its limit can still be read, deleted from and shrunk.
+
+**Copies are refused like new bytes.** An upload whose bytes the workspace already holds counts in full, gets the same status and body, and takes no reference to the stored blob, so a quota does not reveal which files a workspace holds (ADR-017).
+
+**What the counter leaves out.** The quota limits what assets hold. It is not an exact cap on the storage bill, so watch the size of the bucket as well:
+
+- **Extracted files and thumbnails are not counted.** The extraction limits bound the extracted files.
+- Bytes that are on their way count when the upload completes. An upload that never completes is not in the counter. [ADR-000](./000-ephemeral-asset-hosting.md) says what is cleaned up after it.
+- Bytes stored by hash stay for a day after their last asset is deleted, and are not counted during that day (ADR-017 §5).
+- The size is the one recorded at completion. The recount adds up the same sizes, and does not measure the objects again.
+- A project outside any workspace has only the project quota.
+- The anonymous quota is one total for all visitors.
 
 ### Cleanup of Expired Assets
 
@@ -89,37 +139,57 @@ When the cleanup job deletes an expired asset, it decrements the asset's scopes 
 
 ### Project/Workspace Deletion
 
-- **Project deletion:** Delete `storage_usage:project:{id}` and decrement the workspace counter by the project's `totalSize`.
-- **Workspace deletion:** Delete `storage_usage:workspace:{id}`.
+A project is deleted only when it has no asset left. While it has one, expired or not, `DELETE /api/v1/projects/:id` answers `409 {"error":"Project still has assets"}` and changes nothing. The check and the deletes are one atomic write, and an asset is created only while its project exists, checked in the same atomic write as its row. An upload that ends after its project was deleted fails and creates no asset, job or usage. A version is written the same way, only while its asset exists, so a version upload that ends after its asset was deleted fails and adds no version, job or usage. A storage compatibility bucket is created only while its project exists.
+
+What happens to the rest of the project:
+
+| What | On project deletion |
+|------|---------------------|
+| Project usage counter | Deleted with the project row. |
+| Workspace usage counter | Unchanged. Each asset delete already took the asset off it. |
+| Storage compatibility buckets, key bindings, resumable upload sessions, credentials (ADR-019) | Deleted with the project row. What unfinished uploads staged is queued for cleanup in the same write. |
+| Presigned upload sessions | Kept until they expire. They can no longer be completed. A file already uploaded for one is not served, and the scheduled run deletes it a day after the session expired ([ADR-000](./000-ephemeral-asset-hosting.md)). |
+| Site names (ADR-013) | An active name needs an asset, so none is left. Released names finish their cooldown and are then purged. |
+| Extraction jobs | Rows of deleted assets stay, and nobody can read them through the API. |
+
+Deleting a workspace, which needs it to have no projects, deletes its `workspace:<id>` counter in the same write.
 
 ### API Exposure
 
-Planned, not built: embed `storageUsage` in existing GET responses (no new endpoints needed initially):
+`GET` of one project or workspace includes `storageUsage`, also with an external directory:
 
 ```json
 // GET /api/v1/projects/:id
 {
-  "id": "...", "name": "...",
-  "storageUsage": { "totalSize": 1234567, "assetCount": 5, "updatedAt": 1710000000000 }
+  "project": {
+    "id": "...", "name": "...",
+    "storageUsage": { "totalSize": 1234567, "assetCount": 5, "updatedAt": 1710000000000 }
+  }
 }
 
 // GET /api/v1/workspaces/:id
 {
-  "id": "...", "name": "...",
-  "storageUsage": { "totalSize": 9876543, "assetCount": 42, "updatedAt": 1710000000000 }
+  "workspace": {
+    "id": "...", "name": "...",
+    "storageUsage": { "totalSize": 9876543, "assetCount": 42, "updatedAt": 1710000000000 }
+  }
 }
 ```
 
-If `storageUsage` has no counter yet, the field is `null`.
+The counter is read at the same time as the row or its access check, so the field costs a statement but no round trip. Without a counter the field is `null`. Only a caller who may read the project or workspace gets the response. A quota that is set is the exception, because a refusal always tells something: whoever may upload can find out, by trying sizes, how much still fits, and so how much the others who share the limit store. That holds for the projects of one workspace, and for all visitors with the anonymous quota. They learn a size, not a name, a content or a project, and quotas are off by default.
+
+The list endpoints leave the field out. With an external directory the workspace list comes from the directory, so one query cannot return the rows with their counters.
 
 ## Changes
 
 - 2026-12-09: Anonymous assets count under the `anonymous` scope instead of being skipped, and expiry cleanup decrements the asset's scopes. Previously expiry decremented nothing and left it to a reconciliation job that was never built.
 - 2026-12-24: Expiry removes the asset and its usage in one atomic write, and `assetCount` counts assets only: a version upload or delete changes `totalSize` alone. The claims that a reconciliation job corrects drift or backfills counters are removed.
+- 2026-12-24: A project that still has assets cannot be deleted, and its counter is deleted with it. The workspace counter is no longer said to change then. A version adds to the counters only while its asset exists.
+- 2026-12-24: The scheduled run recounts every counter at most once a day, which also backfills missing ones. `recalculate()` is removed. A version delete is one atomic write. Quotas can be set per project, per workspace and for anonymous uploads. `storageUsage` is in the project and workspace responses.
 
 ## Alternatives Considered
 
-These were weighed for the original KV design, which assumed the reconciliation job described under Accuracy.
+These were weighed for the original KV design, which assumed a reconciliation job.
 
 ### Embed counters in project/workspace KV records
 
@@ -139,11 +209,11 @@ Rejected because: Durable Objects provide strong consistency and atomic operatio
 
 ## Consequences
 
-- Storage usage is counted per project and per workspace. No endpoint returns the counters yet
-- Counters are approximate, over-counts persist, and nothing corrects them (see Accuracy)
-- There is no backfill: assets stored before a counter existed are not in it
-- Anonymous/demo-mode assets count under the `anonymous` scope, and delete and expiry take them off it. Anonymous assets that were live when this shipped were never counted, yet their removal still subtracts them, so the scope can under-count, floored at 0. Those subtractions stop once the last of those assets is gone. That has no fixed deadline, because an asset's expiry can be extended. An under-count is gone the first time no anonymous asset is live; an over-count is not
-- Future quota enforcement can read the counter and reject uploads that would exceed the limit
+- Storage usage is counted per project and per workspace, and shown to those who may read them
+- A counter that is wrong is corrected within about a day, or later when there are more scopes than the runs of one day can handle
+- Assets stored before a counter existed are added by the first pass
+- Anonymous/demo-mode assets count under the `anonymous` scope, and delete and expiry take them off it
+- An operator can cap storage, with the gaps listed under Quotas. Extracted files are the largest one
 - `extractedSize` tracking can be added later by incrementing counters in the extraction job handler
 
 ## Appendix: KV→D1 Migration Candidates

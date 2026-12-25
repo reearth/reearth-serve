@@ -20,11 +20,10 @@ export function registerGetRoute(app: Hono<AppEnv>) {
     }),
     zValidator("param", idParamSchema),
     async (c) => {
-      const metadata = c.get("metadata");
       const versions = c.get("versions");
       const { id } = c.req.valid("param");
 
-      const access = await authorizeAsset(accessCtx(c), await enrichAssetWithVersion(metadata, versions, id), "read_asset");
+      const access = await authorizeAsset(accessCtx(c), await enrichAssetWithVersion(versions, id), "read_asset");
       if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
       const asset = access.value;
 

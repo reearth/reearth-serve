@@ -1,0 +1,14 @@
+The names an index build holds are not limited.
+kills: ^TestIndexCaps$
+diff --git a/container/archive-extractor/index_format.go b/container/archive-extractor/index_format.go
+--- a/container/archive-extractor/index_format.go
++++ b/container/archive-extractor/index_format.go
+@@ -95,7 +95,7 @@
+ 	if !utf8.ValidString(rawPath) {
+ 		return fmt.Errorf("%w: the name of entry %d is not valid UTF-8", errNotIndexable, index)
+ 	}
+-	if len(rawPath) > t.maxNames-len(t.names) {
++	if false {
+ 		return fmt.Errorf("%w: more than %d bytes of names", errNotIndexable, t.maxNames)
+ 	}
+ 	var r [entryRecordBytes]byte

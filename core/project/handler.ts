@@ -2,14 +2,19 @@ import { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../types";
-import { createProject, listProjects, deleteProject } from "./usecase";
+import { createProject, listProjects } from "./usecase";
 import { accessCtx, authorizeProject, authorizeWorkspace, deniedResponse } from "../auth/access";
+import { WorkspaceGone } from "../workspace/repository";
 import {
-  projectResponseSchema, projectListResponseSchema, idParamSchema, projectListQuerySchema, createProjectBodySchema,
+  projectResponseSchema, projectDetailResponseSchema, projectListResponseSchema, idParamSchema, projectListQuerySchema, createProjectBodySchema,
 } from "../../shared/openapi";
 import { registerProjectHostRoutes } from "../site/handler";
 import { registerProjectCompatRoutes } from "../compat/handler";
+import { registerProjectEventRoutes } from "../event/handler";
+import { registerProjectWebhookRoutes } from "../webhook/handler";
+import { WebhookService } from "../webhook/service";
 import { jsonError, jsonResponse } from "../openapi";
+import { projectUsageScope } from "../usage/scope";
 
 export const projectRoutes = new Hono<AppEnv>();
 
@@ -17,6 +22,11 @@ export const projectRoutes = new Hono<AppEnv>();
 // whole hosts API reads in one file.
 registerProjectHostRoutes(projectRoutes);
 registerProjectCompatRoutes(projectRoutes);
+registerProjectEventRoutes(projectRoutes, (c) => c.get("eventLog").store);
+registerProjectWebhookRoutes(projectRoutes, (c) => {
+  const webhooks = c.get("webhooks");
+  return webhooks && new WebhookService(webhooks);
+});
 
 projectRoutes.get("/",
   describeRoute({
@@ -78,8 +88,15 @@ projectRoutes.post("/",
     }
 
     const projects = c.get("projects");
-    const project = await createProject(projects, body.name, user.id, body.workspaceId);
-    return c.json({ project }, 201);
+    // An external directory's workspaces have no row here.
+    const workspaceMustExist = Boolean(body.workspaceId && c.get("tenancy").admin);
+    try {
+      const project = await createProject(projects, body.name, user.id, body.workspaceId, { workspaceMustExist });
+      return c.json({ project }, 201);
+    } catch (e) {
+      if (e instanceof WorkspaceGone) return c.json({ error: "Workspace not found" }, 404);
+      throw e;
+    }
   },
 );
 
@@ -88,7 +105,7 @@ projectRoutes.get("/:id",
     tags: ["Projects"],
     summary: "Get project",
     responses: {
-      200: jsonResponse("Project details", projectResponseSchema),
+      200: jsonResponse("Project details", projectDetailResponseSchema),
       401: jsonError("Authentication required"),
       404: jsonError("Project not found"),
     },
@@ -100,9 +117,14 @@ projectRoutes.get("/:id",
       return c.json({ error: "Authentication required" }, 401);
     }
 
-    const access = await authorizeProject(accessCtx(c), c.req.valid("param").id, "read");
+    const { id } = c.req.valid("param");
+    // The counter is read beside the access decision to save a round trip.
+    const [access, storageUsage] = await Promise.all([
+      authorizeProject(accessCtx(c), id, "read"),
+      c.get("storageUsage").get(projectUsageScope(id)),
+    ]);
     if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found" });
-    return c.json({ project: access.value });
+    return c.json({ project: { ...access.value, storageUsage } });
   },
 );
 
@@ -114,6 +136,7 @@ projectRoutes.delete("/:id",
       204: { description: "Project deleted" },
       401: jsonError("Authentication required"),
       404: jsonError("Project not found"),
+      409: jsonError("Project still has assets"),
     },
   }),
   zValidator("param", idParamSchema),
@@ -125,7 +148,9 @@ projectRoutes.delete("/:id",
 
     const access = await authorizeProject(accessCtx(c), c.req.valid("param").id, "delete");
     if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found or not authorized" });
-    await deleteProject(c.get("projects"), c.get("compat"), access.value.id);
+    if ((await c.get("projects").delete(access.value.id)) === "has_assets") {
+      return c.json({ error: "Project still has assets" }, 409);
+    }
     return c.body(null, 204);
   },
 );

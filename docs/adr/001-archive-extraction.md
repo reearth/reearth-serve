@@ -4,6 +4,23 @@
 - **Date:** 2026-03-12
 - **Deciders:** @rot1024
 
+## Amendment 2026-12-25: What later decisions changed
+
+The three phases, the checkpoint in object storage, the callback and the path rules are as described below. These details changed:
+
+| Text below | Now |
+|---|---|
+| The image is `FROM scratch` | `gcr.io/distroless/static-debian12:nonroot` ([ADR-013](./013-static-site-hosting.md) A4) |
+| Each zip entry is read through `R2ReaderAt` | One ranged GET per entry ([ADR-010](./010-large-archive-extraction-hardening.md)). A deflated entry of a compressible type is stored as gzip without compressing it again ([ADR-011](./011-recompression-free-extraction.md)) |
+| A checkpoint every 100 entries | Every 100 stored files or 2 minutes, whichever comes first |
+| `max_concurrency` 5 within `max_instances: 10`, `max_retries` 3 | `max_instances` is 20 and `max_retries` 20, with a delay that grows from 60 s to 20 min |
+| The container sleeps after 5 minutes without a request | It is kept while its process answers `/health`, for at most 24 hours |
+| `PutObject` has no length parameter | It takes `contentLength`, with -1 for an unknown size |
+| The archive is stored at `assets/{assetId}/{filename}` | It can also be a shared blob ([ADR-017](./017-content-addressed-blobs-and-integrity.md)). The job message carries its key |
+| Files of an archive are served only once it is `ready`, after extraction | A zip is served from the archive itself before and during extraction, and stays `ready` when extraction fails. `SERVE_ALL_ARCHIVES_ON_ARRIVAL` does the same for the other formats ([ADR-018](./018-servable-on-arrival.md)) |
+| Archives of any size within the storage limits | One archive has caps on entries, bytes and ratio ([ADR-010](./010-large-archive-extraction-hardening.md)) |
+| `worker/extraction/handler.ts` | `core/extraction/handler.ts` |
+
 ## Context
 
 Re:Earth Serve needs to support uploading archive files (ZIP, tar, tar.gz) containing spatial data (3D Tiles, vector tiles, GeoJSON collections, etc.) and serving individual extracted files via HTTP. Archives can be multi-GB with hundreds of thousands of files.
@@ -99,7 +116,7 @@ The same image has a second mode, `MODE=verify`, that hashes one stored object f
 
 - Backslash separators are converted to forward slashes
 - Root folder auto-stripping: if all entries share a single root folder matching the archive name (with or without extension), that prefix is removed
-- Entries whose normalized path leaves the extraction root (a leading `..` segment, a path that is still absolute after the leading `/` is trimmed, or an empty name) are skipped and reported as entry errors on the completed job
+- Entries whose normalized path leaves the extraction root (a leading `..` segment, a path that is still absolute after the leading `/` is trimmed, or an empty name) are skipped and reported as entry errors on the completed job. A job whose entries are all skipped fails (ADR-010)
 
 ```
 data.zip containing data/tileset.json → tileset.json
@@ -129,6 +146,8 @@ assets/{assetId}/files/{path}                     # Extracted files
 
 A version's job writes the same tree under `assets/{assetId}/v/{versionId}/` and reports to its own job ID, not the asset's (ADR-005, amendment 2026-11-05).
 
+A file stored as gzip carries its uncompressed size in the object metadata `original-size`, which delivery uses to answer a `Range` request with 206. A file extracted before that metadata existed answers a `Range` request with 200 and the whole content, which HTTP allows. Uploading its archive again adds the size. A range that starts more than 64 MiB into a file stored as gzip also gets 200 and the whole content (ADR-000).
+
 ### Manifest format (`_manifest.jsonl`)
 
 ```jsonl
@@ -157,14 +176,17 @@ pending ──── container reports "running" ────▶ extracting
                               "completed")                   "failed")
 ```
 
+A zip that can be read from the original goes to `ready` when its extraction
+fails, not to `failed`.
+
 | Status | Meaning | Trigger |
 |---|---|---|
 | `pending` | Archive uploaded, waiting for extraction container to start | Asset upload (direct or presigned) |
 | `extracting` | Container is running, files are being extracted to R2 | Container POST `/api/internal/jobs/:id/status` with `status: "running"` |
-| `ready` | Extraction complete, all files are accessible via `/files/:id/*path` | Container POST with `status: "completed"` |
-| `failed` | Extraction failed (timeout, corrupt archive, etc.) | Container POST with `status: "failed"` |
+| `ready` | Files are accessible via `/files/:id/*path`: extraction is complete, or its last run failed on a zip that can be read from the original ([ADR-018](./018-servable-on-arrival.md)). Only a completed extraction sets `fileCount` | Container POST with `status: "completed"`, or a failure as below on such a zip |
+| `failed` | Extraction failed (timeout, corrupt archive, etc.), and the archive is not a zip that can be read in place | Container POST with `status: "failed"`, or the cleanup job when the retries run out |
 
-Non-archive assets (single files) have no `status` field — they are immediately accessible after upload.
+Non-archive assets (single files) have no `status` field — they are immediately accessible after upload. Neither has an archive uploaded with extraction skipped.
 
 ## API changes
 
@@ -248,7 +270,7 @@ For gzip-compressed files, the container uses S3 multipart upload (10MB parts) t
 
 ### Container logs
 
-The Go binary writes logs to `assets/{assetId}/_archive/_log.txt` in R2 via `log.SetOutput(io.MultiWriter(os.Stderr, logBuf))`. Logs are flushed on both success and failure. A log over 2 MiB keeps only its first and last 1 MiB (ADR-010). Retrieve with:
+The Go binary writes logs to `assets/{assetId}/_archive/_log.txt` in R2 via `log.SetOutput(io.MultiWriter(os.Stderr, logBuf))`. The log is stored before the final report, for completed and for failed runs, so it ends there. The report is what makes the Worker remove the files of an asset that was deleted meanwhile, and nothing stored after it would be removed. A log that cannot be written does not change how the run ends. A log over 2 MiB keeps only its first and last 1 MiB (ADR-010). Retrieve with:
 
 ```bash
 npx wrangler r2 object get reearth-serve/assets/{assetId}/_archive/_log.txt --pipe
@@ -267,3 +289,39 @@ npx wrangler r2 object get reearth-serve/assets/{assetId}/_archive/_log.txt --pi
 - Path normalization handles Windows-created archives transparently
 - Compressible files (JSON, GeoJSON, CSV, etc.) are gzip-compressed before upload, saving storage and transfer costs
 - Cron trigger re-starts failed/stalled jobs every 10 minutes
+
+## Follow-up (2026-12-25): more formats, and reading before extraction
+
+**Formats.** The extractor unpacks zip, tar, tar.gz and tar.bz2. With
+`ACCEPT_MORE_ARCHIVE_FORMATS=true` on the Worker, uploads named `.7z`,
+`.tar.xz`, `.txz`, `.tar.zst` or `.tzst` are archives too. All of them except
+zip use the sequential single pass described above. A 7z file keeps its
+directory at its end, so its headers are read with range requests first, and
+its folders are then decoded in order. ADR-018 §2 lists the 7z features that
+are refused. The caps of ADR-010 apply to every format.
+
+**`ready` no longer means "extracted" for every archive.** ADR-018 lets Serve
+list and read an archive from its original:
+
+- A zip is served that way from the moment its upload completes until its
+  extraction finishes. If the extraction fails, it stays `ready` and is still
+  served from the original, as long as it can be read in place.
+- The other formats behave as this ADR describes, unless
+  `SERVE_ALL_ARCHIVES_ON_ARRIVAL` is on. They then follow the same rule as zip.
+- After extraction, a path with no extracted file answers `404`, unless
+  `SERVE_MISSED_ENTRIES_FROM_ORIGINAL` is on.
+
+**A step before Phase A.** When either of those two settings is on, the Worker
+starts the extractor with `ARCHIVE_INDEX=true`. For an archive that is not a
+zip, the job first writes an index of it, and reports the index with a
+`running` status update so that the archive can be read while it is extracted.
+The step adds two objects to the storage layout:
+
+```
+assets/{assetId}/_archive/container.v2   # Index of an archive that is not a zip
+assets/{assetId}/_archive/pack.v1        # Repacked contents, only when the original cannot be read from the middle
+```
+
+The step is tried at most twice per job. If it fails, the extraction goes on
+without an index. An archive can hold as much compressed data in `pack.v1` as in
+its extracted files, so repacking takes storage as well as time.

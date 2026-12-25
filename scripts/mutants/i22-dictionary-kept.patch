@@ -1,0 +1,13 @@
+A pack segment may refer to the one before it.
+kills: ^TestPackSegmentsFollowLargeEntries$
+diff --git a/container/archive-extractor/pack_writer.go b/container/archive-extractor/pack_writer.go
+--- a/container/archive-extractor/pack_writer.go
++++ b/container/archive-extractor/pack_writer.go
+@@ -66,7 +66,6 @@ func (p *packWriter) endSegment() error {
+ 		return nil
+ 	}
+ 	start := p.written
+-	p.deflate.Reset(writerFunc(p.writeOut))
+ 	if _, err := p.deflate.Write(p.pending); err != nil {
+ 		return err
+ 	}
