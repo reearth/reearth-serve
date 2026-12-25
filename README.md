@@ -270,7 +270,7 @@ A request body that is not a file holds at most 2 MiB (2,097,152 bytes); a large
 | `POST` | `/api/v1/assets/uploads` | Create presigned upload session (`sha256` required unless multipart) |
 | `POST` | `/api/v1/assets/:id/uploads` | Create presigned upload session for a new version of an asset (`sha256` required unless multipart) |
 | `POST` | `/api/v1/assets/uploads/:id/complete` | Complete upload session: answers with the new asset, or with the new version. Answers `422` and has the cleanup cron delete the file when it is larger than the declared `size` |
-| `POST` | `/api/v1/assets/:id/extract` | Start archive extraction. `409` when its job changed meanwhile |
+| `POST` | `/api/v1/assets/:id/extract` | Start archive extraction. `409` when its job changed meanwhile, `429` with `Retry-After` when it was started again three times this hour |
 | `POST` | `/api/v1/assets/:id/thumbnails` | Generate the asset's thumbnails again: of the current version, or of the asset when it has no versions. `202` when queued, `501` when this server cannot generate them |
 | `POST` | `/api/v1/assets/:id/versions/:versionId/thumbnails` | Generate one version's thumbnails again |
 | `POST` | `/api/v1/assets/:id/signed-urls` | Mint a delivery token for a restricted asset (`{ prefix?, versionId?, expiresIn? }`) |
@@ -282,7 +282,7 @@ A request body that is not a file holds at most 2 MiB (2,097,152 bytes); a large
 | `DELETE` | `/api/v1/assets/:id/hosts/:hostname` | Release a name (410 and held for 30 days; a custom domain that was never verified is free at once and answers 404) |
 | `GET` | `/api/v1/jobs` | List jobs (`?limit=&cursor=`) |
 | `GET` | `/api/v1/jobs/:id` | Get extraction job status |
-| `POST` | `/api/v1/jobs/:id/retry` | Retry a failed job. `400` when it is completed or nothing is left to run, `409` when it changed meanwhile |
+| `POST` | `/api/v1/jobs/:id/retry` | Retry a failed job, at most three times an hour together with `/extract`. `400` when it is completed or nothing is left to run, `409` when it changed meanwhile, `429` with `Retry-After` past the limit |
 | `GET` | `/api/v1/me` | Get current user info + every workspace the user belongs to |
 | `GET` | `/api/v1/projects` | List projects (`?workspaceId=` filter) |
 | `POST` | `/api/v1/projects` | Create project |
