@@ -30,7 +30,7 @@ import {
   applySiteHeaders, siteRedirect, siteRedirectResponse, targetFilePath,
 } from "./site-routing";
 import { errorResponseSchema } from "../../shared";
-import { parseRange, resolveRange, sliceStream, withLength, type RangeRequest } from "./stream";
+import { parseRange, resolveRange, sliceStream, withLength, withLengthOnceEnded, type RangeRequest } from "./stream";
 import { archiveFallback, fileSource, hasIndex, isRefused, locate, type Located, type Lookup } from "./locate";
 import { CONTENT_SHA256_HEADER } from "../asset/integrity";
 import {
@@ -796,7 +796,7 @@ async function sendLocated(located: Located, opts: ServeOptions): Promise<Respon
 
   if (part.kind === "whole") {
     headers["Content-Length"] = String(originalSize);
-    return new Response(withLength(decompressed, originalSize), { status: 200, headers });
+    return new Response(withLengthOnceEnded(decompressed, originalSize), { status: 200, headers });
   }
 
   headers["Content-Range"] = `bytes ${part.offset}-${part.offset + part.length - 1}/${originalSize}`;
