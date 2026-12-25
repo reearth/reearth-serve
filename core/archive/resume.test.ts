@@ -21,7 +21,8 @@ async function decoded(input: AsyncGenerator<Uint8Array>, options: InflateOption
 let seed = 1;
 const random = () => (seed = (Math.imul(seed, 1103515245) + 12345) >>> 0).toString(36);
 const text = Buffer.from(Array.from({ length: 60_000 }, () => `<pos>${random()}</pos>`).join("\n"));
-const raw = deflateRawSync(text);
+// A low memLevel makes hundreds of small blocks, so that some start at every bit whichever zlib Node was built with.
+const raw = deflateRawSync(text, { memLevel: 4 });
 const starts = blockStarts(raw).filter(({ logical }) => logical > 0);
 
 describe("decoding from the middle of a deflate stream", () => {
