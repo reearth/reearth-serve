@@ -24,7 +24,7 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
         201: jsonResponse("Extraction job created", jobResponseSchema),
         400: jsonError("Bad request"),
         404: jsonError("Asset not found"),
-        409: jsonError("The job changed meanwhile"),
+        409: jsonError("The extraction job changed meanwhile"),
       },
     }),
     zValidator("param", idParamSchema),
