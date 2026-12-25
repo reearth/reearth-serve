@@ -129,6 +129,22 @@ describe("inflate", () => {
     expect(Math.max(...(await sizes(slow())))).toBeLessThan(64 * 1024);
   });
 
+  test("gives the decoder no new piece while it still holds the last one", async () => {
+    vi.stubGlobal("DecompressionStream", SlowToTakeDecoder);
+    try {
+      SlowToTakeDecoder.waiting = SlowToTakeDecoder.most = 0;
+      const input = async function* () {
+        for (;;) yield new Uint8Array(8 * 1024);
+      };
+      const chunks = inflate(input(), { format: "gzip", toEnd: true });
+      for (let read = 0; read < 30; read++) await chunks.next();
+      expect(SlowToTakeDecoder.most).toBe(1);
+      await chunks.return(undefined);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   test("feeds the decoder at the pace of its caller", async () => {
     vi.stubGlobal("DecompressionStream", EagerDecoder);
     try {
@@ -203,6 +219,32 @@ class SoonDecoder {
 class LateDecoder extends TransformStream<Uint8Array, Uint8Array> {
   constructor() {
     super({ transform: (chunk, output) => void setTimeout(() => output.enqueue(chunk), 30) });
+  }
+}
+
+/** Gives output for a piece before it has taken all of it. */
+class SlowToTakeDecoder {
+  static waiting = 0;
+  static most = 0;
+  readonly readable: ReadableStream<Uint8Array>;
+  readonly writable: WritableStream<Uint8Array>;
+  constructor() {
+    let output!: ReadableStreamDefaultController<Uint8Array>;
+    this.readable = new ReadableStream({ start: (c) => void (output = c) });
+    const taking = new WritableStream<Uint8Array>({
+      async write() {
+        output.enqueue(new Uint8Array(64 * 1024));
+        await new Promise((r) => setTimeout(r, 3));
+        SlowToTakeDecoder.waiting--;
+      },
+    });
+    const writer = taking.getWriter();
+    const write = (chunk: Uint8Array) => {
+      SlowToTakeDecoder.most = Math.max(SlowToTakeDecoder.most, ++SlowToTakeDecoder.waiting);
+      return writer.write(chunk);
+    };
+    const abort = () => writer.abort();
+    this.writable = { getWriter: () => ({ closed: writer.closed, write, abort }) } as unknown as WritableStream<Uint8Array>;
   }
 }
 
