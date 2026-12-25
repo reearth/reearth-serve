@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { EventWarehouseContainer } from "./container";
 
@@ -97,6 +98,8 @@ beforeEach(() => {
     setTimeout(() => controller.abort(new DOMException("timed out", "TimeoutError")), ms);
     return controller.signal;
   });
+  // The real one hashes on another thread, and minutes can pass on the fake clock meanwhile.
+  vi.spyOn(crypto.subtle, "digest").mockImplementation(async (_, data) => new Uint8Array(createHash("sha256").update(new Uint8Array(data as ArrayBuffer)).digest()).buffer);
 });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
