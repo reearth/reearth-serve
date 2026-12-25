@@ -6,6 +6,7 @@ import {
   SINGLE_FILE_ID, VERSION_ID,
 } from "../../adapters/memory/fixture";
 import { siteFixture, SUFFIX } from "../../adapters/memory/site-fixture";
+import { writeZip } from "../../adapters/memory/zip";
 import type { AssetMetadata } from "../asset/model";
 import { versionThumbKey } from "../asset/usecase/shared";
 import { thumbnailFilename } from "../thumbnail/sizes";
@@ -421,6 +422,26 @@ describe("X-Content-SHA256 (ADR-017 §2)", () => {
       await f.storage.delete(KEY);
       expect(await f.hashes()).toEqual(all(sha256Hex(body)));
       expect((await f.app.request(`/files/${ID}/site.zip`)).headers.get("ETag")).toContain("tag-of-a-multipart-upload-2");
+    });
+
+    test("If-Range is compared with the tag a row keeps when it moved to a blob, for the archive and for an entry read in place", async () => {
+      const zip = writeZip([{ name: "tile.bin", data: new TextEncoder().encode("0123456789") }]);
+      const [blobKey, etag] = [`blobs/w1/${sha256Hex(zip)}/one`, '"tag-of-a-multipart-upload-2"'];
+      const f = await upload({ blobKey, storeEtag: etag, sha256: sha256Hex(zip), size: zip.byteLength, status: "pending" });
+      await f.storage.put(blobKey, toStream(zip), "application/zip", zip.byteLength);
+      await f.storage.delete(KEY);
+      const copyTag = (await f.storage.head(blobKey))!.etag!;
+      const read = async (path: string, ifRange: string) => {
+        const res = await f.app.request(`/files/${ID}/${path}`, { headers: { Range: "bytes=2-3", "If-Range": ifRange } });
+        return [res.status, res.headers.get("X-Content-SHA256"), new Uint8Array(await res.arrayBuffer())];
+      };
+      expect(await read("site.zip", etag)).toEqual([206, sha256Hex(zip), zip.slice(2, 4)]);
+      expect(await read("site.zip", copyTag)).toEqual([200, sha256Hex(zip), zip]);
+
+      const entryTag = (await f.app.request(`/files/${ID}/tile.bin`)).headers.get("ETag")!;
+      expect(entryTag).toContain("tag-of-a-multipart-upload-2");
+      expect(await read("tile.bin", entryTag)).toEqual([206, null, new TextEncoder().encode("23")]);
+      expect(await read("tile.bin", copyTag)).toEqual([200, null, new TextEncoder().encode("0123456789")]);
     });
 
     test("beside an original stored by its hash, an extracted file answers a Range from its stored size and sends no hash", async () => {
