@@ -32,4 +32,15 @@ describe.each([
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ asset: { id: ASSET_ID, activeVersionId: VERSION_ID, currentVersion: { id: VERSION_ID } } });
   });
+
+  test("answers 404 when the asset is deleted while it is being changed", async () => {
+    const f = await twoAssets();
+    const update = f.metadata.update.bind(f.metadata);
+    f.metadata.update = async (...args) => {
+      await update(...args);
+      f.metadata.assets.delete(ASSET_ID);
+    };
+    expect((await send(f, VERSION_ID)).status).toBe(404);
+    expect(f.metadata.assets.has(ASSET_ID)).toBe(false);
+  });
 });
