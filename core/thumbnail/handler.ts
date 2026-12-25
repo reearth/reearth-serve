@@ -8,15 +8,14 @@ import { thumbnailFilename, THUMBNAIL_CONTENT_TYPE } from "./sizes";
 import type { Deps } from "../types";
 import type { QueueMessage } from "../queue/port";
 
-// 20 MiB dispatch threshold. Below this we run jSquash inside the Worker;
-// above this we hand off to the libvips container. The boundary is intentionally
-// well under the 128 MiB Worker memory ceiling because raw-pixel buffers can be
-// 4–6× the encoded JPEG size.
-const WORKER_INLINE_MAX_BYTES = 20 * 1024 * 1024;
+// Up to here jSquash decodes inside the Worker; anything larger goes to the
+// libvips container. The limit bounds the decode time: a PNG can hold a
+// thousand times its size in compressed data that the decoder goes through.
+const WORKER_INLINE_MAX_BYTES = 4 * 1024 * 1024;
 
 // Decode memory scales with pixels, not file size: RGBA is 4 bytes per pixel
 // and the pipeline holds about three copies (decoder WASM heap, JS ImageData,
-// resize WASM heap), next to a source buffer of up to 20 MiB. 6 MP peaks near
+// resize WASM heap), next to the source buffer. 6 MP peaks near
 // 72 MiB of pixels plus the source, under the 128 MiB isolate cap. A 12 MP
 // phone photo (~150 MiB peak) goes to the container instead. Runtimes without
 // a thumbnail container (Node, which has no isolate cap) skip this limit.
@@ -48,6 +47,11 @@ async function processMessage(msg: ThumbnailMessage, deps: Deps): Promise<void> 
       // a couple of times before going to DLQ.
       throw new Error(`Source object not found: ${msg.sourceKey}`);
     }
+    // A presigned upload URL can replace the object after the upload.
+    if (source.size > WORKER_INLINE_MAX_BYTES) {
+      await source.body.cancel().catch(() => {});
+      return generateInContainer(msg, deps);
+    }
     const buffer = await new Response(source.body).arrayBuffer();
     if (hasTooManyScans(buffer)) {
       // Not for the container either: it has the same limit and refuses it too.
@@ -62,6 +66,10 @@ async function processMessage(msg: ThumbnailMessage, deps: Deps): Promise<void> 
       return;
     }
   }
+  await generateInContainer(msg, deps);
+}
+
+async function generateInContainer(msg: ThumbnailMessage, deps: Deps): Promise<void> {
   await deps.containers.generateThumbnails({
     assetId: msg.assetId,
     versionId: msg.versionId,
