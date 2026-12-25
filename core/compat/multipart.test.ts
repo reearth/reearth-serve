@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, test } from "vitest";
 import { compatFixture } from "../../adapters/memory/gcs-fixture";
+import { storeCredentials } from "../../adapters/memory/service-fixture";
 import type { ServicePrincipal } from "../auth/types";
 import type { Limits } from "../types";
 import { checksumOf, type Checksum } from "./checksum";
@@ -27,6 +28,7 @@ function partBody(text: string, checksum: Checksum | null = null): PartBody {
 
 async function setup(over: Parameters<typeof compatFixture>[0] = {}) {
   const f = await compatFixture(over);
+  await storeCredentials(f.compat, ["SERVEA", "SERVEB"]);
   let clock = 1_000_000;
   const now = () => clock;
   const as = (id = "SERVEA", over: Partial<ServicePrincipal["grant"]> = {}) => {

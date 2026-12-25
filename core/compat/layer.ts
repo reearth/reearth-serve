@@ -1,6 +1,6 @@
 import type { Deps } from "../types";
 import type { AssetMetadata, AssetVersion } from "../asset/model";
-import { HoldLost, NotCurrent, ProjectGone, type Publishing } from "../asset/repository";
+import { HoldLost, NotCurrent, ProjectGone, type AtomicWrites, type Publishing } from "../asset/repository";
 import type { Project } from "../project/model";
 import { authorizeService } from "../auth/access";
 import type { ProjectAction } from "../auth/permissions";
@@ -161,6 +161,17 @@ export async function authorizeBucket(
   return { ok: true, value: { bucket, project: decision.value } };
 }
 
+/** The caller as it is now: its credential may have been revoked, or given a lower role, since the request began. */
+export async function currentService(
+  compat: Pick<ObjectLayerDeps["compat"], "findCredential" | "accessKeys">, service: ServicePrincipal, now: number,
+): Promise<ServicePrincipal> {
+  const id = service.id as CredentialId;
+  const credential = await compat.findCredential(id) ?? await compat.accessKeys.find(id);
+  if (!credential) return { ...service, revokedAt: now };
+  const role = service.grant.role === "viewer" ? "viewer" : credential.role;
+  return { ...service, grant: { ...service.grant, role }, revokedAt: credential.revokedAt };
+}
+
 declare const locatedWithoutAuthorization: unique symbol;
 
 export type UnauthorizedLookup = {
@@ -209,6 +220,32 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
   const authorized = (raw: string, action: ProjectAction, as = service) => authorizeBucket(deps, as, raw, action);
   const resolve = (bucket: CompatBucket, key: ObjectKey) => resolveKey(deps, bucket, key);
 
+  async function allowedNow(bucket: CompatBucket, actions: ProjectAction[]): Promise<CompatBucket> {
+    const caller = await currentService(compat, service, now());
+    let current = bucket;
+    for (const action of actions) {
+      const auth = await authorized(bucket.name, action, caller);
+      if (!auth.ok) throw new NoLongerAllowed(auth.error);
+      current = auth.value.bucket;
+    }
+    return current;
+  }
+
+  /** A body can take long to arrive, so nothing read before it decides the write. */
+  async function mayStillCreate(bucket: CompatBucket, meta: PutMeta): Promise<void> {
+    const current = await allowedNow(bucket, ["create_asset"]);
+    // A new try reads the bucket's new default.
+    if (meta.access === null && bucket.defaultObjectAccess === "public" && current.defaultObjectAccess !== "public") {
+      throw new NoLongerAllowed({ code: "busy" });
+    }
+  }
+
+  async function mayStillOverwrite(bucket: CompatBucket, meta: PutMeta, { id }: AssetMetadata): Promise<void> {
+    await allowedNow(bucket, ["create_asset", "update_asset"]);
+    const current = meta.access === null ? null : await deps.metadata.find(id);
+    if (current && accessModeOf(current) !== meta.access) throw new NoLongerAllowed(ACCESS_CONTRADICTED);
+  }
+
   async function describeAll(bucket: CompatBucket, objects: Resolved[]): Promise<ObjectInfo[]> {
     const records = await compat.records(bucket.name, objects.map((r) => ({ objectRef: refOf(r), assetId: r.asset.id })));
     return objects.flatMap((r) => {
@@ -235,9 +272,15 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
     const checked = lengthCheckedBody(body);
     const versionId = held?.versionId ?? generateId();
     await recordOwed(bucket, key, { assetId: asset.id, versionId }, meta.userMeta);
+    const writes: Pick<AtomicWrites, "createVersion"> = {
+      async createVersion(input) {
+        await mayStillOverwrite(bucket, meta, asset);
+        return deps.writes.createVersion(input);
+      },
+    };
     let result: UploadVersionResult | null;
     try {
-      result = await uploadVersion(deps.metadata, deps.writes, deps.storage, asset.id, fileOf(key, meta, body, checked.stream), deps.baseUrl, {
+      result = await uploadVersion(deps.metadata, writes, deps.storage, asset.id, fileOf(key, meta, body, checked.stream), deps.baseUrl, {
         extractionQueue: deps.extractionQueue,
         thumbnailQueue: deps.thumbnailQueue,
         usageScopes: scopes,
@@ -251,6 +294,7 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
       });
     } catch (e) {
       if (e instanceof NotCurrent) return fail({ code: "precondition_failed" });
+      if (e instanceof NoLongerAllowed) return fail(e.refusal);
       if (e instanceof HoldLost || held?.lost()) return fail({ code: "busy" });
       if (checked.lengthMismatched()) return fail(LENGTH_MISMATCH);
       if (e instanceof NotGzipError) return fail({ code: "invalid", message: `${e.message}.` });
@@ -282,8 +326,15 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
     const checked = lengthCheckedBody(body);
     const id = commit?.assetId ?? step?.attempt.assetId ?? generateId();
     if (!step) await recordOwed(bucket, key, { assetId: id, versionId: null }, meta.userMeta);
+    const writes: Pick<AtomicWrites, "createAsset"> = {
+      async createAsset(input) {
+        // An import has no credential, and checks its own terms before it binds.
+        if (!step) await mayStillCreate(bucket, meta);
+        return deps.writes.createAsset(input);
+      },
+    };
     try {
-      const { asset, generation } = await uploadAsset(deps.writes, deps.storage, fileOf(key, meta, body, checked.stream), deps.ttlSeconds, deps.baseUrl, {
+      const { asset, generation } = await uploadAsset(writes, deps.storage, fileOf(key, meta, body, checked.stream), deps.ttlSeconds, deps.baseUrl, {
         projectId: bucket.projectId,
         extractionQueue: deps.extractionQueue,
         thumbnailQueue: deps.thumbnailQueue,
@@ -307,6 +358,7 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
       return await bindAsset(bucket, key, scopes, held, asset, hashes, step);
     } catch (e) {
       await compat.releaseClaim(bucket.name, held.key, held.token);
+      if (e instanceof NoLongerAllowed) return fail(e.refusal);
       if (e instanceof ProjectGone) return fail({ code: "no_such_bucket" });
       if (e instanceof HoldLost || beat?.lost()) return fail({ code: "busy" });
       if (checked.lengthMismatched()) return fail(LENGTH_MISMATCH);
@@ -479,12 +531,6 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
     return bound && { kind: "file", key: item.key, ...bound };
   }
 
-  /** The caller as it is now: its credential may have been revoked since the request began. */
-  async function currentService(): Promise<ServicePrincipal> {
-    const credential = await compat.findCredential(service.id as CredentialId);
-    return { ...service, revokedAt: credential ? credential.revokedAt : now() };
-  }
-
   async function described(raw: string, key: ObjectKey, action: ProjectAction, as = service): Promise<Result<Described>> {
     const auth = await authorized(raw, action, as);
     if (!auth.ok) return auth;
@@ -630,7 +676,7 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
       const asked = await authorizedRequest();
       if (!asked.ok) return asked;
       // The body can arrive long after the first check, so nothing read before it decides.
-      const found = await changeable(raw, key, await currentService());
+      const found = await changeable(raw, key, await currentService(compat, service, now()));
       if (!found.ok) return found;
       const { r, info } = found.value;
       const seen = before.value.r.asset;
@@ -646,10 +692,12 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
     },
 
     async editMetadata(raw, key, authorizedRequest) {
-      const found = await changeable(raw, key);
-      if (!found.ok) return found;
+      const before = await changeable(raw, key);
+      if (!before.ok) return before;
       const asked = await authorizedRequest();
       if (!asked.ok) return asked;
+      const found = await changeable(raw, key, await currentService(compat, service, now()));
+      if (!found.ok) return found;
       const { bucket, r, info } = found.value;
       if (r.kind === "entry") return fail(ENTRY_HAS_NO_METADATA);
       const edit = asked.value.edit(info);
@@ -674,6 +722,13 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
       return writeAsset(bucket, key, scopesOf(project), { ...meta, ifGenerationMatch: null }, body, claim, undefined, step);
     },
   };
+}
+
+/** What allowed a write when it began no longer does. Thrown between the bytes and the row, so they are dropped like those of any failed write. */
+class NoLongerAllowed extends Error {
+  constructor(readonly refusal: CompatError) {
+    super(`the write is refused at its end: ${refusal.code}`);
+  }
 }
 
 type LengthChecked = { stream: ReadableStream<Uint8Array>; lengthMismatched(): boolean };

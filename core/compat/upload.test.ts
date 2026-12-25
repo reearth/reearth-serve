@@ -1,6 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { fixture } from "../../adapters/memory/fixture";
+import { storeCredentials } from "../../adapters/memory/service-fixture";
 import { MemoryProjectStore } from "../../adapters/memory/site-fixture";
 import { initialHashState } from "./hash";
 import { objectLayer } from "./layer";
@@ -90,6 +91,7 @@ async function uploadFixture() {
   await projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
   const f = await fixture({ projects });
   await f.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
+  await storeCredentials(f.compat, ["cred-a", "cred-b"]);
   const pending: string[] = [];
   f.deps.pendingCleanup = { add: async (p) => { pending.push(p); }, list: async () => [], remove: async () => {} };
   let clock = 1_000_000;

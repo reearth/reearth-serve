@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
+import { storeCredentials } from "../memory/service-fixture";
 import { fixture } from "../memory/fixture";
 import { BUCKET, bodyOf, k, meta, MOUNT, written } from "../memory/mount-fixture";
 import { createSqliteClient } from "../memory/sqlite-node";
@@ -43,6 +44,7 @@ async function onSql() {
   });
   await f.deps.projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
   await compat.insertBucket({ name: media, projectId: "p1", mount: MOUNT, createdAt: 0, defaultObjectAccess: "public", upstream: "old" });
+  await storeCredentials(compat, ["c1"]);
   const clock = { at: Date.now() };
   const editor = objectLayer(f.deps, { kind: "service", id: "c1" as CredentialId, grant: { projectId: "p1", bucket: media, role: "editor" }, revokedAt: null }, () => clock.at);
   const step = async () => {

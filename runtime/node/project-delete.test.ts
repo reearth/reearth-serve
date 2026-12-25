@@ -96,7 +96,7 @@ async function setup(makeDeps: () => Promise<Deps>) {
     expect(await deps.storageUsage.get(`project:${PROJECT}`)).toBeNull();
   }
 
-  return { deps, call, upload, deleteProject, assets, newKeys, deleteDuring, expectNothingLeft, queued };
+  return { deps, call, upload, deleteProject, assets, newKeys, sweep, deleteDuring, expectNothingLeft, queued };
 }
 
 function compatClient(deps: Deps) {
@@ -281,7 +281,8 @@ describe.each([["sql", sqlDeps], ["memory", memoryDeps]] as const)("project dele
       await f.deps.compat.deleteBucket(PROJECT, BUCKET, 1);
       return claim(...args);
     };
-    await expect(compatClient(f.deps).layer.put(BUCKET, KEY, META, { stream: stream(), size: BYTES.length })).rejects.toThrow("is gone");
+    expect(await compatClient(f.deps).layer.put(BUCKET, KEY, META, { stream: stream(), size: BYTES.length })).toEqual({ ok: false, error: { code: "no_such_bucket" } });
+    await f.sweep();
     expect(await f.assets()).toEqual([]);
     expect(await f.newKeys()).toEqual([]);
   });

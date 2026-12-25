@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { fixture } from "../../adapters/memory/fixture";
+import { storeCredentials } from "../../adapters/memory/service-fixture";
 import { MemoryProjectStore } from "../../adapters/memory/site-fixture";
 import { buildNodeRuntime } from "../../runtime/node/deps";
 import { drainPendingCleanups, SubrequestBudget } from "../cleanup/usecase";
@@ -28,6 +29,7 @@ async function memoryDeps(): Promise<Deps> {
   await projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
   const f = await fixture({ projects });
   await f.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
+  await storeCredentials(f.compat, ["cred-a"]);
   const queued = new Set<string>();
   f.deps.pendingCleanup = {
     add: async (prefix) => { queued.add(prefix); },
@@ -42,6 +44,7 @@ async function sqlDeps(): Promise<Deps> {
   deps.recordAs = () => deps;
   await deps.projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
   await deps.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
+  await storeCredentials(deps.compat, ["cred-a"]);
   return deps;
 }
 
@@ -288,8 +291,9 @@ describe("generations", () => {
     const during = await live(c, "o.bin");
     s.release();
 
+    const ended = await owner;
     const end = await live(c, "o.bin");
-    expect(await owner).toEqual(committed(end));
+    expect(ended).toEqual(committed(end));
     expect(await content(deps, c, "o.bin")).toBe("wwwwwwwwww");
     expect(end.generation).toBeGreaterThan(during.generation);
   });

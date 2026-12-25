@@ -17,7 +17,7 @@ import { failureClassOf } from "../../job/failure-class";
 import { storedMediaType } from "../../file/media-type";
 
 export async function uploadAsset(
-  writes: AtomicWrites,
+  writes: Pick<AtomicWrites, "createAsset">,
   storage: FileStorage,
   file: {
     name: string;

@@ -51,8 +51,8 @@ function pathOf(rawPath: string): { bucket: string; key: string | null } | null 
 async function onBucket(deps: S3Deps, config: CompatS3Config, request: Request, auth: AuthenticatedRequest, bucket: string): Promise<Response | S3Error> {
   const operation = operationOf(request.method, false, auth);
   if (typeof operation !== "string") return operation;
+  if (operation === "DeleteObjects") return deleteObjects(deps, request, auth, bucket, config.deletesPerRequest);
   const layer = objectLayer(deps, auth.service);
-  if (operation === "DeleteObjects") return deleteObjects(deps, layer, request, auth, bucket, config.deletesPerRequest);
   const sent = bodyless(request, auth);
   if (sent) return sent;
   if (operation === "ListObjectsV2") return listObjects(layer, auth, bucket);
