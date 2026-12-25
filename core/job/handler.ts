@@ -197,9 +197,10 @@ jobInternalRoutes.post("/:id/status", async (c) => {
     return c.json({ ok: true, outcome });
   }
 
-  // Completion is final. A report that arrives after it comes from a run that
-  // was superseded, and would take a finished asset out of `ready`.
-  if (job.status === "completed" && body.status !== "completed") {
+  // Completion is final. A report that arrives after it repeats the one that
+  // completed the job, or comes from a run that was superseded. So the job is
+  // saved last: what fails before that is done again with the next report.
+  if (job.status === "completed") {
     return c.json({ ok: true });
   }
 
@@ -290,17 +291,30 @@ jobInternalRoutes.post("/:id/status", async (c) => {
 
   // `_headers` / `_redirects` (ADR-013 C3). The archive's control files only
   // exist once extraction has written them, so this is the moment to read and
-  // parse them. The asset-row case joins the atomic write below; the version
-  // case follows it, since `saveJob` carries a job and an asset and nothing
-  // else.
+  // parse them. They join the atomic write below. A version gets them before it
+  // as well, because the fallback saves the job alone.
   const placement = body.status === "completed"
     ? await hostingOnExtractionComplete(c.get("storage"), job, asset)
     : null;
   if (placement?.on === "asset" && asset) asset.hosting = placement.hosting;
+  if (placement?.on === "version") {
+    if (version) version.hosting = placement.hosting;
+    await c.get("versions").update(placement.versionId, { hosting: placement.hosting });
+  }
 
   // Only together with its row: the cron's next run is what repairs a row that
   // was not read or not saved.
   const permanent = body.status === "failed" && body.permanent === true && mirror !== null;
+
+  // The asset (or version) was deleted while the extractor was running: by
+  // its owner, by expiry, or because hash verification rejected the upload.
+  // The delete cleared the prefix, but the extractor kept writing until its
+  // next existence check, and wrote its log on the way out. Its final report
+  // comes after all of that, so queueing the prefix now catches every key.
+  const terminal = body.status === "completed" || body.status === "failed";
+  if (terminal && !mirrorReadFailed && !mirror) {
+    await c.get("pendingCleanup").add(extractionPrefix(job));
+  }
 
   const writes = c.get("writes");
   if (!asset && !version) {
@@ -312,20 +326,6 @@ jobInternalRoutes.post("/:id/status", async (c) => {
       console.warn(`job ${job.id}: job+mirror write failed, saving job only:`, e);
       await writes.saveJob({ job });
     }
-  }
-
-  if (placement?.on === "version") {
-    await c.get("versions").update(placement.versionId, { hosting: placement.hosting });
-  }
-
-  // The asset (or version) was deleted while the extractor was running — by
-  // its owner, by expiry, or because hash verification rejected the upload.
-  // The delete cleared the prefix, but the extractor kept writing until its
-  // next existence check, and wrote its log on the way out. Its final report
-  // comes after all of that, so queueing the prefix now catches every key.
-  const terminal = body.status === "completed" || body.status === "failed";
-  if (terminal && !mirrorReadFailed && !mirror) {
-    await c.get("pendingCleanup").add(extractionPrefix(job));
   }
 
   return c.json({ ok: true });

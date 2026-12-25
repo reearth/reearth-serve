@@ -2,6 +2,8 @@ import type { Workspace } from "./model";
 
 export interface WorkspaceStore {
   find(id: string): Promise<Workspace | null>;
+  /** The ones of `ids` that exist, in no given order. */
+  findMany(ids: string[]): Promise<Workspace[]>;
 }
 
 /** The workspace of the project being created does not exist: nothing was written. */
