@@ -43,6 +43,20 @@ export const updateCompatBucketBodySchema = component("UpdateCompatBucketRequest
   upstream: upstreamNameSchema.nullable().optional().describe("An upstream profile of this project, or null to stop reading one."),
 }).refine((body) => body.defaultObjectAccess !== undefined || body.upstream !== undefined, { message: "Name a field to change" }));
 
+export const MAX_IMPORT_KEYS = 1000;
+
+export const queueCompatImportsBodySchema = component("QueueCompatImportsRequest", z.object({
+  keys: z.array(z.string().min(1)).min(1).max(MAX_IMPORT_KEYS).describe("Object keys to copy from the bucket's upstream."),
+}));
+
+export const compatImportSummarySchema = component("CompatImportSummary", z.object({
+  counts: z.object({
+    queued: z.number(), running: z.number(), done: z.number(), skipped: z.number(), failed: z.number(),
+  }).describe("Steps by state. Nothing remains when `queued` and `running` are 0. A step is skipped when Serve already has the key or it was deleted."),
+  failures: z.array(z.object({ key: z.string(), error: z.string().nullable(), attempts: z.number(), updatedAt: z.number() }))
+    .describe("The latest 100 failed steps. Post a key again to retry it."),
+}));
+
 export const compatBucketResponseSchema = component("CompatBucketResponse", z.object({ bucket: compatBucketSchema }));
 export const compatBucketListSchema = component("CompatBucketList", z.object({ buckets: z.array(compatBucketSchema) }));
 

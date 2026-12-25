@@ -724,9 +724,9 @@ accounting do not change.
   store refuses to delete keeps its `deleting` record, moves behind the others
   and is tried again by the next run; it holds up nothing else. The listing cursor lives in the `cache` KeyValue;
   losing it restarts the listing.
-- A single-request upload through the compatible APIs (ADR-019)
-  reserves its classic key in the ledger like any other upload without a declared
-  hash. The commit of a resumable or multipart upload writes classic keys
+- A single-request upload through the compatible APIs (ADR-019), and an import from an
+  upstream, reserve their classic key in the ledger like any other upload without a
+  declared hash. The commit of a resumable or multipart upload writes classic keys
   under its own generation hold and takes no part in the ledger. When its row write
   fails it looks the row up, removes its bytes if it is not there, and keeps
   them if the lookup fails. Every upload names its check, the ledger or such a

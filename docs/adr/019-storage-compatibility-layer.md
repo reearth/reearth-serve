@@ -560,7 +560,8 @@ owner writes under ids of its own.
 **A write leaves its events.** Every change of an asset through the layer is
 recorded in the event log (ADR-007) in the same batch as the change, with the
 credential or access key as its actor. Hiding a key that only the upstream holds
-(§7) changes no asset and leaves none.
+(§7) changes no asset and leaves none. An import (§7) names the system, since
+nobody asked for it with a credential.
 
 **A copy is a read and a write.** `objects.copy`, `objects.rewrite` and
 `CopyObject` share one use case. It opens the source, streams its bytes
@@ -867,9 +868,8 @@ document (`uuid`, `fileName`) becomes one step:
 
 1. create the Serve asset and its `compat_bindings` row
    (`binding = 'folder'`);
-2. stream the original from GCS into Serve, server-side in a container
-   (the extractor's S3 client already reads GCS through HMAC interop,
-   ADR-012), with the source's MD5 checked on arrival;
+2. stream the original from GCS into Serve, in the runtime itself, with
+   the source's MD5 checked on arrival;
 3. let finalisation build the container index (ADR-018 §6).
 
 Steps are keyed by `uuid` and can be rerun. Extracted entries are not
@@ -950,6 +950,57 @@ tombstone is never cleared while the bucket exists: the upstream is asked only
 about a key that names nothing, so a later write shows, and deleting that write
 hides the key again. Tombstones are recorded only while an upstream is set. One
 that is cleared and set again therefore shows what was deleted in between.
+
+**Imports.** An upstream hit on an original queues its import, and so does
+`POST /api/v1/projects/{id}/compat/buckets/{bucket}/imports` with up to 1,000
+keys, which is how an application's own records drive the whole move. `GET` on
+the same path reports the counts and the last failures. The scheduled pass
+copies up to 15 objects each time, in the runtime itself and not a container,
+and starts no other once it has read 256 MiB. Buckets take turns, so one long
+queue does not hold up another project's. The rate is therefore at most 2,160
+objects a day for a whole Cloudflare deployment, whose pass runs every ten
+minutes. Reads do not wait for it, since the upstream answers meanwhile, but a
+move of 100,000 objects takes about seven weeks there.
+
+- The bytes are written as any object is, with the bucket's default access.
+  Their length is checked, and their MD5 and CRC32C where the upstream declares
+  them. The step records the strongest one used. An S3 ETag counts as an MD5
+  only for an object written in one part and not encrypted under a customer's
+  or a KMS key. For anything else the length is the only check.
+- A key that is the content of an archive Serve holds (see above) is skipped,
+  as `archive`, also when the archive was written after the key was queued.
+  When that archive was imported itself, the key is copied and is restricted
+  unless the archive is public. That is settled once, when the key is bound: a
+  later change to the archive's access does not change the copy, and neither
+  does an archive written after it. A read queues no such key, so an operator
+  queues those that must outlast the upstream.
+- The binding and the end of the step are one conditional write. It does
+  nothing if the key was written or deleted meanwhile, if the bucket's upstream
+  changed, or if another pass took the step over. An import therefore never
+  replaces a newer object and never revives a deleted one. A write to a key
+  whose import is under way may answer the retryable `503` of a held key.
+- A step that fails is tried 8 times, from 1 minute to about an hour apart. One
+  whose pass died, or whose outcome is unknown because the database did not
+  answer, is left alone for 10 minutes. After the 8th it fails even if what an
+  earlier try wrote cannot be removed; queuing the key again removes it then. A
+  copy that is still running after 30 minutes counts as a failed try. If its
+  object was bound the step is done. If not, it is taken over and what it had
+  written is removed. Queuing a key again retries a failed or skipped step and
+  is otherwise harmless.
+- The largest object is 1 GiB on both runtimes. On Cloudflare the bound is the
+  processor time of one scheduled run (30 seconds): the two hashes run at about
+  260 MiB per second of it. On Node the default store also holds every object
+  in memory, up to its own cap. A larger object ends as `too_large`, stays
+  readable from the upstream, and has to be copied by its application.
+
+An upstream object labelled `Content-Encoding: gzip` whose bytes are not gzip is
+read through as it is, but its import fails as `invalid` every time, as an
+upload of such bytes does. The operator corrects the label at the upstream and
+queues the key again, or writes the object to Serve without the label.
+
+Once nothing is queued, running or failed, the admin clears the bucket's
+upstream. The counts cover the keys that were queued. A key that nobody read or
+listed is not known to Serve, so the application's records have to be complete.
 
 **Archive jobs.** Once Serve serves entries, CMS's own decompression
 job must not run, and CMS still needs `archiveExtractionStatus` to
@@ -1121,6 +1172,8 @@ Copying them multiplies object count and GCS egress for no gain.
   bucket, and are never more visible than their source by default.
 - **Upstreams** are operator settings bound to one project, not database rows
   (§7). Listings do not merge them, and deletes are remembered against them.
+- **Imports** run in the scheduled pass of the runtime, not a container, up to
+  1 GiB each (§7).
 
 ## Open Questions
 

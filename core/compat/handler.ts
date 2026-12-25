@@ -18,6 +18,7 @@ import {
 import { issueAccessKey, type AccessKey } from "./access-key";
 import { issueCredential } from "./credential";
 import { s3Origin } from "./s3/app";
+import { registerImportRoutes } from "./import-routes";
 
 function logDefaultAccess(
   bucket: BucketName, projectId: string, from: ObjectAccess | null, to: ObjectAccess, userId: string,
@@ -185,6 +186,8 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
       return c.body(null, 204);
     },
   );
+
+  registerImportRoutes(app);
 
   app.get("/:id/compat/credentials",
     describeRoute({

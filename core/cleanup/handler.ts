@@ -19,6 +19,7 @@ import type { JobQueue } from "../queue/port";
 import { failMirror, reportsStatus } from "../job/failure-class";
 import { resealAccessKeys } from "../compat/access-key";
 import { sweepUploads } from "../compat/upload";
+import { runImports } from "../compat/import";
 import { MAX_RETRIES, outOfRetries } from "../job/retry-budget";
 
 // Cap per-tick re-enqueue work so a backlog of failed jobs cannot blow the
@@ -131,6 +132,12 @@ export async function handleScheduled(deps: Deps): Promise<void> {
       verification: deps.verificationQueue,
       backfill: deps.backfillQueue,
     });
+  }
+
+  // Last, because one import may read for minutes.
+  const imports = await runImports(deps, budget);
+  if (imports.done + imports.skipped + imports.failed + imports.retried + imports.interrupted > 0) {
+    console.log(`Compat: ${imports.done} upstream objects imported, ${imports.skipped} skipped, ${imports.failed} failed, ${imports.retried + imports.interrupted} to retry`);
   }
 }
 
