@@ -137,8 +137,11 @@ variable "settings" {
   default     = {}
 
   validation {
-    condition     = length(setintersection(keys(var.settings), ["INTERNAL_API_SECRET", "SIGNING_SECRET", "DATABASE_AUTH_TOKEN", "DELIVERY_TOKEN_KEYS"])) == 0
-    error_message = "Put secrets in Secrets Manager. optional_secrets names more of them."
+    condition = length(setintersection(keys(var.settings), [
+      "COMPAT_NOTICE_KEY", "COMPAT_SECRET_KEYS", "COMPAT_UPSTREAMS", "DATABASE_AUTH_TOKEN", "DELIVERY_TOKEN_KEYS", "EVENT_ERASURE_SECRET",
+      "INTERNAL_API_SECRET", "OBJECT_STORE_ACCESS_KEY_ID", "OBJECT_STORE_SECRET_ACCESS_KEY", "SIGNING_SECRET", "WEBHOOK_SECRET_KEYS",
+    ])) == 0
+    error_message = "Put secrets in Secrets Manager. Name the ones that this module does not ask for in optional_secrets."
   }
 }
 

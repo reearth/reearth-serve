@@ -103,7 +103,7 @@ run "an_existing_database_needs_no_machine" {
 
 run "secrets_are_refused_as_settings" {
   command = plan
-  variables { settings = { SIGNING_SECRET = "x" } }
+  variables { settings = { COMPAT_UPSTREAMS = "x" } }
   expect_failures = [var.settings]
 }
 

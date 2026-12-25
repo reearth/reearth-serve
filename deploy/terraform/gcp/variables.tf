@@ -55,6 +55,11 @@ variable "trusted_proxy_hops" {
     condition     = var.trusted_proxy_hops <= 1 || var.base_url != null
     error_message = "Without base_url nothing of yours is in front of the service, so only 1 is right."
   }
+
+  validation {
+    condition     = var.trusted_proxy_hops <= 1 || var.ingress != "all"
+    error_message = "With ingress = \"all\", clients also reach the service past your load balancer, so only 1 is right. Use ingress = \"load-balancer\"."
+  }
 }
 
 variable "allowed_upload_origins" {
@@ -134,9 +139,10 @@ variable "settings" {
 
   validation {
     condition = length(setintersection(keys(var.settings), [
-      "INTERNAL_API_SECRET", "SIGNING_SECRET", "DATABASE_AUTH_TOKEN", "OBJECT_STORE_ACCESS_KEY_ID", "OBJECT_STORE_SECRET_ACCESS_KEY", "DELIVERY_TOKEN_KEYS",
+      "COMPAT_NOTICE_KEY", "COMPAT_SECRET_KEYS", "COMPAT_UPSTREAMS", "DATABASE_AUTH_TOKEN", "DELIVERY_TOKEN_KEYS", "EVENT_ERASURE_SECRET",
+      "INTERNAL_API_SECRET", "OBJECT_STORE_ACCESS_KEY_ID", "OBJECT_STORE_SECRET_ACCESS_KEY", "SIGNING_SECRET", "WEBHOOK_SECRET_KEYS",
     ])) == 0
-    error_message = "Put secrets in Secret Manager. optional_secrets names more of them."
+    error_message = "Put secrets in Secret Manager. Name the ones that this module does not ask for in optional_secrets."
   }
 }
 

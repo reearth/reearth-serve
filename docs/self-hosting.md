@@ -192,7 +192,8 @@ application load balancer in front and set `ingress = "load-balancer"` and
 `base_url`. That balancer adds entries of its own to `X-Forwarded-For`, so set
 `trusted_proxy_hops` to match. If it is too low, all clients share one limit for
 wrong passwords. If it is too high, a client can forge its address and avoid the
-limit.
+limit. For that reason the module takes more than one proxy only while clients
+cannot connect past the balancer, so not with `ingress = "all"`.
 
 Cloud Run ends a request after an hour. An extraction that reads one archive for
 longer starts again from the last point it saved. For a very large `tar.gz` that is
