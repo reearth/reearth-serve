@@ -141,6 +141,8 @@ export function resumableUploads(
     try {
       await storage.put(key, hashed.stream, "application/octet-stream", size);
     } catch (e) {
+      // The object may be there all the same, as when the store's answer was lost.
+      await engine.dropStaged(key);
       if (counted.lengthMismatched()) return fail({ code: "invalid", message: "The chunk does not match its Content-Range." });
       throw e;
     }
@@ -152,7 +154,7 @@ export function resumableUploads(
       ? await sealed(session.id, received, hashState, parts)
       : { state: "open", received, total: decision.total, hashState, parts };
     if (mismatch || !(await compat.updateUpload(session.id, session.revision, next))) {
-      await storage.delete(key);
+      await engine.dropStaged(key);
       return mismatch ? fail({ code: "invalid", message: mismatch }) : settled(session.id);
     }
     if (next.state === "committing") return finish(engine.commit({ ...session, revision: session.revision + 1 }, next), session.id);

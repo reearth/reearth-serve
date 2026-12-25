@@ -135,6 +135,7 @@ A step that fails is logged and the steps after it still run. The same holds for
 
 - Chunks under `compat-staging/` whose bucket or project was deleted by a release that did not queue them. The session rows went with it, and they were the only record of the chunks. An operator can delete every `compat-staging/<id>/` whose ID is not in the `compat_uploads` table.
 - Objects abandoned by a release that did not record them before it wrote them. Serve has no tool that deletes them, because telling them from a running upload needs a person. To find them, compare a listing of `assets/` with the IDs in the `assets` table, and look only at objects older than the longest upload session, 24 hours, and the longest extraction, also 24 hours.
+- A chunk or part that is still being written when its upload is cancelled, if the write ends after the upload's prefix was emptied and the process stops, or cannot reach the database, right then. The same holds if the store reports that write as failed and still finishes it after the object was deleted. Recording each one before it is written would cost one more statement for every chunk and part.
 - Files that an extractor writes for a deleted asset or version after its job was given up as stuck, if it then stops without a final report. A working extractor reports often and always reports its end, so this needs one that was silent for longer than the stuck limit, went on, and was then killed.
 
 ### CLI

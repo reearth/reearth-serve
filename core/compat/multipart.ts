@@ -126,7 +126,13 @@ export function multipartUploads(
       throw e;
     }
     const stagedKey = `${stagingPrefix(id)}${String(partNumber).padStart(5, "0")}-${crypto.randomUUID()}`;
-    await storage.put(stagedKey, body.stream, "application/octet-stream", body.size);
+    try {
+      await storage.put(stagedKey, body.stream, "application/octet-stream", body.size);
+    } catch (e) {
+      // The object may be there all the same, as when the store's answer was lost.
+      await engine.dropStaged(stagedKey);
+      throw e;
+    }
     const part: UploadPart = {
       partNumber, stagedKey, size: body.size, md5: body.hashes.md5, checksum: body.checksum(),
       restrictedSource: body.restrictedSource ?? false, uploadedAt: now(),
@@ -136,7 +142,7 @@ export function multipartUploads(
       if (written.replaced) await storage.delete(written.replaced);
       return { ok: true, value: part };
     }
-    await storage.delete(stagedKey);
+    await engine.dropStaged(stagedKey);
     switch (written.kind) {
       case "closed": return fail(GONE);
       case "too_large": return fail({ code: "too_large" });

@@ -106,6 +106,12 @@ export interface CommitEngine {
   takeOver(session: UploadSession, phase: Committing): Promise<Result<ObjectInfo> | null>;
   /** End a session that never committed and drop what it staged. False when it moved on in between or has a live owner. */
   abandon(session: UploadSession): Promise<boolean>;
+  /**
+   * Delete a chunk or part that its session did not take, now or in a later
+   * cleanup run: the session may be gone, and then nothing else names the
+   * object. Its other objects stay, since the session may as well be live.
+   */
+  dropStaged(key: string): Promise<void>;
 }
 
 /** Turns a sealed upload session into an object, for either protocol (ADR-019 section 3). */
@@ -195,6 +201,15 @@ export function commitEngine(deps: ObjectLayerDeps, layer: ObjectLayer, now: () 
   return {
     handedOver,
     commit,
+
+    async dropStaged(key) {
+      try {
+        await storage.delete(key);
+      } catch (e) {
+        console.error(`compat: staged object ${key} left for the cleanup:`, e);
+        await deps.pendingCleanup.add(key);
+      }
+    },
 
     async takeOver(session, phase) {
       if (ownedAt(phase, now())) return { ok: false, error: { code: "busy" } };
