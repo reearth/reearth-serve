@@ -36,7 +36,7 @@ export type ObjectLayerDeps = Pick<
   Deps,
   | "compat" | "projects" | "serviceAuthorizer" | "metadata" | "versions" | "writes" | "storage" | "ttlSeconds"
   | "baseUrl" | "extractionQueue" | "thumbnailQueue" | "pendingCleanup" | "siteHosts" | "cache" | "siteHostSuffix"
-  | "dns" | "customHostnames" | "siteFallbackOrigin" | "archives" | "recordAs"
+  | "dns" | "customHostnames" | "siteFallbackOrigin" | "archives" | "archiveSettings" | "recordAs"
 >;
 
 export type ListPage = { objects: ObjectInfo[]; prefixes: string[]; nextPageToken: string | null };
@@ -185,6 +185,7 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
         thumbnailQueue: deps.thumbnailQueue,
         usageScopes: scopes,
         siteHostSuffix: deps.siteHostSuffix,
+        archiveSettings: deps.archiveSettings,
         userMeta: meta.userMeta,
         versionId,
         ...(held
@@ -228,6 +229,7 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
         thumbnailQueue: deps.thumbnailQueue,
         usageScopes: scopes,
         siteHostSuffix: deps.siteHostSuffix,
+        archiveSettings: deps.archiveSettings,
         userMeta: meta.userMeta,
         access: meta.access ?? bucket.defaultObjectAccess,
         id,

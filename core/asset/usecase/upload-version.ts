@@ -1,5 +1,6 @@
 import type { AssetVersion } from "../model";
 import { detectArchiveFormat } from "../model";
+import { NO_ARCHIVE_SETTINGS, type ArchiveSettings } from "../archive-settings";
 import { AssetGone, type AtomicWrites, type FileStorage, type MetadataStore } from "../repository";
 import type { Job } from "../../job/model";
 import { dropUnwrittenBytes, generateId, versionRoot, versionStorageKey, type RowCheck } from "./shared";
@@ -48,7 +49,7 @@ export async function uploadVersion(
   options: {
     extractionQueue?: JobQueue<ExtractionMessage> | null; thumbnailQueue?: JobQueue<ThumbnailMessage> | null;
     skipExtraction?: boolean; usageScopes?: string[]; siteHostSuffix?: string; versionId?: string;
-    userMeta?: Record<string, unknown>; archives?: ArchiveCache;
+    userMeta?: Record<string, unknown>; archives?: ArchiveCache; archiveSettings?: ArchiveSettings;
   } & RowCheck<AssetVersion>,
 ): Promise<UploadVersionResult | null> {
   const asset = await metadata.find(assetId);
@@ -67,7 +68,7 @@ export async function uploadVersion(
   }, { key: versionStorageKey(assetId, versionId, file.name), rowId: versionId }, now);
   const key = stored.key;
 
-  const archiveFormat = detectArchiveFormat(file.name);
+  const archiveFormat = detectArchiveFormat(file.name, options?.archiveSettings ?? NO_ARCHIVE_SETTINGS);
   const finalised = await finaliseArchive(
     { storage, archives: options.archives },
     { root: versionRoot(assetId, versionId), key, filename: file.name, size: stored.size, archiveFormat },

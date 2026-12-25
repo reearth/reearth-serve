@@ -17,7 +17,7 @@
  * rules, except where `hostingFor` lets the asset's stand in.
  */
 
-import { openArchive, toArchivePath, type ArchiveDeps, type ArchiveReader, type ArchiveSource } from "../archive";
+import { createSingleFlight, openArchive, toArchivePath, type ArchiveCache, type ArchiveDeps, type ArchiveReader, type ArchiveSource } from "../archive";
 import { decompressStream } from "../asset/compression";
 import type { AssetVersion, StoredFile } from "../asset/model";
 import type { FileStorage } from "../asset/repository";
@@ -100,20 +100,67 @@ export async function readSiteHosting(
   );
 }
 
+const RULES_HELD = 32;
+const RULES_SILENCE_MS = 2_000;
+
+type RulesRead = { hosting: SiteHosting | null } | "changed";
+
+/** The rules read last, "none" included. Requests that want the same ones share a read. */
+function createRulesCache() {
+  const held = new Map<string, RulesRead>();
+  const flights = createSingleFlight<string, RulesRead>(RULES_SILENCE_MS);
+  const known = (version: string) => {
+    const hit = held.get(version);
+    if (!hit) return null;
+    held.delete(version);
+    held.set(version, hit);
+    return hit;
+  };
+  const keep = (version: string, read: RulesRead) => {
+    if (read === "changed") return;
+    held.set(version, read);
+    for (const oldest of held.keys()) {
+      if (held.size <= RULES_HELD) break;
+      held.delete(oldest);
+    }
+  };
+  return (version: string, work: () => Promise<RulesRead>) =>
+    flights.run(version, { known: () => known(version), work, keep: (read) => keep(version, read) });
+}
+
+const rulesCaches = new WeakMap<ArchiveCache, ReturnType<typeof createRulesCache>>();
+
+/**
+ * The rules inside an archive that is read in place. Each site request needs
+ * them, and in a tar.gz without an index each read of one starts at its front.
+ */
 export async function readSiteHostingInPlace(deps: ArchiveDeps, source: ArchiveSource): Promise<SiteHosting | null> {
+  const { archives } = deps;
+  const owner = archives.shared ?? archives;
+  const cached = rulesCaches.get(owner) ?? createRulesCache();
+  rulesCaches.set(owner, cached);
+  // Requests share these reads, so they must not end with the client of one.
+  const shared = { archives, storage: archives.storage ?? deps.storage };
   for (let attempt = 0; attempt < 2; attempt++) {
-    const opened = await openArchive(deps, source);
+    const opened = await openArchive(shared, source);
     if (!opened.ok) return null;
-    let changed = false;
-    const hosting = await parseControlFiles(async (name) => {
-      const file = await readInPlace(opened.reader, name);
-      if (file !== "changed") return file;
-      changed = true;
-      return { kind: "missing" };
-    });
-    if (!changed) return hosting;
+    const { reader } = opened;
+    const read = () => readRules(reader);
+    const rules = await (reader.etag ? cached(JSON.stringify([source.key, source.filename, reader.etag]), read) : read());
+    if (rules !== "changed") return rules.hosting;
   }
   return null;
+}
+
+async function readRules(reader: ArchiveReader): Promise<RulesRead> {
+  let changed = false;
+  const hosting = await parseControlFiles(async (name) => {
+    const file = await readInPlace(reader, name);
+    if (file !== "changed") return file;
+    changed = true;
+    return { kind: "missing" };
+  });
+  return changed ? "changed" : { hosting };
 }
 
 async function readInPlace(reader: ArchiveReader, name: string): Promise<ControlFile | "changed"> {

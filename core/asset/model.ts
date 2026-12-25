@@ -19,6 +19,8 @@ import type {
   AssetVersion as ApiAssetVersion,
 } from "../../shared/api";
 
+import type { ArchiveSettings } from "./archive-settings";
+
 /**
  * Ledger fields of an asset or version row that are not part of the API.
  *
@@ -51,9 +53,19 @@ const archiveExtensions: Record<string, ArchiveFormat> = {
   ".tar.bz2": "tar.bz2",
 };
 
-export function detectArchiveFormat(filename: string): ArchiveFormat | null {
+/** Accepted only with `ArchiveSettings.moreFormats`; a single file otherwise, as before. */
+const moreArchiveExtensions: Record<string, ArchiveFormat> = {
+  ".tar.xz": "tar.xz",
+  ".txz": "tar.xz",
+  ".tar.zst": "tar.zst",
+  ".tzst": "tar.zst",
+  ".7z": "7z",
+};
+
+export function detectArchiveFormat(filename: string, settings: Pick<ArchiveSettings, "moreFormats">): ArchiveFormat | null {
   const lower = filename.toLowerCase();
-  for (const [ext, format] of Object.entries(archiveExtensions)) {
+  const accepted = { ...archiveExtensions, ...(settings.moreFormats && moreArchiveExtensions) };
+  for (const [ext, format] of Object.entries(accepted)) {
     if (lower.endsWith(ext)) return format;
   }
   return null;

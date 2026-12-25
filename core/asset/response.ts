@@ -4,19 +4,25 @@
  * The rows carry ledger fields that are not part of the API (`blobKey`
  * and `storeEtag`, ADR-017 §3 and §4). Every route that sends an asset or a version passes it through
  * here, so where the bytes live stays an implementation detail. For the same
- * reason `container.index` names the format of the index and not its key: the
- * key of a shared blob would show which rows have the same bytes. The stored
+ * reason `container.index` and `container.pack` name the format of the object
+ * and not its key: the key of a shared blob would show which rows have the same
+ * bytes. The stored
  * `contentType` is normalized on the way out, as every response header is.
  */
 import type { AssetMetadata as ApiAssetMetadata, AssetVersion as ApiAssetVersion } from "../../shared/api";
 import { storedMediaType } from "../file/media-type";
 import type { AssetMetadata, AssetVersion, ContainerMeta } from "./model";
 
-const INDEX_FORMAT = "container.v1";
+const ZIP_INDEX_FORMAT = "container.v1";
+const TAR_INDEX_FORMAT = "container.v2";
+const PACK_FORMAT = "pack.v1";
 
 function containerResponse(container: ContainerMeta | undefined): { container?: ContainerMeta } {
   if (!container) return {};
-  return { container: "index" in container ? { ...container, index: INDEX_FORMAT } : container };
+  if ("format" in container) {
+    return { container: { ...container, index: TAR_INDEX_FORMAT, ...(container.pack && { pack: PACK_FORMAT }) } };
+  }
+  return { container: "index" in container ? { ...container, index: ZIP_INDEX_FORMAT } : container };
 }
 
 export function toVersionResponse(version: AssetVersion): ApiAssetVersion {
@@ -55,6 +61,11 @@ if (import.meta.vitest) {
     expect(shown.currentVersion?.container).toEqual(container("container.v1"));
     const skipped = { skipped: "small" as const, directory: { offset: 1, size: 2 }, rootPrefix: "" };
     expect(toVersionResponse({ ...version, container: skipped }).container).toEqual(skipped);
+    const packed = { format: "pack" as const, entryCount: 3, rootPrefix: "" };
+    const stored = { ...packed, index: "assets/a1/v/v1/_archive/container.v2", pack: "assets/a1/v/v1/_archive/pack.v1" };
+    expect(toVersionResponse({ ...version, container: stored }).container).toEqual({ ...packed, index: "container.v2", pack: "pack.v1" });
+    const tar = { format: "tar" as const, entryCount: 3, rootPrefix: "" };
+    expect(toVersionResponse({ ...version, container: { ...tar, index: "assets/a1/_archive/container.v2" } }).container).toEqual({ ...tar, index: "container.v2" });
   });
 
   test("responses drop blobKey from the asset and its current version", () => {
