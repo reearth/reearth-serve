@@ -97,7 +97,7 @@ What can still be off, until the next pass:
 What a counter never holds:
 
 - Extracted files and thumbnails.
-- Presigned uploads that have not completed, blobs that no asset or version references, and the staged parts of unfinished uploads through the storage-compatible API. A quota does count the last of these (see Quotas).
+- Presigned uploads that have not completed, blobs that no asset or version references, and the staged parts of unfinished uploads through the storage-compatible API. A quota does make room for presigned and unfinished uploads (see Quotas).
 - Assets whose project no longer exists.
 
 ### Quotas
@@ -108,7 +108,7 @@ Three settings cap the counters. Each is off unless it is set:
 |---------|--------|
 | `STORAGE_QUOTA_PROJECT_BYTES` | each project |
 | `STORAGE_QUOTA_WORKSPACE_BYTES` | each workspace, all its projects together |
-| `STORAGE_QUOTA_ANONYMOUS_BYTES` | all anonymous uploads together |
+| `STORAGE_QUOTA_ANONYMOUS_BYTES` | all anonymous uploads together, and apart from that all open anonymous upload sessions together |
 
 A value is a whole number of bytes from 1 to 2^53 - 1. Anything else, including an empty value, is a configuration error that names the setting.
 
@@ -124,9 +124,17 @@ A failed batch says nothing portable about its cause, so the store reads the row
 - An upload that began before a quota was set, or in a release without this rule, has no row. It counts when it is committed.
 - Without a quota no row is written and no statement is added.
 
+**An open presigned session holds the size it declared.** The batch that reserves its key in the ledger (ADR-017 §5) also writes a row to `upload_holds`, and rolls back when the room is not there. No URL is handed out then.
+
+- The row counts while the ledger has the key as `uploading`. The write that records the asset or version ends the hold and raises the counters in one step. The step of the sweep that takes the key ends it as well, and so does a completion that is refused for the file itself, such as a wrong hash, or because its project or asset is gone. Only one of them can happen, and a ledger row that is lost frees the room. The bytes of a refused file are not counted until the sweep removes them.
+- A session that is never completed holds its room until the sweep takes its key: a day after its URLs expire, so two days after its start at most, plus the time to the next run. Its bytes may be there until then, and a client has no call to give a session up. When a session cannot be saved, no URL is handed out and its room is normally free at once.
+- What a file takes that the client compresses is not known before it arrives. Such a session holds the most it could take, the declared size and a seventh plus 1 KiB, or all the room that is left if that is less. It is refused only when no room is left.
+- A session that began before a quota was set, or in a release without this rule, has no row. It counts when it completes.
+- Anonymous sessions have a limit of their own, as high as the anonymous quota, and take nothing from it. Anyone can open one without sending a byte, so sessions must not decide whether a direct upload fits. They still share one limit with each other: when it is used up, new anonymous sessions are refused until some are completed or swept, while direct uploads go on. So anonymous uploads and open sessions together stay within twice the quota.
+
 **An early check saves the transfer.** Direct uploads, new versions, new presigned sessions (of an asset or of a version) and objects written through the storage-compatible APIs are refused before any bytes move when the declared size does not fit. A resumable or multipart upload through those APIs is refused at its start when there is no room at all, a chunk when the bytes received so far no longer fit, and a part when it does not fit next to the other parts. The commit of such an upload is checked with its full size before it copies the staged bytes. An import asks its upstream for the size and copies nothing that does not fit; it is tried again later like any other failed import (ADR-019), and fails for good after the last attempt. For a file that the client compresses before sending, the declared size is larger than what is stored, so only a scope with no room at all refuses it at that point.
 
-A presigned upload is checked again when it completes, with the size that arrived, before the index of a zip is written. The write decides, as for every upload.
+A presigned upload is checked again when it completes, with the size that arrived and without its own hold, before the index of a zip is written. The write decides, as for every upload. It can still be refused, as when the quota was lowered meanwhile.
 
 **What the caller sees.** `413` with `{"error":"Storage quota exceeded for this project"}` (or `this workspace`, or `anonymous uploads`). The GCS API answers its own `413` error body, and the S3 API `403` with the code `QuotaExceeded`. The early check refuses before anything is stored. When uploads race past it, the stored bytes of a refused direct upload have no owner, and the sweep of unowned objects deletes them a day later (ADR-017). A refused presigned completion keeps its session and its bytes, so completing it again works once there is room, until the session expires. A scope over its limit can still be read, deleted from and shrunk.
 
@@ -136,11 +144,33 @@ A presigned upload is checked again when it completes, with the size that arrive
 
 - **Extracted files and thumbnails are not counted.** The extraction limits bound the extracted files.
 - Bytes that are on their way count once they are stored: those of a direct upload with its row, those of a multipart or resumable upload with each part or chunk. When the database fails right after a part was stored, the bytes stay uncounted until the upload ends.
-- **A presigned upload counts when it completes.** The size declared for one session is checked against the quota, but open sessions do not add up. An upload that never completes is not in the counter. [ADR-000](./000-ephemeral-asset-hosting.md) says what is cleaned up after it.
+- **A session holds what it declared, not what arrives.** The URL of a single upload is signed with the SHA-256 of the file, so it takes one file only. The URL of a part has no such check. A file that is larger than declared is refused when it completes. Its bytes are not counted, and the sweep removes them with the session's key ([ADR-000](./000-ephemeral-asset-hosting.md)). See "A signed length" below.
 - Bytes stored by hash stay for a day after their last asset is deleted, and are not counted during that day (ADR-017 §5).
 - The size is the one recorded at completion. The recount adds up the same sizes, and does not measure the objects again.
 - A project outside any workspace has only the project quota.
 - The anonymous quota is one total for all visitors.
+
+**A signed length is an open question.** If the store refused a body of another length than the one signed in its URL, a session could not store more than it holds. The signature can name `Content-Length` as a signed header. Whether R2 and S3 then compare it with the request is not documented for either, so no URL has it yet. The S3 server of our own tests does. This check answers it for a test bucket. Run it from the root of the repository, once for each store:
+
+```js
+// node length-check.mjs, with ENDPOINT, REGION ("auto" for R2), BUCKET, ACCESS_KEY_ID and SECRET_ACCESS_KEY of a test bucket
+import { AwsClient } from "aws4fetch";
+
+const { ENDPOINT, REGION, BUCKET, ACCESS_KEY_ID, SECRET_ACCESS_KEY } = process.env;
+const client = new AwsClient({ accessKeyId: ACCESS_KEY_ID, secretAccessKey: SECRET_ACCESS_KEY, service: "s3", region: REGION });
+const url = new URL(`/${BUCKET}/length-check-${crypto.randomUUID()}`, ENDPOINT);
+const target = new URL(url);
+target.searchParams.set("X-Amz-Expires", "300");
+const signed = await client.sign(target, { method: "PUT", headers: { "Content-Length": "10" }, aws: { signQuery: true, allHeaders: true } });
+if (!new URL(signed.url).searchParams.get("X-Amz-SignedHeaders").includes("content-length")) throw new Error("the length is not signed");
+for (const [size, expected] of [[10, 200], [11, 403], [9, 403]]) {
+  const { status } = await fetch(signed.url, { method: "PUT", body: new Uint8Array(size) });
+  console.log(`${size} bytes: ${status}, expected ${expected}`);
+}
+await client.fetch(url, { method: "DELETE" });
+```
+
+When all three answers are the expected ones, the URLs of parts can be signed with their length. The client then has to declare the size of each part, and a session for a file that it compresses cannot have one, because the size is not known when the URLs are made.
 
 ### Cleanup of Expired Assets
 
@@ -196,6 +226,7 @@ The list endpoints leave the field out. With an external directory the workspace
 - 2026-12-24: A project that still has assets cannot be deleted, and its counter is deleted with it. The workspace counter is no longer said to change then. A version adds to the counters only while its asset exists.
 - 2026-12-24: The scheduled run recounts every counter at most once a day, which also backfills missing ones. `recalculate()` is removed. A version delete is one atomic write. Quotas can be set per project, per workspace and for anonymous uploads. `storageUsage` is in the project and workspace responses.
 - 2026-12-26: A quota also counts what unfinished uploads through the storage-compatible API have stored (`upload_holds`).
+- 2026-12-26: An open presigned session holds the size it declared until it is completed or swept. Open anonymous sessions have a limit of their own.
 
 ## Alternatives Considered
 

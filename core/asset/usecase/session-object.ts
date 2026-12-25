@@ -1,6 +1,6 @@
 import type { AssetMetadata, UploadPart, UploadSession } from "../model";
 import type { FileStorage, PresignedUrlGenerator, UploadSessionStore } from "../repository";
-import { GZIP_SIGNATURE_LENGTH, NotGzipError, peek, startsLikeGzip } from "../compression";
+import { GZIP_SIGNATURE_LENGTH, largestStoredSize, NotGzipError, peek, startsLikeGzip } from "../compression";
 import { ChecksumMismatchError, DeclaredSizeExceededError } from "../integrity";
 
 type Head = NonNullable<Awaited<ReturnType<FileStorage["head"]>>>;
@@ -67,14 +67,9 @@ export async function endRefusedSession(sessions: UploadSessionStore, session: U
   }
 }
 
-/**
- * The declared size of an upload labelled gzip is that of the file before
- * compression. A file that does not compress grows a little, by less than a
- * seventh with zlib's least effective settings, and the header takes room.
- */
+/** The declared size of an upload labelled gzip is that of the file before compression. */
 function exceedsDeclaredSize(session: UploadSession, head: { size: number; contentEncoding?: string }): boolean {
-  const limit = head.contentEncoding === "gzip" ? session.size + Math.ceil(session.size / 7) + 1024 : session.size;
-  return head.size > limit;
+  return head.size > largestStoredSize(session.size, head.contentEncoding === "gzip");
 }
 
 /**

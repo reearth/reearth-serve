@@ -1,4 +1,5 @@
 import type { BlobRefKey, ClassicKey } from "./model";
+import type { ReservedRoom } from "../usage/quota";
 
 /**
  * - `uploading`: a reservation. One upload may write the object, and only that
@@ -61,8 +62,11 @@ export interface BlobRefStore {
    * used its reservation up, and a second one would have the sweep delete the
    * object from under it. Throws too if the write reaches the database so late
    * that the sweep may have dropped the key, by the database's own clock.
+   *
+   * With `room`, the reservation also takes that much under the quotas until
+   * it ends. Throws `QuotaExceeded`, with nothing recorded, when it is not there.
    */
-  reserve(object: BlobRefKey | ClassicKey, since: number): Promise<void>;
+  reserve(object: BlobRefKey | ClassicKey, since: number, room?: ReservedRoom): Promise<void>;
   /**
    * After a failed row write: retire `keys`, which only the row `rowId` could
    * have used, unless that row was written after all. A reservation among them

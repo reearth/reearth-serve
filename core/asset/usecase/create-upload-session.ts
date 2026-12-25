@@ -1,6 +1,6 @@
 import type { MultipartUploadResult, PresignedUploadResult, UploadSession } from "../model";
 import type { PresignedPut, PresignedPutOptions, PresignedUrlGenerator, UploadSessionStore } from "../repository";
-import { gzippedByClient } from "../compression";
+import { gzippedByClient, largestStoredSize } from "../compression";
 import { generateId, storageKey, versionStorageKey } from "./shared";
 import { storedMediaType } from "../../file/media-type";
 import type { BlobRefStore } from "../../blob/repository";
@@ -44,6 +44,8 @@ export async function createUploadSession(
     blobScope?: string | null;
     /** The ledger the session's key is reserved in (ADR-017 §5). Without it the session has no reservation. */
     blobRefs?: BlobRefStore;
+    /** The scopes under whose quotas the session holds room until it ends (ADR-004). */
+    usageScopes?: string[];
     /** The asset the upload adds a version to. Omitted, completing the session creates an asset. */
     assetId?: string;
   },
@@ -77,7 +79,7 @@ async function startSession(
     compress: boolean; sha256: string | undefined; key: string; blobScope: string | undefined;
     filename: string; size: number; partCount?: number;
   },
-  options?: { sessionId?: string | null; projectId?: string | null; skipExtraction?: boolean; blobRefs?: BlobRefStore; assetId?: string },
+  options?: { sessionId?: string | null; projectId?: string | null; skipExtraction?: boolean; blobRefs?: BlobRefStore; usageScopes?: string[]; assetId?: string },
 ): Promise<PresignedUploadResult | MultipartUploadResult> {
   const { id, now, urlExpirySeconds, contentType, compress, sha256, key } = params;
   const encodingOpts = compress ? { contentEncoding: "gzip" as const } : undefined;
@@ -88,7 +90,26 @@ async function startSession(
   // Recorded before any URL leaves the server, so whatever a client writes has
   // a ledger row. Called once every URL is signed: their lifetime is counted
   // from then, and the grace period of an unused reservation from its end.
-  const reserve = () => options?.blobRefs?.reserve({ key, rowId: id }, Date.now() + urlExpirySeconds * 1000);
+  // When it fails no URL is handed out, so what the session took is given back.
+  const begin = async (session: UploadSession) => {
+    const { blobRefs, usageScopes = [] } = options ?? {};
+    try {
+      await blobRefs?.reserve({ key, rowId: id }, Date.now() + urlExpirySeconds * 1000,
+        { usageScopes, bytes: largestStoredSize(params.size, compress), exact: !compress });
+      try {
+        await sessions.save(session, urlExpirySeconds);
+      } catch (e) {
+        await blobRefs?.giveUp([key], id, Date.now()).catch((error) => console.error(`Failed to give up the key of upload ${id}, left for the sweep:`, error));
+        throw e;
+      }
+    } catch (e) {
+      if (session.s3UploadId) {
+        await presignedUrls.abortMultipartUpload(key, session.s3UploadId)
+          .catch((error) => console.error(`Failed to abort the multipart upload of ${id}:`, error));
+      }
+      throw e;
+    }
+  };
 
   // Multipart upload
   if (params.partCount && params.partCount > 1) {
@@ -100,8 +121,6 @@ async function startSession(
           .then((url) => ({ partNumber: i + 1, url })),
       ),
     );
-
-    await reserve();
 
     const session: UploadSession = {
       id,
@@ -124,7 +143,7 @@ async function startSession(
       ...blobFields,
     };
 
-    await sessions.save(session, urlExpirySeconds);
+    await begin(session);
 
     return {
       uploadId: id,
@@ -141,7 +160,6 @@ async function startSession(
     ...(sha256 && { sha256 }),
     createOnly: true,
   });
-  await reserve();
 
   const session: UploadSession = {
     id,
@@ -159,7 +177,7 @@ async function startSession(
     ...blobFields,
   };
 
-  await sessions.save(session, urlExpirySeconds);
+  await begin(session);
 
   const headers: Record<string, string> = { "Content-Type": contentType, ...put.headers };
   if (compress) headers["Content-Encoding"] = "gzip";

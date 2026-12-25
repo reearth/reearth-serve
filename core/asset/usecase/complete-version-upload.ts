@@ -113,7 +113,7 @@ export async function completeVersionUpload(
   }
   // As for a first upload, before the index of a zip is written.
   try {
-    await deps.storageUsage.admit(options.usageScopes, head.size);
+    await deps.storageUsage.admit(options.usageScopes, head.size, key);
   } catch (e) {
     return recover(e);
   }

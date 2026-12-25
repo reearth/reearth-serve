@@ -166,7 +166,7 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     requestLimits: new SqlRequestLimits(sql),
     storageUsage: new SqlStorageUsageStore(sql, quotas),
     pendingCleanup: new SqlCleanupPendingStore(sql),
-    blobRefs: new SqlBlobRefStore(sql),
+    blobRefs: new SqlBlobRefStore(sql, quotas),
     // Both flags are wrangler secrets, not [vars], so a deploy never resets
     // them and `wrangler secret list` shows what is on (see wrangler.toml).
     anonymousUploadEnabled: anonymousUploadEnabled(env),

@@ -29,7 +29,7 @@ function lacksHash(file: CreateUploadSessionBody): boolean {
   return !file.sha256 && (file.partCount ?? 1) === 1;
 }
 
-/** A file the client gzips is stored smaller than declared, so only a full scope refuses it here. */
+/** Before any URL is signed. The reservation asks again and holds the room. A file the client gzips is stored smaller than declared, so only a full scope refuses it. */
 async function admitDeclared(
   c: Context<AppEnv>, project: Project | null,
   file: Parameters<typeof gzippedByClient>[0],
@@ -94,7 +94,7 @@ export function registerCreateUploadSessionRoute(app: Hono<AppEnv>) {
         contentEncoding: body.contentEncoding,
       }, ttlSeconds, {
         sessionId, projectId: project?.id ?? null, blobScope: uploadScope(c, project, sessionId, body.sha256), blobRefs: c.get("blobRefs"),
-        ...(body.skipExtraction && { skipExtraction: true }),
+        usageScopes: usageScopes(project), ...(body.skipExtraction && { skipExtraction: true }),
       });
       return c.json(result, 201);
     },
@@ -147,6 +147,7 @@ export function registerCreateVersionUploadSessionRoute(app: Hono<AppEnv>) {
       await admitDeclared(c, access.project, file);
       const result = await createUploadSession(c.get("uploadSessions"), presignedUrls, file, c.get("ttlSeconds"), {
         assetId: asset.id, sessionId: asset.sessionId, projectId: asset.projectId, skipExtraction, blobRefs: c.get("blobRefs"),
+        usageScopes: usageScopes(access.project),
       });
       return c.json(result, 201);
     },

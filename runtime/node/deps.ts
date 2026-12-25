@@ -171,7 +171,7 @@ export function buildNodeRuntime(env: Env = process.env, database?: SqlClient, p
     requestLimits: new SqlRequestLimits(sql),
     storageUsage: new SqlStorageUsageStore(sql, config.storageQuotas),
     pendingCleanup: new SqlCleanupPendingStore(sql),
-    blobRefs: new SqlBlobRefStore(sql),
+    blobRefs: new SqlBlobRefStore(sql, config.storageQuotas),
     anonymousUploadEnabled: config.anonymousUploadEnabled,
     blobStorageEnabled: config.blobStorageEnabled,
     siteHostSuffix: config.siteHostSuffix,
