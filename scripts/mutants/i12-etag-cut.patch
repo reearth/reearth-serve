@@ -1,0 +1,14 @@
+An etag that does not fit its field is written.
+kills: ^TestALongETagGivesNoIndex$
+diff --git a/container/archive-extractor/index_format.go b/container/archive-extractor/index_format.go
+--- a/container/archive-extractor/index_format.go
++++ b/container/archive-extractor/index_format.go
+@@ -221,7 +221,7 @@ func (x *containerIndex) entryPage(p int) []byte {
+ // writeTo encodes the index. Its size is not known before, but the bytes are a
+ // pure function of x.
+ func (x *containerIndex) writeTo(w io.Writer) error {
+-	if len(x.etag) > maxIndexETag || len(x.rootPrefix) > math.MaxUint16 {
++	if  len(x.rootPrefix) > math.MaxUint16 {
+ 		return fmt.Errorf("%w: etag or root prefix too long", errNotIndexable)
+ 	}
+ 	pageCount := pages(len(x.order), indexPageEntries)

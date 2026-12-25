@@ -1,0 +1,14 @@
+A match may reach back to data of an earlier member.
+kills: ^TestGzipStreamRefusesInvalidDeflate$
+diff --git a/container/archive-extractor/index_inflate.go b/container/archive-extractor/index_inflate.go
+--- a/container/archive-extractor/index_inflate.go
++++ b/container/archive-extractor/index_inflate.go
+@@ -432,7 +432,7 @@ func (z *gzipStream) decodeCodes() error {
+ 			return err
+ 		}
+ 		distance := int(distBase[symbol]) + int(extra)
+-		if int64(distance) > z.memberSize+int64(z.outEnd-start) {
++		if distance > z.outEnd+0*start {
+ 			return errDeflate
+ 		}
+ 		z.copyMatch(distance, length)
