@@ -35,7 +35,7 @@ DEFLATE stream*, and the zip central directory already records the CRC-32 and
 uncompressed size the trailer needs. So for every entry that we would
 gzip-recompress anyway (`ShouldCompress` — includes `.gml`), the worker now:
 
-- range-GETs the entry's compressed bytes (as before, one GET per entry),
+- range-GETs the entry's compressed bytes (one GET for the data, after a 30-byte read of the local header),
 - streams them to R2 verbatim between a fixed header and a computed trailer
   (`RawDeflateExtractor` / `transmuxUpload`),
 - tees the same bytes through a side-channel `flate → MD5 + CRC-32` decode to

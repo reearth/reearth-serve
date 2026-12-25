@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -72,6 +73,8 @@ func NewZipExtractor(ctx context.Context, storage ObjectStorage, key, archiveFil
 
 // ListEntries streams entries from the ZIP Central Directory one at a time.
 // Of the entries stored under one path, all but the last are superseded.
+// It reads nothing but the directory: where an entry's data starts costs a
+// request to find out, so that waits until the entry is extracted.
 func (z *ZipExtractor) ListEntries(ctx context.Context, yield func(entry ArchiveEntry) error) error {
 	storedPath := func(i int) string {
 		return StripPrefix(NormalizeSeparators(z.names[i]), z.rootPrefix)
@@ -86,10 +89,6 @@ func (z *ZipExtractor) ListEntries(ctx context.Context, yield func(entry Archive
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		offset, err := f.DataOffset()
-		if err != nil {
-			offset = -1
-		}
 		isDir := f.FileInfo().IsDir()
 		if err := yield(ArchiveEntry{
 			Index:          i,
@@ -98,7 +97,7 @@ func (z *ZipExtractor) ListEntries(ctx context.Context, yield func(entry Archive
 			CompressedSize: int64(f.CompressedSize64),
 			IsDirectory:    isDir,
 			Superseded:     !isDir && winner[storedPath(i)] != i,
-			Offset:         offset,
+			Offset:         -1,
 			Method:         f.Method,
 		}); err != nil {
 			return err
@@ -107,11 +106,25 @@ func (z *ZipExtractor) ListEntries(ctx context.Context, yield func(entry Archive
 	return nil
 }
 
+// dataOffset reads an entry's local header to find where its data starts. ok is
+// false when the header is malformed, or when the directory names a position no
+// archive can have.
+func dataOffset(f *zip.File) (offset int64, ok bool, err error) {
+	offset, err = f.DataOffset()
+	if errors.Is(err, zip.ErrFormat) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("failed to read the local header of zip entry %q: %w", f.Name, err)
+	}
+	return offset, offset >= 0, nil
+}
+
 // ExtractEntry returns a reader for the given entry's uncompressed content.
 //
-// Fast path: the Central Directory already told us where the entry's
-// compressed bytes live (DataOffset + CompressedSize), so we issue ONE
-// ranged GET for the whole span and decompress locally. Going through
+// Fast path: one read of the entry's local header says where its compressed
+// bytes start, and ONE ranged GET takes the whole span, which we decompress
+// locally. Going through
 // zip.File.Open instead would read via the io.ReaderAt, and flate consumes
 // it in ~4 KiB chunks — every chunk became its own HTTPS Range request to
 // R2 (a multi-MB entry cost thousands of round trips; extraction crawled
@@ -125,27 +138,29 @@ func (z *ZipExtractor) ExtractEntry(ctx context.Context, entry ArchiveEntry) (io
 		return nil, fmt.Errorf("entry index %d out of range [0, %d)", entry.Index, len(z.reader.File))
 	}
 
-	if entry.Offset >= 0 && entry.CompressedSize >= 0 {
-		switch entry.Method {
-		case zip.Store, zip.Deflate:
-			if entry.CompressedSize == 0 {
-				return io.NopCloser(bytes.NewReader(nil)), nil
-			}
-			body, err := z.storage.GetObjectRange(ctx, z.key, entry.Offset, entry.CompressedSize)
+	f := z.reader.File[entry.Index]
+	if entry.CompressedSize >= 0 && (entry.Method == zip.Store || entry.Method == zip.Deflate) {
+		if entry.CompressedSize == 0 {
+			return io.NopCloser(bytes.NewReader(nil)), nil
+		}
+		offset, ok, err := dataOffset(f)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			body, err := z.storage.GetObjectRange(ctx, z.key, offset, entry.CompressedSize)
 			if err != nil {
 				return nil, fmt.Errorf("failed to range-read zip entry %q: %w", entry.Path, err)
 			}
 			if entry.Method == zip.Store {
 				return body, nil
 			}
-			fr := flate.NewReader(body)
-			return &flateEntryReader{fr: fr, underlying: body}, nil
+			return &flateEntryReader{fr: flate.NewReader(body), underlying: body}, nil
 		}
 	}
 
-	// Slow path: unknown offset or exotic compression method — let
+	// Slow path: malformed local header or exotic compression method. Let
 	// archive/zip handle it through the ReaderAt.
-	f := z.reader.File[entry.Index]
 	rc, err := f.Open()
 	if err != nil {
 		return nil, fmt.Errorf("failed to open zip entry %q: %w", entry.Path, err)
@@ -154,20 +169,28 @@ func (z *ZipExtractor) ExtractEntry(ctx context.Context, entry ArchiveEntry) (io
 }
 
 // OpenRawDeflate implements RawDeflateExtractor: it returns the entry's
-// compressed bytes exactly as stored (one ranged GET, no decompression),
+// compressed bytes exactly as stored (no decompression),
 // plus the CRC-32 recorded in the central directory. The central directory
 // is already in memory (z.reader), so resuming jobs whose entry list predates
 // this field still get a correct CRC.
 func (z *ZipExtractor) OpenRawDeflate(ctx context.Context, entry ArchiveEntry) (io.ReadCloser, uint32, bool, error) {
-	if entry.Method != zip.Deflate || entry.Offset < 0 || entry.CompressedSize <= 0 ||
+	if entry.Method != zip.Deflate || entry.CompressedSize <= 0 ||
 		entry.Index < 0 || entry.Index >= len(z.reader.File) {
 		return nil, 0, false, nil
 	}
-	body, err := z.storage.GetObjectRange(ctx, z.key, entry.Offset, entry.CompressedSize)
+	f := z.reader.File[entry.Index]
+	offset, ok, err := dataOffset(f)
+	if err != nil {
+		return nil, 0, true, err
+	}
+	if !ok {
+		return nil, 0, false, nil
+	}
+	body, err := z.storage.GetObjectRange(ctx, z.key, offset, entry.CompressedSize)
 	if err != nil {
 		return nil, 0, true, fmt.Errorf("failed to range-read zip entry %q: %w", entry.Path, err)
 	}
-	return body, z.reader.File[entry.Index].CRC32, true, nil
+	return body, f.CRC32, true, nil
 }
 
 // flateEntryReader streams a deflate-compressed zip entry and closes both
@@ -189,6 +212,10 @@ func (r *flateEntryReader) Close() error {
 	return err
 }
 
+// errOutsideArchive refuses a position that only a damaged directory can name. A
+// store may answer such a range with the whole archive.
+var errOutsideArchive = fmt.Errorf("position outside the archive: %w", zip.ErrFormat)
+
 // bytesReaderAt wraps a byte slice as io.ReaderAt (fallback for non-ReaderAtStorage).
 type bytesReaderAt struct {
 	data []byte
@@ -199,6 +226,9 @@ func newBytesReaderAt(data []byte) *bytesReaderAt {
 }
 
 func (b *bytesReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	if off < 0 {
+		return 0, errOutsideArchive
+	}
 	if off >= int64(len(b.data)) {
 		return 0, io.EOF
 	}

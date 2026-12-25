@@ -56,12 +56,14 @@ billed for hours), or routing container→Worker status updates through the DO
 to count as activity (checkpoint gaps between huge entries can still exceed
 any fixed window).
 
-### ZIP entries: one ranged GET per entry, local decompression
+### ZIP entries: one ranged GET for an entry's data, local decompression
 
-The Central Directory already provides each entry's data offset and compressed
-size, so `ZipExtractor.ExtractEntry` fetches the whole compressed span with a
-single ranged GET and decompresses locally (store/deflate). Exotic methods or
-missing offsets fall back to `zip.File.Open`. This trades the per-entry CRC32
+The Central Directory gives each entry's compressed size and where its local
+header starts. `ZipExtractor.ExtractEntry` reads that header (30 bytes) to find
+where the data starts, then fetches the whole compressed span with a single
+ranged GET and decompresses locally (store/deflate). Neither
+listing nor an empty entry reads a local header. Exotic methods or a malformed local header fall back to
+`zip.File.Open`; a failed read is an error, and the entry is tried again. This trades the per-entry CRC32
 check for the manifest MD5 the worker already computes. Throughput went from
 <1 MiB/s to ~50 MiB/s of extracted output on `standard-2`.
 
@@ -228,9 +230,11 @@ limit denies it a retry and stops the run, it is left for the next run.
 
 The manifest lists a wrapped entry at its declared size, not its real one.
 
-An archive listed before this change keeps its entry list. If it is a zip, only
-the entry size checks above apply to it. If it is a tar or tar.gz, the caps
-apply too, because extraction reads its headers again.
+An archive listed before this change keeps its entry list if a checkpoint says
+that the listing was finished. If it is a zip, only the entry size checks above
+apply to it. If it is a tar or tar.gz, the caps apply too, because extraction
+reads its headers again. An archive without such a checkpoint is listed again,
+and every cap applies.
 
 A checkpoint keeps the 100 entry errors with the lowest indexes and a total
 count. The count covers failed entries up to the resume index only. The list can
@@ -275,8 +279,6 @@ Not bounded by these caps:
   with a new allowance.
 - Refusing a zip for its entry count still costs the ranged reads of its whole
   central directory.
-- Listing a zip within the caps makes one ranged read per entry, one after
-  another, and sends no status update until it ends.
 - The caps are per archive. The total across a user's archives is a quota
   matter (ADR-004).
 

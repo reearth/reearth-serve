@@ -149,14 +149,11 @@ func (w *ExtractionWorker) Run(ctx context.Context) error {
 	return nil
 }
 
+// phaseA lists the entries. Without a checkpoint that says so, a list that is
+// already there does not count as done: its total and the root prefix were lost
+// with the checkpoint, so the archive is listed again.
 func (w *ExtractionWorker) phaseA(ctx context.Context, cp *JobCheckpoint) error {
 	entryListKey := w.cfg.keyRoot() + "/_archive/_entry_list.jsonl"
-	if _, err := w.storage.HeadObject(ctx, entryListKey); err == nil {
-		log.Println("phase A: entry list already exists, skipping")
-		cp.Phase = "entries_listed"
-		return nil
-	}
-
 	log.Println("phase A: listing entries...")
 
 	archiveSize, err := w.storage.HeadObject(ctx, w.cfg.ArchiveKey)
@@ -170,7 +167,7 @@ func (w *ExtractionWorker) phaseA(ctx context.Context, cp *JobCheckpoint) error 
 		return err
 	}
 
-	// Listing a zip costs one ranged GET per entry, but its count is known.
+	// A zip's entry count is known before anything is listed.
 	if z, ok := extractor.(*ZipExtractor); ok {
 		if err := budget.checkEntryCount(len(z.reader.File)); err != nil {
 			return err
