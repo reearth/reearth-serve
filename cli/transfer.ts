@@ -108,15 +108,32 @@ export function preparePayload(fileName: string, contentType: string, fileData: 
   };
 }
 
+/** The headers that say who asks, looked up for each request because a login is renewed. */
+type Caller = () => Promise<Record<string, string>>;
+
+/**
+ * One caller for every request of a command. Another command may sign in or out
+ * meanwhile, and to anyone else the asset looks deleted.
+ */
+async function sameCaller(): Promise<Caller> {
+  const first = await commonHeaders();
+  if (!first.Authorization) return async () => first;
+  return async () => {
+    const now = await commonHeaders();
+    if (!now.Authorization) throw new Error("Your login ended while this command was running. Run: reearth-serve login, then this command again.");
+    return now;
+  };
+}
+
 // --- Direct uploads (through the Worker) ---
 
-async function postDirect(endpoint: string, path: string, p: Payload): Promise<Response> {
+async function postDirect(endpoint: string, path: string, p: Payload, caller: Caller): Promise<Response> {
   const headers: Record<string, string> = {
     "Content-Type": p.contentType,
     "Content-Length": String(p.data.byteLength),
     "X-Filename": p.fileName,
     "X-Content-SHA256": p.sha256,
-    ...(await commonHeaders()),
+    ...(await caller()),
   };
   if (p.encoding === "gzip") {
     headers["Content-Encoding"] = "gzip";
@@ -129,16 +146,16 @@ async function postDirect(endpoint: string, path: string, p: Payload): Promise<R
 }
 
 /** One direct upload. A 409 is the caller's to handle; 401/403/404/413 would only repeat. */
-async function sendDirect<T>(endpoint: string, path: string, p: Payload): Promise<T> {
-  const res = await postDirect(endpoint, path, p);
+async function sendDirect<T>(endpoint: string, path: string, p: Payload, caller: Caller): Promise<T> {
+  const res = await postDirect(endpoint, path, p, caller);
   if (!res.ok) throw await failure(res, "Upload");
   return res.json() as Promise<T>;
 }
 
-async function sendDirectWithRetry<T>(endpoint: string, path: string, p: Payload, deps: TransferDeps): Promise<T> {
+async function sendDirectWithRetry<T>(endpoint: string, path: string, p: Payload, deps: TransferDeps, caller: Caller = commonHeaders): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await sendDirect<T>(endpoint, path, p);
+      return await sendDirect<T>(endpoint, path, p, caller);
     } catch (e) {
       if (hasCode(e, "blob_unavailable") && attempt < BLOB_UNAVAILABLE_RETRIES) {
         deps.log("The server could not store the upload because of a concurrent change; uploading again.");
@@ -169,15 +186,16 @@ export interface VersionUploaded { version: AssetVersion; url: string; siteUrl?:
  * answer does. A 0 wait fails at once.
  */
 async function onceVerified<T>(
-  endpoint: string, assetId: string, waitMs: number, deps: TransferDeps, send: () => Promise<T>,
+  endpoint: string, assetId: string, waitMs: number, deps: TransferDeps, send: (caller: Caller) => Promise<T>,
 ): Promise<T> {
   const deadline = deps.now() + waitMs;
+  const caller = await sameCaller();
   for (;;) {
     try {
-      return await send();
+      return await send(caller);
     } catch (e) {
       if (!hasCode(e, "upload_under_verification")) throw e;
-      await waitForVerification(endpoint, assetId, deadline, waitMs, deps);
+      await waitForVerification(endpoint, assetId, deadline, waitMs, deps, caller);
     }
   }
 }
@@ -186,16 +204,16 @@ async function onceVerified<T>(
 export async function uploadVersionDirect(
   endpoint: string, assetId: string, p: Payload, waitMs: number, deps: TransferDeps = defaultDeps,
 ): Promise<VersionUploaded> {
-  return onceVerified(endpoint, assetId, waitMs, deps, () =>
-    sendDirectWithRetry<VersionUploaded>(endpoint, PATHS.assetUpload(assetId), p, deps));
+  return onceVerified(endpoint, assetId, waitMs, deps, (caller) =>
+    sendDirectWithRetry<VersionUploaded>(endpoint, PATHS.assetUpload(assetId), p, deps, caller));
 }
 
 /** `POST /api/v1/assets/{id}/uploads`: a new version through a session. `null` when the server has no presigned uploads (501). */
 export async function uploadVersionViaSession(
   endpoint: string, assetId: string, u: SessionUpload, waitMs: number, deps: TransferDeps = defaultDeps,
 ): Promise<VersionUploaded | null> {
-  return onceVerified(endpoint, assetId, waitMs, deps, () =>
-    sessionWithRetry<VersionUploaded>(endpoint, PATHS.assetVersionUploads(assetId), u, deps));
+  return onceVerified(endpoint, assetId, waitMs, deps, (caller) =>
+    sessionWithRetry<VersionUploaded>(endpoint, PATHS.assetVersionUploads(assetId), u, deps, caller));
 }
 
 async function waitForVerification(
@@ -204,6 +222,7 @@ async function waitForVerification(
   deadline: number,
   waitMs: number,
   deps: TransferDeps,
+  caller: Caller,
 ): Promise<void> {
   const stillPending = () => new Error(
     `The first upload of asset ${assetId} is still being verified against its declared SHA-256 ` +
@@ -218,7 +237,7 @@ async function waitForVerification(
     if (remaining <= 0) return;
     await deps.sleep(Math.min(delay, remaining));
     delay = Math.min(delay * 2, VERIFICATION_POLL_MAX_MS);
-    const res = await fetch(`${endpoint}${PATHS.asset(assetId)}`, { headers: { ...(await commonHeaders()) } });
+    const res = await fetch(`${endpoint}${PATHS.asset(assetId)}`, { headers: await caller() });
     adoptSessionId(res);
     if (res.status === 404) {
       await res.text().catch(() => {});
@@ -276,10 +295,10 @@ async function uploadPartWithRetry(url: string, data: Uint8Array, retries = 2): 
 }
 
 /** `owner` is the anonymous session that started the upload. Another command may have signed in since, or saved another session. */
-async function complete<T>(endpoint: string, uploadId: string, owner: string | undefined, parts?: { partNumber: number; etag: string }[]): Promise<T> {
+async function complete<T>(endpoint: string, uploadId: string, caller: Caller, owner: string | undefined, parts?: { partNumber: number; etag: string }[]): Promise<T> {
   const res = await fetch(`${endpoint}${PATHS.completeUpload(uploadId)}`, {
     method: "POST",
-    headers: { ...(parts && { "Content-Type": "application/json" }), ...(owner ? { "X-Session-Id": owner } : await commonHeaders()) },
+    headers: { ...(parts && { "Content-Type": "application/json" }), ...(owner ? { "X-Session-Id": owner } : await caller()) },
     ...(parts && { body: JSON.stringify({ parts }) }),
   });
   adoptSessionId(res);
@@ -292,15 +311,15 @@ async function complete<T>(endpoint: string, uploadId: string, owner: string | u
  * upload the parts, complete.
  * `null` when the server has no presigned uploads (501) or no such route.
  */
-async function runSession<T>(endpoint: string, path: string, u: SessionUpload): Promise<T | null> {
+async function runSession<T>(endpoint: string, path: string, u: SessionUpload, caller: Caller): Promise<T | null> {
   const { source } = u;
   const isMultipart = source.size > MULTIPART_THRESHOLD;
   const partCount = isMultipart ? Math.ceil(source.size / PART_SIZE) : undefined;
 
-  const caller = await commonHeaders();
+  const asked = await caller();
   const initRes = await fetch(`${endpoint}${path}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...caller },
+    headers: { "Content-Type": "application/json", ...asked },
     body: JSON.stringify({
       filename: u.fileName, contentType: u.contentType, size: u.originalSize, partCount,
       sha256: u.sha256, contentEncoding: u.encoding,
@@ -309,7 +328,7 @@ async function runSession<T>(endpoint: string, path: string, u: SessionUpload): 
   });
   // The server starts a session when it does not know ours.
   adoptSessionId(initRes);
-  const owner = caller.Authorization ? undefined : initRes.headers.get("X-Session-Id") ?? caller["X-Session-Id"];
+  const owner = initRes.headers.get("X-Session-Id") ?? asked["X-Session-Id"];
   if (initRes.status === 501) return null;
   // A server without this route answers 404 too, but not with this API's error body.
   if (initRes.status === 404 && !(initRes.headers.get("Content-Type") ?? "").includes("application/json")) return null;
@@ -344,7 +363,7 @@ async function runSession<T>(endpoint: string, path: string, u: SessionUpload): 
       if (showProgress) process.stderr.write(`\ruploaded ${Math.min(i + MAX_CONCURRENCY, parts.length)}/${parts.length} parts`);
     }
     if (showProgress) process.stderr.write("\n");
-    return complete(endpoint, session.uploadId, owner, etags);
+    return complete(endpoint, session.uploadId, caller, owner, etags);
   }
 
   const putRes = await fetch(session.url, {
@@ -356,17 +375,17 @@ async function runSession<T>(endpoint: string, path: string, u: SessionUpload): 
     const body = await putRes.text();
     throw new Error(`Direct upload to storage failed (${putRes.status}): ${body}`);
   }
-  return complete(endpoint, session.uploadId, owner);
+  return complete(endpoint, session.uploadId, caller, owner);
 }
 
 /**
  * A `blob_unavailable` (which current servers never send for a session) is
  * retried with a new session, since the old one is spent.
  */
-async function sessionWithRetry<T>(endpoint: string, path: string, u: SessionUpload, deps: TransferDeps): Promise<T | null> {
+async function sessionWithRetry<T>(endpoint: string, path: string, u: SessionUpload, deps: TransferDeps, caller: Caller = commonHeaders): Promise<T | null> {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await runSession<T>(endpoint, path, u);
+      return await runSession<T>(endpoint, path, u, caller);
     } catch (e) {
       if (hasCode(e, "blob_unavailable") && attempt < BLOB_UNAVAILABLE_RETRIES) {
         deps.log("The server could not store the upload because of a concurrent change; starting a new upload session.");

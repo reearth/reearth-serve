@@ -202,10 +202,10 @@ export async function commonHeaders(): Promise<Record<string, string>> {
  * carries an unknown or expired X-Session-Id starts a new session, returned in
  * the response's X-Session-Id header. Persist it so the next request (e.g.
  * completing the upload session this request created) belongs to the same
- * session. Otherwise it fails its ownership check.
+ * session. Otherwise it fails its ownership check. It is kept even when
+ * a login was saved since the request: nothing else reaches what the session owns.
  */
 export function adoptSessionId(res: Response): void {
-  if (loadCredentials()) return;
   const issued = res.headers.get("X-Session-Id");
   if (issued && issued !== loadSessionId()) {
     saveSessionId(issued);

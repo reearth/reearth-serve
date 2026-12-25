@@ -162,6 +162,29 @@ describe("new versions while the first upload is verified", () => {
     await expect(uploadVersionDirect("http://srv", "a1", p(), 60_000, deps())).rejects.toThrow(/failed verification/);
   });
 
+  test("asks as the session that sent the version, also when another command signs in meanwhile", async () => {
+    const requests = fakeServer((req) => {
+      saved.signedIn = true;
+      if (req.method === "POST") return requests.length > 1 ? { status: 201, json: { version: { id: "v1" }, url: "u" } } : conflict("upload_under_verification");
+      return req.headers["X-Session-Id"] === "s1" && !req.headers.Authorization
+        ? { status: 200, json: { asset: { integrity: "verified" } } }
+        : { status: 404, json: { error: "Asset not found" } };
+    });
+    await expect(uploadVersionDirect("http://srv", "a1", p(), 60_000, deps())).resolves.toMatchObject({ version: { id: "v1" } });
+  });
+
+  test("says that the login ended, not that the asset is gone, when it ends while waiting", async () => {
+    saved.signedIn = true;
+    let polls = 0;
+    fakeServer((req) => {
+      if (req.method === "POST") return conflict("upload_under_verification");
+      if (++polls === 1) saved.signedIn = false;
+      return req.headers.Authorization ? { status: 200, json: { asset: { integrity: "pending" } } } : { status: 404, json: { error: "Asset not found" } };
+    });
+    await expect(uploadVersionDirect("http://srv", "a1", p(), 60_000, deps())).rejects.toThrow(/login ended/);
+    expect(polls).toBe(1);
+  });
+
   test("gives up at the deadline with an explanation", async () => {
     let t = 0;
     const d = { sleep: vi.fn(async (ms: number) => { t += ms; }), log: vi.fn(), now: () => t };
@@ -217,6 +240,15 @@ describe("upload sessions", () => {
     const { headers } = requests.at(-1)!;
     expect(headers).toMatchObject({ "X-Session-Id": "started" });
     expect(headers).not.toHaveProperty("Authorization");
+  });
+
+  test("completes under the session the server started, also when a login was sent", async () => {
+    saved.signedIn = true;
+    const requests = fakeServer((req) => (req.url.endsWith("/uploads")
+      ? { status: 201, headers: { "X-Session-Id": "started" }, json: { uploadId: "u1", url: "http://store/put", method: "PUT", headers: {}, contentEncoding: "identity" } }
+      : { status: req.method === "PUT" ? 200 : 201, json: assetResult }));
+    await uploadViaSession("http://srv", session(preparePayload("a.bin", "application/octet-stream", new Uint8Array(10))), deps());
+    expect(requests.at(-1)!.headers).toMatchObject({ "X-Session-Id": "started" });
   });
 
   const session = (p: ReturnType<typeof preparePayload>) => ({
