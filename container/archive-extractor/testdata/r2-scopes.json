@@ -1,0 +1,28 @@
+[
+  {
+    "run": { "assetId": "a1", "archiveKey": "blobs/w1/ab/01" },
+    "output": {
+      "bucket": "bkt",
+      "actions": ["GetObject", "HeadObject", "PutObject", "DeleteObject", "CreateMultipartUpload", "UploadPart", "CompleteMultipartUpload", "AbortMultipartUpload"],
+      "paths": { "prefixPaths": ["assets/a1/files/", "assets/a1/_archive/"], "objectPaths": [] }
+    },
+    "source": {
+      "bucket": "bkt",
+      "actions": ["GetObject", "HeadObject"],
+      "paths": { "prefixPaths": [], "objectPaths": ["blobs/w1/ab/01"] }
+    }
+  },
+  {
+    "run": { "assetId": "a1", "versionId": "v1", "archiveKey": "assets/a1/v/v1/地図 (1)" },
+    "output": {
+      "bucket": "bkt",
+      "actions": ["GetObject", "HeadObject", "PutObject", "DeleteObject", "CreateMultipartUpload", "UploadPart", "CompleteMultipartUpload", "AbortMultipartUpload"],
+      "paths": { "prefixPaths": ["assets/a1/v/v1/files/", "assets/a1/v/v1/_archive/"], "objectPaths": [] }
+    },
+    "source": {
+      "bucket": "bkt",
+      "actions": ["GetObject", "HeadObject"],
+      "paths": { "prefixPaths": [], "objectPaths": ["assets/a1/v/v1/地図 (1)"] }
+    }
+  }
+]

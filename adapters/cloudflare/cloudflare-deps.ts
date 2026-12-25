@@ -120,6 +120,7 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     thumbnailGenerator: env.THUMBNAIL_GENERATOR ?? null,
     baseUrl: env.BASE_URL,
     objectStore,
+    scopedCredentials: env.R2_SCOPED_CREDENTIALS,
     internalApiSecret: env.INTERNAL_API_SECRET ?? null,
     storage,
     archiveIndex: needsArchiveIndex(archiveSettings),
