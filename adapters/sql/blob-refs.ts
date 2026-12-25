@@ -102,7 +102,9 @@ export function originalStatements(original: OriginalSource, now: number, guard:
     case "shared":
       return [
         ...attach(original.ref, "ready", now, guard),
-        ...useUp(original.reservation, now, guard),
+        requireState(original.reservation, "uploading", now, guard),
+        // Not dropped: made again, it would let the row write be repeated after its row was deleted.
+        retire({ key: original.reservation, since: now }, now, guard),
       ];
     case "adopted":
       return [
