@@ -11,6 +11,7 @@ import { jobResponseSchema, idParamSchema } from "../../../shared/openapi";
 import { jsonError, jsonResponse } from "../../openapi";
 import { failureClassOf } from "../../job/failure-class";
 import type { Job } from "../../job/model";
+import { startOver, tooManyStarts, tooManyStartsSpec, type StartResult } from "../../job/start-limit";
 
 const isOpen = ({ status }: Job) => status === "pending" || status === "running";
 
@@ -25,6 +26,7 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
         400: jsonError("Bad request"),
         404: jsonError("Asset not found"),
         409: jsonError("The extraction job changed meanwhile"),
+        429: tooManyStartsSpec("extraction job"),
       },
     }),
     zValidator("param", idParamSchema),
@@ -75,9 +77,15 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
     asset.status = "pending";
     asset.jobId = id;
     // Job row and its asset mirror in one atomic write (ADR-012 §3).
-    if (!(await c.get("writes").saveJob({ job, asset, seen: existingJob ?? undefined }))) {
+    const save = () => c.get("writes").saveJob({ job, asset, seen: existingJob ?? undefined });
+    // The first extraction is not a repetition.
+    const start: StartResult = existingJob
+      ? await startOver(c.get("requestLimits"), id, save)
+      : (await save()) ? { ok: true } : { ok: false, reason: "changed" };
+    if (!start.ok) {
       const current = await jobs.find(id);
-      return current && isOpen(current) ? c.json({ job: current }) : c.json({ error: "The job changed meanwhile" }, 409);
+      if (current && isOpen(current)) return c.json({ job: current });
+      return start.reason === "limited" ? tooManyStarts(c, start.retryAfterSeconds) : c.json({ error: "The job changed meanwhile" }, 409);
     }
 
     // Enqueue

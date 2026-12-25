@@ -10,6 +10,7 @@ import { MemoryKeyValue } from "../../adapters/memory/memory-kv";
 import { createSqliteClient } from "../../adapters/memory/sqlite-node";
 import { SqlBlobRefStore } from "../../adapters/sql/blob-refs";
 import { SqlOriginalVersionStore } from "../../adapters/sql/original-versions";
+import { SqlRequestLimits } from "../../adapters/sql/request-limits";
 import { SqlSiteHostStore } from "../../adapters/sql/site-hosts";
 import {
   SqlCleanupPendingStore, SqlJobStore, SqlMetadataStore, SqlProjectStore, SqlStorageUsageStore, SqlVersionStore,
@@ -45,7 +46,7 @@ beforeEach(async () => {
   ({ app, deps } = await fixture({
     metadata: new SqlMetadataStore(sql), versions: new SqlVersionStore(sql), writes: new SqlAtomicWrites(sql),
     jobs: new SqlJobStore(sql), projects: new SqlProjectStore(sql), storage, blobRefs: new SqlBlobRefStore(sql),
-    storageUsage: new SqlStorageUsageStore(sql), usageLedger: new SqlUsageLedger(sql), pendingCleanup: new SqlCleanupPendingStore(sql),
+    requestLimits: new SqlRequestLimits(sql), storageUsage: new SqlStorageUsageStore(sql), usageLedger: new SqlUsageLedger(sql), pendingCleanup: new SqlCleanupPendingStore(sql),
     siteHosts: new SqlSiteHostStore(sql), cache: new MemoryKeyValue(), siteHostSuffix: ".site.test",
     anonymousUploadEnabled: true, internalApiSecret: "test-only", uploadSessions: new KeyValueUploadSessionStore(new MemoryKeyValue()),
   }));
