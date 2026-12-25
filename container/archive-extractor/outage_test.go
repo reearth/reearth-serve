@@ -367,6 +367,22 @@ func TestRefusedUploadsApartFromEachOtherDoNotStopTheRun(t *testing.T) {
 	}
 }
 
+func TestLongPathHeldBackIsNotInTheManifest(t *testing.T) {
+	captureLog(t)
+	w := NewExtractionWorker(NewMemoryStorage(), ExtractionConfig{AssetID: "A"})
+	p := newRunProgress(w, &JobCheckpoint{LastProcessedIndex: -1}, false)
+	ctx := context.Background()
+	for i, path := range []string{"a", strings.Repeat("b", maxKeyBytes+1)} {
+		if err := p.failed(ctx, EntryError{Index: i, Path: path}, &refusedError{errInjected}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.settleRest(ctx)
+	if got := w.manifest.chunk; len(got) != 1 || got[0].Path != "a" {
+		t.Errorf("manifest = %+v, want only the path that a store accepts", got)
+	}
+}
+
 func TestEntriesHeldBackAreBounded(t *testing.T) {
 	captureLog(t)
 	w := NewExtractionWorker(NewMemoryStorage(), ExtractionConfig{AssetID: "A"})
