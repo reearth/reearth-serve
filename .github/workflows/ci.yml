@@ -339,6 +339,9 @@ jobs:
         with:
           egress-policy: audit
       - uses: actions/checkout@v4.4.0
+        with:
+          # scripts/deploy-order.ts compares this commit with the deployed one.
+          fetch-depth: 0
       - uses: actions/setup-node@v4.4.0
         with:
           node-version: 22
