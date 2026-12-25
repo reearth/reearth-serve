@@ -6,6 +6,7 @@ vi.mock("../../adapters/cloudflare/container", () => ({
   ThumbnailContainer: class {},
   CloudflareContainerLauncher: class {},
 }));
+vi.mock("../../core/cleanup/handler", () => ({ handleScheduled: async () => {} }));
 // Loads wasm codecs that only the Workers bundler resolves.
 vi.mock("../../core/thumbnail/handler", () => ({ handleThumbnailQueue: async () => {} }));
 vi.mock("virtual:react-router/server-build", () => ({}));
@@ -34,5 +35,24 @@ describe("a Worker with an invalid directory setting", () => {
       expect(await res.json()).toEqual({ error: "Server misconfigured" });
       expect(String(error.mock.calls[0]?.[0])).toContain(logged);
     }
+  });
+});
+
+describe("the cleanup trigger", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const run = async (secret: string | undefined, cron = "*/10 * * * *") => {
+    const lines = (["log", "warn", "error"] as const).map((level) => vi.spyOn(console, level).mockImplementation(() => {}));
+    const env = { BASE_URL: "https://api.example.test", ASSET_TTL_SECONDS: "3600", INTERNAL_API_SECRET: secret } as unknown as Env;
+    await worker.scheduled({ cron } as ScheduledController, env, ctx);
+    return lines.flatMap(({ mock }) => mock.calls.flat()).filter((line) => /secret|sss/i.test(String(line)));
+  };
+
+  test.each([["short", "s".repeat(31)], ["missing", undefined]])("says that a %s internal secret is too short, and no more", async (_, secret) => {
+    expect(await run(secret)).toEqual(["INTERNAL_API_SECRET is shorter than 32 characters"]);
+  });
+
+  test("says nothing about one that is long enough", async () => {
+    expect(await run("s".repeat(32))).toEqual([]);
   });
 });
