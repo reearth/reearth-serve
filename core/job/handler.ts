@@ -198,8 +198,7 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   }
 
   // Completion is final. A report that arrives after it repeats the one that
-  // completed the job, or comes from a run that was superseded. So the job is
-  // saved last: what fails before that is done again with the next report.
+  // completed the job, or comes from a run that was superseded.
   if (job.status === "completed") {
     return c.json({ ok: true });
   }
@@ -253,13 +252,15 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   // §3), because a job marked completed while its asset still says
   // "extracting" is exactly the drift the cleanup cron has to reconcile.
   //
-  // The job row is the one that must land: the container drops its checkpoint
-  // once "completed" is acknowledged, while a stale asset mirror is healed by
-  // `reconcileStuckAssets`. So a failed read or batch falls back to writing
-  // the job alone instead of losing the status.
+  // A completion is saved whole or not at all. The container drops its
+  // checkpoint once "completed" is acknowledged and nothing reports it again,
+  // so when a read or the batch fails the answer is an error: the container
+  // sends the report again, and the cron runs the job again after that. For any
+  // other status a failed read or batch falls back to writing the job alone.
   const ttl = c.get("ttlSeconds");
   let mirrorReadFailed = false;
   const readFailed = (e: unknown) => {
+    if (body.status === "completed") throw e;
     console.warn(`job ${job.id}: mirror read failed, saving job only:`, e);
     mirrorReadFailed = true;
     return null;
@@ -291,16 +292,13 @@ jobInternalRoutes.post("/:id/status", async (c) => {
 
   // `_headers` / `_redirects` (ADR-013 C3). The archive's control files only
   // exist once extraction has written them, so this is the moment to read and
-  // parse them. They join the atomic write below. A version gets them before it
-  // as well, because the fallback saves the job alone.
+  // parse them. They join the atomic write below: a row that is `ready` without
+  // its rules would be served without them.
   const placement = body.status === "completed"
     ? await hostingOnExtractionComplete(c.get("storage"), job, asset)
     : null;
   if (placement?.on === "asset" && asset) asset.hosting = placement.hosting;
-  if (placement?.on === "version") {
-    if (version) version.hosting = placement.hosting;
-    await c.get("versions").update(placement.versionId, { hosting: placement.hosting });
-  }
+  if (placement?.on === "version" && version) version.hosting = placement.hosting;
 
   // Only together with its row: the cron's next run is what repairs a row that
   // was not read or not saved.
@@ -323,6 +321,7 @@ jobInternalRoutes.post("/:id/status", async (c) => {
     try {
       await writes.saveJob({ job: permanent ? { ...job, ...outOfRetries(job) } : job, asset: asset ?? undefined, version: version ?? undefined });
     } catch (e) {
+      if (body.status === "completed") throw e;
       console.warn(`job ${job.id}: job+mirror write failed, saving job only:`, e);
       await writes.saveJob({ job });
     }
