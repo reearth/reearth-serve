@@ -1,5 +1,5 @@
 {
-  "health": "db 0 in 0, store 0, kv 0 + 1, queue 0, directory 0, fetch 0; OVER kvWrites 1 > 0",
+  "health": "db 0 in 0, store 0, kv 0 + 0, queue 0, directory 0, fetch 0",
   "file 1 KiB": "db 2 in 1, store 1, kv 0 + 0, queue 0, directory 0, fetch 0",
   "file 1 MiB": "db 2 in 1, store 1, kv 0 + 0, queue 0, directory 0, fetch 0",
   "file, 1 MiB range of the largest": "db 2 in 1, store 2, kv 0 + 0, queue 0, directory 0, fetch 0; OVER store 2 > 1",
@@ -28,7 +28,7 @@
   "no such entry, zip": "db 2 in 1, store 0, kv 0 + 0, queue 0, directory 0, fetch 0",
   "no such entry, extracted": "db 2 in 1, store 3, kv 0 + 0, queue 0, directory 0, fetch 0",
   "API asset, not a member": "db 4 in 3, store 0, kv 0 + 0, queue 0, directory 0, fetch 0; OVER db 4 > 2",
-  "API asset, no caller": "db 2 in 1, store 0, kv 0 + 1, queue 0, directory 0, fetch 0; OVER kvWrites 1 > 0",
+  "API asset, no caller": "db 2 in 1, store 0, kv 0 + 0, queue 0, directory 0, fetch 0",
   "API bad token": "db 0 in 0, store 0, kv 0 + 0, queue 0, directory 0, fetch 0",
   "GET asset": "db 4 in 3, store 0, kv 0 + 0, queue 0, directory 0, fetch 0; OVER db 4 > 3",
   "GET asset, new process": "db 4 in 3, store 0, kv 1 + 0, queue 0, directory 0, fetch 0; OVER db 4 > 3",

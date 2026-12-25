@@ -6,7 +6,7 @@
   "restricted, not a member": "db 3 in 2, store 0, kv 0 + 0, queue 0, directory 1, fetch 0; OVER db 3 > 2",
   "no such entry, zip": "db 2 in 1, store 0, kv 0 + 0, queue 0, directory 0, fetch 0",
   "API asset, not a member": "db 3 in 2, store 0, kv 0 + 0, queue 0, directory 1, fetch 0; OVER db 3 > 2",
-  "API asset, no caller": "db 2 in 1, store 0, kv 0 + 1, queue 0, directory 0, fetch 0; OVER kvWrites 1 > 0",
+  "API asset, no caller": "db 2 in 1, store 0, kv 0 + 0, queue 0, directory 0, fetch 0",
   "API bad token": "db 0 in 0, store 0, kv 0 + 0, queue 0, directory 0, fetch 0",
   "GET asset": "db 3 in 2, store 0, kv 0 + 0, queue 0, directory 2, fetch 0",
   "GET asset, new process": "db 3 in 2, store 0, kv 1 + 0, queue 0, directory 2, fetch 0",
