@@ -11,7 +11,9 @@ export type AllLimitsResult =
 export async function takeAll(limits: RequestLimits, rules: LimitRule[], now: number): Promise<AllLimitsResult> {
   const grants: LimitGrant[] = [];
   const refund = async () => {
-    for (const grant of grants) await limits.refund(grant);
+    const results = await Promise.allSettled(grants.map((grant) => limits.refund(grant)));
+    const failed = results.find((result) => result.status === "rejected");
+    if (failed) throw failed.reason;
   };
   // A refund that fails only leaves the request counted, so it must not replace the answer.
   const giveBack = () => refund().catch((e: unknown) => console.error("Failed to refund a refused request:", e));

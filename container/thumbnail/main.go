@@ -59,7 +59,7 @@ func (req generateRequest) signed() bool {
 	return req.SourceURL != "" || len(req.ThumbnailURLs) > 0
 }
 
-// checkNames refuses names that would lead out of an asset's own keys. A signed
+// checkNames refuses names that Serve does not make. A signed
 // URL already names its object, so the source key is not used beside one.
 func (req generateRequest) checkNames() error {
 	if err := objectstore.CheckID(req.AssetID); err != nil {

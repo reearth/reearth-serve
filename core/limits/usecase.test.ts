@@ -22,6 +22,15 @@ test("a count that throws gives back the ones before it and is still an error", 
   expect(await take(A, 1)).toMatchObject({ ok: true });
 });
 
+test("one refund that fails does not keep the others from being given back", async () => {
+  const taken = await takeAll(limits, [A, B], 0);
+  if (!taken.ok) throw new Error("refused");
+  vi.spyOn(limits, "refund").mockRejectedValueOnce(new Error("database is locked"));
+  await expect(taken.refund()).rejects.toThrow("database is locked");
+  expect((await limits.take(A, 1)).ok).toBe(false);
+  expect((await limits.take(B, 1)).ok).toBe(true);
+});
+
 test("a refusal stays a refusal when giving back fails", async () => {
   await limits.take(B, 0);
   vi.spyOn(limits, "refund").mockRejectedValue(new Error("database is locked"));
