@@ -131,7 +131,7 @@ fileRoutes.use("*", async (c, next) => {
 function accessDeps(c: Context<AppEnv>, asset: AssetMetadata): AccessDeps {
   return {
     metadata: c.get("metadata"),
-    kv: c.get("cache"),
+    limits: c.get("requestLimits"),
     signingSecret: c.get("signingSecret"),
     // Set by the composition root when it builds the file-only site router, not
     // read from a header: a visitor cannot claim to be on a site host.
@@ -578,14 +578,14 @@ fileRoutes.get("/:id/:path{.+}",
       403: jsonError("A delivery token for this restricted asset that does not cover the path or the version, and no bearer"),
       404: jsonError("Asset, file, or thumbnail not found, or a restricted asset the bearer's caller may not read. An archive with a root `404.html` answers with that page instead"),
       429: {
-        ...jsonError("Too many wrong passwords from this client for this asset; wait for `Retry-After`"),
+        ...jsonError("Too many wrong passwords for this asset, from this client or from all clients together; wait for `Retry-After`"),
         headers: { ...nosniff, ...corsHeaders, "Retry-After": stringHeader("Seconds until the window rolls over") },
       },
       501: jsonError("The zip entry is encrypted, or compressed with a method other than store and deflate"),
       502: jsonError("The zip entry's bytes do not match its central directory: a contradicting local header, or sizes and offsets that do not fit the file"),
       503: {
-        ...jsonError("The asset is password-protected but the deployment has no `SIGNING_SECRET`, or its protection is misconfigured; or the authorization service is unavailable for a restricted read; or the file was replaced while a range of it was read"),
-        headers: { ...nosniff, ...corsHeaders, "Retry-After": stringHeader("`5`, when the authorization service is unavailable; `1`, when the file was replaced") },
+        ...jsonError("The asset is password-protected but the deployment has no `SIGNING_SECRET`, or its protection is misconfigured; or the password attempt could not be counted, so it was not checked; or the authorization service is unavailable for a restricted read; or the file was replaced while a range of it was read"),
+        headers: { ...nosniff, ...corsHeaders, "Retry-After": stringHeader("`5`, when the authorization service is unavailable or the attempt could not be counted; `1`, when the file was replaced") },
       },
     },
   }),

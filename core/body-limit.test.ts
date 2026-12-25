@@ -16,7 +16,7 @@ const SECRET = "internal ".repeat(5).trim();
 const ERASURE_SECRET = "erasure ".repeat(5).trim();
 
 function deps(): Deps {
-  const runtime = buildNodeRuntime({ SIGNING_SECRET: "x", ANONYMOUS_UPLOAD_ENABLED: "true", INTERNAL_API_SECRET: SECRET, EVENT_ERASURE_SECRET: ERASURE_SECRET });
+  const runtime = buildNodeRuntime({ SIGNING_SECRET: "x".repeat(32), ANONYMOUS_UPLOAD_ENABLED: "true", INTERNAL_API_SECRET: SECRET, EVENT_ERASURE_SECRET: ERASURE_SECRET });
   return { ...runtime.deps, storage: new MemoryFileStorage() };
 }
 

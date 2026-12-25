@@ -50,6 +50,7 @@ import { rawFetch } from "./raw-fetch";
 import { checkSiteIsolation, PUBLIC_SUFFIX_OVERRIDE_NOTICE } from "../../core/site/isolation";
 import { anonymousUploadEnabled } from "../../core/auth/anonymous-upload";
 import { WebCryptoDeliveryTokenCodec } from "../webcrypto/delivery-token";
+import { usableSigningSecret } from "../../core/access/signing-secret";
 import { parseDeliveryTokenKeys, type DeliveryTokenCodec } from "../../core/access/token";
 import type { ArchiveCache } from "../../core/archive";
 import { needsArchiveIndex, parseArchiveSettings } from "../../core/asset/archive-settings";
@@ -185,10 +186,11 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     // Password-protected sites (ADR-013 B7): the key their auth cookie is
     // signed with. Delivery tokens have their own ring (ADR-014 §4).
     // A wrangler secret, not a [vars] entry — `wrangler secret put
-    // SIGNING_SECRET`. Unset ⇒ protected assets answer 503 and the PATCH that
+    // SIGNING_SECRET`. Unset or under 32
+    // characters ⇒ protected assets answer 503 and the PATCH that
     // would protect one is refused, rather than minting cookies nobody can
     // verify.
-    signingSecret: env.SIGNING_SECRET || undefined,
+    signingSecret: usableSigningSecret(env.SIGNING_SECRET),
     credentialedOrigins: parseCredentialedOrigins(env.CREDENTIALED_ORIGINS),
     archives,
     compat: new SqlCompatStore(sql, quotas),

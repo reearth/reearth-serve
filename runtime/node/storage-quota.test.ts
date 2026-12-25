@@ -42,7 +42,7 @@ const signIn = async (sub: string) => ({
 });
 
 async function start(quotas: Record<string, string> = {}) {
-  runtime = buildNodeRuntime({ BASE_URL: "https://localhost", SIGNING_SECRET: "x", ANONYMOUS_UPLOAD_ENABLED: "true", COMPAT_GCS_HOST: API_HOST, ...quotas });
+  runtime = buildNodeRuntime({ BASE_URL: "https://localhost", SIGNING_SECRET: "x".repeat(32), ANONYMOUS_UPLOAD_ENABLED: "true", COMPAT_GCS_HOST: API_HOST, ...quotas });
   runtime.deps.presignedUrls = {
     generatePutUrl: async () => ({ url: "http://storage.invalid/put", headers: {} }),
     createMultipartUpload: async () => "mpu",
