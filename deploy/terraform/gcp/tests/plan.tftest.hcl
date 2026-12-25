@@ -116,6 +116,37 @@ run "a_public_service_does_not_answer_containers" {
 
 run "secrets_are_refused_as_settings" {
   command = plan
-  variables { settings = { INTERNAL_API_SECRET = "x" } }
+  variables { settings = { COMPAT_UPSTREAMS = "x" } }
   expect_failures = [var.settings]
+}
+
+run "more_proxies_are_trusted_behind_a_load_balancer" {
+  command = plan
+  variables {
+    server_digest      = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    ingress            = "load-balancer"
+    base_url           = "https://files.example.com"
+    trusted_proxy_hops = 2
+  }
+
+  assert {
+    condition     = local.server_settings.TRUSTED_PROXY_HOPS == "2"
+    error_message = "The server must know how many proxies are in front of it."
+  }
+}
+
+run "more_proxies_are_refused_while_the_service_is_open" {
+  command = plan
+  variables {
+    ingress            = "all"
+    base_url           = "https://files.example.com"
+    trusted_proxy_hops = 2
+  }
+  expect_failures = [var.trusted_proxy_hops]
+}
+
+run "a_service_without_a_proxy_is_refused" {
+  command = plan
+  variables { trusted_proxy_hops = 0 }
+  expect_failures = [var.trusted_proxy_hops]
 }
