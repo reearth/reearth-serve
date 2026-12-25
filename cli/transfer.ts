@@ -264,11 +264,11 @@ async function uploadPartWithRetry(url: string, data: Uint8Array, retries = 2): 
   throw new Error("Unreachable");
 }
 
-/** `owner` is the anonymous session that started the upload. The saved one may have changed since, when another command ran. */
+/** `owner` is the anonymous session that started the upload. Another command may have signed in since, or saved another session. */
 async function complete(endpoint: string, uploadId: string, owner: string | undefined, parts?: { partNumber: number; etag: string }[]): Promise<AssetUploadResult> {
   const res = await fetch(`${endpoint}${PATHS.completeUpload(uploadId)}`, {
     method: "POST",
-    headers: { ...(parts && { "Content-Type": "application/json" }), ...(await commonHeaders()), ...(owner && { "X-Session-Id": owner }) },
+    headers: { ...(parts && { "Content-Type": "application/json" }), ...(owner ? { "X-Session-Id": owner } : await commonHeaders()) },
     ...(parts && { body: JSON.stringify({ parts }) }),
   });
   adoptSessionId(res);

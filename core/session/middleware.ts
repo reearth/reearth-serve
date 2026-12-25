@@ -9,8 +9,8 @@ const SESSION_ID_PATTERN = /^[0-9a-f]{16}$/;
  * Session middleware for anonymous user tracking.
  *
  * It accepts an `X-Session-Id` only when the server issued it, which is when
- * the session store has it. A client that learned somebody's ID from a log or
- * a shared URL cannot make the server adopt an ID it never issued.
+ * the session store has it. A client cannot choose an ID of its own. Whoever
+ * holds an issued ID can use it, so it is a secret of the client that got it.
  *
  * It only reads. A session exists to own what an anonymous caller uploads, so
  * `startSession` creates one for an upload that passed the checks on its

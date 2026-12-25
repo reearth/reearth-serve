@@ -11,11 +11,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 
-const saved = vi.hoisted(() => ({ session: "s1" }));
+const saved = vi.hoisted(() => ({ session: "s1", signedIn: false }));
 
 vi.mock("./helpers", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./helpers")>()),
-  commonHeaders: async () => ({ "X-Session-Id": saved.session }),
+  commonHeaders: async () => (saved.signedIn ? { Authorization: "Bearer t" } : { "X-Session-Id": saved.session }),
   adoptSessionId: () => {},
 }));
 
@@ -62,6 +62,7 @@ const conflict = (code: string) => ({ status: 409, json: { error: code, code } }
 
 beforeEach(() => {
   saved.session = "s1";
+  saved.signedIn = false;
   vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 });
 afterEach(() => {
@@ -205,6 +206,18 @@ describe("upload sessions", () => {
     });
     await uploadViaSession("http://srv", session(preparePayload("a.bin", "application/octet-stream", new Uint8Array(10))), deps());
     expect(requests.at(-1)).toMatchObject({ url: "http://srv/api/v1/assets/uploads/u1/complete", headers: { "X-Session-Id": owner } });
+  });
+
+  test("completes under its own session alone when another command signed in since", async () => {
+    const requests = fakeServer((req) => {
+      if (req.url.endsWith("/uploads")) return { status: 201, headers: { "X-Session-Id": "started" }, json: { uploadId: "u1", url: "http://store/put", method: "PUT", headers: {}, contentEncoding: "identity" } };
+      saved.signedIn = true;
+      return { status: req.method === "PUT" ? 200 : 201, json: assetResult };
+    });
+    await uploadViaSession("http://srv", session(preparePayload("a.bin", "application/octet-stream", new Uint8Array(10))), deps());
+    const { headers } = requests.at(-1)!;
+    expect(headers).toMatchObject({ "X-Session-Id": "started" });
+    expect(headers).not.toHaveProperty("Authorization");
   });
 
   const session = (p: ReturnType<typeof preparePayload>) => ({
