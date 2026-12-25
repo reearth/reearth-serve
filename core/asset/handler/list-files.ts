@@ -95,8 +95,8 @@ async function linesInPlace(
   wanted?: (path: string) => boolean,
 ): Promise<ReadableStream<Uint8Array> | null> {
   const opened = await openArchive(deps, source);
-  if (opened.ok) return entryLines(opened.reader, prefix, wanted);
-  console.warn(`list-files: ${source.key} is not listable in place (${opened.reason})`);
+  if (opened.ok && (await opened.reader.listable())) return entryLines(opened.reader, prefix, wanted);
+  console.warn(`list-files: ${source.key} is not listable in place (${opened.ok ? "too many replaced entries" : opened.reason})`);
   return null;
 }
 

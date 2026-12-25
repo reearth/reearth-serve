@@ -106,6 +106,8 @@ export interface ArchiveReader {
   list(query: ArchiveListQuery): Promise<ArchiveListPage>;
   /** Every entry under `prefix` and past `after`, once each and in no promised order, for a caller that wants them all. */
   entries(prefix: string, after?: string): AsyncIterable<ArchiveEntryInfo[]>;
+  /** False for a zip whose directory `entries` would read too many times. Its entries can still be opened, and `list` answers page by page. */
+  listable(): Promise<boolean>;
   /** `ifRange` is the request's `If-Range`. An entry that is decoded to be served has no strong ETag for it to match. */
   open(path: ArchivePath, options?: { range?: RangeRequest | null; ifRange?: string }): Promise<ArchiveOpenResult>;
 }
@@ -194,7 +196,10 @@ function fallingBack(indexed: ArchiveReader, afterFailedRead: boolean, reopen: (
       let reached = after;
       const batches = indexed.entries(prefix, after)[Symbol.asyncIterator]();
       for (;;) {
-        const next = await guarded(() => batches.next(), async (reader) => reader.entries(prefix, reached));
+        const next = await guarded(() => batches.next(), async (reader) => {
+          if (!(await reader.listable())) throw new Error("archive is not listable from its central directory");
+          return reader.entries(prefix, reached);
+        });
         if (Symbol.asyncIterator in next) return yield* next;
         if (next.done) return;
         yield next.value;
@@ -202,6 +207,7 @@ function fallingBack(indexed: ArchiveReader, afterFailedRead: boolean, reopen: (
         reached = next.value.at(-1)?.path ?? reached;
       }
     },
+    listable: () => guarded(() => indexed.listable(), (reader) => reader.listable()),
     async open(path, options) {
       let reason: string;
       let fault: IndexFault = "damaged";
@@ -324,6 +330,7 @@ function readerOver(view: TableView, archive: ArchiveObject, archiveEtag: string
     async *entries(prefix, after = "") {
       for await (const entries of view.entries({ prefix, after })) yield entries.map(toInfo);
     },
+    listable: () => view.listable(),
     async open(path, options) {
       const entry = await view.find(path);
       if (!entry) return { ok: false, reason: "not-found" };

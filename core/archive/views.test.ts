@@ -129,6 +129,9 @@ describe("entries", () => {
     return { view: built.view, get, storage };
   }
 
+  const longNames = (count: number) => Array.from({ length: count }, (_, i) => `${String(i).padStart(6, "0")}${"x".repeat(60_000)}`);
+  const twice = (names: string[]) => writeZip([1, 2].flatMap((size) => names.map((name) => ({ name, data: new Uint8Array(size) }))));
+
   test("a scan of more entries than a page holds reads the directory once", async () => {
     const names = Array.from({ length: 25_000 }, (_, i) => `f/${String((i * 7919) % 25_000).padStart(6, "0")}`);
     const { view, get } = await counted(writeZip(names.map((name) => ({ name, data: new Uint8Array(0) }))));
@@ -153,20 +156,83 @@ describe("entries", () => {
     const offsets: number[] = [];
     await readRecords(storage, "a.zip", located.directory, (record) => offsets.unshift(record.directoryOffset));
     const directory = { ...located.directory, bytesFromTail: null };
-    const view = scanView(storage, "a.zip", directory, { legacy: "cp437", rootPrefix: "" }, 4, { bytes: 0, candidates: () => offsets }, () => {});
+    const view = scanView(storage, "a.zip", directory, { legacy: "cp437", rootPrefix: "" }, 4, { bytes: 0, shadowed: 3, longestPath: 1, candidates: () => offsets }, () => {});
     expect((await every(view, { prefix: "", after: "" })).map((e) => [e.path, e.size])).toEqual([["a", 2], ["b", 1], ["c", 3]]);
     expect((await every(view, { prefix: "b", after: "" })).map((e) => e.path)).toEqual(["b"]);
   });
 
   test("more replaced entries than a scan holds take a few passes more, not one each", async () => {
-    const names = Array.from({ length: 300 }, (_, i) => `${String(i).padStart(6, "0")}${"x".repeat(60_000)}`);
-    const zip = writeZip([1, 2].flatMap((size) => names.map((name) => ({ name, data: new Uint8Array(size) }))));
-    const { view, get } = await counted(zip);
+    const names = longNames(340);
+    const { view, get } = await counted(twice(names));
+    expect(await view.listable()).toBe(true);
+    expect(get).toHaveBeenCalledTimes(1);
+    get.mockClear();
     const entries = await every(view, { prefix: "", after: "" });
     expect(entries.map((e) => e.path)).toEqual(names);
     expect(entries.every((e) => e.size === 2)).toBe(true);
     expect(get.mock.calls.length).toBeGreaterThan(1);
-    expect(get.mock.calls.length).toBeLessThanOrEqual(6);
+    expect(get.mock.calls.length).toBeLessThanOrEqual(4);
+  }, 60_000);
+
+  test("so many replaced entries that a scan needs more than four passes are refused after one", async () => {
+    const names = longNames(360);
+    const { view, get } = await counted(twice(names));
+    expect(await Promise.all([view.listable(), view.listable()])).toEqual([false, false]);
+    expect(await view.listable()).toBe(false);
+    expect(get).toHaveBeenCalledTimes(1);
+    get.mockClear();
+    await expect(every(view, { prefix: "", after: "" })).rejects.toThrow(/too many reads/);
+    expect(get).toHaveBeenCalledTimes(4);
+    expect(await view.find(names[7])).toMatchObject({ size: 2 });
+    expect((await view.list({ prefix: "", delimiter: "", after: "", limit: 2 })).entries.map((e) => [e.path, e.size])).toEqual([[names[0], 2], [names[1], 2]]);
+  }, 60_000);
+
+  test("many replaced entries that never wait at once are listed in one pass", async () => {
+    const zip = writeZip(longNames(300).flatMap((name) => [1, 2].map((size) => ({ name, data: new Uint8Array(size) }))));
+    const { view, get } = await counted(zip);
+    expect(await view.listable()).toBe(true);
+    get.mockClear();
+    expect((await every(view, { prefix: "", after: "" })).every((e) => e.size === 2)).toBe(true);
+    expect(get).toHaveBeenCalledTimes(1);
+  }, 60_000);
+
+  test("a count left behind by an ended request does not hold up the next listing", async () => {
+    const { view, get } = await counted(twice(longNames(270)));
+    get.mockImplementationOnce(() => new Promise(() => {}));
+    const ticking = vi.spyOn(globalThis, "setInterval");
+    void view.listable();
+    await Promise.resolve();
+    clearInterval(ticking.mock.results[0].value);
+    ticking.mockRestore();
+    expect(await view.listable()).toBe(true);
+  }, 60_000);
+
+  test("a failed count is not kept as an answer", async () => {
+    const { view, get } = await counted(twice(longNames(270)));
+    get.mockRejectedValueOnce(new Error("storage is down"));
+    await expect(view.listable()).rejects.toThrow("storage is down");
+    expect(await view.listable()).toBe(true);
+  }, 60_000);
+
+  function withComment(zip: Uint8Array): Uint8Array {
+    const out = new Uint8Array(zip.byteLength + 0xffff);
+    out.set(zip);
+    new DataView(out.buffer).setUint16(zip.byteLength - 2, 0xffff, true);
+    return out;
+  }
+  const plain = (count: number, commentPadding = 0) =>
+    writeZip(Array.from({ length: count }, (_, i) => ({ name: `dir/${String(i).padStart(7, "0")}.txt`, data: new Uint8Array(0), commentPadding })));
+
+  test.each([
+    ["with many entries", () => plain(60_000), 60_000],
+    ["with a comment of 65,535 bytes", () => withComment(plain(60_000)), 60_000],
+    ["with a comment on each entry", () => plain(20_000, 500), 20_000],
+    ["in the 64-bit form", () => plain(70_000), 70_000],
+  ])("a zip %s is listed in one pass", async (_, zip, count) => {
+    const { view, get } = await counted(zip());
+    expect(await view.listable()).toBe(true);
+    expect(await every(view, { prefix: "", after: "" })).toHaveLength(count);
+    expect(get).toHaveBeenCalledTimes(1);
   }, 60_000);
 
   test("a few long names among many short ones do not add passes", async () => {
