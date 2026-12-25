@@ -109,7 +109,7 @@ describe("open", () => {
     const opened = await f.viewer.open(BUCKET, key("k.txt"));
     if (!opened.ok) throw new Error(opened.error.code);
     expect(opened.value.info).toEqual(second);
-    const located = await opened.value.locate(null);
+    const located = await opened.value.locate({ range: null, ifRange: false });
     if (!located || "refused" in located) throw new Error("not located");
     expect(await new Response(located.file.body as ReadableStream<Uint8Array>).text()).toBe("two!");
   });

@@ -17,6 +17,7 @@ var ErrObjectNotFound = errors.New("object not found")
 // PutOptions holds optional parameters for PutObject.
 type PutOptions struct {
 	ContentEncoding string
+	OriginalSize    int64 // decoded size of an encoded object; 0 stores none
 }
 
 // ObjectStorage abstracts object storage operations (R2, in-memory mock, etc.)

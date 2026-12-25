@@ -5,6 +5,28 @@ import { BASE, buildMiniZip, crc32, internalHeaders, rawGet, rewriteUrl, uploadF
 const containerAvailable = process.env.E2E_CONTAINER === "true";
 const NODE_RUNTIME = process.env.E2E_NODE_RUNTIME === "true";
 
+type Outcome = { fileCount: number; extractedSize: number };
+
+/** Waits for the container to finish the job, or reports in its place when none runs. */
+async function finishJob(jobId: string, headers: Record<string, string>, outcome: Outcome, whileRunning?: () => Promise<void>) {
+  if (containerAvailable) {
+    await expect.poll(async () => {
+      const job = await (await fetch(`${BASE}/api/v1/jobs/${jobId}`, { headers })).json() as { status: string };
+      return job.status;
+    }, { timeout: 90_000, interval: 1000 }).toBe("completed");
+    return;
+  }
+  const report = async (body: object) => {
+    const res = await fetch(`${BASE}/api/internal/jobs/${jobId}/status`, {
+      method: "POST", headers: internalHeaders({ "Content-Type": "application/json" }), body: JSON.stringify(body),
+    });
+    expect(res.status).toBe(200);
+  };
+  await report({ status: "running" });
+  await whileRunning?.();
+  await report({ status: "completed", ...outcome });
+}
+
 describe("Archive & Job", () => {
   beforeAll(async () => {
     const res = await fetch(`${BASE}/api/v1/health`);
@@ -83,7 +105,7 @@ describe("Archive & Job", () => {
       expect(res.status).toBe(404);
     });
 
-    test("Job lifecycle: upload creates job, status transitions through pending → extracting → ready", async () => {
+    test("Job lifecycle: upload creates job, status transitions through pending → extracting → ready", { timeout: 120_000 }, async () => {
       // Upload a ZIP — job should be auto-created
       const zipBytes = buildMiniZip({ "a.txt": "hello" });
       const { body: uploadBody, sessionId } = await uploadFile(zipBytes, "lifecycle.zip", "application/zip");
@@ -101,27 +123,14 @@ describe("Archive & Job", () => {
       const jobRes = await fetch(`${BASE}/api/v1/jobs/${assetId}`, { headers });
       expect(jobRes.status).toBe(200);
       const job = await jobRes.json() as any;
-      expect(job.status).toBe("pending");
+      // A real container may have started it already.
+      if (!containerAvailable) expect(job.status).toBe("pending");
       expect(job.failureClass).toBe("slower-reads");
 
-      // Container reports running → asset becomes extracting
-      const runRes = await fetch(`${BASE}/api/internal/jobs/${assetId}/status`, {
-        method: "POST",
-        headers: internalHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ status: "running" }),
+      await finishJob(assetId, headers, { fileCount: 1, extractedSize: 5 }, async () => {
+        const assetDuring = await (await fetch(`${BASE}/api/v1/assets/${assetId}`, { headers })).json() as any;
+        expect(assetDuring.asset.status).toBe("extracting");
       });
-      expect(runRes.status).toBe(200);
-
-      const assetDuring = await (await fetch(`${BASE}/api/v1/assets/${assetId}`, { headers })).json() as any;
-      expect(assetDuring.asset.status).toBe("extracting");
-
-      // Container reports completed → asset becomes ready
-      const completeRes = await fetch(`${BASE}/api/internal/jobs/${assetId}/status`, {
-        method: "POST",
-        headers: internalHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ status: "completed", fileCount: 1, extractedSize: 5 }),
-      });
-      expect(completeRes.status).toBe(200);
 
       const assetAfter = await (await fetch(`${BASE}/api/v1/assets/${assetId}`, { headers })).json() as any;
       expect(assetAfter.asset.status).toBe("ready");
@@ -129,7 +138,8 @@ describe("Archive & Job", () => {
       expect(assetAfter.asset.extractedSize).toBe(5);
     });
 
-    test("A zip whose extraction fails stays ready and serves from the original", async () => {
+    // The next two report a failure themselves, which a running container would contradict.
+    test("A zip whose extraction fails stays ready and serves from the original", { skip: containerAvailable }, async () => {
       const { body: uploadBody, sessionId } = await uploadFile(buildMiniZip({ "a.txt": "still here" }), "fails.zip", "application/zip");
       const assetId = uploadBody.asset.id;
       const headers: Record<string, string> = sessionId ? { "X-Session-Id": sessionId } : {};
@@ -150,7 +160,7 @@ describe("Archive & Job", () => {
       expect(await entry.text()).toBe("still here");
     });
 
-    test("A tar.gz whose extraction fails is marked failed", async () => {
+    test("A tar.gz whose extraction fails is marked failed", { skip: containerAvailable }, async () => {
       const { body: uploadBody, sessionId } = await uploadFile(new TextEncoder().encode("fake-tar-gz"), "fails.tar.gz", "application/gzip");
       const assetId = uploadBody.asset.id;
       const headers: Record<string, string> = sessionId ? { "X-Session-Id": sessionId } : {};
@@ -168,8 +178,8 @@ describe("Archive & Job", () => {
       expect(asset.asset.status).toBe("failed");
     });
 
-    test("A version's job reports to its own job and mirrors onto the version, not the asset", async () => {
-      const { body: uploadBody, sessionId } = await uploadFile(buildMiniZip({ "a.txt": "v1" }), "root.zip", "application/zip");
+    test("A version's job reports to its own job and mirrors onto the version, not the asset", { timeout: 120_000 }, async () => {
+      const { body: uploadBody, sessionId } = await uploadFile(buildMiniZip({ "a.txt": "first" }), "root.zip", "application/zip");
       const assetId = uploadBody.asset.id;
       const headers: Record<string, string> = sessionId ? { "X-Session-Id": sessionId } : {};
 
@@ -187,21 +197,18 @@ describe("Archive & Job", () => {
       const versionJob = await (await fetch(`${BASE}/api/v1/jobs/${version.jobId}`, { headers })).json() as any;
       expect(versionJob.versionId).toBe(version.id);
 
-      for (const body of [{ status: "running" }, { status: "completed", fileCount: 1, extractedSize: 2 }]) {
-        const res = await fetch(`${BASE}/api/internal/jobs/${version.jobId}/status`, {
-          method: "POST",
-          headers: internalHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify(body),
-        });
-        expect(res.status).toBe(200);
-      }
+      await finishJob(version.jobId, headers, { fileCount: 1, extractedSize: 2 });
 
       const versionAfter = await (await fetch(`${BASE}/api/v1/assets/${assetId}/versions/${version.id}`, { headers })).json() as any;
       expect(versionAfter.version).toMatchObject({ status: "ready", fileCount: 1, extractedSize: 2 });
 
       const assetAfter = await (await fetch(`${BASE}/api/v1/assets/${assetId}`, { headers })).json() as any;
-      expect(assetAfter.asset.status).toBe("pending");
-      expect(assetAfter.asset.fileCount).toBeUndefined();
+      // A real container extracts the first archive too, which holds 5 bytes.
+      if (containerAvailable) expect([undefined, 5]).toContain(assetAfter.asset.extractedSize);
+      else {
+        expect(assetAfter.asset.status).toBe("pending");
+        expect(assetAfter.asset.fileCount).toBeUndefined();
+      }
 
       const retryRes = await fetch(`${BASE}/api/v1/jobs/${version.jobId}/retry`, { method: "POST", headers });
       expect(retryRes.status).toBe(400);
@@ -212,6 +219,7 @@ describe("Archive & Job", () => {
         "tileset.json": '{"root":"test"}',
         "tiles/0.json": '{"tile":0}',
         "tiles/1.json": '{"tile":1}',
+        "large.json": JSON.stringify(Array.from({ length: 2000 }, (_, id) => ({ id }))),
       };
       const zipBytes = buildMiniZip(files);
       const { status, body: uploadBody, sessionId } = await uploadFile(zipBytes, "extract-test.zip", "application/zip");
@@ -262,6 +270,12 @@ describe("Archive & Job", () => {
         expect(res.status).toBe(200);
         expect(await res.text()).toBe(expectedContent);
       }
+
+      // It is stored as gzip, and a range still counts bytes of its content.
+      const range = await fetch(`${BASE}/files/${assetId}/large.json`, { headers: { Range: "bytes=1000-1099" } });
+      expect(range.status).toBe(206);
+      expect(range.headers.get("Content-Range")).toBe(`bytes 1000-1099/${files["large.json"].length}`);
+      expect(await range.text()).toBe(files["large.json"].slice(1000, 1100));
     });
   });
 

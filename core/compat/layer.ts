@@ -23,9 +23,8 @@ import {
 } from "./mounts";
 import { generateId } from "../asset/usecase/shared";
 import { assetLayouts } from "../asset/layout";
-import { locateMain, type Lookup } from "../file/locate";
+import { locateMain, type Asked, type Lookup } from "../file/locate";
 import { storedMediaType } from "../file/media-type";
-import type { RangeRequest } from "../file/stream";
 import { newLeaseToken, type BindingKey, type CompatPublish, type LeaseToken, type RecordRef, type VersionRecord } from "./repository";
 import {
   parseBucketName,
@@ -59,7 +58,7 @@ export type ObjectGrant = { info: ObjectInfo; public: boolean };
 export type OpenObject = {
   readonly info: ObjectInfo;
   /** The bytes to send. Null when storage holds none. */
-  locate(range: RangeRequest | null): Promise<Lookup>;
+  locate(asked: Asked): Promise<Lookup>;
   readonly [openedByTheLayer]: true;
 };
 
@@ -416,7 +415,7 @@ export function objectLayer(deps: ObjectLayerDeps, service: ServicePrincipal, no
     if (!found.ok) return found;
     const { r, info } = found.value;
     const locate = r.kind === "entry"
-      ? (range: RangeRequest | null) => locateEntry(deps, r.archive, r.entry.path, range)
+      ? (asked: Asked) => locateEntry(deps, r.archive, r.entry.path, asked)
       : () => locateMain(deps.storage, assetLayouts(r.asset, r.version)[0]);
     return { ok: true, value: { info, locate } as Omit<OpenObject, typeof openedByTheLayer> as OpenObject };
   }

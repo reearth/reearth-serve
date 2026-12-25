@@ -3,8 +3,7 @@ import type { ArchiveEntryInfo, ArchivePath } from "../archive";
 import { toArchivePath } from "../archive";
 import type { AssetMetadata, AssetVersion } from "../asset/model";
 import { resolveAssetVersion } from "../asset/usecase/resolve-version";
-import { locateArchiveEntry, type Lookup } from "../file/locate";
-import type { RangeRequest } from "../file/stream";
+import { locateArchiveEntry, type Asked, type Lookup } from "../file/locate";
 import { mountedArchive, openMounted, tablesOf, type MountDeps, type MountedArchive } from "./mount-archive";
 import { placeOf, type Place } from "./mount-rule";
 import type { BindingKey, ClaimToken } from "./repository";
@@ -80,23 +79,23 @@ async function resolveEntry(
   return { ok: true, value: entry && { kind: "entry", key, archive, entry, ...folder } };
 }
 
-export function locateEntry(deps: MountDeps, archive: MountedArchive, path: ArchivePath, range: RangeRequest | null): Promise<Lookup> {
-  return locateArchiveEntry({ storage: deps.storage, archives: tablesOf(deps, archive) }, archive.source, path, range);
+export function locateEntry(deps: MountDeps, archive: MountedArchive, path: ArchivePath, asked: Asked): Promise<Lookup> {
+  return locateArchiveEntry({ storage: deps.storage, archives: tablesOf(deps, archive) }, archive.source, path, asked);
 }
 
 /** The entry `name` of whichever version of a mounted folder's asset a reader was granted. */
 export function entryLocator(deps: MountDeps, binding: FolderBinding, strip: StripRule, name: string): MountedEntry {
-  return async (asset, version, range) => {
+  return async (asset, version, asked) => {
     const archive = mountedArchive(binding.key, strip, asset, version);
     const path = toArchivePath(name);
     if (!archive || !path) return null;
     const opened = await openMounted(deps, archive);
     if (!opened.ok) return opened.reason === "too-large" ? { refused: 501, error: `Not implemented: ${TABLE_TOO_LARGE}` } : null;
-    return locateEntry(deps, archive, path, range);
+    return locateEntry(deps, archive, path, asked);
   };
 }
 
-export type MountedEntry = (asset: AssetMetadata, version: AssetVersion | null, range: RangeRequest | null) => Promise<Lookup>;
+export type MountedEntry = (asset: AssetMetadata, version: AssetVersion | null, asked: Asked) => Promise<Lookup>;
 
 /** A hold on the row that will bind a new object: the folder's for an original, the key's own for anything else. */
 export type NewKeyClaim =

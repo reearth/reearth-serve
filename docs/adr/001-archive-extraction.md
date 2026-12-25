@@ -129,6 +129,8 @@ assets/{assetId}/files/{path}                     # Extracted files
 
 A version's job writes the same tree under `assets/{assetId}/v/{versionId}/` and reports to its own job ID, not the asset's (ADR-005, amendment 2026-11-05).
 
+A file stored as gzip carries its uncompressed size in the object metadata `original-size`, which delivery uses to answer a `Range` request with 206. A file extracted before that metadata existed answers a `Range` request with 200 and the whole content, which HTTP allows. Uploading its archive again adds the size.
+
 ### Manifest format (`_manifest.jsonl`)
 
 ```jsonl

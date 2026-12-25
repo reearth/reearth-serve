@@ -1,5 +1,8 @@
 import { Container } from "@cloudflare/containers";
 import { archiveExtractorEnv, integrityVerifierEnv, objectStoreEnv, type ObjectStoreCredentials } from "./container-env";
+import { R2PresignedUrlGenerator } from "./presigned";
+import { legacyThumbKey, versionThumbKey } from "../../core/asset/usecase/shared";
+import { THUMBNAIL_CONTENT_TYPE, THUMBNAIL_SIZES, thumbnailFilename } from "../../core/thumbnail/sizes";
 import type {
   ArchiveExtractorParams,
   ContainerLauncher,
@@ -15,6 +18,10 @@ export type { ObjectStoreCredentials } from "./container-env";
 // otherwise be renewed forever. 24h matches the cleanup cron's stuck-job
 // threshold (EXTRACTION_STUCK_THRESHOLD_SECONDS default).
 const EXTRACTOR_MAX_LIFETIME_MS = 24 * 60 * 60 * 1000;
+
+// A queue consumer waits for the container and may run for at most 15 minutes,
+// so a signed URL never has to outlive that.
+const THUMBNAIL_URL_TTL_SECONDS = 15 * 60;
 
 export class ArchiveExtractorContainer extends Container {
   defaultPort = 8080;
@@ -192,17 +199,35 @@ export class CloudflareContainerLauncher implements ContainerLauncher {
       generate(envVars: Record<string, string>, request: object): Promise<Response>;
     };
 
-    const envVars = objectStoreEnv(objectStore);
     const request = {
       assetId: params.assetId,
       versionId: params.versionId ?? "",
       sourceKey: params.sourceKey,
       contentType: params.contentType,
+      ...(await signThumbnailUrls(new R2PresignedUrlGenerator(objectStore), params)),
     };
-    const res = await stub.generate(envVars, request);
+    // No object store key: the container opens files that users uploaded.
+    const res = await stub.generate({}, request);
     if (!res.ok) {
       const body = await res.text().catch(() => "");
       throw new Error(`container returned ${res.status}: ${body}`);
     }
   }
+}
+
+async function signThumbnailUrls(signer: R2PresignedUrlGenerator, params: ThumbnailGeneratorParams) {
+  const thumbnailUrls = await Promise.all(
+    THUMBNAIL_SIZES.map(async (size) => {
+      const filename = thumbnailFilename(size);
+      const key = params.versionId
+        ? versionThumbKey(params.assetId, params.versionId, filename)
+        : legacyThumbKey(params.assetId, filename);
+      const { url } = await signer.generatePutUrl(key, THUMBNAIL_CONTENT_TYPE, THUMBNAIL_URL_TTL_SECONDS);
+      return [size, url] as const;
+    }),
+  );
+  return {
+    sourceUrl: await signer.generateGetUrl(params.sourceKey, THUMBNAIL_URL_TTL_SECONDS),
+    thumbnailUrls: Object.fromEntries(thumbnailUrls),
+  };
 }

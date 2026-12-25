@@ -52,6 +52,14 @@ describe("reading an entry over the GCS API", () => {
     expect(await (await json(`${object(`${F}site/plain.txt`)}?alt=media`)).text()).toBe("0123456789");
   });
 
+  test("a range with If-Range gets a deflated entry whole, and a stored one in part", async () => {
+    const { xml } = await mounted();
+    const asked = { Range: "bytes=2-3", "If-Range": '"any"' };
+    const [whole, part] = [await xml(`${F}site/data.geojson`, asked), await xml(`${F}site/plain.txt`, asked)];
+    expect([whole.status, await whole.text()]).toEqual([200, DATA]);
+    expect([part.status, await part.text()]).toEqual([206, "23"]);
+  });
+
   test("HEAD answers the headers alone", async () => {
     const { xml } = await mounted();
     const res = await xml(`${F}site/plain.txt`, {}, "HEAD");
@@ -163,6 +171,8 @@ describe("an entry on the public objects host", () => {
     expect((await at(f, ENTRY, { headers: { "If-None-Match": res.headers.get("ETag")! } })).status).toBe(304);
     const part = await at(f, ENTRY, { headers: { Range: "bytes=2-3" } });
     expect([part.status, await part.text()]).toEqual([206, "23"]);
+    const whole = await at(f, `${F}site/data.geojson`, { headers: { Range: "bytes=2-3", "If-Range": '"any"' } });
+    expect([whole.status, await whole.text()]).toEqual([200, DATA]);
     expect(await ungzip(await at(f, `${F}site/data.geojson`, { headers: { "Accept-Encoding": "gzip" } }))).toBe(DATA);
     const head = await at(f, ENTRY, { method: "HEAD" });
     expect([head.status, head.headers.get("Content-Length"), await head.text()]).toEqual([200, "10", ""]);
