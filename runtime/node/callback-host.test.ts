@@ -22,7 +22,7 @@ const grant: RunGrant = {
   expiresAt: Math.floor(Date.now() / 1000) + 3600,
 };
 
-/** As on Cloud Run, where the callback host is all that tells containers from clients. */
+/** As on Cloud Run, where a server has one port and so answers one side. */
 const ONE_PORT: Platform = { ...PLAIN_NODE, launchers: { docker: (env) => ({ ...setUpDockerLauncher(env), onePort: true }) } };
 
 let servers: ServerType[] = [];
@@ -52,13 +52,17 @@ beforeEach(async () => {
     if (req.url?.includes("list-type=2")) return res.end("<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>");
     req.resume().on("end", () => res.setHeader("ETag", '"e"').setHeader("Content-Length", 6).end(req.method === "GET" ? "stored" : undefined));
   });
+  await start("internal");
+});
+
+async function start(side: "public" | "internal"): Promise<void> {
   port = await freePort();
-  runtime = buildNodeRuntime(settings(), undefined, ONE_PORT);
+  runtime = buildNodeRuntime({ ...settings(), SERVE_SIDE: side }, undefined, ONE_PORT);
   const now = Date.now();
   await runtime.deps.jobs.save({ id: "job1", assetId: "a1", versionId: "v1", type: "archive-extraction", status: "running", createdAt: now, updatedAt: now });
   await runtime.deps.jobs.save({ id: "job2", assetId: "a2", type: "archive-extraction", status: "running", createdAt: now, updatedAt: now });
   await new Promise<void>((resolve) => (servers = listen(runtime, resolve)));
-});
+}
 
 async function close(): Promise<void> {
   await Promise.all(servers.map((server) => new Promise((resolve) => {
@@ -87,8 +91,12 @@ const signed = async (request: RawRequest, host = CALLBACK_HOST): Promise<RawReq
   ...request, headers: signedHeaders(await codec.s3KeyPair(grant), request, host),
 });
 
-describe("the callback host", () => {
-  test("answers internal endpoints only", async () => {
+describe("a server for the internal side", () => {
+  test("answers internal endpoints only, whatever the host", async () => {
+    for (const host of [CALLBACK_HOST, BASE_HOST, "anything.sites.example.net"]) {
+      expect((await send({ method: "GET", target: "/api/v1/health" }, host)).status, host).toBe(404);
+      expect((await send({ method: "POST", target: "/internal/cron", headers: authorized(SECRET) }, host)).status, host).toBe(200);
+    }
     for (const target of ["/", "/api/v1/health", "/files/a1", "/internal/other", "/internal/object-store"]) {
       expect(await send({ method: "GET", target }), target).toMatchObject({ status: 404 });
     }
@@ -109,12 +117,6 @@ describe("the callback host", () => {
     ]);
   });
 
-  test("is the only one that answers them", async () => {
-    for (const target of ["/internal/cron", "/api/internal/jobs/job1/status"]) {
-      expect((await send({ method: "POST", target, headers: authorized(SECRET) }, BASE_HOST)).status, target).toBe(404);
-    }
-  });
-
   test("a path with dot segments never reaches the store", async () => {
     for (const path of ["files/../../../../a2/data.zip", "files/%2e%2e/x", "../../../../internal/cron"]) {
       const { status } = await send(await signed({ method: "GET", target: `${FILES}/assets/a1/v/v1/${path}` }));
@@ -125,10 +127,32 @@ describe("the callback host", () => {
   });
 });
 
-test("the public host has no object gateway when containers use another host", async () => {
-  const target = `${FILES}/assets/a1/v/v1/files/x`;
-  expect((await send(await signed({ method: "GET", target }, BASE_HOST), BASE_HOST)).status).toBe(404);
-  expect((await send({ method: "GET", target: "/api/v1/health" }, BASE_HOST)).status).toBe(200);
+describe("a server for the public side", () => {
+  beforeEach(async () => {
+    await close();
+    await start("public");
+  });
+
+  test.each([CALLBACK_HOST, BASE_HOST])("refuses internal endpoints to a caller that names the host %s", async (host) => {
+    for (const target of ["/internal/cron", "/internal%2Fcron", "/api/internal/jobs/job1/status"]) {
+      expect((await send({ method: "POST", target, headers: authorized(SECRET) }, host)).status, target).toBe(404);
+    }
+    const target = `${FILES}/assets/a1/v/v1/files/x`;
+    expect((await send(await signed({ method: "GET", target }, host), host)).status).toBe(404);
+    expect(store.requests).toEqual([]);
+  });
+
+  test("answers clients", async () => {
+    expect((await send({ method: "GET", target: "/api/v1/health" }, BASE_HOST)).status).toBe(200);
+  });
+});
+
+test("one port needs a side, and two ports have one each", () => {
+  const load = (env: object, platform?: Platform) => () => buildNodeRuntime({ ...settings(), ...env }, undefined, platform);
+  expect(load({}, ONE_PORT)).toThrow("SERVE_SIDE");
+  expect(load({ SERVE_SIDE: "both" }, ONE_PORT)).toThrow('SERVE_SIDE must be "public" or "internal"');
+  expect(load({ SERVE_SIDE: "public", INTERNAL_PORT: "1234" })).toThrow("SERVE_SIDE");
+  expect(load({ SERVE_SIDE: "public" })).toThrow("INTERNAL_PORT");
 });
 
 describe("a port of its own for containers", () => {

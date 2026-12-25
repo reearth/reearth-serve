@@ -170,7 +170,10 @@ taken over, and give it nothing that is worth more than its own run:
 - **The store through Serve.** The key pair works only on the object gateway, an
   S3 endpoint in Serve (`/internal/object-store`). A run may read its source, and
   write under its own output prefix. It cannot list, delete or read others. No
-  container off Cloudflare holds a key of the store.
+  container off Cloudflare holds a key of the store. The gateway counts what a run
+  stores: about twice what the extractor lets that archive expand to, in at most 4
+  million writes, and 64 MiB in 16 writes for thumbnails. Each server counts in its own
+  memory, so a restart, or several servers, allow a multiple of that.
 - **No way out.** Runs have no internet access, no root, no capabilities, no host
   mounts and a read-only file system where the platform offers one, with limits on
   memory, processor and time. Cloud Run does not offer a read-only file system.
@@ -180,14 +183,20 @@ taken over, and give it nothing that is worth more than its own run:
   `X-Forwarded-For` entry of a proxy that it did not pass. On AWS, security groups
   keep jobs off the public port. Docker cannot limit ports, so the server asks for
   the addresses of the jobs' network at startup and refuses them there. Cloud Run
-  gives a service one port. There, an internal load balancer with the only address
-  that jobs can reach passes on its own host name, on which Serve answers internal
-  paths only. Google's shared addresses would have led to every Cloud Run service.
+  gives a service one port. There, two services run from the same image, and
+  `SERVE_SIDE` tells each whether it answers clients or internal paths. The internal
+  one takes no traffic from outside, and jobs reach it through an internal load
+  balancer at the only address open to them. A host name does not decide this,
+  because a load balancer in front may pass on any name that a client sends. Google's
+  shared addresses would have led to every Cloud Run service.
 - **Reports are input too.** A status report has at most 64 KiB and a strict schema.
-  The end of a job is final until Serve starts it again, because a job that reopened
-  itself would reopen its access to the files. The cron stops a container that stays
-  two minutes after its job ended. One that is silent for half an hour gets five more minutes, because a report from it shows that only Serve was away. A grant does not name the attempt, so a container
-  of an earlier attempt can still speak for a later one until it is stopped.
+  The end that a run reports is final for that run, because a job that reopened
+  itself would reopen its access to the files. The job records the start of its last
+  run, which the grant holds. Once a later run has reported, an earlier one is refused.
+  Only when Serve gave up on a silent run may that run still report its end. A state is
+  written only over the state it was decided on, so of two reports at once one is
+  judged again. The cron stops a container that stays
+  two minutes after its job ended. One that is silent for half an hour gets five more minutes, because a report from it shows that only Serve was away.
 
 The Docker launcher needs the Docker socket, which is control of the machine. The
 guide says to use a machine for Serve alone. On AWS, jobs have a cluster of their

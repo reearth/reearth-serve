@@ -221,6 +221,7 @@ settings that every Node server has. These matter when you host Serve yourself:
 | `DATABASE_ALLOW_HTTP` | `false` | `true` allows `http://` to another machine. Use it only inside a private network |
 | `CONTAINER_LAUNCHER` | `none` | `docker`, or `ecs` and `cloud-run` in those clouds. With `none`, archives are not extracted |
 | `INTERNAL_PORT` | unset | A second port that answers only the cron and containers. The public port then refuses their paths. Required by `docker` and `ecs` |
+| `SERVE_SIDE` | unset | `public` or `internal`: what a server with one port answers. Required by `cloud-run`, where the module starts one service for each |
 | `CONTAINER_CALLBACK_URL` | `BASE_URL` | Where jobs and the cron reach that port |
 | `CONTAINER_MAX_RUNNING` | `4` | Extractions at once, and as many jobs for thumbnails |
 | `CONTAINER_THUMBNAIL_TIMEOUT_SECONDS` | `300` | When a thumbnail job is stopped |
@@ -284,8 +285,8 @@ empty.
   the internet. They reach only Serve's internal port, and on AWS also the AWS
   services that start them. Docker cannot limit ports, so there Serve refuses
   connections from the jobs' network on its public port.
-- A report about a job is checked, and the end of a job is final until Serve starts
-  it again. A container that stays after its job ended is stopped by the cron.
+- A report about a job is checked, and the end that a run reports is final for that
+  run. What one run may store is limited. A container that stays after its job ended is stopped by the cron.
 - DNS lookups from jobs are not filtered on AWS and Google Cloud.
 - Traffic between the server, the database and the jobs is not encrypted by Serve
   on Docker and AWS. It stays in a private network. Use `database_url` with an

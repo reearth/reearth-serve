@@ -35,6 +35,22 @@ locals {
     } : {},
   )
 
+  # Cloud Run gives a service one port, so each side is a service of its own. The
+  # public one refuses what containers and the cron call, whatever host a request
+  # names, and no load balancer of the operator leads to the internal one.
+  servers = var.server_digest == null ? {} : {
+    public = {
+      name = var.name
+      ingress = {
+        internal        = "INGRESS_TRAFFIC_INTERNAL_ONLY"
+        "load-balancer" = "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"
+        all             = "INGRESS_TRAFFIC_ALL"
+      }[var.ingress]
+      min = var.server.min
+    }
+    internal = { name = "${var.name}-internal", ingress = "INGRESS_TRAFFIC_INTERNAL_ONLY", min = 0 }
+  }
+
   server_image = "${local.images}/server@${coalesce(var.server_digest, "none")}"
 }
 
@@ -44,14 +60,10 @@ resource "google_service_account" "server" {
 }
 
 resource "google_cloud_run_v2_service" "server" {
-  count    = var.server_digest == null ? 0 : 1
-  name     = var.name
+  for_each = local.servers
+  name     = each.value.name
   location = var.region
-  ingress = {
-    internal        = "INGRESS_TRAFFIC_INTERNAL_ONLY"
-    "load-balancer" = "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"
-    all             = "INGRESS_TRAFFIC_ALL"
-  }[var.ingress]
+  ingress  = each.value.ingress
   # Serve checks who is asking. Clients and jobs send its tokens in the header
   # that Cloud Run's own check would read.
   invoker_iam_disabled = true
@@ -64,7 +76,7 @@ resource "google_cloud_run_v2_service" "server" {
     timeout               = "3600s"
 
     scaling {
-      min_instance_count = var.server.min
+      min_instance_count = each.value.min
       max_instance_count = var.server.max
     }
 
@@ -101,7 +113,7 @@ resource "google_cloud_run_v2_service" "server" {
       }
 
       dynamic "env" {
-        for_each = local.server_settings
+        for_each = merge(local.server_settings, { SERVE_SIDE = each.key })
         content {
           name  = env.key
           value = env.value

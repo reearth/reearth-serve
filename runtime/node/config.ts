@@ -21,6 +21,9 @@ import { PLAIN_NODE, type Platform } from "./platform";
 /** What starts containers for archives and large images. */
 export type ContainerLauncherConfig = "none" | LauncherSetup;
 
+/** What one port answers: clients, or containers and the cron, or everyone. */
+export type Side = "public" | "internal" | "both";
+
 export type NodeConfig = {
   port: number;
   baseUrl: string;
@@ -45,8 +48,13 @@ export type NodeConfig = {
    * unset it defaults to localhost on a public host too.
    */
   loopbackOnly: boolean;
-  /** `INTERNAL_PORT`: a port of its own for containers and the cron. Null answers them on `port`. */
+  /** `INTERNAL_PORT`: a port of its own for containers and the cron. */
   internalPort: number | null;
+  /**
+   * What `port` answers. `SERVE_SIDE` sets it where a server gets one port only,
+   * as on Cloud Run: two servers then run, one for each side.
+   */
+  side: Side;
   /**
    * `HTTP2=true`: speak HTTP/2 without TLS, and nothing else, for a proxy such
    * as Cloud Run's, which limits the size of files over HTTP/1.
@@ -98,8 +106,7 @@ export type NodeConfig = {
   backfill: { enabled: boolean; batchSize: number };
   /**
    * `CONTAINER_CALLBACK_URL`: where containers reach this server, often a name
-   * on a private network. It defaults to `BASE_URL`. On its host, when that is
-   * another one, only the internal endpoints answer.
+   * on a private network. It defaults to `BASE_URL`.
    */
   containerCallbackUrl: string;
   /**
@@ -146,6 +153,7 @@ export const settingParsers = (platform: Platform): ((env: Env) => unknown)[] =>
   proxyHops,
   (env) => portOf(env, "PORT"),
   (env) => portOf(env, "INTERNAL_PORT"),
+  serveSide,
   (env) => positive(env, "ASSET_TTL_SECONDS", 1),
   (env) => positive(env, "EXTRACTION_STUCK_THRESHOLD_SECONDS", 1),
   (env) => positive(env, "INTEGRITY_BACKFILL_BATCH_SIZE", 1),
@@ -158,6 +166,7 @@ export function loadConfig(env: Env, platform: Platform = PLAIN_NODE): NodeConfi
   const port = portOf(env, "PORT") ?? DEFAULT_PORT;
   const internalPort = portOf(env, "INTERNAL_PORT");
   if (internalPort === port) throw new Error("INTERNAL_PORT must not be PORT");
+  const ownSide = serveSide(env);
   const isolation = checkSiteIsolation(env);
   const baseUrl = env.BASE_URL || `http://localhost:${port}`;
   const compatHosts = parseCompatHosts({ api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST }, { baseUrl, siteHostSuffix: env.SITE_HOST_SUFFIX });
@@ -173,11 +182,15 @@ export function loadConfig(env: Env, platform: Platform = PLAIN_NODE): NodeConfi
     if (internalPort === null && !launcher.onePort) {
       throw new Error("a container launcher needs INTERNAL_PORT: containers read untrusted files and must not reach the public port");
     }
+    if (internalPort === null && ownSide === null) {
+      throw new Error(`CONTAINER_LAUNCHER=${launcher.kind} needs SERVE_SIDE: one server for clients, and one for containers and the cron`);
+    }
     requireLauncherSettings({ objectStore, loopbackOnly, containerCallbackUrl, internalApiSecret: env.INTERNAL_API_SECRET });
   }
   return {
     port,
     internalPort,
+    side: ownSide ?? (internalPort === null ? "both" : "public"),
     baseUrl,
     // ":memory:" is the default on purpose: an unconfigured run is a scratch
     // run, and a stray SQLite file in the working directory is worse than
@@ -298,6 +311,14 @@ function portOf(env: Env, name: string): number | null {
   if (!value) return null;
   if (!/^\d{1,5}$/.test(value) || Number(value) < 1 || Number(value) > 65_535) throw new Error(`${name} must be a port from 1 to 65535`);
   return Number(value);
+}
+
+function serveSide(env: Env): "public" | "internal" | null {
+  const value = env.SERVE_SIDE;
+  if (!value) return null;
+  if (value !== "public" && value !== "internal") throw new Error('SERVE_SIDE must be "public" or "internal"');
+  if (env.INTERNAL_PORT) throw new Error("set only one of SERVE_SIDE and INTERNAL_PORT");
+  return value;
 }
 
 /** Read by comparing with "true", so anything else would quietly mean no. */
