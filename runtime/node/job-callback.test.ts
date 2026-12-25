@@ -1,5 +1,5 @@
 // What a status report from the extractor may change on a job and its asset.
-import { beforeEach, describe, expect, test } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import { createApp } from "../../core/app";
 import type { Job } from "../../shared/api";
 import { buildNodeRuntime, type NodeRuntime } from "./deps";
@@ -12,13 +12,16 @@ let app: ReturnType<typeof createApp>;
 let assetId: string;
 let sessionId: string;
 
-async function report(body: object): Promise<void> {
-  const res = await app.fetch(new Request(`http://localhost/api/internal/jobs/${assetId}/status`, {
+function post(body: object, jobId = assetId): Promise<Response> {
+  return Promise.resolve(app.fetch(new Request(`http://localhost/api/internal/jobs/${jobId}/status`, {
     method: "POST",
     body: JSON.stringify(body),
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${SECRET}` },
-  }));
-  expect(res.status).toBe(200);
+  })));
+}
+
+async function report(body: object): Promise<void> {
+  expect((await post(body)).status).toBe(200);
 }
 
 const asset = async () => (await runtime.deps.metadata.find(assetId))!;
@@ -80,10 +83,57 @@ describe("a completed job", () => {
     expect([await job(), await asset()]).toEqual(before);
   });
 
-  test("takes a repeated completed report", async () => {
-    await report({ status: "completed", fileCount: 3 });
-    await report({ status: "completed", fileCount: 3 });
-    expect([(await job()).status, (await asset()).status, (await asset()).fileCount]).toEqual(["completed", "ready", 3]);
+  test("stays as it is when it is reported completed again", async () => {
+    await report({ status: "completed", fileCount: 3, extractedSize: 9 });
+    const before = [await job(), await asset()];
+    vi.useFakeTimers({ now: Date.now() + MINUTE, toFake: ["Date"] });
+    try {
+      await report({ status: "completed", fileCount: 1, extractedSize: 1, error: "late" });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect([await job(), await asset()]).toEqual(before);
+  });
+
+  test("is answered with an error when the files left by a deleted asset cannot be queued for cleanup, and the next report queues them", async () => {
+    const { metadata, pendingCleanup } = runtime.deps;
+    await metadata.delete(assetId);
+    vi.spyOn(pendingCleanup, "add").mockRejectedValueOnce(new Error("database unavailable"));
+    expect((await post({ status: "completed" })).status).toBe(500);
+    await report({ status: "completed" });
+    expect((await pendingCleanup.list(10)).map((p) => p.prefix)).toEqual([`assets/${assetId}/`]);
+  });
+
+  test.each([
+    ["the asset cannot be read", "metadata", "find"],
+    ["the version cannot be read", "versions", "find"],
+    ["the rows cannot be written", "writes", "saveJob"],
+  ] as const)("is saved whole or not at all when %s", async (_, store, method) => {
+    const { deps } = runtime;
+    const versionId = "aaaabbbbccccdddd";
+    await deps.versions.save({
+      id: versionId, assetId, version: 1, filename: "b.zip", contentType: "application/zip", size: 7,
+      createdAt: Date.now(), type: "archive", archiveFormat: "zip", status: "extracting",
+    });
+    await deps.jobs.save({ ...(await job()), id: "jobofversion0001", versionId });
+    const rules = "/a /b 301";
+    await deps.storage.put(`assets/${assetId}/v/${versionId}/files/_redirects`, new Response(rules).body!, "text/plain", rules.length);
+    vi.spyOn(deps[store] as unknown as Record<string, () => Promise<unknown>>, method).mockRejectedValueOnce(new Error("database unavailable"));
+
+    expect((await post({ status: "completed", fileCount: 1 }, "jobofversion0001")).status).toBe(500);
+    expect((await deps.jobs.find("jobofversion0001"))!.status).not.toBe("completed");
+    expect((await post({ status: "completed", fileCount: 1 }, "jobofversion0001")).status).toBe(200);
+    expect(await deps.versions.find(versionId)).toMatchObject({ status: "ready", fileCount: 1, hosting: { redirects: [expect.anything()] } });
+    expect((await deps.jobs.find("jobofversion0001"))!.status).toBe("completed");
+  });
+
+  test("still queues the cleanup of a deleted asset when that asset could not be read at first", async () => {
+    const { metadata, pendingCleanup } = runtime.deps;
+    await metadata.delete(assetId);
+    vi.spyOn(metadata, "find").mockRejectedValueOnce(new Error("database unavailable"));
+    expect((await post({ status: "completed" })).status).toBe(500);
+    await report({ status: "completed" });
+    expect((await pendingCleanup.list(10)).map((p) => p.prefix)).toEqual([`assets/${assetId}/`]);
   });
 });
 
@@ -111,6 +161,7 @@ describe("a client that reads the job", () => {
 
   test("sees the number of the last report when a run is repeated", async () => {
     await report({ status: "completed", totalFiles: 5, fileCount: 3, failedFiles: 2, error: "2 of 5 entries failed to extract; first: a.txt: upload: 503" });
+    await runtime.deps.jobs.save({ ...(await job()), status: "pending" });
     await report({ status: "completed", totalFiles: 5, fileCount: 5 });
     expect(await seen()).not.toHaveProperty("failedFiles");
   });

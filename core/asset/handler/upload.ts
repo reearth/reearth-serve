@@ -60,7 +60,6 @@ export function registerUploadRoute(app: Hono<AppEnv>) {
     const originalSize = originalSizeHeader ? parseInt(originalSizeHeader, 10) : undefined;
     const skipExtraction = c.req.header("X-Skip-Extraction") === "true";
 
-    const sessionId = c.get("sessionId");
     const extractionQueue = c.get("extractionQueue");
     const thumbnailQueue = c.get("thumbnailQueue");
 
@@ -69,6 +68,7 @@ export function registerUploadRoute(app: Hono<AppEnv>) {
       return c.json({ error: projectResult.error }, projectResult.status);
     }
     const projectId = projectResult.projectId;
+    const sessionId = await c.get("startSession")();
 
     // Resolved up front so the counters ride along in the upload's batch.
     const scopes = await usageScopes(c, projectId);

@@ -194,10 +194,10 @@ jobInternalRoutes.post("/:id/status", async (c) => {
     return c.json({ ok: true, outcome });
   }
 
-  // Completion is final. A report that arrives after it comes from a run that
-  // was superseded, and would take a finished asset out of `ready`. That run
-  // still wrote files, which are nobody's once the asset or version is deleted.
-  if (job.status === "completed" && body.status !== "completed") {
+  // Completion is final. A report that arrives after it repeats the one that
+  // completed the job, or comes from a run that was superseded. That run still
+  // wrote files, which are nobody's once the asset or version is deleted.
+  if (job.status === "completed") {
     await queueLeftovers(c, job);
     return c.json({ ok: true });
   }
@@ -252,12 +252,15 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   // §3), because a job marked completed while its asset still says
   // "extracting" is exactly the drift the cleanup cron has to reconcile.
   //
-  // The job row is the one that must land: the container drops its checkpoint
-  // once "completed" is acknowledged, while a stale asset mirror is healed by
-  // `reconcileStuckAssets`. So a failed read or batch falls back to writing
-  // the job alone instead of losing the status.
+  // A completion is saved whole or not at all. The container drops its
+  // checkpoint once "completed" is acknowledged and nothing reports it again,
+  // so when a read or the batch fails the answer is an error: the container
+  // sends the report again, and the cron runs the job again after that, while
+  // there is still something to extract. For any other status a failed read or
+  // batch falls back to writing the job alone.
   const ttl = c.get("ttlSeconds");
   const readFailed = (e: unknown) => {
+    if (body.status === "completed") throw e;
     console.warn(`job ${job.id}: mirror read failed, saving job only:`, e);
     return null;
   };
@@ -288,13 +291,13 @@ jobInternalRoutes.post("/:id/status", async (c) => {
 
   // `_headers` / `_redirects` (ADR-013 C3). The archive's control files only
   // exist once extraction has written them, so this is the moment to read and
-  // parse them. The asset-row case joins the atomic write below; the version
-  // case follows it, since `saveJob` carries a job and an asset and nothing
-  // else.
+  // parse them. They join the atomic write below: a row that is `ready` without
+  // its rules would be served without them.
   const placement = body.status === "completed"
     ? await hostingOnExtractionComplete(c.get("storage"), job, asset)
     : null;
   if (placement?.on === "asset" && asset) asset.hosting = placement.hosting;
+  if (placement?.on === "version" && version) version.hosting = placement.hosting;
 
   // Only together with its row: the cron's next run is what repairs a row that
   // was not read or not saved.
@@ -307,16 +310,13 @@ jobInternalRoutes.post("/:id/status", async (c) => {
     try {
       await writes.saveJob({ job: permanent ? { ...job, ...outOfRetries(job) } : job, asset: asset ?? undefined, version: version ?? undefined });
     } catch (e) {
+      if (body.status === "completed") throw e;
       console.warn(`job ${job.id}: job+mirror write failed, saving job only:`, e);
       await writes.saveJob({ job });
     }
   }
 
-  if (placement?.on === "version") {
-    await c.get("versions").update(placement.versionId, { hosting: placement.hosting });
-  }
-
-  // The asset (or version) was deleted while the extractor was running — by
+  // The asset (or version) was deleted while the extractor was running: by
   // its owner, by expiry, or because hash verification rejected the upload.
   // The delete cleared the prefix, but the extractor kept writing until its
   // next existence check. Its final report comes after its last file, so
