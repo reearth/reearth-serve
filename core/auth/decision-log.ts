@@ -12,8 +12,8 @@ export type OnDecision = (report: DecisionReport) => void;
 
 /**
  * Runs one decision and reports how long it took, whatever its result.
- * A Worker's clock moves only across I/O, so `ms` there is the wait for the
- * membership read and the check, without the CPU time between them.
+ * A Worker's clock moves only across I/O, so `ms` there is the wait for what
+ * is left of the membership read and for the check, without the CPU time between them.
  */
 export async function timed<T extends { ok: true } | Denial>(
   onDecision: OnDecision | undefined,

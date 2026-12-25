@@ -52,6 +52,13 @@ describe("SqlWorkspaceStore", () => {
     await store.delete("ws1");
     expect(await store.find("ws1")).toBeNull();
   });
+
+  test("findMany reads the ones that exist, each once", async () => {
+    const store = new SqlWorkspaceStore(db());
+    for (const id of ["ws1", "ws2", "ws3"]) await store.save({ id, name: id, createdAt: 100, updatedAt: 100 });
+    expect((await store.findMany(["ws3", "nope", "ws1", "ws3"])).map((ws) => ws.id).sort()).toEqual(["ws1", "ws3"]);
+    expect(await store.findMany([])).toEqual([]);
+  });
 });
 
 describe("SqlMemberStore", () => {

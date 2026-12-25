@@ -50,17 +50,6 @@ export function cacheControlFor(
   return applyPolicy(base, policy, at.pinned);
 }
 
-/**
- * Thumbnails never change for a version, so they take the pinned lifetime at
- * any URL. The caller makes the exception for an upload whose declared hash is
- * still being checked. Under a token an asset-ID URL revalidates like an entry
- * document, which no token's remaining life can undercut.
- */
-export function thumbnailCacheControl(pinned: boolean, policy: CachePolicy): string {
-  const base = pinned || policy.maxAgeCap === null ? PINNED_CACHE_CONTROL : ENTRY_CACHE_CONTROL;
-  return applyPolicy(base, policy, pinned);
-}
-
 function applyPolicy(base: string, policy: CachePolicy, pinned: boolean): string {
   const cap = policy.maxAgeCap;
   return base.split(", ").flatMap((directive) => {
@@ -154,9 +143,6 @@ if (import.meta.vitest) {
     const token = { private: true, maxAgeCap: 600 };
     expect(cacheControlFor({ pinned: true, contentType: "text/html" }, token)).toBe("private, max-age=600, immutable");
     expect(cacheControlFor({ pinned: false, contentType: "text/html" }, token)).toBe("private, max-age=0, must-revalidate");
-    expect(thumbnailCacheControl(true, token)).toBe("private, max-age=600, immutable");
-    expect(thumbnailCacheControl(false, token)).toBe("private, max-age=0, must-revalidate");
-    expect(thumbnailCacheControl(false, { private: true, maxAgeCap: null })).toBe("private, max-age=31536000, immutable");
   });
 
   test("representationEtag quotes bare tags and weakens transformed ones", () => {

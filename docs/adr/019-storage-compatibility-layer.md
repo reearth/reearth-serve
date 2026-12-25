@@ -357,8 +357,8 @@ application. The mode and the credential are read again once the call's
 body has arrived, so a slow body cannot carry a permission past its
 revocation. Delivery reads the mode
 on every request (ADR-014 §5), so `/files` and the public delivery host
-(§6) follow the change at once, apart from copies of a version URL or a
-thumbnail that caches already hold.
+(§6) follow the change at once, apart from copies of a version URL
+that caches already hold.
 
 **Hashes are either right or absent.** The Go GCS reader checks CRC32C
 against `x-goog-hash` after a full read, and some S3 tools compare a

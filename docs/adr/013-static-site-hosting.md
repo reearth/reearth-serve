@@ -86,7 +86,7 @@ Two kinds of URL reach the same bytes and get different policies
 | `/files/{versionId}/…` (pinned) | `public, max-age=31536000, immutable` | A version never changes. Three cases revalidate instead: the exception in ADR-005, Version Resolution; a version whose declared hash is still being checked (ADR-005); and an archive entry read in place before extraction finishes (ADR-018), whose content type and `ETag` may differ from the extracted file's. |
 | `/files/{assetId}/…`, `text/html` or `application/xhtml+xml` | `public, max-age=0, must-revalidate` | HTML is the entry point; a redeploy must show on the next load. |
 | `/files/{assetId}/…`, anything else | `public, max-age=0, must-revalidate` | Switching the active version is a blue/green cut-over only if every file moves with the HTML. A one-hour lifetime (the first draft of this row) let a non-hashed `app.js` keep running against the new `index.html`; Netlify's default for a whole deploy is exactly this revalidate-always policy. The cost is a conditional request per file per use, answered with `304` on the ETag. |
-| Thumbnails | unchanged (`immutable`, 1 year); `public, max-age=0, must-revalidate` while the upload's declared hash is still being checked | Derived, keyed by version. A mismatch deletes the upload. |
+| Thumbnails | as any file at the same URL | Derived from the version the URL names. At an asset-ID URL an overwrite changes them. |
 
 The previous blanket `immutable` was simply wrong for asset-ID URLs —
 `immutable` tells browsers to skip revalidation even on reload — and is
