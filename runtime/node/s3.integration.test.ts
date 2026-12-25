@@ -1,5 +1,6 @@
 // Runs against a real server; `npm run test:s3` starts one.
 import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type AddressInfo } from "node:net";
@@ -137,6 +138,69 @@ describe("the Node runtime with an object store", () => {
     });
     expect(completed.status).toBe(201);
     await expectServed(((await completed.json()) as { url: string }).url);
+  });
+
+  describe("a presigned upload of a new version (ADR-005)", () => {
+    const json = { "Content-Type": "application/json" };
+
+    async function firstUpload(): Promise<{ id: string; fileUrl: string; session: Record<string, string> }> {
+      const res = await fetch(url("/api/v1/assets"), {
+        method: "POST", headers: { "X-Filename": "photo.png", "Content-Type": "image/png" }, body: "first",
+      });
+      const { asset, url: fileUrl } = (await res.json()) as { asset: { id: string }; url: string };
+      return { id: asset.id, fileUrl, session: { "X-Session-Id": res.headers.get("X-Session-Id") ?? "" } };
+    }
+
+    const startVersion = (id: string, session: Record<string, string>, body: Record<string, unknown>) =>
+      fetch(url(`/api/v1/assets/${id}/uploads`), {
+        method: "POST", headers: { ...json, ...session },
+        body: JSON.stringify({ filename: "photo.png", contentType: "image/png", size: content.byteLength, ...body }),
+      });
+
+    test("one PUT: the store takes only the declared bytes, before and after the version exists", async () => {
+      await start();
+      const { id, fileUrl, session } = await firstUpload();
+      const created = await startVersion(id, session, { sha256: createHash("sha256").update(content).digest("hex") });
+      expect(created.status).toBe(201);
+      const upload = (await created.json()) as { uploadId: string; url: string; headers: Record<string, string> };
+      const put = (body: Uint8Array<ArrayBuffer>) => fetch(upload.url, { method: "PUT", headers: upload.headers, body });
+      const others = content.map((byte) => byte ^ 1);
+
+      expect((await put(others)).ok).toBe(false);
+      expect((await put(content)).status).toBe(200);
+      const complete = () => fetch(url(`/api/v1/assets/uploads/${upload.uploadId}/complete`), { method: "POST", headers: session });
+      const [done, again] = [await complete(), await complete()];
+      expect([done.status, again.status]).toEqual([201, 201]);
+      expect(await done.json()).toMatchObject({ version: { id: upload.uploadId, assetId: id, version: 1 } });
+
+      expect((await put(others)).ok).toBe(false);
+      await restart();
+      await expectServed(url(`/files/${upload.uploadId}/photo.png`));
+      await expectServed(fileUrl);
+    });
+
+    test("in parts", async () => {
+      await start();
+      const { id, fileUrl, session } = await firstUpload();
+      const part = 5 * 1024 * 1024;
+      const large = new Uint8Array(part + content.byteLength);
+      large.set(content, part);
+      const created = await startVersion(id, session, { size: large.byteLength, partCount: 2 });
+      expect(created.status).toBe(201);
+      const upload = (await created.json()) as { uploadId: string; parts: { partNumber: number; url: string }[] };
+      const parts = [];
+      for (const { partNumber, url: partUrl } of upload.parts) {
+        const put = await fetch(partUrl, { method: "PUT", body: large.slice((partNumber - 1) * part, partNumber * part) });
+        expect(put.status).toBe(200);
+        parts.push({ partNumber, etag: put.headers.get("ETag") });
+      }
+      const done = await fetch(url(`/api/v1/assets/uploads/${upload.uploadId}/complete`), {
+        method: "POST", headers: { ...json, ...session }, body: JSON.stringify({ parts }),
+      });
+      expect(done.status).toBe(201);
+      const served = await fetch(fileUrl);
+      expect(Buffer.compare(new Uint8Array(await served.arrayBuffer()), large)).toBe(0);
+    });
   });
 
   test("startup names the bucket and no credential", async () => {

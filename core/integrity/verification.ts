@@ -16,12 +16,14 @@
  * - the object could not be read → the job fails transiently and the cleanup
  *   cron re-runs it within the usual retry budget. The row stays `pending`.
  *
- * Only first uploads arrive through upload sessions, so the job always
- * settles an asset row; a version is uploaded through the Worker and verified
- * in line (P1a). While a declared first upload is pending, the asset takes no
- * new versions (`UploadUnderVerificationError`), so a rejected first upload
- * never has versions to take down with it. That still holds when the job has
- * run out of retries, because anyone may retry it (`VerificationStoppedError`).
+ * This job settles an asset row, the first upload. A version uploaded through
+ * a session has a job of its own, which settles only that version
+ * (`core/asset/version-verification.ts`, ADR-005); one sent through the
+ * service is verified in line. While a declared first upload is pending, the
+ * asset takes no new versions (`UploadUnderVerificationError`), so a rejected
+ * first upload never has versions to take down with it. That still holds when
+ * the job has run out of retries, because anyone may retry it
+ * (`VerificationStoppedError`).
  *
  * Where the hash is computed is the `ContainerLauncher`'s business: the
  * archive-extractor image in `MODE=verify` on Cloudflare (it reports through

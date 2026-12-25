@@ -136,12 +136,13 @@ export async function cleanupExpiredAssets(
       }
 
       // Out of budget here, the drain goes on with the queued prefix.
+      const queuedBy = Date.now();
       const r2Result = await deleteAllR2Objects(storage, prefix, budget);
       if (!r2Result.done) {
         budgetExhausted = true;
         break;
       }
-      await pendingCleanup.remove(prefix);
+      await pendingCleanup.remove(prefix, queuedBy);
       budget.charge();
     }
   } else {
@@ -227,7 +228,7 @@ export async function drainPendingCleanups(
     if (!r2Result.done) {
       return { drainedPrefixes, budgetExhausted: true };
     }
-    await pending.remove(entry.prefix);
+    await pending.remove(entry.prefix, entry.createdAt);
     budget.charge();
     drainedPrefixes.push(entry.prefix);
   }

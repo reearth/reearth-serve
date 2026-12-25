@@ -1,5 +1,6 @@
 import { gzipSync } from "node:zlib";
 import { describe, test, expect, beforeAll } from "vitest";
+import { createHash } from "node:crypto";
 import { BASE, rewriteUrl, uploadFile } from "./helpers";
 
 // Auto-detect if presigned uploads are available by probing the endpoint.
@@ -168,6 +169,49 @@ describe("Presigned URL upload", () => {
       const { url } = await completed.json() as any;
       expect(await (await fetch(rewriteUrl(url))).text()).toBe(text);
       expect((await del(`/api/v1/assets/${uploadId}`, sessionId)).status).toBe(204);
+    });
+  });
+
+  // ---- New version of an existing asset (requires S3 creds) ----
+
+  describe("Presigned upload of a new version", { skip: !presignedAvailable }, () => {
+    const sha256 = (body: string) => createHash("sha256").update(body).digest("hex");
+
+    async function begin(path: string, body: string) {
+      const res = await postJson(path, {
+        filename: "doc.txt", contentType: "text/plain", size: body.length, sha256: sha256(body), contentEncoding: "identity",
+      }, sessionId);
+      expect(res.status).toBe(201);
+      const session = await res.json() as any;
+      const put = await fetch(session.url, { method: "PUT", headers: session.headers, body });
+      expect(put.ok).toBe(true);
+      return session.uploadId as string;
+    }
+
+    test("concurrent sessions each add one version, and earlier content stays reachable", async () => {
+      const first = await begin("/api/v1/assets/uploads", "first");
+      const created = await post(`/api/v1/assets/uploads/${first}/complete`, sessionId);
+      expect(created.status).toBe(201);
+      const { asset } = await created.json() as any;
+
+      // A store that keeps no whole-object checksum leaves the first upload to be verified.
+      await expect.poll(async () => ((await (await get(`/api/v1/assets/${asset.id}`, sessionId)).json()) as any).asset.integrity, {
+        timeout: 60_000, interval: 1000,
+      }).toBe("verified");
+
+      const ids = await Promise.all(["second", "third"].map((body) => begin(`/api/v1/assets/${asset.id}/uploads`, body)));
+      const done = await Promise.all(ids.map((id) => post(`/api/v1/assets/uploads/${id}/complete`, sessionId)));
+      expect(done.map((r) => r.status)).toEqual([201, 201]);
+      const versions = await Promise.all(done.map(async (r) => ((await r.json()) as any).version));
+      expect(versions.map((v) => v.id)).toEqual(ids);
+      expect(versions.map((v) => v.version).sort()).toEqual([1, 2]);
+
+      for (const [i, body] of ["second", "third"].entries()) {
+        expect(await (await fetch(`${BASE}/files/${ids[i]}/doc.txt`)).text()).toBe(body);
+      }
+      expect((await get(`/api/v1/assets/${asset.id}`, sessionId)).status).toBe(200);
+      expect((await postJson(`/api/v1/assets/${asset.id}/uploads`, { filename: "x.txt", contentType: "text/plain", size: 1 })).status).toBe(404);
+      expect((await del(`/api/v1/assets/${asset.id}`, sessionId)).status).toBe(204);
     });
   });
 

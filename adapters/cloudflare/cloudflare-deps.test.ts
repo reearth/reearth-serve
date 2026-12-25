@@ -68,4 +68,14 @@ describe("buildDeps", () => {
     expect(() => buildDeps({ ...env, COMPAT_GCS_HOST: "storage.example.test", COMPAT_OBJECTS_HOST: "objects.storage.example.test" }, archives)).toThrow(/COMPAT_OBJECTS_HOST/);
     expect(() => buildDeps({ ...env, COMPAT_OBJECTS_HOST: `objects.${new URL(env.BASE_URL).hostname}` }, archives)).toThrow(/COMPAT_OBJECTS_HOST/);
   });
+
+  test.each([["on", true], ["off", false], [undefined, false]])("ORIGINAL_VERSIONS=%s: a new asset is given a version 0: %s", async (setting, given) => {
+    const batch = vi.fn(async (statements: { sql: string }[]) => statements.map(() => ({ results: [], meta: { changes: 1 } })));
+    const DB = { batch, prepare: (sql: string) => ({ bind: () => ({ sql }) }) };
+    const { writes, originalVersions } = buildDeps({ ...env, DB, ORIGINAL_VERSIONS: setting } as unknown as Env, archives);
+    await writes.createAsset({ asset: { id: "3f9a1c2b4d5e6f70", filename: "a.txt", contentType: "text/plain", size: 1, createdAt: 1, expiresAt: 0 } });
+    const written = batch.mock.calls[0][0].map((s) => s.sql);
+    expect(written.some((sql) => /^\s*UPDATE assets\s+SET original_version_id/.test(sql))).toBe(given);
+    expect(originalVersions.mode).toBe(setting ?? "off");
+  });
 });

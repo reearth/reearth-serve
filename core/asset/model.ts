@@ -32,17 +32,25 @@ import type { ArchiveSettings } from "./archive-settings";
  */
 interface StorageFields {
   blobKey?: string;
-}
-
-export type AssetVersion = ApiAssetVersion & StorageFields;
-export type AssetMetadata = Omit<ApiAssetMetadata, "currentVersion"> & StorageFields & {
-  currentVersion?: AssetVersion;
   /**
    * The entity tag the store gave a presigned upload (quoted, as `head`
    * returns it). Responses keep it when the row is moved to a blob, whose own
    * tag would tell the uploader that the bytes were already there (ADR-017 §4).
    */
   storeEtag?: string;
+}
+
+interface AssetLedgerFields extends StorageFields {
+  /**
+   * The original upload, version 0, was deleted while later versions stay.
+   * The row's file fields then describe bytes that no longer exist.
+   */
+  originalDeleted?: boolean;
+}
+
+export type AssetVersion = ApiAssetVersion & StorageFields;
+export type AssetMetadata = Omit<ApiAssetMetadata, "currentVersion"> & AssetLedgerFields & {
+  currentVersion?: AssetVersion;
 };
 
 const archiveExtensions: Record<string, ArchiveFormat> = {
@@ -91,6 +99,8 @@ export interface StoredFile {
 
 export interface UploadSession {
   id: string;
+  /** Set on an upload of a new version: the asset it goes to. `id` is then the version's ID, otherwise the new asset's. */
+  assetId?: string;
   filename: string;
   contentType: string;
   size: number;

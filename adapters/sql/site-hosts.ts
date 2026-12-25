@@ -16,7 +16,7 @@ import { siteHostChanged, siteHostClaimed, siteHostPreviewsChanged, siteHostTake
 
 export const SITE_HOST_COLUMNS =
   "hostname, asset_id, project_id, kind, verified_at, disabled_at, previews, released_at, " +
-  "created_at, created_by, verification_token, certificate_status";
+  "created_at, created_by, verification_token, certificate_status, previews_original";
 
 export class SqlSiteHostStore implements SiteHostStore {
   constructor(private db: SqlClient, private events = EventRecorder.off(db)) {}
@@ -52,13 +52,13 @@ export class SqlSiteHostStore implements SiteHostStore {
     // the delete batch that releases the asset's names.
     const [result] = await this.events.batch([...(host.assetId ? [siteHostClaimed(host.hostname, host.assetId, host.kind)] : []), {
       sql: `INSERT OR IGNORE INTO site_hosts (${SITE_HOST_COLUMNS})
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13
          WHERE EXISTS (SELECT 1 FROM assets WHERE id = ?2)`,
       args: [
         host.hostname, host.assetId, host.projectId, host.kind,
         host.verifiedAt, host.disabledAt, host.previews ? 1 : 0,
         host.releasedAt, host.createdAt, host.createdBy,
-        host.verificationToken, host.certificateStatus,
+        host.verificationToken, host.certificateStatus, host.previewsOriginal ? 1 : 0,
       ] as SqlValue[],
     }]);
     return result.rowsAffected > 0;
@@ -74,7 +74,7 @@ export class SqlSiteHostStore implements SiteHostStore {
     }
     if (patch.previews !== undefined) {
       binds.push(patch.previews ? 1 : 0);
-      sets.push(`previews = ?${binds.length}`);
+      sets.push(`previews = ?${binds.length}`, `previews_original = ?${binds.length}`);
     }
     if (patch.verifiedAt !== undefined) {
       binds.push(patch.verifiedAt);
@@ -185,6 +185,7 @@ export function parseSiteHost(row: Row): SiteHost {
     disabledAt: (row.disabled_at as number | null) ?? null,
     // SQLite has no boolean type; the column is 0/1.
     previews: Number(row.previews ?? 0) !== 0,
+    previewsOriginal: Number(row.previews_original ?? 0) !== 0,
     releasedAt: (row.released_at as number | null) ?? null,
     createdAt: row.created_at as number,
     createdBy: (row.created_by as string | null) ?? null,

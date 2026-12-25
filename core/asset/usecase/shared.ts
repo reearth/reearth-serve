@@ -14,6 +14,11 @@ export function versionRoot(assetId: string, versionId: string): string {
   return `assets/${assetId}/v/${versionId}`;
 }
 
+/** Version 0: the asset's first upload, stored under the asset's own prefix (ADR-005). */
+export function isOriginal(version: { version: number }): boolean {
+  return version.version === 0;
+}
+
 export function storageKey(id: string, filename: string): string {
   return `${assetRoot(id)}/${filename}`;
 }
@@ -46,9 +51,7 @@ export function versionThumbKey(assetId: string, versionId: string, filename: st
   return `assets/${assetId}/v/${versionId}/_thumbs/${filename}`;
 }
 
-// Legacy (no-version) thumbnail layout — used when an asset has no version row
-// (initial upload via POST /api/v1/assets that did not go through the versioned
-// path). Once all assets carry versions this can go away.
+// Thumbnails of the original upload.
 export function legacyThumbsPrefix(assetId: string): string {
   return `assets/${assetId}/_thumbs/`;
 }

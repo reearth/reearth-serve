@@ -2,6 +2,7 @@ import type { Deps } from "../types";
 import type { ArchiveEntryInfo, ArchivePath } from "../archive";
 import { toArchivePath } from "../archive";
 import type { AssetMetadata, AssetVersion } from "../asset/model";
+import { isOriginal } from "../asset/usecase/shared";
 import { locateArchiveEntry, type Asked, type Lookup } from "../file/locate";
 import { mountedArchive, openMounted, tablesOf, type MountDeps, type MountedArchive } from "./mount-archive";
 import { placeOf, type Place } from "./mount-rule";
@@ -37,7 +38,8 @@ export async function loadBound<B extends { assetId: string }>(
 ): Promise<Bound<B> | null> {
   const found = await deps.versions.findServed(binding.assetId);
   if (!found || found.asset.id !== binding.assetId || found.asset.projectId !== bucket.projectId) return null;
-  return { binding, ...found };
+  // The original upload is known here by its asset ID, in records and ETags, whether or not it is also a version 0.
+  return { binding, ...found, version: found.version && !isOriginal(found.version) ? found.version : null };
 }
 
 /** What may decide `key`, in one read: its own binding, and its folder's. */

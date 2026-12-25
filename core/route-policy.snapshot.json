@@ -54,6 +54,7 @@
     "POST /api/v1/assets/:id/hosts": "asset-role",
     "POST /api/v1/assets/:id/hosts/:hostname/verify": "asset-role",
     "POST /api/v1/assets/:id/signed-urls": "asset-role",
+    "POST /api/v1/assets/:id/uploads": "asset-role",
     "POST /api/v1/assets/uploads": "project-role",
     "POST /api/v1/assets/uploads/:id/complete": "project-role",
     "POST /api/v1/jobs/:id/retry": "asset-role",

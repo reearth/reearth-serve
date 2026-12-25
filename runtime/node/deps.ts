@@ -18,6 +18,7 @@ import { recordingStores } from "../../adapters/sql/recording-stores";
 import { deliverDue, type DeliveryBudget, type WebhookDeps } from "../../core/webhook/deliver";
 import { NodeWebhookTransport, SystemAddressResolver } from "./webhook-transport";
 import { WebhookWaker } from "./webhook-waker";
+import { SqlOriginalVersionStore } from "../../adapters/sql/original-versions";
 import { SqlCompatStore } from "../../adapters/sql/compat";
 import { SqlBlobRefStore } from "../../adapters/sql/blob-refs";
 import { DohDnsResolver } from "../../adapters/doh/dns";
@@ -88,7 +89,7 @@ export function buildNodeRuntime(env: Env = process.env): NodeRuntime {
   const waker = new WebhookWaker(async (woken) => { if (webhooks) await deliverDue(webhooks, WEBHOOK_BUDGET, woken); });
   const webhookSettings = parseWebhookSettings(env);
   const recorder = new EventRecorder(sql, { webhooks: webhookSettings !== null, wake: () => waker.send({ kind: "webhook-wake" }) });
-  const stores = recordingStores(sql, recorder);
+  const stores = recordingStores(sql, recorder, { assignOriginals: config.originalVersions === "on" });
   const webhooks: WebhookDeps | null = buildWebhooks(webhookSettings, {
     sql, events: recorder, siteHosts: stores.siteHosts, hosts: config,
     transport: (allowed) => new NodeWebhookTransport(new SystemAddressResolver(allowed), allowed), wake: waker,
@@ -152,6 +153,7 @@ export function buildNodeRuntime(env: Env = process.env): NodeRuntime {
     extractionStuckThresholdMs: STUCK_THRESHOLD_MS,
     limits: { subrequestBudget: CLEANUP_SUBREQUEST_BUDGET },
     backfillSettings: config.backfill,
+    originalVersions: { mode: config.originalVersions, store: new SqlOriginalVersionStore(sql, recorder) },
     deliveryTokens: config.deliveryTokenKeys
       ? new WebCryptoDeliveryTokenCodec(config.deliveryTokenKeys)
       : null,
