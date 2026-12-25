@@ -13,6 +13,7 @@ import {
 import { buildTenancy, serviceAuthorizer } from "../../adapters/tenancy";
 import { buildEventLog } from "../../adapters/events";
 import { parseErasureSecret } from "../../core/event/operator-auth";
+import { usableSigningSecret } from "../../core/access/signing-secret";
 import { buildWebhooks, parseWebhookSettings } from "../../adapters/webhooks";
 import { EventRecorder } from "../../adapters/sql/events";
 import { recordingStores } from "../../adapters/sql/recording-stores";
@@ -159,7 +160,7 @@ export function buildNodeRuntime(env: Env = process.env, database?: SqlClient): 
     sessions: new KeyValueSessionStore(kv),
     sessionTtlSeconds: SESSION_TTL_SECONDS,
     internalApiSecret: config.internalApiSecret,
-    signingSecret: config.signingSecret,
+    signingSecret: usableSigningSecret(config.signingSecret),
     credentialedOrigins: config.credentialedOrigins,
     archives: createArchiveCache(),
     archiveSettings: config.archiveSettings,

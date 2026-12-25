@@ -135,7 +135,7 @@ export function basicChallengeResponse(): Response {
   });
 }
 
-/** `429` once the failure budget for this window is spent. */
+/** `429` once the attempts of this window are spent. */
 export function rateLimitedResponse(retryAfterSeconds: number, html: boolean): Response {
   const body = html
     ? '<!doctype html><meta charset="utf-8"><title>Too many attempts</title>' +
@@ -146,6 +146,22 @@ export function rateLimitedResponse(retryAfterSeconds: number, html: boolean): R
     headers: {
       "Content-Type": html ? "text/html; charset=utf-8" : "application/json",
       "Retry-After": String(retryAfterSeconds),
+      ...noStoreHeaders(),
+    },
+  });
+}
+
+/** `503` when an attempt cannot be counted, and so is not checked. */
+export function attemptUnavailableResponse(html: boolean): Response {
+  const body = html
+    ? '<!doctype html><meta charset="utf-8"><title>Try again</title>' +
+      "<h1>The password cannot be checked right now</h1><p>Try again in a few seconds.</p>"
+    : JSON.stringify({ error: "the password cannot be checked right now" });
+  return new Response(body, {
+    status: 503,
+    headers: {
+      "Content-Type": html ? "text/html; charset=utf-8" : "application/json",
+      "Retry-After": "5",
       ...noStoreHeaders(),
     },
   });
