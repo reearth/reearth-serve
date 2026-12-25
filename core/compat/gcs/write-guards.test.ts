@@ -92,6 +92,8 @@ describe("an ACL in a form Serve does not read, on a bucket that is public by de
     ["?X-Goog-Acl=private", {}],
     ["?predefinedAcl=private", {}],
     ["?ACL=private", {}],
+    ["?destinationPredefinedAcl=private", {}],
+    ["", { destinationPredefinedAcl: "private" }],
     ["", { "x-amz-grant-read": "id=1" }],
     ["?x-amz-grant-read=id%3D1", {}],
   ] as const)("is refused on an XML PUT: %s %j", async (query, header) => {
@@ -113,6 +115,10 @@ describe("an ACL in a form Serve does not read, on a bucket that is public by de
     ["&predefinedacl=private", {}],
     ["&predefinedAcl=&predefinedacl=private", {}],
     ["&predefinedAcl=publicRead&predefinedacl=private", {}],
+    ["&destinationPredefinedAcl=private", {}],
+    ["&destinationpredefinedacl=private", {}],
+    ["&predefinedAcl=publicRead&destinationPredefinedAcl=private", {}],
+    ["", { destinationPredefinedAcl: "private" }],
   ] as const;
 
   test.each(FORMS)("is refused on a JSON upload: %s %j", async (query, header) => {
@@ -126,8 +132,10 @@ describe("an ACL in a form Serve does not read, on a bucket that is public by de
 
   test.each([
     ["resumable", { predefinedAcl: "private" }],
+    ["resumable", { destinationPredefinedAcl: "private" }],
     ["resumable", { ACL: [] }],
     ["multipart", { predefinedAcl: "private" }],
+    ["multipart", { destinationPredefinedAcl: "private" }],
     ["multipart", { ACL: [] }],
   ])("is refused in the metadata of a %s upload: %j", async (uploadType, acl) => {
     const { f, editor } = await publicBucket();

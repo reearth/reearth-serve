@@ -247,8 +247,9 @@ would leave the object more visible than its writer asked. For the same
 reason an ACL in a form the request does not read answers 400, whether
 it is a header or a query parameter: the other API's form (`x-goog-acl` on
 the request that starts a JSON upload, `predefinedAcl` on an XML `PUT`), a
-misspelt `predefinedacl`, `x-amz-acl`, the `x-amz-grant-*` headers, and any
-ACL on a chunk of a resumable upload. So does a name for an ACL other than
+misspelt `predefinedacl`, `destinationPredefinedAcl`, which belongs to a
+copy, `x-amz-acl`, the `x-amz-grant-*` headers, and any ACL on a chunk of a
+resumable upload. So does a name for an ACL other than
 `acl` in the metadata of a JSON upload. A V4 signature
 covers the method, path, query and signed headers, not the body. On a
 signed `PUT`, `x-goog-acl` therefore counts only when the URL signs it, and
