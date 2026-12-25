@@ -1,6 +1,6 @@
 A run goes on without retries at the limit instead of stopping.
 kills: ^TestRunStopsAtTheRetryLimit$
-kills: ^TestOutageLosesNoMoreFilesThanUnlimitedRetries$/^uploads_for_12_minutes$
+kills: ^TestOutageLosesNoMoreFilesThanUnlimitedRetries$/^whole_store_for_12_minutes$
 diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
 index ed055b6..c090627 100644
 --- a/container/archive-extractor/worker.go
