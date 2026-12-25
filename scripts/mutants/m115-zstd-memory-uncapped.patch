@@ -1,0 +1,14 @@
+A zstd window may have any size.
+kills: ^TestDecoderMemoryCap$/^zstd_above_the_cap$
+diff --git a/container/archive-extractor/compression.go b/container/archive-extractor/compression.go
+--- a/container/archive-extractor/compression.go
++++ b/container/archive-extractor/compression.go
+@@ -54,7 +54,7 @@ type zstdReader struct {
+ // room for two windows and moves its data once per window. With room for little
+ // more than one it moves a whole window for every MiB.
+ func newZstdReader(r io.Reader, limits ExtractionLimits) (io.ReadCloser, error) {
+-	maxWindow := uint64(max(limits.MaxDecoderMemory/2, zstd.MinWindowSize))
++	maxWindow := uint64(1 << 32)
+ 	d, err := zstd.NewReader(bufio.NewReaderSize(r, decoderBufferSize),
+ 		zstd.WithDecoderConcurrency(1),
+ 		zstd.WithDecoderLowmem(false),

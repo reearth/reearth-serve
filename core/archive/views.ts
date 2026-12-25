@@ -1,9 +1,11 @@
 import type { FileStorage } from "../asset/repository";
 import type { IndexFault } from "./cache";
-import { createSingleFlight } from "./single-flight";
-import { INDEX_HEAD_BYTES, MAX_PAGE_BYTES, readFence, readHeader, readPage, type IndexFence, type IndexRejection } from "./index-format";
-import type { ArchiveSource } from "./reader";
+import type { EntryContent } from "./content";
+import { createPageCache } from "./page-cache";
+import { INDEX_HEAD_BYTES, MAX_PAGE_BYTES, readFence, readHeader, readPage, type IndexFence, type IndexRejection, type PageRef } from "./index-format";
 import type { Locator } from "./locator";
+import type { ArchiveSource } from "./reader";
+import { createSingleFlight } from "./single-flight";
 import { parseRecord, readAll, readRecordBytes, readRecords, recordBatches, type CdRecord, type Directory } from "./zip/directory";
 import { compare, entryAt, lowerBound, upperBound, listedPath, nameAt, toEntry, type EntryTable, type NameRules, type TableEntry } from "./table";
 
@@ -26,8 +28,8 @@ export interface EntriesQuery {
 }
 
 /**
- * What both views answer, identically, except that a page of the scan view
- * may end early when its names are long. A listing is in UTF-8 byte order with
+ * What both views answer, identically, except for where a page ends early
+ * because its names are long. A listing is in UTF-8 byte order with
  * S3 ListObjectsV2 semantics: `after` is exclusive, a common prefix equal to
  * `after` was already returned, and `next` is the last key or common prefix
  * of a page when more remain.
@@ -38,6 +40,8 @@ export interface TableView {
   readonly dataEnd: number;
   readonly rootPrefix: string;
   readonly from: "directory" | "index";
+  /** Where entries have their data, when they are not the records of a zip. */
+  readonly content?: EntryContent;
   find(path: string): Promise<TableEntry | null>;
   list(query: ListQuery): Promise<ListResult>;
   /**
@@ -46,6 +50,8 @@ export interface TableView {
    * scan, which takes one pass where `list` takes one per page.
    */
   entries(query: EntriesQuery): AsyncIterable<TableEntry[]>;
+  /** Whether `entries` stays within the passes it may take, asked before anything is answered. */
+  listable(): Promise<boolean>;
 }
 
 const encoder = new TextEncoder();
@@ -54,12 +60,18 @@ const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 const MAX_CANDIDATE_READS = 8;
 const PAGE_NAME_BYTES = 8 * 1024 * 1024;
 const ENTRIES_PAGE = 10_000;
+/** A batch of entries is held several times over: as names, as entries and as what its reader makes of it. */
+const ENTRIES_NAME_BYTES = 1024 * 1024;
 const HELD_ENTRY_BYTES = 16 * 1024 * 1024;
 const ENTRY_OVERHEAD = 200;
+const heldCost = (pathLength: number) => pathLength * 2 + ENTRY_OVERHEAD;
+/** What `entries` reads of a directory at most. More is needed only when very many records are replaced by later ones. */
+const MAX_LISTING_PASSES = 4;
+const PASS_SILENCE_MS = 2_000;
 
-async function* entriesByPath(list: TableView["list"], { prefix, after }: EntriesQuery): AsyncGenerator<TableEntry[]> {
+async function* entriesByPath(sorted: SortedEntries, { prefix, after }: EntriesQuery): AsyncGenerator<TableEntry[]> {
   for (;;) {
-    const page = await list({ prefix, delimiter: "", after, limit: ENTRIES_PAGE });
+    const page = await listIn(sorted, { prefix, delimiter: "", after, limit: ENTRIES_PAGE }, ENTRIES_NAME_BYTES);
     yield page.entries;
     if (page.next === undefined) return;
     after = page.next;
@@ -73,9 +85,16 @@ interface SortedEntries {
   upperBound(key: Uint8Array): Promise<number>;
 }
 
-function sortedView(sorted: SortedEntries, fields: Pick<TableView, "entryCount" | "etag" | "dataEnd" | "rootPrefix" | "from">): TableView {
-  const list = (query: ListQuery) => listIn(sorted, query);
-  return { ...fields, find: (path) => findIn(sorted, path), list, entries: (query) => entriesByPath(list, query) };
+type ViewFields = Pick<TableView, "entryCount" | "etag" | "dataEnd" | "rootPrefix" | "from" | "content">;
+
+function sortedView(sorted: SortedEntries, fields: ViewFields): TableView {
+  return {
+    ...fields,
+    find: (path) => findIn(sorted, path),
+    list: (query) => listIn(sorted, query, PAGE_NAME_BYTES),
+    entries: (query) => entriesByPath(sorted, query),
+    listable: async () => true,
+  };
 }
 
 async function findIn(sorted: SortedEntries, path: string): Promise<TableEntry | null> {
@@ -86,13 +105,15 @@ async function findIn(sorted: SortedEntries, path: string): Promise<TableEntry |
   return compare(nameAt(table, i - start), key) === 0 ? entryAt(table, i - start) : null;
 }
 
-async function listIn(sorted: SortedEntries, query: ListQuery): Promise<ListResult> {
+async function listIn(sorted: SortedEntries, query: ListQuery, maxNameBytes: number): Promise<ListResult> {
   const prefix = encoder.encode(query.prefix);
   const delimiter = encoder.encode(query.delimiter);
   const result: ListResult = { entries: [], commonPrefixes: [] };
   let i = await sorted.lowerBound(prefix);
   if (query.after) i = Math.max(i, await sorted.upperBound(encoder.encode(query.after)));
   let last = "";
+  let nameBytes = 0;
+  const full = () => result.entries.length + result.commonPrefixes.length === query.limit || nameBytes >= maxNameBytes;
   while (i < sorted.count) {
     const { table, start } = await sorted.tableAt(i);
     const name = nameAt(table, i - start);
@@ -103,12 +124,14 @@ async function listIn(sorted: SortedEntries, query: ListQuery): Promise<ListResu
       i = await sorted.lowerBound(successor(common));
       const value = decoder.decode(common);
       if (value === query.after) continue;
-      if (result.entries.length + result.commonPrefixes.length === query.limit) return { ...result, next: last };
+      if (full()) return { ...result, next: last };
       result.commonPrefixes.push(value);
+      nameBytes += common.byteLength;
       last = value;
       continue;
     }
-    if (result.entries.length + result.commonPrefixes.length === query.limit) return { ...result, next: last };
+    if (full()) return { ...result, next: last };
+    nameBytes += name.byteLength;
     const entry = entryAt(table, i++ - start);
     result.entries.push(entry);
     last = entry.path;
@@ -116,7 +139,13 @@ async function listIn(sorted: SortedEntries, query: ListQuery): Promise<ListResu
   return result;
 }
 
-export function memoryView(table: EntryTable, entryCount: number, rootPrefix: string, directory: Pick<Directory, "offset" | "etag">): TableView {
+export function memoryView(
+  table: EntryTable,
+  entryCount: number,
+  rootPrefix: string,
+  directory: Pick<Directory, "offset" | "etag">,
+  content?: EntryContent,
+): TableView {
   const whole = { table, start: 0 };
   return sortedView(
     {
@@ -125,11 +154,9 @@ export function memoryView(table: EntryTable, entryCount: number, rootPrefix: st
       lowerBound: async (key) => lowerBound(table, key),
       upperBound: async (key) => upperBound(table, key),
     },
-    { entryCount, etag: directory.etag, dataEnd: directory.offset, rootPrefix, from: "directory" },
+    { entryCount, etag: directory.etag, dataEnd: directory.offset, rootPrefix, from: "directory", ...(content && { content }) },
   );
 }
-
-const PAGE_SILENCE_MS = 2_000;
 
 export class IndexUnusable extends Error {
   constructor(
@@ -150,7 +177,9 @@ export async function openIndexedView(storage: FileStorage, key: string, source:
     return { ok: false, reason: "unreadable" };
   }
   if (!opened.ok) return opened;
-  return { ok: true, view: indexedView(storage, key, opened.fence, opened.etag), bytes: opened.fence.header.fenceEnd + MAX_PAGE_BYTES };
+  const { header, rootPrefix, pages } = opened.fence;
+  const fields = { entryCount: header.directoryRecordCount, etag: opened.etag, dataEnd: header.directory.offset, rootPrefix };
+  return { ok: true, view: indexedView(storage, key, { ...header, pages }, fields), bytes: header.fenceEnd + MAX_PAGE_BYTES };
 }
 
 async function readIndexHead(
@@ -164,63 +193,54 @@ async function readIndexHead(
   const { objectSize } = first;
   const head = readHeader(first.bytes, { sourceSize: source.size, sourceEtag: source.etag ?? original.etag, objectSize });
   if (!head.ok) return head;
-  const { fenceEnd } = head.header;
-  const opened = (bytes: Uint8Array) => {
-    const fence = readFence(bytes, head.header, objectSize);
-    return fence.ok ? { ...fence, etag: original.etag } : fence;
-  };
-  if (fenceEnd <= first.bytes.byteLength) return opened(first.bytes);
-  if (first.bytes.byteLength < INDEX_HEAD_BYTES) return { ok: false, reason: "truncated" };
-  const rest = await readObject(storage, key, first.bytes.byteLength, fenceEnd - first.bytes.byteLength);
-  if (!rest) return { ok: false, reason: "missing" };
-  const bytes = new Uint8Array(first.bytes.byteLength + rest.bytes.byteLength);
-  bytes.set(first.bytes);
-  bytes.set(rest.bytes, first.bytes.byteLength);
-  return opened(bytes);
+  const upToFence = await readUpTo(storage, key, first.bytes, head.header.fenceEnd);
+  if (!upToFence.ok) return upToFence;
+  const fence = readFence(upToFence.bytes, head.header, objectSize);
+  return fence.ok ? { ...fence, etag: original.etag } : fence;
 }
 
-async function readObject(storage: FileStorage, key: string, offset: number, length: number): Promise<{ bytes: Uint8Array; objectSize: number } | null> {
+/** The object's bytes up to `end`, given its first ones: read with INDEX_HEAD_BYTES, so fewer than that is all of it. */
+export async function readUpTo(
+  storage: FileStorage,
+  key: string,
+  first: Uint8Array,
+  end: number,
+): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; reason: "truncated" | "missing" }> {
+  if (end <= first.byteLength) return { ok: true, bytes: first };
+  if (first.byteLength < INDEX_HEAD_BYTES) return { ok: false, reason: "truncated" };
+  const rest = await readObject(storage, key, first.byteLength, end - first.byteLength);
+  if (!rest) return { ok: false, reason: "missing" };
+  const bytes = new Uint8Array(first.byteLength + rest.bytes.byteLength);
+  bytes.set(first);
+  bytes.set(rest.bytes, first.byteLength);
+  return { ok: true, bytes };
+}
+
+export async function readObject(storage: FileStorage, key: string, offset: number, length: number): Promise<{ bytes: Uint8Array; objectSize: number } | null> {
   const file = await storage.get(key, { offset, length });
   return file && { bytes: await readAll(file.body, length), objectSize: file.range?.totalSize ?? file.size };
 }
 
-function indexedView(storage: FileStorage, key: string, fence: IndexFence, etag: string | undefined): TableView {
-  const { header, pages } = fence;
-  const reads = createSingleFlight<number, EntryTable>(PAGE_SILENCE_MS);
-  const loaded = new Map<number, EntryTable>();
-  let held = 0;
-
-  const forget = (p: number) => {
-    if (loaded.delete(p)) held -= pages[p].length;
-  };
+/** An index's entry pages as a view. `accepts` holds the checks of one index version beyond those every page gets. */
+export function indexedView(
+  storage: FileStorage,
+  key: string,
+  { pages, count, pageEntries }: { pages: PageRef[]; count: number; pageEntries: number },
+  fields: Omit<ViewFields, "from">,
+  accepts: (table: EntryTable) => boolean = () => true,
+): TableView {
   const load = async (p: number): Promise<EntryTable> => {
-    let read: Awaited<ReturnType<typeof readObject>>;
+    let table: EntryTable | null;
     try {
-      read = await readObject(storage, key, pages[p].offset, pages[p].length);
+      const read = await readObject(storage, key, pages[p].offset, pages[p].length);
+      table = read && readPage(read.bytes, pages[p], fields.dataEnd);
     } catch (e) {
       throw new IndexUnusable(`index ${key} page ${p} is unreadable: ${e instanceof Error ? e.message : String(e)}`, "unread");
     }
-    const table = read && readPage(read.bytes, pages[p], header.directory.offset);
-    if (!table) throw new IndexUnusable(`index ${key} page ${p} is missing or fails its CRC-32 or its structure checks`, "damaged");
+    if (!table || !accepts(table)) throw new IndexUnusable(`index ${key} page ${p} is missing or fails its CRC-32 or its structure checks`, "damaged");
     return table;
   };
-  const known = (p: number): EntryTable | null => {
-    const hit = loaded.get(p);
-    if (!hit) return null;
-    loaded.delete(p);
-    loaded.set(p, hit);
-    return hit;
-  };
-  const keep = (p: number, table: EntryTable) => {
-    if (!loaded.has(p)) held += pages[p].length;
-    loaded.set(p, table);
-    for (const oldest of loaded.keys()) {
-      if (held <= MAX_PAGE_BYTES || oldest === p) break;
-      forget(oldest);
-    }
-  };
-  const page = (p: number): Promise<EntryTable> =>
-    reads.run(p, { known: () => known(p), work: () => load(p), keep: (table) => keep(p, table) });
+  const page = createPageCache({ load, bytesOf: (p) => pages[p].length, maxBytes: MAX_PAGE_BYTES });
   const pageOf = (key: Uint8Array): number => {
     let lo = 0;
     let hi = pages.length;
@@ -234,20 +254,20 @@ function indexedView(storage: FileStorage, key: string, fence: IndexFence, etag:
   const bound = (search: (table: EntryTable, key: Uint8Array) => number) => async (key: Uint8Array) => {
     if (pages.length === 0) return 0;
     const p = pageOf(key);
-    return p * header.pageEntries + search(await page(p), key);
+    return p * pageEntries + search(await page(p), key);
   };
 
   return sortedView(
     {
-      count: header.count,
+      count,
       tableAt: async (i) => {
-        const p = Math.floor(i / header.pageEntries);
-        return { table: await page(p), start: p * header.pageEntries };
+        const p = Math.floor(i / pageEntries);
+        return { table: await page(p), start: p * pageEntries };
       },
       lowerBound: bound(lowerBound),
       upperBound: bound(upperBound),
     },
-    { entryCount: header.directoryRecordCount, etag, dataEnd: header.directory.offset, rootPrefix: fence.rootPrefix, from: "index" },
+    { ...fields, from: "index" },
   );
 }
 
@@ -284,6 +304,35 @@ export function scanView(
     const read = yield* recordBatches(storage, key, directory);
     if (!read.ok) throw changed();
   };
+
+  /** A pass is the last one when what waits fits the limit, and settles at least half of the limit when it does not. */
+  const fewPasses = async (): Promise<boolean> => {
+    if (locator.shadowed * heldCost(locator.longestPath) <= HELD_ENTRY_BYTES) return true;
+    const waiting = new Map<number, number>();
+    let held = 0;
+    let fits = true;
+    let total = 0;
+    await pass((path, { directoryOffset }) => {
+      const last = lastCandidate(locator, path);
+      if (last === null || last < directoryOffset) throw changed();
+      if (last > directoryOffset) {
+        const cost = heldCost(path.length);
+        total += cost;
+        if (!fits) return;
+        waiting.set(last, (waiting.get(last) ?? 0) + cost);
+        held += cost;
+        if (held <= HELD_ENTRY_BYTES) return;
+        fits = false;
+        waiting.clear();
+      } else if (fits) {
+        held -= waiting.get(last) ?? 0;
+        waiting.delete(last);
+      }
+    });
+    return fits || 1 + Math.ceil((total - HELD_ENTRY_BYTES) / (HELD_ENTRY_BYTES / 2)) <= MAX_LISTING_PASSES;
+  };
+  let listable: boolean | null = null;
+  const checks = createSingleFlight<"listable", boolean>(PASS_SILENCE_MS);
 
   return {
     entryCount,
@@ -358,7 +407,8 @@ export function scanView(
       const floor = after ? encoder.encode(after) : null;
       const wanted = (path: string) => path.startsWith(prefix) && (!floor || compare(encoder.encode(path), floor) > 0);
       let settled = -1;
-      while (settled < directory.size) {
+      for (let passes = 0; settled < directory.size; passes++) {
+        if (passes === MAX_LISTING_PASSES) throw new Error(`archive ${key} takes too many reads of its central directory to list`);
         const undecided = createUndecided(directory.size);
         for await (const records of batches()) {
           const ready: TableEntry[] = [];
@@ -381,6 +431,7 @@ export function scanView(
         settled = undecided.bound();
       }
     },
+    listable: () => checks.run("listable", { known: () => listable, work: fewPasses, keep: (value) => void (listable = value) }),
   };
 }
 
@@ -401,11 +452,10 @@ function createUndecided(end: number) {
   const groups = new Map<number, Map<string, TableEntry>>();
   let bound = end;
   let held = 0;
-  const cost = (path: string) => path.length * 2 + ENTRY_OVERHEAD;
   const release = (last: number): TableEntry[] => {
     const entries = [...(groups.get(last)?.values() ?? [])];
     groups.delete(last);
-    for (const { path } of entries) held -= cost(path);
+    for (const { path } of entries) held -= heldCost(path.length);
     return entries;
   };
   return {
@@ -413,7 +463,7 @@ function createUndecided(end: number) {
     hold(last: number, entry: TableEntry): void {
       const group = groups.get(last) ?? new Map<string, TableEntry>();
       groups.set(last, group);
-      if (!group.has(entry.path)) held += cost(entry.path);
+      if (!group.has(entry.path)) held += heldCost(entry.path.length);
       group.set(entry.path, entry);
       if (held <= HELD_ENTRY_BYTES || groups.size === 1) return;
       let kept = 0;
@@ -423,7 +473,7 @@ function createUndecided(end: number) {
           continue;
         }
         bound = at;
-        for (const path of groups.get(at)!.keys()) kept += cost(path);
+        for (const path of groups.get(at)!.keys()) kept += heldCost(path.length);
       }
     },
     /** The entries settled by the record at `last`, less the one its own path replaces. */

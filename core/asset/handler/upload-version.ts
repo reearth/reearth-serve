@@ -74,7 +74,7 @@ export function registerUploadVersionRoute(app: Hono<AppEnv>) {
         metadata, writes, storage, id,
         { name: filename, type: c.req.header("Content-Type"), body, size, contentEncoding, originalSize, sha256 },
         baseUrl,
-        { extractionQueue, thumbnailQueue, skipExtraction, usageScopes: scopes, siteHostSuffix: c.get("siteHostSuffix"), archives: c.get("archives"), blob },
+        { extractionQueue, thumbnailQueue, skipExtraction, usageScopes: scopes, siteHostSuffix: c.get("siteHostSuffix"), archives: c.get("archives"), archiveSettings: c.get("archiveSettings"), blob },
       ).catch(async (error: unknown) => {
         const e = await waitingOrStopped(c.get("jobs"), error);
         const known = uploadErrorResponse(e);

@@ -123,6 +123,33 @@ func TestManifestHashesTheStoredBytes(t *testing.T) {
 	}
 }
 
+func TestManifestHashesTheFilesOfEveryArchiveFormat(t *testing.T) {
+	archives := map[string][]byte{
+		"sample.tar.bz2": readFile(t, "testdata/sample.tar.bz2"),
+		"blocks.tar.xz":  readFile(t, "testdata/blocks.tar.xz"),
+		"sample.tar.zst": readFile(t, "testdata/sample.tar.zst"),
+		"coders.7z": szArchive{folders: []szFolder{
+			{coders: []szCoder{szLZMA2(8)}, files: []szFile{{name: "a.json", data: strings.Repeat(`{"a":1}`, 1000)}, {name: "b.png", data: "b"}}},
+			{coders: []szCoder{szCopy()}, files: []szFile{{name: "c.txt", data: "c"}}},
+		}}.bytes(t),
+	}
+	for name, archive := range archives {
+		t.Run(name, func(t *testing.T) {
+			storage := NewMemoryStorage()
+			if err := runArchive(t, storage, "A", name, archive, ExtractionConfig{}); err != nil {
+				t.Fatal(err)
+			}
+			got := manifestByPath(t, storage)
+			if len(got) == 0 || len(got) != len(extractedFiles(storage, "A")) {
+				t.Fatalf("manifest lists %d files, %d are stored", len(got), len(extractedFiles(storage, "A")))
+			}
+			for _, fe := range got {
+				assertHashed(t, storage, fe)
+			}
+		})
+	}
+}
+
 func TestManifestHashesWhatTheS3ClientSends(t *testing.T) {
 	storage := newS3UploadStorage(t)
 	cfg := storeArchive(t, storage, "zip", archiveOf(t, "zip",

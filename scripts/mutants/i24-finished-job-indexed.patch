@@ -1,0 +1,14 @@
+A run that only has to finish builds the index first.
+kills: ^TestAFinishedExtractionGetsNoIndex$
+diff --git a/container/archive-extractor/index_build.go b/container/archive-extractor/index_build.go
+--- a/container/archive-extractor/index_build.go
++++ b/container/archive-extractor/index_build.go
+@@ -42,7 +42,7 @@ func (w *ExtractionWorker) ensureContainerIndex(ctx context.Context, cp *JobChec
+ 		return
+ 	}
+ 	if cp.Container == nil {
+-		if cp.Phase == "completing" || cp.Phase == "reporting" {
++		if false {
+ 			return
+ 		}
+ 		if cp.IndexAttempts >= maxIndexAttempts {

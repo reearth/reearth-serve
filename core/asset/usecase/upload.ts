@@ -1,5 +1,6 @@
 import type { AssetMetadata, AssetUploadResult } from "../model";
 import { detectArchiveFormat } from "../model";
+import { NO_ARCHIVE_SETTINGS, type ArchiveSettings } from "../archive-settings";
 import type { AtomicWrites, FileStorage } from "../repository";
 import type { Job } from "../../job/model";
 import { assetRoot, dropUnwrittenBytes, generateId, storageKey, type RowCheck } from "./shared";
@@ -39,7 +40,7 @@ export async function uploadAsset(
     sessionId?: string | null; projectId?: string | null;
     extractionQueue?: JobQueue<ExtractionMessage> | null; thumbnailQueue?: JobQueue<ThumbnailMessage> | null;
     skipExtraction?: boolean; usageScopes?: string[]; siteHostSuffix?: string; id?: string;
-    userMeta?: Record<string, unknown>; archives?: ArchiveCache;
+    userMeta?: Record<string, unknown>; archives?: ArchiveCache; archiveSettings?: ArchiveSettings;
     access: "public" | "restricted" | "unset";
   } & RowCheck<AssetMetadata>,
 ): Promise<AssetUploadResult & { asset: AssetMetadata; generation?: number }> {
@@ -54,7 +55,7 @@ export async function uploadAsset(
   }, { key: storageKey(id, file.name), rowId: id }, now);
   const key = stored.key;
 
-  const archiveFormat = detectArchiveFormat(file.name);
+  const archiveFormat = detectArchiveFormat(file.name, options.archiveSettings ?? NO_ARCHIVE_SETTINGS);
   const finalised = await finaliseArchive(
     { storage, archives: options.archives },
     { root: assetRoot(id), key, filename: file.name, size: stored.size, archiveFormat },

@@ -1,0 +1,14 @@
+A build that fails deletes the pack of an earlier index.
+kills: ^TestAReportedIndexIsKeptWhenALaterBuildFails$
+diff --git a/container/archive-extractor/index_build.go b/container/archive-extractor/index_build.go
+--- a/container/archive-extractor/index_build.go
++++ b/container/archive-extractor/index_build.go
+@@ -120,7 +120,7 @@ func (w *ExtractionWorker) packKey() string { return w.cfg.keyRoot() + "/_archiv
+ // index is written after its pack, so without an index nothing reads the pack.
+ // An index stays: an earlier run or job may have reported it.
+ func (w *ExtractionWorker) deleteUnusedPack(ctx context.Context) {
+-	if _, err := w.storage.HeadObject(ctx, w.indexKey()); !errors.Is(err, ErrObjectNotFound) {
++	if _, err := w.storage.HeadObject(ctx, w.indexKey()); false && err == nil {
+ 		return
+ 	}
+ 	if err := w.storage.DeleteObject(ctx, w.packKey()); err != nil {

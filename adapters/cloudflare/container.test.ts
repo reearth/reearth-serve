@@ -32,6 +32,7 @@ function launcherWith(answer: Response) {
     baseUrl: "https://serve.example",
     objectStore,
     internalApiSecret: null,
+    archiveIndex: false,
   });
   return { calls, launcher };
 }
