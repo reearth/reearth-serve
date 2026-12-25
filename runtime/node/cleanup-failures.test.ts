@@ -211,6 +211,27 @@ describe("what arrives while a prefix is emptied", () => {
   });
 });
 
+test.each([
+  ["running", "asset"], ["failed", "asset"], ["running", "version"], ["failed", "version"],
+])("a superseded run that reports %s after the end leaves nothing of a deleted %s", async (status, of) => {
+  const { asset } = await upload("a.tar");
+  await report(asset.id, { status: "completed", fileCount: 1 });
+  const { version } = of === "version" ? await upload("b.tar", `/api/v1/assets/${asset.id}`) : {};
+  const prefix = version ? `assets/${asset.id}/v/${version.id}/` : `assets/${asset.id}/`;
+  const jobId = version?.jobId ?? asset.id;
+  await report(jobId, { status: "completed", fileCount: 1 });
+  await report(jobId, { status });
+  expect(await runtime.deps.pendingCleanup.list(10)).toEqual([]);
+
+  await api("DELETE", `/api/v1/assets/${asset.id}${version ? `/versions/${version.id}` : ""}`);
+  await tick();
+  expect(await keys(prefix)).toEqual([]);
+  await write(`${prefix}files/late.txt`);
+  expect((await report(jobId, { status })).status).toBe(200);
+  await tick();
+  expect(await keys(prefix)).toEqual([]);
+});
+
 test("a report that names an open presigned upload leaves its bytes alone", async () => {
   const id = "00112233aabbccdd";
   await runtime.deps.uploadSessions.save({ id, filename: "p.bin", contentType: "a/b", size: 1, createdAt: Date.now(), expiresAt: Date.now() + HOUR }, 3600);
