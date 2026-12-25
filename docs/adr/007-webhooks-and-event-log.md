@@ -503,7 +503,7 @@ only picks up what a restart left.
   error `project_limit`, the number of deliveries left out and the first event. The
   event log has the others, and they can be replayed by ID. The limit is looked at once
   for each event, so a project can go over it by the deliveries of one event. What a
-  deleted webhook was owed counts until the schedule has deleted it.
+  deleted or disabled webhook was owed counts until the schedule has cleared it.
 - **Delivery log.** One row for each delivery with the last status code, a fixed
   error word and the duration. It is kept for 30 days and not exported. There is no
   history of single attempts.
