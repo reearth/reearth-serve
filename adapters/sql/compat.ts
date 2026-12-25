@@ -1,12 +1,12 @@
 import type {
-  Binding, BindingKind, BucketName, CompatBucket, CompatCredential, CredentialId, ObjectAccess, ObjectInfo, PutMeta,
+  Binding, BindingKind, BucketName, CompatBucket, CompatCredential, CredentialId, ObjectInfo, PutMeta,
   UploadId, UploadPhase, UploadSession,
 } from "../../core/compat/model";
 import { parseObjectAccess } from "../../core/compat/model";
 import { base64Of, fromBase64 } from "../../core/compat/hash";
 import {
   generationSeed, newClaimToken, type BindingKey, type ClaimResult, type ClaimToken, type CompatPublish, type CompatStore,
-  type BucketUpdate, type DeleteBucketResult, type LeaseToken, type RecordRef, type VersionRecord,
+  type BucketPatch, type BucketUpdate, type DeleteBucketResult, type LeaseToken, type RecordRef, type VersionRecord,
 } from "../../core/compat/repository";
 import { ProjectGone } from "../../core/asset/repository";
 import type { Row, SqlClient, SqlStatement, SqlValue } from "../../core/sql/port";
@@ -14,9 +14,10 @@ import type { SqlGuard } from "./blob-refs";
 import { queryAll, queryFirst, toBytes } from "./helpers";
 import { SqlAccessKeyStore, SqlUploadPartStore } from "./compat-s3";
 import { VERSION_ROWS } from "./original-versions";
+import { buryAsset, dropUpstreamRows, SqlImportStore, SqlNoticeStore, SqlTombstoneStore } from "./compat-upstream";
 import { isServiceRole } from "../../core/auth/types";
 
-const BUCKET_COLUMNS = "name, project_id, mount_rule, created_at, default_object_access";
+const BUCKET_COLUMNS = "name, project_id, mount_rule, created_at, default_object_access, upstream";
 const BINDING_COLUMNS = "bucket, key, binding, asset_id";
 const CREDENTIAL_COLUMNS =
   "id, project_id, bucket, role, client_email, public_jwk, label, created_by, created_at, revoked_at";
@@ -28,10 +29,16 @@ const BUCKET_IN_PROJECT = "EXISTS (SELECT 1 FROM compat_buckets WHERE name = ?2 
 export class SqlCompatStore implements CompatStore {
   readonly accessKeys: SqlAccessKeyStore;
   readonly parts: SqlUploadPartStore;
+  readonly tombstones: SqlTombstoneStore;
+  readonly imports: SqlImportStore;
+  readonly notices: SqlNoticeStore;
 
   constructor(private db: SqlClient) {
     this.accessKeys = new SqlAccessKeyStore(db);
     this.parts = new SqlUploadPartStore(db, encodePhase);
+    this.tombstones = new SqlTombstoneStore(db);
+    this.imports = new SqlImportStore(db);
+    this.notices = new SqlNoticeStore(db);
   }
 
   async findBucket(name: BucketName): Promise<CompatBucket | null> {
@@ -52,8 +59,11 @@ export class SqlCompatStore implements CompatStore {
     const [inserted, project] = await this.db.batch([
       {
         sql: `INSERT OR IGNORE INTO compat_buckets (${BUCKET_COLUMNS}, last_generation)
-              SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE EXISTS (SELECT 1 FROM projects WHERE id = ?2)`,
-        args: [bucket.name, bucket.projectId, bucket.mount ? JSON.stringify(bucket.mount) : null, bucket.createdAt, bucket.defaultObjectAccess, generationSeed()],
+              SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE EXISTS (SELECT 1 FROM projects WHERE id = ?2)`,
+        args: [
+          bucket.name, bucket.projectId, bucket.mount ? JSON.stringify(bucket.mount) : null, bucket.createdAt, bucket.defaultObjectAccess,
+          bucket.upstream, generationSeed(),
+        ],
       },
       { sql: "SELECT 1 FROM projects WHERE id = ?1", args: [bucket.projectId] },
     ]);
@@ -61,17 +71,19 @@ export class SqlCompatStore implements CompatStore {
     return inserted.rowsAffected > 0;
   }
 
-  async updateBucket(projectId: string, name: BucketName, patch: { defaultObjectAccess: ObjectAccess }): Promise<BucketUpdate | null> {
+  async updateBucket(projectId: string, name: BucketName, patch: BucketPatch): Promise<BucketUpdate | null> {
     const [before, after] = await this.db.batch([
-      { sql: "SELECT default_object_access FROM compat_buckets WHERE name = ?2 AND project_id = ?1", args: [projectId, name] },
+      { sql: `SELECT ${BUCKET_COLUMNS} FROM compat_buckets WHERE name = ?2 AND project_id = ?1`, args: [projectId, name] },
       {
-        sql: `UPDATE compat_buckets SET default_object_access = ?3 WHERE name = ?2 AND project_id = ?1 RETURNING ${BUCKET_COLUMNS}`,
-        args: [projectId, name, patch.defaultObjectAccess],
+        sql: `UPDATE compat_buckets
+                 SET default_object_access = COALESCE(?3, default_object_access), upstream = CASE WHEN ?4 THEN ?5 ELSE upstream END
+               WHERE name = ?2 AND project_id = ?1 RETURNING ${BUCKET_COLUMNS}`,
+        args: [projectId, name, patch.defaultObjectAccess ?? null, patch.upstream === undefined ? 0 : 1, patch.upstream ?? null],
       },
     ]);
     const [previous] = before.rows;
     const [row] = after.rows;
-    return previous && row ? { previous: parseObjectAccess(previous.default_object_access), bucket: parseBucket(row) } : null;
+    return previous && row ? { previous: parseBucket(previous), bucket: parseBucket(row) } : null;
   }
 
   async deleteBucket(projectId: string, name: BucketName, revokedAt: number): Promise<DeleteBucketResult> {
@@ -86,6 +98,7 @@ export class SqlCompatStore implements CompatStore {
         args: [projectId, name, revokedAt],
       },
       ...dropUploads(`bucket = ?2 AND ${guard}`, [projectId, name], revokedAt),
+      ...dropUpstreamRows(`bucket = ?2 AND ${guard}`, [projectId, name]),
       {
         sql: `DELETE FROM compat_buckets WHERE name = ?2 AND project_id = ?1 AND ${BUCKET_IS_EMPTY} RETURNING name`,
         args: [projectId, name],
@@ -464,8 +477,10 @@ export function recordInVersionOrder(
 }
 
 /** Runs inside `SqlAtomicWrites.deleteAsset`'s batch, so the rows go only if the asset row goes too. */
-export function compatDeleteByAsset(assetId: string): SqlStatement[] {
+export function compatDeleteByAsset({ id: assetId, filename }: { id: string; filename: string }, now: number): SqlStatement[] {
   return [
+    buryAsset({ id: assetId, filename }, now),
+    { sql: "DELETE FROM compat_notices WHERE asset_id = ?1", args: [assetId] },
     { sql: "DELETE FROM compat_bindings WHERE asset_id = ?1", args: [assetId] },
     { sql: "DELETE FROM compat_hashes WHERE asset_id = ?1", args: [assetId] },
   ];
@@ -478,6 +493,7 @@ export function compatDeleteByProject(projectId: string, guard: string): SqlStat
   return [
     { sql: `DELETE FROM compat_bindings WHERE ${ofProject}`, args },
     ...dropUploads(ofProject, args, Date.now()),
+    ...dropUpstreamRows(ofProject, args),
     ...["compat_credentials", "compat_access_keys", "compat_buckets"].map((table) => ({
       sql: `DELETE FROM ${table} WHERE project_id = ?1 AND ${guard}`, args,
     })),
@@ -495,6 +511,7 @@ function parseBucket(row: Row): CompatBucket {
     mount: row.mount_rule ? JSON.parse(row.mount_rule as string) : null,
     createdAt: row.created_at as number,
     defaultObjectAccess: parseObjectAccess(row.default_object_access),
+    upstream: (row.upstream as string | null) ?? null,
   };
 }
 

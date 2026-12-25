@@ -17,7 +17,7 @@ import { resumableUploads } from "./upload";
 const BUCKET = "media" as BucketName;
 const KEY = "doc.txt" as ObjectKey;
 const PRECONDITION_FAILED = { ok: false, error: { code: "precondition_failed" } };
-const bucket = { name: BUCKET, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" as const };
+const bucket = { name: BUCKET, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" as const, upstream: null };
 const project = { id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" };
 
 async function memoryDeps(): Promise<Deps> {

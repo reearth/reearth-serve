@@ -17,7 +17,7 @@ export async function mountFixture({ mount = MOUNT, now, ...overrides }: Partial
   const projects = new MemoryProjectStore();
   await projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
   const f = await fixture({ projects, ...overrides });
-  await f.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount, createdAt: 0, defaultObjectAccess: "restricted" });
+  await f.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
   const service = (role: ServiceRole) => ({
     kind: "service" as const, id: `cred-${role}` as CredentialId, grant: { projectId: "p1", bucket: BUCKET as BucketName, role }, revokedAt: null,
   });

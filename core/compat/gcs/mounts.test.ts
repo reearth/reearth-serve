@@ -20,7 +20,7 @@ const CODEC = new WebCryptoDeliveryTokenCodec(parseDeliveryTokenKeys(JSON.string
 
 async function mounted(archive = `${F}site.zip`, bytes: Uint8Array = ZIP) {
   const f = await compatFixture({ deliveryTokens: CODEC });
-  await f.compat.insertBucket({ name: "cms" as BucketName, projectId: "p1", mount: MOUNT, createdAt: 0, defaultObjectAccess: "public" });
+  await f.compat.insertBucket({ name: "cms" as BucketName, projectId: "p1", mount: MOUNT, createdAt: 0, defaultObjectAccess: "public", upstream: null });
   const auth = bearer(await accessToken(f, await keyFor(f, "editor", "cms")));
   const put = (key: string, body: Uint8Array | string, headers: Record<string, string> = {}) => onApi(f, `/cms/${key}`, {
     method: "PUT", headers: { ...auth, "Content-Type": "application/zip", "Content-Length": String(new Blob([body as BlobPart]).size), ...headers }, body: body as BodyInit,

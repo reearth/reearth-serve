@@ -10,7 +10,7 @@ const KEY = "assets/aa/bb/photo.jpg";
 async function withObject() {
   const f = await compatFixture();
   await f.compat.deleteBucket("p1", media, 0);
-  await f.compat.insertBucket({ name: media, projectId: "p1", mount: MOUNT, createdAt: 0, defaultObjectAccess: "restricted" });
+  await f.compat.insertBucket({ name: media, projectId: "p1", mount: MOUNT, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
   const as = async (role: ServiceRole, bucket = "media") => bearer(await accessToken(f, await keyFor(f, role, bucket)));
   const editor = await as("editor");
   const put = (key: string, body: string | Uint8Array) => onApi(f, `/media/${key}`, {

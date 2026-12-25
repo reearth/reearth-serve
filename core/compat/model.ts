@@ -41,6 +41,8 @@ export type CompatBucket = {
   mount: MountRule | null;
   createdAt: number;
   defaultObjectAccess: ObjectAccess;
+  /** The operator's profile that is asked for a key that names nothing here (ADR-019 section 7). */
+  upstream: string | null;
 };
 
 export function parseObjectAccess(value: unknown): ObjectAccess {

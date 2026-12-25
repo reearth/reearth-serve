@@ -524,7 +524,7 @@ export async function fixture(overrides?: Partial<Deps>) {
       async deleteAsset({ asset, releasedAt }) {
         metadata.assets.delete(asset.id);
         for (const [id, v] of versions.versions) if (v.assetId === asset.id) versions.versions.delete(id);
-        compat.dropAsset(asset.id);
+        compat.dropAsset(asset);
         return { releasedSiteHosts: siteHosts.releaseByAsset(asset.id, releasedAt ?? Date.now()) };
       },
       async editUserMeta({ target: { assetId, versionId }, edit }) {

@@ -17,6 +17,13 @@ export function splitObjectName(objectName: string): ObjectNameParts {
   return dot < 0 ? { archiveName: objectName, extension: "" } : { archiveName: objectName.slice(0, dot), extension: objectName.slice(dot) };
 }
 
+/** What the source application unpacks beside an original. Its case counts there, so `.ZIP` is an ordinary file. */
+export const ARCHIVE_EXTENSIONS = [".zip", ".7z"];
+
+export function isArchive(filename: string): boolean {
+  return ARCHIVE_EXTENSIONS.includes(splitObjectName(filename).extension);
+}
+
 export function zipEntryName(raw: Uint8Array): string {
   return decodeName(raw).replaceAll("\\", "/");
 }
