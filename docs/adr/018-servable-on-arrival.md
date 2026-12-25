@@ -22,7 +22,7 @@
 | Every other format listed and served before its extraction finishes (§2) | Built, off. `SERVE_ALL_ARCHIVES_ON_ARRIVAL` |
 | An entry that extraction missed, read from the original (§1, limit 2) | Built, off. `SERVE_MISSED_ENTRIES_FROM_ORIGINAL` |
 | Index, access points and repacking for formats other than zip (§2, §5) | Built. Runs when either of the two settings above is on |
-| SHA-256 of an entry that is not extracted (§3), notification of a final failure (§6), overviews and other sidecars (§7) | Not built |
+| SHA-256 of an entry that is not extracted (§3), notification that an extraction finally failed, apart from the `failed` status that webhooks report (§6), overviews and other sidecars (§7) | Not built |
 
 A setting is on only when its value is exactly `true`. [Settings](#settings)
 says what each one costs and what it needs from the runtime.
@@ -109,7 +109,8 @@ finished, its output decides whether an entry can be served.
 #### Settings
 
 Both limits hold exactly as written while the settings are off, which is the
-default. Each setting lifts one limit and leaves the other in place.
+default. Each of the first two settings lifts one limit and leaves the other in
+place. The third adds formats.
 
 | Setting | What changes when it is `true` |
 |---|---|
@@ -123,7 +124,8 @@ file, because the checks run before Serve decides where the bytes come from.
 Costs of the first two settings:
 
 - The extractor reads an archive that is not a zip once more, before it
-  extracts it, to write the index.
+  extracts it, to write the index. A tar or tar.gz that turns out to need
+  repacking is read twice more.
 - The index of a tar.gz holds a window of up to 32 KiB for each 4 MiB of its
   contents, before compression: at most about 0.8%.
 - An archive that has to be repacked keeps a second copy of its contents,
@@ -188,7 +190,7 @@ moment the upload ends.
 
 A tar or tar.gz moves to L3 in four cases: a tar with a sparse file that has
 holes, a tar.gz with a DEFLATE block that decodes to more than 32 MiB, a tar.gz
-that needs more than 8,388,608 access points, and a tar.gz that costs far more to
+that needs more than 8,388,608 access points or 4 GiB of saved windows, and a tar.gz that costs far more to
 decode than it holds, such as one made of tiny gzip members or empty DEFLATE
 blocks. The last one is decided for every stretch of the file: its compressed
 bytes, plus 2 KiB for each access point, may be at most 4 MiB more than twice
@@ -215,8 +217,9 @@ access point, then the original bytes. The gzip bytes are never rewritten.
 
 **Before the index exists** the Worker reads a tar or tar.gz in one bounded
 pass: at most 100,000 entries, and 128 MiB of tar, or 16 MiB of gzip that
-decodes to at most 64 MiB. An archive past these limits is not listed until its
-index is written. The scan refuses the whole archive when a header could be read
+decodes to at most 64 MiB. That gzip may at no point have taken up more than
+twice what it has decoded to, plus 2 MiB. An archive past these limits is not
+listed until its index is written. The scan refuses the whole archive when a header could be read
 in more than one way (for example a sparse file or a malformed extended header),
 so that it never names an entry differently from the extractor. The index then
 decides.
@@ -244,7 +247,7 @@ front to back once, is exactly the pass that repacking and index building
 need.
 
 **What 7z extraction refuses.** An archive that uses encryption, BCJ2, PPMd,
-an ARM filter or Deflate64, that is split into volumes, or that is
+a filter for a processor other than x86, or Deflate64, that is split into volumes, or that is
 self-extracting, fails its extraction and says why. An archive whose decoders
 would need more than `MAX_DECODER_MEMORY_BYTES` (1.5 GiB by default) for their
 dictionaries is refused before that memory is allocated.
@@ -482,8 +485,9 @@ Each job therefore carries a failure class:
 | Rejected version | Hash verification (ADR-017 §2) | The version is deleted and never becomes active | Retry transient read errors only; a mismatch is final; notify the uploader |
 
 Alerting on every failure with the same weight buries the ones that
-matter. One attribute on the job, its failure class, is enough. Nothing sends a
-notification yet; that waits for ADR-007.
+matter. One attribute on the job, its failure class, is enough. Webhooks
+(ADR-007) report every change of status, `failed` included. Nothing notifies by
+failure class yet, or only when a failure is final.
 
 **Indexing in the upload stream is rejected.** Reading the bytes as they
 pass through the upload was considered and rejected because:
