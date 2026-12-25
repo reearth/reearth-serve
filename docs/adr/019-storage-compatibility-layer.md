@@ -292,9 +292,12 @@ type comes from its name, its generation is the archive version's, and
 its ETag is the version's with the entry's CRC-32. It has no MD5, no
 CRC32C and no custom metadata. Cloud Storage ignores a `Range` on an
 object stored as gzip, and so does the layer, but an entry is not such
-an object: its `Range` counts uncompressed bytes. An encrypted entry, or
-one compressed with a method other than store and deflate, is listed and
-its read answers `501`.
+an object: its `Range` counts uncompressed bytes. On the public objects
+host, and through a signed URL, a `Range` that starts more than 64 MiB into
+a deflated entry is answered with `200` and the whole entry (ADR-000); a
+service that sends its own token gets the part it asked for. An encrypted
+entry, or one compressed with a method other than store and deflate, is
+listed and its read answers `501`.
 
 **A list is merged and bounded.** Keys come in UTF-8 byte order: the
 exact bindings, each mounted folder's original, and its entries, with an

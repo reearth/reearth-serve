@@ -1,9 +1,10 @@
-import { describe, expect, test, vi } from "vitest";
+import { beforeAll, describe, expect, test, vi } from "vitest";
 import { WebCryptoDeliveryTokenCodec } from "../../../adapters/webcrypto/delivery-token";
 import { protect } from "../../../adapters/memory/fixture";
-import { accessToken, bearer, compatFixture, keyFor, onApi, type Fixture } from "../../../adapters/memory/gcs-fixture";
+import { accessToken, API, bearer, compatFixture, keyFor, onApi, signedUrl, type Fixture } from "../../../adapters/memory/gcs-fixture";
 import { deflated, MOUNT, stored } from "../../../adapters/memory/mount-fixture";
 import { writeZip } from "../../../adapters/memory/zip";
+import { MAX_DECODED_BEFORE_RANGE } from "../../file/handler";
 import { parseDeliveryTokenKeys, toUnixSeconds, type AssetPath, type UnixSeconds } from "../../access/token";
 import type { AssetAccess } from "../../asset/model";
 import type { BucketName, FolderKey } from "../model";
@@ -252,6 +253,53 @@ describe("an entry on the public objects host", () => {
     }
     for (const token of [await sign(id, "elsewhere/"), await sign("another")]) {
       for (const key of [ENTRY, `${F}site.zip`]) expect((await at(f, key, { headers: { "X-Serve-Token": token } })).status).toBe(404);
+    }
+  });
+});
+
+describe("a range that starts far into a deflated entry", { timeout: 30_000 }, () => {
+  const FAR = "0123456789".repeat(MAX_DECODED_BEFORE_RANGE / 10 + 100);
+  const KEY = `${F}site/far.json`;
+  const START = FAR.length - 10;
+  const PART = [206, `bytes ${START}-${FAR.length - 1}/${FAR.length}`, "0123456789"];
+  const WHOLE = [200, null, FAR];
+  let f: Fixture;
+  let auth: Record<string, string>;
+  beforeAll(async () => {
+    ({ f, auth } = await mounted(undefined, writeZip([deflated("site/far.json", FAR), stored("site/far.txt", FAR)])));
+  }, 30_000);
+  const answer = async (res: Response) => [res.status, res.headers.get("Content-Range"), await res.text()];
+  const RANGES = [`bytes=${START}-`, "bytes=-10"];
+
+  test.each(RANGES)("%s is the part for a service that sends its token", async (range) => {
+    const headers = { ...auth, Range: range };
+    expect(await answer(await onApi(f, `/cms/${KEY}`, { headers }))).toEqual(PART);
+    expect(await answer(await onApi(f, `/storage/v1/b/cms/${object(KEY)}?alt=media`, { headers }))).toEqual(PART);
+    expect(await answer(await onApi(f, `/download/storage/v1/b/cms/${object(KEY)}`, { headers }))).toEqual(PART);
+  });
+
+  test.each(RANGES)("%s is the whole entry on the public objects host and through a signed URL", async (range) => {
+    const HOST = "cms.objects.example.test";
+    expect(await answer(await f.app.request(`https://${HOST}/${KEY}`, { headers: { Host: HOST, ...auth, Range: range } }))).toEqual(WHOLE);
+    const url = await signedUrl(await keyFor(f, "viewer", "cms"), { method: "GET", path: `/cms/${KEY}` });
+    for (const extra of [{}, auth]) {
+      expect(await answer(await onApi(f, url.slice(API.length), { headers: { ...extra, Range: range } }))).toEqual(WHOLE);
+    }
+  });
+
+  test("into an entry stored as it is, it is the part for every reader", async () => {
+    const key = `${F}site/far.txt`;
+    const HOST = "cms.objects.example.test";
+    const headers = { Range: `bytes=${START}-` };
+    expect(await answer(await onApi(f, `/cms/${key}`, { headers: { ...auth, ...headers } }))).toEqual(PART);
+    expect(await answer(await f.app.request(`https://${HOST}/${key}`, { headers: { Host: HOST, ...headers } }))).toEqual(PART);
+    const url = await signedUrl(await keyFor(f, "viewer", "cms"), { method: "GET", path: `/cms/${key}` });
+    expect(await answer(await onApi(f, url.slice(API.length), { headers }))).toEqual(PART);
+  });
+
+  test("the storage API answers no reader without a credential", async () => {
+    for (const path of [`/cms/${KEY}`, `/storage/v1/b/cms/${object(KEY)}?alt=media`, `/download/storage/v1/b/cms/${object(KEY)}`]) {
+      expect((await onApi(f, path, { headers: { Range: "bytes=-10" } })).status).toBe(401);
     }
   });
 });
