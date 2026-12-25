@@ -1,43 +1,33 @@
 /**
- * Failed-password throttling (ADR-013 B7).
+ * The limits on password attempts (ADR-013 B7).
  *
- * A shared site password is low-entropy by nature — it is chosen by a person
- * and typed by a dozen of them — so the limiter, not the password, is what
- * makes guessing impractical. Failures are counted per `(assetId, client IP)`
- * over a 15-minute window; the eleventh failure in that window is answered
- * `429` until the window rolls over, and the count applies to the form and to
- * `Authorization: Basic` alike (otherwise the limit would be one `curl` loop
- * away from meaningless).
- *
- * Storage is the `KeyValue` port (ADR-012 §2), which has no atomic increment:
- * the counter is a read-modify-write and two racing failures can be recorded
- * as one. That undercount is acceptable — it costs at most a handful of extra
- * guesses per window — and the alternative (a SQL row per attempt) buys
- * precision nothing here needs.
+ * People choose a shared site password and type it, so these limits, not the
+ * password, are what makes guessing impractical. They count in the database and
+ * not in the `KeyValue` port, because every attempt has to be counted, also
+ * those that arrive together.
  */
 
-import type { KeyValue } from "../kv/port";
+import type { LimitRule } from "../limits/port";
+import { macHex } from "./cookie";
 
-export const RATE_WINDOW_SECONDS = 15 * 60;
+export const ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
 
-/** Failures allowed per window when the client IP is known. */
+/** For an IPv4 address, or an IPv6 /64: one connection usually has all of a /64. */
 export const RATE_LIMIT_PER_IP = 10;
 
-/**
- * Failures allowed per window when it is not.
- *
- * With no IP, every visitor of the asset shares one bucket, so the per-IP limit
- * would let one bad actor lock out an entire site. The fallback is deliberately
- * looser: it still bounds an unauthenticated guessing run, but it takes a
- * volume no honest set of visitors reaches to shut the asset's form.
- */
-export const RATE_LIMIT_GLOBAL = 100;
+/** For an IPv6 /48, the most that one site is normally given, so that it cannot use up an asset's attempts. */
+export const ATTEMPTS_PER_SITE = 50;
 
-interface Bucket {
-  count: number;
-  /** Window end, epoch ms. */
-  resetAt: number;
-}
+/**
+ * For an asset, whoever asks. It bounds what many clients can guess together,
+ * at 48,000 a day, and whoever uses it up closes the form to everyone without a
+ * cookie until the window ends. So it is far above what one client or site may
+ * use, and what visitors who mistype need.
+ */
+export const ATTEMPTS_PER_ASSET = 500;
+
+/** For everyone whose address is not known, together. */
+export const ATTEMPTS_WITHOUT_ADDRESS = 100;
 
 /**
  * The requesting client's address, or null when the runtime exposes none.
@@ -55,78 +45,59 @@ export function clientIp(request: Request): string | null {
   return first || null;
 }
 
-function key(assetId: string, ip: string | null): string {
-  return `pwfail:${assetId}:${ip ?? "_global"}`;
-}
-
-function limitFor(ip: string | null): number {
-  return ip ? RATE_LIMIT_PER_IP : RATE_LIMIT_GLOBAL;
-}
-
-async function read(kv: KeyValue, storageKey: string, now: number): Promise<Bucket | null> {
-  const raw = await kv.get(storageKey);
-  if (!raw) return null;
-  try {
-    const bucket = JSON.parse(raw) as Bucket;
-    if (typeof bucket.count !== "number" || typeof bucket.resetAt !== "number") return null;
-    return bucket.resetAt > now ? bucket : null;
-  } catch {
-    return null;
-  }
-}
-
-export interface RateLimitState {
-  limited: boolean;
-  /** Seconds until the window rolls over; at least 1 so `Retry-After` is valid. */
-  retryAfterSeconds: number;
-}
-
-/** Whether this `(asset, client)` has spent its budget for the current window. */
-export async function checkRateLimit(
-  kv: KeyValue,
-  assetId: string,
-  ip: string | null,
-  now: number = Date.now(),
-): Promise<RateLimitState> {
-  const bucket = await read(kv, key(assetId, ip), now);
-  if (!bucket || bucket.count < limitFor(ip)) {
-    return { limited: false, retryAfterSeconds: 0 };
-  }
-  return { limited: true, retryAfterSeconds: retryAfter(bucket.resetAt, now) };
-}
-
 /**
- * Record one failed password check.
- *
- * The attempt that spends the last of the budget is still answered `401` — it
- * was a wrong password, and that is the honest answer. The *next* attempt is
- * the one {@link checkRateLimit} refuses, which is why every caller checks
- * before it verifies.
+ * The limits one attempt counts against, narrowest first, so that a client
+ * over its own limit takes nothing from its neighbours or the asset. A network
+ * is stored as a keyed hash, since a row can stay for a day.
  */
-export async function recordFailure(
-  kv: KeyValue,
-  assetId: string,
-  ip: string | null,
-  now: number = Date.now(),
-): Promise<void> {
-  const storageKey = key(assetId, ip);
-  const existing = await read(kv, storageKey, now);
-  const bucket: Bucket = existing
-    ? { count: existing.count + 1, resetAt: existing.resetAt }
-    : { count: 1, resetAt: now + RATE_WINDOW_SECONDS * 1000 };
-
-  await kv.put(storageKey, JSON.stringify(bucket), {
-    // The TTL follows the window, so an abandoned bucket disappears on its own
-    // rather than being swept.
-    ttlSeconds: Math.max(1, Math.ceil((bucket.resetAt - now) / 1000)),
-  });
+export async function attemptRules(secret: string, assetId: string, ip: string | null): Promise<LimitRule[]> {
+  const asset = `password:${assetId}`;
+  const networks = await Promise.all(networksOf(ip).map(async ({ name, limit }) => (
+    { key: `${asset}:${await macHex(secret, "serve-password-attempt-v1", `${assetId}.${name}`)}`, limit, windowMs: ATTEMPT_WINDOW_MS }
+  )));
+  return [...networks, { key: asset, limit: ATTEMPTS_PER_ASSET, windowMs: ATTEMPT_WINDOW_MS }];
 }
 
-/** Drop the counter — called after a successful check, so one typo costs nothing. */
-export async function clearFailures(kv: KeyValue, assetId: string, ip: string | null): Promise<void> {
-  await kv.delete(key(assetId, ip));
+export type Network = { name: string; limit: number };
+
+const UNKNOWN = "unknown";
+
+/** What `networksOf` counts as one client, or null when the address is not known. */
+export function clientNetwork(ip: string | null): string | null {
+  const { name } = networksOf(ip)[0];
+  return name === UNKNOWN ? null : name;
 }
 
-function retryAfter(resetAt: number, now: number): number {
-  return Math.max(1, Math.ceil((resetAt - now) / 1000));
+/** The client first. Takes an address with or without a port, since some proxies add one. */
+export function networksOf(ip: string | null): Network[] {
+  const text = (ip ?? "").replace(/^\[([^\]]*)\](?::\d+)?$/, "$1").replace(/%.*$/, "");
+  const groups = ipv6Groups(text);
+  const mapped = groups?.slice(0, 6).join(":") === "0:0:0:0:0:ffff";
+  if (groups && !mapped) {
+    return [
+      { name: `${groups.slice(0, 4).join(":")}::/64`, limit: RATE_LIMIT_PER_IP },
+      { name: `${groups.slice(0, 3).join(":")}::/48`, limit: ATTEMPTS_PER_SITE },
+    ];
+  }
+  const ipv4 = groups ? ipv4Of(groups[6], groups[7]) : ipv4In(text);
+  return [ipv4 ? { name: ipv4, limit: RATE_LIMIT_PER_IP } : { name: UNKNOWN, limit: ATTEMPTS_WITHOUT_ADDRESS }];
+}
+
+/** The eight groups in lowercase without leading zeros, or null. */
+function ipv6Groups(text: string): string[] | null {
+  if (!/^[0-9a-f:.]*:[0-9a-f:.]*$/i.test(text) || !URL.canParse(`http://[${text}]/`)) return null;
+  // The URL parser gives every spelling of an address the same one.
+  const [head, tail] = new URL(`http://[${text}]/`).hostname.slice(1, -1).split("::");
+  const before = head ? head.split(":") : [];
+  const after = tail ? tail.split(":") : [];
+  return [...before, ...Array<string>(8 - before.length - after.length).fill("0"), ...after];
+}
+
+function ipv4Of(high: string, low: string): string {
+  return [high, low].flatMap((group) => [parseInt(group, 16) >> 8, parseInt(group, 16) & 255]).join(".");
+}
+
+function ipv4In(text: string): string | null {
+  const octets = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?::\d+)?$/.exec(text)?.slice(1).map(Number);
+  return octets?.every((octet) => octet <= 255) ? octets.join(".") : null;
 }
