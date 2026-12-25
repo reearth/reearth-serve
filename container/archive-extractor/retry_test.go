@@ -266,6 +266,38 @@ func TestRunStopsAtTheRetryLimit(t *testing.T) {
 	}
 }
 
+// One entry at a time, so the checkpoint's error count takes every value. With
+// parallel entries it can jump over each multiple of CheckpointEvery.
+func TestFailuresAreNotCheckpointedByCount(t *testing.T) {
+	const every, entries = 10, 25
+	for _, format := range []string{"zip", "tar"} {
+		t.Run(format, func(t *testing.T) {
+			captureLog(t)
+			srv := &statusServer{}
+			ts := httptest.NewServer(srv)
+			defer ts.Close()
+			storage := &hookStorage{MemoryStorage: NewMemoryStorage()}
+			cfg := storeArchive(t, storage, format, buildArchive(t, format, entryNames(entries)))
+			cfg.WorkerAPIURL = ts.URL
+			cfg.MaxConcurrency = 1
+			cfg.CheckpointEvery = every
+			storage.onPut = func(context.Context, string) error { return errInjected }
+
+			clock := &fakeClock{}
+			if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			want := fmt.Sprintf("%d of %d entries failed", entries, entries)
+			if msg, _ := srv.last()["error"].(string); !strings.HasPrefix(msg, want) {
+				t.Errorf("completion error = %q, want prefix %q", msg, want)
+			}
+			if got := len(storage.checkpoints); got != 0 {
+				t.Errorf("%d checkpoints although no time passed and nothing was stored, want none", got)
+			}
+		})
+	}
+}
+
 func TestEntryDeniedARetryIsExtractedByTheNextRun(t *testing.T) {
 	names := entryNames(4)
 	srv := &statusServer{}
