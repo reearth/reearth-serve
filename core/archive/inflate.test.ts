@@ -94,13 +94,13 @@ describe("inflate", () => {
     });
 
     test("is read when the waste stays small", async () => {
-      const input = counted([], MIB, [block(Buffer.from("hello")), END]);
+      const input = counted([], 2 * MIB - emptyBlocks.byteLength, [block(Buffer.from("hello")), END]);
       expect((await decoded(input.chunks, { format: "deflate-raw", toEnd: true })).toString()).toBe("hello");
     });
 
-    test("is read when every few bytes were flushed", async () => {
-      const data = randomBytes(6 * 100_000);
-      const flushed = Array.from({ length: 100_000 }, (_, i) => block(data.subarray(i * 6, i * 6 + 6)));
+    test("is read when it is made of many small blocks that take up less than twice their data", async () => {
+      const data = randomBytes(6 * 500_000);
+      const flushed = Array.from({ length: 500_000 }, (_, i) => block(data.subarray(i * 6, i * 6 + 6)));
       expect((await decoded(pieces(Buffer.concat([...flushed, END])), { format: "deflate-raw", toEnd: true })).equals(data)).toBe(true);
     });
   });

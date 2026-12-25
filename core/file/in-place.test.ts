@@ -77,11 +77,43 @@ describe("serving a zip entry in place, before extraction", () => {
     const falseSize = entry(Buffer.concat([emptyBlocks(16 * MIB), deflateRawSync(text("far less than the entry says"))]));
     const wasteFirst = entry(Buffer.concat([emptyBlocks(8 * MIB), deflateRawSync(data)]));
 
-    test.each([["whose size is false", falseSize], ["that come before all of its data", wasteFirst]])("%s is damaged to every read that decodes it", async (_, damaged) => {
+    /** How much of what storage gives is read, the directory of the zip included. */
+    function countReads(storage: Awaited<ReturnType<typeof arrived>>["storage"]) {
+      const read = { bytes: 0 };
+      const get = storage.get.bind(storage);
+      vi.spyOn(storage, "get").mockImplementation(async (...args) => {
+        const file = await get(...args);
+        if (!file) return file;
+        const bytes = new Uint8Array(await new Response(file.body).arrayBuffer());
+        let at = 0;
+        const body = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (at >= bytes.byteLength) return controller.close();
+            const piece = bytes.slice(at, at + 64 * 1024);
+            at += piece.byteLength;
+            read.bytes += piece.byteLength;
+            controller.enqueue(piece);
+          },
+        }, { highWaterMark: 0 });
+        return { ...file, body };
+      });
+      return read;
+    }
+
+    test.each([["whose size is false", falseSize], ["that come before all of its data", wasteFirst]])("%s is damaged to every read that decodes it, after a small part of it", async (_, damaged) => {
       const f = await arrived([damaged]);
-      expect((await f.get("d.txt")).status).toBe(502);
-      expect((await f.get("d.txt", { Range: "bytes=0-0" })).status).toBe(502);
-      expect((await f.app.request(`/files/${ASSET_ID}/d.txt`, { method: "HEAD" })).status).toBe(502);
+      const read = countReads(f.storage);
+      const requests = [
+        () => f.get("d.txt"),
+        () => f.get("d.txt", { Range: "bytes=0-0" }),
+        () => f.app.request(`/files/${ASSET_ID}/d.txt`, { method: "HEAD" }),
+      ];
+      for (const request of requests) {
+        read.bytes = 0;
+        expect((await request()).status).toBe(502);
+        expect(read.bytes).toBeGreaterThan(MIB);
+        expect(read.bytes).toBeLessThan(4 * MIB);
+      }
     });
 
     test("that come later end the response before its length", async () => {
