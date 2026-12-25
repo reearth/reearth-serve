@@ -119,10 +119,15 @@ export class DockerContainerLauncher implements RunLauncher {
     const containers = await this.#list();
     this.#watch.keepOnly(containers.map(({ Id }) => Id));
     for (const container of containers) {
-      const reason = this.#endOf(container) ?? (await this.#isLeftOver(container) ? "its job is over, or has heard nothing from it" : null);
-      if (!reason) continue;
-      console.log(`Removing container ${nameOf(container)}: ${reason}`);
-      await this.#engine.remove(container.Id);
+      try {
+        const reason = this.#endOf(container) ?? (await this.#isLeftOver(container) ? "its job is over, or has heard nothing from it" : null);
+        if (!reason) continue;
+        console.log(`Removing container ${nameOf(container)}: ${reason}`);
+        await this.#engine.remove(container.Id);
+      } catch (e) {
+        // The next sweep tries again.
+        console.error(`Could not remove container ${nameOf(container)}:`, e);
+      }
     }
   }
 

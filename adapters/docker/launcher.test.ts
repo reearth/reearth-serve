@@ -240,6 +240,18 @@ describe("sweep", () => {
     expect(names()).toEqual(["serve-extract-young running", "database exited"]);
   });
 
+  test("goes on after a container that cannot be removed", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const one = launcher({ maxRunning: 10 });
+    for (const jobId of ["first", "second"]) await one.launchArchiveExtractor({ ...extraction, jobId });
+    for (const container of docker.containers) container.state = "exited";
+    docker.override = (call, res) => call.startsWith("DELETE /containers/c1") && (res.writeHead(500).end('{"message":"busy"}'), true);
+    await one.sweep();
+    expect(names()).toEqual(["serve-extract-first exited"]);
+    expect(logged).toHaveBeenCalledTimes(1);
+    logged.mockRestore();
+  });
+
   test("leaves a thumbnail run to the server that waits for it, unless that server is gone", async () => {
     docker.exitStatus = null;
     const waiting = launcher({ thumbnail: { image: "thumbnail", memoryMiB: 256, cpus: 1, timeoutSeconds: 0.5 } }).generateThumbnails(image);
