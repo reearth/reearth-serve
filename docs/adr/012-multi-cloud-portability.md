@@ -43,9 +43,10 @@ It does not commit us to a date, to AWS or GCP deployments, to Terraform (out
 of scope below), or to serving the UI from Node. Suggested order for what is
 left: a container launcher, then the Hrana client.
 
-**One gap to accept or close.** CI does not run the e2e suite against the
-Cloudflare runtime. It runs unit tests, the build and the Node suite, and the
-Cloudflare suite is run by hand (`npm run test:e2e:dev`).
+**One gap to accept or close.** CI runs the e2e suite on the Node runtime and on
+the local Cloudflare runtime (`npm run test:e2e:dev`). Neither run has
+credentials for an object store, so presigned uploads and extraction in a real
+container are not tested there. Site hosts are tested on the Node runtime only.
 
 ## Context
 
