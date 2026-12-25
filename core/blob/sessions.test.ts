@@ -62,9 +62,11 @@ async function create(options: { reserved?: boolean; partCount?: number; sha256?
   return { id: uploadId, key: `assets/${uploadId}/f.txt` };
 }
 
-const complete = (id: string, writer: Pick<SqlAtomicWrites, "createAsset"> = writes, multipart = false) =>
-  completeUploadSession(sessions, writer as SqlAtomicWrites, metadata, storage, presigned, id, HOUR_SECONDS, "https://serve.example",
+const complete = async (id: string, writer: Pick<SqlAtomicWrites, "createAsset"> = writes, multipart = false) => {
+  const session = await sessions.find(id);
+  return session && completeUploadSession(sessions, writer as SqlAtomicWrites, metadata, storage, presigned, session, HOUR_SECONDS, "https://serve.example",
     multipart ? [{ partNumber: 1, etag: "e" }] : undefined, { projectId: "p1", usageScopes: SCOPES, blobRefs: refs, blobStorage: true });
+};
 
 const sweep = (now: number) => sweepBlobs({ blobRefs: refs, storage, cache: new MemoryKeyValue() }, new SubrequestBudget(1000), now);
 const deleteAsset = async (id: string) =>

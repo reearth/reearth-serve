@@ -67,11 +67,19 @@ export async function usageScopesFor(
   projects: Pick<ProjectStore, "find">,
   projectId: string | null | undefined,
 ): Promise<string[]> {
-  if (!projectId) return [ANONYMOUS_USAGE_SCOPE];
-  const scopes = [`project:${projectId}`];
-  const project = await projects.find(projectId);
-  if (project?.workspaceId) scopes.push(`workspace:${project.workspaceId}`);
-  return scopes;
+  if (!projectId) return usageScopes(null);
+  return usageScopes(await projects.find(projectId) ?? { id: projectId });
+}
+
+/**
+ * Storage-usage counter scopes for an asset of `project`: the project itself
+ * and, when it belongs to one, its workspace. Session-scoped (demo) assets all
+ * count under the one `anonymous` scope. The write takes them, so the counters
+ * change in the same atomic batch as the asset or version row (ADR-012 §3).
+ */
+export function usageScopes(project: { id: string; workspaceId?: string | null } | null): string[] {
+  if (!project) return [ANONYMOUS_USAGE_SCOPE];
+  return [`project:${project.id}`, ...(project.workspaceId ? [`workspace:${project.workspaceId}`] : [])];
 }
 
 export type Written = { applied(): Promise<boolean> };

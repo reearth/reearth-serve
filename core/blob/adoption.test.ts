@@ -54,7 +54,7 @@ async function sessionUpload(body: Uint8Array<ArrayBuffer>, filename = "data.txt
   }, 3600, { projectId: "p1", blobScope: "w1", blobRefs: refs });
   const key = new URL((created as { url: string }).url).pathname.slice(1);
   await storage.put(key, new Blob([body]).stream(), "text/plain", body.byteLength, { sha256: sha256(body) });
-  const result = await completeUploadSession(sessions, writes, metadata, storage, presigned, created.uploadId, 3600, BASE, undefined, {
+  const result = await completeUploadSession(sessions, writes, metadata, storage, presigned, (await sessions.find(created.uploadId))!, 3600, BASE, undefined, {
     projectId: "p1", usageScopes: SCOPES, blobRefs: refs, blobStorage: true,
   });
   return { created, result: result!, key };
@@ -162,7 +162,7 @@ describe("completeUploadSession with adoption", () => {
     const key = new URL((created as { url: string }).url).pathname.slice(1);
     // The store kept other bytes (and their hash) than the ones declared.
     await storage.put(key, new Blob(["oops"]).stream(), "text/plain", 4);
-    await expect(completeUploadSession(sessions, writes, metadata, storage, presigned, created.uploadId, 3600, BASE, undefined, {
+    await expect(completeUploadSession(sessions, writes, metadata, storage, presigned, (await sessions.find(created.uploadId))!, 3600, BASE, undefined, {
       projectId: "p1", usageScopes: SCOPES, blobRefs: refs, blobStorage: true,
     })).rejects.toMatchObject({ name: "ChecksumMismatchError" });
     expect(await metadata.find(created.uploadId)).toBeNull();

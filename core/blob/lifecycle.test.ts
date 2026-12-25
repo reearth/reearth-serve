@@ -558,7 +558,9 @@ const session: Action = (w) => {
     if (multipart) w.parts.set(key, data);
     else await w.clientPut(key, data);
     const complete = async () => {
-      await completeUploadSession(w.deps.uploadSessions, w.deps.writes, w.deps.metadata, w.deps.storage, w.presigned, id, TTL_SECONDS, BASE,
+      const session = await w.deps.uploadSessions.find(id);
+      if (!session) return;
+      await completeUploadSession(w.deps.uploadSessions, w.deps.writes, w.deps.metadata, w.deps.storage, w.presigned, session, TTL_SECONDS, BASE,
         multipart ? [{ partNumber: 1, etag: "e" }] : undefined, {
           projectId: "p1", usageScopes: ["project:p1", "workspace:w1"], blobRefs: w.deps.blobRefs, blobStorage: w.blobStorage,
           verificationQueue: { send: async (m) => { w.queue.push(m); } },

@@ -25,6 +25,8 @@ export type AccessContext = {
 
 export type Denial = { ok: false; reason: "not_found" | "forbidden" };
 export type Decision<T> = { ok: true; value: T } | Denial;
+/** `project` is the row the decision was made on, for what else depends on it. Null for what an anonymous session owns. */
+export type OwnedDecision<T> = { ok: true; value: T; project: Project | null } | Denial;
 
 type AssetAction = Extract<ProjectAction, `${string}_asset`> | "manage_hosts";
 type JobAction = Extract<ProjectAction, `${string}_job`>;
@@ -116,7 +118,7 @@ export async function authorizeAsset(
   ctx: AccessContext,
   asset: AssetMetadata | null,
   action: AssetAction,
-): Promise<Decision<AssetMetadata>> {
+): Promise<OwnedDecision<AssetMetadata>> {
   return authorizeOwned(ctx, asset, action);
 }
 
@@ -124,7 +126,7 @@ export async function authorizeJob(
   ctx: AccessContext,
   job: Job | null,
   action: JobAction,
-): Promise<Decision<Job>> {
+): Promise<OwnedDecision<Job>> {
   return authorizeOwned(ctx, job, action);
 }
 
@@ -132,14 +134,14 @@ async function authorizeOwned<T extends { sessionId?: string; projectId?: string
   ctx: AccessContext,
   target: T | null,
   action: AssetAction | JobAction,
-): Promise<Decision<T>> {
+): Promise<OwnedDecision<T>> {
   if (!target) return notFound;
   if (!ctx.user) {
-    return ctx.sessionId && target.sessionId === ctx.sessionId ? { ok: true, value: target } : notFound;
+    return ctx.sessionId && target.sessionId === ctx.sessionId ? { ok: true, value: target, project: null } : notFound;
   }
   if (!target.projectId) return notFound;
   const d = await authorizeProject(ctx, target.projectId, action);
-  return d.ok ? { ok: true, value: target } : d;
+  return d.ok ? { ok: true, value: target, project: d.value } : d;
 }
 
 export function deniedResponse(
@@ -194,8 +196,8 @@ if (import.meta.vitest) {
   describe("anonymous callers", () => {
     test("reach an asset or job of their own session", async () => {
       const { access } = ctx({ sessionId: "s1" });
-      expect(await authorizeAsset(access, asset({ sessionId: "s1" }), "read_asset")).toEqual({ ok: true, value: asset({ sessionId: "s1" }) });
-      expect(await authorizeJob(access, job({ sessionId: "s1" }), "read_job")).toEqual({ ok: true, value: job({ sessionId: "s1" }) });
+      expect(await authorizeAsset(access, asset({ sessionId: "s1" }), "read_asset")).toEqual({ ok: true, value: asset({ sessionId: "s1" }), project: null });
+      expect(await authorizeJob(access, job({ sessionId: "s1" }), "read_job")).toEqual({ ok: true, value: job({ sessionId: "s1" }), project: null });
     });
 
     test("do not reach another session's asset or job", async () => {
@@ -232,7 +234,7 @@ if (import.meta.vitest) {
 
     test("a member the floor and the authorizer allow reaches the asset, and the project is the resource", async () => {
       const { access, authorizer } = ctx({ user: "u1", role: "editor" });
-      expect(await authorizeAsset(access, asset({ projectId: "p1" }), "update_asset")).toEqual({ ok: true, value: asset({ projectId: "p1" }) });
+      expect(await authorizeAsset(access, asset({ projectId: "p1" }), "update_asset")).toEqual({ ok: true, value: asset({ projectId: "p1" }), project: wsProject });
       expect(authorizer.check).toHaveBeenCalledWith({
         principal: { id: "u1", role: "editor" },
         workspaceId: "ws1",
@@ -243,7 +245,7 @@ if (import.meta.vitest) {
 
     test("a member the floor and the authorizer allow reaches the job", async () => {
       const { access, authorizer } = ctx({ user: "u1", role: "editor" });
-      expect(await authorizeJob(access, job({ projectId: "p1" }), "retry_job")).toEqual({ ok: true, value: job({ projectId: "p1" }) });
+      expect(await authorizeJob(access, job({ projectId: "p1" }), "retry_job")).toEqual({ ok: true, value: job({ projectId: "p1" }), project: wsProject });
       expect(authorizer.check).toHaveBeenCalledWith(expect.objectContaining({ action: "retry_job" }));
     });
 
@@ -273,7 +275,7 @@ if (import.meta.vitest) {
     test("an ownerless project is its creator's alone, without the authorizer", async () => {
       const mine = ctx({ user: "u1" });
       expect(await authorizeProject(mine.access, "p2", "delete")).toEqual({ ok: true, value: ownerless });
-      expect(await authorizeAsset(mine.access, asset({ projectId: "p2" }), "delete_asset")).toEqual({ ok: true, value: asset({ projectId: "p2" }) });
+      expect(await authorizeAsset(mine.access, asset({ projectId: "p2" }), "delete_asset")).toEqual({ ok: true, value: asset({ projectId: "p2" }), project: ownerless });
       expect(mine.authorizer.check).not.toHaveBeenCalled();
       expect(await authorizeProject(ctx({ user: "u3" }).access, "p2", "read")).toEqual(NOT_FOUND);
     });
