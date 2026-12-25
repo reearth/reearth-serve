@@ -245,6 +245,9 @@ anything about a duplicate ever did leak, it would leak only inside one
 tenant. And it keeps a blob's lifecycle inside one tenant: references,
 grace periods and deletion never cross workspaces, and deleting one
 workspace's assets never touches another's bytes.
+`runtime/node/blob-secrecy.test.ts` runs one script twice, once while another
+scope holds the same bytes and once while it holds other ones, and requires
+equal responses, jobs, and calls to the store and the ledger.
 
 Bytes held only in another workspace are written again for this one, and
 cross-tenant storage saving is given up. Cross-tenant bandwidth saving was
