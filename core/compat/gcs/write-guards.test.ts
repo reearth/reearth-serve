@@ -61,6 +61,22 @@ describe("the name of an object on a signed JSON upload", () => {
   });
 });
 
+describe("JSON upload metadata that is not an object", () => {
+  test.each(["[]", '["acl"]', '[{"name":"a.txt"}]', "null", '"a.txt"', "1"].flatMap((metadata) => [["resumable", metadata], ["multipart", metadata]]))(
+    "is refused in a %s upload: %s", async (uploadType, metadata) => {
+      const { f, editor } = await setup();
+      const [contentType, body] = uploadType === "resumable"
+        ? ["application/json", metadata]
+        : ["multipart/related; boundary=b", `--b\r\nContent-Type: application/json\r\n\r\n${metadata}\r\n--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--`];
+      const res = await onApi(f, `${UPLOADS}?uploadType=${uploadType}&name=a.txt`, {
+        method: "POST", headers: { ...editor, "Content-Type": contentType, "Content-Length": String(body.length) }, body,
+      });
+      expect(res.status).toBe(400);
+      expect(await res.text()).toContain("Invalid object metadata.");
+      expect(await assetOf(f, "a.txt")).toBeNull();
+    });
+});
+
 describe("an ACL in a form Serve does not read, on a bucket that is public by default", () => {
   async function publicBucket() {
     const s = await setup();
