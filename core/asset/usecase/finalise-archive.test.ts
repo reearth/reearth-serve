@@ -143,6 +143,7 @@ describe("upload paths", { timeout: 60_000 }, () => {
     createVersion: async () => { throw new Error("D1 down"); },
     saveJob: async () => {},
     saveVerified: async () => {},
+    editUserMeta: async () => null,
     deleteVersion: async () => false,
     deleteAsset: async () => ({ deleted: false }) as never,
   };

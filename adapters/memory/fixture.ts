@@ -527,6 +527,17 @@ export async function fixture(overrides?: Partial<Deps>) {
         compat.dropAsset(asset.id);
         return { releasedSiteHosts: siteHosts.releaseByAsset(asset.id, releasedAt ?? Date.now()) };
       },
+      async editUserMeta({ target: { assetId, versionId }, edit }) {
+        const rows: Map<string, { userMeta?: Record<string, unknown>; originalDeleted?: boolean }> = versionId === null ? metadata.assets : versions.versions;
+        const id = versionId ?? assetId;
+        const row = rows.get(id);
+        if (!row || row.originalDeleted) return null;
+        const userMeta = Object.fromEntries(
+          Object.entries({ ...(edit.mode === "merge" && row.userMeta), ...edit.values }).filter(([, value]) => value !== null),
+        );
+        rows.set(id, { ...row, userMeta });
+        return userMeta;
+      },
     },
     uploadSessions: unused("uploadSessions"),
     presignedUrls: null,

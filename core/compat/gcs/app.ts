@@ -8,7 +8,9 @@ import { MAX_LIST_RESULTS, type ListQuery } from "../list";
 import { parseObjectKey, type ExactHashes, type ObjectKey, type PutMeta, type SizedBody } from "../model";
 import { resumableUploads, type Chunk, type DeclaredHashes, type UploadStatus } from "../upload";
 import { aclRoutes } from "./acl-routes";
-import { xGoogAclOf, combineAcl, predefinedAclOf, resourceAclOf, type AclParse } from "./acl";
+import { xGoogAclOf, combineAcl, isAclName, predefinedAclOf, resourceAclOf, unreadAcl, type AclParse } from "./acl";
+import { copyRoutes } from "./copy-routes";
+import { metadataRoutes } from "./metadata-routes";
 import { exchangeAssertion, gcsAuth, type GcsEnv, type TokenError } from "./auth";
 import { boundaryOf, MULTIPART_MAX_BYTES, parseRelated, readCapped } from "./multipart";
 import { objectPathOf, USER_META_PREFIX, WRITE_HEADERS } from "./signed-url";
@@ -186,6 +188,8 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
   });
 
   aclRoutes(app, layerOf, apiOrigin);
+  copyRoutes(app, deps, layerOf, apiOrigin);
+  metadataRoutes(app, layerOf, apiOrigin);
 
   async function continueUpload(c: Context<GcsEnv>, id: string): Promise<Response> {
     const unread = unreadAcl(c, {}, "set the ACL on the request that starts the upload");
@@ -305,22 +309,6 @@ function xmlObjectOf(path: string | null): { bucket: string; key: ObjectKey } | 
   if (!path || slash < 1) return null;
   const key = parseObjectKey(path.slice(slash + 1));
   return key ? { bucket: path.slice(0, slash), key } : null;
-}
-
-function isAclName(name: string): boolean {
-  return /^(acl|(destination)?predefinedacl|x-(goog|amz)-(acl|grant-.*))$/i.test(name);
-}
-
-/**
- * Names an ACL that this request does not read, because ignoring one could
- * leave the object more visible than its writer asked. `read` is the one form
- * the request does read, spelled exactly.
- */
-function unreadAcl(c: Context<GcsEnv>, read: { header?: string; query?: string }, advice: string): string | null {
-  const header = [...c.req.raw.headers.keys()].find((name) => name !== read.header && isAclName(name));
-  if (header) return `The header ${header} is not read here; ${advice}.`;
-  const param = [...new URL(c.req.url).searchParams.keys()].find((name) => name !== read.query && isAclName(name));
-  return param === undefined ? null : `The query parameter ${param} is not read here; ${advice}.`;
 }
 
 const UNSUPPORTED_XML_HEADERS = ["x-goog-copy-source", "x-amz-copy-source", "x-goog-if-generation-not-match", "x-goog-if-metageneration-match", "x-goog-if-metageneration-not-match"];

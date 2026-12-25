@@ -66,6 +66,7 @@ if (import.meta.vitest) {
       deleteVersion: vi.fn(),
       saveJob: vi.fn(),
       saveVerified: vi.fn(),
+      editUserMeta: vi.fn(),
       deleteAsset: vi.fn(async () => ({ releasedSiteHosts: [] as SiteHost[] })),
     } satisfies AtomicWrites;
   }

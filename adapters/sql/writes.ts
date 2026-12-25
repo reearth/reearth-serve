@@ -26,8 +26,8 @@ import {
 import { classicRetirement, originalKey } from "../../core/blob/model";
 import { EventRecorder, type EventDraft } from "./events";
 import {
-  activeVersionChanged, assetCreated, assetDeleted, assetStatusChanged, siteHostsReleasedWithAsset, versionCreated,
-  versionDeleted, versionStatusChanged,
+  activeVersionChanged, assetCreated, assetDeleted, assetStatusChanged, assetUpdated, siteHostsReleasedWithAsset, versionCreated,
+  versionDeleted, versionStatusChanged, versionUpdated,
 } from "./event-drafts";
 
 // Fails the batch (`filename` is NOT NULL) for an asset that has not expired.
@@ -94,6 +94,32 @@ export class SqlAtomicWrites implements AtomicWrites {
     );
     if (results[versionIndex].rows.length === 0) throw replaces === undefined ? new AssetGone() : new NotCurrent();
     return { ...version, version: assignedVersion(results[versionIndex].rows), generation };
+  }
+
+  async editUserMeta({ target: { assetId, versionId }, edit }: Parameters<AtomicWrites["editUserMeta"]>[0]) {
+    const values = JSON.stringify(edit.values);
+    const into = (column: string, param: string) => (edit.mode === "merge" ? `json_patch(COALESCE(${column}, '{}'), ${param})` : param);
+    const change = (row: string) => {
+      const column = `${row}.user_meta`;
+      return [{ field: "userMeta" as const, column: `COALESCE(${column}, '{}')`, to: values, as: (param: string) => into(column, param) }];
+    };
+    const [edited] = await this.events.batch(versionId === null
+      ? [
+        assetUpdated(assetId, change("a"), "a.original_deleted_at IS NULL"),
+        {
+          sql: `UPDATE assets SET user_meta = ${into("user_meta", "?2")} WHERE id = ?1 AND original_deleted_at IS NULL RETURNING user_meta`,
+          args: [assetId, values],
+        },
+      ]
+      : [
+        versionUpdated(versionId, change("v")),
+        {
+          sql: `UPDATE asset_versions SET user_meta = ${into("user_meta", "?2")} WHERE id = ?1 RETURNING user_meta`,
+          args: [versionId, values],
+        },
+      ]);
+    const [row] = edited.rows;
+    return row ? JSON.parse(row.user_meta as string) as Record<string, unknown> : null;
   }
 
   /**

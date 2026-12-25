@@ -154,6 +154,11 @@ export type SizedBody = {
   hashes?: ExactHashes;
 };
 
+/** A change of an object's custom metadata. A merge drops a name set to null. */
+export type MetadataEdit =
+  | { mode: "merge"; values: Record<string, string | null> }
+  | { mode: "replace"; values: Record<string, string> };
+
 export type CompatError =
   | { code: "no_such_bucket" }
   | { code: "no_such_key" }
