@@ -16,6 +16,10 @@ export const compatObjectAccessSchema = enumComponent("CompatObjectAccess", z.en
   "changing it never changes an existing object.",
 ));
 
+export const compatProtocolSchema = enumComponent("CompatProtocol", z.enum(["gcs", "s3"]).describe(
+  "The API a credential signs for: the GCS-compatible one or the S3-compatible one.",
+));
+
 export const compatBucketSchema = component("CompatBucket", z.object({
   name: z.string(),
   projectId: z.string(),
@@ -23,6 +27,7 @@ export const compatBucketSchema = component("CompatBucket", z.object({
   createdAt: z.number(),
   defaultObjectAccess: compatObjectAccessSchema,
 }));
+
 
 export const createCompatBucketBodySchema = component("CreateCompatBucketRequest", z.object({
   name: z.string().describe("GCS bucket name rules: 3 to 63 lowercase letters, digits, '-', '_' and '.'. Unique across the server."),
@@ -40,6 +45,7 @@ export const compatBucketListSchema = component("CompatBucketList", z.object({ b
 export const issueCompatCredentialBodySchema = component("IssueCompatCredentialRequest", z.object({
   bucket: z.string().describe("The one bucket of this project the credential reaches."),
   role: roleSchema,
+  protocol: compatProtocolSchema.optional().describe("Defaults to `gcs`."),
   label: z.string().max(200).optional(),
 }).describe("`role` is `viewer` or `editor`: a credential acts on assets only, so `admin` and `owner` are refused with 400."));
 
@@ -53,12 +59,24 @@ export const compatKeyFileSchema = component("CompatKeyFile", z.object({
   token_uri: z.string(),
 }).describe("A Google service-account key file. Returned once; Serve keeps only the public key."));
 
+export const compatAccessKeySchema = component("CompatAccessKey", z.object({
+  accessKeyId: z.string(),
+  secretAccessKey: z.string(),
+  endpoint: z.string().describe("Use it with path-style addressing."),
+  region: z.string(),
+  bucket: z.string(),
+}).describe("An S3 access key. The secret is returned once; Serve keeps it encrypted."));
+
+export const issuedCompatCredentialSchema = component("IssuedCompatCredential", z.union([compatKeyFileSchema, compatAccessKeySchema])
+  .describe("A key file for `gcs`, an access key for `s3`."));
+
 export const compatCredentialSchema = component("CompatCredential", z.object({
   id: z.string(),
   projectId: z.string(),
   bucket: z.string(),
   role: roleSchema,
-  clientEmail: z.string(),
+  protocol: compatProtocolSchema,
+  clientEmail: z.string().nullable().describe("The service account of a `gcs` credential; null for an `s3` one."),
   label: z.string().nullable(),
   createdBy: z.string(),
   createdAt: z.number(),

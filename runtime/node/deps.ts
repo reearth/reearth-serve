@@ -19,6 +19,7 @@ import { deliverDue, type DeliveryBudget, type WebhookDeps } from "../../core/we
 import { NodeWebhookTransport, SystemAddressResolver } from "./webhook-transport";
 import { WebhookWaker } from "./webhook-waker";
 import { SqlOriginalVersionStore } from "../../adapters/sql/original-versions";
+import { MAX_DELETES } from "../../core/compat/s3/write";
 import { SqlCompatStore } from "../../adapters/sql/compat";
 import { SqlBlobRefStore } from "../../adapters/sql/blob-refs";
 import { DohDnsResolver } from "../../adapters/doh/dns";
@@ -140,6 +141,7 @@ export function buildNodeRuntime(env: Env = process.env): NodeRuntime {
     archiveSettings: config.archiveSettings,
     compat: new SqlCompatStore(sql),
     compatApiHost: config.compatApiHost,
+    compatS3: config.compatS3 && { ...config.compatS3, deletesPerRequest: MAX_DELETES },
     compatObjectsHost: config.compatObjectsHost,
     compatSignedPathPrefix: config.compatSignedPathPrefix,
     serviceAuthorizer: serviceAuthorizer(config.tenancy),

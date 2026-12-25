@@ -31,6 +31,7 @@ export function docOnlyDeps(): Deps {
       blobStorageEnabled: false,
       siteHostSuffix: undefined,
       compatApiHost: undefined,
+      compatS3: null,
       compatObjectsHost: undefined,
       compatSignedPathPrefix: null,
       webhooks: null,

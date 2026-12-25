@@ -259,6 +259,15 @@ describe("loadConfig", () => {
     }).siteDomainIsPublicSuffix).toBe(true);
   });
 
+  test("the S3 API is off when unset, and half of its settings refuses to start", () => {
+    const COMPAT_SECRET_KEYS = JSON.stringify({ active: "a", keys: { a: btoa("x".repeat(32)) } });
+    expect(loadConfig({}).compatS3).toBeNull();
+    expect(loadConfig({ COMPAT_S3_HOST: "s3.example.test", COMPAT_SECRET_KEYS }).compatS3).toMatchObject({ host: "s3.example.test", region: "us-east-1" });
+    expect(() => loadConfig({ COMPAT_S3_HOST: "s3.example.test" })).toThrow(/COMPAT_SECRET_KEYS/);
+    expect(() => loadConfig({ COMPAT_SECRET_KEYS })).toThrow(/COMPAT_S3_HOST/);
+    expect(() => loadConfig({ COMPAT_S3_HOST: "s3.example.test", COMPAT_GCS_HOST: "s3.example.test", COMPAT_SECRET_KEYS })).toThrow(/COMPAT_S3_HOST/);
+  });
+
   test("DELIVERY_TOKEN_KEYS is off when unset and refuses a short key at startup", () => {
     expect(loadConfig({}).deliveryTokenKeys).toBeNull();
     expect(() =>

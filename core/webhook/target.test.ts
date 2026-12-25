@@ -66,12 +66,13 @@ describe("this deployment's own hosts", () => {
   const own = ownHosts({
     baseUrl: "https://serve.example.com", siteHostSuffix: ".sites.example.net:8443", siteFallbackOrigin: "https://Fallback.example.org/",
     compatApiHost: "storage.example.com:443", compatObjectsHost: "objects.example.com",
+    compatS3: { host: "s3.example.com:8443" },
   });
   const policy = targetPolicy(own, async (hostname) => hostname === "map.city.example.jp");
 
   test.each([
     "serve.example.com", "SERVE.example.com", "sites.example.net", "a.sites.example.net", "a.b.sites.example.net", "fallback.example.org",
-    "storage.example.com", "bucket.storage.example.com", "objects.example.com", "bucket.objects.example.com", "map.city.example.jp",
+    "storage.example.com", "bucket.storage.example.com", "objects.example.com", "bucket.objects.example.com", "s3.example.com", "bucket.s3.example.com", "map.city.example.jp",
   ])("%s is refused", async (host) => {
     expect(await policy(`https://${host}/hook`)).toBeNull();
   });
@@ -81,7 +82,7 @@ describe("this deployment's own hosts", () => {
   });
 
   test("with nothing else configured, only the API host is refused", async () => {
-    const minimal = ownHosts({ baseUrl: "https://serve.example.com", siteHostSuffix: "", siteFallbackOrigin: undefined, compatApiHost: undefined, compatObjectsHost: undefined });
+    const minimal = ownHosts({ baseUrl: "https://serve.example.com", siteHostSuffix: "", siteFallbackOrigin: undefined, compatApiHost: undefined, compatObjectsHost: undefined, compatS3: null });
     expect(minimal("serve.example.com")).toBe(true);
     expect(minimal("hooks.example.com")).toBe(false);
   });

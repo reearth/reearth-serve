@@ -17,6 +17,7 @@ import { maintainOriginalVersions } from "../asset/original-versions";
 import { reopenVersionVerification, versionVerificationMessageForJob } from "../asset/version-verification";
 import type { JobQueue } from "../queue/port";
 import { failMirror, reportsStatus } from "../job/failure-class";
+import { resealAccessKeys } from "../compat/access-key";
 import { sweepUploads } from "../compat/upload";
 import { MAX_RETRIES, outOfRetries } from "../job/retry-budget";
 
@@ -53,6 +54,12 @@ export async function handleScheduled(deps: Deps): Promise<void> {
   const swept = await sweepUploads(deps, Date.now());
   if (swept.sessions + swept.claims + swept.leases > 0) {
     console.log(`Cleanup: swept ${swept.sessions} expired compat uploads, ${swept.claims} stale claims, ${swept.leases} stale leases`);
+  }
+
+  if (deps.compatS3) {
+    const { resealed, unreadable } = await resealAccessKeys(deps.compat.accessKeys, deps.compatS3.secrets);
+    if (resealed > 0) console.log(`Cleanup: resealed ${resealed} compat access keys under the active key`);
+    if (unreadable > 0) console.error(`Cleanup: ${unreadable} compat access keys do not open under COMPAT_SECRET_KEYS`);
   }
 
   // Drain R2 prefixes that earlier DELETE requests couldn't finish inline.

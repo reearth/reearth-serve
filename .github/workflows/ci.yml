@@ -74,11 +74,11 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      # The GCS compatibility suite drives the Go storage client (e2e/compat-gcs).
+      # The compatibility suites drive the Go storage clients (e2e/compat-gcs, e2e/compat-s3).
       - uses: actions/setup-go@v5.6.0
         with:
           go-version-file: e2e/compat-gcs/go.mod
-          cache-dependency-path: e2e/compat-gcs/go.sum
+          cache-dependency-path: e2e/compat-*/go.sum
       - run: npm ci
       - run: npm run test:e2e:node
 
