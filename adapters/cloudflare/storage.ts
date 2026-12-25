@@ -1,6 +1,7 @@
 import type { StoredFile } from "../../core/asset/model";
 import type { FileStorage, PutResult } from "../../core/asset/repository";
 import { bytesToHex, ChecksumMismatchError } from "../../core/asset/integrity";
+import { ORIGINAL_SIZE, readOriginalSize } from "../original-size";
 
 export class R2FileStorage implements FileStorage {
   constructor(private bucket: R2Bucket) {}
@@ -11,18 +12,19 @@ export class R2FileStorage implements FileStorage {
    * Without one, each chunk is written to a `DigestStream` on its way to R2
    * and the digest is returned once the put has committed.
    */
-  async put(key: string, body: ReadableStream<Uint8Array>, contentType: string, size: number, options?: { contentEncoding?: string; sha256?: string }): Promise<PutResult> {
+  async put(key: string, body: ReadableStream<Uint8Array>, contentType: string, size: number, options?: { contentEncoding?: string; sha256?: string; originalSize?: number }): Promise<PutResult> {
     const { readable, writable } = new FixedLengthStream(size);
     const httpMetadata = {
       contentType,
       ...(options?.contentEncoding && { contentEncoding: options.contentEncoding }),
     };
+    const customMetadata = options?.originalSize === undefined ? undefined : { [ORIGINAL_SIZE]: String(options.originalSize) };
 
     if (options?.sha256) {
       const expected = options.sha256.toLowerCase();
       body.pipeTo(writable).catch(() => {}); // errors propagate through readable
       try {
-        await this.bucket.put(key, readable, { httpMetadata, sha256: expected });
+        await this.bucket.put(key, readable, { httpMetadata, customMetadata, sha256: expected });
       } catch (e) {
         if (isChecksumError(e)) throw new ChecksumMismatchError(expected);
         throw e;
@@ -49,7 +51,7 @@ export class R2FileStorage implements FileStorage {
       },
     });
     body.pipeThrough(hashing).pipeTo(writable).catch(() => {}); // errors propagate through readable
-    await this.bucket.put(key, readable, { httpMetadata });
+    await this.bucket.put(key, readable, { httpMetadata, customMetadata });
     return { sha256: bytesToHex(await digest.digest) };
   }
 
@@ -92,6 +94,7 @@ export class R2FileStorage implements FileStorage {
       size: obj.size,
       contentType: obj.httpMetadata?.contentType ?? "application/octet-stream",
       contentEncoding: obj.httpMetadata?.contentEncoding,
+      originalSize: readOriginalSize(obj.customMetadata?.[ORIGINAL_SIZE]),
       etag: obj.httpEtag,
     };
 

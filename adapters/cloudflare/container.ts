@@ -1,5 +1,9 @@
 import { Container } from "@cloudflare/containers";
 import { archiveExtractorEnv, integrityVerifierEnv, objectStoreEnv, type ObjectStoreCredentials } from "./container-env";
+import { R2PresignedUrlGenerator } from "./presigned";
+import { legacyThumbKey, versionThumbKey } from "../../core/asset/usecase/shared";
+import { THUMBNAIL_CONTENT_TYPE, THUMBNAIL_SIZES, thumbnailFilename, type ThumbnailSize } from "../../core/thumbnail/sizes";
+import { readThumbnailResult } from "./thumbnail-result";
 import type {
   ArchiveExtractorParams,
   ContainerLauncher,
@@ -7,6 +11,8 @@ import type {
   IntegrityVerifierParams,
   ThumbnailGeneratorParams,
 } from "../../core/container/port";
+import type { FileStorage } from "../../core/asset/repository";
+import { hashSmallObject } from "./small-object";
 
 export type { ObjectStoreCredentials } from "./container-env";
 
@@ -15,6 +21,17 @@ export type { ObjectStoreCredentials } from "./container-env";
 // otherwise be renewed forever. 24h matches the cleanup cron's stuck-job
 // threshold (EXTRACTION_STUCK_THRESHOLD_SECONDS default).
 const EXTRACTOR_MAX_LIFETIME_MS = 24 * 60 * 60 * 1000;
+
+// A queue consumer waits for the container and may run for at most 15 minutes,
+// so a signed URL never has to outlive that.
+const THUMBNAIL_URL_TTL_SECONDS = 15 * 60;
+
+// An image that makes the container die would do so on every retry. The time is
+// longer than one message is retried, and short enough to try again later.
+const MAX_UNANSWERED_RUNS = 3;
+const UNANSWERED_RUNS_KEPT_MS = 3 * 60 * 60 * 1000;
+const STOP_WAIT_MS = 10_000;
+const UNANSWERED_RUNS_KEY = "unansweredRuns";
 
 export class ArchiveExtractorContainer extends Container {
   defaultPort = 8080;
@@ -71,22 +88,70 @@ export class ArchiveExtractorContainer extends Container {
 // regular HTTP request — the queue consumer awaits the response before acking.
 export class ThumbnailContainer extends Container {
   defaultPort = 8080;
-  // Idle quickly: thumbnail generation is bursty and short, so we don't keep
-  // instances warm long after a batch completes. Cost-vs-cold-start tradeoff
-  // favors short here because we already paid the queue-dispatch latency.
+  // Only for an instance that `generate` could not stop itself.
   sleepAfter = "2m";
   enableInternet = true;
 
+  private runs = 0;
+  private lastRunAt = 0;
+  private stopping = Promise.resolve();
+
   async generate(envVars: Record<string, string>, request: object): Promise<Response> {
     this.envVars = envVars;
-    await this.startAndWaitForPorts(8080);
-    return this.containerFetch(
-      new Request("http://container/generate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(request),
-      }),
-    );
+    this.runs++;
+    this.lastRunAt = Date.now();
+    try {
+      // Until it is gone, an instance still looks as if it could take the run.
+      await this.stopping;
+      const unanswered = await this.unansweredRuns();
+      // An error and not a refusal: the retries go on without a container and
+      // end in the dead-letter queue, from where the message can be sent again.
+      if (unanswered >= MAX_UNANSWERED_RUNS) {
+        throw new Error(`not run again: the container stopped ${unanswered} times while it worked on this image`);
+      }
+      await this.startAndWaitForPorts(8080);
+      // Counted before the run, so that one whose end nobody sees counts as well.
+      // A start that fails does not: it says nothing about the image.
+      await this.ctx.storage.put(UNANSWERED_RUNS_KEY, { count: unanswered + 1, at: Date.now() });
+      const res = await this.containerFetch(
+        new Request("http://container/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(request),
+        }),
+      );
+      // Read here, because the instance is stopped before the caller reads it.
+      const answer = new Response(await res.arrayBuffer(), { status: res.status });
+      // The base class answers in plain text when it lost the container.
+      if (res.headers.get("Content-Type") === "application/json") await this.ctx.storage.delete(UNANSWERED_RUNS_KEY);
+      return answer;
+    } finally {
+      this.runs--;
+      if (this.runs === 0) this.release();
+    }
+  }
+
+  private async unansweredRuns(): Promise<number> {
+    const runs = await this.ctx.storage.get<{ count: number; at: number }>(UNANSWERED_RUNS_KEY);
+    return runs && Date.now() - runs.at < UNANSWERED_RUNS_KEPT_MS ? runs.count : 0;
+  }
+
+  // An instance serves one image. Left idle, it would count towards
+  // max_instances for `sleepAfter`, and a burst of uploads would find none
+  // free. Not awaited: the answer does not depend on it.
+  private release(): void {
+    const stopped = this.destroy().catch((e: unknown) => console.error("Thumbnail container did not stop:", e));
+    // A stop that never ends must not hold up the next run for good.
+    this.stopping = Promise.race([stopped, new Promise<void>((resolve) => setTimeout(resolve, STOP_WAIT_MS))]);
+  }
+
+  // The base class counts the time since a request started, so it would stop
+  // the container in the middle of a run that takes longer than sleepAfter.
+  // The container ends a run by itself after ten minutes. One that is still
+  // open after the time a queue consumer may wait has lost its container.
+  override async onActivityExpired(): Promise<void> {
+    const waiting = this.runs > 0 && Date.now() - this.lastRunAt < THUMBNAIL_URL_TTL_SECONDS * 1000;
+    if (!waiting) await super.onActivityExpired();
   }
 }
 
@@ -96,6 +161,9 @@ export interface CloudflareContainerConfig {
   baseUrl: string;
   objectStore: ObjectStoreCredentials | null;
   internalApiSecret: string | null;
+  /** Read directly to hash small objects without a container. */
+  storage: FileStorage;
+  archiveIndex: boolean;
 }
 
 export class CloudflareContainerLauncher implements ContainerLauncher {
@@ -125,7 +193,7 @@ export class CloudflareContainerLauncher implements ContainerLauncher {
 
     const envVars = {
       ...objectStoreEnv(objectStore),
-      ...archiveExtractorEnv(params),
+      ...archiveExtractorEnv(params, { archiveIndex: this.config.archiveIndex }),
       WORKER_API_URL: this.config.baseUrl,
       INTERNAL_API_SECRET: internalApiSecret,
     };
@@ -155,6 +223,8 @@ export class CloudflareContainerLauncher implements ContainerLauncher {
     if (!archiveExtractor || !objectStore || !internalApiSecret) {
       throw new Error("archive extractor container is not configured");
     }
+    const sha256 = await hashSmallObject(this.config.storage, params.objectKey);
+    if (sha256) return { sha256 };
     // Its own instance per job, never the one extracting the same asset.
     const stub = archiveExtractor.get(archiveExtractor.idFromName(`verify:${params.jobId}`)) as
       DurableObjectStub & ArchiveExtractorContainer;
@@ -174,7 +244,7 @@ export class CloudflareContainerLauncher implements ContainerLauncher {
     return Boolean(this.config.thumbnailGenerator && this.config.objectStore);
   }
 
-  async generateThumbnails(params: ThumbnailGeneratorParams): Promise<void> {
+  async generateThumbnails(params: ThumbnailGeneratorParams): Promise<{ sizes: ThumbnailSize[] }> {
     const { thumbnailGenerator, objectStore } = this.config;
     if (!thumbnailGenerator) {
       throw new Error("THUMBNAIL_GENERATOR binding is not configured");
@@ -183,26 +253,41 @@ export class CloudflareContainerLauncher implements ContainerLauncher {
       throw new Error("R2 S3 credentials are not configured");
     }
 
-    // One DO instance per (asset, version) so concurrent requests for the same
-    // source coalesce on a single container. Bursts targeting different assets
-    // spread across max_instances.
+    // One DO instance per (asset, version), so concurrent requests for the same
+    // source share one container, where each does the work. Bursts targeting
+    // different assets spread across max_instances.
     const idName = params.versionId ? `${params.assetId}:${params.versionId}` : params.assetId;
     const id = thumbnailGenerator.idFromName(idName);
     const stub = thumbnailGenerator.get(id) as DurableObjectStub & {
       generate(envVars: Record<string, string>, request: object): Promise<Response>;
     };
 
-    const envVars = objectStoreEnv(objectStore);
     const request = {
       assetId: params.assetId,
       versionId: params.versionId ?? "",
       sourceKey: params.sourceKey,
       contentType: params.contentType,
+      ...(await signThumbnailUrls(new R2PresignedUrlGenerator(objectStore), params)),
     };
-    const res = await stub.generate(envVars, request);
-    if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      throw new Error(`container returned ${res.status}: ${body}`);
-    }
+    // No object store key: the container opens files that users uploaded.
+    const res = await stub.generate({}, request);
+    return readThumbnailResult(res);
   }
+}
+
+async function signThumbnailUrls(signer: R2PresignedUrlGenerator, params: ThumbnailGeneratorParams) {
+  const thumbnailUrls = await Promise.all(
+    THUMBNAIL_SIZES.map(async (size) => {
+      const filename = thumbnailFilename(size);
+      const key = params.versionId
+        ? versionThumbKey(params.assetId, params.versionId, filename)
+        : legacyThumbKey(params.assetId, filename);
+      const { url } = await signer.generatePutUrl(key, THUMBNAIL_CONTENT_TYPE, THUMBNAIL_URL_TTL_SECONDS);
+      return [size, url] as const;
+    }),
+  );
+  return {
+    sourceUrl: await signer.generateGetUrl(params.sourceKey, THUMBNAIL_URL_TTL_SECONDS),
+    thumbnailUrls: Object.fromEntries(thumbnailUrls),
+  };
 }

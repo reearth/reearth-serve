@@ -12,8 +12,8 @@ import type { AssetMetadata } from "../asset/model";
 import { hostCacheKey } from "./resolver";
 import { cooldownError, NAME_ERRORS, toSiteName, validateSiteName } from "./names";
 import {
-  CUSTOM_HOST_ERRORS, newVerificationToken, validateCustomHostname,
-  verificationRecordName, verificationRecordValue,
+  CUSTOM_HOST_ERRORS, validateCustomHostname,
+  verificationRecordName, verificationRecordValue, verificationToken,
 } from "./custom";
 import type { DnsResolver } from "./dns";
 import type { CustomHostnameProvisioner } from "./provisioner";
@@ -26,7 +26,7 @@ export const SITE_HOST_QUOTA = 20;
 /** How long a released name is held before it can be claimed again (B3). */
 export const RELEASE_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000;
 
-/** How many verify attempts one hostname gets per window (B5). */
+/** How many TXT lookups a project gets per hostname and window (B5). */
 export const VERIFY_ATTEMPT_LIMIT = 10;
 export const VERIFY_ATTEMPT_WINDOW_SECONDS = 60 * 60;
 
@@ -114,23 +114,17 @@ export async function claimSiteHost(deps: SiteHostDeps, params: ClaimParams): Pr
     hostname = `${check.name}${deps.suffix}`;
   }
 
-  const existing = await deps.hosts.find(hostname);
-  if (existing) {
-    if (existing.releasedAt === null) {
-      return { ok: false, status: 400, error: NAME_ERRORS.taken };
-    }
-    const until = existing.releasedAt + RELEASE_COOLDOWN_MS;
-    if (now < until) {
-      return { ok: false, status: 400, error: cooldownError(until) };
-    }
-    // Cooldown served. The cron would have purged this row on its next tick;
-    // doing it here means a name is claimable the moment it is free rather
-    // than whenever the cron next runs.
-    await deps.hosts.remove(hostname);
-  }
-
   if (await deps.hosts.countActiveByProject(params.asset.projectId) >= SITE_HOST_QUOTA) {
     return { ok: false, status: 400, error: SITE_HOST_ERRORS.quota };
+  }
+
+  const token = kind === "custom" ? await verificationToken(params.asset.projectId, hostname) : null;
+
+  const existing = await deps.hosts.find(hostname);
+  if (existing) {
+    const held = await holdError(deps, existing, params.asset.projectId, token, now);
+    if (held) return { ok: false, status: 400, error: held };
+    await deps.hosts.remove(existing);
   }
 
   const host: SiteHost = {
@@ -142,7 +136,7 @@ export async function claimSiteHost(deps: SiteHostDeps, params: ClaimParams): Pr
     // control. A `custom` row starts unverified and does not resolve until its
     // TXT record is found (B5).
     verifiedAt: null,
-    verificationToken: kind === "custom" ? newVerificationToken() : null,
+    verificationToken: token,
     certificateStatus: null,
     disabledAt: null,
     previews: false,
@@ -162,9 +156,32 @@ export async function claimSiteHost(deps: SiteHostDeps, params: ClaimParams): Pr
   // the name before it existed); drop it so the site is live immediately.
   await dropCache(deps.cache, [hostname]);
 
-  // ADR-007: emit site_host.claimed here — there is no event store in core yet.
-
   return { ok: true, host };
+}
+
+/**
+ * Why `existing` still holds its name against a claim by `projectId`, or null
+ * when it does not (ADR-013 B5).
+ *
+ * A custom domain that was never verified has served nothing and proved
+ * nothing, so it yields to a project whose TXT record is published, and once
+ * released it has no cooldown.
+ */
+async function holdError(
+  deps: SiteHostDeps, existing: SiteHost, projectId: string, token: string | null, now: number,
+): Promise<string | null> {
+  const unproven = existing.kind === "custom" && existing.verifiedAt === null;
+  if (existing.releasedAt !== null) {
+    const until = existing.releasedAt + RELEASE_COOLDOWN_MS;
+    return unproven || now >= until ? null : cooldownError(until);
+  }
+  if (!unproven || token === null || existing.projectId === projectId) return NAME_ERRORS.taken;
+  if (!await takeVerifyAttempt(deps.cache, projectId, existing.hostname, VERIFY_ATTEMPT_LIMIT)) {
+    return CUSTOM_HOST_ERRORS.rateLimited;
+  }
+  return await recordPublished(deps, existing.hostname, token)
+    ? null
+    : CUSTOM_HOST_ERRORS.contested(existing.hostname, token);
 }
 
 export type UpdateResult =
@@ -218,21 +235,19 @@ export async function updateSiteHost(deps: SiteHostDeps, params: UpdateParams): 
     ...(params.disabled !== undefined && { disabledAt: params.disabled ? now : null }),
     ...(params.previews !== undefined && { previews: params.previews }),
   };
-  await deps.hosts.update(hostname, patch);
+  if (!await deps.hosts.update(hostname, params.assetId, patch)) return notFound();
 
   // The resolver caches the row's state, disabled included, so the switch has
   // to reach the cache or the site would take up to a minute to go down.
   await dropCache(deps.cache, [hostname]);
-
-  // ADR-007: emit site_host.disabled / .enabled / .previews_changed here —
-  // there is no event store in core yet.
 
   return {
     ok: true,
     host: {
       ...existing,
       disabledAt: patch.disabledAt !== undefined ? patch.disabledAt : existing.disabledAt,
-      previews: patch.previews !== undefined ? patch.previews : existing.previews,
+      previews: patch.previews ?? existing.previews,
+      previewsOriginal: patch.previews ?? existing.previewsOriginal,
     },
   };
 }
@@ -245,7 +260,8 @@ export type ReleaseResult = { ok: true } | { ok: false; status: 404; error: stri
 
 /**
  * Release a name (B3): the row survives with `released_at` set and no asset,
- * so the host answers 410 and nobody else can claim it for 30 days.
+ * so the host answers 410 and nobody else can claim it for 30 days. A custom
+ * domain that was never verified has no cooldown (B5).
  */
 export async function releaseSiteHost(
   deps: SiteHostDeps,
@@ -261,15 +277,15 @@ export async function releaseSiteHost(
     return { ok: false, status: 404, error: "Host not found" };
   }
 
-  await deps.hosts.release(hostname, now);
+  if (!await deps.hosts.release(hostname, params.assetId, now)) {
+    return { ok: false, status: 404, error: "Host not found" };
+  }
   await dropCache(deps.cache, [hostname]);
   // B5: give the certificate up too. The name is released either way; a
   // deprovision that fails here is retried by the cleanup cron.
   if (existing.kind === "custom" && existing.verifiedAt !== null) {
     await deprovision(deps, hostname);
   }
-
-  // ADR-007: emit site_host.released here — there is no event store in core yet.
 
   return { ok: true };
 }
@@ -330,33 +346,51 @@ export async function verifySiteHost(deps: SiteHostDeps, params: VerifyParams): 
 
   // A DNS lookup per request is a free amplifier otherwise: the endpoint is
   // authenticated, but one member can still point it at a resolver in a loop.
-  if (!await takeVerifyAttempt(deps.cache, hostname, VERIFY_ATTEMPT_LIMIT)) {
+  if (!await takeVerifyAttempt(deps.cache, existing.projectId, hostname, VERIFY_ATTEMPT_LIMIT)) {
     return { ok: false, status: 429, error: CUSTOM_HOST_ERRORS.rateLimited };
   }
 
-  if (existing.verifiedAt !== null) {
-    return { ok: true, host: await refreshCertificateStatus(deps, existing) };
+  const verifiedAt = existing.verifiedAt ?? now;
+  if (existing.verifiedAt === null) {
+    if (!await recordPublished(deps, hostname, existing.verificationToken ?? "")) {
+      return { ok: false, status: 409, error: CUSTOM_HOST_ERRORS.unverified };
+    }
+    // Verified first, so that a certificate is only ever requested for a row
+    // that keeps the name.
+    const pending = deps.provisioner ? "pending" : null;
+    if (!await deps.hosts.update(hostname, params.assetId, { verifiedAt, certificateStatus: pending })) {
+      return { ok: false, status: 404, error: "Host not found" };
+    }
+    // The resolver caches the unverified row as a miss, so the host would stay
+    // 404 for up to a minute without this.
+    await dropCache(deps.cache, [hostname]);
+  } else if (existing.certificateStatus === "active" || !deps.provisioner) {
+    return { ok: true, host: existing };
   }
 
-  const expected = verificationRecordValue(existing.verificationToken ?? "");
-  const records = deps.dns
-    ? await deps.dns.lookupTxt(verificationRecordName(hostname))
-    : [];
-  // Resolvers hand back every TXT record at the name, and a domain usually has
-  // several (SPF, other vendors' proofs); one match is the proof.
-  if (!records.some((record) => record.trim() === expected)) {
-    return { ok: false, status: 409, error: CUSTOM_HOST_ERRORS.unverified };
-  }
-
+  // Asked for on every verify until it is active, because an earlier request
+  // may have failed or never been sent. The provider answers a repeated one
+  // with the state it has.
   const certificateStatus = await provisionCertificate(deps, hostname);
-  await deps.hosts.update(hostname, { verifiedAt: now, certificateStatus });
-  // The resolver caches the unverified row as a miss, so the host would stay
-  // 404 for up to a minute without this.
-  await dropCache(deps.cache, [hostname]);
+  if (!await deps.hosts.update(hostname, params.assetId, { certificateStatus })) {
+    // Released in the meantime. The cooldown keeps the name from a new holder,
+    // so the certificate is still this row's to give up.
+    await deprovision(deps, hostname);
+    return { ok: false, status: 404, error: "Host not found" };
+  }
 
-  // ADR-007: emit site_host.verified here — there is no event store in core yet.
+  return { ok: true, host: { ...existing, verifiedAt, certificateStatus } };
+}
 
-  return { ok: true, host: { ...existing, verifiedAt: now, certificateStatus } };
+/**
+ * Whether the domain's DNS carries this token. Resolvers hand back every TXT
+ * record at the name, and a domain usually has several (SPF, other vendors'
+ * proofs); one match is the proof.
+ */
+async function recordPublished(deps: SiteHostDeps, hostname: string, token: string): Promise<boolean> {
+  const expected = verificationRecordValue(token);
+  const records = await deps.dns?.lookupTxt(verificationRecordName(hostname)) ?? [];
+  return records.some((record) => record.trim() === expected);
 }
 
 /**
@@ -368,7 +402,7 @@ export async function refreshCertificateStatus(
   deps: SiteHostDeps,
   host: SiteHost,
 ): Promise<SiteHost> {
-  if (!deps.provisioner || host.kind !== "custom" || host.verifiedAt === null) return host;
+  if (!deps.provisioner || host.kind !== "custom" || host.verifiedAt === null || host.assetId === null) return host;
   if (host.certificateStatus === "active") return host;
 
   let status: string;
@@ -385,7 +419,7 @@ export async function refreshCertificateStatus(
   }
   if (status === host.certificateStatus) return host;
 
-  await deps.hosts.update(host.hostname, { certificateStatus: status });
+  await deps.hosts.update(host.hostname, host.assetId, { certificateStatus: status });
   return { ...host, certificateStatus: status };
 }
 
@@ -406,17 +440,19 @@ async function provisionCertificate(deps: SiteHostDeps, hostname: string): Promi
 
 /**
  * A fixed-window counter over the `KeyValue` port: `limit` attempts per
- * hostname per hour. Deliberately minimal — it is a brake on a loop, not a
- * defence against a distributed attacker, and the port has no atomic increment
- * to build anything stronger on (ADR-012 §2).
+ * project and hostname per hour, so one project cannot use up another's.
+ * Deliberately minimal: it is a brake on a loop, not a defence against a
+ * distributed attacker, and the port has no atomic increment to build anything
+ * stronger on (ADR-012 §2).
  */
 async function takeVerifyAttempt(
   cache: KeyValue | undefined,
+  projectId: string,
   hostname: string,
   limit: number,
 ): Promise<boolean> {
   if (!cache) return true;
-  const key = `verify-attempts:${hostname}`;
+  const key = `verify-attempts:${projectId}:${hostname}`;
   try {
     const used = parseInt(await cache.get(key) ?? "", 10);
     const count = Number.isFinite(used) ? used : 0;
@@ -441,7 +477,6 @@ export async function settleReleasedSiteHosts(deps: SiteHostDeps, released: Site
   for (const host of released) {
     if (host.kind === "custom" && host.verifiedAt !== null) await deprovision(deps, host.hostname);
   }
-  // ADR-007: emit site_host.released here — there is no event store in core yet.
 }
 
 /**

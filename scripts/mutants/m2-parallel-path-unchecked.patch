@@ -3,14 +3,14 @@ kills: ^TestExtractionWorker_EntriesOutsideFilesRootAreSkipped$/^zip$
 diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
 --- a/container/archive-extractor/worker.go
 +++ b/container/archive-extractor/worker.go
-@@ -279,12 +279,7 @@
+@@ -292,12 +292,7 @@
  		// Compute the normalized path on the fly so the JSONL can stay
  		// raw (smaller, simpler — see phaseA). The goroutine below uses
  		// e.NormalizedPath for storage keys and manifest entries.
 -		keyPath, err := EntryKeyPath(entry.Path, rootPrefix)
 -		if err != nil {
--			log.Printf("skipping entry %d: %v", entry.Index, cutText(err.Error()))
--			return progress.failed(ctx, EntryError{Index: entry.Index, Path: entry.Path, Error: err.Error()})
+-			log.Printf("skipping entry %d: %v", entry.Index, w.errorText(err))
+-			return progress.failed(ctx, EntryError{Index: entry.Index, Path: entry.Path, Error: w.withoutArchiveKey(err.Error())}, err)
 -		}
 -		entry.NormalizedPath = keyPath
 +		entry.NormalizedPath = StripPrefix(NormalizeSeparators(entry.Path), rootPrefix)

@@ -11,8 +11,7 @@ export async function touchPendingJob(jobs: JobStore, jobId: string): Promise<vo
   try {
     const job = await jobs.find(jobId);
     if (job && job.status === "pending") {
-      job.updatedAt = Date.now();
-      await jobs.save(job);
+      await jobs.replace(job, { ...job, updatedAt: Date.now() });
     }
   } catch (e) {
     console.error(`Failed to touch pending job ${jobId}:`, e);

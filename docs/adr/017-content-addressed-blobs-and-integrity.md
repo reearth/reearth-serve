@@ -1,7 +1,6 @@
 # ADR-017: Content-Addressed Blobs, Upload Integrity, and the Scope of Deduplication
 
-- **Status:** Accepted — P1a–P5 implemented; amended 2026-11-10 (see
-  "Post-review change" under Implementation status)
+- **Status:** Proposed
 - **Date:** 2026-09-16
 - **Deciders:** @rot1024
 - **Related:** ADR-000 (upload paths), ADR-005 (versions), ADR-010 (large
@@ -67,7 +66,7 @@ The version row gains `sha256` (hex) and `integrity`:
 | `failed` | Declared hash did not match; the version is unreadable and is deleted |
 
 Clients **may declare** the hash on upload (`X-Content-SHA256`, or a field
-of the upload session). The CLI always does — the file is local, and a pass
+of the upload session), and must for a presigned upload in one part (§2). The CLI always does — the file is local, and a pass
 over a few hundred MB is cheaper than the upload. When no hash is declared,
 Serve computes and records one; the version is still `verified`, just not
 against a client claim.
@@ -87,7 +86,7 @@ the client.**
 | Path | How the hash is checked |
 |------|-------------------------|
 | Direct `PUT` through the Worker (≤ 100 MB) | The R2 binding is given the declared hash (`put(key, body, { sha256 })`); R2 rejects a mismatch and nothing is written. Without a declaration, the Worker hashes the stream as it passes and records the result |
-| Presigned single `PUT` | The presigned URL carries the declared checksum header (`x-amz-checksum-sha256`) so the store verifies on write. Portable: S3 and GCS accept an equivalent |
+| Presigned single `PUT` | The presigned URL carries the declared checksum header (`x-amz-checksum-sha256`) so a store that supports it verifies on write. Portable: S3 and GCS accept an equivalent |
 | Presigned multipart (> 100 MB) | Per-part checksums protect the transfer, but the whole-object SHA-256 is not something the store computes. The version is created `pending`; a built-in derivation (ADR-015 §2 — deterministic, bounded, structural) streams the object once, hashes it, and flips the row to `verified` or `failed`. A `pending` version is servable — the bytes are there and the declared hash is recorded — but a `failed` one is deleted and the asset's active version is left where it was |
 
 A version that fails verification never becomes active and never enters a
@@ -96,96 +95,99 @@ read": the harm collapses to a rejected upload.
 
 Serve does **not** re-hash on every read. The cost would be the whole
 object per request, and the store's own integrity (ETag, R2's internal
-checksums) covers bit rot. What Serve does is expose the ledger's hash on
+checksums) covers bit rot. What Serve does is expose the verified hash on
 the response (`X-Content-SHA256`) so a consumer that wants proof can verify
 after fetch — the ledger's authenticity reaching the bytes, on the client's
 terms.
 
-### 3. Bytes are stored by content address, under a blob layer; URLs stay ID-based
+### 3. Bytes are stored by content, under a blob layer; URLs stay ID-based
 
 Storage gains a blob layer:
 
 ```
-blobs/{scope}/{sha256}                  ← the bytes, written once (scope: see below)
+blobs/{scope}/{sha256}/{random}         ← one stored copy of the bytes (scope: see below)
 assets/{assetId}/v/{versionId}/…        ← unchanged for extracted archives, slots, thumbnails
 ```
 
-A version row points at its blob (`sha256` + `workspaceId` identify it).
+The key says what the bytes are and is unique to one stored copy. The
+random part is what makes deletion safe (§5): a key is written for one
+upload and never again, so a delete that arrives late can only remove bytes
+that had been given up. Two copies of the same content are two objects with
+two keys. Nobody finds content by building a key. The ledger, `blob_refs`,
+has an index on scope and hash, and a row names the key of its bytes
+(`blob_key`).
+
 The **URL identity does not change**: `/files/{assetId}/…` and
-`/files/{versionId}/…` resolve exactly as ADR-005 says, through the
-version row to the blob. Nothing about content addressing is visible in a
-URL, which is deliberate:
+`/files/{versionId}/…` resolve exactly as ADR-005 says, through the asset
+or version row to the object. Nothing about content addressing is visible
+in a URL, which is deliberate:
 
 - URL stability is the whole point of ADR-005. A hash in the path would
   change on every re-upload and give away what the file is.
-- Immutability of `/files/{versionId}/…` now follows from the key: a
-  version's blob is a hash, and a hash names one byte sequence. The year-long
-  `immutable` cache policy (ADR-013 A2) rests on structure, not on discipline.
+- Immutability of `/files/{versionId}/…` follows from the key: a version's
+  blob is written once, for one hash. The year-long `immutable` cache policy
+  (ADR-013 A2) rests on structure, not on discipline.
 
-**Only a declared direct upload is written to a blob key.** The key has to
-be known before the first byte is written, and without a declaration the
-hash is known only after the last. A direct `PUT` cannot be buffered (the
-Worker has 128 MB). A presigned upload's key is fixed when the session is
-created, and the URL handed to the client names it, so it must not depend
-on what the scope already holds (§4): a session always uploads to its
-classic key, and is moved to the blob afterwards when the scope holds the
-same bytes ("adoption"). Staging under a temporary key and copying
-afterwards would let a session create a blob too, but for a 250 GiB
-multipart object the copy is itself a multipart job. So:
+**Only a declared direct upload is written to a blob key.** The hash is part
+of the key, and without a declaration it is known only after the last byte.
+A direct `PUT` cannot be buffered (the Worker has 128 MB). A presigned
+upload's key is fixed when the session is created, and the URL handed to the
+client names it, so it must not depend on what the scope already holds (§4):
+a session always uploads to its classic key, and is moved to a blob
+afterwards when the scope holds the same bytes ("adoption"). Staging under a
+temporary key and copying afterwards would let a session create a blob too,
+but for a 250 GiB multipart object the copy is itself a multipart job. So:
 
 | Upload | Stored at | Recorded |
 |--------|-----------|----------|
-| Direct, hash declared | `blobs/{scope}/{sha256}` | `sha256`, `integrity` |
-| Presigned, hash declared | `assets/{assetId}/{filename}`; once the hash is confirmed, the row moves to `blobs/{scope}/{sha256}` if that blob exists | `sha256`, `integrity` |
-| No hash declared | `assets/{assetId}/v/{versionId}/{filename}`, as today | `sha256` (computed), `integrity` |
+| Direct, hash declared | `blobs/{scope}/{sha256}/{random}`, unless the scope holds the bytes | `sha256`, `integrity` |
+| Presigned, hash declared | `assets/{assetId}/{filename}`; once the hash is confirmed, the row moves to a blob of the scope with the same bytes, if there is one | `sha256`, `integrity` |
+| No hash declared | `assets/{assetId}/{filename}` or `assets/{assetId}/v/{versionId}/{filename}` (the classic key) | `sha256` (computed), `integrity` |
 
 All are verified as §2 says; only declared uploads take part in
 deduplication (§4). The CLI always declares, so its direct uploads (every
 new version, and first uploads with `--direct`) land in `blobs/`, and its
 presigned first uploads are adopted when the scope already holds their
-bytes. The row records which key holds its bytes, so readers do not have
-to guess.
+bytes.
 
-**One writer per blob.** Only store-verified writes go to a blob key: a
-direct `PUT` through the Worker with the declared hash, where a mismatch
-writes nothing, so two such writes racing on a key can only write the same
-bytes. Presigned uploads never write a blob key — a multipart upload is
-checked part by part, not as a whole, and could leave wrong bytes under a
-good blob's key — so they need no claim, and nothing is ever refused
-because another upload of the same bytes is under way. A direct upload
-that finds the key held by a sweep's lock (or, on rows from before
-2026-11-10, by a session's claim or an unverified blob) writes its classic
-key instead. A verification failure deletes a blob only while nothing else
-references it.
+**Only store-verified writes go to a blob key:** a direct `PUT` through the
+Worker with the declared hash, where a mismatch writes nothing. Presigned
+uploads never write one. A multipart upload is checked part by part, not as
+a whole, and could leave wrong bytes under a name that says otherwise.
+
+**Two uploads of the same new content at the same time may both store it.**
+Neither waits for the other or is refused, and later uploads share one of
+the copies. Making the second one wait or share would mean pointing a row at
+bytes that are not confirmed yet, to save one copy in a rare case.
 
 **Scope.** `{scope}` is the workspace ID. A project with no workspace uses
-`p_{projectId}`, and a demo-mode asset (no project) uses
-`_demo_{sessionId}`, the anonymous session that uploaded it (below). The
+`p_{projectId}`, and a demo upload (no project, one-hour TTL) uses
+`_demo_{sessionId}`, the anonymous session that sent it, so demo bytes are
+never shared with a workspace or with another session. One scope for all
+demo uploads would let any anonymous caller probe for another's file by its
+hash. A demo upload without a well-formed session ID has no scope and is
+stored at its classic key. So is an upload into a workspace whose ID is not a
+single path segment of letters, digits, `_`, `.` and `-`, or could be mistaken
+for one of the other two kinds; an external directory chooses its own IDs. The
 scope is the unit of deduplication in §4.
 
 Extracted archive entries and derived slots keep their per-version prefix.
 Their hashes are recorded in the extraction manifest and slot metadata
-(ADR-015 §3), and content-addressing them individually is a follow-up — the
+(ADR-015 §3), and content-addressing them individually is a follow-up. The
 small-file count makes a blob-per-entry layout a different cost question.
-
-Demo-mode assets (no project, one-hour TTL) get a blob namespace per
-anonymous session, `blobs/_demo_{sessionId}/…`, so a demo upload never
-touches a workspace's blobs or another session's. (Until 2026-11-10 every
-demo upload shared `_demo`, which let any anonymous caller probe for, and
-obtain, another's demo file by its hash.)
+See "Hashes of extracted entries" below for what the manifest records.
 
 ### 4. Deduplication is invisible to the uploader, and scoped to the workspace
 
 The blob key includes the scope on purpose. Deduplication — one blob for
-many versions — happens **inside a scope only**, and even there it is
-**never visible to the uploader**. (Amended on 2026-11-10; the first
-version allowed short-circuits inside a workspace. See
-"Post-review change" under Implementation status.)
+many versions — happens **inside a scope only**, and even there **no answer
+shows it to the uploader**. The time an upload takes can (see below).
 
 - **The bytes are always transferred.** Every upload sends the whole file,
   and the server reads all of it, even once a match is certain. There is no
   hash-only request: an empty body with a declared hash is an upload of zero
-  bytes, checked like any other (422 unless the hash is that of zero bytes),
+  bytes, checked like any other (422 unless the hash is that of zero bytes;
+  400 if it is labelled gzip),
   and the answer is decided without consulting the ledger. A presigned
   session always issues upload URLs.
 - **What a duplicate saves is storage, never bandwidth or time.** A direct
@@ -198,36 +200,63 @@ version allowed short-circuits inside a workspace. See
   row as if every row were a copy) are the same whether or not the bytes
   were new. No blob creation time, no reference count. A quota that fails to
   move on a duplicate would itself be a signal.
+- **Entity tags stay what they were.** A multipart upload's tag is not the
+  MD5 of its bytes, while a blob written by one `PUT` has a plain MD5. So the
+  tag the store gave a presigned upload is recorded on the row
+  (`store_etag` on an asset, in `meta` on a version), and after a switch to a blob the row's `ETag`, its listed
+  `hash` and the tags of zip entries read in place are still built from it.
+  Using the SHA-256 instead was rejected: released versions of the CLI compare
+  only sizes when they do not know a listing's hash scheme, so `file sync`
+  would miss a changed file of the same size.
+- **No text names the key.** A job's error can quote the store's client or the
+  extractor's log. The extractor and the verifier take the key out of every
+  error before they cut, save or report it.
 - **What a client sees never depends on the ledger.** A presigned URL names
   its object key, so a session's key is always its own classic key; a key
   chosen by what the scope holds would answer the question. A session is
   never refused, delayed or redirected because another upload of the same
   bytes is in progress.
-- **The work matches where it can.** Up to the last byte both kinds of
-  direct upload do the same thing at the client's pace (read and hash); the
-  tail is one store round trip in each (the `put`'s commit, or a `head` of
-  the existing blob), then the same row write. Adoption of a presigned
+- **The work matches, the time does not.** Both kinds of direct upload read
+  the whole body, make one store round trip at the end (the `put`'s commit, or
+  a `head` of the existing blob) and write the same row. But a new body also
+  waits for the store to take it. Where the store is slower than the client,
+  an upload of bytes the scope holds ends sooner, also when the body does not
+  match its hash. So someone who knows only a hash can learn whether the scope
+  holds those bytes. Today everyone who can upload in a scope can read all of
+  it, so this tells them nothing new. Adoption of a presigned
   upload changes which statements ride in a write that happens anyway, and
   the superseded object is deleted later by the cleanup cron, not inline.
+- **Every upload writes the ledger once before its bytes** (§5), whether or
+  not the scope holds them. A direct upload always reserves a key and then
+  looks the content up; when it shares a blob, the row write retires the
+  reservation. A session reserves its own key and looks nothing up.
 
-Why inside a workspace too. The first version reasoned that everyone in a
-workspace can already read its assets, so "this file is already here"
-tells them nothing. That does not hold for demo uploads, which have no
-workspace and all shared one scope, and it stops holding once per-project
-roles arrive (ADR-016: an account may start honouring `resource_id`
+Why inside a workspace too. Everyone in a workspace can read its assets
+today, so "this file is already here" would tell them nothing. That stops
+holding once per-project roles arrive (ADR-016: an account may start honouring `resource_id`
 without a Serve release). Then an editor of project A could learn that
 project B holds a file — or, by uploading its hash, obtain it. Making
 deduplication invisible everywhere removes the need to reason about who
 may read what inside a scope.
+
+It is not invisible in time yet. **Closing that gap is a condition for
+per-project read roles**: before a caller may upload in a scope without being
+able to read all of it, a direct upload has to write its body in every case and
+leave the extra copy to the sweep, or be limited to the project's own bytes.
 
 The workspace scope stays, for two reasons. It is defence in depth: if
 anything about a duplicate ever did leak, it would leak only inside one
 tenant. And it keeps a blob's lifecycle inside one tenant: references,
 grace periods and deletion never cross workspaces, and deleting one
 workspace's assets never touches another's bytes.
+`runtime/node/blob-secrecy.test.ts` runs one script twice, once while another
+scope holds the same bytes and once while it holds other ones, and requires
+equal responses, jobs, and calls to the store and the ledger. A second run
+inside one scope requires equal responses only, since the calls differ there.
+For the same reason the API names the format of a container index and not its
+key.
 
-Across workspaces nothing changes from the first version: bytes held only
-in another workspace are written again under this workspace's key, and
+Bytes held only in another workspace are written again for this one, and
 cross-tenant storage saving is given up. Cross-tenant bandwidth saving was
 never on the table, since saving it is the leak.
 
@@ -238,26 +267,141 @@ and untangling a shared blob at that moment is exactly the kind of
 special case that grows. Revisit if PLATEAU-scale public datasets make the
 duplicate storage cost real.
 
-### 5. Order of writes, and orphans
+### 5. Order of writes, and when bytes may be deleted
 
-The invariant stays as it is today, now with a name: **bytes, then hash,
-then ledger.** A version row is written only after its blob is in place and
-either verified or explicitly `pending`. There is never a signed reference
-— a version row, a slot entry, a `derivedFrom` — to bytes that are not
-there.
+The order is **record the key, then the bytes, then the hash, then the
+row.** A row is written only after its bytes are in place and either verified
+or explicitly `pending`. There is never a signed reference (a version row, a
+slot entry, a `derivedFrom`) to bytes that are not there.
 
-Consequences for cleanup:
+Deleting is the hard half. An object store has no transaction with the
+ledger, a request can stall between any two calls, a call can take effect
+after it reported an error, and cleanup runs can overlap. So no step may
+rely on how long another one takes. `blob_refs` records every original that
+an upload may still write or that waits to be deleted, and every blob a row
+uses. Five rules hold at every moment:
 
-- Blobs are reference-counted in the ledger (`blob_refs`: workspace, sha256,
-  count). Deleting a version decrements; a blob at zero is swept by the
-  cleanup cron after a grace period, not deleted inline — a concurrent
-  upload of the same bytes may be about to reference it.
-- A blob with no row at all (the ledger write failed after the bytes
-  landed, and the compensation delete also failed) is an orphan. The
-  existing D1-driven cleanup cannot see it; a periodic list of
-  `blobs/{workspace}/` reconciled against `blob_refs` can, and does.
-- Upload sessions keep their TTL. A session that never completes leaves a
-  multipart upload the store aborts on its own schedule, as today.
+1. A key is reserved at most once, before anyone can write it, and is never
+   used again. The database refuses a reservation that reaches it an hour or
+   more after it was sent, by its own clock. Otherwise one that is executed a
+   second time after the sweep would bring the key back without its object.
+2. `ready` means that the bytes are stored and their hash is confirmed. A
+   reservation is `uploading`.
+3. A row takes its bytes only from its own upload's `uploading` reservation
+   or from a `ready` blob. The check is part of the batch that writes the row;
+   when it fails, nothing of the batch is written.
+4. The only way out of `ready` is `deleting`, at zero references, in one
+   conditional statement. No row can use a `deleting` key again. The object
+   is deleted after that, and the record last.
+5. After every batch, `ref_count` equals the number of asset and version rows
+   that name the key.
+
+```
+            blob row written          no references for a day
+ uploading ──────────────────▶ ready ─────────────────────────▶ deleting ──▶ (no record)
+     │                                                              ▲
+     ├── classic row written ──▶ (no record)                        │
+     ├── given up, shared or adopted ──▶ retired ───────────────────┤
+     └── never finished ────────────────────────────────────────────┘
+```
+
+These rules decide both hard races. A sweep that stalls before its delete
+and wakes up after the same content was uploaded again deletes a key that
+nothing will use again, because the new upload has a key of its own. And an
+upload that finishes after its reservation was swept finds no `uploading`
+record, so its row is refused, and whatever it stored is removed. Any number
+of sweeps may run at once.
+
+**Originals at classic keys follow the same rules.** Their keys contain a
+random asset or version ID, so they are unique as well. The differences are
+that the reservation is dropped when the row is written, since the row alone
+owns the object, and that the record has no scope and no hash, so that no
+content lookup ever returns a classic key. Reserving a classic key is refused
+once its row exists; a reservation that is executed a second time would
+otherwise have the sweep delete an object in use.
+
+- **A session** records its key before the client gets any URL, and its grace
+  period starts when the last URL expires. That time is taken from the
+  lifetime the URLs are signed with. One completion uses the reservation up.
+  Another one that runs at the same time gets the same answer, and usage and
+  references are counted once. One that comes after the asset was deleted is
+  refused, also when the client has stored the object again.
+- **Who may complete a session.** A project's session needs the permission to
+  create assets in it, checked again at completion. An anonymous one needs the
+  anonymous session that started it. The upload ID is random and not
+  published, but it is part of every upload URL, so knowing it is not taken as
+  proof of who the caller is. A logged-in caller has no anonymous session and
+  is refused.
+- **Deleting an asset** retires its classic key in the same batch, with a
+  grace period that starts no earlier than the last possible expiry of a URL
+  for it. Until then a client can still put an object there. The classic keys of
+  its versions are retired the same way, except those of versions older than
+  two days: a write that began before the URL expired has had a day to end.
+  Deleting a version from 1 on at a classic key retires it too, with the same
+  start of the grace period, and so does deleting version 0 (ADR-005). The
+  sweep spares the key of an asset row that has no blob, except when version 0
+  of that asset was deleted.
+- **A failed row write** does not delete anything, because the write may have
+  been applied or may still arrive. The upload gives its keys up instead: the
+  ledger refuses while the row exists, and once the keys are given up the row
+  can no longer be written. If the ledger cannot be reached either, the
+  reservation simply stays and is swept. A key given up while a sweep is
+  deleting its object goes back to `retired`, since the late write may have
+  landed after that delete. A failed store write is treated in the same way:
+  the object may land after its reservation was swept.
+- **A session whose hash turns out wrong, or whose object is labelled gzip and
+  is not**, is given up in the same way, and
+  the sweep deletes the object. A multipart upload is not finished once its
+  session has expired, because its reservation may be gone.
+- **A rejected verification, an expired asset and a deleted version** remove
+  rows first, with the prefix of their files queued for cleanup in the same
+  batch, and bytes second.
+
+**The grace period** (`BLOB_GRACE_MS`, 24 hours) protects readers, not the
+ledger: a download or an extraction that looked the key up just before it was
+released can go on reading. No upload depends on it. The cleanup cron takes a
+fixed share of each state per run, so that many abandoned uploads never hold
+up the deletion of unreferenced blobs. An object the store refuses to delete
+goes to the back of its queue.
+
+**A count that is wrong must cost storage, not data.** The transition to
+`deleting` also checks that no row names the key, and that no row without a
+`blob_key` resolves to it as its classic key. If one does, the object stays:
+the record of a classic key is dropped, and the count of a blob is corrected.
+The same holds for the second line of defence, a listing of `blobs/` compared with the ledger one
+page at a time: it deletes an object only if there is no record of it, no row
+names it, and it is older than the grace period. It finds bytes that a write
+stored after the sweep had already dropped the record.
+
+**What a URL holder can still do.** Until a single `PUT` URL expires, whoever
+holds it can replace the bytes of that one asset, also after completion, if the
+store neither checks the signed hash nor evaluates the signed condition (§2), or
+if an older release signed the URL without them. The recorded hash may then no
+longer match. No other row is affected, because a classic key is never shared.
+`/files` sends the hash only while the object
+still has the tag recorded at completion, if one was recorded, so it does not
+send the old hash with the new bytes. The check is as strong as the store's
+entity tag, which for a single `PUT` is usually an MD5. The API still lists the row as `verified`
+with the hash of the bytes that were checked.
+
+**Sessions created before reservations existed** carry no mark for one and
+are completed under a weaker check: a create never replaces an existing asset
+row, and it is refused when the ledger has any record of the key. Deleting an
+asset leaves such a record for longer than the session lives, so a completion
+that is repeated, or that overlaps the delete, cannot bring the asset back
+without its access setting. An asset that the previous release deletes during
+the upgrade leaves no record. That path is dead once those sessions have expired, a day after the
+upgrade, and can then be removed. No released version stored blobs under
+other keys or states, so the ledger has nothing else to convert.
+
+How this is tested: `core/blob/lifecycle.test.ts` runs random interleavings of
+uploads, deletes, expiry, verification and up to three overlapping sweeps
+against SQLite and the in-memory store. Calls stall, fail before or after
+taking effect, run twice, or arrive late, and the clock jumps. After every
+step it checks that each row has its bytes and that the counts are right, and
+at the end that nothing is left over. It does so with storage by hash on,
+switched on and off at random, and off with the previous release serving at
+times (`core/blob/previous-version.testing.ts`, §7).
 
 ### 6. What this gives ADR-015
 
@@ -269,6 +413,78 @@ derivation is deterministic by admission; the *storage* of its output is
 still per version, per §3). Slot registration by an application records
 the output's `sha256` the same way, so a slot is as verifiable as an
 upload.
+
+### 7. Rollout
+
+One setting, `BLOB_STORAGE_ENABLED`, decides whether anything is stored by
+hash. It is off by default on both runtimes. The release that brings this
+ADR is deployed with it off, and an operator turns it on later.
+
+| | Off | On |
+|---|---|---|
+| Direct upload, declared | classic key, hash verified and recorded | blob, or a reference to one the scope holds |
+| Presigned upload, hash confirmed by the store | classic key, hash recorded | as off, or switched to a blob the scope holds |
+| Presigned upload, hash not confirmed | classic key, `sha256` and `integrity` omitted | `pending`, with an `integrity-verification` job |
+| Wrong declared hash that the store reports | refused | refused |
+| `INTEGRITY_BACKFILL_ENABLED` | no effect | hashes rows without a hash |
+| Ledger records for classic keys, sweep | yes | yes |
+| Rows that have a `blob_key` | read, extracted, verified, deleted, swept | the same |
+
+**Off, a rollback to the release before this ADR is safe**, and so are the
+minutes in which both serve. That release sees rows and objects laid out as
+it writes them itself, and gets no job or queue message that it would take
+for an extraction. Migrations 0012 to 0014 only add nullable columns, a
+table and indexes that are not unique, so none of its statements can fail on
+them.
+
+It does not know the ledger, however:
+
+- It completes a session without using up the reservation, or writes a row
+  for a key that was given up. The sweep finds that a row uses the key and
+  drops the record instead of the object (§5).
+- A session it created has no reservation and is completed under the weaker
+  check for unmarked sessions (§5).
+- It completes a session whose reservation the sweep has already taken. That
+  needs a request that creates the session and one that completes it, whose
+  delays add up to more than a day while both releases serve. The row could
+  then lose its bytes; this release refuses the completion.
+- It can leave an object that no row uses, as it always could: when a row
+  write of its own or a cleanup of its own fails, when a session it created
+  is never completed, when a version arrives for an asset that was just
+  deleted, and when a client uses a URL that is still valid after it deleted
+  the asset. The ledger has no record of these.
+- After blob storage was on, its cleanup takes the container index of a blob
+  for an object without a record and deletes it a day after it was written.
+  Reads then use the zip's own directory, which gives the same answers more
+  slowly. Nothing builds the index again.
+- A completion by one release that overlaps a completion and a deletion by
+  the other can write the row again after its bytes are gone. Two
+  overlapping completions can count usage twice. Two instances of the
+  previous release have the same races between them.
+
+If every upload and every new session answers 500 and the log says that the
+reservation came too late, the database's clock is more than an hour ahead of
+the server's (§5). Correct the clock; nothing was stored.
+
+**To turn it on**, set `BLOB_STORAGE_ENABLED` to `"true"` once every
+instance runs this release and no rollback to an earlier one is planned.
+**From then on, only a release that reads blobs can be rolled back to.** An
+earlier one answers 404 for a file stored by hash, and does not release the
+reference when it deletes the asset, so the bytes stay for good.
+
+Before that, on both runtimes, the cleanup cron must run, since nothing else
+deletes released blobs. On Cloudflare the archive-extractor container of this
+release must be deployed, because it hashes the uploads that the store did not
+confirm. A verification job that ran out of retries is listed under
+`/api/v1/jobs` as `failed` and runs again with `POST /api/v1/jobs/{id}/retry`.
+A browser that uploads with a single presigned `PUT` sends
+`x-amz-checksum-sha256` and `If-None-Match`, which the bucket's CORS rules must
+allow, on R2 as elsewhere, whether the setting is on or off.
+
+**Turning it off again** stops new blobs, switches to blobs and new hash
+jobs. It does not move anything: blobs stay readable, are deleted when their
+last reference goes, and verification jobs that exist already run to their
+end. It does not make a rollback to an earlier release safe.
 
 ## Alternatives Considered
 
@@ -294,7 +510,7 @@ Answer a hash-only upload with a challenge (send bytes at these offsets)
 before short-circuiting. Rejected as the primary defence: it stops an
 attacker who knows only the hash, not one who holds the file — and the
 marketplace threat is the latter, who could still learn that the bytes are
-already stored. Since 2026-11-10 there is no hash-only upload at all (§4),
+already stored. There is no hash-only upload at all (§4),
 so there is nothing for a challenge to guard.
 
 ### No hashing; keep the convention
@@ -324,12 +540,12 @@ route — is small.
 
 - A new layer (`blobs/`) and two new ledger tables/columns; a migration
   that backfills `sha256` for existing versions by reading them once (a
-  cleanup-cron job, workspace by workspace).
+  cleanup-cron job).
 - Presigned multipart uploads spend one extra full read to verify, and
   are `pending` for that window. For a 250 GiB archive that is minutes.
 - No cross-tenant storage saving, by design. Ten workspaces holding the
   same PLATEAU archive hold it ten times.
-- No bandwidth saving anywhere, by design (since 2026-11-10): a re-upload of
+- No bandwidth saving anywhere, by design: a re-upload of
   bytes the workspace holds is a full upload.
 - The Node runtime (ADR-012) has no store-side checksum on `put`; it
   verifies by hashing the stream in-process, which is what it already does
@@ -368,26 +584,49 @@ before; there is no `blobs/` layer yet.
   `crypto.DigestStream`; the memory adapter (Node) hashes with `node:crypto`
   and writes nothing on a mismatch. A mismatch is `ChecksumMismatchError` →
   **422**, with no object and no row. Either way the row is `verified`.
-- Presigned single `PUT`: a declared hash is signed into the URL as
-  `x-amz-checksum-sha256` (base64), and the session response lists it in
-  `headers`. R2's S3 API reference does not list the `x-amz-checksum-*`
-  headers under `PutObject`, though its checksum table names SHA-256, so
-  store-side verification there is not confirmed. Completion therefore
+- Presigned single `PUT`: the session must declare the hash (400 without it,
+  for a first upload and for a new version). It is signed into the URL as
+  `x-amz-checksum-sha256` (base64), together with `If-None-Match: *`, and the
+  session response lists both in `headers`. A store that checks the signature
+  refuses a request without them.
+  Both exist because the URL outlives the completion: a store that checks the
+  hash takes no other bytes, and one that evaluates the condition takes no
+  second write. The key belongs to one session, so the first write is always
+  allowed. A client that lost the answer to its `PUT` sends it again. If it
+  then gets 412, an object is already there, and it goes on to the completion;
+  the CLI does. Where the store checks the hash, that object is the client's
+  file. Where it does not, the completion compares the hashes, if the store
+  reports one or storage by hash is on. Thumbnail URLs carry neither
+  header, because a thumbnail may be made again. A server without presigned
+  uploads answers 501 before it asks for the hash, because older clients that
+  send none then upload directly. R2 checks the hash (see Open issues), but not
+  every store does. Completion therefore
   trusts only what the store itself reports: when `head` returns a SHA-256
   for the object (R2 `checksums.sha256`), the row is `verified` (a
-  different hash from the declared one deletes the object and answers 422);
-  when it does not, the declared hash is recorded as `pending`.
+  different hash from the declared one is answered with 422 and the object is
+  left to the sweep);
+  when it does not, the declared hash is recorded as `pending`, or not at
+  all while storage by hash is off (§7).
+- Presigned uploads of any kind: a presigned URL does not limit how much a
+  client stores under it, so completion compares the stored size with the
+  declared one. A larger object is answered with 422 and left to the sweep,
+  like a mismatch, and the session stays spent: until its URL expires, a retry
+  gets the same answer. The declared size of an upload labelled gzip is the
+  size before compression, so there the object may be a seventh and 1 KiB
+  larger than declared.
 - Reads: `/files` sends `X-Content-SHA256` (CORS-exposed) only when the body
-  is the upload's own stored bytes — whole, ranged, or gzip passed through —
-  and never for extracted entries, decompressed bodies, thumbnails or
-  `404.html`. Asset and version JSON carry `sha256` and `integrity`.
+  is the upload's own stored bytes (whole, ranged, or gzip passed through),
+  the row is `verified`, and the object was not replaced since completion (§5);
+  never for extracted entries (see "Hashes of extracted entries"), decompressed
+  bodies, thumbnails or `404.html`. Asset and version JSON carry `sha256` and
+  `integrity`.
 
 **P1b — the verification job (done).** Every presigned upload the store did
 not vouch for is now hashed once by Serve.
 
-- Scope: only first uploads go through upload sessions; a new version is
-  uploaded through the Worker and verified in line (P1a). So the job always
-  settles an **asset** row. Completion records `integrity: "pending"` for a
+- Scope: a first upload through an upload session. The job settles the
+  **asset** row. A new version uploaded through a session has a job of its own,
+  which settles only that version (ADR-005, Presigned Upload). Completion records `integrity: "pending"` for a
   declared multipart or unconfirmed single PUT (with the declared `sha256`)
   and, new in P1b, for an undeclared presigned upload (no `sha256`), and
   writes an `integrity-verification` job in the same batch as the asset.
@@ -414,7 +653,10 @@ not vouch for is now hashed once by Serve.
 - Active version: a rejected first upload has no versions to protect,
   because while a *declared* first upload is pending the asset refuses new
   versions with `409` (`UploadUnderVerificationError`). An undeclared one
-  cannot fail, so it does not block. "The active version is left where it
+  cannot fail, so it does not block. When the job runs out of retries the
+  asset keeps refusing versions, since a retry of the job may still reject the
+  upload. The answer then has the code `verification_stopped` and names the job
+  to retry, because waiting does not help. "The active version is left where it
   was" then holds trivially: the only thing deleted is the asset that never
   had another version.
 - Archives: verification runs in parallel with extraction, since a pending
@@ -431,189 +673,114 @@ not vouch for is now hashed once by Serve.
   extraction needs (S3 credentials, the callback secret, long lifetimes), so a
   separate container class would duplicate the image and the lifetime
   handling for nothing. It streams the object over the S3 API, resumes a
-  broken read at the offset it reached (up to five attempts), posts
+  broken read at the offset it reached (up to five attempts), and starts over
+  when the ETag or the size shows that the object was replaced meanwhile, or
+  when the store sends no ETag. It posts
   `running` every two minutes, and reports `completed` with `sha256` or
   `failed` to `POST /api/internal/jobs/:id/status` with
   `INTERNAL_API_SECRET`. Node: `ContainerLauncher.verifyIntegrity` hashes in
   process and returns the hash, which the queue consumer settles at once.
-  `core/` sees one port and does not branch on the runtime. Verifying small
-  objects inside the Worker queue consumer was not done: every object still
-  goes to the container.
+  `core/` sees one port and does not branch on the runtime. On Cloudflare an
+  object of up to 32 MiB is read and hashed in the queue consumer
+  (`adapters/cloudflare/small-object.ts`), and only a larger one starts a
+  container. Otherwise every small upload would start one, for longer than the
+  read takes, and hold an instance that extraction needs.
 - Ledger safety: the job-status callback rewrites the asset row from a copy
   read earlier, so the asset upsert keeps `sha256` / `integrity` once the row
   is `verified`, whatever the copy says.
 
-**P2 — the blob layer (done).** Declared uploads are stored at
-`blobs/{scope}/{sha256}`; undeclared ones keep their per-asset key. URLs,
-responses and usage accounting do not change. The notes below describe P2
-as shipped; where the post-review change of 2026-11-10 altered it, the
-bullet says so.
+**P2: the blob layer (done).** Declared direct uploads are stored in
+`blobs/`; everything else keeps its classic key. URLs, responses and usage
+accounting do not change.
 
 - Ledger: migration `0013_blob_layer.sql` adds `blob_key` to `assets` and
-  `asset_versions` (NULL = the classic key) and the `blob_refs` table (`key`,
-  `scope`, `sha256`, `ref_count`, `state`, `claim_id`, `claim_expires_at`,
-  `zero_since`). `blob_key` is written when the row is created and never moves:
-  the asset upsert keeps an existing value over the model's. Every reader
-  resolves the original object through `originalKey` (`core/blob/model.ts`):
+  `asset_versions` (NULL is the classic key) and the table `blob_refs` (`key`,
+  `scope`, `sha256`, `ref_count`, `state`, `zero_since`). `blob_key` is written
+  with the row and moves at most once, from classic to a blob, by adoption.
+  The asset upsert keeps an existing value over the model's, so a stale copy of
+  the row cannot undo it.
+- Readers resolve the original through `originalKey` (`core/blob/model.ts`):
   `/files`, the file listing, extraction launches and retries, thumbnail
   messages, the verification message's `objectKey`. Extracted entries,
-  thumbnails and slots stay under the asset's prefix, so site hosting
-  (`core/site/hosting.ts`), which reads only extracted entries, is unchanged.
-  The extractor and verifier read the key they are given (`ARCHIVE_KEY`,
-  `OBJECT_KEY`) and derive only their output prefix from IDs, so the container
-  contract is unchanged. `blobKey` is on the domain model but not in the API:
-  responses go through `core/asset/response.ts`, which drops it.
-- Scope: `blobScope` (`core/blob/model.ts`) — the project's workspace,
-  `p_{projectId}` when the project has none, `_demo` without a project.
-  *(Changed on 2026-11-10; see Post-review change.)* Demo uploads now use
-  `_demo_{sessionId}`.
-- States: `uploading` (claimed by a session, no reference yet), `verifying`
-  (claim completed, hash not yet confirmed), `ready`, and `deleting` — the lock
-  a sweep takes before it removes an object. Nothing reserves, claims or
-  attaches to a key in `deleting`, so an object cannot be rewritten between a
-  sweep's decision and its delete.
-- Direct uploads (first upload and new version) are store-verified, so they
-  *reserve* the key: allowed when it is free, `ready`, or held by an expired
-  claim. Reserving a key no row references restarts its grace clock, so no
-  sweep can take it while the bytes are in flight. The body is always written,
-  which rewrites identical bytes when the blob exists; skipping the write is
-  P3. When the key is claimed, unverified or being deleted, the upload goes to
-  its classic key instead. The reference is taken in the same batch as the row
-  (`AtomicWrites.createAsset` / `createVersion`, `blob` input), after the bytes.
-  A failed row write no longer deletes the object when it is a blob: other
-  rows may reference it, and the sweeps reclaim it if none does.
-- Presigned sessions with a declared hash, single PUT or multipart, *claim* the
-  key. *(Changed on 2026-11-10; see Post-review change.)* Sessions no longer
-  claim or write blob keys; they upload to their classic key and are adopted
-  afterwards. As shipped, they claimed it (R2 keeping the single PUT's checksum
-  is still unconfirmed, so it is not treated as store-verified). A live claim by
-  another session → **409**; the claim lasts as long as the session. When the
-  blob already holds bytes (`ready`, `verifying`, `deleting`) the session falls
-  back to its classic key: refusing would break a client that uploads the same
-  file twice, and overwriting is what §3 forbids. P3 replaces the fallback with
-  the short-circuit. Completion checks the claim is still the session's, then
-  turns it into the first reference — `ready` if the store vouched for the hash,
-  `verifying` otherwise. A store-reported mismatch at completion deletes the
-  object before releasing the claim.
-- P1b on a blob: a match marks it `ready`. A mismatch deletes the asset
-  through `deleteAsset` (which releases its reference) and then the object
-  only if no other row references the key (`discardRejectedBlob`). In P2
-  nothing can — only a `ready` blob takes new references — but the rule is in
-  place for P3.
-- Deletes: `deleteAsset` releases the references the asset row and its
-  versions hold, counted from the rows inside the batch so a version created
-  meanwhile is not missed. Version deletion is now one atomic write
-  (`AtomicWrites.deleteVersion`): row, blob reference and usage decrement; the
-  usage decrement used to be separate calls in the route. Demo TTL expiry goes
-  through `AtomicWrites.deleteAsset` too. No path deletes a blob object inline.
-  A blob at zero gets `zero_since`.
-- Cleanup cron (`sweepBlobs`, `core/blob/usecase.ts`), after the prefix
-  drain and on the same subrequest budget: drop `uploading` claims past their
-  expiry (a partial multipart upload is left to the store's abort policy);
-  delete blobs with `ref_count = 0` for `BLOB_GRACE_MS` (24 h), finishing any
-  `deleting` lock a crashed sweep left; then reconcile one page of 200 `blobs/`
-  keys against `blob_refs`, deleting objects with no row whose store-reported
-  write time (`FileStorage.head().uploadedAt`, R2 `uploaded`) is older than the
-  grace period. The listing cursor lives in the `cache` KeyValue; losing it
-  restarts the listing.
-- Usage (ADR-004) is unchanged: counters move per asset and version row by
-  the row's size, whether or not the bytes are shared.
+  thumbnails and slots stay under the asset's prefix. The extractor and the
+  verifier read the key they are given. `blobKey` is on the domain model but
+  not in the API: `core/asset/response.ts` drops it.
+- Row writes (`adapters/sql/blob-refs.ts`, `originalStatements`): the caller of
+  `AtomicWrites.createAsset` or `createVersion` states where the row's bytes
+  come from (`OriginalSource`), and the batch checks the record. D1 has no
+  interactive transaction and `RAISE()` works only in triggers, so a check that
+  fails inserts a row with a NULL `state`, which the NOT NULL constraint
+  refuses, and the batch with it.
+- Rows are written once: a create never replaces an existing asset, and a
+  version is refused when its asset is gone.
+- Deletes: `deleteAsset` releases the references the asset row and its versions
+  hold, counted from the rows inside the batch. `AtomicWrites.deleteVersion` is
+  one atomic write of row, reference and usage. No path deletes a blob inline.
+- Cleanup cron (`sweepBlobs`, `core/blob/usecase.ts`), after the prefix drain
+  and on the same subrequest budget, of which 30 are kept for it: up to 100 due
+  records of each state at a time, in up to five rounds, then one page of 200
+  keys of `blobs/`. Each step of a round is one statement or one store call for
+  the whole page, so a run sweeps at least what a run can expire. An object the
+  store refuses to delete keeps its `deleting` record, moves behind the others
+  and is tried again by the next run; it holds up nothing else. The listing cursor lives in the `cache` KeyValue;
+  losing it restarts the listing.
+- A single-request upload through the compatible APIs (ADR-019), and an import from an
+  upstream, reserve their classic key in the ledger like any other upload without a
+  declared hash. The commit of a resumable or multipart upload writes classic keys
+  under its own generation hold and takes no part in the ledger. When its row write
+  fails it looks the row up, removes its bytes if it is not there, and keeps
+  them if the lookup fails. Every upload names its check, the ledger or such a
+  lookup (`RowCheck`, `core/asset/usecase/shared.ts`); there is no default.
+- Usage (ADR-004) moves per asset and version row by the row's size, whether or
+  not the bytes are shared.
 
-**P3 — deduplication inside the scope (done).** An upload of bytes the
-scope already holds no longer writes them again. Responses, URLs and usage
-accounting do not change. The empty-body request, the `parts: []` session
-and the 409s for sessions described below were removed on 2026-11-10 (see
-Post-review change); the direct-upload path and the conditional attach
-remain, the latter with a relaxed condition.
+**P3: deduplication inside the scope (done).** An upload of bytes the scope
+already holds does not keep a second copy.
 
-- When bytes can be reused (`isReusable`, `core/blob/usecase.ts`): the blob is
-  `ready` and at least one row references it. Rows are written only after
-  their bytes (§5) and objects are deleted only at zero references, so such a
-  blob has its object. A `ready` row at zero is never reused: it may be a
-  reservation whose write failed. `verifying`, `deleting` and claimed blobs
-  are not reused either; uploads of them behave as in P2. The lookup is by
-  the uploader's own blob key, so no other scope is ever consulted.
-- Direct uploads (first upload and new version, `storeDirectUpload`,
-  `core/blob/direct-upload.ts`). The body is still read to the end and hashed,
-  through a new `FileStorage.digest` (R2: `crypto.DigestStream`; Node:
-  `node:crypto`) that stores nothing and checks the length as `put` does. A
-  mismatch is still 422 and an overrun still 400. Then, in place of the
-  `put`, the blob is `head`ed: one store round trip for another, it confirms
-  the object is there before a row points at it, and it gives the size.
-  Matching the write's cost exactly was not done, because §4's timing argument
-  is about other workspaces, and an upload whose bytes exist only in another
-  workspace finds nothing in its own scope and writes like any fresh upload.
-  Inside the scope, "these bytes are already here" is not a secret.
-- The row a reused upload writes is the one a full upload of the same bytes
-  would have written: `size` from the stored object, `contentType`,
-  `contentEncoding` and `originalSize` from the request, the declared
-  `sha256`, `integrity: verified`, the blob key. `/files` serves an original by
-  its row's type and encoding, never the object's metadata, so the first
-  writer's metadata on a shared blob does not leak into later rows.
-- Empty body. *(Changed on 2026-11-10; see Post-review change.)* Now always a
-  mismatch unless the hash is that of zero bytes. As shipped: a direct upload
-  with `X-Content-SHA256` could send `Content-Length: 0` (or no body). That is
-  an ordinary upload of zero bytes: when the scope holds the declared bytes, the
-  asset or version is created from them; when it does not, the empty body is
-  checked against the declaration like any other body — 422 with the usual
-  message, and no reservation is taken. The SHA-256 of zero bytes matches an
-  empty body, so that declaration stores (or reuses) an empty file. Without a
-  declared hash, `Content-Length: 0` is still 400.
-- Presigned sessions with a declared hash of reusable bytes take no claim and
-  issue no URL. *(Changed on 2026-11-10; see Post-review change.)* Removed:
-  every session issues URLs. As shipped: the response was a `MultipartUploadSession` with
-  `parts: []` (whatever `partCount` was), plus `contentEncoding` when the server
-  compresses the file, as for any session. That shape is the least disruptive
-  one: the CLI and any client that handles multipart already upload nothing for
-  an empty list and then call `complete`, which creates the asset (`verified`,
-  no verification job, the blob's size, the session's encoding). Creating the
-  asset at session creation instead would have given the session endpoint a
-  second response type. The session records `blobReuse`. The 409 for a live
-  claim and the fallback to the classic key for `verifying`, `deleting` and
-  unreferenced blobs are unchanged.
-- Encoding on sessions. *(Changed on 2026-11-10; see Post-review change.)* The
-  guard went with session reuse: adoption follows a confirmed hash of the bytes
-  actually uploaded, so the row's encoding is that upload's own. As shipped: a
-  session's `contentEncoding` is the server's decision, and a client must hash
-  the gzipped bytes it will send. A client that hashed the raw file would fail
-  verification when uploading; reused, its asset would label raw bytes `gzip`.
-  So a session the server compresses reuses a blob only if the blob starts with
-  the gzip magic bytes (a two-byte range read); otherwise it falls back to an
-  upload. A direct upload needs no such check, because its `Content-Encoding` is
-  the client's own statement about the bytes the hash names.
-- Races. *(Changed on 2026-11-10; see Post-review change.)* The condition now
-  also accepts a `ready` blob unreferenced only since the lookup
-  (`stillAttachable`), and a session never answers 409. As shipped: the
-  reference is attached in the same batch as the row, and on condition
-  (`BlobAttach.existing`; `blobAttachExistingStatements`,
-  `adapters/sql/blob-refs.ts`): the blob must still be `ready` with
-  `ref_count > 0`. D1 has no interactive transaction and `RAISE()` works only in triggers, so
-  a failed condition is a NOT NULL violation on `blob_refs.state` (an INSERT for
-  a missing row, an UPDATE for one that does not qualify), which aborts the
-  whole batch: no row, no usage, no reference. The use case then reads the blob
-  row again; if it no longer qualifies the error is `BlobUnavailableError`,
-  otherwise the original error is passed on, so no driver wording is parsed. The
-  body is gone by then and was not stored, so the route answers **409**
-  ("deleted while the upload was in progress … upload again"). 409 rather than
-  503: nothing is wrong with the server, the resource changed under the request,
-  a retry succeeds at once (it finds no reusable blob and writes in full), and
-  the other "retry once the state changes" answers on these routes are already
-  409. A session whose blob is gone at completion (head or attach) answers 409
-  and is deleted, since it can never complete; the client starts a new one. The
-  condition requires a reference, not only `ready`, because a blob may reach
-  zero during the read, be swept after its grace period, and be re-reserved by a
-  failed upload as `ready` with no object. Sweeps need `BLOB_GRACE_MS` at zero
-  and the `deleting` lock, so in practice the 409 happens only when the last
-  other row holding the bytes is deleted while the body is in flight.
-- Usage (ADR-004) moves per row as before: a reused upload increments the
-  project and workspace counters by its size in the same batch.
-- P1b. A reused upload attaches to a `ready`, already verified blob, so its
-  row is `verified` and has no verification job. `discardRejectedBlob` is
-  unchanged: a rejected blob never left `verifying`, the conditional attach
-  refuses a `verifying` blob, so the rejected upload's reference is normally
-  its only one, and `markDeleting` still requires zero references.
+- What can be shared: a `ready` blob of the uploader's own scope that a row
+  references. One at zero references would do as well, but a sweep may take it
+  while a long upload is still arriving.
+- Direct uploads, first upload and new version (`storeDirectUpload`,
+  `core/blob/direct-upload.ts`). The body is read to the end and hashed through
+  `FileStorage.digest` (R2: `crypto.DigestStream`; Node: `node:crypto`), which
+  stores nothing and checks the length as `put` does. A mismatch is 422 and an
+  overrun 400, as for a fresh upload. Then the blob is `head`ed in place of the
+  `put`: one store round trip for another, and it confirms the object is there
+  before a row points at it.
+- The row of a shared upload is the one a full upload would have written:
+  `size` from the stored object, `contentType`, `contentEncoding` and
+  `originalSize` from the request, the declared `sha256`, `verified`. `/files`
+  serves an original by its row, never by the object's metadata.
+- An empty body with a declared hash is checked before the ledger is looked at:
+  422 unless the hash is that of zero bytes, which stores (or shares) an empty
+  file. Without a declaration, or labelled gzip, `Content-Length: 0` is 400.
+- If the blob is no longer `ready` when the row is written, the batch fails and
+  the route answers **409** (`BlobUnavailableError`, code `blob_unavailable`):
+  the body is gone by then and was not stored, and the client uploads again.
+  It takes an upload longer than the grace period, or a blob whose object the
+  store does not have. Such a blob is not offered again, so the next upload
+  stores the bytes. The error is recognised by reading the record again, not by
+  parsing a driver's message, and its text does not mention a stored copy.
+- Presigned sessions (`core/asset/usecase/create-upload-session.ts`) always
+  issue URLs for their own classic key, and record the scope
+  (`UploadSession.blobScope`) for later. They never answer 409.
+- Adoption (`core/blob/adoption.ts`). Once a declared upload's hash is
+  confirmed, at completion when the store vouched for it or when the P1b job
+  matches, and the scope holds a blob to share, the row is switched to it in the
+  write that happens anyway. The same batch retires the classic object, guarded
+  on the asset still having no `blob_key` and the blob's hash. The P1b job adopts
+  only if the object still has the entity tag recorded at completion, which
+  costs one `head` for every declared match, adopted or not. The blob's object
+  is `head`ed before the row gives up its own, or the row's own when there is no
+  blob. A blob whose object is missing is not adopted and not offered again. If
+  the blob is no longer `ready`, or no longer offered, when the row is written,
+  the write is repeated without adoption and the row stays on its classic key. Responses, jobs, usage and the request's store round trips
+  are the same with and without adoption. Undeclared uploads are never adopted.
+- The classic object goes after its grace period, not inline: an extraction
+  launched at completion can read it for hours, and an inline delete would be a
+  round trip that a request without adoption does not make.
 
-**P4 — backfill of pre-ADR rows (done).** Assets and versions stored before
+**P4: backfill of pre-ADR rows (done).** Assets and versions stored before
 ADR-017 get their hash recorded by a background job. URLs, responses and
 usage accounting do not change, and nothing moves into the blob layer.
 
@@ -621,9 +788,7 @@ usage accounting do not change, and nothing moves into the blob layer.
   the archive-extractor image in `MODE=verify` (the container only hashes
   and reports, and never sees a declared hash, so it needed no change);
   Node hashes in process through the same `ContainerLauncher.verifyIntegrity`
-  port. A small-object path inside the Worker was not added: it would be a
-  second hashing path to keep correct, for rows that the container handles
-  anyway.
+  port. Small objects are hashed in the queue consumer here too.
 - Job: a new type, `integrity-backfill` (`JobType` in the OpenAPI document),
   rather than a mode of `integrity-verification`. Verification settles only
   asset rows and can delete the upload; the backfill settles asset and
@@ -641,12 +806,12 @@ usage accounting do not change, and nothing moves into the blob layer.
   retry budget left) and tops them up to `INTEGRITY_BACKFILL_BATCH_SIZE`
   (default 2) with one page of rows that have no `sha256`, no `integrity`,
   no blob key and **no `integrity-backfill` job of any status**: assets
-  first, then versions, oldest first, rather than workspace by workspace as
-  the Negative consequences above put it; nothing depends on the order. The
+  first, then versions, oldest first; nothing depends on the order. The
   batch size bounds open jobs, not only new ones per tick, so a few
   multi-hour reads cannot pile up and take the extractor's `max_instances`
-  from extraction. `INTEGRITY_BACKFILL_ENABLED=true` turns the step on; it is
-  off by default, because turning it on is a capacity decision. Migration
+  from extraction. `INTEGRITY_BACKFILL_ENABLED=true` turns the step on, together with
+  `BLOB_STORAGE_ENABLED` (§7); it is off by default, because turning it on
+  is a capacity decision. Migration
   `0014_integrity_backfill.sql` adds partial indexes over the unhashed rows,
   so the page does not scan every asset every tick and the index is empty
   once the backfill is over.
@@ -667,215 +832,133 @@ usage accounting do not change, and nothing moves into the blob layer.
   stale rewrites (the extraction callback). `blob_key` stays NULL.
 - Missing objects: before starting a run the consumer `head`s the row's key,
   and a `failed` report is checked the same way. When the store answers "no
-  such object", the job is closed (`retryCount` past the budget, the key in
-  `error`) and a warning is logged; nothing is written to the row. Because the
+  such object", the job is closed (`retryCount` past the budget) and a warning with
+  the key is logged; nothing is written to the row. Because the
   row now has a job, it is never selected again. Any other read failure is
   transient and retried; when the retries run out the job is closed and the
   row stays as it was. `POST /api/v1/jobs/{id}/retry` re-runs either.
 
-**P5 — the CLI declares every upload (done).** Every CLI upload now
-declares the SHA-256 of the bytes it sends, uses deduplication where it can,
-and handles the 409s by their reason. The hash-only probe, the `parts: []`
-path and the `blob_claimed` handling were removed on 2026-11-10 (see
-Post-review change). `file sync` compares by SHA-256 where
-the ledger has a confirmed one. Code: `cli/transfer.ts` (uploads),
-`cli/hash.ts` (streaming hashes), `cli/sync-compare.ts` (sync).
+**P5: the CLI declares every upload (done).** Every CLI upload declares the
+SHA-256 of the bytes it sends, and `file sync` compares by SHA-256 where the
+ledger has a confirmed one. Code: `cli/transfer.ts` (uploads), `cli/hash.ts`
+(streaming hashes), `cli/sync-compare.ts` (sync).
 
-- When the hash is computed: before the first request, always. An upload
-  session needs it at creation (the blob key is fixed before a byte is
-  written), and so does the hash-only request below. A file of up to 1 GiB is
-  already read into memory for the upload, so it is hashed from that buffer
-  and costs only CPU. A larger file is streamed from disk, so it is read
-  twice: once to hash it, with a progress line on stderr, and once to upload
-  it. A local disk is much faster than any upload link, and that first pass
-  is what lets an upload of bytes the workspace holds skip the transfer.
-  Hashing while uploading and sending the hash at completion would need the
-  blob key to be decided at completion, which §3 rules out. *(Changed on
-  2026-11-10: no transfer is skipped any more, and sessions no longer have a
-  blob key. The hash is still needed up front: a single PUT carries it as the
-  signed checksum, and a direct upload sends it ahead of the body.)*
-- What the hash covers: the bytes sent, after the CLI's own gzip. Direct
-  uploads already stated their encoding (`Content-Encoding`). Upload sessions
-  now take it too (below), so the CLI never predicts the server.
-- Gzip on sessions (the open issue from P3). `POST /api/v1/assets/uploads`
-  takes an optional `contentEncoding`, `gzip` or `identity`. When given, the
-  server stores exactly that encoding and the response's `contentEncoding`
-  echoes it; any other value is refused by the body schema (400). When
-  omitted, the server decides with `shouldCompress`, as before, so old
-  clients are unaffected. The CLI always states it. If a server answers a
-  different encoding (one that predates the field), the CLI stops with an
+- When the hash is computed: before the first request, always. A single `PUT`
+  carries it as the signed checksum, and a direct upload sends it ahead of the
+  body. A file of up to 1 GiB is already read into memory for the upload, so it
+  is hashed from that buffer. A larger file is streamed from disk, so it is read
+  twice: once to hash it, with a progress line on stderr, and once to upload it.
+- What the hash covers: the bytes sent, after the CLI's own gzip. Every upload
+  states its encoding, so the CLI never predicts the server.
+- Encoding on sessions: `POST /api/v1/assets/uploads` takes an optional
+  `contentEncoding`, `gzip` or `identity`. When given, the server stores exactly
+  that encoding and the response echoes it; any other value is 400. When
+  omitted, the server decides with `shouldCompress`. A client that then hashed
+  the plain bytes, and is told `gzip`, has to start another session. If a server answers a different encoding, the CLI stops with an
   explanation instead of uploading bytes its hash does not name. Mirroring
-  `shouldCompress` in the CLI was not chosen: the two copies would have to
-  agree forever, and they already disagreed for files over 1 GiB, which the
-  CLI streams without gzip. Those were stored raw under a `gzip` label; they
-  are now stated `identity` and stored correctly.
-- The P3 gzip guard (`isGzipBlob`) now runs only for a session whose encoding
-  the server decided. A stated encoding is the client's own description of
-  the bytes its hash names, like a direct upload's `Content-Encoding`, so
-  reusing a blob for it records what a full upload of those bytes would.
-- Direct uploads (first upload with `--direct` or when presigned uploads are
-  unavailable, and every new version) of 1 MiB or more send the hash alone
-  first. *(Changed on 2026-11-10; see Post-review change.)* Removed: every
-  upload sends the whole file. As shipped, they sent it (`Content-Length: 0`). A
-  201 means the workspace held the bytes and nothing else is sent; a 422 (not
-  held) or a 400 (a server older than P3) is followed by the full upload. Below
-  1 MiB the probe would cost about as much as the transfer it might save, so the
-  file is sent at once. A version upload probes too, so a 409 for a pending
-  first upload costs no transfer.
-- Sessions for bytes the workspace holds come back with `parts: []`; the CLI
-  uploads nothing and completes with `{ "parts": [] }`. *(Changed on 2026-11-10;
-  see Post-review change.)* No server sends such a session any more; the CLI's
-  part loop handles an empty list harmlessly but no longer mentions it. The CLI
-  now also computes `partCount` from the bytes it sends, not from the raw size;
-  a compressible file between 100 MB and 1 GiB used to request parts for its raw
-  size and then send empty trailing parts, which multipart completion refuses.
-- Error codes. The `Error` schema gained an optional `code` (`ErrorCode` in the
+  `shouldCompress` in the CLI was not chosen: the two copies would have to agree
+  forever.
+- `partCount` is computed from the bytes the CLI sends, not from the raw size.
+- Error codes. The `Error` schema has an optional `code` (`ErrorCode` in the
   OpenAPI document): `checksum_mismatch` (422), `upload_under_verification`,
-  `blob_claimed` and `blob_unavailable` (409). *(Changed on 2026-11-10; see
-  Post-review change.)* `blob_claimed` is gone from the enum: it was never
-  released. One mapper (`core/asset/handler/errors.ts`) turns the four errors
-  into status, message and code for all four upload routes, so an error has one
-  code everywhere. The CLI branches on the code, never on the message.
+  `verification_stopped` and `blob_unavailable` (409). One mapper (`core/asset/handler/errors.ts`) turns
+  the errors into status, message and code for all upload routes. The CLI
+  branches on the code, never on the message.
 - What the CLI does with each 409:
   - `upload_under_verification`: it waits, polling `GET /api/v1/assets/{id}`
-    (5 s, doubling to 60 s) rather than re-sending the body, and uploads the
+    (5 s, doubling to 60 s) rather than sending the body again, and uploads the
     version once the asset is no longer `pending`. `--wait <minutes>` on
     `asset upload` bounds the wait (default 30; 0 fails at once). A 404 while
-    waiting means the first upload failed verification and was deleted, and
-    the CLI says that.
-  - `blob_claimed`: *(Changed on 2026-11-10; see Post-review change.)* removed.
-    As shipped: a file the Worker accepts directly (100 MB or less after gzip)
-    is uploaded directly at once; a direct upload stores at the classic key when
-    the blob is claimed, so it succeeds. A larger file retries the session after
-    10, 20, 40, 60, 60 and 60 s, then stops with an explanation.
-  - `blob_unavailable`: retried at once, up to twice. On a session the retry
-    is a new session, since the old one is spent. (Since 2026-11-10 only a
-    direct upload can get it.)
-- `file sync`: the file listing's entry for a single-file asset now carries
-  `sha256`, `integrity` and `contentEncoding`. Sync compares by SHA-256 when
-  the hash is `verified` and the file is not stored gzipped (the hash names
-  the stored bytes; the download is decompressed). A size mismatch decides
-  without reading the local file. Otherwise it falls back to the listing's
-  MD5 `hash`, then to size, as before. Local hashes are streamed.
+    waiting means the first upload failed verification and was deleted, and the
+    CLI says that.
+  - `blob_unavailable`: retried at once, up to twice.
+- `file sync`: the file listing's entry for a single-file asset carries
+  `sha256`, `integrity` and `contentEncoding`. Sync compares by SHA-256 when the
+  hash is `verified` and the file is not stored gzipped (the hash names the
+  stored bytes; the download is decompressed). A size mismatch decides without
+  reading the local file. Otherwise it falls back to the listing's MD5 `hash`,
+  then to size. Local hashes are streamed.
 
-All five phases are implemented.
+**Hashes of extracted entries (done).** The extractor hashes each entry's
+upload as the storage client reads it, so no entry is read twice or held in
+memory. The manifest line gains `sha256` and `integrity: "verified"`, the names
+an original uses, and the file listing passes them on.
 
-**Post-review change (2026-11-10).** A security review found that
-deduplication inside a scope was observable, and it was decided that it
-must not be, in any scope. Two findings:
-
-1. Every demo upload shared the scope `_demo`. Any anonymous caller could
-   send a hash-only upload and, if another anonymous user's demo asset with
-   those bytes was alive, get 201 and a new asset serving them: an
-   existence oracle and a fetch-by-hash.
-2. §4's justification for in-workspace short-circuits ("everyone in a
-   workspace can read its assets") fails once per-project roles arrive
-   (ADR-016). An editor of project A could then obtain project B's file by
-   its hash.
-
-What changed (§3 and §4 above are rewritten to match):
-
-- Demo scope (`blobScope`, `core/blob/model.ts`): `_demo_{sessionId}`, one
-  per anonymous session. Session IDs are 16 hex characters, so the scope is
-  one path segment that cannot collide with a workspace ID or `p_…`, and
-  `parseBlobKey` and the orphan sweep need no change. A demo upload without
-  a well-formed session ID gets no scope and is stored at its classic key.
-  Rows and objects under the old `_demo` keep working and are swept as
-  usual once unreferenced.
-- Direct uploads (`core/blob/direct-upload.ts`): the empty-body short-circuit
-  is gone. An empty body with a declared hash other than that of zero bytes
-  is 422 before the ledger is looked at. The P3 path stays: a full body is
-  read and hashed, and discarded when the scope holds a reusable blob, with
-  the same response. Its tail is a `head` where a fresh upload has the
-  `put`'s commit (see `confirmReuse` for why that is comparable enough).
-- Presigned sessions (`core/asset/usecase/create-upload-session.ts`): every
-  session uploads to its classic per-asset key and issues upload URLs.
-  Claiming the blob key when it is free and falling back to the classic key
-  otherwise was considered and rejected: the URL names the key, so which of
-  the two a client got would itself reveal whether the scope holds the
-  bytes. Sessions therefore take no claim at all, never answer 409, and
-  store only the scope (`UploadSession.blobScope`) for later.
-- Adoption (`core/blob/adoption.ts`). Once a declared upload's hash is
-  confirmed — at completion when the store vouched for it, or when the P1b
-  job matches — and the scope holds a reusable blob with that hash, the row
-  is switched to the blob in the write that happens anyway: at completion
-  the asset is created with the blob key, a conditional reference
-  (`BlobAttach.existing`) and a `retired` row for the classic object; after
-  verification the job's write carries the same three steps, each guarded
-  on the asset still having no `blob_key` and the blob's hash
-  (`blobAdoptStatements`, `adapters/sql/blob-refs.ts`). If the blob no
-  longer qualifies, the write fails as a whole and is repeated without
-  adoption (`writeWithAdoption`): the row stays on its classic key and
-  nothing differs for anyone. Responses, job rows, usage counters and the
-  request's store round trips are the same with and without adoption.
-  Undeclared uploads are never adopted, and a P1b mismatch on a classic-key
-  upload deletes it exactly as before.
-- When the classic object is deleted. Not inline, but by the grace sweep
-  `BLOB_GRACE_MS` (24 h) after the switch: the `retired` row is a
-  `blob_refs` row at zero references, keyed by the classic key, which
-  `listSweepable` and `markDeleting` treat like an unreferenced blob and
-  which no blob lookup can produce. Readers resolve the key from the row on
-  every request (`originalKey`), so new reads go to the blob at once, but a
-  `/files` response in flight, an extraction launched at completion with the
-  classic key (it runs in parallel with verification and can take hours),
-  or a queued thumbnail keep reading the classic object until it goes.
-  Deleting inline would also have given an adopting request an extra store
-  round trip that a non-adopting one does not make.
-- `blob_key` now moves at most once: classic → blob, by adoption, and never
-  back or between blobs. The asset upsert still keeps an existing value
-  over the model's, so a stale copy of the row cannot undo the switch.
-- The conditional attach (`stillAttachable`; `blobAttachExistingStatements`)
-  also accepts a `ready` blob that lost its last reference after the upload
-  looked it up: such a blob's `zero_since` is later than the lookup, and no
-  sweep may take it for a day, so its object is there. This removes the
-  ordinary case of `blob_unavailable`, the one answer only a duplicate could
-  get; what is left needs a ledger that disagrees with the store, or an
-  upload longer than the grace period. Its message no longer mentions a
-  stored copy.
-- Error codes: `blob_claimed` is removed from `ErrorCode` (nothing that used
-  it was released). `blob_unavailable` stays for direct uploads.
-- The CLI (`cli/transfer.ts`) no longer probes with the hash alone and no
-  longer handles `blob_claimed`; it still declares the hash on every upload
-  and handles `upload_under_verification` and `blob_unavailable`.
-- Code that only rows written by P2–P5 can reach is kept, so deployments
-  that ran this branch settle correctly: `uploading` claims (dropped by the
-  sweep when expired, taken over by `reserve`), `verifying` blobs
-  (`markVerified`, `discardRejectedBlob`). Nothing writes either state any
-  more. Sessions created by the pre-change code (with a claimed `blobKey`
-  or `blobReuse`) are not completed by the new code (completion looks at the
-  classic key and finds nothing, or fails to complete a multipart upload
-  started at the blob key); they existed only on development deployments of
-  this branch and expire within 24 hours.
+- The hash names the stored bytes, after gzip when the entry is stored
+  gzipped. `hash` stays the MD5 of the entry's own bytes. `verified` has its §1
+  meaning: Serve computed the hash over the bytes it stored. The archive
+  declares nothing to compare with.
+- No hash is better than a wrong one. When a path was stored more than once
+  with different bytes, or one upload of it failed and another succeeded, in
+  either order, the manifest lists the path without `sha256` and `integrity`.
+  A failed upload may still have been written, and last. This happens when a tar
+  repeats a name, and when a resumed run stores other bytes than the run before
+  it. Of the zip entries that end up under one path, only the last is stored,
+  and it keeps its hash. A path stored again with the same bytes keeps its hash
+  too.
+- One case is not covered. A tar repeats a name, the run stops after it stored
+  the later entry and before it noted that, and the client replaces the
+  archive through a URL that is still valid. If the new archive has the name
+  once, the next run may list the hash of bytes that were replaced.
+- When lines for a path disagree, the last stored one gives the size and MD5.
+  The final manifest is then built in a second pass, and the first pass stores
+  nothing, so a listing never shows a hash that is taken back later.
+- Both formats stay readable. Manifests and checkpoint chunks from before this
+  change have no such fields and list as they did. Readers of the old format
+  ignore the new fields. An archive extracted earlier gets hashes only when it
+  is extracted again; the backfill covers originals only.
+- The manifest stays bounded by the existing entry cap: a listed entry grows by
+  about 100 bytes. A failed upload adds one line to the job's temporary chunks,
+  never to the manifest, and none when its path is longer than the 1,024 bytes
+  a key can have.
+- `/files` does not send `X-Content-SHA256` for an extracted entry. The hash is
+  known only when the upload ends, too late for the object's own metadata, so
+  it lives in the manifest. Finding it there would cost an extra store read of
+  a file that grows with the archive, on each request. The listing has it.
+- A zip entry served or listed in place has no SHA-256, because Serve has not
+  hashed its bytes. The listing shows the archive's CRC-32 as `crc32:` in
+  `hash`. That finds accidental damage only: whoever makes the archive chooses
+  both the bytes and the CRC-32, so it is no protection against tampering.
 
 **Open issues.**
 
-- R2's store-side check on a presigned single `PUT` is still unconfirmed
-  against a real bucket. Upload with `x-amz-checksum-sha256`, then head the
-  object: if R2 keeps the hash, such uploads are `verified` at completion;
-  if not, they all go through the verification job.
+- R2 checks a presigned single `PUT` that declares its hash. On a real bucket
+  on 2026-12-25 it refused other bytes with `400 BadDigest`, before and after
+  completion, and a missing or changed hash header with `403`. It also honoured
+  `If-None-Match: *` sent along with a presigned URL: a second write got `412`,
+  before and after completion, and the file stayed the same. In that test the
+  header was not part of the signature, so the signed form is not confirmed. A
+  store that ignores the condition still takes no other bytes. A store that refuses it cannot
+  take single presigned uploads at all; there is no setting to leave it out.
+  **To check another bucket**, or another store that accepts the signing region
+  `auto`, take a bucket
+  that holds nothing of value and a key that may read, write and delete in it,
+  put them into `CHECK_S3_ENDPOINT`, `CHECK_S3_BUCKET`, `CHECK_S3_ACCESS_KEY_ID`
+  and `CHECK_S3_SECRET_ACCESS_KEY`, and run
+  `npx tsx scripts/check-presigned-checksum.ts`. For R2 the endpoint is
+  `https://<account>.r2.cloudflarestorage.com`. Six times `yes` means that the
+  store accepts a correct upload, refuses other bytes, a missing header, a
+  changed one and a second write, and keeps the hash. The Worker reads the hash through its R2 binding, not through the S3
+  API, so finish with Serve itself: upload a file through a session that
+  declares `sha256` and complete it. `integrity` is `verified` in that answer
+  if the binding reports the hash, and `pending` or absent if not.
 - The R2 adapter recognises a checksum mismatch by the error message
   (`/sha-?256|checksum|digest|10037/i`). R2 has no typed error for it; if
   the wording changes, a mismatch surfaces as 500 instead of 422.
-- Verification runs in the archive-extractor container and shares its
-  `max_instances`, so it competes with extraction for capacity. The P4
+- Verification of an object over 32 MiB runs in the archive-extractor container
+  and shares its `max_instances`, so it competes with extraction for capacity. The P4
   backfill does too; `INTEGRITY_BACKFILL_BATCH_SIZE` bounds its share, but
   nothing yields to extraction when the instances run out.
 - A rejected upload is recorded only on its job. There is no channel to
   notify the uploader (ADR-018 §6 asks for one).
 - `deleteAsset` leaves job rows behind, so the jobs of a deleted asset stay
   listed. This predates ADR-017.
-- (Rows from before 2026-11-10 only.) A blob whose verification runs out of
-  retries stays `verifying`: it keeps
-  serving, is never reused (later uploads of it go to their classic key), and
-  is swept once nothing references it. Marking a verified blob `ready` is a
-  write of its own after the row's; if it is lost, the blob is in that same
-  state.
 - The orphan sweep needs the store to report when an object was written. R2
   and the memory adapter do; a store that does not leaves orphans alone. A full
   pass over `blobs/` takes one tick per 200 keys.
 - Rows stored before P2 have `blob_key` NULL and stay at their classic keys,
   and P4 leaves its rows there too. P4 provides the hash such a move needs,
-  so what is left is a copy per object into `blobs/{scope}/{sha256}` (a
+  so what is left is a copy per object into `blobs/` (a
   multipart job for a large one) and switching the row's key with a
   reference taken; nothing does it yet. Until then those rows take no part
   in deduplication.
@@ -890,14 +973,9 @@ What changed (§3 and §4 above are rewritten to match):
   cron ticks running at the same moment could both select a row; the result
   is one duplicate read, and the second write finds the row hashed and does
   nothing.
-- `blob_unavailable` is still an answer only a duplicate can get. Since
-  2026-11-10 it needs a ledger that disagrees with the store (a referenced
-  blob whose object is missing) or a direct upload that takes longer than
-  `BLOB_GRACE_MS`, so in practice it does not happen; it is not removed,
-  because the body is gone by then and there is nothing else to answer.
 - An empty file can be uploaded directly only with
   `X-Content-SHA256: e3b0c442…b855` (the hash of zero bytes); without a
-  declaration `Content-Length: 0` is still 400, as before P3.
+  declaration `Content-Length: 0` is 400.
 - Presigned uploads never create a blob (§3): a file first uploaded through
   a session is stored at its classic key and is deduplicated only against
   blobs that direct uploads created. The CLI uploads first uploads through
@@ -905,39 +983,60 @@ What changed (§3 and §4 above are rewritten to match):
   until one of them is re-uploaded directly (as a version). Promoting a
   confirmed classic object into the blob layer — a server-side copy, a
   multipart copy for a large one — would close this; nothing does it yet.
-- The tail of a direct upload whose bytes are discarded is a `head` where a
-  fresh upload has the `put`'s commit. Both are one store round trip, but
-  they are not the same operation; a caller timing many uploads to the
-  millisecond might tell them apart through edge noise. Writing the bytes
-  again would equalise it at the cost of the write it saves.
-- Adoption keeps two copies of the bytes for `BLOB_GRACE_MS` (the blob and
-  the retired classic object). For a 250 GiB upload that is a day of double
-  storage.
-- `retired` rows live in `blob_refs` although they are not blobs: the grace
-  sweep was the mechanism with the right delay, and a row keyed by a classic
-  key cannot meet any blob lookup. A separate table would be cleaner if more
-  kinds of delayed deletion appear.
-- The job write after verification rewrites the asset row with an upsert, so
-  an asset deleted between the job's read and its write comes back (this
-  predates the post-review change). With adoption such a row also takes a
-  blob reference, which keeps the blob from being swept until the row is
-  deleted again.
+- The time of a direct upload can show whether the scope holds the declared
+  bytes (§4). A new body waits for the store, a held one is only read and
+  hashed; with a store slower than the client the difference is as long as the
+  write. A wrong body shows it too, so the hash is enough to ask. Writing the
+  bytes again in every case would close it, at the cost of the write it saves.
+  That is a condition for per-project read roles.
+- A store that limits how much it holds refuses a new body when it is full,
+  while a duplicate, which needs no room, is accepted.
+- A blob that serves several direct uploads has one entity tag. On a store
+  whose tag is the MD5 of the bytes (R2, the in-memory store, S3 without KMS)
+  each upload would have had the same tag anyway. On one that gives every
+  object its own tag, equal tags show inside a scope that the bytes are shared.
+- A zip with a large directory gets its container index before its row. If the
+  row is never written and nothing gives the keys up (a session the client
+  never completes again, a process that dies), the sweep deletes the original
+  and the index stays without a record.
+- An unfinished multipart upload is not aborted. The bucket needs a lifecycle
+  rule that removes incomplete multipart uploads. R2 has one by default, after
+  seven days; other stores need it added.
+- On a store that neither checks nor reports the hash signed into a `PUT` URL,
+  an uploader can replace the object between completion and verification. The
+  row is then left on its own key unless the object still has the tag recorded
+  at completion. Swapping the bytes back and forth around that check can still
+  leave the uploader's own file with the tag of other bytes.
+- Adoption keeps two copies of the bytes, the blob and the retired classic
+  object, until a day after the upload's last URL could have expired: at most
+  two days of double storage.
+- The commit of a resumable or multipart upload (ADR-019) whose row write reports an error decides
+  by reading the row back whether to keep its bytes. A write that arrives after
+  that check leaves a row without bytes, and a failed delete there leaves bytes
+  without a row. A row write that is executed again after its version was
+  deleted brings the row back without bytes. Reserving those keys in the ledger too would close all three.
+- An upload that takes more than a day between reserving its key and storing its
+  bytes may find the reservation swept. It then gives the key up, which records
+  it again. If that write fails too, an object at a classic key stays without a
+  record.
+- A store that applies a write more than a day after it reported an error can
+  leave an object at a classic key with no record of it. Under `blobs/` the
+  listing finds such an object; under `assets/` nothing does.
+- An asset deleted soon after a direct upload, with each of its versions
+  from the last two days at a classic key, and any version from 1 on deleted at one, leaves a `retired` record for a
+  key that no URL was ever issued for. The sweep drops it within two days,
+  or later when more is deleted than its rounds can take.
 - The CLI's wait for a pending first upload is 30 minutes by default. Hashing
   a 250 GiB upload can take about that long once the container is running, so
   a version uploaded right after such an upload may need a longer `--wait`.
-- New versions have no upload session. `asset upload` reads the file into
-  memory and sends it through the Worker, so versions are limited to what the
-  Worker accepts (100 MB on Cloudflare), as before P5.
 - Files over 1 GiB are uploaded by the CLI without gzip: compressing them
   would take another full pass to learn the size before the parts are cut.
 - `file sync` cannot use the SHA-256 of a gzip-stored file (it names the
-  compressed bytes, and the download is decompressed), and extracted archive
-  entries carry only the extractor's MD5. Both fall back to MD5 or size.
+  compressed bytes, and the download is decompressed), nor compare an entry
+  whose manifest line has none. Both fall back to MD5 or size.
 - A blob's object metadata (`Content-Type`, `Content-Encoding`) is whatever its
   first writer sent. `/files` does not read it, but readers that go through
-  the S3 API (the extractor and the verifier) get it with the bytes. This
-  started with P2's shared blobs; P3 makes the first writer's metadata stick
-  because later uploads no longer rewrite the object.
+  the S3 API (the extractor and the verifier) get it with the bytes.
 - The scope is fixed when the bytes are stored. A project that later moved to
   another workspace would keep its blobs in the old scope (reads still work,
   because the row records the key). No API moves a project today.

@@ -1,0 +1,14 @@
+The length in a gzip trailer is not checked.
+kills: ^TestGzipStreamChecksEachMember$
+diff --git a/container/archive-extractor/index_inflate.go b/container/archive-extractor/index_inflate.go
+--- a/container/archive-extractor/index_inflate.go
++++ b/container/archive-extractor/index_inflate.go
+@@ -236,7 +236,7 @@ func (z *gzipStream) endMember() error {
+ 		}
+ 		trailer[i] = b
+ 	}
+-	if binary.LittleEndian.Uint32(trailer[:4]) != z.memberCRC || binary.LittleEndian.Uint32(trailer[4:]) != uint32(z.memberSize) {
++	if binary.LittleEndian.Uint32(trailer[:4]) != z.memberCRC || binary.LittleEndian.Uint32(trailer[4:]) != uint32(z.memberSize) && false {
+ 		return errGzipChecksum
+ 	}
+ 	z.state = atMember

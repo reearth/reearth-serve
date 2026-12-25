@@ -1,0 +1,22 @@
+The xz reader keeps a record of every block.
+kills: ^TestXZKeepsNoRecordOfItsBlocks$
+diff --git a/container/archive-extractor/xz.go b/container/archive-extractor/xz.go
+--- a/container/archive-extractor/xz.go
++++ b/container/archive-extractor/xz.go
+@@ -224,12 +224,14 @@
+ 
+ // xzBlockList stands for the sizes of a stream's blocks, in constant memory.
+ type xzBlockList struct {
+-	count uint64
+-	hash  hash.Hash
++	count   uint64
++	hash    hash.Hash
++	records [][2]uint64
+ }
+ 
+ func (l *xzBlockList) add(unpadded, uncompressed uint64) {
+ 	l.count++
++	l.records = append(l.records, [2]uint64{unpadded, uncompressed})
+ 	var record [16]byte
+ 	binary.LittleEndian.PutUint64(record[:], unpadded)
+ 	binary.LittleEndian.PutUint64(record[8:], uncompressed)

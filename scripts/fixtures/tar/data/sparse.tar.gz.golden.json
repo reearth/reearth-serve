@@ -1,0 +1,30 @@
+{
+  "archive": "sparse.tar.gz",
+  "entries": [
+    {
+      "path": "after.txt",
+      "size": 5,
+      "crc32": "89444e41"
+    },
+    {
+      "path": "before.txt",
+      "size": 6,
+      "crc32": "d83b5dae"
+    },
+    {
+      "path": "large.gml",
+      "size": 2097252,
+      "crc32": "7d48066c"
+    },
+    {
+      "path": "last-empty.txt",
+      "size": 0,
+      "crc32": "00000000"
+    },
+    {
+      "path": "sparse.bin",
+      "size": 10240,
+      "crc32": "1f04dbc3"
+    }
+  ]
+}

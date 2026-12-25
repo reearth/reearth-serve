@@ -128,8 +128,8 @@ describe("_headers", () => {
     const res = await app.request(`http://localhost/files/${ASSET_ID}/about.html`);
     expect(res.status).toBe(200);
     expect(res.headers.get("X-Frame-Options")).toBe("DENY");
-    expect(res.headers.get("Referrer-Policy")).toBe("no-referrer");
-    // The apex keeps its attachment sandbox; a site host takes the rule's CSP.
+    // The apex applies neither: a site host takes both.
+    expect(res.headers.get("Referrer-Policy")).toBeNull();
     expect(res.headers.get("Content-Security-Policy")).toBe("sandbox");
   });
 
@@ -182,8 +182,8 @@ describe("_headers", () => {
   });
 
   test("a denylisted header never reaches the response", async () => {
-    // Seeded through the parser, which is where the denylist lives: the stored
-    // rules simply cannot name Cache-Control.
+    // Seeded through the parser, which drops both names, so the stored rules
+    // cannot carry them.
     const parsed = hosting({ headers: "/*\n  Cache-Control: public, max-age=99999999\n  ETag: \"mine\"" });
     expect(parsed.warnings).toHaveLength(2);
     const f = await siteFixture();
@@ -225,6 +225,15 @@ describe("the control files themselves", () => {
       const res = await app.request(`http://localhost/files/${ASSET_ID}/${name}`);
       expect(res.status).toBe(404);
       expect(await res.json()).toEqual({ error: "File not found" });
+    }
+  });
+
+  test("are not served through a rewrite", async () => {
+    for (const redirects of ["/c /_headers 200", "/c /%5Fredirects 200!"]) {
+      const { app, storage } = await rulesFixture({ redirects });
+      await seedEntry(storage, "_headers", "/*", "text/plain");
+      await seedEntry(storage, "_redirects", "/a /b", "text/plain");
+      expect((await app.request(`/files/${ASSET_ID}/c`)).status).toBe(404);
     }
   });
 
@@ -312,15 +321,18 @@ describe("_headers cannot undo the delivery's own safety headers (ADR-013 C3)", 
     expect(text.headers.get("Content-Security-Policy")).toBeNull();
   });
 
-  test("a header that speaks for a whole origin applies on a site host and not on the shared apex", async () => {
+  test("a stored rule cannot set a header whose effect outlives the response, on either kind of host", async () => {
     const f = await siteFixture();
-    seedHosting(f.versions, stored({ "strict-transport-security": "max-age=60", nel: "{}", refresh: "0; url=/elsewhere" }));
+    const names = [
+      "Strict-Transport-Security", "NEL", "Report-To", "Reporting-Endpoints", "Refresh", "Clear-Site-Data", "Alt-Svc",
+      "Accept-CH", "Critical-CH", "Set-Login", "Use-As-Dictionary", "Service-Worker-Allowed",
+      "Public-Key-Pins", "Public-Key-Pins-Report-Only",
+    ];
+    seedHosting(f.versions, stored(Object.fromEntries(names.map((name) => [name.toLowerCase(), "x"]))));
     const host = `${ASSET_ID}${SUFFIX}`;
     const site = await f.app.request(`http://${host}/`, { headers: { Host: host } });
-    expect(site.headers.get("Strict-Transport-Security")).toBe("max-age=60");
-    expect(site.headers.get("Refresh")).toBeNull();
     const apex = await f.app.request(`/files/${ASSET_ID}/index.html`);
-    for (const name of ["Strict-Transport-Security", "NEL", "Refresh"]) expect(apex.headers.get(name)).toBeNull();
+    for (const res of [site, apex]) for (const name of names) expect(res.headers.get(name), name).toBeNull();
   });
 
   test("a rule cannot tell a cache or a proxy to keep a response Serve marked otherwise", async () => {
@@ -339,13 +351,9 @@ describe("_headers cannot undo the delivery's own safety headers (ADR-013 C3)", 
     for (const res of [site, apex]) for (const name of names) expect(res.headers.get(name), name).toBeNull();
   });
 
-  test("a header a browser remembers for the origin, or acts on elsewhere, stays off the shared apex", async () => {
+  test("a header that speaks for a whole origin applies on a site host and not on the shared apex", async () => {
     const f = await siteFixture();
-    const names = [
-      "Accept-CH", "Critical-CH", "Origin-Agent-Cluster", "Set-Login", "Use-As-Dictionary",
-      "Reporting-Endpoints", "Content-Security-Policy-Report-Only", "Link", "Speculation-Rules",
-      "Public-Key-Pins", "Public-Key-Pins-Report-Only",
-    ];
+    const names = ["Origin-Agent-Cluster", "Content-Security-Policy-Report-Only", "Link", "Speculation-Rules"];
     seedHosting(f.versions, stored(Object.fromEntries(names.map((name) => [name.toLowerCase(), "x"]))));
     const host = `${ASSET_ID}${SUFFIX}`;
     const site = await f.app.request(`http://${host}/`, { headers: { Host: host } });
@@ -366,5 +374,185 @@ describe("_headers cannot undo the delivery's own safety headers (ADR-013 C3)", 
     const res = await f.app.request(`http://${host}/`, { headers: { Host: host } });
     expect(res.headers.get("Content-Disposition")).toBe('inline; filename="index.html"');
     expect(res.headers.get("Content-Security-Policy")).toBe("default-src 'self'");
+  });
+});
+
+/** Every name a rule must not reach a response with on a site host. */
+const DENIED_ON_A_SITE = [
+  "accept-ch", "critical-ch", "set-login", "use-as-dictionary", "date", "edge-control", "vendor-cache-control",
+  "cache-tag", "vendor-cache-tag", "surrogate-key", "netlify-vary", "no-vary-search", "x-lighttpd-send-file",
+  "x-envoy-upstream", "x-litespeed-cache", "x-reproxy-url",
+  "refresh", "clear-site-data", "nel", "report-to", "reporting-endpoints",
+  "strict-transport-security", "public-key-pins", "public-key-pins-report-only",
+  "service-worker-allowed", "alt-svc", "location", "content-location", "set-cookie2",
+  "connection", "keep-alive", "proxy-authenticate", "proxy-connection", "te", "trailer",
+  "transfer-encoding", "upgrade", "expires", "pragma", "age", "cdn-cache-control",
+  "cloudflare-cdn-cache-control", "surrogate-control", "x-accel-redirect", "x-sendfile",
+];
+
+describe("which rule headers reach a response (ADR-013 C3)", () => {
+  const SITE = `${ASSET_ID}${SUFFIX}`;
+  const names = (res: Response) => [...res.headers.keys()].sort();
+
+  /** Rules straight onto the version, as one extracted earlier would hold them. */
+  async function stored(headers: Record<string, string>) {
+    const f = await siteFixture();
+    await seedEntry(f.storage, "notes.txt", "hi", "text/plain");
+    const plain = {
+      apex: names(await f.app.request(`/files/${ASSET_ID}/notes.txt`)),
+      site: names(await f.app.request(`http://${SITE}/notes.txt`, { headers: { Host: SITE } })),
+    };
+    seedHosting(f.versions, { headers: [{ pattern: "/*", headers }], redirects: [], warnings: [] });
+    const apex = await f.app.request(`/files/${ASSET_ID}/notes.txt`);
+    const site = await f.app.request(`http://${SITE}/notes.txt`, { headers: { Host: SITE } });
+    expect([apex.status, site.status]).toEqual([200, 200]);
+    return { ...f, plain, apex, site };
+  }
+
+  test("the apex applies the allowlist and nothing else", async () => {
+    const allowed = {
+      "x-robots-tag": "noindex",
+      "x-frame-options": "DENY",
+      "permissions-policy": "camera=()",
+      "content-language": "ja",
+      "cross-origin-opener-policy": "same-origin",
+      "cross-origin-embedder-policy": "require-corp",
+      "cross-origin-resource-policy": "cross-origin",
+    };
+    const { apex, plain } = await stored({
+      ...allowed,
+      ...Object.fromEntries(DENIED_ON_A_SITE.map((name) => [name, "x"])),
+      link: "</app.css>; rel=preload; as=style",
+      "referrer-policy": "unsafe-url",
+      "content-security-policy": "default-src *",
+      "x-anything-else": "1",
+    });
+    expect(names(apex)).toEqual([...plain.apex, ...Object.keys(allowed)].sort());
+    for (const [name, value] of Object.entries(allowed)) expect(apex.headers.get(name)).toBe(value);
+  });
+
+  test("the apex applies the same allowlist to the archive's 404.html", async () => {
+    const f = await siteFixture();
+    await seedNotFoundPage(f.storage);
+    const headers = { "x-frame-options": "DENY", link: "</app.css>; rel=preload", "referrer-policy": "unsafe-url", "x-anything-else": "1" };
+    seedHosting(f.versions, { headers: [{ pattern: "/*", headers }], redirects: [], warnings: [] });
+    const apex = await f.app.request(`/files/${ASSET_ID}/missing`);
+    const site = await f.app.request(`http://${SITE}/missing`, { headers: { Host: SITE } });
+    expect([apex.status, site.status]).toEqual([404, 404]);
+    expect(Object.keys(headers).map((name) => apex.headers.has(name))).toEqual([true, false, false, false]);
+    expect(Object.keys(headers).map((name) => site.headers.has(name))).toEqual([true, true, true, true]);
+  });
+
+  test("a site host drops the denied names of a stored rule and keeps the rest", async () => {
+    const kept = {
+      link: "</app.css>; rel=preload; as=style",
+      "referrer-policy": "no-referrer",
+      "content-security-policy": "default-src 'self'",
+      "x-anything-else": "1",
+    };
+    const { site, plain } = await stored({
+      ...kept, ...Object.fromEntries(DENIED_ON_A_SITE.map((name) => [name, "x"])),
+    });
+    expect(names(site)).toEqual([...plain.site, ...Object.keys(kept)].sort());
+  });
+
+  test("a stored value that no header can carry is left out", async () => {
+    const { apex, site, plain } = await stored({ "content-language": "日本語" });
+    expect(names(apex)).toEqual(plain.apex);
+    expect(names(site)).toEqual(plain.site);
+  });
+
+  test("the case and spacing of a stored name do not matter", async () => {
+    const { apex, site, plain } = await stored({
+      "Refresh": "1", " Clear-Site-Data ": "\"*\"", "NEL\t": "{}", " X-Frame-Options ": "DENY",
+    });
+    expect(names(apex)).toEqual([...plain.apex, "x-frame-options"].sort());
+    expect(names(site)).toEqual([...plain.site, "x-frame-options"].sort());
+  });
+
+  test("a cookie read keeps its own Cross-Origin-Resource-Policy", async () => {
+    const f = await stored({ "cross-origin-resource-policy": "cross-origin" });
+    await protect(f.metadata, ASSET_ID, "hunter22");
+    const posted = await f.app.request(`/files/${ASSET_ID}/_serve/auth`, {
+      method: "POST", body: new URLSearchParams({ password: "hunter22" }),
+    });
+    const cookie = posted.headers.get("Set-Cookie")!.split(";")[0];
+    const res = await f.app.request(`/files/${ASSET_ID}/notes.txt`, { headers: { Cookie: cookie } });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Cross-Origin-Resource-Policy")).toBe("same-origin");
+  });
+});
+
+describe("a redirect stays inside the site (ADR-013 C3)", () => {
+  const ORIGINS = {
+    apex: { root: `http://localhost/files/${ASSET_ID}/`, headers: {} },
+    site: { root: `http://${ASSET_ID}${SUFFIX}/`, headers: { Host: `${ASSET_ID}${SUFFIX}` } },
+  };
+  const PATHS = [
+    "%09/other.example", "%0A/other.example", "%0D%0A/other.example", "/other.example",
+    "//other.example", "%09//other.example", "%252e%252e/%252e%252e/x", "%252e%252e//other.example",
+    "a//other.example", "%3F/other.example", "%23/other.example", "https:/other.example",
+    "https://other.example", "@other.example", "%E6%97%A5%E6%9C%AC", "%20/other.example",
+  ];
+
+  /** Follow one rule on one origin the way a browser resolves `Location`. */
+  async function follow(redirects: SiteHosting["redirects"], origin: keyof typeof ORIGINS, path: string) {
+    const f = await siteFixture();
+    seedHosting(f.versions, { headers: [], redirects, warnings: [] });
+    const { root, headers } = ORIGINS[origin];
+    const res = await f.app.request(`${root}${path}`, { headers });
+    const location = res.headers.get("Location");
+    return { status: res.status, root, target: location === null ? null : new URL(location, `${root}${path}`).href };
+  }
+
+  describe.each(["apex", "site"] as const)("on the %s", (origin) => {
+    test.each(PATHS)("a splat rule given %s", async (path) => {
+      for (const force of [true, false]) {
+        for (const to of ["/:splat", "/sub/../:splat", "/:splat/"]) {
+          const { status, target, root } = await follow([{ from: "/s/*", to, status: 302, force }], origin, `s/${path}`);
+          if (target === null) expect([400, 404]).toContain(status);
+          else expect(target.startsWith(root) && !target.slice(root.length).startsWith("/"), `${to} gave ${target}`).toBe(true);
+        }
+      }
+    });
+
+    test.each([
+      "/.//other.example", "/x/..//other.example", "/%2e//other.example", "/x/%2E%2e//other.example",
+      "/../../other", "/%2e%2e/%2E%2E/other", "/\t/other.example", "/\\other.example",
+      "//other.example", "https://other.example/", "/%2Fother.example", "/%5Cother.example",
+    ])("a stored target %s does not match", async (to) => {
+      for (const status of [200, 302]) {
+        const res = await follow([{ from: "/go", to, status, force: true }], origin, "go");
+        expect([res.status, res.target], String(status)).toEqual([404, null]);
+      }
+    });
+
+    test("an ordinary splat keeps every character of the path it moves", async () => {
+      const name = "a%20b/100%25%3F%23%E6%97%A5.txt";
+      const { target, root } = await follow(parseRedirects("/old/* /new/:splat 301").rules, origin, `old/${name}?q=1`);
+      expect(target).toBe(`${root}new/${name}?q=1`);
+    });
+
+    test("a rewrite serves the file its target names, encoded or not", async () => {
+      const f = await siteFixture();
+      await seedEntry(f.storage, "a b.txt", "spaced", "text/plain");
+      await seedEntry(f.storage, "50%25.txt", "percent", "text/plain");
+      seedHosting(f.versions, hosting({ redirects: "/one /a%20b.txt 200\n/r/* /:splat 200" }));
+      const { root, headers } = ORIGINS[origin];
+      expect(await (await f.app.request(`${root}one`, { headers })).text()).toBe("spaced");
+      expect(await (await f.app.request(`${root}r/50%2525.txt`, { headers })).text()).toBe("percent");
+    });
+  });
+
+  test("a directory redirect on a site host stays on it", async () => {
+    const f = await siteFixture();
+    const { root, headers } = ORIGINS.site;
+    await seedEntry(f.storage, "\t/x/index.html", INDEX_HTML);
+    const inside = await f.app.request(`${root}%09/x`, { headers });
+    expect(new URL(inside.headers.get("Location")!, root).href).toBe(`${root}%09/x/`);
+    for (const path of ["/docs", "%2Fdocs", ".//docs"]) {
+      const res = await f.app.request(`${root}${path}`, { headers });
+      expect([res.status, res.headers.get("Location")]).toEqual([400, null]);
+    }
   });
 });

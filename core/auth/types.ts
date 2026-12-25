@@ -26,10 +26,17 @@ export class BearerCredential {
   }
 }
 
+/**
+ * `verified` is the issuer's word that the address belongs to the caller. An
+ * issuer can let people type in any address, so nothing may identify or admit
+ * a caller by one that is not verified.
+ */
+export type CallerEmail = { address: string; verified: boolean };
+
 export type VerifiedCaller = {
   kind: "user";
   sub: string;
-  email?: string;
+  email?: CallerEmail;
   name?: string;
   credential: BearerCredential;
 };
@@ -37,7 +44,7 @@ export type VerifiedCaller = {
 export interface AuthUser {
   id: string;
   sub: string;
-  email?: string;
+  email?: CallerEmail;
   name?: string;
 }
 

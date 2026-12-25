@@ -1,4 +1,5 @@
 import { handleScheduled } from "../../core/cleanup/handler";
+import { handleEventSchedule } from "../../core/event/scheduled";
 import { handleQueue } from "../../core/extraction/handler";
 import type { ThumbnailMessage } from "../../core/thumbnail/queue";
 import type { QueueMessage } from "../../core/queue/port";
@@ -29,7 +30,9 @@ export async function runCron(runtime: NodeRuntime): Promise<CronResult> {
   const { deps, extractionQueue, thumbnailQueue, kv } = runtime;
   const skipped: string[] = [];
 
-  await handleScheduled(deps);
+  await handleEventSchedule(deps, null);
+  // The queues are drained even when a cleanup step failed, which the caller is told at the end.
+  const cleanup = await handleScheduled(deps).then(() => null, (error: unknown) => ({ error }));
 
   const extraction = await drain(extractionQueue, (messages) => handleQueue(messages, deps));
 
@@ -42,6 +45,7 @@ export async function runCron(runtime: NodeRuntime): Promise<CronResult> {
   }
 
   const kvSwept = await kv.sweepExpired();
+  if (cleanup) throw cleanup.error;
 
   return { extraction, thumbnail, kvSwept, ...(skipped.length > 0 && { skipped }) };
 }

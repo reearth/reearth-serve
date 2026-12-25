@@ -1,5 +1,8 @@
 import type { MiddlewareHandler } from "hono";
+import { bodyEndedEarlyResponse, formTooLargeResponse } from "../access/page";
+import { MAX_FORM_BYTES, readBody } from "../body-limit";
 import type { AppEnv } from "../types";
+import { originPath } from "./location";
 
 /**
  * Site hosts: one hostname per asset (ADR-013 B1).
@@ -259,7 +262,7 @@ export function siteHostMiddleware(opts: SiteHostOptions): MiddlewareHandler<App
     if (target.preview) headers.set(SITE_PREVIEW_HEADER, target.preview);
 
     const rewritten = await rewriteRequest(c.req.raw, url, headers);
-    if (!rewritten) return tooLargeResponse();
+    if (rewritten instanceof Response) return rewritten;
     const res = await opts.serve(rewritten);
 
     return unrewriteLocation(res, prefix);
@@ -267,45 +270,30 @@ export function siteHostMiddleware(opts: SiteHostOptions): MiddlewareHandler<App
 }
 
 /**
- * The largest body the rewrite will carry, in bytes.
- *
- * The only `POST` a site host has is the password form (ADR-013 B7), which is a
- * few hundred bytes. The body is buffered rather than streamed because a
- * duplex request body is not portable across the two runtimes, and buffering
- * only makes sense with a bound on it — otherwise a visitor could make the
- * process hold an arbitrarily large upload for a route that does not exist.
- */
-const MAX_REWRITTEN_BODY_BYTES = 64 * 1024;
-
-/**
  * Build the request the file-only router is asked to serve.
  *
- * `GET`/`HEAD` have no body. Anything else is buffered, so the form endpoint
- * can read it; a body over the cap yields null, which the caller turns into a
- * `413`.
+ * `GET`/`HEAD` have no body. The only `POST` a site host has is the password
+ * form (ADR-013 B7), so anything else is buffered up to the size of that form,
+ * because a duplex request body is not portable across the two runtimes. The
+ * answer is a `413` for a larger one and a `400` for one that breaks off.
  */
 async function rewriteRequest(
   original: Request,
   url: URL,
   headers: Headers,
-): Promise<Request | null> {
+): Promise<Request | Response> {
   const method = original.method;
   if (method === "GET" || method === "HEAD") {
     return new Request(url, { method, headers });
   }
-  const declared = Number.parseInt(original.headers.get("Content-Length") ?? "", 10);
-  if (Number.isFinite(declared) && declared > MAX_REWRITTEN_BODY_BYTES) return null;
-
-  const body = await original.arrayBuffer();
-  if (body.byteLength > MAX_REWRITTEN_BODY_BYTES) return null;
+  let body: Awaited<ReturnType<typeof readBody>>;
+  try {
+    body = await readBody(original, MAX_FORM_BYTES);
+  } catch {
+    return bodyEndedEarlyResponse();
+  }
+  if (!body) return formTooLargeResponse();
   return new Request(url, { method, headers, body });
-}
-
-function tooLargeResponse(): Response {
-  return new Response("Payload too large", {
-    status: 413,
-    headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
-  });
 }
 
 /**
@@ -313,7 +301,7 @@ function tooLargeResponse(): Response {
  *
  * `410`, not `404`: for the 30 days of the cooldown the name is still held, so
  * "gone" is the true answer and it does not invite a claim. `no-store` because
- * the page turns back into a site the moment the project re-points the name,
+ * the page can turn back into a site once the cooldown is over,
  * and `noindex` so a search engine does not keep the tombstone.
  */
 export function goneResponse(): Response {
@@ -362,14 +350,17 @@ const GONE_PAGE =
  * The file handler's directory redirect (`/docs` → `/docs/`, ADR-013 A1) is
  * built from the URL it was given, which on a site host is the rewritten one.
  * Sent as-is it would point the visitor at `{id}.suffix/files/{id}/docs/`.
+ *
+ * Every `Location` a site host sends passes here, so this is also where it is
+ * held to the site: one that leads elsewhere, before or after the prefix comes
+ * off, becomes the site's root.
  */
 function unrewriteLocation(res: Response, prefix: string): Response {
   const location = res.headers.get("Location");
   if (!location) return res;
-  const target = new URL(location, "http://site.invalid");
-  if (!target.pathname.startsWith(prefix)) return res;
-  target.pathname = target.pathname.slice(prefix.length) || "/";
-  res.headers.set("Location", location.startsWith("/") ? target.pathname + target.search : target.toString());
+  const path = originPath(location);
+  const own = path?.startsWith(`${prefix}/`) ? originPath(path.slice(prefix.length)) : path;
+  res.headers.set("Location", own ?? "/");
   return res;
 }
 

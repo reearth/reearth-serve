@@ -26,8 +26,10 @@ and recommends accepting this ADR in its place.
 
 **What must be settled before building**
 
-- A slot hangs from a version, and an asset that was never overwritten has no
-  version row. The ADR-005 amendment on version 0 comes first.
+- A slot hangs from a version. An original upload can now be a version, number 0
+  (ADR-005), but it has no version row and no `v/{vid}/` prefix, and an asset may
+  have none. What a slot of an original hangs from, and where it is stored, is
+  open.
 - Applications learn of new work from events (ADR-007) and sign in with API
   keys (ADR-014, deferred). Neither is built.
 - **Access of a multi-source result.** §3a gives it its own access mode.

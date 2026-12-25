@@ -1,0 +1,14 @@
+A pack too long for one upload is written.
+kills: ^TestIndexCaps$/^pack$
+diff --git a/container/archive-extractor/pack_writer.go b/container/archive-extractor/pack_writer.go
+--- a/container/archive-extractor/pack_writer.go
++++ b/container/archive-extractor/pack_writer.go
+@@ -38,7 +38,7 @@ type writerFunc func([]byte) (int, error)
+ func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
+ 
+ func (p *packWriter) writeOut(b []byte) (int, error) {
+-	if limit := p.segments.caps.packBytes; p.written+int64(len(b)) > limit {
++	if limit := p.segments.caps.packBytes; false {
+ 		return 0, fmt.Errorf("%w: a pack of more than %d bytes", errNotIndexable, limit)
+ 	}
+ 	n, err := p.w.Write(b)

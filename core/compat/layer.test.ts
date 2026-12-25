@@ -1,20 +1,24 @@
 import { describe, expect, test, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { fixture } from "../../adapters/memory/fixture";
+import { storeCredentials } from "../../adapters/memory/service-fixture";
 import { MemoryProjectStore } from "../../adapters/memory/site-fixture";
 import type { ServiceRole } from "../auth/types";
 import { objectLayer } from "./layer";
+import { NO_ARCHIVE_SETTINGS, type ArchiveSettings } from "../asset/archive-settings";
 import { updateAsset } from "../asset/usecase/update-asset";
 import { deleteVersion } from "../asset/usecase/delete-version";
 import type { BucketName, CredentialId, ObjectInfo, ObjectKey, PutMeta, Result, SizedBody } from "./model";
 
 const BUCKET = "media";
 
-async function layerFixture() {
+async function layerFixture(deps: { archiveSettings?: ArchiveSettings } = {}) {
   const projects = new MemoryProjectStore();
   await projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
-  const f = await fixture({ projects });
-  await f.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
+  const f = await fixture({ projects, ...deps });
+  await f.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
+  await storeCredentials(f.compat, ["cred-viewer"], { role: "viewer" });
+  await storeCredentials(f.compat, ["cred-editor"]);
   const as = (role: ServiceRole) => objectLayer(f.deps, {
     kind: "service", id: `cred-${role}` as CredentialId, grant: { projectId: "p1", bucket: BUCKET as BucketName, role }, revokedAt: null,
   });
@@ -81,6 +85,14 @@ describe("put and head", () => {
     expect((await f.viewer.head(BUCKET, key("k.txt")))).toMatchObject({ ok: true, value: { generation: second.value.generation } });
   });
 
+  test.each([[true, "7z"], [false, undefined]])("a .7z is an archive only while its setting is on (%s), overwritten or new", async (moreFormats, format) => {
+    const f = await layerFixture({ archiveSettings: { ...NO_ARCHIVE_SETTINGS, moreFormats } });
+    written(await f.editor.put(BUCKET, key("a.7z"), meta(), body("one")));
+    written(await f.editor.put(BUCKET, key("a.7z"), meta(), body("two!")));
+    const [asset] = f.assets();
+    expect([asset.archiveFormat, f.versionsOf(asset.id)[0].archiveFormat]).toEqual([format, format]);
+  });
+
   test("ifGenerationMatch guards both the absent and the present case", async () => {
     const f = await layerFixture();
     expect(await f.editor.put(BUCKET, key("k"), meta({ ifGenerationMatch: 3 }), body("x")))
@@ -102,17 +114,16 @@ describe("put and head", () => {
 });
 
 describe("open", () => {
-  test("names the asset and version delivery serves, with the head's info", async () => {
+  test("answers the live version's info and locates its bytes", async () => {
     const f = await layerFixture();
     written(await f.editor.put(BUCKET, key("k.txt"), meta(), body("one")));
     const second = written(await f.editor.put(BUCKET, key("k.txt"), meta(), body("two!")));
     const opened = await f.viewer.open(BUCKET, key("k.txt"));
     if (!opened.ok) throw new Error(opened.error.code);
-    const [asset] = f.assets();
-    const latest = f.versionsOf(asset.id).at(-1)!;
     expect(opened.value.info).toEqual(second);
-    expect(opened.value.resolved.asset.id).toBe(asset.id);
-    expect(opened.value.resolved.version?.id).toBe(latest.id);
+    const located = await opened.value.locate({ range: null, ifRange: undefined });
+    if (!located || "refused" in located) throw new Error("not located");
+    expect(await new Response(located.file.body as ReadableStream<Uint8Array>).text()).toBe("two!");
   });
 
   test("a missing key is no_such_key and an unknown bucket no_such_bucket", async () => {
@@ -202,7 +213,7 @@ describe("generations", () => {
     await f.editor.put(BUCKET, key("k"), meta(), body("one"));
     const two = written(await f.editor.put(BUCKET, key("k"), meta(), body("two")));
     const asset = f.assets()[0];
-    await deleteVersion(f.versions, f.metadata, f.deps.writes, asset.id, f.versionsOf(asset.id)[0].id);
+    await deleteVersion(f.versions, f.deps.writes, asset.id, f.versionsOf(asset.id)[0].id);
     const three = written(await f.editor.put(BUCKET, key("k"), meta(), body("three")));
     expect(three.generation).toBeGreaterThan(two.generation);
     expect(written(await f.viewer.head(BUCKET, key("k")))).toEqual(three);

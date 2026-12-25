@@ -13,7 +13,6 @@ import (
 	"hash/crc32"
 	"io"
 	"math/rand/v2"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -186,6 +185,16 @@ func assertExtracted(t *testing.T, err error, mem *MemoryStorage, assetID string
 	}
 }
 
+func assertNothingStored(t *testing.T, err error, mem *MemoryStorage, assetID string, failed int, reason string) {
+	t.Helper()
+	if !errors.Is(err, errNothingStored) || !strings.Contains(err.Error(), fmt.Sprintf("the first of %d: ", failed)) || !strings.Contains(err.Error(), reason) {
+		t.Fatalf("Run error = %v, want that none of %d files was stored because of %q", err, failed, reason)
+	}
+	if got := extractedFiles(mem, assetID); len(got) != 0 {
+		t.Errorf("extracted %v, want no files", got)
+	}
+}
+
 func TestZipAboveTheByteCapIsRefused(t *testing.T) {
 	const mib = 1 << 20
 	incompressible := make([]byte, mib)
@@ -265,21 +274,10 @@ func TestEntryLargerThanDeclaredIsNotStored(t *testing.T) {
 			if ShouldCompress(name, declared) != transmuxed {
 				t.Fatalf("ShouldCompress(%q) = %v, want %v", name, !transmuxed, transmuxed)
 			}
-			srv := &statusServer{}
-			ts := httptest.NewServer(srv)
-			defer ts.Close()
-
 			mem := NewMemoryStorage()
 			archive := rawZip(t, deflatedZeros(t, name, declared, 1<<20))
-			err := runArchive(t, contentLengthStorage{mem}, "a", "a.zip", archive, ExtractionConfig{WorkerAPIURL: ts.URL})
-			assertExtracted(t, err, mem, "a", 0)
-
-			srv.mu.Lock()
-			last := srv.bodies[len(srv.bodies)-1]
-			srv.mu.Unlock()
-			if msg, _ := last["error"].(string); !strings.Contains(msg, "larger than its declared 2048 bytes") {
-				t.Errorf("job error = %q, want the entry reported as larger than declared", msg)
-			}
+			err := runArchive(t, contentLengthStorage{mem}, "a", "a.zip", archive, ExtractionConfig{})
+			assertNothingStored(t, err, mem, "a", 1, "larger than its declared 2048 bytes")
 		})
 	}
 }
@@ -337,6 +335,18 @@ func (s readerAtStorage) NewReaderAt(_ context.Context, key string) (io.ReaderAt
 	return countingReaderAt{r: newBytesReaderAt(data), reads: s.reads}, nil
 }
 
+type listWriteCounter struct {
+	readerAtStorage
+	listWrites *atomic.Int64
+}
+
+func (s listWriteCounter) PutObject(ctx context.Context, key string, body io.Reader, size int64, contentType string, opts *PutOptions) error {
+	if strings.HasSuffix(key, "/_entry_list.jsonl") {
+		s.listWrites.Add(1)
+	}
+	return s.readerAtStorage.PutObject(ctx, key, body, size, contentType, opts)
+}
+
 func TestTooManyZipEntriesIsRefusedBeforeReadingAny(t *testing.T) {
 	files := map[string]string{}
 	for i := range 50 {
@@ -349,11 +359,14 @@ func TestTooManyZipEntriesIsRefusedBeforeReadingAny(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	storage := readerAtStorage{MemoryStorage: NewMemoryStorage(), reads: new(atomic.Int64)}
+	storage := listWriteCounter{readerAtStorage{MemoryStorage: NewMemoryStorage(), reads: new(atomic.Int64)}, new(atomic.Int64)}
 	err := runArchive(t, storage, "a", "a.zip", archive, ExtractionConfig{Limits: ExtractionLimits{MaxEntries: 40}})
 	assertRefused(t, err, storage.MemoryStorage, "a", "MAX_ARCHIVE_ENTRIES")
 	if got, want := storage.reads.Load(), directoryReads.Load(); got != want {
 		t.Errorf("made %d reads, want only the %d of the central directory", got, want)
+	}
+	if n := storage.listWrites.Load(); n != 0 {
+		t.Errorf("began to write the entry list %d times, want 0", n)
 	}
 }
 

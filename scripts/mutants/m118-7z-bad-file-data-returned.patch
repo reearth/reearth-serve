@@ -1,0 +1,14 @@
+The last bytes of a 7z file are returned before its checksum is checked.
+kills: ^TestSevenZipChecksumMismatchFailsOnlyThatFile$
+diff --git a/container/archive-extractor/sevenzip.go b/container/archive-extractor/sevenzip.go
+--- a/container/archive-extractor/sevenzip.go
++++ b/container/archive-extractor/sevenzip.go
+@@ -298,7 +298,7 @@
+ 	c.err = io.EOF
+ 	if !c.want.matches(c.sum) {
+ 		c.err = errSevenZipChecksum
+-		return 0, c.err
++		return n, nil
+ 	}
+ 	return n, nil
+ }
