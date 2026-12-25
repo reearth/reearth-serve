@@ -926,9 +926,12 @@ every URL form, cookie/Basic proof, `private` caching, credentialed CORS
   cookie's `Path` to `/`.
 - **`SIGNING_SECRET`** is the cookie secret. It is set in both composition
   roots. Delivery tokens have their own key ring, `DELIVERY_TOKEN_KEYS`
-  (ADR-014 §4), so the two rotate apart. Unset, `PATCH` to `password`
-  is `503` and a protected asset answers `503 "SIGNING_SECRET not
-  configured"` rather than serving its bytes.
+  (ADR-014 §4), so the two rotate apart. Unset, or under 32 characters,
+  `PATCH` to `password` is `503` and a protected asset answers `503
+  "SIGNING_SECRET not configured"` rather than serving its bytes, and the
+  GCS token endpoint (ADR-019) answers `503` too. A short one is logged
+  without its value. A visitor has a cookie signed with the secret and could
+  try short keys against it without asking the server.
 - **Password storage.** PBKDF2-SHA256 via WebCrypto, 100 000 iterations,
   16-byte random salt, both base64. The work factor is encoded *inside* the
   stored hash (`pbkdf2-sha256$100000$…`); the unit suite injects a low count
