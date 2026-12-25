@@ -1,7 +1,7 @@
 import type { MultipartUploadResult, PresignedUploadResult, UploadSession } from "../model";
 import type { PresignedPut, PresignedUrlGenerator, UploadSessionStore } from "../repository";
 import { shouldCompress } from "../compression";
-import { generateId, storageKey } from "./shared";
+import { generateId, storageKey, versionStorageKey } from "./shared";
 import { storedMediaType } from "../../file/media-type";
 import type { BlobRefStore } from "../../blob/repository";
 
@@ -49,6 +49,8 @@ export async function createUploadSession(
     blobScope?: string | null;
     /** The ledger the session's key is reserved in (ADR-017 §5). Without it the session has no reservation. */
     blobRefs?: BlobRefStore;
+    /** The asset the upload adds a version to. Omitted, completing the session creates an asset. */
+    assetId?: string;
   },
 ): Promise<PresignedUploadResult | MultipartUploadResult> {
   const id = generateId();
@@ -70,7 +72,7 @@ export async function createUploadSession(
   // confirmed (core/blob/adoption.ts), out of the client's sight.
   return startSession(sessions, presignedUrls, {
     id, now, expiresAt, urlExpirySeconds, contentType, compress, sha256,
-    key: storageKey(id, params.filename),
+    key: options?.assetId ? versionStorageKey(options.assetId, id, params.filename) : storageKey(id, params.filename),
     blobScope: sha256 ? options?.blobScope ?? undefined : undefined,
     filename: params.filename, size: params.size, partCount: params.partCount,
   }, options);
@@ -84,7 +86,7 @@ async function startSession(
     compress: boolean; sha256: string | undefined; key: string; blobScope: string | undefined;
     filename: string; size: number; partCount?: number;
   },
-  options?: { sessionId?: string | null; projectId?: string | null; skipExtraction?: boolean; blobRefs?: BlobRefStore },
+  options?: { sessionId?: string | null; projectId?: string | null; skipExtraction?: boolean; blobRefs?: BlobRefStore; assetId?: string },
 ): Promise<PresignedUploadResult | MultipartUploadResult> {
   const { id, now, urlExpirySeconds, contentType, compress, sha256, key } = params;
   const encodingOpts = compress ? { contentEncoding: "gzip" as const } : undefined;
@@ -112,6 +114,7 @@ async function startSession(
 
     const session: UploadSession = {
       id,
+      ...(options?.assetId && { assetId: options.assetId }),
       filename: params.filename,
       contentType,
       size: params.size,
@@ -151,6 +154,7 @@ async function startSession(
 
   const session: UploadSession = {
     id,
+    ...(options?.assetId && { assetId: options.assetId }),
     filename: params.filename,
     contentType,
     size: params.size,

@@ -5,7 +5,7 @@ import { startDecompressing } from "../asset/compression";
 import type { AssetMetadata } from "../asset/model";
 import type { FileStorage } from "../asset/repository";
 import { resolveAssetVersion } from "../asset/usecase";
-import { mayShareAssetPrefix } from "../asset/usecase/resolve-version";
+import { mayBeRejected, mayShareAssetPrefix } from "../asset/usecase/resolve-version";
 import type { OpenObject } from "../compat/layer";
 import { missingObjectResponse } from "./missing-object";
 import { legacyThumbKey, versionThumbKey } from "../asset/usecase/shared";
@@ -294,7 +294,7 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   const pinned = version !== null && id === version.id && preview !== "latest";
 
   if (thumb) {
-    return decorate(await serveThumbnail(storage, asset, version, thumb, pinned, policy));
+    return decorate(await serveThumbnail(storage, asset, version, thumb, pinned, policy, version !== null && mayBeRejected(version)));
   }
 
   const src = fileSource({ storage, archives: c.get("archives"), archiveSettings: c.get("archiveSettings") }, asset, version);
@@ -400,7 +400,7 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   // type. The original itself stays as it is. An original that was not readable
   // this time may still hold the path that something else answered for.
   const settled = src.inPlace === null ? !(fellBack && src.missed) : servePath === src.layouts[0].filename;
-  const immutable = pinned && !mayShareAssetPrefix(version) && settled;
+  const immutable = pinned && !mayShareAssetPrefix(version) && !mayBeRejected(version) && settled;
   const res = await sendLocated(located, {
     ...conditions,
     cacheControl: cacheControlFor({ pinned: immutable, contentType: sentMediaType(located.mediaType) }, policy),
@@ -592,6 +592,7 @@ async function serveThumbnail(
   size: ThumbnailSize,
   pinned: boolean,
   policy: CachePolicy,
+  unsettled: boolean,
 ): Promise<Response> {
   const filename = thumbnailFilename(size);
   const key = version
@@ -613,7 +614,9 @@ async function serveThumbnail(
     headers: {
       "Content-Type": THUMBNAIL_CONTENT_TYPE,
       "Content-Length": String(file.size),
-      "Cache-Control": thumbnailCacheControl(pinned, policy),
+      "Cache-Control": unsettled
+        ? cacheControlFor({ pinned: false, contentType: THUMBNAIL_CONTENT_TYPE }, policy)
+        : thumbnailCacheControl(pinned, policy),
     },
   });
 }
