@@ -17,6 +17,8 @@ export const INDEX_HEAD_BYTES = 64 * 1024;
 export const PAGE_ENTRIES = 256;
 /** A page is read and held whole, so an index with a longer one is neither written nor read. */
 export const MAX_PAGE_BYTES = 2 * 1024 * 1024;
+/** The fence is held as long as the archive is open, so an index with a longer one is neither written nor read. */
+export const MAX_FENCE_END = 16 * 1024 * 1024;
 export const FENCE_RECORD = 20;
 export const MAX_ETAG = 44;
 
@@ -99,8 +101,12 @@ export interface IndexExpectation {
 
 export type IndexRejection = "truncated" | "magic" | "version" | "format" | "header-crc" | "fence-crc" | "size" | "etag" | "pack" | "segment-fence";
 
-export function pagesFit(table: EntryTable): boolean {
+/** Whether an index of the table stays within MAX_FENCE_END and MAX_PAGE_BYTES. */
+export function indexFits(table: EntryTable, rootPrefix: string): boolean {
+  let fenceEnd = HEADER + encoder.encode(rootPrefix).byteLength;
   for (let start = 0; start < table.count; start += PAGE_ENTRIES) {
+    fenceEnd += FENCE_RECORD + nameAt(table, start).byteLength;
+    if (fenceEnd > MAX_FENCE_END) return false;
     const end = Math.min(start + PAGE_ENTRIES, table.count);
     let bytes = (end - start) * RECORD;
     for (let i = start; i < end; i++) bytes += nameAt(table, i).byteLength;
@@ -190,7 +196,7 @@ export function readHeader(bytes: Uint8Array, expect: IndexExpectation): { ok: t
     fenceCrc: view.getUint32(H_FENCE_CRC, true),
   };
   if (header.pageCount !== Math.ceil(header.count / pageEntries)) return { ok: false, reason: "format" };
-  if (!Number.isSafeInteger(header.fenceEnd) || header.fenceEnd < HEADER + header.rootPrefixLength + header.pageCount * FENCE_RECORD) {
+  if (!Number.isSafeInteger(header.fenceEnd) || header.fenceEnd < HEADER + header.rootPrefixLength + header.pageCount * FENCE_RECORD || header.fenceEnd > MAX_FENCE_END) {
     return { ok: false, reason: "format" };
   }
   if (header.fenceEnd > expect.objectSize) return { ok: false, reason: "truncated" };

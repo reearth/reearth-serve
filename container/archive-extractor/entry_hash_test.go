@@ -337,7 +337,7 @@ func TestFailedUploadOverAStoredEntryLeavesNoHash(t *testing.T) {
 	storage := &lostReplyStorage{MemoryStorage: NewMemoryStorage(), name: "a.txt", from: 2}
 	cfg := storeArchive(t, storage, "tar", archiveOf(t, "tar",
 		entryFile{"a.txt", "first"}, entryFile{"b.txt", "b"}, entryFile{"a.txt", "second!"}))
-	if err := NewExtractionWorker(storage, cfg).Run(context.Background()); err != nil {
+	if err := withoutStop(NewExtractionWorker(storage, cfg)).Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	got := manifestByPath(t, storage.MemoryStorage)
