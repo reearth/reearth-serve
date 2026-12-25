@@ -27,6 +27,7 @@ const RUN_LABEL = "reearth-serve.run";
 const NETWORK_LABEL = "reearth-serve.network";
 /** Since Docker 28. Without it the host has an address on the network, internal or not. */
 const GATEWAY_MODE = "com.docker.network.bridge.gateway_mode_ipv4";
+const GATEWAY_MODE_IPV6 = "com.docker.network.bridge.gateway_mode_ipv6";
 type RunKind = "extract" | "thumbnail";
 
 export type DockerLauncherOptions = LauncherParts & {
@@ -188,8 +189,9 @@ export class DockerContainerLauncher implements RunLauncher {
     const network = await this.#engine.network(name);
     if (network?.Name !== name) throw new Error(`the network ${name} does not exist; create it with: docker network create --internal --opt ${GATEWAY_MODE}=isolated ${name}`);
     if (!network.Internal) throw new Error(`the network ${name} is not internal; create it again with --internal`);
-    if (network.Options?.[GATEWAY_MODE] !== "isolated") {
-      throw new Error(`from the network ${name}, containers can reach ports that this Docker host opens on all addresses; create it again with --opt ${GATEWAY_MODE}=isolated (Docker 28 or later)`);
+    for (const mode of network.EnableIPv6 ? [GATEWAY_MODE, GATEWAY_MODE_IPV6] : [GATEWAY_MODE]) {
+      if (network.Options?.[mode] === "isolated") continue;
+      throw new Error(`from the network ${name}, containers can reach ports that this Docker host opens on all addresses; create it again with --opt ${mode}=isolated (Docker 28 or later)`);
     }
     return network;
   }

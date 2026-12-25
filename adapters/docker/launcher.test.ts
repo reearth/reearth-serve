@@ -9,6 +9,7 @@ import type { DockerLauncherConfig } from "./config";
 
 const NOW = Date.UTC(2026, 11, 24);
 const HOUR = 60 * 60 * 1000;
+const MODE = "com.docker.network.bridge.gateway_mode";
 const extraction = { jobId: "job1", assetId: "a1", archiveKey: "assets/a1/data.zip", archiveFilename: "data.zip", archiveFormat: "zip" } as const;
 const image = { assetId: "a1", versionId: "v1", sourceKey: "assets/a1/v/v1/photo.jpg", contentType: "image/jpeg" };
 
@@ -120,10 +121,17 @@ describe("an extraction", () => {
     ["is missing", {}, "does not exist"],
     ["reaches outside", { jobs: { Internal: false } }, "is not internal"],
     ["reaches the host", { jobs: { Internal: true } }, "gateway_mode_ipv4=isolated"],
+    ["reaches the host over IPv6", { jobs: { Internal: true, EnableIPv6: true, Options: { [`${MODE}_ipv4`]: "isolated" } } }, "gateway_mode_ipv6=isolated"],
   ])("does not start when the network %s", async (_, networks, message) => {
     docker.networks = networks;
     await expect(launcher().launchArchiveExtractor(extraction)).rejects.toThrow(message);
     expect(docker.containers).toEqual([]);
+  });
+
+  test("starts in a network with IPv6 that is closed to the host both ways", async () => {
+    docker.networks = { jobs: { Internal: true, EnableIPv6: true, Options: { [`${MODE}_ipv4`]: "isolated", [`${MODE}_ipv6`]: "isolated" } } };
+    await launcher().launchArchiveExtractor(extraction);
+    expect(names()).toEqual(["serve-extract-job1 running"]);
   });
 
   test("is stopped once its job is over, although it still runs", async () => {
