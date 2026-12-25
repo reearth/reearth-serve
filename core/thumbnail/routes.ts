@@ -1,5 +1,6 @@
 import type { Context, Hono } from "hono";
 import { describeRoute, validator as zValidator } from "hono-openapi";
+import { denyAnonymousUpload } from "../asset/handler/shared";
 import type { AssetMetadata, AssetVersion } from "../asset/model";
 import { accessCtx, authorizeAsset, deniedResponse } from "../auth/access";
 import { jsonError, jsonResponse } from "../openapi";
@@ -9,6 +10,7 @@ import { regenerateThumbnails } from "./regenerate";
 
 const responses = (subject: "asset" | "version", notFound: string) => ({
   202: jsonResponse(`Queued. When it is done, \`thumbnails.generatedAt\` on the ${subject === "asset" ? "current version, or on an asset without versions," : subject} is at least \`requestedAt\``, thumbnailRequestResponseSchema),
+  401: jsonError(`The caller is anonymous, and this server takes no anonymous uploads, so no new thumbnails for the ${subject} either`),
   404: jsonError(notFound),
   409: jsonError(`The ${subject}'s source file is missing from storage`),
   422: jsonError(`The ${subject} gets no thumbnails: not a JPEG, PNG, WebP or GIF, an archive, stored compressed, or too large`),
@@ -56,6 +58,8 @@ export function registerThumbnailRoutes(app: Hono<AppEnv>) {
 }
 
 async function authorized(c: Context<AppEnv>, id: string): Promise<AssetMetadata | Response> {
+  const denied = denyAnonymousUpload(c);
+  if (denied) return denied;
   const access = await authorizeAsset(accessCtx(c), await c.get("metadata").find(id), "update_asset");
   return access.ok ? access.value : deniedResponse(c, access, { notFound: "Asset not found" });
 }

@@ -60,13 +60,18 @@ export async function generateThumbnails(
   return results.reverse();
 }
 
-// The caller has bounded the size, so a source that fails here fails every time.
+// The caller has bounded the size, so a source that the decoder refuses is
+// refused every time. A decoder that does not start says nothing about it.
 async function decode(buffer: ArrayBuffer, format: InlineFormat): Promise<ImageData> {
   const failed = (reason: string) => new PermanentThumbnailFailure(`the ${format.toUpperCase()} source cannot be decoded: ${reason}`);
-  const image = await DECODERS[format](buffer).catch((e: unknown) => {
+  const decoder = await DECODERS[format]();
+  let image: ImageData | null;
+  try {
+    image = decoder(buffer);
+  } catch (e) {
     // The JPEG and WebP decoders throw objects that are not errors.
     throw failed(e instanceof Error ? e.message : "the decoder refused it");
-  });
+  }
   if (!image) throw failed("the decoder returned no image");
   return image;
 }

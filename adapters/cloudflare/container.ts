@@ -253,9 +253,9 @@ export class CloudflareContainerLauncher implements ContainerLauncher {
       throw new Error("R2 S3 credentials are not configured");
     }
 
-    // One DO instance per (asset, version) so concurrent requests for the same
-    // source coalesce on a single container. Bursts targeting different assets
-    // spread across max_instances.
+    // One DO instance per (asset, version), so concurrent requests for the same
+    // source share one container, where each does the work. Bursts targeting
+    // different assets spread across max_instances.
     const idName = params.versionId ? `${params.assetId}:${params.versionId}` : params.assetId;
     const id = thumbnailGenerator.idFromName(idName);
     const stub = thumbnailGenerator.get(id) as DurableObjectStub & {

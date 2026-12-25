@@ -10,15 +10,24 @@ import webpFactory from "../../node_modules/@jsquash/webp/codec/dec/webp_dec.js"
 import webpWasm from "../../node_modules/@jsquash/webp/codec/dec/webp_dec.wasm";
 import type { InlineFormat } from "./plan";
 
+/** Throws, or answers null, for a source it cannot decode. */
+type Decode = (source: ArrayBuffer) => ImageData | null;
+
 /**
- * Decodes with an instance made for this one image. WASM memory never shrinks,
+ * Starts a decoder for one image. WASM memory never shrinks,
  * and a decoder that fails does not free what it held, so a kept instance would
  * hold the largest image and the sum of all failures until the isolate ends.
  */
-export const DECODERS: Record<InlineFormat, (source: ArrayBuffer) => Promise<ImageData | null>> = {
-  jpeg: async (source) => (await initEmscriptenModule(mozjpegFactory, asModule(jpegWasm))).decode(source, false),
-  webp: async (source) => (await initEmscriptenModule(webpFactory, asModule(webpWasm))).decode(source),
-  png: decodePng,
+export const DECODERS: Record<InlineFormat, () => Promise<Decode>> = {
+  jpeg: async () => {
+    const jpeg = await initEmscriptenModule(mozjpegFactory, asModule(jpegWasm));
+    return (source) => jpeg.decode(source, false);
+  },
+  webp: async () => {
+    const webp = await initEmscriptenModule(webpFactory, asModule(webpWasm));
+    return (source) => webp.decode(source);
+  },
+  png: startPng,
 };
 
 const asModule = (wasm: unknown) => wasm as WebAssembly.Module;
@@ -33,7 +42,7 @@ interface PngExports {
 // jSquash's own glue for this module keeps one instance and cannot replace it.
 // These are the imports that `decode` needs; the import names belong to the
 // build in @jsquash/png, and another build fails to start.
-async function decodePng(source: ArrayBuffer): Promise<ImageData | null> {
+async function startPng(): Promise<Decode> {
   let image: ImageData | null = null;
   const unused = () => { throw new Error("unexpected call from the PNG decoder"); };
   const { exports } = await WebAssembly.instantiate(asModule(pngWasm), {
@@ -53,8 +62,10 @@ async function decodePng(source: ArrayBuffer): Promise<ImageData | null> {
     },
   });
   const png = exports as unknown as PngExports;
-  const ptr = png.__wbindgen_malloc(source.byteLength, 1) >>> 0;
-  new Uint8Array(png.memory.buffer).set(new Uint8Array(source), ptr);
-  png.decode(ptr, source.byteLength);
-  return image;
+  return (source) => {
+    const ptr = png.__wbindgen_malloc(source.byteLength, 1) >>> 0;
+    new Uint8Array(png.memory.buffer).set(new Uint8Array(source), ptr);
+    png.decode(ptr, source.byteLength);
+    return image;
+  };
 }

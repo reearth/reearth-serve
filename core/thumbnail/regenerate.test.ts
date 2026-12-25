@@ -138,6 +138,15 @@ describe("a request that cannot work says so, and is not counted", () => {
     expect(await queued(queue)).toEqual([]);
   });
 
+  test("a server that takes no anonymous uploads: 401 for a session, by both routes", async () => {
+    const { deps, id, session, queue } = await setup();
+    const app = createApp({ ...deps, anonymousUploadEnabled: false });
+    for (const path of [`${id}/thumbnails`, `${id}/versions/0123456789abcdef/thumbnails`]) {
+      expect((await app.request(`/api/v1/assets/${path}`, { method: "POST", headers: { "X-Session-Id": session } })).status).toBe(401);
+    }
+    expect(await queued(queue)).toEqual([]);
+  });
+
   test("no queue: 501", async () => {
     const { id, post } = await setup(INLINE_ONLY, png(5, 5), {}, { thumbnailQueue: null });
     expect((await post(`${id}/thumbnails`)).status).toBe(501);

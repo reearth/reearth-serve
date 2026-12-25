@@ -86,3 +86,18 @@ test("images that fail to decode do not add up", async () => {
   }
   expect(await heldMiB()).toBeLessThan(before + 20);
 });
+
+test.each<InlineFormat>(["jpeg", "png", "webp"])("a %s decoder that does not start is tried again, and says nothing about the image", async (format) => {
+  await generateThumbnails(png(20, 20).buffer, "png");
+  const out = new RangeError("out of memory");
+  const { instantiate, Instance } = WebAssembly;
+  WebAssembly.instantiate = (async () => { throw out; }) as unknown as typeof WebAssembly.instantiate;
+  WebAssembly.Instance = class { constructor() { throw out; } } as unknown as typeof WebAssembly.Instance;
+  try {
+    const failure = await generateThumbnails(png(20, 20).buffer, format).catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure).not.toBeInstanceOf(PermanentThumbnailFailure);
+  } finally {
+    Object.assign(WebAssembly, { instantiate, Instance });
+  }
+});
