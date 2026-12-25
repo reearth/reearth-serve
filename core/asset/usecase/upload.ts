@@ -135,7 +135,7 @@ export async function uploadAsset(
       size: stored.size,
     });
   } catch (e) {
-    if (options.blob) throw await abandonUpload(options.blob.refs, stored.placement!, writtenKeys(finalised), id, e);
+    if (options.blob) throw await abandonUpload(options.blob.refs, stored.placement!, id, e);
     await dropUnwrittenBytes(storage, [key, ...writtenKeys(finalised)], e, options.publish ?? options.written);
     throw e;
   }

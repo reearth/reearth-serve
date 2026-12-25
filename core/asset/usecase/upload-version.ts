@@ -97,7 +97,7 @@ export async function uploadVersion(
     await enqueueVersionWork(savedVersion, job, options);
   } catch (e) {
     if (options.blob) {
-      const failure = await abandonUpload(options.blob.refs, stored.placement!, writtenKeys(finalised), versionId, e);
+      const failure = await abandonUpload(options.blob.refs, stored.placement!, versionId, e);
       if (e instanceof AssetGone) return null; // deleted while the body was arriving
       throw failure;
     }

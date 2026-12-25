@@ -345,6 +345,16 @@ describe("SqlAtomicWrites.saveJob", () => {
     expect(await f.jobs.find("a1")).toBeNull();
   });
 
+  test("writes a first job only while there is none, and leaves the asset alone otherwise", async () => {
+    const f = await fixture();
+    await f.writes.createAsset({ asset: { ...asset, status: "ready" } });
+    const write = (status: "pending" | "failed") => f.writes.saveJob({ job: { ...job, status }, asset: { ...asset, status }, seen: null });
+    expect(await write("pending")).toBe(true);
+    expect(await write("failed")).toBe(false);
+    expect((await f.jobs.find("a1"))?.status).toBe("pending");
+    expect((await f.assets.find("a1"))?.status).toBe("pending");
+  });
+
   test("writes the job alone when the asset is gone", async () => {
     const f = await fixture();
     await f.writes.saveJob({ job: { ...job, status: "failed" } });

@@ -11,7 +11,7 @@ import type { JobQueue } from "../../queue/port";
 import type { ThumbnailMessage } from "../../thumbnail/queue";
 import { DeclaredSizeExceededError, UploadUnderVerificationError } from "../integrity";
 import { newVersionVerificationJob, versionVerificationMessage, type VersionVerificationMessage } from "../version-verification";
-import { finaliseArchive, writtenKeys } from "./finalise-archive";
+import { finaliseArchive } from "./finalise-archive";
 import { endRefusedSession, inspectUpload, uploadedObject } from "./session-object";
 import { versionRoot, versionStorageKey } from "./shared";
 import { enqueueVersionWork, versionRows, versionUploadResult, type UploadVersionResult } from "./version-row";
@@ -78,7 +78,7 @@ export async function completeVersionUpload(
   // can succeed, or the error again. No retry can when the asset is gone, or
   // the key is and there is no version: the sweep took the reservation, or a
   // completion used it and its version has been deleted since.
-  const recover = async (e: unknown, derived: string[] = []) => {
+  const recover = async (e: unknown) => {
     // Read before the version: one write ends the reservation and adds the version, and may land between the reads.
     const reserved = (await blobRefs.find(key))?.state === "uploading";
     const written = await alreadyWritten();
@@ -87,7 +87,7 @@ export async function completeVersionUpload(
       return answer(written);
     }
     if (!(e instanceof AssetGone) && reserved) throw e;
-    await abandonVersionUpload(deps, session, derived);
+    await abandonVersionUpload(deps, session);
     return null;
   };
 
@@ -154,7 +154,7 @@ export async function completeVersionUpload(
       saved = row;
     });
   } catch (e) {
-    return recover(e, writtenKeys(finalised));
+    return recover(e);
   }
   const committed = saved!;
 
@@ -172,7 +172,7 @@ export async function completeVersionUpload(
 
 /** End a session whose asset or version was deleted before these bytes arrived. The sweep deletes what it uploaded. */
 export async function abandonVersionUpload(
-  deps: Pick<CompleteVersionUploadDeps, "sessions" | "blobRefs" | "presignedUrls">, session: VersionUploadSession, derived: string[] = [],
+  deps: Pick<CompleteVersionUploadDeps, "sessions" | "blobRefs" | "presignedUrls">, session: VersionUploadSession,
 ): Promise<void> {
   const key = versionStorageKey(session.assetId, session.id, session.filename);
   if (session.s3UploadId) {
@@ -180,7 +180,7 @@ export async function abandonVersionUpload(
     await deps.presignedUrls?.abortMultipartUpload(key, session.s3UploadId)
       .catch((e: unknown) => console.warn(`Could not abort the multipart upload of ${key}:`, e));
   }
-  await deps.blobRefs.giveUp([key, ...derived], session.id, urlsEnd(session));
+  await deps.blobRefs.giveUp([key], session.id, urlsEnd(session));
   await deps.sessions.delete(session.id);
 }
 

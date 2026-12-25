@@ -14,6 +14,7 @@ export async function updateAsset(
     description?: string;
     userMeta?: Record<string, unknown>;
     activeVersionId?: string | null;
+    /** Validated by `checkExpiryChange` before this is called. */
     expiresAt?: number;
     /** ADR-013 C1; validated by `checkSpaChange` before this is called. */
     spa?: boolean;

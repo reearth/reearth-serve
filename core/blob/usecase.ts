@@ -111,19 +111,17 @@ export async function sharingFailure(refs: BlobRefStore, key: string, error: unk
  * error to throw. The write may have been applied all the same (a lost response), or
  * may still be on its way, so nothing is deleted here: the keys are given up
  * in the ledger, which refuses while the row exists and stops it from
- * appearing afterwards, and the sweep deletes them. `derived` are other
- * objects the upload wrote for the row.
+ * appearing afterwards, and the sweep deletes them.
  */
 export async function abandonUpload(
   refs: BlobRefStore,
   placement: Placement,
-  derived: string[],
   rowId: string,
   error: unknown,
 ): Promise<unknown> {
   const failure = placement.kind === "shared" ? await sharingFailure(refs, placement.ref.key, error) : error;
   const reserved = placement.kind === "shared" ? placement.reservation : placementKey(placement);
-  await giveUpKeys(refs, [reserved, ...derived], rowId);
+  await giveUpKeys(refs, [reserved], rowId);
   return failure;
 }
 

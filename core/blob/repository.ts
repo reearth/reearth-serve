@@ -70,7 +70,8 @@ export interface BlobRefStore {
   /**
    * After a failed row write: retire `keys`, which only the row `rowId` could
    * have used, unless that row was written after all. A reservation among them
-   * is no longer valid, so the row cannot appear later either.
+   * is no longer valid, so the row cannot appear later either. The container
+   * index of a classic zip goes with it, whether or not the caller knows of one.
    */
   giveUp(keys: string[], rowId: string, now: number): Promise<void>;
   /**
@@ -78,7 +79,8 @@ export interface BlobRefStore {
    * `zeroBefore` or earlier becomes `deleting`. Returns the keys taken. A key
    * that a row uses after all is not. The record of a classic one is dropped: a
    * release from before the ledger wrote that row. The count of a blob is
-   * corrected.
+   * corrected. The index that an upload may have left next to a reserved zip
+   * becomes due.
    */
   markDeleting(keys: string[], zeroBefore: number, now: number): Promise<string[]>;
   /**

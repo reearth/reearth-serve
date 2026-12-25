@@ -220,15 +220,15 @@ export class SqlAtomicWrites implements AtomicWrites {
       mirrors.push(versionStatusChanged(version.id, version.status ?? null));
       mirrors.push({ sql: VERSION_EXTRACTION_UPDATE_SQL, args: versionExtractionUpdateArgs(version) });
     }
-    if (!seen) {
+    if (seen === undefined) {
       await this.events.batch([{ sql: JOB_UPSERT_SQL, args: jobUpsertArgs(job) }, ...mirrors]);
       return true;
     }
-    const unchanged = jobIsAsSeen(job.id, seen);
+    const unchanged = seen ? jobIsAsSeen(job.id, seen) : jobIsAbsent(job.id);
     // The job goes last, because writing it ends the state the others ask for.
     const results = await this.events.batch([
       ...mirrors.map((step) => ("sql" in step ? updateOnlyIf(step, unchanged) : onlyIf(step, unchanged))),
-      jobReplace(seen, job),
+      seen ? jobReplace(seen, job) : guarded({ sql: JOB_UPSERT_SQL, args: jobUpsertArgs(job) }, unchanged),
     ]);
     return results[results.length - 1].rowsAffected > 0;
   }
@@ -318,6 +318,10 @@ function jobIsAsSeen(id: string, { status, updatedAt }: Pick<Job, "status" | "up
     sql: `EXISTS (SELECT 1 FROM jobs WHERE id = ?${first} AND status = ?${first + 1} AND updated_at = ?${first + 2})`,
     args: [id, status, updatedAt],
   });
+}
+
+function jobIsAbsent(id: string): SqlGuard {
+  return (first) => ({ sql: `NOT EXISTS (SELECT 1 FROM jobs WHERE id = ?${first})`, args: [id] });
 }
 
 function rowExists(table: "projects" | "assets" | "asset_versions", id: string): SqlGuard {

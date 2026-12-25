@@ -10,6 +10,7 @@ import { readSiteHostingInPlace } from "../../site/hosting";
 import type { ArchiveFormat, ContainerMeta, SiteHosting } from "../../../shared/api";
 import { BLOB_PREFIX, blobIndexKey } from "../../blob/model";
 import type { FileStorage } from "../repository";
+import { containerIndexKey } from "./shared";
 
 export interface FinaliseArchiveDeps {
   storage: FileStorage;
@@ -31,11 +32,7 @@ export interface ArchiveFinalisation {
   hosting?: SiteHosting;
 }
 
-export function containerIndexKey(root: string): string {
-  return `${root}/_archive/container.v1`;
-}
-
-/** What to give up with the original when the row is not written. The index of a blob is not among it: other rows may read it, and it goes with the blob. */
+/** What to delete with the original when the row is not written and the ledger has no part in it. The index of a blob is not among it: other rows may read it, and it goes with the blob. */
 export function writtenKeys(finalised: ArchiveFinalisation): string[] {
   const index = finalised.container && "index" in finalised.container ? finalised.container.index : undefined;
   return index && !index.startsWith(BLOB_PREFIX) ? [index] : [];
