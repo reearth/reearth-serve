@@ -3,7 +3,7 @@ import { describeRoute } from "hono-openapi";
 import { validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../../types";
 import { toAssetResponse } from "../response";
-import { canActivate, getAssetMetadata, updateAsset, setAssetAccess, checkSpaChange, enrichAssetWithVersion } from "../usecase";
+import { canActivate, getAssetMetadata, updateAsset, setAssetAccess, checkSpaChange, checkExpiryChange, enrichAssetWithVersion } from "../usecase";
 import type { SetAccessInput } from "../usecase/set-access";
 import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
 import { assetResponseSchema, idParamSchema, updateAssetBodySchema } from "../../../shared/openapi";
@@ -24,10 +24,11 @@ export function registerUpdateAssetRoute(app: Hono<AppEnv>) {
         "limits any project asset to project members who send their OIDC bearer; " +
         "`{\"access\":\"public\"}` removes either. Setting or " +
         "changing the password invalidates every outstanding auth cookie. `{\"spa\":true}` makes " +
-        "an extensionless miss inside the archive serve its root `index.html` with status 200.",
+        "an extensionless miss inside the archive serve its root `index.html` with status 200. " +
+        "`expiresAt` is in Unix milliseconds, and 0 means never. An asset without a project can expire sooner, not later.",
       responses: {
         200: jsonResponse("Updated asset", assetResponseSchema),
-        400: jsonError("Protection or the SPA fallback is not available for this asset"),
+        400: jsonError("Protection, the SPA fallback or a later expiry is not available for this asset"),
         404: jsonError("Asset not found"),
         503: jsonError("SIGNING_SECRET not configured (access `password` only)"),
       },
@@ -48,6 +49,10 @@ export function registerUpdateAssetRoute(app: Hono<AppEnv>) {
       // Every check comes before the first write, which is that of the access mode.
       if (body.spa !== undefined) {
         const check = checkSpaChange(existing, body.spa);
+        if (!check.ok) return c.json({ error: check.error }, check.status);
+      }
+      if (body.expiresAt !== undefined) {
+        const check = checkExpiryChange(existing, body.expiresAt);
         if (!check.ok) return c.json({ error: check.error }, check.status);
       }
 

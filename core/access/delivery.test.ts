@@ -11,7 +11,7 @@ import { describe, expect, test, vi } from "vitest";
 import {
   ASSET_ID, fixture, INDEX_HTML, protect, SINGLE_FILE_ID, TEST_ITERATIONS, VERSION_ID,
 } from "../../adapters/memory/fixture";
-import { siteFixture, SUFFIX } from "../../adapters/memory/site-fixture";
+import { PROJECT_ID, siteFixture, SUFFIX } from "../../adapters/memory/site-fixture";
 import { setAssetAccess } from "../asset/usecase";
 import { APEX_COOKIE, SITE_COOKIE } from "./cookie";
 import { RATE_LIMIT_PER_IP } from "./ratelimit";
@@ -496,6 +496,74 @@ describe("every URL form obeys the check", () => {
     const value = cookie.slice(cookie.indexOf("=") + 1);
     const wrongName = await app.request(`http://${host}/`, { headers: { Host: host, Cookie: `${APEX_COOKIE}=${value}` } });
     expect(wrongName.status).toBe(401);
+  });
+});
+
+describe("the password form, sent as a browser sends it", () => {
+  const CUSTOM = "maps.example.org";
+
+  async function namedFixture() {
+    const f = await protectedFixture();
+    const host = {
+      assetId: ASSET_ID, projectId: PROJECT_ID, previews: true, previewsOriginal: true, disabledAt: null, verifiedAt: 1,
+      releasedAt: null, createdAt: 1, createdBy: null, verificationToken: null, certificateStatus: null,
+    };
+    await f.siteHosts.insert({ ...host, hostname: `flood-map${SUFFIX}`, kind: "subdomain" });
+    await f.siteHosts.insert({ ...host, hostname: CUSTOM, kind: "custom" });
+    return f;
+  }
+
+  test.each([
+    ["the asset's path", "localhost", `/files/${ASSET_ID}`],
+    ["the version's path", "localhost", `/files/${VERSION_ID}`],
+    ["the asset's host", `${ASSET_ID}${SUFFIX}`, ""],
+    ["the version's host", `${VERSION_ID}${SUFFIX}`, ""],
+    ["the named host", `flood-map${SUFFIX}`, ""],
+    ["the named host of a version", `v1--flood-map${SUFFIX}`, ""],
+    ["the named host of the latest version", `latest--flood-map${SUFFIX}`, ""],
+    ["a custom domain", CUSTOM, ""],
+  ])("on %s it lets the visitor in and back to the page", async (_, host, root) => {
+    const { app } = await namedFixture();
+    const page = `${root}/docs/?q=1`;
+    const get = (headers: Record<string, string>) => app.request(`http://${host}${page}`, { headers: { Host: host, ...BROWSER, ...headers } });
+
+    const challenge = await get({});
+    expect(challenge.status).toBe(401);
+    const html = await challenge.text();
+    const [action, next] = [/action="([^"]*)"/, /name="next" value="([^"]*)"/].map((part) => part.exec(html)?.[1]);
+    expect(next).toBe(page);
+
+    const wrong = await submit(app, `http://${host}${action}`, { password: "wrong password", next: next! }, { Host: host });
+    expect(wrong.status).toBe(401);
+    expect(await wrong.text()).toContain(`action="${action}"`);
+
+    const posted = await submit(app, `http://${host}${action}`, { password: PASSWORD, next: next! }, { Host: host });
+    expect([posted.status, posted.headers.get("Location")]).toEqual([303, page]);
+    // A browser sends the cookie only below its path.
+    const path = /Path=([^;]*)/.exec(posted.headers.get("Set-Cookie")!)![1];
+    expect(page.startsWith(path)).toBe(true);
+    expect((await get({ Cookie: cookieFrom(posted) })).status).toBe(200);
+    // Without a page to go back to, it is the root of the same site.
+    const bare = await submit(app, `http://${host}${action}`, { password: PASSWORD }, { Host: host });
+    expect(bare.headers.get("Location")).toBe(`${root}/`);
+  });
+
+  test.each([ASSET_ID, VERSION_ID])("there is none at %s when the asset has no password", async (id) => {
+    const { app } = await siteFixture();
+    for (const [host, path] of [["localhost", `/files/${id}/_serve/auth`], [`${id}${SUFFIX}`, "/_serve/auth"]]) {
+      expect((await submit(app, `http://${host}${path}`, { password: PASSWORD }, { Host: host })).status).toBe(404);
+    }
+  });
+
+  test("wrong passwords count for the asset, whichever of its IDs they were sent to", async () => {
+    const fresh = "limiter-either-id-password";
+    const { app, metadata } = await siteFixture();
+    await protect(metadata, ASSET_ID, fresh);
+    const headers = { "CF-Connecting-IP": "192.0.2.7" };
+    for (let i = 0; i < RATE_LIMIT_PER_IP; i++) await submit(app, `/files/${i % 2 ? ASSET_ID : VERSION_ID}/_serve/auth`, { password: "wrong password" }, headers);
+    for (const id of [ASSET_ID, VERSION_ID]) {
+      expect((await submit(app, `/files/${id}/_serve/auth`, { password: fresh }, headers)).status).toBe(429);
+    }
   });
 });
 

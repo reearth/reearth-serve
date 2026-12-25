@@ -791,7 +791,8 @@ Pages all use a password page that sets a cookie. We do both:
 is `__Host-serve_access`, `Path=/`, no `Domain` and always `Secure`, so a
 sibling host can neither plant nor widen it. On the path form
 (`serve.example.com/files/{id}/…`) it is `serve_access` with
-`Path=/files/{id}`. A path does not isolate anything on a shared origin,
+`Path=/files/{id}`, where `{id}` is the ID in the URL: the asset's, or that of
+one of its versions. A path does not isolate anything on a shared origin,
 which is why the apex renders no HTML (A1, A4). `passwordVersion` increments on every password
 change, so rotating the password logs everyone out without server-side
 session state. The HMAC secret is a deployment secret alongside
@@ -908,11 +909,12 @@ every URL form, cookie/Basic proof, `private` caching, credentialed CORS
   on the apex, value
   `base64url(assetId · passwordVersion · exp · HMAC-SHA256(secret, label · the same three))`,
   `HttpOnly; SameSite=Lax; Max-Age` 7 days. The site-host cookie is always
-  `Secure` with `Path=/`. The apex cookie is `Path=/files/{assetId}` and
-  `Secure` except on plain-http loopback, where a browser would drop it.
-- **`POST /_serve/auth`** on a site host, `POST /files/{assetId}/_serve/auth`
-  on the apex — the same route, because the site middleware rewrites the
-  former into the latter. It is registered ahead of the catch-all and for
+  `Secure` with `Path=/`. The apex cookie is `Path=/files/{id}`, with the ID in
+  the URL, and `Secure` except on plain-http loopback, where a browser would
+  drop it.
+- **`POST /_serve/auth`** on a site host, `POST /files/{id}/_serve/auth`
+  on the apex, where `{id}` is an asset ID or a version ID. It is one route,
+  because the site middleware rewrites the former into the latter. It is registered ahead of the catch-all and for
   `POST` only, so an archive containing a real file named `_serve/auth`
   cannot shadow it: that file is still served on `GET`, and file lookup never
   sees a `POST`. `next` is honoured only when it is a rooted same-origin path
