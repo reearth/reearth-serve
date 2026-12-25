@@ -2,7 +2,6 @@ import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { resolver, validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../../types";
-import { activeVersion, getAssetMetadata } from "../usecase";
 import { archiveSource, manifestKey, servedLayouts } from "../layout";
 import { openArchive, type ArchiveReader } from "../../archive";
 import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
@@ -25,15 +24,16 @@ export function registerListFilesRoute(app: Hono<AppEnv>) {
     zValidator("param", idParamSchema),
     zValidator("query", fileListQuerySchema),
     async (c) => {
-      const metadata = c.get("metadata");
       const storage = c.get("storage");
       const { id } = c.req.valid("param");
       const prefix = c.req.valid("query").prefix || "";
 
-    const access = await authorizeAsset(accessCtx(c), await getAssetMetadata(metadata, id), "read_asset");
+    const served = await c.get("versions").findServed(id);
+    // A version's ID names files, not a list of them.
+    const access = await authorizeAsset(accessCtx(c), served?.asset.id === id ? served.asset : null, "read_asset");
     if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
     const asset = access.value;
-    const { layouts } = servedLayouts(asset, await activeVersion(c.get("versions"), asset));
+    const { layouts } = servedLayouts(asset, served?.version ?? null);
 
     // Body framing is the runtime's business, not ours: an explicit
     // `Transfer-Encoding: chunked` next to the empty-string bodies below makes

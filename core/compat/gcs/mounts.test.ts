@@ -221,7 +221,7 @@ describe("an entry on the public objects host", () => {
     else await f.metadata.setProtection(id, { access: "restricted" });
     const stores = [
       vi.spyOn(f.compat, "findBucket"), vi.spyOn(f.compat, "findBinding"), vi.spyOn(f.compat, "findBindings"),
-      vi.spyOn(f.metadata, "find"), vi.spyOn(f.metadata, "findProtection"), vi.spyOn(f.versions, "find"), vi.spyOn(f.versions, "findLatest"),
+      vi.spyOn(f.metadata, "find"), vi.spyOn(f.metadata, "findProtection"), vi.spyOn(f.versions, "find"), vi.spyOn(f.versions, "findServed"),
     ];
     const storage = [vi.spyOn(f.storage, "get"), vi.spyOn(f.storage, "head")];
     const costOf = async (key: string, headers: Record<string, string>) => {

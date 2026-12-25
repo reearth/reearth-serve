@@ -50,6 +50,12 @@ describe("GET /api/v1/assets/:id/files on a zip nobody extracted", () => {
     expect(await listing(f, "?prefix=dir/b")).toEqual([expect.objectContaining({ contentType: "application/geo+json" })]);
   });
 
+  test("answers 404 for the ID of a version", async () => {
+    const f = await unextracted("deflate.zip");
+    const res = await f.app.request(`/api/v1/assets/${VERSION_ID}/files`, { headers: f.auth });
+    expect(res.status).toBe(404);
+  });
+
   test("lists the active version, not the first one", async () => {
     const f = await unextracted("deflate.zip");
     const v2 = "v2zipversion0001";

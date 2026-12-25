@@ -4,7 +4,6 @@ import type { AppEnv, DeliveryHost } from "../types";
 import { startDecompressing } from "../asset/compression";
 import type { AssetMetadata } from "../asset/model";
 import type { FileStorage } from "../asset/repository";
-import { resolveAssetVersion } from "../asset/usecase";
 import { mayShareAssetPrefix } from "../asset/usecase/resolve-version";
 import type { OpenObject } from "../compat/layer";
 import { missingObjectResponse } from "./missing-object";
@@ -217,7 +216,6 @@ fileRoutes.on("OPTIONS", ["/:id", "/:id/", "/:id/:path{.+}"], (c) => preflightRe
 // GET /files/:id/path/to/dir/    — serve path/to/dir/index.html
 // HEAD is answered by Hono re-dispatching as GET and dropping the body.
 async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Response> {
-  const metadataStore = c.get("metadata");
   const versions = c.get("versions");
   const storage = c.get("storage");
   const id = c.req.param("id");
@@ -242,7 +240,7 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   if (thumb === "invalid") return refuse(c.json({ error: "Invalid thumbnail size" }, 400));
 
   // Resolve asset + version
-  const resolved = await resolveAssetVersion(metadataStore, versions, id);
+  const resolved = await versions.findServed(id);
   if (!resolved) {
     return rules.refusals === "missing-object" ? missingObject(c) : refuse(c.json({ error: "File not found" }, 404));
   }

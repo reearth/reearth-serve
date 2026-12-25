@@ -583,7 +583,7 @@ Deferred. The current design uses a single `activeVersionId` which covers the pr
 - Asset URLs remain stable across version updates, so downstream consumers are not affected.
 - Users can overwrite assets without losing previous versions, enabling rollback.
 - Storage usage increases with each version kept. A future retention policy or version limit may be needed.
-- The file serving path adds one extra D1 query (version resolution), mitigated by caching the resolved version.
+- The file serving path reads the version with the asset, in one transaction and one round trip. Neither is cached, so a change of the active version or of the access takes effect on the next request.
 - Assets without version rows continue to work from the asset's own key layout.
 - Archive extraction becomes version-scoped, so old extracted files remain accessible if the old version is still present.
 - The `jobs` table gains a `version_id` column to link extraction jobs to specific versions.

@@ -2,7 +2,6 @@ import type { Deps } from "../types";
 import type { ArchiveEntryInfo, ArchivePath } from "../archive";
 import { toArchivePath } from "../archive";
 import type { AssetMetadata, AssetVersion } from "../asset/model";
-import { resolveAssetVersion } from "../asset/usecase/resolve-version";
 import { locateArchiveEntry, type Asked, type Lookup } from "../file/locate";
 import { mountedArchive, openMounted, tablesOf, type MountDeps, type MountedArchive } from "./mount-archive";
 import { placeOf, type Place } from "./mount-rule";
@@ -36,7 +35,7 @@ const fail = (error: CompatError): { ok: false; error: CompatError } => ({ ok: f
 export async function loadBound<B extends { assetId: string }>(
   deps: BindingDeps, bucket: Pick<CompatBucket, "projectId">, binding: B,
 ): Promise<Bound<B> | null> {
-  const found = await resolveAssetVersion(deps.metadata, deps.versions, binding.assetId);
+  const found = await deps.versions.findServed(binding.assetId);
   if (!found || found.asset.id !== binding.assetId || found.asset.projectId !== bucket.projectId) return null;
   return { binding, ...found };
 }

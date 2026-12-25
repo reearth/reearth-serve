@@ -374,18 +374,18 @@ describe("keys the ACL routes do not resolve", () => {
 describe("an access change that lands while an ACL call is in flight", () => {
   test("a REST password set between the ACL read and its write is kept: the grant answers 503 and writes nothing", async () => {
     const { f, id, editor } = await seeded("restricted");
-    const find = f.metadata.find.bind(f.metadata);
-    let raced = false;
-    f.metadata.find = async (assetId) => {
+    const find = f.versions.findServed.bind(f.versions);
+    let reads = 0;
+    f.versions.findServed = async (assetId) => {
       const read = await find(assetId);
-      if (!raced && assetId === id) {
-        raced = true;
+      // The route reads the asset twice. The change lands after the last read.
+      if (assetId === id && ++reads === 2) {
         await protect(f.metadata, id, "pw");
       }
       return read;
     };
     const res = await setAllUsers(f, editor);
-    expect(raced).toBe(true);
+    expect(reads).toBe(2);
     expect(res.status).toBe(503);
     expect(await accessOf(f, id)).toBe("password");
     expect(await f.metadata.findProtection(id)).not.toBeNull();
@@ -393,17 +393,18 @@ describe("an access change that lands while an ACL call is in flight", () => {
 
   test("a REST restrict between the read and the revoke's write answers 503 and the asset stays restricted", async () => {
     const { f, id, editor } = await seeded("public");
-    const find = f.metadata.find.bind(f.metadata);
-    let raced = false;
-    f.metadata.find = async (assetId) => {
+    const find = f.versions.findServed.bind(f.versions);
+    let reads = 0;
+    f.versions.findServed = async (assetId) => {
       const read = await find(assetId);
-      if (!raced && assetId === id) {
-        raced = true;
+      // The route reads the asset twice. The change lands after the last read.
+      if (assetId === id && ++reads === 2) {
         await f.metadata.setProtection(id, { access: "restricted" });
       }
       return read;
     };
     expect((await deleteAllUsers(f, editor)).status).toBe(503);
+    expect(reads).toBe(2);
     expect(await accessOf(f, id)).toBe("restricted");
   });
 });

@@ -9,7 +9,7 @@
  */
 import type { AssetMetadata, AssetVersion } from "../../core/asset/model";
 import type {
-  AccessChange, AssetProtection, ListOptions, ListResult, ListScope, MetadataStore, OpenAccess, StorageUsage, StorageUsageStore, VersionStore,
+  AccessChange, AssetProtection, ListOptions, ListResult, ListScope, MetadataStore, OpenAccess, StorageUsage, StorageUsageStore, ServedAsset, VersionStore,
 } from "../../core/asset/repository";
 import type { Job, JobType } from "../../core/job/model";
 import type { JobStore } from "../../core/job/repository";
@@ -19,7 +19,7 @@ import type { Workspace } from "../../core/workspace/model";
 import { WorkspaceGone, type DeleteWorkspaceResult, type WorkspaceAdmin, type WorkspaceStore } from "../../core/workspace/repository";
 import type { Member } from "../../core/member/model";
 import type { MemberAdmin, MemberStore } from "../../core/member/repository";
-import type { SqlClient, SqlValue } from "../../core/sql/port";
+import type { Row, SqlClient, SqlValue } from "../../core/sql/port";
 import { compatDeleteByProject } from "./compat";
 import { rowToModel, modelToRow, encodeCursor, decodeCursor, queryAll, queryFirst } from "./helpers";
 import { EventRecorder } from "./events";
@@ -677,6 +677,10 @@ export function versionExtractionUpdateArgs(version: AssetVersion): SqlValue[] {
   return [row.id, row.status ?? null, row.meta ?? null] as SqlValue[];
 }
 
+/** The version an asset serves, as two lookups by index. An active version that is gone does not count. */
+const SERVED_VERSION_ID = `(SELECT v.id FROM assets a JOIN asset_versions v ON v.id = a.active_version_id WHERE a.id = ?1),
+  (SELECT id FROM asset_versions WHERE asset_id = ?1 ORDER BY version DESC LIMIT 1)`;
+
 export class SqlVersionStore implements VersionStore {
   constructor(private db: SqlClient, private events = EventRecorder.off(db)) {}
 
@@ -730,6 +734,31 @@ export class SqlVersionStore implements VersionStore {
     );
     if (!row) return null;
     return parseVersionRow(row);
+  }
+
+  async findServed(id: string): Promise<ServedAsset | null> {
+    const [[asset], [version]] = await this.readTogether(id, [
+      `SELECT * FROM assets WHERE id = COALESCE((SELECT id FROM assets WHERE id = ?1), (SELECT asset_id FROM asset_versions WHERE id = ?1))`,
+      `SELECT * FROM asset_versions WHERE id = COALESCE(${SERVED_VERSION_ID}, ?1)`,
+    ]);
+    return asset ? { asset: parseAssetRow(asset), version: version ? parseVersionRow(version) : null } : null;
+  }
+
+  async findCurrent(assetId: string): Promise<(ServedAsset & { count: number }) | null> {
+    const [[asset], [version]] = await this.readTogether(assetId, [
+      "SELECT * FROM assets WHERE id = ?1",
+      `SELECT *, (SELECT COUNT(*) FROM asset_versions WHERE asset_id = ?1) AS cnt
+         FROM asset_versions WHERE id = COALESCE(${SERVED_VERSION_ID})`,
+    ]);
+    if (!asset) return null;
+    if (!version) return { asset: parseAssetRow(asset), version: null, count: 0 };
+    const { cnt, ...row } = version;
+    return { asset: parseAssetRow(asset), version: parseVersionRow(row), count: Number(cnt) };
+  }
+
+  /** A batch is one transaction, so its reads see the same state. */
+  private async readTogether(id: string, queries: string[]): Promise<Row[][]> {
+    return (await this.db.batch(queries.map((sql) => ({ sql, args: [id] })))).map(({ rows }) => rows);
   }
 
   async findByAssetAndNumber(assetId: string, version: number): Promise<AssetVersion | null> {
