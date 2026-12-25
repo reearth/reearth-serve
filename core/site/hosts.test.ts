@@ -419,7 +419,7 @@ describe("preview hosts (ADR-013 B4)", () => {
     f.versions.versions.set(v2, {
       id: v2, assetId: ASSET_ID, version: 2, filename: "site.zip",
       contentType: "application/zip", size: 3, createdAt: 10,
-      type: "archive", status: "ready",
+      type: "archive", status: "ready", fileCount: 1,
     });
     const html = "<!doctype html><title>v2</title>";
     await f.storage.put(

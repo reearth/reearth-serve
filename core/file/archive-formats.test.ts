@@ -130,6 +130,9 @@ describe("before extraction", () => {
     const cacheOf = async (path: string) => (await f.app.request(`/files/${VERSION_ID}/${path}`)).headers.get("Cache-Control");
     expect(await cacheOf("early.txt")).toBe("public, max-age=0, must-revalidate");
     expect(await cacheOf(TAR.name)).toContain("immutable");
+    // As an upload with `skipExtraction` leaves it: extraction can still be asked for.
+    f.versions.versions.set(VERSION_ID, { ...f.row(), status: "ready" });
+    expect(await cacheOf("early.txt")).toBe("public, max-age=0, must-revalidate");
     f.versions.versions.set(VERSION_ID, { ...f.row(), status: "ready", fileCount: 1 });
     expect(await cacheOf("early.txt")).toContain("immutable");
   });
