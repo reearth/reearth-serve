@@ -93,6 +93,21 @@ test("the sweep stops only runs that took too long", async () => {
   expect(cloud.stopped).toEqual(["run-2", "run-1"]);
 });
 
+test("a run that cannot be stopped does not keep the sweep from the others", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const cloudLauncher = launcher({ phaseOf: async (jobId) => (jobId === "unknown" ? Promise.reject(new Error("the database is away")) : "running") });
+  await cloudLauncher.launchArchiveExtractor(archive("stuck"));
+  await cloudLauncher.launchArchiveExtractor(archive("old"));
+  await cloud.start("extract", "unknown", {});
+  await cloud.start("thumbnail", "a2", {});
+  cloud.runs.get("run-3")!.createdAt = 25 * HOUR;
+  cloud.now = 25 * HOUR;
+  const stop = cloud.stop.bind(cloud);
+  vi.spyOn(cloud, "stop").mockImplementation(async (id) => (id === "run-1" ? Promise.reject(new Error("throttled")) : stop(id)));
+  await cloudLauncher.sweep();
+  expect(cloud.stopped).toEqual(["run-2", "run-4"]);
+});
+
 test("extractions leave the places for thumbnails free", async () => {
   const cloudLauncher = launcher();
   await cloudLauncher.launchArchiveExtractor(archive("j1"));

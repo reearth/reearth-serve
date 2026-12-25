@@ -78,6 +78,16 @@ test.each([
   expect(await runs().exitStatus(EXECUTION)).toBe(expected);
 });
 
+test.each<[string, [number, unknown], boolean]>([
+  ["has ended", [200, { name: EXECUTION, createTime: "2026-01-01T00:00:00Z", completionTime: "2026-01-01T00:01:00Z" }], true],
+  ["is gone", [404, { error: { status: "NOT_FOUND" } }], true],
+  ["goes on", [200, { name: EXECUTION, createTime: "2026-01-01T00:00:00Z" }], false],
+])("stopping an execution that %s", async (_, state, done) => {
+  answers = [[400, { error: { status: "FAILED_PRECONDITION" } }], state];
+  const stopped = runs().stop(EXECUTION);
+  await (done ? expect(stopped).resolves.toBeUndefined() : expect(stopped).rejects.toThrow("cancelling an execution"));
+});
+
 test.each(["extractor", `${JOB}/executions/x`, `${JOB}:run`, "projects/../locations/x/jobs/y"])("the job name %s is refused", (name) => {
   expect(() => parseCloudRunJobs({ CLOUD_RUN_EXTRACTOR_JOB: name })).toThrow("CLOUD_RUN_EXTRACTOR_JOB");
 });

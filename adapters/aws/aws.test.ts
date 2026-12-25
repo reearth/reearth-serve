@@ -104,6 +104,17 @@ describe("EcsRuns", () => {
     expect(await ecs().exitStatus(TASK)).toBe(expected);
   });
 
+  test.each([
+    ["has ended", [{ taskArn: TASK, lastStatus: "STOPPED" }], true],
+    ["is gone", [], true],
+    ["goes on", [{ taskArn: TASK, lastStatus: "RUNNING" }], false],
+  ])("stopping a task that %s", async (_, tasks, done) => {
+    answers.StopTask = [400, { __type: "InvalidParameterException" }];
+    answers.DescribeTasks = [200, { tasks }];
+    const stopped = ecs().stop(TASK);
+    await (done ? expect(stopped).resolves.toBeUndefined() : expect(stopped).rejects.toThrow("StopTask"));
+  });
+
   test("a task that ECS does not list yet is starting, and one it never started is lost", async () => {
     answers.RunTask = [200, { tasks: [{ taskArn: TASK, lastStatus: "PROVISIONING" }] }];
     answers.DescribeTasks = [200, { tasks: [], failures: [{ reason: "MISSING" }] }];

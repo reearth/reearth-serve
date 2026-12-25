@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { callForJson } from "../container/cloud-api";
+import { callForJson, CloudApiError } from "../container/cloud-api";
 import type { ActiveRun, RunKind, RunService } from "../container/cloud-launcher";
 import type { RunEnvironment } from "../container/run-env";
 
@@ -70,7 +70,15 @@ export class CloudRunRuns implements RunService {
   }
 
   async stop(id: string): Promise<void> {
-    await this.#call("cancelling an execution", "POST", `${id}:cancel`, {});
+    try {
+      await this.#call("cancelling an execution", "POST", `${id}:cancel`, {});
+    } catch (e) {
+      const status = await this.exitStatus(id).catch((reason: unknown) => {
+        if (reason instanceof CloudApiError && reason.status === 404) return "gone";
+        throw reason;
+      });
+      if (status === null) throw e;
+    }
   }
 
   #job(kind: RunKind): string {

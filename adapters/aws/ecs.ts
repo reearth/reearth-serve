@@ -98,7 +98,13 @@ export class EcsRuns implements RunService {
   }
 
   async stop(id: string): Promise<void> {
-    await this.#call("StopTask", { cluster: this.#config.cluster, task: id, reason: "it took too long" });
+    const { cluster } = this.#config;
+    try {
+      await this.#call("StopTask", { cluster, task: id, reason: "it took too long" });
+    } catch (e) {
+      const { tasks } = tasksSchema.parse(await this.#call("DescribeTasks", { cluster, tasks: [id] }));
+      if (tasks.some(({ lastStatus }) => lastStatus !== "STOPPED")) throw e;
+    }
   }
 
   #family(kind: RunKind): string {
