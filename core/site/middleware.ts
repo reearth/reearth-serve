@@ -1,5 +1,5 @@
 import type { MiddlewareHandler } from "hono";
-import { formTooLargeResponse } from "../access/page";
+import { bodyEndedEarlyResponse, formTooLargeResponse } from "../access/page";
 import { MAX_FORM_BYTES, readBody } from "../body-limit";
 import type { AppEnv } from "../types";
 import { originPath } from "./location";
@@ -262,7 +262,7 @@ export function siteHostMiddleware(opts: SiteHostOptions): MiddlewareHandler<App
     if (target.preview) headers.set(SITE_PREVIEW_HEADER, target.preview);
 
     const rewritten = await rewriteRequest(c.req.raw, url, headers);
-    if (!rewritten) return formTooLargeResponse();
+    if (rewritten instanceof Response) return rewritten;
     const res = await opts.serve(rewritten);
 
     return unrewriteLocation(res, prefix);
@@ -274,20 +274,25 @@ export function siteHostMiddleware(opts: SiteHostOptions): MiddlewareHandler<App
  *
  * `GET`/`HEAD` have no body. The only `POST` a site host has is the password
  * form (ADR-013 B7), so anything else is buffered up to the size of that form,
- * because a duplex request body is not portable across the two runtimes. A
- * larger one yields null, which the caller turns into a `413`.
+ * because a duplex request body is not portable across the two runtimes. The
+ * answer is a `413` for a larger one and a `400` for one that breaks off.
  */
 async function rewriteRequest(
   original: Request,
   url: URL,
   headers: Headers,
-): Promise<Request | null> {
+): Promise<Request | Response> {
   const method = original.method;
   if (method === "GET" || method === "HEAD") {
     return new Request(url, { method, headers });
   }
-  const body = await readBody(original, MAX_FORM_BYTES);
-  if (!body) return null;
+  let body: Awaited<ReturnType<typeof readBody>>;
+  try {
+    body = await readBody(original, MAX_FORM_BYTES);
+  } catch {
+    return bodyEndedEarlyResponse();
+  }
+  if (!body) return formTooLargeResponse();
   return new Request(url, { method, headers, body });
 }
 
