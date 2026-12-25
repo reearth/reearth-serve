@@ -247,7 +247,7 @@ Prepare the bucket as follows:
 | `DELETE` | `/api/v1/assets/:id` | Delete asset and all versions |
 | `POST` | `/api/v1/assets/uploads` | Create presigned upload session |
 | `POST` | `/api/v1/assets/uploads/:id/complete` | Complete upload session |
-| `POST` | `/api/v1/assets/:id/extract` | Start archive extraction |
+| `POST` | `/api/v1/assets/:id/extract` | Start archive extraction. 409 when its job changed meanwhile |
 | `POST` | `/api/v1/assets/:id/signed-urls` | Mint a delivery token for a restricted asset (`{ prefix?, versionId?, expiresIn? }`) |
 | `GET` | `/api/v1/assets/:id/hosts` | List the asset's site hosts (named subdomains and custom domains) |
 | `GET` | `/api/v1/assets/:id/hosts/:hostname` | Get one host, with the DNS still to publish while a custom domain is unverified |
@@ -257,7 +257,7 @@ Prepare the bucket as follows:
 | `DELETE` | `/api/v1/assets/:id/hosts/:hostname` | Release a name (410 and held for 30 days) |
 | `GET` | `/api/v1/jobs` | List jobs (`?limit=&cursor=`) |
 | `GET` | `/api/v1/jobs/:id` | Get extraction job status |
-| `POST` | `/api/v1/jobs/:id/retry` | Retry a failed extraction job |
+| `POST` | `/api/v1/jobs/:id/retry` | Retry a failed extraction job. 409 when it changed meanwhile |
 | `GET` | `/api/v1/me` | Get current user info + every workspace the user belongs to |
 | `GET` | `/api/v1/projects` | List projects (`?workspaceId=` filter) |
 | `POST` | `/api/v1/projects` | Create project |
@@ -290,7 +290,7 @@ The OpenAPI document also covers file delivery (`/files/{id}/{path}`, marked `se
 | `POST` | `/api/internal/jobs/:id/status` | Container → Worker job status update |
 | `GET` | `/api/internal/assets/:id/exists` | Container → Worker asset existence check |
 
-These endpoints require `Authorization: Bearer $INTERNAL_API_SECRET` — set it via `wrangler secret put INTERNAL_API_SECRET` in production. Without the secret configured the Worker rejects every internal-API request and the extraction container will not be launched.
+These endpoints require `Authorization: Bearer $INTERNAL_API_SECRET` — set it via `wrangler secret put INTERNAL_API_SECRET` in production, with at least 32 random characters. Without the secret, or with a shorter one, Serve starts no extraction containers. Without it, the Worker also rejects every internal-API request.
 
 ### GCS compatibility API (ADR-019)
 
