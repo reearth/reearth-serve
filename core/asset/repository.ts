@@ -114,6 +114,12 @@ export interface MetadataStore {
   list(options: ListOptions): Promise<ListResult<AssetMetadata>>;
 }
 
+/** An asset and the version it serves: its active one, else its latest. Null for an asset without versions. */
+export interface ServedAsset {
+  asset: AssetMetadata;
+  version: AssetVersion | null;
+}
+
 /**
  * An asset's versions. Its original upload is version 0 once it has an ID
  * (ADR-005); until then, or after it was deleted, no method returns it.
@@ -129,6 +135,14 @@ export interface VersionStore {
   find(id: string): Promise<AssetVersion | null>;
   findByAssetId(assetId: string, options?: { limit?: number; cursor?: string }): Promise<ListResult<AssetVersion>>;
   findLatest(assetId: string): Promise<AssetVersion | null>;
+  /**
+   * By the ID of an asset or of a version. For a version's ID, `version` is
+   * that version. Both rows come from one moment. Read apart, the bytes of an
+   * old version could go out under the access its asset got later.
+   */
+  findServed(id: string): Promise<ServedAsset | null>;
+  /** By the ID of an asset only, with how many versions it has. */
+  findCurrent(assetId: string): Promise<(ServedAsset & { count: number }) | null>;
   /**
    * One version by its per-asset number (ADR-005's `version` column), which is
    * what a `v{n}--` preview host names (ADR-013 B4). Paging `findByAssetId`

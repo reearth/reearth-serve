@@ -222,8 +222,9 @@ describe("version extraction jobs", () => {
   test("retrying the job of a zip version extracted under the asset's prefix serves only its own files throughout", async () => {
     await uploadVersion(readableZip());
     const version = (await runtime.deps.versions.find(versionId))!;
-    vi.spyOn(runtime.deps.versions, "find").mockResolvedValue({ ...version, createdAt: Date.UTC(2026, 10, 7) });
-    vi.spyOn(runtime.deps.versions, "findLatest").mockImplementation(() => runtime.deps.versions.find(versionId));
+    const old = { ...version, createdAt: Date.UTC(2026, 10, 7) };
+    vi.spyOn(runtime.deps.versions, "find").mockResolvedValue(old);
+    vi.spyOn(runtime.deps.versions, "findServed").mockImplementation(async (id) => ({ asset: (await runtime.deps.metadata.find(id))!, version: old }));
     await seedFile(`assets/${assetId}/files/kept.txt`);
     await seedFile(`assets/${assetId}/files/first-only.txt`);
     const job = (await runtime.deps.jobs.find(versionJobId))!;

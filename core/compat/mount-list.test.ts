@@ -161,7 +161,7 @@ describe("what one page costs", () => {
       storage: [vi.spyOn(f.storage, "get"), vi.spyOn(f.storage, "head"), vi.spyOn(f.storage, "put")],
       database: [
         vi.spyOn(f.compat, "findBucket"), vi.spyOn(f.compat, "findBindings"), vi.spyOn(f.compat, "scanBindings"), vi.spyOn(f.compat, "records"),
-        vi.spyOn(f.metadata, "find"), vi.spyOn(f.versions, "find"), vi.spyOn(f.versions, "findLatest"),
+        vi.spyOn(f.metadata, "find"), vi.spyOn(f.versions, "find"), vi.spyOn(f.versions, "findServed"),
       ],
     };
     const sum = (of: { mock: { calls: unknown[] } }[]) => of.reduce((n, spy) => n + spy.mock.calls.length, 0);
@@ -183,7 +183,7 @@ describe("what one page costs", () => {
       cost.clear();
       const got: Page = await page(f, { pageToken });
       expect(cost.storage()).toBeLessThanOrEqual(LIST_ARCHIVE_CAP * 5);
-      expect(cost.database()).toBeLessThanOrEqual(2 * (LIST_ARCHIVE_CAP * 2) + LIST_ARCHIVE_CAP + 6);
+      expect(cost.database()).toBeLessThanOrEqual(LIST_ARCHIVE_CAP * 2 + LIST_ARCHIVE_CAP + 6);
       seen.push(...got.objects);
       pageToken = got.next;
       pages++;

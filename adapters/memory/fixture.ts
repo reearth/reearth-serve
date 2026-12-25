@@ -12,7 +12,7 @@ import { createApp } from "../../core/app";
 import type { Deps } from "../../core/types";
 import type { AssetMetadata, AssetVersion } from "../../core/asset/model";
 import type { SiteHosting } from "../../shared/api";
-import { AssetGone, HoldLost, NotCurrent, ProjectGone, type AccessChange, type AssetProtection, type ListResult, type MetadataStore, type OpenAccess, type VersionStore } from "../../core/asset/repository";
+import { AssetGone, HoldLost, NotCurrent, ProjectGone, type AccessChange, type AssetProtection, type ListResult, type MetadataStore, type OpenAccess, type ServedAsset, type VersionStore } from "../../core/asset/repository";
 import { hashPassword } from "../../core/access/password";
 import type { Session, SessionStore } from "../../core/session/repository";
 import { CERTIFICATE_RELEASED, type SiteHost, type SiteHostPatch, type SiteHostStore } from "../../core/site/repository";
@@ -145,6 +145,7 @@ export class MemoryMetadataStore implements MetadataStore {
 
 export class MemoryVersionStore implements VersionStore {
   readonly versions = new Map<string, AssetVersion>();
+  constructor(private readonly assetOf: (assetId: string) => AssetMetadata | undefined) {}
   async save(version: AssetVersion): Promise<AssetVersion> {
     this.versions.set(version.id, version);
     return version;
@@ -159,6 +160,20 @@ export class MemoryVersionStore implements VersionStore {
   async findLatest(assetId: string): Promise<AssetVersion | null> {
     const all = (await this.findByAssetId(assetId)).items.sort((a, b) => b.version - a.version);
     return all[0] ?? null;
+  }
+  async findServed(id: string): Promise<ServedAsset | null> {
+    const version = this.versions.get(id);
+    const parent = !this.assetOf(id) && version && this.assetOf(version.assetId);
+    return parent ? { asset: parent, version } : this.served(id);
+  }
+  async findCurrent(assetId: string): Promise<(ServedAsset & { count: number }) | null> {
+    return this.served(assetId);
+  }
+  private served(assetId: string): (ServedAsset & { count: number }) | null {
+    const asset = this.assetOf(assetId);
+    if (!asset) return null;
+    const own = [...this.versions.values()].filter((v) => v.assetId === assetId).sort((a, b) => b.version - a.version);
+    return { asset, version: this.versions.get(asset.activeVersionId ?? "") ?? own[0] ?? null, count: own.length };
   }
   async findByAssetAndNumber(assetId: string, version: number): Promise<AssetVersion | null> {
     const all = (await this.findByAssetId(assetId)).items;
@@ -392,7 +407,7 @@ function stream(data: Uint8Array): ReadableStream<Uint8Array> {
 
 export async function fixture(overrides?: Partial<Deps>) {
   const metadata = new MemoryMetadataStore();
-  const versions = new MemoryVersionStore();
+  const versions = new MemoryVersionStore((id) => metadata.assets.get(id));
   const storage = new MemoryFileStorage();
   const siteHosts = new MemorySiteHostStore((id) => metadata.assets.has(id));
   const cache = new MemoryKeyValue();

@@ -173,7 +173,9 @@ describe("createApp with hand-built deps", () => {
         metadata,
         storage,
         sessions,
-        versions: strictFake<VersionStore>("versions", { find: async () => null, findLatest: async () => null }),
+        versions: strictFake<VersionStore>("versions", {
+          findServed: async (id) => ({ asset: (await metadata.find(id))!, version: null }),
+        }),
       }),
     );
 

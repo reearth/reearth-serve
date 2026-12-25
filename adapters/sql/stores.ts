@@ -9,7 +9,7 @@
  */
 import type { AssetMetadata, AssetVersion } from "../../core/asset/model";
 import type {
-  AccessChange, AssetProtection, ListOptions, ListResult, ListScope, MetadataStore, OpenAccess, StorageUsage, StorageUsageStore, VersionStore,
+  AccessChange, AssetProtection, ListOptions, ListResult, ListScope, MetadataStore, OpenAccess, StorageUsage, StorageUsageStore, ServedAsset, VersionStore,
 } from "../../core/asset/repository";
 import type { Job, JobType } from "../../core/job/model";
 import type { JobStore } from "../../core/job/repository";
@@ -20,7 +20,7 @@ import { WorkspaceGone, type DeleteWorkspaceResult, type WorkspaceAdmin, type Wo
 import type { Member } from "../../core/member/model";
 import type { MemberAdmin, MemberStore } from "../../core/member/repository";
 import { MAX_RETRIES } from "../../core/job/retry-budget";
-import type { SqlClient, SqlValue } from "../../core/sql/port";
+import type { Row, SqlClient, SqlValue } from "../../core/sql/port";
 import { compatDeleteByProject } from "./compat";
 import { storageKey } from "../../core/asset/usecase/shared";
 import { originalUserMetaSteps, VERSION_ROWS } from "./original-versions";
@@ -717,6 +717,15 @@ export function versionExtractionUpdateArgs(version: AssetVersion): SqlValue[] {
   return [row.id, row.status ?? null, row.meta ?? null] as SqlValue[];
 }
 
+/**
+ * The version an asset serves, as two lookups by index. An active version that
+ * is gone does not count. The latest is selected with its number: SQLite takes
+ * the order from the index only when the query returns the column it sorts by,
+ * and otherwise reads every version of the asset.
+ */
+const SERVED_VERSION_ID = `(SELECT id FROM ${VERSION_ROWS} WHERE id = (SELECT active_version_id FROM assets WHERE id = ?1)),
+  (SELECT id FROM (SELECT id, version FROM ${VERSION_ROWS} WHERE asset_id = ?1 ORDER BY version DESC LIMIT 1))`;
+
 export class SqlVersionStore implements VersionStore {
   constructor(private db: SqlClient, private events = EventRecorder.off(db)) {}
 
@@ -772,6 +781,31 @@ export class SqlVersionStore implements VersionStore {
     );
     if (!row) return null;
     return parseVersionRow(row);
+  }
+
+  async findServed(id: string): Promise<ServedAsset | null> {
+    const [[asset], [version]] = await this.readTogether(id, [
+      `SELECT * FROM assets WHERE id = COALESCE((SELECT id FROM assets WHERE id = ?1), (SELECT asset_id FROM ${VERSION_ROWS} WHERE id = ?1))`,
+      `SELECT * FROM ${VERSION_ROWS} WHERE id = COALESCE(${SERVED_VERSION_ID}, ?1)`,
+    ]);
+    return asset ? { asset: parseAssetRow(asset), version: version ? parseVersionRow(version) : null } : null;
+  }
+
+  async findCurrent(assetId: string): Promise<(ServedAsset & { count: number }) | null> {
+    const [[asset], [version]] = await this.readTogether(assetId, [
+      "SELECT * FROM assets WHERE id = ?1",
+      `SELECT *, (SELECT COUNT(*) FROM ${VERSION_ROWS} WHERE asset_id = ?1) AS cnt
+         FROM ${VERSION_ROWS} WHERE id = COALESCE(${SERVED_VERSION_ID})`,
+    ]);
+    if (!asset) return null;
+    if (!version) return { asset: parseAssetRow(asset), version: null, count: 0 };
+    const { cnt, ...row } = version;
+    return { asset: parseAssetRow(asset), version: parseVersionRow(row), count: Number(cnt) };
+  }
+
+  /** A batch is one transaction, so its reads see the same state. */
+  private async readTogether(id: string, queries: string[]): Promise<Row[][]> {
+    return (await this.db.batch(queries.map((sql) => ({ sql, args: [id] })))).map(({ rows }) => rows);
   }
 
   async findByAssetAndNumber(assetId: string, version: number): Promise<AssetVersion | null> {
