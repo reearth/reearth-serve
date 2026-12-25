@@ -272,8 +272,10 @@ async function applyReport(c: Context<AppEnv>, job: Job, body: StatusReport): Pr
   // there is still something to extract. For any other status a failed read or
   // batch falls back to writing the job alone.
   const ttl = c.get("ttlSeconds");
+  let unread = false;
   const readFailed = (e: unknown) => {
     if (body.status === "completed") throw e;
+    unread = true;
     console.warn(`job ${job.id}: mirror read failed, saving job only:`, e);
     return null;
   };
@@ -302,7 +304,7 @@ async function applyReport(c: Context<AppEnv>, job: Job, body: StatusReport): Pr
   if (body.status === "failed") {
     await failMirror({ storage: c.get("storage"), archives: c.get("archives"), archiveSettings: c.get("archiveSettings") }, job, { asset, version }, body.error ?? "reported by the extractor");
   }
-  if (asset && body.status !== "failed") {
+  if (asset && (mirror || unread) && body.status !== "failed") {
     extendDemoExpiry(asset, ttl);
   }
 
