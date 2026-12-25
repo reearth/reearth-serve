@@ -282,7 +282,7 @@ async function runFixture(args: Args, fx: Fixture, rec: PerfRecord): Promise<Per
   const contentType = "application/zip";
 
   try {
-    const isMultipart = fx.size > MULTIPART_THRESHOLD;
+    const isMultipart = fx.size > Math.max(MULTIPART_THRESHOLD, args.partSize);
     const partCount = isMultipart ? Math.ceil(fx.size / args.partSize) : undefined;
     if (partCount && partCount > 10000) {
       throw new Error(`too many parts: ${partCount} (raise --part-size)`);

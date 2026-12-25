@@ -47,7 +47,7 @@ export const uploadSessionExamples = {
     description: "PUT the file to `url` with exactly `headers`. `contentEncoding: gzip` means it is stored compressed: upload the gzipped bytes that `sha256` names. Then call `POST /api/v1/assets/uploads/{id}/complete` with no body.",
     value: {
       uploadId: "5d1e7b0c2a9f4e38",
-      url: "https://storage.example.com/assets/5d1e7b0c2a9f4e38/buildings.geojson?X-Amz-SignedHeaders=host%3Bif-none-match%3Bx-amz-checksum-sha256&X-Amz-Signature=…",
+      url: "https://storage.example.com/assets/5d1e7b0c2a9f4e38/buildings.geojson?X-Amz-SignedHeaders=content-encoding%3Bhost%3Bif-none-match%3Bx-amz-checksum-sha256&X-Amz-Signature=…",
       method: "PUT",
       headers: {
         "Content-Type": "application/geo+json", "x-amz-checksum-sha256": "n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=",

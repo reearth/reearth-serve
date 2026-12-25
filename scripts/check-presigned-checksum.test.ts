@@ -53,6 +53,19 @@ test("a bucket that refuses a correct upload gives no answer rather than a good 
   await expect(checkPresignedChecksum(BUCKET, bucket({ bodies: true, headers: true, reports: true, once: true }, true).send)).rejects.toThrow("answered with 403");
 });
 
+test("a temporary failure gives no answer rather than a bad one, at every upload", async () => {
+  for (let failing = 1; failing <= 6; failing++) {
+    const { objects, send } = bucket({ bodies: true, headers: true, reports: true, once: true });
+    let puts = 0;
+    const flaky: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      return request.method === "PUT" && ++puts === failing ? new Response(null, { status: 503 }) : send(request);
+    };
+    await expect(checkPresignedChecksum(BUCKET, flaky), `PUT ${failing}`).rejects.toThrow("answered 503");
+    expect(objects.size).toBe(0);
+  }
+});
+
 const ENV = { CHECK_S3_ENDPOINT: "https://store.example", CHECK_S3_BUCKET: "b", CHECK_S3_ACCESS_KEY_ID: "key-id", CHECK_S3_SECRET_ACCESS_KEY: "not-a-secret" };
 
 test("a line break at the end of a value is dropped", () => {

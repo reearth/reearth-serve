@@ -45,28 +45,29 @@ export async function checkPresignedChecksum(target: Bucket, send: typeof fetch 
     new URL(`/${target.bucket}/${key}`, target.endpoint),
     { method, ...(method === "HEAD" && { headers: { "x-amz-checksum-mode": "ENABLED" } }) },
   ));
+  /** A temporary failure says nothing about what the store enforces. */
+  const statusOf = async (answer: Response) => {
+    await answer.body?.cancel();
+    if ([429, 500, 502, 503, 504].includes(answer.status)) throw new CheckError(`the store answered ${answer.status}, which can be temporary; run the check again`);
+    return answer.status;
+  };
   const upload = async (body: Uint8Array<ArrayBuffer>, change: (headers: Record<string, string>) => void = () => {}) => {
     const key = `checksum-check/${randomUUID()}`;
     written.push(key);
     const put = await urls.generatePutUrl(key, TYPE, 300, { sha256: createHash("sha256").update(right).digest("hex") });
     const headers = { "Content-Type": TYPE, ...put.headers };
     change(headers);
-    const answer = await send(put.url, { method: "PUT", headers, body });
-    await answer.body?.cancel();
+    const status = await statusOf(await send(put.url, { method: "PUT", headers, body }));
     const head = await signed("HEAD", key);
     if (!head.ok && head.status !== 404) throw new CheckError(`HEAD answered ${head.status}; the key needs read access`);
-    return { status: answer.status, stored: head.ok, checksum: head.headers.get("x-amz-checksum-sha256") };
+    return { status, stored: head.ok, checksum: head.headers.get("x-amz-checksum-sha256") };
   };
   /** The same bytes, so that only the condition can refuse the second write. */
   const uploadTwice = async () => {
     const key = `checksum-check/${randomUUID()}`;
     written.push(key);
     const put = await urls.generatePutUrl(key, TYPE, 300, { sha256: createHash("sha256").update(right).digest("hex"), createOnly: true });
-    const write = async () => {
-      const answer = await send(put.url, { method: "PUT", headers: { "Content-Type": TYPE, ...put.headers }, body: right });
-      await answer.body?.cancel();
-      return answer.status;
-    };
+    const write = async () => statusOf(await send(put.url, { method: "PUT", headers: { "Content-Type": TYPE, ...put.headers }, body: right }));
     const first = await write();
     return { first, second: await write() };
   };
