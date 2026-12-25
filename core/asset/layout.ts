@@ -3,10 +3,11 @@ import { servedOnArrival, type ArchiveSettings } from "./archive-settings";
 import { originalKey } from "../blob/model";
 import { extractionCompleted, type ArchiveFormat, type AssetMetadata, type AssetVersion, type ContainerMeta, type Integrity } from "./model";
 import { mayShareAssetPrefix } from "./usecase/resolve-version";
+import { assetRoot, isOriginal, versionRoot } from "./usecase/shared";
 
 /**
- * One storage layout an asset's bytes may live under. Versioned assets use
- * `assets/{asset}/v/{version}/…`; assets that predate ADR-005 use
+ * One storage layout an asset's bytes may live under. Versions from 1
+ * use `assets/{asset}/v/{version}/…`; the original upload, version 0, uses
  * `assets/{asset}/…`. They differ only in prefix and in which row describes
  * the uploaded object, so delivery and listing work against this shape and
  * never against the raw asset and version rows. The original itself may be a
@@ -34,9 +35,9 @@ export interface Layout {
 
 /** The version's own layout first. The asset's follows only where a version's files may still lie there. */
 export function assetLayouts(asset: AssetMetadata, version: AssetVersion | null): Layout[] {
-  const legacy = layoutOf(`assets/${asset.id}`, asset);
-  if (!version) return [legacy];
-  const own = layoutOf(`assets/${asset.id}/v/${version.id}`, version);
+  const legacy = layoutOf(assetRoot(asset.id), asset);
+  if (!version || isOriginal(version)) return [legacy];
+  const own = layoutOf(versionRoot(asset.id, version.id), version);
   return mayShareAssetPrefix(version) ? [own, legacy] : [own];
 }
 

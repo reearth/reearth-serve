@@ -1,9 +1,10 @@
 import { cleanupExpiredAssets, drainPendingCleanups, SubrequestBudget } from "./usecase";
 import { SWEEP_RESERVE, sweepBlobs } from "../blob/usecase";
+import { hostingOnExtractionComplete } from "../site/hosting";
 import { purgeReleasedSiteHosts, releaseOutstandingCertificates } from "../site/usecase";
 import type { Job } from "../job/model";
 import type { JobStore } from "../job/repository";
-import type { MetadataStore, VersionStore } from "../asset/repository";
+import type { FileStorage, MetadataStore, VersionStore } from "../asset/repository";
 import type { Deps } from "../types";
 import { extractionMessageForJob, type ExtractionMessage } from "../extraction/handler";
 import {
@@ -12,6 +13,7 @@ import {
 import {
   BACKFILL_JOB_TYPE, backfillMessageForJob, enqueueIntegrityBackfill, type BackfillMessage,
 } from "../integrity/backfill";
+import { maintainOriginalVersions } from "../asset/original-versions";
 import { reopenVersionVerification, versionVerificationMessageForJob } from "../asset/version-verification";
 import type { JobQueue } from "../queue/port";
 import { failMirror, reportsStatus } from "../job/failure-class";
@@ -81,6 +83,12 @@ export async function handleScheduled(deps: Deps): Promise<void> {
     console.log(`Cleanup: integrity backfill — ${backfill.enqueued.length} jobs enqueued${suffix}`);
   }
 
+  try {
+    await maintainOriginalVersions(deps.originalVersions, budget);
+  } catch (e) {
+    console.error("Cleanup: the version 0 step failed, and is tried again next tick:", e);
+  }
+
   // Released site names whose 30-day cooldown has run out (ADR-013 B3). One
   // indexed DELETE; the name becomes claimable again only here, which is what
   // makes the cooldown a real window rather than a suggestion.
@@ -104,7 +112,7 @@ export async function handleScheduled(deps: Deps): Promise<void> {
   // still be stuck at "extracting" while the job says "completed". The
   // retrigger path only chases pending/failed jobs, so without this step the
   // drift never resolves on its own.
-  await reconcileStuckAssets(metadata, jobs);
+  await reconcileStuckAssets(metadata, jobs, storage);
 
   const reopened = await reopenVersionVerification(deps);
   if (reopened.length > 0) console.log(`Cleanup: ${reopened.length} versions given a new verification job`);
@@ -119,7 +127,7 @@ export async function handleScheduled(deps: Deps): Promise<void> {
   }
 }
 
-async function reconcileStuckAssets(metadata: MetadataStore, jobs: JobStore): Promise<void> {
+async function reconcileStuckAssets(metadata: MetadataStore, jobs: JobStore, storage: FileStorage): Promise<void> {
   if (!jobs.listStuckAssets) return;
   const stuck = await jobs.listStuckAssets(20);
   if (stuck.length === 0) return;
@@ -134,6 +142,7 @@ async function reconcileStuckAssets(metadata: MetadataStore, jobs: JobStore): Pr
     asset.status = "ready";
     if (job.fileCount !== undefined) asset.fileCount = job.fileCount;
     if (job.extractedSize !== undefined) asset.extractedSize = job.extractedSize;
+    asset.hosting = (await hostingOnExtractionComplete(storage, job)) ?? asset.hosting;
 
     await metadata.updateExtraction(asset);
     console.log(`Reconciled stuck asset ${asset.id}: status=extracting → ready (job ${job.id} already completed)`);

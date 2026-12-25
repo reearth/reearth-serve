@@ -150,7 +150,8 @@ export class MemoryVersionStore implements VersionStore {
     return version;
   }
   async find(id: string): Promise<AssetVersion | null> {
-    return this.versions.get(id) ?? null;
+    const version = this.versions.get(id);
+    return version ? { ...version } : null;
   }
   async findByAssetId(assetId: string): Promise<ListResult<AssetVersion>> {
     return { items: [...this.versions.values()].filter((v) => v.assetId === assetId) };
@@ -232,7 +233,7 @@ export class MemorySiteHostStore implements SiteHostStore {
     this.hosts.set(hostname, {
       ...host,
       ...(patch.disabledAt !== undefined && { disabledAt: patch.disabledAt }),
-      ...(patch.previews !== undefined && { previews: patch.previews }),
+      ...(patch.previews !== undefined && { previews: patch.previews, previewsOriginal: patch.previews }),
       ...(patch.verifiedAt !== undefined && { verifiedAt: patch.verifiedAt }),
       ...(patch.certificateStatus !== undefined && { certificateStatus: patch.certificateStatus }),
     });
@@ -549,6 +550,7 @@ export async function fixture(overrides?: Partial<Deps>) {
     extractionStuckThresholdMs: 1000,
     limits: { subrequestBudget: 700 },
     backfillSettings: { enabled: false, batchSize: 0 },
+    originalVersions: { mode: "off", store: unused("originalVersions") },
     deliveryTokens: null,
     compatObjectsHost: undefined,
     compatSignedPathPrefix: null,

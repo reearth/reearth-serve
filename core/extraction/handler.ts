@@ -46,7 +46,7 @@ export async function extractionMessageForJob(
     };
   }
   const asset = await metadata.find(job.assetId);
-  if (!asset?.archiveFormat) return null;
+  if (!asset?.archiveFormat || asset.originalDeleted) return null;
   return {
     jobId: job.id,
     assetId: job.assetId,
@@ -122,6 +122,10 @@ async function handleExtractionMessages(
     // Messages enqueued before `jobId` existed belong to the asset's own job.
     const params = { ...message.body, jobId: message.body.jobId ?? message.body.assetId };
     try {
+      if (!params.versionId && (await deps.metadata.find(params.assetId))?.originalDeleted) {
+        message.ack();
+        continue;
+      }
       await deps.containers.launchArchiveExtractor(params);
       message.ack();
     } catch (e) {

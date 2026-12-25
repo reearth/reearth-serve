@@ -2,6 +2,8 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { fixture } from "../../adapters/memory/fixture";
 import { MemoryProjectStore } from "../../adapters/memory/site-fixture";
 import { buildNodeRuntime } from "../../runtime/node/deps";
+import { maintainOriginalVersions } from "../asset/original-versions";
+import { SubrequestBudget } from "../cleanup/usecase";
 import { uploadVersion } from "../asset/usecase/upload-version";
 import { updateAsset } from "../asset/usecase/update-asset";
 import { objectLayer } from "./layer";
@@ -68,6 +70,30 @@ function gate() {
 }
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+describe("an original that is also version 0 (ADR-005)", () => {
+  test("keeps its ETag and generation, also when it is made active again, and undoing it changes neither", async () => {
+    const deps = await sqlDeps(); const c = client(deps);
+    written(await c.put("k", "one"));
+    const before = [await c.head("k"), await c.list()];
+    const cron = (mode: "on" | "undo") => maintainOriginalVersions({ ...deps.originalVersions, mode }, new SubrequestBudget(100));
+    await cron("on");
+    const assetId = await c.assetOf("k");
+    const v0 = (await deps.versions.findByAssetAndNumber(assetId, 0))!;
+    expect([await c.head("k"), await c.list()]).toEqual(before);
+
+    written(await c.put("k", "two"));
+    await updateAsset(deps.metadata, deps.versions, assetId, { activeVersionId: v0.id });
+    expect((await c.head("k")).etag).toBe(assetId);
+    expect((await c.head("k")).generation).toBe((before[0] as ObjectInfo).generation);
+    expect(await c.content("k")).toBe("one");
+
+    const three = written(await c.put("k", "three"));
+    expect(await c.head("k")).toMatchObject({ etag: three.etag, generation: three.generation });
+    await cron("undo");
+    expect(await c.head("k")).toMatchObject({ etag: three.etag, generation: three.generation });
+  });
+});
 
 describe.each(STORES)("generations (%s)", (_, mk) => {
   test("an overwrite takes the bucket's next generation and head answers it", async () => {

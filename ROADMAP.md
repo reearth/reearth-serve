@@ -257,7 +257,7 @@ Introduce user identity, project scoping, and persistent assets.
 
 Full version management — upload new content as a new Version, rollback to previous Versions, set an active version. File URLs remain stable across version updates.
 
-- [x] **Version entity**: files belong to Versions, not directly to Assets (ADR-005), except the original upload (see below)
+- [x] **Version entity**: files belong to Versions, not directly to Assets (ADR-005), except the original upload, whose facts stay on the asset (see below)
 - [x] **Overwrite upload**: `POST /api/v1/assets/:id` creates a new version under an existing asset
 - [x] **Active version**: per-asset configurable; defaults to latest
 - [x] **Version resolution**: `/files/:id/:filename` resolves asset ID → active/latest version → file
@@ -267,7 +267,7 @@ Full version management — upload new content as a new Version, rollback to pre
 - [x] **Version CRUD API**: list, get, update, delete versions; set active version
 - [x] **CLI version commands**: `asset upload`, `asset update`, `asset versions`, `asset version list/show/update/delete`, `asset set-version`
 - [x] **Presigned upload for overwrite**: presigned sessions scoped to existing assets (`POST /api/v1/assets/:id/uploads`)
-- [ ] **Version number of the original upload**: an asset that was never overwritten has no version row, so its first upload has no number. The proposed amendment in ADR-005 makes it version 0 and replaces the earlier plan to migrate it to version 1
+- [x] **Version number of the original upload**: it is version 0, an ID on the asset's row. Off until `ORIGINAL_VERSIONS=on`. This replaces the earlier plan to migrate it to version 1
 
 **ADR**: [005 — Asset Versioning](./docs/adr/005-asset-versioning.md)
 

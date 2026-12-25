@@ -2,13 +2,13 @@ import { Hono, type Context } from "hono";
 import { describeRoute, resolver } from "hono-openapi";
 import type { AppEnv, DeliveryHost } from "../types";
 import { startDecompressing } from "../asset/compression";
-import type { AssetMetadata } from "../asset/model";
+import { extractionCompleted, type AssetMetadata } from "../asset/model";
 import type { FileStorage } from "../asset/repository";
 import { resolveAssetVersion } from "../asset/usecase";
-import { mayBeRejected, mayShareAssetPrefix } from "../asset/usecase/resolve-version";
+import { isSettled } from "../asset/usecase/resolve-version";
 import type { OpenObject } from "../compat/layer";
 import { missingObjectResponse } from "./missing-object";
-import { legacyThumbKey, versionThumbKey } from "../asset/usecase/shared";
+import { isOriginal, legacyThumbKey, versionThumbKey } from "../asset/usecase/shared";
 import { cacheControlFor, etagMatches, ifRangeHolds, representationEtag, type CachePolicy } from "./caching";
 import { addVary, applyCors, preflightResponse, type CorsPolicy } from "./cors";
 import { contentHeaders } from "./disposition";
@@ -294,7 +294,7 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   const pinned = version !== null && id === version.id && preview !== "latest";
 
   if (thumb) {
-    return decorate(await serveThumbnail(storage, asset, version, thumb, cacheControlFor({ pinned: pinned && !mayBeRejected(version), contentType: THUMBNAIL_CONTENT_TYPE }, policy), conditionsOf(c.req.raw).ifNoneMatch));
+    return decorate(await serveThumbnail(storage, asset, version, thumb, cacheControlFor({ pinned: pinned && isSettled(version), contentType: THUMBNAIL_CONTENT_TYPE }, policy), conditionsOf(c.req.raw).ifNoneMatch));
   }
 
   const src = fileSource({ storage, archives: c.get("archives"), archiveSettings: c.get("archiveSettings") }, asset, version);
@@ -394,13 +394,15 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
     fellBack = true;
   }
 
-  // Extracting a version that shares the asset's prefix again changes what its
-  // URL answers. So does extracting one that is read in place: an entry's bytes
-  // stay, but the stored copy has its own ETag and may have another content
-  // type. The original itself stays as it is. An original that was not readable
-  // this time may still hold the path that something else answered for.
-  const settled = src.inPlace === null ? !(fellBack && src.missed) : servePath === src.layouts[0].filename;
-  const immutable = pinned && !mayShareAssetPrefix(version) && !mayBeRejected(version) && settled;
+  // Until its extraction is complete, what an archive answers can change: files
+  // and the site's rules are still to come, and an entry read in place gets the
+  // ETag and content type of its stored copy. The original itself stays as it
+  // is. After that, an original that was not readable this time may still hold
+  // the path that something else answered for.
+  const [own] = src.layouts;
+  const settled = !own.archive || servePath === own.filename
+    || (extractionCompleted(version ?? asset) && !(fellBack && src.missed));
+  const immutable = pinned && isSettled(version) && settled;
   const res = await sendLocated(located, {
     ...conditions,
     cacheControl: cacheControlFor({ pinned: immutable, contentType: sentMediaType(located.mediaType) }, policy),
@@ -477,7 +479,7 @@ const fileHeaders = {
   ETag: stringHeader("The stored object's tag; weak (`W/`) when a gzip-stored file is decompressed"),
   "X-Content-SHA256": stringHeader("SHA-256 (lowercase hex) of the stored object, as verified (ADR-017). Sent only when the response carries the uploaded object's own bytes (whole, as a `Range` slice of them, or gzip passed through) and their hash is verified; not sent while an upload is `pending`, once its bytes were replaced through its upload URL, or for extracted archive entries, decompressed bodies, thumbnails or a `404.html` page. Exposed to cross-origin scripts"),
   "Accept-Ranges": stringHeader("`bytes`. Not sent on gzip pass-through responses or thumbnails"),
-  "Cache-Control": stringHeader("`public, max-age=31536000, immutable` at a version-ID URL; `public, max-age=0, must-revalidate` at an asset-ID URL, at a version-ID URL while the upload's declared hash is still being checked, and at a version-ID URL while an archive entry is read in place, before any extraction has completed, or while an archive version uploaded before 2026-11-08 is `pending`, `extracting` or `failed`. A password or restricted asset gets `private` in place of `public`. A delivery token caps `max-age` at its remaining life and keeps `immutable` only at a version-ID URL"),
+  "Cache-Control": stringHeader("`public, max-age=31536000, immutable` at a version-ID URL; `public, max-age=0, must-revalidate` at an asset-ID URL, at a version-ID URL while the upload's declared hash is still being checked, at the URLs of version 0 until 24 hours after the upload, and at a version-ID URL for the files of an archive until an extraction has completed, and for the archive itself too where the version was uploaded before 2026-11-08. A password or restricted asset gets `private` in place of `public`. A delivery token caps `max-age` at its remaining life and keeps `immutable` only at a version-ID URL"),
   "Cross-Origin-Resource-Policy": stringHeader("`same-origin` on a cookie-authorized read"),
   "Referrer-Policy": stringHeader("`no-referrer` on a read authorized by a delivery token"),
 };
@@ -588,13 +590,13 @@ fileRoutes.get("/:id/:path{.+}",
 async function serveThumbnail(
   storage: FileStorage,
   asset: { id: string },
-  version: { id: string } | null,
+  version: { id: string; version: number } | null,
   size: ThumbnailSize,
   cacheControl: string,
   ifNoneMatch: string | undefined,
 ): Promise<Response> {
   const filename = thumbnailFilename(size);
-  const key = version
+  const key = version && !isOriginal(version)
     ? versionThumbKey(asset.id, version.id, filename)
     : legacyThumbKey(asset.id, filename);
   const file = await storage.get(key, undefined);

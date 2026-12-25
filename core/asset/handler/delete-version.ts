@@ -3,6 +3,8 @@ import { describeRoute } from "hono-openapi";
 import { validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../../types";
 import { getAssetMetadata, deleteVersion } from "../usecase";
+import type { AssetVersion } from "../model";
+import { LastVersionError, OriginalInUseError } from "../repository";
 import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
 import { versionParamSchema } from "../../../shared/openapi";
 import { jsonError } from "../../openapi";
@@ -13,10 +15,11 @@ export function registerDeleteVersionRoute(app: Hono<AppEnv>) {
     describeRoute({
       tags: ["Versions"],
       summary: "Delete a specific version",
-      description: "Deleting the only version makes the asset serve its first upload again. To withdraw files for good, delete the asset.",
+      description: "Version 0 is the asset's first upload. Deleting the last later version makes the asset serve it again. The last remaining version cannot be deleted; to withdraw files for good, delete the asset.",
       responses: {
         204: { description: "Version deleted" },
         404: jsonError("Not found"),
+        409: jsonError("The asset's last version, or a first upload that is still being extracted"),
       },
     }),
     zValidator("param", versionParamSchema),
@@ -35,7 +38,14 @@ export function registerDeleteVersionRoute(app: Hono<AppEnv>) {
       // ADR-012 §3), by the version's own size whether or not its bytes are a
       // blob other rows share (ADR-017 §4).
       const scopes = await usageScopes(c, asset.projectId);
-      const deleted = await deleteVersion(versions, metadata, c.get("writes"), id, versionId, { storage, pendingCleanup, usageScopes: scopes });
+      let deleted: AssetVersion | null;
+      try {
+        deleted = await deleteVersion(versions, metadata, c.get("writes"), id, versionId, { storage, pendingCleanup, usageScopes: scopes });
+      } catch (e) {
+        if (e instanceof LastVersionError) return c.json({ error: "This is the asset's last version; delete the asset instead" }, 409);
+        if (e instanceof OriginalInUseError) return c.json({ error: "The archive is still being extracted" }, 409);
+        throw e;
+      }
       if (!deleted) {
         return c.json({ error: "Version not found" }, 404);
       }

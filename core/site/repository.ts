@@ -39,6 +39,12 @@ export interface SiteHost {
   disabledAt: number | null;
   /** Whether `v{n}--` / `latest--` hosts resolve (B4). Off by default. */
   previews: boolean;
+  /**
+   * Whether those hosts may show the original upload, version 0 (ADR-005).
+   * Turning previews on sets it. Absent means no: previews that were already
+   * on did not agree to it.
+   */
+  previewsOriginal?: boolean;
   /** Set instead of deleting; starts the 30-day cooldown (B3). */
   releasedAt: number | null;
   createdAt: number;
@@ -49,7 +55,7 @@ export interface SiteHost {
 export interface SiteHostPatch {
   /** Timestamp to disable at, or null to enable (B3). */
   disabledAt?: number | null;
-  /** Whether `v{n}--` / `latest--` hosts resolve (B4). */
+  /** Whether `v{n}--` / `latest--` hosts resolve (B4), the original's included. */
   previews?: boolean;
   /** Timestamp the TXT check passed at (B5). Never cleared once set. */
   verifiedAt?: number | null;

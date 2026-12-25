@@ -160,6 +160,14 @@ export function classicRetireStatement(table: "assets" | "asset_versions", rowId
   }));
 }
 
+/** The same for version 0, whose row stays. Before the statement that ends version 0. */
+export function classicRetireForOriginalStatement(versionId: string, classic: Retirement, now: number): SqlStatement {
+  return retire(classic, now, (first) => ({
+    sql: `EXISTS (SELECT 1 FROM assets WHERE original_version_id = ?${first} AND original_deleted_at IS NULL AND blob_key IS NULL)`,
+    args: [versionId],
+  }));
+}
+
 /**
  * Retire the classic originals of an asset's versions that an upload URL may
  * still write, before the rows are deleted in the same batch. A version is
@@ -227,12 +235,12 @@ export function blobReleaseForVersionStatements(versionId: string, now: number):
 /**
  * Which of the keys in ?1 (`sweepKeys`) an asset or version row uses as its
  * classic original: the rule of `originalKey` (core/blob/model.ts) for a row
- * with no `blob_key`. A release that does not know the ledger writes such rows
+ * with no `blob_key`. An asset whose version 0 was deleted uses none. A release that does not know the ledger writes such rows
  * without telling it.
  */
 const USED_AS_CLASSIC =
   `SELECT 'assets/' || a.id || '/' || a.filename FROM json_each(?1) k JOIN assets a ON a.id = json_extract(k.value, '$.asset')
-     WHERE COALESCE(a.blob_key, '') = ''
+     WHERE COALESCE(a.blob_key, '') = '' AND a.original_deleted_at IS NULL
    UNION ALL
    SELECT 'assets/' || v.asset_id || '/v/' || v.id || '/' || v.filename
      FROM json_each(?1) k JOIN asset_versions v ON v.id = json_extract(k.value, '$.version')

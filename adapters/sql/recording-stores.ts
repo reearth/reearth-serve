@@ -8,12 +8,12 @@ import { SqlAtomicWrites } from "./writes";
 
 /** The stores whose writes leave events, for the system and, through `recordAs`, for another actor. `recorder` writes through the same `db`. */
 export function recordingStores(
-  db: SqlClient, recorder: EventRecorder,
+  db: SqlClient, recorder: EventRecorder, options: { assignOriginals?: boolean } = {},
 ): RecordingStores & { recordAs(actor: Actor): RecordingStores } {
   const over = (events: EventRecorder): RecordingStores => ({
     metadata: new SqlMetadataStore(db, events),
     versions: new SqlVersionStore(db, events),
-    writes: new SqlAtomicWrites(db, events),
+    writes: new SqlAtomicWrites(db, events, options),
     siteHosts: new SqlSiteHostStore(db, events),
   });
   return { ...over(recorder), recordAs: (actor) => over(recorder.as(actor)) };

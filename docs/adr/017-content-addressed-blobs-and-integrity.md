@@ -337,8 +337,10 @@ otherwise have the sweep delete an object in use.
   for it. Until then a client can still put an object there. The classic keys of
   its versions are retired the same way, except those of versions older than
   two days: a write that began before the URL expired has had a day to end.
-  Deleting a version at a classic key retires it too, with the same start of
-  the grace period.
+  Deleting a version from 1 on at a classic key retires it too, with the same
+  start of the grace period, and so does deleting version 0 (ADR-005). The
+  sweep spares the key of an asset row that has no blob, except when version 0
+  of that asset was deleted.
 - **A failed row write** does not delete anything, because the write may have
   been applied or may still arrive. The upload gives its keys up instead: the
   ledger refuses while the row exists, and once the keys are given up the row
@@ -609,9 +611,9 @@ before; there is no `blobs/` layer yet.
 **P1b — the verification job (done).** Every presigned upload the store did
 not vouch for is now hashed once by Serve.
 
-- Scope: only first uploads go through upload sessions; a new version is
-  uploaded through the Worker and verified in line (P1a). So the job always
-  settles an **asset** row. Completion records `integrity: "pending"` for a
+- Scope: a first upload through an upload session. The job settles the
+  **asset** row. A new version uploaded through a session has a job of its own,
+  which settles only that version (ADR-005, Presigned Upload). Completion records `integrity: "pending"` for a
   declared multipart or unconfirmed single PUT (with the declared `sha256`)
   and, new in P1b, for an undeclared presigned upload (no `sha256`), and
   writes an `integrity-verification` job in the same batch as the asset.
@@ -1000,7 +1002,7 @@ an original uses, and the file listing passes them on.
   leave an object at a classic key with no record of it. Under `blobs/` the
   listing finds such an object; under `assets/` nothing does.
 - An asset deleted soon after a direct upload, with each of its versions
-  from the last two days at a classic key, and any version deleted at one, leaves a `retired` record for a
+  from the last two days at a classic key, and any version from 1 on deleted at one, leaves a `retired` record for a
   key that no URL was ever issued for. The sweep drops it within two days,
   or later when more is deleted than its rounds can take.
 - The CLI's wait for a pending first upload is 30 minutes by default. Hashing
