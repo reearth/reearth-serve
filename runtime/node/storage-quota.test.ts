@@ -160,10 +160,18 @@ describe("uploads against a project quota of 100 bytes", () => {
     expect((await openSession({ filename: "p.bin", size })).status).toBe(400);
   });
 
-  test("a session that declared less than what arrived is refused, stays open, and completes once there is room", async () => {
-    const first = await upload(60);
+  test("a session that declared less than what arrived is refused for its size, and counts nothing", async () => {
+    await upload(60);
     const { uploadId } = (await openSession({ filename: "p.bin", size: 1 })).body;
+    await arrive(uploadId, 30);
+    for (let i = 0; i < 2; i++) expect((await call("POST", `/assets/uploads/${uploadId}/complete`)).status).toBe(422);
+    expect(await usage()).toEqual([60, 1]);
+  });
+
+  test("a session whose room was taken before it completes is refused, stays open, and completes once there is room", async () => {
+    const { uploadId } = (await openSession({ filename: "p.bin", size: 70 })).body;
     await arrive(uploadId, 70);
+    const first = await upload(60);
     for (let i = 0; i < 2; i++) expect(await call("POST", `/assets/uploads/${uploadId}/complete`)).toMatchObject(REFUSED);
     expect(await runtime.deps.metadata.find(uploadId)).toBeNull();
     expect(await usage()).toEqual([60, 1]);
@@ -263,9 +271,9 @@ describe("uploads of bytes the project already holds, against a quota of 100 byt
   });
 
   test("a refused presigned completion of a copy keeps its own bytes and session, and shares the stored bytes once there is room", async () => {
+    const { uploadId } = (await openSession({ filename: "p.zip", size: 60, sha256: sha256(60) })).body;
     await declared(60);
     await upload(10);
-    const { uploadId } = (await openSession({ filename: "p.zip", size: 1, sha256: sha256(60) })).body;
     const key = `assets/${uploadId}/p.zip`;
     await runtime.deps.storage.put(key, new Blob([new Uint8Array(60)]).stream(), "application/zip", 60);
 
