@@ -127,7 +127,7 @@ An expired asset is kept while an extraction of it, or of one of its versions, w
 
 Expiry works like a delete by the owner: the rows go first, with the prefix queued in the same write, and then the files. An asset is therefore never left without its files, and one whose files the store refuses leaves the list of expired assets.
 
-A step that fails is logged and the steps after it still run. The same holds for a single asset, job or prefix within a step, and a prefix that the store refuses goes to the back of the queue. The run as a whole then reports a failure.
+A step that fails is logged and the steps after it still run. The same holds for a single asset, job or prefix within a step, and a prefix that the store refuses goes to the back of the queue. Jobs to send again are marked as tried before the run handles them, so one that fails every time, or ends the whole run, goes behind the others too. Chance decides the order of jobs that were tried together. The run as a whole then reports a failure.
 
 **Unfinished multipart uploads.** The store has to abort them. R2 buckets have a default lifecycle rule that does so after seven days. On another store the operator sets one (`AbortIncompleteMultipartUpload` on S3). Check the rule on every bucket: without it, parts that no listing shows are kept, and charged for, forever.
 

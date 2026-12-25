@@ -231,11 +231,20 @@ async function retriggerPendingJobs(deps: Deps, queues: RetryQueues): Promise<un
   const retriableJobs = await jobs.listRetriable(stuckThresholdMs, MAX_RETRIES, MAX_RETRIABLE_PER_TICK);
 
   const failures: unknown[] = [];
+  // Before any of them is handled: a job that ends the whole run has to go to
+  // the back as well, or it would keep its place in front of the others.
+  if (retriableJobs.length > 0) {
+    try {
+      await jobs.markTried?.(retriableJobs, Date.now());
+    } catch (e) {
+      console.error("Cleanup: could not record which jobs are tried:", e);
+      failures.push(e);
+    }
+  }
   for (const job of retriableJobs) {
     try {
       await retriggerJob(job, deps, queues);
     } catch (e) {
-      // The oldest come first, so one that always fails would hold up the rest.
       console.error(`Cleanup: could not settle job ${job.id}, and the next run tries again:`, e);
       failures.push(e);
     }

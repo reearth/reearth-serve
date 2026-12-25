@@ -244,6 +244,12 @@ export function jobUpsertArgs(job: Job): SqlValue[] {
   ] as SqlValue[];
 }
 
+/** `triedAt` is only for the order of `listRetriable`, and the API answers a job as it is read. */
+function rowToJob(row: Record<string, unknown>): Job {
+  const { triedAt: _, ...job } = rowToModel<Job & { triedAt?: number }>(row, JOB_META_KEYS);
+  return job;
+}
+
 export class SqlJobStore implements JobStore {
   constructor(private db: SqlClient) {}
 
@@ -253,12 +259,12 @@ export class SqlJobStore implements JobStore {
 
   async find(id: string): Promise<Job | null> {
     const row = await queryFirst(this.db, "SELECT * FROM jobs WHERE id = ?1", [id]);
-    return row ? rowToModel<Job>(row, JOB_META_KEYS) : null;
+    return row ? rowToJob(row) : null;
   }
 
   async findForAsset(assetId: string, type: JobType): Promise<Job | null> {
     const row = await queryFirst(this.db, "SELECT * FROM jobs WHERE asset_id = ?1 AND type = ?2 ORDER BY created_at DESC LIMIT 1", [assetId, type]);
-    return row ? rowToModel<Job>(row, JOB_META_KEYS) : null;
+    return row ? rowToJob(row) : null;
   }
 
   async delete(id: string): Promise<void> {
@@ -285,7 +291,7 @@ export class SqlJobStore implements JobStore {
 
     const rows = await queryAll(this.db, sql, binds);
     const hasMore = rows.length > limit;
-    const items = rows.slice(0, limit).map((r) => rowToModel<Job>(r, JOB_META_KEYS));
+    const items = rows.slice(0, limit).map(rowToJob);
     const cursor = hasMore && items.length > 0
       ? encodeCursor(items[items.length - 1].createdAt, items[items.length - 1].id)
       : undefined;
@@ -313,10 +319,17 @@ export class SqlJobStore implements JobStore {
     // duplicate that work and burn the cron's retry budget while the queue is
     // still on it. `failed` stays immediate — the container reported a real
     // failure and there is no queue message in flight anymore.
+    //
+    // The list of statuses only repeats what the conditions after it say. With
+    // it `idx_jobs_type_status` leaves out the finished jobs, nearly all of them.
+    //
+    // The jobs of one batch were tried at the same time. Between them chance
+    // decides, so one that ends the run each time does not always come first.
     const rows = await queryAll(
       this.db,
       `SELECT * FROM jobs
          WHERE type IN ('archive-extraction', 'integrity-verification', 'integrity-backfill')
+           AND status IN ('pending', 'running', 'failed')
            AND (retry_count <= ?1 OR status <> 'failed'
                 OR COALESCE(json_extract(meta, '$.fileCount'), 0) >
                    COALESCE(json_extract(meta, '$.retryFileCount'), 0)
@@ -324,11 +337,22 @@ export class SqlJobStore implements JobStore {
                    COALESCE(json_extract(meta, '$.retryExtractedSize'), 0))
            AND (status = 'failed'
                 OR (status IN ('pending', 'running') AND updated_at < ?2))
-         ORDER BY updated_at ASC
+         ORDER BY MAX(updated_at, COALESCE(CASE WHEN json_valid(meta) THEN json_extract(meta, '$.triedAt') END, 0)) ASC, random()
          LIMIT ?3`,
       [maxRetries, stuckBefore, limit],
     );
-    return rows.map((r) => rowToModel<Job>(r, JOB_META_KEYS));
+    return rows.map(rowToJob);
+  }
+
+  async markTried(jobs: Pick<Job, "id" | "updatedAt">[], at: number): Promise<void> {
+    // Apart from `updated_at`, which would put a stuck job off by the whole
+    // threshold. A later save drops the key, and moves `updated_at` instead.
+    await this.db.execute(
+      `UPDATE jobs SET meta = json_set(CASE WHEN json_valid(meta) THEN meta ELSE '{}' END, '$.triedAt', ?2)
+         WHERE id IN (SELECT json_extract(value, '$.id') FROM json_each(?1))
+           AND EXISTS (SELECT 1 FROM json_each(?1) WHERE json_extract(value, '$.id') = jobs.id AND json_extract(value, '$.updatedAt') = jobs.updated_at)`,
+      [JSON.stringify(jobs.map(({ id, updatedAt }) => ({ id, updatedAt }))), at],
+    );
   }
 
   async listStuckAssets(limit: number): Promise<Job[]> {
@@ -349,7 +373,7 @@ export class SqlJobStore implements JobStore {
          LIMIT ?1`,
       [limit],
     );
-    return rows.map((r) => rowToModel<Job>(r, JOB_META_KEYS));
+    return rows.map(rowToJob);
   }
 }
 

@@ -335,3 +335,91 @@ test("a job that cannot be closed does not hold up the ones behind it", async ()
   await expect(tick()).rejects.toThrow(AggregateError);
   expect((await runtime.deps.jobs.find(ids[1]))?.status).toBe("failed");
 });
+
+describe("jobs that never settle, as many as one run takes,", () => {
+  const PAGE = 50;
+  const HEALTHY = "healthy";
+
+  beforeEach(async () => {
+    const old = Date.now() - 25 * HOUR;
+    for (let i = 0; i <= PAGE; i++) {
+      const id = i < PAGE ? `bad${i}` : HEALTHY;
+      await runtime.deps.jobs.save({ id, assetId: id, type: "archive-extraction", status: "running", retryCount: 6, createdAt: old, updatedAt: old + i });
+    }
+  });
+  const closed = async () => (await runtime.deps.jobs.find(HEALTHY))?.status === "failed";
+
+  test("do not hold up the one behind them by failing", async () => {
+    const save = runtime.deps.writes.saveJob.bind(runtime.deps.writes);
+    const tried: string[] = [];
+    vi.spyOn(runtime.deps.writes, "saveJob").mockImplementation(async (change) => {
+      tried.push(change.job.id);
+      if (change.job.id !== HEALTHY) throw new Error("refused");
+      return save(change);
+    });
+    await expect(tick()).rejects.toThrow(AggregateError);
+    expect(await closed()).toBe(false);
+    later(600_000);
+    await expect(tick()).rejects.toThrow(AggregateError);
+    expect(await closed()).toBe(true);
+    // The failing ones keep their turn as well.
+    expect(tried.filter((id) => id === "bad0")).toHaveLength(2);
+  });
+
+  test("do not hold it up by ending the run", async () => {
+    const save = runtime.deps.writes.saveJob.bind(runtime.deps.writes);
+    let reached!: () => void;
+    const first = new Promise<void>((resolve) => { reached = resolve; });
+    vi.spyOn(runtime.deps.writes, "saveJob").mockImplementation(async (change) => {
+      if (change.job.id === HEALTHY) return save(change);
+      reached();
+      // The process is stopped here: nothing after this job runs, not even a catch.
+      return new Promise<never>(() => {});
+    });
+    void tick();
+    await first;
+    later(600_000);
+    void tick();
+    await vi.waitFor(async () => expect(await closed()).toBe(true));
+  });
+
+  test("do not hold up one in their own batch by ending the run", async () => {
+    for (let i = 3; i < PAGE; i++) await runtime.deps.jobs.delete(`bad${i}`);
+    const save = runtime.deps.writes.saveJob.bind(runtime.deps.writes);
+    let settled!: () => void;
+    vi.spyOn(runtime.deps.writes, "saveJob").mockImplementation(async (change) => {
+      if (change.job.id === HEALTHY) await save(change);
+      settled();
+      return new Promise<never>(() => {});
+    });
+    // It comes before the three others in one run of four, so 200 runs all but never miss it.
+    for (let run = 0; run < 200 && !(await closed()); run++) {
+      const handled = new Promise<void>((resolve) => { settled = resolve; });
+      void tick();
+      await handled;
+      later(600_000);
+    }
+    expect(await closed()).toBe(true);
+  });
+
+  test("do not hold it up when their message cannot be sent", async () => {
+    for (let i = 0; i <= PAGE; i++) {
+      const id = i < PAGE ? `bad${i}` : HEALTHY;
+      await runtime.deps.metadata.save({
+        id, filename: "f.tar", contentType: "application/x-tar", size: 1, createdAt: Date.now(), expiresAt: 0, status: "extracting", archiveFormat: "tar",
+      }, 0);
+      const job = (await runtime.deps.jobs.find(id))!;
+      await runtime.deps.jobs.save({ ...job, retryCount: 0 });
+    }
+    const sent: string[] = [];
+    vi.spyOn(runtime.deps.extractionQueue!, "send").mockImplementation(async ({ jobId }) => {
+      if (jobId !== HEALTHY) throw new Error("queue refuses it");
+      sent.push(jobId);
+    });
+    await tick();
+    expect(sent).toEqual([]);
+    later(600_000);
+    await tick();
+    expect(sent).toEqual([HEALTHY]);
+  });
+});
