@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"path"
 	"strings"
 	"sync"
 	"testing"
@@ -285,6 +287,103 @@ func TestOutageOfUploadsLosesNoFile(t *testing.T) {
 	}
 }
 
+func TestFilesRefusedAtTheEndOfARunAreStoredByTheNext(t *testing.T) {
+	const entries = 5
+	captureLog(t)
+	for _, format := range []string{"zip", "tar"} {
+		for _, before := range []int{0, 3} {
+			t.Run(fmt.Sprintf("%s after %d files", format, before), func(t *testing.T) {
+				archive := buildArchive(t, format, entryNames(entries))
+				synctest.Test(t, func(t *testing.T) {
+					storage := &hookStorage{MemoryStorage: NewMemoryStorage()}
+					job := &testJob{storage: storage, retryLimit: extractRetryLimit}
+					job.cfg = storeArchive(t, storage, format, archive)
+					outageEnd := time.Now().Add(2 * time.Minute)
+					storage.onPut = func(_ context.Context, name string) error {
+						if name >= entryNames(entries)[before] && time.Now().Before(outageEnd) {
+							// The files before the outage are stored first.
+							time.Sleep(time.Second)
+							return errInjected
+						}
+						return nil
+					}
+					if !job.run() {
+						t.Fatalf("cron gave up, run errors: %v", job.runErrs)
+					}
+					if len(job.runErrs) != 1 || !errors.Is(job.runErrs[0], errUploadsRefused) || !strings.Contains(job.runErrs[0].Error(), nextRun) {
+						t.Errorf("run errors = %v, want one for refused uploads that says how it goes on", job.runErrs)
+					}
+					if got := job.lost(t, entries); got != 0 {
+						t.Errorf("lost %d files, want none", got)
+					}
+					if got := len(readManifest(t, storage.MemoryStorage, "A")); got != entries {
+						t.Errorf("manifest has %d entries, want %d", got, entries)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestAssetGoneDuringTheLastUploadEndsTheJob(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if path.Base(r.URL.Path) == "exists" {
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+	for name, uploadErr := range map[string]error{"stored": nil, "refused": errInjected} {
+		t.Run(name, func(t *testing.T) {
+			captureLog(t)
+			storage := &hookStorage{MemoryStorage: NewMemoryStorage()}
+			cfg := storeArchive(t, storage, "zip", buildArchive(t, "zip", entryNames(1)))
+			cfg.WorkerAPIURL = ts.URL
+			clock := &fakeClock{}
+			storage.onPut = func(context.Context, string) error {
+				clock.advance(statusUpdateInterval)
+				return uploadErr
+			}
+			if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); !errors.Is(err, errAssetExpired) {
+				t.Errorf("Run error = %v, want errAssetExpired", err)
+			}
+			if data, _ := storage.GetData("assets/A/_archive/_checkpoint.json"); bytes.Contains(data, []byte(`"completing"`)) {
+				t.Errorf("checkpoint = %s, want the extraction unfinished", data)
+			}
+		})
+	}
+}
+
+func TestLastFileRefusedForGoodIsCountedAfterThreeStops(t *testing.T) {
+	const entries = 5
+	captureLog(t)
+	names := entryNames(entries)
+	for _, format := range []string{"zip", "tar"} {
+		t.Run(format, func(t *testing.T) {
+			archive := buildArchive(t, format, names)
+			synctest.Test(t, func(t *testing.T) {
+				storage := &hookStorage{MemoryStorage: NewMemoryStorage()}
+				job := &testJob{storage: storage, retryLimit: extractRetryLimit}
+				job.cfg = storeArchive(t, storage, format, archive)
+				storage.onPut = func(_ context.Context, name string) error {
+					if name == names[entries-1] {
+						return errInjected
+					}
+					return nil
+				}
+				if !job.run() {
+					t.Fatalf("cron gave up, run errors: %v", job.runErrs)
+				}
+				if got := len(job.runErrs); got != maxRetryLimitStops {
+					t.Errorf("%d runs stopped, want %d: %v", got, maxRetryLimitStops, job.runErrs)
+				}
+				if got := job.lost(t, entries); got != 1 {
+					t.Errorf("job reports %d lost files, want 1", got)
+				}
+			})
+		})
+	}
+}
+
 func TestUploadsRefusedForGoodAreCountedAfterThreeStops(t *testing.T) {
 	const entries, good = 60, 10
 	captureLog(t)
@@ -387,9 +486,11 @@ func TestLongPathHeldBackIsNotInTheManifest(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	p.settleRest(ctx)
-	if got := w.manifest.chunk; len(got) != 1 || got[0].Path != "a" {
-		t.Errorf("manifest = %+v, want only the path that a store accepts", got)
+	if err := p.stored(ctx, ArchiveEntry{Index: 2, NormalizedPath: "c"}, entryHashes{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.manifest.chunk; len(got) != 2 || got[0].Path != "a" || got[1].Path != "c" {
+		t.Errorf("manifest = %+v, want only the paths that a store accepts", got)
 	}
 }
 

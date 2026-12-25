@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { HEADER_V2, MAX_FENCE_END, MAX_SEGMENT_LENGTH, MAX_SEGMENTS, readHeaderV2, readSegmentFence, readSegmentPage, segmentFenceEnd, type HeaderV2 } from "./index-v2";
+import { MAX_FENCE_END } from "./index-format";
+import { HEADER_V2, MAX_SEGMENT_LENGTH, MAX_SEGMENTS, readHeaderV2, readSegmentFence, readSegmentPage, segmentFenceEnd, type HeaderV2 } from "./index-v2";
 import { listing, readEntry, storedIndexed } from "./testing/harness";
 import { encodeIndexV2, indexedTar, indexedTarGz, packed, type IndexedArchive, type IndexFields, type TarFile } from "./testing/tar-index";
 
