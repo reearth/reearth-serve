@@ -202,10 +202,13 @@ export async function commonHeaders(): Promise<Record<string, string>> {
  * carries an unknown or expired X-Session-Id starts a new session, returned in
  * the response's X-Session-Id header. Persist it so the next request (e.g.
  * completing the upload session this request created) belongs to the same
- * session. Otherwise it fails its ownership check.
+ * session. Otherwise it fails its ownership check. `sent` decides,
+ * not the login saved now, which another command may have changed since. A
+ * server without sign-in starts a session for a request with a login too, and
+ * that one must not replace the session that owns earlier uploads.
  */
-export function adoptSessionId(res: Response): void {
-  if (loadCredentials()) return;
+export function adoptSessionId(res: Response, sent: Record<string, string>): void {
+  if (sent.Authorization) return;
   const issued = res.headers.get("X-Session-Id");
   if (issued && issued !== loadSessionId()) {
     saveSessionId(issued);
@@ -213,10 +216,9 @@ export function adoptSessionId(res: Response): void {
 }
 
 export async function apiGet<T>(endpoint: string, path: string): Promise<T> {
-  const res = await fetch(`${endpoint}${path}`, {
-    headers: { ...(await commonHeaders()) },
-  });
-  adoptSessionId(res);
+  const headers = await commonHeaders();
+  const res = await fetch(`${endpoint}${path}`, { headers });
+  adoptSessionId(res, headers);
 
   if (!res.ok) {
     throw await apiError(res);
@@ -233,7 +235,7 @@ export async function apiPost<T>(endpoint: string, path: string, body?: unknown)
     headers,
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
-  adoptSessionId(res);
+  adoptSessionId(res, headers);
 
   if (!res.ok) {
     throw await apiError(res);
@@ -250,7 +252,7 @@ export async function apiPatch<T>(endpoint: string, path: string, body?: unknown
     headers,
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
-  adoptSessionId(res);
+  adoptSessionId(res, headers);
 
   if (!res.ok) {
     throw await apiError(res);
@@ -267,7 +269,7 @@ export async function apiPut<T>(endpoint: string, path: string, body?: unknown):
     headers,
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
-  adoptSessionId(res);
+  adoptSessionId(res, headers);
 
   if (!res.ok) {
     throw await apiError(res);
@@ -276,11 +278,9 @@ export async function apiPut<T>(endpoint: string, path: string, body?: unknown):
 }
 
 export async function apiDelete(endpoint: string, path: string): Promise<void> {
-  const res = await fetch(`${endpoint}${path}`, {
-    method: "DELETE",
-    headers: { ...(await commonHeaders()) },
-  });
-  adoptSessionId(res);
+  const headers = await commonHeaders();
+  const res = await fetch(`${endpoint}${path}`, { method: "DELETE", headers });
+  adoptSessionId(res, headers);
 
   if (!res.ok) {
     throw await apiError(res);
