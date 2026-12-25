@@ -9,11 +9,12 @@ export interface PendingCleanup {
  * scheduled worker drains these entries over subsequent ticks.
  */
 export interface CleanupPendingStore {
+  /** Queues the prefix, or moves it to the end with a later `createdAt` when it is queued already. */
   add(prefix: string): Promise<void>;
   list(limit: number): Promise<PendingCleanup[]>;
   /**
-   * Drop the entry once its prefix is empty. One queued after `queuedBy` stays:
-   * what it is for may have been written after the prefix was listed.
+   * Removes the prefix unless it was queued again after `queuedBy`: objects
+   * written since then may not have been in the listing that emptied it.
    */
   remove(prefix: string, queuedBy: number): Promise<void>;
 }

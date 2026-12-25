@@ -10,6 +10,7 @@ import { SqlBlobRefStore } from "../../adapters/sql/blob-refs";
 import {
   SqlCleanupPendingStore, SqlJobStore, SqlMetadataStore, SqlStorageUsageStore, SqlVersionStore,
 } from "../../adapters/sql/stores";
+import { SqlUsageLedger } from "../../adapters/sql/usage";
 import { SqlAtomicWrites } from "../../adapters/sql/writes";
 import { handleScheduled } from "../cleanup/handler";
 import { handleQueue } from "../extraction/handler";
@@ -41,7 +42,7 @@ beforeEach(async () => {
   queue = new MemoryJobQueue();
   ({ app, deps } = await fixture({
     metadata: new SqlMetadataStore(sql), versions: new SqlVersionStore(sql), writes: new SqlAtomicWrites(sql), jobs: new SqlJobStore(sql),
-    storage, blobRefs: new SqlBlobRefStore(sql), storageUsage: new SqlStorageUsageStore(sql), pendingCleanup: new SqlCleanupPendingStore(sql),
+    storage, blobRefs: new SqlBlobRefStore(sql), storageUsage: new SqlStorageUsageStore(sql), usageLedger: new SqlUsageLedger(sql), pendingCleanup: new SqlCleanupPendingStore(sql),
     extractionQueue: queue, verificationQueue: queue, anonymousUploadEnabled: true, internalApiSecret: "test-only",
   }));
   await deps.sessions.save({ id: SESSION, createdAt: 1 } as never, 3600);

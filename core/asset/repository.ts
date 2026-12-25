@@ -207,6 +207,13 @@ export class AssetGone extends Error {
   }
 }
 
+/** The asset that was to go for having expired has not, or an extraction still reads it: nothing was written. */
+export class AssetStillNeeded extends Error {
+  constructor() {
+    super("the asset has not expired, or is being extracted");
+  }
+}
+
 /**
  * The `CompatPublish` a create write applies for `row`, and a re-read that
  * tells whether a write that failed some other way than `HoldLost` (a lost
@@ -261,7 +268,8 @@ export interface AtomicWrites {
    * each usage scope by the version's size. `cleanupPrefixes` are recorded in
    * `cleanup_pending` in the same write. Returns false when the row was
    * already gone, in which case nothing changed. The version's number is not
-   * given out again.
+   * given out again. `queuedAt` is the time the prefixes are queued with
+   * (default now), for `CleanupPendingStore.remove`.
    *
    * Version 0 is part of the asset's row, which stays and records that its
    * original is gone.
@@ -270,7 +278,7 @@ export interface AtomicWrites {
    * `rejected` is for a version whose bytes are not the declared ones: it goes
    * even when it is the last, because it must not be served.
    */
-  deleteVersion(input: { version: AssetVersion; usageScopes?: string[]; cleanupPrefixes?: string[]; rejected?: boolean }): Promise<boolean>;
+  deleteVersion(input: { version: AssetVersion; usageScopes?: string[]; cleanupPrefixes?: string[]; queuedAt?: number; rejected?: boolean }): Promise<boolean>;
   /**
    * A job row plus the row that mirrors its status: the version for a
    * version's job, the asset otherwise. A version's job may still pass the
@@ -303,8 +311,11 @@ export interface AtomicWrites {
    * versions: an upload URL can outlive the asset and write the object again
    * after the prefix was emptied.
    *
-   * With `ifExpiredAt` the write fails, changing nothing, unless the asset has
-   * expired by then: its owner may have extended it since it was read.
+   * With `ifExpiredAt` the write throws `AssetStillNeeded`, changing nothing,
+   * unless the asset has expired by then and no extraction of it or of its
+   * versions waits or runs: either may have changed since it was read.
+   * `queuedAt` is the time `cleanupPrefix` is queued with (default now), for
+   * `CleanupPendingStore.remove`.
    *
    * The asset's active site hosts are released (ADR-013 B3) in the same write,
    * stamped `releasedAt` (default now). Releasing them in a write of their own
@@ -317,6 +328,7 @@ export interface AtomicWrites {
     asset: AssetMetadata;
     usageScopes?: string[];
     cleanupPrefix?: string;
+    queuedAt?: number;
     releasedAt?: number;
     ifExpiredAt?: number;
   }): Promise<{ releasedSiteHosts: SiteHost[] }>;

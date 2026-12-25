@@ -10,6 +10,7 @@ import { generateId } from "../../core/asset/usecase/shared";
 import type { SqlClient, SqlStatement } from "../../core/sql/port";
 import { classicRetirement } from "../../core/blob/model";
 import { classicRetireForOriginalStatement } from "./blob-refs";
+import { CLEANUP_REQUEUE, type PendingPrefix } from "./cleanup";
 import { EVENT_CONTENT_TYPES } from "./event-content-types";
 import { EventRecorder, type EventDraft } from "./events";
 import { queryAll, queryFirst } from "./helpers";
@@ -160,7 +161,7 @@ export function raiseVersionMarkStatement(assetId: string): SqlStatement {
  * reference and the cleanup are each settled once, whatever is repeated.
  */
 export function deleteOriginalSteps(
-  version: AssetVersion, usageScopes: string[], cleanup: string[], now: number,
+  version: AssetVersion, usageScopes: string[], cleanup: PendingPrefix[], now: number,
 ): (SqlStatement | EventDraft)[] {
   const ids = [version.assetId, version.id];
   const blob = `(SELECT blob_key ${ORIGINAL})`;
@@ -173,9 +174,9 @@ export function deleteOriginalSteps(
     })),
     { sql: `UPDATE blob_refs SET ref_count = MAX(0, ref_count - 1), updated_at = ?3 WHERE key = ${blob}`, args: [...ids, now] },
     { sql: `UPDATE blob_refs SET zero_since = ?3 WHERE ref_count = 0 AND zero_since IS NULL AND key = ${blob}`, args: [...ids, now] },
-    ...cleanup.map((prefix): SqlStatement => ({
-      sql: `INSERT OR REPLACE INTO cleanup_pending (prefix, created_at) SELECT ?3, ?4 ${ORIGINAL}`,
-      args: [...ids, prefix, now],
+    ...cleanup.map(({ prefix, queuedAt }): SqlStatement => ({
+      sql: `INSERT INTO cleanup_pending (prefix, created_at) SELECT ?3, ?4 ${ORIGINAL} ${CLEANUP_REQUEUE}`,
+      args: [...ids, prefix, queuedAt],
     })),
     // The URL that uploaded it can still write its key until it expires. The key
     // of a file named `v` is in no cleanup prefix, so this record is what removes it.

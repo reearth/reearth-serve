@@ -11,6 +11,7 @@ import {
 import { ProjectGone } from "../../core/asset/repository";
 import type { Row, SqlClient, SqlStatement, SqlValue } from "../../core/sql/port";
 import type { SqlGuard } from "./blob-refs";
+import { CLEANUP_REQUEUE } from "./cleanup";
 import { queryAll, queryFirst, toBytes } from "./helpers";
 import { SqlAccessKeyStore, SqlUploadPartStore } from "./compat-s3";
 import { VERSION_ROWS } from "./original-versions";
@@ -349,7 +350,7 @@ export class SqlCompatStore implements CompatStore {
 function dropUploads(where: string, args: SqlValue[], at: number): SqlStatement[] {
   const queuedAt = `?${args.length + 1}`;
   const queue = (prefix: string, from: string, and = ""): SqlStatement => ({
-    sql: `INSERT OR REPLACE INTO cleanup_pending (prefix, created_at) SELECT ${prefix}, ${queuedAt} FROM ${from} WHERE ${where}${and}`,
+    sql: `INSERT INTO cleanup_pending (prefix, created_at) SELECT ${prefix}, ${queuedAt} FROM ${from} WHERE ${where}${and} ${CLEANUP_REQUEUE}`,
     args: [...args, at],
   });
   const owners = "compat_uploads, json_each(compat_uploads.phase, '$.owners') AS o";
@@ -436,7 +437,12 @@ export function compatPublish(publish: CompatPublish): { statements: SqlStatemen
       { ...raise, sql: `${raise.sql} RETURNING last_generation` },
       at("UPDATE compat_hashes SET md5 = ?2, crc32c = ?3 WHERE object_ref = ?1", [record.objectRef, record.hashes.md5, record.hashes.crc32c]),
       ...publish.reclaim.map((prefix) =>
-        at("INSERT OR REPLACE INTO cleanup_pending (prefix, created_at) SELECT ?1, ?2 WHERE 1", [prefix, Date.now()])),
+        // `CLEANUP_REQUEUE`, in a form that takes the hold's condition at its end.
+        at(
+          `INSERT OR REPLACE INTO cleanup_pending (prefix, created_at)
+             SELECT ?1, MAX(?2, COALESCE((SELECT created_at + 1 FROM cleanup_pending WHERE prefix = ?1), 0)) WHERE 1`,
+          [prefix, Date.now()],
+        )),
       at(
         `UPDATE compat_uploads SET phase = json_set(?2, '$.result.generation', ${high}), revision = revision + 1
            WHERE id = ?3`,

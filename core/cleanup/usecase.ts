@@ -1,5 +1,5 @@
 import type { AssetMetadata } from "../asset/model";
-import type { AtomicWrites, FileStorage, MetadataStore, VersionStore } from "../asset/repository";
+import { AssetStillNeeded, type AtomicWrites, type FileStorage, type MetadataStore } from "../asset/repository";
 import { assetPrefix, usageScopesFor } from "../asset/usecase/shared";
 import type { JobStore } from "../job/repository";
 import type { ProjectStore } from "../project/repository";
@@ -10,6 +10,8 @@ export interface CleanupResult {
   deletedJobs: string[];
   /** True if we bailed mid-run because the subrequest budget ran low. */
   budgetExhausted: boolean;
+  /** What went wrong with single assets. Each is logged, and a later run goes on with what is left. */
+  failures: unknown[];
 }
 
 /**
@@ -17,12 +19,10 @@ export interface CleanupResult {
  * scheduled invocation. The scheduled handler caps at 1000 subrequests
  * total, and one expired asset with a tile-pyramid extraction can easily
  * eat all of it (list + deleteMany per 1000 R2 keys). When we blow past
- * the budget, the runtime aborts mid-loop and the D1 row never gets
- * removed, so the same asset stays in `listExpired` forever and blocks
- * every subsequent tick. Budget tracking lets us stop early, leave the
- * row in place, and let the next cron tick pick up where we left off —
- * forward progress is made by R2 list() naturally returning fewer keys
- * each pass as deletions complete.
+ * the budget, the runtime aborts mid-loop and the steps after it never
+ * run. Budget tracking lets us stop early, leave the prefix in
+ * `cleanup_pending`, and let the next cron tick pick up where we left off:
+ * R2 list() returns fewer keys each pass as deletions complete.
  */
 export class SubrequestBudget {
   private used = 0;
@@ -48,21 +48,19 @@ function isExpired({ expiresAt }: Pick<AssetMetadata, "expiresAt">, now: number)
 }
 
 /**
- * Find expired assets via D1 query and delete their R2 objects + metadata + jobs.
- *
- * With D1, expired asset discovery is a simple SQL query instead of an R2 prefix scan.
- * No cursor is needed — the query is stateless and uses LIMIT for batching.
+ * Deletes expired assets: their files, rows and jobs. The asset rows say what
+ * has expired. A listing of the store must never decide it, because an upload
+ * that is still running has files and no row.
  */
 export async function cleanupExpiredAssets(
   metadata: MetadataStore & { listExpired?: (now: number, limit: number) => Promise<import("../asset/model").AssetMetadata[]> },
   storage: FileStorage,
   jobs: JobStore,
   { writes, projects, pendingCleanup }: {
-    writes: Pick<AtomicWrites, "deleteAsset">; projects: Pick<ProjectStore, "find">; pendingCleanup: CleanupPendingStore;
+    writes: Pick<AtomicWrites, "deleteAsset">; projects: Pick<ProjectStore, "find">; pendingCleanup: Pick<CleanupPendingStore, "remove">;
   },
   options?: {
     maxAssets?: number;
-    versions?: VersionStore;
     budget?: SubrequestBudget;
   },
 ): Promise<CleanupResult> {
@@ -72,133 +70,70 @@ export async function cleanupExpiredAssets(
   const budget = options?.budget ?? new SubrequestBudget(700);
   const deletedAssets: string[] = [];
   const deletedJobs: string[] = [];
+  const failures: unknown[] = [];
   let budgetExhausted = false;
 
-  // Use D1-based expiry query if available, otherwise fall back to R2 scan
   if (metadata.listExpired) {
     const expired = await metadata.listExpired(Date.now(), maxAssets);
     budget.charge();
 
     for (const { id } of expired) {
-      // Ensure we have enough budget for the job lookup, the asset reread and
-      // at least one list+deleteMany cycle, plus the post-cleanup D1
-      // operations; otherwise bail and resume later.
-      if (!budget.canAfford(4 + PER_ASSET_TAIL_BUDGET)) {
-        budgetExhausted = true;
-        break;
-      }
-
-      // Never delete an asset whose extraction is still in flight — the
-      // container would lose its source archive and abort mid-job. The job
-      // status handler keeps pushing the demo expiry forward while progress
-      // is reported, so an expired-but-active asset here just means we won
-      // a race with a status update; skip and let a later tick decide. A
-      // genuinely hung job is eventually failed by retriggerPendingJobs
-      // (stuck threshold), after which this guard no longer applies.
-      const activeJob = await jobs.find(id);
-      budget.charge();
-      if (activeJob && (activeJob.status === "pending" || activeJob.status === "running")) {
-        continue;
-      }
-
-      // The owner may have extended the asset, or deleted it, since it was
-      // listed: earlier assets in this run can take a while to empty.
-      const asset = await metadata.find(id);
-      budget.charge();
-      if (!asset || !isExpired(asset, Date.now())) continue;
-
-      // The rows first, with the prefix queued in the same write: an asset is
-      // never left without its bytes, whatever fails or is extended meanwhile.
-      // The site hosts this releases need no settling here:
-      // `releaseOutstandingCertificates` runs later in the same tick, and
-      // cached names expire within a minute.
-      const prefix = assetPrefix(asset.id);
-      const usageScopes = await usageScopesFor(projects, asset.projectId);
-      if (asset.projectId) budget.charge();
-      try {
-        await writes.deleteAsset({ asset, usageScopes, cleanupPrefix: prefix, ifExpiredAt: Date.now() });
-        budget.charge();
-      } catch (e) {
-        const current = await metadata.find(id);
-        budget.charge(2);
-        if (current && !isExpired(current, Date.now())) continue; // extended since it was read
-        throw e;
-      }
-      deletedAssets.push(asset.id);
-
-      // Clean up associated job
-      const job = await jobs.find(asset.id);
-      budget.charge();
-      if (job) {
-        await jobs.delete(asset.id);
-        budget.charge();
-        deletedJobs.push(asset.id);
-      }
-
-      // Out of budget here, the drain goes on with the queued prefix.
-      const queuedBy = Date.now();
-      const r2Result = await deleteAllR2Objects(storage, prefix, budget);
-      if (!r2Result.done) {
-        budgetExhausted = true;
-        break;
-      }
-      await pendingCleanup.remove(prefix, queuedBy);
-      budget.charge();
-    }
-  } else {
-    // Legacy R2-scan fallback (for backward compatibility during migration)
-    const assetIds = new Set<string>();
-    let cursor: string | undefined;
-
-    while (assetIds.size < maxAssets && budget.canAfford(1)) {
-      const batch = await storage.list("assets/", { limit: 1000, cursor });
-      budget.charge();
-
-      for (const key of batch.keys) {
-        const id = extractAssetId(key);
-        if (id) assetIds.add(id);
-        if (assetIds.size >= maxAssets) break;
-      }
-
-      cursor = batch.cursor;
-      if (!batch.cursor || assetIds.size >= maxAssets) break;
-    }
-
-    for (const assetId of assetIds) {
+      // Enough for the reread, the rows and one cycle of list and delete;
+      // otherwise a later run goes on from here.
       if (!budget.canAfford(3 + PER_ASSET_TAIL_BUDGET)) {
         budgetExhausted = true;
         break;
       }
 
-      const asset = await metadata.find(assetId);
-      budget.charge();
-      if (asset) continue; // Still alive — skip
-
-      const r2Result = await deleteAllR2Objects(storage, `assets/${assetId}/`, budget);
-      if (!r2Result.done) {
-        budgetExhausted = true;
-        break;
-      }
-
-      // Delete orphaned versions from D1
-      if (options?.versions) {
-        await options.versions.deleteByAssetId(assetId);
+      try {
+        // The owner may have extended the asset, or deleted it, since it was
+        // listed: earlier assets in this run can take a while to empty.
+        const asset = await metadata.find(id);
         budget.charge();
-      }
+        if (!asset || !isExpired(asset, Date.now())) continue;
 
-      deletedAssets.push(assetId);
-
-      const job = await jobs.find(assetId);
-      budget.charge();
-      if (job) {
-        await jobs.delete(assetId);
+        // The rows first, with the prefix queued in the same write: an asset
+        // is never left without its files, and one whose files the store
+        // refuses does not come back in every page of expired assets. The site
+        // hosts this releases need no settling here:
+        // `releaseOutstandingCertificates` runs later in the same tick, and
+        // cached names expire within a minute.
+        const prefix = assetPrefix(asset.id);
+        const usageScopes = await usageScopesFor(projects, asset.projectId);
+        if (asset.projectId) budget.charge();
+        const queuedAt = Date.now();
         budget.charge();
-        deletedJobs.push(assetId);
+        await writes.deleteAsset({ asset, usageScopes, cleanupPrefix: prefix, queuedAt, ifExpiredAt: queuedAt });
+        deletedAssets.push(asset.id);
+
+        const job = await jobs.find(asset.id);
+        budget.charge();
+        if (job) {
+          await jobs.delete(asset.id);
+          budget.charge();
+          deletedJobs.push(asset.id);
+        }
+
+        // Out of budget here, the drain goes on with the queued prefix.
+        const r2Result = await deleteAllR2Objects(storage, prefix, budget);
+        if (!r2Result.done) {
+          budgetExhausted = true;
+          break;
+        }
+        await pendingCleanup.remove(prefix, queuedAt);
+        budget.charge();
+      } catch (e) {
+        budget.charge();
+        // Extended, or a new version of it started to extract, since it was read.
+        if (e instanceof AssetStillNeeded) continue;
+        // The next asset may work: a store can refuse one prefix only.
+        console.error(`Cleanup: deleting expired asset ${id} failed, and a later run goes on with what is left:`, e);
+        failures.push(e);
       }
     }
   }
 
-  return { deletedAssets, deletedJobs, budgetExhausted };
+  return { deletedAssets, deletedJobs, budgetExhausted, failures };
 }
 
 /**
@@ -211,38 +146,41 @@ export async function drainPendingCleanups(
   pending: CleanupPendingStore,
   budget: SubrequestBudget,
   options?: { maxPrefixes?: number },
-): Promise<{ drainedPrefixes: string[]; budgetExhausted: boolean }> {
+): Promise<{ drainedPrefixes: string[]; budgetExhausted: boolean; failures: unknown[] }> {
   const maxPrefixes = options?.maxPrefixes ?? 50;
   const drainedPrefixes: string[] = [];
+  const failures: unknown[] = [];
 
-  if (!budget.canAfford(1)) return { drainedPrefixes, budgetExhausted: true };
+  if (!budget.canAfford(1)) return { drainedPrefixes, budgetExhausted: true, failures };
   const entries = await pending.list(maxPrefixes);
   budget.charge();
 
   for (const entry of entries) {
     // Reserve budget for one list cycle + the follow-up pending.remove.
     if (!budget.canAfford(3)) {
-      return { drainedPrefixes, budgetExhausted: true };
+      return { drainedPrefixes, budgetExhausted: true, failures };
     }
-    const r2Result = await deleteAllR2Objects(storage, entry.prefix, budget);
+    let r2Result: { done: boolean };
+    try {
+      r2Result = await deleteAllR2Objects(storage, entry.prefix, budget);
+    } catch (e) {
+      // To the back of the queue, so that a prefix the store refuses does not
+      // hold up the others.
+      console.error(`Cleanup: could not empty ${entry.prefix}, and a later run tries it again:`, e);
+      failures.push(e);
+      await pending.add(entry.prefix);
+      budget.charge(2);
+      continue;
+    }
     if (!r2Result.done) {
-      return { drainedPrefixes, budgetExhausted: true };
+      return { drainedPrefixes, budgetExhausted: true, failures };
     }
     await pending.remove(entry.prefix, entry.createdAt);
     budget.charge();
     drainedPrefixes.push(entry.prefix);
   }
 
-  return { drainedPrefixes, budgetExhausted: false };
-}
-
-/** Extract asset ID from R2 key like "assets/{id}/filename" */
-function extractAssetId(key: string): string | null {
-  if (!key.startsWith("assets/")) return null;
-  const rest = key.slice("assets/".length);
-  const slashIdx = rest.indexOf("/");
-  if (slashIdx === -1) return null;
-  return rest.slice(0, slashIdx);
+  return { drainedPrefixes, budgetExhausted: false, failures };
 }
 
 /**
@@ -250,9 +188,8 @@ function extractAssetId(key: string): string | null {
  *
  * Uses batch delete (up to 1000 keys per call) when supported. Returns
  * `done: false` as soon as the remaining budget cannot fund another full
- * list+deleteMany cycle; the caller treats that as "resume later" —
- * partially-deleted prefixes stay expired in D1 and are picked up again
- * on the next cron tick.
+ * list+deleteMany cycle; the prefix then stays in
+ * `cleanup_pending` and is picked up again on the next cron tick.
  */
 export async function deleteAllR2Objects(
   storage: FileStorage,
@@ -336,9 +273,9 @@ if (import.meta.vitest) {
 
   function mockRows() {
     return {
-      writes: { deleteAsset: vi.fn(async () => ({ releasedSiteHosts: [] })) },
+      writes: { deleteAsset: vi.fn(async () => ({ releasedSiteHosts: [], queuedAt: 0 })) },
       projects: { find: vi.fn(async () => null) },
-      pendingCleanup: { add: vi.fn(async () => {}), list: vi.fn(async () => []), remove: vi.fn(async () => {}) },
+      pendingCleanup: { remove: vi.fn(async () => {}) },
     };
   }
 
@@ -387,14 +324,6 @@ if (import.meta.vitest) {
     expect(st.delete).not.toHaveBeenCalled();
   });
 
-  test("extractAssetId extracts ID from R2 key", () => {
-    expect(extractAssetId("assets/abc123/file.txt")).toBe("abc123");
-    expect(extractAssetId("assets/abc123/_archive/_manifest.jsonl")).toBe("abc123");
-    expect(extractAssetId("assets/abc123/files/data.json")).toBe("abc123");
-    expect(extractAssetId("other/path")).toBeNull();
-    expect(extractAssetId("assets/")).toBeNull();
-  });
-
   test("SubrequestBudget charge and canAfford", () => {
     const b = new SubrequestBudget(10);
     expect(b.canAfford(10)).toBe(true);
@@ -414,7 +343,7 @@ if (import.meta.vitest) {
     // Mock storage whose list() returns one page at a time with keys and
     // a cursor, so cleanup will keep looping until budget runs out. Four
     // pages means we need 4 list+deleteMany cycles (8 subreqs) on top of the
-    // row delete and its lookups, not fundable with a 12-subreq budget.
+    // row delete and its lookups, not fundable with a 10-subreq budget.
     const pages = [
       { keys: Array.from({ length: 1000 }, (_, i) => `assets/big-archive/tile-${i}.pbf`), cursor: "c1" },
       { keys: Array.from({ length: 1000 }, (_, i) => `assets/big-archive/tile-${1000 + i}.pbf`), cursor: "c2" },
@@ -436,7 +365,7 @@ if (import.meta.vitest) {
     const jb = mockJobs(new Set());
     const rows = mockRows();
 
-    const budget = new SubrequestBudget(12);
+    const budget = new SubrequestBudget(10);
     const result = await cleanupExpiredAssets(md, storage, jb, rows, { budget });
 
     expect(result.budgetExhausted).toBe(true);

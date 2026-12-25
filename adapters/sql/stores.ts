@@ -26,6 +26,7 @@ import { admitUsage } from "./usage";
 import type { Row, SqlClient, SqlValue } from "../../core/sql/port";
 import { compatDeleteByProject } from "./compat";
 import { storageKey } from "../../core/asset/usecase/shared";
+import { CLEANUP_REQUEUE, IN_EXTRACTION } from "./cleanup";
 import { originalUserMetaSteps, VERSION_ROWS } from "./original-versions";
 import { rowToModel, modelToRow, encodeCursor, decodeCursor, queryAll, queryFirst } from "./helpers";
 import { EventRecorder } from "./events";
@@ -301,6 +302,10 @@ export class SqlJobStore implements JobStore {
     // markers captured at its last re-enqueue — the handler resets the budget
     // for those (a death after progress is not the same failure repeating).
     //
+    // A job that was given up and then reports once more is `running` again
+    // with no budget left. It is admitted so that the handler closes it: until
+    // then it would keep an expired asset alive.
+    //
     // `pending` is gated by the stuck threshold like `running`: a pending job
     // whose launch keeps failing on container capacity is actively retried by
     // the queue with backoff, and each failed attempt touches updated_at
@@ -312,7 +317,7 @@ export class SqlJobStore implements JobStore {
       this.db,
       `SELECT * FROM jobs
          WHERE type IN ('archive-extraction', 'integrity-verification', 'integrity-backfill')
-           AND (retry_count <= ?1
+           AND (retry_count <= ?1 OR status <> 'failed'
                 OR COALESCE(json_extract(meta, '$.fileCount'), 0) >
                    COALESCE(json_extract(meta, '$.retryFileCount'), 0)
                 OR COALESCE(json_extract(meta, '$.extractedSize'), 0) >
@@ -585,10 +590,11 @@ export class SqlMetadataStore implements MetadataStore {
     return { items, cursor };
   }
 
+  /** Without the assets an extraction still needs: they would fill the page and hold up the others. */
   async listExpired(now: number, limit: number): Promise<AssetMetadata[]> {
     const rows = await queryAll(
       this.db,
-      "SELECT * FROM assets WHERE expires_at > 0 AND expires_at < ?1 LIMIT ?2",
+      `SELECT * FROM assets WHERE expires_at > 0 AND expires_at < ?1 AND NOT ${IN_EXTRACTION} LIMIT ?2`,
       [now, limit],
     );
     return rows.map((r) => parseAssetRow(r));
@@ -915,7 +921,7 @@ import type { CleanupPendingStore, PendingCleanup } from "../../core/cleanup/rep
 
 /** Shared with the batch writer's asset delete. */
 export const CLEANUP_PENDING_ADD_SQL =
-  "INSERT OR REPLACE INTO cleanup_pending (prefix, created_at) VALUES (?1, ?2)";
+  `INSERT INTO cleanup_pending (prefix, created_at) VALUES (?1, ?2) ${CLEANUP_REQUEUE}`;
 
 export class SqlCleanupPendingStore implements CleanupPendingStore {
   constructor(private db: SqlClient) {}
