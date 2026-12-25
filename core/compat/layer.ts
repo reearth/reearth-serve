@@ -26,7 +26,8 @@ import { assetLayouts } from "../asset/layout";
 import { locateMain, type Asked, type Lookup } from "../file/locate";
 import { storedMediaType } from "../file/media-type";
 import { askUpstream, askUpstreamPublicly, type UpstreamHit } from "./fallback";
-import { buried } from "./tombstones";
+import type { ImportAttempt, ImportCheck } from "./import-store";
+import { buried, hiding } from "./tombstones";
 import { newLeaseToken, type BindingKey, type CompatPublish, type LeaseToken, type RecordRef, type VersionRecord } from "./repository";
 import {
   parseBucketName,
@@ -76,11 +77,26 @@ export interface ObjectLayer {
   changeGrant(bucket: string, key: ObjectKey, authorizedRequest: () => Promise<Result<GrantRequest>>): Promise<Result<ObjectGrant>>;
   /** Change the object's metadata, never its bytes, access or generation. */
   editMetadata(bucket: string, key: ObjectKey, authorizedRequest: () => Promise<Result<EditRequest>>): Promise<Result<ObjectInfo>>;
+  /**
+   * Write an upstream's object under a key that names nothing yet, with the
+   * bucket's default access. `conflict` when the key came to name something.
+   */
+  importObject(bucket: string, key: ObjectKey, meta: Pick<PutMeta, "contentType" | "contentEncoding" | "userMeta" | "access">, body: SizedBody, step: ImportHold): Promise<Result<ObjectInfo>>;
 }
 
 export type EditRequest = {
   /** What the metadata becomes, or how it is refused, given the object it applies to. */
   edit(current: ObjectInfo): Result<MetadataEdit>;
+};
+
+export type ImportHold = {
+  attempt: ImportAttempt;
+  upstream: string;
+  verifiedBy: ImportCheck;
+  since: number;
+  heartbeat(): Promise<boolean>;
+  /** Asked once the bytes are stored: whether the key may still be bound to them with the access they were given. */
+  stillFits(): Promise<boolean>;
 };
 
 export const HOLD_STALE_MS = 10 * 60 * 1000;
@@ -118,6 +134,8 @@ const ENTRY_HAS_NO_METADATA: CompatError = {
 const NOT_IMPORTED: CompatError = {
   code: "conflict", message: "The object is still in the bucket's upstream and is not being imported, so it cannot be changed here.",
 };
+
+const KEY_IS_TAKEN: CompatError = { code: "conflict", message: "The key already names an object." };
 
 type Described = { kind: "stored"; bucket: CompatBucket; r: Resolved; info: ObjectInfo } | ({ kind: "upstream" } & UpstreamHit);
 
@@ -252,14 +270,15 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
   }
 
   async function writeAsset(
-    bucket: CompatBucket, key: ObjectKey, scopes: string[], meta: PutMeta, body: SizedBody, held: Held, commit?: UploadCommit,
+    bucket: CompatBucket, key: ObjectKey, scopes: string[], meta: PutMeta, body: SizedBody, held: Held, commit?: UploadCommit, step?: ImportHold,
   ): Promise<Result<ObjectInfo>> {
-    const beat = commit
-      ? beating(body.stream, commit.ownedSince, async () => (await compat.renewClaim(bucket.name, held.key, held.token, now())) && commit.heartbeat())
+    const owner = commit ? { since: commit.ownedSince, heartbeat: commit.heartbeat } : step;
+    const beat = owner
+      ? beating(body.stream, owner.since, async () => (await compat.renewClaim(bucket.name, held.key, held.token, now())) && owner.heartbeat())
       : null;
     if (beat) body = { ...body, stream: beat.stream };
     const checked = lengthCheckedBody(body);
-    const id = commit?.assetId ?? generateId();
+    const id = commit?.assetId ?? step?.attempt.assetId ?? generateId();
     try {
       const { asset, generation } = await uploadAsset(deps.writes, deps.storage, fileOf(key, meta, body, checked.stream), deps.ttlSeconds, deps.baseUrl, {
         projectId: bucket.projectId,
@@ -282,7 +301,7 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
       });
       const hashes = await checked.digest();
       if (generation !== undefined) return { ok: true, value: infoOf(bucket, key, asset, null, { generation, hashes }) };
-      return await bindAsset(bucket, key, scopes, held, asset, hashes);
+      return await bindAsset(bucket, key, scopes, held, asset, hashes, step);
     } catch (e) {
       await compat.releaseClaim(bucket.name, held.key, held.token);
       if (e instanceof ProjectGone) return fail({ code: "no_such_bucket" });
@@ -294,12 +313,19 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
   }
 
   async function bindAsset(
-    bucket: CompatBucket, key: ObjectKey, scopes: string[], held: Held, asset: AssetMetadata, hashes: ExactHashes,
+    bucket: CompatBucket, key: ObjectKey, scopes: string[], held: Held, asset: AssetMetadata, hashes: ExactHashes, step?: ImportHold,
   ): Promise<Result<ObjectInfo>> {
     try {
       const stored = await recordWrite(bucket, { objectRef: asset.id, assetId: asset.id }, hashes);
       const info = infoOf(bucket, key, asset, null, stored);
-      if (await compat.bind(bucket.name, held.key, held.token, asset.id)) return { ok: true, value: info };
+      const bound = step
+        ? await step.stillFits() && await compat.imports.bind(step.attempt, held, {
+          upstream: step.upstream, verifiedBy: step.verifiedBy, unless: hiding(bucket.mount, key), now: now(),
+        })
+        : await compat.bind(bucket.name, held.key, held.token, asset.id);
+      if (bound) return { ok: true, value: info };
+      // A step that no longer fits still holds the key, which its next try needs.
+      if (step) await compat.releaseClaim(bucket.name, held.key, held.token);
     } catch (e) {
       // The bind may have been stored although the call failed, and a later write may already use the asset.
       // Without its claim, a bind that is still on its way finds no row to fill.
@@ -621,6 +647,20 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
       const userMeta = await deps.writes.editUserMeta({ target, edit: edit.value });
       return userMeta ? { ok: true, value: { ...info, userMeta: stringMeta(userMeta) } } : fail({ code: "busy" });
     },
+
+    async importObject(raw, key, meta, body, step) {
+      const auth = await authorized(raw, "create_asset");
+      if (!auth.ok) return auth;
+      const { bucket, project } = auth.value;
+      const found = await resolve(bucket, key);
+      if (!found.ok) return found;
+      if (found.value) return fail(KEY_IS_TAKEN);
+      const at = now();
+      const claim = await claimNewKey(deps, bucket, key, { now: at, staleBefore: at - HOLD_STALE_MS });
+      if (claim.kind === "refused") return fail(claim.error);
+      if (claim.kind !== "claimed") return fail({ code: "busy" });
+      return writeAsset(bucket, key, scopesOf(project), { ...meta, ifGenerationMatch: null }, body, claim, undefined, step);
+    },
   };
 }
 
@@ -669,7 +709,7 @@ function unissued({ generation: _, ...info }: ObjectInfo): Omit<ObjectInfo, "gen
   return info;
 }
 
-function scopesOf(project: Project): string[] {
+export function scopesOf(project: Project): string[] {
   return project.workspaceId ? [`project:${project.id}`, `workspace:${project.workspaceId}`] : [`project:${project.id}`];
 }
 
