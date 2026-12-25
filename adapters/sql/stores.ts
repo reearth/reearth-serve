@@ -1007,8 +1007,8 @@ export const USAGE_DECREMENT_FOR_ASSET_SQL =
 export class SqlStorageUsageStore implements StorageUsageStore {
   constructor(private db: SqlClient, private quotas: StorageQuotas = NO_QUOTAS) {}
 
-  async admit(scopes: string[], sizeBytes: number): Promise<void> {
-    await admitUsage(this.db, this.quotas, scopes, sizeBytes);
+  async admit(scopes: string[], sizeBytes: number, upload?: string): Promise<void> {
+    await admitUsage(this.db, this.quotas, scopes, sizeBytes, upload);
   }
 
   async get(scope: string): Promise<StorageUsage | null> {

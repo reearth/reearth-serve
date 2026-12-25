@@ -360,8 +360,13 @@ export interface StorageUsage {
 
 export interface StorageUsageStore {
   get(scope: string): Promise<StorageUsage | null>;
-  /** Throws `QuotaExceeded` when `sizeBytes` more do not fit under a quota of `scopes`. */
-  admit(scopes: string[], sizeBytes: number): Promise<void>;
+  /**
+   * Throws `QuotaExceeded` when `sizeBytes` more do not fit under a quota of
+   * `scopes`, next to what is stored and what unfinished uploads hold. For all
+   * the bytes of an unfinished upload, `upload` is its ID: what it holds itself
+   * is then not counted a second time.
+   */
+  admit(scopes: string[], sizeBytes: number, upload?: string): Promise<void>;
   /** `assetCount` is the number of assets added or removed: 0 for a version. */
   increment(scope: string, sizeBytes: number, assetCount: number): Promise<void>;
   decrement(scope: string, sizeBytes: number, assetCount: number): Promise<void>;

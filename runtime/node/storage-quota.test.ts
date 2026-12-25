@@ -425,10 +425,30 @@ describe("the storage-compatible API against a project quota of 100 units", () =
     };
   };
 
+  test("the bytes of an unfinished resumable upload count, for others too, until it ends", async () => {
+    const put = await resumable("r.bin");
+    expect((await put("0-69/*")).status).toBe(308);
+    const other = await resumable("s.bin");
+    expect((await other("0-39/*")).status).toBe(413);
+    expect((await object("a.txt", 31)).status).toBe(413);
+    // Also when the early check had still found room, and then no bytes are left.
+    const before = await stored();
+    vi.spyOn(runtime.deps.storageUsage, "admit").mockResolvedValueOnce();
+    expect((await other("0-39/*")).status).toBe(413);
+    expect(await stored()).toEqual(before);
+    expect((await object("a.txt", 30)).status).toBe(200);
+
+    expect((await put("*/70")).status).toBe(200);
+    expect(await usage()).toEqual([100 * UNIT, 2]);
+    expect((await onApi(gcs, "/storage/v1/b/media/o/r.bin", { method: "DELETE", headers: auth })).status).toBe(204);
+    expect((await object("b.txt", 70)).status).toBe(200);
+  });
+
   test("a resumable upload whose room went away is refused at its commit, and commits on retry once there is room", async () => {
     const put = await resumable("r.bin");
     expect((await put("0-69/*")).status).toBe(308);
-    expect((await object("a.txt", 60)).status).toBe(200);
+    // As when the quota is lowered, or a recount corrects a counter.
+    await runtime.deps.storageUsage.increment("project:p1", 60 * UNIT, 0);
     const store = vi.spyOn(runtime.deps.storage, "put");
     expect((await put("*/70")).status).toBe(413);
     expect(store).not.toHaveBeenCalled();
@@ -436,8 +456,8 @@ describe("the storage-compatible API against a project quota of 100 units", () =
     vi.spyOn(runtime.deps.storageUsage, "admit").mockResolvedValueOnce();
     for (let i = 0; i < 3; i++) expect((await put("*/70")).status).toBe(413);
     expect(store).toHaveBeenCalledTimes(1);
-    expect(await usage()).toEqual([60 * UNIT, 1]);
-    expect((await onApi(gcs, "/storage/v1/b/media/o/a.txt", { method: "DELETE", headers: auth })).status).toBe(204);
+    expect(await usage()).toEqual([60 * UNIT, 0]);
+    await runtime.deps.storageUsage.decrement("project:p1", 60 * UNIT, 0);
     expect((await put("*/70")).status).toBe(200);
     expect(await usage()).toEqual([70 * UNIT, 1]);
   });

@@ -1,4 +1,4 @@
-h1:svZRGrtxkk0I4ue9PvyuNPYp8EG7RdUrcKNLtQAmQtk=
+h1:nlZEREmKp+LbrLKKchgbcKLBics+28Zqu8ZKxmBuXHI=
 0001_create_initial_tables.sql h1:p6iCNMN4ea/PgUSrI+zj/mOPjDJ7EKRQtJfPlSKoBNg=
 0002_add_asset_versions.sql h1:6GmzJOxu3yikrtH76hl6jkXmJtedLiCv//UcO/0xr/4=
 0003_add_cleanup_pending.sql h1:4B9Z1S9FNMjj92hxvj1oh0AvakHenHTHCDkn4RxjFd0=
@@ -20,3 +20,4 @@ h1:svZRGrtxkk0I4ue9PvyuNPYp8EG7RdUrcKNLtQAmQtk=
 0019_compat_upstream.sql h1:kVaTLLTolREM3tUYB7bW0bua/MgPtlMQ1GoE9WtUbvY=
 0020_upkeep.sql h1:RuFP9nMXOOttZjxIYK0IC+OBQpiRojcHWms3ldeE13M=
 0021_webhook_limits.sql h1:AUWzuAvKznsKnsff8DAMwLf4VKGQqdBbQJvenyDXN/E=
+0022_upload_holds.sql h1:7gkuSsRr/2kxAiRaU+Bw0IUGGcH/XpkvrcCw1G+WBZc=

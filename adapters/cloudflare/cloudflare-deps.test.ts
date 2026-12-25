@@ -41,7 +41,7 @@ describe("buildDeps", () => {
 
   test("the storage quotas reach the uploads, and a malformed one is a config error naming the setting", async () => {
     const DB = {
-      prepare: () => ({ bind() { return this; }, all: async () => ({ results: [{ scope: "project:p1", total_size: 90 }], meta: {} }) }),
+      prepare: () => ({ bind() { return this; }, all: async () => ({ results: [{ scope: "project:p1", used: 90 }], meta: {} }) }),
     };
     const { storageUsage } = buildDeps({ ...env, DB, STORAGE_QUOTA_PROJECT_BYTES: "100" } as unknown as Env, archives);
     await expect(storageUsage.admit(["project:p1"], 10)).resolves.toBeUndefined();

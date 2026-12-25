@@ -5,6 +5,7 @@ import type { PartLimits, PartWrite, Sealed, UploadPart, UploadPartStore } from 
 import type { Row, SqlClient } from "../../core/sql/port";
 import { isServiceRole } from "../../core/auth/types";
 import { queryAll, queryFirst, toBytes } from "./helpers";
+import type { UploadHolds } from "./upload-holds";
 
 const KEY_COLUMNS = "access_key_id, project_id, bucket, role, secret, key_ring_id, label, created_by, created_at, revoked_at";
 const PART_COLUMNS = "upload_id, part_number, staged_key, size, md5, checksum, restricted_source, uploaded_at";
@@ -65,10 +66,10 @@ export class SqlAccessKeyStore implements AccessKeyStore {
 const SESSION_OPEN = "json_extract(phase, '$.state') = 'open'";
 
 export class SqlUploadPartStore implements UploadPartStore {
-  constructor(private db: SqlClient, private encodePhase: (phase: Sealed) => string) {}
+  constructor(private db: SqlClient, private encodePhase: (phase: Sealed) => string, private holds: UploadHolds) {}
 
   async put(id: UploadId, part: UploadPart, now: number, atMost: PartLimits): Promise<PartWrite> {
-    const [before, stored, session] = await this.db.batch([
+    const [before, stored, session] = await this.holds.batch([
       { sql: "SELECT staged_key FROM compat_upload_parts WHERE upload_id = ?1 AND part_number = ?2", args: [id, part.partNumber] },
       {
         sql: `INSERT INTO compat_upload_parts (${PART_COLUMNS}) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
@@ -89,7 +90,7 @@ export class SqlUploadPartStore implements UploadPartStore {
                 FROM compat_uploads WHERE id = ?1 AND protocol = 's3' AND expires_at > ?2 AND ${SESSION_OPEN}`,
         args: [id, now, part.partNumber],
       },
-    ]);
+    ], id, async () => await this.bytesBeside(id, part.partNumber) + part.size);
     if (stored.rows.length > 0) return { kind: "stored", replaced: (before.rows[0]?.staged_key as string | undefined) ?? null };
     const [open] = session.rows;
     if (!open) return { kind: "closed" };
