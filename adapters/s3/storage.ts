@@ -2,6 +2,7 @@ import type { IncomingMessage } from "node:http";
 import type { StoredFile, UploadPart } from "../../core/asset/model";
 import { ChecksumMismatchError, EMPTY_SHA256 } from "../../core/asset/integrity";
 import type { FileStorage, PutResult } from "../../core/asset/repository";
+import { ORIGINAL_SIZE, readOriginalSize } from "../original-size";
 import { bodyStream } from "./body-stream";
 import { objectPath, requireObjectPath, type ObjectPath, type S3Client } from "./client";
 import { S3Error } from "./error";
@@ -10,6 +11,7 @@ import { checksumHeaders, contentHeaders } from "./presigned";
 import { SizedBody } from "./sized-body";
 import { errorCode, listResult, rootElement } from "./xml";
 
+const ORIGINAL_SIZE_HEADER = `x-amz-meta-${ORIGINAL_SIZE}`;
 const GIB = 1024 ** 3;
 const MAX_PARTS = 10_000;
 const MAX_LIST_BYTES = 16 * 1024 * 1024;
@@ -45,7 +47,7 @@ export class S3FileStorage implements FileStorage {
     body: ReadableStream<Uint8Array>,
     contentType: string,
     size: number,
-    options?: { contentEncoding?: string; sha256?: string },
+    options?: { contentEncoding?: string; sha256?: string; originalSize?: number },
   ): Promise<PutResult> {
     const source = new SizedBody(body, size, options?.sha256);
     try {
@@ -54,7 +56,10 @@ export class S3FileStorage implements FileStorage {
       // An empty object is complete before any chunk could be held back.
       if (size === 0 && declared && declared !== EMPTY_SHA256) throw new ChecksumMismatchError(declared, EMPTY_SHA256);
       const path = requireObjectPath(key);
-      const headers = contentHeaders(contentType, options?.contentEncoding);
+      const headers = {
+        ...contentHeaders(contentType, options?.contentEncoding),
+        ...(options?.originalSize !== undefined && { [ORIGINAL_SIZE_HEADER]: String(options.originalSize) }),
+      };
       if (size > this.#maxSinglePutBytes) {
         await this.#putInParts(path, source, size, headers);
       } else {
@@ -271,6 +276,7 @@ function describe(response: IncomingMessage, operation: string): Description {
   const file = {
     contentType: headers["content-type"] ?? "application/octet-stream",
     contentEncoding: headers["content-encoding"],
+    originalSize: readOriginalSize(headers[ORIGINAL_SIZE_HEADER]?.toString()),
     etag: headers.etag,
     sha256: storedSha256(headers["x-amz-checksum-sha256"]),
     uploadedAt: headers["last-modified"] ? Date.parse(headers["last-modified"]) || undefined : undefined,

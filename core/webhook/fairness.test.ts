@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { webhookWorld, USER, type WebhookWorld } from "../../adapters/memory/webhook-fixture";
+import { simulate } from "../../adapters/memory/webhook-simulation";
 import type { AttemptOutcome } from "./transport";
 import { deliverDue } from "./deliver";
 import { webhookUpkeep } from "./housekeeping";
@@ -30,30 +31,11 @@ async function served(slow: { project: string; endpoints: number }[], healthyPro
   }
   await w.addEndpoint(healthyProject, "https://healthy.example.com/", ["asset.created"]);
   await w.addEvents(healthyProject, 60, "asset.created");
-  const waiting: { at: number; done: () => void }[] = [];
-  let healthy = 0;
-  w.transport.answer = ({ url }) => new Promise((resolve) => {
-    const isHealthy = url.includes("healthy");
-    waiting.push({ at: Date.now() + (isHealthy ? 50 : 14_000), done: () => { if (isHealthy) healthy++; resolve(OK); } });
+  const answered = await simulate(w, {
+    seconds: 60, senders: [concurrency], setTime: (at) => vi.setSystemTime(at),
+    answersAfter: (hostname) => (hostname.startsWith("healthy.") ? 50 : 14_000),
   });
-  let running = true;
-  const run = deliverDue(w.deps, { attempts: 100_000, concurrency }).finally(() => { running = false; });
-  while (running && Date.now() < START + 60_000) {
-    for (let i = 0; i < 40; i++) await new Promise((resolve) => setImmediate(resolve));
-    waiting.sort((a, b) => a.at - b.at);
-    const next = waiting.shift();
-    if (!next) continue;
-    vi.setSystemTime(Math.max(Date.now(), next.at));
-    next.done();
-  }
-  const count = healthy;
-  await w.db.execute("DELETE FROM webhook_deliveries WHERE state = 'pending'");
-  while (running) {
-    waiting.splice(0).forEach(({ done }) => done());
-    await new Promise((resolve) => setImmediate(resolve));
-  }
-  await run;
-  return count;
+  return answered.get("healthy.example.com") ?? 0;
 }
 
 test.each([[1, 60], [3, 30], [4, 30], [8, 30]])("a project's own healthy webhook next to %i slow ones", async (endpoints, least) => {

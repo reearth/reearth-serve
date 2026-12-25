@@ -1,5 +1,6 @@
 import type { StoredFile } from "../asset/model";
 import type { FileStorage } from "../asset/repository";
+import { ifRangeHolds } from "../file/caching";
 import { resolveRange, type RangeRequest } from "../file/stream";
 import type { ArchiveCache, Built, IndexFault } from "./cache";
 import { contentTypeOf } from "./content-type";
@@ -95,7 +96,8 @@ export interface ArchiveReader {
   list(query: ArchiveListQuery): Promise<ArchiveListPage>;
   /** Every entry under `prefix` and past `after`, once each and in no promised order, for a caller that wants them all. */
   entries(prefix: string, after?: string): AsyncIterable<ArchiveEntryInfo[]>;
-  open(path: ArchivePath, options?: { range?: RangeRequest | null }): Promise<ArchiveOpenResult>;
+  /** `ifRange` is the request's `If-Range`. An entry that is decoded to be served has no strong ETag for it to match. */
+  open(path: ArchivePath, options?: { range?: RangeRequest | null; ifRange?: string }): Promise<ArchiveOpenResult>;
 }
 
 /**
@@ -284,9 +286,11 @@ function readerOver(view: TableView, archive: ArchiveObject, archiveEtag: string
       const info = toInfo(entry);
       if (!info.readable) return { ok: false, reason: info.unreadableReason === "encrypted" ? "encrypted" : "unsupported-method" };
       if (!sizesAgree(entry)) return { ok: false, reason: "corrupt" };
-      const part = resolveRange(options?.range ?? null, entry.size);
       const etag = entryEtag(archiveEtag, entry);
-      const describe = (body: ReadableStream<Uint8Array>): StoredFile => entry.method === STORED || entry.size === 0
+      const servedAsStored = entry.method === STORED || entry.size === 0;
+      const ranged = ifRangeHolds(options?.ifRange, servedAsStored ? etag : undefined);
+      const part = resolveRange((ranged && options?.range) || null, entry.size);
+      const describe = (body: ReadableStream<Uint8Array>): StoredFile => servedAsStored
         ? { body, size: entry.size, contentType: info.contentType, etag }
         : {
             body,
