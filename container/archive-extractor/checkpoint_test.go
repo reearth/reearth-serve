@@ -227,14 +227,9 @@ func TestEntryListThatCannotBeStoredEndsTheRun(t *testing.T) {
 	storage := &hookStorage{MemoryStorage: NewMemoryStorage()}
 	cfg := storeArchive(t, storage, "zip", buildArchive(t, "zip", entryNames(3)))
 	uploads := errors.New("uploads are down")
-	missing := true
 	storage.onAccess = func(key string) error {
 		if !strings.HasSuffix(key, "/_entry_list.jsonl") {
 			return nil
-		}
-		if missing {
-			missing = false
-			return ErrObjectNotFound
 		}
 		return uploads
 	}

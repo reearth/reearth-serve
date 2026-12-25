@@ -337,6 +337,18 @@ func (s readerAtStorage) NewReaderAt(_ context.Context, key string) (io.ReaderAt
 	return countingReaderAt{r: newBytesReaderAt(data), reads: s.reads}, nil
 }
 
+type listWriteCounter struct {
+	readerAtStorage
+	listWrites *atomic.Int64
+}
+
+func (s listWriteCounter) PutObject(ctx context.Context, key string, body io.Reader, size int64, contentType string, opts *PutOptions) error {
+	if strings.HasSuffix(key, "/_entry_list.jsonl") {
+		s.listWrites.Add(1)
+	}
+	return s.readerAtStorage.PutObject(ctx, key, body, size, contentType, opts)
+}
+
 func TestTooManyZipEntriesIsRefusedBeforeReadingAny(t *testing.T) {
 	files := map[string]string{}
 	for i := range 50 {
@@ -349,11 +361,14 @@ func TestTooManyZipEntriesIsRefusedBeforeReadingAny(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	storage := readerAtStorage{MemoryStorage: NewMemoryStorage(), reads: new(atomic.Int64)}
+	storage := listWriteCounter{readerAtStorage{MemoryStorage: NewMemoryStorage(), reads: new(atomic.Int64)}, new(atomic.Int64)}
 	err := runArchive(t, storage, "a", "a.zip", archive, ExtractionConfig{Limits: ExtractionLimits{MaxEntries: 40}})
 	assertRefused(t, err, storage.MemoryStorage, "a", "MAX_ARCHIVE_ENTRIES")
 	if got, want := storage.reads.Load(), directoryReads.Load(); got != want {
 		t.Errorf("made %d reads, want only the %d of the central directory", got, want)
+	}
+	if n := storage.listWrites.Load(); n != 0 {
+		t.Errorf("began to write the entry list %d times, want 0", n)
 	}
 }
 
