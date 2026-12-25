@@ -920,10 +920,11 @@ an original uses, and the file listing passes them on.
 
 - R2 checks a presigned single `PUT` that declares its hash. On a real bucket
   on 2026-12-25 it refused other bytes with `400 BadDigest`, before and after
-  completion, and a missing or changed hash header with `403`. Whether it also
-  evaluates the signed `If-None-Match: *` is not confirmed. Cloudflare documents
-  the condition for `PutObject`, but does not mention presigned URLs. A store
-  that ignores it still takes no other bytes. A store that refuses it cannot
+  completion, and a missing or changed hash header with `403`. It also honoured
+  `If-None-Match: *` sent along with a presigned URL: a second write got `412`,
+  before and after completion, and the file stayed the same. In that test the
+  header was not part of the signature, so the signed form is not confirmed. A
+  store that ignores the condition still takes no other bytes. A store that refuses it cannot
   take single presigned uploads at all; there is no setting to leave it out.
   **To check another bucket**, or another store that accepts the signing region
   `auto`, take a bucket

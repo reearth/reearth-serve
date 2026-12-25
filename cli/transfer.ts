@@ -275,17 +275,14 @@ async function uploadPartWithRetry(url: string, data: Uint8Array, retries = 2): 
   throw new Error("Unreachable");
 }
 
-/** Waits before a single PUT is sent again. */
 const PUT_RETRY_DELAYS_MS = [1000, 5000];
 
-/** Answers after which the same PUT may succeed. After a 5xx nobody knows whether the bytes were stored; 409 and 429 refuse them. */
+/** After a 5xx nobody knows whether the bytes were stored; 409 and 429 refuse them. */
 const mayRetryPut = (status: number) => status >= 500 || status === 409 || status === 429;
 
 /**
- * The single PUT of a session. When its answer is lost, nobody knows whether
- * the bytes arrived, so it is sent again. The URL is signed to create only, so
- * a 412 then means that they did, and the completion goes on from them. Without
- * a lost answer, a 412 means that somebody else used the URL.
+ * The URL is signed to create only, so a 412 after a lost answer or a 5xx means
+ * that the bytes arrived. Otherwise it means that somebody else used the URL.
  */
 async function putWithRetry(url: string, headers: Record<string, string>, data: Uint8Array, deps: TransferDeps): Promise<void> {
   let mayBeStored = false;

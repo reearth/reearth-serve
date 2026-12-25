@@ -262,7 +262,6 @@ describe("upload sessions", () => {
 
   describe("the single PUT", () => {
     const p = () => session(preparePayload("photo.png", "image/png", new Uint8Array(5000)));
-    /** Answers the PUTs with `answers` in turn; null loses the answer. */
     const store = (answers: (number | null)[]) => fakeServer((req) => {
       if (req.url.endsWith("/uploads")) {
         return { status: 201, json: { uploadId: "u1", url: "http://store/put", method: "PUT", headers: { "If-None-Match": "*" }, expiresAt: 0 } };
@@ -304,7 +303,6 @@ describe("upload sessions", () => {
       expect(requests).toHaveLength(4);
     });
 
-    // A 412 when nothing this client sent can have arrived: the object is somebody else's.
     test.each([[[403]], [[412]], [[429, 412]], [[409, 412]]])("is an error, and is not sent again: %j", async (answers) => {
       const sent = answers.length;
       const requests = store(answers);

@@ -57,7 +57,7 @@ export async function checkPresignedChecksum(target: Bucket, send: typeof fetch 
     if (!head.ok && head.status !== 404) throw new CheckError(`HEAD answered ${head.status}; the key needs read access`);
     return { status: answer.status, stored: head.ok, checksum: head.headers.get("x-amz-checksum-sha256") };
   };
-  /** The same bytes sent twice to one URL, so that only the condition can refuse the second write. */
+  /** The same bytes, so that only the condition can refuse the second write. */
   const uploadTwice = async () => {
     const key = `checksum-check/${randomUUID()}`;
     written.push(key);

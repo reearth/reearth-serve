@@ -120,7 +120,7 @@ async function begin(bytes: Uint8Array, contentEncoding: string | undefined, { p
   expect(res.status).toBe(201);
   const { uploadId } = await res.json() as { uploadId: string };
   if (!sha256) {
-    // A session without a hash, which older releases could start: only the label can be wrong.
+    // Older releases could start a session without a hash.
     const { uploadSessions } = runtime.deps;
     const { sha256: _, blobScope: __, ...undeclared } = (await uploadSessions.find(uploadId))!;
     await uploadSessions.save(undeclared, 3600);

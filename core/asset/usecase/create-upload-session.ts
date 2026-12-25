@@ -143,11 +143,8 @@ async function startSession(
     };
   }
 
-  // Single PUT upload. The URL outlives the completion, so two headers are
-  // signed into it that a store can refuse a later write by: the declared hash
-  // (ADR-017 §2), and a condition that the key is still empty. The key is this
-  // session's own, so nothing else can have written it. The headers come back
-  // from the generator and are handed to the client below.
+  // The URL outlives the completion. The signed hash (ADR-017 §2) and
+  // `createOnly` let a store refuse a later write.
   const put = await presignedUrls.generatePutUrl(key, contentType, urlExpirySeconds, {
     ...encodingOpts,
     ...(sha256 && { sha256 }),

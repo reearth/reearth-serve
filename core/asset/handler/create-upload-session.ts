@@ -20,8 +20,7 @@ const HASH_REQUIRED = { error: "sha256 is required for an upload in one part. Wi
 /**
  * A single PUT's URL outlives the completion. A store that checks the body
  * against the signed hash keeps its holder from replacing the bytes afterwards;
- * a multipart upload is over once completed. The routes ask this after their
- * 501, on which older clients that send no hash fall back to a direct upload.
+ * a multipart upload is over once completed.
  */
 function lacksHash(file: CreateUploadSessionBody): boolean {
   return !file.sha256 && (file.partCount ?? 1) === 1;

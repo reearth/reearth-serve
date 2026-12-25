@@ -34,11 +34,10 @@ const store = (id: string, body: Uint8Array | string, contentEncoding?: string) 
 const complete = (id: string, body?: object) => call("POST", `/api/v1/assets/uploads/${id}/complete`, body);
 
 const hashOf = (body: Uint8Array | string) => createHash("sha256").update(body).digest("hex");
-/** A single PUT must declare a hash. A file that is too large is refused before the hash is compared. */
-const ANY_HASH = "a".repeat(64);
+const UNCOMPARED_HASH = "a".repeat(64);
 
 async function open(options: { partCount?: number; size?: number; sha256?: string; contentEncoding?: string } = {}): Promise<string> {
-  const res = await call("POST", "/api/v1/assets/uploads", { filename: "f.txt", contentType: "text/plain", size: DECLARED, contentEncoding: "identity", ...(!options.partCount && { sha256: ANY_HASH }), ...options });
+  const res = await call("POST", "/api/v1/assets/uploads", { filename: "f.txt", contentType: "text/plain", size: DECLARED, contentEncoding: "identity", ...(!options.partCount && { sha256: UNCOMPARED_HASH }), ...options });
   expect(res.status).toBe(201);
   return ((await res.json()) as { uploadId: string }).uploadId;
 }

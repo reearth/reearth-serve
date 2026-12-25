@@ -288,8 +288,8 @@ async function runFixture(args: Args, fx: Fixture, rec: PerfRecord): Promise<Per
       throw new Error(`too many parts: ${partCount} (raise --part-size)`);
     }
 
-    // A single PUT declares its hash, so its bytes are fetched before the session starts.
     const whole = isMultipart ? null : await rangeFetch(fx.url, 0, fx.size - 1);
+    const declared = whole && { sha256: createHash("sha256").update(whole).digest("hex"), contentEncoding: "identity" };
 
     // 1) init upload session
     const initStart = Date.now();
@@ -301,7 +301,7 @@ async function runFixture(args: Args, fx: Fixture, rec: PerfRecord): Promise<Per
         contentType,
         size: fx.size,
         partCount,
-        ...(whole && { sha256: createHash("sha256").update(whole).digest("hex"), contentEncoding: "identity" }),
+        ...declared,
         ...(args.skipExtraction ? { skipExtraction: true } : {}),
       }),
     });

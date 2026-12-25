@@ -19,7 +19,6 @@ export class S3PresignedUrlGenerator implements PresignedUrlGenerator {
     expiresInSeconds: number,
     options?: PresignedPutOptions,
   ): Promise<PresignedPut> {
-    // Signed, so a client cannot leave them out, and returned, so the client can send them.
     const extra = { ...checksumHeaders(options?.sha256), ...(options?.createOnly && { "If-None-Match": "*" }) };
     const url = await this.#client.presign({
       method: "PUT",
