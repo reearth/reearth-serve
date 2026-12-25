@@ -163,6 +163,8 @@ export type Limits = {
   subrequestBudget: number;
   /** Bytes one request may hash, where its processor time is limited. */
   hashedBytesPerRequest?: number;
+  /** Bytes one write to the storage may hold, where it takes no larger object in one request. */
+  storedBytesPerRequest?: number;
 };
 
 /**

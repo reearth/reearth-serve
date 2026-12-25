@@ -3,7 +3,7 @@ import { base64Of, createHasher, fromBase64, hexOf, initialHashState } from "./h
 import { digesterOf, type Checksum } from "./checksum";
 import { commitEngine, stagingPrefix } from "./commit";
 import { openSource, type Admission, type ObjectName, type SourceRange } from "./copy";
-import { authorizeBucket, hashable, type ObjectLayer, type ObjectLayerDeps } from "./layer";
+import { authorizeBucket, hashable, largestHashed, type ObjectLayer, type ObjectLayerDeps } from "./layer";
 import type {
   CompatError, CredentialId, ExactHashes, ObjectInfo, ObjectKey, PutMeta, Result, UploadId, UploadSession,
 } from "./model";
@@ -112,6 +112,11 @@ export function multipartUploads(
     return phase.state === "open" && now() < expiresAt ? found : fail(GONE);
   }
 
+  /** Asked before a part is read. The write that stores it asks again, since parts arrive at once. */
+  async function fits(id: UploadId, partNumber: number, size: number): Promise<boolean> {
+    return hashable(deps, size) && hashable(deps, size + await compat.parts.bytesBeside(id, partNumber));
+  }
+
   async function store(id: UploadId, partNumber: number, body: PartBody): Promise<Result<UploadPart>> {
     const stagedKey = `${stagingPrefix(id)}${String(partNumber).padStart(5, "0")}-${crypto.randomUUID()}`;
     await storage.put(stagedKey, body.stream, "application/octet-stream", body.size);
@@ -119,15 +124,17 @@ export function multipartUploads(
       partNumber, stagedKey, size: body.size, md5: body.hashes.md5, checksum: body.checksum(),
       restrictedSource: body.restrictedSource ?? false, uploadedAt: now(),
     };
-    const written = await compat.parts.put(id, part, now(), MAX_PARTS);
+    const written = await compat.parts.put(id, part, now(), { parts: MAX_PARTS, bytes: largestHashed(deps) });
     if (written.kind === "stored") {
       if (written.replaced) await storage.delete(written.replaced);
       return { ok: true, value: part };
     }
     await storage.delete(stagedKey);
-    return fail(written.kind === "closed" ? GONE : {
-      code: "invalid", message: `An upload holds at most ${MAX_PARTS} parts. Use a larger part size.`,
-    });
+    switch (written.kind) {
+      case "closed": return fail(GONE);
+      case "too_large": return fail({ code: "too_large" });
+      case "full": return fail({ code: "invalid", message: `An upload holds at most ${MAX_PARTS} parts. Use a larger part size.` });
+    }
   }
 
   async function outcomeOf(id: UploadId): Promise<Result<ObjectInfo>> {
@@ -160,9 +167,9 @@ export function multipartUploads(
 
     async putPart(target, partNumber, body) {
       const found = await openSession(target);
-      if (found.ok) return store(found.value.id, partNumber, body);
+      if (found.ok && await fits(found.value.id, partNumber, body.size)) return store(found.value.id, partNumber, body);
       await body.stream.cancel().catch(() => undefined);
-      return found;
+      return found.ok ? fail({ code: "too_large" }) : found;
     },
 
     async copyPart(target, partNumber, source, admits, range) {
@@ -171,7 +178,7 @@ export function multipartUploads(
       const opened = await openSource(layer, source, admits, range);
       if (!opened.ok) return opened;
       const { body: { stream, size }, public: readable } = opened.value;
-      if (!hashable(deps, size)) {
+      if (!await fits(found.value.id, partNumber, size)) {
         await stream.cancel().catch(() => undefined);
         return fail({ code: "too_large" });
       }

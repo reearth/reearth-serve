@@ -16,7 +16,11 @@ export type PartWrite =
   /** `replaced` is the staged key of the part this one replaced. */
   | { kind: "stored"; replaced: string | null }
   | { kind: "closed" }
-  | { kind: "full" };
+  | { kind: "full" }
+  | { kind: "too_large" };
+
+/** What the parts of one upload may come to: how many, and how many bytes in all. */
+export type PartLimits = { parts: number; bytes: number };
 
 export type Sealed = Extract<UploadPhase, { state: "committing" }> & { owner: CommitOwner };
 
@@ -25,8 +29,10 @@ export type Sealed = Extract<UploadPhase, { state: "committing" }> & { owner: Co
  * rows of their own and leave the session's revision alone.
  */
 export interface UploadPartStore {
-  /** Store or replace a part, only while the session is open at `now` and holds at most `maxParts` parts. */
-  put(id: UploadId, part: UploadPart, now: number, maxParts: number): Promise<PartWrite>;
+  /** Store or replace a part, only while the session is open at `now` and stays within `atMost`. */
+  put(id: UploadId, part: UploadPart, now: number, atMost: PartLimits): Promise<PartWrite>;
+  /** The bytes of the upload's other parts, which `partNumber` would come on top of. */
+  bytesBeside(id: UploadId, partNumber: number): Promise<number>;
   /** Ascending by part number, after `after`. */
   list(id: UploadId, after: number, limit: number): Promise<UploadPart[]>;
   /**
