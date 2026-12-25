@@ -2,6 +2,7 @@ import { SignJWT, type JWTVerifyGetKey } from "jose";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { createApp } from "../../core/app";
 import type { EventPayload } from "../../core/event/model";
+import type { SqlClient } from "../../core/sql/port";
 import type { WebhookRequest } from "../../core/webhook/transport";
 import { runCron } from "./cron";
 import { buildNodeRuntime, type NodeRuntime } from "./deps";
@@ -102,11 +103,15 @@ test.each<Record<string, string>>([
   expect(log.mock.calls.flat().join("\n")).not.toMatch(/not json|receiver/);
   log.mockRestore();
   const project = await newProject();
+  const { db } = runtime.deps.eventLog.store as unknown as { db: SqlClient };
+  await db.execute(`INSERT INTO webhook_endpoints (id, project_id, url, events, secret, created_at, updated_at)
+    VALUES ('wh_1', ?1, 'https://hooks.example.com/', '["*"]', 's', 1, 1)`, [project]);
   const asset = await upload(project);
   const file = await createApp(runtime.deps).request(`https://serve.example.test/files/${asset}`);
   expect([file.status, await file.text()]).toEqual([200, "hello"]);
   expect((await call("owner", "GET", `/api/v1/projects/${project}/webhooks`)).status).toBe(501);
   expect((await eventsOf(project)).events).toHaveLength(1);
+  expect((await db.execute("SELECT * FROM webhook_deliveries")).rows).toEqual([]);
 });
 
 describe("webhooks over HTTP", () => {

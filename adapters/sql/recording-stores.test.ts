@@ -146,7 +146,8 @@ test("a name that goes to another project is released in the log of the one that
   await stores.siteHosts.insert(held);
   await events();
   const { siteHosts } = stores.recordAs({ type: "user", userId: "u2" });
-  await siteHosts.remove({ ...held, verifiedAt: 7 });
+  for (const other of [{ verifiedAt: 7 }, { projectId: "p9" }, { releasedAt: 5 }, { createdAt: 9 }]) await siteHosts.remove({ ...held, ...other });
+  expect(await siteHosts.find(held.hostname)).not.toBeNull();
   expect(await events()).toEqual([]);
   await siteHosts.remove(held);
   expect(await events()).toEqual([["site_host.released", { kind: "custom" }]]);
