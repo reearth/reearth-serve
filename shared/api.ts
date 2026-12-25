@@ -462,6 +462,7 @@ export const jobSchema = component("Job", z.object({
   error: z.string().optional(),
   totalFiles: z.number().optional(),
   fileCount: z.number().optional(),
+  failedFiles: z.number().optional().describe("Files of the archive that a completed extraction could not store. Absent when it stored all of them; `error` names the first."),
   extractedSize: z.number().optional(),
   retryCount: z.number().optional(),
   // Progress markers captured at the last re-enqueue. The cleanup cron resets

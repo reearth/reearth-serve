@@ -7,6 +7,12 @@ test("formatJob prints the failure class when the job has one", () => {
   expect(formatJob(job)).not.toContain("Failure class");
 });
 
+test("formatJob says when a completed job left files out", () => {
+  const job = { id: "j1", assetId: "a1", type: "archive-extraction", status: "completed", createdAt: 0, updatedAt: 0, totalFiles: 5, fileCount: 3 } as const;
+  expect(formatJob({ ...job, failedFiles: 2 })).toContain("Status:    completed, without 2 of 5 files\n");
+  expect(formatJob(job)).toContain("Status:    completed\n");
+});
+
 test("parseDuration reads seconds and the s, m, h and d units", () => {
   expect(parseDuration("90", "--expires")).toBe(90);
   expect(parseDuration("90s", "--expires")).toBe(90);

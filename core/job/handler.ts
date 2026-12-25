@@ -16,6 +16,7 @@ import { applyBackfillResult, BACKFILL_JOB_TYPE, backfillMessageForJob } from ".
 import { isSha256Hex } from "../asset/integrity";
 import type { Context } from "hono";
 import { jsonError, jsonResponse } from "../openapi";
+import { withFailedFiles } from "./failed-files";
 import { classify, failMirror } from "./failure-class";
 import { outOfRetries } from "./retry-budget";
 import { recordIndexedArchive } from "./indexed-archive";
@@ -45,26 +46,26 @@ jobRoutes.get("/",
     if (!user) {
       if (!sessionId) return c.json({ jobs: [], cursor: undefined });
       const result = await jobs.list({ limit, cursor, scope: { kind: "session", sessionId } });
-      return c.json({ jobs: result.items, cursor: result.cursor });
+      return c.json({ jobs: result.items.map(withFailedFiles), cursor: result.cursor });
     }
 
     if (projectId) {
       const access = await authorizeProject(accessCtx(c), projectId, "read_job");
       if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found" });
       const result = await jobs.list({ limit, cursor, scope: { kind: "project", projectId } });
-      return c.json({ jobs: result.items, cursor: result.cursor });
+      return c.json({ jobs: result.items.map(withFailedFiles), cursor: result.cursor });
     }
 
     if (workspaceId) {
       const access = await authorizeWorkspace(accessCtx(c), workspaceId, "read");
       if (!access.ok) return deniedResponse(c, access, { notFound: "Workspace not found" });
       const result = await jobs.list({ limit, cursor, scope: { kind: "workspace", workspaceId } });
-      return c.json({ jobs: result.items, cursor: result.cursor });
+      return c.json({ jobs: result.items.map(withFailedFiles), cursor: result.cursor });
     }
 
     const workspaceIds = (await c.get("tenancy").members.listForCaller()).map((m) => m.workspaceId);
     const result = await jobs.list({ limit, cursor, scope: { kind: "visible", workspaceIds, ownerId: user.id } });
-    return c.json({ jobs: result.items, cursor: result.cursor });
+    return c.json({ jobs: result.items.map(withFailedFiles), cursor: result.cursor });
   },
 );
 
@@ -83,7 +84,7 @@ jobRoutes.get("/:id",
     const { id } = c.req.valid("param");
     const access = await authorizeJob(accessCtx(c), await jobs.find(id), "read_job");
     if (!access.ok) return deniedResponse(c, access, { notFound: "Job not found" });
-    return c.json(access.value);
+    return c.json(withFailedFiles(access.value));
   },
 );
 

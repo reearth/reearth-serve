@@ -82,7 +82,7 @@ export function formatJob(job: Job): string {
     `ID:        ${job.id}`,
     `Asset:     ${job.assetId}`,
     `Type:      ${job.type}`,
-    `Status:    ${job.status}`,
+    `Status:    ${job.status}${job.failedFiles ? `, without ${job.failedFiles} of ${job.totalFiles} files` : ""}`,
     `Updated:   ${new Date(job.updatedAt).toISOString()}`,
   ];
   if (job.failureClass) lines.push(`Failure class: ${job.failureClass}`);
