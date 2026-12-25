@@ -542,7 +542,14 @@ export async function fixture(overrides?: Partial<Deps>) {
     integrityBackfills: unused("integrityBackfills"),
     storageUsage: unused("storageUsage"),
     pendingCleanup: { add: async () => {}, list: async () => [], remove: async () => {} },
-    blobRefs: unused("blobRefs"),
+    blobRefs: Object.setPrototypeOf({
+      async reserve() {},
+      async findReusable() { return null; },
+      /** The sweep, which deletes the keys in time, runs at once here. */
+      async giveUp(keys: string[], rowId: string) {
+        if (!metadata.assets.has(rowId) && !versions.versions.has(rowId)) for (const key of keys) await deps.storage.delete(key);
+      },
+    } satisfies Partial<Deps["blobRefs"]>, unused<Deps["blobRefs"]>("blobRefs")),
     anonymousUploadEnabled: false,
     blobStorageEnabled: false,
     siteHostSuffix: undefined,
