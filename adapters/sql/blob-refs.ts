@@ -7,7 +7,7 @@
  * statement that touches `blob_refs` is in one file.
  */
 import type { BlobAdoption, OriginalSource } from "../../core/asset/repository";
-import type { BlobRefKey, ClassicKey, Retirement } from "../../core/blob/model";
+import { BLOB_GRACE_MS, type BlobRefKey, type ClassicKey, type Retirement } from "../../core/blob/model";
 import type { BlobRef, BlobRefStore, BlobState, Sweepable } from "../../core/blob/repository";
 import type { Row, SqlClient, SqlStatement, SqlValue } from "../../core/sql/port";
 import { queryAll, queryFirst } from "./helpers";
@@ -82,19 +82,22 @@ function useUp(key: string, now: number, guard: SqlGuard): SqlStatement[] {
 }
 
 /**
- * Record an object no row uses for deletion after its grace period. A
- * reservation for the key ends here. A sweep that is deleting the object may be
- * done with it before a late write lands, so its row starts over; one that is
- * `retired` already stays as it is.
+ * What retiring does to a key the ledger knows. A reservation ends here. A
+ * sweep that is deleting the object may be done with it before a late write
+ * lands, so its row starts over; one that is `retired` already stays as it is.
  */
+const ON_KNOWN_KEY =
+  `ON CONFLICT(key) DO UPDATE SET
+     state = 'retired', zero_since = MAX(zero_since, excluded.zero_since), updated_at = excluded.updated_at
+   WHERE state IN ('uploading', 'deleting')`;
+
+/** Record an object no row uses for deletion after its grace period. */
 function retire({ key, since }: Retirement, now: number, guard: SqlGuard): SqlStatement {
   const g = guard(4);
   return {
     sql: `INSERT INTO blob_refs (key, ref_count, state, zero_since, created_at, updated_at)
             SELECT ?1, 0, 'retired', ?2, ?3, ?3 WHERE ${g.sql}
-          ON CONFLICT(key) DO UPDATE SET
-            state = 'retired', zero_since = MAX(zero_since, excluded.zero_since), updated_at = excluded.updated_at
-          WHERE state IN ('uploading', 'deleting')`,
+          ${ON_KNOWN_KEY}`,
     args: [key, since, now, ...g.args],
   };
 }
@@ -155,6 +158,24 @@ export function classicRetireStatement(table: "assets" | "asset_versions", rowId
     sql: `EXISTS (SELECT 1 FROM ${table} WHERE id = ?${first} AND blob_key IS NULL)`,
     args: [rowId],
   }));
+}
+
+/**
+ * Retire the classic originals of an asset's versions that an upload URL may
+ * still write, before the rows are deleted in the same batch. A version is
+ * created when its upload completes, so its URL expires at most `urlLifetime`
+ * after that. A write that started before then may end later, so a version
+ * counts as recent for `BLOB_GRACE_MS` more. Older ones get no record: an
+ * asset can have thousands.
+ */
+export function classicRetireForVersionsStatement(assetId: string, urlLifetime: number, now: number): SqlStatement {
+  return {
+    sql: `INSERT INTO blob_refs (key, ref_count, state, zero_since, created_at, updated_at)
+            SELECT 'assets/' || asset_id || '/v/' || id || '/' || filename, 0, 'retired', MAX(?3, created_at + ?2), ?3, ?3
+              FROM asset_versions WHERE asset_id = ?1 AND blob_key IS NULL AND created_at + ?2 + ?4 > ?3
+          ${ON_KNOWN_KEY}`,
+    args: [assetId, urlLifetime, now, BLOB_GRACE_MS],
+  };
 }
 
 // The keys an asset's rows hold: its own and every version's.

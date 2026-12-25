@@ -115,9 +115,9 @@ export function registerCreateVersionUploadSessionRoute(app: Hono<AppEnv>) {
       }
 
       const { skipExtraction, ...file } = c.req.valid("json");
-      // A single PUT's URL outlives the completion. The hash it is signed with
-      // is what keeps its holder from replacing a version that is served as
-      // unchanging; a multipart upload is over once completed.
+      // A single PUT's URL outlives the completion. A store that checks the
+      // body against the signed hash keeps its holder from replacing a version
+      // that is served as unchanging; a multipart upload is over once completed.
       if (!file.sha256 && (file.partCount ?? 1) === 1) {
         return c.json({ error: "sha256 is required for a version uploaded in one part" }, 400);
       }

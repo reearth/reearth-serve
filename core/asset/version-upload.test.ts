@@ -416,7 +416,11 @@ describe("the declared hash", () => {
     expect(refused.status).toBe(409);
     expect(await refused.json()).toMatchObject({ code: "upload_under_verification" });
     expect((await finish(id)).status).toBe(409);
+    await put(`assets/${ASSET}/_thumbs/${thumbnailFilename("sm")}`, text("thumb"));
+    const thumb = async () => (await app.request(`/files/${ASSET}/first.txt?thumb=sm`, { headers: anonymous })).headers.get("Cache-Control");
+    expect(await thumb()).toContain("must-revalidate");
     await sql.execute("UPDATE assets SET integrity = 'verified' WHERE id = ?1", [ASSET]);
+    expect(await thumb()).toContain("immutable");
     expect((await finish(id)).status).toBe(201);
   });
 });
@@ -761,6 +765,16 @@ describe("a session adds its version once", () => {
     expect(await deps.versions.count(ASSET)).toBe(0);
     expect(await swept(keyOf(id, "second.txt"))).toBe(true);
     expect(await deps.uploadSessions.find(id)).toBeNull();
+  });
+
+  test("so are bytes sent again after the version went with its asset", async () => {
+    const id = await upload("second.txt", text("second"));
+    const key = keyOf(id, "second.txt");
+    await finish(id);
+    expect((await app.request(`/api/v1/assets/${ASSET}`, { method: "DELETE", headers: anonymous })).status).toBeLessThan(300);
+    expect(await storage.head(key)).toBeNull();
+    await put(key, text("second"));
+    expect(await swept(key)).toBe(true);
   });
 
   test("a single PUT needs a declared hash, a multipart upload does not", async () => {

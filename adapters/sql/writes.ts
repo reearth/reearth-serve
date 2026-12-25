@@ -1,4 +1,5 @@
 import { AssetGone, HoldLost, ProjectGone, type AtomicWrites, type OriginalSource, type Published } from "../../core/asset/repository";
+import { MAX_UPLOAD_EXPIRY_SECONDS } from "../../core/asset/usecase/create-upload-session";
 import type { CompatPublish } from "../../core/compat/repository";
 import type { SqlClient, SqlResult, SqlStatement } from "../../core/sql/port";
 import {
@@ -14,7 +15,7 @@ import {
 import { parseSiteHost, SITE_HOSTS_RELEASE_BY_ASSET_SQL } from "./site-hosts";
 import { compatDeleteByAsset, compatHolds, compatPublish } from "./compat";
 import {
-  blobAdoptStatements, blobReleaseForAssetStatements, blobReleaseForVersionStatements, classicRetireStatement, originalStatements,
+  blobAdoptStatements, blobReleaseForAssetStatements, blobReleaseForVersionStatements, classicRetireForVersionsStatement, classicRetireStatement, originalStatements,
   type SqlGuard,
 } from "./blob-refs";
 import { classicRetirement, originalKey } from "../../core/blob/model";
@@ -105,7 +106,11 @@ export class SqlAtomicWrites implements AtomicWrites {
       args: [scope, asset.size, asset.id, now],
     })));
     // Released while the rows that hold the bytes still exist.
-    statements.push(...blobReleaseForAssetStatements(asset.id, now), classicRetireStatement("assets", asset.id, classicRetirement(asset, now), now));
+    statements.push(
+      ...blobReleaseForAssetStatements(asset.id, now),
+      classicRetireStatement("assets", asset.id, classicRetirement(asset, now), now),
+      classicRetireForVersionsStatement(asset.id, MAX_UPLOAD_EXPIRY_SECONDS * 1000, now),
+    );
     const releaseIndex = statements.length;
     statements.push(
       { sql: SITE_HOSTS_RELEASE_BY_ASSET_SQL, args: [asset.id, releasedAt ?? now] },
@@ -126,7 +131,11 @@ export class SqlAtomicWrites implements AtomicWrites {
         args: [scope, version.size, version.id, now],
       })),
       ...blobReleaseForVersionStatements(version.id, now),
-      classicRetireStatement("asset_versions", version.id, { key: originalKey({ ...version, blobKey: null }), since: now }, now),
+      classicRetireStatement("asset_versions", version.id, {
+        key: originalKey({ ...version, blobKey: null }),
+        // A session's URL can still write the key until it expires.
+        since: Math.max(now, version.createdAt + MAX_UPLOAD_EXPIRY_SECONDS * 1000),
+      }, now),
       ...(cleanupPrefix ? [{ sql: CLEANUP_PENDING_ADD_SQL, args: [cleanupPrefix, now] }] : []),
       { sql: "DELETE FROM asset_versions WHERE id = ?1", args: [version.id] },
     ];

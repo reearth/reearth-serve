@@ -294,7 +294,7 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   const pinned = version !== null && id === version.id && preview !== "latest";
 
   if (thumb) {
-    return decorate(await serveThumbnail(storage, asset, version, thumb, pinned, policy, version !== null && mayBeRejected(version)));
+    return decorate(await serveThumbnail(storage, asset, version, thumb, pinned, policy, mayBeRejected(version ?? asset)));
   }
 
   const src = fileSource({ storage, archives: c.get("archives"), archiveSettings: c.get("archiveSettings") }, asset, version);
@@ -477,7 +477,7 @@ const fileHeaders = {
   ETag: stringHeader("The stored object's tag; weak (`W/`) when a gzip-stored file is decompressed. Not sent on thumbnails"),
   "X-Content-SHA256": stringHeader("SHA-256 (lowercase hex) of the stored object, as verified (ADR-017). Sent only when the response carries the uploaded object's own bytes (whole, as a `Range` slice of them, or gzip passed through) and their hash is verified; not sent while an upload is `pending`, once its bytes were replaced through its upload URL, or for extracted archive entries, decompressed bodies, thumbnails or a `404.html` page. Exposed to cross-origin scripts"),
   "Accept-Ranges": stringHeader("`bytes`. Not sent on gzip pass-through responses or thumbnails"),
-  "Cache-Control": stringHeader("`public, max-age=31536000, immutable` at a version-ID URL and for thumbnails; `public, max-age=0, must-revalidate` at an asset-ID URL, and at a version-ID URL while an archive entry is read in place, before any extraction has completed, or while an archive version uploaded before 2026-11-08 is `pending`, `extracting` or `failed`. A password or restricted asset gets `private` in place of `public`. A delivery token caps `max-age` at its remaining life and keeps `immutable` only at a version-ID URL"),
+  "Cache-Control": stringHeader("`public, max-age=31536000, immutable` at a version-ID URL and for thumbnails; `public, max-age=0, must-revalidate` at an asset-ID URL, at a version-ID URL and for thumbnails while the upload's declared hash is still being checked, and at a version-ID URL while an archive entry is read in place, before any extraction has completed, or while an archive version uploaded before 2026-11-08 is `pending`, `extracting` or `failed`. A password or restricted asset gets `private` in place of `public`. A delivery token caps `max-age` at its remaining life and keeps `immutable` only at a version-ID URL"),
   "Cross-Origin-Resource-Policy": stringHeader("`same-origin` on a cookie-authorized read"),
   "Referrer-Policy": stringHeader("`no-referrer` on a read authorized by a delivery token"),
 };

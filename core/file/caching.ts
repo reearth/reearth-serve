@@ -52,8 +52,9 @@ export function cacheControlFor(
 
 /**
  * Thumbnails never change for a version, so they take the pinned lifetime at
- * any URL. Under a token an asset-ID URL revalidates like an entry document,
- * which no token's remaining life can undercut.
+ * any URL. The caller makes the exception for an upload whose declared hash is
+ * still being checked. Under a token an asset-ID URL revalidates like an entry
+ * document, which no token's remaining life can undercut.
  */
 export function thumbnailCacheControl(pinned: boolean, policy: CachePolicy): string {
   const base = pinned || policy.maxAgeCap === null ? PINNED_CACHE_CONTROL : ENTRY_CACHE_CONTROL;
