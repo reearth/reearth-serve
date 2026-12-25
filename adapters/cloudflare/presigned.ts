@@ -33,6 +33,13 @@ export class R2PresignedUrlGenerator implements PresignedUrlGenerator {
     return new URL(`/${this.bucket}/${path}`, this.endpoint);
   }
 
+  async generateGetUrl(key: string, expiresInSeconds: number): Promise<string> {
+    const url = this.objectUrl(key);
+    url.searchParams.set("X-Amz-Expires", String(expiresInSeconds));
+    const signed = await this.client.sign(new Request(url), { aws: { signQuery: true } });
+    return signed.url;
+  }
+
   /**
    * A declared SHA-256 (ADR-017 §2) is bound into the signature as the
    * `x-amz-checksum-sha256` header (base64 of the digest). It is listed in

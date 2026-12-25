@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -17,9 +19,10 @@ import (
 	"github.com/davidbyttow/govips/v2/vips"
 
 	"reearth-serve/thumbnail/objectstore"
+	"reearth-serve/thumbnail/source"
 )
 
-// Thumbnail sizes mirror worker/thumbnail/sizes.ts. Keep these in sync.
+// Thumbnail sizes mirror core/thumbnail/sizes.ts. Keep these in sync.
 type thumbSpec struct {
 	Name     string
 	LongEdge int
@@ -39,8 +42,40 @@ type generateRequest struct {
 	AssetID   string `json:"assetId"`
 	VersionID string `json:"versionId,omitempty"`
 	SourceKey string `json:"sourceKey"`
-	// ContentType is informational; libvips sniffs the actual format.
+	// ContentType is informational; the bytes decide the format.
 	ContentType string `json:"contentType,omitempty"`
+	// With signed URLs, the request needs no OBJECT_STORE_* configuration.
+	objectstore.SignedURLs
+}
+
+// objects reads the source of one request and writes its thumbnails.
+type objects interface {
+	Get(ctx context.Context) (io.ReadCloser, error)
+	Put(ctx context.Context, size string, webp []byte) error
+}
+
+func (req generateRequest) signed() bool {
+	return req.SourceURL != "" || len(req.ThumbnailURLs) > 0
+}
+
+func (req generateRequest) hasEveryURL() bool {
+	for _, spec := range thumbSpecsLargestFirst {
+		if req.ThumbnailURLs[spec.Name] == "" {
+			return false
+		}
+	}
+	return req.SourceURL != ""
+}
+
+func (req generateRequest) objects(ctx context.Context) (objects, error) {
+	if req.signed() {
+		return req.SignedURLs, nil
+	}
+	client, bucket, err := newS3Client(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("init s3 client: %w", err)
+	}
+	return keyedObjects{client, bucket, req}, nil
 }
 
 func main() {
@@ -81,35 +116,52 @@ func handleGenerate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := generate(r.Context(), req); err != nil {
-		log.Printf("generate failed for %s: %v", req.SourceKey, err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	if req.signed() && !req.hasEveryURL() {
+		http.Error(w, "missing a signed URL", http.StatusBadRequest)
 		return
 	}
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(`{"ok":true}`))
+
+	err := inTime(r.Context(), func(ctx context.Context) error { return generate(ctx, req) })
+	if err != nil {
+		log.Printf("generate failed for %s: %v", req.SourceKey, err)
+		var permanent permanentError
+		if errors.As(err, &permanent) {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "permanent": true, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func writeJSON(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+// permanentError marks a source that would be refused the same way again.
+type permanentError struct{ err error }
+
+func (e permanentError) Error() string { return e.err.Error() }
+func (e permanentError) Unwrap() error { return e.err }
+
 func generate(ctx context.Context, req generateRequest) error {
-	s3c, bucket, err := newS3Client(ctx)
+	store, err := req.objects(ctx)
 	if err != nil {
-		return fmt.Errorf("init s3 client: %w", err)
+		return err
 	}
 
-	src, err := s3c.GetObject(ctx, &s3.GetObjectInput{
-		Bucket: aws.String(bucket),
-		Key:    aws.String(req.SourceKey),
-	})
+	buf, err := readSource(ctx, store)
 	if err != nil {
-		return fmt.Errorf("get source: %w", err)
+		return err
 	}
-	defer func() { _ = src.Body.Close() }()
-
-	img, err := vips.NewImageFromReader(src.Body)
+	img, err := decode(buf)
 	if err != nil {
-		return fmt.Errorf("decode source: %w", err)
+		return err
 	}
-	defer img.Close()
+	defer func() { img.Close() }()
 
 	srcLongEdge := img.Width()
 	if img.Height() > srcLongEdge {
@@ -138,31 +190,121 @@ func generate(ctx context.Context, req generateRequest) error {
 			if err := img.Resize(scale, vips.KernelLanczos3); err != nil {
 				return fmt.Errorf("resize %s: %w", spec.Name, err)
 			}
+			fixed, err := fixPixels(img)
+			if err != nil {
+				return fmt.Errorf("resize %s: %w", spec.Name, err)
+			}
+			img.Close()
+			img = fixed
 		}
 
 		out, _, err := img.ExportWebp(&vips.WebpExportParams{
 			Quality:         spec.Quality,
-			StripMetadata:   true,
 			ReductionEffort: 4,
 		})
 		if err != nil {
 			return fmt.Errorf("encode %s: %w", spec.Name, err)
 		}
 
-		key := thumbKey(req.AssetID, req.VersionID, spec.Name)
-		if _, err := s3c.PutObject(ctx, &s3.PutObjectInput{
-			Bucket:        aws.String(bucket),
-			Key:           aws.String(key),
-			Body:          bytes.NewReader(out),
-			ContentType:   aws.String("image/webp"),
-			ContentLength: aws.Int64(int64(len(out))),
-		}); err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return permanentError{errStuck}
+		}
+		if err := store.Put(ctx, spec.Name, out); err != nil {
 			return fmt.Errorf("put %s: %w", spec.Name, err)
 		}
 		produced++
 	}
 	log.Printf("generated %d thumbnail(s) for asset=%s version=%s", produced, req.AssetID, req.VersionID)
 	return nil
+}
+
+func readSource(ctx context.Context, store objects) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, maxRead)
+	defer cancel()
+	body, err := store.Get(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("get source: %w", err)
+	}
+	defer func() { _ = body.Close() }()
+
+	buf, err := source.Read(body)
+	if errors.Is(err, source.ErrFormat) || errors.Is(err, source.ErrTooLarge) {
+		return nil, permanentError{err}
+	}
+	return buf, err
+}
+
+// fixPixels computes a resized image once. libvips only records what to do, so
+// every size made from it would repeat all the steps before it. govips has no
+// call that copies an image into memory, and an uncompressed TIFF in memory
+// keeps the pixels, the bands and the profile as they are.
+func fixPixels(img *vips.ImageRef) (*vips.ImageRef, error) {
+	params := vips.NewTiffExportParams()
+	params.Compression = vips.TiffCompressionNone
+	params.Predictor = vips.TiffPredictorNone
+	buf, _, err := img.ExportTiff(params)
+	if err != nil {
+		return nil, err
+	}
+	return vips.NewImageFromBuffer(buf)
+}
+
+// decode opens the first frame of an accepted source. govips names the libvips
+// loader from DetermineImageType, so libvips does not choose one itself.
+func decode(buf []byte) (*vips.ImageRef, error) {
+	switch vips.DetermineImageType(buf) {
+	case vips.ImageTypeJPEG, vips.ImageTypePNG, vips.ImageTypeWEBP, vips.ImageTypeGIF:
+	default:
+		return nil, permanentError{source.ErrFormat}
+	}
+	params := vips.NewImportParams()
+	params.NumPages.Set(1)
+	img, err := vips.LoadImageFromBuffer(buf, params)
+	if err != nil {
+		return nil, fmt.Errorf("decode source: %w", err)
+	}
+	if err := source.CheckDimensions(img.Width(), img.Height()); err != nil {
+		img.Close()
+		return nil, permanentError{err}
+	}
+	// Drops what the source says about itself, but not the orientation, which a
+	// viewer needs, or the colour profile, which the conversion of CMYK needs.
+	// Done here because newer versions of libvips drop the orientation as well
+	// when they are told to strip on export.
+	if err := img.RemoveMetadata(); err != nil {
+		img.Close()
+		return nil, fmt.Errorf("decode source: %w", err)
+	}
+	return img, nil
+}
+
+// keyedObjects reaches the object store with the container's own keys.
+type keyedObjects struct {
+	client *s3.Client
+	bucket string
+	req    generateRequest
+}
+
+func (o keyedObjects) Get(ctx context.Context) (io.ReadCloser, error) {
+	src, err := o.client.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(o.bucket),
+		Key:    aws.String(o.req.SourceKey),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return src.Body, nil
+}
+
+func (o keyedObjects) Put(ctx context.Context, size string, webp []byte) error {
+	_, err := o.client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket:        aws.String(o.bucket),
+		Key:           aws.String(thumbKey(o.req.AssetID, o.req.VersionID, size)),
+		Body:          bytes.NewReader(webp),
+		ContentType:   aws.String("image/webp"),
+		ContentLength: aws.Int64(int64(len(webp))),
+	})
+	return err
 }
 
 func thumbKey(assetID, versionID, sizeName string) string {
