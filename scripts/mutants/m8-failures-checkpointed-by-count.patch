@@ -1,5 +1,6 @@
 A failed entry also triggers a checkpoint by count.
-kills: ^TestRunStopsAtTheRetryLimit$
+kills: ^TestFailuresAreNotCheckpointedByCount$/^zip$
+kills: ^TestFailuresAreNotCheckpointedByCount$/^tar$
 diff --git a/container/archive-extractor/progress.go b/container/archive-extractor/progress.go
 --- a/container/archive-extractor/progress.go
 +++ b/container/archive-extractor/progress.go

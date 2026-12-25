@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { secretBox, webhookWorld, USER, type WebhookWorld, webhookHousekeeping } from "../../adapters/memory/webhook-fixture";
+import { simulate } from "../../adapters/memory/webhook-simulation";
 import { DohAddressResolver } from "../../adapters/doh/addresses";
 import { WebhookService } from "./service";
 import { resolvePublic, type AttemptOutcome } from "./transport";
@@ -73,31 +74,11 @@ async function served(hostileEndpoints: number, concurrency: number, minutes: nu
   await w.addEvents("p1", 60);
   await w.addEndpoint("p2", "https://healthy.example.com/");
   await w.addEvents("p2", 60 * minutes);
-  const waiting: { at: number; done: () => void }[] = [];
-  let healthy = 0;
-  w.transport.answer = ({ url }) => new Promise((resolve) => {
-    const isHealthy = url.includes("healthy");
-    waiting.push({ at: Date.now() + (isHealthy ? 50 : 14_000), done: () => { if (isHealthy) healthy++; resolve(OK); } });
+  const answered = await simulate(w, {
+    seconds: minutes * 60, senders: [concurrency], setTime: (at) => vi.setSystemTime(at),
+    answersAfter: (hostname) => (hostname.startsWith("healthy.") ? 50 : 14_000),
   });
-  const end = START + minutes * 60_000;
-  let running = true;
-  const run = deliverDue(w.deps, { attempts: 100_000, concurrency }).finally(() => { running = false; });
-  while (running && Date.now() < end) {
-    for (let i = 0; i < 40; i++) await new Promise((resolve) => setImmediate(resolve));
-    waiting.sort((a, b) => a.at - b.at);
-    const next = waiting.shift();
-    if (!next) continue;
-    vi.setSystemTime(Math.max(Date.now(), next.at));
-    next.done();
-  }
-  const count = healthy;
-  w.transport.answer = () => OK;
-  while (running) {
-    waiting.splice(0).forEach(({ done }) => done());
-    await new Promise((resolve) => setImmediate(resolve));
-  }
-  await run;
-  return count;
+  return answered.get("healthy.example.com") ?? 0;
 }
 
 test("with one slow endpoint a healthy project gets its events in a minute", async () => {
