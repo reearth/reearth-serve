@@ -40,6 +40,13 @@ export class DockerError extends Error {
   }
 }
 
+/** The daemon, or the container that was waited for, took too long. */
+export class DockerTimeout extends DockerError {
+  constructor(operation: string) {
+    super(operation, null, "timed out");
+  }
+}
+
 type Answer = { status: number; body: Buffer };
 type Call = {
   operation: string;
@@ -134,7 +141,7 @@ export class DockerEngine {
         response.on("end", () => resolve({ status: response.statusCode ?? 0, body: Buffer.concat(chunks) }));
         response.on("error", (e) => fail(e.message));
       });
-      request.on("error", (e: NodeJS.ErrnoException) => fail(e.code === "ABORT_ERR" ? "timed out" : (e.code ?? e.message)));
+      request.on("error", (e: NodeJS.ErrnoException) => (e.code === "ABORT_ERR" ? reject(new DockerTimeout(operation)) : fail(e.code ?? e.message)));
       request.end(payload);
     });
   }

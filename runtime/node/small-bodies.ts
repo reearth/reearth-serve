@@ -1,5 +1,5 @@
-/** Completing an upload of 10,000 parts takes less than one. */
-const MAX_BODY_BYTES = 2 * 1024 * 1024;
+import { MAX_BODY_BYTES } from "../../core/body-limit";
+
 /** What all bodies together may hold while they arrive. */
 const MAX_ARRIVING_BYTES = 128 * 1024 * 1024;
 const TIMEOUT_MS = 30_000;
