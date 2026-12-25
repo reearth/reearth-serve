@@ -35,12 +35,16 @@ function settingsRead(): string[] {
   return [...new Set(names)].sort();
 }
 
-test("every setting is known as a secret or as one that may be read", () => {
-  expect(settingsRead()).toEqual(expect.arrayContaining(SECRETS));
-  expect(settingsRead().filter((name) => !SECRETS.includes(name) && !PLAIN.includes(name))).toEqual([]);
+/** Read by a name that is put together, so the search does not find them. */
+const NOT_FOUND = ["STORAGE_QUOTA_ANONYMOUS_BYTES", "STORAGE_QUOTA_PROJECT_BYTES", "STORAGE_QUOTA_WORKSPACE_BYTES"];
+
+test("every setting that the search finds is known as a secret or as one that may be read, and it finds the known ones", () => {
+  const found = settingsRead();
+  expect([...SECRETS, ...PLAIN].filter((name) => !found.includes(name))).toEqual(NOT_FOUND);
+  expect(found.filter((name) => !SECRETS.includes(name) && !PLAIN.includes(name))).toEqual([]);
 });
 
 test.each(["aws", "gcp"])("the %s module refuses every secret as a plain setting", (cloud) => {
-  const refused = readFileSync(`deploy/terraform/${cloud}/variables.tf`, "utf8").match(/setintersection\(keys\(var\.settings\), \[([^\]]*)\]/)?.[1] ?? "";
-  expect([...refused.matchAll(/"([^"]+)"/g)].map(([, name]) => name).sort()).toEqual(SECRETS);
+  const refused = readFileSync(`deploy/terraform/${cloud}/variables.tf`, "utf8").matchAll(/setintersection\(keys\(var\.settings\), \[([^\]]*)\]/g);
+  expect([...refused].flatMap(([, names]) => [...names.matchAll(/"([^"]+)"/g)].map(([, name]) => name)).sort()).toEqual(SECRETS);
 });

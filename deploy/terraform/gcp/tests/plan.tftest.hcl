@@ -144,3 +144,9 @@ run "more_proxies_are_refused_while_the_service_is_open" {
   }
   expect_failures = [var.trusted_proxy_hops]
 }
+
+run "a_service_without_a_proxy_is_refused" {
+  command = plan
+  variables { trusted_proxy_hops = 0 }
+  expect_failures = [var.trusted_proxy_hops]
+}

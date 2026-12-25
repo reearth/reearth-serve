@@ -58,7 +58,12 @@ variable "trusted_proxy_hops" {
 
   validation {
     condition     = var.trusted_proxy_hops <= 1 || var.ingress != "all"
-    error_message = "With ingress = \"all\", clients also reach the service past your load balancer, so only 1 is right. Use ingress = \"load-balancer\"."
+    error_message = "With ingress = \"all\", clients on the internet also reach the service past your load balancer, so only 1 is right. Use ingress = \"load-balancer\"."
+  }
+
+  validation {
+    condition     = contains(range(1, 10), var.trusted_proxy_hops)
+    error_message = "Use a whole number from 1 to 9. Google's own proxy is always there."
   }
 }
 
