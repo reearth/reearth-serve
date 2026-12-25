@@ -413,6 +413,19 @@ describe("SqlBlobRefStore", () => {
     expect(await f.refs.find(object.key)).toBeNull();
   });
 
+  test("a deleted version does not come back when its reservation and its row write are executed again", async () => {
+    const f = await fixture();
+    await f.writes.createAsset({ asset: asset("a1") });
+    const classic = { key: "assets/a1/v/v1/data.bin", rowId: "v1" };
+    await f.refs.reserve(classic, Date.now());
+    await f.writes.createVersion({ version: version("v1", "a1"), original: { kind: "classic", key: classic.key } });
+    expect(await f.writes.deleteVersion({ version: version("v1", "a1") })).toBe(true);
+    await expect(f.refs.reserve(classic, Date.now())).rejects.toThrow();
+    await expect(f.writes.createVersion({ version: version("v1", "a1"), original: { kind: "classic", key: classic.key } })).rejects.toThrow();
+    expect(await f.versions.find("v1")).toBeNull();
+    expect(await f.refs.find(classic.key)).toMatchObject({ state: "retired" });
+  });
+
   test("a reservation that reaches the database too late is an error for its upload", async () => {
     const f = await fixture();
     f.sql["db"].function("unixepoch", () => Math.floor((Date.now() + BLOB_GRACE_MS) / 1000));

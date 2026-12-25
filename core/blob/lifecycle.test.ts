@@ -230,7 +230,11 @@ class World {
     }).join("; ");
     const reads = (sql: string) => /^\s*(SELECT|WITH)\b/i.test(sql) && !/\bINSERT\b/i.test(sql);
     return {
-      execute: (sql, args) => this.call(`db ${label([{ sql, args }])}`, !reads(sql), () => this.sql.execute(sql, args)),
+      execute: (sql, args) => this.call(`db ${label([{ sql, args }])}`, !reads(sql), async () => {
+        const result = await this.sql.execute(sql, args);
+        if (sql.includes("INSERT INTO blob_refs") && result.rowsAffected > 0) reserved++;
+        return result;
+      }),
       batch: (statements) => this.call(`db batch[${label(statements)}]`, true, () => this.sql.batch(statements)),
     };
   }
@@ -722,6 +726,7 @@ const EXTRA_ACTIONS: Record<Setting, readonly Action[]> = {
 
 const STEPS = 140;
 let database: NodeSqlClient;
+let reserved = 0;
 let tables: string[];
 
 async function reset(): Promise<void> {
@@ -809,10 +814,13 @@ let last: ReturnType<typeof run> = Promise.resolve(null);
 
 test.for<Setting>(["on", "toggled", "previous version"])(`%s: ${count} interleavings from seed ${from} lose no bytes and leave none behind`, { timeout: Math.max(120_000, count * 2000) }, async (setting, { signal }) => {
   await last;
+  reserved = 0;
   for (let seed = from; seed < from + count; seed++) {
     const broken = await (last = run(seed, setting, signal));
     if (broken) {
       expect.fail(`seed ${seed}: ${broken.error.message}\n${broken.trace.map((line, i) => `${String(i).padStart(4)} ${line}`).join("\n")}`);
     }
   }
+  // Without uploads there is nothing to lose.
+  if (!only) expect(reserved).toBeGreaterThan(count);
 });

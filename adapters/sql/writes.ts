@@ -17,7 +17,7 @@ import {
   blobAdoptStatements, blobReleaseForAssetStatements, blobReleaseForVersionStatements, classicRetireStatement, originalStatements,
   type SqlGuard,
 } from "./blob-refs";
-import { classicRetirement } from "../../core/blob/model";
+import { classicRetirement, originalKey } from "../../core/blob/model";
 
 // Fails the batch (`filename` is NOT NULL) for an asset that has not expired.
 const REQUIRE_EXPIRED_SQL =
@@ -94,7 +94,7 @@ export class SqlAtomicWrites implements AtomicWrites {
       args: [scope, asset.size, asset.id, now],
     })));
     // Released while the rows that hold the bytes still exist.
-    statements.push(...blobReleaseForAssetStatements(asset.id, now), classicRetireStatement(asset.id, classicRetirement(asset, now), now));
+    statements.push(...blobReleaseForAssetStatements(asset.id, now), classicRetireStatement("assets", asset.id, classicRetirement(asset, now), now));
     const releaseIndex = statements.length;
     statements.push(
       { sql: SITE_HOSTS_RELEASE_BY_ASSET_SQL, args: [asset.id, releasedAt ?? now] },
@@ -115,6 +115,7 @@ export class SqlAtomicWrites implements AtomicWrites {
         args: [scope, version.size, version.id, now],
       })),
       ...blobReleaseForVersionStatements(version.id, now),
+      classicRetireStatement("asset_versions", version.id, { key: originalKey({ ...version, blobKey: null }), since: now }, now),
       ...(cleanupPrefix ? [{ sql: CLEANUP_PENDING_ADD_SQL, args: [cleanupPrefix, now] }] : []),
       { sql: "DELETE FROM asset_versions WHERE id = ?1", args: [version.id] },
     ];

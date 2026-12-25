@@ -135,11 +135,11 @@ export function blobAdoptStatements(assetId: string, { ref, retire: classic }: B
   ];
 }
 
-/** Retire the classic original of an asset that still uses it, before the row is deleted in the same batch. */
-export function classicRetireStatement(assetId: string, classic: Retirement, now: number): SqlStatement {
+/** Retire the classic original of a row that still uses it, before the row is deleted in the same batch. */
+export function classicRetireStatement(table: "assets" | "asset_versions", rowId: string, classic: Retirement, now: number): SqlStatement {
   return retire(classic, now, (first) => ({
-    sql: `EXISTS (SELECT 1 FROM assets WHERE id = ?${first} AND blob_key IS NULL)`,
-    args: [assetId],
+    sql: `EXISTS (SELECT 1 FROM ${table} WHERE id = ?${first} AND blob_key IS NULL)`,
+    args: [rowId],
   }));
 }
 
@@ -261,7 +261,7 @@ export class SqlBlobRefStore implements BlobRefStore {
          SELECT ?1, ?2, ?3, 0, 'uploading', ?4, ?5, ?5 WHERE unixepoch() * 1000 < ?6 AND ${unused.sql}`,
       ["scope" in object ? [object.key, object.scope, object.sha256] : [object.key, null, null], since, now, now + RESERVATION_LATENESS_MS, unused.args].flat(),
     );
-    if (result.rowsAffected === 0) throw new Error(`${object.key} already has a row, or its reservation came too late`);
+    if (result.rowsAffected === 0) throw new Error(`${object.key} already has a row, or the reservation came too late: more than an hour, by the database's clock`);
   }
 
   async giveUp(keys: string[], rowId: string, now: number): Promise<void> {

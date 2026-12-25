@@ -316,7 +316,8 @@ otherwise have the sweep delete an object in use.
   references are counted once.
 - **Deleting an asset** retires its classic key in the same batch, with a
   grace period that starts no earlier than the last possible expiry of a URL
-  for it. Until then a client can still put an object there.
+  for it. Until then a client can still put an object there. Deleting a version
+  at a classic key retires it too, from that moment on.
 - **A failed row write** does not delete anything, because the write may have
   been applied or may still arrive. The upload gives its keys up instead: the
   ledger refuses while the row exists, and once the keys are given up the row
@@ -355,7 +356,8 @@ asset, also after completion, and its recorded hash may then no longer match.
 No other row is affected, because a classic key is never shared. A declared
 hash is signed into the URL. `/files` sends the hash only while the object
 still has the tag recorded at completion, if one was recorded, so it does not
-send the old hash with the new bytes. The API still lists the row as `verified`
+send the old hash with the new bytes. The check is as strong as the store's
+entity tag, which for a single `PUT` is an MD5. The API still lists the row as `verified`
 with the hash of the bytes that were checked.
 
 **Sessions created before reservations existed** carry no mark for one and
@@ -901,7 +903,7 @@ ledger has a confirmed one. Code: `cli/transfer.ts` (uploads), `cli/hash.ts`
 - A store that applies a write more than a day after it reported an error can
   leave an object at a classic key with no record of it. Under `blobs/` the
   listing finds such an object; under `assets/` nothing does.
-- An asset deleted soon after a direct upload leaves a `retired` record for a
+- An asset or a version deleted soon after a direct upload leaves a `retired` record for a
   key that no URL was ever issued for. The sweep drops it within two days,
   or later when more is deleted than its rounds can take.
 - The CLI's wait for a pending first upload is 30 minutes by default. Hashing

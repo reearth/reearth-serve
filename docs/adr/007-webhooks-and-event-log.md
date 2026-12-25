@@ -25,8 +25,8 @@ recommendations here replace it once they are accepted.
 
 **Writing the event with the change.** An event must be written in the same
 atomic batch as the change it records, or a crash loses it. The atomic writes
-port (ADR-012) covers only asset create, version create, job status, asset
-delete and version delete today; expiry deletes an asset through it. Asset update,
+port (ADR-012) covers only asset create, version create, job status, the result of a hash
+verification, asset delete and version delete today; expiry deletes an asset through it. Asset update,
 access change and the site-host changes are not in it, so they have to move
 there first. The event insert carries the same condition as the change, so a repeated delete
 writes no second event.
