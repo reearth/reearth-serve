@@ -384,7 +384,8 @@ These limits remain:
 
 - Fewer than 20 refused uploads in a row are still lost when another upload
   succeeds after them. An archive with about 50 or more bad
-  entries for each refused one reaches 1,000 before 20, and does not stop.
+  entries for each refused one reaches 1,000 before 20. It then stops only if
+  its last uploads are refused.
 - The three stops count for the whole job and are not reset by progress, so that
   the number of runs stays bounded. They cover an outage of uploads of about 30
   minutes. The run after them records failures without delay and can lose more
@@ -407,7 +408,7 @@ These limits remain:
   next run starts by itself unless the job is out of retries. An asset that cannot be served before its extraction
   shows `failed` for that time too. If the
   last files are refused for good, the job completes with their count only after
-  the three stops, about 30 minutes later. In a zip that includes a single such
-  file, because its retries end after the other uploads.
+  the three stops, about 30 minutes later. In a zip, one such file anywhere is
+  enough if the other uploads end within its retries, about 6 seconds.
 - A slow entry near the start holds back the reported count, because the count
   covers only the entries before the first unfinished one.

@@ -188,7 +188,7 @@ test("a zip one of whose files cannot be stored completes in the fourth run and 
   makeArchive("zip", smallTree, file);
   const [lost] = small.keys();
   const store = stand.without((name) => name === lost);
-  // The retries of this file end after the other uploads, so it is the last one refused.
+  // The other uploads end within the retries of this file, about 6 seconds, so its refusal comes last.
   for (let stops = 0; stops < 3; stops++) {
     const stopped = await extract(file, "zip", SMALL_SECONDS, store);
     expectFailed(stopped);
