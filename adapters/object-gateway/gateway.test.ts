@@ -462,6 +462,26 @@ describe("a run whose job Serve started again", () => {
     expect(stored("slow")).toBeUndefined();
   });
 
+  test("does not complete an upload in parts when the list of parts arrives after the end", async () => {
+    const to = gateway();
+    const target = file("big.bin");
+    const created = await (await call({ method: "POST", target: `${target}?uploads=` }, { to })).text();
+    const id = /<UploadId>(.*?)<\/UploadId>/.exec(created)?.[1];
+    await call({ method: "PUT", target: `${target}?partNumber=1&uploadId=${id}`, body: "all" }, { to });
+    const text = "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>&#34;part&#34;</ETag></Part></CompleteMultipartUpload>";
+    const request = { method: "POST", target: `${target}?uploadId=${id}`, body: text };
+    let finish!: () => void;
+    const body = new ReadableStream<Uint8Array>({ start: (controller) => { finish = () => { controller.enqueue(Buffer.from(text)); controller.close(); }; } });
+    const headers = signedHeaders(await codec.s3KeyPair(grant), request, HOST, { now });
+    const answer = to.handle(new Request(`http://${HOST}/`, { method: "POST", headers, body, duplex: "half" } as RequestInit), request.target);
+    await vi.waitFor(() => expect(body.locked).toBe(true));
+    job = { ...job!, status: "failed", completedAt: NOW };
+    now = NOW + 3 * 60_000;
+    finish();
+    expect((await answer).status).toBe(403);
+    expect(stored("big.bin")).toBeUndefined();
+  });
+
   test("cannot write after the grace of the end that it reported", async () => {
     job = { ...job!, status: "pending", lastRun: { startedAt: start, endedAt: NOW - 2 * 60_000 } };
     const to = gateway();

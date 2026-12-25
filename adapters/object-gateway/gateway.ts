@@ -148,6 +148,7 @@ export class ObjectGateway {
         const uploadId = this.#openUploadId(key, operation.uploadId);
         const parts = completedParts(await readSmallBody(call));
         if (!parts) throw new Refusal(400, "MalformedXML", "the list of parts is not valid");
+        await this.#requireActive(call.grant);
         await completeUpload(client, path, uploadId, parts);
         return xml("<CompleteMultipartUploadResult></CompleteMultipartUploadResult>");
       }
