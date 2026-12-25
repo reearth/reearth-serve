@@ -54,6 +54,16 @@ test("an overwrite is a new image at the asset URL, or none until it is generate
   expect([res.status, await res.text()]).toEqual([200, "replacement"]);
 });
 
+test("a version URL revalidates while the upload's declared hash is still being checked", async () => {
+  const f = await thumbnailed();
+  const version = f.versions.versions.get(VERSION_ID)!;
+  const cached = async () => (await get(f, VERSION_ID)).headers.get("Cache-Control");
+  f.versions.versions.set(VERSION_ID, { ...version, sha256: "1".repeat(64), integrity: "pending" });
+  expect(await cached()).toBe("public, max-age=0, must-revalidate");
+  f.versions.versions.set(VERSION_ID, { ...version, sha256: "1".repeat(64), integrity: "verified" });
+  expect(await cached()).toBe("public, max-age=31536000, immutable");
+});
+
 describe("access is checked before the tag", () => {
   test.each(["restricted", "password"] as const)("%s", async (access) => {
     const f = await thumbnailed();

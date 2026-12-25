@@ -69,7 +69,10 @@ async function dropThumbnails(target: ThumbnailTarget, deps: ConsumerDeps): Prom
 }
 
 async function findRow({ assetId, versionId }: ThumbnailTarget, deps: ConsumerDeps) {
-  if (!versionId) return deps.metadata.find(assetId);
+  if (!versionId) {
+    const asset = await deps.metadata.find(assetId);
+    return asset?.originalDeleted ? null : asset;
+  }
   const version = await deps.versions.find(versionId);
   return version?.assetId === assetId ? version : null;
 }

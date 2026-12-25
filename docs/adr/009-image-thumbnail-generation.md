@@ -120,7 +120,7 @@ assets/{parentId}/v/{versionId}/_thumbs/md.webp   (512 px)
 assets/{parentId}/v/{versionId}/_thumbs/lg.webp   (1280 px)
 ```
 
-A first upload has no version row (ADR-005), so its thumbnails are under `assets/{parentId}/_thumbs/`. The key helpers are `versionThumbKey` and `legacyThumbKey` in `core/asset/usecase/shared.ts`.
+The original upload is stored under the asset's own prefix, whether or not it has a version 0 ID (ADR-005), so its thumbnails are under `assets/{parentId}/_thumbs/`. Its queue messages and its limits (§7) name the asset and no version. The key helpers are `versionThumbKey` and `legacyThumbKey` in `core/asset/usecase/shared.ts`.
 
 No `AssetType` enum change. No new asset records. No ID reservation. Delivery finds out whether a thumbnail exists by reading the object.
 
@@ -143,7 +143,7 @@ Source formats: JPEG, PNG, WebP, and GIF. An animated GIF or WebP gives its firs
 
 A successful generation writes `thumbnails: { generatedAt, sizes }`, so that a client holding the metadata can skip a request that would be a 404. `sizes` lists what was written, smallest first: a small source has fewer than four. Asset and version responses show the field. Without it, thumbnails were never generated, failed, or predate the marker; regenerating (§7) fills it in.
 
-It is in the system-owned `meta` of the version row, or of the asset row for a first upload, and not in `userMeta`: a caller replaces `userMeta` as a whole (ADR-005) and would erase it. A caller cannot set it.
+It is in the system-owned `meta` of the version row, or of the asset row for the original upload, where version 0 shows it too, and not in `userMeta`: a caller replaces `userMeta` as a whole (ADR-005) and would erase it. A caller cannot set it.
 
 The write (`adapters/sql/thumbnails.ts`) sets this one key in SQL and leaves the rest of `meta` as it is, and it never creates a row. It runs last. If it finds no row, the version or asset was deleted during the generation, and the thumbnails just written are removed again (§6).
 
@@ -239,6 +239,7 @@ A thumbnail follows the rule of every other file (`cacheControlFor` in `core/fil
 |---|---|
 | Asset ID | `public, max-age=0, must-revalidate` |
 | Version ID | `public, max-age=31536000, immutable` |
+| Version ID, while the upload's declared hash is still being checked (ADR-005) | `public, max-age=0, must-revalidate` |
 
 A protected asset gets `private` in place of `public`, and under a delivery token the lifetime never exceeds the token's. `If-None-Match` with the current `ETag` answers `304` at both URLs. The access check comes first, so a caller who may not read the asset gets a refusal and not a `304`.
 
@@ -260,7 +261,8 @@ Rationale for strict 404 over silent fallback to the original:
 - **Parent version created** → enqueue generation for matching content types.
 - **Parent version deleted** → `_thumbs/` prefix is deleted with the rest of the version's R2 prefix (existing behavior, no change needed).
 - **Parent asset deleted** → entire asset prefix removed, including thumbnails.
-- **Parent deleted while its thumbnails are pending or being made** → nothing is left behind. The consumer looks for the row before it generates, and the marker write looks again afterwards. If the row is gone, all four keys are deleted. When the container's call failed, it may still be writing, so the message is retried and the keys are deleted once more.
+- **Version 0 deleted** → its `_thumbs/` prefix is queued for deletion with its other files, and the marker is no longer shown.
+- **Parent deleted while its thumbnails are pending or being made** → nothing is left behind. The consumer looks for the row before it generates, and the marker write looks again afterwards. If the row is gone, or the original upload was deleted from a row that stays, all four keys are deleted. When the container's call failed, it may still be writing, so the message is retried and the keys are deleted once more.
 - **Upload not verified yet** (ADR-017 §2) → it is servable, so it gets thumbnails too. If its hash turns out wrong, the asset is deleted, and its thumbnails go with it by the two rules above.
 - **Storage usage** (ADR-004) does not count thumbnails. `totalSize` is the sum of uploaded bytes, and extracted archive entries are left out of it for the same reason: the service makes these files, so their number, format and size are its choice and can change when a generator does. Usage that moved when nobody uploaded anything could not be explained to its owner, and every generation, regeneration and delete would have to adjust the counter exactly. The bytes left out are a few percent of the source.
 
@@ -271,7 +273,7 @@ POST /api/v1/assets/:id/thumbnails
 POST /api/v1/assets/:id/versions/:versionId/thumbnails
 ```
 
-The first form takes the active version, or the first upload of an asset without versions, which has no version ID to put in the second form. Both generate all sizes again over the existing keys, so a repeat is harmless. Useful when:
+The first form takes the active version, or the original upload of an asset without versions. The second form takes a version 0 ID as well. Both generate all sizes again over the existing keys, so a repeat is harmless. Useful when:
 
 - Source format support is added (HEIC, AVIF input).
 - A new size is introduced and needs backfill.

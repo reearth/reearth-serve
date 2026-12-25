@@ -1,3 +1,4 @@
+import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createApp } from "../app";
 import type { Deps } from "../types";
@@ -8,7 +9,8 @@ import { OWNER_HOURLY_CAP, regenerateThumbnails, VERSION_COOLDOWN_MS } from "./r
 import { ISOLATE_INLINE_LIMITS, type ThumbnailGenerators } from "./port";
 import { GIF, INLINE_ONLY, png, put, sha256, WITH_CONTAINER, world } from "../../runtime/node/thumbnail-fixture";
 
-const NOW = Date.UTC(2026, 11, 24);
+// Uploads are checked against the clock of the database, which stays real.
+const NOW = Date.now();
 beforeEach(() => {
   vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -50,6 +52,20 @@ describe("a request for thumbnails", () => {
     expect(res.status).toBe(202);
     expect(await res.json()).toEqual({ assetId: id, requestedAt: NOW });
     expect(await queued(queue)).toEqual([{ assetId: id, sourceKey: `assets/${id}/a.png`, contentType: "image/png", size: png(200, 200).length }]);
+  });
+
+  test("queues version 0 as the asset's own upload, and one request counts for both routes", async () => {
+    const { deps, queue } = world(INLINE_ONLY, { ORIGINAL_VERSIONS: "on" });
+    const app = createApp(deps);
+    const { session, body: { asset: { id } } } = await upload(app, "/api/v1/assets", null, png(200, 200));
+    await queue.receive();
+    const original = (await deps.versions.findLatest(id))!;
+    const post = (path: string) => app.request(`/api/v1/assets/${path}`, { method: "POST", headers: { "X-Session-Id": session } });
+    const res = await post(`${id}/versions/${original.id}/thumbnails`);
+    expect(res.status).toBe(202);
+    expect(await res.json()).toEqual({ assetId: id, versionId: original.id, requestedAt: NOW });
+    expect(await queued(queue)).toEqual([{ assetId: id, sourceKey: `assets/${id}/a.png`, contentType: "image/png", size: png(200, 200).length }]);
+    expect((await post(`${id}/thumbnails`)).status).toBe(429);
   });
 
   test("queues the active version by asset, and the named one by version", async () => {
@@ -105,7 +121,7 @@ describe("a request that cannot work says so, and is not counted", () => {
   test.each<[string, number, ThumbnailGenerators, Uint8Array<ArrayBuffer>, Upload]>([
     ["a text file", 422, INLINE_ONLY, new Uint8Array(5), { type: "text/plain", name: "a.txt" }],
     ["an archive with an image type", 422, INLINE_ONLY, png(5, 5), { name: "a.zip" }],
-    ["a gzip-stored image", 422, INLINE_ONLY, png(5, 5), { headers: { "Content-Encoding": "gzip" } }],
+    ["a gzip-stored image", 422, INLINE_ONLY, new Uint8Array(gzipSync(png(5, 5))), { headers: { "Content-Encoding": "gzip" } }],
     ["more pixels than any generator takes", 422, WITH_CONTAINER, png(1, 1, { width: 65535, height: 65535 }), {}],
     ["a GIF without a container", 501, INLINE_ONLY, GIF, { type: "image/gif", name: "a.gif" }],
     ["too many pixels without a container", 501, INLINE_ONLY, png(1, 1, { width: 4000, height: 4000 }), {}],

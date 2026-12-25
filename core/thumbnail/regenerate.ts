@@ -1,4 +1,5 @@
 import type { AssetMetadata, AssetVersion } from "../asset/model";
+import { isOriginal } from "../asset/usecase/shared";
 import { originalKey } from "../blob/model";
 import type { LimitRule } from "../limits/port";
 import { takeAll } from "../limits/usecase";
@@ -29,7 +30,7 @@ export type RegenerateResult =
   | { ok: false; status: 409 | 422 | 501 | 503; error: string }
   | { ok: false; status: 429; error: string; retryAfterSeconds: number };
 
-/** The caller has authorized `update_asset`; `version` is null only for a first upload. */
+/** The caller has authorized `update_asset`; `version` is null only for a first upload without a version 0. */
 export async function regenerateThumbnails(
   deps: RegenerateDeps,
   asset: AssetMetadata,
@@ -52,7 +53,7 @@ export async function regenerateThumbnails(
   const byHeader = header || head.size <= HEADER_BYTES ? planThumbnails(stored, generators, header) : planThumbnails(stored, generators);
   if (byHeader.engine === null) return refused(byHeader);
 
-  const target: ThumbnailTarget = { assetId: asset.id, ...(version && { versionId: version.id }) };
+  const target: ThumbnailTarget = { assetId: asset.id, ...(version && !isOriginal(version) && { versionId: version.id }) };
   const taken = await takeAll(requestLimits, limitRules(asset, target), now);
   if (!taken.ok) {
     return {

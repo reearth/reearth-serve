@@ -1,6 +1,6 @@
 import type { ThumbnailSize } from "./sizes";
 
-/** The version, or the asset itself for a first upload, which has no version row. */
+/** The version, or the asset itself for the original upload, whether or not it has a version 0 ID (ADR-005). */
 export interface ThumbnailTarget {
   assetId: string;
   versionId?: string;
@@ -15,7 +15,7 @@ export interface ThumbnailMarker {
 export interface ThumbnailRows {
   /**
    * Writes the marker into the row's system metadata and nothing else. False
-   * when the row is gone: it is never recreated.
+   * when the row, or the original upload on it, is gone: it is never recreated.
    */
   record(target: ThumbnailTarget, marker: ThumbnailMarker): Promise<boolean>;
 }

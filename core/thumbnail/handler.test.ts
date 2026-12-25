@@ -8,7 +8,7 @@ import { applyVerificationResult, newVerificationJob } from "../integrity/verifi
 import type { AssetMetadata } from "../asset/model";
 import { blobScope } from "../blob/model";
 import { retryDelaySeconds } from "../extraction/backoff";
-import { GIF, keys, message, png, put, SESSION, sha256, WITH_CONTAINER, world } from "../../runtime/node/thumbnail-fixture";
+import { GIF, INLINE_ONLY, keys, message, png, put, SESSION, sha256, WITH_CONTAINER, world } from "../../runtime/node/thumbnail-fixture";
 
 // A bundler turns these imports into compiled modules; here Node compiles them.
 const wasm = vi.hoisted(() => async (path: string) => {
@@ -37,12 +37,12 @@ type Bytes = Uint8Array<ArrayBuffer>;
 const file = (bytes: Bytes, type = "image/png", name = "a.png") => ({ name, type, size: bytes.length, body: new Blob([bytes]).stream() });
 
 async function firstUpload(deps: Deps, bytes: Bytes, type?: string, name?: string) {
-  const { asset } = await uploadAsset(deps.writes, deps.storage, file(bytes, type, name), 3600, deps.baseUrl, { sessionId: SESSION, access: "unset" });
+  const { asset } = await uploadAsset(deps.writes, deps.storage, file(bytes, type, name), 3600, deps.baseUrl, { sessionId: SESSION, access: "unset", blob: { refs: deps.blobRefs, scope: null } });
   return { asset, msg: message({ assetId: asset.id, sourceKey: `assets/${asset.id}/${asset.filename}`, contentType: asset.contentType, size: asset.size }) };
 }
 
 async function nextVersion(deps: Deps, assetId: string, bytes: Bytes) {
-  const { version } = (await uploadVersion(deps.metadata, deps.writes, deps.storage, assetId, file(bytes), deps.baseUrl))!;
+  const { version } = (await uploadVersion(deps.metadata, deps.writes, deps.storage, assetId, file(bytes), deps.baseUrl, { blob: { refs: deps.blobRefs, scope: null } }))!;
   return {
     version,
     msg: message({ assetId, versionId: version.id, sourceKey: `assets/${assetId}/v/${version.id}/${version.filename}`, contentType: version.contentType, size: version.size }),
@@ -258,6 +258,7 @@ async function unverifiedUpload(deps: Deps, bytes: Bytes, declared: string, sess
   };
   const key = `assets/${asset.id}/a.png`;
   await put(deps, key, bytes);
+  asset.storeEtag = (await deps.storage.head(key))!.etag;
   const job = newVerificationJob(asset, Date.now());
   await deps.writes.createAsset({ asset, verificationJob: job });
   return {
@@ -310,5 +311,45 @@ describe("an upload whose hash turns out wrong keeps no thumbnails", () => {
     expect(msg.outcome).toBe("ack");
     expect(await deps.metadata.find(asset.id)).toBeNull();
     expect(await keys(deps, `assets/${asset.id}/`)).toEqual([]);
+  });
+});
+
+describe("the original upload as version 0", () => {
+  const originals = async () => {
+    const { deps } = world(INLINE_ONLY, { ORIGINAL_VERSIONS: "on" });
+    const { asset, msg } = await firstUpload(deps, png(200, 100));
+    const original = (await deps.versions.findLatest(asset.id))!;
+    expect(original.version).toBe(0);
+    await nextVersion(deps, asset.id, png(20, 20));
+    const deleteOriginal = () => deps.writes.deleteVersion({ version: original, usageScopes: ["anonymous"], cleanupPrefixes: [] });
+    return { deps, asset, msg, original, deleteOriginal, prefix: `assets/${asset.id}/_thumbs/` };
+  };
+
+  test("shows the marker of the asset's row", async () => {
+    const { deps, msg, original } = await originals();
+    await handleThumbnailQueue([msg], deps);
+    expect((await deps.versions.find(original.id))!.thumbnails?.sizes).toEqual(["xs", "sm"]);
+  });
+
+  test("gets no thumbnails once it is deleted, though its asset stays", async () => {
+    const { deps, asset, msg, deleteOriginal, prefix } = await originals();
+    await deleteOriginal();
+    await handleThumbnailQueue([msg], deps);
+    expect(msg.outcome).toBe("ack");
+    expect(await keys(deps, prefix)).toEqual([]);
+    expect((await deps.metadata.find(asset.id))!.thumbnails).toBeUndefined();
+  });
+
+  test.each(["succeeds", "fails"])("deleted during a run that %s, it leaves none", async (end) => {
+    const { deps, asset, msg, deleteOriginal, prefix } = await originals();
+    const slow = withContainer({ ...deps, thumbnails: { ...deps.thumbnails, generators: { inline: null, container: true } } }, async () => {
+      await put(deps, `${prefix}xs.webp`, png(1, 1), "image/webp");
+      await deleteOriginal();
+      if (end === "fails") throw new Error("the store went away");
+      return { sizes: ["xs"] };
+    });
+    await handleThumbnailQueue([msg], slow);
+    expect(await keys(deps, prefix)).toEqual([]);
+    expect((await deps.metadata.find(asset.id))!.thumbnails).toBeUndefined();
   });
 });

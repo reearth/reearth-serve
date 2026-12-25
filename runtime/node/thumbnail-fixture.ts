@@ -43,8 +43,8 @@ export const INLINE_ONLY: ThumbnailGenerators = { inline: ISOLATE_INLINE_LIMITS,
 export const WITH_CONTAINER: ThumbnailGenerators = { inline: ISOLATE_INLINE_LIMITS, container: true };
 
 /** The Node runtime's SQLite and memory adapters, with generators it does not have. */
-export function world(generators: ThumbnailGenerators = INLINE_ONLY) {
-  const runtime = buildNodeRuntime({ BASE_URL: "https://serve.example.test", ANONYMOUS_UPLOAD_ENABLED: "true", ANONYMOUS_UPLOAD_IN_PRODUCTION: "true" });
+export function world(generators: ThumbnailGenerators = INLINE_ONLY, env: Record<string, string> = {}) {
+  const runtime = buildNodeRuntime({ BASE_URL: "https://serve.example.test", ANONYMOUS_UPLOAD_ENABLED: "true", ANONYMOUS_UPLOAD_IN_PRODUCTION: "true", BLOB_STORAGE_ENABLED: "true", ...env });
   const deps: Deps = { ...runtime.deps, thumbnails: { ...runtime.deps.thumbnails, generators } };
   return { deps, queue: runtime.thumbnailQueue };
 }

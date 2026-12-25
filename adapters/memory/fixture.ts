@@ -554,7 +554,7 @@ export async function fixture(overrides?: Partial<Deps>) {
     backfillQueue: null,
     integrityBackfills: unused("integrityBackfills"),
     thumbnails: { generators: { inline: null, container: false }, rows: unused("thumbnails.rows") },
-    requestLimits: unused("requestLimits"),
+    requestLimits: Object.setPrototypeOf({ async purge() { return 0; } } satisfies Partial<Deps["requestLimits"]>, unused("requestLimits")),
     storageUsage: unused("storageUsage"),
     pendingCleanup: { add: async () => {}, list: async () => [], remove: async () => {} },
     blobRefs: Object.setPrototypeOf({
