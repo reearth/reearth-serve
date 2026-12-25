@@ -136,6 +136,7 @@ export function buildNodeRuntime(env: Env = process.env): NodeRuntime {
     signingSecret: config.signingSecret,
     credentialedOrigins: config.credentialedOrigins,
     archives: createArchiveCache(),
+    archiveSettings: config.archiveSettings,
     compat: new SqlCompatStore(sql),
     compatApiHost: config.compatApiHost,
     compatObjectsHost: config.compatObjectsHost,

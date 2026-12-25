@@ -3,7 +3,14 @@ import { createSingleFlight } from "./single-flight";
 import type { TableView } from "./views";
 import type { DirectoryRefusal } from "./zip/directory";
 
-export type Built = { ok: true; view: TableView; bytes: number } | { ok: false; reason: DirectoryRefusal };
+/**
+ * Why an archive cannot be read in place. `ambiguous` is a tar that is damaged
+ * or that two readers could take differently, `not-indexed` a format that
+ * cannot be read without an index.
+ */
+export type ArchiveRefusal = DirectoryRefusal | "ambiguous" | "not-indexed";
+
+export type Built = { ok: true; view: TableView; bytes: number } | { ok: false; reason: ArchiveRefusal };
 
 export type IndexFault = "damaged" | "unread";
 
@@ -22,6 +29,8 @@ export interface ArchiveCache {
    * like a damaged archive. Unset, the storage of the request that builds it.
    */
   readonly storage?: FileStorage;
+  /** The cache that this one wraps for a single request. What outlives a request is kept by it. */
+  readonly shared?: ArchiveCache;
   load(key: string, build: () => Promise<Built>): Promise<Built>;
   evict(key: string): void;
   /** A damaged index is not used again. One that storage failed to deliver is left alone for `refusalMs`. */
@@ -42,7 +51,7 @@ const MAX_DISTRUSTED = 1024;
 export function createArchiveCache(limits: Partial<ArchiveCacheLimits> = {}): ArchiveCache {
   const { maxBytes, silenceMs, refusalMs } = { ...DEFAULT_LIMITS, ...limits };
   const entries = new Map<string, { view: TableView; bytes: number }>();
-  const refusals = new Map<string, { reason: DirectoryRefusal; until: number }>();
+  const refusals = new Map<string, { reason: ArchiveRefusal; until: number }>();
   const untrusted = new Map<string, number>();
   const flights = createSingleFlight<string, Built>(silenceMs);
   let total = 0;
@@ -126,6 +135,7 @@ export function createArchiveCache(limits: Partial<ArchiveCacheLimits> = {}): Ar
 export function buildingBeyondRequest(cache: ArchiveCache, waitUntil: (work: Promise<unknown>) => void): ArchiveCache {
   return {
     ...cache,
+    shared: cache.shared ?? cache,
     load: (key, build) =>
       cache.load(key, () => {
         const building = build();

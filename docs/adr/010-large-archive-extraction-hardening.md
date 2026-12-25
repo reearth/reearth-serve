@@ -157,10 +157,13 @@ archive, before it extracts any file:
 | Entries, directories included | `MAX_ARCHIVE_ENTRIES` | 1,000,000 |
 | Bytes the entries may write | `MAX_EXTRACTED_BYTES` | 4 TiB |
 | Bytes written per archive byte | `MAX_COMPRESSION_RATIO` | 100 |
+| Memory for the dictionaries of the decoders open at one time | `MAX_DECODER_MEMORY_BYTES` | 1.5 GiB |
 
 The byte cap for an archive of size `s` is
 `min(MAX_EXTRACTED_BYTES, max(1 GiB, MAX_COMPRESSION_RATIO * s))`. The 1 GiB
-floor lets a small archive of compressible data extract. The extractor targets
+floor lets a small archive of compressible data extract. A zstd decoder counts
+two windows. The other tables of an LZMA decoder are not counted: at most 6 MiB
+for each of the at most eight coders of a 7z folder. The extractor targets
 500,000 entries.
 
 The largest ratio measured in production is higashiizu-cho's: 159.2 GB from
@@ -172,7 +175,7 @@ size not recorded) comes to about 3 TiB at 12.3x and would be refused above
 16.3x.
 
 The defaults belong to the container image. The Cloudflare launcher passes a
-fixed list of variables to the container and does not forward these three, so
+fixed list of variables to the container and does not forward these four, so
 setting them on the Worker has no effect. An invalid or non-positive value is
 a configuration error.
 
@@ -201,7 +204,8 @@ cleanup cron does not run such a job again. A manual retry
 after a cap is raised. The failure class is unchanged (ADR-018 §6): a refused
 zip stays `ready` and is served in place, unless its central directory is too
 large to read in place (over 128 MiB). That zip is `failed`, and so is a refused
-tar.
+archive of another format, unless `SERVE_ALL_ARCHIVES_ON_ARRIVAL` is on and it
+can be read in place.
 
 When a job runs out of cron retries for another reason, its error becomes
 `Max retries (5) exceeded; last reported error: ` followed by the last message

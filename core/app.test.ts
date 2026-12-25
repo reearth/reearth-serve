@@ -1,5 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 import { createApp } from "./app";
+import { NO_ARCHIVE_SETTINGS } from "./asset/archive-settings";
 import { createArchiveCache } from "./archive";
 import type { Deps } from "./types";
 import type { AssetMetadata } from "./asset/model";
@@ -121,6 +122,7 @@ function fakeDeps(overrides: Partial<Deps> = {}): Deps {
     signingSecret: undefined,
     credentialedOrigins: [],
     archives: createArchiveCache(),
+    archiveSettings: NO_ARCHIVE_SETTINGS,
     compat: strictFake("compat"),
     compatApiHost: undefined,
     sessions: new MemorySessionStore(),

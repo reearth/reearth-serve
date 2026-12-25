@@ -297,11 +297,12 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
     return decorate(await serveThumbnail(storage, asset, version, thumb, cacheControlFor({ pinned, contentType: THUMBNAIL_CONTENT_TYPE }, policy), conditionsOf(c.req.raw).ifNoneMatch));
   }
 
-  const src = fileSource({ storage, archives: c.get("archives") }, asset, version);
+  const src = fileSource({ storage, archives: c.get("archives"), archiveSettings: c.get("archiveSettings") }, asset, version);
   const servesSite = rules.siteFeatures && src.layouts.some((l) => l.archive);
 
   // `_headers` / `_redirects` (ADR-013 C3).
-  const parsedAtUpload = (version ?? asset).container !== undefined;
+  const { container } = version ?? asset;
+  const parsedAtUpload = container !== undefined && !("format" in container);
   const hosting = servesSite
     ? src.inPlace
       ? (version ?? asset).hosting ?? (parsedAtUpload ? null : await readSiteHostingInPlace(src, src.inPlace))
@@ -337,6 +338,8 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   const conditions = conditionsOf(c.req.raw);
   const entry = rules.path === "own-file" ? c.env.mountedEntry : null;
   let found = entry ? await entry(asset, version, conditions) : await locate(src, servePath, conditions);
+  // Whether the path was missing and something else answers for it.
+  let fellBack = false;
 
   // Plain rules apply only to a path that is not a file — Netlify's shadowing
   // semantics — so they are consulted here, after the lookup missed and before
@@ -353,6 +356,7 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
     if (fallbackRule && !rewritten) {
       servePath = targetFilePath(fallbackRule.to);
       rewritten = true;
+      fellBack = true;
       found = await locate(src, servePath, conditions);
     }
   }
@@ -387,13 +391,15 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
     // ETag, conditional requests, the A2 cache policy and `noindex` on a
     // preview host all come from there rather than being restated here.
     located = fallback.located;
+    fellBack = true;
   }
 
   // Extracting a version that shares the asset's prefix again changes what its
   // URL answers. So does extracting one that is read in place: an entry's bytes
   // stay, but the stored copy has its own ETag and may have another content
-  // type. The original itself stays as it is.
-  const settled = src.inPlace === null || servePath === src.layouts[0].filename;
+  // type. The original itself stays as it is. An original that was not readable
+  // this time may still hold the path that something else answered for.
+  const settled = src.inPlace === null ? !(fellBack && src.missed) : servePath === src.layouts[0].filename;
   const immutable = pinned && !mayShareAssetPrefix(version) && settled;
   const res = await sendLocated(located, {
     ...conditions,

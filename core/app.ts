@@ -297,6 +297,7 @@ function injectDeps(
     c.set("signingSecret", deps.signingSecret);
     c.set("credentialedOrigins", deps.credentialedOrigins);
     c.set("archives", deps.archives);
+    c.set("archiveSettings", deps.archiveSettings);
     c.set("deliveryTokens", deps.deliveryTokens);
     c.set("compat", deps.compat);
     c.set("eventLog", deps.eventLog);

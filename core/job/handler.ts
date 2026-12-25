@@ -18,6 +18,7 @@ import type { Context } from "hono";
 import { jsonError, jsonResponse } from "../openapi";
 import { classify, failMirror } from "./failure-class";
 import { outOfRetries } from "./retry-budget";
+import { recordIndexedArchive } from "./indexed-archive";
 
 // --- Public API routes (mounted at /api/v1/jobs) ---
 
@@ -169,6 +170,7 @@ jobInternalRoutes.post("/:id/status", async (c) => {
     /** The archive itself is refused, so the cron must not run it again. */
     permanent?: boolean;
     sha256?: string;
+    container?: unknown;
   }>();
 
   // Hash verification (ADR-017 §2) and the hash backfill (P4) run the same
@@ -269,13 +271,16 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   if (mirror && body.status === "running") {
     mirror.status = "extracting";
   }
+  if (asset && mirror && body.container !== undefined) {
+    recordIndexedArchive({ asset, version }, body.container);
+  }
   if (mirror && body.status === "completed") {
     mirror.status = "ready";
     mirror.fileCount = job.fileCount;
     mirror.extractedSize = job.extractedSize;
   }
   if (body.status === "failed") {
-    await failMirror({ storage: c.get("storage"), archives: c.get("archives") }, job, { asset, version }, body.error ?? "reported by the extractor");
+    await failMirror({ storage: c.get("storage"), archives: c.get("archives"), archiveSettings: c.get("archiveSettings") }, job, { asset, version }, body.error ?? "reported by the extractor");
   }
   if (asset && body.status !== "failed") {
     extendDemoExpiry(asset, ttl);

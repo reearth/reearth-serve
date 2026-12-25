@@ -26,6 +26,7 @@ import { SimpleAuthorizer } from "../../core/auth/permissions";
 import type { MemberStore } from "../../core/member/repository";
 import type { Tenancy, TenantScope } from "../../core/tenancy/port";
 import { createArchiveCache } from "../../core/archive";
+import { NO_ARCHIVE_SETTINGS } from "../../core/asset/archive-settings";
 
 /** Archive asset, active version {@link VERSION_ID}. */
 export const ASSET_ID = "3f9a1c2b4d5e6f70";
@@ -71,9 +72,9 @@ export class MemoryMetadataStore implements MetadataStore {
   async updateExtraction(asset: AssetMetadata): Promise<void> {
     const current = this.assets.get(asset.id);
     if (!current) return;
-    const { status, expiresAt, contentEncoding, originalSize, archiveFormat, fileCount, extractedSize, jobId, hosting } = asset;
+    const { status, expiresAt, contentEncoding, originalSize, archiveFormat, fileCount, extractedSize, jobId, hosting, container } = asset;
     this.assets.set(asset.id, {
-      ...current, status, expiresAt, contentEncoding, originalSize, archiveFormat, fileCount, extractedSize, jobId, hosting,
+      ...current, status, expiresAt, contentEncoding, originalSize, archiveFormat, fileCount, extractedSize, jobId, hosting, container,
     });
   }
   async find(id: string): Promise<AssetMetadata | null> {
@@ -527,6 +528,7 @@ export async function fixture(overrides?: Partial<Deps>) {
     signingSecret: SIGNING_SECRET,
     credentialedOrigins: [],
     archives: createArchiveCache(),
+    archiveSettings: NO_ARCHIVE_SETTINGS,
     compat,
     compatApiHost: undefined,
     sessions: new MemorySessionStore(),

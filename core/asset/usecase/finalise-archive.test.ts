@@ -50,7 +50,7 @@ describe("finaliseArchive", { timeout: 60_000 }, () => {
     const { storage, size } = await stored(manyEntries());
     const result = await finaliseArchive({ storage }, input(size));
     expect(result.container).toMatchObject({ index: containerIndexKey(ROOT), rootPrefix: "" });
-    expect(result.container?.directory.size).toBeGreaterThan(1024 * 1024);
+    expect(result.container && "directory" in result.container && result.container.directory.size).toBeGreaterThan(1024 * 1024);
     expect(await objectBytes(storage, containerIndexKey(ROOT))).not.toBeNull();
   });
 

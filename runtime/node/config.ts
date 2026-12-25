@@ -1,3 +1,4 @@
+import { parseArchiveSettings, type ArchiveSettings } from "../../core/asset/archive-settings";
 import { parseDeliveryTokenKeys, type DeliveryKeyRing } from "../../core/access/token";
 
 /**
@@ -82,6 +83,7 @@ export type NodeConfig = {
    * (ADR-017 P4). Off by default, and without `BLOB_STORAGE_ENABLED`.
    */
   backfill: { enabled: boolean; batchSize: number };
+  archiveSettings: ArchiveSettings;
   eventRetention: EventRetention;
   deliveryTokenKeys: DeliveryKeyRing | null;
   compatApiHost: string | undefined;
@@ -125,6 +127,7 @@ export function loadConfig(env: Env): NodeConfig {
     tenancy: parseTenancyConfig(env),
     objectStore: parseS3Config(env),
     containerLauncher: containerLauncher(env.CONTAINER_LAUNCHER),
+    archiveSettings: parseArchiveSettings(env),
     backfill: {
       enabled: blobStorageEnabled && env.INTEGRITY_BACKFILL_ENABLED === "true",
       batchSize: intOr(env.INTEGRITY_BACKFILL_BATCH_SIZE, DEFAULT_BACKFILL_BATCH_SIZE),

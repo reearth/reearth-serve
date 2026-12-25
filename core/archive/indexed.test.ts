@@ -296,6 +296,24 @@ test("a listing whose index fails part way goes on from the central directory, w
   expect(listed).toEqual(names);
 });
 
+test("a listing whose index fails part way fails when the central directory takes too many reads to list", async () => {
+  const names = Array.from({ length: 3600 }, (_, i) => `${String(i).padStart(6, "0")}${"x".repeat(6000)}`);
+  const h = await harness(writeZip([1, 2].flatMap((size) => names.map((name) => ({ name, data: new Uint8Array(size) })))));
+  const reader = await h.open();
+  expect(await reader.listable()).toBe(true);
+  const listed: string[] = [];
+  const list = async () => {
+    for await (const batch of reader.entries("")) {
+      listed.push(...batch.map((e) => e.path));
+      await h.memory.delete(h.source.index!);
+    }
+  };
+  await expect(list()).rejects.toThrow(/not listable/);
+  expect(listed.length).toBeGreaterThan(0);
+  expect(listed.length).toBeLessThan(names.length);
+  expect(await (await h.open()).listable()).toBe(false);
+}, 60_000);
+
 test("rows that share an archive each read by their own index", async () => {
   const h = await harness(writeZip([{ name: "a.txt", data: new Uint8Array(1) }]));
   const other = { ...h.source, index: `${h.source.index}2` };
