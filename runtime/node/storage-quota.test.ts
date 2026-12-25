@@ -1,3 +1,4 @@
+import { gzipSync } from "node:zlib";
 // Storage quotas and usage in the API through the real routes
 // and SQLite stores (ADR-004).
 import { beforeEach, describe, expect, test, vi } from "vitest";
@@ -98,6 +99,8 @@ function meetInStorage(count: number): void {
     return result;
   });
 }
+/** As when the quota is lowered, or a recount corrects a counter. */
+const takeRoom = (size: number) => runtime.deps.storageUsage.increment("project:p1", size, 0);
 /** Runs the sweep as it will run once refused bytes have waited out their grace period. */
 const sweepLater = () =>
   sweepBlobs(runtime.deps, new SubrequestBudget(1000), Date.now() + BLOB_GRACE_MS + 60_000);
@@ -176,15 +179,71 @@ describe("uploads against a project quota of 100 bytes", () => {
   test("a session whose room was taken before it completes is refused, stays open, and completes once there is room", async () => {
     const { uploadId } = (await openSession({ filename: "p.bin", size: 70 })).body;
     await arrive(uploadId, 70);
-    const first = await upload(60);
+    await takeRoom(60);
     for (let i = 0; i < 2; i++) expect(await call("POST", `/assets/uploads/${uploadId}/complete`)).toMatchObject(REFUSED);
     expect(await runtime.deps.metadata.find(uploadId)).toBeNull();
-    expect(await usage()).toEqual([60, 1]);
+    expect(await usage()).toEqual([60, 0]);
     expect(await stored()).toContain(`assets/${uploadId}/p.bin`);
 
-    expect((await call("DELETE", `/assets/${first.body.asset.id}`)).status).toBe(204);
+    await takeRoom(-60);
     expect((await call("POST", `/assets/uploads/${uploadId}/complete`)).status).toBe(201);
     expect(await usage()).toEqual([70, 1]);
+  });
+
+  test("an open session holds the size it declared, for sessions and uploads alike, until it is completed", async () => {
+    await upload(20);
+    const { uploadId } = (await openSession({ filename: "p.bin", size: 50 })).body;
+    expect(await openSession({ filename: "p.bin", size: 31 })).toMatchObject(REFUSED);
+    expect(await upload(31)).toMatchObject(REFUSED);
+    // Also when the early check had still found room.
+    vi.spyOn(runtime.deps.storageUsage, "admit").mockResolvedValueOnce();
+    expect(await openSession({ filename: "p.bin", size: 31 })).toMatchObject(REFUSED);
+
+    await arrive(uploadId, 50);
+    // Two at once, and one more: the hold ends once.
+    await Promise.all([1, 2].map(() => call("POST", `/assets/uploads/${uploadId}/complete`)));
+    expect((await call("POST", `/assets/uploads/${uploadId}/complete`)).status).toBe(404);
+    expect(await usage()).toEqual([70, 2]);
+    expect(await upload(31)).toMatchObject(REFUSED);
+    expect((await upload(30)).status).toBe(201);
+  });
+
+  test("of 50 sessions that start at once only the one that fits is opened", async () => {
+    vi.spyOn(runtime.deps.storageUsage, "admit").mockResolvedValue();
+    const opened = await Promise.all(Array.from({ length: 50 }, () => openSession({ filename: "p.bin", size: 60 })));
+    expect(opened.filter((r) => r.status === 201)).toHaveLength(1);
+    for (const r of opened) if (r.status !== 201) expect(r).toMatchObject(REFUSED);
+  });
+
+  test("a session for a file the client compresses takes the room that is left, and no other finds any", async () => {
+    await upload(20);
+    const stored = gzipSync(new Uint8Array(5_000));
+    const sha256 = createHash("sha256").update(stored).digest("hex");
+    const { uploadId } = (await openSession({ filename: "p.json", size: 5_000, sha256 })).body;
+    expect(await openSession({ filename: "p.json", size: 5_000 })).toMatchObject(REFUSED);
+    expect(await upload(1)).toMatchObject(REFUSED);
+    await runtime.deps.storage.put(`assets/${uploadId}/p.json`, new Blob([stored]).stream(), "application/json", stored.length, { contentEncoding: "gzip" });
+    expect((await call("POST", `/assets/uploads/${uploadId}/complete`)).status).toBe(201);
+    expect((await upload(80 - stored.length)).status).toBe(201);
+  });
+
+  test("a session for a new version holds room as well", async () => {
+    const { asset } = (await upload(20)).body;
+    const open = (size: number) => call("POST", `/assets/${asset.id}/uploads`, JSON.stringify({ filename: "p.bin", size, sha256: zeros(size) }), { ...owner, "Content-Type": "application/json" });
+    expect((await open(50)).status).toBe(201);
+    expect(await open(31)).toMatchObject(REFUSED);
+    expect(await upload(31)).toMatchObject(REFUSED);
+    expect((await upload(30)).status).toBe(201);
+  });
+
+  test("a session that is never completed holds its room until the sweep removes what it may have stored", async () => {
+    const { uploadId } = (await openSession({ filename: "p.bin", size: 100 })).body;
+    await arrive(uploadId, 100);
+    await sweepLater();
+    expect(await upload(1)).toMatchObject(REFUSED);
+    await sweepBlobs(runtime.deps, new SubrequestBudget(1000), Date.now() + 2 * BLOB_GRACE_MS);
+    expect(await stored()).toEqual([]);
+    expect((await upload(100)).status).toBe(201);
   });
 
   test("a body longer or shorter than its Content-Length is refused and not counted", async () => {
@@ -276,25 +335,25 @@ describe("uploads of bytes the project already holds, against a quota of 100 byt
   });
 
   test("a refused presigned completion of a copy keeps its own bytes and session, and shares the stored bytes once there is room", async () => {
-    const { uploadId } = (await openSession({ filename: "p.zip", size: 60, sha256: sha256(60) })).body;
-    await declared(60);
-    await upload(10);
+    const { uploadId } = (await openSession({ filename: "p.zip", size: 40, sha256: sha256(40) })).body;
+    await declared(40);
+    await takeRoom(30);
     const key = `assets/${uploadId}/p.zip`;
-    await runtime.deps.storage.put(key, new Blob([new Uint8Array(60)]).stream(), "application/zip", 60);
+    await runtime.deps.storage.put(key, new Blob([new Uint8Array(40)]).stream(), "application/zip", 40);
 
     skipEarlyCheck();
     expect(await call("POST", `/assets/uploads/${uploadId}/complete`)).toMatchObject(REFUSED);
-    expect(await references(60)).toBe(1);
+    expect(await references(40)).toBe(1);
     expect(await runtime.deps.blobRefs.find(key)).toMatchObject({ state: "uploading" });
     expect(await runtime.deps.storage.head(key)).not.toBeNull();
-    expect(await usage()).toEqual([70, 2]);
+    expect(await usage()).toEqual([70, 1]);
 
     runtime.deps.writes = new SqlAtomicWrites(database.client!);
     runtime.deps.recordAs = () => runtime.deps;
     expect((await call("POST", `/assets/uploads/${uploadId}/complete`)).status).toBe(201);
-    expect(await references(60)).toBe(2);
+    expect(await references(40)).toBe(2);
     expect(await runtime.deps.blobRefs.find(key)).toMatchObject({ state: "retired" });
-    expect(await usage()).toEqual([130, 3]);
+    expect(await usage()).toEqual([110, 2]);
   });
 });
 
@@ -315,18 +374,17 @@ describe("a presigned zip whose directory is large enough for an index", () => {
 
   test.each(["an asset", "a version"])("%s refused by the quota writes no index, and completes once there is room", async (target) => {
     const complete = await begin(target);
-    const other = await upload(20);
-    expect(other.status).toBe(201);
+    await takeRoom(20);
     expect(await complete()).toMatchObject(REFUSED);
     expect(await indexes()).toEqual([]);
-    expect((await call("DELETE", `/assets/${other.body.asset.id}`)).status).toBe(204);
+    await takeRoom(-20);
     expect((await complete()).status).toBe(201);
     expect(await indexes()).toHaveLength(1);
   });
 
   test.each(["an asset", "a version"])("%s whose upload can no longer be used is gone, and not over the quota", async (target) => {
     const complete = await begin(target);
-    expect((await upload(20)).status).toBe(201);
+    await takeRoom(20);
     const [key] = (await stored()).filter((k) => k.endsWith("/p.zip"));
     await runtime.deps.blobRefs.giveUp([key], key.split("/").at(-2)!, Date.now());
     expect((await complete()).status).toBe(404);
@@ -363,6 +421,18 @@ test("the anonymous quota is shared by every anonymous session", async () => {
   const anonymous = () => call("POST", "/assets", new Uint8Array(60), { "Content-Length": "60", "X-Filename": "f.bin" });
   expect((await anonymous()).status).toBe(201);
   expect(await anonymous()).toMatchObject({ status: 413, body: { error: "Storage quota exceeded for anonymous uploads" } });
+});
+
+test("anonymous sessions have a limit of their own, so that they cannot use up the room of others", async () => {
+  await start({ STORAGE_QUOTA_ANONYMOUS_BYTES: "100" });
+  const open = (size: number) => call("POST", "/assets/uploads", JSON.stringify({ filename: "p.bin", size, sha256: zeros(size) }), { "Content-Type": "application/json" });
+  const send = (size: number) => call("POST", "/assets", new Uint8Array(size), { "Content-Length": String(size), "X-Filename": "f.bin" });
+  const REFUSED_ANONYMOUS = { status: 413, body: { error: "Storage quota exceeded for anonymous uploads" } };
+  expect((await open(90)).status).toBe(201);
+  expect(await open(11)).toMatchObject(REFUSED_ANONYMOUS);
+  expect((await send(60)).status).toBe(201);
+  expect(await send(41)).toMatchObject(REFUSED_ANONYMOUS);
+  expect((await open(10)).status).toBe(201);
 });
 
 test("the workspace quota adds up its projects", async () => {

@@ -366,8 +366,8 @@ export interface StorageUsageStore {
   /**
    * Throws `QuotaExceeded` when `sizeBytes` more do not fit under a quota of
    * `scopes`, next to what is stored and what unfinished uploads hold. For all
-   * the bytes of an unfinished upload, `upload` is its ID: what it holds itself
-   * is then not counted a second time.
+   * the bytes of an unfinished upload, `upload` is its ID, or the key that its
+   * session reserved: what it holds itself is then not counted a second time.
    */
   admit(scopes: string[], sizeBytes: number, upload?: string): Promise<void>;
   /** `assetCount` is the number of assets added or removed: 0 for a version. */

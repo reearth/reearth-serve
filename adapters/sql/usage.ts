@@ -3,7 +3,7 @@ import { limitedScopes, QuotaExceeded, type LimitedScope, type StorageQuotas } f
 import type { UsageCorrection, UsageLedger } from "../../core/usage/reconcile";
 import { parseUsageScope, type UsageScopeKind } from "../../core/usage/scope";
 import { queryAll, queryFirst } from "./helpers";
-import { heldBytes, scopeWithoutRoom } from "./upload-holds";
+import { heldBeside, scopeWithoutRoom } from "./upload-holds";
 
 // --- Quotas ---
 
@@ -35,7 +35,7 @@ export async function batchWithinQuota<Step>(
   if (limited.length === 0) return run(steps);
   const guards = limited.map(({ scope, limit }) => ({
     sql: `UPDATE storage_usage SET total_size = NULL
-            WHERE scope = ?1 AND total_size + ${heldBytes("?1")} > ?2 AND EXISTS (SELECT 1 FROM ${write.table} WHERE id = ?3)`,
+            WHERE scope = ?1 AND total_size + ${heldBeside("?1")} > ?2 AND EXISTS (SELECT 1 FROM ${write.table} WHERE id = ?3)`,
     args: [scope, limit, write.id],
   }));
   try {

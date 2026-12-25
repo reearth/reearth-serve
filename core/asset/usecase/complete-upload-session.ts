@@ -107,7 +107,7 @@ export async function completeUploadSession(
 
   // Before the index of a zip is written, which nothing would remove if the client gave up after a refusal.
   try {
-    await options.storageUsage?.admit(options.usageScopes ?? [], head.size);
+    await options.storageUsage?.admit(options.usageScopes ?? [], head.size, key);
   } catch (e) {
     return recover(e);
   }

@@ -28,6 +28,15 @@ export interface BlobRef {
   updatedAt: number;
 }
 
+/** What an upload that has not begun may store. */
+export interface ReservedRoom {
+  usageScopes: string[];
+  /** The most it may store. */
+  bytes: number;
+  /** Whether it stores exactly that. One that may store less only needs some room, and takes no more than is left. */
+  exact: boolean;
+}
+
 /** An object the sweep has to delete. */
 export type Sweepable = Pick<BlobRef, "key" | "state">;
 
@@ -61,8 +70,11 @@ export interface BlobRefStore {
    * used its reservation up, and a second one would have the sweep delete the
    * object from under it. Throws too if the write reaches the database so late
    * that the sweep may have dropped the key, by the database's own clock.
+   *
+   * With `room`, the reservation also takes that much under the quotas until
+   * it ends. Throws `QuotaExceeded`, with nothing recorded, when it is not there.
    */
-  reserve(object: BlobRefKey | ClassicKey, since: number): Promise<void>;
+  reserve(object: BlobRefKey | ClassicKey, since: number, room?: ReservedRoom): Promise<void>;
   /**
    * After a failed row write: retire `keys`, which only the row `rowId` could
    * have used, unless that row was written after all. A reservation among them

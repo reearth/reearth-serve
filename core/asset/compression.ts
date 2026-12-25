@@ -18,6 +18,15 @@ export function gzippedByClient({ filename, size, contentEncoding }: { filename:
   return size <= MAX_COMPRESSED_UPLOAD_BYTES && shouldCompress(filename, size);
 }
 
+/**
+ * The most that a file of `size` bytes may take once it is stored. One that
+ * does not compress grows a little under gzip, by less than a seventh with
+ * zlib's least effective settings, and the header takes room.
+ */
+export function largestStoredSize(size: number, gzipped: boolean): number {
+  return gzipped ? size + Math.ceil(size / 7) + 1024 : size;
+}
+
 export function shouldCompress(filename: string, size: number): boolean {
   if (size < MIN_SIZE) return false;
   return isCompressiblePath(filename);

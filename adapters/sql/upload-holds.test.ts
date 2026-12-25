@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { createSqliteClient, DOMAIN_MIGRATIONS, type NodeSqlClient } from "../memory/sqlite-node";
+import { SqlBlobRefStore } from "./blob-refs";
 import { SqlCompatStore } from "./compat";
 import { SqlProjectStore, SqlStorageUsageStore } from "./stores";
 import { heldBytes } from "./upload-holds";
@@ -26,7 +27,7 @@ beforeEach(async () => {
 
 function stores(quotas: Partial<StorageQuotas>) {
   const all = { ...NO_QUOTAS, ...quotas };
-  return { compat: new SqlCompatStore(sql, all), usage: new SqlStorageUsageStore(sql, all), writes: new SqlAtomicWrites(sql, undefined, { quotas: all }) };
+  return { blobs: new SqlBlobRefStore(sql, all), compat: new SqlCompatStore(sql, all), usage: new SqlStorageUsageStore(sql, all), writes: new SqlAtomicWrites(sql, undefined, { quotas: all }) };
 }
 
 const open = (received = 0): UploadPhase => ({ state: "open", received, total: null, hashState: initialHashState, parts: [] });
@@ -228,6 +229,73 @@ test("an upload that is refused for its credential holds nothing", async () => {
   expect((await sql.execute("SELECT * FROM upload_holds")).rows).toEqual([]);
 });
 
+describe("the room that a presigned session holds", () => {
+  const reservation = (bytes: number, exact = true) => ({ usageScopes: SCOPES, bytes, exact });
+  const session = (id: string) => ({ key: `assets/${id}/f`, rowId: id });
+
+  test("it is there until the asset is recorded, and ends once when completions race", async () => {
+    const { blobs, usage, writes } = stores({ project: 100 });
+    await blobs.reserve(session("a1"), 1000, reservation(60));
+    expect(await room(usage)).toBe(40);
+    const complete = () => writes.createAsset({ asset: asset("a1", 50), usageScopes: SCOPES, original: { kind: "classic", key: session("a1").key } });
+    const results = await Promise.allSettled([complete(), complete(), complete()]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(await room(usage)).toBe(50);
+  });
+
+  test("of 50 that start at once only the one that fits is reserved", async () => {
+    const { blobs, usage } = stores({ project: 100 });
+    const results = await Promise.allSettled(Array.from({ length: 50 }, (_, i) => blobs.reserve(session(`a${i}`), 1000, reservation(60))));
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    for (const r of results) if (r.status === "rejected") expect(r.reason).toMatchObject({ name: "QuotaExceeded", kind: "project" });
+    expect((await sql.execute("SELECT COUNT(*) AS n FROM blob_refs")).rows[0].n).toBe(1);
+    expect(await room(usage)).toBe(40);
+  });
+
+  test("a completion and the sweep that race end it once, whichever comes first", async () => {
+    for (const first of ["sweep", "complete"]) {
+      const { blobs, usage, writes } = stores({ project: 100 });
+      const id = `a-${first}`;
+      await blobs.reserve(session(id), 1000, reservation(30));
+      const sweep = () => blobs.markDeleting([session(id).key], 2000, 3000);
+      const complete = () => writes.createAsset({ asset: asset(id, 30), usageScopes: SCOPES, original: { kind: "classic", key: session(id).key } });
+      const before = await room(usage);
+      const [swept, completed] = first === "sweep"
+        ? await Promise.allSettled([sweep(), complete()])
+        : (await Promise.allSettled([complete(), sweep()])).reverse();
+      expect(completed.status).toBe(first === "sweep" ? "rejected" : "fulfilled");
+      expect(swept).toMatchObject({ value: first === "sweep" ? [session(id).key] : [] });
+      expect(await room(usage)).toBe(first === "sweep" ? before + 30 : before);
+    }
+  });
+
+  test("a lost ledger row frees it, and the next session removes what it left", async () => {
+    const { blobs, usage } = stores({ project: 100 });
+    await blobs.reserve(session("a1"), 1000, reservation(100));
+    expect(await room(usage)).toBe(0);
+    await sql.execute("DELETE FROM blob_refs");
+    expect(await room(usage)).toBe(100);
+    await blobs.reserve(session("a2"), 1000, reservation(100));
+    expect((await sql.execute("SELECT DISTINCT upload FROM upload_holds")).rows).toEqual([{ upload: "assets/a2/f" }]);
+  });
+
+  test("a size that is not exact takes what is left, but needs some", async () => {
+    const { blobs, usage } = stores({ project: 100, workspace: 80 });
+    await blobs.reserve(session("a1"), 1000, reservation(5000, false));
+    expect([await room(usage), await room(usage, "workspace:w1", 80)]).toEqual([0, 0]);
+    await expect(blobs.reserve(session("a2"), 1000, reservation(5000, false))).rejects.toMatchObject({ kind: "project" });
+    expect((await sql.execute("SELECT COUNT(*) AS n FROM blob_refs")).rows[0].n).toBe(1);
+  });
+
+  test("a session from before the quota has none, and counts when it is completed", async () => {
+    await stores({}).blobs.reserve(session("a1"), 1000, reservation(60));
+    const { usage, writes } = stores({ project: 100 });
+    expect(await room(usage)).toBe(100);
+    await writes.createAsset({ asset: asset("a1", 60), usageScopes: SCOPES, original: { kind: "classic", key: session("a1").key } });
+    expect(await room(usage)).toBe(40);
+  });
+});
+
 test("without a quota no statement is added", async () => {
   const sent: string[] = [];
   const [execute, batch] = [sql.execute.bind(sql), sql.batch.bind(sql)];
@@ -235,7 +303,8 @@ test("without a quota no statement is added", async () => {
   vi.spyOn(sql, "batch").mockImplementation((statements) => { sent.push(...statements.map((s) => s.sql)); return batch(statements); });
   const counted = async (run: () => Promise<unknown>) => { sent.length = 0; await run(); return sent.length; };
 
-  const { compat, usage, writes } = stores({});
+  const { blobs, compat, usage, writes } = stores({});
+  expect(await counted(() => blobs.reserve({ key: "assets/s1/f", rowId: "s1" }, 1000, { usageScopes: SCOPES, bytes: 1, exact: true }))).toBe(1);
   expect(await counted(() => usage.admit(SCOPES, 1))).toBe(0);
   expect(await counted(() => compat.createUpload(upload("u1"), 0, SCOPES))).toBe(1);
   expect(await counted(() => compat.updateUpload("u1" as UploadId, 0, open(1)))).toBe(1);

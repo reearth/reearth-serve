@@ -8,9 +8,11 @@
  */
 import type { BlobAdoption, OriginalSource } from "../../core/asset/repository";
 import { BLOB_GRACE_MS, type BlobRefKey, type ClassicKey, type Retirement } from "../../core/blob/model";
-import type { BlobRef, BlobRefStore, BlobState, Sweepable } from "../../core/blob/repository";
+import type { BlobRef, BlobRefStore, BlobState, ReservedRoom, Sweepable } from "../../core/blob/repository";
 import type { Row, SqlClient, SqlStatement, SqlValue } from "../../core/sql/port";
+import { NO_QUOTAS, type StorageQuotas } from "../../core/usage/quota";
 import { queryAll, queryFirst } from "./helpers";
+import { UploadHolds } from "./upload-holds";
 
 // ---------------------------------------------------------------------------
 // Statements used by SqlAtomicWrites
@@ -100,6 +102,17 @@ function retire({ key, since }: Retirement, now: number, guard: SqlGuard): SqlSt
           ${ON_KNOWN_KEY}`,
     args: [key, since, now, ...g.args],
   };
+}
+
+/** The key that the upload behind a new row had reserved for its bytes. */
+export function reservedKey(original: OriginalSource): string {
+  switch (original.kind) {
+    case "classic":
+    case "unreserved": return original.key;
+    case "written": return original.ref.key;
+    case "shared": return original.reservation;
+    case "adopted": return original.retire.key;
+  }
 }
 
 /**
@@ -276,7 +289,11 @@ const RESERVATION_LATENESS_MS = 60 * 60 * 1000;
 const SWEEP_STATES = ["deleting", "ready", "retired", "uploading"] as const satisfies readonly BlobState[];
 
 export class SqlBlobRefStore implements BlobRefStore {
-  constructor(private db: SqlClient) {}
+  private readonly holds: UploadHolds;
+
+  constructor(private db: SqlClient, quotas: StorageQuotas = NO_QUOTAS) {
+    this.holds = new UploadHolds(db, quotas);
+  }
 
   async find(key: string): Promise<BlobRef | null> {
     const row = await queryFirst(this.db, "SELECT * FROM blob_refs WHERE key = ?1", [key]);
@@ -296,14 +313,18 @@ export class SqlBlobRefStore implements BlobRefStore {
     await this.db.execute("UPDATE blob_refs SET sha256 = NULL, updated_at = ?2 WHERE key = ?1 AND state = 'ready'", [key, now]);
   }
 
-  async reserve(object: BlobRefKey | ClassicKey, since: number): Promise<void> {
+  async reserve(object: BlobRefKey | ClassicKey, since: number, room?: ReservedRoom): Promise<void> {
     const unused = "rowId" in object ? noRow(object.rowId)(7) : ALWAYS(7);
     const now = Date.now();
-    const result = await this.db.execute(
-      `INSERT INTO blob_refs (key, scope, sha256, ref_count, state, zero_since, created_at, updated_at)
+    const insert = {
+      sql: `INSERT INTO blob_refs (key, scope, sha256, ref_count, state, zero_since, created_at, updated_at)
          SELECT ?1, ?2, ?3, 0, 'uploading', ?4, ?5, ?5 WHERE unixepoch() * 1000 < ?6 AND ${unused.sql}`,
-      ["scope" in object ? [object.key, object.scope, object.sha256] : [object.key, null, null], since, now, now + RESERVATION_LATENESS_MS, unused.args].flat(),
-    );
+      args: ["scope" in object ? [object.key, object.scope, object.sha256] : [object.key, null, null], since, now, now + RESERVATION_LATENESS_MS, unused.args].flat(),
+    };
+    const holds = room ? this.holds.take(object.key, room) : [];
+    const [result] = holds.length === 0 ? [await this.db.execute(insert.sql, insert.args)] : await this.db.batch([insert, ...holds]).catch(async (e: unknown) => {
+      throw await this.holds.refusal(e, async () => room!.usageScopes);
+    });
     if (result.rowsAffected === 0) throw new Error(`${object.key} already has a row, or the reservation came too late: more than an hour, by the database's clock`);
   }
 

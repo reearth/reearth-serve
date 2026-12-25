@@ -1,6 +1,6 @@
 import type { MultipartUploadResult, PresignedUploadResult, UploadSession } from "../model";
 import type { PresignedPut, PresignedPutOptions, PresignedUrlGenerator, UploadSessionStore } from "../repository";
-import { gzippedByClient } from "../compression";
+import { gzippedByClient, largestStoredSize } from "../compression";
 import { generateId, storageKey, versionStorageKey } from "./shared";
 import { storedMediaType } from "../../file/media-type";
 import type { BlobRefStore } from "../../blob/repository";
@@ -44,6 +44,8 @@ export async function createUploadSession(
     blobScope?: string | null;
     /** The ledger the session's key is reserved in (ADR-017 §5). Without it the session has no reservation. */
     blobRefs?: BlobRefStore;
+    /** The scopes under whose quotas the session holds room until it ends (ADR-004). */
+    usageScopes?: string[];
     /** The asset the upload adds a version to. Omitted, completing the session creates an asset. */
     assetId?: string;
   },
@@ -77,7 +79,7 @@ async function startSession(
     compress: boolean; sha256: string | undefined; key: string; blobScope: string | undefined;
     filename: string; size: number; partCount?: number;
   },
-  options?: { sessionId?: string | null; projectId?: string | null; skipExtraction?: boolean; blobRefs?: BlobRefStore; assetId?: string },
+  options?: { sessionId?: string | null; projectId?: string | null; skipExtraction?: boolean; blobRefs?: BlobRefStore; usageScopes?: string[]; assetId?: string },
 ): Promise<PresignedUploadResult | MultipartUploadResult> {
   const { id, now, urlExpirySeconds, contentType, compress, sha256, key } = params;
   const encodingOpts = compress ? { contentEncoding: "gzip" as const } : undefined;
@@ -88,7 +90,8 @@ async function startSession(
   // Recorded before any URL leaves the server, so whatever a client writes has
   // a ledger row. Called once every URL is signed: their lifetime is counted
   // from then, and the grace period of an unused reservation from its end.
-  const reserve = () => options?.blobRefs?.reserve({ key, rowId: id }, Date.now() + urlExpirySeconds * 1000);
+  const reserve = () => options?.blobRefs?.reserve({ key, rowId: id }, Date.now() + urlExpirySeconds * 1000,
+    { usageScopes: options.usageScopes ?? [], bytes: largestStoredSize(params.size, compress), exact: !compress });
 
   // Multipart upload
   if (params.partCount && params.partCount > 1) {
