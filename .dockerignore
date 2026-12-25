@@ -1,0 +1,12 @@
+# Only what the Node build reads. Anything new stays out until it is listed.
+*
+!package.json
+!package-lock.json
+!scripts/build-node.mjs
+!adapters
+!core
+!runtime
+!shared
+**/*.test.ts
+**/.env*
+**/.dev.vars*

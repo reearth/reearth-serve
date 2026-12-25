@@ -13,29 +13,32 @@ export class SecretKey {
   }
 }
 
-export type S3Config = {
+export type S3Location = {
   /** Origin the server sends requests to. */
   endpoint: string;
   /** Origin put in presigned URLs. */
   publicEndpoint: string;
-  accessKeyId: string;
-  secretAccessKey: SecretKey;
   bucket: string;
   region: string;
   pathStyle: boolean;
 };
 
+export type S3Key = { accessKeyId: string; secretAccessKey: SecretKey; sessionToken?: SecretKey };
+
+/** Keys that a cloud gives to the machine and replaces while the server runs. */
+export type CredentialSource = () => Promise<S3Key>;
+
+export type S3Config = S3Location & S3Key;
+export type S3ClientConfig = S3Config | (S3Location & { credentials: CredentialSource });
+
 type Env = Record<string, string | undefined>;
 
 const PREFIX = "OBJECT_STORE_";
-const REQUIRED = [
-  "OBJECT_STORE_ENDPOINT",
-  "OBJECT_STORE_ACCESS_KEY_ID",
-  "OBJECT_STORE_SECRET_ACCESS_KEY",
-  "OBJECT_STORE_BUCKET",
-] as const;
+const LOCATION = ["OBJECT_STORE_ENDPOINT", "OBJECT_STORE_BUCKET"];
+const KEY = ["OBJECT_STORE_ACCESS_KEY_ID", "OBJECT_STORE_SECRET_ACCESS_KEY"];
 const KNOWN: readonly string[] = [
-  ...REQUIRED,
+  ...LOCATION,
+  ...KEY,
   "OBJECT_STORE_REGION",
   "OBJECT_STORE_PATH_STYLE",
   "OBJECT_STORE_PUBLIC_ENDPOINT",
@@ -49,13 +52,29 @@ const KNOWN: readonly string[] = [
  * endpoint may contain a password.
  */
 export function parseS3Config(env: Env): S3Config | null {
+  const location = parseLocation(env, [...LOCATION, ...KEY]);
+  return location && {
+    ...location,
+    accessKeyId: credential(env, "OBJECT_STORE_ACCESS_KEY_ID"),
+    secretAccessKey: new SecretKey(credential(env, "OBJECT_STORE_SECRET_ACCESS_KEY")),
+  };
+}
+
+/** Like `parseS3Config`, where the key comes from elsewhere and a fixed one is a mistake. */
+export function parseS3Location(env: Env): S3Location | null {
+  const fixed = KEY.filter((name) => env[name]);
+  if (fixed.length > 0) throw new Error(`remove ${fixed.join(" and ")}: the platform provides the key`);
+  return parseLocation(env, LOCATION);
+}
+
+function parseLocation(env: Env, required: readonly string[]): S3Location | null {
   const present = Object.keys(env).filter((name) => name.startsWith(PREFIX) && env[name]);
   if (present.length === 0) return null;
 
   const unknown = present.filter((name) => !KNOWN.includes(name));
   if (unknown.length > 0) throw new Error(`unknown object storage setting: ${unknown.join(", ")}`);
 
-  const missing = REQUIRED.filter((name) => !env[name]);
+  const missing = required.filter((name) => !env[name]);
   if (missing.length > 0) {
     throw new Error(`object storage is only partly configured; also set ${missing.join(", ")}`);
   }
@@ -68,15 +87,13 @@ export function parseS3Config(env: Env): S3Config | null {
     publicEndpoint: env.OBJECT_STORE_PUBLIC_ENDPOINT
       ? origin(env, "OBJECT_STORE_PUBLIC_ENDPOINT", { allowHttp, pathStyle })
       : endpoint,
-    accessKeyId: credential(env, "OBJECT_STORE_ACCESS_KEY_ID"),
-    secretAccessKey: new SecretKey(credential(env, "OBJECT_STORE_SECRET_ACCESS_KEY")),
     bucket: bucketName(env.OBJECT_STORE_BUCKET ?? "", pathStyle),
     region: regionName(env.OBJECT_STORE_REGION || "auto"),
     pathStyle,
   };
 }
 
-function flag(env: Env, name: string, fallback: boolean): boolean {
+export function flag(env: Env, name: string, fallback: boolean): boolean {
   const value = env[name];
   if (!value) return fallback;
   if (value !== "true" && value !== "false") throw new Error(`${name} must be "true" or "false"`);
@@ -103,12 +120,12 @@ function origin(env: Env, name: string, rules: { allowHttp: boolean; pathStyle: 
   return url.origin;
 }
 
-function isLoopback(host: string): boolean {
+export function isLoopback(host: string): boolean {
   return host === "localhost" || host === "::1" || (isIP(host) === 4 && host.startsWith("127."));
 }
 
 /** Rejected here because the HTTP layer quotes a header it refuses, key ID included. */
-function credential(env: Env, name: string): string {
+export function credential(env: Env, name: string): string {
   const value = env[name] ?? "";
   if (!/^[\x21-\x7e]+$/.test(value)) throw new Error(`${name} must be printable ASCII without spaces`);
   return value;

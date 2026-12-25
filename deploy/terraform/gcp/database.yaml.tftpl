@@ -1,0 +1,43 @@
+#cloud-config
+write_files:
+  - path: /etc/systemd/system/sqld.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      After=docker.service network-online.target
+      Requires=docker.service
+
+      [Service]
+      Environment=HOME=/home/sqld
+      ExecStartPre=/bin/bash /etc/sqld-disk.sh
+      ExecStartPre=/usr/bin/docker-credential-gcr configure-docker --registries=${registry}
+      ExecStart=/usr/bin/docker run --rm --name sqld \
+        --user 666:666 --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
+        --publish 8080:8080 --volume /mnt/disks/database/sqld:/var/lib/sqld \
+        --env SQLD_NODE=standalone --env SQLD_AUTH_JWT_KEY=${public_key} \
+        --entrypoint docker-entrypoint.sh ${image} /bin/sqld
+      ExecStop=/usr/bin/docker stop --time 60 sqld
+      Restart=always
+      RestartSec=5
+
+  - path: /etc/sqld-disk.sh
+    permissions: "0644"
+    content: |
+      set -euo pipefail
+      disk=/dev/disk/by-id/google-database
+      dir=/mnt/disks/database
+      mkdir -p /home/sqld "$dir"
+      mountpoint -q "$dir" && exit 0
+      # 2 means that the disk holds nothing. Any other failure must not format it.
+      found=0
+      blkid --probe "$disk" || found=$?
+      if [ "$found" = 2 ]; then mkfs.ext4 -m 0 "$disk"; elif [ "$found" != 0 ]; then exit 1; fi
+      mount -o discard,defaults "$disk" "$dir"
+      mkdir -p "$dir/sqld"
+      chown 666:666 "$dir/sqld"
+      # The system refuses connections until told otherwise.
+      iptables -w -C INPUT -p tcp --dport 8080 -j ACCEPT 2>/dev/null || iptables -w -A INPUT -p tcp --dport 8080 -j ACCEPT
+
+runcmd:
+  - systemctl daemon-reload
+  - systemctl start sqld.service

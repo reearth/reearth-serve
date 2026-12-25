@@ -1,0 +1,103 @@
+# Serve with its database, file store and cron on one machine.
+#
+#   node deploy/docker/new-settings.mjs https://files.example.com
+#   docker compose -f deploy/docker/compose.yaml up --build --detach
+#
+# Serve listens on 127.0.0.1:8788, or on SERVE_PORT. Put a reverse proxy with TLS in front of it.
+# Add -f deploy/docker/compose.containers.yaml to extract archives.
+name: serve
+
+x-hardened: &hardened
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
+
+services:
+  serve:
+    <<: *hardened
+    build: { context: ../.., dockerfile: deploy/docker/Dockerfile }
+    image: serve
+    env_file: [{ path: .env, required: true }]
+    environment:
+      TRUSTED_PROXY_HOPS: "1"
+      DATABASE_URL: http://database:8080
+      DATABASE_ALLOW_HTTP: "true"
+      OBJECT_STORE_ENDPOINT: http://store:7070
+      OBJECT_STORE_ALLOW_HTTP: "true"
+      OBJECT_STORE_REGION: us-east-1
+      OBJECT_STORE_BUCKET: files
+      # Only the cron and containers use this port. Do not publish it.
+      INTERNAL_PORT: "8789"
+      CONTAINER_CALLBACK_URL: http://serve:8789
+    ports: ["127.0.0.1:${SERVE_PORT:-8788}:8788"]
+    networks: [outside, data]
+    mem_limit: 2g
+    depends_on:
+      database: { condition: service_healthy }
+      bucket: { condition: service_completed_successfully }
+
+  cron:
+    <<: *hardened
+    image: serve
+    command: [node, bin/tick.mjs, --every, "60"]
+    environment:
+      CONTAINER_CALLBACK_URL: http://serve:8789
+      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:?run deploy/docker/new-settings.mjs first}
+    healthcheck: { disable: true }
+    networks: [data]
+    mem_limit: 128m
+    depends_on: { serve: { condition: service_healthy } }
+
+  database:
+    <<: *hardened
+    image: ghcr.io/tursodatabase/libsql-server@sha256:f8ca0134cdded747793888e48591aece07647d9d598d3ac229aabfa93159ca88
+    # The image's own entrypoint starts as root to change to this user.
+    user: "666:666"
+    entrypoint: [docker-entrypoint.sh, /bin/sqld]
+    environment:
+      SQLD_NODE: standalone
+      # Without this key, the database would accept anyone on its network.
+      SQLD_AUTH_JWT_KEY: ${DATABASE_AUTH_JWT_KEY:?run deploy/docker/new-settings.mjs first}
+    volumes: [database:/var/lib/sqld]
+    tmpfs: [/tmp]
+    networks: [data]
+    healthcheck:
+      test: [CMD, bash, -c, "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /health HTTP/1.0\r\n\r\n' >&3 && head -1 <&3 | grep -q 200"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  store:
+    <<: *hardened
+    image: &store versity/versitygw@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158
+    command: [--port, ":7070", posix, --sidecar, /files/meta, /files/data]
+    environment:
+      ROOT_ACCESS_KEY: ${OBJECT_STORE_ACCESS_KEY_ID:?run deploy/docker/new-settings.mjs first}
+      ROOT_SECRET_KEY: ${OBJECT_STORE_SECRET_ACCESS_KEY:?run deploy/docker/new-settings.mjs first}
+    volumes: [files:/files]
+    tmpfs: [/tmp]
+    networks: [data]
+    # Clients upload large files straight to the store. For that, publish it
+    # behind the proxy too and set OBJECT_STORE_PUBLIC_ENDPOINT in .env.
+    # ports: ["127.0.0.1:7070:7070"]
+    depends_on: { bucket: { condition: service_completed_successfully } }
+
+  # The store keeps each bucket as a directory.
+  bucket:
+    <<: *hardened
+    restart: "no"
+    image: *store
+    entrypoint: [mkdir, -p, /files/data/files, /files/meta]
+    volumes: [files:/files]
+    network_mode: none
+
+networks:
+  outside:
+  # Neither the database nor the store can reach the internet, or be reached from it.
+  data: { internal: true }
+
+volumes:
+  database:
+  files:

@@ -62,6 +62,8 @@ var (
 type R2Client struct {
 	client *s3.Client
 	bucket string
+	// Without TLS the SDK signs the hash of a body, so it has to read it twice.
+	plainHTTP bool
 }
 
 // R2Config holds the configuration for connecting to an S3-compatible object
@@ -104,7 +106,7 @@ func NewR2Client(ctx context.Context, cfg R2Config) (*R2Client, error) {
 		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
 	})
 
-	return &R2Client{client: client, bucket: cfg.Bucket}, nil
+	return &R2Client{client: client, bucket: cfg.Bucket, plainHTTP: strings.HasPrefix(cfg.Endpoint, "http://")}, nil
 }
 
 // objectStoreStallTimeout bounds how long any single object-store connection
@@ -229,7 +231,23 @@ func (r *R2Client) HeadObject(ctx context.Context, key string) (int64, error) {
 
 func (r *R2Client) PutObject(ctx context.Context, key string, body io.Reader, contentLength int64, contentType string, opts *PutOptions) error {
 	if contentLength < 0 {
-		return r.putObjectMultipart(ctx, key, body, contentType, opts)
+		return r.putObjectMultipart(ctx, key, body, contentLength, contentType, opts)
+	}
+	if _, seekable := body.(io.Seeker); r.plainHTTP && !seekable {
+		// One byte more than declared, to notice a body that is too long.
+		body = io.LimitReader(body, contentLength+1)
+		if contentLength > multipartPartSize {
+			return r.putObjectMultipart(ctx, key, body, contentLength, contentType, opts)
+		}
+		buf := bytes.NewBuffer(make([]byte, 0, contentLength+bytes.MinRead))
+		n, err := io.Copy(buf, body)
+		if err != nil {
+			return fmt.Errorf("failed to read body for %s: %w", key, err)
+		}
+		if n != contentLength {
+			return errBodyLength(key, contentLength)
+		}
+		body = bytes.NewReader(buf.Bytes())
 	}
 
 	input := &s3.PutObjectInput{
@@ -249,6 +267,10 @@ func (r *R2Client) PutObject(ctx context.Context, key string, body io.Reader, co
 	return nil
 }
 
+func errBodyLength(key string, contentLength int64) error {
+	return fmt.Errorf("body for %s is not the declared %d bytes", key, contentLength)
+}
+
 // metadata holds what file delivery needs to answer a byte range of a file that
 // is stored compressed. The name is a stored format, which the core reads too.
 func (o *PutOptions) metadata() map[string]string {
@@ -263,7 +285,9 @@ const (
 	maxMultipartParts = 10_000           // the most R2 and S3 accept
 )
 
-func (r *R2Client) putObjectMultipart(ctx context.Context, key string, body io.Reader, contentType string, opts *PutOptions) error {
+// putObjectMultipart uploads body in parts. A negative contentLength means that
+// the length is not known.
+func (r *R2Client) putObjectMultipart(ctx context.Context, key string, body io.Reader, contentLength int64, contentType string, opts *PutOptions) error {
 	createInput := &s3.CreateMultipartUploadInput{
 		Bucket:      &r.bucket,
 		Key:         &key,
@@ -281,6 +305,7 @@ func (r *R2Client) putObjectMultipart(ctx context.Context, key string, body io.R
 
 	var completedParts []types.CompletedPart
 	partNumber := int32(1)
+	total := int64(0)
 
 	// Read the next part into a Buffer that grows with actual content rather
 	// than pre-allocating multipartPartSize per call. Phase B fans out up to
@@ -295,6 +320,7 @@ func (r *R2Client) putObjectMultipart(ctx context.Context, key string, body io.R
 			_ = r.abortMultipartUpload(ctx, key, uploadID)
 			return fmt.Errorf("failed to read body for %s: %w", key, copyErr)
 		}
+		total += n
 		if n > 0 {
 			// Take a fresh address per iteration. Reusing &partNumber across
 			// loop iterations would let `partNumber++` below mutate every
@@ -324,6 +350,11 @@ func (r *R2Client) putObjectMultipart(ctx context.Context, key string, body io.R
 		if copyErr == io.EOF || n < multipartPartSize {
 			break
 		}
+	}
+
+	if contentLength >= 0 && total != contentLength {
+		_ = r.abortMultipartUpload(ctx, key, uploadID)
+		return errBodyLength(key, contentLength)
 	}
 
 	if len(completedParts) == 0 {

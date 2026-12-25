@@ -1,5 +1,7 @@
 import { Container } from "@cloudflare/containers";
-import { archiveExtractorEnv, integrityVerifierEnv, objectStoreEnv, type ObjectStoreCredentials } from "./container-env";
+import { extractionGrant, MIN_GRANT_SECRET_LENGTH, RunGrantCodec, verificationGrant } from "../../core/container/grant";
+import { archiveExtractorEnv } from "../container/run-env";
+import { integrityVerifierEnv, objectStoreEnv, type ObjectStoreCredentials } from "./container-env";
 import { R2PresignedUrlGenerator } from "./presigned";
 import { legacyThumbKey, versionThumbKey } from "../../core/asset/usecase/shared";
 import { THUMBNAIL_CONTENT_TYPE, THUMBNAIL_SIZES, thumbnailFilename, type ThumbnailSize } from "../../core/thumbnail/sizes";
@@ -191,11 +193,14 @@ export class CloudflareContainerLauncher implements ContainerLauncher {
     const id = archiveExtractor.idFromName(params.jobId);
     const stub = archiveExtractor.get(id) as DurableObjectStub & ArchiveExtractorContainer;
 
+    // The container parses an untrusted archive, so it may report on this job
+    // only, and never sees the shared secret.
+    const grant = await codecOf(internalApiSecret).bearer(extractionGrant(params, Date.now()));
     const envVars = {
       ...objectStoreEnv(objectStore),
       ...archiveExtractorEnv(params, { archiveIndex: this.config.archiveIndex }),
       WORKER_API_URL: this.config.baseUrl,
-      INTERNAL_API_SECRET: internalApiSecret,
+      INTERNAL_API_SECRET: grant,
     };
 
     // startExtraction catches container.start() failures internally (a thrown
@@ -232,7 +237,7 @@ export class CloudflareContainerLauncher implements ContainerLauncher {
       ...objectStoreEnv(objectStore),
       ...integrityVerifierEnv(params),
       WORKER_API_URL: this.config.baseUrl,
-      INTERNAL_API_SECRET: internalApiSecret,
+      INTERNAL_API_SECRET: await codecOf(internalApiSecret).bearer(verificationGrant(params, Date.now())),
     });
     if (result !== "started") {
       throw new Error(`verifier container failed to start: ${result}`);
@@ -273,6 +278,13 @@ export class CloudflareContainerLauncher implements ContainerLauncher {
     const res = await stub.generate({}, request);
     return readThumbnailResult(res);
   }
+}
+
+function codecOf(internalApiSecret: string): RunGrantCodec {
+  if (internalApiSecret.length < MIN_GRANT_SECRET_LENGTH) {
+    throw new Error(`containers need INTERNAL_API_SECRET with at least ${MIN_GRANT_SECRET_LENGTH} random characters`);
+  }
+  return new RunGrantCodec(internalApiSecret);
 }
 
 async function signThumbnailUrls(signer: R2PresignedUrlGenerator, params: ThumbnailGeneratorParams) {

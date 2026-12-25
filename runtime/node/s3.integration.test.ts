@@ -13,7 +13,7 @@ import { S3Client } from "../../adapters/s3/client";
 import { parseS3Config } from "../../adapters/s3/config";
 
 const READY_TIMEOUT_MS = 20_000;
-const ENTRYPOINT = fileURLToPath(new URL("./index.ts", import.meta.url));
+const ENTRYPOINT = fileURLToPath(new URL("./start.ts", import.meta.url));
 
 function required(name: string): string {
   const value = process.env[name];

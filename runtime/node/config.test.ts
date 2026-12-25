@@ -23,6 +23,34 @@ describe("loadConfig", () => {
     expect(config.signingSecret).toBeUndefined();
   });
 
+  test("containers call back at BASE_URL unless CONTAINER_CALLBACK_URL names another origin", () => {
+    expect(loadConfig({ BASE_URL: "https://serve.test" }).containerCallbackUrl).toBe("https://serve.test");
+    expect(loadConfig({ INTERNAL_PORT: "8789", CONTAINER_CALLBACK_URL: "http://serve:8789/" }).containerCallbackUrl).toBe("http://serve:8789");
+  });
+
+  test("with site hosts, CONTAINER_CALLBACK_URL with another host needs a side that answers it", () => {
+    const withoutSites = { BASE_URL: "https://serve.test", CONTAINER_CALLBACK_URL: "http://serve:8788" };
+    expect(loadConfig(withoutSites).containerCallbackUrl).toBe("http://serve:8788");
+    const env = { ...withoutSites, SITE_HOST_SUFFIX: ".sites.example.net", SITE_REGISTRABLE_DOMAIN: "example.net" };
+    expect(() => loadConfig(env)).toThrow("CONTAINER_CALLBACK_URL with another host than BASE_URL needs INTERNAL_PORT or SERVE_SIDE");
+    expect(loadConfig({ ...env, SERVE_SIDE: "internal" }).side).toBe("internal");
+    expect(loadConfig({ ...env, CONTAINER_CALLBACK_URL: "http://localhost:8788" }).side).toBe("both");
+  });
+
+  test.each(["serve:8788", "ftp://serve", "http://serve/path", "http://user:hunter2@serve", "http://serve?x=1"])(
+    "a CONTAINER_CALLBACK_URL that is more than an origin fails without showing its value: %s",
+    (value) => {
+      expect(() => loadConfig({ CONTAINER_CALLBACK_URL: value })).toThrow(/^CONTAINER_CALLBACK_URL must be (?!.*hunter2)/);
+    },
+  );
+
+  test("CONTAINER_CALLBACK_URL must not take over a compat or site host", () => {
+    const taken = { BASE_URL: "https://serve.example", COMPAT_GCS_HOST: "gcs.test", SITE_HOST_SUFFIX: ".sites.example.net", SITE_REGISTRABLE_DOMAIN: "example.net" };
+    for (const host of ["gcs.test", "abc.sites.example.net"]) {
+      expect(() => loadConfig({ ...taken, CONTAINER_CALLBACK_URL: `http://${host}` })).toThrow(/^CONTAINER_CALLBACK_URL/);
+    }
+  });
+
   test("SIGNING_SECRET is read, and an empty value is no secret at all", () => {
     expect(loadConfig({ SIGNING_SECRET: "s3cret" }).signingSecret).toBe("s3cret");
     expect(loadConfig({ SIGNING_SECRET: "" }).signingSecret).toBeUndefined();
@@ -162,10 +190,12 @@ describe("loadConfig", () => {
     expect(loadConfig({ PORT: "9000", BASE_URL: "https://x.test" }).baseUrl).toBe("https://x.test");
   });
 
-  test("anonymous uploads stay closed unless the value is exactly \"true\"", () => {
+  test("anonymous uploads stay closed unless the value is \"true\", and an unclear value refuses to start", () => {
     expect(loadConfig({}).anonymousUploadEnabled).toBe(false);
-    expect(loadConfig({ ANONYMOUS_UPLOAD_ENABLED: "1" }).anonymousUploadEnabled).toBe(false);
-    expect(loadConfig({ ANONYMOUS_UPLOAD_ENABLED: "TRUE" }).anonymousUploadEnabled).toBe(false);
+    expect(loadConfig({ ANONYMOUS_UPLOAD_ENABLED: "false" }).anonymousUploadEnabled).toBe(false);
+    for (const unclear of ["1", "TRUE", "yes"]) {
+      expect(() => loadConfig({ ANONYMOUS_UPLOAD_ENABLED: unclear })).toThrow("ANONYMOUS_UPLOAD_ENABLED");
+    }
     expect(loadConfig({ ANONYMOUS_UPLOAD_ENABLED: "true" }).anonymousUploadEnabled).toBe(true);
   });
 
@@ -191,10 +221,12 @@ describe("loadConfig", () => {
     expect(loadConfig(env).loopbackOnly).toBe(loopbackOnly);
   });
 
-  test("a non-numeric or zero TTL falls back to the default", () => {
-    expect(loadConfig({ ASSET_TTL_SECONDS: "60" }).assetTtlSeconds).toBe(60);
-    expect(loadConfig({ ASSET_TTL_SECONDS: "nope" }).assetTtlSeconds).toBe(3600);
-    expect(loadConfig({ ASSET_TTL_SECONDS: "0" }).assetTtlSeconds).toBe(3600);
+  test("numbers take no unit, and switches only true or false", () => {
+    expect(loadConfig({ ASSET_TTL_SECONDS: "60", TRUST_PROXY: "false" })).toMatchObject({ assetTtlSeconds: 60, trustProxy: false });
+    expect(loadConfig({ ASSET_TTL_SECONDS: "" }).assetTtlSeconds).toBe(3600);
+    for (const [name, value] of [["ASSET_TTL_SECONDS", "1h"], ["ASSET_TTL_SECONDS", "0"], ["EXTRACTION_STUCK_THRESHOLD_SECONDS", "30m"], ["PORT", "http"], ["TRUST_PROXY", "1"], ["HTTP2", "yes"]]) {
+      expect(() => loadConfig({ [name]: value }), `${name}=${value}`).toThrow(name);
+    }
   });
 
   test("OBJECT_STORE_* selects the object store, with path-style addressing by default", () => {
@@ -215,9 +247,59 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ ...OBJECT_STORE, OBJECT_STORE_BUKCET: "files" })).toThrow("OBJECT_STORE_BUKCET");
   });
 
-  test("an unsupported CONTAINER_LAUNCHER fails loudly instead of silently doing nothing", () => {
-    expect(() => loadConfig({ CONTAINER_LAUNCHER: "docker" })).toThrow(/not supported/);
+  test("an unknown CONTAINER_LAUNCHER fails loudly instead of silently doing nothing", () => {
+    expect(() => loadConfig({ CONTAINER_LAUNCHER: "podman" })).toThrow('CONTAINER_LAUNCHER must be "none" or "docker"');
     expect(loadConfig({ CONTAINER_LAUNCHER: "none" }).containerLauncher).toBe("none");
+  });
+
+  const LAUNCHER = {
+    ...OBJECT_STORE,
+    BASE_URL: "https://serve.example.test",
+    CONTAINER_LAUNCHER: "docker",
+    CONTAINER_NETWORK: "serve-jobs",
+    CONTAINER_EXTRACTOR_IMAGE: "extractor",
+    CONTAINER_CALLBACK_URL: "http://serve:8789",
+    INTERNAL_PORT: "8789",
+    INTERNAL_API_SECRET: "x".repeat(32),
+  };
+
+  test("CONTAINER_LAUNCHER=docker, and stalled jobs are retried sooner with a launcher", () => {
+    expect(loadConfig(LAUNCHER)).toMatchObject({
+      containerLauncher: { kind: "docker" },
+      containerCallbackUrl: "http://serve:8789",
+      extractionStuckThresholdSeconds: 1800,
+    });
+    expect(loadConfig({}).extractionStuckThresholdSeconds).toBe(86_400);
+    expect(loadConfig({ ...LAUNCHER, EXTRACTION_STUCK_THRESHOLD_SECONDS: "600" }).extractionStuckThresholdSeconds).toBe(600);
+  });
+
+  test.each([
+    ["no network", { CONTAINER_NETWORK: undefined }, "CONTAINER_NETWORK"],
+    ["no image", { CONTAINER_EXTRACTOR_IMAGE: undefined }, "CONTAINER_EXTRACTOR_IMAGE"],
+    ["no port of its own for containers", { INTERNAL_PORT: undefined }, "INTERNAL_PORT"],
+    ["the same port for everyone", { INTERNAL_PORT: "8788" }, "INTERNAL_PORT"],
+    ["no object store", Object.fromEntries(Object.keys(OBJECT_STORE).map((name) => [name, undefined])), "OBJECT_STORE_*"],
+    ["no internal secret", { INTERNAL_API_SECRET: undefined }, "INTERNAL_API_SECRET"],
+    ["a short internal secret", { INTERNAL_API_SECRET: "x".repeat(31) }, "INTERNAL_API_SECRET"],
+    ["a loopback callback address", { CONTAINER_CALLBACK_URL: "http://127.0.0.1:8788" }, "CONTAINER_CALLBACK_URL"],
+    ["a server that listens on loopback only", { ANONYMOUS_UPLOAD_ENABLED: "true" }, "loopback"],
+  ])("a launcher with %s refuses to start", (_, settings, message) => {
+    expect(() => loadConfig({ ...LAUNCHER, ...settings })).toThrow(message);
+  });
+
+  test("a misspelled container setting refuses to start, with a launcher or without", () => {
+    expect(() => loadConfig({ ...LAUNCHER, CONTAINER_MAX_RUNING: "8" })).toThrow("unknown container setting: CONTAINER_MAX_RUNING");
+    expect(() => loadConfig({ CONTAINER_LAUNCHR: "docker" })).toThrow("CONTAINER_LAUNCHR");
+    // Azure Container Apps and Distrobox set these in every container.
+    expect(loadConfig({ CONTAINER_APP_NAME: "serve", CONTAINER_ID: "box" }).containerLauncher).toBe("none");
+    const ofKubernetes = { CONTAINER_REGISTRY_SERVICE_HOST: "10.0.0.1", CONTAINER_REGISTRY_SERVICE_PORT_HTTP: "80", CONTAINER_REGISTRY_PORT: "tcp://10.0.0.1:80", CONTAINER_REGISTRY_PORT_80_TCP_ADDR: "10.0.0.1" };
+    expect(loadConfig(ofKubernetes).containerLauncher).toBe("none");
+  });
+
+  test("a launcher that has only BASE_URL to call back to needs one that is not localhost", () => {
+    const settings = { ...LAUNCHER, CONTAINER_CALLBACK_URL: undefined };
+    expect(loadConfig(settings).containerCallbackUrl).toBe("https://serve.example.test");
+    expect(() => loadConfig({ ...settings, BASE_URL: undefined })).toThrow("CONTAINER_CALLBACK_URL");
   });
 
   test("CREDENTIALED_ORIGINS is parsed, and a malformed entry refuses to start", () => {

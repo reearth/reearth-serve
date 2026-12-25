@@ -1,13 +1,15 @@
 import { handleScheduled } from "../../core/cleanup/handler";
 import { handleEventSchedule } from "../../core/event/scheduled";
 import { handleQueue } from "../../core/extraction/handler";
-import type { ThumbnailMessage } from "../../core/thumbnail/queue";
+import { touchPendingJob } from "../../core/job/usecase";
 import type { QueueMessage } from "../../core/queue/port";
+import { consumeThumbnails } from "../../core/thumbnail/consumer";
 import type { SqlJobQueue } from "../../adapters/sql/queue";
 import type { NodeRuntime } from "./deps";
 
-/** How many queued messages one tick may claim per queue. */
-const BATCH_SIZE = 50;
+/** After this long, a tick takes no other message from a queue and leaves the rest to the next one. */
+const QUEUE_BUDGET_MS = 45_000;
+const RENEW_MS = 5 * 60 * 1000;
 
 export type CronResult = {
   extraction: number;
@@ -20,26 +22,29 @@ export type CronResult = {
 
 /**
  * One tick of everything Cloudflare drives with a cron trigger and queue
- * consumers: the cleanup/retrigger pass, then a drain of each outbox queue
- * through the very same consumer the Worker uses, then the kv sweep.
+ * consumers: the cleanup/retrigger pass, then a drain of each outbox queue,
+ * then the kv sweep.
  *
  * Called from `POST /internal/cron`; there is no in-process timer, so the
  * operator decides the cadence (systemd timer, k8s CronJob, `while sleep`).
  */
 export async function runCron(runtime: NodeRuntime): Promise<CronResult> {
-  const { deps, extractionQueue, thumbnailQueue, kv } = runtime;
+  const { deps, extractionQueue, thumbnailQueue, kv, thumbnailThread: thread } = runtime;
   const skipped: string[] = [];
 
   await handleEventSchedule(deps, null);
   // The queues are drained even when a cleanup step failed, which the caller is told at the end.
   const cleanup = await handleScheduled(deps).then(() => null, (error: unknown) => ({ error }));
+  // After the pass above gave up on silent runs, and before the queue starts new
+  // ones. Queued work can still run when Docker does not answer this once.
+  await runtime.sweepContainers().catch((e: unknown) => console.error("Could not remove old containers:", e));
 
-  const extraction = await drain(extractionQueue, (messages) => handleQueue(messages, deps));
+  const extraction = await drain(extractionQueue, (message) => handleQueue([message], deps), ({ jobId }) => touchPendingJob(deps.jobs, jobId));
 
   let thumbnail = 0;
-  const consumeThumbnails = await loadThumbnailConsumer();
-  if (consumeThumbnails) {
-    thumbnail = await drain(thumbnailQueue, (messages) => consumeThumbnails(messages, deps));
+  const { inline, container } = deps.thumbnails.generators;
+  if (inline || container) {
+    thumbnail = await drain(thumbnailQueue, (message) => consumeThumbnails([message], deps, thread.generate));
   } else {
     skipped.push("thumbnail");
   }
@@ -50,47 +55,29 @@ export async function runCron(runtime: NodeRuntime): Promise<CronResult> {
   return { extraction, thumbnail, kvSwept, ...(skipped.length > 0 && { skipped }) };
 }
 
-async function drain<T>(
-  queue: SqlJobQueue<T>,
-  consume: (messages: QueueMessage<T>[]) => Promise<void>,
-): Promise<number> {
-  const messages = await queue.receive(BATCH_SIZE);
-  if (messages.length === 0) return 0;
-  try {
-    await consume(messages);
-  } finally {
-    // Retries buffered by the consumer are written even if it threw, so a
-    // partially-processed batch is not silently lost.
-    await queue.flush();
-  }
-  return messages.length;
-}
-
-type ThumbnailConsumer = (
-  messages: QueueMessage<ThumbnailMessage>[],
-  deps: NodeRuntime["deps"],
-) => Promise<void>;
-
-let thumbnailConsumer: ThumbnailConsumer | null | undefined;
-
 /**
- * The thumbnail consumer is loaded lazily because it pulls in jSquash's `.wasm`
- * modules, which only a bundler (wrangler/vite) can resolve — plain Node
- * cannot import them. Rather than crash the whole runtime at startup, we find
- * out once and report thumbnails as unavailable, leaving queued messages in the
- * table for a runtime that can do the work.
+ * One by one, because hashing a file or making thumbnails can take a minute.
+ * What a tick has no time for stays free for others, and what it finished is
+ * settled at once.
  */
-async function loadThumbnailConsumer(): Promise<ThumbnailConsumer | null> {
-  if (thumbnailConsumer !== undefined) return thumbnailConsumer;
-  try {
-    const module = await import("../../core/thumbnail/handler");
-    thumbnailConsumer = module.handleThumbnailQueue;
-  } catch (e) {
-    console.warn(
-      "Thumbnail generation is unavailable on this runtime (jSquash wasm cannot be loaded):",
-      e instanceof Error ? e.message : e,
-    );
-    thumbnailConsumer = null;
-  }
-  return thumbnailConsumer;
+async function drain<T>(queue: SqlJobQueue<T>, consume: (message: QueueMessage<T>) => Promise<void>, keepAlive?: (body: T) => Promise<void>): Promise<number> {
+  const deadline = Date.now() + QUEUE_BUDGET_MS;
+  let handled = 0;
+  do {
+    const [message] = await queue.receive(1);
+    if (!message) break;
+    // A large file takes longer to hash than a lease lasts, and than the pass above waits for a job.
+    const renewal = setInterval(() => {
+      Promise.all([queue.renew(), keepAlive?.(message.body)]).catch((e: unknown) => console.error("Could not renew a lease:", e));
+    }, RENEW_MS);
+    try {
+      await consume(message);
+    } finally {
+      clearInterval(renewal);
+      // Written even if the consumer threw, so what it finished is not done again.
+      await queue.flush();
+    }
+    handled++;
+  } while (Date.now() < deadline);
+  return handled;
 }

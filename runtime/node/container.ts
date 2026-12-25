@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import type {
   ArchiveExtractorParams,
   ContainerLauncher,
@@ -6,6 +5,7 @@ import type {
   IntegrityVerifierParams,
   ThumbnailGeneratorParams,
 } from "../../core/container/port";
+import { hashInProcess } from "../../adapters/container/integrity";
 import type { FileStorage } from "../../core/asset/repository";
 
 /**
@@ -17,13 +17,7 @@ import type { FileStorage } from "../../core/asset/repository";
  * to libvips is refused before it gets here, because
  * `Deps.thumbnails.generators.container` is false.
  *
- * Hash verification (ADR-017 §2) needs no container: it is one sequential read,
- * so it runs here, in process, against the same `FileStorage` the app uses, and
- * hands the hash straight back to the consumer.
- *
- * Spawning `docker run` from here is deliberately not implemented: it needs a
- * reachable object store and a callback URL the container can hit, neither of
- * which the in-memory default provides.
+ * Hash verification (ADR-017 §2) needs no container, so it still runs.
  */
 export class UnavailableContainerLauncher implements ContainerLauncher {
   readonly archiveExtractorAvailable = false;
@@ -44,17 +38,7 @@ export class UnavailableContainerLauncher implements ContainerLauncher {
     );
   }
 
-  /** Throws when the object is missing or the read breaks; the consumer retries. */
   async verifyIntegrity(params: IntegrityVerifierParams): Promise<IntegrityVerifierOutcome> {
-    const object = await this.storage.get(params.objectKey);
-    if (!object) throw new Error(`object ${params.objectKey} not found`);
-    const hash = createHash("sha256");
-    const reader = (object.body as ReadableStream<Uint8Array>).getReader();
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      hash.update(value);
-    }
-    return { sha256: hash.digest("hex") };
+    return hashInProcess(this.storage, params);
   }
 }

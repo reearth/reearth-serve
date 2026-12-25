@@ -76,7 +76,7 @@ describe.runIf(UPSTREAM)("an upstream", () => {
 
   async function start(settings: Record<string, string>) {
     await stop();
-    server = spawn(process.execPath, ["--experimental-sqlite", "--import", "tsx", "runtime/node/index.ts"], {
+    server = spawn(process.execPath, ["--experimental-sqlite", "--import", "tsx", "runtime/node/start.ts"], {
       stdio: ["ignore", "inherit", "inherit"],
       env: {
         ...process.env, PORT: port, BASE_URL: BASE, SQLITE_PATH: join(dir, "serve.db"), INTERNAL_API_SECRET: CRON_SECRET, SIGNING_SECRET: "e2e-signing-secret",

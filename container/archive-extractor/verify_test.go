@@ -288,12 +288,12 @@ func TestLoadVerifyConfigRequiresJobAndKey(t *testing.T) {
 		"OBJECT_STORE_BUCKET":            "bucket",
 		"JOB_ID":                         "j1",
 	}
-	if _, _, _, err := loadVerifyConfig(envFrom(vars)); err == nil || !strings.Contains(err.Error(), "OBJECT_KEY") {
+	if _, _, err := loadVerifyConfig(envFrom(vars)); err == nil || !strings.Contains(err.Error(), "OBJECT_KEY") {
 		t.Fatalf("err = %v, want OBJECT_KEY required", err)
 	}
 	vars["OBJECT_KEY"] = "assets/a1/big.bin"
 	vars["ASSET_ID"] = "a1"
-	cfg, store, _, err := loadVerifyConfig(envFrom(vars))
+	cfg, store, err := loadVerifyConfig(envFrom(vars))
 	if err != nil {
 		t.Fatal(err)
 	}

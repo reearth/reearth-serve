@@ -79,6 +79,19 @@ func (req generateRequest) checkNames() error {
 	return nil
 }
 
+func (req generateRequest) check() error {
+	if req.AssetID == "" || req.SourceKey == "" {
+		return errors.New("missing assetId or sourceKey")
+	}
+	if err := req.checkNames(); err != nil {
+		return err
+	}
+	if req.signed() && !req.hasEveryURL() {
+		return errors.New("missing a signed URL")
+	}
+	return nil
+}
+
 func (req generateRequest) hasEveryURL() bool {
 	for _, spec := range thumbSpecsLargestFirst {
 		if req.ThumbnailURLs[spec.Name] == "" {
@@ -108,6 +121,10 @@ func main() {
 	})
 	defer vips.Shutdown()
 
+	if raw := os.Getenv("THUMBNAIL_REQUEST"); raw != "" {
+		os.Exit(runOnce(raw))
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -132,29 +149,14 @@ func handleGenerate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("invalid request: %v", err), http.StatusBadRequest)
 		return
 	}
-	if req.AssetID == "" || req.SourceKey == "" {
-		http.Error(w, "missing assetId or sourceKey", http.StatusBadRequest)
-		return
-	}
-
-	if err := req.checkNames(); err != nil {
+	if err := req.check(); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
-	if req.signed() && !req.hasEveryURL() {
-		http.Error(w, "missing a signed URL", http.StatusBadRequest)
-		return
-	}
-
-	var sizes []string
-	err := inTime(r.Context(), func(ctx context.Context) (err error) {
-		sizes, err = generate(ctx, req)
-		return err
-	})
+	sizes, err := generateInTime(r.Context(), req)
 	if err != nil {
-		// govips appends a stack trace after the first line.
-		reason, _, _ := strings.Cut(err.Error(), "\n")
+		reason := firstLine(err)
 		log.Printf("generate failed for asset=%s version=%s: %s", req.AssetID, req.VersionID, reason)
 		var permanent permanentError
 		if errors.As(err, &permanent) {
@@ -165,6 +167,20 @@ func handleGenerate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sizes": sizes})
+}
+
+func generateInTime(ctx context.Context, req generateRequest) (sizes []string, err error) {
+	err = inTime(ctx, func(ctx context.Context) (err error) {
+		sizes, err = generate(ctx, req)
+		return err
+	})
+	return sizes, err
+}
+
+// firstLine leaves out the stack trace that govips appends.
+func firstLine(err error) string {
+	line, _, _ := strings.Cut(err.Error(), "\n")
+	return line
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {
@@ -353,14 +369,11 @@ func thumbKey(assetID, versionID, sizeName string) string {
 }
 
 func newS3Client(ctx context.Context) (*s3.Client, string, error) {
-	store, deprecated, err := objectstore.Load(os.Getenv, func(endpoint string) bool {
+	store, err := objectstore.Load(os.Getenv, func(endpoint string) bool {
 		return strings.Contains(endpoint, "r2.cloudflarestorage.com")
 	})
 	if err != nil {
 		return nil, "", fmt.Errorf("object store not configured: %w", err)
-	}
-	if msg := objectstore.DeprecationMessage(deprecated); msg != "" {
-		log.Print(msg)
 	}
 
 	cfg, err := config.LoadDefaultConfig(ctx,

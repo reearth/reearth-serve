@@ -135,16 +135,16 @@ describe("a job-status mirror write after the asset was deleted", () => {
     });
   });
 
-  test.each(["running", "completed", "failed"])("a %s report of a superseded run queues what it wrote after the delete", async (status) => {
+  test.each([["running", 409], ["completed", 200], ["failed", 409]])("a %s report of a superseded run queues what it wrote after the delete", async (status, answer) => {
     const { jobs, pendingCleanup } = runtime.deps;
     const job = (await jobs.find(assetId))!;
     await jobs.save({ ...job, status: "completed" });
-    expect((await postStatus(assetId, { status })).status).toBe(200);
+    expect((await postStatus(assetId, { status })).status).toBe(answer);
     expect(await pendingCleanup.list(10)).toEqual([]);
 
     expect((await request("DELETE", `/api/v1/assets/${assetId}`, { headers: { "X-Session-Id": sessionId } })).status).toBe(204);
     await jobs.save({ ...job, status: "completed" });
-    expect((await postStatus(assetId, { status })).status).toBe(200);
+    expect((await postStatus(assetId, { status })).status).toBe(answer);
     expect(await pendingCleanup.list(10)).toMatchObject([{ prefix: `assets/${assetId}/` }]);
     expect((await jobs.find(assetId))!.status).toBe("completed");
   });

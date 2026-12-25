@@ -25,12 +25,17 @@ async function protectedHandler(env: Record<string, string> = {}) {
 }
 
 /** One wrong Basic attempt from the socket, claiming a different client each time. */
-function wrongAttempt(handler: Awaited<ReturnType<typeof protectedHandler>>, i: number) {
+function wrongAttempt(
+  handler: Awaited<ReturnType<typeof protectedHandler>>,
+  i: number,
+  headers: Record<string, string> = {},
+) {
   const request = new Request(`http://localhost:8788/files/${ASSET_ID}`, {
     headers: {
       Authorization: `Basic ${btoa(":wrong-password")}`,
       "CF-Connecting-IP": `198.51.100.${i}`,
       "X-Forwarded-For": `203.0.113.${i}`,
+      ...headers,
     },
   });
   const env = { incoming: { socket: { remoteAddress: SOCKET } } } as unknown as HttpBindings;
@@ -46,12 +51,56 @@ describe("the Node runtime's client IP (ADR-013 B7)", () => {
     expect((await wrongAttempt(handler, RATE_LIMIT_PER_IP)).status).toBe(429);
   });
 
+  test("reads no more than 2 MiB of a body that is not a file", async () => {
+    const handler = createNodeHandler(buildNodeRuntime({ BASE_URL: "https://serve.example.com" }));
+    const send = async (path: string, headers = {}) => {
+      let sent = 0;
+      const body = new ReadableStream<Uint8Array>({ pull: (to) => (++sent > 100 ? to.close() : to.enqueue(new Uint8Array(1024 * 1024))) });
+      const request = new Request(`https://serve.example.com${path}`, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body, duplex: "half" } as RequestInit);
+      return { status: (await handler(request)).status, sent };
+    };
+    for (const path of ["/api/v1/projects", "/api/v1/workspaces", "/api/v1/assets/uploads", "/api/v1/assets/%75ploads", "/api/v1/assets/uploads/u1/complete", "/api/internal/jobs/j1/status"]) {
+      const { status, sent } = await send(path);
+      expect(status, path).toBe(413);
+      expect(sent, path).toBeLessThan(6);
+    }
+    expect((await send("/api/v1/projects", { "Content-Length": String(3 * 1024 * 1024) })).status).toBe(413);
+    expect((await send("/api/v1/assets", { "Content-Length": String(100 * 1024 * 1024), "X-Filename": "a.bin" })).status).not.toBe(413);
+  });
+
+  test("with TRUSTED_PROXY_HOPS, only what the proxies appended counts", async () => {
+    const handler = await protectedHandler({ TRUSTED_PROXY_HOPS: "2" });
+    const attempt = (forged: number, client: string) =>
+      wrongAttempt(handler, forged, { "X-Forwarded-For": `203.0.113.${forged}, ${client}, 10.0.0.1` });
+    for (let i = 0; i < RATE_LIMIT_PER_IP; i++) expect((await attempt(i, "198.51.100.1")).status).toBe(401);
+    expect((await attempt(99, "198.51.100.1")).status).toBe(429);
+    expect((await attempt(99, "198.51.100.2")).status).toBe(401);
+  });
+
+  test.each([{ TRUSTED_PROXY_HOPS: "-1" }, { TRUSTED_PROXY_HOPS: "true" }, { TRUSTED_PROXY_HOPS: "1", TRUST_PROXY: "true" }])("%o is refused", (env) => {
+    expect(() => buildNodeRuntime(env)).toThrow("TRUSTED_PROXY_HOPS");
+  });
+
   test("TRUST_PROXY=true keeps the forwarded headers", async () => {
     const handler = await protectedHandler({ TRUST_PROXY: "true" });
     for (let i = 0; i <= RATE_LIMIT_PER_IP; i++) {
       expect((await wrongAttempt(handler, i)).status).toBe(401);
     }
   });
+});
+
+test("the health check answers a probe by address, and nothing else does", async () => {
+  const handler = createNodeHandler(buildNodeRuntime({
+    BASE_URL: "https://serve.example.com",
+    SITE_HOST_SUFFIX: ".sites.example.net",
+    SITE_REGISTRABLE_DOMAIN: "example.net",
+  }));
+  const probe = (path: string, host: string) => handler(new Request(`http://${host}${path}`, { headers: { Host: host } }));
+  for (const host of ["10.0.3.7:8788", "[fd00::7]:8788"]) {
+    expect((await probe("/api/v1/health", host)).status).toBe(200);
+    expect((await probe("/api/v1/assets", host)).status).toBe(404);
+  }
+  expect((await probe("/api/v1/health", "unknown.example.org")).status).toBe(404);
 });
 
 describe("the Node runtime's compat host gate (ADR-019 §5)", () => {
@@ -151,9 +200,19 @@ describe("the startup line about files", () => {
     expect(describeFileStorage(loadConfig(env))).toContain(advice);
   });
 
-  test("with both set, names the bucket and gives no warning", () => {
-    expect(describeFileStorage(loadConfig({ ...bucket, ...sqlite }))).toBe("bucket files at https://s3.test");
+  const remote = { DATABASE_URL: "http://localhost:8080" };
+
+  test.each([sqlite, remote])("with a bucket and %o, names the bucket and gives no warning", (database) => {
+    expect(describeFileStorage(loadConfig({ ...bucket, ...database }))).toBe("bucket files at https://s3.test");
   });
+
+  test("with only a remote database, does not advise SQLITE_PATH, which it excludes", () => {
+    expect(describeFileStorage(loadConfig(remote))).toContain("set OBJECT_STORE_* to keep them");
+  });
+});
+
+test("DATABASE_URL never falls back to a local database", () => {
+  expect(() => buildNodeRuntime({ DATABASE_URL: "http://localhost:8080" })).toThrow(/openNodeRuntime/);
 });
 
 test.each([["on", 1], ["off", 0], [undefined, 0]])("ORIGINAL_VERSIONS=%s gives a new asset %i versions", async (setting, count) => {

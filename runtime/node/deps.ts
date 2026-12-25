@@ -1,6 +1,10 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import type { BlockList } from "node:net";
+import type { SqlClient } from "../../core/sql/port";
 import type { Deps } from "../../core/types";
 import type { ExtractionMessage } from "../../core/extraction/handler";
 import type { ThumbnailMessage } from "../../core/thumbnail/queue";
+import { needsArchiveIndex } from "../../core/asset/archive-settings";
 import type { VerificationMessage } from "../../core/integrity/verification";
 import type { BackfillMessage } from "../../core/integrity/backfill";
 import { SqlIntegrityBackfillStore } from "../../adapters/sql/integrity-backfill";
@@ -30,8 +34,14 @@ import { NoopProvisioner } from "../../core/site/provisioner";
 import { apexHost } from "../../core/site/middleware";
 import { SqlJobQueue } from "../../adapters/sql/queue";
 import { SqlKeyValue } from "../../adapters/sql/kv";
+import { DatabaseUnavailable } from "../../adapters/libsql/client";
+import { openLibsqlClient } from "../../adapters/libsql/migrate";
 import { MemoryFileStorage } from "../../adapters/memory/storage";
 import { S3Client } from "../../adapters/s3/client";
+import { RunEnvironments } from "../../adapters/container/run-env";
+import { ObjectGateway } from "../../adapters/object-gateway/gateway";
+import { phaseOf, RunLookup } from "../../adapters/object-gateway/runs";
+import { RunGrantCodec } from "../../core/container/grant";
 import { S3PresignedUrlGenerator } from "../../adapters/s3/presigned";
 import { S3FileStorage } from "../../adapters/s3/storage";
 import {
@@ -42,12 +52,19 @@ import {
 import { WebCryptoDeliveryTokenCodec } from "../../adapters/webcrypto/delivery-token";
 import { UnavailableContainerLauncher } from "./container";
 import { loadConfig, type Env, type NodeConfig } from "./config";
+import { PLAIN_NODE, type Platform } from "./platform";
+import { inlineLimits, ThumbnailThread } from "./thumbnail/generator";
 import { createArchiveCache } from "../../core/archive";
 import { upstreamsOf } from "../../core/compat/upstream-client";
 import { rawFetch } from "./raw-fetch";
 
+// The domain schema plus the queue/kv tables that only exist off Cloudflare.
+const MIGRATIONS = [DOMAIN_MIGRATIONS, NODE_MIGRATIONS];
+
 const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
-const STUCK_THRESHOLD_MS = 24 * 60 * 60 * 1000;
+/** About five hours of waiting for a free container, as on Cloudflare. */
+const EXTRACTION_MAX_ATTEMPTS = 20;
+const DATABASE_RETRY_MS = 2000;
 
 // A Node process has no Workers subrequest cap, so the cleanup loop gets a much
 // larger budget than Cloudflare's 700. It is still finite: the number bounds how
@@ -70,6 +87,14 @@ export type NodeRuntime = {
   thumbnailQueue: SqlJobQueue<ThumbnailMessage>;
   /** Concrete KeyValue, so the cron can sweep expired rows. */
   kv: SqlKeyValue;
+  /** The object store as containers see it. Null without a launcher. */
+  objectGateway: ObjectGateway | null;
+  /** Makes thumbnails outside the thread that serves requests. */
+  thumbnailThread: ThumbnailThread;
+  /** Removes containers that ended or ran for too long. */
+  sweepContainers: () => Promise<void>;
+  /** Asked once at startup. Rejects when the launcher's settings cannot work. */
+  addressesOfJobs: () => Promise<BlockList | null>;
 };
 
 /**
@@ -80,19 +105,34 @@ export type NodeRuntime = {
  * repositories, the `kv` table for sessions and the JWKS cache, the
  * `queue_messages` outbox for jobs, and an S3-compatible store for files, which
  * stay in memory when none is configured.
+ *
+ * `database` is an open, migrated database to use instead of `SQLITE_PATH`.
+ * `DATABASE_URL` needs one, because connecting is asynchronous; see
+ * `openNodeRuntime`.
  */
-export function buildNodeRuntime(env: Env = process.env): NodeRuntime {
-  const config = loadConfig(env);
+export function buildNodeRuntime(env: Env = process.env, database?: SqlClient, platform: Platform = PLAIN_NODE): NodeRuntime {
+  const config = loadConfig(env, platform);
+  if (config.remoteDatabase && !database) throw new Error("DATABASE_URL is set; open the runtime with openNodeRuntime");
 
-  // The domain schema plus the queue/kv tables that only exist off Cloudflare.
-  const sql = createSqliteClient(config.sqlitePath, [DOMAIN_MIGRATIONS, NODE_MIGRATIONS]);
+  const sql = database ?? createSqliteClient(config.sqlitePath, MIGRATIONS);
 
   const s3 = config.objectStore && new S3Client(config.objectStore);
 
   const kv = new SqlKeyValue(sql);
-  const extractionQueue = new SqlJobQueue<ExtractionMessage | VerificationMessage | BackfillMessage>(sql, "extraction");
+  const extractionQueue = new SqlJobQueue<ExtractionMessage | VerificationMessage | BackfillMessage>(sql, "extraction", { maxAttempts: EXTRACTION_MAX_ATTEMPTS });
   const storage = s3 ? new S3FileStorage(s3) : new MemoryFileStorage();
   const thumbnailQueue = new SqlJobQueue<ThumbnailMessage>(sql, "thumbnail");
+
+  const secret = config.internalApiSecret;
+  const grants = secret ? new RunGrantCodec(secret) : null;
+  const jobs = new SqlJobStore(sql);
+  const launcher = config.containerLauncher !== "none" && grants
+    ? config.containerLauncher.create({
+      environments: new RunEnvironments({ grants, callbackUrl: config.containerCallbackUrl, archiveIndex: needsArchiveIndex(config.archiveSettings) }),
+      storage,
+      phaseOf: (jobId) => phaseOf(jobs, jobId, Date.now()),
+    })
+    : null;
 
   const waker = new WebhookWaker(async (woken) => { if (webhooks) await deliverDue(webhooks, WEBHOOK_BUDGET, woken); });
   const webhookSettings = parseWebhookSettings(env);
@@ -103,6 +143,7 @@ export function buildNodeRuntime(env: Env = process.env): NodeRuntime {
     transport: (allowed) => new NodeWebhookTransport(new SystemAddressResolver(allowed), allowed), wake: waker,
   });
 
+  const inline = inlineLimits(config.thumbnailMaxMegapixels);
   const deps: Deps = {
     ...stores,
     eventLog: buildEventLog(sql, config.eventRetention, parseErasureSecret(env)),
@@ -113,7 +154,7 @@ export function buildNodeRuntime(env: Env = process.env): NodeRuntime {
     // create-session route reports the feature off, as it does on a Cloudflare
     // deployment without R2 S3 credentials.
     presignedUrls: s3 && new S3PresignedUrlGenerator(s3),
-    jobs: new SqlJobStore(sql),
+    jobs,
     ttlSeconds: config.assetTtlSeconds,
     baseUrl: config.baseUrl,
     projects: new SqlProjectStore(sql),
@@ -122,8 +163,10 @@ export function buildNodeRuntime(env: Env = process.env): NodeRuntime {
     backfillQueue: extractionQueue,
     integrityBackfills: new SqlIntegrityBackfillStore(sql),
     thumbnailQueue,
-    // `cron.ts` cannot load the codecs here, and there is no container.
-    thumbnails: { generators: { inline: null, container: false }, rows: new SqlThumbnailRows(sql) },
+    thumbnails: {
+      generators: { inline, container: launcher?.thumbnailGeneratorAvailable ?? false },
+      rows: new SqlThumbnailRows(sql),
+    },
     requestLimits: new SqlRequestLimits(sql),
     storageUsage: new SqlStorageUsageStore(sql, config.storageQuotas),
     pendingCleanup: new SqlCleanupPendingStore(sql),
@@ -163,8 +206,8 @@ export function buildNodeRuntime(env: Env = process.env): NodeRuntime {
       jwksCache: kv,
     },
     tenancy: buildTenancy(config.tenancy, { sql, kv }),
-    containers: new UnavailableContainerLauncher(storage),
-    extractionStuckThresholdMs: STUCK_THRESHOLD_MS,
+    containers: launcher ?? new UnavailableContainerLauncher(storage),
+    extractionStuckThresholdMs: config.extractionStuckThresholdSeconds * 1000,
     limits: { subrequestBudget: CLEANUP_SUBREQUEST_BUDGET },
     backfillSettings: config.backfill,
     originalVersions: { mode: config.originalVersions, store: new SqlOriginalVersionStore(sql, recorder) },
@@ -174,5 +217,35 @@ export function buildNodeRuntime(env: Env = process.env): NodeRuntime {
       : null,
   };
 
-  return { config, deps, extractionQueue, thumbnailQueue, kv };
+  const objectGateway = launcher && s3 && grants && secret
+    ? new ObjectGateway({
+      client: s3,
+      grants,
+      runs: new RunLookup(deps),
+      secret,
+      overTls: config.containerCallbackUrl.startsWith("https:"),
+    })
+    : null;
+
+  return { config, deps, extractionQueue, thumbnailQueue, kv, objectGateway, thumbnailThread: new ThumbnailThread({ maxPixels: inline?.maxPixels ?? 0 }), sweepContainers: async () => launcher?.sweep(), addressesOfJobs: async () => (await launcher?.addressesOfJobs()) ?? null };
+}
+
+/**
+ * `buildNodeRuntime` for every configuration, `DATABASE_URL` included.
+ *
+ * @param waitMs How long to wait for a database that is still starting, as it is
+ * when both machines are new.
+ */
+export async function openNodeRuntime(env: Env = process.env, platform: Platform = PLAIN_NODE, waitMs = 0): Promise<NodeRuntime> {
+  const { remoteDatabase } = loadConfig(env, platform);
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    try {
+      return buildNodeRuntime(env, remoteDatabase ? await openLibsqlClient(remoteDatabase, MIGRATIONS) : undefined, platform);
+    } catch (e) {
+      if (!(e instanceof DatabaseUnavailable) || Date.now() >= deadline) throw e;
+      console.warn(`Waiting: ${e.message}`);
+      await sleep(DATABASE_RETRY_MS);
+    }
+  }
 }

@@ -22,6 +22,8 @@
     "test:s3": "bash scripts/with-s3-server.sh npx vitest run --project s3",
     "test:e2e:s3": "bash scripts/with-s3-server.sh bash scripts/e2e-s3.sh",
     "test:extractor-image": "vitest run --config scripts/extractor-image/vitest.config.ts",
+    "test:libsql": "bash scripts/test-libsql.sh",
+    "test:docker": "bash scripts/test-docker.sh",
     "test:e2e:accounts": "bash scripts/e2e-accounts.sh",
     "test:e2e:directory": "bash scripts/e2e-directory.sh",
     "test:directory": "vitest run --project directory --no-file-parallelism",
@@ -33,7 +35,10 @@
     "db:hash": "bash scripts/atlas.sh migrate hash --env d1 && bash scripts/atlas.sh migrate hash --env node",
     "db:check": "bash scripts/db-check.sh",
     "keys:revoke": "NODE_OPTIONS=--experimental-sqlite tsx scripts/revoke-service-keys.ts",
-    "start:node": "NODE_OPTIONS=--experimental-sqlite tsx runtime/node/index.ts",
+    "build:node": "node scripts/build-node.mjs",
+    "start:node": "NODE_OPTIONS=--experimental-sqlite tsx runtime/node/start.ts",
+    "check:node": "NODE_OPTIONS=--experimental-sqlite tsx runtime/node/check.ts",
+    "db:adopt": "NODE_OPTIONS=--experimental-sqlite tsx runtime/node/adopt.ts",
     "cli": "tsx cli/index.ts"
   },
   "dependencies": {
@@ -44,6 +49,7 @@
     "@jsquash/png": "^3.1.1",
     "@jsquash/resize": "^2.1.1",
     "@jsquash/webp": "^1.5.0",
+    "@libsql/client": "^0.18.0",
     "@reearth/compressible": "^0.1.2",
     "@scalar/hono-api-reference": "^0.10.3",
     "@standard-community/standard-json": "^0.3.5",

@@ -14,7 +14,7 @@ func r2PathStyle(endpoint string) bool {
 }
 
 func TestLoadNewNames(t *testing.T) {
-	cfg, deprecated, err := Load(envFrom(map[string]string{
+	cfg, err := Load(envFrom(map[string]string{
 		"OBJECT_STORE_ENDPOINT":          "https://acct.r2.cloudflarestorage.com",
 		"OBJECT_STORE_ACCESS_KEY_ID":     "key",
 		"OBJECT_STORE_SECRET_ACCESS_KEY": "secret",
@@ -22,9 +22,6 @@ func TestLoadNewNames(t *testing.T) {
 	}), r2PathStyle)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(deprecated) != 0 {
-		t.Errorf("expected no deprecations, got %v", deprecated)
 	}
 	if cfg.AccessKeyID != "key" || cfg.SecretAccessKey != "secret" || cfg.Bucket != "bucket" {
 		t.Errorf("unexpected config: %+v", cfg)
@@ -37,60 +34,38 @@ func TestLoadNewNames(t *testing.T) {
 	}
 }
 
-func TestLoadLegacyNames(t *testing.T) {
-	cfg, deprecated, err := Load(envFrom(map[string]string{
-		"R2_ENDPOINT":          "https://acct.r2.cloudflarestorage.com",
-		"R2_ACCESS_KEY_ID":     "key",
-		"R2_SECRET_ACCESS_KEY": "secret",
-		"R2_BUCKET":            "bucket",
-	}), r2PathStyle)
+// A worker that has not been redeployed yet still sends both sets of names.
+func TestLoadIgnoresOldNames(t *testing.T) {
+	vars := map[string]string{
+		"OBJECT_STORE_ENDPOINT":          "https://new.example.com",
+		"OBJECT_STORE_ACCESS_KEY_ID":     "new-key",
+		"OBJECT_STORE_SECRET_ACCESS_KEY": "new-secret",
+		"OBJECT_STORE_BUCKET":            "new-bucket",
+		"R2_ENDPOINT":                    "https://old.example.com",
+		"R2_ACCESS_KEY_ID":               "old-key",
+		"R2_SECRET_ACCESS_KEY":           "old-secret",
+		"R2_BUCKET":                      "old-bucket",
+	}
+	cfg, err := Load(envFrom(vars), r2PathStyle)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cfg.Bucket != "bucket" {
-		t.Errorf("bucket = %q", cfg.Bucket)
-	}
-	want := []string{"R2_ENDPOINT", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET"}
-	if len(deprecated) != len(want) {
-		t.Fatalf("deprecated = %v, want %v", deprecated, want)
-	}
-	for i, name := range want {
-		if deprecated[i] != name {
-			t.Errorf("deprecated[%d] = %q, want %q", i, deprecated[i], name)
-		}
-	}
-	if msg := DeprecationMessage(deprecated); !strings.Contains(msg, "DEPRECATED") {
-		t.Errorf("unexpected deprecation message: %q", msg)
-	}
-	if msg := DeprecationMessage(nil); msg != "" {
-		t.Errorf("expected an empty message, got %q", msg)
-	}
-}
-
-func TestLoadNewNamesWin(t *testing.T) {
-	cfg, deprecated, err := Load(envFrom(map[string]string{
-		"OBJECT_STORE_ENDPOINT":      "https://new.example.com",
-		"R2_ENDPOINT":                "https://old.example.com",
-		"OBJECT_STORE_ACCESS_KEY_ID": "key",
-		"R2_SECRET_ACCESS_KEY":       "secret",
-		"OBJECT_STORE_BUCKET":        "bucket",
-	}), r2PathStyle)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if cfg.Endpoint != "https://new.example.com" {
-		t.Errorf("endpoint = %q, want the new name to win", cfg.Endpoint)
-	}
-	if len(deprecated) != 1 || deprecated[0] != "R2_SECRET_ACCESS_KEY" {
-		t.Errorf("deprecated = %v", deprecated)
+	if cfg.Endpoint != "https://new.example.com" || cfg.AccessKeyID != "new-key" ||
+		cfg.SecretAccessKey != "new-secret" || cfg.Bucket != "new-bucket" {
+		t.Errorf("unexpected config: %+v", cfg)
 	}
 	if cfg.PathStyle {
 		t.Error("a non-R2 endpoint should default to virtual-host addressing")
 	}
+
+	delete(vars, "OBJECT_STORE_BUCKET")
+	if _, err := Load(envFrom(vars), r2PathStyle); err == nil || !strings.Contains(err.Error(), "OBJECT_STORE_BUCKET") {
+		t.Errorf("an old name alone must not supply a setting, got %v", err)
+	}
 }
 
 func TestLoadRegionAndPathStyleOverrides(t *testing.T) {
-	cfg, _, err := Load(envFrom(map[string]string{
+	cfg, err := Load(envFrom(map[string]string{
 		"OBJECT_STORE_ENDPOINT":          "https://minio.example.com",
 		"OBJECT_STORE_ACCESS_KEY_ID":     "key",
 		"OBJECT_STORE_SECRET_ACCESS_KEY": "secret",
@@ -110,7 +85,7 @@ func TestLoadRegionAndPathStyleOverrides(t *testing.T) {
 }
 
 func TestLoadInvalidPathStyle(t *testing.T) {
-	_, _, err := Load(envFrom(map[string]string{
+	_, err := Load(envFrom(map[string]string{
 		"OBJECT_STORE_ENDPOINT":          "https://minio.example.com",
 		"OBJECT_STORE_ACCESS_KEY_ID":     "key",
 		"OBJECT_STORE_SECRET_ACCESS_KEY": "secret",
@@ -123,7 +98,7 @@ func TestLoadInvalidPathStyle(t *testing.T) {
 }
 
 func TestLoadMissingReportsNewName(t *testing.T) {
-	_, _, err := Load(envFrom(map[string]string{
+	_, err := Load(envFrom(map[string]string{
 		"OBJECT_STORE_ENDPOINT": "https://minio.example.com",
 	}), r2PathStyle)
 	if err == nil || !strings.Contains(err.Error(), EnvAccessKeyID) {

@@ -6,6 +6,7 @@ import type { AuthConfig } from "./auth/middleware";
 import type { ProjectStore } from "./project/repository";
 import type { Tenancy, TenantScope } from "./tenancy/port";
 import type { SessionStore } from "./session/repository";
+import type { RunGrant } from "./container/grant";
 import type { ContainerLauncher } from "./container/port";
 import type { StorageUsageStore } from "./asset/repository";
 import type { UsageLedger } from "./usage/reconcile";
@@ -227,5 +228,7 @@ export type AppEnv = {
      * accepts no bearer.
      */
     bearerVerifier: BearerVerifier | null;
+    /** Internal routes only: what the calling container may do. Unset for the shared secret. */
+    runGrant?: RunGrant;
   };
 };

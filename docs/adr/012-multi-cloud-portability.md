@@ -4,25 +4,26 @@
 - **Date:** 2026-09-09
 - **Deciders:** @rot1024
 
-## State of the code (2026-12-24)
+## State of the code (2026-12-25)
 
-Steps 1 to 7 of the migration order (§5) are built. The Node runtime runs the
-API and file delivery without Cloudflare. Uploads survive a restart when both an
-S3-compatible bucket and a SQLite file are configured. Without the bucket, file
-bytes live in process memory and are lost.
+All steps of the migration order (§5) are built. The Node runtime runs the API,
+file delivery, archive extraction and thumbnails without Cloudflare, on one
+machine with Docker, on AWS or on Google Cloud. The
+[self-hosting guide](../self-hosting.md) says how. It has not run on AWS or Google
+Cloud yet.
 
 | Part | State |
 |---|---|
 | Ports, one composition root per runtime, provider code outside `core/` (§1) | Built. `tsc -p tsconfig.core.json` compiles `core/` without Workers types |
-| `SqlClient` on D1 and on `node:sqlite` (§3) | Built |
-| Hrana client and sqld as the off-Cloudflare database (§3) | Not built. Node opens one local SQLite file |
+| `SqlClient` on D1, on `node:sqlite` and on a libSQL server (§3) | Built. The SQL suites run on all three |
 | `JobQueue` on Cloudflare Queues and on a SQL table (§4) | Built |
 | `KeyValue`, `Limits`, DNS and custom-hostname ports (§2) | Built |
 | Node runtime with `POST /internal/cron` (§5, step 7) | Built for `/api/*` and `/files/*`. The UI is not served |
-| S3 storage and presigned URLs off Cloudflare (§2) | Built for Node, for any S3-compatible store set in `OBJECT_STORE_*`. Unset, files stay in memory and presigned uploads are off. An incomplete configuration stops startup |
-| Container launcher off Cloudflare (§2) | Not built. No archive extraction on Node. Thumbnails do not run there either, small ones included |
-| Dropping the old `R2_*` container variables (§5, step 2) | Not done. The extractor still gets both sets. The thumbnail container gets neither on Cloudflare |
-| AWS and GCP adapters, Terraform (§5, step 8) | Not built |
+| S3 storage and presigned URLs off Cloudflare (§2) | Built, for any S3-compatible store set in `OBJECT_STORE_*`. Unset, files stay in memory and presigned uploads are off. An incomplete configuration stops startup |
+| Container launcher off Cloudflare (§2, §6) | Built for Docker, ECS and Cloud Run. The Docker one is tested with real containers, the other two against the documented shapes of the clouds' APIs |
+| Thumbnails on Node (§7) | Built. Small images in the server, large ones in a container |
+| `R2_*` container variables (§5, step 2) | Gone. Containers get `OBJECT_STORE_*` only, and the thumbnail container on Cloudflare gets signed URLs instead |
+| AWS and Google Cloud composition roots and Terraform (§5, step 8) | Built. They pass validation, a security scan and plans against a mock provider. Nobody has applied them yet |
 
 ### What accepting this ADR commits us to
 
@@ -39,9 +40,8 @@ bytes live in process memory and are lost.
 6. **The Node runtime stays working.** Its e2e suite runs in CI on every
    change.
 
-It does not commit us to a date, to AWS or GCP deployments, to Terraform (out
-of scope below), or to serving the UI from Node. Suggested order for what is
-left: a container launcher, then the Hrana client.
+It does not commit us to serving the UI from Node, or to operating a deployment
+on AWS or Google Cloud ourselves.
 
 **One gap to accept or close.** CI runs the e2e suite on the Node runtime and on
 the local Cloudflare runtime (`npm run test:e2e:dev`). Neither run has
@@ -73,19 +73,30 @@ adapters/
   memory/                in-memory storage and local SQLite, for Node and tests
   s3/                    file storage and presigned URLs on an S3-compatible store
   doh/  webcrypto/       DNS-over-HTTPS, delivery-token signing, on every runtime
-  aws/                   ECS RunTask (not built)
-  gcp/                   GCS, Cloud Run Jobs (not built)
+  libsql/                Hrana client, for sqld and compatible servers
+  container/             what every launcher off Cloudflare shares (§6)
+  object-gateway/        the store as one run may see it (§6)
+  docker/                containers on a Docker host
+  aws/                   ECS RunTask, keys of the task role
+  gcp/                   Cloud Run Jobs, tokens of the service account
 runtime/
   cloudflare/index.ts    fetch / scheduled / queue  → createApp(buildDeps(env))
   node/index.ts          @hono/node-server, POST /internal/cron, queue poller
+  aws/  gcp/             the Node runtime with that cloud's `Platform`
+deploy/
+  docker/  terraform/    image, Compose files, one module per cloud
 ```
 
 `createApp(deps: Deps)` takes its dependencies as one object (`core/types.ts`). Queue and cron handlers receive the same `Deps` instead of constructing adapters from `env`. Only `runtime/<cloud>/` and `adapters/<cloud>/` may import provider SDKs or provider types.
 
-### 2. Ports and their implementations
+A cloud's composition root is the Node runtime plus a `Platform`
+(`runtime/node/platform.ts`): the launchers it offers, where the store's keys come
+from, and reasons not to start there. On AWS and Google Cloud the server refuses to
+start without a remote database and a bucket, because the machine's disk is lost
+when it stops. The clouds are called with plain signed requests. The few calls
+needed do not justify an SDK in the server.
 
-The AWS / GCP column is the target. What runs off Cloudflare today is in the
-table at the top.
+### 2. Ports and their implementations
 
 | Port | Cloudflare | AWS / GCP | Notes |
 |---|---|---|---|
@@ -94,12 +105,12 @@ table at the top.
 | `SqlClient` (new) | D1 | **Hrana over HTTP** (`@libsql/client`) | SQLite dialect fixed; see §3 |
 | `KeyValue` (new, wraps `SessionStore`, `UploadSessionStore`, JWKS cache) | KV | SQL table with `expires_at` + cron sweep | Removes one managed service on non-CF |
 | `JobQueue` (new) | Queues | SQL-backed outbox polled by cron | See §4 |
-| `ContainerLauncher` | Durable Object + Containers | ECS Fargate `RunTask` / Cloud Run Jobs | Container env vars renamed `R2_*` → `OBJECT_STORE_*` |
-| Scheduler | cron trigger | EventBridge / Cloud Scheduler → `POST /internal/cron` | `handleScheduled(deps)` unchanged |
+| `ContainerLauncher` | Durable Object + Containers | ECS Fargate `RunTask` / Cloud Run Jobs | Docker on one machine. See §6 |
+| Scheduler | cron trigger | A small ECS service / Cloud Scheduler starting a Cloud Run job → `POST /internal/cron` | `handleScheduled(deps)` unchanged. See §8 |
 | `DnsResolver` (new) | DNS-over-HTTPS (`adapters/doh/`) | the same adapter | One `fetch`, so one implementation runs everywhere; `node:dns` would have been Node-only (ADR-013 B5) |
-| `CustomHostnameProvisioner` (new) | Cloudflare for SaaS custom hostnames | ACM / a Let's Encrypt companion, or `NoopProvisioner` where the operator terminates TLS | Certificates for customers' own domains — the most platform-specific thing in ADR-013 (B5) |
+| `CustomHostnameProvisioner` (new) | Cloudflare for SaaS custom hostnames | `NoopProvisioner`: the operator terminates TLS | Certificates for customers' own domains, the most platform-specific thing in ADR-013 (B5) |
 | `Limits` (new) | `SubrequestBudget` = 1000 | effectively unbounded | Cloudflare-only constraint becomes configuration |
-| HTTP runtime | Workers | Hono on Node (Cloud Run / ECS / Lambda) | API and files only. The UI is not served on Node |
+| HTTP runtime | Workers | Hono on Node (Cloud Run / ECS / Docker) | API and files only. The UI is not served on Node |
 
 **Container credentials.** Both containers accept `OBJECT_STORE_*` keys. On Cloudflare:
 
@@ -107,10 +118,10 @@ table at the top.
 - The archive extractor gets a key for the whole bucket. It writes `files/<entry path>`, and it learns the entry paths only by reading the archive. It also reads, writes and deletes its checkpoint, entry list and manifest chunks, and uses multipart uploads. Presigned URLs cannot name those objects in advance.
 - Hash verification (ADR-017 §2) runs in the extractor's image and gets the same key, although it only reads one object.
 
-Two ways could narrow the extractor's key. Neither is built.
+Two ways could narrow the extractor's key on Cloudflare. Neither is built there.
 
 1. [R2 temporary credentials](https://developers.cloudflare.com/r2/api/s3/temporary-credentials/), limited to the run's prefix and the archive's key. They can come from the Cloudflare API, which needs an API token in the Worker, or the Worker can sign them itself with the R2 key it already has. The extractor would have to accept a session token, and the lifetime would have to cover the longest run, which is 24 hours. This is the smaller change.
-2. A gateway in the Worker that checks the prefix and forwards each object call to the R2 binding. The container would then hold no store key at all, but every extracted byte would pass through the Worker.
+2. A gateway in the Worker that checks the prefix and forwards each object call to the R2 binding. The container would then hold no store key at all, but every extracted byte would pass through the Worker. Off Cloudflare, Serve does this (§6).
 
 ### 3. `SqlClient`: SQLite dialect, Hrana on the wire
 
@@ -124,8 +135,10 @@ export interface SqlClient {
 
 - The SQL dialect is **SQLite, and only SQLite**. The existing SQL strings are not rewritten.
 - On Cloudflare the implementation wraps D1.
-- Off Cloudflare the target is `@libsql/client` speaking **Hrana over HTTP**. The initial server is self-hosted `libsql-server` (sqld, MIT); sqld has a single primary, so it runs as its own service with one instance. Any server that implements Hrana can replace it later without touching Serve, and the single-instance constraint belongs to sqld, not to the port. The migration path at every step (D1 → sqld → a later Hrana server) is a SQLite file: `wrangler d1 export` produces one, and sqld's database file is one.
-- That adapter will use only `execute` and `batch`. Hrana extensions such as cursors and `store_sql` are avoided so that a server implementing the core subset is sufficient.
+- Off Cloudflare the implementation is `@libsql/client` speaking **Hrana over HTTP**. The initial server is self-hosted `libsql-server` (sqld, MIT); sqld has a single primary, so it runs as its own service with one instance. Any server that implements Hrana can replace it later without touching Serve, and the single-instance constraint belongs to sqld, not to the port. The migration path at every step (D1 → sqld → a later Hrana server) is a SQLite file: `wrangler d1 export` produces one, and sqld's database file is one. An export has no migration ledger (ADR-020), so `npm run db:adopt` compares its schema with the one the migrations make and records them. It refuses a copy that differs. Given the export itself, it first loads that into an empty database.
+- The adapter uses only `execute` and `batch`. The client library sends `store_sql` inside each `batch`, so a server has to support that extension. It uses no cursors.
+- A write whose answer is lost is reported as `WriteOutcomeUnknown` and never repeated. Reads, and writes known not to have run, are tried up to three times.
+- The server requires a token unless the database is on loopback, and `https` unless `DATABASE_ALLOW_HTTP=true`.
 - `batch` is part of the port from day one, and it is deliberately non-interactive: D1 has no `BEGIN`/`COMMIT` across requests, only an atomic `batch()`, and Hrana's `batch` matches it. Use cases already avoid read-then-write atomicity (version numbers are assigned inside the `INSERT`, storage usage is updated with `total_size + ?`), so a statement list is enough. Multi-statement writes (asset + version + storage usage on upload, job + version on completion) go through `batch`. On D1 this makes them atomic; on a Hrana server whose commit is a durable round trip, it turns N round trips into one.
 
 ### 4. `JobQueue`: outbox first, managed queues as an adapter slot
@@ -140,12 +153,14 @@ export interface QueueMessage<T> {
 }
 ```
 
-Off Cloudflare the implementation is a `queue_messages` table drained by the cron endpoint (`adapters/sql/queue.ts`). A drain claims a message by deleting its row, so a process that dies in the middle of a batch loses what it had claimed. The cleanup cron recovers extraction jobs. Thumbnail messages have no such recovery, and neither would a webhook delivery (ADR-007), which needs its own row to be reliable. The extraction and thumbnail queues carry only "launch a container / generate thumbnails, with retry and backoff", and the cleanup cron already re-enqueues stuck extraction jobs, so an outbox reuses existing recovery logic. SQS / Pub/Sub adapters fit the same port and are added when throughput demands it.
+Off Cloudflare the implementation is a `queue_messages` table drained by the cron endpoint (`adapters/sql/queue.ts`). A claim is a lease of 25 minutes, renewed while the work goes on: it counts an attempt and hides the row. The cron claims one message at a time and settles it at once. `ack` deletes the row and `retry` makes it due again, both only while the claim still holds. A message whose process died comes back when the lease ends, so delivery is at least once, as on Cloudflare Queues, and consumers have to accept a message twice. For extraction, a message whose job has completed starts nothing. After its last attempt (20 for extraction, 5 for thumbnails) a message is removed and its ID is logged.
+
+The extraction and thumbnail queues carry only "launch a container / generate thumbnails, with retry and backoff". Webhook deliveries (ADR-007) keep a row of their own for what is still owed. SQS / Pub/Sub adapters fit the same port and are added when throughput demands it.
 
 ### 5. Migration order
 
 1. `createApp(deps)`; queue and cron handlers take `deps`; the JWKS cache takes a cache interface instead of `env.KV`. No behavior change on Cloudflare.
-2. Rename container env vars (`R2_*` → `OBJECT_STORE_*`); keep the old names as fallbacks for one release.
+2. Rename container env vars (`R2_*` → `OBJECT_STORE_*`); keep the old names as fallbacks for one release. Both sides have known the new names since then, so a Worker and a container image of different releases work together after the removal.
 3. Introduce `JobQueue` and `QueueMessage`; wrap Cloudflare Queues.
 4. Introduce `SqlClient`; wrap D1. Route multi-statement writes through `batch`. Add an in-memory SQLite implementation so the repository layer is unit-tested without D1.
 5. Introduce `KeyValue` and `Limits`.
@@ -153,7 +168,103 @@ Off Cloudflare the implementation is a `queue_messages` table drained by the cro
 7. Add `adapters/memory/` and `runtime/node` (Hono on Node, `POST /internal/cron`, SQL-backed queue and key-value), and run the e2e suite against them. API and file delivery first; React Router SSR on Node follows.
 8. Add `adapters/aws/`, `adapters/gcp/`, and Terraform per cloud.
 
-Steps 1 to 7 are done, except that step 2 still sends the old names, and that the UI on Node (end of step 7) was dropped: it is out of scope. Step 8 is open. The S3 adapter is built. The launcher and the Hrana client come before step 8, because every cloud needs them.
+All steps are done. The UI on Node (end of step 7) was dropped: it is out of scope.
+
+### 6. Containers read untrusted files, so a run gets only what is its own
+
+A container parses archives and images from strangers. We assume that one can be
+taken over, and give it nothing that is worth more than its own run:
+
+- **A grant per run.** Serve signs a short statement of what the run is: its kind,
+  asset, version, job and end. The container uses it as the bearer of its callbacks,
+  and as an S3 key pair. Serve checks it against the job's row at every callback.
+  A grant cannot be used for another job, or to call the cron.
+- **The store through Serve.** The key pair works only on the object gateway, an
+  S3 endpoint in Serve (`/internal/object-store`). A run may read its source, and
+  write under its own output prefix. It cannot list, delete or read others. No
+  container off Cloudflare holds a key of the store. The gateway counts what
+  all runs of a job store: twice what the extractor lets that archive expand to and
+  16 GiB more, in at most 4 million writes, and 64 MiB in 16 writes for each
+  thumbnail run. An extractor built with higher limits still meets these. Each server
+  counts in its own memory, so a restart, or several servers, allow a multiple of that.
+- **No way out.** Runs have no internet access, no root, no capabilities, no host
+  mounts and a read-only file system where the platform offers one, with limits on
+  memory, processor and time. Cloud Run does not offer a read-only file system.
+- **A port for internal paths.** Containers and the cron use `INTERNAL_PORT`, which
+  answers nothing else, whatever host a request names. The public port refuses those
+  paths. Without this, a container could name the public host and invent the
+  `X-Forwarded-For` entry of a proxy that it did not pass. On AWS, security groups
+  keep jobs off the public port. Docker cannot limit ports, so the server asks for
+  the addresses of the jobs' network at startup and refuses them there. Cloud Run
+  gives a service one port. There, two services run from the same image, and
+  `SERVE_SIDE` tells each whether it answers clients or internal paths. The internal
+  one takes no traffic from outside, and jobs reach it through an internal load
+  balancer at the only address open to them. A host name does not decide this,
+  because a load balancer in front may pass on any name that a client sends. Google's
+  shared addresses would have led to every Cloud Run service.
+- **Reports are input too.** A status report has at most 64 KiB and a strict schema.
+  The end that a run reports is final for that run, because a job that reopened
+  itself would reopen its access to the files. The job records the start of its last
+  run, which the grant holds. Once a later run has reported, an earlier one is refused.
+  Only when Serve gave up on a silent run may that run still report its end. A state is
+  written only over the state it was decided on, so of two reports at once one is
+  judged again. The exception is the verdict on a hash, which is written over any
+  state: it is right, or the upload is gone, whatever another run reported. An upload
+  that is still open when its run ends is not stored. The cron stops a container that stays
+  two minutes after its job ended. One that is silent for half an hour gets five more minutes, because a report from it shows that only Serve was away.
+
+The Docker launcher needs the Docker socket, which is control of the machine. The
+guide says to use a machine for Serve alone. On AWS, jobs have a cluster of their
+own, so the server's right to stop tasks does not reach itself, and it can pass on
+only the role that starts jobs. On Google Cloud, its role is limited to the jobs.
+
+Left as they are, with the reason:
+
+- The S3 gateway endpoint on AWS has no policy. The server may already use only the
+  one bucket, and it has other ways out, so a policy would confine nothing.
+- Access logs of load balancers and buckets are off. They cost money and hold the
+  addresses of clients, so the operator decides.
+- The cron on Google Cloud shares the network tag of the jobs. The tag only limits
+  where they may connect to, which is the same for both, and nothing may connect to
+  either.
+
+Hashing for integrity checks (ADR-017) reads bytes without parsing them, so off
+Cloudflare the server does it itself.
+
+On Cloudflare, callbacks use the same grants. The containers there still get the
+R2 key, because a Worker would have to carry every byte of large archives. Limiting
+that key is left open.
+
+### 7. Thumbnails on Node
+
+The server makes thumbnails of images up to `THUMBNAIL_MAX_MEGAPIXELS` (16 by
+default) with the same codecs as the Worker. Each image gets a thread of its own
+with an empty environment and 120 seconds. The size in the file's header decides
+whether it is tried, but a header can lie. So each codec's memory is limited to what
+an image of the largest allowed size takes, and the decoded size is checked again.
+It ends with the image, so an image that breaks a codec cannot affect the next or
+the server. One image is handled at a time, so slow images of one uploader delay the others.
+An image that runs out of time twice is given up. Larger ones, GIFs, and WebP other
+than plain lossy go to a container when there is a launcher, by the same rules as on
+Cloudflare (ADR-009). Without one they get no thumbnail, which the log says.
+
+A launcher sees only how a container ended, so the container ends with status 65 for
+an image that it would refuse again, and Serve does not start it for that image any
+more. Serve then looks which sizes were stored. Cloud Run does not tell the status,
+so there such an image is tried as often as any other failure.
+
+### 8. The cron and the schedulers of the clouds
+
+`bin/tick.mjs` calls the cron endpoint. With Docker and on AWS it runs all the time
+and calls every minute. On Google Cloud, Cloud Scheduler starts it as a job.
+EventBridge and Cloud Scheduler can both send a request themselves, but would need
+the secret in their configuration, and Terraform would then keep it in its state.
+
+### 9. Requests on one process
+
+On Cloudflare the platform limits what one request can do to others. On Node one
+process serves everyone. Only the routes that take files read a body as a stream.
+Every other body is read up to 2 MiB before the app sees it, before sign-in too. It has 30 seconds to arrive, and all that arrive at once may hold 128 MiB.
 
 ## Alternatives Considered
 
@@ -208,7 +319,7 @@ Run the SQL server on `localhost` next to each Serve instance (the usual sidecar
 **Positive**
 
 - Provider code is confined to `adapters/<cloud>/` and `runtime/<cloud>/`; `core/` compiles without `@cloudflare/workers-types`.
-- The e2e suite runs against `runtime/node` + `adapters/memory/` with no cloud credentials, in CI on every change. Presigned upload, container and thumbnail tests are skipped there. A separate CI job runs the S3 adapter, and the Node runtime on it, against an S3-compatible server.
+- The e2e suite runs against `runtime/node` + `adapters/memory/` with no cloud credentials, in CI on every change. Presigned upload and container tests are skipped there. A separate CI job runs the S3 adapter, and the Node runtime on it, against an S3-compatible server. `npm run test:libsql` and `npm run test:docker` do the same with sqld and with real containers.
 - SQL stays a single dialect. The off-Cloudflare database backend can change (any Hrana server) without a Serve release.
 - Asset create, version create, job status, asset delete and version delete are atomic on every runtime, including D1 (`AtomicWrites`, `adapters/sql/writes.ts`). The expiry cleanup deletes an asset through the same write.
 
@@ -221,8 +332,11 @@ Run the SQL server on `localhost` next to each Serve instance (the usual sidecar
 
 **Neutral**
 
-- Cloudflare remains the primary deployment. Its e2e suite is run by hand, and CI runs the Node suite. AWS/GCP adapters need their own periodic e2e runs against real infrastructure.
-- Terraform (or equivalent) per cloud is new operational surface and is out of scope for this ADR.
+- Cloudflare remains the primary deployment. CI runs the e2e suite on both runtimes. AWS/GCP adapters need their own periodic e2e runs against real infrastructure.
+- Terraform per cloud is new operational surface. The modules create a complete deployment with nothing reachable from outside by default, and never handle a secret's value.
+- sqld needs a disk with file locks, so in both clouds it runs on a machine of its own, not on the container service. That machine is a single point of failure. A restart takes Serve down for its duration.
+- Presigned URLs made with the keys of an AWS role end with those keys, also when their own time is longer.
+- Cloud Storage is used through its S3 interface with an HMAC key, the one long-lived key left in a cloud deployment.
 
 ## Follow-ups
 

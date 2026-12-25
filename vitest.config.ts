@@ -36,6 +36,27 @@ export default defineConfig({
       },
       {
         test: {
+          name: "libsql",
+          // The SQL suites, and the runtime's blob suites, run here again with
+          // the setup file putting sqld in place of the local SQLite client.
+          include: ["adapters/libsql/**/*.integration.test.ts", "adapters/sql/**/*.test.ts", "runtime/node/blob-*.test.ts"],
+          setupFiles: ["adapters/libsql/on-sqld.setup.ts"],
+          // They share one database.
+          fileParallelism: false,
+          testTimeout: 30000,
+          hookTimeout: 10000,
+        },
+      },
+      {
+        test: {
+          name: "docker",
+          include: ["adapters/docker/**/*.integration.test.ts"],
+          testTimeout: 120000,
+          hookTimeout: 60000,
+        },
+      },
+      {
+        test: {
           name: "e2e",
           env,
           include: ["e2e/**/*.test.ts"],

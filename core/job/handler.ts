@@ -17,8 +17,12 @@ import { applyBackfillResult, BACKFILL_JOB_TYPE, backfillMessageForJob } from ".
 import { applyVersionVerificationResult, versionVerificationMessageForJob } from "../asset/version-verification";
 import { isSha256Hex } from "../asset/integrity";
 import type { Context } from "hono";
+import { startOf } from "../container/grant";
 import { jsonError, jsonResponse } from "../openapi";
 import { classify, failMirror } from "./failure-class";
+import type { Job } from "./model";
+import { readStatusReport, type StatusReport } from "./report";
+import { judgeReport, lastRunAfter } from "./last-run";
 import { outOfRetries } from "./retry-budget";
 import { recordIndexedArchive } from "./indexed-archive";
 
@@ -89,6 +93,8 @@ jobRoutes.get("/:id",
   },
 );
 
+const JOB_CHANGED = "The job changed meanwhile";
+
 jobRoutes.post("/:id/retry",
   describeRoute({
     tags: ["Jobs"],
@@ -97,6 +103,7 @@ jobRoutes.post("/:id/retry",
       200: jsonResponse("Job restarted", jobSchema),
       400: jsonError("Job already completed, or nothing left to run"),
       404: jsonError("Job not found"),
+      409: jsonError("The job changed meanwhile"),
     },
   }),
   zValidator("param", idParamSchema),
@@ -109,6 +116,7 @@ jobRoutes.post("/:id/retry",
     if (job.status === "completed") {
       return c.json({ error: "Job already completed" }, 400);
     }
+    const restarted: Job = { ...job, status: "pending", retryCount: 0, restarts: 0, updatedAt: Date.now() };
 
     if (job.type === VERIFICATION_JOB_TYPE) {
       // A rejected upload is gone and a verified one is settled: either way
@@ -117,12 +125,9 @@ jobRoutes.post("/:id/retry",
         ? await versionVerificationMessageForJob(job, c.get("versions"))
         : await verificationMessageForJob(job, c.get("metadata"));
       if (!message) return c.json({ error: "Nothing left to verify" }, 400);
-      job.status = "pending";
-      job.retryCount = 0;
-      job.updatedAt = Date.now();
-      await jobs.save(job);
+      if (!(await jobs.replace(job, restarted))) return c.json({ error: JOB_CHANGED }, 409);
       await c.get("verificationQueue")?.send(message);
-      return c.json(job);
+      return c.json(restarted);
     }
 
     if (job.type === BACKFILL_JOB_TYPE) {
@@ -130,22 +135,16 @@ jobRoutes.post("/:id/retry",
       // closed because the object was missing can be re-armed here.
       const message = await backfillMessageForJob(job, c.get("metadata"), c.get("versions"));
       if (!message) return c.json({ error: "Nothing left to verify" }, 400);
-      job.status = "pending";
-      job.retryCount = 0;
-      job.updatedAt = Date.now();
-      await jobs.save(job);
+      if (!(await jobs.replace(job, restarted))) return c.json({ error: JOB_CHANGED }, 409);
       await c.get("backfillQueue")?.send(message);
-      return c.json(job);
+      return c.json(restarted);
     }
 
     const message = await extractionMessageForJob(job, c.get("metadata"), c.get("versions"));
     if (!message) return c.json({ error: "Nothing left to extract" }, 400);
-    job.status = "pending";
-    job.retryCount = 0;
-    job.updatedAt = Date.now();
-    await jobs.save(job);
+    if (!(await jobs.replace(job, restarted))) return c.json({ error: JOB_CHANGED }, 409);
     await c.get("extractionQueue")?.send(message);
-    return c.json(job);
+    return c.json(restarted);
   },
 );
 
@@ -157,35 +156,56 @@ export const jobInternalRoutes = new Hono<AppEnv>();
 jobInternalRoutes.post("/:id/status", async (c) => {
   const jobs = c.get("jobs");
   const id = c.req.param("id");
-  const job = await jobs.find(id);
-  if (!job) {
-    // Expiry deletes an asset's own job, whose ID is the asset's, with the
-    // asset. An extractor that was still running left files behind. An open
-    // upload has no rows either, and its bytes are not leftovers.
-    if (/^[0-9a-f]{16}$/.test(id) && !(await c.get("uploadSessions").find(id))) {
-      await queueLeftovers(leftoverStores(c), { assetId: id });
-    }
-    return c.json({ error: "Job not found" }, 404);
-  }
+  let job = await jobs.find(id);
+  if (!job) return jobGone(c, id);
+  const report = await readStatusReport(c.req.raw.body);
+  if (!report) return c.json({ error: "Invalid status report" }, 400);
 
-  const body = await c.req.json<{
-    status: "running" | "completed" | "failed";
-    totalFiles?: number;
-    fileCount?: number;
-    /** Files that a completed extraction could not store. */
-    failedFiles?: number;
-    extractedSize?: number;
-    error?: string;
-    /** The archive itself is refused, so the cron must not run it again. */
-    permanent?: boolean;
-    sha256?: string;
-    container?: unknown;
-  }>();
+  for (let tries = 0; tries < MAX_TRIES; tries++) {
+    const answer = await applyReport(c, job, report);
+    if (answer) return answer;
+    job = await jobs.find(id);
+    if (!job) return jobGone(c, id);
+  }
+  return c.json({ error: "The job keeps changing" }, 503);
+});
+
+async function jobGone(c: Context<AppEnv>, id: string): Promise<Response> {
+  // Expiry deletes an asset's own job, whose ID is the asset's, with the
+  // asset. An extractor that was still running left files behind. An open
+  // upload has no rows either, and its bytes are not leftovers.
+  if (/^[0-9a-f]{16}$/.test(id) && !(await c.get("uploadSessions").find(id))) {
+    await queueLeftovers(leftoverStores(c), { assetId: id });
+  }
+  return c.json({ error: "Job not found" }, 404);
+}
+
+/** How often a report is judged again because the job changed meanwhile. */
+const MAX_TRIES = 3;
+
+/** Null when the job changed after it was read, and nothing was written. */
+async function applyReport(c: Context<AppEnv>, job: Job, report: StatusReport): Promise<Response | null> {
+  let body = report;
+  const seen = { status: job.status, updatedAt: job.updatedAt };
+
+  const extracts = job.type !== VERIFICATION_JOB_TYPE && job.type !== BACKFILL_JOB_TYPE;
+  const grant = c.get("runGrant");
+  const startedAt = grant ? startOf(grant) : null;
+  const verdict = judgeReport(job, body.status, startedAt);
+  // An end is final until Serve starts the job again. Otherwise a container
+  // could reopen its job, and with it its access to the files, at any time. A
+  // run that was superseded still wrote files, which are nobody's once the
+  // asset or version is deleted.
+  if (extracts && (verdict === "refuse" || job.status === "completed")) await queueLeftovers(leftoverStores(c), job);
+  if (verdict === "refuse") return c.json({ error: "The job, or this run of it, has already ended" }, 409);
+  // A completion was saved whole, so there is nothing left to do.
+  if (extracts && job.status === "completed") return c.json({ ok: true });
+  job.lastRun = lastRunAfter(job, body.status, startedAt, Date.now());
 
   // Hash verification (ADR-017 §2) and the hash backfill (P4) run the same
   // container mode: it reports the hash it computed, and what it means —
   // compared with a declared hash, or recorded as is — is decided here.
-  if (job.type === VERIFICATION_JOB_TYPE || job.type === BACKFILL_JOB_TYPE) {
+  if (!extracts) {
     if (body.status === "completed" && !(body.sha256 && isSha256Hex(body.sha256))) {
       return c.json({ error: "completed verification requires a 64-hex sha256" }, 400);
     }
@@ -200,16 +220,12 @@ jobInternalRoutes.post("/:id/status", async (c) => {
       : job.versionId
         ? await applyVersionVerificationResult({ ...deps, versions: c.get("versions") }, job, report)
         : await applyVerificationResult(deps, job, report);
-    return c.json({ ok: true, outcome });
+    return outcome === "changed" ? null : c.json({ ok: true, outcome });
   }
 
-  // Completion is final. A report that arrives after it repeats the one that
-  // completed the job, or comes from a run that was superseded. That run still
-  // wrote files, which are nobody's once the asset or version is deleted.
-  if (job.status === "completed") {
-    await queueLeftovers(leftoverStores(c), job);
-    return c.json({ ok: true });
-  }
+  // Its last steps may have failed the first time, so they run again. The numbers stay, and so does the reason.
+  const again = verdict === "repeat";
+  if (again) body = { status: body.status, error: job.error };
 
   job.status = body.status;
   job.updatedAt = Date.now();
@@ -217,7 +233,7 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   if (body.status === "running" && !job.startedAt) {
     job.startedAt = Date.now();
   }
-  if (body.status === "completed" || body.status === "failed") {
+  if (body.status !== "running" && !again) {
     job.completedAt = Date.now();
   }
   if (body.totalFiles !== undefined) {
@@ -318,17 +334,19 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   const permanent = body.status === "failed" && body.permanent === true && mirror !== null;
 
   const writes = c.get("writes");
+  let saved: boolean;
   if (!asset && !version) {
-    await writes.saveJob({ job });
+    saved = await writes.saveJob({ job, seen });
   } else {
     try {
-      await writes.saveJob({ job: permanent ? { ...job, ...outOfRetries(job) } : job, asset: asset ?? undefined, version: version ?? undefined });
+      saved = await writes.saveJob({ job: permanent ? { ...job, ...outOfRetries(job) } : job, asset: asset ?? undefined, version: version ?? undefined, seen });
     } catch (e) {
       if (body.status === "completed") throw e;
       console.warn(`job ${job.id}: job+mirror write failed, saving job only:`, e);
-      await writes.saveJob({ job });
+      saved = await writes.saveJob({ job, seen });
     }
   }
+  if (!saved) return null;
 
   // The asset (or version) was deleted while the extractor was running: by
   // its owner, by expiry, or because hash verification rejected the upload.
@@ -344,7 +362,7 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   }
 
   return c.json({ ok: true });
-});
+}
 
 function leftoverStores(c: Context<AppEnv>) {
   return { metadata: c.get("metadata"), versions: c.get("versions"), pendingCleanup: c.get("pendingCleanup") };

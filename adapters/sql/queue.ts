@@ -2,6 +2,13 @@ import type { JobQueue, QueueMessage } from "../../core/queue/port";
 import type { SqlClient, SqlStatement } from "../../core/sql/port";
 
 /**
+ * Longer than one message should take, and shorter than the half hour after
+ * which the cron queues a silent job again.
+ */
+const LEASE_SECONDS = 25 * 60;
+const MAX_DEAD = 100;
+
+/**
  * `JobQueue` backed by a SQL outbox table (ADR-012 §4).
  *
  * The stand-in for Cloudflare Queues where there is no queue service: `send`
@@ -9,65 +16,92 @@ import type { SqlClient, SqlStatement } from "../../core/sql/port";
  * rows and hands them to the very same consumer functions the Cloudflare queue
  * handler calls.
  *
- * Claiming is a single `DELETE ... RETURNING`, so two drains running at once
- * cannot hand the same message to both — the row is gone before the body is
- * read. That also means a process that dies mid-batch loses the messages it had
- * claimed; the cleanup cron's retrigger path is what recovers extraction jobs,
- * exactly as it does when a Cloudflare batch is lost.
+ * A claim is a lease: it counts an attempt and hides the row until the lease
+ * ends. A message whose process died comes back then, so like Cloudflare's queue
+ * this one delivers at least once, and a consumer may see a message twice.
  *
- * `ack`/`retry` are synchronous by port contract, so a retry is buffered and
+ * The attempt count also names the claim. What an earlier holder still has to
+ * say about a message matches no row once somebody else has claimed it.
+ *
+ * `ack` and `retry` are synchronous by port contract, so they are buffered and
  * written by `flush()` after the handler returns.
  *
  * Requires `adapters/sql/migrations/0001_create_queue_and_kv.sql`.
  */
 export class SqlJobQueue<T> implements JobQueue<T> {
-  /** Bodies that ran out of attempts (Cloudflare would DLQ these). */
+  /** The last bodies that ran out of attempts (Cloudflare would DLQ these). */
   readonly dead: T[] = [];
 
   private readonly maxAttempts: number;
+  private readonly leaseMs: number;
   private readonly now: () => number;
-  private pending: SqlStatement[] = [];
+  private readonly pending = new Set<SqlStatement>();
+  /** The attempt of each message that a handler of this process works on, by its ID. */
+  private readonly held = new Map<string, number>();
 
   constructor(
     private readonly db: SqlClient,
     private readonly queue: string,
-    options: { maxAttempts?: number; now?: () => number } = {},
+    options: { maxAttempts?: number; leaseSeconds?: number; now?: () => number } = {},
   ) {
     this.maxAttempts = options.maxAttempts ?? 5;
+    this.leaseMs = (options.leaseSeconds ?? LEASE_SECONDS) * 1000;
     this.now = options.now ?? (() => Date.now());
   }
 
   async send(message: T, options?: { delaySeconds?: number }): Promise<void> {
     const now = this.now();
-    await this.db.execute(...insert(this.queue, message, 0, now + (options?.delaySeconds ?? 0) * 1000, now));
-  }
-
-  /**
-   * Claim up to `limit` due messages. Nothing is redelivered unless `retry` is
-   * called on it and `flush()` runs.
-   */
-  async receive(limit = 50): Promise<QueueMessage<T>[]> {
-    const { rows } = await this.db.execute(
-      `DELETE FROM queue_messages WHERE id IN (
-         SELECT id FROM queue_messages
-         WHERE queue = ? AND available_at <= ?
-         ORDER BY available_at ASC, rowid ASC
-         LIMIT ?
-       ) RETURNING id, body, attempts`,
-      [this.queue, this.now(), limit],
+    await this.db.execute(
+      "INSERT INTO queue_messages (id, queue, body, attempts, available_at, created_at) VALUES (?, ?, ?, 0, ?, ?)",
+      [crypto.randomUUID(), this.queue, JSON.stringify(message), now + (options?.delaySeconds ?? 0) * 1000, now],
     );
-    return rows.map((row) => this.toMessage(JSON.parse(String(row.body)) as T, Number(row.attempts) + 1));
   }
 
-  /** Write out the retries buffered by the messages from the last `receive`. */
+  /** Claims up to `limit` due messages. */
+  async receive(limit = 50): Promise<QueueMessage<T>[]> {
+    // What an earlier flush could not write.
+    await this.flush();
+    const now = this.now();
+    const [exhausted, claimed] = await this.db.batch([
+      {
+        // Its last holder never settled it, so it may be what stops the process.
+        sql: "DELETE FROM queue_messages WHERE queue = ? AND available_at <= ? AND attempts >= ? RETURNING body, attempts",
+        args: [this.queue, now, this.maxAttempts],
+      },
+      {
+        sql: `UPDATE queue_messages SET attempts = attempts + 1, available_at = ? WHERE id IN (
+                SELECT id FROM queue_messages
+                WHERE queue = ? AND available_at <= ?
+                ORDER BY available_at ASC, rowid ASC
+                LIMIT ?
+              ) RETURNING id, body, attempts, rowid AS position`,
+        args: [now + this.leaseMs, this.queue, now, limit],
+      },
+    ]);
+    for (const row of exhausted.rows) this.bury(JSON.parse(String(row.body)) as T, Number(row.attempts));
+    // RETURNING promises no order.
+    return claimed.rows
+      .sort((a, b) => Number(a.position) - Number(b.position))
+      .map((row) => this.toMessage(String(row.id), JSON.parse(String(row.body)) as T, Number(row.attempts)));
+  }
+
+  /** Starts the lease of every message that is still being handled anew. */
+  async renew(): Promise<void> {
+    const until = this.now() + this.leaseMs;
+    await this.db.batch([...this.held].map(([id, attempts]) => ({
+      sql: "UPDATE queue_messages SET available_at = ? WHERE id = ? AND attempts = ?", args: [until, id, attempts],
+    })));
+  }
+
+  /** Writes what the handlers decided. If that fails, it is kept for the next call. */
   async flush(): Promise<void> {
-    if (this.pending.length === 0) return;
-    const statements = this.pending;
-    this.pending = [];
+    const statements = [...this.pending];
+    if (statements.length === 0) return;
     await this.db.batch(statements);
+    for (const statement of statements) this.pending.delete(statement);
   }
 
-  /** Messages still queued, visible or not. For diagnostics and tests. */
+  /** Messages still queued, claimed ones included. For diagnostics and tests. */
   async depth(): Promise<number> {
     const { rows } = await this.db.execute(
       "SELECT COUNT(*) AS n FROM queue_messages WHERE queue = ?",
@@ -76,48 +110,43 @@ export class SqlJobQueue<T> implements JobQueue<T> {
     return Number(rows[0]?.n ?? 0);
   }
 
-  private toMessage(body: T, attempts: number): QueueMessage<T> {
+  private toMessage(id: string, body: T, attempts: number): QueueMessage<T> {
     let settled = false;
-    const settle = () => {
+    this.held.set(id, attempts);
+    const settle = (sql: string, args: SqlStatement["args"]) => {
       if (settled) throw new Error("queue message settled twice");
       settled = true;
+      this.held.delete(id);
+      this.pending.add({ sql, args });
     };
+    const remove = () => settle("DELETE FROM queue_messages WHERE id = ? AND attempts = ?", [id, attempts]);
     return {
       body,
       attempts,
-      ack: () => {
-        // The row was already removed by the claiming DELETE.
-        settle();
-      },
+      ack: remove,
       retry: (options?: { delaySeconds?: number }) => {
-        settle();
         if (attempts >= this.maxAttempts) {
-          this.dead.push(body);
+          remove();
+          this.bury(body, attempts);
           return;
         }
-        const now = this.now();
-        const [sql, args] = insert(
-          this.queue,
-          body,
+        settle("UPDATE queue_messages SET available_at = ? WHERE id = ? AND attempts = ?", [
+          this.now() + (options?.delaySeconds ?? 0) * 1000,
+          id,
           attempts,
-          now + (options?.delaySeconds ?? 0) * 1000,
-          now,
-        );
-        this.pending.push({ sql, args });
+        ]);
       },
     };
   }
+
+  private bury(body: T, attempts: number): void {
+    this.dead.push(body);
+    if (this.dead.length > MAX_DEAD) this.dead.shift();
+    console.error(`Queue ${this.queue}: gave up after ${attempts} attempts on ${JSON.stringify(idsOf(body))}`);
+  }
 }
 
-function insert<T>(
-  queue: string,
-  body: T,
-  attempts: number,
-  availableAt: number,
-  createdAt: number,
-): [string, (string | number)[]] {
-  return [
-    "INSERT INTO queue_messages (id, queue, body, attempts, available_at, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-    [crypto.randomUUID(), queue, JSON.stringify(body), attempts, availableAt, createdAt],
-  ];
+/** Names the work without the file names a body may hold. */
+function idsOf(body: unknown): object {
+  return Object.fromEntries(Object.entries(Object(body)).filter(([name]) => /^id$|Id$/.test(name)));
 }

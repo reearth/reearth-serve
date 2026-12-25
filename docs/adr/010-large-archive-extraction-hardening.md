@@ -418,3 +418,30 @@ These limits remain:
   enough if the other uploads end within its retries, about 6 seconds.
 - A slow entry near the start holds back the reported count, because the count
   covers only the entries before the first unfinished one.
+
+## Follow-up (2026-12-25): a limit on restarts
+
+Progress gives a job its five retries back, so that deployments and crashes do not end
+a long extraction. A job whose runs always report progress and never complete was
+therefore started over without end, and kept a container busy.
+
+The cron now also counts the restarts of a job, and progress does not reset that count.
+After 100 it closes the job as failed, with the error `Stopped after 100 restarts`. A
+retry by hand, or a new extraction, starts from 0. 100 is far more than a long
+extraction needs: apart from its own three stops, only deployments, crashes and
+capacity stop a run. The count is kept in the job row, with no migration.
+
+The count is saved before the message is sent, so that no run starts without being
+counted. If the server stops between the two, the job waits until it counts as stuck,
+and is then sent again.
+
+What the limit does not do:
+
+- It counts restarts, not time. A container may live for 24 hours each time, so 100
+  restarts can still take about 100 days.
+- On Cloudflare, a run that reports nothing for 30 minutes is sent again and counted,
+  although it may still work, and again after each further 30 minutes. It takes 100
+  such silences, more than two days, to reach the limit in this way. If that run then
+  completes, the job and the asset complete.
+- Jobs from before the count start at 0. A release that does not know the count drops
+  it when it writes the job, so after a rollback the count starts at 0 again.

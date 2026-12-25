@@ -81,8 +81,8 @@ describe("expired assets with a waiting extraction", () => {
     const jobId = whose === "own" ? asset.id : (await upload("b.tar", `/api/v1/assets/${asset.id}`)).version!.jobId;
     const job = (await runtime.deps.jobs.find(jobId))!;
     await runtime.deps.jobs.save({ ...job, status: "failed", retryCount: 6, retryFileCount: 0, retryExtractedSize: 0 });
-    expect((await report(jobId, { status: "running" })).status).toBe(200);
-    expect((await runtime.deps.jobs.find(jobId))?.status).toBe("running");
+    expect((await report(jobId, { status: "running" })).status).toBe(409);
+    expect((await runtime.deps.jobs.find(jobId))?.status).toBe("failed");
     for (let i = 0; i < 3; i++) { later(25 * HOUR); await tick(); }
     expect(await runtime.deps.metadata.find(asset.id)).toBeNull();
   });
@@ -227,7 +227,7 @@ test.each([
   await tick();
   expect(await keys(prefix)).toEqual([]);
   await write(`${prefix}files/late.txt`);
-  expect((await report(jobId, { status })).status).toBe(200);
+  expect((await report(jobId, { status })).status).toBe(409);
   await tick();
   expect(await keys(prefix)).toEqual([]);
 });
@@ -378,13 +378,24 @@ describe("jobs that never settle, as many as one run takes,", () => {
       if (change.job.id !== HEALTHY) throw new Error("refused");
       return save(change);
     });
-    await expect(tick()).rejects.toThrow(AggregateError);
+    const run = async () => {
+      tried.length = 0;
+      await expect(tick()).rejects.toThrow(AggregateError);
+      later(600_000);
+      return [...tried];
+    };
+    const bad = Array.from({ length: PAGE }, (_, i) => `bad${i}`);
+    expect(await run()).toEqual(bad);
     expect(await closed()).toBe(false);
-    later(600_000);
-    await expect(tick()).rejects.toThrow(AggregateError);
+    // The failing ones keep their turn as well: all but one, which chance picks, since they were tried together.
+    const [first, ...others] = await run();
+    expect(first).toBe(HEALTHY);
     expect(await closed()).toBe(true);
-    // The failing ones keep their turn as well.
-    expect(tried.filter((id) => id === "bad0")).toHaveLength(2);
+    const leftOut = bad.filter((id) => !others.includes(id));
+    expect(leftOut).toHaveLength(1);
+    const third = await run();
+    expect(third[0]).toBe(leftOut[0]);
+    expect([...third].sort()).toEqual([...bad].sort());
   });
 
   test("do not hold it up by ending the run", async () => {
