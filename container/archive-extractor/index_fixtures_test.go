@@ -7,8 +7,10 @@ import (
 	"flag"
 	"fmt"
 	"hash/crc32"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -153,5 +155,44 @@ func (r indexedRun) assertSameAsExtracted(t testing.TB) {
 		if got, ok := files[path]; !ok || !bytes.Equal(got, want) {
 			t.Errorf("%q: index gives %d bytes (listed: %v), extraction stored %d", path, len(got), ok, len(want))
 		}
+	}
+}
+
+// TestAGzipThatIsCostlyToReadIsRepacked covers gzip data that takes much more
+// work to decode than the bytes it holds.
+func TestAGzipThatIsCostlyToReadIsRepacked(t *testing.T) {
+	random := make([]byte, 400_000)
+	rng := rand.New(rand.NewChaCha8([32]byte{7}))
+	for i := range random {
+		random[i] = byte(rng.Uint32())
+	}
+	plain := tarOf(t, tarFile{"small.txt", []byte("12345")}, tarFile{"random.bin", random}, tarFile{"last.txt", []byte("end")})
+	membersOf := func(size int) []byte {
+		var b []byte
+		for chunk := range slices.Chunk(plain, size) {
+			b = append(b, gzipMember(t, 1, chunk)...)
+		}
+		return b
+	}
+	withEmptyBlocks := func(size int) []byte {
+		empty := append(bytes.Repeat([]byte{0, 0, 0, 0xff, 0xff}, size/5), 3, 0)
+		return bytes.Join([][]byte{gzipMember(t, 1, plain[:2000]), gzipAround(empty, nil), gzipMember(t, 1, plain[2000:])}, nil)
+	}
+	for name, tc := range map[string]struct {
+		archive []byte
+		want    indexFormat
+	}{
+		"members of 64 KiB":           {membersOf(64 << 10), formatTarGz},
+		"members of 100 bytes":        {membersOf(100), formatPack},
+		"1 MiB of empty blocks":       {withEmptyBlocks(1 << 20), formatTarGz},
+		"more empty blocks than that": {withEmptyBlocks(maxSegmentWaste + 1<<20), formatPack},
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := runIndexed(t, "a.tar.gz", tc.archive, ExtractionConfig{})
+			if run.parsed.format != tc.want {
+				t.Errorf("indexed as %v, want %v", run.parsed.format, tc.want)
+			}
+			run.assertSameAsExtracted(t)
+		})
 	}
 }

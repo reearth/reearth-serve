@@ -6,6 +6,15 @@ import (
 
 const gzipSegmentBytes = 4 << 20
 
+// A read decodes the whole segments it touches, so its cost follows their
+// compressed bytes and their number, not only the bytes it returns. Counted as
+// data, no run of segments may cost more than twice what it decodes to and
+// maxSegmentWaste. Tiny gzip members and empty deflate blocks do.
+const (
+	segmentCost     = 16 << 10 // what it takes to start decoding one, as bytes of data
+	maxSegmentWaste = 8 << 20
+)
+
 // gzipSegments cuts a tar.gz at block boundaries into segments that each decode
 // to gzipSegmentBytes or a little more. A segment that decodes to nothing is
 // left out.
@@ -13,6 +22,7 @@ type gzipSegments struct {
 	table   *segmentTable
 	logical int64
 	current segment
+	lowest  int64 // the least waste before any segment so far
 }
 
 func (g *gzipSegments) start(bitOffset int64, window []byte) {
@@ -29,6 +39,15 @@ func (g *gzipSegments) end(dataEnd int64) error {
 		return nil
 	}
 	g.current.dataLen = dataEnd - g.current.data
+	n := int64(g.table.len())
+	waste := func(segments, data, logical int64) int64 { return segments*segmentCost + data - 2*logical }
+	before := waste(n, g.current.data, g.current.logical)
+	if n == 0 || before < g.lowest {
+		g.lowest = before
+	}
+	if waste(n+1, dataEnd, g.logical)-g.lowest > maxSegmentWaste {
+		return errSegmentsWasteful
+	}
 	return g.table.add(g.current)
 }
 

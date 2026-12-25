@@ -15,9 +15,10 @@ import (
 var (
 	// errNeedsPack means that an index over the original cannot describe the
 	// archive, but one over a pack can.
-	errNeedsPack      = errors.New("the original cannot be indexed")
-	errSegmentTooLong = fmt.Errorf("%w: a deflate block is too long", errNeedsPack)
-	errUploadStopped  = errors.New("upload stopped")
+	errNeedsPack        = errors.New("the original cannot be indexed")
+	errSegmentTooLong   = fmt.Errorf("%w: a deflate block is too long", errNeedsPack)
+	errSegmentsWasteful = fmt.Errorf("%w: its gzip data holds too little for its size", errNeedsPack)
+	errUploadStopped    = errors.New("upload stopped")
 )
 
 // containerReport is what the Worker API learns about an index.

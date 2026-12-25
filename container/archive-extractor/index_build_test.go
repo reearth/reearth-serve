@@ -614,10 +614,10 @@ func TestABlockOverTheSegmentLimitGetsAPack(t *testing.T) {
 }
 
 func TestSegmentsFillMoreThanOnePage(t *testing.T) {
-	plain := tarOf(t, tarFile{"a.bin", incompressible(1200)}, tarFile{"b.txt", []byte("b")})
+	plain := tarOf(t, tarFile{"a.bin", incompressible(600 * 8 << 10)}, tarFile{"b.txt", []byte("b")})
 	var archive []byte
 	members := 0
-	for part := range slices.Chunk(plain, 7) {
+	for part := range slices.Chunk(plain, 8<<10) {
 		archive = append(archive, gzipMember(t, gzip.NoCompression, part)...)
 		members++
 	}
