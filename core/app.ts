@@ -153,7 +153,8 @@ export function createApp(deps: Deps) {
   app.route("/api/internal/events", eventInternalRoutes);
 
   // Internal API (no versioning, no compatibility guarantee).
-  // Requires shared secret — these routes mutate job/asset state from the
+  // Requires the shared secret, or the grant that a container run gets for its
+  // own job. These routes mutate job/asset state from the
   // extraction container, so they must never be reachable from public callers.
   // Asset IDs are embedded in public file URLs, so without auth an attacker
   // who sees a permalink could mark the victim's job failed or "complete"
