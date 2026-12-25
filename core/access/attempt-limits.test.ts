@@ -47,6 +47,11 @@ async function inSequence(count: number, ip: (i: number) => string | null, now =
   return counts;
 }
 
+/** Hashing is real work on another thread, so a number of turns says nothing about its end. */
+async function until(condition: () => boolean) {
+  while (!condition()) await new Promise((resolve) => setImmediate(resolve));
+}
+
 describe("one client", () => {
   test("guesses sent together are limited like guesses sent in turn, and a refused one is not checked", async () => {
     const derive = vi.spyOn(crypto.subtle, "deriveBits");
@@ -103,13 +108,12 @@ describe("one client", () => {
   test("when the first of those requests ends unanswered, one of the others takes over", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
       const take = vi.spyOn(limits, "take").mockReturnValueOnce(new Promise(() => {}));
       void attempt(right, "192.0.2.1");
-      while (take.mock.calls.length === 0) await nextTurn();
+      await until(() => take.mock.calls.length === 1);
       const others = kinds(Array.from({ length: 60 }, () => attempt(right, "192.0.2.1")));
       const derive = vi.spyOn(crypto.subtle, "deriveBits");
-      while (vi.getTimerCount() < 60) await nextTurn();
+      await until(() => vi.getTimerCount() === 60);
       vi.advanceTimersByTime(2_000);
       expect(await others).toEqual({ ok: 60 });
       expect(derivations(derive)).toBe(1);
@@ -123,16 +127,14 @@ test("requests with the same password do not queue one behind the other when cou
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    vi.spyOn(limits, "take").mockImplementation(() => new Promise((_, reject) => { setTimeout(reject, 5_000, new Error("timeout")); }));
+    const take = vi.spyOn(limits, "take").mockImplementation(() => new Promise((_, reject) => { setTimeout(reject, 5_000, new Error("timeout")); }));
     const sent = kinds(Array.from({ length: 14 }, () => attempt("wrong", "192.0.2.1")));
-    const done = vi.fn();
-    void sent.then(done);
-    for (let second = 0; second < 10; second++) {
-      for (let turn = 0; turn < 50; turn++) await new Promise((resolve) => setImmediate(resolve));
-      vi.advanceTimersByTime(1_000);
+    // One counts, then one that waited takes over, then the other twelve count too. Each request has one timer.
+    for (const counting of [1, 2, 14]) {
+      await until(() => take.mock.calls.length === counting && vi.getTimerCount() === 14);
+      vi.advanceTimersByTime(counting === 14 ? 5_000 : 2_000);
     }
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(done).toHaveBeenCalledWith({ unavailable: 14 });
+    expect(await sent).toEqual({ unavailable: 14 });
   } finally {
     vi.useRealTimers();
   }
