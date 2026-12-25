@@ -1,0 +1,16 @@
+A broken read goes on in whatever object is stored by then.
+kills: ^TestVerifyStartsOverWhenTheObjectWasReplaced$/^same_size$
+kills: ^TestVerifyFailsWhenTheObjectKeepsChanging$
+kills: ^TestVerifyDoesNotResumeWithoutAnETag$
+diff --git a/container/archive-extractor/verify.go b/container/archive-extractor/verify.go
+--- a/container/archive-extractor/verify.go
++++ b/container/archive-extractor/verify.go
+@@ -185,7 +185,7 @@ func (p *hashPass) read(ctx context.Context, storage ObjectStorage, key string)
+ 	object := infoOf(body)
+ 	if p.offset == 0 {
+ 		p.object = object
+-	} else if object.etag == "" || object != p.object {
++	} else if false {
+ 		return errObjectChanged
+ 	}
+ 	n, err := io.Copy(p.hash, body)

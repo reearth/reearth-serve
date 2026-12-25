@@ -21,6 +21,16 @@ type identifiedBody interface {
 	objectInfo() objectInfo
 }
 
+// infoOf returns no etag for a body that does not know what it reads.
+func infoOf(body io.ReadCloser) objectInfo {
+	var info objectInfo
+	if b, ok := body.(identifiedBody); ok {
+		info = b.objectInfo()
+	}
+	info.etag = strings.Trim(strings.TrimPrefix(info.etag, "W/"), `"`)
+	return info
+}
+
 var (
 	errSourceChanged = errors.New("archive changed while it was read")
 	errNoETag        = errors.New("storage reports no etag for the archive")
@@ -46,11 +56,7 @@ func (p *pinnedArchive) info() (objectInfo, error) {
 }
 
 func (p *pinnedArchive) check(body io.ReadCloser) (io.ReadCloser, error) {
-	var info objectInfo
-	if b, ok := body.(identifiedBody); ok {
-		info = b.objectInfo()
-	}
-	info.etag = strings.Trim(strings.TrimPrefix(info.etag, "W/"), `"`)
+	info := infoOf(body)
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
