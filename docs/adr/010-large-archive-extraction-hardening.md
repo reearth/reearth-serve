@@ -4,6 +4,12 @@
 - **Date:** 2026-06-11
 - **Deciders:** @rot1024
 
+## Amendment 2026-12-25: What later decisions changed
+
+- The 24-hour ceiling on one container run is unchanged. It no longer matches the stuck threshold: Cloudflare sets `EXTRACTION_STUCK_THRESHOLD_SECONDS` to 1800, which the 2-minute status updates allow. The Node runtime keeps 24 hours.
+- The CLI uploads a file over 100 MiB in parts, not over 1 GiB.
+- An entry stored without recompression has its CRC-32 checked again ([ADR-011](./011-recompression-free-extraction.md)). An entry that is decompressed first does not.
+
 ## Context
 
 End-to-end testing with PLATEAU CityGML archives (0.1 GiB → 250.8 GiB
