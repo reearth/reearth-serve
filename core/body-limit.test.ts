@@ -194,6 +194,14 @@ test("a password form that breaks off is a wrong attempt", async () => {
   expect([res.status, await res.text()]).toEqual([401, expect.stringContaining("Wrong password")]);
 });
 
+test("a body that breaks off answers 400 on a site host", async () => {
+  const { app } = await siteFixture();
+  const stream = new ReadableStream<Uint8Array>({ pull(c) { c.error(new Error("aborted")); } });
+  const res = await app.request(`https://${ASSET_ID}${SUFFIX}/_serve/auth`, sending("POST", stream, { Host: `${ASSET_ID}${SUFFIX}` }));
+  expect([res.status, await res.text()]).toEqual([400, "The request body ended early"]);
+  expect(Object.fromEntries(res.headers)).toMatchObject({ "cache-control": "no-store", "content-type": "text/plain; charset=utf-8" });
+});
+
 test("the event exporter checks its secret first, then the size", async () => {
   const app = exporterApp(SECRET, () => { throw new Error("not reached"); });
   const post = (secret: string) => {
