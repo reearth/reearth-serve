@@ -114,7 +114,7 @@ A scheduled run (every 10 minutes on Cloudflare, `POST /internal/cron` on Node) 
 |---|---|---|
 | Originals | the asset or version row, or the ledger of stored originals ([ADR-017](./017-content-addressed-blobs-and-integrity.md) §5) | the row is deleted or expires, or the upload never finishes |
 | Extracted files, manifests, checkpoints, logs, the zip index | the asset or version row, or, for the index of a zip stored by hash, the ledger | its prefix is queued in `cleanup_pending` when the row is deleted. For version 0, whose prefix also holds the later versions, only its own folders are ([ADR-005](./005-asset-versioning.md)) |
-| The same, written by an extraction that was still running at the delete | the job row | the extractor reports its end, or the run finds its job stuck and its asset or version gone. What the job wrote is queued again |
+| The same, written by an extraction that was still running at the delete | the job row | the extractor reports, be it progress or its end, or the run finds its job stuck and its asset or version gone. What the job wrote until then is queued again |
 | Thumbnails written after a delete | the queue message | the consumer finds the row gone and deletes what it wrote ([ADR-009](./009-image-thumbnail-generation.md)) |
 | Chunks of resumable uploads and parts of S3 uploads | the upload session row ([ADR-019](./019-storage-compatibility-layer.md) §3) | the session ends or expires, or its bucket or project is deleted |
 | Objects of commits that failed | the upload session row, which names every request that tried to finish the upload | another request finishes the upload, or the session fails, ends or expires |
@@ -136,7 +136,7 @@ A step that fails is logged and the steps after it still run. The same holds for
 - Chunks under `compat-staging/` whose bucket or project was deleted by a release that did not queue them. The session rows went with it, and they were the only record of the chunks. An operator can delete every `compat-staging/<id>/` whose ID is not in the `compat_uploads` table.
 - Objects abandoned by a release that did not record them before it wrote them. Serve has no tool that deletes them, because telling them from a running upload needs a person. To find them, compare a listing of `assets/` with the IDs in the `assets` table, and look only at objects older than the longest upload session, 24 hours, and the longest extraction, also 24 hours.
 - A chunk or part that is still being written when its upload is cancelled, if the write ends after the upload's prefix was emptied and the process stops, or cannot reach the database, right then. The same holds if the store reports that write as failed and still finishes it after the object was deleted. Recording each one before it is written would cost one more statement for every chunk and part.
-- Files that an extractor writes for a deleted asset or version after its job was given up as stuck, if it then stops without a final report. A working extractor reports often and always reports its end, so this needs one that was silent for longer than the stuck limit, went on, and was then killed.
+- Files that an extractor writes for a deleted asset or version after its job was given up as stuck, if it then stops without another report. Every report queues what was written before it, and a working extractor reports often and always reports its end. So this needs one that was silent for longer than the stuck limit, went on, and was killed before its next report.
 
 ### CLI
 
