@@ -58,6 +58,7 @@ const OVER: Record<string, string> = {
   "upload 1 KiB, declared hash": "db 14 > 8",
   "upload 1 KiB, new session": "kvWrites 1 > 0",
   "upload new version": "db 14 > 8",
+  "start direct upload, new session": "kvWrites 2 > 1",
   "complete direct upload": "db 13 > 10, kvReads 2 > 1, kvWrites 1 > 0",
   "complete direct upload, declared hash": "db 13 > 10, kvReads 2 > 1, kvWrites 1 > 0",
   "complete direct upload, 3 parts": "db 13 > 10, kvReads 2 > 1, kvWrites 1 > 0",

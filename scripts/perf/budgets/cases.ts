@@ -136,6 +136,7 @@ export function casesOf(server: Server, w: World): Case[] {
     { name: "upload 1 KiB, known session", type: "upload", prepare: async () => send("u.bin", fresh(1024), { "X-Session-Id": w.session }), status: 201 },
     { name: "upload new version", type: "upload", prepare: async () => ({ ...send("v.bin", fresh(1024), w.alice), path: `/api/v1/assets/${w.versioned}` }), status: 201 },
 
+    { name: "start direct upload, new session", type: "upload-start", ask: { ...start(), headers: JSON_TYPE }, status: 201 },
     { name: "start direct upload", type: "upload-start", ask: start(), status: 201 },
     { name: "start direct upload, declared hash", type: "upload-start", ask: start({ sha256: "0".repeat(64) }), status: 201 },
     { name: "start direct upload, 100 parts", type: "upload-start", ask: start({ size: 1024 * MIB, partCount: 100 }), status: 201 },
