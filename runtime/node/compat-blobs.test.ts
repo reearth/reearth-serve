@@ -6,7 +6,10 @@ import { createApp } from "../../core/app";
 import { BLOB_GRACE_MS } from "../../core/blob/model";
 import { issueAccessKey } from "../../core/compat/access-key";
 import type { BucketName, ObjectKey } from "../../core/compat/model";
+import { runImports } from "../../core/compat/import";
+import { SubrequestBudget } from "../../core/cleanup/usecase";
 import type { SqlClient } from "../../core/sql/port";
+import { upstreamServer } from "../../adapters/memory/upstream-fixture";
 import { buildNodeRuntime, type NodeRuntime } from "./deps";
 import { uploadVersion } from "../../core/asset/usecase";
 import { runCron } from "./cron";
@@ -123,6 +126,20 @@ describe("the events of writes over the S3 API", () => {
     expect(seen.map((e) => e.type)).toEqual(expect.arrayContaining(["asset.created", "asset.version.created", "asset.deleted"]));
     expect(seen.filter((e) => e.type === "asset.created")).toHaveLength(3);
     expect(new Set(seen.map((e) => `${e.actor_type} ${e.actor_id}`))).toEqual(new Set([`service ${key.accessKeyId}`]));
+  });
+
+  test("name the system for an import, which nobody asked for with a credential", async () => {
+    const server = await upstreamServer();
+    try {
+      server.put("old.txt", "from upstream");
+      const deps = { ...runtime.deps, compatUpstreams: server.upstreams() };
+      await deps.compat.updateBucket("p1", media, { upstream: "old" });
+      await deps.compat.imports.enqueue(media, ["old.txt" as ObjectKey], Date.now(), false);
+      expect(await runImports(deps, new SubrequestBudget(1000))).toMatchObject({ done: 1 });
+      expect(await events()).toMatchObject([{ type: "asset.created", actor_type: "system", actor_id: null }]);
+    } finally {
+      await server.close();
+    }
   });
 
   test("a refused write leaves none", async () => {

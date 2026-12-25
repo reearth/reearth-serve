@@ -301,6 +301,10 @@ const PROBES: Record<Surface, Record<string, Probe>> = {
     "POST /api/v1/projects/:id/compat/buckets": req("POST", (i) => `/api/v1/projects/${i.project}/compat/buckets`, () => ({ name: "second-bucket" })),
     "PATCH /api/v1/projects/:id/compat/buckets/:bucket": req("PATCH", (i) => `/api/v1/projects/${i.project}/compat/buckets/${i.bucket}`, () => ({ defaultObjectAccess: "public" })),
     "DELETE /api/v1/projects/:id/compat/buckets/:bucket": req("DELETE", (i) => `/api/v1/projects/${i.project}/compat/buckets/${i.bucket}`),
+    "GET /api/v1/projects/:id/compat/buckets/:bucket/imports": { ...get((i) => `/api/v1/projects/${i.project}/compat/buckets/${i.bucket}/imports`), viewer: "refused" },
+    "POST /api/v1/projects/:id/compat/buckets/:bucket/imports": {
+      ...req("POST", (i) => `/api/v1/projects/${i.project}/compat/buckets/${i.bucket}/imports`, () => ({ keys: ["a"] })), owner: answers(409),
+    },
     "GET /api/v1/projects/:id/compat/credentials": { ...get((i) => `/api/v1/projects/${i.project}/compat/credentials`), viewer: "refused" },
     "POST /api/v1/projects/:id/compat/credentials": req("POST", (i) => `/api/v1/projects/${i.project}/compat/credentials`, (i) => ({ bucket: i.bucket, role: "viewer" })),
     "DELETE /api/v1/projects/:id/compat/credentials/:credentialId": req("DELETE", (i) => `/api/v1/projects/${i.project}/compat/credentials/${i.credential}`),
