@@ -7,17 +7,20 @@ import (
 const gzipSegmentBytes = 4 << 20
 
 // A read decodes the whole segments it touches, so its cost follows their
-// compressed bytes and their number, not only the bytes it returns. Counted as
-// data, no run of segments may cost more than twice what it decodes to and
-// maxSegmentWaste. Tiny gzip members and empty deflate blocks do.
+// compressed bytes and their number, not only the bytes it returns. Tiny gzip
+// members and empty deflate blocks cost much and give little. A segment
+// therefore ends once its data is maxBlockWaste more than it decodes to, and no
+// run of segments may cost more than twice what it decodes to and
+// maxSegmentWaste.
 const (
-	segmentCost     = 16 << 10 // what it takes to start decoding one, as bytes of data
-	maxSegmentWaste = 8 << 20
+	segmentCost     = 2 << 10 // what it takes to start decoding one, as bytes of data
+	maxBlockWaste   = 1 << 20
+	maxSegmentWaste = 4 << 20
 )
 
 // gzipSegments cuts a tar.gz at block boundaries into segments that each decode
-// to gzipSegmentBytes or a little more. A segment that decodes to nothing is
-// left out.
+// to gzipSegmentBytes or a little more, or to less when much of their data
+// decodes to nothing. A segment that decodes to nothing is left out.
 type gzipSegments struct {
 	table   *segmentTable
 	logical int64
@@ -57,7 +60,8 @@ func (g *gzipSegments) memberStart(dataOffset int64) error {
 }
 
 func (g *gzipSegments) blockStart(bitOffset int64, window []byte) error {
-	if g.current.logicalLen < gzipSegmentBytes {
+	data := bitOffset/8 - g.current.data
+	if g.current.logicalLen < gzipSegmentBytes && data < g.current.logicalLen+maxBlockWaste {
 		return nil
 	}
 	if err := g.end((bitOffset + 7) / 8); err != nil {

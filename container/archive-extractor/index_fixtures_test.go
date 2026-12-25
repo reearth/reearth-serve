@@ -174,15 +174,16 @@ func TestAGzipThatIsCostlyToReadIsRepacked(t *testing.T) {
 		}
 		return b
 	}
+	emptyBlocks := func(size int) []byte { return bytes.Repeat([]byte{0, 0, 0, 0xff, 0xff}, size/5) }
 	withEmptyBlocks := func(size int) []byte {
-		empty := append(bytes.Repeat([]byte{0, 0, 0, 0xff, 0xff}, size/5), 3, 0)
-		return bytes.Join([][]byte{gzipMember(t, 1, plain[:2000]), gzipAround(empty, nil), gzipMember(t, 1, plain[2000:])}, nil)
+		return bytes.Join([][]byte{gzipMember(t, 1, plain[:2000]), gzipAround(append(emptyBlocks(size), 3, 0), nil), gzipMember(t, 1, plain[2000:])}, nil)
 	}
 	for name, tc := range map[string]struct {
 		archive []byte
 		want    indexFormat
 	}{
 		"members of 64 KiB":           {membersOf(64 << 10), formatTarGz},
+		"members of 4 KiB":            {membersOf(4 << 10), formatTarGz},
 		"members of 100 bytes":        {membersOf(100), formatPack},
 		"1 MiB of empty blocks":       {withEmptyBlocks(1 << 20), formatTarGz},
 		"more empty blocks than that": {withEmptyBlocks(maxSegmentWaste + 1<<20), formatPack},
@@ -195,4 +196,23 @@ func TestAGzipThatIsCostlyToReadIsRepacked(t *testing.T) {
 			run.assertSameAsExtracted(t)
 		})
 	}
+}
+
+// TestASegmentHoldsFewEmptyBlocks covers data that decodes to much and so could
+// make up for empty blocks next to it in the same segment.
+func TestASegmentHoldsFewEmptyBlocks(t *testing.T) {
+	plain := tarOf(t, tarFile{"zeros.bin", make([]byte, 3<<20)}, tarFile{"small.txt", []byte("12345")})
+	empty := bytes.Repeat([]byte{0, 0, 0, 0xff, 0xff}, 10<<20/5)
+	deflated := gzipMember(t, 1, plain)
+	deflated = deflated[len(gzipMemberHeader) : len(deflated)-8]
+	run := runIndexed(t, "a.tar.gz", gzipAround(append(empty, deflated...), plain), ExtractionConfig{})
+	if run.parsed.format != formatTarGz {
+		t.Fatalf("indexed as %v, want %v", run.parsed.format, formatTarGz)
+	}
+	for _, s := range run.parsed.segments {
+		if s.dataLen > s.logicalLen+maxBlockWaste+(64<<10) {
+			t.Errorf("a segment of %d bytes decodes to %d", s.dataLen, s.logicalLen)
+		}
+	}
+	run.assertSameAsExtracted(t)
 }
