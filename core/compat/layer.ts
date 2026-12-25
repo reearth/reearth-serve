@@ -205,7 +205,7 @@ export function objectReader(
       const binding = exact ?? inFolder?.binding;
       const found = await loadBound(deps, { projectId: bucket?.projectId ?? "" }, { assetId: bucket && binding ? binding.assetId : NO_ASSET_ID });
       const entry = bucket?.mount && inFolder && !exact && found && inFolder.name !== found.asset.filename
-        ? entryLocator(deps, inFolder.binding, bucket.mount.strip, inFolder.name)
+        ? entryLocator(deps, bucket, inFolder.binding, bucket.mount.strip, key)
         : null;
       return { assetId: found?.asset.id ?? NO_ASSET_ID, entry } as UnauthorizedLookup;
     },

@@ -3,7 +3,7 @@ import type {
   UploadId, UploadPhase, UploadSession,
 } from "../../core/compat/model";
 import {
-  BUCKET_QUOTA, BucketQuotaReached, generationSeed, newClaimToken, type BindingKey, type ClaimResult, type ClaimToken, type CompatPublish, type CompatStore,
+  BUCKET_QUOTA, BucketQuotaReached, generationSeed, OPEN_UPLOADS_PER_CREDENTIAL, newClaimToken, type BindingKey, type ClaimResult, type ClaimToken, type CompatPublish, type CompatStore,
   type BucketPatch, type BucketUpdate, type DeleteBucketResult, type LeaseToken, type RecordRef, type VersionRecord,
 } from "../../core/compat/repository";
 import { ProjectGone } from "../../core/asset/repository";
@@ -49,9 +49,9 @@ export class MemoryCompatStore implements CompatStore {
     dropRowsOf(names, this.tombstones.rows, this.imports.rows, this.notices.rows);
   }
 
-  private dropUploads(matching: (upload: UploadSession) => boolean): void {
-    for (const u of this.uploads.values()) {
-      if (!matching(u)) continue;
+  private dropUploads(matching: (upload: UploadSession) => boolean, limit = Infinity): number {
+    const dropped = [...this.uploads.values()].filter(matching).sort((a, b) => a.expiresAt - b.expiresAt || cmp(a.id, b.id)).slice(0, limit);
+    for (const u of dropped) {
       this.queueCleanup(`compat-staging/${u.id}/`);
       if (u.phase.state === "committing") {
         for (const o of u.phase.owners) {
@@ -62,6 +62,7 @@ export class MemoryCompatStore implements CompatStore {
       this.uploads.delete(u.id);
       this.parts.drop(u.id);
     }
+    return dropped.length;
   }
 
   async findBucket(name: BucketName): Promise<CompatBucket | null> {
@@ -238,9 +239,13 @@ export class MemoryCompatStore implements CompatStore {
     return true;
   }
 
-  async createUpload(session: UploadSession): Promise<void> {
+  async createUpload(session: UploadSession, now: number): Promise<boolean> {
     if (this.uploads.has(session.id)) throw new Error(`upload ${session.id} already exists`);
+    const open = [...this.uploads.values()].filter((u) => u.bucket === session.bucket && u.credentialId === session.credentialId
+      && u.expiresAt > now && (u.phase.state === "open" || u.phase.state === "committing"));
+    if (open.length >= OPEN_UPLOADS_PER_CREDENTIAL) return false;
     this.uploads.set(session.id, structuredClone(session));
+    return true;
   }
   async findUpload(id: UploadId): Promise<UploadSession | null> {
     const u = this.uploads.get(id);
@@ -252,11 +257,9 @@ export class MemoryCompatStore implements CompatStore {
     this.uploads.set(id, { ...u, revision: revision + 1, phase: structuredClone(phase) });
     return true;
   }
-  async listExpiredUploads(now: number, limit: number): Promise<UploadSession[]> {
-    return [...this.uploads.values()]
-      .filter((u) => u.expiresAt < now)
-      .sort((a, b) => a.expiresAt - b.expiresAt)
-      .slice(0, limit);
+  async sweepUploads(now: number, ownedSince: number, limit: number): Promise<number> {
+    const isOwned = ({ phase }: UploadSession) => phase.state === "committing" && phase.owner !== null && phase.owner.since >= ownedSince;
+    return this.dropUploads((u) => u.expiresAt < now && !isOwned(u), limit);
   }
   async deleteUpload(id: UploadId, revision?: number): Promise<boolean> {
     const u = this.uploads.get(id);

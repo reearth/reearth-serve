@@ -185,7 +185,7 @@ describe("SqlAtomicWrites with a compat publish", () => {
       id: "up1" as UploadId, protocol: "gcs", bucket: media, key, credentialId: "c1" as CredentialId,
       meta: { contentType: "application/zip", contentEncoding: null, userMeta: {}, ifGenerationMatch: null, access: null },
       expiresAt: 10_000, revision: 3, phase: { state: "failed", error: { code: "busy" } },
-    });
+    }, 0);
     const publish = (revision: number, token: string, reclaim: string[] = []): CompatPublish => ({
       upload: { id: "up1" as UploadId, revision },
       hold: { kind: "lease", bucket: media, key, token, assetId: asset.id },

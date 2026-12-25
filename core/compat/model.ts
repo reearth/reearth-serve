@@ -161,6 +161,8 @@ export type MetadataEdit =
   | { mode: "merge"; values: Record<string, string | null> }
   | { mode: "replace"; values: Record<string, string> };
 
+export const TOO_MANY_UPLOADS = "The credential has too many unfinished uploads. Complete or cancel some, or wait: each ends 7 days after it began.";
+
 export type CompatError =
   | { code: "no_such_bucket" }
   | { code: "no_such_key" }
@@ -170,6 +172,7 @@ export type CompatError =
   | { code: "forbidden" }
   | { code: "precondition_failed" }
   | { code: "busy" }
+  | { code: "too_many_uploads" }
   | { code: "conflict"; message: string }
   | { code: "invalid"; message: string }
   | { code: "too_large" }

@@ -1,6 +1,7 @@
 import { AwsV4Signer } from "aws4fetch";
 import { parseMediaType } from "../file/media-type";
 import { withLength } from "../file/stream";
+import { isContentEncoding } from "./attributes";
 import { fromBase64 } from "./hash";
 import { encodePath } from "./s3/uri";
 import type { ByteSpan, Upstream, UpstreamFailure, UpstreamObject, UpstreamProfile, UpstreamResult, Upstreams } from "./upstream";
@@ -166,7 +167,7 @@ function describedBy(headers: Headers): UpstreamObject | null {
   const userMeta = userMetaOf(headers);
   const encoding = headers.get("x-goog-stored-content-encoding") ?? headers.get("Content-Encoding");
   const contentEncoding = encoding === null || encoding === "" || encoding === "identity" ? null : encoding;
-  if (!userMeta || (contentEncoding !== null && !/^[a-z0-9, -]{1,64}$/i.test(contentEncoding))) return null;
+  if (!userMeta || (contentEncoding !== null && !isContentEncoding(contentEncoding))) return null;
   const contentType = headers.get("Content-Type") ?? "";
   return {
     size, etag, modified, contentEncoding, userMeta,

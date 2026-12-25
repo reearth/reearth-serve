@@ -95,6 +95,15 @@ describe.each([["sql", sqlStore], ["memory", memoryStore]])("the upstream's rows
     expect(await hidden(other, "object", "copy.zip")).toBe(false);
   });
 
+  test("the deleted ones among many keys are found, by the key's own tombstone and its bucket's", async () => {
+    const { store: { tombstones } } = await made();
+    await tombstones.add(media, [{ scope: "object", key: "a'1" }, { scope: "object", key: "é/\u{1f600}" }, { scope: "folder", key: "f/" }], 0);
+    await tombstones.add(other, [{ scope: "object", key: "b" }], 0);
+    const many = Array.from({ length: 1000 }, (_, i) => k(`none/${i}`));
+    expect([...await tombstones.buried(media, [...many, k("a'1"), k("b"), k("f/"), k("é/\u{1f600}")])].sort()).toEqual(["a'1", "é/\u{1f600}"]);
+    expect((await tombstones.buried(media, [])).size).toBe(0);
+  });
+
   test("a step is queued once, and only a retry brings back one that ended without a copy", async () => {
     const { store: { imports } } = await made();
     await imports.enqueue(media, [k("a"), k("b")], 0, false);

@@ -1,7 +1,7 @@
 import type { Deps } from "../types";
 import type { ProjectAction } from "../auth/permissions";
 import type { ServicePrincipal } from "../auth/types";
-import { commitEngine, GONE, ownedAt, reclaim, stagingPrefix, type Held } from "./commit";
+import { commitEngine, stagingPrefix, type Held } from "./commit";
 import { createHasher, hashingStream, initialHashState, type HashState } from "./hash";
 import { authorizeBucket, HOLD_STALE_MS, lengthChecked, type ObjectLayer, type ObjectLayerDeps } from "./layer";
 import type {
@@ -11,7 +11,8 @@ import type {
 /** As long as GCS keeps a resumable session URI. */
 export const UPLOAD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-export const SWEEP_SESSIONS_PER_TICK = 50;
+/** Each queues what it staged, so this stays below what a tick drains, and deletes do not wait behind a growing queue. */
+export const SWEEP_SESSIONS_PER_TICK = 80;
 
 /**
  * A commit reads each chunk with one storage request, and a Worker invocation
@@ -180,8 +181,7 @@ export function resumableUploads(
         revision: 0,
         phase: { state: "open", received: 0, total: null, hashState: initialHashState, parts: [] },
       };
-      await compat.createUpload(session);
-      return { ok: true, value: session.id };
+      return await compat.createUpload(session, now()) ? { ok: true, value: session.id } : fail({ code: "too_many_uploads" });
     },
 
     async append(id, bucket, chunk, body, declared) {
@@ -223,16 +223,8 @@ export function resumableUploads(
   };
 }
 
-export async function sweepUploads(deps: Pick<Deps, "compat" | "pendingCleanup">, now: number) {
-  const expired = await deps.compat.listExpiredUploads(now, SWEEP_SESSIONS_PER_TICK);
-  let sessions = 0;
-  for (const session of expired) {
-    if (ownedAt(session.phase, now) || !(await deps.compat.updateUpload(session.id, session.revision, GONE))) continue;
-    await deps.pendingCleanup.add(stagingPrefix(session.id));
-    await reclaim(deps, session.phase);
-    await deps.compat.deleteUpload(session.id, session.revision + 1);
-    sessions++;
-  }
+export async function sweepUploads(deps: Pick<Deps, "compat">, now: number) {
+  const sessions = await deps.compat.sweepUploads(now, now - HOLD_STALE_MS, SWEEP_SESSIONS_PER_TICK);
   const holds = await deps.compat.sweepStaleHolds(now - HOLD_STALE_MS);
   return { sessions, ...holds };
 }

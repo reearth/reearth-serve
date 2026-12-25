@@ -1,4 +1,4 @@
-import { JSON_API_PATH_PREFIXES, type CompatError, type ExactHashes, type ObjectInfo } from "../model";
+import { JSON_API_PATH_PREFIXES, TOO_MANY_UPLOADS, type CompatError, type ExactHashes, type ObjectInfo } from "../model";
 import type { ListPage } from "../layer";
 import { base64Of, crc32cBase64 } from "../hash";
 
@@ -20,11 +20,12 @@ export type GcsErrorCode =
   | "too_large"
   | "not_implemented"
   | "busy"
+  | "too_many_uploads"
   | "upstream_unavailable"
   | "backend_error";
 
 type ErrorSpec = {
-  status: 400 | 401 | 403 | 404 | 409 | 411 | 412 | 413 | 500 | 501 | 503; reason: string; xmlCode: string; message: string;
+  status: 400 | 401 | 403 | 404 | 409 | 411 | 412 | 413 | 429 | 500 | 501 | 503; reason: string; xmlCode: string; message: string;
 };
 
 const ERRORS: Record<GcsErrorCode, ErrorSpec> = {
@@ -50,6 +51,7 @@ const ERRORS: Record<GcsErrorCode, ErrorSpec> = {
   backend_error: { status: 500, reason: "backendError", xmlCode: "InternalError", message: "We encountered an internal error. Please try again." },
   upstream_unavailable: { status: 503, reason: "backendError", xmlCode: "ServiceUnavailable", message: "The object's store did not answer. Please try again." },
   busy: { status: 503, reason: "backendError", xmlCode: "SlowDown", message: "Another write to this object is in progress. Please try again." },
+  too_many_uploads: { status: 429, reason: "rateLimitExceeded", xmlCode: "SlowDown", message: TOO_MANY_UPLOADS },
 };
 
 export type GcsSurface = "json" | "xml";
@@ -71,7 +73,7 @@ export function gcsError(surface: GcsSurface, code: GcsErrorCode, message?: stri
   const text = message ?? spec.message;
   const headers: Record<string, string> = { "Cache-Control": "no-store" };
   if (spec.status === 401) headers["WWW-Authenticate"] = 'Bearer realm="storage"';
-  if (spec.status === 503) headers["Retry-After"] = "1";
+  if (spec.status === 503 || spec.status === 429) headers["Retry-After"] = "1";
   if (surface === "json") {
     const body = { error: { code: spec.status, message: text, errors: [{ message: text, domain: "global", reason: spec.reason }] } };
     return Response.json(body, { status: spec.status, headers });
@@ -91,6 +93,7 @@ export function compatErrorResponse(surface: GcsSurface, error: CompatError, obj
     case "forbidden": return gcsError(surface, "forbidden");
     case "precondition_failed": return gcsError(surface, "precondition_failed");
     case "busy": return gcsError(surface, "busy");
+    case "too_many_uploads": return gcsError(surface, "too_many_uploads");
     case "conflict": return gcsError(surface, "conflict", error.message);
     case "invalid": return gcsError(surface, "invalid", error.message);
     case "too_large": return gcsError(surface, "too_large");

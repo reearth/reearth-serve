@@ -1,4 +1,4 @@
-import type { CompatError } from "../model";
+import { TOO_MANY_UPLOADS, type CompatError } from "../model";
 import { element, xmlDocument } from "./xml";
 
 const ERRORS = {
@@ -62,6 +62,7 @@ export function s3ErrorOf(error: CompatError): S3Error {
     case "forbidden": return s3Error("AccessDenied");
     case "precondition_failed": return s3Error("PreconditionFailed");
     case "busy": return s3Error("SlowDown");
+    case "too_many_uploads": return s3Error("SlowDown", TOO_MANY_UPLOADS);
     case "invalid": return s3Error("InvalidArgument", error.message);
     case "too_large": return s3Error("EntityTooLarge");
     case "bad_digest": return s3Error("BadDigest");

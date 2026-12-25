@@ -23,6 +23,9 @@ export class MemoryTombstoneStore implements TombstoneStore {
   async covers(bucket: BucketName, tombstones: Tombstone[]): Promise<boolean> {
     return this.hides(bucket, tombstones);
   }
+  async buried(bucket: BucketName, keys: ObjectKey[]): Promise<Set<ObjectKey>> {
+    return new Set(keys.filter((key) => this.hides(bucket, [{ scope: "object", key }])));
+  }
 }
 
 type StepRow = ImportStep & { abandoned: string | null; nextAt: number; updatedAt: number };

@@ -23,6 +23,10 @@ import { runImports } from "../compat/import";
 import { sendNotices } from "../compat/notice";
 import { MAX_RETRIES, outOfRetries } from "../job/retry-budget";
 
+// Above SWEEP_SESSIONS_PER_TICK, whose sessions each queue a prefix, so that
+// the queue of the deletes still moves while there are uploads to sweep.
+const MAX_PREFIXES_PER_TICK = 100;
+
 // Cap per-tick re-enqueue work so a backlog of failed jobs cannot blow the
 // Workers subrequest budget and break the recovery loop itself.
 const MAX_RETRIABLE_PER_TICK = 50;
@@ -65,7 +69,7 @@ export async function handleScheduled(deps: Deps): Promise<void> {
   }
 
   // Drain R2 prefixes that earlier DELETE requests couldn't finish inline.
-  const drainResult = await drainPendingCleanups(storage, pending, budget);
+  const drainResult = await drainPendingCleanups(storage, pending, budget, { maxPrefixes: MAX_PREFIXES_PER_TICK });
   if (drainResult.drainedPrefixes.length > 0 || drainResult.budgetExhausted) {
     const suffix = drainResult.budgetExhausted ? " (budget exhausted — resuming next tick)" : "";
     console.log(`Cleanup: drained ${drainResult.drainedPrefixes.length} pending prefixes${suffix}`);

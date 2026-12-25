@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest";
 import type { ServicePrincipal } from "../../auth/types";
 import { checksumOf } from "../checksum";
 import type { AuthenticatedRequest } from "./auth";
-import { bodyless, MAX_OBJECT_BYTES, openBody, readBody } from "./payload";
+import { BLOCK_BYTES, bodyless, MAX_OBJECT_BYTES, openBody, readBody } from "./payload";
 import { signerOf } from "./sigv4";
 
 /** The chunked and trailer examples of the Amazon S3 API reference, with the example key it publishes. */
@@ -60,6 +60,40 @@ async function outcome(...args: Parameters<typeof open>): Promise<{ text: string
   }
   return { text, code: null, checksum: body.value.checksum() };
 }
+
+describe("small chunks", () => {
+  const TYPE = "STREAMING-UNSIGNED-PAYLOAD-TRAILER";
+  const inChunks = (text: string, sizes: (i: number) => number) => {
+    let body = "";
+    for (let at = 0, i = 0; at < text.length; i++) {
+      const data = text.slice(at, at += sizes(i));
+      body += `${data.length.toString(16)}\r\n${data}\r\n`;
+    }
+    return `${body}0\r\nx-amz-checksum-crc32c:${checksumOf("crc32c", new TextEncoder().encode(text)).value}\r\n\r\n`;
+  };
+  const headers = (size: number) => ({ "x-amz-trailer": "x-amz-checksum-crc32c", "x-amz-decoded-content-length": String(size) });
+
+  test.each([1, 63, BLOCK_BYTES - 1, BLOCK_BYTES, BLOCK_BYTES + 1, 2 * BLOCK_BYTES, 2 * BLOCK_BYTES + 7])("%i bytes are handed on in blocks, however they were cut", async (size) => {
+    const text = Array.from({ length: size }, (_, i) => String.fromCharCode(33 + (i * 7) % 90)).join("");
+    for (const sizes of [() => 1, () => 1000, (i: number) => 1 + (i * 7919) % 90_000, () => size]) {
+      for (const read of [size < 1000 ? 1 : 997, 65_536]) {
+        const { request, auth } = await open(inChunks(text, sizes), TYPE, headers(size), {}, read);
+        const body = await openBody(request, auth);
+        if (!body.ok) throw new Error(body.error.code);
+        const pieces: Uint8Array[] = [];
+        for await (const piece of body.value.stream as unknown as AsyncIterable<Uint8Array>) pieces.push(piece);
+        expect(Buffer.concat(pieces).toString("latin1")).toBe(text);
+        expect(pieces.length).toBe(Math.ceil(size / BLOCK_BYTES));
+      }
+    }
+  });
+
+  test("a refused trailer still leaves the last block out", async () => {
+    const text = "a".repeat(BLOCK_BYTES + 10);
+    const refused = await outcome(inChunks(text, () => 5).replace(/crc32c:.{8}/, "crc32c:AAAAAA=="), TYPE, headers(text.length));
+    expect([refused.code, refused.text.length]).toEqual(["BadDigest", BLOCK_BYTES]);
+  });
+});
 
 describe("signed chunks", () => {
   const size = { "x-amz-decoded-content-length": String(DATA.length) };

@@ -28,7 +28,7 @@ async function fallenBack({ access = "public", mounted = true }: { access?: Obje
   const json = (method: string, key: string, init: RequestInit & { query?: string } = {}) =>
     onApi(f, `/storage/v1/b/media/o/${encodeURIComponent(key)}${init.query ?? ""}`, { ...init, method, headers: { ...auth, ...init.headers } });
   return {
-    ...f, auth, json,
+    ...f, auth, json, s3Key,
     get: (key: string, headers: Record<string, string> = {}, method = "GET") => onApi(f, `/media/${at(key)}`, { method, headers: { ...auth, ...headers } }),
     put: (key: string, body: string | Uint8Array, headers: Record<string, string> = {}) =>
       onApi(f, `/media/${at(key)}`, { method: "PUT", headers: { ...auth, "Content-Length": String(body.length), ...headers }, body: body as BodyInit }),
@@ -282,6 +282,67 @@ describe("a delete holds", () => {
 });
 
 describe("an archive that Serve holds", () => {
+  const names = async (f: Awaited<ReturnType<typeof fallenBack>>, query = "") => {
+    const json = await (await onApi(f, `/storage/v1/b/media/o${query}`, { headers: f.auth })).json() as { items?: { name: string }[]; prefixes?: string[] };
+    const s3 = await (await f.send("GET", `/media?list-type=2${query.replace("?", "&")}`, {}, f.s3Key)).text();
+    const listed = [...(json.items ?? []).map((o) => o.name), ...(json.prefixes ?? [])];
+    expect([...s3.matchAll(/<(?:Key|CommonPrefixes><Prefix)>([^<]*)</g)].map((m) => m[1])).toEqual(listed);
+    return listed;
+  };
+  const ZIP = "assets/aa/bb/city.zip";
+  const ENTRY = "assets/aa/bb/city/a.json";
+
+  test("shows no entry whose key was deleted, before or after it was written, in any read or listing", async () => {
+    server.put(ENTRY, "the upstream's");
+    const f = await fallenBack();
+    expect((await f.json("DELETE", ENTRY)).status).toBe(204);
+    await f.put(ZIP, zipOf("a.json", "b/c.json", "d.json"));
+    expect((await f.s3("DELETE", "assets/aa/bb/city/b/c.json")).status).toBe(204);
+    for (const key of [ENTRY, "assets/aa/bb/city/b/c.json"]) {
+      expect((await f.get(key)).status).toBe(404);
+      expect((await f.json("GET", key)).status).toBe(404);
+      expect(await codeOf(await f.s3("GET", key))).toBe("404 NoSuchKey");
+      expect((await f.anyone(key)).status).toBe(404);
+      expect((await f.json("POST", key, { query: "/copyTo/b/media/o/copy" })).status).toBe(404);
+    }
+    expect((await f.anyone("assets/aa/bb/city/d.json")).status).toBe(200);
+    expect(await names(f)).toEqual([ZIP, "assets/aa/bb/city/d.json"]);
+    expect(await names(f, "?prefix=assets/aa/bb/city/&delimiter=/")).toEqual(["assets/aa/bb/city/d.json"]);
+    await f.put(ZIP, zipOf("a.json", "e.json"));
+    expect(await names(f)).toEqual([ZIP, "assets/aa/bb/city/e.json"]);
+  });
+
+  test("a write to a deleted entry's key shows, and deleting that write hides the key again", async () => {
+    const f = await fallenBack();
+    await f.put(ZIP, zipOf("a.json"));
+    expect((await f.put(ENTRY, "refused")).status).toBe(409);
+    await f.json("DELETE", ENTRY);
+    expect((await f.put(ENTRY, "own")).status).toBe(200);
+    expect(await (await f.get(ENTRY)).text()).toBe("own");
+    expect(await names(f)).toEqual([ZIP, ENTRY]);
+    await f.json("DELETE", ENTRY);
+    expect((await f.get(ENTRY)).status).toBe(404);
+    expect(await names(f)).toEqual([ZIP]);
+  });
+
+  test("shows its entries after an archive of its name was deleted", async () => {
+    const f = await fallenBack();
+    await f.put(ZIP, zipOf("a.json"));
+    expect((await f.json("DELETE", ZIP)).status).toBe(204);
+    await f.put(ZIP, zipOf("a.json"));
+    expect((await f.get(ENTRY)).status).toBe(200);
+    expect(await names(f)).toEqual([ZIP, ENTRY]);
+  });
+
+  test("keeps an entry that was deleted while the bucket had no upstream", async () => {
+    const f = await fallenBack();
+    await f.compat.updateBucket("p1", media, { upstream: null });
+    await f.put(ZIP, zipOf("a.json"));
+    expect((await f.json("DELETE", ENTRY)).status).toBe(204);
+    expect((await f.get(ENTRY)).status).toBe(200);
+    expect(await names(f)).toEqual([ZIP, ENTRY]);
+  });
+
   test("decides its own content, whatever the upstream has", async () => {
     server.put("assets/aa/bb/city/stale.json", "stale");
     server.put("assets/aa/bb/other.txt", "o");

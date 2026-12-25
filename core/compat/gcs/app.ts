@@ -1,6 +1,7 @@
 import { Hono, type Context } from "hono";
 import type { Deps } from "../../types";
 import { deliverObject } from "../../file/handler";
+import { attributesRefusal } from "../attributes";
 import { browserCors } from "../cors";
 import { createHasher, base64Of, crc32cBase64, fromBase64 } from "../hash";
 import { authorizeBucket, objectLayer, type ObjectLayerDeps } from "../layer";
@@ -250,6 +251,8 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
     if (uploadType === "resumable") {
       const begun = await beginUpload(c);
       if (begun instanceof Response) return begun;
+      const refused = attributesRefusal(begun.meta);
+      if (refused) return gcsError("json", "invalid", refused);
       const key = parseObjectKey(begun.name ?? "");
       if (!key) return gcsError("json", "invalid", "Invalid object name.");
       const result = await uploadsOf(c).begin(bucket, key, { ...begun.meta, ifGenerationMatch: generationMatch.value });
@@ -259,6 +262,8 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
     }
     const upload = uploadType === "media" ? mediaUpload(c) : await multipartUpload(c);
     if (upload instanceof Response) return upload;
+    const refused = attributesRefusal(upload.meta);
+    if (refused) return gcsError("json", "invalid", refused);
     const key = parseObjectKey(upload.name ?? "");
     if (!key) return gcsError("json", "invalid", "Invalid object name.");
     const result = await layerOf(c).put(bucket, key, { ...upload.meta, ifGenerationMatch: generationMatch.value }, upload.body);
@@ -277,6 +282,8 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
     if (unread) return gcsError("xml", "invalid", unread);
     const write = xmlWriteOf(c.req.raw.headers, Number(length), c.get("signedHeaders") ?? null);
     if (write instanceof Response) return write;
+    const refused = attributesRefusal(write.meta);
+    if (refused) return gcsError("xml", "invalid", refused);
     const stream = c.req.raw.body ?? streamOf(new Uint8Array(0));
     const checked = write.md5 ? md5Checked(stream, write.md5) : { stream, mismatched: () => false };
     let result;

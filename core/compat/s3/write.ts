@@ -1,4 +1,5 @@
 import { authorizeBucket, currentService, objectLayer, type ObjectLayer, type ObjectLayerDeps } from "../layer";
+import { attributesRefusal } from "../attributes";
 import { copyObject, type Admission, type CopyMetadata, type ObjectName } from "../copy";
 import { parseObjectKey, type ObjectAccess, type ObjectKey, type PutMeta, type Result } from "../model";
 import type { AuthenticatedRequest } from "./auth";
@@ -42,7 +43,10 @@ export function attributesOf(auth: AuthenticatedRequest): S3Result<CopyMetadata 
   const storageClass = auth.header("x-amz-storage-class");
   if (storageClass !== null && storageClass !== "STANDARD") return { ok: false, error: unsupported(`the ${storageClass} storage class`) };
   const access = accessOf(auth.header);
-  return access.ok ? { ok: true, value: { ...metadataOf(auth), access: access.value } } : access;
+  if (!access.ok) return access;
+  const metadata = metadataOf(auth);
+  const refused = attributesRefusal(metadata);
+  return refused ? refuse("InvalidArgument", refused) : { ok: true, value: { ...metadata, access: access.value } };
 }
 
 /** The generation a write's `If-Match` or `If-None-Match` holds the key to. */

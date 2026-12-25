@@ -68,6 +68,15 @@ export async function resolveKey(deps: MountDeps, bucket: CompatBucket, key: Obj
   return resolveEntry(deps, bucket, folder, key, inFolder.name);
 }
 
+/**
+ * Whether an entry was deleted under its key. A bucket records its deletes
+ * while it has an upstream, and only the key's own hides an entry: what else
+ * the delete of an archive hides is the upstream's, not a later archive's.
+ */
+async function isBuried(deps: Pick<Deps, "compat">, bucket: Pick<CompatBucket, "name" | "upstream">, key: ObjectKey): Promise<boolean> {
+  return bucket.upstream !== null && deps.compat.tombstones.covers(bucket.name, [{ scope: "object", key }]);
+}
+
 async function resolveEntry(
   deps: MountDeps, bucket: CompatBucket, folder: Bound<FolderBinding>, key: ObjectKey, name: string,
 ): Promise<Result<ResolvedEntry | null>> {
@@ -77,6 +86,7 @@ async function resolveEntry(
   const opened = await openMounted(deps, archive);
   if (!opened.ok) return opened.reason === "too-large" ? fail({ code: "not_implemented", what: TABLE_TOO_LARGE }) : { ok: true, value: null };
   const entry = await opened.reader.stat(path);
+  if (entry && await isBuried(deps, bucket, key)) return { ok: true, value: null };
   return { ok: true, value: entry && { kind: "entry", key, archive, entry, ...folder } };
 }
 
@@ -84,12 +94,14 @@ export function locateEntry(deps: MountDeps, archive: MountedArchive, path: Arch
   return locateArchiveEntry({ storage: deps.storage, archives: tablesOf(deps, archive) }, archive.source, path, asked);
 }
 
-/** The entry `name` of whichever version of a mounted folder's asset a reader was granted. */
-export function entryLocator(deps: MountDeps, binding: FolderBinding, strip: StripRule, name: string): MountedEntry {
+/** The entry `key` names in whichever version of a mounted folder's asset a reader was granted. */
+export function entryLocator(
+  deps: MountDeps, bucket: Pick<CompatBucket, "name" | "upstream">, binding: FolderBinding, strip: StripRule, key: ObjectKey,
+): MountedEntry {
   return async (asset, version, asked) => {
     const archive = mountedArchive(binding.key, strip, asset, version);
-    const path = toArchivePath(name);
-    if (!archive || !path) return null;
+    const path = toArchivePath(key.slice(binding.key.length));
+    if (!archive || !path || await isBuried(deps, bucket, key)) return null;
     const opened = await openMounted(deps, archive);
     if (!opened.ok) return opened.reason === "too-large" ? { refused: 501, error: `Not implemented: ${TABLE_TOO_LARGE}` } : null;
     return locateEntry(deps, archive, path, asked);
