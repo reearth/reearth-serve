@@ -46,9 +46,10 @@ async function readOnlyKey(runtime: NodeRuntime, port: number): Promise<Record<s
     apiOrigin: `http://${STORAGE_HOST}:${port}`, now: Date.now(),
   });
   await compat.insertCredential(credential);
+  const now = Math.floor(Date.now() / 1000);
   const token = await new SignJWT({}).setProtectedHeader({ alg: "RS256", kid: keyFile.private_key_id })
     .setIssuer(keyFile.client_email).setSubject(keyFile.client_email).setAudience(new URL(keyFile.token_uri).origin)
-    .setIssuedAt().setExpirationTime("1h").sign(await importPKCS8(keyFile.private_key, "RS256"));
+    .setIssuedAt(now).setExpirationTime(now + 3600).sign(await importPKCS8(keyFile.private_key, "RS256"));
   return { Host: `${STORAGE_HOST}:${port}`, Authorization: `Bearer ${token}`, "Content-Type": "text/plain" };
 }
 
@@ -149,6 +150,15 @@ describe("a connection after a refused upload", () => {
       const next = await keepUsing(send);
       expect(new Set(next.map((a) => `${a.status} ${a.localPort}`))).toEqual(new Set([`200 ${refused.localPort}`]));
     }));
+  });
+
+  test("a JSON body over the limit gets its 413, with and without a Content-Length", async () => {
+    const url = `http://127.0.0.1:${await start()}/api/v1/assets/0000000000000000`;
+    const bytes = new Uint8Array(3 * MIB).fill(32);
+    for (const body of [bytes, new Blob([bytes]).stream()]) {
+      const res = await fetch(url, { method: "PATCH", headers: { "Content-Type": "application/json" }, body, duplex: "half" } as RequestInit);
+      expect([res.status, await res.json()]).toEqual([413, { error: expect.stringContaining("larger than") }]);
+    }
   });
 
   test("a refusal in the moment the body is opened keeps the connection", async () => {

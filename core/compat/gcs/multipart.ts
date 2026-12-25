@@ -8,28 +8,29 @@ export const MULTIPART_MAX_BYTES = 32 * 1024 * 1024;
 
 export type RelatedParts = { metadata: Uint8Array; media: Uint8Array; mediaType: string | null };
 
+/** Null when the stream holds more than `max` bytes. Copies each chunk, since a kept chunk costs far more memory than its bytes when it is tiny. */
 export async function readCapped(stream: ReadableStream<Uint8Array> | null, max: number): Promise<Uint8Array | null> {
   if (!stream) return new Uint8Array(0);
-  const chunks: Uint8Array[] = [];
+  let held = new Uint8Array(0);
   let total = 0;
   const reader = stream.getReader();
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
+    const at = total;
     total += value.length;
     if (total > max) {
       await reader.cancel();
       return null;
     }
-    chunks.push(value);
+    if (total > held.length) {
+      const grown = new Uint8Array(Math.min(max, Math.max(total, held.length * 2)));
+      grown.set(held);
+      held = grown;
+    }
+    held.set(value, at);
   }
-  const out = new Uint8Array(total);
-  let at = 0;
-  for (const c of chunks) {
-    out.set(c, at);
-    at += c.length;
-  }
-  return out;
+  return total === held.length ? held : held.slice(0, total);
 }
 
 export function boundaryOf(contentType: string | undefined): string | null {
@@ -122,5 +123,19 @@ if (import.meta.vitest) {
     const stream = () => new Blob([new Uint8Array(10)]).stream();
     expect((await readCapped(stream(), 10))?.length).toBe(10);
     expect(await readCapped(stream(), 9)).toBeNull();
+  });
+
+  test("readCapped keeps no chunk, and returns exactly the bytes that came", async () => {
+    const reused = new Uint8Array(3);
+    let round = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(c) {
+        if (round === 5) return c.close();
+        c.enqueue(reused.fill(++round));
+      },
+    }, { highWaterMark: 0 });
+    const read = await readCapped(stream, 100);
+    expect(read).toEqual(new Uint8Array([1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5]));
+    expect(read!.buffer.byteLength).toBe(15);
   });
 }

@@ -169,6 +169,13 @@ archive, before it extracts any file:
 | Bytes written per archive byte | `MAX_COMPRESSION_RATIO` | 100 |
 | Memory for the dictionaries of the decoders open at one time | `MAX_DECODER_MEMORY_BYTES` | 1.5 GiB |
 
+The Go runtime is told to stay near 5 GiB (`GOMEMLIMIT` in the image), so that
+garbage does not fill the 12 GiB of the instance. With the largest dictionary,
+about 2.6 GiB are in use at once. Extracting such archives, with the index and
+the repacked copy, peaked at 5.0 to 5.5 GiB with the limit, and at up to 7.8 GiB
+without it. The limit is a soft one. Raise it along with
+`MAX_DECODER_MEMORY_BYTES`.
+
 The byte cap for an archive of size `s` is
 `min(MAX_EXTRACTED_BYTES, max(1 GiB, MAX_COMPRESSION_RATIO * s))`. The 1 GiB
 floor lets a small archive of compressible data extract. A zstd decoder counts
