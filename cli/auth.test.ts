@@ -294,11 +294,12 @@ test("config set saves a known key, removes it when empty and rejects an unknown
   expect(() => setConfigValue("audience", "api")).toThrow(/oidcAudience/);
 });
 
-test("a session the server issued is kept even when a login was saved since", () => {
+test("a session the server issued is kept by what the request sent, not by the login saved now", () => {
+  const issued = (id: string) => new Response(null, { headers: { "X-Session-Id": id } });
   saveSessionId("0123456789abcdef");
   saveCredentials({ accessToken: jwt("user") } as Parameters<typeof saveCredentials>[0]);
-  adoptSessionId(new Response(null, { headers: { "X-Session-Id": "fedcba9876543210" } }));
+  adoptSessionId(issued("fedcba9876543210"), { "X-Session-Id": "0123456789abcdef" });
   expect(loadSessionId()).toBe("fedcba9876543210");
-  adoptSessionId(new Response(null));
+  adoptSessionId(issued("1111111111111111"), { Authorization: "Bearer t" });
   expect(loadSessionId()).toBe("fedcba9876543210");
 });

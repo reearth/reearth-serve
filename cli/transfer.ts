@@ -20,6 +20,7 @@
  */
 import { open } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
+import { decodeJwt } from "jose";
 import { isCompressiblePath } from "@reearth/compressible";
 import { PATHS } from "../shared/paths";
 import type {
@@ -108,7 +109,7 @@ export function preparePayload(fileName: string, contentType: string, fileData: 
   };
 }
 
-/** The headers that say who asks, looked up for each request because a login is renewed. */
+/** Gives the headers that say who asks. Called for each request, because a login is renewed. */
 type Caller = () => Promise<Record<string, string>>;
 
 /**
@@ -118,11 +119,19 @@ type Caller = () => Promise<Record<string, string>>;
 async function sameCaller(): Promise<Caller> {
   const first = await commonHeaders();
   if (!first.Authorization) return async () => first;
+  const user = userOf(first.Authorization);
   return async () => {
     const now = await commonHeaders();
-    if (!now.Authorization) throw new Error("Your login ended while this command was running. Run: reearth-serve login, then this command again.");
+    if (!now.Authorization || userOf(now.Authorization) !== user) {
+      throw new Error("Your login ended or changed while this command was running. Check it with reearth-serve whoami, then run this command again.");
+    }
     return now;
   };
+}
+
+function userOf(authorization: string): string {
+  const { iss, sub } = decodeJwt(authorization.slice("Bearer ".length));
+  return JSON.stringify([iss, sub]);
 }
 
 // --- Direct uploads (through the Worker) ---
@@ -141,7 +150,7 @@ async function postDirect(endpoint: string, path: string, p: Payload, caller: Ca
   }
   if (p.skipExtraction) headers["X-Skip-Extraction"] = "true";
   const res = await fetch(`${endpoint}${path}`, { method: "POST", headers, body: p.data as BodyInit });
-  adoptSessionId(res);
+  adoptSessionId(res, headers);
   return res;
 }
 
@@ -237,8 +246,9 @@ async function waitForVerification(
     if (remaining <= 0) return;
     await deps.sleep(Math.min(delay, remaining));
     delay = Math.min(delay * 2, VERIFICATION_POLL_MAX_MS);
-    const res = await fetch(`${endpoint}${PATHS.asset(assetId)}`, { headers: await caller() });
-    adoptSessionId(res);
+    const headers = await caller();
+    const res = await fetch(`${endpoint}${PATHS.asset(assetId)}`, { headers });
+    adoptSessionId(res, headers);
     if (res.status === 404) {
       await res.text().catch(() => {});
       throw new Error(
@@ -296,12 +306,13 @@ async function uploadPartWithRetry(url: string, data: Uint8Array, retries = 2): 
 
 /** `owner` is the anonymous session that started the upload. Another command may have signed in since, or saved another session. */
 async function complete<T>(endpoint: string, uploadId: string, caller: Caller, owner: string | undefined, parts?: { partNumber: number; etag: string }[]): Promise<T> {
+  const headers = owner ? { "X-Session-Id": owner } : await caller();
   const res = await fetch(`${endpoint}${PATHS.completeUpload(uploadId)}`, {
     method: "POST",
-    headers: { ...(parts && { "Content-Type": "application/json" }), ...(owner ? { "X-Session-Id": owner } : await caller()) },
+    headers: { ...(parts && { "Content-Type": "application/json" }), ...headers },
     ...(parts && { body: JSON.stringify({ parts }) }),
   });
-  adoptSessionId(res);
+  adoptSessionId(res, headers);
   if (!res.ok) throw await failure(res, "Upload completion");
   return res.json() as Promise<T>;
 }
@@ -327,7 +338,7 @@ async function runSession<T>(endpoint: string, path: string, u: SessionUpload, c
     }),
   });
   // The server starts a session when it does not know ours.
-  adoptSessionId(initRes);
+  adoptSessionId(initRes, asked);
   const owner = initRes.headers.get("X-Session-Id") ?? asked["X-Session-Id"];
   if (initRes.status === 501) return null;
   // A server without this route answers 404 too, but not with this API's error body.
