@@ -52,6 +52,12 @@ func (c *fakeClock) use(w *ExtractionWorker) *ExtractionWorker {
 	return w
 }
 
+// withoutStop makes a run record every refused upload as failed.
+func withoutStop(w *ExtractionWorker) *ExtractionWorker {
+	w.refusedLimit = 0
+	return w
+}
+
 // hookStorage lets a test act on entry uploads and archive reads, and keeps
 // every checkpoint written while entries are being extracted.
 type hookStorage struct {
@@ -291,7 +297,7 @@ func TestFailuresAreNotCheckpointedByCount(t *testing.T) {
 
 			clock := &fakeClock{}
 			want := fmt.Sprintf("the first of %d: ", entries)
-			if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); !errors.Is(err, errNothingStored) || !strings.Contains(err.Error(), want) {
+			if err := clock.use(withoutStop(NewExtractionWorker(storage, cfg))).Run(context.Background()); !errors.Is(err, errNothingStored) || !strings.Contains(err.Error(), want) {
 				t.Fatalf("Run error = %v, want that nothing was stored and %q", err, want)
 			}
 			if got := len(storage.checkpoints); got != 0 {
@@ -316,7 +322,7 @@ func TestEntryDeniedARetryIsExtractedByTheNextRun(t *testing.T) {
 		attempted = append(attempted, name)
 		return errInjected
 	}
-	w := clock.use(NewExtractionWorker(storage, cfg))
+	w := clock.use(withoutStop(NewExtractionWorker(storage, cfg)))
 	w.retryLimit = extractEntryAttempts - 1
 	if err := w.Run(context.Background()); !errors.Is(err, errRetryLimitReached) {
 		t.Fatalf("first Run error = %v, want the retry limit", err)
@@ -326,7 +332,7 @@ func TestEntryDeniedARetryIsExtractedByTheNextRun(t *testing.T) {
 	}
 
 	storage.onPut = nil
-	if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); err != nil {
+	if err := clock.use(withoutStop(NewExtractionWorker(storage, cfg))).Run(context.Background()); err != nil {
 		t.Fatalf("resumed Run: %v", err)
 	}
 	want := fmt.Sprintf("1 of %d entries failed to extract; first: %s", len(names), names[0])
@@ -438,7 +444,7 @@ func TestRunStoppedDuringFailuresResumesAfterThem(t *testing.T) {
 				return errors.New("injected upload failure")
 			}
 
-			if err := clock.use(NewExtractionWorker(storage, cfg)).Run(ctx); !errors.Is(err, context.Canceled) {
+			if err := clock.use(withoutStop(NewExtractionWorker(storage, cfg))).Run(ctx); !errors.Is(err, context.Canceled) {
 				t.Fatalf("first Run error = %v, want context.Canceled", err)
 			}
 			if len(storage.checkpoints) == 0 {
@@ -450,7 +456,7 @@ func TestRunStoppedDuringFailuresResumesAfterThem(t *testing.T) {
 			}
 
 			attempted = nil
-			if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); err != nil {
+			if err := clock.use(withoutStop(NewExtractionWorker(storage, cfg))).Run(context.Background()); err != nil {
 				t.Fatalf("resumed Run: %v", err)
 			}
 			if first := attempted[0]; first <= saved.LastProcessedIndex {
@@ -501,7 +507,7 @@ func TestResumeCountsAnErrorAboveTheResumeIndexOnce(t *testing.T) {
 		}
 		return errors.New("injected upload failure")
 	}
-	if err := clock.use(NewExtractionWorker(storage, cfg)).Run(ctx); !errors.Is(err, context.Canceled) {
+	if err := clock.use(withoutStop(NewExtractionWorker(storage, cfg))).Run(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("first Run error = %v, want context.Canceled", err)
 	}
 	if len(storage.checkpoints) == 0 {
@@ -514,7 +520,7 @@ func TestResumeCountsAnErrorAboveTheResumeIndexOnce(t *testing.T) {
 
 	storage.onPut = func(context.Context, string) error { return errors.New("injected upload failure") }
 	want := fmt.Sprintf("the first of %d: ", entries)
-	if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); !errors.Is(err, errNothingStored) || !strings.Contains(err.Error(), want) {
+	if err := clock.use(withoutStop(NewExtractionWorker(storage, cfg))).Run(context.Background()); !errors.Is(err, errNothingStored) || !strings.Contains(err.Error(), want) {
 		t.Fatalf("resumed Run error = %v, want that nothing was stored and %q", err, want)
 	}
 }

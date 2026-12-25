@@ -45,7 +45,7 @@ func TestErrorsPastTheKeptListAreCountedOnceOnResume(t *testing.T) {
 		}
 		return errInjected
 	}
-	if err := clock.use(NewExtractionWorker(storage, cfg)).Run(ctx); !errors.Is(err, context.Canceled) {
+	if err := clock.use(withoutStop(NewExtractionWorker(storage, cfg))).Run(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("first Run error = %v, want context.Canceled", err)
 	}
 	saved := storage.checkpoints[len(storage.checkpoints)-1]
@@ -60,7 +60,7 @@ func TestErrorsPastTheKeptListAreCountedOnceOnResume(t *testing.T) {
 		}
 		return errInjected
 	}
-	if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); err != nil {
+	if err := clock.use(withoutStop(NewExtractionWorker(storage, cfg))).Run(context.Background()); err != nil {
 		t.Fatalf("resumed Run: %v", err)
 	}
 	assertJobError(t, srv, entries-1, entries, names[0])
@@ -87,7 +87,7 @@ func TestResumeFromACheckpointWithoutAnErrorCount(t *testing.T) {
 				return ctx.Err()
 			}
 			clock := &fakeClock{}
-			if err := clock.use(NewExtractionWorker(storage, cfg)).Run(ctx); !errors.Is(err, context.Canceled) {
+			if err := clock.use(withoutStop(NewExtractionWorker(storage, cfg))).Run(ctx); !errors.Is(err, context.Canceled) {
 				t.Fatalf("first Run error = %v, want context.Canceled", err)
 			}
 
@@ -114,7 +114,7 @@ func TestResumeFromACheckpointWithoutAnErrorCount(t *testing.T) {
 			}
 
 			storage.onPut = func(context.Context, string) error { return errInjected }
-			if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); err != nil {
+			if err := clock.use(withoutStop(NewExtractionWorker(storage, cfg))).Run(context.Background()); err != nil {
 				t.Fatalf("resumed Run: %v", err)
 			}
 			assertJobError(t, srv, failedBelow+entries-resumeIndex-1, entries, names[0])
@@ -151,7 +151,7 @@ func TestFirstErrorIsTheLowestEntryNotTheEarliestFailure(t *testing.T) {
 		return errInjected
 	}
 	clock := &fakeClock{}
-	if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); err != nil {
+	if err := clock.use(withoutStop(NewExtractionWorker(storage, cfg))).Run(context.Background()); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	assertJobError(t, srv, entries-1, entries, names[0])
@@ -164,13 +164,13 @@ func TestTakenCheckpointDoesNotChangeWithLaterErrors(t *testing.T) {
 	p := newRunProgress(w, &JobCheckpoint{LastProcessedIndex: -1}, false)
 	// Five errors leave spare room in the slice, so the next one is inserted in place.
 	for i := 6; i > 1; i-- {
-		if err := p.failed(ctx, EntryError{Index: i}); err != nil {
+		if err := p.failed(ctx, EntryError{Index: i}, errInjected); err != nil {
 			t.Fatal(err)
 		}
 	}
 	taken, _ := p.takeCheckpoint(ctx, true)
 	before := slices.Clone(taken.Errors)
-	if err := p.failed(ctx, EntryError{Index: 1}); err != nil {
+	if err := p.failed(ctx, EntryError{Index: 1}, errInjected); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(taken.Errors, before) {
@@ -228,7 +228,7 @@ func TestErrorOfAnEntryStoredByTheNextRunIsDropped(t *testing.T) {
 		}
 		return errInjected
 	}
-	if err := clock.use(NewExtractionWorker(storage, cfg)).Run(ctx); !errors.Is(err, context.Canceled) {
+	if err := clock.use(withoutStop(NewExtractionWorker(storage, cfg))).Run(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("first Run error = %v, want context.Canceled", err)
 	}
 	if saved := storage.checkpoints[len(storage.checkpoints)-1]; len(saved.Errors) == 0 || saved.ErrorCount != 0 {
@@ -241,7 +241,7 @@ func TestErrorOfAnEntryStoredByTheNextRunIsDropped(t *testing.T) {
 		}
 		return nil
 	}
-	if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); err != nil {
+	if err := clock.use(withoutStop(NewExtractionWorker(storage, cfg))).Run(context.Background()); err != nil {
 		t.Fatalf("resumed Run: %v", err)
 	}
 	assertJobError(t, srv, 1, len(names), names[9])
