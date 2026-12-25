@@ -183,7 +183,7 @@ describe("a cleanup step that fails", () => {
 
   test("the queues are drained all the same", async () => {
     await upload("a.bin");
-    vi.spyOn(runtime.deps.compat, "listExpiredUploads").mockRejectedValue(new Error("database is down"));
+    vi.spyOn(runtime.deps.compat, "sweepUploads").mockRejectedValue(new Error("database is down"));
     const receive = vi.spyOn(runtime.extractionQueue, "receive");
     await expect(runCron(runtime)).rejects.toThrow(AggregateError);
     expect(receive).toHaveBeenCalled();
@@ -220,35 +220,61 @@ test("a report that names an open presigned upload leaves its bytes alone", asyn
   expect(await keys(`assets/${id}/`)).toHaveLength(1);
 });
 
-describe("a sweep of upload sessions that stops half way", () => {
+describe("what a commit wrote before its process ended", () => {
   const assetId = "ffeeddccbbaa9988";
+  const versionId = "1122334455667788";
   const id = "s".repeat(32) as UploadId;
-  const committing: UploadPhase = {
-    state: "committing", size: 1, hashState: initialHashState, parts: [], owner: null, owners: [{ assetId, versionId: "1122334455667788" }], overwritingAssetId: null,
-  };
+  const committing = (overwritingAssetId: string | null): UploadPhase => ({
+    state: "committing", size: 1, hashState: initialHashState, parts: [], owner: null, owners: [{ assetId, versionId }], overwritingAssetId,
+  });
 
-  // The first prefix is that of the chunks, the second that of the commit.
-  test.each([0, 1])("before prefix %i was queued: the next one still deletes what the commits wrote", async (queued) => {
+  // The session is the only record of these bytes: a commit reserves no key in the ledger.
+  test.each([
+    ["a new object", null, `assets/${assetId}/k`],
+    ["an overwrite", "0011223344556677", `assets/0011223344556677/v/${versionId}/k`],
+  ])("is deleted once the session expired, also after a sweep that failed (%s)", async (_, overwriting, key) => {
     await runtime.deps.compat.createUpload({
-      id, protocol: "gcs", bucket: "media" as BucketName, key: "k" as ObjectKey, credentialId: "c" as CredentialId, expiresAt: Date.now() - 1, revision: 0, phase: committing,
-      meta: { contentType: "a/b", contentEncoding: null, userMeta: {}, ifGenerationMatch: null, access: null },
-    });
-    await runtime.deps.blobRefs.reserve({ key: `assets/${assetId}/k`, rowId: assetId }, Date.now());
-    await write(`assets/${assetId}/k`);
+      id, protocol: "gcs", bucket: "media" as BucketName, key: "k" as ObjectKey, credentialId: "c" as CredentialId, expiresAt: Date.now() - 1, revision: 0,
+      phase: committing(overwriting), meta: { contentType: "a/b", contentEncoding: null, userMeta: {}, ifGenerationMatch: null, access: null },
+    }, Date.now());
+    await write(key);
     await write(`compat-staging/${id}/0`);
-    const add = runtime.deps.pendingCleanup.add.bind(runtime.deps.pendingCleanup);
-    let calls = 0;
-    const failing = vi.spyOn(runtime.deps.pendingCleanup, "add").mockImplementation(async (prefix) => {
-      if (calls++ === queued) throw new Error("database is down");
-      return add(prefix);
-    });
-    await expect(tick()).rejects.toThrow();
-    failing.mockRestore();
-    later(25 * HOUR);
+    await runtime.deps.pendingCleanup.add("assets/other/");
+    vi.spyOn(runtime.deps.compat, "sweepUploads").mockRejectedValueOnce(new Error("database is down"));
+    await expect(tick()).rejects.toThrow(AggregateError);
+    expect(await keys()).toHaveLength(2);
     await tick();
     expect(await runtime.deps.compat.findUpload(id)).toBeNull();
     expect(await keys()).toEqual([]);
   });
+});
+
+test.each([
+  ["took the expiry off", null],
+  ["moved it later than the report does", 40 * 24 * HOUR],
+])("a job report that read the asset before its owner %s keeps what the owner set", async (_, ahead) => {
+  const { asset } = await upload("a.tar");
+  const expiresAt = ahead === null ? 0 : Date.now() + ahead;
+  const save = runtime.deps.writes.saveJob.bind(runtime.deps.writes);
+  vi.spyOn(runtime.deps.writes, "saveJob").mockImplementationOnce(async (change) => {
+    await runtime.deps.metadata.update(asset.id, { expiresAt });
+    return save(change);
+  });
+  expect((await report(asset.id, { status: "completed", fileCount: 1 })).status).toBe(200);
+  expect(await runtime.deps.metadata.find(asset.id)).toMatchObject({ status: "ready", expiresAt });
+});
+
+test("an archive version that arrives while its asset is being expired keeps the asset", async () => {
+  const { asset } = await upload("a.bin");
+  later(2 * HOUR);
+  const remove = runtime.deps.writes.deleteAsset.bind(runtime.deps.writes);
+  vi.spyOn(runtime.deps.writes, "deleteAsset").mockImplementationOnce(async (...args) => {
+    await upload("b.tar", `/api/v1/assets/${asset.id}`);
+    return remove(...args);
+  });
+  await tick();
+  expect(await runtime.deps.metadata.find(asset.id)).not.toBeNull();
+  expect(await keys(`assets/${asset.id}/`)).toHaveLength(2);
 });
 
 describe("an owner's delete", () => {

@@ -1,4 +1,3 @@
-import type { Deps } from "../types";
 import { HoldLost, type FileStorage } from "../asset/repository";
 import { assetPrefix, versionPrefix } from "../asset/usecase/shared";
 import { deleteAllR2Objects, SubrequestBudget } from "../cleanup/usecase";
@@ -19,8 +18,6 @@ export function ownedAt(phase: UploadPhase, at: number): boolean {
   return phase.state === "committing" && phase.owner !== null && phase.owner.since >= at - HOLD_STALE_MS;
 }
 
-const GONE: UploadPhase = { state: "failed", error: { code: "no_such_upload" } };
-
 export function stagingPrefix(id: UploadId): string {
   return `compat-staging/${id}/`;
 }
@@ -40,11 +37,6 @@ function leftovers({ owners, overwritingAssetId }: Committing, publisher: Commit
   return owners
     .filter((o) => o.assetId !== publisher?.assetId)
     .flatMap((o) => [assetPrefix(o.assetId), ...(overwritingAssetId ? [versionPrefix(overwritingAssetId, o.versionId)] : [])]);
-}
-
-async function reclaim(deps: Pick<Deps, "pendingCleanup">, phase: UploadPhase): Promise<void> {
-  if (phase.state !== "committing") return;
-  for (const prefix of leftovers(phase, null)) await deps.pendingCleanup.add(prefix);
 }
 
 function stagedStream(storage: FileStorage, parts: StagedPart[]): ReadableStream<Uint8Array> {
@@ -148,9 +140,8 @@ export function commitEngine(deps: ObjectLayerDeps, layer: ObjectLayer, now: () 
     };
     const release = () => compat.updateUpload(session.id, revision, { ...current, owner: null });
     const fail = async (error: CompatError): Promise<Result<ObjectInfo>> => {
-      if (await compat.updateUpload(session.id, revision, { state: "failed", error })) {
+      if (await compat.updateUpload(session.id, revision, { state: "failed", error }, leftovers(current, null))) {
         await dropStaging(session.id);
-        await reclaim(deps, current);
       }
       return { ok: false, error };
     };
@@ -187,13 +178,18 @@ export function commitEngine(deps: ObjectLayerDeps, layer: ObjectLayer, now: () 
     return fail(put.error);
   }
 
-  async function dropStaging(id: UploadId): Promise<void> {
-    const prefix = stagingPrefix(id);
-    const dropped = await deleteAllR2Objects(storage, prefix, new SubrequestBudget(STAGING_DELETE_BUDGET)).catch((e) => {
+  /** Whether nothing that upload `id` staged is left. */
+  async function emptyStaging(id: UploadId): Promise<boolean> {
+    try {
+      return (await deleteAllR2Objects(storage, stagingPrefix(id), new SubrequestBudget(STAGING_DELETE_BUDGET))).done;
+    } catch (e) {
       console.error(`compat: staged chunks of upload ${id} left for the sweep:`, e);
-      return { done: false };
-    });
-    if (!dropped.done) await deps.pendingCleanup.add(prefix);
+      return false;
+    }
+  }
+
+  async function dropStaging(id: UploadId): Promise<void> {
+    if (!(await emptyStaging(id))) await deps.pendingCleanup.add(stagingPrefix(id));
   }
 
   return {
@@ -208,10 +204,8 @@ export function commitEngine(deps: ObjectLayerDeps, layer: ObjectLayer, now: () 
     },
 
     async abandon({ id, revision, phase }) {
-      if (ownedAt(phase, now()) || !(await compat.updateUpload(id, revision, GONE))) return false;
-      await dropStaging(id);
-      await reclaim(deps, phase);
-      await compat.deleteUpload(id, revision + 1);
+      if (ownedAt(phase, now()) || !(await compat.deleteUpload(id, revision))) return false;
+      await emptyStaging(id);
       return true;
     },
   };

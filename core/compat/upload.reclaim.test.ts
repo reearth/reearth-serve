@@ -239,6 +239,26 @@ describe("the bytes of an owner that died after streaming are reclaimed", () => 
     expect(await content(deps, c, "o.bin")).toBe("wwwwwwwwww");
   });
 
+  test.each(STORES)("(%s) once another owner's commit is refused for good", async (_, mk) => {
+    const deps = await mk();
+    const c = client(deps);
+    const begun = await c.uploads.begin(BUCKET, "n.bin" as ObjectKey, { ...meta(), ifGenerationMatch: 0 });
+    if (!begun.ok) throw new Error(begun.error.code);
+    const s = stallAfterPut(deps, isAsset);
+    void c.uploads.append(begun.value, BUCKET, { start: 0, size: 10, total: 10 }, stream(fill(10, "d")), NO_HASH);
+    await s.reached;
+    vi.mocked(deps.storage.put).mockRestore();
+    c.clock.now += HOLD_STALE_MS + 1;
+    await put(c, "n.bin", "o");
+
+    expect(await c.uploads.append(begun.value, BUCKET, { start: null, size: 0, total: 10 }, null, NO_HASH))
+      .toEqual({ ok: false, error: { code: "precondition_failed" } });
+    expect(await queued(deps)).toContain(folderOf(s.key()));
+    await drain(deps);
+    expect(await stored(deps, s.key())).toBe(false);
+    expect(await content(deps, c, "n.bin")).toBe("ooo");
+  });
+
   test.each(STORES)("(%s) R5-10: once the session is cancelled", async (_, mk) => {
     const deps = await mk();
     const c = client(deps);

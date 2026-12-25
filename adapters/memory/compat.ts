@@ -251,21 +251,21 @@ export class MemoryCompatStore implements CompatStore {
     const u = this.uploads.get(id);
     return u ? structuredClone(u) : null;
   }
-  async updateUpload(id: UploadId, revision: number, phase: UploadPhase): Promise<boolean> {
+  async updateUpload(id: UploadId, revision: number, phase: UploadPhase, reclaim: string[] = []): Promise<boolean> {
     const u = this.uploads.get(id);
     if (!u || u.revision !== revision) return false;
     this.uploads.set(id, { ...u, revision: revision + 1, phase: structuredClone(phase) });
+    reclaim.forEach(this.queueCleanup);
     return true;
   }
   async sweepUploads(now: number, ownedSince: number, limit: number): Promise<number> {
     const isOwned = ({ phase }: UploadSession) => phase.state === "committing" && phase.owner !== null && phase.owner.since >= ownedSince;
     return this.dropUploads((u) => u.expiresAt < now && !isOwned(u), limit);
   }
-  async deleteUpload(id: UploadId, revision?: number): Promise<boolean> {
-    const u = this.uploads.get(id);
-    if (!u || (revision !== undefined && u.revision !== revision)) return false;
-    this.parts.drop(id);
-    return this.uploads.delete(id);
+  async deleteUpload(id: UploadId, revision: number): Promise<boolean> {
+    if (this.uploads.get(id)?.revision !== revision) return false;
+    this.dropUploads((u) => u.id === id);
+    return true;
   }
   async sweepStaleHolds(staleBefore: number): Promise<{ claims: number; leases: number }> {
     let claims = 0;

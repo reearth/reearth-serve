@@ -117,10 +117,11 @@ A scheduled run (every 10 minutes on Cloudflare, `POST /internal/cron` on Node) 
 | The same, written by an extraction that was still running at the delete | the job row | the extractor reports its end, or the run finds its job stuck and its asset or version gone. What the job wrote is queued again |
 | Thumbnails written after a delete | the queue message | the consumer finds the row gone and deletes what it wrote ([ADR-009](./009-image-thumbnail-generation.md)) |
 | Chunks of resumable uploads and parts of S3 uploads | the upload session row ([ADR-019](./019-storage-compatibility-layer.md) §3) | the session ends or expires, or its bucket or project is deleted |
-| Objects of commits and imports that failed | the ledger of stored originals, which has every key before it is written | a day later |
+| Objects of commits that failed | the upload session row, which names every request that tried to finish the upload | another request finishes the upload, or the session fails, ends or expires |
+| Objects of single writes and imports that failed | the ledger of stored originals, which has every key before it is written | a day later |
 | Parts of a multipart upload that never completes | the store itself | see below |
 
-A prefix in `cleanup_pending` can be deleted at any time, because the IDs in it are random and never used again, and a job row is only ever created together with its asset or version. A run stops when its subrequest budget is used up, and the next one goes on from the records that are left. A prefix that is queued again while a run empties it stays queued, so what arrived meanwhile is deleted by the next one.
+A prefix in `cleanup_pending` can be deleted at any time, because the IDs in it are random and never used again, and a job row is only ever created together with its asset or version. The steps that delete objects stop when the run's subrequest budget is used up, and the next run goes on from the records that are left. An upload session is removed in the write that queues what it stored: its row is the only record of those objects, so the two must not come apart. A prefix that is queued again while a run empties it stays queued, so what arrived meanwhile is deleted by the next one.
 
 An expired asset is kept while an extraction of it, or of one of its versions, waits or runs. Such assets are left out of the query, so they do not hold up the other expired assets.
 

@@ -74,7 +74,8 @@ export class MemoryMetadataStore implements MetadataStore {
     if (!current) return;
     const { status, expiresAt, contentEncoding, originalSize, archiveFormat, fileCount, extractedSize, jobId, hosting, container } = asset;
     this.assets.set(asset.id, {
-      ...current, status, expiresAt, contentEncoding, originalSize, archiveFormat, fileCount, extractedSize, jobId, hosting, container,
+      ...current, status, contentEncoding, originalSize, archiveFormat, fileCount, extractedSize, jobId, hosting, container,
+      expiresAt: !current.projectId && current.expiresAt > 0 ? Math.max(current.expiresAt, expiresAt) : current.expiresAt,
     });
   }
   async find(id: string): Promise<AssetMetadata | null> {
