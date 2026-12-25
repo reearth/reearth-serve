@@ -264,10 +264,11 @@ async function uploadPartWithRetry(url: string, data: Uint8Array, retries = 2): 
   throw new Error("Unreachable");
 }
 
-async function complete(endpoint: string, uploadId: string, parts?: { partNumber: number; etag: string }[]): Promise<AssetUploadResult> {
+/** `owner` is the anonymous session that started the upload. Another command may have signed in since, or saved another session. */
+async function complete(endpoint: string, uploadId: string, owner: string | undefined, parts?: { partNumber: number; etag: string }[]): Promise<AssetUploadResult> {
   const res = await fetch(`${endpoint}${PATHS.completeUpload(uploadId)}`, {
     method: "POST",
-    headers: { ...(parts && { "Content-Type": "application/json" }), ...(await commonHeaders()) },
+    headers: { ...(parts && { "Content-Type": "application/json" }), ...(owner ? { "X-Session-Id": owner } : await commonHeaders()) },
     ...(parts && { body: JSON.stringify({ parts }) }),
   });
   adoptSessionId(res);
@@ -285,18 +286,19 @@ async function runSession(endpoint: string, u: SessionUpload): Promise<AssetUplo
   const isMultipart = source.size > MULTIPART_THRESHOLD;
   const partCount = isMultipart ? Math.ceil(source.size / PART_SIZE) : undefined;
 
+  const caller = await commonHeaders();
   const initRes = await fetch(`${endpoint}${PATHS.uploads}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...(await commonHeaders()) },
+    headers: { "Content-Type": "application/json", ...caller },
     body: JSON.stringify({
       filename: u.fileName, contentType: u.contentType, size: u.originalSize, partCount,
       sha256: u.sha256, contentEncoding: u.encoding,
       ...(u.skipExtraction && { skipExtraction: true }),
     }),
   });
-  // The server may mint a fresh session ID (e.g. ours expired); adopt it so
-  // the complete request below is attributed to the same session.
+  // The server starts a session when it does not know ours.
   adoptSessionId(initRes);
+  const owner = caller.Authorization ? undefined : initRes.headers.get("X-Session-Id") ?? caller["X-Session-Id"];
   if (initRes.status === 501) return null;
   if (!initRes.ok) throw await failure(initRes, "Upload session creation");
 
@@ -326,7 +328,7 @@ async function runSession(endpoint: string, u: SessionUpload): Promise<AssetUplo
       if (showProgress) process.stderr.write(`\ruploaded ${Math.min(i + MAX_CONCURRENCY, parts.length)}/${parts.length} parts`);
     }
     if (showProgress) process.stderr.write("\n");
-    return complete(endpoint, session.uploadId, etags);
+    return complete(endpoint, session.uploadId, owner, etags);
   }
 
   const putRes = await fetch(session.url, {
@@ -338,7 +340,7 @@ async function runSession(endpoint: string, u: SessionUpload): Promise<AssetUplo
     const body = await putRes.text();
     throw new Error(`Direct upload to storage failed (${putRes.status}): ${body}`);
   }
-  return complete(endpoint, session.uploadId);
+  return complete(endpoint, session.uploadId, owner);
 }
 
 /**
