@@ -1,0 +1,54 @@
+import { describe, expect, test } from "vitest";
+import { ASSET_ID, SINGLE_FILE_ID } from "../../../adapters/memory/fixture";
+import { siteFixture } from "../../../adapters/memory/site-fixture";
+
+const NOW = Date.now();
+const EXPIRES = NOW + 3_600_000;
+const SESSION = "0123456789abcdef";
+
+async function assets(expiresAt: number) {
+  const f = await siteFixture();
+  await f.deps.sessions.save({ id: SESSION, createdAt: NOW, expiresAt: EXPIRES }, 3600);
+  const { projectId: _, ...demo } = f.metadata.assets.get(SINGLE_FILE_ID)!;
+  f.metadata.assets.set(SINGLE_FILE_ID, { ...demo, sessionId: SESSION, expiresAt, description: "before" });
+  f.metadata.assets.set(ASSET_ID, { ...f.metadata.assets.get(ASSET_ID)!, expiresAt });
+  const patch = (id: string, headers: Record<string, string>, body: object) =>
+    f.app.request(`/api/v1/assets/${id}`, { method: "PATCH", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  return {
+    row: (id: string) => f.metadata.assets.get(id)!,
+    demo: (body: object) => patch(SINGLE_FILE_ID, { "X-Session-Id": SESSION }, body),
+    project: (body: object) => patch(ASSET_ID, f.auth, body),
+  };
+}
+
+describe("the expiry of an asset without a project", () => {
+  test.each([
+    ["later", EXPIRES + 1],
+    ["never", 0],
+    ["never, written as a negative number", -1],
+  ])("cannot be moved to %s, and nothing else in the request is changed", async (_, expiresAt) => {
+    const f = await assets(EXPIRES);
+    const res = await f.demo({ expiresAt, description: "after" });
+    expect(res.status).toBe(400);
+    expect(f.row(SINGLE_FILE_ID)).toMatchObject({ expiresAt: EXPIRES, description: "before" });
+  });
+
+  test.each([["sooner", EXPIRES - 1000], ["the past", 1], ["the same time", EXPIRES]])("can be set to %s", async (_, expiresAt) => {
+    const f = await assets(EXPIRES);
+    expect((await f.demo({ expiresAt })).status).toBe(200);
+    expect(f.row(SINGLE_FILE_ID).expiresAt).toBe(expiresAt);
+  });
+
+  test("can be set when it has none", async () => {
+    const f = await assets(0);
+    expect((await f.demo({ expiresAt: 0 })).status).toBe(200);
+    expect((await f.demo({ expiresAt: EXPIRES })).status).toBe(200);
+    expect(f.row(SINGLE_FILE_ID).expiresAt).toBe(EXPIRES);
+  });
+});
+
+test.each([["later", EXPIRES + 1], ["never", 0]])("the expiry of a project's asset can be moved to %s", async (_, expiresAt) => {
+  const f = await assets(EXPIRES);
+  expect((await f.project({ expiresAt })).status).toBe(200);
+  expect(f.row(ASSET_ID).expiresAt).toBe(expiresAt);
+});
