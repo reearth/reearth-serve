@@ -69,6 +69,35 @@ describe("serving a zip entry in place, before extraction", () => {
     expect(await gunzip(res)).toBe(DEFLATED);
   });
 
+  describe("a deflate entry with blocks that hold no data", () => {
+    const MIB = 1024 * 1024;
+    const emptyBlocks = (bytes: number) => Buffer.alloc(bytes - (bytes % 5), Buffer.from([0, 0, 0, 0xff, 0xff]));
+    const data = new Uint8Array(8 * MIB).map((_, i) => (i * i) >> 7);
+    const entry = (compressed: Buffer): SyntheticEntry => ({ name: "d.txt", data, method: 8, compressed: new Uint8Array(compressed) });
+    const falseSize = entry(Buffer.concat([emptyBlocks(16 * MIB), deflateRawSync(text("far less than the entry says"))]));
+    const wasteFirst = entry(Buffer.concat([emptyBlocks(8 * MIB), deflateRawSync(data)]));
+
+    test.each([["whose size is false", falseSize], ["that come before all of its data", wasteFirst]])("%s is damaged to every read that decodes it", async (_, damaged) => {
+      const f = await arrived([damaged]);
+      expect((await f.get("d.txt")).status).toBe(502);
+      expect((await f.get("d.txt", { Range: "bytes=0-0" })).status).toBe(502);
+      expect((await f.app.request(`/files/${ASSET_ID}/d.txt`, { method: "HEAD" })).status).toBe(502);
+    });
+
+    test("that come later end the response before its length", async () => {
+      const block = (part: Uint8Array) => Buffer.concat([Buffer.from([0, part.length & 0xff, part.length >> 8, ~part.length & 0xff, (~part.length >> 8) & 0xff]), part]);
+      const start = [block(data.subarray(0, 60_000)), block(data.subarray(60_000, 120_000))];
+      const f = await arrived([entry(Buffer.concat([...start, emptyBlocks(8 * MIB), deflateRawSync(data.subarray(120_000))]))]);
+      const first = await f.get("d.txt", { Range: "bytes=0-9" });
+      expect(first.status).toBe(206);
+      expect(new Uint8Array(await first.arrayBuffer())).toEqual(data.slice(0, 10));
+      const whole = await f.get("d.txt");
+      expect(whole.status).toBe(200);
+      expect(whole.headers.get("Content-Length")).toBe(String(data.byteLength));
+      await expect(whole.arrayBuffer()).rejects.toThrow();
+    });
+  });
+
   test("a deflate entry is decoded for a client without gzip, with the entry's size", async () => {
     const f = await arrived();
     const res = await f.get("dir/a.geojson");
