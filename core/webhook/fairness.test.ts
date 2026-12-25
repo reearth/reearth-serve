@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { webhookWorld, USER, type WebhookWorld } from "../../adapters/memory/webhook-fixture";
 import type { AttemptOutcome } from "./transport";
 import { deliverDue } from "./deliver";
+import { webhookUpkeep } from "./housekeeping";
 
 // Simulations and real servers: they need longer than the default on a busy machine.
 vi.setConfig({ testTimeout: 60_000 });
@@ -134,6 +135,8 @@ test("a 410 in flight while the endpoint is turned off by hand leaves nothing ow
     return { status: 410, retryAfter: null };
   };
   await deliverDue(w.deps, { attempts: 10, concurrency: 1 });
+  expect(w.transport.sent).toHaveLength(1);
+  await webhookUpkeep(w.deps.store);
   expect(await w.rows("SELECT DISTINCT state FROM webhook_deliveries")).toEqual([{ state: "dead" }]);
   expect(await w.service.find("p1", endpointId)).toMatchObject({ enabled: false, disabledReason: "manual" });
 });

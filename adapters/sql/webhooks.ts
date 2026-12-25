@@ -14,14 +14,16 @@ import type { EventDraft, EventRecorder } from "./events";
 import { webhookChanged, webhookDisabled, webhookUpdated } from "./event-drafts";
 import { decodeCursor, encodeCursor, queryAll, queryFirst } from "./helpers";
 import { toEvent } from "./event-store";
-import { claimStatements, releaseExpiredStatement } from "./webhooks-claim";
+import { claimStatements, releaseExpiredStatement, stillWanted } from "./webhooks-claim";
 
 const ENDPOINT_COLUMNS =
   "id, project_id, url, description, events, enabled, disabled_reason, consecutive_failures, failing_since, " +
   "previous_secret_until, created_at, updated_at";
+/** Owed to an endpoint that was disabled since. The schedule has yet to mark it `dead`, but nothing sends it any more. */
+const endedByDisabling = (delivery?: string) => `(state = 'pending' AND NOT ${stillWanted(delivery)})`;
 const DELIVERY_COLUMNS =
   "id, endpoint_id, project_id, event_id, event_type, kind, replay, state, attempts, next_attempt_at, " +
-  "http_status, error, duration_ms, created_at, updated_at";
+  "http_status, error, duration_ms, left_out, created_at, updated_at";
 
 const STATES: Record<DeliveryStatus, DeliveryState[]> = {
   pending: ["pending", "sending"], succeeded: ["succeeded"], failed: ["dead"],
@@ -71,11 +73,11 @@ export class SqlWebhookStore implements WebhookStore {
     if (patch.enabled !== undefined) {
       assign("enabled", patch.enabled ? 1 : 0);
       assign("disabled_reason", patch.enabled ? null : "manual");
+      if (!patch.enabled) set.push("ended_before = ?3");
     }
     await this.events.as(actor).batch([
       { sql: `UPDATE webhook_endpoints SET ${set.join(", ")} WHERE id = ?1 AND project_id = ?2`, args },
       inProject(webhookUpdated(id, fields), projectId),
-      ...(patch.enabled === false ? [endOwedToDisabled(id, Date.now())] : []),
     ]);
   }
 
@@ -91,13 +93,8 @@ export class SqlWebhookStore implements WebhookStore {
   }
 
   async delete(projectId: string, id: string, actor: Actor): Promise<boolean> {
-    const [, deleted] = await this.events.as(actor).batch([
+    const [deleted] = await this.events.as(actor).batch([
       inProject(webhookChanged("webhook.deleted", id), projectId),
-      {
-        sql: `DELETE FROM webhook_deliveries
-               WHERE endpoint_id IN (SELECT id FROM webhook_endpoints WHERE id = ?1 AND project_id = ?2)`,
-        args: [id, projectId],
-      },
       { sql: "DELETE FROM webhook_endpoints WHERE id = ?1 AND project_id = ?2", args: [id, projectId] },
     ]);
     return deleted.rowsAffected > 0;
@@ -108,15 +105,18 @@ export class SqlWebhookStore implements WebhookStore {
   ): Promise<ListedDelivery> {
     const args: SqlValue[] = [endpointId, projectId, query.limit + 1];
     const where = ["endpoint_id = ?1", "project_id = ?2"];
-    if (query.status) where.push(`state IN (SELECT value FROM json_each(?${args.push(JSON.stringify(STATES[query.status]))}))`);
+    if (query.status) where.push(`CASE WHEN ${endedByDisabling()} THEN 'dead' ELSE state END IN (SELECT value FROM json_each(?${args.push(JSON.stringify(STATES[query.status]))}))`);
     const from = query.cursor === undefined ? null : decodeCursor(query.cursor);
     if (from) where.push(`(created_at, id) < (?${args.push(from.createdAt)}, ?${args.push(from.id)})`);
     const rows = await queryAll(
       this.db,
-      `SELECT ${DELIVERY_COLUMNS} FROM webhook_deliveries WHERE ${where.join(" AND ")} ORDER BY created_at DESC, id DESC LIMIT ?3`,
+      `SELECT ${DELIVERY_COLUMNS}, ${endedByDisabling()} AS ended FROM webhook_deliveries WHERE ${where.join(" AND ")} ORDER BY created_at DESC, id DESC LIMIT ?3`,
       args,
     );
-    const deliveries = rows.slice(0, query.limit).map(parseDelivery);
+    const deliveries = rows.slice(0, query.limit).map((row): WebhookDelivery => {
+      const delivery = parseDelivery(row);
+      return Number(row.ended) === 1 ? { ...delivery, state: "dead", error: "endpoint_disabled" } : delivery;
+    });
     const last = deliveries[deliveries.length - 1];
     return rows.length > query.limit ? { deliveries, cursor: encodeCursor(last.createdAt, last.id) } : { deliveries };
   }
@@ -134,7 +134,7 @@ export class SqlWebhookStore implements WebhookStore {
       : {
         // The newest delivery of the event to this endpoint, so a second call goes on where the first stopped.
         where: `e.id IN (SELECT d.event_id FROM webhook_deliveries d
-                          WHERE d.endpoint_id = ?1 AND d.state = 'dead' AND d.kind <> 'test' AND d.created_at >= ?5
+                          WHERE d.endpoint_id = ?1 AND (d.state = 'dead' OR ${endedByDisabling("d")}) AND d.kind <> 'test' AND d.created_at >= ?5
                             AND NOT EXISTS (SELECT 1 FROM webhook_deliveries n
                                              WHERE n.event_id = d.event_id AND n.endpoint_id = d.endpoint_id AND n.replay > d.replay))`,
         arg: selection.failedSince,
@@ -201,8 +201,8 @@ export class SqlWebhookStore implements WebhookStore {
     const [endpoints, events] = await this.db.batch([
       {
         sql: `SELECT url, secret, CASE WHEN previous_secret_until > ?2 THEN previous_secret END AS previous_secret
-                FROM webhook_endpoints WHERE id = ?1`,
-        args: [delivery.endpointId, now],
+                FROM webhook_endpoints WHERE id = ?1 AND enabled = 1 AND ?3 > COALESCE(ended_before, -1)`,
+        args: [delivery.endpointId, now, delivery.createdAt],
       },
       {
         sql: `SELECT seq, id, type, schema_version, project_id, timestamp, actor_type, actor_id, data
@@ -260,15 +260,15 @@ export class SqlWebhookStore implements WebhookStore {
         },
         { ...disabled, args: [...disabled.args, ...lease, url] },
         {
-          sql: `UPDATE webhook_endpoints AS w SET enabled = 0, disabled_reason = ?2, updated_at = ?6 WHERE w.id = ?1 AND w.enabled = 1 AND ${guard}`,
+          sql: `UPDATE webhook_endpoints AS w SET enabled = 0, disabled_reason = ?2, ended_before = ?6, updated_at = ?6 WHERE w.id = ?1 AND w.enabled = 1 AND ${guard}`,
           args: [endpointId, reason, ...lease, url, now],
         },
       ] : []),
       {
         sql: `UPDATE webhook_deliveries
-                 SET state = CASE WHEN ?3 IS NULL OR (?4 AND NOT EXISTS (SELECT 1 FROM webhook_endpoints WHERE id = endpoint_id AND enabled = 1))
-                             THEN 'dead' ELSE 'pending' END,
-                     next_attempt_at = COALESCE(?3, next_attempt_at), error = ?5, http_status = ?6, duration_ms = ?7, updated_at = ?8,
+                 SET state = CASE WHEN ?3 IS NOT NULL AND ${stillWanted()} THEN 'pending' ELSE 'dead' END,
+                     next_attempt_at = COALESCE(?3, next_attempt_at),
+                     error = CASE WHEN ?3 IS NULL OR ?4 OR ${stillWanted()} THEN ?5 ELSE 'endpoint_disabled' END, http_status = ?6, duration_ms = ?7, updated_at = ?8,
                      lease_token = NULL, lease_until = NULL
                WHERE id = ?1 AND lease_token = ?2`,
         args: [
@@ -276,7 +276,6 @@ export class SqlWebhookStore implements WebhookStore {
           settlement.error, settlement.httpStatus, settlement.durationMs, now,
         ],
       },
-      endOwedToDisabled(endpointId, now),
     ]);
   }
 
@@ -295,18 +294,45 @@ export class SqlWebhookStore implements WebhookStore {
     return rowsAffected;
   }
 
-  async deleteOfMissingProjects(limit: number): Promise<number> {
-    const orphan = "NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = w.project_id)";
-    const [deliveries] = await this.db.batch([
+  /** The `+` keeps SQLite on the index of open deliveries, since the other one also holds every ended row. */
+  async endOwedToDisabled(limit: number, now: number): Promise<number> {
+    const [ended] = await this.db.batch([
       {
-        sql: `DELETE FROM webhook_deliveries WHERE id IN (
-                SELECT d.id FROM webhook_endpoints w CROSS JOIN webhook_deliveries d ON d.endpoint_id = w.id WHERE ${orphan} LIMIT ?1)`,
+        sql: `UPDATE webhook_deliveries SET state = 'dead', error = 'endpoint_disabled', updated_at = ?2 WHERE id IN (
+                SELECT d.id FROM webhook_endpoints w
+                 CROSS JOIN webhook_deliveries d ON d.endpoint_id = w.id AND d.state = 'pending' AND +d.created_at <= w.ended_before
+                 WHERE w.ended_before IS NOT NULL LIMIT ?1)`,
+        args: [limit, now],
+      },
+      {
+        sql: `UPDATE webhook_endpoints AS w SET ended_before = NULL
+               WHERE w.ended_before IS NOT NULL
+                 AND NOT EXISTS (SELECT 1 FROM webhook_deliveries d WHERE d.endpoint_id = w.id AND d.state = 'pending' AND +d.created_at <= w.ended_before)
+                 AND NOT EXISTS (SELECT 1 FROM webhook_deliveries d WHERE d.endpoint_id = w.id AND d.state = 'sending' AND +d.created_at <= w.ended_before)`,
+        args: [],
+      },
+    ]);
+    return ended.rowsAffected;
+  }
+
+  async deleteOrphans(limit: number): Promise<number> {
+    const [, deliveries] = await this.db.batch([
+      {
+        sql: `DELETE FROM webhook_endpoints WHERE id IN (
+                SELECT w.id FROM webhook_endpoints w WHERE NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = w.project_id) LIMIT ?1)`,
         args: [limit],
       },
       {
-        sql: `DELETE FROM webhook_endpoints WHERE id IN (
-                SELECT w.id FROM webhook_endpoints w
-                 WHERE ${orphan} AND NOT EXISTS (SELECT 1 FROM webhook_deliveries d WHERE d.endpoint_id = w.id) LIMIT ?1)`,
+        // Steps through the index from one endpoint to the next, as a claim does.
+        sql: `DELETE FROM webhook_deliveries WHERE id IN (
+                WITH RECURSIVE owners(endpoint_id) AS (
+                  SELECT MIN(endpoint_id) FROM webhook_deliveries
+                  UNION ALL
+                  SELECT (SELECT MIN(n.endpoint_id) FROM webhook_deliveries n WHERE n.endpoint_id > owners.endpoint_id)
+                    FROM owners WHERE owners.endpoint_id IS NOT NULL
+                )
+                SELECT d.id FROM owners CROSS JOIN webhook_deliveries d ON d.endpoint_id = owners.endpoint_id
+                 WHERE NOT EXISTS (SELECT 1 FROM webhook_endpoints w WHERE w.id = owners.endpoint_id) LIMIT ?1)`,
         args: [limit],
       },
     ]);
@@ -361,14 +387,6 @@ function held(id: string, token: string): string {
   return `EXISTS (SELECT 1 FROM webhook_deliveries h WHERE h.id = ${id} AND h.lease_token = ${token})`;
 }
 
-function endOwedToDisabled(endpointId: string, now: number): SqlStatement {
-  return {
-    sql: `UPDATE webhook_deliveries SET state = 'dead', error = 'endpoint_disabled', updated_at = ?2
-           WHERE endpoint_id = ?1 AND state = 'pending' AND EXISTS (SELECT 1 FROM webhook_endpoints WHERE id = ?1 AND enabled = 0)`,
-    args: [endpointId, now],
-  };
-}
-
 function inProject(draft: EventDraft, projectId: string): EventDraft {
   return { ...draft, from: `${draft.from} AND w.project_id = ?${draft.args.length + 1}`, args: [...draft.args, projectId] };
 }
@@ -407,6 +425,7 @@ function parseDelivery(row: Row): WebhookDelivery {
     httpStatus: orNull(row.http_status),
     error: row.error as DeliveryError | null,
     durationMs: orNull(row.duration_ms),
+    leftOut: Number(row.left_out),
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
   };
