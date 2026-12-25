@@ -20,6 +20,12 @@ const MAX_TRAILER_BYTES = 1024;
 const MAX_TRAILERS = 8;
 /** S3's floor for every chunk but the last, which bounds the signatures a body can ask for. */
 const MIN_SIGNED_CHUNK_BYTES = 8 * 1024;
+/**
+ * A chunk may hold one byte, and every piece handed on costs each stage behind
+ * it a call. So the data is handed on in blocks, one held at a time.
+ */
+export const BLOCK_BYTES = 64 * 1024;
+const LATIN1 = new TextDecoder("latin1");
 const TRAILER_SIGNATURE = "x-amz-trailer-signature";
 
 type PayloadMode =
@@ -111,12 +117,14 @@ type ChunkedOptions = {
   onTrailer(value: string): void;
 };
 
-/** The data of an `aws-chunked` body, piece by piece. */
+/** The data of an `aws-chunked` body, in blocks of `BLOCK_BYTES`. The last one follows every check made here. */
 async function* decodeChunks(reader: ReadableStreamDefaultReader<Uint8Array>, options: ChunkedOptions): AsyncGenerator<Uint8Array, void, void> {
   const { signatures, trailer } = options;
   let buffered: Uint8Array = new Uint8Array(0);
   let signature = signatures?.seed ?? "";
   let remaining = options.size;
+  let block = new Uint8Array(Math.min(BLOCK_BYTES, options.size));
+  let filled = 0;
 
   const refuseWith = (...args: Parameters<typeof s3Error>) => new Refused(s3Error(...args));
 
@@ -133,15 +141,22 @@ async function* decodeChunks(reader: ReadableStreamDefaultReader<Uint8Array>, op
     }
   }
 
+  /** The next line, or null when more has to be read for it. */
+  function bufferedLine(limit: number): string | null {
+    const end = buffered.subarray(0, limit + 2).indexOf(0x0a);
+    if (end > 0 && buffered[end - 1] === 0x0d) {
+      const text = end === 1 ? "" : LATIN1.decode(buffered.subarray(0, end - 1));
+      buffered = buffered.subarray(end + 1);
+      return text;
+    }
+    if (end !== -1 || buffered.length >= limit + 2) throw refuseWith("InvalidRequest", "The chunked body is malformed.");
+    return null;
+  }
+
   async function line(limit: number): Promise<string> {
     for (;;) {
-      const end = buffered.subarray(0, limit + 2).indexOf(0x0a);
-      if (end > 0 && buffered[end - 1] === 0x0d) {
-        const text = new TextDecoder("latin1").decode(buffered.subarray(0, end - 1));
-        buffered = buffered.subarray(end + 1);
-        return text;
-      }
-      if (end !== -1 || buffered.length >= limit + 2) throw refuseWith("InvalidRequest", "The chunked body is malformed.");
+      const text = bufferedLine(limit);
+      if (text !== null) return text;
       if (!(await fill())) throw refuseWith("IncompleteBody");
     }
   }
@@ -154,7 +169,7 @@ async function* decodeChunks(reader: ReadableStreamDefaultReader<Uint8Array>, op
   let short = false;
   for (;;) {
     const header = (signatures ? /^([0-9a-fA-F]{1,16});chunk-signature=([0-9a-f]{64})$/ : /^([0-9a-fA-F]{1,16})$/)
-      .exec(await line(MAX_CHUNK_HEADER_BYTES));
+      .exec(bufferedLine(MAX_CHUNK_HEADER_BYTES) ?? await line(MAX_CHUNK_HEADER_BYTES));
     if (!header) throw refuseWith("InvalidRequest", "The chunked body is malformed.");
     const size = parseInt(header[1], 16);
     if (size > remaining) throw refuseWith("IncompleteBody", "The body holds more bytes than x-amz-decoded-content-length says.");
@@ -164,15 +179,22 @@ async function* decodeChunks(reader: ReadableStreamDefaultReader<Uint8Array>, op
     const hash = signatures && digesterOf("sha256");
     for (let left = size; left > 0;) {
       if (buffered.length === 0 && !(await fill())) throw refuseWith("IncompleteBody");
-      const piece = buffered.subarray(0, left);
+      const piece = buffered.subarray(0, Math.min(left, block.length - filled));
       buffered = buffered.subarray(piece.length);
       left -= piece.length;
       hash?.update(piece);
-      yield piece;
+      block.set(piece, filled);
+      filled += piece.length;
+      const unread = remaining + left;
+      if (filled === block.length && unread > 0) {
+        yield block;
+        block = new Uint8Array(Math.min(BLOCK_BYTES, unread));
+        filled = 0;
+      }
     }
     if (signatures && hash) await advance(header[2], signatures.signer.chunk(signature, hexOf(hash.digest())));
     if (size === 0) break;
-    if (await line(0) !== "") throw refuseWith("InvalidRequest", "The chunked body is malformed.");
+    if ((bufferedLine(0) ?? await line(0)) !== "") throw refuseWith("InvalidRequest", "The chunked body is malformed.");
   }
   if (remaining > 0) throw refuseWith("IncompleteBody");
 
@@ -183,18 +205,20 @@ async function* decodeChunks(reader: ReadableStreamDefaultReader<Uint8Array>, op
   if (buffered.length > 0 || await fill()) throw refuseWith("InvalidRequest", "The chunked body goes on after its end.");
   const expected = trailer === null ? 0 : signatures ? 2 : 1;
   if (lines.length !== expected) throw refuseWith("MalformedTrailerError");
-  if (trailer === null) return;
-  const [value, signed] = lines.map((text, i) => {
-    const match = /^([A-Za-z0-9-]+)[ \t]*:[ \t]*(.*?)[ \t]*$/.exec(text);
-    if (match?.[1].toLowerCase() !== [trailer, TRAILER_SIGNATURE][i]) throw refuseWith("MalformedTrailerError");
-    return match[2];
-  });
-  if (signatures) {
-    const hash = digesterOf("sha256");
-    hash.update(new TextEncoder().encode(`${trailer}:${value}\n`));
-    await advance(signed, signatures.signer.trailer(signature, hexOf(hash.digest())));
+  if (trailer !== null) {
+    const [value, signed] = lines.map((text, i) => {
+      const match = /^([A-Za-z0-9-]+)[ \t]*:[ \t]*(.*?)[ \t]*$/.exec(text);
+      if (match?.[1].toLowerCase() !== [trailer, TRAILER_SIGNATURE][i]) throw refuseWith("MalformedTrailerError");
+      return match[2];
+    });
+    if (signatures) {
+      const hash = digesterOf("sha256");
+      hash.update(new TextEncoder().encode(`${trailer}:${value}\n`));
+      await advance(signed, signatures.signer.trailer(signature, hexOf(hash.digest())));
+    }
+    options.onTrailer(value);
   }
-  options.onTrailer(value);
+  if (block.length > 0) yield block;
 }
 
 export type S3Body = PartBody & {
