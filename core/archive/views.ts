@@ -69,11 +69,11 @@ const heldCost = (pathLength: number) => pathLength * 2 + ENTRY_OVERHEAD;
 const MAX_LISTING_PASSES = 4;
 const PASS_SILENCE_MS = 2_000;
 /**
- * What a listing reads of an index at once. Less than a view holds, so no page
- * of a read is let go before its turn. Every listing under way may hold twice
- * this for a moment, as read and as pages, or more when one page is larger.
+ * What a listing reads of an index at once, and holds until it has gone through
+ * it. Every listing under way may hold twice this for a moment, as read and as
+ * pages, or more when one page is larger.
  */
-const INDEX_RUN_BYTES = MAX_PAGE_BYTES / 4;
+const INDEX_RUN_BYTES = MAX_PAGE_BYTES / 8;
 
 async function* entriesByPath(sorted: SortedEntries, { prefix, after }: EntriesQuery): AsyncGenerator<TableEntry[]> {
   for (;;) {
@@ -276,29 +276,34 @@ export function indexedView(
     }
     return Math.max(0, lo - 1);
   };
-  const reading = (count: number, lastFrom: (p: number) => number): SortedEntries => {
+  const reading = (count: number, tableOf: (p: number) => Promise<EntryTable>): SortedEntries => {
     const bound = (search: (table: EntryTable, key: Uint8Array) => number) => async (key: Uint8Array) => {
       if (pages.length === 0) return 0;
       const p = pageOf(key);
-      return p * pageEntries + search(await page(p, lastFrom(p)), key);
+      return p * pageEntries + search(await tableOf(p), key);
     };
     return {
       count,
       tableAt: async (i) => {
         const p = Math.floor(i / pageEntries);
-        return { table: await page(p, lastFrom(p)), start: p * pageEntries };
+        return { table: await tableOf(p), start: p * pageEntries };
       },
       lowerBound: bound(lowerBound),
       upperBound: bound(upperBound),
       ahead: (prefix, limit) => {
         const last = prefix.byteLength > 0 ? pageOf(successor(prefix)) : pages.length - 1;
         let end: number | undefined;
-        return reading(Math.min(count, (last + 1) * pageEntries), (p) => (end ??= Math.min(last, p + Math.ceil(limit / pageEntries))));
+        let run: { from: number; tables: EntryTable[] } = { from: 0, tables: [] };
+        return reading(Math.min(count, (last + 1) * pageEntries), async (p) => {
+          end ??= Math.min(last, p + Math.ceil(limit / pageEntries));
+          if (!run.tables[p - run.from]) run = { from: p, tables: await page(p, end) };
+          return run.tables[p - run.from];
+        });
       },
     };
   };
 
-  return sortedView(reading(count, (p) => p), { ...fields, from: "index" });
+  return sortedView(reading(count, async (p) => (await page(p))[0]), { ...fields, from: "index" });
 }
 
 export function scanView(
