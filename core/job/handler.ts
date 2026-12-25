@@ -255,8 +255,9 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   // A completion is saved whole or not at all. The container drops its
   // checkpoint once "completed" is acknowledged and nothing reports it again,
   // so when a read or the batch fails the answer is an error: the container
-  // sends the report again, and the cron runs the job again after that. For any
-  // other status a failed read or batch falls back to writing the job alone.
+  // sends the report again, and the cron runs the job again after that, while
+  // there is still something to extract. For any other status a failed read or
+  // batch falls back to writing the job alone.
   const ttl = c.get("ttlSeconds");
   let mirrorReadFailed = false;
   const readFailed = (e: unknown) => {
