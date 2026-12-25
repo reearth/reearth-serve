@@ -306,7 +306,7 @@ describe("upload sessions", () => {
     test.each([[[403]], [[412]], [[501]], [[429, 412]], [[409, 412]]])("is an error, and is not sent again: %j", async (answers) => {
       const sent = answers.length;
       const requests = store(answers);
-      await expect(uploadViaSession("http://srv", p(), deps())).rejects.toThrow(/failed \((403|412)\)/);
+      await expect(uploadViaSession("http://srv", p(), deps())).rejects.toThrow(/failed \((403|412|501)\)/);
       expect(requests).toHaveLength(1 + sent);
     });
   });
