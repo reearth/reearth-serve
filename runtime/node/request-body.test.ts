@@ -151,6 +151,15 @@ describe("a connection after a refused upload", () => {
     }));
   });
 
+  test("a JSON body over the limit gets its 413, with and without a Content-Length", async () => {
+    const url = `http://127.0.0.1:${await start()}/api/v1/assets/0000000000000000`;
+    const bytes = new Uint8Array(3 * MIB).fill(32);
+    for (const body of [bytes, new Blob([bytes]).stream()]) {
+      const res = await fetch(url, { method: "PATCH", headers: { "Content-Type": "application/json" }, body, duplex: "half" } as RequestInit);
+      expect([res.status, await res.json()]).toEqual([413, { error: expect.stringContaining("larger than") }]);
+    }
+  });
+
   test("a refusal in the moment the body is opened keeps the connection", async () => {
     const send = client(await answering((req) => {
       void req.body;

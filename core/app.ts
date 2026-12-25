@@ -4,6 +4,7 @@ import { Scalar } from "@scalar/hono-api-reference";
 import { assetRoutes } from "./asset/handler";
 import { SIGNED_URLS_PATH, signedUrlCors } from "./asset/handler/signed-urls";
 import { fileRoutes } from "./file/handler";
+import { bodyNeedsUser, limitedBody, MAX_BODY_BYTES } from "./body-limit";
 import { jobRoutes, jobInternalRoutes } from "./job/handler";
 import { projectRoutes } from "./project/handler";
 import { registerInternalEventRoutes } from "./event/handler";
@@ -131,6 +132,11 @@ export function createApp(deps: Deps) {
     : null;
   app.use("*", injectDeps(deps, { deliveryHost: "apex", bearerVerifier }));
 
+  // Ahead of the routes, whose validators read the body before their handler checks the caller.
+  app.use("/api/v1/projects/*", bodyNeedsUser);
+  app.use("/api/v1/workspaces/*", bodyNeedsUser);
+  app.use("/api/v1/*", limitedBody);
+
   // Public API (versioned)
   app.route("/api/v1/assets", assetRoutes);
   app.route("/api/v1/jobs", jobRoutes);
@@ -148,6 +154,7 @@ export function createApp(deps: Deps) {
   // who sees a permalink could mark the victim's job failed or "complete"
   // with bogus metadata.
   app.use("/api/internal/*", internalApiAuth(deps.internalApiSecret));
+  app.use("/api/internal/*", limitedBody);
   app.route("/api/internal/jobs", jobInternalRoutes);
 
   // Internal asset existence check (for container TTL checks). An extractor
@@ -180,6 +187,7 @@ let cachedSpec: ReturnType<typeof buildSpec> | undefined;
 function openApiSpec(app: Hono<AppEnv>): ReturnType<typeof buildSpec> {
   cachedSpec ??= buildSpec(app)
     .then(declareTenancyUnavailable)
+    .then(declareBodyTooLarge)
     .catch((e: unknown) => {
       cachedSpec = undefined;
       throw e;
@@ -208,6 +216,25 @@ function declareTenancyUnavailable(spec: Spec): Spec {
     for (const op of Object.values(item ?? {})) {
       if (op && typeof op === "object" && "responses" in op && op.responses) {
         op.responses["503"] ??= { $ref: "#/components/responses/TenancyUnavailable" };
+      }
+    }
+  }
+  return spec;
+}
+
+const BODY_TOO_LARGE_RESPONSE = {
+  description: `The request body is larger than ${MAX_BODY_BYTES} bytes`,
+  content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+} as const;
+
+function declareBodyTooLarge(spec: Spec): Spec {
+  spec.components ??= {};
+  spec.components.responses = { ...spec.components.responses, BodyTooLarge: BODY_TOO_LARGE_RESPONSE };
+  for (const item of Object.values(spec.paths ?? {})) {
+    for (const op of Object.values(item ?? {})) {
+      if (!op || typeof op !== "object" || !("requestBody" in op) || !op.requestBody || !("responses" in op) || !op.responses) continue;
+      if ("content" in op.requestBody && "application/json" in op.requestBody.content) {
+        op.responses["413"] ??= { $ref: "#/components/responses/BodyTooLarge" };
       }
     }
   }
