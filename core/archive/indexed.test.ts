@@ -202,6 +202,80 @@ describe("storage reads with an index", () => {
   });
 });
 
+describe("a listing reads the pages of an index together", () => {
+  const many = (nameLength = 0, pages = 40) => Array.from({ length: pages * 256 }, (_, i) => `${i % 2 ? "b" : "a"}/${String(i).padStart(5, "0")}${"n".repeat(nameLength)}`);
+  const opened = async (names: string[]) => {
+    const h = await harness(writeZip(names.map((name) => ({ name, data: new Uint8Array(0) }))));
+    const reader = await h.open();
+    h.reads.length = 0;
+    return { ...h, reader };
+  };
+  const every = async (reader: ArchiveReader, prefix = "") => {
+    const paths: string[] = [];
+    for await (const batch of reader.entries(prefix)) paths.push(...batch.map((e) => e.path));
+    return paths;
+  };
+
+  test("one read when they are small, and none for the pages past the prefix", async () => {
+    const names = many(0, 30);
+    const whole = await opened(names);
+    expect(await every(whole.reader)).toEqual([...names].sort());
+    expect(whole.indexReads()).toBe(1);
+
+    const part = await opened(names);
+    expect(await every(part.reader, "a/")).toHaveLength(names.length / 2);
+    expect(part.indexReads()).toBe(1);
+    expect(part.reads[0].length).toBeLessThan(whole.reads[0].length! * 0.6);
+  });
+
+  test("at most 512 KiB in one read, and each page once", async () => {
+    const names = many(300);
+    const h = await opened(names);
+    expect(await every(h.reader)).toEqual([...names].sort());
+    expect(Math.max(...h.reads.map((r) => r.length!))).toBeLessThanOrEqual(512 * 1024);
+    const inOrder = [...h.reads].sort((a, b) => a.offset! - b.offset!);
+    for (let i = 1; i < inOrder.length; i++) expect(inOrder[i].offset).toBe(inOrder[i - 1].offset! + inOrder[i - 1].length!);
+    expect(h.indexReads()).toBeLessThanOrEqual(10);
+  });
+
+  test("a listing with a delimiter reads one page at a time", async () => {
+    const h = await opened(many());
+    expect((await h.reader.list({ delimiter: "/" })).commonPrefixes).toEqual(["a/", "b/"]);
+    const one = await opened(many());
+    await one.reader.stat(toArchivePath("b/09999")!);
+    expect(Math.max(...h.reads.map((r) => r.length!))).toBeLessThan(one.reads[0].length! * 1.5);
+  });
+
+  test("a page of a listing reads at most one page more than its limit needs, however large the pages, and a lookup one", async () => {
+    const large = await opened(many(300));
+    await large.reader.list({ limit: 10 * 256 });
+    const total = large.reads.reduce((sum, r) => sum + r.length!, 0);
+    large.reads.length = 0;
+    await large.reader.stat(toArchivePath(`b/09999${"n".repeat(300)}`)!);
+    expect(total).toBeLessThan(large.reads[0].length! * 11.5);
+
+    const h = await opened(many());
+    await h.reader.list({ limit: 1000 });
+    expect(h.indexReads()).toBe(1);
+    const listed = h.reads[0].length!;
+    h.reads.length = 0;
+    await h.reader.stat(toArchivePath("b/09999")!);
+    expect(h.indexReads()).toBe(1);
+    expect(listed).toBeLessThan(h.reads[0].length! * 5.5);
+  });
+
+  test("a damaged page ends the use of the index only when the listing gets there", async () => {
+    const names = many();
+    const h = await opened(names);
+    const index = new Uint8Array(await new Response((await h.memory.get(h.source.index!))!.body).arrayBuffer());
+    index[index.byteLength - 1] ^= 0x01;
+    await put(h.memory, h.source.index!, index);
+    expect((await h.reader.list({ limit: 10_000 })).entries.map((e) => e.path)).toEqual([...names].sort().slice(0, 10_000));
+    expect((await every(h.reader)).sort()).toEqual([...names].sort());
+    expect(h.distrusted()).toBe(true);
+  });
+});
+
 describe("an index that does not match falls back to the central directory", () => {
   const entries = [{ name: "x.txt", data: text("aaaa") }, { name: "y.txt", data: text("bb") }];
 

@@ -68,6 +68,12 @@ const heldCost = (pathLength: number) => pathLength * 2 + ENTRY_OVERHEAD;
 /** What `entries` reads of a directory at most. More is needed only when very many records are replaced by later ones. */
 const MAX_LISTING_PASSES = 4;
 const PASS_SILENCE_MS = 2_000;
+/**
+ * What a listing reads of an index at once. Less than a view holds, so no page
+ * of a read is let go before its turn. Every listing under way may hold twice
+ * this for a moment, as read and as pages, or more when one page is larger.
+ */
+const INDEX_RUN_BYTES = MAX_PAGE_BYTES / 4;
 
 async function* entriesByPath(sorted: SortedEntries, { prefix, after }: EntriesQuery): AsyncGenerator<TableEntry[]> {
   for (;;) {
@@ -83,6 +89,8 @@ interface SortedEntries {
   tableAt(i: number): Promise<{ table: EntryTable; start: number }>;
   lowerBound(key: Uint8Array): Promise<number>;
   upperBound(key: Uint8Array): Promise<number>;
+  /** For one walk through up to `limit` of the entries under `prefix`. May leave out the entries past the prefix. */
+  ahead(prefix: Uint8Array, limit: number): SortedEntries;
 }
 
 type ViewFields = Pick<TableView, "entryCount" | "etag" | "dataEnd" | "rootPrefix" | "from" | "content">;
@@ -105,17 +113,21 @@ async function findIn(sorted: SortedEntries, path: string): Promise<TableEntry |
   return compare(nameAt(table, i - start), key) === 0 ? entryAt(table, i - start) : null;
 }
 
-async function listIn(sorted: SortedEntries, query: ListQuery, maxNameBytes: number): Promise<ListResult> {
+async function listIn(all: SortedEntries, query: ListQuery, maxNameBytes: number): Promise<ListResult> {
   const prefix = encoder.encode(query.prefix);
   const delimiter = encoder.encode(query.delimiter);
   const result: ListResult = { entries: [], commonPrefixes: [] };
-  let i = await sorted.lowerBound(prefix);
-  if (query.after) i = Math.max(i, await sorted.upperBound(encoder.encode(query.after)));
+  const after = encoder.encode(query.after);
+  // With a delimiter the next key may lie anywhere past the ones it folds away.
+  const sorted = query.delimiter ? all : all.ahead(prefix, query.limit);
+  let i = query.after && compare(after, prefix) >= 0 ? await sorted.upperBound(after) : await sorted.lowerBound(prefix);
+  let at: Awaited<ReturnType<SortedEntries["tableAt"]>> | null = null;
   let last = "";
   let nameBytes = 0;
   const full = () => result.entries.length + result.commonPrefixes.length === query.limit || nameBytes >= maxNameBytes;
   while (i < sorted.count) {
-    const { table, start } = await sorted.tableAt(i);
+    if (!at || i >= at.start + at.table.count) at = await sorted.tableAt(i);
+    const { table, start } = at;
     const name = nameAt(table, i - start);
     if (!startsWith(name, prefix)) break;
     const split = delimiter.byteLength > 0 ? indexOf(name, delimiter, prefix.byteLength) : -1;
@@ -147,13 +159,15 @@ export function memoryView(
   content?: EntryContent,
 ): TableView {
   const whole = { table, start: 0 };
+  const sorted: SortedEntries = {
+    count: table.count,
+    tableAt: async () => whole,
+    lowerBound: async (key) => lowerBound(table, key),
+    upperBound: async (key) => upperBound(table, key),
+    ahead: () => sorted,
+  };
   return sortedView(
-    {
-      count: table.count,
-      tableAt: async () => whole,
-      lowerBound: async (key) => lowerBound(table, key),
-      upperBound: async (key) => upperBound(table, key),
-    },
+    sorted,
     { entryCount, etag: directory.etag, dataEnd: directory.offset, rootPrefix, from: "directory", ...(content && { content }) },
   );
 }
@@ -229,16 +243,27 @@ export function indexedView(
   fields: Omit<ViewFields, "from">,
   accepts: (table: EntryTable) => boolean = () => true,
 ): TableView {
-  const load = async (p: number): Promise<EntryTable> => {
-    let table: EntryTable | null;
+  const load = async (p: number, last: number): Promise<[EntryTable, ...EntryTable[]]> => {
+    const { offset } = pages[p];
+    const endOf = (page: PageRef) => page.offset + page.length - offset;
+    let end = p + 1;
+    while (end <= last && endOf(pages[end]) <= INDEX_RUN_BYTES) end++;
+    const tables: EntryTable[] = [];
     try {
-      const read = await readObject(storage, key, pages[p].offset, pages[p].length);
-      table = read && readPage(read.bytes, pages[p], fields.dataEnd);
+      const read = await readObject(storage, key, offset, endOf(pages[end - 1]));
+      for (const page of read ? pages.slice(p, end) : []) {
+        // Copied, or one page still held would hold the bytes of all of them.
+        const table = readPage(read!.bytes.slice(page.offset - offset, endOf(page)), page, fields.dataEnd);
+        // A bad page past the first is refused when its turn comes.
+        if (!table || !accepts(table)) break;
+        tables.push(table);
+      }
     } catch (e) {
       throw new IndexUnusable(`index ${key} page ${p} is unreadable: ${e instanceof Error ? e.message : String(e)}`, "unread");
     }
-    if (!table || !accepts(table)) throw new IndexUnusable(`index ${key} page ${p} is missing or fails its CRC-32 or its structure checks`, "damaged");
-    return table;
+    const [first, ...rest] = tables;
+    if (!first) throw new IndexUnusable(`index ${key} page ${p} is missing or fails its CRC-32 or its structure checks`, "damaged");
+    return [first, ...rest];
   };
   const page = createPageCache({ load, bytesOf: (p) => pages[p].length, maxBytes: MAX_PAGE_BYTES });
   const pageOf = (key: Uint8Array): number => {
@@ -251,24 +276,29 @@ export function indexedView(
     }
     return Math.max(0, lo - 1);
   };
-  const bound = (search: (table: EntryTable, key: Uint8Array) => number) => async (key: Uint8Array) => {
-    if (pages.length === 0) return 0;
-    const p = pageOf(key);
-    return p * pageEntries + search(await page(p), key);
-  };
-
-  return sortedView(
-    {
+  const reading = (count: number, lastFrom: (p: number) => number): SortedEntries => {
+    const bound = (search: (table: EntryTable, key: Uint8Array) => number) => async (key: Uint8Array) => {
+      if (pages.length === 0) return 0;
+      const p = pageOf(key);
+      return p * pageEntries + search(await page(p, lastFrom(p)), key);
+    };
+    return {
       count,
       tableAt: async (i) => {
         const p = Math.floor(i / pageEntries);
-        return { table: await page(p), start: p * pageEntries };
+        return { table: await page(p, lastFrom(p)), start: p * pageEntries };
       },
       lowerBound: bound(lowerBound),
       upperBound: bound(upperBound),
-    },
-    { ...fields, from: "index" },
-  );
+      ahead: (prefix, limit) => {
+        const last = prefix.byteLength > 0 ? pageOf(successor(prefix)) : pages.length - 1;
+        let end: number | undefined;
+        return reading(Math.min(count, (last + 1) * pageEntries), (p) => (end ??= Math.min(last, p + Math.ceil(limit / pageEntries))));
+      },
+    };
+  };
+
+  return sortedView(reading(count, (p) => p), { ...fields, from: "index" });
 }
 
 export function scanView(

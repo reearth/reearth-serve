@@ -93,7 +93,7 @@ function segmentLookup(storage: FileStorage, key: string, objectSize: number, he
     load: async (p) => {
       const segments = readSegmentPage(await part(`segment page ${p}`, pages[p].offset, pages[p].length), pages[p], header, objectSize);
       if (!segments) throw new IndexUnusable(`index ${key} segment page ${p} fails its CRC-32 or its structure checks`, "damaged");
-      return segments;
+      return [segments];
     },
     bytesOf: () => 1,
     maxBytes: SEGMENT_PAGES_HELD,
