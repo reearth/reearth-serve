@@ -81,13 +81,14 @@ export function targetPolicy(
 /**
  * `WEBHOOK_ALLOWED_INTERNAL_HOSTS`: exact host names, separated by commas,
  * whose addresses are not checked. Every other rule still holds, so a name
- * that no URL could have is a mistake in the setting.
+ * that no URL could have is a mistake in the setting. The error does not name
+ * it, because it is logged.
  */
 export function parseAllowedInternalHosts(raw: string | undefined): ReadonlySet<string> {
   const names = (raw ?? "").split(",").map((name) => name.trim().toLowerCase()).filter((name) => name !== "");
-  for (const name of names) {
+  for (const [i, name] of names.entries()) {
     if (parseWebhookUrl(`https://${name}/`)?.hostname !== name) {
-      throw new Error(`WEBHOOK_ALLOWED_INTERNAL_HOSTS: "${name}" is not a host name a webhook URL can have`);
+      throw new Error(`WEBHOOK_ALLOWED_INTERNAL_HOSTS: name ${i + 1} of ${names.length} is not a host name a webhook URL can have`);
     }
   }
   return new Set(names);

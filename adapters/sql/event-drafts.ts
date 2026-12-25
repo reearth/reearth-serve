@@ -147,11 +147,11 @@ export function siteHostPreviewsChanged(hostname: string, assetId: string, previ
 }
 
 /** Before the delete, under its conditions. Nothing for a name that was already released. */
-export function siteHostTaken(seen: { hostname: string; assetId: string | null; createdAt: number; verifiedAt: number | null }): EventDraft {
+export function siteHostTaken(seen: { hostname: string; assetId: string | null; projectId: string; createdAt: number; verifiedAt: number | null }): EventDraft {
   return {
     ...host, type: "site_host.released", data: `json_object(${HOST_REF})`,
-    from: `${FROM_HOST} AND h.created_at = ?3 AND h.verified_at IS ?4`,
-    args: [seen.hostname, seen.assetId, seen.createdAt, seen.verifiedAt],
+    from: `${FROM_HOST} AND h.created_at = ?3 AND h.verified_at IS ?4 AND h.project_id = ?5`,
+    args: [seen.hostname, seen.assetId, seen.createdAt, seen.verifiedAt, seen.projectId],
   };
 }
 
