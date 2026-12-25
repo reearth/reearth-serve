@@ -51,7 +51,7 @@ export function enumComponent<T extends z.ZodEnum>(ref: string, schema: T): T {
 
 export const assetTypeSchema = enumComponent("AssetType", z.enum(["file", "archive"]));
 export const assetStatusSchema = enumComponent("AssetStatus", z.enum(["pending", "ready", "extracting", "failed"]));
-export const archiveFormatSchema = enumComponent("ArchiveFormat", z.enum(["zip", "tar", "tar.gz", "tar.bz2"]));
+export const archiveFormatSchema = enumComponent("ArchiveFormat", z.enum(["zip", "tar", "tar.gz", "tar.bz2", "tar.xz", "tar.zst", "7z"]));
 export const failureClassSchema = enumComponent("FailureClass", z.enum(["missing-feature", "slower-reads", "rejected-version"]));
 /**
  * How an asset's files are guarded (ADR-013 B7, ADR-014 §1).
@@ -223,9 +223,19 @@ const directorySpanSchema = z.object({ offset: z.number(), size: z.number() });
  * `skipped` says why no index was built: the central directory fits the 1 MiB
  * tail read (`small`), or it is above the build threshold (`too-large`). An
  * absent `container` means finalisation did not run or failed.
+ *
+ * Any other archive format has `format`, once the extractor has indexed it:
+ * how its entries are read, which for `pack` is from a repacked copy.
  */
 export const containerSchema = component("Container", z.union([
   z.object({ index: z.string(), directory: directorySpanSchema, rootPrefix: z.string() }),
+  z.object({
+    index: z.string(),
+    format: z.enum(["tar", "tar.gz", "pack"]),
+    pack: z.string().optional(),
+    entryCount: z.number(),
+    rootPrefix: z.string(),
+  }),
   z.object({ skipped: z.enum(["small", "too-large"]), directory: directorySpanSchema, rootPrefix: z.string() }),
 ]));
 

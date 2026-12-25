@@ -1,6 +1,7 @@
 import type { ArchiveSource } from "../archive";
+import { servedOnArrival, type ArchiveSettings } from "./archive-settings";
 import { originalKey } from "../blob/model";
-import { extractionCompleted, type AssetMetadata, type AssetVersion, type ContainerMeta, type Integrity } from "./model";
+import { extractionCompleted, type ArchiveFormat, type AssetMetadata, type AssetVersion, type ContainerMeta, type Integrity } from "./model";
 import { mayShareAssetPrefix } from "./usecase/resolve-version";
 
 /**
@@ -20,7 +21,7 @@ export interface Layout {
   contentEncoding?: string;
   originalSize?: number;
   archive: boolean;
-  archiveFormat?: string;
+  archiveFormat?: ArchiveFormat;
   container?: ContainerMeta;
   /** Ledger SHA-256 of the original's stored bytes, when recorded. */
   sha256?: string;
@@ -43,13 +44,20 @@ export interface ServedLayouts {
   layouts: Layout[];
   /** The original to read entries from until extraction finishes, or null. */
   inPlace: ArchiveSource | null;
+  /** The original to look in for an entry the finished extraction left out, or null. */
+  missed: ArchiveSource | null;
 }
 
-/** A zip read in place holds every file of its version, so nothing stored for another upload may answer for it. */
-export function servedLayouts(asset: AssetMetadata, version: AssetVersion | null): ServedLayouts {
+/** An archive read in place holds every file of its version, so nothing stored for another upload may answer for it. */
+export function servedLayouts(asset: AssetMetadata, version: AssetVersion | null, settings: ArchiveSettings): ServedLayouts {
   const layouts = assetLayouts(asset, version);
-  const inPlace = layouts[0].archive && !extractionCompleted(version ?? asset) ? archiveSource(layouts[0]) : null;
-  return { layouts: inPlace ? [layouts[0]] : layouts, inPlace };
+  const [own] = layouts;
+  if (!own.archive) return { layouts, inPlace: null, missed: null };
+  if (extractionCompleted(version ?? asset)) {
+    return { layouts, inPlace: null, missed: settings.missedFromOriginal ? archiveSource(own) : null };
+  }
+  const inPlace = servedOnArrival(own.archiveFormat, settings) ? archiveSource(own) : null;
+  return { layouts: inPlace ? [own] : layouts, inPlace, missed: null };
 }
 
 function layoutOf(root: string, row: AssetMetadata | AssetVersion): Layout {
@@ -80,7 +88,15 @@ export function manifestKey(layout: Layout): string {
 }
 
 export function archiveSource(layout: Layout): ArchiveSource | null {
-  if (layout.archiveFormat !== "zip") return null;
-  const index = layout.container && "index" in layout.container ? layout.container.index : undefined;
-  return { key: layout.originalKey, size: layout.size, filename: layout.filename, ...(index && { index }), ...(layout.etag && { etag: layout.etag }) };
+  if (!layout.archiveFormat) return null;
+  const { container, archiveFormat: format } = layout;
+  return {
+    key: layout.originalKey,
+    size: layout.size,
+    filename: layout.filename,
+    ...(format !== "zip" && { format }),
+    ...(container && "index" in container && { index: container.index }),
+    ...(container && "format" in container && container.pack && { pack: container.pack }),
+    ...(layout.etag && { etag: layout.etag }),
+  };
 }

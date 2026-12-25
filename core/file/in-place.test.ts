@@ -300,7 +300,7 @@ describe("a zip uploaded with extraction skipped", () => {
     const get = vi.spyOn(f.storage, "get");
     const res = await f.get("index.html");
     expect(res.headers.get("X-Frame-Options")).toBe("DENY");
-    expect(get.mock.calls.map(([key]) => key)).toEqual([ORIGINAL, ORIGINAL]);
+    expect(get.mock.calls.map(([key]) => key)).toEqual([ORIGINAL]);
   });
 });
 

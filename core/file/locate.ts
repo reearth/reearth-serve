@@ -1,4 +1,5 @@
 import { openArchive, toArchivePath, type ArchiveCache, type ArchiveDeps, type ArchiveOpenFailure, type ArchivePath, type ArchiveSource } from "../archive";
+import type { ArchiveSettings } from "../asset/archive-settings";
 import { entryKey, servedLayouts, type Layout, type ServedLayouts } from "../asset/layout";
 import type { AssetMetadata, AssetVersion, StoredFile } from "../asset/model";
 import type { FileStorage } from "../asset/repository";
@@ -40,11 +41,12 @@ export interface FileSource extends ServedLayouts {
 }
 
 export function fileSource(
-  deps: { storage: FileStorage; archives: ArchiveCache },
+  deps: { storage: FileStorage; archives: ArchiveCache; archiveSettings: ArchiveSettings },
   asset: AssetMetadata,
   version: AssetVersion | null,
 ): FileSource {
-  return { ...deps, ...servedLayouts(asset, version) };
+  const { storage, archives, archiveSettings } = deps;
+  return { storage, archives, ...servedLayouts(asset, version, archiveSettings) };
 }
 
 /**
@@ -55,7 +57,9 @@ export function fileSource(
  * - The archive's own filename → the archive.
  * - Anything else on an archive → the extracted entry at that path once
  *   extraction finished, and before that the same entry read in place from
- *   the original (ADR-018).
+ *   the original (ADR-018), or what the extraction has stored so far when the
+ *   original cannot be read in place. A setting makes the original answer for
+ *   an entry that the finished extraction left out as well.
  * - Anything else on a single-file asset → the uploaded file. The path after
  *   the ID has never been checked for single-file assets, and links in the
  *   wild depend on that.
@@ -74,7 +78,12 @@ export async function locate(src: FileSource, filePath: string, asked: Asked): P
     const found = src.inPlace ? null : await locateExtracted(src.storage, layout, entryPath);
     if (found) return found;
   }
-  return wantsEntry ? locateInPlace(src, entryPath, asked) : null;
+  const original = src.inPlace ?? src.missed;
+  const path = toArchivePath(entryPath);
+  if (!wantsEntry || !original || !path) return null;
+  const found = await readOriginal(src, original, path, asked);
+  if (found !== "unreadable") return found;
+  return src.inPlace ? locateExtracted(src.storage, src.layouts[0], entryPath) : null;
 }
 
 /** The uploaded object itself, whatever the asset's type. */
@@ -123,20 +132,23 @@ const REFUSALS: Record<Exclude<ArchiveOpenFailure, "not-found" | "changed">, Ref
   corrupt: { refused: 502, error: "The archive's entry does not match its central directory" },
 };
 
-async function locateInPlace(src: FileSource, entryPath: string, asked: Asked): Promise<Lookup> {
-  const path = toArchivePath(entryPath);
-  return src.inPlace && path ? locateArchiveEntry(src, src.inPlace, path, asked) : null;
+/** An entry read from the original archive at `source` (ADR-018). */
+export async function locateArchiveEntry(deps: ArchiveDeps, source: ArchiveSource, path: ArchivePath, asked: Asked): Promise<Lookup> {
+  const found = await readOriginal(deps, source, path, asked);
+  return found === "unreadable" ? null : found;
 }
 
-/** An entry read from the original archive at `source` (ADR-018). */
-export async function locateArchiveEntry(
+/** Said of every request for an archive that is gone, is no archive, or waits for its index. */
+const QUIET = new Set<string>(["missing", "not-zip", "not-indexed"]);
+
+async function readOriginal(
   deps: ArchiveDeps, source: ArchiveSource, path: ArchivePath, { range, ifRange }: Asked,
-): Promise<Lookup> {
+): Promise<Lookup | "unreadable"> {
   for (let attempt = 0; attempt < 2; attempt++) {
     const opened = await openArchive(deps, source);
     if (!opened.ok) {
-      if (opened.reason !== "missing" && opened.reason !== "not-zip") console.warn(`files: ${source.key} is not readable in place (${opened.reason})`);
-      return null;
+      if (!QUIET.has(opened.reason)) console.warn(`files: ${source.key} is not readable in place (${opened.reason})`);
+      return "unreadable";
     }
     const read = await opened.reader.open(path, { range, ifRange });
     if (read.ok || read.reason === "unsatisfiable") {
@@ -161,16 +173,19 @@ function displayName(path: string): string {
 
 export async function hasIndex(src: FileSource, path: string): Promise<boolean> {
   const name = `${path}/${INDEX_FILE}`;
-  if (!src.inPlace) {
+  const extracted = async () => {
     for (const layout of src.layouts) {
       if (layout.archive && (await src.storage.head(entryKey(layout, name)))) return true;
     }
     return false;
-  }
+  };
+  if (!src.inPlace && (await extracted())) return true;
+  const original = src.inPlace ?? src.missed;
   const archivePath = toArchivePath(name);
-  if (!archivePath) return false;
-  const opened = await openArchive(src, src.inPlace);
-  return opened.ok && (await opened.reader.stat(archivePath)) !== null;
+  if (!original || !archivePath) return false;
+  const opened = await openArchive(src, original);
+  if (opened.ok) return (await opened.reader.stat(archivePath)) !== null;
+  return src.inPlace !== null && extracted();
 }
 
 async function locateRootFile(src: FileSource, name: string, asked: Asked): Promise<Located | null> {

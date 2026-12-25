@@ -113,8 +113,9 @@ export interface ArchiveReader {
 /**
  * Open a zip original for in-place reads. A warm open costs no storage reads.
  * A cold one with a container index reads the index head and then a page per
- * lookup. Without one it costs one tail read, plus one central directory read
- * when the directory lies outside the last MiB, or two when it is over 8 MiB.
+ * lookup. Without one a tar is read whole, and a zip costs one tail read, plus
+ * one central directory read when the directory lies outside the last MiB, or
+ * two when it is over 8 MiB.
  * It never reads extracted objects or the manifest.
  */
 export async function openArchive(deps: ArchiveDeps, source: ArchiveSource): Promise<OpenResult> {

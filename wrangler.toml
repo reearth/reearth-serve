@@ -55,6 +55,12 @@ EXTRACTION_STUCK_THRESHOLD_SECONDS = "1800"
 # an older one is planned: such a release does not find files stored this way.
 # Turning it off again stops new ones; those already stored stay readable.
 # BLOB_STORAGE_ENABLED = "true"
+# Archives beyond the two limits ADR-018 accepts. All off unless "true".
+# The first two make the extractor write an index of each new archive that is
+# not a zip, and a repacked copy when the format cannot be read from the middle.
+# SERVE_ALL_ARCHIVES_ON_ARRIVAL = "true"       # serve tar, 7z and others before extraction
+# SERVE_MISSED_ENTRIES_FROM_ORIGINAL = "true"  # read what extraction left out from the original
+# ACCEPT_MORE_ARCHIVE_FORMATS = "true"         # extract .7z, .tar.xz and .tar.zst uploads
 # SHA-256 backfill of assets and versions stored before ADR-017 (P4). Off
 # unless "true", and without BLOB_STORAGE_ENABLED. Each run reads one whole object in an ArchiveExtractorContainer
 # instance (MODE=verify), so it takes instances from extraction; the batch size

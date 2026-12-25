@@ -1,5 +1,6 @@
 import type { AssetMetadata, AssetUploadResult, UploadPart, UploadSession } from "../model";
 import { detectArchiveFormat } from "../model";
+import { NO_ARCHIVE_SETTINGS, type ArchiveSettings } from "../archive-settings";
 import { ProjectGone, type AtomicWrites, type BlobAdoption, type FileStorage, type MetadataStore, type OriginalSource, type PresignedUrlGenerator, type UploadSessionStore } from "../repository";
 import type { Job } from "../../job/model";
 import { assetRoot, storageKey } from "./shared";
@@ -33,7 +34,7 @@ export async function completeUploadSession(
     sessionId?: string | null; projectId?: string | null;
     extractionQueue?: JobQueue<ExtractionMessage> | null; verificationQueue?: JobQueue<VerificationMessage> | null;
     thumbnailQueue?: JobQueue<ThumbnailMessage> | null;
-    skipExtraction?: boolean; usageScopes?: string[]; siteHostSuffix?: string; archives?: ArchiveCache;
+    skipExtraction?: boolean; usageScopes?: string[]; siteHostSuffix?: string; archives?: ArchiveCache; archiveSettings?: ArchiveSettings;
     /** The ledger: this session's reservation (ADR-017 §5), and blobs to adopt (§4). */
     blobRefs: BlobRefStore;
     /** `BLOB_STORAGE_ENABLED`. Off: no adoption, and no hash that a job would have to confirm. */
@@ -50,7 +51,7 @@ export async function completeUploadSession(
   // Every session uploads to the asset's own key (ADR-017 §4).
   const key = storageKey(id, session.filename);
   const url = `${baseUrl}/files/${id}/${encodeURIComponent(session.filename)}`;
-  const archiveFormat = detectArchiveFormat(session.filename);
+  const archiveFormat = detectArchiveFormat(session.filename, options.archiveSettings ?? NO_ARCHIVE_SETTINGS);
   const siteUrl = siteUrlFor({ assetId: id, baseUrl, siteHostSuffix: options.siteHostSuffix, archive: Boolean(archiveFormat) });
 
   // The session outlives a completed call when its KV delete has not

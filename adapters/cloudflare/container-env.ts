@@ -36,7 +36,7 @@ export function objectStoreEnv(
 }
 
 /** The archive extractor's run parameters, addressed by job (ADR-005, amendment 2026-11-05). */
-export function archiveExtractorEnv(params: ArchiveExtractorParams): Record<string, string> {
+export function archiveExtractorEnv(params: ArchiveExtractorParams, options: { archiveIndex: boolean }): Record<string, string> {
   return {
     JOB_ID: params.jobId,
     ASSET_ID: params.assetId,
@@ -44,6 +44,7 @@ export function archiveExtractorEnv(params: ArchiveExtractorParams): Record<stri
     ARCHIVE_KEY: params.archiveKey,
     ARCHIVE_FILENAME: params.archiveFilename,
     ARCHIVE_FORMAT: params.archiveFormat,
+    ...(options.archiveIndex && { ARCHIVE_INDEX: "true" }),
   };
 }
 
@@ -74,7 +75,7 @@ if (import.meta.vitest) {
     };
 
     it("addresses a version's run by its job and version", () => {
-      expect(archiveExtractorEnv({ ...params, versionId: "v1" })).toEqual({
+      expect(archiveExtractorEnv({ ...params, versionId: "v1" }, { archiveIndex: false })).toEqual({
         JOB_ID: "j1",
         ASSET_ID: "a1",
         VERSION_ID: "v1",
@@ -85,7 +86,11 @@ if (import.meta.vitest) {
     });
 
     it("omits VERSION_ID for an asset's own job", () => {
-      expect(archiveExtractorEnv(params)).not.toHaveProperty("VERSION_ID");
+      expect(archiveExtractorEnv(params, { archiveIndex: false })).not.toHaveProperty("VERSION_ID");
+    });
+
+    it("asks for an index only when the deployment reads archives in place", () => {
+      expect(archiveExtractorEnv(params, { archiveIndex: true })).toMatchObject({ ARCHIVE_INDEX: "true" });
     });
   });
 
