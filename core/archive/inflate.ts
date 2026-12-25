@@ -30,6 +30,7 @@ export async function* inflate(input: AsyncGenerator<Uint8Array>, { format, toEn
   let fed = false;
   let failed = false;
   let begun = false;
+  let written = Promise.resolve();
   let ready: Uint8Array[] = [];
   let readyBytes = 0;
   const gathered = () => {
@@ -44,6 +45,9 @@ export async function* inflate(input: AsyncGenerator<Uint8Array>, { format, toEn
       const read = pendingRead(reader);
       await microtasks(() => read.settled);
       while (!read.settled && !fed) {
+        // Output may come before the decoder has taken all of the last piece.
+        await Promise.race([written, read.settling]);
+        if (read.settled) break;
         if (!next) {
           arrived = false;
           next = pieces.next();
@@ -64,7 +68,7 @@ export async function* inflate(input: AsyncGenerator<Uint8Array>, { format, toEn
           break;
         }
         // The decoder reports what it refuses on its readable side.
-        const written = writer.write(piece.value).catch(() => {});
+        written = writer.write(piece.value).catch(() => {});
         await Promise.race([written, read.settling]);
         if (!read.settled) await nextTurnOr(read.settling);
       }
