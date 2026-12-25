@@ -37,8 +37,6 @@ import { openLibsqlClient } from "../../adapters/libsql/migrate";
 import { MemoryFileStorage } from "../../adapters/memory/storage";
 import { S3Client } from "../../adapters/s3/client";
 import { RunEnvironments } from "../../adapters/container/run-env";
-import { DockerEngine } from "../../adapters/docker/engine";
-import { DockerContainerLauncher } from "../../adapters/docker/launcher";
 import { ObjectGateway } from "../../adapters/object-gateway/gateway";
 import { RunLookup } from "../../adapters/object-gateway/runs";
 import { RunGrantCodec } from "../../core/container/grant";
@@ -52,6 +50,7 @@ import {
 import { WebCryptoDeliveryTokenCodec } from "../../adapters/webcrypto/delivery-token";
 import { UnavailableContainerLauncher } from "./container";
 import { loadConfig, type Env, type NodeConfig } from "./config";
+import { PLAIN_NODE, type Platform } from "./platform";
 import { inlineLimits, ThumbnailThread } from "./thumbnail/generator";
 import { createArchiveCache } from "../../core/archive";
 import { upstreamsOf } from "../../core/compat/upstream-client";
@@ -106,8 +105,8 @@ export type NodeRuntime = {
  * `DATABASE_URL` needs one, because connecting is asynchronous; see
  * `openNodeRuntime`.
  */
-export function buildNodeRuntime(env: Env = process.env, database?: SqlClient): NodeRuntime {
-  const config = loadConfig(env);
+export function buildNodeRuntime(env: Env = process.env, database?: SqlClient, platform: Platform = PLAIN_NODE): NodeRuntime {
+  const config = loadConfig(env, platform);
   if (config.remoteDatabase && !database) throw new Error("DATABASE_URL is set; open the runtime with openNodeRuntime");
 
   const sql = database ?? createSqliteClient(config.sqlitePath, MIGRATIONS);
@@ -122,9 +121,7 @@ export function buildNodeRuntime(env: Env = process.env, database?: SqlClient): 
   const secret = config.internalApiSecret;
   const grants = secret ? new RunGrantCodec(secret) : null;
   const launcher = config.containerLauncher !== "none" && grants
-    ? new DockerContainerLauncher({
-      config: config.containerLauncher,
-      engine: new DockerEngine(config.containerLauncher.host),
+    ? config.containerLauncher.create({
       environments: new RunEnvironments({ grants, callbackUrl: config.containerCallbackUrl, archiveIndex: needsArchiveIndex(config.archiveSettings) }),
       storage,
     })
@@ -226,7 +223,7 @@ export function buildNodeRuntime(env: Env = process.env, database?: SqlClient): 
 }
 
 /** `buildNodeRuntime` for every configuration, `DATABASE_URL` included. */
-export async function openNodeRuntime(env: Env = process.env): Promise<NodeRuntime> {
-  const { remoteDatabase } = loadConfig(env);
-  return buildNodeRuntime(env, remoteDatabase ? await openLibsqlClient(remoteDatabase, MIGRATIONS) : undefined);
+export async function openNodeRuntime(env: Env = process.env, platform: Platform = PLAIN_NODE): Promise<NodeRuntime> {
+  const { remoteDatabase } = loadConfig(env, platform);
+  return buildNodeRuntime(env, remoteDatabase ? await openLibsqlClient(remoteDatabase, MIGRATIONS) : undefined, platform);
 }

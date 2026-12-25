@@ -5,9 +5,9 @@ import { parseDeliveryTokenKeys, type DeliveryKeyRing } from "../../core/access/
  * Environment parsing for the Node runtime, kept separate from the wiring so
  * it can be unit-tested without opening a database or a socket.
  */
-import { parseDockerLauncherConfig, type DockerLauncherConfig } from "../../adapters/docker/config";
+import type { LauncherSetup } from "../../adapters/container/launcher";
 import { parseLibsqlConfig, type LibsqlConfig } from "../../adapters/libsql/config";
-import { parseS3Config, type S3Config } from "../../adapters/s3/config";
+import { parseS3Config, parseS3Location, type S3ClientConfig } from "../../adapters/s3/config";
 import { parseTenancyConfig, type TenancyConfig } from "../../adapters/tenancy";
 
 import { parseCredentialedOrigins } from "../../core/file/cors";
@@ -24,9 +24,10 @@ import { anonymousUploadEnabled } from "../../core/auth/anonymous-upload";
 import { DEFAULT_BACKFILL_BATCH_SIZE } from "../../core/integrity/backfill";
 import { parseEventRetention, type EventRetention } from "../../core/event/settings";
 import { parseOriginalVersions, type OriginalVersionsMode } from "../../core/asset/original-versions";
+import { PLAIN_NODE, type Platform } from "./platform";
 
 /** What starts containers for archives and large images. */
-export type ContainerLauncherConfig = "none" | DockerLauncherConfig;
+export type ContainerLauncherConfig = "none" | LauncherSetup;
 
 export type NodeConfig = {
   port: number;
@@ -55,11 +56,18 @@ export type NodeConfig = {
    */
   loopbackOnly: boolean;
   /**
+   * `HTTP2=true`: speak HTTP/2 without TLS, and nothing else, for a proxy such
+   * as Cloud Run's, which limits the size of files over HTTP/1.
+   */
+  http2: boolean;
+  /**
    * `TRUST_PROXY=true`: a reverse proxy in front sets `X-Forwarded-For` (or
    * `CF-Connecting-IP`). Otherwise the runtime replaces both with the socket
    * address before the app runs.
    */
   trustProxy: boolean;
+  /** `TRUSTED_PROXY_HOPS`: how many proxies in front append to `X-Forwarded-For`, whatever a client sends in it. */
+  trustedProxyHops: number;
   assetTtlSeconds: number;
   oidcIssuerUrl: string | undefined;
   oidcAudience: string | undefined;
@@ -88,7 +96,7 @@ export type NodeConfig = {
   siteDnsResolverUrl: string | undefined;
   siteFallbackOrigin: string | undefined;
   /** Parsed `OBJECT_STORE_*`. Null keeps files in memory. */
-  objectStore: S3Config | null;
+  objectStore: S3ClientConfig | null;
   containerLauncher: ContainerLauncherConfig;
   /**
    * `INTEGRITY_BACKFILL_ENABLED=true`: the cron hashes rows stored before
@@ -137,16 +145,17 @@ const MAX_THUMBNAIL_MEGAPIXELS = 30;
 export type Env = Record<string, string | undefined>;
 
 /** Each setting that can be wrong on its own. `loadConfig` stops at the first mistake. */
-export const SETTING_PARSERS: readonly ((env: Env) => unknown)[] = [
+export const settingParsers = (platform: Platform): ((env: Env) => unknown)[] => [
   checkSiteIsolation,
-  containerLauncher,
-  parseS3Config,
+  (env) => containerLauncher(env, platform),
+  (env) => objectStoreConfig(env, platform),
   parseLibsqlConfig,
   parseTenancyConfig,
   (env) => anonymousUploadEnabled(env, env.BASE_URL || "http://localhost"),
   (env) => parseCredentialedOrigins(env.CREDENTIALED_ORIGINS),
   (env) => env.DELIVERY_TOKEN_KEYS && parseDeliveryTokenKeys(env.DELIVERY_TOKEN_KEYS),
   (env) => parseSignedPathPrefix(env.COMPAT_SIGNED_PATH_PREFIX),
+  proxyHops,
   (env) => thumbnailMegapixels(env.THUMBNAIL_MAX_MEGAPIXELS),
   parseStorageQuotas,
   (env) => parseEventRetention(env),
@@ -157,19 +166,20 @@ export const SETTING_PARSERS: readonly ((env: Env) => unknown)[] = [
   (env) => compatNoticeOf(env, compatHostsOf(env)),
 ];
 
-export function loadConfig(env: Env): NodeConfig {
+export function loadConfig(env: Env, platform: Platform = PLAIN_NODE): NodeConfig {
   const port = intOr(env.PORT, DEFAULT_PORT);
   const isolation = checkSiteIsolation(env);
   const baseUrl = baseUrlOf(env);
   const compatHosts = compatHostsOf(env);
   const anonymousUpload = anonymousUploadEnabled(env, baseUrl);
   const blobStorageEnabled = env.BLOB_STORAGE_ENABLED === "true";
-  const launcher = containerLauncher(env);
+  const launcher = containerLauncher(env, platform);
   const containerCallbackUrl = env.CONTAINER_CALLBACK_URL
     ? callbackUrl(env.CONTAINER_CALLBACK_URL, { compatHosts, siteHostSuffix: env.SITE_HOST_SUFFIX })
     : baseUrl;
-  const objectStore = parseS3Config(env);
+  const objectStore = objectStoreConfig(env, platform);
   const loopbackOnly = anonymousUpload && env.ANONYMOUS_UPLOAD_IN_PRODUCTION !== "true";
+  if (env.HTTP2 === "true" && loopbackOnly) throw new Error("HTTP2=true is for a server behind a proxy, and this one listens on loopback only");
   if (launcher !== "none") {
     requireLauncherSettings({ objectStore, loopbackOnly, containerCallbackUrl, internalApiSecret: env.INTERNAL_API_SECRET });
   }
@@ -187,7 +197,9 @@ export function loadConfig(env: Env): NodeConfig {
     anonymousUploadEnabled: anonymousUpload,
     blobStorageEnabled,
     loopbackOnly,
+    http2: env.HTTP2 === "true",
     trustProxy: env.TRUST_PROXY === "true",
+    trustedProxyHops: proxyHops(env),
     assetTtlSeconds: intOr(env.ASSET_TTL_SECONDS, DEFAULT_ASSET_TTL_SECONDS),
     oidcIssuerUrl: env.OIDC_ISSUER_URL || undefined,
     oidcAudience: env.OIDC_AUDIENCE || undefined,
@@ -246,18 +258,24 @@ function callbackUrl(value: string, others: { compatHosts: CompatHostConfig; sit
   return url.origin;
 }
 
-function containerLauncher(env: Env): ContainerLauncherConfig {
+function objectStoreConfig(env: Env, { storeCredentials }: Platform): S3ClientConfig | null {
+  if (!storeCredentials) return parseS3Config(env);
+  const location = parseS3Location(env);
+  return location && { ...location, credentials: storeCredentials(env) };
+}
+
+function containerLauncher(env: Env, { launchers }: Platform): ContainerLauncherConfig {
   const kind = env.CONTAINER_LAUNCHER || "none";
-  if (kind === "docker") return parseDockerLauncherConfig(env);
+  if (Object.hasOwn(launchers, kind)) return launchers[kind](env);
   // Deliberately not a silent fallback: a deployment that asked for another
   // launcher would look healthy while every extraction stalled.
-  if (kind !== "none") throw new Error('CONTAINER_LAUNCHER must be "none" or "docker"');
+  if (kind !== "none") throw new Error(`CONTAINER_LAUNCHER must be ${["none", ...Object.keys(launchers)].map((name) => `"${name}"`).join(" or ")}`);
   return kind;
 }
 
 /** Containers reach files and report progress through this server, so a launcher is useless without these. */
 function requireLauncherSettings(settings: {
-  objectStore: S3Config | null;
+  objectStore: S3ClientConfig | null;
   loopbackOnly: boolean;
   containerCallbackUrl: string;
   internalApiSecret: string | undefined;
@@ -274,6 +292,14 @@ function requireLauncherSettings(settings: {
   if (settings.loopbackOnly) {
     throw new Error(`${required} a server that listens beyond loopback: set ANONYMOUS_UPLOAD_IN_PRODUCTION="true" or turn ANONYMOUS_UPLOAD_ENABLED off`);
   }
+}
+
+function proxyHops(env: Env): number {
+  const value = env.TRUSTED_PROXY_HOPS;
+  if (!value) return 0;
+  if (!/^\d$/.test(value)) throw new Error("TRUSTED_PROXY_HOPS must be a whole number from 0 to 9");
+  if (value !== "0" && env.TRUST_PROXY === "true") throw new Error("set only one of TRUST_PROXY and TRUSTED_PROXY_HOPS");
+  return Number(value);
 }
 
 function thumbnailMegapixels(value: string | undefined): number {

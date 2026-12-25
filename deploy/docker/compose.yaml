@@ -21,7 +21,7 @@ services:
     image: serve
     env_file: [{ path: .env, required: true }]
     environment:
-      TRUST_PROXY: "true"
+      TRUSTED_PROXY_HOPS: "1"
       DATABASE_URL: http://database:8080
       DATABASE_ALLOW_HTTP: "true"
       OBJECT_STORE_ENDPOINT: http://store:7070

@@ -1,5 +1,5 @@
 import { isIP } from "node:net";
-import { THUMBNAIL_GRANT_SECONDS } from "../../core/container/grant";
+import { maxRunning, number, thumbnailTimeoutSeconds, type Env } from "../container/limits";
 
 export type DockerHost = { socketPath: string } | { host: string; port: number };
 
@@ -14,8 +14,6 @@ export type DockerLauncherConfig = {
   thumbnail: (RunLimits & { timeoutSeconds: number }) | null;
   maxRunning: number;
 };
-
-type Env = Record<string, string | undefined>;
 
 const DEFAULT_HOST = "unix:///var/run/docker.sock";
 /** `CONTAINER_NETWORK` values that are a mode of Docker, or a network shared by default. */
@@ -40,11 +38,10 @@ export function parseDockerLauncherConfig(env: Env): DockerLauncherConfig {
         // The largest image Serve accepts needs this much. Half of it is for pixels in `/tmp`.
         memoryMiB: number(env, "CONTAINER_THUMBNAIL_MEMORY_MB", { fallback: 4096, min: 256, max: 65_536 }),
         cpus: number(env, "CONTAINER_THUMBNAIL_CPUS", { fallback: 1, min: 0.1, max: 64, fraction: true }),
-        // Below the life of the run's grant.
-        timeoutSeconds: number(env, "CONTAINER_THUMBNAIL_TIMEOUT_SECONDS", { fallback: 300, min: 10, max: THUMBNAIL_GRANT_SECONDS / 2 }),
+        timeoutSeconds: thumbnailTimeoutSeconds(env),
       }
       : null,
-    maxRunning: number(env, "CONTAINER_MAX_RUNNING", { fallback: 4, min: 1, max: 1000 }),
+    maxRunning: maxRunning(env),
   };
 }
 
@@ -88,15 +85,5 @@ function networkName(value: string): string {
 function imageName(env: Env, name: string): string {
   const value = env[name] ?? "";
   if (value.length > 255 || !/^[a-z0-9][A-Za-z0-9._:/@-]*$/.test(value)) throw new Error(`${name} must be an image name`);
-  return value;
-}
-
-function number(env: Env, name: string, rules: { fallback: number; min: number; max: number; fraction?: boolean }): number {
-  const text = env[name];
-  if (!text) return rules.fallback;
-  const value = Number(text);
-  if (!(rules.fraction ? /^\d+(\.\d+)?$/ : /^\d+$/).test(text) || value < rules.min || value > rules.max) {
-    throw new Error(`${name} must be a ${rules.fraction ? "" : "whole "}number from ${rules.min} to ${rules.max}`);
-  }
   return value;
 }

@@ -1,10 +1,12 @@
-import { DockerEngine } from "../../adapters/docker/engine";
+import { RunEnvironments } from "../../adapters/container/run-env";
 import { LibsqlClient } from "../../adapters/libsql/client";
 import { S3Client } from "../../adapters/s3/client";
 import { isLoopback } from "../../adapters/s3/config";
 import { S3Error } from "../../adapters/s3/error";
 import { S3FileStorage } from "../../adapters/s3/storage";
-import { loadConfig, SETTING_PARSERS, type Env, type NodeConfig } from "./config";
+import { RunGrantCodec } from "../../core/container/grant";
+import { loadConfig, settingParsers, type Env, type NodeConfig } from "./config";
+import { PLAIN_NODE, type Platform } from "./platform";
 
 /** Errors stop the server, and warnings do not. Neither names the value of a setting. */
 export type SettingsReport = { errors: string[]; warnings: string[] };
@@ -12,17 +14,18 @@ export type SettingsReport = { errors: string[]; warnings: string[] };
 const MIN_SECRET_LENGTH = 32;
 
 /** Reads every setting on its own, so that one mistake does not hide the next. */
-export function checkSettings(env: Env): SettingsReport {
+export function checkSettings(env: Env, platform: Platform = PLAIN_NODE): SettingsReport {
   const errors = new Set<string>();
   let config: NodeConfig | null = null;
-  for (const parse of [...SETTING_PARSERS, (all: Env) => (config = loadConfig(all))]) {
+  for (const parse of [...settingParsers(platform), (all: Env) => (config = loadConfig(all, platform))]) {
     try {
       parse(env);
     } catch (e) {
       errors.add(e instanceof Error ? e.message : String(e));
     }
   }
-  return { errors: [...errors], warnings: config ? warningsOf(config) : [] };
+  if (!config) return { errors: [...errors], warnings: [] };
+  return { errors: [...errors, ...platform.objections(config)], warnings: warningsOf(config) };
 }
 
 const WARNINGS: ((config: NodeConfig) => string | false)[] = [
@@ -47,15 +50,15 @@ function isInternal(origin: string): boolean {
   return isLoopback(host) || !/[.:]/.test(host);
 }
 
-/** Asks the database, the object store and Docker something harmless. Resolves to what is wrong. */
-export async function checkConnections({ remoteDatabase, objectStore, containerLauncher }: NodeConfig): Promise<string[]> {
+/** Asks the database, the object store and the launcher something harmless. Resolves to what is wrong. */
+export async function checkConnections({ remoteDatabase, objectStore, containerLauncher, containerCallbackUrl, internalApiSecret }: NodeConfig): Promise<string[]> {
   const probes: Promise<string | null>[] = [];
   if (remoteDatabase) probes.push(problemOf(() => new LibsqlClient(remoteDatabase).execute("SELECT 1"), describeError));
-  if (objectStore) probes.push(problemOf(() => new S3FileStorage(new S3Client(objectStore)).get("assets/settings-check"), describeStoreError));
-  if (containerLauncher !== "none") {
-    probes.push(problemOf(async () => {
-      if (!(await new DockerEngine(containerLauncher.host).network(containerLauncher.network))) throw new Error("the network named in CONTAINER_NETWORK does not exist");
-    }, describeError));
+  const storage = objectStore && new S3FileStorage(new S3Client(objectStore));
+  if (storage) probes.push(problemOf(() => storage.get("assets/settings-check"), describeStoreError));
+  if (containerLauncher !== "none" && storage && internalApiSecret) {
+    const environments = new RunEnvironments({ grants: new RunGrantCodec(internalApiSecret), callbackUrl: containerCallbackUrl, archiveIndex: false });
+    probes.push(problemOf(() => containerLauncher.create({ environments, storage }).check(), describeError));
   }
   return (await Promise.all(probes)).filter((problem) => problem !== null);
 }
@@ -78,4 +81,19 @@ function describeStoreError(e: unknown): string {
     return "the object store refused the key: check the key, OBJECT_STORE_REGION, and that the key may list the bucket (s3:ListBucket), without which a missing file looks like a forbidden one";
   }
   return describeError(e);
+}
+
+/** The program behind `check`. */
+export async function runCheck(args: readonly string[], env: Env, platform: Platform = PLAIN_NODE): Promise<void> {
+  if (args.some((arg) => arg !== "--connect")) {
+    console.error("usage: check [--connect]");
+    process.exitCode = 2;
+    return;
+  }
+  const { errors, warnings } = checkSettings(env, platform);
+  if (errors.length === 0 && args.includes("--connect")) errors.push(...(await checkConnections(loadConfig(env, platform))));
+  for (const warning of warnings) console.warn(`warning: ${warning}`);
+  for (const error of errors) console.error(`error: ${error}`);
+  if (errors.length === 0) console.log("The settings are valid.");
+  else process.exitCode = 1;
 }

@@ -1,17 +1,16 @@
-import type { FileStorage } from "../../core/asset/repository";
 import type {
   ArchiveExtractorParams,
-  ContainerLauncher,
   IntegrityVerifierOutcome,
   IntegrityVerifierParams,
   ThumbnailGeneratorParams,
 } from "../../core/container/port";
 import type { ThumbnailSize } from "../../core/thumbnail/sizes";
 import { hashInProcess } from "../container/integrity";
-import type { RunEnvironment, RunEnvironments } from "../container/run-env";
+import type { LauncherParts, LauncherSetup, RunLauncher } from "../container/launcher";
+import type { RunEnvironment } from "../container/run-env";
 import { thumbnailResult } from "../container/thumbnails";
-import type { DockerLauncherConfig, RunLimits } from "./config";
-import { DockerError, type ContainerSummary, type DockerEngine } from "./engine";
+import { parseDockerLauncherConfig, type DockerLauncherConfig, type RunLimits } from "./config";
+import { DockerEngine, DockerError, type ContainerSummary } from "./engine";
 
 const MIB = 1024 * 1024;
 /** The `nonroot` user of distroless images. Any image runs as it. */
@@ -29,23 +28,29 @@ const NETWORK_LABEL = "reearth-serve.network";
 const GATEWAY_MODE = "com.docker.network.bridge.gateway_mode_ipv4";
 type RunKind = "extract" | "thumbnail";
 
-export type DockerLauncherOptions = {
+export type DockerLauncherOptions = LauncherParts & {
   config: DockerLauncherConfig;
   engine: DockerEngine;
-  environments: RunEnvironments;
-  /** Read by hash verification, which starts no container, and to see which thumbnails a run wrote. */
-  storage: FileStorage;
   now?: () => number;
 };
 
+/** Reads the settings of `CONTAINER_LAUNCHER=docker`. */
+export function setUpDockerLauncher(env: Record<string, string | undefined>): LauncherSetup {
+  const config = parseDockerLauncherConfig(env);
+  return {
+    kind: "docker",
+    create: (parts) => new DockerContainerLauncher({ ...parts, config, engine: new DockerEngine(config.host) }),
+  };
+}
+
 /** Runs each job in a container of its own on a Docker host. */
-export class DockerContainerLauncher implements ContainerLauncher {
+export class DockerContainerLauncher implements RunLauncher {
   readonly archiveExtractorAvailable = true;
   readonly integrityVerifierAvailable = true;
   readonly #config: DockerLauncherConfig;
   readonly #engine: DockerEngine;
-  readonly #environments: RunEnvironments;
-  readonly #storage: FileStorage;
+  readonly #environments: LauncherParts["environments"];
+  readonly #storage: LauncherParts["storage"];
   readonly #now: () => number;
   /** Counting the containers and starting one must not interleave. */
   #starting: Promise<unknown> = Promise.resolve();
@@ -87,6 +92,10 @@ export class DockerContainerLauncher implements ContainerLauncher {
 
   async verifyIntegrity(params: IntegrityVerifierParams): Promise<IntegrityVerifierOutcome> {
     return hashInProcess(this.#storage, params);
+  }
+
+  async check(): Promise<void> {
+    await this.#requireInternalNetwork();
   }
 
   /** Removes containers that ended, and stops those that ran for too long. */

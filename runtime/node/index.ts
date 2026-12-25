@@ -9,9 +9,10 @@
  * Start it with `npm run start:node` (`start.ts`, tsx). Configuration is environment
  * variables only; see `config.ts` and the README's "Running on Node" section.
  */
+import { createServer as createHttp2Server, Http2ServerRequest } from "node:http2";
 import { isIP } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
-import { serve, type HttpBindings, type ServerType } from "@hono/node-server";
+import { serve, type Http2Bindings, type HttpBindings, type ServerType } from "@hono/node-server";
 import { createApp } from "../../core/app";
 import { GATEWAY_PATH } from "../../adapters/object-gateway/address";
 import { apexHost, isSiteHost } from "../../core/site/middleware";
@@ -19,6 +20,7 @@ import { classifyCompatHost } from "../../core/compat/hosts";
 import { PUBLIC_SUFFIX_OVERRIDE_NOTICE } from "../../core/site/isolation";
 import { openNodeRuntime, type NodeRuntime } from "./deps";
 import { runCron } from "./cron";
+import { PLAIN_NODE, type Platform } from "./platform";
 import { checkSettings } from "./settings";
 import { OpenBodies } from "./open-bodies";
 import type { NodeConfig } from "./config";
@@ -29,10 +31,15 @@ import { withBodyRead } from "./request-body";
  * Workers the edge overwrites the first; a Node process reachable directly
  * would take either from the client. So unless `TRUST_PROXY=true` says a proxy
  * in front sets them, both are replaced by the socket's own address.
+ *
+ * Most proxies append to `X-Forwarded-For` what they saw and keep what the client
+ * sent. With `TRUSTED_PROXY_HOPS`, the entry that the outermost trusted proxy
+ * appended is the client, counted from the end.
  */
-function pinClientIp(request: Request, env: HttpBindings | undefined): void {
+function pinClientIp(request: Request, env: HttpBindings | undefined, hops: number): void {
   request.headers.delete("CF-Connecting-IP");
-  const address = env?.incoming.socket.remoteAddress;
+  const forwarded = request.headers.get("X-Forwarded-For")?.split(",").map((entry) => entry.trim()) ?? [];
+  const address = (hops > 0 && forwarded.at(-hops)) || env?.incoming.socket.remoteAddress;
   if (address) request.headers.set("X-Forwarded-For", address);
   else request.headers.delete("X-Forwarded-For");
 }
@@ -57,7 +64,7 @@ export function createNodeHandler(
   };
 
   return async (request: Request, env?: HttpBindings): Promise<Response> => {
-    if (!runtime.config.trustProxy) pinClientIp(request, env);
+    if (!runtime.config.trustProxy) pinClientIp(request, env, runtime.config.trustedProxyHops);
     const url = new URL(request.url);
 
     if (callbackHost && request.headers.get("Host")?.toLowerCase() === callbackHost) {
@@ -155,16 +162,25 @@ const STOP_TIMEOUT_MS = 9_000;
 
 /** Opens the server's sockets; `onListen` runs once the first accepts connections. */
 export function listen(runtime: NodeRuntime, onListen: () => void): ServerType[] {
-  const { port, loopbackOnly } = runtime.config;
+  const { port, loopbackOnly, http2 } = runtime.config;
   const handler = createNodeHandler(runtime);
   const fetch = async (request: Request, env: unknown) => {
-    const bindings = env as HttpBindings;
-    const response = await handler(request, bindings).catch((e: unknown) => {
+    const bindings = env as HttpBindings | Http2Bindings;
+    const { incoming } = bindings;
+    const overHttp2 = incoming instanceof Http2ServerRequest;
+    // HTTP/2 carries the host outside the headers.
+    if (overHttp2) request.headers.set("Host", incoming.authority);
+    const response = await handler(request, bindings as HttpBindings).catch((e: unknown) => {
       console.error("Request failed:", e);
       return json({ error: "Internal server error" }, 500);
     });
-    return withBodyRead(response, bindings.incoming);
+    // An unread body holds up nothing else there, unlike on an HTTP/1.1 connection.
+    if (!overHttp2) return withBodyRead(response, incoming);
+    // A header that HTTP/2 forbids.
+    response.headers.delete("Connection");
+    return response;
   };
+  if (http2) return [serve({ fetch, port, createServer: createHttp2Server }, onListen)];
   const serverOptions = runtime.objectGateway ? { requestTimeout: UPLOAD_TIMEOUT_MS } : {};
   if (!loopbackOnly) return [serve({ fetch, port, serverOptions }, onListen)];
 
@@ -187,12 +203,12 @@ export function describeFileStorage({ objectStore, sqlitePath, remoteDatabase }:
   return databaseIsKept ? bucket : `${bucket}, not served after a restart (set SQLITE_PATH to keep them)`;
 }
 
-export async function main(): Promise<void> {
-  const { errors, warnings } = checkSettings(process.env);
+export async function main(platform: Platform = PLAIN_NODE): Promise<void> {
+  const { errors, warnings } = checkSettings(process.env, platform);
   if (errors.length > 0) throw new Error(["the settings are not valid:", ...errors].join("\n  "));
   for (const warning of warnings) console.warn(`Warning: ${warning}`);
 
-  const runtime = await openNodeRuntime();
+  const runtime = await openNodeRuntime(process.env, platform);
   const { config } = runtime;
   if (config.siteDomainIsPublicSuffix) console.warn(PUBLIC_SUFFIX_OVERRIDE_NOTICE);
   const servers = listen(runtime, () => {
