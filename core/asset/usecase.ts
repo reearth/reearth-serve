@@ -12,5 +12,6 @@ export { deleteVersion } from "./usecase/delete-version";
 export { canActivate, updateAsset } from "./usecase/update-asset";
 export { setAssetAccess } from "./usecase/set-access";
 export { checkSpaChange } from "./usecase/set-spa";
+export { checkExpiryChange } from "./usecase/set-expiry";
 export { updateVersion } from "./usecase/update-version";
 export { enrichAssetWithVersion } from "./usecase/resolve-version";
