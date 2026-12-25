@@ -4,6 +4,8 @@ import { buildDeps } from "../../adapters/cloudflare/cloudflare-deps";
 import { isSiteHost } from "../../core/site/middleware";
 import { classifyCompatHost } from "../../core/compat/hosts";
 import { handleScheduled } from "../../core/cleanup/handler";
+import { handleEventSchedule } from "../../core/event/scheduled";
+import { deliverDue, type DeliveryBudget } from "../../core/webhook/deliver";
 import { handleQueue } from "../../core/extraction/handler";
 import { handleThumbnailQueue } from "../../core/thumbnail/handler";
 import { toQueueMessages } from "../../adapters/cloudflare/queues";
@@ -21,6 +23,18 @@ declare module "react-router" {
 }
 
 const archives = createArchiveCache();
+
+/** The second trigger in wrangler.toml. Its own invocation, so events and cleanup do not share a subrequest budget. */
+const EVENTS_CRON = "5-55/10 * * * *";
+/**
+ * Six connections may be open at once. With receivers that all take 15 seconds,
+ * 200 attempts last 10 of the 15 minutes an invocation has. At about 8
+ * subrequests each they stay far below the 10,000 of a paid plan.
+ */
+const WEBHOOK_BUDGET: DeliveryBudget = { attempts: 200, concurrency: 5 };
+
+/** Container runs will need this much of the secret, so an operator has to know before. */
+const MIN_INTERNAL_SECRET_LENGTH = 32;
 
 const requestHandler = createRequestHandler(
   () => import("virtual:react-router/server-build"),
@@ -47,12 +61,13 @@ export default {
     if (
       url.pathname.startsWith("/api/") ||
       url.pathname.startsWith("/files") ||
-      classifyCompatHost(host, { api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST }) ||
+      classifyCompatHost(host, { api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST, s3: env.COMPAT_S3_HOST }) ||
       isSiteHost(host, { baseUrl: env.BASE_URL, suffix: env.SITE_HOST_SUFFIX })
     ) {
       let deps;
       try {
         deps = buildDeps(env, buildingBeyondRequest(archives, (work) => ctx.waitUntil(work)));
+        deps.auth.waitUntil = (work) => ctx.waitUntil(work);
       } catch (err) {
         console.error(err);
         return Response.json({ error: "Server misconfigured" }, { status: 500 });
@@ -66,8 +81,13 @@ export default {
     });
   },
 
-  async scheduled(_event, env, _ctx) {
-    await handleScheduled(buildDeps(env, archives));
+  async scheduled({ cron }, env, _ctx) {
+    const deps = buildDeps(env, archives);
+    if (cron === EVENTS_CRON) return handleEventSchedule(deps, WEBHOOK_BUDGET);
+    if ((env.INTERNAL_API_SECRET ?? "").length < MIN_INTERNAL_SECRET_LENGTH) {
+      console.warn(`INTERNAL_API_SECRET is shorter than ${MIN_INTERNAL_SECRET_LENGTH} characters`);
+    }
+    await handleScheduled(deps);
   },
 
   async queue(batch: MessageBatch, env: Env, _ctx: ExecutionContext) {
@@ -77,6 +97,10 @@ export default {
         toQueueMessages(batch as MessageBatch<import("../../core/thumbnail/queue").ThumbnailMessage>),
         deps,
       );
+      return;
+    }
+    if (batch.queue === "reearth-serve-webhooks") {
+      if (deps.webhooks) await deliverDue(deps.webhooks, WEBHOOK_BUDGET);
       return;
     }
     // Default: extraction queue (covers the original single-queue deployment

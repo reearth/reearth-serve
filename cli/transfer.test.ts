@@ -6,20 +6,23 @@
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createHash } from "node:crypto";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
+import { UnsecuredJWT } from "jose";
+
+const saved = vi.hoisted(() => ({ session: "s1", login: null as string | null }));
+const bearer = (sub: string, exp = 0) => `Bearer ${new UnsecuredJWT({ sub, exp }).encode()}`;
 
 vi.mock("./helpers", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./helpers")>()),
-  commonHeaders: async () => ({ "X-Session-Id": "s1" }),
+  commonHeaders: async () => (saved.login ? { Authorization: saved.login } : { "X-Session-Id": saved.session }),
   adoptSessionId: () => {},
 }));
 
 const {
-  bufferSource, preparePayload, uploadDirect, uploadLargeFile,
-  uploadVersionDirect, uploadViaSession,
+  bufferSource, preparePayload, uploadDirect, uploadVersionDirect, uploadVersionViaSession, uploadViaSession, withLargeFile,
 } = await import("./transfer");
 const { sha256File, EMPTY_SHA256 } = await import("./hash");
 
@@ -59,6 +62,8 @@ const assetResult = { asset: { id: "a1" }, url: "http://x/files/a1/f" };
 const conflict = (code: string) => ({ status: 409, json: { error: code, code } });
 
 beforeEach(() => {
+  saved.session = "s1";
+  saved.login = null;
   vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 });
 afterEach(() => {
@@ -159,12 +164,90 @@ describe("new versions while the first upload is verified", () => {
     await expect(uploadVersionDirect("http://srv", "a1", p(), 60_000, deps())).rejects.toThrow(/failed verification/);
   });
 
+  const viaSession = () => {
+    const { data, ...rest } = p();
+    return { ...rest, source: bufferSource(data) };
+  };
+  const ways: [string, () => Promise<unknown>][] = [
+    ["directly", () => uploadVersionDirect("http://srv", "a1", p(), 60_000, deps())],
+    ["through a session", () => uploadVersionViaSession("http://srv", "a1", viaSession(), 60_000, deps())],
+  ];
+  const verifiedAfter = (meanwhile: () => void) => {
+    let refused = false;
+    return fakeServer((req) => {
+      if (req.method === "GET") return { status: 200, json: { asset: { integrity: "verified" } } };
+      if (req.url === "http://store/put") return { status: 200 };
+      if (!refused) {
+        refused = true;
+        meanwhile();
+        return conflict("upload_under_verification");
+      }
+      return req.url.endsWith("/uploads")
+        ? { status: 201, json: { uploadId: "u1", url: "http://store/put", method: "PUT", headers: {}, contentEncoding: "identity" } }
+        : { status: 201, json: { version: { id: "v1" }, url: "u" } };
+    });
+  };
+  const callers = (requests: Recorded[]) =>
+    [...new Set(requests.filter((r) => r.url.startsWith("http://srv")).map((r) => r.headers.Authorization ?? r.headers["X-Session-Id"]))];
+
+  test.each(ways)("sent %s, a version keeps its session when another command signs in meanwhile", async (_, send) => {
+    const requests = verifiedAfter(() => { saved.login = bearer("alice"); });
+    await expect(send()).resolves.toMatchObject({ version: { id: "v1" } });
+    expect(callers(requests)).toEqual(["s1"]);
+  });
+
+  test.each(ways)("sent %s, a version goes on with a renewed login of the same user", async (_, send) => {
+    saved.login = bearer("alice");
+    const requests = verifiedAfter(() => { saved.login = bearer("alice", 1); });
+    await expect(send()).resolves.toMatchObject({ version: { id: "v1" } });
+    expect(callers(requests)).toEqual([bearer("alice"), bearer("alice", 1)]);
+  });
+
+  test.each([["ends", null], ["changes to another user", bearer("bob")]])("stops and says so when the login %s", async (_, login) => {
+    saved.login = bearer("alice");
+    const requests = verifiedAfter(() => { saved.login = login; });
+    await expect(uploadVersionDirect("http://srv", "a1", p(), 60_000, deps())).rejects.toThrow(/login ended or changed/);
+    expect(requests).toHaveLength(1);
+  });
+
+  test("leaves it to the server to refuse a stored token that is not a JWT", async () => {
+    saved.login = "Bearer opaque";
+    fakeServer(() => ({ status: 401, json: { error: "Invalid token" } }));
+    await expect(uploadVersionDirect("http://srv", "a1", p(), 60_000, deps())).rejects.toMatchObject({ status: 401 });
+  });
+
+  test("does not complete a version as another user who signed in during the upload", async () => {
+    saved.login = bearer("alice");
+    const requests = fakeServer((req) => {
+      if (req.url === "http://store/put") saved.login = bearer("bob");
+      return { status: 201, json: { uploadId: "u1", url: "http://store/put", method: "PUT", headers: {}, contentEncoding: "identity" } };
+    });
+    await expect(uploadVersionViaSession("http://srv", "a1", viaSession(), 60_000, deps())).rejects.toThrow(/login ended or changed/);
+    expect(requests.at(-1)!.url).toBe("http://store/put");
+  });
+
   test("gives up at the deadline with an explanation", async () => {
     let t = 0;
     const d = { sleep: vi.fn(async (ms: number) => { t += ms; }), log: vi.fn(), now: () => t };
-    fakeServer((req) => (req.method === "GET" ? { status: 200, json: { asset: { integrity: "pending" } } } : conflict("upload_under_verification")));
+    const requests = fakeServer((req) => (req.method === "GET" ? { status: 200, json: { asset: { integrity: "pending" } } } : conflict("upload_under_verification")));
     await expect(uploadVersionDirect("http://srv", "a1", p(), 120_000, d)).rejects.toThrow(/still being verified.*asset show a1/);
     expect(t).toBe(120_000);
+    expect(requests.filter((r) => r.method === "POST")).toHaveLength(2);
+  });
+
+  test("reports a verification that stopped while it waited", async () => {
+    let t = 0;
+    const d = { sleep: vi.fn(async (ms: number) => { t += ms; }), log: vi.fn(), now: () => t };
+    fakeServer((req) => (req.method === "GET"
+      ? { status: 200, json: { asset: { integrity: "pending" } } }
+      : conflict(t === 0 ? "upload_under_verification" : "verification_stopped")));
+    await expect(uploadVersionDirect("http://srv", "a1", p(), 120_000, d)).rejects.toMatchObject({ code: "verification_stopped" });
+  });
+
+  test("does not wait for a verification that has stopped", async () => {
+    const requests = fakeServer(() => conflict("verification_stopped"));
+    await expect(uploadVersionDirect("http://srv", "a1", p(), 60_000, deps())).rejects.toMatchObject({ code: "verification_stopped" });
+    expect(requests).toHaveLength(1);
   });
 
   test("a zero wait fails at once without polling", async () => {
@@ -175,6 +258,40 @@ describe("new versions while the first upload is verified", () => {
 });
 
 describe("upload sessions", () => {
+  test.each([
+    ["the one the server started for it", { "X-Session-Id": "started" }, "started"],
+    ["the one it was sent with", undefined, "s1"],
+  ])("completes under %s, whatever another command saved since", async (_, headers, owner) => {
+    const requests = fakeServer((req) => {
+      if (req.url.endsWith("/uploads")) return { status: 201, headers, json: { uploadId: "u1", url: "http://store/put", method: "PUT", headers: {}, contentEncoding: "identity" } };
+      saved.session = "another command";
+      return { status: req.method === "PUT" ? 200 : 201, json: assetResult };
+    });
+    await uploadViaSession("http://srv", session(preparePayload("a.bin", "application/octet-stream", new Uint8Array(10))), deps());
+    expect(requests.at(-1)).toMatchObject({ url: "http://srv/api/v1/assets/uploads/u1/complete", headers: { "X-Session-Id": owner } });
+  });
+
+  test("completes under its own session alone when another command signed in since", async () => {
+    const requests = fakeServer((req) => {
+      if (req.url.endsWith("/uploads")) return { status: 201, headers: { "X-Session-Id": "started" }, json: { uploadId: "u1", url: "http://store/put", method: "PUT", headers: {}, contentEncoding: "identity" } };
+      saved.login = bearer("alice");
+      return { status: req.method === "PUT" ? 200 : 201, json: assetResult };
+    });
+    await uploadViaSession("http://srv", session(preparePayload("a.bin", "application/octet-stream", new Uint8Array(10))), deps());
+    const { headers } = requests.at(-1)!;
+    expect(headers).toMatchObject({ "X-Session-Id": "started" });
+    expect(headers).not.toHaveProperty("Authorization");
+  });
+
+  test("completes under the session the server started, also when a login was sent", async () => {
+    saved.login = bearer("alice");
+    const requests = fakeServer((req) => (req.url.endsWith("/uploads")
+      ? { status: 201, headers: { "X-Session-Id": "started" }, json: { uploadId: "u1", url: "http://store/put", method: "PUT", headers: {}, contentEncoding: "identity" } }
+      : { status: req.method === "PUT" ? 200 : 201, json: assetResult }));
+    await uploadViaSession("http://srv", session(preparePayload("a.bin", "application/octet-stream", new Uint8Array(10))), deps());
+    expect(requests.at(-1)!.headers).toMatchObject({ "X-Session-Id": "started" });
+  });
+
   const session = (p: ReturnType<typeof preparePayload>) => ({
     fileName: p.fileName, contentType: p.contentType, originalSize: p.originalSize, encoding: p.encoding,
     sha256: p.sha256, source: bufferSource(p.data),
@@ -216,6 +333,57 @@ describe("upload sessions", () => {
     await expect(uploadViaSession("http://srv", session(p), deps())).rejects.toThrow(/predates this CLI/);
   });
 
+  describe("the single PUT", () => {
+    const p = () => session(preparePayload("photo.png", "image/png", new Uint8Array(5000)));
+    const store = (answers: (number | null)[]) => fakeServer((req) => {
+      if (req.url.endsWith("/uploads")) {
+        return { status: 201, json: { uploadId: "u1", url: "http://store/put", method: "PUT", headers: { "If-None-Match": "*" }, expiresAt: 0 } };
+      }
+      if (req.url !== "http://store/put") return { status: 201, json: assetResult };
+      const status = answers.shift()!;
+      if (status === null) throw new TypeError("fetch failed");
+      return { status, json: {} };
+    });
+
+    test.each([[[null, 412]], [[null, 409, 412]], [[503, 200]], [[503, 412]], [[429, 200]]])("is sent again after a pause: %j", async (answers) => {
+      const { length } = answers;
+      const requests = store(answers);
+      const d = deps();
+      expect(await uploadViaSession("http://srv", p(), d)).toEqual(assetResult);
+      expect(requests.map((r) => new URL(r.url).pathname)).toEqual([
+        "/api/v1/assets/uploads", ...Array.from({ length }, () => "/put"), "/api/v1/assets/uploads/u1/complete",
+      ]);
+      expect(requests[2]).toMatchObject({ headers: { "If-None-Match": "*" }, body: requests[1].body });
+      expect(d.sleep.mock.calls.map(([ms]) => ms)).toEqual([1000, 5000].slice(0, length - 1));
+    });
+
+    test("is sent again when the body of a refusal breaks off", async () => {
+      store([200]);
+      const answer = vi.mocked(fetch).getMockImplementation()!;
+      let broken = false;
+      vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+        if (url !== "http://store/put" || broken) return answer(url, init);
+        broken = true;
+        return new Response(new ReadableStream({ start: (c) => c.error(new TypeError("terminated")) }), { status: 503 });
+      }));
+      expect(await uploadViaSession("http://srv", p(), deps())).toEqual(assetResult);
+      expect(broken).toBe(true);
+    });
+
+    test.each([[[null, null, null], /fetch failed/], [[500, 503, 500], /failed \(500\)/]])("is sent three times at most: %j", async (answers, error) => {
+      const requests = store(answers);
+      await expect(uploadViaSession("http://srv", p(), deps())).rejects.toThrow(error);
+      expect(requests).toHaveLength(4);
+    });
+
+    test.each([[[403]], [[412]], [[501]], [[429, 412]], [[409, 412]]])("is an error, and is not sent again: %j", async (answers) => {
+      const sent = answers.length;
+      const requests = store(answers);
+      await expect(uploadViaSession("http://srv", p(), deps())).rejects.toThrow(/failed \((403|412|501)\)/);
+      expect(requests).toHaveLength(1 + sent);
+    });
+  });
+
   test("blob_unavailable at completion starts a new session", async () => {
     let sessions = 0;
     const requests = fakeServer((req) => {
@@ -244,6 +412,66 @@ describe("upload sessions", () => {
   });
 });
 
+describe("versions through a session", () => {
+  const upload = () => {
+    const { data, ...p } = preparePayload("v.zip", "application/zip", new Uint8Array(5000), true);
+    return { ...p, source: bufferSource(data) };
+  };
+  const created = { status: 201, json: { version: { id: "u1", version: 2 }, url: "u" } };
+  const session = { status: 201, json: { uploadId: "u1", url: "http://store/put", method: "PUT", headers: {}, expiresAt: 0 } };
+
+  test("the session is created on the asset, and the answer is the version", async () => {
+    const requests = fakeServer((req) => {
+      if (req.url.endsWith("/uploads")) return session;
+      return req.url === "http://store/put" ? { status: 200 } : created;
+    });
+    const u = upload();
+    expect((await uploadVersionViaSession("http://srv", "a1", u, 0, deps()))?.version.id).toBe("u1");
+    expect(requests.map((r) => new URL(r.url).pathname)).toEqual(["/api/v1/assets/a1/uploads", "/put", "/api/v1/assets/uploads/u1/complete"]);
+    expect(JSON.parse(new TextDecoder().decode(requests[0].body))).toMatchObject({ sha256: u.sha256, size: 5000, skipExtraction: true });
+  });
+
+  test("waits for the first upload to be verified before it sends any bytes", async () => {
+    let verified = false;
+    const requests = fakeServer((req) => {
+      if (req.method === "GET") { verified = true; return { status: 200, json: { asset: { id: "a1", integrity: "verified" } } }; }
+      if (req.url.endsWith("/uploads")) return verified ? session : conflict("upload_under_verification");
+      return req.url === "http://store/put" ? { status: 200 } : created;
+    });
+    await uploadVersionViaSession("http://srv", "a1", upload(), 60_000, deps());
+    expect(requests.map((r) => r.method)).toEqual(["POST", "GET", "POST", "PUT", "POST"]);
+  });
+
+  test("a 501 means no presigned uploads", async () => {
+    fakeServer(() => ({ status: 501, json: { error: "no" } }));
+    expect(await uploadVersionViaSession("http://srv", "a1", upload(), 0, deps())).toBeNull();
+  });
+
+  test("a 404 that is not this API's means the server has no such route", async () => {
+    fakeServer(() => ({ status: 404, headers: { "Content-Type": "text/plain" } }));
+    expect(await uploadVersionViaSession("http://srv", "a1", upload(), 0, deps())).toBeNull();
+  });
+
+  test("the API's own 404 is an error, at creation and at completion: nothing is sent twice", async () => {
+    const missing = fakeServer(() => ({ status: 404, json: { error: "Asset not found" } }));
+    await expect(uploadVersionViaSession("http://srv", "a1", upload(), 0, deps())).rejects.toThrow(/Asset not found/);
+    expect(missing).toHaveLength(1);
+    const requests = fakeServer((req) => (req.url.endsWith("/uploads")
+      ? { status: 201, json: { uploadId: "u1", url: "http://store/put", method: "PUT", headers: {}, expiresAt: 0 } }
+      : req.method === "PUT" ? { status: 200 } : { status: 404, json: { error: "Upload session not found" } }));
+    await expect(uploadVersionViaSession("http://srv", "a1", upload(), 0, deps())).rejects.toThrow(/Upload session not found/);
+    expect(requests).toHaveLength(3);
+  });
+
+  test("too few part URLs for the file: nothing is sent", async () => {
+    const size = 100 * 1024 * 1024 + 1;
+    const requests = fakeServer(() => ({ status: 201, json: { uploadId: "u1", expiresAt: 0, parts: [{ partNumber: 1, url: "http://store/1" }] } }));
+    const large = { ...upload(), originalSize: size, source: { size, read: async () => new Uint8Array(1) } };
+    await expect(uploadVersionViaSession("http://srv", "a1", large, 0, deps())).rejects.toThrow(/too few/);
+    expect(requests).toHaveLength(1);
+  });
+});
+
 describe("large files", () => {
   test("are hashed by streaming and uploaded as is, part by part from disk", async () => {
     const dir = await mkdtemp(join(tmpdir(), "cli-transfer-"));
@@ -253,11 +481,25 @@ describe("large files", () => {
     const requests = fakeServer((req) => (req.url.endsWith("/uploads")
       ? { status: 201, json: { uploadId: "u1", url: "http://store/put", method: "PUT", headers: {}, expiresAt: 0 } }
       : req.url === "http://store/put" ? { status: 200 } : { status: 201, json: assetResult }));
-    await uploadLargeFile("http://srv", file, "huge.geojson", "application/geo+json", content.byteLength, undefined, deps());
+    await withLargeFile(
+      { path: file, name: "huge.geojson", contentType: "application/geo+json", size: content.byteLength },
+      (u) => uploadViaSession("http://srv", u, deps()),
+    );
     const init = JSON.parse(new TextDecoder().decode(requests[0].body));
     // A compressible name, but streamed files are stated identity, never predicted.
     expect(init).toMatchObject({ sha256: sha256(content), contentEncoding: "identity" });
     expect(requests[1].body).toEqual(content);
+  });
+});
+
+describe("a large file that changes", () => {
+  test("is not padded when it shrank after it was hashed", async () => {
+    const file = join(await mkdtemp(join(tmpdir(), "cli-transfer-")), "a.bin");
+    await writeFile(file, new Uint8Array(1000).fill(7));
+    await expect(withLargeFile({ path: file, name: "a.bin", contentType: "x/y", size: 1000 }, async (u) => {
+      await truncate(file, 10);
+      return u.source.read(0, 1000);
+    })).rejects.toThrow(/changed while/);
   });
 });
 

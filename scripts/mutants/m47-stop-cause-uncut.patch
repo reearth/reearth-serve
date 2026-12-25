@@ -3,12 +3,12 @@ kills: ^TestStopMessageCutsLongErrorText$
 diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
 --- a/container/archive-extractor/worker.go
 +++ b/container/archive-extractor/worker.go
-@@ -323,7 +323,7 @@
- 		if err := progress.stopAtRetryLimit(ctx); err != nil {
- 			return err
+@@ -343,7 +343,7 @@
+ 		if errors.Is(cause, errUploadsRefused) {
+ 			return cause
  		}
--		return fmt.Errorf("%w: %d retries used, the next run continues from the checkpoint; stopped on: %s", errRetryLimitReached, w.retryLimit, cutText(cause.Error()))
-+		return fmt.Errorf("%w: %d retries used, the next run continues from the checkpoint; stopped on: %s", errRetryLimitReached, w.retryLimit, cause.Error())
+-		return fmt.Errorf("%w: %d retries used; %s; stopped on: %s", errRetryLimitReached, w.retryLimit, nextRun, w.errorText(cause))
++		return fmt.Errorf("%w: %d retries used; %s; stopped on: %s", errRetryLimitReached, w.retryLimit, nextRun, w.withoutArchiveKey(cause.Error()))
  	}
  	if err != nil {
  		return fmt.Errorf("failed to stream entry list: %w", err)

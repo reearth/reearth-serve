@@ -3,11 +3,13 @@ import { describeRoute } from "hono-openapi";
 import { validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../../types";
 import { toAssetResponse } from "../response";
-import { getAssetMetadata, updateAsset, setAssetAccess, checkSpaChange, enrichAssetWithVersion } from "../usecase";
+import { canActivate, getAssetMetadata, updateAsset, setAssetAccess, checkSpaChange, enrichAssetWithVersion } from "../usecase";
 import type { SetAccessInput } from "../usecase/set-access";
 import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
 import { assetResponseSchema, idParamSchema, updateAssetBodySchema } from "../../../shared/openapi";
 import { jsonError, jsonResponse } from "../../openapi";
+
+const NOT_UPDATED = { error: "Asset not found or invalid activeVersionId" };
 
 export function registerUpdateAssetRoute(app: Hono<AppEnv>) {
   app.patch("/:id",
@@ -43,9 +45,7 @@ export function registerUpdateAssetRoute(app: Hono<AppEnv>) {
 
       const body = c.req.valid("json");
 
-      // The two fields that can fail for a reason other than "no such asset"
-      // come first, and the cheap check comes before the write: applying the
-      // harmless fields before refusing would leave a half-done PATCH behind.
+      // Every check comes before the first write, which is that of the access mode.
       if (body.spa !== undefined) {
         const check = checkSpaChange(existing, body.spa);
         if (!check.ok) return c.json({ error: check.error }, check.status);
@@ -56,19 +56,16 @@ export function registerUpdateAssetRoute(app: Hono<AppEnv>) {
         if (body.access !== "password") input = { access: body.access };
         else if (body.password !== undefined) input = { access: "password", password: body.password };
         else return c.json({ error: "access \"password\" requires a password" }, 400);
+        if (!(await canActivate(versions, id, body.activeVersionId))) return c.json(NOT_UPDATED, 404);
         const result = await setAssetAccess(metadata, existing, input, {
           signingSecret: c.get("signingSecret"),
         });
         if (!result.ok) return c.json({ error: result.error }, result.status);
       }
 
-      const updated = await updateAsset(metadata, versions, id, body);
-      if (!updated) {
-        return c.json({ error: "Asset not found or invalid activeVersionId" }, 404);
-      }
-
-      const enriched = await enrichAssetWithVersion(metadata, versions, id);
-      return c.json({ asset: toAssetResponse(enriched ?? updated) });
+      const updated = (await updateAsset(metadata, versions, id, body)) ? await enrichAssetWithVersion(versions, id) : null;
+      if (!updated) return c.json(NOT_UPDATED, 404);
+      return c.json({ asset: toAssetResponse(updated) });
     },
   );
 }

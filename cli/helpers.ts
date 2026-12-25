@@ -1,8 +1,8 @@
 import { createWriteStream, existsSync, mkdirSync, readdirSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { Writable } from "node:stream";
-import type { AssetMetadata, AssetVersion, FileEntry, Job } from "../shared/api";
-import { loadConfig, loadCredentials, loadOrCreateSessionId, loadSessionId, saveSessionId } from "./config";
+import type { AssetMetadata, AssetVersion, FileEntry, Job, StorageUsage } from "../shared/api";
+import { loadConfig, loadCredentials, loadStoredCredentials, loadOrCreateSessionId, loadSessionId, saveSessionId } from "./config";
 import { refreshAccessToken } from "./auth";
 
 // --- Output helpers ---
@@ -77,12 +77,20 @@ function formatHosting(hosting: AssetVersion["hosting"]): string[] {
   return lines;
 }
 
+/** Empty unless the job completed without some of its files. */
+export function lostFiles(job: Job): string {
+  if (job.failedFiles) return `, without ${job.failedFiles} of ${job.totalFiles ?? "its"} files`;
+  // A job that completed before the number was recorded. Its error may also be that of an earlier run.
+  const [, failed, total] = (job.status === "completed" && /^(\d+) of (\d+) entries failed to extract/.exec(job.error ?? "")) || [];
+  return failed ? `, without ${failed} of ${total} files` : "";
+}
+
 export function formatJob(job: Job): string {
   const lines = [
     `ID:        ${job.id}`,
     `Asset:     ${job.assetId}`,
     `Type:      ${job.type}`,
-    `Status:    ${job.status}`,
+    `Status:    ${job.status}${lostFiles(job)}`,
     `Updated:   ${new Date(job.updatedAt).toISOString()}`,
   ];
   if (job.failureClass) lines.push(`Failure class: ${job.failureClass}`);
@@ -97,6 +105,11 @@ export function formatJob(job: Job): string {
   if (job.extractedSize) lines.push(`Extracted: ${formatBytes(job.extractedSize)}`);
   if (job.error) lines.push(`Error:     ${job.error}`);
   return lines.join("\n");
+}
+
+export function formatStorageUsage(usage: StorageUsage | null): string {
+  if (!usage) return "nothing counted yet";
+  return `${formatBytes(usage.totalSize)} in ${usage.assetCount} ${usage.assetCount === 1 ? "asset" : "assets"}`;
 }
 
 export function formatBytes(bytes: number): string {
@@ -122,17 +135,51 @@ export function parseDuration(value: string, flag: string): number {
   return Number(match[1]) * DURATION_UNITS[match[2] || "s"];
 }
 
+/** Print a failure as one line. Text from a server may hold line breaks or control characters. */
+export function printError(e: unknown): void {
+  const parts = e instanceof Error ? [e.message, e.cause instanceof Error ? e.cause.message : ""] : [String(e)];
+  console.error(`Error: ${parts.filter(Boolean).join(": ").replace(/[\s\p{Cc}]+/gu, " ").trim()}`);
+}
+
 // --- HTTP helpers ---
+
+/** A refusal from the API. `reason` is the `error` field of the body, or the body itself. */
+export class ApiError extends Error {
+  constructor(readonly status: number, readonly reason: string) {
+    super(`${status}: ${reason}`);
+  }
+}
+
+async function apiError(res: Response): Promise<ApiError> {
+  const text = await res.text();
+  try {
+    const { error } = JSON.parse(text) as { error?: unknown };
+    if (typeof error === "string") return new ApiError(res.status, error);
+  } catch {
+    // Not JSON, such as an error page from a proxy.
+  }
+  return new ApiError(res.status, text);
+}
 
 const TOKEN_REFRESH_BUFFER_MS = 60 * 1000; // refresh 60s before expiry
 
+let warnedExpired = false;
+// One command makes many requests, and each would wait for a provider that does not answer.
+let failedRefreshToken: string | undefined;
+
 /** The stored login, refreshed first when it is expired or about to be. */
-async function freshCredentials(): Promise<ReturnType<typeof loadCredentials>> {
-  const creds = loadCredentials();
-  if (creds?.expiresAt && creds.expiresAt - Date.now() < TOKEN_REFRESH_BUFFER_MS) {
-    if (await refreshAccessToken()) return loadCredentials();
+export async function freshCredentials(): Promise<ReturnType<typeof loadCredentials>> {
+  const creds = loadStoredCredentials();
+  const due = creds?.expiresAt && creds.expiresAt - Date.now() < TOKEN_REFRESH_BUFFER_MS;
+  if (due && creds.refreshToken !== failedRefreshToken) {
+    if (!(await refreshAccessToken())) failedRefreshToken = creds.refreshToken;
   }
-  return creds;
+  const usable = loadCredentials();
+  if (creds && !usable && !warnedExpired) {
+    warnedExpired = true;
+    console.error("Your login has expired and could not be renewed, so this command runs without it. Run: reearth-serve login");
+  }
+  return usable;
 }
 
 export async function commonHeaders(): Promise<Record<string, string>> {
@@ -156,15 +203,17 @@ export async function commonHeaders(): Promise<Record<string, string>> {
 /**
  * Adopt a server-issued session ID from a response.
  *
- * The server only trusts session IDs it issued itself: when a request
- * carries an unknown or expired X-Session-Id, the server mints a fresh one
- * and returns it in the response's X-Session-Id header. Persist it so the
- * next request (e.g. completing an upload session created in this request)
- * is attributed to the same session — otherwise multi-request flows like
- * presigned uploads fail their ownership check.
+ * The server only trusts session IDs it issued itself: an upload that
+ * carries an unknown or expired X-Session-Id starts a new session, returned in
+ * the response's X-Session-Id header. Persist it so the next request (e.g.
+ * completing the upload session this request created) belongs to the same
+ * session. Otherwise it fails its ownership check. `sent` decides,
+ * not the login saved now, which another command may have changed since. A
+ * server without sign-in starts a session for a request with a login too, and
+ * that one must not replace the session that owns earlier uploads.
  */
-export function adoptSessionId(res: Response): void {
-  if (loadCredentials()) return;
+export function adoptSessionId(res: Response, sent: Record<string, string>): void {
+  if (sent.Authorization) return;
   const issued = res.headers.get("X-Session-Id");
   if (issued && issued !== loadSessionId()) {
     saveSessionId(issued);
@@ -172,14 +221,12 @@ export function adoptSessionId(res: Response): void {
 }
 
 export async function apiGet<T>(endpoint: string, path: string): Promise<T> {
-  const res = await fetch(`${endpoint}${path}`, {
-    headers: { ...(await commonHeaders()) },
-  });
-  adoptSessionId(res);
+  const headers = await commonHeaders();
+  const res = await fetch(`${endpoint}${path}`, { headers });
+  adoptSessionId(res, headers);
 
   if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`${res.status}: ${body}`);
+    throw await apiError(res);
   }
   return res.json() as Promise<T>;
 }
@@ -193,11 +240,10 @@ export async function apiPost<T>(endpoint: string, path: string, body?: unknown)
     headers,
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
-  adoptSessionId(res);
+  adoptSessionId(res, headers);
 
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`${res.status}: ${text}`);
+    throw await apiError(res);
   }
   return res.json() as Promise<T>;
 }
@@ -211,11 +257,10 @@ export async function apiPatch<T>(endpoint: string, path: string, body?: unknown
     headers,
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
-  adoptSessionId(res);
+  adoptSessionId(res, headers);
 
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`${res.status}: ${text}`);
+    throw await apiError(res);
   }
   return res.json() as Promise<T>;
 }
@@ -229,25 +274,21 @@ export async function apiPut<T>(endpoint: string, path: string, body?: unknown):
     headers,
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
-  adoptSessionId(res);
+  adoptSessionId(res, headers);
 
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`${res.status}: ${text}`);
+    throw await apiError(res);
   }
   return res.json() as Promise<T>;
 }
 
 export async function apiDelete(endpoint: string, path: string): Promise<void> {
-  const res = await fetch(`${endpoint}${path}`, {
-    method: "DELETE",
-    headers: { ...(await commonHeaders()) },
-  });
-  adoptSessionId(res);
+  const headers = await commonHeaders();
+  const res = await fetch(`${endpoint}${path}`, { method: "DELETE", headers });
+  adoptSessionId(res, headers);
 
   if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`${res.status}: ${body}`);
+    throw await apiError(res);
   }
 }
 
@@ -332,8 +373,7 @@ export async function* streamNdjson(
     headers: { ...extraHeaders, ...(await commonHeaders()) },
   });
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`${res.status}: ${text}`);
+    throw await apiError(res);
   }
   if (!res.body) return;
 

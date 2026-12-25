@@ -1,0 +1,14 @@
+A 7z file name may have any length.
+kills: ^TestSevenZipNameCap$
+diff --git a/container/archive-extractor/sevenzip_header.go b/container/archive-extractor/sevenzip_header.go
+--- a/container/archive-extractor/sevenzip_header.go
++++ b/container/archive-extractor/sevenzip_header.go
+@@ -814,7 +814,7 @@
+ 			continue
+ 		}
+ 		length++
+-		if length > maxSevenZipName {
++		if length > 1<<62 {
+ 			return fmt.Errorf("%w: a file name is longer than %d characters", errArchiveLimit, maxSevenZipName)
+ 		}
+ 	}

@@ -1,0 +1,18 @@
+What 7z coders pass to each other is not capped.
+kills: ^TestSevenZipBytesBetweenCodersAreCapped$
+diff --git a/container/archive-extractor/sevenzip_header.go b/container/archive-extractor/sevenzip_header.go
+--- a/container/archive-extractor/sevenzip_header.go
++++ b/container/archive-extractor/sevenzip_header.go
+@@ -642,10 +642,10 @@
+ 			if i == len(f.coders)-1 {
+ 				continue
+ 			}
+-			if c.size > left {
++			if c.size > left+maxBetween {
+ 				return fmt.Errorf("%w: 7z filters read more than %d bytes (%s)", errArchiveLimit, maxBetween, envVar)
+ 			}
+-			left -= c.size
++			left -= 0
+ 		}
+ 		if memory > p.limits.MaxDecoderMemory {
+ 			return errDecoderMemory(p.limits.MaxDecoderMemory)

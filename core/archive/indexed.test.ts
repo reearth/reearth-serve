@@ -61,7 +61,7 @@ async function harness(bytes: Uint8Array, filename = "a.zip", options: { etags?:
     return opened.reader;
   };
   const indexReads = () => reads.filter((r) => r.key === source.index).length;
-  const distrusted = () => archives.distrusted(`${source.key}#${source.size}#${source.filename}`);
+  const distrusted = () => archives.distrusted(`${source.key}#${source.size}#${source.filename}#${source.index}`);
   return { memory, storage, reads, heads, source, archives, open, indexReads, distrusted };
 }
 
@@ -202,6 +202,95 @@ describe("storage reads with an index", () => {
   });
 });
 
+describe("a listing reads the pages of an index together", () => {
+  const many = (nameLength = 0, pages = 40) => Array.from({ length: pages * 256 }, (_, i) => `${i % 2 ? "b" : "a"}/${String(i).padStart(5, "0")}${"n".repeat(nameLength)}`);
+  const opened = async (names: string[]) => {
+    const h = await harness(writeZip(names.map((name) => ({ name, data: new Uint8Array(0) }))));
+    const reader = await h.open();
+    h.reads.length = 0;
+    return { ...h, reader };
+  };
+  const every = async (reader: ArchiveReader, prefix = "") => {
+    const paths: string[] = [];
+    for await (const batch of reader.entries(prefix)) paths.push(...batch.map((e) => e.path));
+    return paths;
+  };
+
+  test("one read when they are small, and none for the pages past the prefix", async () => {
+    const names = many(0, 16);
+    const whole = await opened(names);
+    expect(await every(whole.reader)).toEqual([...names].sort());
+    expect(whole.indexReads()).toBe(1);
+
+    const part = await opened(names);
+    expect(await every(part.reader, "a/")).toHaveLength(names.length / 2);
+    expect(part.indexReads()).toBe(1);
+    expect(part.reads[0].length).toBeLessThan(whole.reads[0].length! * 0.6);
+  });
+
+  test("at most 256 KiB in one read, and each page once", async () => {
+    const names = many(300);
+    const h = await opened(names);
+    expect(await every(h.reader)).toEqual([...names].sort());
+    expect(Math.max(...h.reads.map((r) => r.length!))).toBeLessThanOrEqual(256 * 1024);
+    const inOrder = [...h.reads].sort((a, b) => a.offset! - b.offset!);
+    for (let i = 1; i < inOrder.length; i++) expect(inOrder[i].offset).toBe(inOrder[i - 1].offset! + inOrder[i - 1].length!);
+    expect(h.indexReads()).toBeLessThanOrEqual(20);
+  });
+
+  test("listings under way together do not make each other read a page again", async () => {
+    const folders = Array.from({ length: 24 }, (_, i) => `${String(i).padStart(2, "0")}/`);
+    const names = folders.flatMap((folder) => Array.from({ length: 6 * 256 }, (_, i) => `${folder}${String(i).padStart(4, "0")}${"n".repeat(300)}`));
+    const read = async (listings: (list: (prefix: string) => Promise<unknown>) => Promise<unknown>) => {
+      const h = await opened(names);
+      await listings((prefix) => h.reader.list({ prefix, limit: 6 * 256 }));
+      return h.reads.reduce((sum, r) => sum + r.length!, 0);
+    };
+    const together = await read((list) => Promise.all(folders.map(list)));
+    const inTurn = await read(async (list) => { for (const folder of folders) await list(folder); });
+    const page = inTurn / (folders.length * 6);
+    // Each list looks for its start in the last page of the folder before, which is still held when they go in turn.
+    expect(together - inTurn).toBeLessThan((folders.length + 2) * page);
+  });
+
+  test("a listing with a delimiter reads one page at a time", async () => {
+    const h = await opened(many());
+    expect((await h.reader.list({ delimiter: "/" })).commonPrefixes).toEqual(["a/", "b/"]);
+    const one = await opened(many());
+    await one.reader.stat(toArchivePath("b/09999")!);
+    expect(Math.max(...h.reads.map((r) => r.length!))).toBeLessThan(one.reads[0].length! * 1.5);
+  });
+
+  test("a page of a listing reads at most one page more than its limit needs, however large the pages, and a lookup one", async () => {
+    const large = await opened(many(300));
+    await large.reader.list({ limit: 10 * 256 });
+    const total = large.reads.reduce((sum, r) => sum + r.length!, 0);
+    large.reads.length = 0;
+    await large.reader.stat(toArchivePath(`b/09999${"n".repeat(300)}`)!);
+    expect(total).toBeLessThan(large.reads[0].length! * 11.5);
+
+    const h = await opened(many());
+    await h.reader.list({ limit: 1000 });
+    expect(h.indexReads()).toBe(1);
+    const listed = h.reads[0].length!;
+    h.reads.length = 0;
+    await h.reader.stat(toArchivePath("b/09999")!);
+    expect(h.indexReads()).toBe(1);
+    expect(listed).toBeLessThan(h.reads[0].length! * 5.5);
+  });
+
+  test("a damaged page ends the use of the index only when the listing gets there", async () => {
+    const names = many();
+    const h = await opened(names);
+    const index = new Uint8Array(await new Response((await h.memory.get(h.source.index!))!.body).arrayBuffer());
+    index[index.byteLength - 1] ^= 0x01;
+    await put(h.memory, h.source.index!, index);
+    expect((await h.reader.list({ limit: 10_000 })).entries.map((e) => e.path)).toEqual([...names].sort().slice(0, 10_000));
+    expect((await every(h.reader)).sort()).toEqual([...names].sort());
+    expect(h.distrusted()).toBe(true);
+  });
+});
+
 describe("an index that does not match falls back to the central directory", () => {
   const entries = [{ name: "x.txt", data: text("aaaa") }, { name: "y.txt", data: text("bb") }];
 
@@ -284,6 +373,48 @@ describe("an index that does not match falls back to the central directory", () 
   });
 });
 
+test("a listing whose index fails part way goes on from the central directory, with every entry once", async () => {
+  const names = Array.from({ length: 12_000 }, (_, i) => `f${String(i).padStart(5, "0")}`);
+  const h = await harness(writeZip(names.map((name) => ({ name, data: new Uint8Array(0) }))));
+  const listed: string[] = [];
+  for await (const batch of (await h.open()).entries("f")) {
+    listed.push(...batch.map((e) => e.path));
+    await h.memory.delete(h.source.index!);
+  }
+  expect(h.distrusted()).toBe(true);
+  expect(listed).toEqual(names);
+});
+
+test("a listing whose index fails part way fails when the central directory takes too many reads to list", async () => {
+  const names = Array.from({ length: 3600 }, (_, i) => `${String(i).padStart(6, "0")}${"x".repeat(6000)}`);
+  const h = await harness(writeZip([1, 2].flatMap((size) => names.map((name) => ({ name, data: new Uint8Array(size) })))));
+  const reader = await h.open();
+  expect(await reader.listable()).toBe(true);
+  const listed: string[] = [];
+  const list = async () => {
+    for await (const batch of reader.entries("")) {
+      listed.push(...batch.map((e) => e.path));
+      await h.memory.delete(h.source.index!);
+    }
+  };
+  await expect(list()).rejects.toThrow(/not listable/);
+  expect(listed.length).toBeGreaterThan(0);
+  expect(listed.length).toBeLessThan(names.length);
+  expect(await (await h.open()).listable()).toBe(false);
+}, 60_000);
+
+test("rows that share an archive each read by their own index", async () => {
+  const h = await harness(writeZip([{ name: "a.txt", data: new Uint8Array(1) }]));
+  const other = { ...h.source, index: `${h.source.index}2` };
+  await h.memory.put(other.index, (await h.memory.get(h.source.index!))!.body as ReadableStream<Uint8Array>, "application/octet-stream", (await h.memory.head(h.source.index!))!.size);
+  await h.open();
+  await h.memory.delete(h.source.index!);
+  const opened = await openArchive({ storage: h.storage, archives: h.archives }, other);
+  if (!opened.ok) throw new Error(opened.reason);
+  expect((await opened.reader.list({})).entries.map((e) => e.path)).toEqual(["a.txt"]);
+  expect(h.distrusted()).toBe(false);
+});
+
 test("an index with a page too large to hold is not used", async () => {
   const names = Array.from({ length: 100 }, (_, i) => ({ name: `${"n".repeat(30_000)}${i}`, data: new Uint8Array(1) }));
   const h = await harness(writeZip(names));
@@ -331,7 +462,7 @@ describe("a page that storage fails to deliver", () => {
     expect((await reader.stat(path))?.path).toBe(path);
     h.storage.get = get;
     h.reads.length = 0;
-    const cacheKey = `${h.source.key}#${h.source.size}#${h.source.filename}`;
+    const cacheKey = `${h.source.key}#${h.source.size}#${h.source.filename}#${h.source.index}`;
     /** Looks an entry up without a view in memory, and says how often that read the index. */
     const coldLookup = async () => {
       h.archives.evict(cacheKey);

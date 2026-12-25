@@ -47,6 +47,14 @@ export class ChecksumMismatchError extends Error {
   }
 }
 
+/** Thrown when a presigned upload stored more bytes than its session declared. */
+export class DeclaredSizeExceededError extends Error {
+  constructor() {
+    super("The uploaded file is larger than its declared size; nothing was stored");
+    this.name = "DeclaredSizeExceededError";
+  }
+}
+
 /**
  * Thrown by `uploadVersion` while the asset's first upload declared a hash
  * that is still being verified (ADR-017 §2). A mismatch deletes that upload
@@ -57,6 +65,20 @@ export class UploadUnderVerificationError extends Error {
   constructor(readonly assetId: string) {
     super(UPLOAD_UNDER_VERIFICATION_MESSAGE);
     this.name = "UploadUnderVerificationError";
+  }
+}
+
+/**
+ * The verification that `UploadUnderVerificationError` waits for has run out of
+ * retries. Waiting does not help: someone has to run its job again.
+ */
+export class VerificationStoppedError extends Error {
+  constructor(readonly jobId: string) {
+    super(
+      "The asset's first upload could not be verified against its declared SHA-256 after several attempts. " +
+      `Retry job ${jobId}, then upload the version once the asset's integrity is verified`,
+    );
+    this.name = "VerificationStoppedError";
   }
 }
 

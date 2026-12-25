@@ -1,0 +1,16 @@
+7z dictionaries may have any size.
+kills: ^TestSevenZipDecoderMemoryCap$/^LZMA_above_the_cap$
+kills: ^TestSevenZipDecoderMemoryCap$/^LZMA2_above_the_cap$
+kills: ^TestSevenZipDecoderMemoryCap$/^compressed_header$
+diff --git a/container/archive-extractor/sevenzip_header.go b/container/archive-extractor/sevenzip_header.go
+--- a/container/archive-extractor/sevenzip_header.go
++++ b/container/archive-extractor/sevenzip_header.go
+@@ -647,7 +647,7 @@
+ 			}
+ 			left -= c.size
+ 		}
+-		if memory > p.limits.MaxDecoderMemory {
++		if memory > 1<<62 {
+ 			return errDecoderMemory(p.limits.MaxDecoderMemory)
+ 		}
+ 	}

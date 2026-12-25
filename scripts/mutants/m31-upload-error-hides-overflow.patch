@@ -3,12 +3,12 @@ kills: ^TestOversizedEntryIsReportedThroughTheS3Client$/^declared_2048_bytes$
 diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
 --- a/container/archive-extractor/worker.go
 +++ b/container/archive-extractor/worker.go
-@@ -594,7 +594,7 @@
+@@ -514,7 +514,7 @@
  			defer func() { _ = rc.Close() }()
  			body := newEntryReader(rc, entry)
- 			hash, err := w.uploadFromReader(ctx, entry, body)
+ 			hashes, err := w.uploadFromReader(ctx, entry, body)
 -			if err != nil && body.overflowed.Load() {
 +			if err != nil && !body.overflowed.Load() {
  				// The S3 client reports that it cannot rewind the body instead.
- 				return "", fmt.Errorf("upload: %w", body.overflow)
+ 				return entryHashes{}, fmt.Errorf("upload: %w", body.overflow)
  			}

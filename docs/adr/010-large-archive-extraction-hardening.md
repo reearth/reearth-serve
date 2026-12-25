@@ -4,6 +4,12 @@
 - **Date:** 2026-06-11
 - **Deciders:** @rot1024
 
+## Amendment 2026-12-25: What later decisions changed
+
+- The 24-hour ceiling on one container run is unchanged. It no longer matches the stuck threshold: Cloudflare sets `EXTRACTION_STUCK_THRESHOLD_SECONDS` to 1800, which the 2-minute status updates allow. The Node runtime keeps 24 hours.
+- The CLI uploads a file over 100 MiB in parts, not over 1 GiB.
+- An entry stored without recompression has its CRC-32 checked again ([ADR-011](./011-recompression-free-extraction.md)). An entry that is decompressed first does not.
+
 ## Context
 
 End-to-end testing with PLATEAU CityGML archives (0.1 GiB → 250.8 GiB
@@ -56,12 +62,14 @@ billed for hours), or routing container→Worker status updates through the DO
 to count as activity (checkpoint gaps between huge entries can still exceed
 any fixed window).
 
-### ZIP entries: one ranged GET per entry, local decompression
+### ZIP entries: one ranged GET for an entry's data, local decompression
 
-The Central Directory already provides each entry's data offset and compressed
-size, so `ZipExtractor.ExtractEntry` fetches the whole compressed span with a
-single ranged GET and decompresses locally (store/deflate). Exotic methods or
-missing offsets fall back to `zip.File.Open`. This trades the per-entry CRC32
+The Central Directory gives each entry's compressed size and where its local
+header starts. `ZipExtractor.ExtractEntry` reads that header (30 bytes) to find
+where the data starts, then fetches the whole compressed span with a single
+ranged GET and decompresses locally (store/deflate). Neither
+listing nor an empty entry reads a local header. Exotic methods or a malformed local header fall back to
+`zip.File.Open`; a failed read is an error, and the entry is tried again. This trades the per-entry CRC32
 check for the manifest MD5 the worker already computes. Throughput went from
 <1 MiB/s to ~50 MiB/s of extracted output on `standard-2`.
 
@@ -69,8 +77,18 @@ check for the manifest MD5 the worker already computes. Throughput went from
 
 `extractAndUpload` retries each entry up to 3 times with backoff. Entries that
 still fail are attached to the final `completed` status update as an error
-summary (`N of M entries failed; first: …`) so partial failures are visible on
-the job instead of only in the R2 log.
+summary (`N of M entries failed to extract; first: …`) so partial failures are
+visible on the job instead of only in the R2 log. A client also gets their
+number as `failedFiles`, which the extractor sends with the completion. A job
+that completed before that was recorded has only the `error`. The asset has no such field: it is `ready`, with the number of files
+that were stored.
+
+A run that stored none of the files fails (`no file could be extracted; the
+first of N: …`). It resets the checkpoint, so the next run that the cron starts
+extracts the archive again, up to the usual number of retries. This includes an
+archive whose entries are all refused for good, such as encrypted ones: errors
+are not classified (follow-up 2026-12-24). An archive that
+holds no files, only folders or nothing, still completes.
 
 ### Expiry windows scale with intent
 
@@ -118,8 +136,8 @@ accept gzip).
   integrity relies on the manifest MD5 and R2 upload checksums.
 - Anonymous sessions persist 7 days, so demo-mode users keep access to their
   assets/jobs across long uploads (and across CLI invocations).
-- A `completed` job may carry an `error` field describing partially failed
-  entries; clients should surface it.
+- A `completed` job may carry an `error` and `failedFiles` for entries that
+  failed; clients should surface them.
 
 ## Follow-up (2026-06-12): capacity-overflow handling
 
@@ -155,10 +173,20 @@ archive, before it extracts any file:
 | Entries, directories included | `MAX_ARCHIVE_ENTRIES` | 1,000,000 |
 | Bytes the entries may write | `MAX_EXTRACTED_BYTES` | 4 TiB |
 | Bytes written per archive byte | `MAX_COMPRESSION_RATIO` | 100 |
+| Memory for the dictionaries of the decoders open at one time | `MAX_DECODER_MEMORY_BYTES` | 1.5 GiB |
+
+The Go runtime is told to stay near 5 GiB (`GOMEMLIMIT` in the image), so that
+garbage does not fill the 12 GiB of the instance. With the largest dictionary,
+about 2.6 GiB are in use at once. Extracting such archives, with the index and
+the repacked copy, peaked at 5.0 to 5.5 GiB with the limit, and at up to 7.8 GiB
+without it. The limit is a soft one. Raise it along with
+`MAX_DECODER_MEMORY_BYTES`.
 
 The byte cap for an archive of size `s` is
 `min(MAX_EXTRACTED_BYTES, max(1 GiB, MAX_COMPRESSION_RATIO * s))`. The 1 GiB
-floor lets a small archive of compressible data extract. The extractor targets
+floor lets a small archive of compressible data extract. A zstd decoder counts
+two windows. The other tables of an LZMA decoder are not counted: at most 6 MiB
+for each of the at most eight coders of a 7z folder. The extractor targets
 500,000 entries.
 
 The largest ratio measured in production is higashiizu-cho's: 159.2 GB from
@@ -170,7 +198,7 @@ size not recorded) comes to about 3 TiB at 12.3x and would be refused above
 16.3x.
 
 The defaults belong to the container image. The Cloudflare launcher passes a
-fixed list of variables to the container and does not forward these three, so
+fixed list of variables to the container and does not forward these four, so
 setting them on the Worker has no effect. An invalid or non-positive value is
 a configuration error.
 
@@ -199,7 +227,8 @@ cleanup cron does not run such a job again. A manual retry
 after a cap is raised. The failure class is unchanged (ADR-018 §6): a refused
 zip stays `ready` and is served in place, unless its central directory is too
 large to read in place (over 128 MiB). That zip is `failed`, and so is a refused
-tar.
+archive of another format, unless `SERVE_ALL_ARCHIVES_ON_ARRIVAL` is on and it
+can be read in place.
 
 When a job runs out of cron retries for another reason, its error becomes
 `Max retries (5) exceeded; last reported error: ` followed by the last message
@@ -228,9 +257,11 @@ limit denies it a retry and stops the run, it is left for the next run.
 
 The manifest lists a wrapped entry at its declared size, not its real one.
 
-An archive listed before this change keeps its entry list. If it is a zip, only
-the entry size checks above apply to it. If it is a tar or tar.gz, the caps
-apply too, because extraction reads its headers again.
+An archive listed before this change keeps its entry list if a checkpoint says
+that the listing was finished. If it is a zip, only the entry size checks above
+apply to it. If it is a tar or tar.gz, the caps apply too, because extraction
+reads its headers again. An archive without such a checkpoint is listed again,
+and every cap applies.
 
 A checkpoint keeps the 100 entry errors with the lowest indexes and a total
 count. The count covers failed entries up to the resume index only. The list can
@@ -275,8 +306,6 @@ Not bounded by these caps:
   with a new allowance.
 - Refusing a zip for its entry count still costs the ranged reads of its whole
   central directory.
-- Listing a zip within the caps makes one ranged read per entry, one after
-  another, and sends no status update until it ends.
 - The caps are per archive. The total across a user's archives is a quota
   matter (ADR-004).
 
@@ -300,8 +329,9 @@ saved none and started again from the first entry after a restart.
 - **At most three stops per job.** The checkpoint counts them, and a checkpoint
   without the count has 0. The run after the third stop goes on without retries
   once its limit is used up and records each failure at once. An archive with
-  many bad entries therefore still completes with an error summary. Even if no
-  file is stored, that is the fourth run, and the cron allows six.
+  many bad entries therefore still completes with an error summary. If
+  no file is stored in the fourth run either, that run fails with the error of
+  the first file, and the cron allows two more.
 - **Why 10,000.** Retries wait 2 or 4 seconds, so 10,000 of them add at most about
   14 minutes across 48 workers, and four runs at most about 56 minutes. This
   covers only these delays. The storage client also makes up to 3 attempts per
@@ -328,36 +358,90 @@ saved none and started again from the first entry after a restart.
 
 ### Outages of the object store
 
-An entry that fails all its attempts during an outage is recorded as failed. At
-the limit the run stops, and the wait for the cron can outlast the outage. In a
-simulation with 30,000 entries, 48 workers and 50 ms per request, these files were
+When the store refuses an upload although its data could be read in full and its
+key is short enough for any store, the entry is not recorded as failed at once. It is
+held back until another upload succeeds. After 20 refused uploads with none
+stored in between, the run saves its checkpoint in front of the first of them
+and stops, as it does at the retry limit. It also stops when entries are still
+held back at its end, as in a small archive. The next run of the cron starts there.
+Such a stop counts as one of the three. After those, entries are recorded as
+failed at once, so an archive whose uploads are refused for good still ends with
+its count.
+
+An entry that fails for another reason in the meantime is held back too, or the
+checkpoint of a tar would move past the refused ones. At 1,000 entries all of
+them are recorded as failed, and the count of refusals starts over.
+
+The wait for the cron can outlast the outage. In a simulation with 30,000 entries, 48 workers and 50 ms per request, these files were
 lost:
 
-| Outage | Unlimited retries | Stop at the limit |
+| Outage | Unlimited retries and no stop | With the stops |
 |---|---|---|
-| Uploads fail for 12 minutes | 5,472 | 4,992 |
-| Uploads fail for 40 minutes | 18,247 | 10,033 |
+| Uploads fail for 12 minutes | 5,473 | 0 |
+| Uploads fail for 40 minutes | 18,248 | 4,608 |
 | Whole store fails for 12 minutes | 5,616 | 0 |
 | Whole store fails for 40 minutes | 18,720 | 0 |
 
-If the whole store is down, the stop cannot be saved either. The run still ends
-with an error, and the next one repeats the entries since the last good
-checkpoint.
+If the whole store is down, or refuses every write, the stop cannot be saved
+either. The run still ends with an error, and the next one repeats the entries
+since the last good checkpoint.
 
 These limits remain:
 
+- Fewer than 20 refused uploads in a row are still lost when another upload
+  succeeds after them. An archive with about 50 or more bad
+  entries for each refused one reaches 1,000 before 20. It then stops only if
+  its last uploads are refused.
 - The three stops count for the whole job and are not reset by progress, so that
-  the number of runs stays bounded. The run after them records failures without
-  delay and can lose more files than unlimited retries would. One outage of
-  uploads for 75 minutes cost 56,167 files against 34,272, of 60,000. Four
-  outages of 12 minutes each cost 50,449 against 16,416, of 150,000. About 20,000
-  entries that can never be extracted use up the stops as well, and entries after
-  them then get no retries.
-- If the whole store fails for more than about an hour, the cron can use up its
-  retries. The job then ends as failed. A manual retry continues from the last
+  the number of runs stays bounded. They cover an outage of uploads of about 30
+  minutes. The run after them records failures without delay and can lose more
+  files than unlimited retries would: one outage of uploads for 75 minutes cost
+  about 57,000 files against 34,000, of 60,000. Several outages in one job use up the
+  stops too, and so do about 20,000 entries that can never be extracted. Entries
+  after them then get no retries.
+- The count of lost files can be too high after a stop. A run may store some
+  files past its checkpoint before it stops. If the store refuses them when a
+  later run stores them again, they can count as lost, although they are there and in
+  the manifest.
+- If the store refuses every write for more than about 50 minutes, the cron can use
+  up its retries. So it can if uploads fail that long from the first files on,
+  before the reported count grows. The job then ends as failed, although some files
+  may be stored. A manual retry continues from the last
   checkpoint, unless the asset has an expiry that passed in the meantime: a
   failed job does not extend it.
 - A job shows `failed` between a stop and the next run, up to about 10 minutes, and
-  then `running` again.
+  then `running` again. Its text says that the
+  next run starts by itself unless the job is out of retries. An asset that cannot be served before its extraction
+  shows `failed` for that time too. If the
+  last files are refused for good, the job completes with their count only after
+  the three stops, about 30 minutes later. In a zip, one such file anywhere is
+  enough if the other uploads end within its retries, about 6 seconds.
 - A slow entry near the start holds back the reported count, because the count
   covers only the entries before the first unfinished one.
+
+## Follow-up (2026-12-25): a limit on restarts
+
+Progress gives a job its five retries back, so that deployments and crashes do not end
+a long extraction. A job whose runs always report progress and never complete was
+therefore started over without end, and kept a container busy.
+
+The cron now also counts the restarts of a job, and progress does not reset that count.
+After 100 it closes the job as failed, with the error `Stopped after 100 restarts`. A
+retry by hand, or a new extraction, starts from 0. 100 is far more than a long
+extraction needs: apart from its own three stops, only deployments, crashes and
+capacity stop a run. The count is kept in the job row, with no migration.
+
+The count is saved before the message is sent, so that no run starts without being
+counted. If the server stops between the two, the job waits until it counts as stuck,
+and is then sent again.
+
+What the limit does not do:
+
+- It counts restarts, not time. A container may live for 24 hours each time, so 100
+  restarts can still take about 100 days.
+- On Cloudflare, a run that reports nothing for 30 minutes is sent again and counted,
+  although it may still work, and again after each further 30 minutes. It takes 100
+  such silences, more than two days, to reach the limit in this way. If that run then
+  completes, the job and the asset complete.
+- Jobs from before the count start at 0. A release that does not know the count drops
+  it when it writes the job, so after a rollback the count starts at 0 again.

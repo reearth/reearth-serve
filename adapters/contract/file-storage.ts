@@ -69,6 +69,33 @@ export function fileStorageContract(create: () => FileStorage | Promise<FileStor
       expect(head!.etag).not.toBe((await storage.head(b))!.etag);
     });
 
+    test("the size before encoding comes back with the object, whole and in part, when it was given", async () => {
+      const [sized, unsized] = [unique(), unique()];
+      const stored = new Uint8Array(gzipSync("hello hello hello hello"));
+      await storage.put(sized, streamOf(stored), "text/plain", stored.byteLength, { contentEncoding: "gzip", originalSize: 23 });
+      await storage.put(unsized, streamOf(stored), "text/plain", stored.byteLength, { contentEncoding: "gzip" });
+      for (const range of [undefined, { offset: 0, length: 3 }]) {
+        const file = await storage.get(sized, range);
+        expect(file).toMatchObject({ size: stored.byteLength, contentEncoding: "gzip", originalSize: 23 });
+        await file!.body.cancel();
+        const plain = await storage.get(unsized, range);
+        expect(plain!.originalSize).toBeUndefined();
+        await plain!.body.cancel();
+      }
+    });
+
+    test("a declared SHA-256 and the size before encoding are kept together", async () => {
+      const key = unique();
+      const stored = new Uint8Array(gzipSync("hello hello hello hello"));
+      const sha256 = createHash("sha256").update(stored).digest("hex");
+      const options = { contentEncoding: "gzip", sha256, originalSize: 23 };
+      expect(await storage.put(key, streamOf(stored), "text/plain", stored.byteLength, options)).toEqual({ sha256 });
+      expect(await storage.head(key)).toMatchObject({ size: stored.byteLength, contentEncoding: "gzip", sha256 });
+      const file = (await storage.get(key))!;
+      expect(file).toMatchObject({ size: stored.byteLength, originalSize: 23 });
+      await file.body.cancel();
+    });
+
     test("put and digest answer the SHA-256 of the body", async () => {
       const key = unique();
       const sha256 = createHash("sha256").update("hello world").digest("hex");

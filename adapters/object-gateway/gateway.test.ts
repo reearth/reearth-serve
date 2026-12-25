@@ -31,7 +31,7 @@ function respond(req: http.IncomingMessage, res: http.ServerResponse): void {
   req.on("data", (chunk) => chunks.push(chunk));
   req.on("end", () => {
     const body = Buffer.concat(chunks);
-    const described = { type: req.headers["content-type"], encoding: req.headers["content-encoding"] };
+    const described = { type: req.headers["content-type"], encoding: req.headers["content-encoding"], originalSize: req.headers["x-amz-meta-original-size"] };
     if (url.searchParams.has("uploads")) {
       uploads.set("up/1", { path: url.pathname, ...described, parts: new Map() });
       return res.end("<InitiateMultipartUploadResult><UploadId>up/1</UploadId></InitiateMultipartUploadResult>");
@@ -124,13 +124,13 @@ describe("the calls the containers make", () => {
     expect([head.status, await head.text()]).toEqual([404, ""]);
   });
 
-  test("writes a file with its type and encoding, and deletes it", async () => {
+  test("writes a file with its type, encoding and original size, and deletes it", async () => {
     const put = await call({
       method: "PUT", target: `${file("a%20b%25%2B.json")}?x-id=PutObject`, body: "zipped",
-      headers: { "content-type": "application/json", "content-encoding": "gzip" },
+      headers: { "content-type": "application/json", "content-encoding": "gzip", "x-amz-meta-original-size": "123" },
     });
     expect([put.status, put.headers.get("ETag")]).toEqual([200, '"put"']);
-    expect(stored("a%20b%25%2B.json")).toEqual({ body: Buffer.from("zipped"), type: "application/json", encoding: "gzip" });
+    expect(stored("a%20b%25%2B.json")).toEqual({ body: Buffer.from("zipped"), type: "application/json", encoding: "gzip", originalSize: "123" });
     expect((await call({ method: "DELETE", target: file("a%20b%25%2B.json") })).status).toBe(204);
     expect(stored("a%20b%25%2B.json")).toBeUndefined();
   });
@@ -142,7 +142,7 @@ describe("the calls the containers make", () => {
 
   test("uploads in parts", async () => {
     const target = file("big.bin");
-    const created = await (await call({ method: "POST", target: `${target}?uploads=`, headers: { "content-type": "text/css", "content-encoding": "gzip" } })).text();
+    const created = await (await call({ method: "POST", target: `${target}?uploads=`, headers: { "content-type": "text/css", "content-encoding": "gzip", "x-amz-meta-original-size": "456" } })).text();
     const id = /<UploadId>(.*?)<\/UploadId>/.exec(created)?.[1];
     for (const [n, body] of [[1, "first,"], [2, "second"]] as const) {
       const part = await call({ method: "PUT", target: `${target}?partNumber=${n}&uploadId=${id}&x-id=UploadPart`, body });
@@ -151,7 +151,7 @@ describe("the calls the containers make", () => {
     const parts = [1, 2].map((n) => `<Part><ETag>&#34;part&#34;</ETag><PartNumber>${n}</PartNumber></Part>`).join("");
     const body = `<CompleteMultipartUpload xmlns="http://s3.amazonaws.com/doc/2006-03-01/">${parts}</CompleteMultipartUpload>`;
     expect((await call({ method: "POST", target: `${target}?uploadId=${id}`, body })).status).toBe(200);
-    expect(stored("big.bin")).toMatchObject({ body: Buffer.from("first,second"), type: "text/css", encoding: "gzip" });
+    expect(stored("big.bin")).toMatchObject({ body: Buffer.from("first,second"), type: "text/css", encoding: "gzip", originalSize: "456" });
   });
 
   test("accepts another implementation of the signature", async () => {
@@ -184,6 +184,7 @@ describe("a request outside the grant never reaches the store", () => {
     ["another method", { method: "PATCH", target: file("x"), body: "x" }],
     ["a copy", { method: "PUT", target: file("x"), body: "", headers: { "x-amz-copy-source": "/bkt/assets/a2/data.zip" } }],
     ["an ACL header", { method: "PUT", target: file("x"), body: "x", headers: { "x-amz-acl": "public-read" } }],
+    ["other metadata", { method: "PUT", target: file("x"), body: "x", headers: { "x-amz-meta-other": "x" } }],
     ["a session token", { method: "GET", target: file("x"), headers: { "x-amz-security-token": "t" } }],
     ["a chunked encoding", { method: "PUT", target: file("x"), body: "x", headers: { "content-encoding": "aws-chunked" } }],
     ["a signed header it does not know", { method: "PUT", target: file("x"), body: "x", headers: { "if-none-match": "*" } }],

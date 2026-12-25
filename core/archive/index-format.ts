@@ -17,14 +17,16 @@ export const INDEX_HEAD_BYTES = 64 * 1024;
 export const PAGE_ENTRIES = 256;
 /** A page is read and held whole, so an index with a longer one is neither written nor read. */
 export const MAX_PAGE_BYTES = 2 * 1024 * 1024;
+/** The fence is held as long as the archive is open, so an index with a longer one is neither written nor read. */
+export const MAX_FENCE_END = 16 * 1024 * 1024;
+export const FENCE_RECORD = 20;
+export const MAX_ETAG = 44;
 
 const MAGIC = new TextEncoder().encode("SRVCIDX1");
 const VERSION = 1;
 const FORMAT_ZIP = 1;
 const HEADER = 128;
-const FENCE_RECORD = 20;
 const ETAG_AT = 80;
-const MAX_ETAG = 44;
 const HEADER_CRC = 124;
 
 const H_VERSION = 8;
@@ -79,11 +81,17 @@ export interface PageRef {
   nextFirstName: Uint8Array | null;
 }
 
-export interface IndexFence {
+export interface IndexFence extends EntryFence {
   header: IndexHeader;
+}
+
+export interface EntryFence {
   rootPrefix: string;
   pages: PageRef[];
 }
+
+/** What a header says about the root prefix, the fence and the entry pages, in every version of the index. */
+export type FenceShape = Pick<IndexHeader, "count" | "pageEntries" | "pageCount" | "rootPrefixLength" | "fenceEnd" | "fenceCrc">;
 
 export interface IndexExpectation {
   sourceSize: number;
@@ -91,10 +99,14 @@ export interface IndexExpectation {
   objectSize: number;
 }
 
-export type IndexRejection = "truncated" | "magic" | "version" | "format" | "header-crc" | "fence-crc" | "size" | "etag";
+export type IndexRejection = "truncated" | "magic" | "version" | "format" | "header-crc" | "fence-crc" | "size" | "etag" | "pack" | "segment-fence";
 
-export function pagesFit(table: EntryTable): boolean {
+/** Whether an index of the table stays within MAX_FENCE_END and MAX_PAGE_BYTES. */
+export function indexFits(table: EntryTable, rootPrefix: string): boolean {
+  let fenceEnd = HEADER + encoder.encode(rootPrefix).byteLength;
   for (let start = 0; start < table.count; start += PAGE_ENTRIES) {
+    fenceEnd += FENCE_RECORD + nameAt(table, start).byteLength;
+    if (fenceEnd > MAX_FENCE_END) return false;
     const end = Math.min(start + PAGE_ENTRIES, table.count);
     let bytes = (end - start) * RECORD;
     for (let i = start; i < end; i++) bytes += nameAt(table, i).byteLength;
@@ -184,7 +196,7 @@ export function readHeader(bytes: Uint8Array, expect: IndexExpectation): { ok: t
     fenceCrc: view.getUint32(H_FENCE_CRC, true),
   };
   if (header.pageCount !== Math.ceil(header.count / pageEntries)) return { ok: false, reason: "format" };
-  if (!Number.isSafeInteger(header.fenceEnd) || header.fenceEnd < HEADER + header.rootPrefixLength + header.pageCount * FENCE_RECORD) {
+  if (!Number.isSafeInteger(header.fenceEnd) || header.fenceEnd < HEADER + header.rootPrefixLength + header.pageCount * FENCE_RECORD || header.fenceEnd > MAX_FENCE_END) {
     return { ok: false, reason: "format" };
   }
   if (header.fenceEnd > expect.objectSize) return { ok: false, reason: "truncated" };
@@ -194,10 +206,21 @@ export function readHeader(bytes: Uint8Array, expect: IndexExpectation): { ok: t
 }
 
 export function readFence(bytes: Uint8Array, header: IndexHeader, objectSize: number): { ok: true; fence: IndexFence } | { ok: false; reason: IndexRejection } {
+  const read = readEntryFence(bytes, HEADER, header, objectSize);
+  return read.ok ? { ok: true, fence: { header, ...read.fence } } : read;
+}
+
+/** The root prefix starts at `headerBytes`, and the last entry page ends at `pagesEnd`. */
+export function readEntryFence(
+  bytes: Uint8Array,
+  headerBytes: number,
+  header: FenceShape,
+  pagesEnd: number,
+): { ok: true; fence: EntryFence } | { ok: false; reason: IndexRejection } {
   if (bytes.byteLength < header.fenceEnd) return { ok: false, reason: "truncated" };
-  if (crc32(bytes.subarray(HEADER, header.fenceEnd)) !== header.fenceCrc) return { ok: false, reason: "fence-crc" };
+  if (crc32(bytes.subarray(headerBytes, header.fenceEnd)) !== header.fenceCrc) return { ok: false, reason: "fence-crc" };
   const view = new DataView(bytes.buffer, bytes.byteOffset, header.fenceEnd);
-  const fenceStart = HEADER + header.rootPrefixLength;
+  const fenceStart = headerBytes + header.rootPrefixLength;
   let nameCursor = fenceStart + header.pageCount * FENCE_RECORD;
   let pageEnd = header.fenceEnd;
   const pages: PageRef[] = [];
@@ -223,9 +246,9 @@ export function readFence(bytes: Uint8Array, header: IndexHeader, objectSize: nu
     pageEnd += page.length;
     nameCursor += firstLength;
   }
-  if (nameCursor !== header.fenceEnd || pageEnd !== objectSize) return { ok: false, reason: "format" };
-  const rootPrefix = decoder.decode(bytes.subarray(HEADER, fenceStart));
-  return { ok: true, fence: { header, rootPrefix, pages } };
+  if (nameCursor !== header.fenceEnd || pageEnd !== pagesEnd) return { ok: false, reason: "format" };
+  const rootPrefix = decoder.decode(bytes.subarray(headerBytes, fenceStart));
+  return { ok: true, fence: { rootPrefix, pages } };
 }
 
 export function readPage(bytes: Uint8Array, page: PageRef, dataEnd: number): EntryTable | null {

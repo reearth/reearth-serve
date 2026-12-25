@@ -85,6 +85,19 @@ describe("an entry whose central directory claims do not fit its bytes", () => {
     expect(await h.open("d.txt")).toMatchObject(corrupt);
   });
 
+  test("a deflate entry far larger than its data is corrupt, and one with some empty blocks is not", async () => {
+    const withEmptyBlocks = (bytes: number): SyntheticEntry => {
+      const empty = Buffer.alloc(bytes - (bytes % 5));
+      for (let at = 3; at < empty.length; at += 5) empty.writeUInt16LE(0xffff, at);
+      return { name: "d.txt", data: PLAIN, method: 8, compressed: new Uint8Array(Buffer.concat([empty, deflateRawSync(PLAIN)])) };
+    };
+    const some = await harness(writeZip([withEmptyBlocks(1024 * 1024)]));
+    expect((await some.open("d.txt")).ok).toBe(true);
+    const many = await harness(writeZip([withEmptyBlocks(2 * 1024 * 1024)]));
+    expect(await many.open("d.txt")).toMatchObject(corrupt);
+    expect(many.reads.filter((r) => (r.length ?? 0) > 1024 * 1024)).toEqual([]);
+  });
+
   test("a deflate entry with compressed size 0 and a non-empty size is corrupt", async () => {
     const h = await harness(patchCd(writeZip([deflated("d.txt", text("some bytes"))]), 0, { compressedSize: 0 }));
     expect(await h.open("d.txt")).toMatchObject(corrupt);

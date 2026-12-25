@@ -1,0 +1,32 @@
+[
+  {
+    "path": "data/bldg/都市モデル.gml",
+    "size": 51223,
+    "crc32": "6b10f6db"
+  },
+  {
+    "path": "data/calls.bin",
+    "size": 19636,
+    "crc32": "e2ba8204"
+  },
+  {
+    "path": "data/empty.txt",
+    "size": 0,
+    "crc32": "00000000"
+  },
+  {
+    "path": "data/noise.bin",
+    "size": 3000,
+    "crc32": "d6986f97"
+  },
+  {
+    "path": "data/ramp.bin",
+    "size": 16000,
+    "crc32": "6e8e0ee1"
+  },
+  {
+    "path": "data/readme.txt",
+    "size": 880,
+    "crc32": "c7c304b9"
+  }
+]

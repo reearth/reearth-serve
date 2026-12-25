@@ -1,6 +1,6 @@
 import { AwsClient } from "aws4fetch";
 import type { UploadPart } from "../../core/asset/model";
-import type { PresignedPut, PresignedUrlGenerator } from "../../core/asset/repository";
+import type { PresignedPut, PresignedPutOptions, PresignedUrlGenerator } from "../../core/asset/repository";
 import { sha256HexToBase64 } from "../../core/asset/integrity";
 
 export class R2PresignedUrlGenerator implements PresignedUrlGenerator {
@@ -33,14 +33,22 @@ export class R2PresignedUrlGenerator implements PresignedUrlGenerator {
     return new URL(`/${this.bucket}/${path}`, this.endpoint);
   }
 
+  async generateGetUrl(key: string, expiresInSeconds: number): Promise<string> {
+    const url = this.objectUrl(key);
+    url.searchParams.set("X-Amz-Expires", String(expiresInSeconds));
+    const signed = await this.client.sign(new Request(url), { aws: { signQuery: true } });
+    return signed.url;
+  }
+
   /**
    * A declared SHA-256 (ADR-017 §2) is bound into the signature as the
    * `x-amz-checksum-sha256` header (base64 of the digest). It is listed in
    * `X-Amz-SignedHeaders`, so the client must send it verbatim — omitting or
-   * altering it fails the signature — and the store checks the body against it
-   * on write. The header is returned for the session response to hand on.
+   * altering it fails the signature. `createOnly` binds `If-None-Match: *` the
+   * same way. R2 checks the body against the checksum. Whether it checks the
+   * signed condition is not confirmed (ADR-017, Open issues).
    */
-  async generatePutUrl(key: string, contentType: string, expiresInSeconds: number, options?: { contentEncoding?: string; sha256?: string }): Promise<PresignedPut> {
+  async generatePutUrl(key: string, contentType: string, expiresInSeconds: number, options?: PresignedPutOptions): Promise<PresignedPut> {
     const url = this.objectUrl(key);
     url.searchParams.set("X-Amz-Expires", String(expiresInSeconds));
 
@@ -52,6 +60,7 @@ export class R2PresignedUrlGenerator implements PresignedUrlGenerator {
     if (options?.sha256) {
       extra["x-amz-checksum-sha256"] = sha256HexToBase64(options.sha256);
     }
+    if (options?.createOnly) extra["If-None-Match"] = "*";
 
     const signed = await this.client.sign(
       new Request(url, { method: "PUT", headers: { ...headers, ...extra } }),

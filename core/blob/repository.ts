@@ -1,80 +1,93 @@
-import type { BlobRefKey } from "./model";
+import type { BlobRefKey, ClassicKey } from "./model";
 
 /**
- * - `ready`: verified bytes (or a direct upload about to write them).
- * - `deleting`: the lock a sweep holds while it removes the object.
- * - `retired`: not a blob — a presigned upload's classic object, superseded
- *   when its row was switched to the scope's identical blob (adoption). Never
- *   referenced; the grace sweep deletes it `BLOB_GRACE_MS` after `zero_since`.
- * - `uploading`, `verifying`: a presigned session's claim, and a claimed blob
- *   awaiting the integrity job. Written only before the post-review change
- *   (sessions no longer write blob keys); still read and settled.
+ * - `uploading`: a reservation. One upload may write the object, and only that
+ *   upload's row may use it.
+ * - `ready`: a blob whose bytes are stored and whose hash is confirmed.
+ * - `retired`: an object no row uses or can come to use, kept for its last
+ *   readers and writers.
+ * - `deleting`: a sweep is removing the object. Final: the row is dropped once
+ *   the object is gone.
  */
-export type BlobState = "uploading" | "verifying" | "ready" | "deleting" | "retired";
+export type BlobState = "uploading" | "ready" | "retired" | "deleting";
 
-/** A row of the blob ledger (`blob_refs`, migration 0013). */
-export interface BlobRef extends BlobRefKey {
+/**
+ * A row of the ledger (`blob_refs`, migration 0013). `scope` and `sha256` name
+ * the content of a blob; a classic original has neither, so no lookup by
+ * content finds it.
+ */
+export interface BlobRef {
+  key: string;
+  scope?: string;
+  sha256?: string;
   refCount: number;
   state: BlobState;
-  claimId?: string;
-  claimExpiresAt?: number;
+  /** Since when nothing references the row; absent while something does. */
   zeroSince?: number;
   createdAt: number;
   updatedAt: number;
 }
 
+/** An object the sweep has to delete. */
+export type Sweepable = Pick<BlobRef, "key" | "state">;
+
 /**
- * The blob ledger (ADR-017 §3, §5).
+ * The ledger of stored originals (ADR-017 §3, §5).
  *
- * Reference counts move only inside `AtomicWrites` — in the same batch that
- * creates or deletes the asset or version row — so a count can never disagree
- * with the rows that hold the key. This port has the transitions that happen
- * outside those writes: reserving a key before bytes are written, settling
- * verification, and the sweeps.
- *
- * Every transition is one conditional statement, so two Workers racing on the
- * same key cannot both win. `deleting` is the lock a sweep takes before it
- * removes an object: nothing reserves, claims or attaches to a key in that
- * state, so the object cannot be rewritten between the sweep's decision and
- * its delete.
+ * References are taken and released only inside `AtomicWrites`, in the batch
+ * that creates or deletes the asset or version row, so a count always equals
+ * the number of rows holding the key. This port has what happens outside
+ * those writes: reserving a key before its bytes are written, finding content,
+ * giving keys up, and the sweep. Every transition is one conditional
+ * statement.
  */
 export interface BlobRefStore {
   find(key: string): Promise<BlobRef | null>;
   /**
-   * Prepare a key for a store-verified write (a direct upload through the
-   * Worker). Succeeds when the key is free, `ready`, or held by a claim that
-   * has expired; the row is then `ready`, and if nothing references it yet its
-   * grace clock restarts at `now` so no sweep can take it while the bytes are
-   * in flight. False when another upload's claim, an unverified upload, or a
-   * sweep holds the key: the caller stores at the classic key instead.
+   * A `ready` blob of `scope` with these bytes that a row references, or null.
+   * One at zero references would do as well, but may be due for the sweep; an
+   * upload that picked it could lose it while the body is still arriving.
    */
-  reserve(ref: BlobRefKey, now: number): Promise<boolean>;
-  /** The verification job confirmed the hash: `verifying` → `ready`. */
-  markVerified(key: string, now: number): Promise<void>;
+  findReusable(scope: string, sha256: string): Promise<BlobRefKey | null>;
   /**
-   * Lock an unreferenced blob for deletion: `ready` / `verifying` / `retired`
-   * with `ref_count = 0` and `zero_since <= zeroBefore` becomes `deleting`. False
-   * when the row does not qualify (someone attached to it, or it is not old
-   * enough).
+   * No longer offer a blob whose object the store does not have, so that the
+   * next upload of its content stores it again. Its references stay.
    */
-  markDeleting(key: string, zeroBefore: number, now: number): Promise<boolean>;
+  stopReuse(key: string, now: number): Promise<void>;
   /**
-   * Lock a key that has no ledger row at all (an orphan): inserts a `deleting`
-   * row only if none exists. False when a row appeared in the meantime.
+   * Record a new key as `uploading`, before anyone can write it. `since` is
+   * when the grace period of an unused reservation starts. Throws if the key
+   * is recorded already, or if the row of a classic key exists: that row has
+   * used its reservation up, and a second one would have the sweep delete the
+   * object from under it. Throws too if the write reaches the database so late
+   * that the sweep may have dropped the key, by the database's own clock.
    */
-  markOrphanDeleting(ref: BlobRefKey, now: number): Promise<boolean>;
-  /** Drop a `deleting` row once its object is gone. */
-  removeDeleted(key: string): Promise<void>;
+  reserve(object: BlobRefKey | ClassicKey, since: number): Promise<void>;
   /**
-   * Keys the grace sweep should delete: unreferenced (or retired) past
-   * `zeroBefore`, plus any `deleting` row a crashed sweep left behind.
+   * After a failed row write: retire `keys`, which only the row `rowId` could
+   * have used, unless that row was written after all. A reservation among them
+   * is no longer valid, so the row cannot appear later either.
    */
-  listSweepable(zeroBefore: number, limit: number): Promise<string[]>;
+  giveUp(keys: string[], rowId: string, now: number): Promise<void>;
   /**
-   * Delete `uploading` claims that expired before `now`. Returns how many.
-   * Only claims written before the post-review change exist.
+   * Take objects nothing references out of use: a row at zero references since
+   * `zeroBefore` or earlier becomes `deleting`. Returns the keys taken. A key
+   * that a row uses after all is not. The record of a classic one is dropped: a
+   * release from before the ledger wrote that row. The count of a blob is
+   * corrected.
    */
-  dropExpiredClaims(now: number, limit: number): Promise<number>;
-  /** Which of `keys` have a ledger row. */
-  existing(keys: string[]): Promise<Set<string>>;
+  markDeleting(keys: string[], zeroBefore: number, now: number): Promise<string[]>;
+  /**
+   * End a round of deletes: drop the `deleting` records whose objects are
+   * `gone`, and move those the store `refused` behind all others.
+   */
+  finishDeleting(gone: string[], refused: string[], now: number): Promise<void>;
+  /**
+   * Keys `markDeleting` would accept, and `deleting` ones whose sweep did not
+   * finish: at most `perState` of each state, oldest first, so that a backlog
+   * of one kind does not hold up the others.
+   */
+  listSweepable(zeroBefore: number, perState: number): Promise<Sweepable[]>;
+  /** Which of `keys` have a ledger row, or an asset or version row that names them. */
+  known(keys: string[]): Promise<Set<string>>;
 }

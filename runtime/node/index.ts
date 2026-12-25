@@ -6,7 +6,7 @@
  * React Router UI is **not** served here — SSR on Node is out of scope, and
  * anything outside the two API prefixes returns 404 saying so.
  *
- * Start it with `npm run start:node` (tsx). Configuration is environment
+ * Start it with `npm run start:node` (`start.ts`, tsx). Configuration is environment
  * variables only; see `config.ts` and the README's "Running on Node" section.
  */
 import { isIP } from "node:net";
@@ -22,6 +22,7 @@ import { runCron } from "./cron";
 import { checkSettings } from "./settings";
 import { OpenBodies } from "./open-bodies";
 import type { NodeConfig } from "./config";
+import { withBodyRead } from "./request-body";
 
 /**
  * The password limiter keys on `CF-Connecting-IP`, else `X-Forwarded-For`. On
@@ -87,7 +88,7 @@ export function createNodeHandler(
     // the docs and the API stay reachable on the apex alone.
     const host = request.headers.get("Host") ?? url.host;
     if (
-      classifyCompatHost(host, { api: runtime.deps.compatApiHost, objects: runtime.deps.compatObjectsHost }) ||
+      classifyCompatHost(host, { api: runtime.deps.compatApiHost, objects: runtime.deps.compatObjectsHost, s3: runtime.deps.compatS3?.host }) ||
       isSiteHost(host, { baseUrl: runtime.deps.baseUrl, suffix: runtime.deps.siteHostSuffix })
     ) {
       return answer(request, env);
@@ -156,7 +157,14 @@ const STOP_TIMEOUT_MS = 9_000;
 export function listen(runtime: NodeRuntime, onListen: () => void): ServerType[] {
   const { port, loopbackOnly } = runtime.config;
   const handler = createNodeHandler(runtime);
-  const fetch = (request: Request, env: unknown) => handler(request, env as HttpBindings);
+  const fetch = async (request: Request, env: unknown) => {
+    const bindings = env as HttpBindings;
+    const response = await handler(request, bindings).catch((e: unknown) => {
+      console.error("Request failed:", e);
+      return json({ error: "Internal server error" }, 500);
+    });
+    return withBodyRead(response, bindings.incoming);
+  };
   const serverOptions = runtime.objectGateway ? { requestTimeout: UPLOAD_TIMEOUT_MS } : {};
   if (!loopbackOnly) return [serve({ fetch, port, serverOptions }, onListen)];
 

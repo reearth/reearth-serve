@@ -10,6 +10,10 @@ workflows:
         - 'actions/setup-node@v4.4.0'
         - 'golangci/golangci-lint-action@v7.0.1'
         - 'step-security/harden-runner@v2.22.3'
+    '.github/workflows/extractor-image.yml':
+        - 'actions/checkout@v4.4.0'
+        - 'actions/setup-node@v4.4.0'
+        - 'step-security/harden-runner@v2.22.3'
 dependencies:
     'actions/cache@v4.2.3':
         ref: 'v4.2.3'

@@ -26,6 +26,12 @@ func verifyFixture(t *testing.T, data []byte) (*MemoryStorage, *statusServer, *h
 }
 
 func fastVerifier(storage ObjectStorage, url string) *IntegrityVerifier {
+	switch s := storage.(type) {
+	case *MemoryStorage:
+		storage = taggedStorage{s, s}
+	case *flakyStorage:
+		storage = taggedStorage{s, s.MemoryStorage}
+	}
 	v := NewIntegrityVerifier(storage, VerifyConfig{JobID: "j1", AssetID: "a1", ObjectKey: "assets/a1/big.bin", WorkerAPIURL: url})
 	v.retryDelay = time.Millisecond
 	v.reportDelays = []time.Duration{time.Millisecond, time.Millisecond}
@@ -64,9 +70,13 @@ func TestVerifyReportsTheObjectsSHA256(t *testing.T) {
 // `cutAfter` bytes, to exercise resuming at the offset reached.
 type flakyStorage struct {
 	*MemoryStorage
-	breaks   int
-	cutAfter int64
-	ranges   []int64
+	breaks int
+	// breakWhole breaks every read that starts at the beginning, too.
+	breakWhole bool
+	cutAfter   int64
+	ranges     []int64
+	// beforeResume runs before each ranged read.
+	beforeResume func()
 }
 
 type brokenReader struct {
@@ -90,6 +100,9 @@ func (f *flakyStorage) wrap(rc io.ReadCloser) io.ReadCloser {
 }
 
 func (f *flakyStorage) GetObject(ctx context.Context, key string) (io.ReadCloser, error) {
+	if f.breakWhole {
+		f.breaks = 1
+	}
 	rc, err := f.MemoryStorage.GetObject(ctx, key)
 	if err != nil {
 		return nil, err
@@ -99,6 +112,9 @@ func (f *flakyStorage) GetObject(ctx context.Context, key string) (io.ReadCloser
 
 func (f *flakyStorage) GetObjectRange(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error) {
 	f.ranges = append(f.ranges, offset)
+	if f.beforeResume != nil {
+		f.beforeResume()
+	}
 	rc, err := f.MemoryStorage.GetObjectRange(ctx, key, offset, length)
 	if err != nil {
 		return nil, err
@@ -121,6 +137,85 @@ func TestVerifyResumesABrokenReadWhereItStopped(t *testing.T) {
 	last := srv.bodies[len(srv.bodies)-1]
 	if last["status"] != "completed" || last["sha256"] != sha256Hex(data) {
 		t.Fatalf("last report = %v", last)
+	}
+}
+
+func TestVerifyStartsOverWhenTheObjectWasReplaced(t *testing.T) {
+	first := bytes.Repeat([]byte("a"), 10_000)
+	for name, second := range map[string][]byte{
+		"same size": bytes.Repeat([]byte("b"), 10_000),
+		"longer":    bytes.Repeat([]byte("b"), 12_000),
+		"shorter":   bytes.Repeat([]byte("b"), 2_000),
+		"grown":     append(bytes.Clone(first), "more"...),
+	} {
+		t.Run(name, func(t *testing.T) {
+			mem, srv, ts := verifyFixture(t, first)
+			storage := &flakyStorage{MemoryStorage: mem, breaks: 1, cutAfter: 3000}
+			storage.beforeResume = func() {
+				if err := mem.PutObject(context.Background(), "assets/a1/big.bin", bytes.NewReader(second), int64(len(second)), "", nil); err != nil {
+					t.Error(err)
+				}
+			}
+			if err := fastVerifier(storage, ts.URL).Run(context.Background()); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if last := srv.last(); last["status"] != "completed" || last["sha256"] != sha256Hex(second) {
+				t.Errorf("last report = %v, want the hash of the second object", last)
+			}
+		})
+	}
+}
+
+func TestVerifyFailsWhenTheObjectKeepsChanging(t *testing.T) {
+	mem, srv, ts := verifyFixture(t, bytes.Repeat([]byte("a"), 10_000))
+	storage := &flakyStorage{MemoryStorage: mem, breakWhole: true, cutAfter: 3000}
+	version := 0
+	storage.beforeResume = func() {
+		version++
+		if err := mem.PutObject(context.Background(), "assets/a1/big.bin", strings.NewReader(strings.Repeat(string(rune('a'+version)), 10_000)), 10_000, "", nil); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := fastVerifier(storage, ts.URL).Run(context.Background()); err == nil {
+		t.Fatal("Run succeeded, want an error")
+	}
+	if last := srv.last(); last["status"] != "failed" || last["sha256"] != nil {
+		t.Errorf("last report = %v, want failed without a hash", last)
+	}
+}
+
+// untaggedStorage reports sizes and no etag.
+type untaggedStorage struct{ taggedStorage }
+
+func untag(body io.ReadCloser, err error) (io.ReadCloser, error) {
+	if err != nil {
+		return nil, err
+	}
+	return taggedBody{body, objectInfo{size: body.(taggedBody).info.size}}, nil
+}
+
+func (s untaggedStorage) GetObject(ctx context.Context, key string) (io.ReadCloser, error) {
+	return untag(s.taggedStorage.GetObject(ctx, key))
+}
+
+func (s untaggedStorage) GetObjectRange(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error) {
+	return untag(s.taggedStorage.GetObjectRange(ctx, key, offset, length))
+}
+
+func TestVerifyDoesNotResumeWithoutAnETag(t *testing.T) {
+	first, second := bytes.Repeat([]byte("a"), 10_000), bytes.Repeat([]byte("b"), 10_000)
+	mem, srv, ts := verifyFixture(t, first)
+	storage := &flakyStorage{MemoryStorage: mem, breaks: 1, cutAfter: 3000}
+	storage.beforeResume = func() {
+		if err := mem.PutObject(context.Background(), "assets/a1/big.bin", bytes.NewReader(second), int64(len(second)), "", nil); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := fastVerifier(untaggedStorage{taggedStorage{storage, mem}}, ts.URL).Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if last := srv.last(); last["status"] != "completed" || last["sha256"] != sha256Hex(second) {
+		t.Errorf("last report = %v, want the hash of the second object", last)
 	}
 }
 
@@ -156,6 +251,9 @@ func TestVerifyDoesNotRetryAMissingObject(t *testing.T) {
 	}
 	if got := srv.statuses(); strings.Join(got, ",") != "running,failed" {
 		t.Fatalf("statuses = %v, want running,failed", got)
+	}
+	if msg, _ := srv.bodies[len(srv.bodies)-1]["error"].(string); !strings.Contains(msg, "(archive)") || strings.Contains(msg, v.cfg.ObjectKey) {
+		t.Errorf("the report says where the object is stored: %q", msg)
 	}
 }
 
