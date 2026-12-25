@@ -190,12 +190,11 @@ export async function commonHeaders(): Promise<Record<string, string>> {
 /**
  * Adopt a server-issued session ID from a response.
  *
- * The server only trusts session IDs it issued itself: when a request
- * carries an unknown or expired X-Session-Id, the server mints a fresh one
- * and returns it in the response's X-Session-Id header. Persist it so the
- * next request (e.g. completing an upload session created in this request)
- * is attributed to the same session — otherwise multi-request flows like
- * presigned uploads fail their ownership check.
+ * The server only trusts session IDs it issued itself: an upload that
+ * carries an unknown or expired X-Session-Id starts a new session, returned in
+ * the response's X-Session-Id header. Persist it so the next request (e.g.
+ * completing the upload session this request created) belongs to the same
+ * session. Otherwise it fails its ownership check.
  */
 export function adoptSessionId(res: Response): void {
   if (loadCredentials()) return;

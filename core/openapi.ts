@@ -181,7 +181,7 @@ const OPENAPI_DOCUMENTATION: GenerateSpecOptions["documentation"] = {
         type: "apiKey",
         in: "header",
         name: "X-Session-Id",
-        description: "Anonymous (demo-mode) session. Malformed ID → 401; unknown ID → a new session is minted and returned in the X-Session-Id response header. Ignored when bearerAuth is present.",
+        description: "Anonymous (demo-mode) session. Malformed ID → 401; unknown ID → no session. An anonymous upload without a session starts one and returns it in the X-Session-Id response header; send that ID to read, change or delete what it owns. Ignored when bearerAuth is present.",
       },
       // Delivery tokens (ADR-014 §4), read by `/files` on restricted assets only.
       serveTokenQuery: {

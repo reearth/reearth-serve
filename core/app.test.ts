@@ -152,16 +152,6 @@ describe("createApp with hand-built deps", () => {
     expect(await res.json()).toEqual({ ok: true, anonymousUploadEnabled: true });
   });
 
-  test("mints an anonymous session in the injected session store", async () => {
-    const sessions = new MemorySessionStore();
-    const app = createApp(fakeDeps({ sessions }));
-
-    const res = await app.request("/api/v1/health");
-    const sessionId = res.headers.get("X-Session-Id");
-    expect(sessionId).toMatch(/^[0-9a-f]{16}$/);
-    expect(sessions.sessions.has(sessionId!)).toBe(true);
-  });
-
   test("anonymous file reads neither mint nor validate a session", async () => {
     const metadata = new MemoryMetadataStore();
     metadata.assets.set("a1", {
@@ -192,31 +182,6 @@ describe("createApp with hand-built deps", () => {
       expect(res.headers.get("X-Session-Id")).toBeNull();
     }
     expect(sessions.sessions.size).toBe(0);
-  });
-
-  test("anonymous API calls still get a session", async () => {
-    const sessions = new MemorySessionStore();
-    const app = createApp(fakeDeps({ sessions }));
-
-    const res = await app.request("/api/v1/assets", { method: "POST" });
-    const sessionId = res.headers.get("X-Session-Id");
-    expect(sessionId).toMatch(/^[0-9a-f]{16}$/);
-    expect(sessions.sessions.has(sessionId!)).toBe(true);
-  });
-
-  test("a validator 400 keeps the minted session header", async () => {
-    const sessions = new MemorySessionStore();
-    const app = createApp(fakeDeps({ sessions }));
-
-    const res = await app.request("/api/v1/projects", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: "{not json",
-    });
-    expect(res.status).toBe(400);
-    const sessionId = res.headers.get("X-Session-Id");
-    expect(sessionId).toMatch(/^[0-9a-f]{16}$/);
-    expect(sessions.sessions.has(sessionId!)).toBe(true);
   });
 
   test("internal routes fail closed when no secret is injected", async () => {
