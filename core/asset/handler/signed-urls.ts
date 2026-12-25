@@ -1,7 +1,6 @@
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import { describeRoute, validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../../types";
-import { resolveAssetVersion } from "../usecase";
 import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
 import { mintPrefix, mintResponse, planMint } from "../../access/mint";
 import { toUnixSeconds } from "../../access/token";
@@ -85,7 +84,7 @@ export function registerSignedUrlsRoute(app: Hono<AppEnv>) {
       const prefix = mintPrefix(body.prefix ?? "");
       if (prefix === null) return c.json({ error: "Invalid prefix" }, 400);
 
-      const resolved = await resolveAssetVersion(c.get("metadata"), c.get("versions"), id);
+      const resolved = await c.get("versions").findServed(id);
       const access = await authorizeAsset(accessCtx(c), resolved?.asset ?? null, "read_asset");
       if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
       const asset = access.value;

@@ -1,11 +1,13 @@
 import type { MiddlewareHandler } from "hono";
 import { parseBucketName, parseCompatHost, type BucketName } from "./model";
 
-export type CompatHostConfig = { api: string | undefined; objects: string | undefined };
+export type CompatHostConfig = { api: string | undefined; objects: string | undefined; s3?: string | undefined };
 
 export type CompatHost =
   | { kind: "gcs-api" }
   | { kind: "gcs-api-virtual-host" }
+  | { kind: "s3-api" }
+  | { kind: "s3-virtual-host" }
   | { kind: "objects-path-style" }
   | { kind: "objects-virtual-host"; bucket: BucketName }
   | { kind: "objects-no-bucket" };
@@ -18,20 +20,22 @@ function overlaps(a: string, b: string): boolean {
   return a === b || a.endsWith(`.${b}`) || b.endsWith(`.${a}`);
 }
 
-function checkObjectsHost(objects: string, others: { name: string; setting: string }[]): void {
-  const name = hostname(objects);
+type NamedHost = { name: string; setting: string };
+
+function checkApart(host: NamedHost, others: NamedHost[]): void {
   for (const other of others) {
-    if (overlaps(name, hostname(other.name))) {
-      throw new Error(`COMPAT_OBJECTS_HOST "${objects}" overlaps the ${other.setting} host "${other.name}"`);
+    if (overlaps(hostname(host.name), hostname(other.name))) {
+      throw new Error(`${host.setting} "${host.name}" overlaps the ${other.setting} host "${other.name}"`);
     }
   }
 }
 
 export function parseCompatHosts(
-  env: { api: string | undefined; objects: string | undefined },
+  env: CompatHostConfig,
   { baseUrl, siteHostSuffix }: { baseUrl: string; siteHostSuffix: string | undefined },
 ): CompatHostConfig {
-  const cfg = { api: parseCompatHost(env.api), objects: parseCompatHost(env.objects, "COMPAT_OBJECTS_HOST") };
+  const s3 = parseCompatHost(env.s3, "COMPAT_S3_HOST");
+  const cfg = { api: parseCompatHost(env.api), objects: parseCompatHost(env.objects, "COMPAT_OBJECTS_HOST"), ...(s3 && { s3 }) };
   const apex = new URL(baseUrl).host;
   if (classifyCompatHost(apex, { api: cfg.api, objects: undefined })) {
     throw new Error(`COMPAT_GCS_HOST "${cfg.api}" is the BASE_URL host "${apex}"`);
@@ -39,18 +43,29 @@ export function parseCompatHosts(
   if (classifyCompatHost(apex, { api: undefined, objects: cfg.objects })) {
     throw new Error(`COMPAT_OBJECTS_HOST "${cfg.objects}" covers the BASE_URL host "${apex}"`);
   }
+  if (classifyCompatHost(apex, { api: undefined, objects: undefined, s3 })) {
+    throw new Error(`COMPAT_S3_HOST "${s3}" covers the BASE_URL host "${apex}"`);
+  }
   if (cfg.api && cfg.objects && hostname(cfg.api) === hostname(cfg.objects)) {
     throw new Error(`COMPAT_GCS_HOST "${cfg.api}" is the same host as COMPAT_OBJECTS_HOST "${cfg.objects}"`);
   }
   const siteHost = siteHostSuffix?.trim() ? hostname(siteHostSuffix.trim().replace(/^\./, "")) : null;
-  if (cfg.api && siteHost && `.${siteHost}`.endsWith(`.${hostname(cfg.api)}`)) {
-    throw new Error(`COMPAT_GCS_HOST "${cfg.api}" covers the SITE_HOST_SUFFIX host "${siteHost}"`);
+  for (const [host, setting] of [[cfg.api, "COMPAT_GCS_HOST"], [s3, "COMPAT_S3_HOST"]]) {
+    if (host && siteHost && `.${siteHost}`.endsWith(`.${hostname(host)}`)) {
+      throw new Error(`${setting} "${host}" covers the SITE_HOST_SUFFIX host "${siteHost}"`);
+    }
   }
   if (cfg.objects) {
-    checkObjectsHost(cfg.objects, [
+    checkApart({ name: cfg.objects, setting: "COMPAT_OBJECTS_HOST" }, [
       { name: apex, setting: "BASE_URL" },
       ...(cfg.api ? [{ name: cfg.api, setting: "COMPAT_GCS_HOST" }] : []),
       ...(siteHost ? [{ name: siteHost, setting: "SITE_HOST_SUFFIX" }] : []),
+    ]);
+  }
+  if (s3) {
+    checkApart({ name: s3, setting: "COMPAT_S3_HOST" }, [
+      ...(cfg.api ? [{ name: cfg.api, setting: "COMPAT_GCS_HOST" }] : []),
+      ...(cfg.objects ? [{ name: cfg.objects, setting: "COMPAT_OBJECTS_HOST" }] : []),
     ]);
   }
   return cfg;
@@ -61,6 +76,9 @@ export function classifyCompatHost(host: string | null | undefined, cfg: CompatH
   const name = hostname(host);
   const api = cfg.api && hostname(cfg.api);
   if (api && name === api) return { kind: "gcs-api" };
+  const s3 = cfg.s3 && hostname(cfg.s3);
+  if (s3 && name === s3) return { kind: "s3-api" };
+  if (s3 && name.endsWith(`.${s3}`)) return { kind: "s3-virtual-host" };
   const objects = cfg.objects && hostname(cfg.objects);
   if (objects && name === objects) return { kind: "objects-path-style" };
   if (objects && name.endsWith(`.${objects}`)) {
@@ -114,6 +132,10 @@ if (import.meta.vitest) {
     ["media.storage.example.com", cfg, { kind: "gcs-api-virtual-host" }],
     ["media.storage.localhost:8788", { api: "storage.localhost:8788", objects: undefined }, { kind: "gcs-api-virtual-host" }],
     ["ab.storage.example.com", cfg, null],
+    ["S3.example.com.:443", { ...cfg, s3: "s3.example.com" }, { kind: "s3-api" }],
+    ["media.s3.example.com", { ...cfg, s3: "s3.example.com" }, { kind: "s3-virtual-host" }],
+    ["xs3.example.com", { ...cfg, s3: "s3.example.com" }, null],
+    ["s3.example.com", cfg, null],
   ])("%s", (host, config, expected) => {
     expect(classifyCompatHost(host, config)).toEqual(expected);
   });
@@ -140,17 +162,34 @@ if (import.meta.vitest) {
     expect(() => parseCompatHosts({ api, objects }, { baseUrl, siteHostSuffix })).toThrow("COMPAT_OBJECTS_HOST");
   });
 
-  test.each([".sites.example.com", ".a.sites.example.com"])("COMPAT_GCS_HOST sites.example.com would answer for the site hosts of %s, and is refused", (siteHostSuffix) => {
-    const site = { baseUrl: "https://serve.example.com", siteHostSuffix };
-    expect(() => parseCompatHosts({ api: "sites.example.com", objects: undefined }, site)).toThrow("SITE_HOST_SUFFIX");
-    expect(() => parseCompatHosts({ api: "xsites.example.com", objects: undefined }, site)).not.toThrow();
-    expect(() => parseCompatHosts({ api: `storage${siteHostSuffix}`, objects: undefined }, site)).not.toThrow();
+  test.each<[string, "api" | "s3"]>([["COMPAT_GCS_HOST", "api"], ["COMPAT_S3_HOST", "s3"]])("%s may not answer for the site hosts", (setting, name) => {
+    const parse = (host: string, siteHostSuffix: string) =>
+      () => parseCompatHosts({ api: undefined, objects: undefined, [name]: host }, { baseUrl: "https://serve.example.com", siteHostSuffix });
+    for (const suffix of [".sites.example.com", ".a.sites.example.com"]) {
+      expect(parse("sites.example.com", suffix)).toThrow(`${setting} "sites.example.com" covers the SITE_HOST_SUFFIX host`);
+      expect(parse("xsites.example.com", suffix)).not.toThrow();
+      expect(parse(`storage${suffix}`, suffix)).not.toThrow();
+    }
+  });
+
+  test.each<[string, CompatHostConfig]>([
+    ["the BASE_URL host", { api: undefined, objects: undefined, s3: "example.com" }],
+    ["over the BASE_URL host", { api: undefined, objects: undefined, s3: "com" }],
+    ["the GCS host", { api: "storage.example.net", objects: undefined, s3: "storage.example.net:8443" }],
+    ["under the GCS host", { api: "storage.example.net", objects: undefined, s3: "s3.storage.example.net" }],
+    ["over the GCS host", { api: "storage.s3.example.net", objects: undefined, s3: "s3.example.net" }],
+    ["the objects host", { api: undefined, objects: "objects.example.net", s3: "objects.example.net" }],
+    ["under the objects host", { api: undefined, objects: "objects.example.net", s3: "s3.objects.example.net" }],
+    ["a URL", { api: undefined, objects: undefined, s3: "https://s3.example.net" }],
+  ])("COMPAT_S3_HOST as %s refuses to start", (_, hosts) => {
+    expect(() => parseCompatHosts(hosts, { baseUrl: "https://example.com", siteHostSuffix: undefined })).toThrow("COMPAT_S3_HOST");
   });
 
   test("distinct compat hosts beside the apex parse", () => {
     const site = { baseUrl: "https://serve.example.com", siteHostSuffix: ".sites.example.com" };
     expect(parseCompatHosts({ api: "storage.example.com", objects: "objects.example.net" }, site))
       .toEqual({ api: "storage.example.com", objects: "objects.example.net" });
+    expect(parseCompatHosts({ api: undefined, objects: undefined, s3: "s3.example.com" }, site).s3).toBe("s3.example.com");
     expect(parseCompatHosts({ api: undefined, objects: undefined }, site)).toEqual({ api: undefined, objects: undefined });
   });
 

@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import { beforeEach, expect, test } from "vitest";
 import { MemoryKeyValue } from "../../adapters/memory/memory-kv";
+import { storeCredentials } from "../../adapters/memory/service-fixture";
 import type { MemoryFileStorage } from "../../adapters/memory/storage";
 import { writeZip } from "../../adapters/memory/zip";
 import { createApp } from "../../core/app";
@@ -153,7 +154,8 @@ beforeEach(async () => {
   };
   vouched = false;
   await runtime.deps.projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "w1" });
-  await runtime.deps.compat.insertBucket({ name: BUCKET, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "public" });
+  await runtime.deps.compat.insertBucket({ name: BUCKET, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "public", upstream: null });
+  await storeCredentials(runtime.deps.compat, ["cred"], { bucket: BUCKET });
   app = createApp(runtime.deps);
   sessionId = "";
   const seed = await upload("/api/v1/assets", "seed.txt", text("seed"));

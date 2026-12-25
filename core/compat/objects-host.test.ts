@@ -319,7 +319,7 @@ describe("objects host", () => {
     const spies = [
       vi.spyOn(f.compat, "findBucket"), vi.spyOn(f.compat, "findBinding"), vi.spyOn(f.compat, "findBindings"),
       vi.spyOn(f.metadata, "find"), vi.spyOn(f.metadata, "findProtection"),
-      vi.spyOn(f.versions, "find"), vi.spyOn(f.versions, "findLatest"),
+      vi.spyOn(f.versions, "find"), vi.spyOn(f.versions, "findServed"),
     ];
     const reads = async (host: string, path: string, headers: Record<string, string>) => {
       for (const spy of spies) spy.mockClear();

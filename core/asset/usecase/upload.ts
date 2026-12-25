@@ -17,7 +17,7 @@ import { failureClassOf } from "../../job/failure-class";
 import { storedMediaType } from "../../file/media-type";
 
 export async function uploadAsset(
-  writes: AtomicWrites,
+  writes: Pick<AtomicWrites, "createAsset">,
   storage: FileStorage,
   file: {
     name: string;
@@ -175,6 +175,7 @@ if (import.meta.vitest) {
       deleteVersion: vi.fn(async () => { throw new Error("not used"); }),
       saveJob: vi.fn(async () => { throw new Error("not used"); }),
       saveVerified: vi.fn(async () => { throw new Error("not used"); }),
+      editUserMeta: vi.fn(async () => { throw new Error("not used"); }),
       deleteAsset: vi.fn(async () => { throw new Error("not used"); }),
     };
     return { writes, calls };

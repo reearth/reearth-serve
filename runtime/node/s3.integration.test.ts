@@ -123,13 +123,18 @@ describe("the Node runtime with an object store", () => {
     const created = await fetch(url("/api/v1/assets/uploads"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ filename: "photo.png", contentType: "image/png", size: content.byteLength }),
+      body: JSON.stringify({
+        filename: "photo.png", contentType: "image/png", size: content.byteLength,
+        sha256: createHash("sha256").update(content).digest("hex"),
+      }),
     });
     expect(created.status).toBe(201);
     const session = (await created.json()) as { uploadId: string; url: string; headers: Record<string, string> };
     expect(new URL(session.url).origin).toBe(objectStore.OBJECT_STORE_ENDPOINT);
     const put = await fetch(session.url, { method: "PUT", headers: session.headers, body: content });
     expect(put.status).toBe(200);
+    // What a client that lost the answer sees when it sends the bytes again.
+    expect((await fetch(session.url, { method: "PUT", headers: session.headers, body: content })).status).toBe(412);
 
     await restart();
     const completed = await fetch(url(`/api/v1/assets/uploads/${session.uploadId}/complete`), {

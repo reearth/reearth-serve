@@ -26,6 +26,7 @@
     "GET /api/v1/projects": "signed-in",
     "GET /api/v1/projects/:id": "project-role",
     "GET /api/v1/projects/:id/compat/buckets": "project-role",
+    "GET /api/v1/projects/:id/compat/buckets/:bucket/imports": "project-role",
     "GET /api/v1/projects/:id/compat/credentials": "project-role",
     "GET /api/v1/projects/:id/events": "project-role",
     "GET /api/v1/projects/:id/hosts": "project-role",
@@ -60,6 +61,7 @@
     "POST /api/v1/jobs/:id/retry": "asset-role",
     "POST /api/v1/projects": "workspace-role",
     "POST /api/v1/projects/:id/compat/buckets": "project-role",
+    "POST /api/v1/projects/:id/compat/buckets/:bucket/imports": "project-role",
     "POST /api/v1/projects/:id/compat/credentials": "project-role",
     "POST /api/v1/projects/:id/webhooks": "project-role",
     "POST /api/v1/projects/:id/webhooks/:webhookId/replay": "project-role",
@@ -85,18 +87,27 @@
     "DELETE /storage/v1/b/:bucket/o/:object/acl/:entity": "compat-credential",
     "DELETE /upload/storage/v1/b/:bucket/o": "compat-credential",
     "GET /*": "compat-credential",
+    "GET /.well-known/jwks.json": "public",
     "GET /download/storage/v1/b/:bucket/o/:object": "compat-credential",
     "GET /storage/v1/b/:bucket/o": "compat-credential",
     "GET /storage/v1/b/:bucket/o/:object": "compat-credential",
     "GET /storage/v1/b/:bucket/o/:object/acl": "compat-credential",
     "GET /storage/v1/b/:bucket/o/:object/acl/:entity": "compat-credential",
     "OPTIONS /*": "public",
+    "PATCH /storage/v1/b/:bucket/o/:object": "compat-credential",
     "PATCH /storage/v1/b/:bucket/o/:object/acl/:entity": "compat-credential",
     "POST /storage/v1/b/:bucket/o/:object/acl": "compat-credential",
+    "POST /storage/v1/b/:bucket/o/:object/copyTo/b/:toBucket/o/:toObject": "compat-credential",
+    "POST /storage/v1/b/:bucket/o/:object/rewriteTo/b/:toBucket/o/:toObject": "compat-credential",
     "POST /token": "public",
     "POST /upload/storage/v1/b/:bucket/o": "compat-credential",
     "PUT /*": "compat-credential",
+    "PUT /storage/v1/b/:bucket/o/:object": "compat-credential",
     "PUT /storage/v1/b/:bucket/o/:object/acl/:entity": "compat-credential",
     "PUT /upload/storage/v1/b/:bucket/o": "compat-credential"
+  },
+  "s3": {
+    "ALL /*": "compat-access-key",
+    "OPTIONS /*": "public"
   }
 }

@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"runtime/debug"
 	"strconv"
 )
 
@@ -72,6 +73,8 @@ func main() {
 		cfg.ObjectStore.Endpoint, cfg.ObjectStore.Bucket, cfg.ObjectStore.Region, cfg.ObjectStore.PathStyle,
 		extraction.jobID(), cfg.AssetID, cfg.VersionID, cfg.ArchiveKey, cfg.ArchiveFormat, cfg.WorkerAPIURL,
 		maskString(cfg.ObjectStore.AccessKeyID))
+
+	log.Printf("memory limit of the Go runtime: %d MiB", debug.SetMemoryLimit(-1)>>20)
 
 	if err := NewExtractionWorker(r2, extraction).RunAndReport(ctx, logBuf); err != nil {
 		os.Exit(1)

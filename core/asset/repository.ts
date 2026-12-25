@@ -2,6 +2,8 @@ import type { AssetMetadata, AssetVersion, StoredFile, UploadSession, UploadPart
 import type { Job } from "../job/model";
 import type { SiteHost } from "../site/repository";
 import type { CompatPublish } from "../compat/repository";
+import type { MetadataEdit } from "../compat/model";
+import type { NewNotice } from "../compat/notice-store";
 import type { BlobRefKey, Retirement } from "../blob/model";
 
 /**
@@ -114,6 +116,12 @@ export interface MetadataStore {
   list(options: ListOptions): Promise<ListResult<AssetMetadata>>;
 }
 
+/** An asset and the version it serves: its active one, else its latest. Null for an asset without versions. */
+export interface ServedAsset {
+  asset: AssetMetadata;
+  version: AssetVersion | null;
+}
+
 /**
  * An asset's versions. Its original upload is version 0 once it has an ID
  * (ADR-005); until then, or after it was deleted, no method returns it.
@@ -129,6 +137,14 @@ export interface VersionStore {
   find(id: string): Promise<AssetVersion | null>;
   findByAssetId(assetId: string, options?: { limit?: number; cursor?: string }): Promise<ListResult<AssetVersion>>;
   findLatest(assetId: string): Promise<AssetVersion | null>;
+  /**
+   * By the ID of an asset or of a version. For a version's ID, `version` is
+   * that version. Both rows come from one moment. Read apart, the bytes of an
+   * old version could go out under the access its asset got later.
+   */
+  findServed(id: string): Promise<ServedAsset | null>;
+  /** By the ID of an asset only, with how many versions it has. */
+  findCurrent(assetId: string): Promise<(ServedAsset & { count: number }) | null>;
   /**
    * One version by its per-asset number (ADR-005's `version` column), which is
    * what a `v{n}--` preview host names (ADR-013 B4). Paging `findByAssetId`
@@ -302,6 +318,16 @@ export interface AtomicWrites {
     releasedAt?: number;
     ifExpiredAt?: number;
   }): Promise<{ releasedSiteHosts: SiteHost[] }>;
+  /**
+   * Change the user metadata of an asset, or of its later version `versionId`,
+   * and record the archive notice the object then owes (ADR-019 section 7).
+   * Returns the metadata as it became, or null when the row is gone. Without
+   * `versionId` the caller means the asset's first version, so null too, with
+   * nothing changed, once that version was deleted.
+   */
+  editUserMeta(input: {
+    target: { assetId: string; versionId: string | null }; edit: MetadataEdit; notice: NewNotice | null; now: number;
+  }): Promise<Record<string, unknown> | null>;
 }
 
 /**
@@ -389,13 +415,23 @@ export interface PresignedPut {
   headers: Record<string, string>;
 }
 
+export interface PresignedPutOptions {
+  contentEncoding?: string;
+  sha256?: string;
+  createOnly?: boolean;
+}
+
 export interface PresignedUrlGenerator {
   /**
    * `options.sha256` (lowercase hex) asks the store to verify the upload
    * against it on write (ADR-017 §2); the header that carries it is signed into
    * the URL and returned in `headers`.
+   *
+   * `options.createOnly` asks the store to refuse the write with 412 when the
+   * key already holds an object, by a header handled the same way. Not for a
+   * key that is meant to be written again, such as a thumbnail's.
    */
-  generatePutUrl(key: string, contentType: string, expiresInSeconds: number, options?: { contentEncoding?: string; sha256?: string }): Promise<PresignedPut>;
+  generatePutUrl(key: string, contentType: string, expiresInSeconds: number, options?: PresignedPutOptions): Promise<PresignedPut>;
   createMultipartUpload(key: string, contentType: string, options?: { contentEncoding?: string }): Promise<string>;
   generateUploadPartUrl(key: string, uploadId: string, partNumber: number, expiresInSeconds: number): Promise<string>;
   completeMultipartUpload(key: string, uploadId: string, parts: UploadPart[]): Promise<void>;

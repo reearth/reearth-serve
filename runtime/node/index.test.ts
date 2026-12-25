@@ -102,15 +102,16 @@ describe("the Node runtime's compat host gate (ADR-019 §5)", () => {
       OIDC_AUDIENCE: "serve",
     });
     await runtime.deps.projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
-    await runtime.deps.compat.insertBucket({ name: "media" as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
+    await runtime.deps.compat.insertBucket({ name: "media" as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
     const { credential, keyFile } = await issueCredential({
       projectId: "p1", bucket: "media" as BucketName, role: "viewer", label: null, createdBy: "u1",
       apiOrigin: "http://storage.localhost:8788", now: Date.now(),
     });
     await runtime.deps.compat.insertCredential(credential);
+    const now = Math.floor(Date.now() / 1000);
     const assertion = await new SignJWT({ scope: "https://www.googleapis.com/auth/devstorage.full_control" })
       .setProtectedHeader({ alg: "RS256", kid: keyFile.private_key_id })
-      .setIssuer(keyFile.client_email).setAudience(keyFile.token_uri).setIssuedAt().setExpirationTime("1h")
+      .setIssuer(keyFile.client_email).setAudience(keyFile.token_uri).setIssuedAt(now).setExpirationTime(now + 3600)
       .sign(await importPKCS8(keyFile.private_key, "RS256"));
     const handler = createNodeHandler(runtime);
     const token = await handler(new Request("http://localhost:8788/token", {

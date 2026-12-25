@@ -1,6 +1,6 @@
-import type { AssetMetadata } from "../model";
 import type { MetadataStore, VersionStore } from "../repository";
 
+/** False, with nothing written, when `activeVersionId` names no version of the asset. An asset that is gone stays gone. */
 export async function updateAsset(
   metadata: MetadataStore,
   versions: VersionStore,
@@ -13,14 +13,11 @@ export async function updateAsset(
     /** ADR-013 C1; validated by `checkSpaChange` before this is called. */
     spa?: boolean;
   },
-): Promise<AssetMetadata | null> {
-  const asset = await metadata.find(id);
-  if (!asset) return null;
-
+): Promise<boolean> {
   // Validate activeVersionId if provided
   if (patch.activeVersionId !== undefined && patch.activeVersionId !== null) {
     const version = await versions.find(patch.activeVersionId);
-    if (!version || version.assetId !== id) return null;
+    if (!version || version.assetId !== id) return false;
   }
 
   const updatePatch: { activeVersionId?: string | null; expiresAt?: number; description?: string; userMeta?: Record<string, unknown>; spa?: boolean } = {};
@@ -31,7 +28,5 @@ export async function updateAsset(
   if (patch.spa !== undefined) updatePatch.spa = patch.spa;
 
   await metadata.update(id, updatePatch);
-
-  // Return updated asset
-  return metadata.find(id);
+  return true;
 }

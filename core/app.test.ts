@@ -125,6 +125,9 @@ function fakeDeps(overrides: Partial<Deps> = {}): Deps {
     archiveSettings: NO_ARCHIVE_SETTINGS,
     compat: strictFake("compat"),
     compatApiHost: undefined,
+    compatS3: null,
+    compatUpstreams: null,
+    compatNotice: null,
     sessions: new MemorySessionStore(),
     sessionTtlSeconds: 60,
     internalApiSecret: undefined,
@@ -173,7 +176,9 @@ describe("createApp with hand-built deps", () => {
         metadata,
         storage,
         sessions,
-        versions: strictFake<VersionStore>("versions", { find: async () => null, findLatest: async () => null }),
+        versions: strictFake<VersionStore>("versions", {
+          findServed: async (id) => ({ asset: (await metadata.find(id))!, version: null }),
+        }),
       }),
     );
 

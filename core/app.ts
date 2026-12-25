@@ -3,7 +3,8 @@ import { describeRoute } from "hono-openapi";
 import { Scalar } from "@scalar/hono-api-reference";
 import { assetRoutes } from "./asset/handler";
 import { SIGNED_URLS_PATH, signedUrlCors } from "./asset/handler/signed-urls";
-import { fileRoutes } from "./file/handler";
+import { deliverUpstream, fileRoutes } from "./file/handler";
+import { bodyNeedsUser, limitedBody, MAX_BODY_BYTES } from "./body-limit";
 import { jobRoutes, jobInternalRoutes } from "./job/handler";
 import { projectRoutes } from "./project/handler";
 import { registerInternalEventRoutes } from "./event/handler";
@@ -21,6 +22,8 @@ import { compatHostMiddleware, type CompatHost } from "./compat/hosts";
 import { compatApiOrigin } from "./compat/handler";
 import { gcsApp } from "./compat/gcs/app";
 import { gcsError } from "./compat/gcs/wire";
+import { s3App } from "./compat/s3/app";
+import { s3Error, s3ErrorResponse } from "./compat/s3/errors";
 import { objectReader } from "./compat/layer";
 import type { MountedEntry } from "./compat/mounts";
 import { objectsHost } from "./compat/objects-host";
@@ -54,7 +57,7 @@ export function createApp(deps: Deps) {
   const site = siteApp(deps);
   const objects = objectsApp(deps);
   app.use("*", compatHostMiddleware(
-    { api: deps.compatApiHost, objects: deps.compatObjectsHost },
+    { api: deps.compatApiHost, objects: deps.compatObjectsHost, s3: deps.compatS3?.host },
     compatDispatch(deps, (req, mountedEntry) => objects.fetch(req, { mountedEntry })),
   ));
 
@@ -131,6 +134,11 @@ export function createApp(deps: Deps) {
     : null;
   app.use("*", injectDeps(deps, { deliveryHost: "apex", bearerVerifier }));
 
+  // Ahead of the routes, whose validators read the body before their handler checks the caller.
+  app.use("/api/v1/projects/*", bodyNeedsUser);
+  app.use("/api/v1/workspaces/*", bodyNeedsUser);
+  app.use("/api/v1/*", limitedBody);
+
   // Public API (versioned)
   app.route("/api/v1/assets", assetRoutes);
   app.route("/api/v1/jobs", jobRoutes);
@@ -148,6 +156,7 @@ export function createApp(deps: Deps) {
   // who sees a permalink could mark the victim's job failed or "complete"
   // with bogus metadata.
   app.use("/api/internal/*", internalApiAuth(deps.internalApiSecret));
+  app.use("/api/internal/*", limitedBody);
   app.route("/api/internal/jobs", jobInternalRoutes);
 
   // Internal asset existence check (for container TTL checks). An extractor
@@ -181,6 +190,7 @@ let cachedSpec: ReturnType<typeof buildSpec> | undefined;
 function openApiSpec(app: Hono<AppEnv>): ReturnType<typeof buildSpec> {
   cachedSpec ??= buildSpec(app)
     .then(declareTenancyUnavailable)
+    .then(declareBodyTooLarge)
     .catch((e: unknown) => {
       cachedSpec = undefined;
       throw e;
@@ -209,6 +219,25 @@ function declareTenancyUnavailable(spec: Spec): Spec {
     for (const op of Object.values(item ?? {})) {
       if (op && typeof op === "object" && "responses" in op && op.responses) {
         op.responses["503"] ??= { $ref: "#/components/responses/TenancyUnavailable" };
+      }
+    }
+  }
+  return spec;
+}
+
+const BODY_TOO_LARGE_RESPONSE = {
+  description: `The request body is larger than ${MAX_BODY_BYTES} bytes`,
+  content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+} as const;
+
+function declareBodyTooLarge(spec: Spec): Spec {
+  spec.components ??= {};
+  spec.components.responses = { ...spec.components.responses, BodyTooLarge: BODY_TOO_LARGE_RESPONSE };
+  for (const item of Object.values(spec.paths ?? {})) {
+    for (const op of Object.values(item ?? {})) {
+      if (!op || typeof op !== "object" || !("requestBody" in op) || !op.requestBody || !("responses" in op) || !op.responses) continue;
+      if ("content" in op.requestBody && "application/json" in op.requestBody.content) {
+        op.responses["413"] ??= { $ref: "#/components/responses/BodyTooLarge" };
       }
     }
   }
@@ -245,13 +274,18 @@ function compatDispatch(
 ): (host: CompatHost, req: Request) => Response | Promise<Response> {
   const apiOrigin = compatApiOrigin(deps.compatApiHost, deps.baseUrl);
   const gcs = apiOrigin ? gcsApp(deps, apiOrigin) : null;
-  const objects = objectsHost(objectReader(deps), objectsFetch);
+  const s3 = deps.compatS3 ? s3App(deps, deps.compatS3, deps.baseUrl) : null;
+  const objects = objectsHost(objectReader(deps), objectsFetch, deliverUpstream);
   return (host, req) => {
     switch (host.kind) {
       case "gcs-api":
         return gcs ? gcs.fetch(req) : gcsError("xml", "not_implemented");
       case "gcs-api-virtual-host":
         return gcsError("xml", "not_implemented", `Not implemented: virtual-hosted-style URLs. Use path-style URLs on ${deps.compatApiHost}.`);
+      case "s3-api":
+        return s3 ? s3.fetch(req) : s3ErrorResponse(s3Error("NotImplemented"));
+      case "s3-virtual-host":
+        return s3ErrorResponse(s3Error("NotImplemented", `Virtual-hosted-style addressing is not implemented. Use path-style URLs on ${deps.compatS3?.host}.`));
       case "objects-path-style":
       case "objects-virtual-host":
       case "objects-no-bucket":
@@ -303,6 +337,8 @@ function injectDeps(
     c.set("eventLog", deps.eventLog);
     c.set("webhooks", deps.webhooks);
     c.set("compatApiHost", deps.compatApiHost);
+    c.set("compatS3", deps.compatS3);
+    c.set("compatUpstreams", deps.compatUpstreams);
     c.set("deliveryHost", opts.deliveryHost);
     c.set("bearerVerifier", opts.bearerVerifier);
     await next();

@@ -333,6 +333,12 @@ describe.runIf(COMPAT_HOST && GO)("Go storage client v1.69 (e2e/compat-gcs)", ()
     expect((await assetsOf(admin, projectId)).map((a) => a.filename)).toEqual(["new.txt"]);
   }, 120_000);
 
+  test("Update changes an object's metadata alone, under its preconditions", async () => {
+    const { bucket, path } = await keyFileOnDisk();
+    const { stdout } = await scenario("metadata", { E2E_GCS_KEY_FILE: path, E2E_GCS_BUCKET: bucket });
+    expect(stdout.trim().split("\n")).toEqual(["metadata merged", "metadata matched", "metadata cleared", "refused with 412", "refused with 501"]);
+  }, 120_000);
+
   test("mount: an archive's entries list, read whole, in ranges and as gzip, refuse a write, and go with the folder", async () => {
     const { admin, bucket, path, projectId } = await keyFileOnDisk({ mount: { prefix: "assets/", depth: 2, strip: "skip-top" } });
     const { stdout } = await scenario("mount", { E2E_GCS_KEY_FILE: path, E2E_GCS_BUCKET: bucket, E2E_GZIP_PASSTHROUGH: String(NODE_RUNTIME) });

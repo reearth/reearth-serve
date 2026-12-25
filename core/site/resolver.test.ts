@@ -46,7 +46,7 @@ function version(n: number): AssetVersion {
 function setup(rows: SiteHost[] = [], opts: { cache?: MemoryKeyValue; versions?: number[] } = {}) {
   const hosts = new MemorySiteHostStore();
   for (const r of rows) hosts.hosts.set(r.hostname, r);
-  const versions = new MemoryVersionStore();
+  const versions = new MemoryVersionStore(() => undefined);
   for (const n of opts.versions ?? []) versions.versions.set(version(n).id, version(n));
   const cache = opts.cache;
   const resolver = composeSiteHostResolver({ hosts, versions, cache, suffix: SUFFIX });
@@ -63,7 +63,7 @@ describe("composeSiteHostResolver", () => {
     // A store that throws if anything reads it: an ID host must cost no I/O.
     const resolver = composeSiteHostResolver({
       hosts: new Proxy(hosts, { get() { throw new Error("table read on an ID host"); } }),
-      versions: new MemoryVersionStore(),
+      versions: new MemoryVersionStore(() => undefined),
       suffix: SUFFIX,
     });
     const resolve = (label: string) => resolver({ form: "label", label });
@@ -143,7 +143,7 @@ describe("preview hosts (ADR-013 B4)", () => {
 
   test("a left side that is not a version is a 404, with no table read", async () => {
     const hosts = new MemorySiteHostStore();
-    const versions = new MemoryVersionStore();
+    const versions = new MemoryVersionStore(() => undefined);
     const resolver = composeSiteHostResolver({
       hosts: new Proxy(hosts, { get() { throw new Error("table read on a bad preview label"); } }),
       versions, suffix: SUFFIX,
@@ -300,7 +300,7 @@ describe("the resolution cache", () => {
       delete: async () => { throw new Error("kv down"); },
     };
     const resolver = composeSiteHostResolver({
-      hosts, versions: new MemoryVersionStore(), cache: broken, suffix: SUFFIX,
+      hosts, versions: new MemoryVersionStore(() => undefined), cache: broken, suffix: SUFFIX,
     });
     const resolve = (label: string) => resolver({ form: "label", label });
     expect(await resolve("flood-map")).toEqual({ kind: "asset", id: ASSET_ID });

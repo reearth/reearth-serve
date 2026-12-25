@@ -1,5 +1,6 @@
 import { deflateRawSync } from "node:zlib";
 import { fixture } from "./fixture";
+import { storeCredentials } from "./service-fixture";
 import { MemoryProjectStore } from "./site-fixture";
 import { writeZip, type SyntheticEntry } from "./zip";
 import type { ServiceRole } from "../../core/auth/types";
@@ -17,7 +18,9 @@ export async function mountFixture({ mount = MOUNT, now, ...overrides }: Partial
   const projects = new MemoryProjectStore();
   await projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
   const f = await fixture({ projects, ...overrides });
-  await f.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount, createdAt: 0, defaultObjectAccess: "restricted" });
+  await f.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
+  await storeCredentials(f.compat, ["cred-viewer"], { role: "viewer" });
+  await storeCredentials(f.compat, ["cred-editor"]);
   const service = (role: ServiceRole) => ({
     kind: "service" as const, id: `cred-${role}` as CredentialId, grant: { projectId: "p1", bucket: BUCKET as BucketName, role }, revokedAt: null,
   });

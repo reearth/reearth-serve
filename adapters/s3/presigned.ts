@@ -1,6 +1,6 @@
 import type { UploadPart } from "../../core/asset/model";
 import { sha256HexToBase64 } from "../../core/asset/integrity";
-import type { PresignedPut, PresignedUrlGenerator } from "../../core/asset/repository";
+import type { PresignedPut, PresignedPutOptions, PresignedUrlGenerator } from "../../core/asset/repository";
 import { requireObjectPath, type S3Client } from "./client";
 import { abortUpload, completeUpload, createUpload } from "./multipart";
 
@@ -17,17 +17,16 @@ export class S3PresignedUrlGenerator implements PresignedUrlGenerator {
     key: string,
     contentType: string,
     expiresInSeconds: number,
-    options?: { contentEncoding?: string; sha256?: string },
+    options?: PresignedPutOptions,
   ): Promise<PresignedPut> {
-    // Signed, so a client cannot leave it out, and returned, so the client can send it.
-    const checksum = checksumHeaders(options?.sha256);
+    const extra = { ...checksumHeaders(options?.sha256), ...(options?.createOnly && { "If-None-Match": "*" }) };
     const url = await this.#client.presign({
       method: "PUT",
       path: requireObjectPath(key),
-      headers: { ...contentHeaders(contentType, options?.contentEncoding), ...checksum },
+      headers: { ...contentHeaders(contentType, options?.contentEncoding), ...extra },
       expiresInSeconds,
     });
-    return { url, headers: checksum };
+    return { url, headers: extra };
   }
 
   async createMultipartUpload(key: string, contentType: string, options?: { contentEncoding?: string }): Promise<string> {

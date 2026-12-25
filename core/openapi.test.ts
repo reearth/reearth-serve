@@ -229,8 +229,8 @@ describe("OpenAPI document", () => {
     type Media = { examples?: Record<string, { value: unknown }> };
     const { paths } = await loadSpec() as unknown as { paths: Record<string, Record<string, { requestBody?: { content: Record<string, Media> }; responses: Record<string, { content?: Record<string, Media> }> }>> };
     const create = paths["/api/v1/assets/uploads"].post;
-    expect(Object.keys(create.requestBody?.content["application/json"].examples ?? {})).toEqual(["single", "declared", "stated", "multipart"]);
-    expect(Object.keys(create.responses["201"].content?.["application/json"].examples ?? {})).toEqual(["single", "declared", "multipart"]);
+    expect(Object.keys(create.requestBody?.content["application/json"].examples ?? {})).toEqual(["single", "stated", "multipart"]);
+    expect(Object.keys(create.responses["201"].content?.["application/json"].examples ?? {})).toEqual(["gzip", "single", "multipart"]);
     expect(paths["/api/v1/assets/uploads/{id}/complete"].post.requestBody?.content["application/json"].examples).toHaveProperty("multipart");
     const ndjson = paths["/api/v1/assets/{id}/files"].get.responses["200"].content?.["application/x-ndjson"].examples ?? {};
     expect(typeof ndjson.archive?.value).toBe("string");
@@ -272,6 +272,16 @@ describe("OpenAPI document", () => {
     expect(paths["/files/{id}/{path}"].get.responses["503"]).not.toEqual({ $ref: "#/components/responses/TenancyUnavailable" });
   });
 
+  test("every operation with a JSON body declares 413, and the uploads of a file keep their own", async () => {
+    const { paths } = await loadSpec();
+    const shared = { $ref: "#/components/responses/BodyTooLarge" };
+    const json = Object.values(paths).flatMap((item) => Object.values(item))
+      .filter((op) => "application/json" in ((op as { requestBody?: { content?: object } }).requestBody?.content ?? {}));
+    expect(json.length).toBeGreaterThan(10);
+    for (const op of json) expect(op.responses["413"]).toEqual(shared);
+    expect(paths["/api/v1/assets"].post.responses["413"]).not.toEqual(shared);
+  });
+
   test("documents file delivery as anonymous, or a delivery token or bearer for a restricted asset", async () => {
     const spec = await loadSpec();
     const op = spec.paths["/files/{id}/{path}"]?.get;
@@ -280,6 +290,6 @@ describe("OpenAPI document", () => {
     expect(paramsOf(spec, op).map((p) => `${p.in}:${p.name}`)).toEqual(
       expect.arrayContaining(["path:id", "path:path", "query:thumb", "header:Range", "header:Accept-Encoding", "header:If-None-Match"]),
     );
-    expect(Object.keys(op.responses).sort()).toEqual(["200", "206", "301", "304", "400", "401", "403", "404", "416", "429", "501", "502", "503"]);
+    expect(Object.keys(op.responses).sort()).toEqual(["200", "206", "301", "304", "400", "401", "403", "404", "412", "416", "429", "501", "502", "503"]);
   });
 });

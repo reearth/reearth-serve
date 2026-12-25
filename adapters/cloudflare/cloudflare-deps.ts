@@ -35,7 +35,13 @@ import { NoopProvisioner, type CustomHostnameProvisioner } from "../../core/site
 import { apexHost } from "../../core/site/middleware";
 import { parseCredentialedOrigins } from "../../core/file/cors";
 import { parseCompatHosts } from "../../core/compat/hosts";
+import { parseS3Settings } from "../../core/compat/s3/settings";
 import { parseSignedPathPrefix } from "../../core/compat/gcs/signed-url";
+import { compatApiOrigin } from "../../core/compat/handler";
+import { parseNoticeConfig } from "../../core/compat/notice-config";
+import { parseUpstreams } from "../../core/compat/upstream";
+import { upstreamsOf } from "../../core/compat/upstream-client";
+import { rawFetch } from "./raw-fetch";
 import { checkSiteIsolation, PUBLIC_SUFFIX_OVERRIDE_NOTICE } from "../../core/site/isolation";
 import { anonymousUploadEnabled } from "../../core/auth/anonymous-upload";
 import { WebCryptoDeliveryTokenCodec } from "../webcrypto/delivery-token";
@@ -56,6 +62,18 @@ const DEFAULT_STUCK_THRESHOLD_MS = 24 * 60 * 60 * 1000; // 24 hours
 // spends ~70% of that on the cleanup loop and leaves the rest for retriggers.
 const CLEANUP_SUBREQUEST_BUDGET = 700;
 
+/** Keys one S3 DeleteObjects may delete: each costs about 14 of an invocation's ~1000 subrequests. */
+const S3_DELETES_PER_REQUEST = 50;
+
+/**
+ * A request has 30 seconds of processor time by default. MD5, CRC32C and a
+ * checksum the client asked for take about 16 of them for 2 GiB on a fast core.
+ */
+const HASHED_BYTES_PER_REQUEST = 2 * 1024 * 1024 * 1024;
+
+/** An import's MD5 and CRC32C run on the CPU time of one scheduled invocation. */
+const MAX_IMPORT_BYTES = 1024 * 1024 * 1024;
+
 /**
  * Cloudflare composition root: the one place that turns Workers bindings into
  * the provider-independent `Deps` the app and the queue/cron handlers run on
@@ -72,7 +90,9 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
   const objectStore = r2Credentials(env);
   const tenancyConfig = parseTenancyConfig(env);
   const archiveSettings = parseArchiveSettings(env);
-  const compatHosts = parseCompatHosts({ api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST }, { baseUrl: env.BASE_URL, siteHostSuffix: env.SITE_HOST_SUFFIX });
+  const compatHosts = parseCompatHosts({ api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST, s3: env.COMPAT_S3_HOST }, { baseUrl: env.BASE_URL, siteHostSuffix: env.SITE_HOST_SUFFIX });
+  const compatS3 = parseS3Settings(compatHosts.s3, { region: env.COMPAT_S3_REGION, secretKeys: env.COMPAT_SECRET_KEYS });
+  const upstreams = parseUpstreams(env.COMPAT_UPSTREAMS);
   // One KeyValue per invocation, shared by every store that only needs
   // "JSON blob under a key with a TTL" (ADR-012 §2).
   const kv = new CloudflareKeyValue(env.KV);
@@ -102,7 +122,7 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
       sql, events: recorder, siteHosts: stores.siteHosts,
       hosts: {
         baseUrl: env.BASE_URL, siteHostSuffix: env.SITE_HOST_SUFFIX, siteFallbackOrigin: env.SITE_FALLBACK_ORIGIN,
-        compatApiHost: compatHosts.api, compatObjectsHost: compatHosts.objects,
+        compatApiHost: compatHosts.api, compatObjectsHost: compatHosts.objects, compatS3,
       },
       transport: (allowed) => new CloudflareWebhookTransport(new DohAddressResolver(env.SITE_DNS_RESOLVER_URL || undefined), allowed),
       // Without the queue only the schedule sends, a bounded number each time.
@@ -150,6 +170,9 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     archives,
     compat: new SqlCompatStore(sql),
     compatApiHost: compatHosts.api,
+    compatS3: compatS3 && { ...compatS3, deletesPerRequest: S3_DELETES_PER_REQUEST },
+    compatUpstreams: upstreams && upstreamsOf(upstreams, rawFetch, MAX_IMPORT_BYTES),
+    compatNotice: parseNoticeConfig({ notice: env.COMPAT_ARCHIVE_NOTICE, key: env.COMPAT_NOTICE_KEY }, compatApiOrigin(compatHosts.api, env.BASE_URL)),
     compatObjectsHost: compatHosts.objects,
     compatSignedPathPrefix: parseSignedPathPrefix(env.COMPAT_SIGNED_PATH_PREFIX),
 
@@ -177,7 +200,7 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     }),
     extractionStuckThresholdMs:
       parseInt(env.EXTRACTION_STUCK_THRESHOLD_SECONDS || "", 10) * 1000 || DEFAULT_STUCK_THRESHOLD_MS,
-    limits: { subrequestBudget: CLEANUP_SUBREQUEST_BUDGET },
+    limits: { subrequestBudget: CLEANUP_SUBREQUEST_BUDGET, hashedBytesPerRequest: HASHED_BYTES_PER_REQUEST },
     archiveSettings,
     // Hashing rows stored before ADR-017 (P4). Off unless "true": each run
     // reads a whole object in the extractor container, so turning it on is an

@@ -1,7 +1,9 @@
 #!/usr/bin/env tsx
 // List, and with --revoke revoke, the service keys (ADR-019) of one workspace,
-// or one key. The API that revokes a key needs an active workspace; this works
-// on the database, so it also serves a workspace that has been deactivated.
+// or one key: those of the GCS API and those of the S3 API alike. The API that
+// revokes a key needs an active workspace; this works on the database, so it
+// also serves a workspace that has been deactivated. A database that lacks
+// either table of keys is refused, with nothing changed.
 //
 //   npm run keys:revoke -- <database> (--workspace <id> | --key <id>) [--revoke]
 //
@@ -30,6 +32,7 @@ export type Command = { database: Database; target: Target; revoke: boolean };
 export type Run = (sql: string) => Promise<Row[]>;
 
 export type ServiceKey = {
+  protocol: string;
   id: string;
   label: string | null;
   role: string;
@@ -83,18 +86,23 @@ export function parseCommand(argv: string[]): Command {
 // wrangler takes no bound parameters.
 const quote = (text: string) => `'${text.replaceAll("'", "''")}'`;
 
-const selected = ({ kind, id }: Target) => kind === "key"
-  ? `k.id = ${quote(id)}`
+const TABLES = [
+  { protocol: "gcs", table: "compat_credentials", id: "id" },
+  { protocol: "s3", table: "compat_access_keys", id: "access_key_id" },
+];
+
+const selected = ({ kind, id }: Target, idColumn: string) => kind === "key"
+  ? `k.${idColumn} = ${quote(id)}`
   : `k.project_id IN (SELECT id FROM projects WHERE workspace_id = ${quote(id)})`;
 
 export async function listKeys(run: Run, target: Target): Promise<ServiceKey[]> {
-  const rows = await run(
-    `SELECT k.id, k.label, k.role, k.bucket, k.project_id, k.revoked_at, p.name AS project_name, p.workspace_id
-       FROM compat_credentials AS k LEFT JOIN projects p ON p.id = k.project_id
-       WHERE ${selected(target)}
-       ORDER BY k.project_id, k.created_at, k.id`,
-  );
+  const keys = TABLES.map(({ protocol, table, id }) =>
+    `SELECT '${protocol}' AS protocol, k.${id} AS id, k.label, k.role, k.bucket, k.project_id, k.created_at, k.revoked_at, p.name AS project_name, p.workspace_id
+       FROM ${table} AS k LEFT JOIN projects p ON p.id = k.project_id
+       WHERE ${selected(target, id)}`);
+  const rows = await run(`SELECT * FROM (${keys.join(" UNION ALL ")}) ORDER BY project_id, created_at, id`);
   return rows.map((row) => ({
+    protocol: String(row.protocol),
     id: String(row.id),
     label: row.label as string | null,
     role: String(row.role),
@@ -108,10 +116,16 @@ export async function listKeys(run: Run, target: Target): Promise<ServiceKey[]> 
 
 /** Writes what the API's revoke writes. A key that is revoked already keeps its time. Returns the ids it revoked. */
 export async function revokeKeys(run: Run, target: Target, now: number): Promise<string[]> {
-  const rows = await run(
-    `UPDATE compat_credentials AS k SET revoked_at = ${Math.trunc(now)} WHERE revoked_at IS NULL AND ${selected(target)} RETURNING id`,
-  );
-  return rows.map((row) => String(row.id));
+  const revoked: string[] = [];
+  for (const [i, { table, id }] of TABLES.entries()) {
+    const rows = await run(
+      `UPDATE ${table} AS k SET revoked_at = ${Math.trunc(now)} WHERE revoked_at IS NULL AND ${selected(target, id)} RETURNING ${id} AS id`,
+    ).catch((e: Error) => {
+      throw new Error(`Revoked ${revoked.length}, but the ${TABLES.slice(i).map((t) => t.protocol).join(" and ")} keys may still be active. Run it again. ${e.message}`);
+    });
+    revoked.push(...rows.map((row) => String(row.id)));
+  }
+  return revoked;
 }
 
 export async function openDatabase(database: Database, writable: boolean): Promise<Run> {
@@ -156,7 +170,7 @@ const text = (value: string | null) => (value === null ? "none" : JSON.stringify
 
 function describe(key: ServiceKey): string {
   const state = key.revokedAt === null ? "active" : `revoked ${new Date(key.revokedAt).toISOString()}`;
-  return `  ${text(key.id)}  ${state}  label ${text(key.label)}  role ${key.role}  bucket ${text(key.bucket)}  ` +
+  return `  ${text(key.id)}  ${key.protocol}  ${state}  label ${text(key.label)}  role ${key.role}  bucket ${text(key.bucket)}  ` +
     `project ${text(key.projectId)} ${text(key.projectName)}  workspace ${text(key.workspaceId)}`;
 }
 

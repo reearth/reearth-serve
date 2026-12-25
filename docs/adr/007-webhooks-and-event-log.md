@@ -264,7 +264,7 @@ Basin Catalog has no setting that expires rows. The job deletes them.
   one per user and project, and a table in the live database, `event_actors`,
   says which user it belongs to. Erasing a person deletes that user's rows, and
   removes the user ID from the `created_by` columns of site hosts (null) and
-  compatibility credentials (`erased`, as that column cannot be null), which could otherwise be matched to an event. After that Serve
+  compatibility credentials and S3 access keys (`erased`, as that column cannot be null), which could otherwise be matched to an event. After that Serve
   has no record of whose events they were, in the live database or in the
   warehouse, and no file has to be rewritten. The project keeps its history. The
   project, time and type of an event remain, so someone who knows that a project

@@ -75,15 +75,29 @@ Node runtime.
 **GCS comes first.** CMS is the application that has to move, and it
 has no S3 driver. S3 follows, with the same object layer.
 
+The S3 API answers on a host of its own, `COMPAT_S3_HOST`, and is off while
+it is unset. It takes path-style URLs only; `{bucket}.{host}` answers
+`NotImplemented`. The host may not equal, contain or sit under the other
+compatibility hosts or cover the `BASE_URL` host. `COMPAT_S3_HOST` and
+`COMPAT_SECRET_KEYS` (§4) come together or not at all, and
+`COMPAT_S3_REGION` (default `us-east-1`) only with them; any other
+combination refuses to start. On Cloudflare, where each setting takes effect
+on its own, change the two in one `wrangler secret bulk`.
+
 ### 2. Buckets and keys
 
 A **compat bucket** is a name that belongs to one project. Its objects
-are that project's assets; there is no second store.
+are that project's assets; there is no second store. A project holds at most 20
+buckets, since names are shared by every project of a server. The insert itself
+checks the limit, so requests at once cannot pass it. One over it answers `400`.
+A project that already holds more keeps them.
 
 ```sql
 compat_buckets(name PRIMARY KEY, project_id, mount_rule, upstream, last_generation)
 compat_bindings(bucket, key, binding, asset_id, PRIMARY KEY (bucket, key))
 ```
+
+`upstream` is the name of a profile the operator configured (§7), or empty.
 
 A binding row names either one exact key (`binding = 'object'`) or one
 mounted folder (`binding = 'folder'`, key ending in `/`). Its
@@ -220,10 +234,10 @@ deletes. A `.zip` whose directory cannot be read has no entries.
 |-----------|-----|----|-------|
 | Write | `uploadType=media/multipart/resumable` | `PutObject`, multipart upload | New asset, or new version of the asset the key resolves to (ADR-005) |
 | Read | XML path `/{bucket}/{object}`, JSON `alt=media`; `Range`; `Accept-Encoding: gzip` | `GetObject`, `HeadObject` | Existing `/files` delivery, including gzip passthrough, after the front end authorizes `read_asset` for its service principal |
-| Metadata | `objects.get` | `HeadObject` | Version row; generation as below |
+| Metadata | `objects.get`; `objects.patch` and `objects.update` for custom metadata | `HeadObject` | Version row; generation as below |
 | List | `objects.list` (`prefix`, `delimiter=/`, `pageToken`, `startOffset`, `endOffset`) | `ListObjectsV2` | Range scan on `(bucket, key)`, merged with each mounted folder's entry table (see below) |
 | Delete | `objects.delete` | `DeleteObject`, `DeleteObjects` | See below |
-| Copy | `objects.copy`, `rewrite` | `CopyObject` | Metadata-only when the source has a blob key (ADR-017 §3) |
+| Copy | `objects.copy`, `rewrite` | `CopyObject`, `UploadPartCopy` | One use case: open the source, write the target (see below) |
 | Visibility | `predefinedAcl`, object `acl`, `x-goog-acl`; ACL `allUsers:READER` set / delete | `x-amz-acl: public-read` / private | ADR-014 `public` / `restricted`, stamped on the asset when it is created (see below) |
 | Custom metadata | `metadata` | `x-amz-meta-*` | Version `userMeta` |
 
@@ -250,7 +264,9 @@ the request that starts a JSON upload, `predefinedAcl` on an XML `PUT`), a
 misspelt `predefinedacl`, `destinationPredefinedAcl`, which belongs to a
 copy, `x-amz-acl`, the `x-amz-grant-*` headers, and any ACL on a chunk of a
 resumable upload. So does a name for an ACL other than
-`acl` in the metadata of a JSON upload. A V4 signature
+`acl` in the metadata of a JSON upload. A copy, which reads only
+`destinationPredefinedAcl`, and a metadata edit, which reads none, refuse
+the same forms. A V4 signature
 covers the method, path, query and signed headers, not the body. On a
 signed `PUT`, `x-goog-acl` therefore counts only when the URL signs it, and
 on a signed JSON upload an `acl` in the body answers 400 while a signed
@@ -301,9 +317,15 @@ object stored as gzip, and so does the layer, but an entry is not such
 an object: its `Range` counts uncompressed bytes. On the public objects
 host, and through a signed URL, a `Range` that starts more than 64 MiB into
 a deflated entry is answered with `200` and the whole entry (ADR-000); a
-service that sends its own token gets the part it asked for. An encrypted
-entry, or one compressed with a method other than store and deflate, is
-listed and its read answers `501`.
+service that sends its own token, or signs its S3 request with headers, gets
+the part it asked for. Over the storage APIs the strong ETag of an entry names
+its decoded bytes, whole or in part. Its gzip form goes out under the weak one,
+so no client joins parts of the two. For an object stored as gzip it is the
+other way round, and on the public objects host it is so for both, as under
+`/files`. A read whose `If-Match` does not name the strong tag of what it would
+get answers `412`. The tag may come without quotes, as clients send the `etag`
+of an object resource. An encrypted entry, or one compressed with a method other
+than store and deflate, is listed and its read answers `501`.
 
 **A list is merged and bounded.** Keys come in UTF-8 byte order: the
 exact bindings, each mounted folder's original, and its entries, with an
@@ -317,12 +339,17 @@ stored. An archive seen for the first time costs up to five for one with
 a central directory in its last MiB or of at most 8 MiB, one more pass
 over a larger directory, and one write. In the database it costs two
 reads per folder or object, one per table built, and a few for the bucket
-itself.
+itself. In a bucket with an upstream (§7) each scan of the listing also asks
+once which of its entries were deleted, and a page ends early once ten scans
+have found some. Only a scan that ends inside a common prefix the page already
+holds goes on past it.
 
 **Deletes are idempotent.** CMS lists a folder and deletes each object,
 and the order is not defined. Deleting the original deletes the asset.
-Deleting an entry inside a mount answers success and does nothing,
-because an entry is part of an immutable version. Deleting a key that no
+Deleting an entry inside a mount answers success and leaves the archive as
+it is, because an entry is part of an immutable version. In a bucket
+without an upstream it does nothing more. In a bucket with one, the
+entry's key names nothing from then on (§7, "Deletes hold"). Deleting a key that no
 longer resolves (its asset already gone) also answers success. Every
 order of the per-object deletes therefore ends with the asset deleted
 and no errors.
@@ -360,6 +387,26 @@ revocation. Delivery reads the mode
 on every request (ADR-014 §5), so `/files` and the public delivery host
 (§6) follow the change at once, apart from copies of a version URL
 that caches already hold.
+
+**A metadata update changes custom metadata and nothing else.**
+`objects.patch` merges the names it is given and drops one set to `null`;
+`objects.update` replaces them all. Both need `update_asset`. The bytes, the
+generation, the hashes, the access mode and the times stay as they are. Two
+edits at once both land, since the merge is one conditional write. `generation`
+and `ifGenerationMatch` are honoured. Serve keeps no metageneration, reports it
+as 1 and answers `501` to a condition on it. A field Serve cannot change
+(`contentType`, `cacheControl`, `acl`, and the rest) answers `501` when it asks
+for something other than what the object has, so nothing is dropped in silence.
+The content type is among them: it decides how a browser treats the object, and
+it was fixed when the version was written. An asset's first version has two
+copies of its metadata (ADR-005): this edit changes the asset's and not the
+version's own, and an edit of the version through the REST API changes only
+the version's own. Metadata is at most 8 KiB, with 32
+bytes added for each name so that the headers of a read stay below what clients
+accept, and a name, a value or a content encoding that no header could carry is refused. The
+same check holds for every write, copy and start of an upload, in both
+protocols, since each read sends these on as headers. An entry of an archive
+answers `409`, as its ACL does, and a signed URL `501`.
 
 **Hashes are either right or absent.** The Go GCS reader checks CRC32C
 against `x-goog-hash` after a full read, and some S3 tools compare a
@@ -433,9 +480,10 @@ folder, and only then lets go of its own key, so two writers of one key
 never end up with one asset on the folder and another on the key. A
 write of another key re-checks the folder while it holds its own claim.
 A commit publishes only while it still holds its session revision and, on an overwrite, the lease on a binding that
-still names the asset it writes. A swept or cancelled session is marked
-gone before its staged chunks are queued for cleanup, so a failed
-cleanup is retried on the next sweep.
+still names the asset it writes. A cancelled session is marked gone
+before its staged chunks are queued for cleanup, so a failed cleanup is
+retried by the sweep, which drops a session and queues its chunks in one
+batch.
 
 **Resumable uploads are staged, then committed once.** The Go client
 uploads anything at or above its 16 MiB chunk size as a resumable
@@ -522,6 +570,129 @@ that never committed, each recorded owner's prefixes are queued for
 cleanup too. None of them can hold the published object, because every
 owner writes under ids of its own.
 
+**Unfinished uploads are limited.** A credential may have 1,000 uploads,
+GCS sessions and S3 multipart uploads together, that are neither finished nor
+expired. The limit is counted in the insert itself, so requests at the same
+time cannot pass it. The next one is refused, with `429` over GCS and with
+`SlowDown` over S3, which clients retry; a finished, cancelled or expired
+upload makes room. A client that lost its upload ids cannot ask for them, since
+neither API lists unfinished uploads here, and has to wait. The number is far above what clients keep open. The AWS
+CLI runs 10 transfers at once, rclone 4, and the Go client opens one session
+per object, so 1,000 is about a hundred busy clients on one key. Uploads that
+were abandoned count for 7 days, which leaves room for 140 a day. A finished
+upload does not count, however many there are. One pass of the sweep takes up
+to 80 expired sessions, finished ones too, and drains up to 100 prefixes, so
+finished uploads alone do not make the queue grow that deletes share. It can
+still grow for a while when many expired assets use up the pass, or when many
+commits were tried and never ended, since each try queues a prefix of its own.
+On Cloudflare 80 a pass is 11,520 sessions a day, what 80 credentials leave
+behind that abandon all they may, all the time. Above that, expired sessions
+stay longer. The count reads every session of the bucket that was not swept
+yet, finished ones included.
+
+**A write leaves its events.** Every change of an asset through the layer is
+recorded in the event log (ADR-007) in the same batch as the change, with the
+credential or access key as its actor. Hiding a key that only the upstream holds
+(§7) changes no asset and leaves none. An import (§7) names the system, since
+nobody asked for it with a credential.
+
+**A copy is a read and a write.** `objects.copy`, `objects.rewrite` and
+`CopyObject` share one use case. It opens the source, streams its bytes
+through the storage port into an ordinary write, and so takes the same
+lease, claims, hashes and publish as any other write. It has bytes of its own,
+so it outlives its source. Letting it reference the source's blob (ADR-017)
+instead is a later change behind the same use case.
+
+- Both ends are in the credential's bucket. A name of any other bucket gets
+  the answer a bucket that does not exist gets.
+- The source's type, encoding and metadata are kept unless the request
+  replaces them: `x-amz-metadata-directive: REPLACE`, or a GCS body that
+  names a type, an encoding or metadata.
+- A copy takes the bucket's default access, but is `restricted` when its
+  source is not `public`, unless the request names an ACL. A copy that names
+  none cannot land on a public object from a source that is not public; it
+  answers 400.
+- A copy onto itself is held to the generation it read, so bytes written in
+  between are never replaced by older ones, and it keeps its access. One of
+  an object that only the upstream has (§7) stores it for the first time, so
+  it follows the rule above. S3 refuses one that changes nothing.
+- `rewrite` finishes in one call (`done: true`), so a `rewriteToken` answers
+  `501`. Source and target generations and `destinationPredefinedAcl` are
+  honoured; the other preconditions, keys and storage classes answer `501`,
+  and so does a signed URL.
+
+**S3 multipart uploads.** Parts arrive in any order, in parallel, and may be
+sent again, so each part is a row of its own, `compat_upload_parts`, and
+its bytes a staged object of its own. A part is stored only while its upload
+is open, and the last one sent for a number wins. `CompleteMultipartUpload`
+seals the upload to the parts it lists in one compare-and-set, checks each
+listed ETag, and then uses the commit engine of the resumable uploads above:
+one owner, one atomic publish, takeover of a silent owner, and the recorded
+result for a repeated request. The preconditions and checksum of a
+`Complete` are stored when it seals, so a takeover applies them too. A
+precondition or checksum that fails at the commit ends the upload, as it
+does for a resumable session.
+
+- Only the credential that created an upload may use it. A GCS session id
+  is not an S3 upload id, nor the reverse.
+- Abort, an upload's expiry after 7 days and the deletion of its bucket
+  remove the part rows and queue the staged bytes for cleanup.
+- An upload has at most 900 parts, numbered 1 to 10,000, so that a commit
+  fits one Worker invocation. S3's 5 MiB minimum part size is not enforced.
+- On Cloudflare a `Complete`, a copy over either protocol and each copied part
+  take at most 2 GiB, since one request reads and hashes all of it. A larger
+  one is refused with `EntityTooLarge` (`413` over GCS) before it is read, and
+  the upload stays open. A GCS resumable session hashes as its chunks arrive
+  and has no such limit. The number assumes a request's default 30 seconds of
+  processor time and was not measured on a Worker. Node has no limit.
+- An upload to a mounted archive's entry is refused when it begins, as a
+  resumable session is.
+- An object with a part copied from a source that is not `public` is
+  `restricted` unless the upload named an ACL. What counts is the source's
+  access when the part was copied, not when the upload completes.
+
+**What an S3 ETag is.** It is the hex MD5 whenever Serve knows the MD5 of the
+exact bytes, a completed multipart upload included, since the commit reads
+every byte. Otherwise it is an opaque value containing `-`, which tools do
+not compare with an MD5. Put, Head, Get, List and Complete answer the same
+one.
+
+**S3 checksums are checked or refused.** `Content-MD5` and the five
+`x-amz-checksum-*` algorithms (CRC32, CRC32C, CRC64NVME, SHA-1, SHA-256), in
+a header or a trailer, are compared before the object becomes visible. A
+request that names two of them, or one Serve does not know, is refused.
+
+**What the S3 API answers.** `GetObject`, `HeadObject`, `PutObject`,
+`DeleteObject`, `DeleteObjects`, `ListObjectsV2`, `HeadBucket`,
+`GetBucketLocation`, `CopyObject` and the multipart operations (create,
+upload part, copy part, list parts, complete, abort). Each accepts a fixed set
+of query parameters and `x-amz-*` headers. Anything else answers
+`NotImplemented` in S3's XML, so a setting Serve would not honour, such as
+encryption, tagging, a grant, a version id, an expected owner or a storage
+class other than `STANDARD`, is never dropped silently.
+
+- A `GetObject` sends the stored bytes and never transcodes them. Types a
+  browser could run get an attachment disposition and a sandboxing policy.
+  `response-content-type`, `-disposition`, `-language`, `-cache-control` and
+  `-expires` apply; `response-content-encoding` is refused.
+- `GetObjectTagging` is one of the refused operations. The AWS CLI calls it
+  before it copies an object over 8 MB from one key to another, unless told
+  `--copy-props metadata-directive`.
+- `Cache-Control`, `Content-Disposition`, `Content-Language` and `Expires`
+  sent with a write are accepted and not stored.
+- `x-amz-acl` takes `public-read`, and `private`, `bucket-owner-read` and
+  `bucket-owner-full-control` as `restricted`, with the rules above. An ACL in
+  Cloud Storage's form (`x-goog-acl`, `x-goog-grant-*`) is refused.
+- A list page holds at most 200 keys and says when it is truncated.
+- `DeleteObjects` takes 1000 keys. On Cloudflare it deletes the first 50, the
+  number that fits one invocation, and answers `SlowDown` for each other key,
+  which a client may send again.
+- `If-Match`, `If-Range` and `x-amz-copy-source-if-match` hold only for a
+  strong tag. A tag marked weak (`W/"..."`) matches in `If-None-Match` alone.
+- A held key answers `503 SlowDown`, which SDKs retry.
+- Request XML is read by a small parser with no DTD, no entity beyond the
+  five predefined ones, and a bound on size and depth.
+
 Operations outside this table (bucket policies, lifecycle, object lock,
 customer-supplied encryption, tagging, compose) answer the protocol's
 own "not implemented" error.
@@ -547,8 +718,34 @@ credential stops working at once, cached tokens included.
 
 An upload that must be read before it can be stored (`uploadType=multipart`
 and the metadata that starts a resumable one) is read only after the
-credential, the bucket and the role are checked. The token request is
+credential, the bucket and the role are checked. The keys of an S3
+`DeleteObjects`, the parts of a `CompleteMultipartUpload` and the metadata of
+a copy wait for the same checks. The token request is
 read before its caller is known, so it holds at most 64 KiB.
+
+A body can take long to arrive, so a write reads what allowed it again just
+before its row is written: the credential and its role, the bucket and its
+default access, and for an overwrite that named an ACL the object's access.
+This holds for a plain upload, the commit of a resumable or multipart upload, a
+copy and a metadata change, over both protocols:
+
+- With the credential revoked or lowered to `viewer`, the write is refused. No
+  row is written, its bytes are given up as those of any failed write are, and
+  an upload session ends. A revoked credential gets the answer of a bucket that
+  does not exist.
+- When the bucket stopped being `public` and the write named no ACL, the answer
+  is the retryable one, and a retry stores a `restricted` object.
+
+An S3 `DeleteObjects` reads the credential again once its body has arrived,
+before it deletes the first key.
+
+A chunk or a part whose body was already being read when the credential was
+revoked may still be stored. It is only staged: the upload cannot be committed
+or continued with that credential, so nothing becomes visible, and the sweep
+removes the bytes with the expired session.
+
+The read and the row are two statements, so a change made between them applies
+to the next write.
 
 A bearer token is also capped by its OAuth scope, as Google caps it.
 `devstorage.read_only` and `cloud-platform.read-only` narrow the
@@ -568,11 +765,41 @@ is looser than Google's, which asks for `full_control` or
 change any writing one. A V4 signed URL carries no scope; its signature fixes the method
 and path.
 
-**S3.** Access key pairs for SigV4, header and query forms. SigV4 is a
-shared-secret scheme, so the secret is stored encrypted, not hashed.
-`aws-chunked` bodies with trailing checksums
-(`STREAMING-UNSIGNED-PAYLOAD-TRAILER`), which current AWS SDKs send by
-default, are decoded.
+**S3.** Access key pairs for SigV4, header and query forms, issued by
+`POST .../compat/credentials` with `protocol: "s3"`. SigV4 is a
+shared-secret scheme, so the secret is stored encrypted, not hashed: 256
+random bits under AES-256-GCM, in `compat_access_keys`, with the access key
+id, project, bucket and role as associated data, so a row edited to name
+another bucket or role no longer opens. The key ring is `COMPAT_SECRET_KEYS`,
+shaped like `DELIVERY_TOKEN_KEYS`: one active key and at most one other. To
+rotate, add the new key as active, wait until the scheduled cleanup has
+sealed every secret again under it (50 per run; it logs how many), then
+remove the old one. A secret that no longer opens is logged and passed over,
+so it never holds up the others.
+
+A request is verified like this:
+
+- Against the configured host and region, never the received ones. `host` and
+  every `x-amz-*` header present must be signed.
+- One form of authentication per request, each parameter given once. SigV2
+  and SigV4a are refused.
+- A header-signed request is good for 15 minutes either side of its date. A
+  presigned one starts at most 15 minutes after the server's clock and ends
+  after its `X-Amz-Expires`, 1 second to 7 days.
+- The path is decoded once and escaped S3's way, whatever the client's own
+  escaping.
+- The body matches what was signed: its hash, or every chunk and trailer
+  signature of an `aws-chunked` one. `UNSIGNED-PAYLOAD` and
+  `STREAMING-UNSIGNED-PAYLOAD-TRAILER`, which current SDKs send over TLS, are
+  accepted and rely on the checksum. `x-amz-decoded-content-length` must match,
+  a chunk header is bounded, and nothing is visible before the last check.
+- On a presigned URL an `x-amz-*` header it does not sign, `x-amz-acl` above
+  all, is refused.
+- An unknown key, a revoked key and a wrong signature get the same
+  `SignatureDoesNotMatch`, after the same work.
+
+A single `PutObject` may be 5 GiB on Node; on Cloudflare the edge refuses a
+request body over 100 MB.
 
 **Both** credentials become a service principal: principal
 `service:<credentialId>` with a role, decided by the existing `POLICY`
@@ -657,9 +884,11 @@ the host of `SITE_HOST_SUFFIX` or a parent of it, because it would answer
 for the site hosts.
 
 For S3 applications, the SDK's `endpoint` and path-style options are
-enough. The SDK's multipart threshold and part size are set below the
-Worker's 100 MB request body limit; a single `PutObject` above it is
-refused with `EntityTooLarge`.
+enough, with the endpoint, region, access key id and secret that the
+credential route answers. The SDKs' default part sizes are below the Worker's
+100 MB request body limit; a threshold or part size raised above it does not
+work on Cloudflare. A larger object needs parts of at least a 900th of its
+size (§3).
 
 ### 6. Public delivery host
 
@@ -696,9 +925,8 @@ document (`uuid`, `fileName`) becomes one step:
 
 1. create the Serve asset and its `compat_bindings` row
    (`binding = 'folder'`);
-2. stream the original from GCS into Serve, server-side in a container
-   (the extractor's S3 client already reads GCS through HMAC interop,
-   ADR-012), with the source's MD5 checked on arrival;
+2. stream the original from GCS into Serve, in the runtime itself, with
+   the source's MD5 checked on arrival;
 3. let finalisation build the container index (ADR-018 §6).
 
 Steps are keyed by `uuid` and can be rerun. Extracted entries are not
@@ -709,12 +937,137 @@ They copy keys one to one into an R2 bucket and create no ledger rows,
 so the result is invisible to Serve. They filter by a single prefix, so
 they would also copy every extracted entry.
 
-**Upstream fallback.** A bucket may name an upstream (bucket and
-credentials). A key that does not resolve, or an entry whose archive has
-not been imported yet, is read from the upstream and returned. A miss on
-the original triggers the import step for that asset. The application
-can therefore switch first and let the data follow. The fallback is
-removed per bucket once the import reports no remaining assets.
+**Upstreams belong to the operator.** `COMPAT_UPSTREAMS` holds named
+profiles: endpoint, region, bucket, key pair, and the one project that may use
+the profile. It is a secret setting, so no credential of another store enters
+the database. A project admin only names a profile on a bucket, or clears it.
+Another project's profile is refused exactly as one that does not exist. A
+malformed or partial setting refuses to start and the message shows no value.
+Unset, the whole feature is off.
+
+An admin can therefore not make Serve send requests to a host of their choice.
+The client signs with SigV4, which Google Cloud Storage accepts too with an
+interoperability key. It reaches one fixed host over `https` (plain `http` only
+on loopback) and follows no redirect. A key that a URL would resolve to
+something else, such as one with a `..` segment, never leaves Serve. The answer
+has 15 seconds to begin and may pause for 30. Give the key pair read and list
+rights only: without the right to list, S3 answers `403` for an object that is
+missing, and Serve cannot tell that from an outage.
+
+**Upstream fallback.** A key that names nothing in Serve is asked of the
+bucket's upstream. An object found there looks the same through the GCS API,
+the S3 API and, for a public bucket, the objects host: metadata, `HEAD`,
+ranges, conditions and copy source. A caller needs the rights it would need for
+an object in Serve. The object's identity is stable: its generation comes from
+its time and ETag, and changes once it is imported.
+
+- Of the upstream's headers only the size, type, encoding, time, ETag, hashes
+  and custom metadata are used. Hashes are reported when the upstream declares
+  both, and never computed from a partial view.
+- An upstream that refuses, redirects, times out or answers nonsense gives
+  `503`, never `404`, and its own words go neither to the caller nor to a log.
+  So does a bucket whose profile the operator removed.
+- The objects host asks the upstream only for a bucket whose
+  `defaultObjectAccess` is `public`, and delivers the object with the
+  disposition, sandbox and `nosniff` rules of `/files`. It asks for every miss
+  in such a bucket, so neither the answer nor the upstream request tells a
+  private or a deleted object from a missing one. The number of database reads
+  does depend on what Serve holds in a mounted folder, so response times might
+  tell. An object that Serve holds as restricted never falls back.
+- **Point a public bucket only at a store that is public as a whole.** Serve
+  does not read the upstream's own access rules. Every object there becomes
+  readable by its key, also one that was private in the old store.
+- Every miss in such a bucket costs one `HEAD` at the upstream, paid by its
+  operator, and nothing remembers a miss. Put a rate limit in front of the
+  objects host when that matters.
+- The content of an archive (`.zip` or `.7z`, in that case) that Serve holds
+  comes from that archive, whether it was the first file in its folder or not.
+  Its content is what lies under its name without the extension, and the key of
+  just that name. Any other file hides only itself, and so does an archive that
+  is not directly in a mounted folder, where no rule says which keys are its
+  content. There is one exception: while the archive is the very copy that was
+  imported, the upstream still answers for files Serve cannot read out of it,
+  such as those of a 7z (§8). They are as open as the archive.
+- **Listings show only what Serve has.** Merging another store's listing would
+  make a page's cost and order depend on that store. An application that finds
+  its objects by listing should switch after the import.
+- An ACL or metadata change on an object that is only upstream answers `503`
+  and queues its import, so that a retry finds an object to change. Once that
+  import has failed or was skipped the answer is `409`, as it is for a file
+  extracted from an archive, which is never imported by itself.
+
+**Deletes hold.** A delete in a bucket with an upstream leaves a tombstone, so
+the upstream's copy does not come back. It is written before the binding goes
+and under the same lease, so a delete that answers `503` has hidden nothing,
+unless an import bound the key at that very moment, and also in the same batch
+as every other way to delete the asset, the REST API and expiry among them. A
+process that dies in between leaves the key hidden, not revived. Deleting an
+archive also hides the files the old service had extracted beside it. The
+tombstone of a key also hides the entry of a mounted archive with that name,
+from reads and listings of the bucket, whether the archive was written before
+or after the delete, and so under every later version of the archive. The
+archive's own bytes, and its other addresses in Serve, still hold the entry.
+What the delete of an archive hides beside it is only the upstream's: a later
+archive of the same name shows its entries. When a client deleted every key of
+the folder one by one, as CMS does, the entries were deleted under their own
+keys, so the same archive written there again shows none of them. A new folder
+does, and so does each file written under its own key. A tombstone is never cleared while
+the bucket exists: the upstream is asked only about a key that names nothing,
+so a later write shows, and deleting that write hides the key again. Tombstones
+are recorded, and hide entries, only while an upstream is set. One that is
+cleared and set again therefore shows what was deleted in between, and an
+archive's deleted entries show again while it is cleared.
+
+**Imports.** An upstream hit on an original queues its import, and so does
+`POST /api/v1/projects/{id}/compat/buckets/{bucket}/imports` with up to 1,000
+keys, which is how an application's own records drive the whole move. `GET` on
+the same path reports the counts and the last failures. The scheduled pass
+copies up to 15 objects each time, in the runtime itself and not a container,
+and starts no other once it has read 256 MiB. Buckets take turns, so one long
+queue does not hold up another project's. The rate is therefore at most 2,160
+objects a day for a whole Cloudflare deployment, whose pass runs every ten
+minutes. Reads do not wait for it, since the upstream answers meanwhile, but a
+move of 100,000 objects takes about seven weeks there.
+
+- The bytes are written as any object is, with the bucket's default access.
+  Their length is checked, and their MD5 and CRC32C where the upstream declares
+  them. The step records the strongest one used. An S3 ETag counts as an MD5
+  only for an object written in one part and not encrypted under a customer's
+  or a KMS key. For anything else the length is the only check.
+- A key that is the content of an archive Serve holds (see above) is skipped,
+  as `archive`, also when the archive was written after the key was queued.
+  When that archive was imported itself, the key is copied and is restricted
+  unless the archive is public. That is settled once, when the key is bound: a
+  later change to the archive's access does not change the copy, and neither
+  does an archive written after it. A read queues no such key, so an operator
+  queues those that must outlast the upstream.
+- The binding and the end of the step are one conditional write. It does
+  nothing if the key was written or deleted meanwhile, if the bucket's upstream
+  changed, or if another pass took the step over. An import therefore never
+  replaces a newer object and never revives a deleted one. A write to a key
+  whose import is under way may answer the retryable `503` of a held key.
+- A step that fails is tried 8 times, from 1 minute to about an hour apart. One
+  whose pass died, or whose outcome is unknown because the database did not
+  answer, is left alone for 10 minutes. After the 8th it fails even if what an
+  earlier try wrote cannot be removed; queuing the key again removes it then. A
+  copy that is still running after 30 minutes counts as a failed try. If its
+  object was bound the step is done. If not, it is taken over and what it had
+  written is removed. Queuing a key again retries a failed or skipped step and
+  is otherwise harmless.
+- The largest object is 1 GiB on both runtimes. On Cloudflare the bound is the
+  processor time of one scheduled run (30 seconds): the two hashes run at about
+  260 MiB per second of it. On Node the default store also holds every object
+  in memory, up to its own cap. A larger object ends as `too_large`, stays
+  readable from the upstream, and has to be copied by its application.
+
+An upstream object labelled `Content-Encoding: gzip` whose bytes are not gzip is
+read through as it is, but its import fails as `invalid` every time, as an
+upload of such bytes does. The operator corrects the label at the upstream and
+queues the key again, or writes the object to Serve without the label.
+
+Once nothing is queued, running or failed, the admin clears the bucket's
+upstream. The counts cover the keys that were queued. A key that nobody read or
+listed is not known to Serve, so the application's records have to be complete.
 
 **Archive jobs.** Once Serve serves entries, CMS's own decompression
 job must not run, and CMS still needs `archiveExtractionStatus` to
@@ -734,14 +1087,48 @@ the CMS asset id is not part of the object key. Serve sends the notify
 once the entry table is built, and the remaining choice is how CMS
 accepts it: a small CMS change that accepts a shared-secret variant of
 the endpoint, or CMS pointing its M2M issuer at a JWKS Serve publishes,
-which replaces Google as the only issuer. CMS creates its asset id only
+which replaces Google as the only issuer. Serve does the second, below. CMS creates its asset id only
 after the upload returns (`interactor/asset.go`, upload at line 425,
 `NewID` at 469), so Serve needs it from a CMS change as well: metadata
-patched onto the object after the asset is created, or a lookup from
-the folder's UUID to the asset id. Leaving `REEARTH_CMS_TASK_GCPPROJECT`
+patched onto the object after the asset is created. Leaving `REEARTH_CMS_TASK_GCPPROJECT`
 unset is the only CMS setting that stops the Cloud Build job today, and
 it also stops CMS's import and copy tasks, so a decompression-only
 switch is a CMS change too.
+
+**The completion notice.** Serve sends it as a generic feature that knows no
+application. `COMPAT_ARCHIVE_NOTICE` names the URL, the audience, the project
+and bucket, the `type` to send, the object metadata name that holds the
+application's own id, and the field that id is sent under. It is off while
+unset. For CMS that is `assetDecompressed`, `assetId`, and a metadata name of
+its choice.
+
+- The body is a Pub/Sub push envelope whose data is
+  `{"type", "<id field>", "status": "done" | "failed"}`, with the archive's
+  `bucketId` and `objectId` as attributes, named as in a Cloud Storage
+  notification. The id is whatever the writer of the object set, so an
+  application whose writers do not trust each other has to check that its
+  record of that id names this object.
+- The bearer is an RS256 token of 5 minutes, signed with `COMPAT_NOTICE_KEY`,
+  up to 3 private keys of which the first signs. The public halves are served at
+  `/.well-known/jwks.json` on the GCS API host, whose origin is the issuer. It
+  carries `email` (`archive-notice@<that host>`) and `email_verified`, which a
+  push consumer compares with the service account it expects. To rotate, add the
+  new key second, deploy, wait for consumers' caches, then put it first.
+- A version of a mounted archive that carries the id is owed one notice,
+  whether the id came with the write or was patched on later. `done` means its
+  entries can be read and listed. `failed` means they never will be: a 7z, an
+  unreadable zip, or one over the limits of §2. A `.ZIP` is owed none: the case
+  counts, as in §2, so it is an ordinary file.
+- One notice is one message id. A send that fails, answers other than 2xx or
+  redirects is repeated under that id with growing pauses, up to 14 times.
+  Waiting for the version to be written uses none of them. A
+  sender that dies after the send repeats it too, so a consumer may see one
+  message twice and tells by its id. The answer's body is never read.
+- It leaves with the scheduled pass, so it can take ten minutes on Cloudflare.
+- An import sends none: its application already knows the object. An id
+  patched on later does.
+
+The two settings come together or not at all, and need `COMPAT_GCS_HOST`.
 
 ### 8. 7z and the limits of servable on arrival
 
@@ -823,7 +1210,10 @@ Copying them multiplies object count and GCS egress for no gain.
 - Resumable uploads write their bytes twice (staged chunks, then the
   asset), the price of keeping the storage ports unchanged on both
   runtimes.
-- Archive completion needs a CMS-side change (§7).
+- Archive completion needs CMS-side changes (§7): its M2M issuer, audience,
+  key set and email pointed at Serve, and its asset id patched onto the object.
+- While a bucket has an upstream, reads of missing keys depend on another
+  store's availability, and an upstream object has no entry in listings.
 - 7z entries are not servable on arrival (§8).
 - Stored absolute URLs on hosts the application does not own remain the
   application's problem.
@@ -874,14 +1264,23 @@ Copying them multiplies object count and GCS egress for no gain.
   implemented" until an application needs them.
 - **Credential lifecycle.** Managed through the existing REST API under
   `/api/v1/projects/{id}/compat/`. Revocation is immediate (§4).
-  Rotation is issue, deploy, revoke. SigV4 pairs follow the same routes.
-- **S3 front end** starts after the GCS front end serves CMS on a
-  deployed environment, on the same object layer.
+  Rotation is issue, deploy, revoke. SigV4 pairs follow the same routes,
+  and each issue and revocation is logged with ids only.
+- **S3 front end** runs on the same object layer as the GCS one (§3, §4).
+  A request it would not honour in full answers `NotImplemented`.
+- **S3 secrets** are encrypted, not hashed, under an operator key ring kept
+  outside the database, and bound to their key's bucket and role (§4).
+- **Copies** move bytes and do not share a blob yet (§3), stay in one
+  bucket, and are never more visible than their source by default.
+- **Upstreams** are operator settings bound to one project, not database rows
+  (§7). Listings do not merge them, and deletes are remembered against them.
+- **Imports** run in the scheduled pass of the runtime, not a container, up to
+  1 GiB each (§7).
+- **Archive completion** is a push that Serve signs as its own issuer (§7),
+  rather than a shared-secret variant of the consumer's endpoint. The
+  application says which object is which by patching its id onto it (§3).
 
 ## Open Questions
 
-- How CMS accepts the archive-completion notify (§7): a shared-secret
-  variant of `/api/notify`, or Serve as its M2M issuer. How Serve learns
-  the CMS asset id, which CMS creates after the upload.
 - Spike 3, on a sample of CMS's 7z originals.
 - The §2 rule against a real CMS bucket listing.

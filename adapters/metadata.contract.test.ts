@@ -49,14 +49,14 @@ const media = "media" as BucketName;
 const key = "assets/c0/data.zip" as ObjectKey;
 
 async function claimedPublish(s: Stores): Promise<CompatPublish> {
-  await s.compat.insertBucket({ name: media, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
+  await s.compat.insertBucket({ name: media, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
   const claim = await s.compat.claim(media, key, "object", 1000, 0);
   if (claim.kind !== "claimed") throw new Error(claim.kind);
   await s.compat.createUpload({
-    id: "up1" as UploadId, bucket: media, key, credentialId: "c1" as CredentialId,
+    id: "up1" as UploadId, protocol: "gcs", bucket: media, key, credentialId: "c1" as CredentialId,
     meta: { contentType: "application/zip", contentEncoding: null, userMeta: {}, ifGenerationMatch: null, access: null },
     expiresAt: 10_000, revision: 1, phase: { state: "failed", error: { code: "busy" } },
-  });
+  }, 0);
   const hashes = { md5: new Uint8Array(16), crc32c: 0 };
   return {
     upload: { id: "up1" as UploadId, revision: 1 },

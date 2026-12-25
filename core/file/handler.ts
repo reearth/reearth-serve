@@ -4,12 +4,12 @@ import type { AppEnv, DeliveryHost } from "../types";
 import { startDecompressing } from "../asset/compression";
 import { extractionCompleted, type AssetMetadata } from "../asset/model";
 import type { FileStorage } from "../asset/repository";
-import { resolveAssetVersion } from "../asset/usecase";
 import { isSettled } from "../asset/usecase/resolve-version";
+import type { UpstreamHit } from "../compat/fallback";
 import type { OpenObject } from "../compat/layer";
 import { missingObjectResponse } from "./missing-object";
 import { isOriginal, legacyThumbKey, versionThumbKey } from "../asset/usecase/shared";
-import { cacheControlFor, etagMatches, ifRangeHolds, representationEtag, type CachePolicy } from "./caching";
+import { cacheControlFor, etagMatches, ifMatchHolds, ifRangeHolds, representationEtag, type CachePolicy } from "./caching";
 import { addVary, applyCors, preflightResponse, type CorsPolicy } from "./cors";
 import { contentHeaders } from "./disposition";
 import { sentMediaType } from "./media-type";
@@ -217,7 +217,6 @@ fileRoutes.on("OPTIONS", ["/:id", "/:id/", "/:id/:path{.+}"], (c) => preflightRe
 // GET /files/:id/path/to/dir/    — serve path/to/dir/index.html
 // HEAD is answered by Hono re-dispatching as GET and dropping the body.
 async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Response> {
-  const metadataStore = c.get("metadata");
   const versions = c.get("versions");
   const storage = c.get("storage");
   const id = c.req.param("id");
@@ -242,7 +241,7 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   if (thumb === "invalid") return refuse(c.json({ error: "Invalid thumbnail size" }, 400));
 
   // Resolve asset + version
-  const resolved = await resolveAssetVersion(metadataStore, versions, id);
+  const resolved = await versions.findServed(id);
   if (!resolved) {
     return rules.refusals === "missing-object" ? missingObject(c) : refuse(c.json({ error: "File not found" }, 404));
   }
@@ -294,7 +293,7 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   const pinned = version !== null && id === version.id && preview !== "latest";
 
   if (thumb) {
-    return decorate(await serveThumbnail(storage, asset, version, thumb, cacheControlFor({ pinned: pinned && isSettled(version), contentType: THUMBNAIL_CONTENT_TYPE }, policy), conditionsOf(c.req.raw).ifNoneMatch));
+    return decorate(await serveThumbnail(storage, asset, version, thumb, cacheControlFor({ pinned: pinned && isSettled(version), contentType: THUMBNAIL_CONTENT_TYPE }, policy), conditionsOf(c.req.raw)));
   }
 
   const src = fileSource({ storage, archives: c.get("archives"), archiveSettings: c.get("archiveSettings") }, asset, version);
@@ -503,7 +502,7 @@ fileRoutes.get("/:id/:path{.+}",
       "",
       "Gzip-stored files are sent as-is with `Content-Encoding: gzip` when the request has `Accept-Encoding: gzip` and no `Range`; otherwise they are decompressed on the fly. A `Range` that starts more than 64 MiB in, or whose `If-Range` does not hold, counts as none here.",
       "",
-      "Conditional requests: every file carries an `ETag`, and an `If-None-Match` that matches it answers `304` with no body. `If-Modified-Since` is ignored: no `Last-Modified` is sent.",
+      "Conditional requests: every file carries an `ETag`. An `If-Match` that does not name it as a strong tag answers `412`, and an `If-None-Match` that matches it answers `304` with no body. `If-Modified-Since` is ignored: no `Last-Modified` is sent.",
       "`Range` takes one `bytes` range, `bytes=<first>-`, `bytes=<first>-<last>` or the suffix `bytes=-<n>`. A first byte at or past the end answers `416`; a malformed or inverted range, another unit or several ranges are ignored and the full file is returned with `200`, as is any range on a gzip-stored file whose original size is unknown, and a range that starts more than 64 MiB into a gzip-stored file, because gzip decodes only from its start. With `If-Range`, the range is honored only when its value is the file's current strong `ETag`; otherwise, and for every date and every gzip-stored file, the full file is returned with `200`.",
       "",
       "Here, on the shared origin, only types a browser shows without running script are `inline`; HTML, SVG, XML, JavaScript, PDF and every other type download as an `attachment` with `Content-Security-Policy: sandbox`. A hosted site renders on its site host only.",
@@ -522,6 +521,7 @@ fileRoutes.get("/:id/:path{.+}",
       { name: "thumb", in: "query", required: false, schema: { type: "string", enum: [...THUMBNAIL_SIZES] }, description: "Serve the WebP thumbnail of this size instead of the file. Any other value → 400" },
       { name: "Range", in: "header", required: false, schema: { type: "string", pattern: "^bytes=(\\d+-\\d*|-\\d+)$" }, description: "Single byte range, `bytes=<start>-`, `bytes=<start>-<end>` or `bytes=-<n>` for the last n bytes. Multi-range forms are ignored" },
       { name: "Accept-Encoding", in: "header", required: false, schema: { type: "string" }, description: "If it accepts `gzip`, gzip-stored files are passed through compressed when there is no `Range`" },
+      { name: "If-Match", in: "header", required: false, schema: { type: "string" }, description: "One or more entity tags, or `*`. Compared strongly against the `ETag`; no match answers `412`" },
       { name: "If-None-Match", in: "header", required: false, schema: { type: "string" }, description: "One or more entity tags, or `*`. Compared weakly against the `ETag`; a match answers `304`" },
     ],
     responses: {
@@ -551,6 +551,10 @@ fileRoutes.get("/:id/:path{.+}",
           "Cache-Control": fileHeaders["Cache-Control"],
           "Content-Disposition": fileHeaders["Content-Disposition"],
         },
+      },
+      412: {
+        description: "`If-Match` named no current strong `ETag`. No body",
+        headers: { ...nosniff, ...corsHeaders, "Cache-Control": stringHeader("`no-store`") },
       },
       416: {
         description: "The range starts at or past the end of the file. No body",
@@ -587,13 +591,18 @@ fileRoutes.get("/:id/:path{.+}",
   serveRoute,
 );
 
+async function preconditionFailed(file: { body: ReadableStream }): Promise<Response> {
+  await file.body.cancel().catch(() => {});
+  return new Response(null, { status: 412, headers: { "Cache-Control": "no-store" } });
+}
+
 async function serveThumbnail(
   storage: FileStorage,
   asset: { id: string },
   version: { id: string; version: number } | null,
   size: ThumbnailSize,
   cacheControl: string,
-  ifNoneMatch: string | undefined,
+  { ifMatch, ifNoneMatch }: Pick<ReadConditions, "ifMatch" | "ifNoneMatch">,
 ): Promise<Response> {
   const filename = thumbnailFilename(size);
   const key = version && !isOriginal(version)
@@ -613,6 +622,7 @@ async function serveThumbnail(
   const headers = new Headers({ "Content-Type": THUMBNAIL_CONTENT_TYPE, "Cache-Control": cacheControl });
   const etag = representationEtag(file.etag, { transformed: false });
   if (etag) headers.set("ETag", etag);
+  if (!ifMatchHolds(ifMatch, etag)) return preconditionFailed(file);
   if (etag && etagMatches(ifNoneMatch, etag)) {
     await file.body.cancel().catch(() => {});
     return new Response(null, { status: 304, headers });
@@ -626,6 +636,7 @@ interface ReadConditions {
   rangeHeader: string | undefined;
   ifRange: string | undefined;
   clientAcceptsGzip: boolean;
+  ifMatch: string | undefined;
   ifNoneMatch: string | undefined;
 }
 
@@ -644,6 +655,7 @@ function conditionsOf(request: Request): ReadConditions {
     rangeHeader,
     ifRange: request.headers.get("If-Range") ?? undefined,
     clientAcceptsGzip: acceptsGzip(request.headers.get("Accept-Encoding") ?? ""),
+    ifMatch: request.headers.get("If-Match") ?? undefined,
     ifNoneMatch: request.headers.get("If-None-Match") ?? undefined,
   };
 }
@@ -652,6 +664,8 @@ interface ServeOptions extends ReadConditions {
   cacheControl: string;
   siteHost: boolean;
   quotedEtag?: string;
+  /** Which bytes of a gzip-stored file `quotedEtag` names. The others go out under its weak form. */
+  quotedEtagNames?: "stored" | "decoded";
   storedEncoding: "label" | "omit";
   /** What a range past `MAX_DECODED_BEFORE_RANGE` gets: its part, or the whole file. */
   farRange: "part" | "whole";
@@ -667,8 +681,8 @@ export interface DeliveryTarget {
 
 /**
  * An object goes out under `quotedEtag`, so that is what `If-Range` must name,
- * and not the tag its bytes have in storage. Bytes that are decoded to be sent
- * have no strong tag, so their range never applies with an `If-Range`.
+ * and not the tag its bytes have in storage. With an `If-Range`, bytes that are
+ * decoded to be sent always go out whole, which is a right answer to any range.
  */
 async function locateSentAs(object: OpenObject, quotedEtag: string, { range, ifRange }: ReadConditions): Promise<Lookup> {
   if (ifRange === undefined) return object.locate({ range, ifRange });
@@ -693,12 +707,41 @@ export async function deliverObject(request: Request, { object, quotedEtag, farR
     cacheControl: cacheControlFor({ pinned: false, contentType: sentMediaType(located.mediaType) }, policy),
     siteHost: false,
     quotedEtag,
+    // An archive entry is stored compressed, which its metadata does not say: size and hash are those of its decoded bytes.
+    quotedEtagNames: object.info.contentEncoding === "gzip" ? "stored" : "decoded",
     storedEncoding: "label",
     farRange,
   });
   if (res.status === 404) return null;
   res.headers.set("X-Content-Type-Options", "nosniff");
-  return res;
+  return bodyless(request, res);
+}
+
+/** An object of a bucket's upstream that anyone may read, under the rules of a public `/files` response. */
+export async function deliverUpstream(request: Request, { locate }: UpstreamHit): Promise<Response> {
+  const conditions = conditionsOf(request);
+  const located = await locate(conditions);
+  const policy = deliveryPolicy({ proof: "none" }, toUnixSeconds(Date.now()));
+  const res = !located ? missingObjectResponse()
+    : isRefused(located) ? Response.json({ error: located.error }, { status: located.refused, headers: { "Cache-Control": "no-store" } })
+    : await sendLocated(located, {
+      ...conditions,
+      cacheControl: cacheControlFor({ pinned: false, contentType: sentMediaType(located.mediaType) }, policy),
+      siteHost: false,
+      storedEncoding: "omit",
+      farRange: "whole",
+    });
+  addVary(res.headers, ...policy.vary);
+  applyCors(res.headers, { proof: policy.proof, origin: request.headers.get("Origin"), trustedOrigins: [] });
+  res.headers.set("X-Content-Type-Options", "nosniff");
+  return bodyless(request, res);
+}
+
+/** Dropping the body of a HEAD unread would leave a read of a remote store open. */
+async function bodyless(request: Request, res: Response): Promise<Response> {
+  if (request.method !== "HEAD") return res;
+  await res.body?.cancel().catch(() => {});
+  return new Response(null, res);
 }
 
 /** The stored file is at fault, not the request: nothing the client changes will help. */
@@ -739,7 +782,10 @@ async function sendLocated(located: Located, opts: ServeOptions): Promise<Respon
   // them and asked for the whole file; every other path decodes.
   const passthrough = isGzipStored && clientAcceptsGzip && !rangeHeader;
 
-  const etag = opts.quotedEtag ?? representationEtag(file.etag, { transformed: isGzipStored && !passthrough });
+  const sentDecoded = isGzipStored && !passthrough;
+  const etag = opts.quotedEtag !== undefined && opts.quotedEtagNames === "decoded"
+    ? representationEtag(opts.quotedEtag, { transformed: passthrough })
+    : representationEtag(opts.quotedEtag ?? file.etag, { transformed: sentDecoded });
 
   const common: Record<string, string> = {
     "Cache-Control": opts.cacheControl,
@@ -753,6 +799,7 @@ async function sendLocated(located: Located, opts: ServeOptions): Promise<Respon
   // The body differs by Accept-Encoding whenever gzip is on disk.
   if (isGzipStored) common["Vary"] = "Accept-Encoding";
 
+  if (!ifMatchHolds(opts.ifMatch, etag)) return preconditionFailed(file);
   if (etag && etagMatches(opts.ifNoneMatch, etag)) {
     await file.body.cancel().catch(() => {});
     return new Response(null, { status: 304, headers: common });

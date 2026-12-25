@@ -291,6 +291,60 @@ describe("SqlVersionStore", () => {
     expect(await store.findByAssetAndNumber("a1", 0)).toBeNull();
   });
 
+  describe("an asset with the version it serves", () => {
+    const stores = async (activeVersionId?: string) => {
+      const sql = db();
+      const assets = new SqlMetadataStore(sql);
+      const versions = new SqlVersionStore(sql);
+      const base = { version: 0, filename: "f", contentType: "text/plain", size: 1, createdAt: 1 };
+      await assets.save(asset({ id: "a1", activeVersionId }), 3600);
+      await assets.save(asset({ id: "empty" }), 3600);
+      for (const id of ["v1", "v2", "v3"]) await versions.save({ ...base, id, assetId: "a1" });
+      await versions.save({ ...base, id: "orphan", assetId: "gone" });
+      return { sql, assets, versions };
+    };
+
+    test.each([
+      ["its active version", "v2", "v2"],
+      ["its latest without an active version", undefined, "v3"],
+      ["its latest when the active version is gone", "deleted", "v3"],
+    ])("is %s", async (_, active, served) => {
+      const { assets, versions } = await stores(active);
+      const expected = { asset: await assets.find("a1"), version: await versions.find(served) };
+      expect(expected.version).not.toBeNull();
+      expect(await versions.findServed("a1")).toEqual(expected);
+      expect(await versions.findCurrent("a1")).toEqual({ ...expected, count: 3 });
+    });
+
+    test("is found by the ID of a version too, with that version, whichever is active", async () => {
+      const { assets, versions } = await stores("v2");
+      expect(await versions.findServed("v1")).toEqual({ asset: await assets.find("a1"), version: await versions.find("v1") });
+      expect(await versions.findCurrent("v1")).toBeNull();
+    });
+
+    test("may have no version", async () => {
+      const { assets, versions } = await stores();
+      const empty = { asset: await assets.find("empty"), version: null };
+      expect(await versions.findServed("empty")).toEqual(empty);
+      expect(await versions.findCurrent("empty")).toEqual({ ...empty, count: 0 });
+    });
+
+    test.each(["unknown", "orphan", "gone"])("is null without the asset: %s", async (id) => {
+      const { versions } = await stores();
+      expect(await versions.findServed(id)).toBeNull();
+      expect(await versions.findCurrent(id)).toBeNull();
+    });
+
+    test("comes from one transaction, so no write falls between the asset and the version", async () => {
+      const { sql, versions } = await stores();
+      const execute = vi.spyOn(sql, "execute");
+      const batch = vi.spyOn(sql, "batch");
+      await versions.findServed("a1");
+      await versions.findCurrent("a1");
+      expect([execute.mock.calls.length, batch.mock.calls.length]).toEqual([0, 2]);
+    });
+  });
+
   test("findByAssetId, update, delete and deleteByAssetId", async () => {
     const store = new SqlVersionStore(db());
     const base = { assetId: "a1", version: 0, filename: "f", contentType: "text/plain", createdAt: 1 };
