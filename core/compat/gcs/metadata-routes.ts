@@ -1,4 +1,5 @@
 import type { Context, Hono } from "hono";
+import { userMetaRefusal } from "../attributes";
 import { edited, type ObjectLayer } from "../layer";
 import { parseObjectKey, type CompatError, type MetadataEdit, type ObjectInfo, type Result } from "../model";
 import { isAclName, unreadAcl } from "./acl";
@@ -6,9 +7,7 @@ import type { GcsEnv } from "./auth";
 import { readCapped } from "./multipart";
 import { compatErrorResponse, gcsError, objectResource } from "./wire";
 
-/** GCS allows 8 KiB of custom metadata; the rest of a full resource is small. */
 const MAX_BODY_BYTES = 64 * 1024;
-const MAX_METADATA_BYTES = 8 * 1024;
 
 const UNSUPPORTED_PARAMS = ["ifGenerationNotMatch", "ifMetagenerationMatch", "ifMetagenerationNotMatch", "predefinedAcl", "overrideUnlockedRetention"];
 
@@ -46,14 +45,13 @@ export function metadataEditOf(method: Method, resource: Record<string, unknown>
   const values: Record<string, string | null> = {};
   for (const [name, value] of Object.entries(metadata)) {
     if (value !== null && typeof value !== "string") return invalid("A metadata value is not a string.");
-    if (name === "" || /\p{Cc}/u.test(name) || (value !== null && /[\0\r\n]/.test(value))) return invalid("Metadata holds a name or a value that no header could.");
     values[name] = value;
   }
   const edit: MetadataEdit = method === "PATCH"
     ? { mode: "merge", values }
     : { mode: "replace", values: Object.fromEntries(Object.entries(values).filter((entry): entry is [string, string] => entry[1] !== null)) };
-  const bytes = new TextEncoder().encode(Object.entries(edited(info.userMeta, edit)).flat().join("")).length;
-  return bytes > MAX_METADATA_BYTES ? invalid("An object's metadata is at most 8 KiB.") : { ok: true, value: edit };
+  const refused = userMetaRefusal(values, edited(info.userMeta, edit));
+  return refused ? invalid(refused) : { ok: true, value: edit };
 }
 
 type Conditions = { generation: number | null; ifGenerationMatch: number | null };

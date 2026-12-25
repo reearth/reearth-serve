@@ -401,8 +401,12 @@ The content type is among them: it decides how a browser treats the object, and
 it was fixed when the version was written. An asset's first version has two
 copies of its metadata (ADR-005): this edit changes the asset's and not the
 version's own, and an edit of the version through the REST API changes only
-the version's own. Metadata is at most 8 KiB. An entry
-of an archive answers `409`, as its ACL does, and a signed URL `501`.
+the version's own. Metadata is at most 8 KiB, with 32
+bytes added for each name so that the headers of a read stay below what clients
+accept, and a name, a value or a content encoding that no header could carry is refused. The
+same check holds for every write, copy and start of an upload, in both
+protocols, since each read sends these on as headers. An entry of an archive
+answers `409`, as its ACL does, and a signed URL `501`.
 
 **Hashes are either right or absent.** The Go GCS reader checks CRC32C
 against `x-goog-hash` after a full read, and some S3 tools compare a

@@ -2,6 +2,7 @@ import type { Context, Hono } from "hono";
 import { copyObject, type CopyMetadata, type ObjectName } from "../copy";
 import { authorizeBucket, type ObjectLayer, type ObjectLayerDeps } from "../layer";
 import { parseObjectKey, type CompatError, type ObjectInfo } from "../model";
+import { attributesRefusal } from "../attributes";
 import { predefinedAclOf, unreadAcl } from "./acl";
 import type { GcsEnv } from "./auth";
 import { readCapped } from "./multipart";
@@ -44,11 +45,13 @@ function metadataOf(value: unknown): CopyMetadata | null | CompatError {
     return invalid("Invalid object metadata.");
   }
   if (!contentType && !contentEncoding && !metadata) return null;
-  return {
+  const replacement: CopyMetadata = {
     contentType: (contentType as string | undefined) || "application/octet-stream",
     contentEncoding: (contentEncoding as string | undefined) || null,
     userMeta: (metadata as Record<string, string> | undefined) ?? {},
   };
+  const refused = attributesRefusal(replacement);
+  return refused ? invalid(refused) : replacement;
 }
 
 function isError(value: object | null): value is CompatError {
