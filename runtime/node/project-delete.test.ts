@@ -1,4 +1,5 @@
 // Deleting a project through the real app, on the SQL stores and on the memory ones.
+import { createHash } from "node:crypto";
 import { describe, expect, test } from "vitest";
 import { siteFixture, USER, WORKSPACE_ID } from "../../adapters/memory/site-fixture";
 import { MemoryKeyValue } from "../../adapters/memory/memory-kv";
@@ -154,7 +155,7 @@ describe.each([["sql", sqlDeps], ["memory", memoryDeps]] as const)("project dele
 
   test("a presigned upload completed after the delete answers 404 and leaves nothing", async () => {
     const f = await setup(makeDeps);
-    const created = await f.call("POST", "/api/v1/assets/uploads", JSON.stringify({ filename: "p.bin", size: BYTES.length }), {
+    const created = await f.call("POST", "/api/v1/assets/uploads", JSON.stringify({ filename: "p.bin", size: BYTES.length, sha256: createHash("sha256").update(BYTES).digest("hex") }), {
       "Content-Type": "application/json",
     });
     const { uploadId } = (await created.json()) as { uploadId: string };
@@ -170,7 +171,7 @@ describe.each([["sql", sqlDeps], ["memory", memoryDeps]] as const)("project dele
   test("a presigned zip completed after the delete leaves neither the zip nor its index", { timeout: 60_000 }, async () => {
     const f = await setup(makeDeps);
     const zip = writeZip(Array.from({ length: 10_000 }, (_, i) => ({ name: `tiles/${i}/${"n".repeat(80)}.json`, data: BYTES })));
-    const created = await f.call("POST", "/api/v1/assets/uploads", JSON.stringify({ filename: "p.zip", size: zip.byteLength }), {
+    const created = await f.call("POST", "/api/v1/assets/uploads", JSON.stringify({ filename: "p.zip", size: zip.byteLength, sha256: createHash("sha256").update(zip).digest("hex") }), {
       "Content-Type": "application/json",
     });
     const { uploadId } = (await created.json()) as { uploadId: string };

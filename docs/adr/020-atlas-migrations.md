@@ -1,6 +1,6 @@
 # ADR-020: Atlas for Schema Migrations
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-25)
 - **Date:** 2026-11-27
 - **Deciders:** @rot1024
 - **Related:** ADR-003 (KV to D1), ADR-012 (portability)

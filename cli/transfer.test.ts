@@ -333,6 +333,57 @@ describe("upload sessions", () => {
     await expect(uploadViaSession("http://srv", session(p), deps())).rejects.toThrow(/predates this CLI/);
   });
 
+  describe("the single PUT", () => {
+    const p = () => session(preparePayload("photo.png", "image/png", new Uint8Array(5000)));
+    const store = (answers: (number | null)[]) => fakeServer((req) => {
+      if (req.url.endsWith("/uploads")) {
+        return { status: 201, json: { uploadId: "u1", url: "http://store/put", method: "PUT", headers: { "If-None-Match": "*" }, expiresAt: 0 } };
+      }
+      if (req.url !== "http://store/put") return { status: 201, json: assetResult };
+      const status = answers.shift()!;
+      if (status === null) throw new TypeError("fetch failed");
+      return { status, json: {} };
+    });
+
+    test.each([[[null, 412]], [[null, 409, 412]], [[503, 200]], [[503, 412]], [[429, 200]]])("is sent again after a pause: %j", async (answers) => {
+      const { length } = answers;
+      const requests = store(answers);
+      const d = deps();
+      expect(await uploadViaSession("http://srv", p(), d)).toEqual(assetResult);
+      expect(requests.map((r) => new URL(r.url).pathname)).toEqual([
+        "/api/v1/assets/uploads", ...Array.from({ length }, () => "/put"), "/api/v1/assets/uploads/u1/complete",
+      ]);
+      expect(requests[2]).toMatchObject({ headers: { "If-None-Match": "*" }, body: requests[1].body });
+      expect(d.sleep.mock.calls.map(([ms]) => ms)).toEqual([1000, 5000].slice(0, length - 1));
+    });
+
+    test("is sent again when the body of a refusal breaks off", async () => {
+      store([200]);
+      const answer = vi.mocked(fetch).getMockImplementation()!;
+      let broken = false;
+      vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+        if (url !== "http://store/put" || broken) return answer(url, init);
+        broken = true;
+        return new Response(new ReadableStream({ start: (c) => c.error(new TypeError("terminated")) }), { status: 503 });
+      }));
+      expect(await uploadViaSession("http://srv", p(), deps())).toEqual(assetResult);
+      expect(broken).toBe(true);
+    });
+
+    test.each([[[null, null, null], /fetch failed/], [[500, 503, 500], /failed \(500\)/]])("is sent three times at most: %j", async (answers, error) => {
+      const requests = store(answers);
+      await expect(uploadViaSession("http://srv", p(), deps())).rejects.toThrow(error);
+      expect(requests).toHaveLength(4);
+    });
+
+    test.each([[[403]], [[412]], [[501]], [[429, 412]], [[409, 412]]])("is an error, and is not sent again: %j", async (answers) => {
+      const sent = answers.length;
+      const requests = store(answers);
+      await expect(uploadViaSession("http://srv", p(), deps())).rejects.toThrow(/failed \((403|412|501)\)/);
+      expect(requests).toHaveLength(1 + sent);
+    });
+  });
+
   test("blob_unavailable at completion starts a new session", async () => {
     let sessions = 0;
     const requests = fakeServer((req) => {

@@ -6,7 +6,7 @@ const BUCKET = { endpoint: "https://store.example", bucket: "b", accessKeyId: "i
 const hash = (body: Uint8Array) => createHash("sha256").update(body).digest("base64");
 
 /** A bucket that checks what `rules` says, and records what is left in it. */
-function bucket(rules: { bodies: boolean; headers: boolean; reports: boolean }, refuseAll = false) {
+function bucket(rules: { bodies: boolean; headers: boolean; reports: boolean; once: boolean | "refused" }, refuseAll = false) {
   const objects = new Map<string, Uint8Array>();
   const send: typeof fetch = async (input, init) => {
     const request = new Request(input, init);
@@ -24,6 +24,8 @@ function bucket(rules: { bodies: boolean; headers: boolean; reports: boolean }, 
     signedValue ??= declared;
     if (rules.headers && declared !== signedValue) return new Response(null, { status: 403 });
     if (rules.bodies && declared && declared !== hash(body)) return new Response(null, { status: 400 });
+    if (rules.once === "refused" && request.headers.has("If-None-Match")) return new Response(null, { status: 501 });
+    if (rules.once && request.headers.get("If-None-Match") === "*" && objects.has(key)) return new Response(null, { status: 412 });
     objects.set(key, body);
     return new Response(null, { status: 200 });
   };
@@ -39,14 +41,29 @@ const answers = async (rules: Parameters<typeof bucket>[0]) => {
 };
 
 test("each answer follows what the store does, and nothing is left in the bucket", async () => {
-  expect(await answers({ bodies: true, headers: true, reports: true })).toEqual([true, true, true, true]);
-  expect(await answers({ bodies: false, headers: true, reports: true })).toEqual([true, false, true, true]);
-  expect(await answers({ bodies: true, headers: false, reports: true })).toEqual([true, true, false, false]);
-  expect(await answers({ bodies: true, headers: true, reports: false })).toEqual([false, true, true, true]);
+  expect(await answers({ bodies: true, headers: true, reports: true, once: true })).toEqual([true, true, true, true, true, true]);
+  expect(await answers({ bodies: false, headers: true, reports: true, once: true })).toEqual([true, false, true, true, true, true]);
+  expect(await answers({ bodies: true, headers: false, reports: true, once: true })).toEqual([true, true, false, false, true, true]);
+  expect(await answers({ bodies: true, headers: true, reports: false, once: true })).toEqual([false, true, true, true, true, true]);
+  expect(await answers({ bodies: true, headers: true, reports: true, once: false })).toEqual([true, true, true, true, true, false]);
+  expect(await answers({ bodies: true, headers: true, reports: true, once: "refused" })).toEqual([true, true, true, true, false, false]);
 });
 
 test("a bucket that refuses a correct upload gives no answer rather than a good one", async () => {
-  await expect(checkPresignedChecksum(BUCKET, bucket({ bodies: true, headers: true, reports: true }, true).send)).rejects.toThrow("answered with 403");
+  await expect(checkPresignedChecksum(BUCKET, bucket({ bodies: true, headers: true, reports: true, once: true }, true).send)).rejects.toThrow("answered with 403");
+});
+
+test.each([["PUT", 6], ["HEAD", 4]])("a temporary failure of any %s gives no answer rather than a bad one", async (method, count) => {
+  for (let failing = 1; failing <= count; failing++) {
+    const { objects, send } = bucket({ bodies: true, headers: true, reports: true, once: true });
+    let seen = 0;
+    const flaky: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      return request.method === method && ++seen === failing ? new Response(null, { status: 503 }) : send(request);
+    };
+    await expect(checkPresignedChecksum(BUCKET, flaky), `${method} ${failing}`).rejects.toThrow("answered 503");
+    expect(objects.size).toBe(0);
+  }
 });
 
 const ENV = { CHECK_S3_ENDPOINT: "https://store.example", CHECK_S3_BUCKET: "b", CHECK_S3_ACCESS_KEY_ID: "key-id", CHECK_S3_SECRET_ACCESS_KEY: "not-a-secret" };
@@ -74,7 +91,7 @@ test("the text of an unexpected error is not printed", () => {
 });
 
 test("what a store reports instead of a hash is not printed", async () => {
-  const { send } = bucket({ bodies: true, headers: true, reports: false });
+  const { send } = bucket({ bodies: true, headers: true, reports: false, once: true });
   const echo: typeof fetch = async (input, init) => {
     const answer = await send(input, init);
     const { method } = new Request(input, init);
