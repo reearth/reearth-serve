@@ -576,8 +576,9 @@ func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExt
 	// the TeeReader can never block on a stalled pipe.
 	pr, pw := io.Pipe()
 	type hashResult struct {
-		sum string
-		err error
+		sum  string
+		size int64
+		err  error
 	}
 	hashCh := make(chan hashResult, 1)
 	go func() {
@@ -599,7 +600,7 @@ func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExt
 			err = fmt.Errorf("crc32 mismatch: central directory %08x, decoded %08x", wantCRC, c.Sum32())
 		}
 		_, _ = io.Copy(io.Discard, pr)
-		hashCh <- hashResult{sum: fmt.Sprintf("md5:%x", h.Sum(nil)), err: err}
+		hashCh <- hashResult{sum: fmt.Sprintf("md5:%x", h.Sum(nil)), size: n, err: err}
 	}()
 
 	size := int64(len(gzipMemberHeader)) + entry.CompressedSize + gzipTrailerSize
@@ -613,9 +614,19 @@ func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExt
 	)
 
 	r2Key := w.cfg.keyRoot() + "/files/" + entry.NormalizedPath
-	putErr := w.storage.PutObject(ctx, r2Key, body, size, DetectContentType(entry.NormalizedPath), &PutOptions{ContentEncoding: "gzip"})
+	putErr := w.storage.PutObject(ctx, r2Key, body, size, DetectContentType(entry.NormalizedPath), &PutOptions{ContentEncoding: "gzip", OriginalSize: entry.Size})
 	_ = pw.CloseWithError(putErr) // nil → clean EOF for the decoder
 	res := <-hashCh
+	// Delivery trusts the size stored with the object, and nothing else can
+	// change one that had wrapped. The object goes first, because it would stay
+	// if storing it again failed. A failed upload may have stored it too.
+	wrapped := res.err == nil && res.size != entry.Size
+	var delErr error
+	if wrapped {
+		if delErr = w.storage.DeleteObject(ctx, r2Key); delErr != nil {
+			log.Printf("warning: failed to delete object %s with a wrapped size: %v", cutText(r2Key), w.errorText(delErr))
+		}
+	}
 	if putErr != nil {
 		return "", true, fmt.Errorf("upload: %w", putErr)
 	}
@@ -627,6 +638,13 @@ func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExt
 			log.Printf("warning: failed to delete unverified object %s: %v", cutText(r2Key), w.errorText(delErr))
 		}
 		return "", true, fmt.Errorf("verify deflate stream: %w", res.err)
+	}
+	if wrapped {
+		if delErr != nil {
+			return "", true, fmt.Errorf("replace object: %w", delErr)
+		}
+		entry.Size = res.size
+		return w.transmuxUpload(ctx, rde, entry, overage)
 	}
 	return res.sum, true, nil
 }
@@ -646,10 +664,10 @@ func (w *ExtractionWorker) uploadFromReader(ctx context.Context, entry ArchiveEn
 
 	if ShouldCompress(entry.NormalizedPath, entry.Size) {
 		// Gzip compressed: size unknown upfront, use -1 to trigger multipart upload
-		gz := GzipReader(body)
+		gz := GzipReader(newWholeEntryReader(body, entry.Size))
 		defer func() { _ = gz.Close() }()
 		body = gz
-		opts = &PutOptions{ContentEncoding: "gzip"}
+		opts = &PutOptions{ContentEncoding: "gzip", OriginalSize: entry.Size}
 		contentLength = -1
 	} else {
 		// Uncompressed: use size from archive metadata
