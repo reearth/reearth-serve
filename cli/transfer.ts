@@ -305,10 +305,11 @@ async function putWithRetry(url: string, headers: Record<string, string>, data: 
   }
 }
 
-async function complete<T>(endpoint: string, uploadId: string, parts?: { partNumber: number; etag: string }[]): Promise<T> {
+/** `owner` is the anonymous session that started the upload. Another command may have signed in since, or saved another session. */
+async function complete<T>(endpoint: string, uploadId: string, owner: string | undefined, parts?: { partNumber: number; etag: string }[]): Promise<T> {
   const res = await fetch(`${endpoint}${PATHS.completeUpload(uploadId)}`, {
     method: "POST",
-    headers: { ...(parts && { "Content-Type": "application/json" }), ...(await commonHeaders()) },
+    headers: { ...(parts && { "Content-Type": "application/json" }), ...(owner ? { "X-Session-Id": owner } : await commonHeaders()) },
     ...(parts && { body: JSON.stringify({ parts }) }),
   });
   adoptSessionId(res);
@@ -326,18 +327,19 @@ async function runSession<T>(endpoint: string, path: string, u: SessionUpload, d
   const isMultipart = source.size > MULTIPART_THRESHOLD;
   const partCount = isMultipart ? Math.ceil(source.size / PART_SIZE) : undefined;
 
+  const caller = await commonHeaders();
   const initRes = await fetch(`${endpoint}${path}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...(await commonHeaders()) },
+    headers: { "Content-Type": "application/json", ...caller },
     body: JSON.stringify({
       filename: u.fileName, contentType: u.contentType, size: u.originalSize, partCount,
       sha256: u.sha256, contentEncoding: u.encoding,
       ...(u.skipExtraction && { skipExtraction: true }),
     }),
   });
-  // The server may mint a fresh session ID (e.g. ours expired); adopt it so
-  // the complete request below is attributed to the same session.
+  // The server starts a session when it does not know ours.
   adoptSessionId(initRes);
+  const owner = caller.Authorization ? undefined : initRes.headers.get("X-Session-Id") ?? caller["X-Session-Id"];
   if (initRes.status === 501) return null;
   // A server without this route answers 404 too, but not with this API's error body.
   if (initRes.status === 404 && !(initRes.headers.get("Content-Type") ?? "").includes("application/json")) return null;
@@ -372,11 +374,11 @@ async function runSession<T>(endpoint: string, path: string, u: SessionUpload, d
       if (showProgress) process.stderr.write(`\ruploaded ${Math.min(i + MAX_CONCURRENCY, parts.length)}/${parts.length} parts`);
     }
     if (showProgress) process.stderr.write("\n");
-    return complete(endpoint, session.uploadId, etags);
+    return complete(endpoint, session.uploadId, owner, etags);
   }
 
   await putWithRetry(session.url, session.headers, await source.read(0, source.size), deps);
-  return complete(endpoint, session.uploadId);
+  return complete(endpoint, session.uploadId, owner);
 }
 
 /**

@@ -1,7 +1,7 @@
 import { gzipSync } from "node:zlib";
 import { describe, test, expect, beforeAll } from "vitest";
 import { createHash } from "node:crypto";
-import { BASE, rewriteUrl } from "./helpers";
+import { BASE, rewriteUrl, uploadFile } from "./helpers";
 
 // Auto-detect if presigned uploads are available by probing the endpoint.
 // Can also be forced via E2E_PRESIGNED=true/false.
@@ -56,8 +56,8 @@ describe("Presigned URL upload", () => {
   beforeAll(async () => {
     const res = await fetch(`${BASE}/api/v1/health`);
     if (!res.ok) throw new Error(`Server not reachable at ${BASE}`);
-    // Get a session ID for all presigned tests
-    sessionId = res.headers.get("X-Session-Id") ?? "";
+    // The first anonymous upload starts the session every test here uses.
+    sessionId = (await uploadFile(new TextEncoder().encode("seed"), "seed.txt", "text/plain")).sessionId ?? "";
   });
 
   // ---- Local-only tests (no S3 creds) ----
