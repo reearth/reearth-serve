@@ -24,12 +24,12 @@ export function assetCreated(id: string, contentType: string): EventDraft {
   };
 }
 
-/** What an update writes. `column` is where the value is now. */
-type Change<F> = { field: F; column: string; to: SqlValue };
+/** What an update writes. `column` is where the value is now, and `as` makes the new one of the parameter `to` is bound to. */
+type Change<F> = { field: F; column: string; to: SqlValue; as?: (param: string) => string };
 
 /** The names of the fields whose value differs, and the condition that there is one. Binds from `?2`. */
 function changed<F extends string>(changes: Change<F>[]): { fields: string; any: string; args: SqlValue[] } {
-  const differs = changes.map(({ column }, i) => `${column} IS NOT ?${i + 2}`);
+  const differs = changes.map(({ column, as }, i) => `${column} IS NOT ${as ? as(`?${i + 2}`) : `?${i + 2}`}`);
   const names = changes.map(({ field }, i) => `CASE WHEN ${differs[i]} THEN '${field}' END`);
   return {
     fields: `json((SELECT json_group_array(value) FROM json_each(json_array(${names.join(", ")})) WHERE value IS NOT NULL))`,
@@ -39,11 +39,11 @@ function changed<F extends string>(changes: Change<F>[]): { fields: string; any:
 }
 
 /** Before the update. */
-export function assetUpdated(id: string, changes: Change<AssetField>[]): EventDraft {
+export function assetUpdated(id: string, changes: Change<AssetField>[], guard = "1 = 1"): EventDraft {
   const { fields, any, args } = changed(changes);
   return {
     ...asset, type: "asset.updated",
-    data: `json_object('assetId', a.id, 'fields', ${fields})`, from: `${FROM_ASSET} AND ${any}`, args: [id, ...args],
+    data: `json_object('assetId', a.id, 'fields', ${fields})`, from: `${FROM_ASSET} AND ${any} AND ${guard}`, args: [id, ...args],
   };
 }
 
