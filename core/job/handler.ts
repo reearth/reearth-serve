@@ -190,6 +190,12 @@ jobInternalRoutes.post("/:id/status", async (c) => {
     return c.json({ ok: true, outcome });
   }
 
+  // Completion is final. A report that arrives after it comes from a run that
+  // was superseded, and would take a finished asset out of `ready`.
+  if (job.status === "completed" && body.status !== "completed") {
+    return c.json({ ok: true });
+  }
+
   job.status = body.status;
   job.updatedAt = Date.now();
 
@@ -227,8 +233,9 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   // status every CHECKPOINT_EVERY entries), keep pushing the expiry forward;
   // completion also restarts the window so the extracted asset is actually
   // usable for a full TTL.
-  const extendDemoExpiry = (asset: { expiresAt: number }, ttl: number) => {
-    if (asset.expiresAt > 0) {
+  // An expiry on a project's asset was set by a member, so it stays.
+  const extendDemoExpiry = (asset: { expiresAt: number; projectId?: string }, ttl: number) => {
+    if (!asset.projectId && asset.expiresAt > 0) {
       asset.expiresAt = Math.max(asset.expiresAt, Date.now() + ttl * 1000);
     }
   };

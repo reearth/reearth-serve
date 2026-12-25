@@ -655,10 +655,13 @@ export function assignedVersion(rows: Record<string, unknown>[]): number {
  * results in `meta`, and `expires_at` for a demo asset's extended expiry.
  * An UPDATE, never an upsert: a mirror read before a delete and written after
  * it must leave the asset deleted. Naming only these columns also keeps an
- * edit to the asset's other fields that landed after the mirror's read.
+ * edit to the asset's other fields that landed after the mirror's read. The
+ * expiry only ever moves later, and only on a demo asset that has one.
  */
 export const ASSET_EXTRACTION_UPDATE_SQL =
-  `UPDATE assets SET status = ?2, meta = ?3, expires_at = ?4 WHERE id = ?1`;
+  `UPDATE assets SET status = ?2, meta = ?3,
+     expires_at = CASE WHEN project_id IS NULL AND expires_at > 0 THEN MAX(expires_at, ?4) ELSE expires_at END
+     WHERE id = ?1`;
 
 export function assetExtractionUpdateArgs(asset: AssetMetadata): SqlValue[] {
   const row = modelToRow(asset as unknown as Record<string, unknown>, ASSET_META_KEYS);
