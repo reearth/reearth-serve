@@ -5,7 +5,8 @@ import type { AppEnv } from "../../types";
 import { toVersionResponse } from "../response";
 import { getAssetMetadata, uploadVersion } from "../usecase";
 import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
-import { blobContext, denyAnonymousUpload, parseDirectUploadHeaders, usageScopes } from "./shared";
+import { blobContext, denyAnonymousUpload, parseDirectUploadHeaders } from "./shared";
+import { usageScopes } from "../usecase/shared";
 import { versionUploadResultResponseSchema, idParamSchema } from "../../../shared/openapi";
 import { uploadErrorResponse } from "./errors";
 import { waitingOrStopped } from "../../integrity/verification";
@@ -66,15 +67,11 @@ export function registerUploadVersionRoute(app: Hono<AppEnv>) {
       const extractionQueue = c.get("extractionQueue");
       const thumbnailQueue = c.get("thumbnailQueue");
 
-      // Resolved up front so the counters ride along in the version's batch.
-      const scopes = await usageScopes(c, asset.projectId);
-      const blob = await blobContext(c, asset.projectId, asset.sessionId, sha256);
-
       const result = await uploadVersion(
         metadata, writes, storage, id,
         { name: filename, type: c.req.header("Content-Type"), body, size, contentEncoding, originalSize, sha256 },
         baseUrl,
-        { extractionQueue, thumbnailQueue, skipExtraction, usageScopes: scopes, siteHostSuffix: c.get("siteHostSuffix"), archives: c.get("archives"), archiveSettings: c.get("archiveSettings"), blob },
+        { extractionQueue, thumbnailQueue, skipExtraction, usageScopes: usageScopes(access.project), siteHostSuffix: c.get("siteHostSuffix"), archives: c.get("archives"), archiveSettings: c.get("archiveSettings"), blob: blobContext(c, access.project, asset.sessionId, sha256) },
       ).catch(async (error: unknown) => {
         const e = await waitingOrStopped(c.get("jobs"), error);
         const known = uploadErrorResponse(e);

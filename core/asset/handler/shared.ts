@@ -1,8 +1,9 @@
 import type { Context } from "hono";
 import type { AppEnv } from "../../types";
 import { accessCtx, authorizeProject } from "../../auth/access";
-import { usageScopesFor } from "../usecase/shared";
-import { blobScopeFor, type BlobContext } from "../../blob/usecase";
+import type { Project } from "../../project/model";
+import { blobScope } from "../../blob/model";
+import type { BlobContext } from "../../blob/usecase";
 import { CONTENT_SHA256_HEADER, parseSha256Header } from "../integrity";
 import { isSafeFilename } from "../../../shared/api";
 
@@ -30,20 +31,20 @@ export function denyAnonymousUpload(c: Context<AppEnv>): Response | null {
 /**
  * Resolve the project binding for an upload-like action. Documented by
  * `projectIdHeaderParam` (core/openapi.ts).
- * - Anon caller (`!user`): returns `{ projectId: null }` — falls back to session scope.
+ * - Anon caller (`!user`): returns `{ project: null }` — falls back to session scope.
  * - Authenticated caller: requires the `X-Project-Id` header AND workspace
  *   membership. Missing header → 400; unknown/unauthorized project → 404.
  */
 export async function resolveUploadProject(
   c: Context<AppEnv>,
 ): Promise<
-  | { ok: true; projectId: string | null }
+  | { ok: true; project: Project | null }
   | { ok: false; status: 400 | 404; error: string }
 > {
   const user = c.get("user");
   const header = c.req.header("X-Project-Id")?.trim();
   if (!user) {
-    return { ok: true, projectId: null };
+    return { ok: true, project: null };
   }
   if (!header) {
     return {
@@ -56,51 +57,33 @@ export async function resolveUploadProject(
   if (!access.ok) {
     return { ok: false, status: 404, error: "Project not found" };
   }
-  return { ok: true, projectId: header };
+  return { ok: true, project: access.value };
 }
 
 /**
- * Storage-usage counter scopes for a project asset: the project itself and,
- * when the project belongs to one, its workspace. Session-scoped (demo)
- * assets all count under the one `anonymous` scope.
- *
- * Resolved before the write so the counters can travel in the same atomic
- * batch as the asset/version row (ADR-012 §3) instead of being incremented
- * afterwards, where a failure left the counters short.
- */
-export async function usageScopes(
-  c: Context<AppEnv>,
-  projectId: string | null | undefined,
-): Promise<string[]> {
-  return usageScopesFor(c.get("projects"), projectId);
-}
-
-/**
- * The ledger and scope an upload into `projectId` is placed with
+ * The ledger and scope an upload into `project` is placed with
  * (ADR-017 §3); for a demo upload (no project), the scope of `sessionId`, the
- * anonymous session that owns the asset. The scope is resolved only when the
- * upload declared a hash: an undeclared one is never a blob, so it pays no
- * project lookup for it. Without a scope the upload is stored at its classic
- * key, reserved in the same ledger.
+ * anonymous session that owns the asset. Without a scope the upload is stored
+ * at its classic key, reserved in the same ledger.
  */
-export async function blobContext(
+export function blobContext(
   c: Context<AppEnv>,
-  projectId: string | null | undefined,
+  project: Project | null,
   sessionId: string | null | undefined,
   sha256: string | undefined,
-): Promise<BlobContext> {
-  return { refs: c.get("blobRefs"), scope: await uploadScope(c, projectId, sessionId, sha256) };
+): BlobContext {
+  return { refs: c.get("blobRefs"), scope: uploadScope(c, project, sessionId, sha256) };
 }
 
 /** The scope an upload may be stored by hash in: none without a declared hash, or while blob storage is off. */
-export async function uploadScope(
+export function uploadScope(
   c: Context<AppEnv>,
-  projectId: string | null | undefined,
+  project: Project | null,
   sessionId: string | null | undefined,
   sha256: string | undefined,
-): Promise<string | null> {
+): string | null {
   if (!sha256 || !c.get("blobStorageEnabled")) return null;
-  return blobScopeFor(c.get("projects"), projectId, sessionId);
+  return blobScope(project, sessionId);
 }
 
 /**
