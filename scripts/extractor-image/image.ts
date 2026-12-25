@@ -91,9 +91,28 @@ export async function startStand(settings: Record<string, string>, dir: string) 
     res.writeHead(401, { "Content-Type": "application/xml" }).end('<?xml version="1.0"?><Error><Code>Unauthorized</Code><Message>Unauthorized</Message></Error>');
   });
   await listen(refusing);
+  // Passes everything on to the S3 server but the uploads of the files it is told to refuse. The signature covers the
+  // host, so the headers go on as they came.
+  let refused = (_file: string): boolean => false;
+  let s3Port = 0;
+  const partial = https.createServer({ cert: readFileSync(path.join(certificates, "cert.pem")), key: readFileSync(path.join(certificates, "key.pem")) }, (req, res) => {
+    const file = /\/files\/([^?]+)/.exec(req.url ?? "")?.[1];
+    if (file !== undefined && (req.method === "PUT" || req.method === "POST") && refused(decodeURIComponent(file))) {
+      req.resume();
+      req.on("end", () => res.writeHead(403, { "Content-Type": "application/xml" }).end('<?xml version="1.0"?><Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>'));
+      return;
+    }
+    const forward = https.request({ host: "127.0.0.1", port: s3Port, method: req.method, path: req.url, headers: req.headers, rejectUnauthorized: false }, (answer) => {
+      res.writeHead(answer.statusCode!, answer.headers);
+      answer.pipe(res);
+    });
+    forward.on("error", () => res.destroy());
+    req.pipe(forward);
+  });
+  await listen(partial);
 
   const stop = async () => {
-    for (const s of [server, refusing]) {
+    for (const s of [server, refusing, partial]) {
       s.close();
       s.closeAllConnections();
     }
@@ -111,6 +130,7 @@ export async function startStand(settings: Record<string, string>, dir: string) 
       "--env", `ROOT_ACCESS_KEY=${keys.id}`, "--env", `ROOT_SECRET_KEY=${keys.secret}`,
       s3Image(), "--port", ":7070", "--region", REGION, "--cert", "/tls/cert.pem", "--key", "/tls/key.pem", "posix", "--sidecar", "/meta", "/data");
     const endpoint = `https://${(await docker("port", s3, "7070/tcp")).split("\n")[0]}`;
+    s3Port = Number(new URL(endpoint).port);
     await answers(endpoint, 30);
 
     const store: Store = { endpoint: `https://${s3}:7070`, ...keys };
@@ -168,6 +188,11 @@ export async function startStand(settings: Record<string, string>, dir: string) 
     };
     return {
       storage: new S3FileStorage(client), limits, extract, stop, refusals,
+      /** The store, without the files it cannot take. */
+      without: (file: (name: string) => boolean): Store => {
+        refused = file;
+        return { ...store, endpoint: `https://${HOST}:${(partial.address() as AddressInfo).port}` };
+      },
       /** The S3 server answers 403 to a wrong key. R2 answers 401 to one it does not know, and so does the second store. */
       refusedBy: {
         403: { ...store, secret: randomBytes(20).toString("hex") },

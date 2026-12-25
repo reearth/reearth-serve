@@ -157,6 +157,24 @@ test.each([401, 403] as const)("a zip whose storage answers %i to the extractor 
   await expectReadable(await open({ key, size, filename }), small);
 });
 
+test.each(["zip", "tar.xz"] as const)("a %s none of whose files can be stored ends as failed, and the next run extracts it", { timeout: 300_000 }, async (format) => {
+  const file = path.join(dir, `lost-${format}.${format}`);
+  makeArchive(format, smallTree, file);
+  const failed = await extract(file, format, SMALL_SECONDS, stand.without(() => true));
+  expectFailed(failed);
+  expect(failed.reason).toContain("no file could be extracted");
+  await expectExtracted(await extract(file, format, SMALL_SECONDS), small);
+});
+
+test("a zip one of whose files cannot be stored completes and says so", { timeout: 300_000 }, async () => {
+  const file = path.join(dir, "lost-one.zip");
+  makeArchive("zip", smallTree, file);
+  const [lost] = small.keys();
+  const { last, reason } = await extract(file, "zip", SMALL_SECONDS, stand.without((name) => name === lost));
+  expect(last).toMatchObject({ status: "completed", totalFiles: small.size, fileCount: small.size - 1 });
+  expect(reason).toContain(`1 of ${small.size} entries failed to extract; first: ${lost}`);
+});
+
 // More data than the largest dictionary allowed holds, so that a decoder uses all of it. A 7z states
 // the size of its data, and no decoder needs a dictionary larger than that.
 describe("1.75 GiB of data", () => {
