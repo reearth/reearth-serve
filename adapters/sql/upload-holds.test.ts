@@ -150,8 +150,16 @@ describe("the bytes of unfinished uploads under a quota", () => {
     for (const file of readdirSync(DOMAIN_MIGRATIONS.dir).filter((name) => name.endsWith(".sql")).sort()) {
       planner.exec(readFileSync(join(DOMAIN_MIGRATIONS.dir, file), "utf8"));
     }
-    const steps = planner.prepare(`EXPLAIN QUERY PLAN SELECT ${heldBytes("'project:p1'")}`).all().map(({ detail }) => String(detail));
-    expect(steps.join("\n")).toContain("USING COVERING INDEX idx_compat_uploads_unfinished");
+    // The plan's wording differs between SQLite versions, so this looks at the program: what it takes from a row of the table.
+    const { rootpage } = planner.prepare("SELECT rootpage FROM sqlite_schema WHERE name = 'compat_uploads'").get()!;
+    const columnsRead = (sum: string) => {
+      const program = planner.prepare(`EXPLAIN SELECT ${sum}`).all();
+      const cursors = program.filter(({ opcode, p2 }) => opcode === "OpenRead" && p2 === rootpage).map(({ p1 }) => p1);
+      return program.filter(({ opcode, p1 }) => opcode === "Column" && cursors.includes(p1)).length;
+    };
+    const sum = heldBytes("'project:p1'");
+    expect(columnsRead(sum)).toBe(0);
+    expect(columnsRead(sum.replace("INDEXED BY idx_compat_uploads_unfinished", "NOT INDEXED"))).toBeGreaterThan(0);
   });
 
   test("a commit goes on when the quota was lowered under it", async () => {
