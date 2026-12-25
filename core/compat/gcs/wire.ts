@@ -20,6 +20,7 @@ export type GcsErrorCode =
   | "too_large"
   | "not_implemented"
   | "busy"
+  | "upstream_unavailable"
   | "backend_error";
 
 type ErrorSpec = {
@@ -44,9 +45,10 @@ const ERRORS: Record<GcsErrorCode, ErrorSpec> = {
   above_length_range: { status: 400, reason: "invalid", xmlCode: "EntityTooLarge", message: "The body is longer than x-goog-content-length-range allows." },
   precondition_failed: { status: 412, reason: "conditionNotMet", xmlCode: "PreconditionFailed", message: "At least one of the pre-conditions you specified did not hold." },
   conflict: { status: 409, reason: "conflict", xmlCode: "Conflict", message: "The request conflicts with the object's current state." },
-  too_large: { status: 413, reason: "uploadTooLarge", xmlCode: "EntityTooLarge", message: "The request body is too large for this upload type." },
+  too_large: { status: 413, reason: "uploadTooLarge", xmlCode: "EntityTooLarge", message: "The object, or the request body, is too large for this kind of request." },
   not_implemented: { status: 501, reason: "notImplemented", xmlCode: "NotImplemented", message: "This operation is not implemented by this server." },
   backend_error: { status: 500, reason: "backendError", xmlCode: "InternalError", message: "We encountered an internal error. Please try again." },
+  upstream_unavailable: { status: 503, reason: "backendError", xmlCode: "ServiceUnavailable", message: "The object's store did not answer. Please try again." },
   busy: { status: 503, reason: "backendError", xmlCode: "SlowDown", message: "Another write to this object is in progress. Please try again." },
 };
 
@@ -92,6 +94,9 @@ export function compatErrorResponse(surface: GcsSurface, error: CompatError, obj
     case "conflict": return gcsError(surface, "conflict", error.message);
     case "invalid": return gcsError(surface, "invalid", error.message);
     case "too_large": return gcsError(surface, "too_large");
+    case "bad_digest": return gcsError(surface, "bad_digest");
+    case "invalid_part": return gcsError(surface, "invalid");
+    case "upstream_unavailable": return gcsError(surface, "upstream_unavailable");
     case "not_implemented": return gcsError(surface, "not_implemented", `Not implemented: ${error.what}.`);
   }
 }

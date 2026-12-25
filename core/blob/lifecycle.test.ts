@@ -178,6 +178,7 @@ class World {
       jobs: new SqlJobStore(db),
       projects: new SqlProjectStore(db),
       pendingCleanup: new SqlCleanupPendingStore(db),
+      limits: { subrequestBudget: 700 },
       blobRefs: new SqlBlobRefStore(db),
       compat: new SqlCompatStore(db),
       storage, cache,

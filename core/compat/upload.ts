@@ -1,16 +1,11 @@
 import type { Deps } from "../types";
-import { HoldLost, type FileStorage } from "../asset/repository";
-import { assetPrefix, versionPrefix } from "../asset/usecase/shared";
 import type { ProjectAction } from "../auth/permissions";
 import type { ServicePrincipal } from "../auth/types";
-import { deleteAllR2Objects, SubrequestBudget } from "../cleanup/usecase";
+import { commitEngine, GONE, ownedAt, reclaim, stagingPrefix, type Held } from "./commit";
 import { createHasher, hashingStream, initialHashState, type HashState } from "./hash";
-import {
-  authorizeBucket, HOLD_STALE_MS, lengthChecked, type ObjectLayer, type ObjectLayerDeps, type UploadCommit,
-} from "./layer";
+import { authorizeBucket, HOLD_STALE_MS, lengthChecked, type ObjectLayer, type ObjectLayerDeps } from "./layer";
 import type {
-  CommitIds, CommitOwner, CompatError, CredentialId, ExactHashes, ObjectInfo, ObjectKey, PutMeta, Result, StagedPart, UploadId,
-  UploadPhase, UploadSession,
+  CompatError, CredentialId, ExactHashes, ObjectInfo, ObjectKey, PutMeta, Result, StagedPart, UploadId, UploadPhase, UploadSession,
 } from "./model";
 
 /** As long as GCS keeps a resumable session URI. */
@@ -23,8 +18,6 @@ export const SWEEP_SESSIONS_PER_TICK = 50;
  * has at most 1,000. It also bounds the session's record, which names each chunk.
  */
 export const MAX_CHUNKS = 900;
-
-const STAGING_DELETE_BUDGET = 20;
 
 export type Chunk = { start: number | null; size: number; total: number | null };
 
@@ -41,15 +34,6 @@ export type CancelResult = { kind: "cancelled" } | Extract<UploadStatus, { kind:
 export type DeclaredHashes = { crc32c: number | null; md5: Uint8Array | null };
 
 type Open = Extract<UploadPhase, { state: "open" }>;
-type Committing = Extract<UploadPhase, { state: "committing" }>;
-type Held = Committing & { owner: CommitOwner };
-
-function ownedAt(phase: UploadPhase, at: number): boolean {
-  return phase.state === "committing" && phase.owner !== null && phase.owner.since >= at - HOLD_STALE_MS;
-}
-
-const GONE: UploadPhase = { state: "failed", error: { code: "no_such_upload" } };
-
 const invalid = (message: string): ChunkDecision => ({ kind: "reject", error: { code: "invalid", message } });
 
 export function applyChunk(session: UploadSession, chunk: Chunk, now: number): ChunkDecision {
@@ -80,65 +64,8 @@ function finalizing(received: number, total: number | null): ChunkDecision {
     : `The upload holds ${received} bytes, not ${total}.`);
 }
 
-export function stagingPrefix(id: UploadId): string {
-  return `compat-staging/${id}/`;
-}
-
 function stagingKey(id: UploadId, start: number): string {
   return `${stagingPrefix(id)}${String(start).padStart(16, "0")}-${crypto.randomUUID()}`;
-}
-
-async function commitIdsOf(id: UploadId, token: string): Promise<CommitIds> {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`compat-upload:${id}:${token}`)));
-  const hex = Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
-  return { assetId: hex.slice(0, 16), versionId: hex.slice(16, 32) };
-}
-
-/**
- * Where the owners of `phase` other than `publisher` may have streamed bytes:
- * the asset of a new key, or a version of the overwritten asset. Never the
- * published object's, since every owner writes under ids of its own.
- */
-function leftovers({ owners, overwritingAssetId }: Committing, publisher: CommitIds | null): string[] {
-  return owners
-    .filter((o) => o.assetId !== publisher?.assetId)
-    .flatMap((o) => [assetPrefix(o.assetId), ...(overwritingAssetId ? [versionPrefix(overwritingAssetId, o.versionId)] : [])]);
-}
-
-async function reclaim(deps: Pick<Deps, "pendingCleanup">, phase: UploadPhase): Promise<void> {
-  if (phase.state !== "committing") return;
-  for (const prefix of leftovers(phase, null)) await deps.pendingCleanup.add(prefix);
-}
-
-function stagedStream(storage: FileStorage, parts: StagedPart[]): ReadableStream<Uint8Array> {
-  let next = 0;
-  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      for (;;) {
-        if (!reader) {
-          if (next >= parts.length) {
-            controller.close();
-            return;
-          }
-          const part = parts[next++];
-          const staged = await storage.get(part.key);
-          if (!staged) throw new HoldLost();
-          reader = (staged.body as ReadableStream<Uint8Array>).getReader();
-        }
-        const { done, value } = await reader.read();
-        if (done) {
-          reader = null;
-          continue;
-        }
-        controller.enqueue(value);
-        return;
-      }
-    },
-    async cancel(reason) {
-      await reader?.cancel(reason);
-    },
-  }, { highWaterMark: 0 });
 }
 
 function declaredMismatch(declared: DeclaredHashes, actual: ExactHashes): string | null {
@@ -162,12 +89,13 @@ export function resumableUploads(
   deps: ObjectLayerDeps, service: ServicePrincipal, layer: ObjectLayer, now: () => number = Date.now,
 ): ResumableUploads {
   const { compat, storage } = deps;
+  const engine = commitEngine(deps, layer, now);
 
   async function sessionFor(id: string, bucket: string, action: ProjectAction): Promise<Result<UploadSession>> {
     const auth = await authorizeBucket(deps, service, bucket, action);
     if (!auth.ok) return auth;
     const session = await compat.findUpload(id as UploadId);
-    if (session?.bucket !== bucket || session.credentialId !== service.id) return fail({ code: "no_such_upload" });
+    if (session?.protocol !== "gcs" || session.bucket !== bucket || session.credentialId !== service.id) return fail({ code: "no_such_upload" });
     return { ok: true, value: session };
   }
 
@@ -187,15 +115,14 @@ export function resumableUploads(
     }
   }
 
-  const heldBy = (token: string): CommitOwner => ({ token, since: now() });
-
-  async function handedOver(id: UploadId, phase: Omit<Committing, "owner">): Promise<Held> {
-    const token = crypto.randomUUID();
-    return { ...phase, owner: heldBy(token), owners: [...phase.owners, await commitIdsOf(id, token)] };
+  async function finish(result: Promise<Result<ObjectInfo> | null>, id: UploadId): Promise<Result<UploadStatus>> {
+    const done = await result;
+    if (!done) return settled(id);
+    return done.ok ? committed(done.value) : done;
   }
 
   function sealed(id: UploadId, received: number, hashState: HashState, parts: StagedPart[]): Promise<Held> {
-    return handedOver(id, { state: "committing", size: received, hashState, parts, owners: [], overwritingAssetId: null });
+    return engine.handedOver(id, { state: "committing", size: received, hashState, parts, owners: [], overwritingAssetId: null });
   }
 
   async function stage(
@@ -222,7 +149,7 @@ export function resumableUploads(
       await storage.delete(key);
       return mismatch ? fail({ code: "invalid", message: mismatch }) : settled(session.id);
     }
-    if (next.state === "committing") return commit({ ...session, revision: session.revision + 1 }, next);
+    if (next.state === "committing") return finish(engine.commit({ ...session, revision: session.revision + 1 }, next), session.id);
     return { ok: true, value: { kind: "incomplete", received } };
   }
 
@@ -231,69 +158,7 @@ export function resumableUploads(
     if (mismatch) return fail({ code: "invalid", message: mismatch });
     const next = await sealed(session.id, open.received, open.hashState, open.parts);
     if (!(await compat.updateUpload(session.id, session.revision, next))) return settled(session.id);
-    return commit({ ...session, revision: session.revision + 1 }, next);
-  }
-
-  async function takeOver(session: UploadSession, phase: Committing): Promise<Result<UploadStatus>> {
-    if (ownedAt(phase, now())) return fail({ code: "busy" });
-    const next = await handedOver(session.id, phase);
-    if (!(await compat.updateUpload(session.id, session.revision, next))) return settled(session.id);
-    return commit({ ...session, revision: session.revision + 1 }, next);
-  }
-
-  async function commit(session: UploadSession, held: Held): Promise<Result<UploadStatus>> {
-    let revision = session.revision;
-    let current: Committing = held;
-    const { token } = held.owner;
-    const ids = await commitIdsOf(session.id, token);
-    const hashes = createHasher(held.hashState).digest();
-    const advance = async (next: Committing) => {
-      if (!(await compat.updateUpload(session.id, revision, next))) return false;
-      revision++;
-      current = next;
-      return true;
-    };
-    const handle: UploadCommit = {
-      ...ids,
-      hashes,
-      overwritingAssetId: held.overwritingAssetId,
-      ownedSince: held.owner.since,
-      overwrite: (assetId) => advance({ ...current, overwritingAssetId: assetId }),
-      heartbeat: () => advance({ ...current, owner: heldBy(token) }),
-      hold: () => ({ id: session.id, revision }),
-      leftovers: () => leftovers(current, ids),
-    };
-    const release = () => compat.updateUpload(session.id, revision, { ...current, owner: null });
-    const body = { stream: stagedStream(storage, held.parts), size: held.size, hashes };
-    let put: Result<ObjectInfo>;
-    try {
-      put = await layer.put(session.bucket, session.key, session.meta, body, handle);
-    } catch (e) {
-      await release().catch(() => false);
-      throw e;
-    }
-    if (put.ok) {
-      await dropStaging(session.id);
-      return committed(put.value);
-    }
-    if (put.error.code === "busy") {
-      await release();
-      return put;
-    }
-    if (await compat.updateUpload(session.id, revision, { state: "failed", error: put.error })) {
-      await dropStaging(session.id);
-      await reclaim(deps, current);
-    }
-    return put;
-  }
-
-  async function dropStaging(id: UploadId): Promise<void> {
-    const prefix = stagingPrefix(id);
-    const dropped = await deleteAllR2Objects(storage, prefix, new SubrequestBudget(STAGING_DELETE_BUDGET)).catch((e) => {
-      console.error(`compat: staged chunks of upload ${id} left for the sweep:`, e);
-      return { done: false };
-    });
-    if (!dropped.done) await deps.pendingCleanup.add(prefix);
+    return finish(engine.commit({ ...session, revision: session.revision + 1 }, next), session.id);
   }
 
   return {
@@ -306,6 +171,7 @@ export function resumableUploads(
       }
       const session: UploadSession = {
         id: crypto.randomUUID().replaceAll("-", "") as UploadId,
+        protocol: "gcs",
         bucket: auth.value.bucket.name,
         key,
         credentialId: service.id as CredentialId,
@@ -335,7 +201,7 @@ export function resumableUploads(
         case "reject": return fail(decision.error);
         case "commit":
           if (phase.state === "open") return seal(session, phase, declared);
-          if (phase.state === "committing") return takeOver(session, phase);
+          if (phase.state === "committing") return finish(engine.takeOver(session, phase), session.id);
           return answer(session);
         default: return answer(session);
       }
@@ -349,14 +215,9 @@ export function resumableUploads(
     async cancel(id, bucket) {
       const found = await sessionFor(id, bucket, "create_asset");
       if (!found.ok) return found;
-      const { phase, revision } = found.value;
+      const { phase } = found.value;
       if (phase.state === "committed") return { ok: true, value: { kind: "committed", info: phase.result } };
-      if (ownedAt(phase, now()) || !(await compat.updateUpload(id as UploadId, revision, GONE))) {
-        return fail({ code: "busy" });
-      }
-      await dropStaging(id as UploadId);
-      await reclaim(deps, phase);
-      await compat.deleteUpload(id as UploadId, revision + 1);
+      if (!(await engine.abandon(found.value))) return fail({ code: "busy" });
       return { ok: true, value: { kind: "cancelled" } };
     },
   };

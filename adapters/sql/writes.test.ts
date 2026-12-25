@@ -182,7 +182,7 @@ describe("SqlAtomicWrites with a compat publish", () => {
     await compat.bind(media, key, claim.token, asset.id);
     await compat.lease(media, key, "lease-1" as LeaseToken, 1000, 0);
     await compat.createUpload({
-      id: "up1" as UploadId, bucket: media, key, credentialId: "c1" as CredentialId,
+      id: "up1" as UploadId, protocol: "gcs", bucket: media, key, credentialId: "c1" as CredentialId,
       meta: { contentType: "application/zip", contentEncoding: null, userMeta: {}, ifGenerationMatch: null, access: null },
       expiresAt: 10_000, revision: 3, phase: { state: "failed", error: { code: "busy" } },
     });

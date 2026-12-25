@@ -10,6 +10,7 @@ import type {
   ExactHashes, FolderKey, ObjectInfo, ObjectKey, UploadId, UploadPhase, UploadSession,
 } from "./model";
 import type { AccessKeyStore } from "./access-key";
+import type { UploadPartStore } from "./parts";
 
 export type BindingKey = ObjectKey | FolderKey;
 
@@ -70,6 +71,7 @@ export type CompatPublish = {
 export interface CompatStore {
   /** Access key pairs of the S3 front end. `deleteBucket` revokes them and `deleteProject` deletes them. */
   readonly accessKeys: AccessKeyStore;
+  readonly parts: UploadPartStore;
 
   findBucket(name: BucketName): Promise<CompatBucket | null>;
   listBuckets(projectId: string): Promise<CompatBucket[]>;
@@ -80,7 +82,8 @@ export interface CompatStore {
   insertBucket(bucket: CompatBucket): Promise<boolean>;
   /**
    * Remove an empty bucket of `projectId`, revoke its credentials at
-   * `revokedAt` and drop its upload sessions, all or nothing. A bucket that
+   * `revokedAt`, drop its upload sessions and queue their staged bytes for
+   * cleanup, all or nothing. A bucket that
    * still binds a key is left alone.
    */
   deleteBucket(projectId: string, name: BucketName, revokedAt: number): Promise<DeleteBucketResult>;
@@ -144,7 +147,7 @@ export interface CompatStore {
   /** Set the phase and bump the revision, only from `revision`. False when another request moved the session first, or it is gone. */
   updateUpload(id: UploadId, revision: number, phase: UploadPhase): Promise<boolean>;
   listExpiredUploads(now: number, limit: number): Promise<UploadSession[]>;
-  /** Remove the session, only from `revision` when given. False when it moved first or is gone. */
+  /** Remove the session and its parts, only from `revision` when given. False when it moved first or is gone. */
   deleteUpload(id: UploadId, revision?: number): Promise<boolean>;
   /** Drop claims that never named an asset and clear leases, each held since before `staleBefore`. */
   sweepStaleHolds(staleBefore: number): Promise<{ claims: number; leases: number }>;

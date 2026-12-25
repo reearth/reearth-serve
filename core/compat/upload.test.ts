@@ -17,7 +17,7 @@ const COMMITTING: UploadPhase = {
 
 function session(phase: UploadPhase = OPEN): UploadSession {
   return {
-    id: "u1" as UploadId, bucket: BUCKET as BucketName, key: "k" as ObjectKey, credentialId: "c1" as CredentialId,
+    id: "u1" as UploadId, protocol: "gcs", bucket: BUCKET as BucketName, key: "k" as ObjectKey, credentialId: "c1" as CredentialId,
     meta: { contentType: "text/plain", contentEncoding: null, userMeta: {}, ifGenerationMatch: null, access: null },
     expiresAt: 1000, revision: 0, phase,
   };

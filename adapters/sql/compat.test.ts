@@ -51,7 +51,7 @@ async function claimed(s: CompatStore, k: BindingKey, now: number, staleBefore =
 
 function upload(over: Partial<UploadSession> = {}): UploadSession {
   return {
-    id: "up1" as UploadId,
+    id: "up1" as UploadId, protocol: "gcs",
     bucket: media,
     key,
     credentialId: "c1" as CredentialId,
