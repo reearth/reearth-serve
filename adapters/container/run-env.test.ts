@@ -5,7 +5,7 @@ import { RunEnvironments, uploadsFor } from "./run-env";
 
 const NOW = 1_800_000_000_000;
 const grants = new RunGrantCodec("shared-secret");
-const environments = new RunEnvironments({ grants, callbackUrl: "http://serve:8788", now: () => NOW });
+const environments = new RunEnvironments({ grants, callbackUrl: "http://serve:8788", archiveIndex: false, now: () => NOW });
 const params: ArchiveExtractorParams = {
   jobId: "j1", assetId: "a1", archiveKey: "assets/a1/v/v1/data.zip", archiveFilename: "data.zip", archiveFormat: "zip",
 };
@@ -40,6 +40,11 @@ test("an extraction gets its parameters and its grant, and nothing else", async 
 
 test("an asset's own extraction has no VERSION_ID", async () => {
   expect(await environments.extraction(params, { memoryMiB: 1024 })).not.toHaveProperty("VERSION_ID");
+});
+
+test("an extraction is asked for an index only when the deployment reads archives in place", async () => {
+  const indexing = new RunEnvironments({ grants, callbackUrl: "http://serve:8788", archiveIndex: true });
+  expect(await indexing.extraction(params, { memoryMiB: 1024 })).toMatchObject({ ARCHIVE_INDEX: "true" });
 });
 
 test("a thumbnail run gets its request and a grant for its own source, and nothing else", async () => {

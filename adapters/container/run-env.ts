@@ -8,6 +8,8 @@ export type RunEnvironmentOptions = {
   grants: RunGrantCodec;
   /** Origin at which containers reach this server. */
   callbackUrl: string;
+  /** Whether extractions also write an index of their archive. */
+  archiveIndex: boolean;
   now?: () => number;
 };
 
@@ -25,11 +27,13 @@ const UPLOAD_BUFFER_MIB = 10;
 export class RunEnvironments {
   readonly #grants: RunGrantCodec;
   readonly #callbackUrl: string;
+  readonly #archiveIndex: boolean;
   readonly #now: () => number;
 
-  constructor({ grants, callbackUrl, now = Date.now }: RunEnvironmentOptions) {
+  constructor({ grants, callbackUrl, archiveIndex, now = Date.now }: RunEnvironmentOptions) {
     this.#grants = grants;
     this.#callbackUrl = callbackUrl;
+    this.#archiveIndex = archiveIndex;
     this.#now = now;
   }
 
@@ -37,7 +41,7 @@ export class RunEnvironments {
     const grant = extractionGrant(params, this.#now());
     return {
       ...(await this.#objectStore(grant)),
-      ...archiveExtractorEnv(params),
+      ...archiveExtractorEnv(params, { archiveIndex: this.#archiveIndex }),
       WORKER_API_URL: this.#callbackUrl,
       INTERNAL_API_SECRET: await this.#grants.bearer(grant),
       MAX_CONCURRENCY: String(uploadsFor(memoryMiB)),
@@ -75,7 +79,7 @@ export function uploadsFor(memoryMiB: number): number {
 }
 
 /** The archive extractor's run parameters, addressed by job (ADR-005, amendment 2026-11-05). */
-export function archiveExtractorEnv(params: ArchiveExtractorParams): RunEnvironment {
+export function archiveExtractorEnv(params: ArchiveExtractorParams, options: { archiveIndex: boolean }): RunEnvironment {
   return {
     JOB_ID: params.jobId,
     ASSET_ID: params.assetId,
@@ -83,5 +87,6 @@ export function archiveExtractorEnv(params: ArchiveExtractorParams): RunEnvironm
     ARCHIVE_KEY: params.archiveKey,
     ARCHIVE_FILENAME: params.archiveFilename,
     ARCHIVE_FORMAT: params.archiveFormat,
+    ...(options.archiveIndex && { ARCHIVE_INDEX: "true" }),
   };
 }

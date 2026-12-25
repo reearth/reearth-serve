@@ -2,8 +2,20 @@ package main
 
 import (
 	"fmt"
+	"net/url"
+	"strings"
 	"unicode/utf8"
 )
+
+// withoutKey replaces an object key in text, also as the S3 client writes it in
+// a request URL: everything escaped but unreserved characters and slashes.
+func withoutKey(text, key string) string {
+	if key == "" {
+		return text
+	}
+	escaped := strings.NewReplacer("+", "%20", "%2F", "/").Replace(url.QueryEscape(key))
+	return strings.NewReplacer(key, "(archive)", escaped, "(archive)").Replace(text)
+}
 
 // maxErrorTextBytes bounds a path or a message that comes from an archive.
 const maxErrorTextBytes = 1 << 10

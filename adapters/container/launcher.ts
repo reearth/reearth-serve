@@ -12,7 +12,7 @@ export interface RunLauncher extends ContainerLauncher {
 
 export type LauncherParts = {
   environments: RunEnvironments;
-  /** Read by hash verification, which starts no container. */
+  /** Read by hash verification, which starts no container, and to see which thumbnails a run wrote. */
   storage: FileStorage;
 };
 

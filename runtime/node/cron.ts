@@ -1,9 +1,10 @@
 import { handleScheduled } from "../../core/cleanup/handler";
+import { handleEventSchedule } from "../../core/event/scheduled";
 import { handleQueue } from "../../core/extraction/handler";
+import { consumeThumbnails } from "../../core/thumbnail/consumer";
 import type { QueueMessage } from "../../core/queue/port";
 import type { SqlJobQueue } from "../../adapters/sql/queue";
 import type { NodeRuntime } from "./deps";
-import { handleThumbnail, type ThumbnailWork } from "./thumbnail/consumer";
 
 /** How many queued messages one tick may claim per queue. */
 const BATCH_SIZE = 50;
@@ -28,24 +29,27 @@ export type CronResult = {
  * operator decides the cadence (systemd timer, k8s CronJob, `while sleep`).
  */
 export async function runCron(runtime: NodeRuntime): Promise<CronResult> {
-  const { config, deps, extractionQueue, kv, thumbnailThread: thread } = runtime;
+  const { deps, extractionQueue, kv } = runtime;
   const skipped: string[] = [];
 
   // Queued work can still run when Docker does not answer this once.
   await runtime.sweepContainers().catch((e: unknown) => console.error("Could not remove old containers:", e));
-  await handleScheduled(deps);
+  await handleEventSchedule(deps, null);
+  // The queues are drained even when a cleanup step failed, which the caller is told at the end.
+  const cleanup = await handleScheduled(deps).then(() => null, (error: unknown) => ({ error }));
 
   const extraction = await drain(extractionQueue, (messages) => handleQueue(messages, deps), BATCH_SIZE);
 
   let thumbnail = 0;
-  const maxPixels = config.thumbnailMaxMegapixels * 1_000_000;
-  if (maxPixels > 0 || deps.containers.thumbnailGeneratorAvailable) {
-    thumbnail = await drainThumbnails(runtime, { deps, thread, maxPixels });
+  const { inline, container } = deps.thumbnails.generators;
+  if (inline || container) {
+    thumbnail = await drainThumbnails(runtime);
   } else {
     skipped.push("thumbnail");
   }
 
   const kvSwept = await kv.sweepExpired();
+  if (cleanup) throw cleanup.error;
 
   return { extraction, thumbnail, kvSwept, ...(skipped.length > 0 && { skipped }) };
 }
@@ -67,11 +71,11 @@ async function drain<T>(
 }
 
 /** One by one, since an image can take a minute: what this tick has no time for stays free for others. */
-async function drainThumbnails({ thumbnailQueue }: NodeRuntime, work: ThumbnailWork): Promise<number> {
+async function drainThumbnails({ deps, thumbnailQueue, thumbnailThread }: NodeRuntime): Promise<number> {
   const deadline = Date.now() + THUMBNAIL_BUDGET_MS;
   let handled = 0;
   do {
-    const received = await drain(thumbnailQueue, async ([message]) => handleThumbnail(message, work), 1);
+    const received = await drain(thumbnailQueue, (messages) => consumeThumbnails(messages, deps, thumbnailThread.generate), 1);
     if (received === 0) break;
     handled++;
   } while (Date.now() < deadline);

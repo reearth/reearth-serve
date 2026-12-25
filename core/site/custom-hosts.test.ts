@@ -15,7 +15,7 @@ import { PROJECT_ID, siteFixture, SUFFIX, type SiteApp } from "../../adapters/me
 import { INDEX_HTML } from "../../adapters/memory/fixture";
 import { CUSTOM_HOST_ERRORS, verificationRecordName } from "./custom";
 import { NAME_ERRORS } from "./names";
-import { releaseOutstandingCertificates, SITE_HOST_QUOTA, VERIFY_ATTEMPT_LIMIT } from "./usecase";
+import { releaseOutstandingCertificates, SITE_HOST_ERRORS, SITE_HOST_QUOTA, VERIFY_ATTEMPT_LIMIT } from "./usecase";
 import { CERTIFICATE_RELEASED } from "./repository";
 
 const CUSTOM = "map.city.example.jp";
@@ -144,6 +144,228 @@ describe("POST /assets/:id/hosts {kind: custom}", () => {
     const viewer = await siteFixture({ role: "viewer" });
     expect((await claim(viewer.app, viewer.auth, CUSTOM)).status).toBe(404);
     expect(viewer.siteHosts.hosts.size).toBe(0);
+  });
+});
+
+describe("a domain another project claimed", () => {
+  const OTHER_ASSET = "00000000000000b2";
+
+  /** The domain claimed by this project and not verified, plus an asset of a second project. */
+  async function contested() {
+    const f = await registered({ publish: false });
+    f.projects.projects.set("p2", { ...f.projects.projects.get(PROJECT_ID)!, id: "p2" });
+    f.metadata.assets.set(OTHER_ASSET, { ...f.metadata.assets.get(ASSET_ID)!, id: OTHER_ASSET, projectId: "p2" });
+    const claimOther = () => claim(f.app, f.auth, CUSTOM, OTHER_ASSET);
+    const refusal = async () => (await (await claimOther()).json() as { error: string }).error;
+    /** Publish the record the refusal asks for. */
+    const publish = async () => {
+      f.dns.set(VERIFY_RECORD, /reearth-serve-verify=[0-9a-f]{32}/.exec(await refusal())![0]);
+    };
+    const release = () => f.app.request(
+      `/api/v1/assets/${ASSET_ID}/hosts/${encodeURIComponent(CUSTOM)}`, { method: "DELETE", headers: f.auth },
+    );
+    const verifyOther = () => f.app.request(
+      `/api/v1/assets/${OTHER_ASSET}/hosts/${encodeURIComponent(CUSTOM)}/verify`, { method: "POST", headers: f.auth },
+    );
+    return { ...f, claimOther, refusal, publish, release, verifyOther };
+  }
+
+  test("is refused with the record to publish while the claim is unverified", async () => {
+    const { refusal, siteHosts } = await contested();
+    const error = await refusal();
+    expect(error).toContain(VERIFY_RECORD);
+    expect(error).toMatch(/reearth-serve-verify=[0-9a-f]{32}/);
+    expect(await refusal()).toBe(error);
+    expect(siteHosts.hosts.get(CUSTOM)?.projectId).toBe(PROJECT_ID);
+  });
+
+  test("goes to the project whose record is published, and stays there", async () => {
+    const { app, auth, claimOther, publish, verifyOther, siteHosts } = await contested();
+    await publish();
+    expect((await claimOther()).status).toBe(201);
+    expect(siteHosts.hosts.get(CUSTOM)).toMatchObject({ projectId: "p2", assetId: OTHER_ASSET, verifiedAt: null });
+
+    expect((await claim(app, auth, CUSTOM)).status).toBe(400);
+    expect((await verify(app, auth)).status).toBe(404);
+    expect((await verifyOther()).status).toBe(200);
+    expect(siteHosts.hosts.get(CUSTOM)?.projectId).toBe("p2");
+  });
+
+  test("the first project's record does not give the domain to the second", async () => {
+    const { claimed, claimOther, dns, siteHosts } = await contested();
+    dns.set(VERIFY_RECORD, claimed.verification!.value);
+    expect((await claimOther()).status).toBe(400);
+    expect(siteHosts.hosts.get(CUSTOM)?.projectId).toBe(PROJECT_ID);
+  });
+
+  test("stays with a verified claim, whatever is published later", async () => {
+    const { app, auth, claimed, claimOther, dns, publish, siteHosts } = await contested();
+    await publish();
+    dns.set(VERIFY_RECORD, claimed.verification!.value, ...dns.records.get(VERIFY_RECORD)!);
+    expect((await verify(app, auth)).status).toBe(200);
+
+    const res = await claimOther();
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: NAME_ERRORS.taken });
+    expect(siteHosts.hosts.get(CUSTOM)?.projectId).toBe(PROJECT_ID);
+  });
+
+  test("a claim verified during the lookup is not replaced", async () => {
+    const { claimOther, dns, publish, siteHosts } = await contested();
+    await publish();
+    const records = await dns.lookupTxt(VERIFY_RECORD);
+    vi.spyOn(dns, "lookupTxt").mockImplementation(async () => {
+      siteHosts.hosts.set(CUSTOM, { ...siteHosts.hosts.get(CUSTOM)!, verifiedAt: 1 });
+      return records;
+    });
+    expect((await claimOther()).status).toBe(400);
+    expect(siteHosts.hosts.get(CUSTOM)?.projectId).toBe(PROJECT_ID);
+  });
+
+  test("a verification that another project's claim overtook verifies nothing", async () => {
+    const { app, auth, claimed, claimOther, dns, publish, siteHosts } = await contested();
+    await publish();
+    const records = [...dns.records.get(VERIFY_RECORD)!, claimed.verification!.value];
+    dns.set(VERIFY_RECORD, ...records);
+    vi.spyOn(dns, "lookupTxt").mockImplementationOnce(async () => {
+      expect((await claimOther()).status).toBe(201);
+      return records;
+    });
+    expect((await verify(app, auth)).status).toBe(404);
+    expect(siteHosts.hosts.get(CUSTOM)).toMatchObject({ projectId: "p2", verifiedAt: null });
+  });
+
+  /** Hand the domain to the other project right after the next read of the row. */
+  function changeHandsAfterRead(siteHosts: Awaited<ReturnType<typeof contested>>["siteHosts"]) {
+    vi.spyOn(siteHosts, "find").mockImplementationOnce(async (hostname) => {
+      const seen = siteHosts.hosts.get(hostname)!;
+      siteHosts.hosts.set(hostname, { ...seen, projectId: "p2", assetId: OTHER_ASSET, verifiedAt: 1 });
+      return seen;
+    });
+  }
+
+  test("a release does not touch the claim that replaced the caller's", async () => {
+    const { release, siteHosts } = await contested();
+    changeHandsAfterRead(siteHosts);
+    expect((await release()).status).toBe(404);
+    expect(siteHosts.hosts.get(CUSTOM)).toMatchObject({ assetId: OTHER_ASSET, releasedAt: null });
+  });
+
+  test("an update does not touch the claim that replaced the caller's", async () => {
+    const { app, auth, siteHosts } = await contested();
+    changeHandsAfterRead(siteHosts);
+    const res = await app.request(`/api/v1/assets/${ASSET_ID}/hosts/${encodeURIComponent(CUSTOM)}`, {
+      method: "PATCH", headers: { ...auth, "Content-Type": "application/json" }, body: JSON.stringify({ disabled: true }),
+    });
+    expect(res.status).toBe(404);
+    expect(siteHosts.hosts.get(CUSTOM)).toMatchObject({ assetId: OTHER_ASSET, disabledAt: null });
+  });
+
+  test("a project at its quota is refused before any lookup, and replaces nothing", async () => {
+    const { claimOther, dns, publish, siteHosts } = await contested();
+    await publish();
+    const row = siteHosts.hosts.get(CUSTOM)!;
+    for (let i = 0; i < SITE_HOST_QUOTA; i++) {
+      const hostname = `n${i}.example.jp`;
+      siteHosts.hosts.set(hostname, { ...row, hostname, projectId: "p2", assetId: OTHER_ASSET });
+    }
+    const lookups = dns.lookups.length;
+    const res = await claimOther();
+    expect(await res.json()).toEqual({ error: SITE_HOST_ERRORS.quota });
+    expect(dns.lookups).toHaveLength(lookups);
+    expect(siteHosts.hosts.get(CUSTOM)).toEqual(row);
+  });
+
+  test("another asset of the same project does not replace the first one's claim", async () => {
+    const { claimed, claimOther, dns, metadata, siteHosts } = await contested();
+    metadata.assets.set(OTHER_ASSET, { ...metadata.assets.get(OTHER_ASSET)!, projectId: PROJECT_ID });
+    dns.set(VERIFY_RECORD, claimed.verification!.value);
+    expect(await (await claimOther()).json()).toEqual({ error: NAME_ERRORS.taken });
+    expect(siteHosts.hosts.get(CUSTOM)?.assetId).toBe(ASSET_ID);
+  });
+
+  test("answers 404 before and after the release of a claim that was never verified", async () => {
+    const { app, release } = await contested();
+    expect((await app.request(...onHost(CUSTOM))).status).toBe(404);
+    expect((await release()).status).toBe(204);
+    expect((await app.request(...onHost(CUSTOM))).status).toBe(404);
+  });
+
+  test("asks for no certificate when the claim was replaced during the check", async () => {
+    const { app, auth, claimed, claimOther, customHostnames, dns, publish } = await contested();
+    await publish();
+    const records = [...dns.records.get(VERIFY_RECORD)!, claimed.verification!.value];
+    dns.set(VERIFY_RECORD, ...records);
+    vi.spyOn(dns, "lookupTxt").mockImplementationOnce(async () => {
+      await claimOther();
+      return records;
+    });
+    const provision = vi.spyOn(customHostnames, "provision");
+    expect((await verify(app, auth)).status).toBe(404);
+    expect(provision).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ["the provider fails", async (f: Awaited<ReturnType<typeof contested>>) => {
+      vi.spyOn(f.customHostnames, "provision").mockRejectedValueOnce(new Error("provider down"));
+      expect((await verify(f.app, f.auth)).status).toBe(200);
+    }],
+    ["the first verify stops after the check", async (f: Awaited<ReturnType<typeof contested>>) => {
+      const provision = vi.spyOn(f.customHostnames, "provision").mockImplementationOnce(() => new Promise(() => {}));
+      void verify(f.app, f.auth);
+      await vi.waitFor(() => expect(provision).toHaveBeenCalled());
+    }],
+  ])("asks for the certificate again on the next verify when %s", async (_name, firstVerify) => {
+    const f = await contested();
+    f.dns.set(VERIFY_RECORD, f.claimed.verification!.value);
+    await firstVerify(f);
+    expect(f.siteHosts.hosts.get(CUSTOM)).toMatchObject({ verifiedAt: expect.any(Number), certificateStatus: "pending" });
+    expect(f.customHostnames.provisioned).not.toContain(CUSTOM);
+
+    expect((await verify(f.app, f.auth)).status).toBe(200);
+    expect(f.customHostnames.provisioned).toContain(CUSTOM);
+  });
+
+  test("gives the certificate up when the domain is released while it is requested", async () => {
+    const { app, auth, claimed, customHostnames, dns, release } = await contested();
+    dns.set(VERIFY_RECORD, claimed.verification!.value);
+    const provision = customHostnames.provision.bind(customHostnames);
+    const deprovision = vi.spyOn(customHostnames, "deprovision");
+    vi.spyOn(customHostnames, "provision").mockImplementationOnce(async (hostname) => {
+      expect((await release()).status).toBe(204);
+      deprovision.mockClear();
+      return provision(hostname);
+    });
+    expect((await verify(app, auth)).status).toBe(404);
+    expect(deprovision).toHaveBeenCalledWith(CUSTOM);
+  });
+
+  test("has no cooldown when it was never verified", async () => {
+    const { claimOther, release } = await contested();
+    expect((await release()).status).toBe(204);
+    expect((await claimOther()).status).toBe(201);
+  });
+
+  test("keeps its cooldown when it was verified", async () => {
+    const { app, auth, claimed, claimOther, dns, release } = await contested();
+    dns.set(VERIFY_RECORD, claimed.verification!.value);
+    expect((await verify(app, auth)).status).toBe(200);
+    expect((await release()).status).toBe(204);
+    expect((await claimOther()).status).toBe(400);
+  });
+
+  test("limits lookups per project, so one project cannot use up another's", async () => {
+    const { app, auth, claimOther, dns, publish, verifyOther } = await contested();
+    await publish();
+    for (let i = 0; i < VERIFY_ATTEMPT_LIMIT; i++) expect((await verify(app, auth)).status).toBe(409);
+    expect((await verify(app, auth)).status).toBe(429);
+    expect((await claimOther()).status).toBe(201);
+    expect((await verifyOther()).status).toBe(200);
+
+    const f = await contested();
+    for (let i = 0; i < VERIFY_ATTEMPT_LIMIT + 5; i++) await f.claimOther();
+    expect(f.dns.lookups).toHaveLength(VERIFY_ATTEMPT_LIMIT);
+    expect(dns.lookups.length).toBeGreaterThan(0);
   });
 });
 

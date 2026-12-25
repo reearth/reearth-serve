@@ -3,8 +3,10 @@ import { join } from "node:path";
 import type { Command } from "commander";
 import { PATHS } from "../shared/paths";
 import type { AssetMetadata } from "../shared/api";
+import type { ThumbnailRequestResponse } from "../shared/openapi";
 import {
   apiGet,
+  apiPost,
   basicAuthHeader,
   collectFiles,
   downloadAuth,
@@ -175,14 +177,25 @@ export function registerFileCommands(program: Command, file: Command) {
 
   file
     .command("thumb")
-    .description("Fetch a thumbnail for an image asset")
+    .description("Fetch a thumbnail for an image asset, or generate its thumbnails again")
     .argument("<asset-id>", "Asset ID (or version ID)")
     .option("-s, --size <size>", "Thumbnail size: xs | sm | md | lg", "md")
     .option("-o, --output <path>", "Write to this local path (default: <id>_<size>.webp)")
     .option("-u, --url", "Print the thumbnail URL instead of downloading")
     .option("-f, --force", "Overwrite existing local file")
-    .action(async (assetId: string, cmdOpts: { size: string; output?: string; url?: boolean; force?: boolean }) => {
+    .option("--regenerate", "Generate all sizes again instead of downloading one (asset ID only)")
+    .option("--version-id <versionId>", "With --regenerate: this version instead of the active one")
+    .action(async (assetId: string, cmdOpts: { size: string; output?: string; url?: boolean; force?: boolean; regenerate?: boolean; versionId?: string }) => {
       const opts = program.opts<{ endpoint: string; json: boolean }>();
+      if (cmdOpts.regenerate) {
+        const path = cmdOpts.versionId ? PATHS.assetVersionThumbnails(assetId, cmdOpts.versionId) : PATHS.assetThumbnails(assetId);
+        const data = await apiPost<ThumbnailRequestResponse>(opts.endpoint, path);
+        if (opts.json) output(data, true);
+        else console.log(`Queued thumbnails for ${data.versionId ?? data.assetId}`);
+        return;
+      }
+      if (cmdOpts.versionId) throw new Error("--version-id needs --regenerate; to download, pass the version ID as the argument");
+
       const validSizes = ["xs", "sm", "md", "lg"];
       if (!validSizes.includes(cmdOpts.size)) {
         const msg = `Invalid size: ${cmdOpts.size}. Use one of: ${validSizes.join(", ")}`;

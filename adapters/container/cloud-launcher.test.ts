@@ -1,5 +1,6 @@
 import { beforeEach, expect, test, vi } from "vitest";
 import { RunGrantCodec } from "../../core/container/grant";
+import { PermanentThumbnailFailure } from "../../core/thumbnail/port";
 import { MemoryFileStorage } from "../memory/storage";
 import { CloudContainerLauncher, type ActiveRun, type CloudLauncherOptions, type RunKind, type RunService } from "./cloud-launcher";
 import { RunEnvironments, type RunEnvironment } from "./run-env";
@@ -34,15 +35,17 @@ class FakeCloud implements RunService {
 }
 
 let cloud: FakeCloud;
+let storage: MemoryFileStorage;
 beforeEach(() => {
   cloud = new FakeCloud();
+  storage = new MemoryFileStorage();
   vi.spyOn(console, "log").mockImplementation(() => {});
 });
 
 function launcher(options: Partial<CloudLauncherOptions> = {}): CloudContainerLauncher {
-  const environments = new RunEnvironments({ grants: new RunGrantCodec("x".repeat(32)), callbackUrl: "http://serve:8788" });
+  const environments = new RunEnvironments({ grants: new RunGrantCodec("x".repeat(32)), callbackUrl: "http://serve:8788", archiveIndex: false });
   return new CloudContainerLauncher({
-    service: cloud, environments, storage: new MemoryFileStorage(),
+    service: cloud, environments, storage,
     extractorMemoryMiB: 2048, maxRunning: 2, thumbnailTimeoutSeconds: 10, now: () => cloud.now, pollMs: 0, ...options,
   });
 }
@@ -63,12 +66,17 @@ test("no more runs start than are allowed at once", async () => {
 
 test("a thumbnail run is waited for, and its failure is reported", async () => {
   cloud.statuses = [null, null, 0];
-  await launcher().generateThumbnails(image);
+  await storage.put("assets/a1/v/v1/_thumbs/xs.webp", new Blob(["x"]).stream(), "image/webp", 1);
+  expect(await launcher().generateThumbnails(image)).toEqual({ sizes: ["xs"] });
   expect([...cloud.runs.values()][0]).toMatchObject({ kind: "thumbnail", subject: "a1/v1" });
 
   cloud.runs.clear();
   cloud.statuses = [null, 1];
-  await expect(launcher().generateThumbnails(image)).rejects.toThrow("ended with status 1");
+  await expect(launcher().generateThumbnails(image)).rejects.toThrow("ended with status 1: see the log of run run-1");
+
+  cloud.runs.clear();
+  cloud.statuses = [65];
+  await expect(launcher().generateThumbnails(image)).rejects.toThrow(PermanentThumbnailFailure);
 });
 
 test("a thumbnail run that does not end is stopped", async () => {

@@ -1,16 +1,15 @@
 import { Hono, type Context } from "hono";
 import { describeRoute, resolver } from "hono-openapi";
 import type { AppEnv, DeliveryHost } from "../types";
-import { decompressStream } from "../asset/compression";
-import { assetLayouts } from "../asset/layout";
-import type { AssetMetadata } from "../asset/model";
+import { startDecompressing } from "../asset/compression";
+import { extractionCompleted, type AssetMetadata } from "../asset/model";
 import type { FileStorage } from "../asset/repository";
-import { resolveAssetVersion } from "../asset/usecase";
-import { mayShareAssetPrefix } from "../asset/usecase/resolve-version";
+import { isSettled } from "../asset/usecase/resolve-version";
+import type { UpstreamHit } from "../compat/fallback";
 import type { OpenObject } from "../compat/layer";
 import { missingObjectResponse } from "./missing-object";
-import { legacyThumbKey, versionThumbKey } from "../asset/usecase/shared";
-import { cacheControlFor, etagMatches, representationEtag, thumbnailCacheControl, type CachePolicy } from "./caching";
+import { isOriginal, legacyThumbKey, versionThumbKey } from "../asset/usecase/shared";
+import { cacheControlFor, etagMatches, ifMatchHolds, ifRangeHolds, representationEtag, type CachePolicy } from "./caching";
 import { addVary, applyCors, preflightResponse, type CorsPolicy } from "./cors";
 import { contentHeaders } from "./disposition";
 import { sentMediaType } from "./media-type";
@@ -31,11 +30,12 @@ import {
   applySiteHeaders, siteRedirect, siteRedirectResponse, targetFilePath,
 } from "./site-routing";
 import { errorResponseSchema } from "../../shared";
-import { parseRange, resolveRange, sliceStream, withLength, type RangeRequest } from "./stream";
-import { archiveFallback, fileSource, hasIndex, isRefused, locate, locateMain, type Located } from "./locate";
+import { thumbnailSizeSchema } from "../../shared/api";
+import { schemaRef } from "../openapi";
+import { parseRange, resolveRange, sliceStream, withLength, withLengthOnceEnded, type RangeRequest } from "./stream";
+import { archiveFallback, fileSource, hasIndex, isRefused, locate, type Located, type Lookup } from "./locate";
 import { CONTENT_SHA256_HEADER } from "../asset/integrity";
 import {
-  THUMBNAIL_SIZES,
   isThumbnailSize,
   thumbnailFilename,
   THUMBNAIL_CONTENT_TYPE,
@@ -70,18 +70,18 @@ function detectThumbRequest(
  * No `ETag` and no `Cache-Control` but `no-store`: a 404 body is not a
  * representation of the requested URL, so caching or revalidating it would
  * attach the error page's identity to a path that may exist tomorrow.
+ *
+ * Null when the page cannot be read.
  */
-function serve404Page(located: Located, siteHost: boolean): Response {
+async function serve404Page(located: Located, siteHost: boolean): Promise<Response | null> {
   const isGzipStored = located.contentEncoding === "gzip";
   const headers: Record<string, string> = {
     "Cache-Control": "no-store",
     ...contentHeaders(located.mediaType, located.displayName, siteHost),
   };
   if (!isGzipStored) headers["Content-Length"] = String(located.file.size);
-  return new Response(
-    isGzipStored ? decompressStream(located.file.body) : located.file.body,
-    { status: 404, headers },
-  );
+  const body = isGzipStored ? await startDecompressing(located.file.body) : located.file.body;
+  return body && new Response(body, { status: 404, headers });
 }
 
 // File delivery is capability by default; `resolveAccess` when the asset's
@@ -218,7 +218,6 @@ fileRoutes.on("OPTIONS", ["/:id", "/:id/", "/:id/:path{.+}"], (c) => preflightRe
 // GET /files/:id/path/to/dir/    — serve path/to/dir/index.html
 // HEAD is answered by Hono re-dispatching as GET and dropping the body.
 async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Response> {
-  const metadataStore = c.get("metadata");
   const versions = c.get("versions");
   const storage = c.get("storage");
   const id = c.req.param("id");
@@ -243,7 +242,7 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   if (thumb === "invalid") return refuse(c.json({ error: "Invalid thumbnail size" }, 400));
 
   // Resolve asset + version
-  const resolved = await resolveAssetVersion(metadataStore, versions, id);
+  const resolved = await versions.findServed(id);
   if (!resolved) {
     return rules.refusals === "missing-object" ? missingObject(c) : refuse(c.json({ error: "File not found" }, 404));
   }
@@ -293,18 +292,17 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   // preview header, and the response stays revalidatable (ADR-013 B4).
   const preview = sitePreview(c.req.header(SITE_PREVIEW_HEADER));
   const pinned = version !== null && id === version.id && preview !== "latest";
-  // Extracting such a version again changes what its URL answers.
-  const immutable = pinned && !mayShareAssetPrefix(version);
 
   if (thumb) {
-    return decorate(await serveThumbnail(storage, asset, version, thumb, pinned, policy));
+    return decorate(await serveThumbnail(storage, asset, version, thumb, cacheControlFor({ pinned: pinned && isSettled(version), contentType: THUMBNAIL_CONTENT_TYPE }, policy), conditionsOf(c.req.raw)));
   }
 
-  const src = fileSource({ storage, archives: c.get("archives") }, asset, version);
+  const src = fileSource({ storage, archives: c.get("archives"), archiveSettings: c.get("archiveSettings") }, asset, version);
   const servesSite = rules.siteFeatures && src.layouts.some((l) => l.archive);
 
   // `_headers` / `_redirects` (ADR-013 C3).
-  const parsedAtUpload = (version ?? asset).container !== undefined;
+  const { container } = version ?? asset;
+  const parsedAtUpload = container !== undefined && !("format" in container);
   const hosting = servesSite
     ? src.inPlace
       ? (version ?? asset).hosting ?? (parsedAtUpload ? null : await readSiteHostingInPlace(src, src.inPlace))
@@ -338,7 +336,10 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   }
 
   const conditions = conditionsOf(c.req.raw);
-  let found = await locate(src, servePath, conditions.range);
+  const entry = rules.path === "own-file" ? c.env.mountedEntry : null;
+  let found = entry ? await entry(asset, version, conditions) : await locate(src, servePath, conditions);
+  // Whether the path was missing and something else answers for it.
+  let fellBack = false;
 
   // Plain rules apply only to a path that is not a file — Netlify's shadowing
   // semantics — so they are consulted here, after the lookup missed and before
@@ -355,7 +356,8 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
     if (fallbackRule && !rewritten) {
       servePath = targetFilePath(fallbackRule.to);
       rewritten = true;
-      found = await locate(src, servePath, conditions.range);
+      fellBack = true;
+      found = await locate(src, servePath, conditions);
     }
   }
 
@@ -377,25 +379,36 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
     // check, after the A1 lookup and after the directory-redirect probe, so a
     // protected asset is challenged before anything is served and a real
     // directory still redirects rather than rendering the app shell.
-    const fallback = await archiveFallback(src, servePath, asset.spa === true, conditions.range);
+    const fallback = await archiveFallback(src, servePath, asset.spa === true, conditions);
     if (!fallback) return decorate(c.json({ error: "File not found" }, 404));
     if (fallback.kind === "notFound") {
-      return decorate(applySiteHeaders(
-        serve404Page(fallback.located, rules.siteDisposition), hosting, servePath, rules.siteDisposition,
-      ));
+      const page = await serve404Page(fallback.located, rules.siteDisposition);
+      if (!page) return decorate(c.json({ error: "File not found" }, 404));
+      return decorate(applySiteHeaders(page, hosting, servePath, rules.siteDisposition));
     }
     // The SPA case rejoins the normal path below, so the index is served by
     // exactly the code a direct hit on `/index.html` takes: gzip passthrough,
     // ETag, conditional requests, the A2 cache policy and `noindex` on a
     // preview host all come from there rather than being restated here.
     located = fallback.located;
+    fellBack = true;
   }
 
+  // Until its extraction is complete, what an archive answers can change: files
+  // and the site's rules are still to come, and an entry read in place gets the
+  // ETag and content type of its stored copy. The original itself stays as it
+  // is. After that, an original that was not readable this time may still hold
+  // the path that something else answered for.
+  const [own] = src.layouts;
+  const settled = !own.archive || servePath === own.filename
+    || (extractionCompleted(version ?? asset) && !(fellBack && src.missed));
+  const immutable = pinned && isSettled(version) && settled;
   const res = await sendLocated(located, {
     ...conditions,
     cacheControl: cacheControlFor({ pinned: immutable, contentType: sentMediaType(located.mediaType) }, policy),
     siteHost: rules.siteDisposition,
     storedEncoding: "omit",
+    farRange: "whole",
   });
 
   // `_headers` rules go on first, so everything the handler sets below — and
@@ -463,10 +476,10 @@ const fileHeaders = {
   "Content-Encoding": stringHeader("`gzip` when a gzip-stored file is passed through to a client that accepts gzip"),
   "Content-Disposition": stringHeader("`inline; filename=\"<name>\"` on a site host, and on the apex for an inline type (images, text/plain, text/csv, JSON, GeoJSON, glTF, vector tiles, octet-stream, MP4/WebM, MP3/Ogg); `attachment; filename=\"<name>\"` for every other type. Not sent on thumbnails"),
   "Content-Security-Policy": stringHeader("`sandbox` on every `attachment` response"),
-  ETag: stringHeader("The stored object's tag; weak (`W/`) when a gzip-stored file is decompressed. Not sent on thumbnails"),
-  "X-Content-SHA256": stringHeader("SHA-256 (lowercase hex) of the stored object, from the ledger (ADR-017). Sent only when the response carries the uploaded object's own bytes (whole, as a `Range` slice of them, or gzip passed through) and a hash is recorded; not sent for extracted archive entries, decompressed bodies, thumbnails or a `404.html` page. Exposed to cross-origin scripts"),
+  ETag: stringHeader("The stored object's tag; weak (`W/`) when a gzip-stored file is decompressed"),
+  "X-Content-SHA256": stringHeader("SHA-256 (lowercase hex) of the stored object, as verified (ADR-017). Sent only when the response carries the uploaded object's own bytes (whole, as a `Range` slice of them, or gzip passed through) and their hash is verified; not sent while an upload is `pending`, once its bytes were replaced through its upload URL, or for extracted archive entries, decompressed bodies, thumbnails or a `404.html` page. Exposed to cross-origin scripts"),
   "Accept-Ranges": stringHeader("`bytes`. Not sent on gzip pass-through responses or thumbnails"),
-  "Cache-Control": stringHeader("`public, max-age=31536000, immutable` at a version-ID URL and for thumbnails; `public, max-age=0, must-revalidate` at an asset-ID URL. A password or restricted asset gets `private` in place of `public`. A delivery token caps `max-age` at its remaining life and keeps `immutable` only at a version-ID URL"),
+  "Cache-Control": stringHeader("`public, max-age=31536000, immutable` at a version-ID URL; `public, max-age=0, must-revalidate` at an asset-ID URL, at a version-ID URL while the upload's declared hash is still being checked, at the URLs of version 0 until 24 hours after the upload, and at a version-ID URL for the files of an archive until an extraction has completed, and for the archive itself too where the version was uploaded before 2026-11-08. A password or restricted asset gets `private` in place of `public`. A delivery token caps `max-age` at its remaining life and keeps `immutable` only at a version-ID URL"),
   "Cross-Origin-Resource-Policy": stringHeader("`same-origin` on a cookie-authorized read"),
   "Referrer-Policy": stringHeader("`no-referrer` on a read authorized by a delivery token"),
 };
@@ -488,10 +501,10 @@ fileRoutes.get("/:id/:path{.+}",
       "For a single-file asset `path` is its filename; for an archive it is the entry path inside the archive and may contain `/`. A zip entry is served from the original as soon as the upload completes, before extraction.",
       "`_thumbs/{size}.webp` (or `?thumb={size}` on any path) serves a generated WebP thumbnail.",
       "",
-      "Gzip-stored files are sent as-is with `Content-Encoding: gzip` when the request has `Accept-Encoding: gzip` and no `Range`; otherwise they are decompressed on the fly.",
+      "Gzip-stored files are sent as-is with `Content-Encoding: gzip` when the request has `Accept-Encoding: gzip` and no `Range`; otherwise they are decompressed on the fly. A `Range` that starts more than 64 MiB in, or whose `If-Range` does not hold, counts as none here.",
       "",
-      "Conditional requests: every file carries an `ETag`, and an `If-None-Match` that matches it answers `304` with no body. `If-Modified-Since` is ignored: no `Last-Modified` is sent.",
-      "`Range` takes one `bytes` range, `bytes=<first>-`, `bytes=<first>-<last>` or the suffix `bytes=-<n>`. A first byte at or past the end answers `416`; a malformed or inverted range, another unit or several ranges are ignored and the full file is returned with `200`, as is any range on a gzip-stored file whose original size is unknown.",
+      "Conditional requests: every file and thumbnail carries an `ETag`. An `If-Match` that does not name it as a strong tag answers `412`, and an `If-None-Match` that matches it answers `304` with no body. `If-Modified-Since` is ignored: no `Last-Modified` is sent.",
+      "`Range` takes one `bytes` range, `bytes=<first>-`, `bytes=<first>-<last>` or the suffix `bytes=-<n>`. A first byte at or past the end answers `416`; a malformed or inverted range, another unit or several ranges are ignored and the full file is returned with `200`, as is any range on a gzip-stored file whose original size is unknown, and a range that starts more than 64 MiB into a gzip-stored file, because gzip decodes only from its start. With `If-Range`, the range is honored only when its value is the file's current strong `ETag`; otherwise, and for every date and every gzip-stored file, the full file is returned with `200`.",
       "",
       "Here, on the shared origin, only types a browser shows without running script are `inline`; HTML, SVG, XML, JavaScript, PDF and every other type download as an `attachment` with `Content-Security-Policy: sandbox`. A hosted site renders on its site host only.",
       "",
@@ -506,9 +519,10 @@ fileRoutes.get("/:id/:path{.+}",
     parameters: [
       { name: "id", in: "path", required: true, schema: { type: "string" }, description: "Asset ID or version ID" },
       { name: "path", in: "path", required: true, schema: { type: "string" }, description: "Filename, or a path inside an extracted archive (may contain `/`, sent raw or escaped as `%2F`). Decoded once; a `.` or `..` segment, a backslash, NUL, or a `%2F` left after decoding answers 400" },
-      { name: "thumb", in: "query", required: false, schema: { type: "string", enum: [...THUMBNAIL_SIZES] }, description: "Serve the WebP thumbnail of this size instead of the file. Any other value → 400" },
+      { name: "thumb", in: "query", required: false, schema: schemaRef(thumbnailSizeSchema), description: "Serve the WebP thumbnail of this size instead of the file. Any other value → 400" },
       { name: "Range", in: "header", required: false, schema: { type: "string", pattern: "^bytes=(\\d+-\\d*|-\\d+)$" }, description: "Single byte range, `bytes=<start>-`, `bytes=<start>-<end>` or `bytes=-<n>` for the last n bytes. Multi-range forms are ignored" },
-      { name: "Accept-Encoding", in: "header", required: false, schema: { type: "string" }, description: "If it contains `gzip`, gzip-stored files are passed through compressed (non-Range requests only)" },
+      { name: "Accept-Encoding", in: "header", required: false, schema: { type: "string" }, description: "If it accepts `gzip`, gzip-stored files are passed through compressed when there is no `Range`" },
+      { name: "If-Match", in: "header", required: false, schema: { type: "string" }, description: "One or more entity tags, or `*`. Compared strongly against the `ETag`; no match answers `412`" },
       { name: "If-None-Match", in: "header", required: false, schema: { type: "string" }, description: "One or more entity tags, or `*`. Compared weakly against the `ETag`; a match answers `304`" },
     ],
     responses: {
@@ -521,7 +535,7 @@ fileRoutes.get("/:id/:path{.+}",
         description: "Partial content for a `Range` request",
         headers: {
           ...fileHeaders,
-          "Content-Range": stringHeader("`bytes <start>-<end>/<total>`. Omitted when a gzip-stored file's original size is unknown"),
+          "Content-Range": stringHeader("`bytes <start>-<end>/<total>`"),
         },
         content: { "*/*": { schema: { type: "string", format: "binary" } } },
       },
@@ -538,6 +552,10 @@ fileRoutes.get("/:id/:path{.+}",
           "Cache-Control": fileHeaders["Cache-Control"],
           "Content-Disposition": fileHeaders["Content-Disposition"],
         },
+      },
+      412: {
+        description: "`If-Match` named no current strong `ETag`. No body",
+        headers: { ...nosniff, ...corsHeaders, "Cache-Control": stringHeader("`no-store`") },
       },
       416: {
         description: "The range starts at or past the end of the file. No body",
@@ -566,52 +584,69 @@ fileRoutes.get("/:id/:path{.+}",
       501: jsonError("The zip entry is encrypted, or compressed with a method other than store and deflate"),
       502: jsonError("The zip entry's bytes do not match its central directory: a contradicting local header, or sizes and offsets that do not fit the file"),
       503: {
-        ...jsonError("The asset is password-protected but the deployment has no `SIGNING_SECRET`, or its protection is misconfigured; or the authorization service is unavailable for a restricted read"),
-        headers: { ...nosniff, ...corsHeaders, "Retry-After": stringHeader("`5`, when the authorization service is unavailable") },
+        ...jsonError("The asset is password-protected but the deployment has no `SIGNING_SECRET`, or its protection is misconfigured; or the authorization service is unavailable for a restricted read; or the file was replaced while a range of it was read"),
+        headers: { ...nosniff, ...corsHeaders, "Retry-After": stringHeader("`5`, when the authorization service is unavailable; `1`, when the file was replaced") },
       },
     },
   }),
   serveRoute,
 );
 
+async function preconditionFailed(file: { body: ReadableStream }): Promise<Response> {
+  await file.body.cancel().catch(() => {});
+  return new Response(null, { status: 412, headers: { "Cache-Control": "no-store" } });
+}
+
 async function serveThumbnail(
   storage: FileStorage,
   asset: { id: string },
-  version: { id: string } | null,
+  version: { id: string; version: number } | null,
   size: ThumbnailSize,
-  pinned: boolean,
-  policy: CachePolicy,
+  cacheControl: string,
+  { ifMatch, ifNoneMatch }: Pick<ReadConditions, "ifMatch" | "ifNoneMatch">,
 ): Promise<Response> {
   const filename = thumbnailFilename(size);
-  const key = version
+  const key = version && !isOriginal(version)
     ? versionThumbKey(asset.id, version.id, filename)
     : legacyThumbKey(asset.id, filename);
   const file = await storage.get(key, undefined);
-  // A thumbnail is derived from the asset, so it follows the asset's mode
-  // (ADR-014 §1): protected assets get `private` here too.
-  const scope = policy.private ? "private" : "public";
   if (!file) {
+    // A thumbnail is derived from the asset, so it follows the asset's mode
+    // (ADR-014 §1): protected assets get `private` here too.
+    const scope = cacheControl.split(",")[0];
     return new Response(JSON.stringify({ error: "Thumbnail not available" }), {
       status: 404,
       headers: { "Content-Type": "application/json", "Cache-Control": `${scope}, max-age=30` },
     });
   }
 
-  return new Response(file.body, {
-    status: 200,
-    headers: {
-      "Content-Type": THUMBNAIL_CONTENT_TYPE,
-      "Content-Length": String(file.size),
-      "Cache-Control": thumbnailCacheControl(pinned, policy),
-    },
-  });
+  const headers = new Headers({ "Content-Type": THUMBNAIL_CONTENT_TYPE, "Cache-Control": cacheControl });
+  const etag = representationEtag(file.etag, { transformed: false });
+  if (etag) headers.set("ETag", etag);
+  if (!ifMatchHolds(ifMatch, etag)) return preconditionFailed(file);
+  if (etag && etagMatches(ifNoneMatch, etag)) {
+    await file.body.cancel().catch(() => {});
+    return new Response(null, { status: 304, headers });
+  }
+  headers.set("Content-Length", String(file.size));
+  return new Response(file.body, { status: 200, headers });
 }
 
 interface ReadConditions {
   range: RangeRequest | null;
   rangeHeader: string | undefined;
+  ifRange: string | undefined;
   clientAcceptsGzip: boolean;
+  ifMatch: string | undefined;
   ifNoneMatch: string | undefined;
+}
+
+/** `q=0` refuses a coding (RFC 9110 §12.4.2). */
+function acceptsGzip(acceptEncoding: string): boolean {
+  return acceptEncoding.toLowerCase().split(",").some((item) => {
+    const [coding, ...params] = item.split(";").map((part) => part.trim());
+    return (coding === "gzip" || coding === "x-gzip") && !params.some((param) => /^q=0(\.0*)?$/.test(param));
+  });
 }
 
 function conditionsOf(request: Request): ReadConditions {
@@ -619,7 +654,9 @@ function conditionsOf(request: Request): ReadConditions {
   return {
     range: parseRange(rangeHeader),
     rangeHeader,
-    clientAcceptsGzip: (request.headers.get("Accept-Encoding") ?? "").includes("gzip"),
+    ifRange: request.headers.get("If-Range") ?? undefined,
+    clientAcceptsGzip: acceptsGzip(request.headers.get("Accept-Encoding") ?? ""),
+    ifMatch: request.headers.get("If-Match") ?? undefined,
     ifNoneMatch: request.headers.get("If-None-Match") ?? undefined,
   };
 }
@@ -628,7 +665,11 @@ interface ServeOptions extends ReadConditions {
   cacheControl: string;
   siteHost: boolean;
   quotedEtag?: string;
+  /** Which bytes of a gzip-stored file `quotedEtag` names. The others go out under its weak form. */
+  quotedEtagNames?: "stored" | "decoded";
   storedEncoding: "label" | "omit";
+  /** What a range past `MAX_DECODED_BEFORE_RANGE` gets: its part, or the whole file. */
+  farRange: "part" | "whole";
 }
 
 const SERVICE_GRANT: ServiceGrant = { proof: "service" };
@@ -636,49 +677,130 @@ const SERVICE_GRANT: ServiceGrant = { proof: "service" };
 export interface DeliveryTarget {
   object: OpenObject;
   quotedEtag: string;
+  farRange: ServeOptions["farRange"];
 }
 
-export async function deliverAsset(storage: FileStorage, request: Request, { object, quotedEtag }: DeliveryTarget): Promise<Response | null> {
-  const [exact] = assetLayouts(object.resolved.asset, object.resolved.version);
-  const located = await locateMain(storage, exact);
+/**
+ * An object goes out under `quotedEtag`, so that is what `If-Range` must name,
+ * and not the tag its bytes have in storage. With an `If-Range`, bytes that are
+ * decoded to be sent always go out whole, which is a right answer to any range.
+ */
+async function locateSentAs(object: OpenObject, quotedEtag: string, { range, ifRange }: ReadConditions): Promise<Lookup> {
+  if (ifRange === undefined) return object.locate({ range, ifRange });
+  if (range && ifRangeHolds(ifRange, quotedEtag)) {
+    const located = await object.locate({ range, ifRange: undefined });
+    if (!located || isRefused(located) || located.contentEncoding !== "gzip") return located;
+    await located.file.body.cancel().catch(() => {});
+  }
+  return object.locate({ range: null, ifRange: undefined });
+}
+
+export async function deliverObject(request: Request, { object, quotedEtag, farRange }: DeliveryTarget): Promise<Response | null> {
+  const conditions = conditionsOf(request);
+  const located = await locateSentAs(object, quotedEtag, conditions);
   if (!located) return null;
+  if (isRefused(located)) return Response.json({ error: located.error }, { status: located.refused, headers: { "Cache-Control": "no-store" } });
   const policy = deliveryPolicy(SERVICE_GRANT, toUnixSeconds(Date.now()));
   const res = await sendLocated(located, {
-    ...conditionsOf(request),
-    // GCS answers a gzip object whole whatever the Range (decompressive transcoding), and its clients expect that.
-    ...(located.contentEncoding === "gzip" && { range: null, rangeHeader: undefined }),
+    ...conditions,
+    // GCS answers an object stored as gzip whole whatever the Range (decompressive transcoding), and its clients expect that.
+    ...(object.info.contentEncoding === "gzip" && { range: null, rangeHeader: undefined }),
     cacheControl: cacheControlFor({ pinned: false, contentType: sentMediaType(located.mediaType) }, policy),
     siteHost: false,
     quotedEtag,
+    // An archive entry is stored compressed, which its metadata does not say: size and hash are those of its decoded bytes.
+    quotedEtagNames: object.info.contentEncoding === "gzip" ? "stored" : "decoded",
     storedEncoding: "label",
+    farRange,
   });
   if (res.status === 404) return null;
   res.headers.set("X-Content-Type-Options", "nosniff");
-  return res;
+  return bodyless(request, res);
+}
+
+/** An object of a bucket's upstream that anyone may read, under the rules of a public `/files` response. */
+export async function deliverUpstream(request: Request, { locate }: UpstreamHit): Promise<Response> {
+  const conditions = conditionsOf(request);
+  const located = await locate(conditions);
+  const policy = deliveryPolicy({ proof: "none" }, toUnixSeconds(Date.now()));
+  const res = !located ? missingObjectResponse()
+    : isRefused(located) ? Response.json({ error: located.error }, { status: located.refused, headers: { "Cache-Control": "no-store" } })
+    : await sendLocated(located, {
+      ...conditions,
+      cacheControl: cacheControlFor({ pinned: false, contentType: sentMediaType(located.mediaType) }, policy),
+      siteHost: false,
+      storedEncoding: "omit",
+      farRange: "whole",
+    });
+  addVary(res.headers, ...policy.vary);
+  applyCors(res.headers, { proof: policy.proof, origin: request.headers.get("Origin"), trustedOrigins: [] });
+  res.headers.set("X-Content-Type-Options", "nosniff");
+  return bodyless(request, res);
+}
+
+/** Dropping the body of a HEAD unread would leave a read of a remote store open. */
+async function bodyless(request: Request, res: Response): Promise<Response> {
+  if (request.method !== "HEAD") return res;
+  await res.body?.cancel().catch(() => {});
+  return new Response(null, res);
+}
+
+/** The stored file is at fault, not the request: nothing the client changes will help. */
+function undecodableResponse(): Response {
+  return new Response(JSON.stringify({ error: "The stored file could not be read and decoded" }), {
+    status: 502,
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+  });
+}
+
+/** The most that is decoded only to be skipped, for a reader who needs no credentials. */
+export const MAX_DECODED_BEFORE_RANGE = 64 * 1024 * 1024;
+
+/** Gzip decodes only from its start, so a range costs everything before it. RFC 9110 §14.2 lets a server ignore any range. */
+function startsTooFarIn(range: RangeRequest | null, { originalSize }: Located): boolean {
+  if (originalSize === "unknown") return false;
+  const part = resolveRange(range, originalSize);
+  return part.kind === "part" && part.offset > MAX_DECODED_BEFORE_RANGE;
+}
+
+function changedWhileReadResponse(): Response {
+  return new Response(JSON.stringify({ error: "The file changed while it was read. Ask again" }), {
+    status: 503,
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "Retry-After": "1" },
+  });
 }
 
 async function sendLocated(located: Located, opts: ServeOptions): Promise<Response> {
   const { file, rangeRead, mediaType, contentEncoding, displayName, originalSize } = located;
-  const { range, rangeHeader, clientAcceptsGzip } = opts;
+  const { clientAcceptsGzip } = opts;
   const isGzipStored = contentEncoding === "gzip";
+  // A part of a gzip-stored file is cut from its decoded bytes, whose ETag is weak.
+  const rangeEtag = isGzipStored ? undefined : opts.quotedEtag ?? representationEtag(file.etag, { transformed: false });
+  const isTooFar = isGzipStored && opts.farRange === "whole" && startsTooFarIn(opts.range, located);
+  const honorsRange = ifRangeHolds(opts.ifRange, rangeEtag) && !isTooFar;
+  const { range, rangeHeader } = honorsRange ? opts : { range: null, rangeHeader: undefined };
   // Pass the stored gzip bytes through untouched when the client can take
   // them and asked for the whole file; every other path decodes.
   const passthrough = isGzipStored && clientAcceptsGzip && !rangeHeader;
 
-  const etag = opts.quotedEtag ?? representationEtag(file.etag, { transformed: isGzipStored && !passthrough });
+  const sentDecoded = isGzipStored && !passthrough;
+  const etag = opts.quotedEtag !== undefined && opts.quotedEtagNames === "decoded"
+    ? representationEtag(opts.quotedEtag, { transformed: passthrough })
+    : representationEtag(opts.quotedEtag ?? file.etag, { transformed: sentDecoded });
 
   const common: Record<string, string> = {
     "Cache-Control": opts.cacheControl,
     ...contentHeaders(mediaType, displayName, opts.siteHost),
   };
   if (etag) common["ETag"] = etag;
-  // The ledger's hash (ADR-017 §2) describes the stored bytes, so it is sent
+  // The verified hash (ADR-017 §2) describes the stored bytes, so it is sent
   // only when those are what goes out — whole, or as a `Range` slice of them.
   // A decompressed body is a different byte sequence and gets no hash.
   const contentSha256 = located.sha256 && (!isGzipStored || passthrough) ? located.sha256 : undefined;
   // The body differs by Accept-Encoding whenever gzip is on disk.
   if (isGzipStored) common["Vary"] = "Accept-Encoding";
 
+  if (!ifMatchHolds(opts.ifMatch, etag)) return preconditionFailed(file);
   if (etag && etagMatches(opts.ifNoneMatch, etag)) {
     await file.body.cancel().catch(() => {});
     return new Response(null, { status: 304, headers: common });
@@ -712,6 +834,12 @@ async function sendLocated(located: Located, opts: ServeOptions): Promise<Respon
             status: 404,
             headers: { "Content-Type": "application/json" },
           });
+        }
+        // The object was replaced between the two reads. Its size, type and tag
+        // are those of the first one, so none of them may go out with this body.
+        if (reread.etag !== file.etag) {
+          await reread.body.cancel().catch(() => {});
+          return changedWhileReadResponse();
         }
         rangedFile = reread;
       }
@@ -750,14 +878,18 @@ async function sendLocated(located: Located, opts: ServeOptions): Promise<Respon
 
   // --- Gzip-stored: decompress ---
   const headers: Record<string, string> = { ...common, "Accept-Ranges": "bytes" };
-  if (originalSize === "unknown") return new Response(decompressStream(file.body), { status: 200, headers });
+  if (originalSize === "unknown") {
+    const whole = await startDecompressing(file.body);
+    return whole ? new Response(whole, { status: 200, headers }) : undecodableResponse();
+  }
   const part = resolveRange(range, originalSize);
   if (part.kind === "unsatisfiable") return unsatisfiable(originalSize);
-  const decompressed = decompressStream(file.body);
+  const decompressed = await startDecompressing(file.body);
+  if (!decompressed) return undecodableResponse();
 
   if (part.kind === "whole") {
     headers["Content-Length"] = String(originalSize);
-    return new Response(withLength(decompressed, originalSize), { status: 200, headers });
+    return new Response(withLengthOnceEnded(decompressed, originalSize), { status: 200, headers });
   }
 
   headers["Content-Range"] = `bytes ${part.offset}-${part.offset + part.length - 1}/${originalSize}`;

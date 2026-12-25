@@ -1,44 +1,48 @@
 import { expect, test } from "vitest";
 import { ThumbnailThread } from "./generator";
-import { png } from "./test-images";
+import { imageHeader } from "../../../core/thumbnail/header";
+import { PermanentThumbnailFailure } from "../../../core/thumbnail/port";
+import { png } from "../thumbnail-fixture";
 
 const JPEG = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/9oACAEBAAA/APn+v//Z";
 
 const script = (source: string) => new URL(`data:text/javascript,${encodeURIComponent(source)}`);
 const thread = new ThumbnailThread();
 
+const sizes = (thumbnails: { size: string; data: ArrayBuffer }[]) =>
+  thumbnails.map(({ size, data }) => { const { width, height } = imageHeader(data)!; return [size, width, height]; });
+
 test("makes every size below the size of a PNG, and reads its own WebP again", async () => {
-  const result = await thread.generate({ source: png(1000, 500).buffer, contentType: "image/png" });
-  if ("failure" in result) throw new Error(result.failure);
-  expect(result.thumbnails.map(({ size, width, height }) => [size, width, height])).toEqual([
+  const thumbnails = await thread.generate(png(1000, 500).buffer, "png");
+  expect(sizes(thumbnails)).toEqual([
     ["xs", 64, 32],
     ["sm", 128, 64],
     ["md", 512, 256],
   ]);
-
-  const again = await thread.generate({ source: result.thumbnails[2].data, contentType: "image/webp" });
-  expect(again).toMatchObject({ thumbnails: [{ size: "xs", width: 64, height: 32 }, { size: "sm", width: 128, height: 64 }] });
+  expect(sizes(await thread.generate(thumbnails[2].data, "webp"))).toEqual([["xs", 64, 32], ["sm", 128, 64]]);
 }, 60_000);
 
 test("reads a JPEG", async () => {
   const source = new Uint8Array(Buffer.from(JPEG, "base64")).buffer;
-  expect(await thread.generate({ source, contentType: "image/jpeg" })).toMatchObject({ thumbnails: [{ size: "xs", width: 1, height: 1 }] });
+  expect(sizes(await thread.generate(source, "jpeg"))).toEqual([["xs", 1, 1]]);
 }, 60_000);
 
-test("an image that is cut off, or needs more memory than a codec may have, fails alone", async () => {
+test("an image that is cut off, or needs more memory than a codec may have, fails alone and for good", async () => {
   const cut = png(300, 300).slice(0, 80).buffer;
-  expect(await thread.generate({ source: cut, contentType: "image/png" })).toHaveProperty("failure");
-  const huge = png(20_000, 20_000, 1).buffer;
-  expect(await thread.generate({ source: huge, contentType: "image/png" })).toHaveProperty("failure");
-  expect(await thread.generate({ source: png(10, 10).buffer, contentType: "image/png" })).toHaveProperty("thumbnails");
+  await expect(thread.generate(cut, "png")).rejects.toThrow(PermanentThumbnailFailure);
+  const huge = png(20_000, 1, { width: 20_000, height: 20_000 }).buffer;
+  await expect(thread.generate(huge, "png")).rejects.toThrow(PermanentThumbnailFailure);
+  expect(await thread.generate(png(10, 10).buffer, "png")).toHaveLength(1);
 }, 60_000);
 
 test("a decoder that does not return is stopped, and this thread goes on meanwhile", async () => {
   const stuck = new ThumbnailThread({ entry: script("while (true) {}"), timeoutMs: 1000 });
   let ticks = 0;
   const timer = setInterval(() => ticks++, 20);
-  await expect(stuck.generate({ source: new ArrayBuffer(1), contentType: "image/png" })).rejects.toThrow("no thumbnails after 1 seconds");
+  const failure = await stuck.generate(new ArrayBuffer(1), "png").catch((e: unknown) => e);
   clearInterval(timer);
+  expect(failure).toMatchObject({ message: "no thumbnails after 1 seconds" });
+  expect(failure).not.toBeInstanceOf(PermanentThumbnailFailure);
   expect(ticks).toBeGreaterThan(10);
 });
 
@@ -47,6 +51,6 @@ test("the thread does not see the settings of the server", async () => {
   const probe = new ThumbnailThread({
     entry: script('import { parentPort } from "node:worker_threads"; parentPort.postMessage({ failure: JSON.stringify(process.env) });'),
   });
-  expect(await probe.generate({ source: new ArrayBuffer(1), contentType: "image/png" })).toEqual({ failure: "{}" });
+  await expect(probe.generate(new ArrayBuffer(1), "png")).rejects.toThrow(/^{}$/);
   delete process.env.THUMBNAIL_TEST_SETTING;
 });

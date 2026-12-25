@@ -6,7 +6,7 @@
  * React Router UI is **not** served here — SSR on Node is out of scope, and
  * anything outside the two API prefixes returns 404 saying so.
  *
- * Start it with `npm run start:node` (tsx). Configuration is environment
+ * Start it with `npm run start:node` (`start.ts`, tsx). Configuration is environment
  * variables only; see `config.ts` and the README's "Running on Node" section.
  */
 import { createServer as createHttp2Server, Http2ServerRequest } from "node:http2";
@@ -24,6 +24,7 @@ import { PLAIN_NODE, type Platform } from "./platform";
 import { checkSettings } from "./settings";
 import { OpenBodies } from "./open-bodies";
 import type { NodeConfig } from "./config";
+import { withBodyRead } from "./request-body";
 
 /**
  * The password limiter keys on `CF-Connecting-IP`, else `X-Forwarded-For`. On
@@ -94,7 +95,7 @@ export function createNodeHandler(
     // the docs and the API stay reachable on the apex alone.
     const host = request.headers.get("Host") ?? url.host;
     if (
-      classifyCompatHost(host, { api: runtime.deps.compatApiHost, objects: runtime.deps.compatObjectsHost }) ||
+      classifyCompatHost(host, { api: runtime.deps.compatApiHost, objects: runtime.deps.compatObjectsHost, s3: runtime.deps.compatS3?.host }) ||
       isSiteHost(host, { baseUrl: runtime.deps.baseUrl, suffix: runtime.deps.siteHostSuffix })
     ) {
       return answer(request, env);
@@ -164,13 +165,19 @@ export function listen(runtime: NodeRuntime, onListen: () => void): ServerType[]
   const { port, loopbackOnly, http2 } = runtime.config;
   const handler = createNodeHandler(runtime);
   const fetch = async (request: Request, env: unknown) => {
-    const { incoming } = env as HttpBindings | Http2Bindings;
+    const bindings = env as HttpBindings | Http2Bindings;
+    const { incoming } = bindings;
     const overHttp2 = incoming instanceof Http2ServerRequest;
     // HTTP/2 carries the host outside the headers.
     if (overHttp2) request.headers.set("Host", incoming.authority);
-    const response = await handler(request, env as HttpBindings);
+    const response = await handler(request, bindings as HttpBindings).catch((e: unknown) => {
+      console.error("Request failed:", e);
+      return json({ error: "Internal server error" }, 500);
+    });
+    // An unread body holds up nothing else there, unlike on an HTTP/1.1 connection.
+    if (!overHttp2) return withBodyRead(response, incoming);
     // A header that HTTP/2 forbids.
-    if (overHttp2) response.headers.delete("Connection");
+    response.headers.delete("Connection");
     return response;
   };
   if (http2) return [serve({ fetch, port, createServer: createHttp2Server }, onListen)];

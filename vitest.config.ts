@@ -1,4 +1,10 @@
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { defineConfig } from "vitest/config";
+
+// The CLI reads its login from this directory. Without this, a test that
+// reaches the CLI's own code would load the developer's.
+const env = { REEARTH_SERVE_CONFIG_DIR: join(tmpdir(), `reearth-serve-test-config-${process.pid}`) };
 
 export default defineConfig({
   define: {
@@ -14,6 +20,7 @@ export default defineConfig({
       {
         test: {
           name: "unit",
+          env,
           includeSource: ["core/**/*.ts", "adapters/**/*.ts", "runtime/**/*.ts"],
           exclude: ["e2e/**", "node_modules/**", "**/*.integration.test.ts"],
         },
@@ -21,6 +28,7 @@ export default defineConfig({
       {
         test: {
           name: "s3",
+          env,
           include: ["adapters/s3/**/*.integration.test.ts", "runtime/node/**/*.integration.test.ts"],
           testTimeout: 30000,
           hookTimeout: 10000,
@@ -50,6 +58,7 @@ export default defineConfig({
       {
         test: {
           name: "e2e",
+          env,
           include: ["e2e/**/*.test.ts"],
           exclude: ["e2e/directory*.test.ts"],
           testTimeout: 15000,
@@ -60,6 +69,7 @@ export default defineConfig({
         test: {
           // Needs a directory and its fixture file, so it fails without one instead of skipping.
           name: "directory",
+          env,
           include: ["e2e/directory*.test.ts"],
           testTimeout: 15000,
         },

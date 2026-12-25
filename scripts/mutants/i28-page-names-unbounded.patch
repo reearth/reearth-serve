@@ -1,0 +1,14 @@
+Page names longer than readers accept are written.
+kills: ^TestPageNamesOver16MiBAreNotWritten$
+diff --git a/container/archive-extractor/index_format.go b/container/archive-extractor/index_format.go
+--- a/container/archive-extractor/index_format.go
++++ b/container/archive-extractor/index_format.go
+@@ -247,7 +247,7 @@ func (x *containerIndex) writeTo(w io.Writer) error {
+ 		firstNames = append(firstNames, first...)
+ 	}
+ 	fenceEnd := int64(indexHeaderBytes + len(x.rootPrefix) + len(fence) + len(firstNames))
+-	if fenceEnd > maxIndexFenceEnd {
++	if false {
+ 		return fmt.Errorf("%w: page names of %d bytes", errNotIndexable, len(firstNames))
+ 	}
+ 	at := fenceEnd

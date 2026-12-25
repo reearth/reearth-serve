@@ -4,9 +4,11 @@ import type {
   IntegrityVerifierParams,
   ThumbnailGeneratorParams,
 } from "../../core/container/port";
+import type { ThumbnailSize } from "../../core/thumbnail/sizes";
 import { hashInProcess } from "../container/integrity";
 import type { LauncherParts, LauncherSetup, RunLauncher } from "../container/launcher";
 import type { RunEnvironment } from "../container/run-env";
+import { thumbnailResult } from "../container/thumbnails";
 import { parseDockerLauncherConfig, type DockerLauncherConfig, type RunLimits } from "./config";
 import { DockerEngine, DockerError, type ContainerSummary } from "./engine";
 
@@ -72,7 +74,7 @@ export class DockerContainerLauncher implements RunLauncher {
     await this.#start("extract", `serve-extract-${params.jobId}`, extractor, env);
   }
 
-  async generateThumbnails(params: ThumbnailGeneratorParams): Promise<void> {
+  async generateThumbnails(params: ThumbnailGeneratorParams): Promise<{ sizes: ThumbnailSize[] }> {
     const { thumbnail } = this.#config;
     if (!thumbnail) throw new Error("no thumbnail image is configured");
     const env = await this.#environments.thumbnail(params);
@@ -81,10 +83,8 @@ export class DockerContainerLauncher implements RunLauncher {
     if (id === null) throw new Error("another run makes thumbnails of this image");
     try {
       const status = await this.#engine.wait(id, thumbnail.timeoutSeconds * 1000);
-      if (status !== 0) {
-        const log = await this.#engine.logTail(id, LOG_LINES).catch(() => "");
-        throw new Error(`the thumbnail container ended with status ${status}: ${withoutSecrets(log, env).slice(-MAX_LOG_LENGTH)}`);
-      }
+      const log = status === 0 ? "" : await this.#engine.logTail(id, LOG_LINES).catch(() => "");
+      return await thumbnailResult(this.#storage, params, { status, reason: withoutSecrets(log, env).trim().slice(-MAX_LOG_LENGTH) });
     } finally {
       await this.#engine.remove(id);
     }
@@ -168,6 +168,7 @@ export class DockerContainerLauncher implements RunLauncher {
     }
   }
 
+  /** `/tmp` counts as memory. libvips keeps the pixels of a large image there. */
   #spec(kind: RunKind, { image, memoryMiB, cpus }: RunLimits, env: RunEnvironment): object {
     const { network } = this.#config;
     const memory = memoryMiB * MIB;
@@ -179,7 +180,7 @@ export class DockerContainerLauncher implements RunLauncher {
       HostConfig: {
         NetworkMode: network,
         ReadonlyRootfs: true,
-        Tmpfs: { "/tmp": "rw,noexec,nosuid,nodev,size=64m" },
+        Tmpfs: { "/tmp": `rw,noexec,nosuid,nodev,size=${kind === "thumbnail" ? Math.floor(memoryMiB / 2) : 64}m` },
         CapDrop: ["ALL"],
         SecurityOpt: ["no-new-privileges"],
         Privileged: false,

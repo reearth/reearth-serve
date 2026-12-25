@@ -67,6 +67,7 @@ export class S3Client {
     this.#credentials = "credentials" in config ? config.credentials : async () => config;
     this.timeouts = {
       connectMs: options.connectMs ?? 10_000,
+      readMs: options.readMs ?? 30_000,
       responseMs: options.responseMs ?? 120_000,
       idleMs: options.idleMs ?? 5_000,
     };
@@ -114,6 +115,8 @@ export class S3Client {
 
   async #attempt(request: S3Request): Promise<IncomingMessage> {
     const { operation, body } = request;
+    const readsObject = (request.method === "GET" || request.method === "HEAD") && request.path !== "bucket";
+    const answerMs = readsObject ? this.timeouts.readMs : this.timeouts.responseMs;
     const signer = await this.#signer(request, this.#location.endpoint, false);
     const { method, url, headers } = await signer.sign();
     const { response, abort } = await this.#transport.exchange({
@@ -122,10 +125,11 @@ export class S3Client {
       url,
       headers: Object.fromEntries(headers),
       body,
+      answerMs,
     });
     if (isSuccess(response)) return response;
 
-    const text = await this.#transport.readText(response, operation, MAX_ERROR_BYTES).catch(() => "");
+    const text = await this.#transport.readText(response, operation, MAX_ERROR_BYTES, answerMs).catch(() => "");
     // The rest of a refused upload is never sent, so its connection is useless.
     if (body !== undefined) abort();
     // A HEAD response has no body to name the reason.

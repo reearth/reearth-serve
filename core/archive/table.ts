@@ -97,7 +97,7 @@ export interface EntryTable {
 }
 
 export const RECORD = 52;
-const NAME_OFFSET = 0;
+export const NAME_OFFSET = 0;
 const CD_EXTRA_LENGTH = 4;
 const METHOD = 6;
 const FLAGS = 8;
@@ -107,7 +107,7 @@ const COMPRESSED_SIZE = 16;
 const SIZE = 24;
 const LOCAL_HEADER_OFFSET = 32;
 const CD_INDEX = 40;
-const NAME_LENGTH = 44;
+export const NAME_LENGTH = 44;
 const CD_NAME_CRC = 48;
 const encoder = new TextEncoder();
 // Names are decoded already, so a byte order mark still in one is part of it.
@@ -141,7 +141,7 @@ export function createTableBuilder(survey: Survey) {
 }
 
 /** Sort records by path, keep the last of equal paths, and return how many were kept. */
-function sortKeepingLast(records: DataView, names: Uint8Array, count: number): number {
+export function sortKeepingLast(records: DataView, names: Uint8Array, count: number): number {
   const offsets = new Uint32Array(count);
   const lengths = new Uint32Array(count);
   for (let i = 0; i < count; i++) {
@@ -180,7 +180,12 @@ function permute(bytes: Uint8Array, order: Uint32Array): void {
   }
 }
 
-function writeRecord(records: DataView, i: number, nameOffset: number, nameLength: number, record: CdRecord): void {
+type RecordFields = Pick<
+  CdRecord,
+  "index" | "rawName" | "extraLength" | "flags" | "method" | "crc32" | "compressedSize" | "size" | "localHeaderOffset"
+>;
+
+export function writeRecord(records: DataView, i: number, nameOffset: number, nameLength: number, record: RecordFields): void {
   const at = i * RECORD;
   records.setUint32(at + NAME_OFFSET, nameOffset, true);
   records.setUint32(at + NAME_LENGTH, nameLength, true);
@@ -227,6 +232,16 @@ export function wellFormed(table: EntryTable, dataEnd: number): boolean {
     if (![offset, compressed, size].every((n) => Number.isSafeInteger(n) && n >= 0) || offset + compressed > dataEnd) return false;
   }
   return heap === table.names.byteLength;
+}
+
+/** Whether every record says that an entry's data is stored as it is, which leaves the fields of a zip unused. */
+export function holdsPlainData({ records: r, count }: EntryTable): boolean {
+  for (let at = 0; at < count * RECORD; at += RECORD) {
+    const zipFields = r.getUint16(at + CD_EXTRA_LENGTH, true) | r.getUint16(at + METHOD, true) | r.getUint16(at + FLAGS, true)
+      | r.getUint16(at + CD_NAME_LENGTH, true) | r.getUint32(at + CD_NAME_CRC, true);
+    if (zipFields !== 0 || r.getFloat64(at + COMPRESSED_SIZE, true) !== r.getFloat64(at + SIZE, true)) return false;
+  }
+  return true;
 }
 
 export function nameAt(table: EntryTable, i: number): Uint8Array {

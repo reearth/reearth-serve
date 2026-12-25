@@ -50,7 +50,7 @@ async function backfillJobs() {
 }
 
 async function start(env: Record<string, string>): Promise<void> {
-  runtime = buildNodeRuntime({ INTERNAL_API_SECRET: SECRET, ANONYMOUS_UPLOAD_ENABLED: "true", ...env });
+  runtime = buildNodeRuntime({ INTERNAL_API_SECRET: SECRET, ANONYMOUS_UPLOAD_ENABLED: "true", BLOB_STORAGE_ENABLED: "true", ...env });
   app = createApp(runtime.deps);
   SESSION = "";
   const seed = await app.fetch(new Request("http://localhost/api/v1/assets", {
@@ -69,8 +69,9 @@ beforeEach(async () => {
 describe("config", () => {
   test("the backfill is off unless enabled, with a default batch size", () => {
     expect(loadConfig({}).backfill).toEqual({ enabled: false, batchSize: 2 });
-    expect(loadConfig({ INTEGRITY_BACKFILL_ENABLED: "true", INTEGRITY_BACKFILL_BATCH_SIZE: "7" }).backfill)
+    expect(loadConfig({ BLOB_STORAGE_ENABLED: "true", INTEGRITY_BACKFILL_ENABLED: "true", INTEGRITY_BACKFILL_BATCH_SIZE: "7" }).backfill)
       .toEqual({ enabled: true, batchSize: 7 });
+    expect(loadConfig({ INTEGRITY_BACKFILL_ENABLED: "true" }).backfill.enabled).toBe(false);
     expect(loadConfig({ INTEGRITY_BACKFILL_BATCH_SIZE: "nope" }).backfill.batchSize).toBe(2);
   });
 });

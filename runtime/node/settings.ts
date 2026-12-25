@@ -57,7 +57,7 @@ export async function checkConnections({ remoteDatabase, objectStore, containerL
   const storage = objectStore && new S3FileStorage(new S3Client(objectStore));
   if (storage) probes.push(problemOf(() => storage.get("assets/settings-check"), describeStoreError));
   if (containerLauncher !== "none" && storage && internalApiSecret) {
-    const environments = new RunEnvironments({ grants: new RunGrantCodec(internalApiSecret), callbackUrl: containerCallbackUrl });
+    const environments = new RunEnvironments({ grants: new RunGrantCodec(internalApiSecret), callbackUrl: containerCallbackUrl, archiveIndex: false });
     probes.push(problemOf(() => containerLauncher.create({ environments, storage }).check(), describeError));
   }
   return (await Promise.all(probes)).filter((problem) => problem !== null);

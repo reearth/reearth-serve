@@ -151,6 +151,19 @@ export function rateLimitedResponse(retryAfterSeconds: number, html: boolean): R
   });
 }
 
+/** `413` for a form that is larger than any the page sends. */
+export const formTooLargeResponse = () => plainResponse(413, "Payload too large");
+
+/** `400` for a request whose body broke off. */
+export const bodyEndedEarlyResponse = () => plainResponse(400, "The request body ended early");
+
+function plainResponse(status: number, text: string): Response {
+  return new Response(text, {
+    status,
+    headers: { "Content-Type": "text/plain; charset=utf-8", ...noStoreHeaders() },
+  });
+}
+
 /**
  * `503` when the asset is protected but the deployment has no
  * `SIGNING_SECRET`.

@@ -14,7 +14,7 @@ export type SignedUrlConfig = {
 };
 
 export type SignedUrlFailure =
-  | { reason: "malformed" | "not_yet_valid" | "expired" | "unknown_credential" | "signature_mismatch" }
+  | { reason: "malformed" | "not_yet_valid" | "expired" | "signature_mismatch" }
   | { reason: "unsupported"; header: string };
 
 export type SignedUrlClaim = {
@@ -159,7 +159,20 @@ async function stringToSign(claim: SignedUrlClaim, canonical: string): Promise<U
   return new TextEncoder().encode([ALGORITHM, claim.timestamp, claim.scope, digest].join("\n"));
 }
 
-async function signatureValid(credential: CompatCredential, claim: SignedUrlClaim, canonical: string): Promise<boolean> {
+/**
+ * Stands in for the key of a credential that does not exist, so that an
+ * unknown one does a wrong signature's work. Nobody holds its private key,
+ * and what it verifies is refused all the same.
+ */
+const DECOY: Pick<CompatCredential, "publicJwk" | "revokedAt"> = {
+  revokedAt: 0,
+  publicJwk: {
+    kty: "RSA", e: "AQAB",
+    n: "xtg9KJr8O9kLLCMQQdJNQTdBCogBPBwoQ0NwBDOV8LR5WsmfnR7fXMWVJp_U0YVj0kHvvnmzgRZlvSoeNO7o5MfgWvLZR04GthTjXzNwdNkbF--oGm8KAEi8iRcHBfKp8wm5s-1q1SfgOcVDUwzNXZKIdlTWFJdzdC4TRq5MobxtWryl_ykY7A9tuQers3rUzz3CjPiuzA_LpYyhhtyLgJtr_EK9e60T1GZ1Gy00AS3DlBS_QYbsBCT9vVviNUsrNn0afwbkYl9b41QecJrZIoE6-FhHoxDyDnJmAmLh_FbgkOslkj3fO7C5AN7-0oTRQtzNHvs20I-aWwp64HpfTQ",
+  },
+};
+
+async function signatureValid(credential: Pick<CompatCredential, "publicJwk">, claim: SignedUrlClaim, canonical: string): Promise<boolean> {
   const key = await crypto.subtle.importKey(
     "jwk",
     { kty: credential.publicJwk.kty, n: credential.publicJwk.n, e: credential.publicJwk.e },
@@ -185,9 +198,10 @@ export async function verifySignedUrl(
   const readings = signedPathCandidates(req.url.pathname, cfg.pathPrefix);
   if (readings.length === 0) return fail("malformed");
   const credential = await store.findCredentialByEmail(claim.clientEmail);
-  if (!credential || credential.revokedAt !== null) return fail("unknown_credential");
+  const { revokedAt } = credential ?? DECOY;
   for (const objectPath of readings) {
-    if (await signatureValid(credential, claim, canonicalRequest(req, claim, { apiHost: cfg.apiHost, objectPath }))) {
+    const valid = await signatureValid(credential ?? DECOY, claim, canonicalRequest(req, claim, { apiHost: cfg.apiHost, objectPath }));
+    if (valid && credential && revokedAt === null) {
       return { ok: true, credential, objectPath, signedHeaders: claim.signedHeaders };
     }
   }

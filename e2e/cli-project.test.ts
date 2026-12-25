@@ -90,6 +90,7 @@ describe("CLI project commands", { skip: !mockOidcAvailable }, () => {
     const out = cli(`project show ${p.id}`);
     expect(out).toContain(p.id);
     expect(out).toContain("test-cli-project");
+    expect(out).toMatch(/Storage: +/);
   });
 
   test("project use sets default project", () => {

@@ -1,0 +1,14 @@
+A 7z header may have any size.
+kills: ^TestSevenZipHeaderSizeCap$
+diff --git a/container/archive-extractor/sevenzip.go b/container/archive-extractor/sevenzip.go
+--- a/container/archive-extractor/sevenzip.go
++++ b/container/archive-extractor/sevenzip.go
+@@ -59,7 +59,7 @@
+ 	if size == 0 {
+ 		return &sevenZipHeader{}, nil
+ 	}
+-	if size > maxSevenZipHeader {
++	if size > 1<<62 {
+ 		return nil, errSevenZipHeaderSize(size)
+ 	}
+ 	left := uint64(archiveSize - sevenZipSignatureSize)

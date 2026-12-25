@@ -4,7 +4,8 @@
  * Two kinds of URL reach the same bytes:
  *
  * - `/files/{versionId}/…` is pinned. A version is immutable, so the response
- *   can be cached for a year and never revalidated.
+ *   can be cached for a year and never revalidated. Version 0 counts as pinned
+ *   only once its upload URL has expired (ADR-005).
  * - `/files/{assetId}/…` follows the asset's active version. Every file at
  *   such a URL is revalidated on every use (`max-age=0, must-revalidate`, the
  *   same default Netlify applies to a whole deploy): switching the active
@@ -50,16 +51,6 @@ export function cacheControlFor(
   return applyPolicy(base, policy, at.pinned);
 }
 
-/**
- * Thumbnails never change for a version, so they take the pinned lifetime at
- * any URL. Under a token an asset-ID URL revalidates like an entry document,
- * which no token's remaining life can undercut.
- */
-export function thumbnailCacheControl(pinned: boolean, policy: CachePolicy): string {
-  const base = pinned || policy.maxAgeCap === null ? PINNED_CACHE_CONTROL : ENTRY_CACHE_CONTROL;
-  return applyPolicy(base, policy, pinned);
-}
-
 function applyPolicy(base: string, policy: CachePolicy, pinned: boolean): string {
   const cap = policy.maxAgeCap;
   return base.split(", ").flatMap((directive) => {
@@ -103,6 +94,28 @@ export function etagMatches(ifNoneMatch: string | undefined, etag: string): bool
     .some((tag) => tag === wanted);
 }
 
+/**
+ * Whether a `Range` still applies under the request's `If-Range`: always
+ * without one, else only when it is the strong ETag of what is served
+ * (RFC 9110 §13.1.5). A date never matches, because no `Last-Modified` is sent.
+ */
+export function ifRangeHolds(ifRange: string | undefined, etag: string | undefined): boolean {
+  if (ifRange === undefined) return true;
+  return etag !== undefined && !etag.startsWith("W/") && ifRange.trim() === etag;
+}
+
+/**
+ * Whether a request may go on under its `If-Match`: always without one, else
+ * only when the list holds the strong ETag of what is served (RFC 9110 §13.1.1).
+ * The tag may come without its quotes, as clients of Cloud Storage send the
+ * `etag` of an object resource.
+ */
+export function ifMatchHolds(ifMatch: string | undefined, etag: string | undefined): boolean {
+  if (ifMatch === undefined || ifMatch.trim() === "*") return true;
+  if (etag === undefined || etag.startsWith("W/")) return false;
+  return ifMatch.split(",").map((tag) => tag.trim()).some((tag) => tag === etag || `"${tag}"` === etag);
+}
+
 function stripWeak(tag: string): string {
   return tag.startsWith("W/") ? tag.slice(2) : tag;
 }
@@ -143,9 +156,6 @@ if (import.meta.vitest) {
     const token = { private: true, maxAgeCap: 600 };
     expect(cacheControlFor({ pinned: true, contentType: "text/html" }, token)).toBe("private, max-age=600, immutable");
     expect(cacheControlFor({ pinned: false, contentType: "text/html" }, token)).toBe("private, max-age=0, must-revalidate");
-    expect(thumbnailCacheControl(true, token)).toBe("private, max-age=600, immutable");
-    expect(thumbnailCacheControl(false, token)).toBe("private, max-age=0, must-revalidate");
-    expect(thumbnailCacheControl(false, { private: true, maxAgeCap: null })).toBe("private, max-age=31536000, immutable");
   });
 
   test("representationEtag quotes bare tags and weakens transformed ones", () => {
@@ -154,6 +164,37 @@ if (import.meta.vitest) {
     expect(representationEtag('"abc"', { transformed: true })).toBe('W/"abc"');
     expect(representationEtag('W/"abc"', { transformed: true })).toBe('W/"abc"');
     expect(representationEtag(undefined, { transformed: false })).toBeUndefined();
+  });
+
+  test.each([
+    [undefined, '"a"', true],
+    [undefined, undefined, true],
+    ['"a"', '"a"', true],
+    ['"b"', '"a"', false],
+    ['W/"a"', '"a"', false],
+    ['W/"a"', 'W/"a"', false],
+    ['"a"', undefined, false],
+    ["Fri, 25 Dec 2026 00:00:00 GMT", '"a"', false],
+    ["", '"a"', false],
+  ])("ifRangeHolds(%s, %s) is %s", (ifRange, etag, holds) => {
+    expect(ifRangeHolds(ifRange, etag)).toBe(holds);
+  });
+
+  test.each([
+    [undefined, '"a"', true],
+    ["*", 'W/"a"', true],
+    ['"a"', '"a"', true],
+    ['"x", "a"', '"a"', true],
+    ['"b"', '"a"', false],
+    ['W/"a"', '"a"', false],
+    ['"a"', 'W/"a"', false],
+    ['"a"', undefined, false],
+    ["a", '"a"', true],
+    ["b, a", '"a"', true],
+    ["W/a", '"a"', false],
+    ["a", 'W/"a"', false],
+  ])("ifMatchHolds(%s, %s) is %s", (ifMatch, etag, holds) => {
+    expect(ifMatchHolds(ifMatch, etag)).toBe(holds);
   });
 
   test("etagMatches uses weak comparison over a list", () => {

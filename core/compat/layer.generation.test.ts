@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { fixture } from "../../adapters/memory/fixture";
+import { storeCredentials } from "../../adapters/memory/service-fixture";
 import { MemoryProjectStore } from "../../adapters/memory/site-fixture";
 import { buildNodeRuntime } from "../../runtime/node/deps";
+import { maintainOriginalVersions } from "../asset/original-versions";
+import { SubrequestBudget } from "../cleanup/usecase";
 import { uploadVersion } from "../asset/usecase/upload-version";
 import { updateAsset } from "../asset/usecase/update-asset";
 import { objectLayer } from "./layer";
@@ -17,22 +20,25 @@ async function memoryDeps(): Promise<Deps> {
   const projects = new MemoryProjectStore();
   await projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
   const f = await fixture({ projects });
-  await f.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
+  await f.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
+  await storeCredentials(f.compat, ["cred-a"]);
   return f.deps as Deps;
 }
 
 async function sqlDeps(): Promise<Deps> {
   const { deps } = buildNodeRuntime({ SIGNING_SECRET: "x" });
+  deps.recordAs = () => deps;
   await deps.projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
-  await deps.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
+  await deps.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
+  await storeCredentials(deps.compat, ["cred-a"]);
   return deps;
 }
 
 const STORES = [["memory", memoryDeps], ["sql", sqlDeps]] as const;
 
-function client(deps: Deps) {
+function client(deps: Deps, id = "cred-a") {
   const layer = objectLayer(deps, {
-    kind: "service", id: "cred-a" as CredentialId, grant: { projectId: "p1", bucket: BUCKET as BucketName, role: "editor" }, revokedAt: null,
+    kind: "service", id: id as CredentialId, grant: { projectId: "p1", bucket: BUCKET as BucketName, role: "editor" }, revokedAt: null,
   });
   const put = (key: string, text: string) => layer.put(BUCKET, key as ObjectKey, meta(), { stream: stream(text), size: bytes(text).length });
   const head = async (key: string) => written(await layer.head(BUCKET, key as ObjectKey));
@@ -44,7 +50,7 @@ function client(deps: Deps) {
   const assetOf = async (key: string) =>
     (await deps.compat.findBinding(BUCKET as BucketName, key as ObjectKey) as { assetId: string }).assetId;
   const restVersion = (assetId: string, text: string, name = "rest.bin") =>
-    uploadVersion(deps.metadata, deps.writes, deps.storage, assetId, { name, type: "text/plain", body: stream(text), size: bytes(text).length }, "http://x");
+    uploadVersion(deps.metadata, deps.writes, deps.storage, assetId, { name, type: "text/plain", body: stream(text), size: bytes(text).length }, "http://x", { written: { applied: async () => false } });
   const content = async (key: string) => {
     const { etag } = await head(key);
     const keys = (await deps.storage.list("assets/")).keys;
@@ -68,6 +74,33 @@ function gate() {
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
+/** Near the database's own clock, which decides whether a reservation comes too late. */
+const AT = Date.now();
+
+describe("an original that is also version 0 (ADR-005)", () => {
+  test("keeps its ETag and generation, also when it is made active again, and undoing it changes neither", async () => {
+    const deps = await sqlDeps(); const c = client(deps);
+    written(await c.put("k", "one"));
+    const before = [await c.head("k"), await c.list()];
+    const cron = (mode: "on" | "undo") => maintainOriginalVersions({ ...deps.originalVersions, mode }, new SubrequestBudget(100));
+    await cron("on");
+    const assetId = await c.assetOf("k");
+    const v0 = (await deps.versions.findByAssetAndNumber(assetId, 0))!;
+    expect([await c.head("k"), await c.list()]).toEqual(before);
+
+    written(await c.put("k", "two"));
+    await updateAsset(deps.metadata, deps.versions, assetId, { activeVersionId: v0.id });
+    expect((await c.head("k")).etag).toBe(assetId);
+    expect((await c.head("k")).generation).toBe((before[0] as ObjectInfo).generation);
+    expect(await c.content("k")).toBe("one");
+
+    const three = written(await c.put("k", "three"));
+    expect(await c.head("k")).toMatchObject({ etag: three.etag, generation: three.generation });
+    await cron("undo");
+    expect(await c.head("k")).toMatchObject({ etag: three.etag, generation: three.generation });
+  });
+});
+
 describe.each(STORES)("generations (%s)", (_, mk) => {
   test("an overwrite takes the bucket's next generation and head answers it", async () => {
     const c = client(await mk());
@@ -78,14 +111,15 @@ describe.each(STORES)("generations (%s)", (_, mk) => {
 
   test("a key written after its bucket is deleted and recreated gets a higher generation (R7-1)", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(1_700_000_000_000);
+    vi.setSystemTime(AT);
     const deps = await mk(); const c = client(deps);
     const first = written(await c.put("k", "old"));
     expect((await c.layer.delete(BUCKET, "k" as ObjectKey)).ok).toBe(true);
     expect(await deps.compat.deleteBucket("p1", BUCKET as BucketName, Date.now())).toBe("deleted");
-    vi.setSystemTime(1_700_000_000_001);
-    expect(await deps.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: Date.now(), defaultObjectAccess: "restricted" })).toBe(true);
-    expect(written(await c.put("k", "new")).generation).toBeGreaterThan(first.generation);
+    vi.setSystemTime(AT + 1);
+    expect(await deps.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: Date.now(), defaultObjectAccess: "restricted", upstream: null })).toBe(true);
+    await storeCredentials(deps.compat, ["cred-b"]);
+    expect(written(await client(deps, "cred-b").put("k", "new")).generation).toBeGreaterThan(first.generation);
   });
 
   test("a REST version that lands after a layer write is live at a higher generation (R6-11)", async () => {
@@ -110,9 +144,9 @@ describe.each(STORES)("generations (%s)", (_, mk) => {
   test("a REST version in the same millisecond as a layer write is live at a higher generation (R6-12)", async () => {
     const deps = await mk(); const c = client(deps);
     vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(1_700_000_000_000);
+    vi.setSystemTime(AT);
     written(await c.put("o.bin", "o"));
-    vi.setSystemTime(1_700_000_001_000);
+    vi.setSystemTime(AT + 1000);
     written(await c.put("other.bin", "x"));
     const put = written(await c.put("o.bin", "w"));
     await c.restVersion(await c.assetOf("o.bin"), "rest", "o.bin");
@@ -240,13 +274,15 @@ describe.each(STORES)("a plain overwrite that fails after streaming (%s)", (_, m
     expect(await c.content("o.bin")).toBe("p");
   });
 
-  test("deletes its bytes when the version row never landed", async () => {
+  test("gives its bytes up when the version row never landed", async () => {
     const deps = await mk(); const c = client(deps);
     written(await c.put("o.bin", "o"));
     const before = (await deps.storage.list("assets/")).keys.sort();
     vi.spyOn(deps.writes, "createVersion").mockRejectedValueOnce(new Error("down"));
     await expect(c.put("o.bin", "p")).rejects.toThrow("down");
-    expect((await deps.storage.list("assets/")).keys.sort()).toEqual(before);
+    const left = (await deps.storage.list("assets/")).keys.filter((key) => !before.includes(key));
+    // Where there is a ledger, the bytes stay until the sweep comes for them.
+    for (const key of left) expect(await deps.blobRefs.find(key)).toMatchObject({ state: "retired", refCount: 0 });
     expect(await c.content("o.bin")).toBe("o");
   });
 });

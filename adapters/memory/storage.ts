@@ -7,6 +7,7 @@ type Entry = {
   data: Uint8Array;
   contentType: string;
   contentEncoding?: string;
+  originalSize?: number;
   etag: string;
   sha256: string;
   uploadedAt: number;
@@ -44,7 +45,7 @@ export class MemoryFileStorage implements FileStorage {
     body: ReadableStream<Uint8Array>,
     contentType: string,
     size: number,
-    options?: { contentEncoding?: string; sha256?: string },
+    options?: { contentEncoding?: string; sha256?: string; originalSize?: number },
   ): Promise<PutResult> {
     if (this.usedBytes + size > this.capacityBytes) {
       await body.cancel().catch(() => {});
@@ -69,6 +70,7 @@ export class MemoryFileStorage implements FileStorage {
       data,
       contentType,
       contentEncoding: options?.contentEncoding,
+      originalSize: options?.originalSize,
       etag: `"${md5(data)}"`,
       sha256,
       uploadedAt: Date.now(),
@@ -105,6 +107,7 @@ export class MemoryFileStorage implements FileStorage {
         size: entry.data.byteLength,
         contentType: entry.contentType,
         contentEncoding: entry.contentEncoding,
+        originalSize: entry.originalSize,
         etag: entry.etag,
       };
     }
@@ -118,6 +121,7 @@ export class MemoryFileStorage implements FileStorage {
       size: entry.data.byteLength,
       contentType: entry.contentType,
       contentEncoding: entry.contentEncoding,
+      originalSize: entry.originalSize,
       etag: entry.etag,
       range: { offset, length, totalSize: entry.data.byteLength },
     };
@@ -133,6 +137,12 @@ export class MemoryFileStorage implements FileStorage {
   setUploadedAt(key: string, uploadedAt: number): void {
     const entry = this.objects.get(key);
     if (entry) entry.uploadedAt = uploadedAt;
+  }
+
+  /** Give an object the tag of a multipart upload, which is not the MD5 of its bytes. For tests only. */
+  setMultipartEtag(key: string, parts: number): void {
+    const entry = this.objects.get(key);
+    if (entry) entry.etag = `"${md5(entry.data)}-${parts}"`;
   }
 
   async delete(key: string): Promise<void> {

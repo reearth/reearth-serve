@@ -15,10 +15,10 @@ class PlainImageData {
 }
 Object.assign(globalThis, { ImageData: PlainImageData });
 
-const { source, contentType } = workerData as ImageTask;
+const { source, format } = workerData as ImageTask;
 const { generateThumbnails } = await import("../../../core/thumbnail/generator");
 try {
-  const thumbnails = await generateThumbnails(source, contentType);
+  const thumbnails = await generateThumbnails(source, format);
   parentPort?.postMessage({ thumbnails } satisfies TaskResult);
 } catch (e) {
   parentPort?.postMessage({ failure: e instanceof Error ? e.message : String(e) } satisfies TaskResult);

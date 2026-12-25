@@ -32,7 +32,7 @@ if (import.meta.vitest) {
     const ws: WorkspaceAdmin = {
       save: vi.fn(async () => {}),
       find: vi.fn(async () => null),
-      delete: vi.fn(async () => {}),
+      delete: vi.fn(async () => "deleted" as const),
     };
     const ms: MemberAdmin = {
       save: vi.fn(async () => {}),

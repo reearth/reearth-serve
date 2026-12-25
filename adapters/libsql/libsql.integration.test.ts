@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { AssetMetadata } from "../../core/asset/model";
-import { blobRefKey } from "../../core/blob/model";
+import { newBlobRef } from "../../core/blob/model";
 import { openNodeRuntime } from "../../runtime/node/deps";
 import { sqlClientContract } from "../contract/sql-client";
 import { SqlBlobRefStore } from "../sql/blob-refs";
@@ -37,17 +37,25 @@ test("the Node runtime keeps its state in the database across a restart", async 
 test("a blob's count equals the rows that hold it after two instances create and delete at once", async () => {
   const clients = [await openLibsqlClient(config, [DOMAIN_MIGRATIONS]), new LibsqlClient(config)];
   const sha256 = "ab".repeat(32);
-  const ref = blobRefKey("w1", sha256);
+  const ref = newBlobRef("w1", sha256);
   const asset = (i: number): AssetMetadata => ({
     id: `a${i}`, filename: "a.txt", contentType: "text/plain", size: 1, createdAt: 1, expiresAt: 0,
     sha256, integrity: "verified", blobKey: ref.key,
   });
   const writes = (i: number) => new SqlAtomicWrites(clients[i % 2]);
-  const create = (i: number) => writes(i).createAsset({ asset: asset(i), usageScopes: ["anonymous"], blob: { ref, state: "ready" } });
+  const create = async (i: number) => {
+    const reservation = i === 0 ? ref : newBlobRef("w1", sha256);
+    await new SqlBlobRefStore(clients[i % 2]).reserve(reservation, 1);
+    await writes(i).createAsset({
+      asset: asset(i), usageScopes: ["anonymous"],
+      original: i === 0 ? { kind: "written", ref } : { kind: "shared", ref, reservation: reservation.key },
+    });
+  };
   const remove = (i: number) => writes(i + 1).deleteAsset({ asset: asset(i), usageScopes: ["anonymous"] });
   const range = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => from + i);
 
-  await Promise.all(range(0, 40).map(create));
+  await create(0);
+  await Promise.all(range(1, 40).map(create));
   // Every delete is sent twice, as a client that retries would.
   await Promise.all([...range(40, 60).map(create), ...range(0, 20).flatMap((i) => [remove(i), remove(i)])]);
 
@@ -139,7 +147,7 @@ describe("migrations", () => {
   test("a database from before the blob layer is upgraded in place, and its rows can then share a blob", async () => {
     const dir = tempDir();
     const files = readdirSync(DOMAIN_MIGRATIONS.dir).filter((file) => file.endsWith(".sql")).sort();
-    const older = files.filter((file) => file < "0012");
+    const older = files.filter((file) => file < "0013");
     for (const file of older) cpSync(join(DOMAIN_MIGRATIONS.dir, file), join(dir, file));
     const before = await openLibsqlClient(config, [{ set: "domain", dir }, NODE_MIGRATIONS]);
     await before.execute(
@@ -150,21 +158,23 @@ describe("migrations", () => {
     expect(await ledger()).toEqual([...files.map((file) => `domain/${file}`), "node/0001_create_queue_and_kv.sql"]);
 
     const sha256 = "ab".repeat(32);
-    const ref = blobRefKey("w1", sha256);
+    const ref = newBlobRef("w1", sha256);
     const writes = new SqlAtomicWrites(upgraded);
     const assets = new SqlMetadataStore(upgraded);
+    const refs = new SqlBlobRefStore(upgraded);
+    await refs.reserve(ref, 1);
     await writes.createAsset({
       asset: { id: "new", filename: "a.txt", contentType: "text/plain", size: 1, createdAt: 2, expiresAt: 0, sha256, integrity: "verified", blobKey: ref.key },
-      blob: { ref, state: "ready" },
+      original: { kind: "written", ref },
     });
     await upgraded.execute("UPDATE assets SET integrity = 'pending' WHERE id = 'old'");
     await writes.saveVerified({
       job: { id: "j", assetId: "old", type: "integrity-verification", status: "completed", createdAt: 1, updatedAt: 1 },
       assetId: "old", sha256,
-      adopt: { ref, since: Date.now(), retire: { key: "assets/old/a.txt", scope: "w1", sha256 } },
+      adopt: { ref, retire: { key: "assets/old/a.txt", since: 1 } },
     });
     expect(await assets.find("old")).toMatchObject({ blobKey: ref.key, sha256, integrity: "verified" });
-    expect(await new SqlBlobRefStore(upgraded).find(ref.key)).toMatchObject({ refCount: 2 });
+    expect(await refs.find(ref.key)).toMatchObject({ refCount: 2 });
   });
 
   test("an edited file and a database without a ledger are refused", async () => {
