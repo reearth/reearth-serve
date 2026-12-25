@@ -72,7 +72,30 @@ Deny every service, resource or action you do not know. A missed update then bre
 
 The directory receives the access token of every signed-in user. Other services that accept the same audience accept that token too. Point the setting only at a service run by the operator of the identity provider.
 
-Service keys (ADR-019) do not go through the directory. A key keeps working after its creator leaves the workspace and after the workspace is deactivated, until somebody revokes it. Delivery tokens (ADR-014) do not go through it either: a removed member can read a restricted file with one until it expires, at most 7 days after Serve issued it. Revoke the keys of a workspace before you deactivate it, because the API to revoke them needs an active workspace.
+Service keys (ADR-019) do not go through the directory. A key keeps working after its creator leaves the workspace and after the workspace is deactivated, until somebody revokes it: a request with a key carries no user token, so Serve cannot ask the directory about its workspace. Delivery tokens (ADR-014) do not go through it either: a removed member can read a restricted file with one until it expires, at most 7 days after Serve issued it. When you deactivate a workspace, follow the next section.
+
+## Deactivating a workspace
+
+1. Deactivate the workspace in the directory. From then on nobody can issue a key for it, or revoke one through the API.
+2. List its service keys, those of the GCS API (`gcs`) and those of the S3 API (`s3`). This changes nothing:
+
+   ```sh
+   # Cloudflare: wrangler.prod.toml stands for a wrangler configuration that holds your database's id
+   npm run keys:revoke -- --d1 reearth-serve --remote --config wrangler.prod.toml --workspace <workspace id>
+   # Node
+   npm run keys:revoke -- --sqlite <SQLITE_PATH> --workspace <workspace id>
+   ```
+
+3. Check the workspace and the projects in the list, then run the same command with `--revoke`. The next request with one of the keys is refused, and so are the access tokens and signed URLs of either API made with it. Running it again changes nothing. It fails when the id is not in the database, and when the database is older than the script and lacks a table of keys.
+
+`--key <key id>` in place of `--workspace` selects one key. The script needs access to the database and prints ids, names and counts, never key material. A revoked key stays revoked when the workspace is restored; issue a new one then.
+
+Service keys are the only credential Serve issues that can act for a workspace. It issues no personal tokens, and a user's own access token stops working for the workspace as soon as the directory drops it. The script does not stop these:
+
+- **Delivery tokens that are already signed.** Each reads restricted files until it expires, at most 7 days after it was issued. The keys in `DELIVERY_TOKEN_KEYS` belong to the whole server: removing one ends every token it signed, those of other workspaces included.
+- **Public and password-protected files, and sites.** They stay readable as before.
+- **Upload URLs that are already issued.** A client can store bytes with one for up to 24 hours. An upload that is not completed is never served, and nobody can complete it without access to the project. Until it expires, a single `PUT` URL that was issued without a declared `sha256` can also replace the bytes of the file it uploaded (see [ADR-017](../adr/017-content-addressed-blobs-and-integrity.md)).
+- **Webhooks.** An endpoint still receives the events of its project. Its secret signs what Serve sends and gives no access to Serve.
 
 ## Moving to another directory or issuer
 

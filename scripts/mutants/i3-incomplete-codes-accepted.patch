@@ -1,0 +1,14 @@
+A set of code lengths that fits no code is accepted.
+kills: ^TestGzipStreamRefusesInvalidDeflate$
+diff --git a/container/archive-extractor/index_inflate.go b/container/archive-extractor/index_inflate.go
+--- a/container/archive-extractor/index_inflate.go
++++ b/container/archive-extractor/index_inflate.go
+@@ -562,7 +562,7 @@ func (h *huffman) init(lengths []uint8) bool {
+ 		nextCode[n+1] = (nextCode[n] + int(h.count[n])) << 1
+ 	}
+ 	used := nextCode[longest] + int(h.count[longest])
+-	if used != 1<<longest && (used != 1 || longest != 1) {
++	if used == 0 {
+ 		return false
+ 	}
+ 

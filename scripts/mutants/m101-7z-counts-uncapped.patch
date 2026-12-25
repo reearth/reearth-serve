@@ -1,0 +1,17 @@
+Counts in a 7z header may pass the entry cap.
+kills: ^TestSevenZipCountsAreCheckedBeforeAllocating$/^packed_streams$
+kills: ^TestSevenZipCountsAreCheckedBeforeAllocating$/^folders$
+kills: ^TestSevenZipCountsAreCheckedBeforeAllocating$/^streams$
+kills: ^TestSevenZipCountsAreCheckedBeforeAllocating$/^files$
+diff --git a/container/archive-extractor/sevenzip_header.go b/container/archive-extractor/sevenzip_header.go
+--- a/container/archive-extractor/sevenzip_header.go
++++ b/container/archive-extractor/sevenzip_header.go
+@@ -194,7 +194,7 @@
+ 	if err != nil {
+ 		return 0, err
+ 	}
+-	if n > uint64(p.limits.MaxEntries) {
++	if n > 1<<62 {
+ 		return 0, fmt.Errorf("%w: more than %d entries (%s)", errArchiveLimit, p.limits.MaxEntries, envMaxArchiveEntries)
+ 	}
+ 	if n > uint64(len(p.b)/minBytes) {

@@ -4,7 +4,9 @@
 // well under the 2048 px MAX_TEXTURE_SIZE common on older mobile GPUs while
 // admitting ~800 unique images per atlas.
 
-export const THUMBNAIL_SIZES = ["xs", "sm", "md", "lg"] as const;
+import { thumbnailSizeSchema } from "../../shared/api";
+
+export const THUMBNAIL_SIZES = thumbnailSizeSchema.options;
 export type ThumbnailSize = (typeof THUMBNAIL_SIZES)[number];
 
 export const THUMBNAIL_LONG_EDGE: Record<ThumbnailSize, number> = {

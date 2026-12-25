@@ -1,0 +1,20 @@
+{
+  "archive": "segments.tar.gz",
+  "entries": [
+    {
+      "path": "large.gml",
+      "size": 9437184,
+      "crc32": "619d94b8"
+    },
+    {
+      "path": "last-empty.txt",
+      "size": 0,
+      "crc32": "00000000"
+    },
+    {
+      "path": "small.txt",
+      "size": 19,
+      "crc32": "3edb1ccd"
+    }
+  ]
+}

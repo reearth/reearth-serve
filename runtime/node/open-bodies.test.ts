@@ -58,7 +58,7 @@ async function start({ beforeAnswer }: { beforeAnswer?: () => Promise<unknown> }
     const response = await fetch(`http://127.0.0.1:${port}/api/v1/assets`, {
       method: "POST",
       headers: { Host: "localhost", "X-Filename": filename, ...headers },
-      body: "x",
+      body: headers["Content-Encoding"] === "gzip" ? gzipSync("x") : "x",
     });
     expect(response.status).toBe(201);
     return ((await response.json()) as { asset: { id: string } }).asset.id;

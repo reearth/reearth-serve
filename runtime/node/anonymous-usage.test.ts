@@ -1,5 +1,6 @@
 // Storage usage of anonymous (demo-mode) assets through the real routes, cron
 // and SQLite stores (ADR-004).
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createApp } from "../../core/app";
 import { handleScheduled } from "../../core/cleanup/handler";
@@ -32,7 +33,7 @@ const presignedUrls: PresignedUrlGenerator = {
 };
 
 beforeEach(() => {
-  runtime = buildNodeRuntime({ SIGNING_SECRET: "x", ANONYMOUS_UPLOAD_ENABLED: "true" });
+  runtime = buildNodeRuntime({ SIGNING_SECRET: "x", ANONYMOUS_UPLOAD_ENABLED: "true", BLOB_STORAGE_ENABLED: "true" });
   runtime.deps.presignedUrls = presignedUrls;
   app = createApp(runtime.deps);
   sessionId = "";
@@ -73,7 +74,9 @@ async function uploadVersion(assetId: string, size: number): Promise<string> {
 }
 
 async function presignedUpload(size: number): Promise<string> {
-  const created = await call("POST", "/api/v1/assets/uploads", JSON.stringify({ filename: "p.bin", size }), {
+  const created = await call("POST", "/api/v1/assets/uploads", JSON.stringify({
+    filename: "p.bin", size, sha256: createHash("sha256").update(new Uint8Array(size)).digest("hex"),
+  }), {
     "Content-Type": "application/json",
   });
   expect(created.status).toBe(201);
@@ -174,18 +177,17 @@ describe("anonymous storage usage", () => {
     }
   });
 
-  test("expiry releases the asset's site names, gives up their certificates and queues no storage cleanup", async () => {
+  test("expiry releases the asset's site names, gives up their certificates and leaves no storage cleanup behind", async () => {
     const { expired } = await expiredBesideLive();
     const hostname = "maps.example.com";
     await bindSiteName(hostname, expired);
-    const queued = vi.spyOn(database.client!, "batch");
 
     await handleScheduled(runtime.deps);
 
     expect(await runtime.deps.siteHosts.find(hostname)).toMatchObject({
       assetId: null, releasedAt: expect.any(Number), certificateStatus: "released",
     });
-    expect(queued.mock.calls.flat(2).map((s) => s.sql).filter((sql) => sql.includes("cleanup_pending"))).toEqual([]);
+    expect(await runtime.deps.pendingCleanup.list(10)).toEqual([]);
   });
 
   test.each([

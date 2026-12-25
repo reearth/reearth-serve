@@ -1,0 +1,14 @@
+The dictionaries of a 7z folder are capped one by one.
+kills: ^TestSevenZipDecoderMemoryCap$/^two_dictionaries_together$
+diff --git a/container/archive-extractor/sevenzip_header.go b/container/archive-extractor/sevenzip_header.go
+--- a/container/archive-extractor/sevenzip_header.go
++++ b/container/archive-extractor/sevenzip_header.go
+@@ -637,7 +637,7 @@
+ 			c := &f.coders[i]
+ 			if c.codec.dictionary != nil {
+ 				c.dictionary = usableDictionary(c.dictionary, c.size)
+-				memory += c.dictionary
++				memory = max(memory, c.dictionary)
+ 			}
+ 			if i == len(f.coders)-1 {
+ 				continue

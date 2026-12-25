@@ -1,0 +1,13 @@
+The pack of a build that was given up stays.
+kills: ^TestAStoppedBuildLeavesNoPack$
+diff --git a/container/archive-extractor/index_build.go b/container/archive-extractor/index_build.go
+--- a/container/archive-extractor/index_build.go
++++ b/container/archive-extractor/index_build.go
+@@ -46,7 +46,6 @@ func (w *ExtractionWorker) ensureContainerIndex(ctx context.Context, cp *JobChec
+ 		}
+ 		if cp.IndexAttempts >= maxIndexAttempts {
+ 			log.Printf("container index: not built after %d attempts", cp.IndexAttempts)
+-			w.deleteUnusedPack(ctx)
+ 			return
+ 		}
+ 		cp.IndexAttempts++

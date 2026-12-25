@@ -1,0 +1,14 @@
+MAX_DECODER_MEMORY_BYTES is not read.
+kills: ^TestLoadConfigExtractionLimitOverrides$
+kills: ^TestLoadConfigRejectsInvalidExtractionLimits$
+diff --git a/container/archive-extractor/main.go b/container/archive-extractor/main.go
+--- a/container/archive-extractor/main.go
++++ b/container/archive-extractor/main.go
+@@ -190,7 +190,6 @@
+ 		setPositive(env, envMaxArchiveEntries, &cfg.Limits.MaxEntries),
+ 		setPositive(env, envMaxExtractedBytes, &cfg.Limits.MaxTotalBytes),
+ 		setPositive(env, envMaxCompressionRatio, &cfg.Limits.MaxRatio),
+-		setPositive(env, envMaxDecoderMemory, &cfg.Limits.MaxDecoderMemory),
+ 	); err != nil {
+ 		return nil, err
+ 	}

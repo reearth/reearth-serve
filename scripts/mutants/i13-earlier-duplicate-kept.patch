@@ -1,0 +1,14 @@
+The first of equal paths is kept.
+kills: ^TestIndexCoversDuplicates$
+diff --git a/container/archive-extractor/index_format.go b/container/archive-extractor/index_format.go
+--- a/container/archive-extractor/index_format.go
++++ b/container/archive-extractor/index_format.go
+@@ -126,7 +126,7 @@ func (t *entryTable) sorted(rootPrefix string) []uint32 {
+ 		if c := bytes.Compare(t.name(int(a)), t.name(int(b))); c != 0 {
+ 			return c
+ 		}
+-		return int(a) - int(b)
++		return int(b) - int(a)
+ 	})
+ 	kept := order[:0]
+ 	for k, i := range order {

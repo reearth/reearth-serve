@@ -10,6 +10,14 @@ on:
 permissions:
   contents: read
 
+# A newer run of a pull request cancels the older one. A push that moves both
+# the head and the base branch of a pull request starts two runs of one commit.
+# Any other run, such as a deploy on main, gets a group of its own from its
+# unique run id, so no other CI run cancels it or replaces it while it waits.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   check:
     name: Type Check & Unit Tests
@@ -27,6 +35,9 @@ jobs:
       - run: npm ci
       - run: npm run typegen
       - run: npm run check
+      - name: Request budgets (counts only)
+        timeout-minutes: 5
+        run: npm run perf:budgets:check
       - name: Route policy mutants
         run: scripts/mutants/route-policy/run.sh
 
@@ -63,13 +74,42 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      # The compatibility suites drive the Go storage clients (e2e/compat-gcs, e2e/compat-s3).
+      - uses: actions/setup-go@v5.6.0
+        with:
+          go-version-file: e2e/compat-gcs/go.mod
+          cache-dependency-path: e2e/compat-*/go.sum
+      - run: npm ci
+      - run: npm run test:e2e:node
+
+  e2e-workers:
+    name: E2E / Workers runtime
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Keep this job secretless: it runs PR-controlled code and Dockerfiles.
+    # The dev server builds the container images, but no test starts one: that
+    # needs credentials for an object store. Those tests are skipped.
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@v2.22.3
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: 22
+          cache: npm
       # The GCS compatibility suite drives the Go storage client (e2e/compat-gcs).
       - uses: actions/setup-go@v5.6.0
         with:
           go-version-file: e2e/compat-gcs/go.mod
           cache-dependency-path: e2e/compat-gcs/go.sum
       - run: npm ci
-      - run: npm run test:e2e:node
+      - run: npm run test:e2e:dev -- --testTimeout=60000
 
   e2e-directory:
     name: E2E / external directory
@@ -112,6 +152,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run test:s3
+      # The e2e tests of presigned uploads, which every other job skips.
+      - run: npm run test:e2e:s3
 
   e2e-accounts:
     name: E2E / accounts policy contract
@@ -253,8 +295,11 @@ jobs:
   # above so the ruleset can require "CI" instead of tracking job names.
   ci:
     name: CI
-    needs: [check, build, e2e-node, e2e-directory, s3-storage, e2e-accounts, container-archive-extractor, container-thumbnail, migrations]
-    if: always()
+    needs: [check, build, e2e-node, e2e-workers, e2e-directory, s3-storage, e2e-accounts, container-archive-extractor, container-thumbnail, migrations]
+    # Runs when a job above failed too: GitHub counts a skipped check as passed.
+    # After a cancel it reports "cancelled", which does not pass. With always()
+    # it would still run, and the newer run would wait for it.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions: {}
     steps:
@@ -267,14 +312,17 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS"
-          if echo "$RESULTS" | grep -Eq '"result": *"(failure|cancelled)"'; then
-            echo "One or more CI jobs failed." >&2
+          # Only "success" passes: a skipped job has checked nothing.
+          if ! jq -e 'all(.[]; .result == "success")' <<<"$RESULTS" >/dev/null; then
+            echo "One or more CI jobs did not succeed." >&2
             exit 1
           fi
 
   deploy:
     name: Deploy
-    needs: [check, build, migrations]
+    # The CI job passes only when every job above succeeded. A status function
+    # such as always() in the condition would let a deploy start without that.
+    needs: [ci]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     concurrency:
       group: deploy-production
@@ -291,6 +339,9 @@ jobs:
         with:
           egress-policy: audit
       - uses: actions/checkout@v4.4.0
+        with:
+          # scripts/deploy-order.ts compares this commit with the deployed one.
+          fetch-depth: 0
       - uses: actions/setup-node@v4.4.0
         with:
           node-version: 22

@@ -1,0 +1,25 @@
+{
+  "archive": "names.tar",
+  "entries": [
+    {
+      "path": "base-256.bin",
+      "size": 1500,
+      "crc32": "1c32cce8"
+    },
+    {
+      "path": "gnu/a-long-directory-name/a-long-directory-name/a-long-directory-name/a-long-directory-name/a-long-directory-name/a-long-directory-name/a-long-directory-name/a-long-directory-name/a-long-directory-name/file.txt",
+      "size": 13,
+      "crc32": "932e81ca"
+    },
+    {
+      "path": "ustar/a-long-directory-name/a-long-directory-name/a-long-directory-name/a-long-directory-name/a-long-directory-name/a-long-directory-name/a-long-directory-name/a-long-directory-name/a-long-directory-name/file.txt",
+      "size": 12,
+      "crc32": "17fd3c20"
+    },
+    {
+      "path": "地図/a-long-directory-name/a-long-directory-name/a-long-directory-name/a-long-directory-name/a-long-directory-name/a-long-directory-name/a-long-directory-name/a-long-directory-name/a-long-directory-name/file.txt",
+      "size": 8,
+      "crc32": "d974a3ef"
+    }
+  ]
+}

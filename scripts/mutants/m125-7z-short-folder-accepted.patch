@@ -1,0 +1,14 @@
+A 7z folder may hold less data than declared.
+kills: ^TestSevenZipDecodedHeaderSizeCap$
+diff --git a/container/archive-extractor/sevenzip_codecs.go b/container/archive-extractor/sevenzip_codecs.go
+--- a/container/archive-extractor/sevenzip_codecs.go
++++ b/container/archive-extractor/sevenzip_codecs.go
+@@ -98,7 +98,7 @@
+ 		return n, nil
+ 	}
+ 	if errors.Is(err, io.EOF) {
+-		err = io.ErrUnexpectedEOF
++		err = io.EOF
+ 	}
+ 	return n, err
+ }

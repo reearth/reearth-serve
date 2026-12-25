@@ -1,3 +1,4 @@
+import { crc32 } from "node:zlib";
 import { describe, expect, test } from "vitest";
 import { MemoryFileStorage } from "../../adapters/memory/storage";
 import { createArchiveCache, openArchive, type ArchiveSource } from "./index";
@@ -8,6 +9,7 @@ const enc = new TextEncoder();
 interface RawEntry {
   name: Uint8Array;
   data?: Uint8Array;
+  extra?: Uint8Array;
 }
 
 function zipRaw(entries: RawEntry[], options: { comment?: Uint8Array; recordedCount?: number } = {}): Uint8Array {
@@ -28,7 +30,8 @@ function zipRaw(entries: RawEntry[], options: { comment?: Uint8Array; recordedCo
     local.set(data, 30 + e.name.byteLength);
     locals.push(local);
 
-    const central = new Uint8Array(46 + e.name.byteLength);
+    const extra = e.extra ?? new Uint8Array(0);
+    const central = new Uint8Array(46 + e.name.byteLength + extra.byteLength);
     const cv = new DataView(central.buffer);
     cv.setUint32(0, 0x02014b50, true);
     cv.setUint16(4, 20, true);
@@ -36,8 +39,10 @@ function zipRaw(entries: RawEntry[], options: { comment?: Uint8Array; recordedCo
     cv.setUint32(20, data.byteLength, true);
     cv.setUint32(24, data.byteLength, true);
     cv.setUint16(28, e.name.byteLength, true);
+    cv.setUint16(30, extra.byteLength, true);
     cv.setUint32(42, offset, true);
     central.set(e.name, 46);
+    central.set(extra, 46 + e.name.byteLength);
     centrals.push(central);
     offset += local.byteLength;
   }
@@ -213,4 +218,52 @@ describe("a name whose UTF-8 form outgrows 65,535 bytes (25,000 half-width katak
     expect((await memory.view.find(long))?.path).toBe(long);
     expect((await scan.view.find(long))?.path).toBe(long);
   });
+});
+
+describe("a record that repeats its Unicode Path field", () => {
+  const pathField = (crc: number, path: string, version = 1) => {
+    const body = enc.encode(path);
+    const field = new Uint8Array(9 + body.byteLength);
+    const view = new DataView(field.buffer);
+    view.setUint16(0, 0x7075, true);
+    view.setUint16(2, 5 + body.byteLength, true);
+    view.setUint8(4, version);
+    view.setUint32(5, crc, true);
+    field.set(body, 9);
+    return field;
+  };
+  const LONGEST = 0xffff;
+
+  test("is named by the last field whose CRC matches its raw name", async () => {
+    const name = new Uint8Array([0xff, 0xfe, 0x31]);
+    const extra = concat([pathField(crc32(name), "first.txt"), pathField(crc32(name), "last.txt"), pathField(crc32(name) ^ 1, "other.txt")]);
+    expect(await listNames(zipRaw([{ name, extra }]))).toEqual(["last.txt"]);
+  });
+
+  // The cost is compared with that of the same entries whose fields, all but
+  // the last, are of a version that is ignored. The two differ only in how often
+  // a name could be checksummed, so the speed of the machine cancels out.
+  test("costs one checksum of its name, however many fields it holds", async () => {
+    const paths = ["0.txt", "1.txt"];
+    const archive = (field: Uint8Array) => zipRaw(paths.map((path, i) => {
+      const name = new Uint8Array(LONGEST).fill(0xe0 + i);
+      const last = pathField(crc32(name), path);
+      return { name, extra: concat([...Array.from({ length: 1000 }, () => field), last]) };
+    }));
+    const cost = async (bytes: Uint8Array) => {
+      const before = process.cpuUsage();
+      expect(await listNames(bytes)).toEqual(paths);
+      const { user, system } = process.cpuUsage(before);
+      return user + system;
+    };
+
+    const once = archive(pathField(0, "", 2));
+    const repeated = archive(pathField(0, ""));
+    const ratios: number[] = [];
+    while (ratios.length < 3 && !ratios.some((r) => r <= 10)) {
+      const baseline = await cost(once);
+      ratios.push((await cost(repeated)) / baseline);
+    }
+    expect(Math.min(...ratios)).toBeLessThanOrEqual(10);
+  }, 120_000);
 });

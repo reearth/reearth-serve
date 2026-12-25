@@ -39,8 +39,8 @@ This ADR is in three parts. **Part A** records the delivery semantics that
 make an extracted archive behave like a static site; it is implemented.
 **Part B** designs site hosts — per-asset origins, user-chosen names,
 publish state, previews, custom domains, viewer authentication. **Part C** covers behaviour inside
-a site and the tooling around it. B and C are proposed and ordered in
-"Follow-ups".
+a site and the tooling around it. B and C are implemented too, except
+for what "Follow-ups" leaves open.
 
 ## Decision
 
@@ -83,10 +83,10 @@ Two kinds of URL reach the same bytes and get different policies
 
 | URL | `Cache-Control` | Why |
 |-----|-----------------|-----|
-| `/files/{versionId}/…` (pinned) | `public, max-age=31536000, immutable` | A version never changes. The exception in ADR-005, Version Resolution, revalidates instead. |
+| `/files/{versionId}/…` (pinned) | `public, max-age=31536000, immutable` | A version never changes. Four cases revalidate instead: the exception in ADR-005, Version Resolution; a version whose declared hash is still being checked (ADR-005); version 0 until 24 hours after the upload (ADR-005, rule 11); and any file of an archive except the original, until its extraction is complete: files and the site's rules are still to come, and an entry read in place (ADR-018) may differ from the extracted file in its content type and `ETag`. |
 | `/files/{assetId}/…`, `text/html` or `application/xhtml+xml` | `public, max-age=0, must-revalidate` | HTML is the entry point; a redeploy must show on the next load. |
 | `/files/{assetId}/…`, anything else | `public, max-age=0, must-revalidate` | Switching the active version is a blue/green cut-over only if every file moves with the HTML. A one-hour lifetime (the first draft of this row) let a non-hashed `app.js` keep running against the new `index.html`; Netlify's default for a whole deploy is exactly this revalidate-always policy. The cost is a conditional request per file per use, answered with `304` on the ETag. |
-| Thumbnails | unchanged (`immutable`, 1 year) | Derived, keyed by version. |
+| Thumbnails | as any file at the same URL | Derived from the version the URL names. At an asset-ID URL an overwrite changes them. |
 
 The previous blanket `immutable` was simply wrong for asset-ID URLs —
 `immutable` tells browsers to skip revalidation even on reload — and is
@@ -190,7 +190,7 @@ on the apex, as an attachment with `Content-Security-Policy: sandbox`. The asset
 `/files` NDJSON listing report the same normalized type, so a stored value
 with control characters never reaches a client that prints it.
 
-## Part B — Site hosts (B1–B5 implemented; B6 apart from its event log; B7's `password` mode implemented, `members` deferred)
+## Part B — Site hosts (B1 to B6 and B7's `password` mode implemented, `members` deferred)
 
 Part B introduces one new concept, the **site host**: a hostname under the
 service's wildcard suffix (or a customer's own domain) that serves exactly
@@ -331,6 +331,7 @@ are the same table, so one resolver serves both.
 | `verified_at` | null for `subdomain` (nothing to verify); the TXT check for `custom` (B5) |
 | `disabled_at` | non-null ⇒ the name is held but not serving (B3) |
 | `previews` | boolean; whether `v{n}--` / `latest--` hosts resolve (B4). Default `false`. |
+| `previews_original` | boolean; whether those hosts may show version 0 (ADR-005). Set with `previews`, and `false` on rows from before it. |
 | `released_at` | set instead of deleting; starts the cooldown (B3) |
 | `created_at`, `created_by` | audit |
 
@@ -345,9 +346,9 @@ are the same table, so one resolver serves both.
   the table (B6).
 - **Not reserved.** A static list in code: `www api app admin dashboard
   login auth files static assets cdn mail ftp ns1 ns2 status docs help
-  support latest reearth eukarya plateau serve untiled` plus every current
-  or planned first-party subdomain. Reserved words are also blocked as
-  hyphen-delimited parts (`api-v2`, `login-reearth`) — cheap, and it
+  support latest serve`. It holds generic words only, no product or company
+  name, because any operator can run Serve. Reserved words are also blocked
+  as hyphen-delimited parts (`api-v2`, `login-portal`): cheap, and it
   removes the obvious phishing shapes. `latest` is reserved because B4
   gives it meaning; `v` followed by digits is rejected for the same
   reason.
@@ -486,7 +487,8 @@ latest--kawasaki-flood-map.sites.example.net    newest version, ignoring the act
   name; the left side is `v{n}` (the asset's per-version number, ADR-005)
   or `latest`. Anything else on the left is `404`. Names cannot contain
   `--` (B2), so the split is unambiguous.
-- **Cache.** `v{n}--` hosts are pinned (A2: immutable, one year).
+- **Cache.** `v{n}--` hosts are pinned (A2: immutable, one year). `v0--` is
+  pinned from 24 hours after the upload (ADR-005, rule 11).
   `latest--` and the bare name follow the asset (revalidating).
 - **`X-Robots-Tag: noindex`** on every preview response. The production
   name and its previews serve the same pages; only one URL should be
@@ -522,10 +524,13 @@ latest--kawasaki-flood-map.sites.example.net    newest version, ignoring the act
   version-ID host's `pinned && siteHost` rule did not: the condition is now
   `siteHost && (pinned || preview)`.
 - **The left side is checked before any I/O.** `v{n}` is
-  `^v([1-9][0-9]*)$` — `v0` is not a version (ADR-005 numbers from 1) and
-  `v01` would be a second hostname for the same page — and anything that is
-  neither that nor `latest` is `404` without touching the table, so a
-  made-up left side cannot probe it.
+  `^v(0|[1-9][0-9]*)$`. `v01` would be a second hostname for the same page.
+  Anything that is neither that nor `latest` is `404` without touching the
+  table, so a made-up left side cannot probe it.
+- **`v0` is the original upload** (ADR-005), where the asset has a version 0.
+  A name whose previews were turned on before version 0 existed does not show
+  it, on `v0--` or on `latest--`, until they are turned on again
+  (`previews_original`).
 - **A name and its previews share one row, one cache entry and one state.**
   The cached resolution carries `previews`, so `v3--name` costs no read the
   bare name has not already paid for, and the `PATCH` that toggles the flag
@@ -542,17 +547,20 @@ latest--kawasaki-flood-map.sites.example.net    newest version, ignoring the act
 The `custom` kind of `site_hosts`. Differences from `subdomain`:
 
 - **Verification.** A `TXT` record `_reearth-serve-verify.<host>` carrying
-  a token issued at registration; `verified_at` is set when the check
-  passes, and the host does not resolve before that.
+  a token that names the claiming project; `verified_at` is set when the
+  check passes, and the host does not resolve before that.
+- **Only a verified claim holds a domain.** An unverified claim yields to
+  another project whose own record is already published. Released, it has
+  no cooldown.
 - **Certificate.** Cloudflare for SaaS custom hostnames on Cloudflare; the
   platform's equivalent on other clouds (ADR-012). The customer CNAMEs
-  their host to `{name}.sites.example.net` or to the SaaS fallback
-  origin.
+  their host to the SaaS fallback origin, or to the apex when none is
+  configured.
 - **No previews.** `v{n}--` has no meaning on a customer's domain; use the
   subdomain form.
 
-Resolution, publish state, quota, release cooldown, API and CLI are
-shared with B2–B3.
+Resolution, publish state, quota, the release cooldown of a verified
+domain, API and CLI are shared with B2 and B3.
 
 **Implementation notes.**
 
@@ -575,6 +583,28 @@ shared with B2–B3.
     the fallback origin — the truth on a deployment that terminates TLS some
     other way, which the **Node runtime always does**. The token lives only in
     a per-call `Authorization` header and is never logged.
+- **Who holds a domain.** The DNS record decides, not the order of claims.
+  The token is a hash of the project ID and the hostname, so it is the same
+  on every claim and can be published before the project holds the row. It
+  is not a secret: the proof is that the domain's DNS carries it, and it
+  counts for that project only. When another project's claim is unverified,
+  a claim looks the record up. With the record there, the new claim replaces
+  the old one, and its owner runs verify as usual. Without it, the `400`
+  names the record to publish. The quota is checked before any lookup. Rows
+  claimed earlier keep the random token they were given. Removal
+  names the exact row it read, so a claim that is verified or replaced in
+  between is left alone. Update and release name the hostname and the asset.
+  A verified claim is never replaced, also when the domain changes owner:
+  the project that holds it, or the operator, has to release it.
+- **The TXT record stands for as long as it is published.** While it is in
+  the DNS, its project can claim and verify the domain again whenever no
+  verified claim holds it. When a domain moves to another project, its owner
+  should delete the old record; `asset host remove` says so.
+- **The row is verified before its certificate is requested**, so a claim
+  that lost the domain never requests one, and one that is released during
+  the request gives the certificate up again. Verify asks for the
+  certificate again until it is active, so a request that failed or was
+  never sent is made up for by running verify once more.
 - **HTTP DV, not TXT DV**, for the certificate: by the time issuance starts
   the customer has already pointed their CNAME at us, so the challenge is
   served by the very deployment the certificate is for and there is nothing
@@ -599,15 +629,15 @@ shared with B2–B3.
   store that throws when read.
 - **An unverified `custom` row resolves to nothing — 404, not 503.** Until the
   customer has proved they own the domain, the service must not admit that
-  anyone registered it here. The miss is cached like any other (60 s), and
+  anyone registered it here, also after its release. The miss is cached like any other (60 s), and
   verification drops the key so the domain comes up at once.
 - **Verification is idempotent**: an already-verified row answers `200` and
   refreshes its certificate status, because "is it live yet?" is answered by
   running verify again. **One matching TXT record among the domain's many is
   the proof** — a real domain has SPF and other vendors' records at the same
-  name. Attempts are rate limited to 10 per hostname per hour through the
-  `KeyValue` port; a fixed-window counter, deliberately minimal, since the
-  port has no atomic increment to build anything stronger on.
+  name. Lookups are limited to 10 per project and hostname per hour through
+  the `KeyValue` port; a fixed-window counter, deliberately minimal, since
+  the port has no atomic increment to build anything stronger on.
 - **A provider outage never blocks the domain.** The TXT check is what
   verification *means*, so a `provision` that throws stores `pending` and the
   single-row `GET` retries `status` while it is not `active`; a `deprovision`
@@ -623,8 +653,7 @@ shared with B2–B3.
 - **`POST …/hosts/:hostname/verify`** and **`GET …/hosts/:hostname`** are the
   two new routes; the 409 from verify repeats the record to publish, since the
   caller is standing at their DNS console. The instructions are withheld once
-  the row is verified — the token has served its purpose and echoing it back
-  on every read would spread a secret for nothing. `verified_at` and
+  the row is verified, because there is nothing left to publish. `verified_at` and
   `certificate_status` are now shown on the row (B6 said `verified_at` stayed
   internal; it is how a custom domain reports whether it resolves, so it had
   to come out). The token itself never appears as a column.
@@ -637,11 +666,10 @@ shared with B2–B3.
   ours" check and the CNAME target are derived from, and it is also the switch
   that turns the middleware on at all. (2) Validation is its own rule set
   (`core/site/custom.ts`), not `names.ts`: a label under our suffix is ours to
-  reserve words in and `api.city.example.jp` is not. (3) No events —
-  `core/` still has no event store, so the verify emit point is an
-  `// ADR-007:` comment beside the others.
+  reserve words in and `api.city.example.jp` is not. The verification is
+  an event too (`site_host.verified`, ADR-007).
 
-### B6. Resolution order, API and CLI (implemented apart from the event log)
+### B6. Resolution order, API and CLI (implemented)
 
 The middleware decides in this order, before any I/O:
 
@@ -673,7 +701,8 @@ disable|enable <id> <name> [--all]`, `asset host update <id> <name>
 prints the site URL. Errors are specific: `name is reserved`, `name is
 taken`, `name was recently released and is on cooldown until …`, `name
 must be 3–63 lowercase letters, digits or hyphens and may not contain
-"--"`.
+"--"`, and for a custom domain that another project claimed without
+verifying it, the TXT record to publish before claiming again (B5).
 
 **Event log.** Claim, disable, enable, release and preview toggles are
 events (ADR-007) with actor attribution — a name change on a public site
@@ -703,8 +732,8 @@ is the kind of thing an audit asks about.
   is C2.
 - The API shows a row without `verified_at` (B5) or `created_by`, plus the
   site `url`; `POST` answers `201 { host, siteUrl }`.
-- No events: `core/` has no event store yet. The five emit points are marked
-  with `// ADR-007:` comments in `core/site/usecase.ts`.
+- The events are the `site_host.*` types of ADR-007, each written in the same
+  batch as the change it records.
 
 ### B7. Viewer authentication: password-protected sites (`password` implemented; `members` deferred)
 
@@ -815,7 +844,8 @@ PATCH /api/v1/assets/:id   {"hosting": {"access": "public"}}
 or password is an event (ADR-007). Requires `editor` on the project.
 
 **`members` mode** is the real answer for "internal to the city" and is
-deferred until the OIDC integration listed open in ROADMAP Phase 2 lands:
+deferred until a browser can sign in on a site host. Bearer tokens from an
+OIDC issuer already work on the API host, but there is no sign-in flow yet:
 the `401` page becomes a redirect into the IdP with the site host as the
 return URL, and the cookie is minted after `authorizeAsset` passes. The
 cookie, caching and CORS rules are identical, which is why they are
@@ -951,11 +981,13 @@ every URL form, cookie/Basic proof, `private` caching, credentialed CORS
   `authorization` and `x-serve-token` (ADR-014 §8), with
   `Access-Control-Max-Age: 86400`.
 - **An unknown `access` value fails closed.** The SQL store reads `NULL`
-  and `public` as public and any other value as `password`, so a mode this
-  build does not know is challenged rather than served.
-- **Not implemented here:** the ADR-007 event on a mode or password change
-  (there is still no event store — same gap as B6). `upload --password`
-  landed with C2. `members` mode waits on the OIDC integration as specified.
+  and `public` as public, `restricted` as restricted (ADR-014) and any other
+  value as `password`, so a mode this build does not know is challenged
+  rather than served.
+- **A mode or password change is an event** (`asset.access.changed`,
+  ADR-007). A new password on a protected asset is one too.
+- **Not implemented here:** `members` mode, which waits for a sign-in on
+  site hosts. `upload --password` landed with C2.
 
 ## Part C — Site behaviour and tooling (implemented)
 
@@ -1029,11 +1061,10 @@ general mechanism and is not a prerequisite.
   this handler: `/files/{id}/about`, `{id}.serve…/about`,
   `{name}.serve…/about`. A preview host (`v{n}--`, `latest--`) resolves to
   a version ID, so it falls back to *that* version's `index.html`.
-- **Tested in unit, not e2e.** The Node e2e runtime has no extraction
-  container (`CONTAINER_LAUNCHER=none`), so no archive there ever has an
-  `index.html` inside it to fall back to — which is also why
-  `e2e/site-host.test.ts` serves the archive itself. Delivery is therefore
-  covered in `core/file/spa.test.ts` against the real app and the real
+- **Tested in unit, not e2e.** When this was built, no archive on the Node
+  e2e runtime had an `index.html` inside it to fall back to, because that
+  runtime has no extraction container. A zip read in place has one now, but
+  no e2e test covers the fallback yet. Delivery is covered in `core/file/spa.test.ts` against the real app and the real
   handler; `e2e/spa.test.ts` covers what unit tests cannot — the column
   through real SQL, the route's validation rules and the CLI flag.
 
@@ -1097,7 +1128,8 @@ command from `dist/` to URL" experience.
 
 ### C3. `_headers` and `_redirects` (implemented)
 
-Netlify-style files read from the archive root at extraction time and
+Netlify-style files read from the archive root, for a zip when its upload is
+finalised and for any archive when its extraction completes, and
 stored on the version as `meta.hosting`: `_headers` for per-path response
 headers (CSP, `X-Frame-Options`), `_redirects` for path rules. Applied in
 the handler; bounded in size and rule count. Rules cannot set
@@ -1113,10 +1145,14 @@ the handler; bounded in size and rule count. Rules cannot set
   name, and the root-folder prefix is already stripped by the time an
   entry is written, so they land at the files root — and the Worker reads
   them back from storage in `core/site/hosting.ts` when the internal
-  job-status route sees `completed`. That route is the **only** place a
-  job becomes `completed` (the Node runtime's only launcher is `none`, and
+  job-status route sees `completed`. That route is the **only** place an
+  extraction job becomes `completed` (the Node runtime's only launcher is `none`, and
   the cleanup cron can only fail a job), so the hook has one caller. No Go
   change was needed.
+- **A zip does not wait for that.** It is served in place from the moment it
+  is uploaded ([ADR-018](./018-servable-on-arrival.md)), so its rules are also
+  parsed from the original when the upload is finalised, in
+  `core/asset/usecase/finalise-archive.ts`.
 - **Where the rules live.** `hosting` is a key in the existing system
   `meta` JSON column (ADR-005's system/user split), so there is **no
   migration**: `asset_versions.meta` and `assets.meta` already exist and
@@ -1125,14 +1161,11 @@ the handler; bounded in size and rule count. Rules cannot set
   every other system-meta field (`fileCount`, `jobId`, `contentEncoding`)
   already surfaces; the storage location is exactly what the ADR named.
 - **Deviation: the asset row is a second home.** A *first* upload creates
-  no version row — versions start at the second (`POST /api/v1/assets/:id`)
-  — and that first upload is precisely the `upload ./dist` path C3 exists
+  no version row, also where it has a version 0 ID (ADR-005), and that first upload is precisely the `upload ./dist` path C3 exists
   for. So the hook writes to the version when the job names one and to the
   asset otherwise. `hostingFor(asset, version)` reads the version's rules,
-  and the asset's only under the exception in ADR-005, Version Resolution. The asset-row case
-  rides the same atomic write as the status mirror; the version case is a
-  second statement immediately after, since `saveJob` carries a job and an
-  asset and nothing else.
+  and the asset's only under the exception in ADR-005, Version Resolution. Both ride the
+  atomic write of the job and the status.
 - **Order in the handler.** After `resolveAccess` — a protected site's
   redirect map must not be probeable without the password — then: the two
   control files answer `404`; forced (`!`) redirects; the A1 lookup; plain
@@ -1140,66 +1173,109 @@ the handler; bounded in size and rule count. Rules cannot set
   is not a file); the directory-redirect probe; C1's fallbacks. A `200`
   rule is a rewrite and rejoins the normal lookup, guarded to **one**
   rewrite so a pair of rules cannot loop. `/* /index.html 200` is
-  therefore equivalent to C1's `spa` flag, and the two coexist.
+  therefore close to C1's `spa` flag, and the two coexist. The rule also
+  answers for a missing file such as `/app.js`, where `spa` keeps the `404`.
 - **Handler wins, by construction.** Rule headers are applied to the
   response the moment it is built, *before* the handler sets
   `X-Robots-Tag`, `Vary` and CORS — so anything delivery decides overwrites
   a rule that tried to decide it too. Everything already on the response by
-  then (`Cache-Control`, `ETag`, `Content-Type`, the framing headers) is on
-  the parser's denylist, along with `Set-Cookie`, `WWW-Authenticate` and
-  the whole `access-control-*` family (B7 owns CORS). `Refresh` is there
-  because it is a redirect, `Clear-Site-Data` because it reaches beyond the
-  site's own host, and the connection headers because the server frames the
-  response. Every other header that steers a cache or a proxy (`Expires`,
-  `Pragma`, any `*-Cache-Control`, `Surrogate-Control`, `Cache-Tag`,
-  `X-Accel-*`) is
-  denied for the reason `Cache-Control` is. `X-Robots-Tag` is
+  then (`Cache-Control`, `ETag`, `Content-Type`, the framing headers) is
+  refused, as the two lists below say. `X-Robots-Tag` is
   deliberately *allowed*: a production site may set its own robots policy,
   and a preview host still wins because `noindex` goes on afterwards.
   `Content-Type` is denied too — the extractor assigned it from the entry's
   name (A4) and a rule that disagreed would make the same bytes mean two
   things. `Content-Disposition` and `X-Content-Type-Options` are denied,
-  because they decide whether the apex renders a file (A4). A rule's
-  `Content-Security-Policy` is allowed on a site host and dropped on the
-  apex, where it would replace the sandbox. `Strict-Transport-Security`,
-  `Alt-Svc`, `NEL`, `Report-To`, `Reporting-Endpoints`,
-  `Service-Worker-Allowed`, `Accept-CH`, `Origin-Agent-Cluster` and the other
-  headers a browser remembers for an origin are dropped on the apex too, and
-  so is `Link`, because every asset shares that origin. The denylist is checked again
-  when rules are applied, so rules stored before a header joined it are
-  ignored too.
+  because they decide whether the apex renders a file (A4).
+- **Two origins, two lists.** A site host is one site's own origin, so a
+  header there affects that site alone, and a denylist names the
+  exceptions. The apex is one origin for every asset, so a header that acts
+  on the origin would act on other projects' files and on the visitor's
+  state there. The apex therefore has an allowlist, and a name nobody has
+  considered stays off it.
+  - *Apex, allowed:* `X-Robots-Tag`, `X-Frame-Options`,
+    `Permissions-Policy`, `Content-Language`,
+    `Cross-Origin-Opener-Policy`, `Cross-Origin-Embedder-Policy` and
+    `Cross-Origin-Resource-Policy`. Each describes or restricts the one
+    response that carries it. A cookie read still gets
+    `Cross-Origin-Resource-Policy: same-origin`, because CORS goes on
+    afterwards. `Referrer-Policy` is left out, because a rule could widen
+    what a browser sends when the URL carries a `serve_token` (ADR-014 §4).
+    `Content-Security-Policy` is left out, because it would replace the
+    sandbox (A4).
+  - *Site host, denied:* the headers delivery owns, `X-Content-SHA256`
+    (ADR-017) among them; `Set-Cookie`,
+    `Set-Cookie2`, `WWW-Authenticate` and `access-control-*` (B7);
+    `Refresh`, `Location` and `Content-Location`, because `_redirects` is
+    the one way to move a visitor and its targets are checked;
+    `Clear-Site-Data`, `Service-Worker-Allowed`,
+    `Strict-Transport-Security`, `Public-Key-Pins` (and its report-only
+    form), `Alt-Svc`, `Accept-CH`, `Critical-CH`, `Set-Login` and
+    `Use-As-Dictionary`, whose effect stays in the browser after the
+    response, and after the name passes to another project; `NEL`,
+    `Report-To` and `Reporting-Endpoints`, which report visits to another
+    server; the connection headers (`Connection`, `Keep-Alive`, `TE`,
+    `Trailer`, `Transfer-Encoding`, `Upgrade`, `proxy-*`); and what a cache
+    or proxy in front of Serve obeys (`Expires`, `Pragma`, `Age`, `Date`,
+    `*-Cache-Control`, cache tags, `x-accel-*`, `X-Sendfile` and the like),
+    because those would override the cache policy of a protected asset.
+    `DENIED_HEADERS` in `core/site/rules.ts` is the full list.
+  - *`Link` is allowed on a site host.* Preload, preconnect and canonical
+    are ordinary uses, and the site can put the same `<link>` in its own
+    HTML.
+
+  The parser refuses a denied name with a warning. It does not warn about
+  names the apex leaves out, because the same rules serve both origins.
+  `mayApplyHeader` checks the name again, trimmed and lowercased, when a
+  rule is applied, so stored rules follow the current lists.
 - **Redirect targets are internal only.** Netlify allows an external
   target because the name belongs to the site's owner either way; here a
   site lives under `serve.example.com`, and letting an uploaded zip bounce
-  visitors off that name is a phishing primitive. `to` must be a rooted
-  path, not `//host`, no scheme, no backslash. A deliberate limit — if
+  visitors off that name is a phishing primitive. `siteTarget`
+  (`core/site/location.ts`) decides on the final value: what `:splat` and
+  `:name` matched is percent-encoded into the target, the result is parsed
+  as a browser parses it, and it must still be under the site's root and be
+  a path a request could ask for (ADR-014 §4 Paths). That covers dot
+  segments, control characters, backslashes, encoded forms and empty
+  leading segments, for stored rules as well. A rule that fails does not
+  match, so the next rule, and in the end the ordinary `404`, answers. The
+  parser runs the same check on the rule's text, to warn the author. A `200`
+  rewrite takes the same check and reads the decoded path; a query in its
+  target is ignored, and it cannot name a control file. On a site host
+  every `Location`, the directory redirect's and the password form's
+  included, is checked once more after the `/files/{id}` prefix comes off,
+  and one that leads elsewhere becomes `/`. The limit is deliberate: if
   external redirects are ever wanted they need a per-site opt-in, not a
   line in a file anyone with upload rights can write.
 - **Caps.** 64 KB per file, 100 header rules, 20 headers per rule, 2 KB per
-  value, 500 redirect rules, 256 KB of stored JSON. Exceeding a *size or
-  count* cap ignores the whole file with one warning — a half-applied rule
-  set is worse than none, because the author cannot tell which half
-  survived. A single bad or denied line only costs that line. Every warning
+  value, 500 redirect rules, 2,048 characters per redirect target, 256 KB of
+  stored JSON. An over-long target only costs its line. A target that passes
+  16,384 characters once the matched text is in it does not match. Exceeding
+  a *size or count* cap ignores the whole file with one warning, and exceeding
+  the stored total drops the rules of both files: a half-applied rule set is
+  worse than none, because the author cannot tell which half survived. A single
+  bad or denied line only costs that line, except that a bad path line in
+  `_headers` costs its block. Every warning
   is stored alongside the rules and is visible in
-  `GET /api/v1/assets/:id/versions/:vid` and in `asset version show`
+  `GET /api/v1/assets/:id/versions/:vid`, for a first upload in
+  `GET /api/v1/assets/:id`, and in `asset version show`
   (`Hosting: n header rule(s), m redirect rule(s)` plus one line per
-  warning) — a refused rule is invisible on the site itself, so this is the
-  only place it can be noticed.
-- **Responses that do not get rule headers:** the B7 auth page, the JSON
-  `404`, and the `410`/`503` site pages (which the middleware answers
-  before the handler runs). The C1 `index.html` fallback and the archive's
+  warning) — a refused rule is invisible on the site itself, so these are
+  the only places it can be noticed.
+- **Responses that do not get rule headers:** the B7 auth page, redirects,
+  thumbnails, the JSON errors, and the `410`/`503` site pages (which the
+  middleware answers before the handler runs). The C1 `index.html` fallback and the archive's
   `404.html` *do* get them — they are the site's own content — and they are
   matched against the path the visitor asked for, not the file that was
   read, so a rule written for `/about` applies when `/about` is answered by
-  the shell.
-- **Tested in unit, not e2e**, for C1's reason: the Node e2e runtime has no
-  extraction container, so no archive there can contain a control file.
+  the shell. A `200` rewrite is matched against its target instead.
+- **Tested mostly in unit**: the Node e2e runtime has no extraction
+  container, so only a zip read in place has control files there.
   `core/site/rules.test.ts` covers the two grammars and every rejection,
   `core/file/site-rules.test.ts` the delivery path against the real app,
   and `core/site/hosting.test.ts` the completion hook through the real
-  internal route. No e2e was added: a version cannot be created with `meta`
-  directly, so there is nothing an e2e could set up that the unit suite
-  does not already exercise.
+  internal route. `e2e/site-host.test.ts` uploads a site zip and checks a
+  header rule, a redirect and the `404.html` page before any extraction.
 
 ## Alternatives Considered
 
@@ -1215,11 +1291,10 @@ immutable (redeploys invisible) or nothing is (pinned version URLs lose the
 free CDN caching they deserve). The URL already tells us which case we are
 in.
 
-**C. Revalidate everything at asset-ID URLs.** Correct but wasteful for
-tile pyramids: a Cesium viewer would issue a conditional request per tile
-on every session. Hashed bundler output and tiles are both safe for an
-hour; HTML is the one file whose name does not change when its content
-does.
+**C. Cache everything but HTML for an hour at asset-ID URLs.** The first
+draft did this, to spare tile viewers a conditional request per tile. A
+file without a hash in its name could then run against a newer
+`index.html` (A2). A viewer that wants the long cache pins the version ID.
 
 **D. Rely on `/etc/mime.types` alone, without the explicit table.** The
 file covers more, but its values are whatever the distribution chose and
@@ -1303,7 +1378,7 @@ case: tile viewers and data consumers rely on `404` for missing entries.
 - The extractor image is non-root and scanner-readable; no runtime change.
 - No directory listing, by design.
 
-### From Parts B and C (when built)
+### From Parts B and C
 
 - One new table (`site_hosts`), one middleware, one zone-side setup. The
   file handler itself does not change: hosts rewrite into paths it already
@@ -1340,14 +1415,13 @@ case: tile viewers and data consumers rely on `404` for missing entries.
    the zone, after which the variable is uncommented in `wrangler.toml`.
 2. ~~**B2, B3** named sites with publish state~~ — done: `site_hosts`
    table, validation and reserved list, disable/enable, release cooldown,
-   hosts API and `asset host` CLI. **B6** is done apart from the `--`
-   preview branch (B4) and the event-log entries, which wait on an event
-   store (ADR-007); the emit points are marked in `core/site/usecase.ts`.
+   hosts API and `asset host` CLI. **B6** is done
+   too, with its events (ADR-007).
 3. ~~**B4** preview hosts~~ — done: `v{n}--` / `latest--`, the per-name
    `previews` flag (off by default), `noindex` on every preview.
-4. **B7** `password` access mode — form + cookie, Basic fallback, PBKDF2
-   hash, rate limiter, `private` caching, credentialed CORS. Depends on B1
-   for origin-scoped cookies.
+4. ~~**B7** `password` access mode~~: done, with form and cookie, Basic
+   fallback, PBKDF2 hash, rate limiter, `private` caching and credentialed
+   CORS.
 5. ~~**C1** SPA fallback / `404.html`~~ — done: a flat `spa` column
    (`0007_asset_spa.sql`), the extensionless-miss rule, the root `404.html`
    with `no-store`, and `asset update --spa on|off`. ~~**C2** CLI
@@ -1355,10 +1429,11 @@ case: tile viewers and data consumers rely on `404` for missing entries.
    (`cli/zip.ts`), the skip list, symlinks skipped, ZIP64 refused, and
    `--site` / `--name` / `--password` applied after the upload.
 6. ~~**B5** custom domains~~ — done. ~~**C3** `_headers` / `_redirects`~~ —
-   done: Worker-side parsing at job completion, `meta.hosting` on the
-   version (or the asset, for a one-version site), the header denylist,
+   done: Worker-side parsing at job completion, and for a zip at upload too,
+   `meta.hosting` on the version (or the asset, for a one-version site), the
+   header lists,
    internal-only redirect targets, `200` rewrites and `!` forcing, the
    caps, and warnings surfaced in the version API and the CLI. No
    migration.
-7. **B7** `members` access mode, once OIDC integration lands.
-8. Migrate `S3FileStorage` (when it exists) to return `etag`.
+7. **B7** `members` access mode, once a browser can sign in on a site host.
+8. ~~Migrate `S3FileStorage` to return `etag`~~: done, the adapter returns it.
