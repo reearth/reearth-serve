@@ -5,9 +5,12 @@ import { updateAsset } from "../asset/usecase/update-asset";
 import { deleteVersion } from "../asset/usecase/delete-version";
 import type { RangeRequest } from "../file/stream";
 import { entryTableKey } from "./mount-archive";
-import type { BucketName, FolderKey } from "./model";
+import { createArchiveCache } from "../archive";
+import { objectLayer } from "./layer";
+import type { BucketName, CredentialId, FolderKey } from "./model";
 
 const F = "assets/ab/cdef/";
+const VIEWER = { kind: "service" as const, id: "c1" as CredentialId, grant: { projectId: "p1", bucket: BUCKET as BucketName, role: "viewer" as const }, revokedAt: null };
 const NO_KEY = { ok: false, error: { code: "no_such_key" } };
 const CONFLICT = { ok: false, error: { code: "conflict" } };
 const DONE = { ok: true, value: undefined };
@@ -517,6 +520,24 @@ describe("the entry table", () => {
     });
     await listed(f);
     expect(await f.storage.head(key)).toBeNull();
+  });
+
+  test("being built for one reader serves another, though the first one's reads are given up", async () => {
+    const f = await mountFixture();
+    await f.put(`${F}a.zip`, zipOf("a/x.txt"));
+    const archives = { ...createArchiveCache(), storage: f.storage };
+    let leave = () => {};
+    const left = new Promise<never>((_, reject) => { leave = () => reject(new Error("the client has left")); });
+    left.catch(() => {});
+    const waiting = vi.fn(() => left);
+    const givenUp = new Proxy(f.storage, { get: (on, name) => (name === "get" || name === "head" ? waiting : Reflect.get(on, name, on)) });
+    const reader = (storage: typeof f.storage) => objectLayer({ ...f.deps, archives, storage }, VIEWER);
+    const first = reader(givenUp).head(BUCKET, k(`${F}a/x.txt`)).catch((e: Error) => e);
+    const second = reader(f.storage).head(BUCKET, k(`${F}a/x.txt`)).catch((e: Error) => e);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    leave();
+    expect(await second).toMatchObject({ ok: true, value: { size: "body of a/x.txt".length } });
+    await first;
   });
 
   test("that cannot be stored costs the reader nothing", async () => {

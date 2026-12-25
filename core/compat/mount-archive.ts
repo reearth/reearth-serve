@@ -45,7 +45,8 @@ export function openMounted(deps: MountDeps, archive: MountedArchive): Promise<O
 export function tablesOf(deps: MountDeps, archive: MountedArchive): ArchiveCache {
   const key = `mount:${archive.source.key}#${JSON.stringify(archive.rule)}`;
   return {
-    load: () => deps.archives.load(key, () => loadTable(deps, archive)),
+    // Requests share the build, so it must not read through a storage that gives up when one client leaves.
+    load: () => deps.archives.load(key, () => loadTable({ ...deps, storage: deps.archives.storage ?? deps.storage }, archive)),
     evict: () => deps.archives.evict(key),
     distrust: () => {},
     distrusted: () => false,
