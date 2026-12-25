@@ -91,7 +91,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
         404: jsonError("Upload session not found, or the caller may not complete it"),
         409: jsonError("Version session: the asset's first upload is still being verified (`code: upload_under_verification`; complete again later), or that verification has stopped (`code: verification_stopped`)"),
         422: jsonError("The uploaded bytes do not match the declared SHA-256, or there are more of them than the declared size; nothing was stored"),
-        413: jsonError("The upload exceeds a storage quota. The session stays open, so completing it again works once space is freed."),
+        413: jsonError("The request body is too large, or the upload exceeds a storage quota. The session stays open, so completing it again works once space is freed."),
       },
     }),
     zValidator("param", idParamSchema),

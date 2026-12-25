@@ -110,7 +110,7 @@ function fakeDeps(overrides: Partial<Deps> = {}): Deps {
     integrityBackfills: strictFake("integrityBackfills"),
     thumbnails: strictFake("thumbnails"),
     requestLimits: strictFake("requestLimits"),
-    storageUsage: strictFake("storageUsage"),
+    storageUsage: strictFake<Deps["storageUsage"]>("storageUsage", { get: async () => null } as unknown as Deps["storageUsage"]),
     pendingCleanup: strictFake("pendingCleanup"),
     blobRefs: strictFake("blobRefs"),
     anonymousUploadEnabled: false,
