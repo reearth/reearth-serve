@@ -9,6 +9,11 @@ export class DirectoryWorkspaceStore implements WorkspaceStore {
   async find(id: string): Promise<Workspace | null> {
     return (await this.session.snapshot()).get(id)?.workspace ?? null;
   }
+
+  async findMany(ids: string[]): Promise<Workspace[]> {
+    const snapshot = await this.session.snapshot();
+    return ids.flatMap((id) => snapshot.get(id)?.workspace ?? []);
+  }
 }
 
 export class DirectoryMemberStore implements MemberStore {
@@ -56,6 +61,7 @@ if (import.meta.vitest) {
       const { client, workspaceStore, memberStore } = stores();
       expect(await workspaceStore.find("ws1")).toEqual({ id: "ws1", name: "Team" });
       expect(await workspaceStore.find("ws3")).toBeNull();
+      expect(await workspaceStore.findMany(["ws1", "ws3"])).toEqual([{ id: "ws1", name: "Team" }]);
       expect(await memberStore.find("ws1", "boss")).toEqual({ workspaceId: "ws1", userId: "boss", role: "owner" });
       expect(await memberStore.find("ws1", "nobody")).toBeNull();
       expect((await memberStore.list("ws1")).map((m) => m.userId)).toEqual(["me", "boss"]);

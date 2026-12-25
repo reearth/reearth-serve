@@ -21,20 +21,13 @@ meRoutes.get("/",
       return c.json({ error: "Authentication required" }, 401);
     }
 
-    const { members, workspaces: workspaceStore } = c.get("tenancy");
-
-    const memberEntries = await members.listForCaller();
-
-    // Fetch workspaces in parallel — sequential N+1 multiplied D1 round-trip
-    // latency by the membership count, which got expensive for users in many
-    // workspaces.
-    const workspaceResults = await Promise.all(
-      memberEntries.map(async (m) => {
-        const ws = await workspaceStore.find(m.workspaceId);
-        return ws ? { ...ws, role: m.role } : null;
-      }),
-    );
-    const workspaces = workspaceResults.filter((w): w is NonNullable<typeof w> => w !== null);
+    const { members, workspaces: store } = c.get("tenancy");
+    const memberships = await members.listForCaller();
+    const found = new Map((await store.findMany(memberships.map((m) => m.workspaceId))).map((ws) => [ws.id, ws]));
+    const workspaces = memberships.flatMap(({ workspaceId, role }) => {
+      const ws = found.get(workspaceId);
+      return ws ? [{ ...ws, role }] : [];
+    });
 
     return c.json({
       user: { sub: user.sub, email: user.email?.address, name: user.name },
