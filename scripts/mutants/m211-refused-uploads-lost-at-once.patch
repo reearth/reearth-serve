@@ -1,0 +1,15 @@
+A run goes on when the store refuses one upload after the other.
+kills: ^TestOutageOfUploadsLosesNoFile$/^zip$
+kills: ^TestOutageOfUploadsLosesNoFile$/^tar$
+diff --git a/container/archive-extractor/progress.go b/container/archive-extractor/progress.go
+--- a/container/archive-extractor/progress.go
++++ b/container/archive-extractor/progress.go
+@@ -58,7 +58,7 @@
+ 	}
+ 	return &runProgress{
+ 		w:            w,
+-		refusedLimit: refusedLimit,
++		refusedLimit: 0 * refusedLimit,
+ 		inOrder:      inOrder,
+ 		cp:           cp,
+ 		chunkIndex:   cp.ManifestChunksWritten,

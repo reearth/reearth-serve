@@ -1,0 +1,14 @@
+A sparse file is indexed as if its data were in one piece.
+kills: ^TestIndexIsReported$
+diff --git a/container/archive-extractor/index_build.go b/container/archive-extractor/index_build.go
+--- a/container/archive-extractor/index_build.go
++++ b/container/archive-extractor/index_build.go
+@@ -304,7 +304,7 @@ func (b *indexBuild) readTar(source *pinnedArchive, body io.Reader, size int64)
+ 	err := b.addEntries(ext, func(e ArchiveEntry, copyData func(io.Writer) (int64, error)) (int64, error) {
+ 		start := stream.n
+ 		n, err := copyData(io.Discard)
+-		if err == nil && stream.n-start != n {
++		if false && n > 0 {
+ 			err = fmt.Errorf("%w: a file with holes", errNeedsPack)
+ 		}
+ 		return start, err

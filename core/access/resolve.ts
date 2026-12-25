@@ -39,6 +39,7 @@ import { resolveRestricted, type RestrictedDeps } from "./restricted";
 import type { VisitorGrant } from "./grant";
 import type { TokenCarry } from "./request";
 import { toUnixSeconds, type AssetPath } from "./token";
+import { originPath } from "../site/location";
 
 /**
  * The asset's access mode.
@@ -210,14 +211,9 @@ function stripFilePrefix(pathname: string, assetId: string): string {
  *
  * An open redirect on a login form is the classic phishing primitive: a link to
  * the real, trusted site that hands the visitor to an attacker's copy the
- * moment they type the password. Only a rooted path survives — an absolute URL
- * (`https://evil.example`), a scheme-relative one (`//evil.example`) and the
- * backslash forms browsers normalise into it are all replaced by the fallback.
+ * moment they type the password. `originPath` decides on the parsed value, and
+ * whatever it refuses is replaced by the fallback.
  */
 export function safeNextPath(value: unknown, fallback: string): string {
-  if (typeof value !== "string" || value === "") return fallback;
-  const normalized = value.replace(/\\/g, "/");
-  if (!normalized.startsWith("/")) return fallback;
-  if (normalized.startsWith("//")) return fallback;
-  return normalized;
+  return (typeof value === "string" ? originPath(value) : null) ?? fallback;
 }

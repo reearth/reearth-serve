@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import type { AppEnv } from "../../types";
-import { registerCreateUploadSessionRoute } from "./create-upload-session";
+import { registerCreateUploadSessionRoute, registerCreateVersionUploadSessionRoute } from "./create-upload-session";
 import { registerCompleteUploadSessionRoute } from "./complete-upload-session";
 import { registerUploadRoute } from "./upload";
 import { registerListFilesRoute } from "./list-files";
@@ -16,6 +16,7 @@ import { registerUpdateVersionRoute } from "./update-version";
 import { registerDeleteVersionRoute } from "./delete-version";
 import { registerSetActiveVersionRoute } from "./set-active-version";
 import { registerSignedUrlsRoute } from "./signed-urls";
+import { registerThumbnailRoutes } from "../../thumbnail/routes";
 import { registerAssetHostRoutes } from "../../site/handler";
 
 export const assetRoutes = new Hono<AppEnv>();
@@ -43,7 +44,9 @@ registerAssetHostRoutes(assetRoutes);
 registerListFilesRoute(assetRoutes);
 registerExtractRoute(assetRoutes);
 registerSignedUrlsRoute(assetRoutes);
+registerThumbnailRoutes(assetRoutes);
 registerUploadVersionRoute(assetRoutes);
+registerCreateVersionUploadSessionRoute(assetRoutes);
 registerUpdateAssetRoute(assetRoutes);
 registerGetRoute(assetRoutes);
 registerDeleteRoute(assetRoutes);

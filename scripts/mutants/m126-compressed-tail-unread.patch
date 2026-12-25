@@ -1,0 +1,14 @@
+The end of a compressed tar is not read.
+kills: ^TestCompressedTarDamageIsNeverSilent$/^a.tar.xz$
+diff --git a/container/archive-extractor/tar.go b/container/archive-extractor/tar.go
+--- a/container/archive-extractor/tar.go
++++ b/container/archive-extractor/tar.go
+@@ -166,7 +166,7 @@
+ 	capped := t.limits.capTarStream(decoded, size)
+ 	s := &tarStream{Reader: tar.NewReader(capped), closers: []io.Closer{body, decoded}}
+ 	if t.compression.checkTail {
+-		s.tail = capped
++		s.tail = nil
+ 	}
+ 	return s, nil
+ }

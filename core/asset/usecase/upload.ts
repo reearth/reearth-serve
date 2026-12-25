@@ -1,11 +1,12 @@
 import type { AssetMetadata, AssetUploadResult } from "../model";
 import { detectArchiveFormat } from "../model";
-import type { AtomicWrites, FileStorage, Publishing } from "../repository";
+import { NO_ARCHIVE_SETTINGS, type ArchiveSettings } from "../archive-settings";
+import type { AtomicWrites, FileStorage } from "../repository";
 import type { Job } from "../../job/model";
-import { assetRoot, dropUnwrittenBytes, generateId, storageKey, type Written } from "./shared";
+import { assetRoot, dropUnwrittenBytes, generateId, storageKey, type RowCheck } from "./shared";
 import { finaliseArchive, writtenKeys } from "./finalise-archive";
 import type { ArchiveCache } from "../../archive";
-import { reuseFailure, type BlobContext } from "../../blob/usecase";
+import { abandonUpload } from "../../blob/usecase";
 import { storeDirectUpload } from "../../blob/direct-upload";
 import { siteUrlFor } from "../../site/url";
 import { enqueueThumbnail } from "../../thumbnail/queue";
@@ -16,7 +17,7 @@ import { failureClassOf } from "../../job/failure-class";
 import { storedMediaType } from "../../file/media-type";
 
 export async function uploadAsset(
-  writes: AtomicWrites,
+  writes: Pick<AtomicWrites, "createAsset">,
   storage: FileStorage,
   file: {
     name: string;
@@ -39,25 +40,22 @@ export async function uploadAsset(
     sessionId?: string | null; projectId?: string | null;
     extractionQueue?: JobQueue<ExtractionMessage> | null; thumbnailQueue?: JobQueue<ThumbnailMessage> | null;
     skipExtraction?: boolean; usageScopes?: string[]; siteHostSuffix?: string; id?: string;
-    userMeta?: Record<string, unknown>; publish?: Publishing<AssetMetadata>; written?: Written; archives?: ArchiveCache;
+    userMeta?: Record<string, unknown>; archives?: ArchiveCache; archiveSettings?: ArchiveSettings;
     access: "public" | "restricted" | "unset";
-    /** Blob ledger and scope: a declared upload is stored at its blob key (ADR-017 §3). Omitted, it is not. */
-    blob?: BlobContext;
-  },
+  } & RowCheck<AssetMetadata>,
 ): Promise<AssetUploadResult & { asset: AssetMetadata; generation?: number }> {
   const id = options.id ?? generateId();
   const now = Date.now();
   const contentType = storedMediaType(file.type);
-  // A declared hash goes to the blob layer — reusing the bytes when the scope
-  // already holds them, writing the key when the ledger lets this upload —
-  // and otherwise, as always without a declaration, to the asset's own key.
-  // A declared mismatch throws here, before any row exists, with nothing stored.
+  // A declared upload is a blob, one the scope already holds or a new one; any
+  // other is stored at the asset's own key. A declared mismatch throws here,
+  // before any row exists, with nothing stored.
   const stored = await storeDirectUpload(storage, options.blob, {
     body: file.body, size: file.size, contentType, contentEncoding: file.contentEncoding, sha256: file.sha256,
-  }, storageKey(id, file.name), now);
+  }, { key: storageKey(id, file.name), rowId: id }, now);
   const key = stored.key;
 
-  const archiveFormat = detectArchiveFormat(file.name);
+  const archiveFormat = detectArchiveFormat(file.name, options.archiveSettings ?? NO_ARCHIVE_SETTINGS);
   const finalised = await finaliseArchive(
     { storage, archives: options.archives },
     { root: assetRoot(id), key, filename: file.name, size: stored.size, archiveFormat },
@@ -84,7 +82,7 @@ export async function uploadAsset(
     ...(options.userMeta && { userMeta: options.userMeta }),
     ...(options.access !== "unset" && { access: options.access }),
     ...finalised,
-    ...(stored.ref && { blobKey: stored.ref.key }),
+    ...(stored.placement && stored.placement.kind !== "classic" && { blobKey: key }),
   };
 
   // Create extraction job for archives (unless skipped)
@@ -109,16 +107,10 @@ export async function uploadAsset(
     // Job row, asset row and storage-usage counters in one atomic write, so a
     // failure never leaves an asset without its job or the counters short
     // (ADR-012 §3).
-    // The blob reference rides in the same write: bytes first, ledger second
-    // (ADR-017 §5). Reused bytes attach only while the blob still qualifies.
-    try {
-      ({ generation } = await writes.createAsset({
-        asset, job, usageScopes: options.usageScopes, publish: options.publish?.of(asset),
-        ...(stored.ref && { blob: { ref: stored.ref, state: "ready" as const, ...(stored.reuse && { existing: stored.reuse }) } }),
-      }));
-    } catch (e) {
-      throw stored.reuse && options.blob ? await reuseFailure(options.blob.refs, key, stored.reuse.since, e) : e;
-    }
+    // The claim on the bytes is checked in the same write (ADR-017 §5).
+    ({ generation } = await writes.createAsset({
+      asset, job, usageScopes: options.usageScopes, publish: options.publish?.of(asset), original: stored.placement,
+    }));
 
     // Enqueue only after the rows are committed: the consumer reads them.
     if (job && options.extractionQueue) {
@@ -143,9 +135,8 @@ export async function uploadAsset(
       size: stored.size,
     });
   } catch (e) {
-    // A blob is never deleted here: other rows may reference the same key. The
-    // grace and orphan sweeps reclaim it if none does.
-    await dropUnwrittenBytes(storage, [...(stored.ref ? [] : [key]), ...writtenKeys(finalised)], e, options.publish ?? options.written);
+    if (options.blob) throw await abandonUpload(options.blob.refs, stored.placement!, writtenKeys(finalised), id, e);
+    await dropUnwrittenBytes(storage, [key, ...writtenKeys(finalised)], e, options.publish ?? options.written);
     throw e;
   }
 
@@ -172,6 +163,7 @@ if (import.meta.vitest) {
   }
 
   type CreateAssetInput = Parameters<AtomicWrites["createAsset"]>[0];
+  const written = { applied: async () => false };
   const COMPUTED_SHA256 = "a".repeat(64);
   const DECLARED_SHA256 = "b".repeat(64);
 
@@ -183,6 +175,7 @@ if (import.meta.vitest) {
       deleteVersion: vi.fn(async () => { throw new Error("not used"); }),
       saveJob: vi.fn(async () => { throw new Error("not used"); }),
       saveVerified: vi.fn(async () => { throw new Error("not used"); }),
+      editUserMeta: vi.fn(async () => { throw new Error("not used"); }),
       deleteAsset: vi.fn(async () => { throw new Error("not used"); }),
     };
     return { writes, calls };
@@ -211,7 +204,7 @@ if (import.meta.vitest) {
       writes, st,
       { name: "test.txt", type: "text/plain", body: toStream(new TextEncoder().encode("hello")), size: 5 },
       3600, "https://example.com",
-      { access: "unset" },
+      { access: "unset", written },
     );
 
     expect(result.asset.filename).toBe("test.txt");
@@ -231,7 +224,7 @@ if (import.meta.vitest) {
       writes, mockStorage(),
       { name: "data.zip", type: "application/zip", body: toStream(new Uint8Array(10)), size: 10 },
       3600, "https://example.com",
-      { access: "unset" },
+      { access: "unset", written },
     );
 
     expect(result.asset.type).toBe("archive");
@@ -248,7 +241,7 @@ if (import.meta.vitest) {
       writes, mockStorage(),
       { name: "site.zip", type: "application/zip", body: toStream(new Uint8Array(10)), size: 10 },
       3600, "https://example.com",
-      { access: "unset", siteHostSuffix: ".serve.example.com" },
+      { access: "unset", written, siteHostSuffix: ".serve.example.com" },
     );
     expect(archive.siteUrl).toBe(`https://${archive.asset.id}.serve.example.com/`);
 
@@ -257,7 +250,7 @@ if (import.meta.vitest) {
       writes, mockStorage(),
       { name: "a.txt", type: "text/plain", body: toStream(new Uint8Array(3)), size: 3 },
       3600, "https://example.com",
-      { access: "unset", siteHostSuffix: ".serve.example.com" },
+      { access: "unset", written, siteHostSuffix: ".serve.example.com" },
     );
     expect(plain.siteUrl).toBeUndefined();
 
@@ -265,7 +258,7 @@ if (import.meta.vitest) {
       writes, mockStorage(),
       { name: "site.zip", type: "application/zip", body: toStream(new Uint8Array(10)), size: 10 },
       3600, "https://example.com",
-      { access: "unset" },
+      { access: "unset", written },
     );
     expect(unconfigured.siteUrl).toBeUndefined();
   });
@@ -277,7 +270,7 @@ if (import.meta.vitest) {
       writes, mockStorage(),
       { name: "data.tar.gz", type: "application/gzip", body: toStream(new Uint8Array(10)), size: 10 },
       3600, "https://example.com",
-      { access: "unset" },
+      { access: "unset", written },
     );
 
     expect(result.asset.archiveFormat).toBe("tar.gz");
@@ -291,7 +284,7 @@ if (import.meta.vitest) {
       writes, mockStorage(),
       { name: "a.txt", type: "text/plain", body: toStream(new Uint8Array(3)), size: 3 },
       3600, "https://example.com",
-      { access: "unset", projectId: "p1", usageScopes: ["project:p1", "workspace:ws1"] },
+      { access: "unset", written, projectId: "p1", usageScopes: ["project:p1", "workspace:ws1"] },
     );
 
     expect(calls[0].usageScopes).toEqual(["project:p1", "workspace:ws1"]);
@@ -307,7 +300,7 @@ if (import.meta.vitest) {
       writes, mockStorage(),
       { name: "data.zip", type: "application/zip", body: toStream(new Uint8Array(10)), size: 10 },
       3600, "https://example.com",
-      { access: "unset", extractionQueue },
+      { access: "unset", written, extractionQueue },
     );
 
     expect(order).toEqual(["write", "enqueue"]);
@@ -321,7 +314,7 @@ if (import.meta.vitest) {
       writes, mockStorage(),
       { name: "data.json", type: "application/json", body: toStream(data), size: data.byteLength },
       3600, "https://example.com",
-      { access: "unset" },
+      { access: "unset", written },
     );
 
     expect(result.asset.contentEncoding).toBeUndefined();
@@ -336,11 +329,11 @@ if (import.meta.vitest) {
       writes, mockStorage(),
       {
         name: "data.json", type: "application/json",
-        body: toStream(new Uint8Array(50)), size: 50,
+        body: toStream(Uint8Array.of(0x1f, 0x8b, 0x08, ...new Uint8Array(47))), size: 50,
         contentEncoding: "gzip", originalSize: 200,
       },
       3600, "https://example.com",
-      { access: "unset" },
+      { access: "unset", written },
     );
 
     expect(result.asset.contentEncoding).toBe("gzip");
@@ -355,7 +348,7 @@ if (import.meta.vitest) {
       writes, mockStorage(),
       { name: "data.zip", type: "application/zip", body: toStream(new Uint8Array(10)), size: 10 },
       3600, "https://example.com",
-      { access: "unset", skipExtraction: true },
+      { access: "unset", written, skipExtraction: true },
     );
 
     expect(result.asset.type).toBe("archive");
@@ -374,7 +367,7 @@ if (import.meta.vitest) {
     const result = await uploadAsset(
       writes, st,
       { name: "a.txt", type: "text/plain", body: toStream(new Uint8Array(3)), size: 3 },
-      3600, "https://example.com", { access: "unset" },
+      3600, "https://example.com", { access: "unset", written },
     );
 
     expect(vi.mocked(st.put).mock.calls[0][4]?.sha256).toBeUndefined();
@@ -390,7 +383,7 @@ if (import.meta.vitest) {
     await uploadAsset(
       writes, st,
       { name: "a.txt", type: "text/plain", body: toStream(new Uint8Array(3)), size: 3, sha256: DECLARED_SHA256 },
-      3600, "https://example.com", { access: "unset" },
+      3600, "https://example.com", { access: "unset", written },
     );
 
     expect(vi.mocked(st.put).mock.calls[0][4]?.sha256).toBe(DECLARED_SHA256);
@@ -407,7 +400,7 @@ if (import.meta.vitest) {
     await expect(uploadAsset(
       writes, st,
       { name: "a.txt", type: "text/plain", body: toStream(new Uint8Array(3)), size: 3, sha256: DECLARED_SHA256 },
-      3600, "https://example.com", { access: "unset" },
+      3600, "https://example.com", { access: "unset", written },
     )).rejects.toBeInstanceOf(ChecksumMismatchError);
     expect(writes.createAsset).not.toHaveBeenCalled();
   });

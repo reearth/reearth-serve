@@ -23,6 +23,7 @@ const KNOWN_HEADERS = new Set([
   "user-agent",
   "x-amz-content-sha256",
   "x-amz-date",
+  "x-amz-meta-original-size",
 ]);
 /** The gateway acts on these, so they count only when signed. */
 const SIGNED_WHEN_PRESENT = ["content-encoding", "content-type", "range"];

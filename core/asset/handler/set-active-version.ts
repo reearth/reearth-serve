@@ -28,16 +28,13 @@ export function registerSetActiveVersionRoute(app: Hono<AppEnv>) {
 
       const access = await authorizeAsset(accessCtx(c), await getAssetMetadata(metadata, id), "update_asset");
       if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
-      const asset = access.value;
 
       const { versionId } = c.req.valid("json");
-      const updated = await updateAsset(metadata, versions, id, { activeVersionId: versionId });
+      const updated = (await updateAsset(metadata, versions, id, { activeVersionId: versionId })) ? await enrichAssetWithVersion(versions, id) : null;
       if (!updated) {
         return c.json({ error: "Asset or version not found" }, 404);
       }
-
-      const enriched = await enrichAssetWithVersion(metadata, versions, id);
-      return c.json({ asset: toAssetResponse(enriched ?? updated) });
+      return c.json({ asset: toAssetResponse(updated) });
     },
   );
 }

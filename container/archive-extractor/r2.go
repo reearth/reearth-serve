@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -164,7 +165,7 @@ func (r *R2Client) GetObject(ctx context.Context, key string) (io.ReadCloser, er
 		}
 		return nil, fmt.Errorf("failed to get object %s: %w", key, err)
 	}
-	return out.Body, nil
+	return newObjectBody(out), nil
 }
 
 func (r *R2Client) GetObjectRange(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error) {
@@ -175,9 +176,40 @@ func (r *R2Client) GetObjectRange(ctx context.Context, key string, offset, lengt
 		Range:  &rangeHeader,
 	})
 	if err != nil {
+		if httpErr := (*smithyhttp.ResponseError)(nil); errors.As(err, &httpErr) && httpErr.HTTPStatusCode() == http.StatusRequestedRangeNotSatisfiable {
+			err = errors.Join(errRangeNotServed, err)
+		}
 		return nil, fmt.Errorf("failed to get object range %s [%d-%d]: %w", key, offset, offset+length-1, err)
 	}
-	return out.Body, nil
+	// A store that ignores the range sends the object from its beginning.
+	if offset > 0 && !strings.HasPrefix(aws.ToString(out.ContentRange), fmt.Sprintf("bytes %d-", offset)) {
+		_ = out.Body.Close()
+		return nil, fmt.Errorf("object range %s [%d-%d]: %w", key, offset, offset+length-1, errRangeNotServed)
+	}
+	return newObjectBody(out), nil
+}
+
+// objectBody is a body that knows which version of the object it reads.
+type objectBody struct {
+	io.ReadCloser
+	info objectInfo
+}
+
+func (b objectBody) objectInfo() objectInfo { return b.info }
+
+func newObjectBody(out *s3.GetObjectOutput) objectBody {
+	info := objectInfo{size: -1, etag: aws.ToString(out.ETag)}
+	if out.ContentLength != nil {
+		info.size = *out.ContentLength
+	}
+	// A ranged read reports "bytes first-last/size".
+	if _, size, ok := strings.Cut(aws.ToString(out.ContentRange), "/"); ok {
+		info.size = -1
+		if n, err := strconv.ParseInt(size, 10, 64); err == nil {
+			info.size = n
+		}
+	}
+	return objectBody{ReadCloser: out.Body, info: info}
 }
 
 func (r *R2Client) HeadObject(ctx context.Context, key string) (int64, error) {
@@ -228,6 +260,7 @@ func (r *R2Client) PutObject(ctx context.Context, key string, body io.Reader, co
 	if opts != nil && opts.ContentEncoding != "" {
 		input.ContentEncoding = &opts.ContentEncoding
 	}
+	input.Metadata = opts.metadata()
 	if _, err := r.client.PutObject(ctx, input); err != nil {
 		return fmt.Errorf("failed to put object %s: %w", key, err)
 	}
@@ -238,7 +271,19 @@ func errBodyLength(key string, contentLength int64) error {
 	return fmt.Errorf("body for %s is not the declared %d bytes", key, contentLength)
 }
 
-const multipartPartSize = 10 * 1024 * 1024 // 10MB per part
+// metadata holds what file delivery needs to answer a byte range of a file that
+// is stored compressed. The name is a stored format, which the core reads too.
+func (o *PutOptions) metadata() map[string]string {
+	if o == nil || o.OriginalSize <= 0 {
+		return nil
+	}
+	return map[string]string{"original-size": strconv.FormatInt(o.OriginalSize, 10)}
+}
+
+const (
+	multipartPartSize = 10 * 1024 * 1024 // 10MB per part
+	maxMultipartParts = 10_000           // the most R2 and S3 accept
+)
 
 // putObjectMultipart uploads body in parts. A negative contentLength means that
 // the length is not known.
@@ -251,6 +296,7 @@ func (r *R2Client) putObjectMultipart(ctx context.Context, key string, body io.R
 	if opts != nil && opts.ContentEncoding != "" {
 		createInput.ContentEncoding = &opts.ContentEncoding
 	}
+	createInput.Metadata = opts.metadata()
 	createOut, err := r.client.CreateMultipartUpload(ctx, createInput)
 	if err != nil {
 		return fmt.Errorf("failed to create multipart upload for %s: %w", key, err)

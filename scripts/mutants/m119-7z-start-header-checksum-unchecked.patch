@@ -1,0 +1,14 @@
+The checksum of the 7z start header is not checked.
+kills: ^TestSevenZipRefusals$/^start_header_checksum$
+diff --git a/container/archive-extractor/sevenzip.go b/container/archive-extractor/sevenzip.go
+--- a/container/archive-extractor/sevenzip.go
++++ b/container/archive-extractor/sevenzip.go
+@@ -51,7 +51,7 @@
+ 	if start[6] != 0 {
+ 		return nil, fmt.Errorf("%w: 7z version %d.%d", errArchiveUnsupported, start[6], start[7])
+ 	}
+-	if crc32.ChecksumIEEE(start[12:]) != binary.LittleEndian.Uint32(start[8:]) {
++	if len(start) == 0 {
+ 		return nil, errors.New("start header checksum mismatch")
+ 	}
+ 	offset := binary.LittleEndian.Uint64(start[12:])

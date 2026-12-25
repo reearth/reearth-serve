@@ -3,6 +3,7 @@ import type { OpenAccess } from "../asset/repository";
 import type { ServiceRole } from "../auth/types";
 import type { compatMountRuleSchema } from "../../shared/compat";
 import type { HashState } from "./hash";
+import type { Checksum } from "./checksum";
 
 export type BucketName = string & { readonly __brand: "BucketName" };
 /** A decoded object key. May contain '/' and end with it. */
@@ -40,6 +41,8 @@ export type CompatBucket = {
   mount: MountRule | null;
   createdAt: number;
   defaultObjectAccess: ObjectAccess;
+  /** The operator's profile that is asked for a key that names nothing here (ADR-019 section 7). */
+  upstream: string | null;
 };
 
 export function parseObjectAccess(value: unknown): ObjectAccess {
@@ -94,22 +97,35 @@ export type CommitOwner = { token: string; since: number };
 
 export type CommitIds = { assetId: string; versionId: string };
 
+/** What the request that finished an S3 multipart upload asked for, kept so that a takeover holds to it. */
+export type CommitTerms = {
+  ifGenerationMatch: number | null;
+  access: ObjectAccess | null;
+  /** Of the whole object. */
+  checksum: Checksum | null;
+};
+
 export type UploadPhase =
   | { state: "open"; received: number; total: number | null; hashState: HashState; parts: StagedPart[] }
   | {
     state: "committing";
     size: number;
-    hashState: HashState;
+    /** Null when the commit hashes the bytes itself: parts that arrive in any order have no running hash. */
+    hashState: HashState | null;
     parts: StagedPart[];
     owner: CommitOwner | null;
     owners: CommitIds[];
     overwritingAssetId: string | null;
+    terms?: CommitTerms;
   }
   | { state: "committed"; result: ObjectInfo }
   | { state: "failed"; error: CompatError };
 
+export type CompatProtocol = "gcs" | "s3";
+
 export type UploadSession = {
   id: UploadId;
+  protocol: CompatProtocol;
   bucket: BucketName;
   key: ObjectKey;
   credentialId: CredentialId;
@@ -140,6 +156,13 @@ export type SizedBody = {
   hashes?: ExactHashes;
 };
 
+/** A change of an object's custom metadata. A merge drops a name set to null. */
+export type MetadataEdit =
+  | { mode: "merge"; values: Record<string, string | null> }
+  | { mode: "replace"; values: Record<string, string> };
+
+export const TOO_MANY_UPLOADS = "The credential has too many unfinished uploads. Complete or cancel some, or wait: each ends 7 days after it began.";
+
 export type CompatError =
   | { code: "no_such_bucket" }
   | { code: "no_such_key" }
@@ -149,8 +172,14 @@ export type CompatError =
   | { code: "forbidden" }
   | { code: "precondition_failed" }
   | { code: "busy" }
+  | { code: "too_many_uploads" }
+  | { code: "conflict"; message: string }
   | { code: "invalid"; message: string }
   | { code: "too_large" }
+  | { code: "bad_digest" }
+  | { code: "invalid_part" }
+  /** The bucket's upstream could not answer. Retryable. */
+  | { code: "upstream_unavailable" }
   | { code: "not_implemented"; what: string };
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: CompatError };

@@ -46,7 +46,7 @@ function version(n: number): AssetVersion {
 function setup(rows: SiteHost[] = [], opts: { cache?: MemoryKeyValue; versions?: number[] } = {}) {
   const hosts = new MemorySiteHostStore();
   for (const r of rows) hosts.hosts.set(r.hostname, r);
-  const versions = new MemoryVersionStore();
+  const versions = new MemoryVersionStore(() => undefined);
   for (const n of opts.versions ?? []) versions.versions.set(version(n).id, version(n));
   const cache = opts.cache;
   const resolver = composeSiteHostResolver({ hosts, versions, cache, suffix: SUFFIX });
@@ -63,7 +63,7 @@ describe("composeSiteHostResolver", () => {
     // A store that throws if anything reads it: an ID host must cost no I/O.
     const resolver = composeSiteHostResolver({
       hosts: new Proxy(hosts, { get() { throw new Error("table read on an ID host"); } }),
-      versions: new MemoryVersionStore(),
+      versions: new MemoryVersionStore(() => undefined),
       suffix: SUFFIX,
     });
     const resolve = (label: string) => resolver({ form: "label", label });
@@ -143,7 +143,7 @@ describe("preview hosts (ADR-013 B4)", () => {
 
   test("a left side that is not a version is a 404, with no table read", async () => {
     const hosts = new MemorySiteHostStore();
-    const versions = new MemoryVersionStore();
+    const versions = new MemoryVersionStore(() => undefined);
     const resolver = composeSiteHostResolver({
       hosts: new Proxy(hosts, { get() { throw new Error("table read on a bad preview label"); } }),
       versions, suffix: SUFFIX,
@@ -154,12 +154,36 @@ describe("preview hosts (ADR-013 B4)", () => {
     }
   });
 
-  test("`v0` and `v01` are not versions", async () => {
-    const { resolve } = previewSetup();
-    // ADR-005 numbers versions from 1, and `v01` would be a second spelling of
-    // `v1` — two hostnames for one page.
+  test("`v0` and `latest` show the original upload once previews were turned on for it", async () => {
+    const { resolve } = setup([row({ previews: true, previewsOriginal: true })], { versions: [0] });
+    const original = version(0).id;
+    expect(await resolve("v0--flood-map")).toMatchObject({ id: original });
+    expect(await resolve("latest--flood-map")).toMatchObject({ id: original });
+  });
+
+  test("previews turned on before that do not show the original, and still show later versions", async () => {
+    for (const previewsOriginal of [false, undefined]) {
+      const only = setup([row({ previews: true, previewsOriginal })], { versions: [0] });
+      expect(await only.resolve("v0--flood-map")).toBeNull();
+      expect(await only.resolve("latest--flood-map")).toBeNull();
+      const more = setup([row({ previews: true, previewsOriginal })], { versions: [0, 1] });
+      expect(await more.resolve("v0--flood-map")).toBeNull();
+      expect(await more.resolve("v1--flood-map")).toMatchObject({ id: version(1).id });
+      expect(await more.resolve("latest--flood-map")).toMatchObject({ id: version(1).id });
+    }
+  });
+
+  test("a cache entry an older release wrote does not show the original", async () => {
+    const cache = new MemoryKeyValue();
+    const { resolve } = setup([row({ previews: true, previewsOriginal: true })], { cache, versions: [0] });
+    await cache.put(hostCacheKey(`flood-map${SUFFIX}`), JSON.stringify({ t: "asset", id: ASSET_ID, previews: true }));
     expect(await resolve("v0--flood-map")).toBeNull();
+  });
+
+  test("a number with a leading zero is not a version", async () => {
+    const { resolve } = setup([row({ previews: true, previewsOriginal: true })], { versions: [0, 1] });
     expect(await resolve("v01--flood-map")).toBeNull();
+    expect(await resolve("v00--flood-map")).toBeNull();
   });
 
   test("a version number the asset does not have is a 404", async () => {
@@ -276,7 +300,7 @@ describe("the resolution cache", () => {
       delete: async () => { throw new Error("kv down"); },
     };
     const resolver = composeSiteHostResolver({
-      hosts, versions: new MemoryVersionStore(), cache: broken, suffix: SUFFIX,
+      hosts, versions: new MemoryVersionStore(() => undefined), cache: broken, suffix: SUFFIX,
     });
     const resolve = (label: string) => resolver({ form: "label", label });
     expect(await resolve("flood-map")).toEqual({ kind: "asset", id: ASSET_ID });

@@ -1,6 +1,7 @@
 import { handleScheduled } from "../../core/cleanup/handler";
-import { retryDelaySeconds } from "../../core/extraction/backoff";
+import { handleEventSchedule } from "../../core/event/scheduled";
 import { handleQueue } from "../../core/extraction/handler";
+import { consumeThumbnails } from "../../core/thumbnail/consumer";
 import type { ThumbnailMessage } from "../../core/thumbnail/queue";
 import type { QueueMessage } from "../../core/queue/port";
 import type { SqlJobQueue } from "../../adapters/sql/queue";
@@ -34,19 +35,22 @@ export async function runCron(runtime: NodeRuntime): Promise<CronResult> {
 
   // Queued work can still run when Docker does not answer this once.
   await runtime.sweepContainers().catch((e: unknown) => console.error("Could not remove old containers:", e));
-  await handleScheduled(deps);
+  await handleEventSchedule(deps, null);
+  // The queues are drained even when a cleanup step failed, which the caller is told at the end.
+  const cleanup = await handleScheduled(deps).then(() => null, (error: unknown) => ({ error }));
 
   const extraction = await drain(extractionQueue, (messages) => handleQueue(messages, deps));
 
   let thumbnail = 0;
-  const consumeThumbnails = (await loadThumbnailConsumer()) ?? (deps.containers.thumbnailGeneratorAvailable ? thumbnailInContainer : null);
-  if (consumeThumbnails) {
-    thumbnail = await drain(thumbnailQueue, (messages) => consumeThumbnails(messages, deps), THUMBNAIL_BATCH_SIZE);
+  const consume = (await loadThumbnailConsumer()) ?? (deps.containers.thumbnailGeneratorAvailable ? thumbnailInContainer : null);
+  if (consume) {
+    thumbnail = await drain(thumbnailQueue, (messages) => consume(messages, deps), THUMBNAIL_BATCH_SIZE);
   } else {
     skipped.push("thumbnail");
   }
 
   const kvSwept = await kv.sweepExpired();
+  if (cleanup) throw cleanup.error;
 
   return { extraction, thumbnail, kvSwept, ...(skipped.length > 0 && { skipped }) };
 }
@@ -69,18 +73,8 @@ async function drain<T>(
 }
 
 /** For a runtime that cannot load the codecs: every image goes to a container, small ones too. */
-const thumbnailInContainer: ThumbnailConsumer = async (messages, deps) => {
-  for (const message of messages) {
-    const { assetId, versionId, sourceKey, contentType } = message.body;
-    try {
-      await deps.containers.generateThumbnails({ assetId, versionId, sourceKey, contentType });
-      message.ack();
-    } catch (e) {
-      console.error(`Failed to generate thumbnails for ${assetId}:`, e);
-      message.retry({ delaySeconds: retryDelaySeconds(message.attempts) });
-    }
-  }
-};
+const thumbnailInContainer: ThumbnailConsumer = (messages, deps) =>
+  consumeThumbnails(messages, deps, () => Promise.reject(new Error("this runtime has no thumbnail codecs")));
 
 type ThumbnailConsumer = (
   messages: QueueMessage<ThumbnailMessage>[],

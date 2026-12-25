@@ -12,7 +12,7 @@ import { createApp } from "../../core/app";
 import type { Deps } from "../../core/types";
 import type { AssetMetadata, AssetVersion } from "../../core/asset/model";
 import type { SiteHosting } from "../../shared/api";
-import { HoldLost, type AccessChange, type AssetProtection, type ListResult, type MetadataStore, type OpenAccess, type VersionStore } from "../../core/asset/repository";
+import { AssetGone, HoldLost, NotCurrent, ProjectGone, type AccessChange, type AssetProtection, type ListResult, type MetadataStore, type OpenAccess, type ServedAsset, type VersionStore } from "../../core/asset/repository";
 import { hashPassword } from "../../core/access/password";
 import type { Session, SessionStore } from "../../core/session/repository";
 import { CERTIFICATE_RELEASED, type SiteHost, type SiteHostPatch, type SiteHostStore } from "../../core/site/repository";
@@ -26,6 +26,7 @@ import { SimpleAuthorizer } from "../../core/auth/permissions";
 import type { MemberStore } from "../../core/member/repository";
 import type { Tenancy, TenantScope } from "../../core/tenancy/port";
 import { createArchiveCache } from "../../core/archive";
+import { NO_ARCHIVE_SETTINGS } from "../../core/asset/archive-settings";
 
 /** Archive asset, active version {@link VERSION_ID}. */
 export const ASSET_ID = "3f9a1c2b4d5e6f70";
@@ -71,9 +72,10 @@ export class MemoryMetadataStore implements MetadataStore {
   async updateExtraction(asset: AssetMetadata): Promise<void> {
     const current = this.assets.get(asset.id);
     if (!current) return;
-    const { status, expiresAt, contentEncoding, originalSize, archiveFormat, fileCount, extractedSize, jobId, hosting } = asset;
+    const { status, expiresAt, contentEncoding, originalSize, archiveFormat, fileCount, extractedSize, jobId, hosting, container } = asset;
     this.assets.set(asset.id, {
-      ...current, status, expiresAt, contentEncoding, originalSize, archiveFormat, fileCount, extractedSize, jobId, hosting,
+      ...current, status, contentEncoding, originalSize, archiveFormat, fileCount, extractedSize, jobId, hosting, container,
+      expiresAt: !current.projectId && current.expiresAt > 0 ? Math.max(current.expiresAt, expiresAt) : current.expiresAt,
     });
   }
   async find(id: string): Promise<AssetMetadata | null> {
@@ -144,12 +146,14 @@ export class MemoryMetadataStore implements MetadataStore {
 
 export class MemoryVersionStore implements VersionStore {
   readonly versions = new Map<string, AssetVersion>();
+  constructor(private readonly assetOf: (assetId: string) => AssetMetadata | undefined) {}
   async save(version: AssetVersion): Promise<AssetVersion> {
     this.versions.set(version.id, version);
     return version;
   }
   async find(id: string): Promise<AssetVersion | null> {
-    return this.versions.get(id) ?? null;
+    const version = this.versions.get(id);
+    return version ? { ...version } : null;
   }
   async findByAssetId(assetId: string): Promise<ListResult<AssetVersion>> {
     return { items: [...this.versions.values()].filter((v) => v.assetId === assetId) };
@@ -157,6 +161,20 @@ export class MemoryVersionStore implements VersionStore {
   async findLatest(assetId: string): Promise<AssetVersion | null> {
     const all = (await this.findByAssetId(assetId)).items.sort((a, b) => b.version - a.version);
     return all[0] ?? null;
+  }
+  async findServed(id: string): Promise<ServedAsset | null> {
+    const version = this.versions.get(id);
+    const parent = !this.assetOf(id) && version && this.assetOf(version.assetId);
+    return parent ? { asset: parent, version } : this.served(id);
+  }
+  async findCurrent(assetId: string): Promise<(ServedAsset & { count: number }) | null> {
+    return this.served(assetId);
+  }
+  private served(assetId: string): (ServedAsset & { count: number }) | null {
+    const asset = this.assetOf(assetId);
+    if (!asset) return null;
+    const own = [...this.versions.values()].filter((v) => v.assetId === assetId).sort((a, b) => b.version - a.version);
+    return { asset, version: this.versions.get(asset.activeVersionId ?? "") ?? own[0] ?? null, count: own.length };
   }
   async findByAssetAndNumber(assetId: string, version: number): Promise<AssetVersion | null> {
     const all = (await this.findByAssetId(assetId)).items;
@@ -225,24 +243,29 @@ export class MemorySiteHostStore implements SiteHostStore {
     this.hosts.set(host.hostname, { ...host });
     return true;
   }
-  async update(hostname: string, patch: SiteHostPatch): Promise<void> {
+  async update(hostname: string, assetId: string, patch: SiteHostPatch): Promise<boolean> {
     const host = this.hosts.get(hostname);
-    if (!host || host.releasedAt !== null) return;
+    if (!host || host.assetId !== assetId || host.releasedAt !== null) return false;
     this.hosts.set(hostname, {
       ...host,
       ...(patch.disabledAt !== undefined && { disabledAt: patch.disabledAt }),
-      ...(patch.previews !== undefined && { previews: patch.previews }),
+      ...(patch.previews !== undefined && { previews: patch.previews, previewsOriginal: patch.previews }),
       ...(patch.verifiedAt !== undefined && { verifiedAt: patch.verifiedAt }),
       ...(patch.certificateStatus !== undefined && { certificateStatus: patch.certificateStatus }),
     });
+    return true;
   }
-  async remove(hostname: string): Promise<void> {
-    this.hosts.delete(hostname);
+  async remove(seen: SiteHost): Promise<void> {
+    const host = this.hosts.get(seen.hostname);
+    const same = host && (["assetId", "projectId", "createdAt", "verifiedAt", "releasedAt"] as const)
+      .every((key) => host[key] === seen[key]);
+    if (same) this.hosts.delete(seen.hostname);
   }
-  async release(hostname: string, releasedAt: number): Promise<void> {
+  async release(hostname: string, assetId: string, releasedAt: number): Promise<boolean> {
     const host = this.hosts.get(hostname);
-    if (!host || host.releasedAt !== null) return;
+    if (!host || host.assetId !== assetId || host.releasedAt !== null) return false;
     this.hosts.set(hostname, { ...host, releasedAt, assetId: null });
+    return true;
   }
   /** What `SqlAtomicWrites.deleteAsset` does to `site_hosts`; not on the port. */
   releaseByAsset(assetId: string, releasedAt: number): SiteHost[] {
@@ -385,11 +408,15 @@ function stream(data: Uint8Array): ReadableStream<Uint8Array> {
 
 export async function fixture(overrides?: Partial<Deps>) {
   const metadata = new MemoryMetadataStore();
-  const versions = new MemoryVersionStore();
+  const versions = new MemoryVersionStore((id) => metadata.assets.get(id));
   const storage = new MemoryFileStorage();
   const siteHosts = new MemorySiteHostStore((id) => metadata.assets.has(id));
   const cache = new MemoryKeyValue();
-  const compat = new MemoryCompatStore((assetId) => [...versions.versions.values()].filter((v) => v.assetId === assetId));
+  const compat = new MemoryCompatStore(
+    (assetId) => [...versions.versions.values()].filter((v) => v.assetId === assetId),
+    async (projectId) => (await deps.projects.find(projectId)) !== null,
+    (prefix) => void deps.pendingCleanup.add(prefix),
+  );
   // Custom domains (ADR-013 B5): a resolver with no records — a test publishes
   // the one it wants found — and a provisioner that issues instantly.
   const dns = new MemoryDnsResolver();
@@ -441,6 +468,14 @@ export async function fixture(overrides?: Partial<Deps>) {
   });
   await storage.put(`assets/${SINGLE_FILE_ID}/data.geojson`, stream(bytes(geojson)), "application/geo+json", geojson.length);
 
+  /** See `AtomicWrites.createVersion`'s `replaces`. */
+  function servedBy(assetId: string): string | null {
+    const asset = metadata.assets.get(assetId);
+    if (!asset) return null;
+    const own = [...versions.versions.values()].filter((v) => v.assetId === assetId).sort((a, b) => b.version - a.version);
+    return (own.find((v) => v.id === asset.activeVersionId) ?? own[0] ?? asset).id;
+  }
+
   /**
    * The memory side of `SqlAtomicWrites`' publish batch; see `compatPublish`.
    * The caller writes its rows before it awaits `reclaim`, so a failing queue
@@ -448,6 +483,7 @@ export async function fixture(overrides?: Partial<Deps>) {
    * once its rows apply.
    */
   function published(publish: CompatPublish): { generation: number; reclaim: () => Promise<void> } {
+    if (publish.hold.replaces !== undefined && publish.hold.replaces !== servedBy(publish.hold.assetId)) throw new HoldLost();
     const generation = compat.publish(publish);
     if (generation === null) throw new HoldLost();
     return {
@@ -466,14 +502,17 @@ export async function fixture(overrides?: Partial<Deps>) {
     storage,
     writes: {
       async createAsset({ asset, publish }) {
+        if (asset.projectId && !(await deps.projects.find(asset.projectId))) throw new ProjectGone();
         const done = publish ? published(publish) : null;
         metadata.create(asset);
         await done?.reclaim();
         return { generation: done?.generation ?? null };
       },
-      async createVersion({ version, publish }) {
+      async createVersion({ version, publish, replaces }) {
+        if (replaces != null && replaces !== servedBy(version.assetId)) throw new NotCurrent();
         const done = publish ? published(publish) : null;
-        const parent = publish && metadata.assets.get(version.assetId);
+        if (!metadata.assets.has(version.assetId)) throw new AssetGone();
+        const parent = (publish || replaces !== undefined) && metadata.assets.get(version.assetId);
         if (parent) metadata.assets.set(parent.id, { ...parent, activeVersionId: undefined });
         const numbers = [...versions.versions.values()].filter((v) => v.assetId === version.assetId).map((v) => v.version);
         const saved = { ...version, version: Math.max(0, ...numbers) + 1 };
@@ -483,12 +522,28 @@ export async function fixture(overrides?: Partial<Deps>) {
       },
       saveJob: () => { throw new Error('fake dependency "writes.saveJob" was called unexpectedly'); },
       saveVerified: () => { throw new Error('fake dependency "writes.saveVerified" was called unexpectedly'); },
-      deleteVersion: async ({ version }) => versions.versions.delete(version.id),
+      async deleteVersion({ version }) {
+        const parent = metadata.assets.get(version.assetId);
+        if (parent?.activeVersionId === version.id) metadata.assets.set(parent.id, { ...parent, activeVersionId: undefined });
+        return versions.versions.delete(version.id);
+      },
       async deleteAsset({ asset, releasedAt }) {
         metadata.assets.delete(asset.id);
         for (const [id, v] of versions.versions) if (v.assetId === asset.id) versions.versions.delete(id);
-        compat.dropAsset(asset.id);
+        compat.dropAsset(asset);
         return { releasedSiteHosts: siteHosts.releaseByAsset(asset.id, releasedAt ?? Date.now()) };
+      },
+      async editUserMeta({ target: { assetId, versionId }, edit, notice, now }) {
+        const rows: Map<string, { userMeta?: Record<string, unknown>; originalDeleted?: boolean }> = versionId === null ? metadata.assets : versions.versions;
+        const id = versionId ?? assetId;
+        const row = rows.get(id);
+        if (!row || row.originalDeleted) return null;
+        const userMeta = Object.fromEntries(
+          Object.entries({ ...(edit.mode === "merge" && row.userMeta), ...edit.values }).filter(([, value]) => value !== null),
+        );
+        rows.set(id, { ...row, userMeta });
+        if (notice) compat.notices.record(notice, now);
+        return userMeta;
       },
     },
     uploadSessions: unused("uploadSessions"),
@@ -503,10 +558,20 @@ export async function fixture(overrides?: Partial<Deps>) {
     verificationQueue: null,
     backfillQueue: null,
     integrityBackfills: unused("integrityBackfills"),
-    storageUsage: unused("storageUsage"),
+    thumbnails: { generators: { inline: null, container: false }, rows: unused("thumbnails.rows") },
+    requestLimits: Object.setPrototypeOf({ async purge() { return 0; } } satisfies Partial<Deps["requestLimits"]>, unused("requestLimits")),
+    storageUsage: { admit: async () => {} } as unknown as Deps["storageUsage"],
     pendingCleanup: { add: async () => {}, list: async () => [], remove: async () => {} },
-    blobRefs: unused("blobRefs"),
+    blobRefs: Object.setPrototypeOf({
+      async reserve() {},
+      async findReusable() { return null; },
+      /** The sweep, which deletes the keys in time, runs at once here. */
+      async giveUp(keys: string[], rowId: string) {
+        if (!metadata.assets.has(rowId) && !versions.versions.has(rowId)) for (const key of keys) await deps.storage.delete(key);
+      },
+    } satisfies Partial<Deps["blobRefs"]>, unused<Deps["blobRefs"]>("blobRefs")),
     anonymousUploadEnabled: false,
+    blobStorageEnabled: false,
     siteHostSuffix: undefined,
     siteHosts,
     dns,
@@ -516,8 +581,12 @@ export async function fixture(overrides?: Partial<Deps>) {
     signingSecret: SIGNING_SECRET,
     credentialedOrigins: [],
     archives: createArchiveCache(),
+    archiveSettings: NO_ARCHIVE_SETTINGS,
     compat,
     compatApiHost: undefined,
+    compatS3: null,
+    compatUpstreams: null,
+    compatNotice: null,
     sessions: new MemorySessionStore(),
     sessionTtlSeconds: 60,
     internalApiSecret: undefined,
@@ -526,9 +595,14 @@ export async function fixture(overrides?: Partial<Deps>) {
     extractionStuckThresholdMs: 1000,
     limits: { subrequestBudget: 700 },
     backfillSettings: { enabled: false, batchSize: 0 },
+    originalVersions: { mode: "off", store: unused("originalVersions") },
+    usageLedger: unused("usageLedger"),
     deliveryTokens: null,
     compatObjectsHost: undefined,
     compatSignedPathPrefix: null,
+    recordAs() { return this; },
+    eventLog: unused("eventLog"),
+    webhooks: null,
     serviceAuthorizer: new SimpleAuthorizer(),
     ...overrides,
   };

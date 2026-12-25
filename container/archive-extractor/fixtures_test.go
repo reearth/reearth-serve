@@ -67,7 +67,7 @@ func extractForGolden(t *testing.T, filename string, archive []byte) []goldenEnt
 		AssetID:         "golden",
 		ArchiveKey:      key,
 		ArchiveFilename: filename,
-		ArchiveFormat:   "zip",
+		ArchiveFormat:   DetectArchiveFormat(filename),
 		MaxConcurrency:  4,
 		CheckpointEvery: 100,
 	})

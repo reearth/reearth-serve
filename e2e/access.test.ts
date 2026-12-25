@@ -3,7 +3,7 @@ import { execSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BASE, createProjectForAuth, MOCK_OIDC, signToken, uploadFileWithAuth } from "./helpers";
+import { BASE, createProjectForAuth, fetchRetrying, MOCK_OIDC, signToken, uploadFileWithAuth } from "./helpers";
 
 /**
  * Password-protected sites against a running server (ADR-013 B7).
@@ -349,11 +349,11 @@ describe("restricted assets", { skip: !mockOidcAvailable }, () => {
 
   test("`asset protect --off` and `--restricted` switch the mode", async () => {
     expect((JSON.parse(cli(`asset protect ${assetId} --off`)) as { asset: { access?: string } }).asset.access).toBe("public");
-    const open = await fetch(fileUrl);
+    const open = await fetchRetrying(fileUrl);
     expect(open.status).toBe(200);
     await open.body?.cancel();
     expect((JSON.parse(cli(`asset protect ${assetId} --restricted`)) as { asset: { access?: string } }).asset.access).toBe("restricted");
-    const closed = await fetch(fileUrl);
+    const closed = await fetchRetrying(fileUrl);
     expect(closed.status).toBe(401);
     await closed.body?.cancel();
   });

@@ -24,6 +24,9 @@ interface Env {
   // Old name of EXTERNAL_DIRECTORY_URL
   ACCOUNTS_URL?: string;
   REQUIRE_EXTERNAL_DIRECTORY?: string;
+  // Logs each authorization decision that takes at least this many milliseconds
+  // (ADR-016). Unset logs none, "0" logs all.
+  AUTHORIZATION_SLOW_LOG_MS?: string;
   // Shared secret for /api/internal/* (container ↔ worker callbacks).
   // Required in production; without it the internal API rejects every request.
   INTERNAL_API_SECRET?: string;
@@ -38,10 +41,29 @@ interface Env {
   CREDENTIALED_ORIGINS?: string;
   // Extraction settings
   EXTRACTION_STUCK_THRESHOLD_SECONDS?: string;
-  // SHA-256 backfill of rows stored before ADR-017 (P4): "true" turns it on;
+  // "true" stores uploads by hash (ADR-017, Rollout). Unset: off, and a
+  // rollback to a release from before ADR-017 is safe.
+  BLOB_STORAGE_ENABLED?: string;
+  // Reading archives beyond the limits ADR-018 accepts, each off unless "true"
+  // (core/asset/archive-settings.ts).
+  SERVE_ALL_ARCHIVES_ON_ARRIVAL?: string;
+  SERVE_MISSED_ENTRIES_FROM_ORIGINAL?: string;
+  ACCEPT_MORE_ARCHIVE_FORMATS?: string;
+  // SHA-256 backfill of rows stored before ADR-017 (P4): "true" turns it on,
+  // together with BLOB_STORAGE_ENABLED;
   // the batch size caps how many backfill jobs are open at once (default 2).
   INTEGRITY_BACKFILL_ENABLED?: string;
   INTEGRITY_BACKFILL_BATCH_SIZE?: string;
+  // The bearer token of POST /api/internal/events/erasures (ADR-007 §9). A
+  // secret of 32 characters or more; unset, the route answers 503.
+  EVENT_ERASURE_SECRET?: string;
+  // Event log and webhooks (ADR-007 §9). WEBHOOK_SECRET_KEYS is a secret; unset or unusable, webhooks are off.
+  WEBHOOK_SECRET_KEYS?: string;
+  WEBHOOK_ALLOWED_INTERNAL_HOSTS?: string;
+  WEBHOOK_QUEUE?: Queue;
+  EVENT_LIVE_DAYS?: string;
+  EVENT_ARCHIVE_DAYS?: string;
+  ORIGINAL_VERSIONS?: string;
   // Anonymous (demo-mode) upload: "true" to allow uploads without a token.
   // Unset ⇒ off. On a BASE_URL that is not loopback it also needs
   // ANONYMOUS_UPLOAD_IN_PRODUCTION="true", or everything but the UI pages
@@ -78,8 +100,27 @@ interface Env {
   // credentials cannot be issued.
   COMPAT_GCS_HOST?: string;
   COMPAT_OBJECTS_HOST?: string;
+  // Host the S3-compatible API answers on (ADR-019), a bare host[:port], and the key ring its
+  // access key secrets are sealed under, shaped like DELIVERY_TOKEN_KEYS. Both or neither.
+  COMPAT_S3_HOST?: string;
+  COMPAT_SECRET_KEYS?: string;
+  // Region S3 requests are signed for. Default: us-east-1
+  COMPAT_S3_REGION?: string;
   // Path CMS's toPublicUrl prepends to a signed URL (ADR-019 §4), stripped before verifying.
   COMPAT_SIGNED_PATH_PREFIX?: string;
+  // Read-only stores compat buckets may fall back to and import from (ADR-019 section 7), a wrangler secret:
+  // {"<name>":{"endpoint","region","bucket","accessKeyId","secretAccessKey","projectId"}}. Unset ⇒ no bucket has one.
+  COMPAT_UPSTREAMS?: string;
+  // Completion notice of mounted archives (ADR-019 section 7): {"url","audience","projectId","bucket","messageType",
+  // "metadataKey","idField"}, and the private RSA keys that sign it, {"keys":[<JWK>]}, a wrangler secret. Both or
+  // neither, and they need COMPAT_GCS_HOST, which serves the public keys.
+  COMPAT_ARCHIVE_NOTICE?: string;
+  COMPAT_NOTICE_KEY?: string;
+  // Storage quotas in bytes (ADR-004): what one project, one workspace, or all
+  // anonymous uploads together may hold. Each is off while unset.
+  STORAGE_QUOTA_PROJECT_BYTES?: string;
+  STORAGE_QUOTA_WORKSPACE_BYTES?: string;
+  STORAGE_QUOTA_ANONYMOUS_BYTES?: string;
   // Cloudflare Containers
   ARCHIVE_EXTRACTOR?: DurableObjectNamespace;
   THUMBNAIL_GENERATOR?: DurableObjectNamespace;

@@ -34,7 +34,7 @@ describe("Upload finalisation (ADR-018 P3)", { timeout: 60_000 }, () => {
     const { status, body, sessionId } = await uploadFile(indexedZip(), "city.zip", "application/zip");
     expect(status).toBe(201);
     const id = body.asset.id as string;
-    const expected = { index: `assets/${id}/_archive/container.v1`, rootPrefix: "" };
+    const expected = { index: "container.v1", rootPrefix: "" };
     expect(body.asset.container).toMatchObject(expected);
 
     const res = await fetch(`${BASE}/api/v1/assets/${id}`, { headers: sessionHeaders(sessionId) });
@@ -45,7 +45,7 @@ describe("Upload finalisation (ADR-018 P3)", { timeout: 60_000 }, () => {
     expect(new TextDecoder().decode(entry.body)).toBe('{"i":4321}');
   });
 
-  test("a version upload records the index in the version meta, under the version's root", async () => {
+  test("a version upload records the index in the version meta", async () => {
     const first = await uploadFile(buildMiniZip({ "a.txt": "v1" }), "city.zip", "application/zip");
     const id = first.body.asset.id as string;
     const headers = sessionHeaders(first.sessionId);
@@ -61,7 +61,7 @@ describe("Upload finalisation (ADR-018 P3)", { timeout: 60_000 }, () => {
     const versionId = (await res.json() as any).version.id as string;
 
     const version = await (await fetch(`${BASE}/api/v1/assets/${id}/versions/${versionId}`, { headers })).json() as any;
-    expect(version.version.container).toMatchObject({ index: `assets/${id}/v/${versionId}/_archive/container.v1` });
+    expect(version.version.container).toMatchObject({ index: "container.v1" });
     const asset = await (await fetch(`${BASE}/api/v1/assets/${id}`, { headers })).json() as any;
     expect(asset.asset.container).toMatchObject({ skipped: "small" });
   });

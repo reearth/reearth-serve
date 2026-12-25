@@ -1,20 +1,19 @@
 /**
  * `_headers` and `_redirects` — Netlify-style control files read from the root
- * of an extracted archive (ADR-013 C3).
+ * of an archive (ADR-013 C3).
  *
  * This module is **pure**: text in, rules out, plus a matcher for each kind.
  * Nothing here touches storage, the request or the clock — the two files are
- * read once, at extraction time, by `core/site/hosting.ts`, and the parsed
- * result is stored on the version (or the asset) as system metadata. The file
- * handler only ever matches against what is stored.
+ * read by `core/site/hosting.ts`, which also says when, and the parsed result
+ * is stored on the version (or the asset) as system metadata.
  *
  * Two rules shape everything below:
  *
  * 1. **The handler wins.** A rule may not set a header the delivery semantics
- *    own (`Cache-Control`, `ETag`, `Vary`, the CORS headers — A2/A3/B7) or one
- *    that would be a security footgun (`Set-Cookie`, `WWW-Authenticate`).
- *    Those names are refused here, at parse time, so the handler can apply
- *    rule headers *before* its own without checking anything.
+ *    own (`Cache-Control`, `ETag`, `Vary`, the CORS headers, A2/A3/B7) or one
+ *    whose effect outlives the response (`Set-Cookie`, `Clear-Site-Data`).
+ *    Those names are refused at parse time, so the author gets a warning, and
+ *    again when a rule is applied, so stored rules follow the current lists.
  * 2. **Redirect targets stay inside the site.** Netlify allows a redirect to
  *    another origin because the name belongs to the site's owner either way.
  *    Here a site lives under `serve.example.com`, and letting an uploaded zip
@@ -23,6 +22,7 @@
  *    limit, not an oversight.
  */
 
+import { siteTarget } from "./location";
 import type {
   SiteHeaderRule,
   SiteHosting,
@@ -30,6 +30,15 @@ import type {
 } from "../../shared/api";
 
 export type { SiteHeaderRule, SiteHosting, SiteRedirectRule };
+
+/** The two names, at the root of the extracted tree. Never served, by request or by rewrite. */
+export const HEADERS_FILE = "_headers";
+export const REDIRECTS_FILE = "_redirects";
+
+/** True for a file path that names one of the control files. */
+export function isControlFile(filePath: string): boolean {
+  return filePath === HEADERS_FILE || filePath === REDIRECTS_FILE;
+}
 
 // --- Limits (ADR-013 C3) ---------------------------------------------------
 
@@ -39,18 +48,24 @@ export const MAX_HEADER_RULES = 100;
 export const MAX_HEADERS_PER_RULE = 20;
 export const MAX_HEADER_VALUE_BYTES = 2 * 1024;
 export const MAX_REDIRECT_RULES = 500;
+/** One rule's target, in characters: each `:splat` in it can repeat the request path. */
+export const MAX_REDIRECT_TARGET_LENGTH = 2 * 1024;
+/** The same target once the matched text is in it. */
+export const MAX_SUBSTITUTED_TARGET_LENGTH = 16 * 1024;
 
 /** The statuses `_redirects` may ask for. `200` is a rewrite, not a redirect. */
 export const REDIRECT_STATUSES = [200, 301, 302, 307, 308] as const;
 
 /**
- * Headers a rule may never set.
+ * Headers a rule may never set, on any host.
  *
  * The first group is owned by delivery: A2 decides `Cache-Control`, A3 decides
  * `ETag` / `Last-Modified` / `Vary`, and the body framing headers describe
  * bytes the handler produced. `content-type` is on the list because the
  * extractor already assigned it from the entry's name (A4) and a rule that
- * disagreed would make the same bytes mean two things.
+ * disagreed would make the same bytes mean two things. `x-content-sha256` is
+ * the hash Serve recorded (ADR-017 §2): on a file it has none for, a rule's
+ * would pass for one.
  *
  * The second group is security-relevant: CORS is decided per asset by B7
  * (`*` for public assets, an echoed `Origin` with credentials for protected
@@ -58,18 +73,17 @@ export const REDIRECT_STATUSES = [200, 301, 302, 307, 308] as const;
  * a site mint cookies on its own origin or stack a credential dialog on the
  * password page.
  *
- * `refresh` is a redirect, and may not do what `_redirects` may not.
- * `clear-site-data` reaches cookies beyond the site's own host. The
- * connection headers belong to the server that frames the response.
- *
- * Any other name that tells a cache or a proxy how to treat the response is
- * here for the reason `cache-control` is: a protected file must stay out of
- * shared caches whatever the upload says.
- *
  * `content-disposition` and `x-content-type-options` decide whether the apex
  * renders a file at all (ADR-013 A4 and C3). `content-security-policy`
- * is not here because a site host may set its own; the apex drops it when the
- * rule is applied, see `applySiteHeaders`.
+ * is not here because a site host may set its own; the apex applies only
+ * {@link APEX_HEADERS}.
+ *
+ * The third group reaches past the one response: it navigates the visitor,
+ * changes browser state for the whole host, reports later visits elsewhere, or
+ * speaks to the connection, a proxy or a shared cache in front of Serve.
+ *
+ * `link` is allowed: preload, preconnect and canonical are ordinary uses, and
+ * it acts on the site's own page, which can hold the same `<link>` in its HTML.
  *
  * `x-robots-tag` is deliberately **not** here: a production site may want its
  * own robots policy. A preview host still wins, because the handler sets
@@ -89,71 +103,87 @@ const DENIED_HEADERS = new Set([
   "www-authenticate",
   "content-disposition",
   "x-content-type-options",
+  "x-content-sha256",
+
   "refresh",
+  "location",
+  "content-location",
   "clear-site-data",
-  "transfer-encoding",
+  "set-cookie2",
+  "service-worker-allowed",
+  "strict-transport-security",
+  "public-key-pins",
+  "public-key-pins-report-only",
+  "alt-svc",
+  "nel",
+  "report-to",
+  "reporting-endpoints",
   "connection",
   "keep-alive",
-  "upgrade",
-  "trailer",
   "te",
-  "proxy-connection",
-  "proxy-authenticate",
-  "location",
-  "set-cookie2",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
   "expires",
   "pragma",
   "age",
   "surrogate-control",
   "edge-control",
-  "x-sendfile",
-  "x-lighttpd-send-file",
   "cache-tag",
   "surrogate-key",
-  "no-vary-search",
   "netlify-vary",
+  "no-vary-search",
   "date",
-]);
-
-/** Headers that speak for a whole origin, so they apply only where the site has one to itself. */
-const OWN_ORIGIN_HEADERS = new Set([
-  "content-security-policy",
-  "strict-transport-security",
-  "alt-svc",
-  "nel",
-  "report-to",
-  "service-worker-allowed",
-  "content-security-policy-report-only",
-  "reporting-endpoints",
-  "public-key-pins",
-  "public-key-pins-report-only",
+  "x-sendfile",
+  "x-lighttpd-send-file",
   "accept-ch",
   "critical-ch",
-  "origin-agent-cluster",
   "set-login",
   "use-as-dictionary",
-  "link",
-  "speculation-rules",
 ]);
 
-export function needsOwnOrigin(name: string): boolean {
-  return OWN_ORIGIN_HEADERS.has(name);
-}
-
-/** Families on the denylist: CORS belongs to B7, and the rest steer a reverse proxy. */
-const DENIED_HEADER_PREFIXES = ["access-control-", "x-accel-", "x-envoy-", "x-litespeed-", "x-reproxy-"];
-
-/** `CDN-Cache-Control` and `Cache-Tag` in each vendor's own form. */
+/** The CORS family belongs to B7; the others address a proxy or a cache. */
+const DENIED_HEADER_PREFIXES = ["access-control-", "proxy-", "x-accel-", "x-envoy-", "x-litespeed-", "x-reproxy-"];
 const DENIED_HEADER_SUFFIXES = ["-cache-control", "-cache-tag"];
 
-export function isDeniedHeader(name: string): boolean {
-  return DENIED_HEADERS.has(name) || DENIED_HEADER_PREFIXES.some((p) => name.startsWith(p)) || DENIED_HEADER_SUFFIXES.some((s) => name.endsWith(s));
+/**
+ * The only names the apex applies. Every asset shares that origin, so each of
+ * these describes or restricts the one response that carries it. An allowlist,
+ * because a name nobody has considered must not reach the shared origin.
+ * `referrer-policy` is absent: a rule could widen what the browser sends when
+ * the URL carries a `serve_token` (ADR-014 §4).
+ */
+const APEX_HEADERS: ReadonlySet<string> = new Set([
+  "x-robots-tag",
+  "x-frame-options",
+  "permissions-policy",
+  "content-language",
+  "cross-origin-opener-policy",
+  "cross-origin-embedder-policy",
+  "cross-origin-resource-policy",
+]);
+
+function isDeniedHeader(name: string): boolean {
+  return DENIED_HEADERS.has(name)
+    || DENIED_HEADER_PREFIXES.some((p) => name.startsWith(p))
+    || DENIED_HEADER_SUFFIXES.some((s) => name.endsWith(s));
+}
+
+/** Whether a rule may set `name`, in lowercase, on this kind of host. */
+export function mayApplyHeader(name: string, siteHost: boolean): boolean {
+  return siteHost ? !isDeniedHeader(name) : APEX_HEADERS.has(name);
 }
 
 // RFC 9110 token, lowercased.
 const HEADER_NAME = /^[a-z0-9!#$%&'*+.^_`|~-]+$/;
 // Anything a header value may not carry: CR, LF, NUL and the other controls.
 const CONTROL_CHARS = /\p{Cc}/u;
+const LATIN1 = /^[\0-\xff]*$/;
+
+/** Whether `Headers` accepts the value; it throws on anything past U+00FF. */
+export function isHeaderValue(value: string): boolean {
+  return LATIN1.test(value);
+}
 
 // --- Results ---------------------------------------------------------------
 
@@ -169,6 +199,7 @@ export interface ParsedRedirects {
 
 /** What `matchRedirect` hands back: the target with substitutions applied. */
 export interface RedirectMatch {
+  /** A percent-encoded path and query for a redirect, a decoded file path for a `200`. Rooted. */
   to: string;
   status: number;
   force: boolean;
@@ -316,6 +347,10 @@ export function parseHeaders(text: string): ParsedHeaders {
       warnings.push(`_headers line ${i + 1}: "${name}" has a control character in its value`);
       continue;
     }
+    if (!isHeaderValue(value)) {
+      warnings.push(`_headers line ${i + 1}: "${name}" has a character outside Latin-1 in its value`);
+      continue;
+    }
     if (byteLength(value) > MAX_HEADER_VALUE_BYTES) {
       return ignore(`a header value is larger than ${MAX_HEADER_VALUE_BYTES} bytes`);
     }
@@ -444,22 +479,23 @@ export function parseRedirects(text: string): ParsedRedirects {
 /**
  * Why `to` is not a path inside this site, or null when it is one.
  *
- * Deliberately narrow: a rooted path, no protocol-relative `//host` form, no
- * scheme, no backslashes (which some clients normalise to `/` after the check
- * would have passed). A site must not be able to redirect a visitor off the
- * hostname we gave it — see the module comment.
+ * This is the author's warning, given on the text of the rule. `matchRedirect`
+ * decides again on the final value, with the substitutions made.
  */
 function internalTargetProblem(to: string): string | null {
   if (!to.startsWith("/")) return `"${to}" must be a path inside the site (start with "/")`;
   if (to.startsWith("//")) return `"${to}" points at another origin`;
   if (to.includes("://") || to.includes("\\")) return `"${to}" is not a plain path`;
+  if (to.length > MAX_REDIRECT_TARGET_LENGTH) return `the target is longer than ${MAX_REDIRECT_TARGET_LENGTH} characters`;
+  if (!siteTarget(to)) return `"${to}" leaves the site or is not a valid path`;
   return null;
 }
 
 /**
  * The first rule that matches `path`, with `:splat` and `:placeholder`
  * substituted into its target. First match wins, so order in the file is the
- * author's priority order.
+ * author's priority order. A rule whose final target is not inside the site
+ * does not match, nor does one that rewrites to a control file.
  *
  * The caller decides *which* rules to offer: forced rules are matched before
  * the file lookup, the rest only after it misses.
@@ -467,22 +503,32 @@ function internalTargetProblem(to: string): string | null {
 export function matchRedirect(rules: SiteRedirectRule[], path: string): RedirectMatch | null {
   for (const rule of rules) {
     const matched = matchPattern(rule.from, path);
-    if (!matched) continue;
-    const to = substitute(rule.to, matched);
-    // Substitution can only ever splice in path segments, but a rule whose
-    // target became something else is dropped rather than trusted.
-    if (internalTargetProblem(to)) continue;
+    if (!matched || rule.to.length > MAX_REDIRECT_TARGET_LENGTH) continue;
+    const substituted = substitute(rule.to, matched);
+    const target = substituted === null ? null : siteTarget(substituted);
+    if (!target || (rule.status === 200 && isControlFile(target.path))) continue;
+    const to = rule.status === 200 ? `/${target.path}` : target.location;
     return { to, status: rule.status, force: rule.force };
   }
   return null;
 }
 
-function substitute(target: string, matched: PatternMatch): string {
-  return target.replace(/:([a-zA-Z_][a-zA-Z0-9_]*)/g, (whole, name: string) => {
-    if (name === "splat") return matched.splat;
-    const value = matched.params[name];
-    return value === undefined ? whole : value;
+/** Matched text comes from the decoded request path, so it is encoded on its way into a URL. */
+function encodeSegments(path: string): string {
+  return path.split("/").map(encodeURIComponent).join("/");
+}
+
+/** Null when the result is longer than {@link MAX_SUBSTITUTED_TARGET_LENGTH}. */
+function substitute(target: string, matched: PatternMatch): string | null {
+  const values = new Map(Object.entries(matched.params).map(([name, value]) => [name, encodeSegments(value)]));
+  values.set("splat", encodeSegments(matched.splat));
+  let length = target.length;
+  const result = target.replace(/:([a-zA-Z_][a-zA-Z0-9_]*)/g, (whole, name: string) => {
+    const value = values.get(name) ?? whole;
+    length += value.length - whole.length;
+    return length > MAX_SUBSTITUTED_TARGET_LENGTH ? "" : value;
   });
+  return length > MAX_SUBSTITUTED_TARGET_LENGTH ? null : result;
 }
 
 // --- Storage bound ---------------------------------------------------------
