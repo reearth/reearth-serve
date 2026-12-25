@@ -470,12 +470,11 @@ func (w *ExtractionWorker) phaseC(ctx context.Context, cp *JobCheckpoint) error 
 	// Surface partial failures on the otherwise-completed job. Before this,
 	// entries that exhausted their retries were only visible in the R2 log —
 	// the job reported plain "completed" and the missing files went unnoticed.
-	// The total goes with it, because the report after phase A may have been
-	// lost, and the Worker counts the missing files from the two.
+	// The total goes with it, because the report after phase A may have been lost.
 	opts := []jobStatusOption{withTotalFiles(cp.TotalEntries)}
 	if n := cp.ErrorCount; n > 0 {
 		first := cp.Errors[0]
-		opts = append(opts, withError(fmt.Sprintf("%d of %d entries failed to extract; first: %s: %s", n, cp.TotalEntries, first.Path, first.Error)))
+		opts = append(opts, withFailedFiles(n), withError(fmt.Sprintf("%d of %d entries failed to extract; first: %s: %s", n, cp.TotalEntries, first.Path, first.Error)))
 	}
 	if err := w.updateJobStatusWithRetry(ctx, "completed", cp.ProcessedCount, cp.ProcessedBytes, opts...); err != nil {
 		// Keep the "reporting" checkpoint: when the cron re-enqueues the
@@ -514,6 +513,9 @@ func (w *ExtractionWorker) failWithNothingStored(ctx context.Context, cp *JobChe
 		return err
 	}
 	w.manifest.DeleteChunks(ctx, chunks)
+	// An earlier version wrote an empty one, which would hide the entries that
+	// can be listed from the original.
+	_ = w.storage.DeleteObject(ctx, w.manifest.finalKey())
 	return err
 }
 
@@ -843,6 +845,7 @@ type jobStatusPayload struct {
 	// omitempty: a zero is "no report", never a reset. Posting 0 over the
 	// job's real progress defeats the cron's progress-based retry-budget reset.
 	FileCount     int    `json:"fileCount,omitempty"`
+	FailedFiles   int    `json:"failedFiles,omitempty"`
 	ExtractedSize int64  `json:"extractedSize,omitempty"`
 	Error         string `json:"error,omitempty"`
 	Permanent     bool   `json:"permanent,omitempty"`
@@ -854,6 +857,10 @@ type jobStatusOption func(*jobStatusPayload)
 
 func withTotalFiles(n int) jobStatusOption {
 	return func(p *jobStatusPayload) { p.TotalFiles = n }
+}
+
+func withFailedFiles(n int) jobStatusOption {
+	return func(p *jobStatusPayload) { p.FailedFiles = n }
 }
 
 func withError(msg string) jobStatusOption {

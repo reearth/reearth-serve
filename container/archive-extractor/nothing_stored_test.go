@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -92,10 +93,59 @@ func TestCompletionWithLostFilesReportsTheTotal(t *testing.T) {
 		t.Fatal(err)
 	}
 	last := srv.last()
-	if last["status"] != "completed" || last["fileCount"] != 2.0 || last["totalFiles"] != 3.0 {
-		t.Errorf("last report = %v, want 2 of 3 files", last)
+	if last["status"] != "completed" || last["fileCount"] != 2.0 || last["failedFiles"] != 1.0 || last["totalFiles"] != 3.0 {
+		t.Errorf("last report = %v, want 2 of 3 files and 1 failed", last)
 	}
 	assertJobError(t, srv, 1, 3, names[1])
+}
+
+// "reporting" is what an earlier version left when its completion did not arrive.
+func TestStartingOverKeepsTheIndexAndRemovesTheManifest(t *testing.T) {
+	ctx := context.Background()
+	for _, phase := range []string{"completing", "reporting"} {
+		t.Run(phase, func(t *testing.T) {
+			captureLog(t)
+			storage := NewMemoryStorage()
+			cfg := storeArchive(t, storage, "zip", buildArchive(t, "zip", entryNames(2)))
+			w := NewExtractionWorker(storage, cfg)
+			chunk, manifest := "assets/A/_archive/_manifest_chunks/000000.jsonl", "assets/A/_archive/_manifest.jsonl"
+			for _, key := range []string{chunk, manifest} {
+				if err := storage.PutObject(ctx, key, strings.NewReader(""), 0, "", nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			index := &containerReport{EntryCount: 2}
+			if err := w.checkpoint.Save(ctx, &JobCheckpoint{
+				Phase: phase, LastProcessedIndex: 1, TotalEntries: 2, ManifestChunksWritten: 1, RetryLimitStops: 3,
+				Errors: []EntryError{{Index: 0, Path: "a", Error: "boom"}}, ErrorCount: 2, Container: index, IndexAttempts: 1,
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := w.Run(ctx); !errors.Is(err, errNothingStored) {
+				t.Fatalf("Run error = %v, want that nothing was stored", err)
+			}
+			cp, err := w.checkpoint.Load(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := JobCheckpoint{Phase: "entries_listing", LastProcessedIndex: -1, RetryLimitStops: 3, Container: index, IndexAttempts: 1}
+			if !reflect.DeepEqual(*cp, want) {
+				t.Errorf("checkpoint = %+v, want %+v", *cp, want)
+			}
+			for _, key := range []string{chunk, manifest} {
+				if _, ok := storage.GetData(key); ok {
+					t.Errorf("%s is still stored", key)
+				}
+			}
+			if err := NewExtractionWorker(storage, cfg).Run(ctx); err != nil {
+				t.Fatalf("next Run: %v", err)
+			}
+			if got := len(readManifest(t, storage, "A")); got != 2 {
+				t.Errorf("manifest has %d entries, want 2", got)
+			}
+		})
+	}
 }
 
 func TestArchiveWithoutFilesCompletes(t *testing.T) {

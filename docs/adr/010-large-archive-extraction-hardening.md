@@ -73,13 +73,15 @@ check for the manifest MD5 the worker already computes. Throughput went from
 still fail are attached to the final `completed` status update as an error
 summary (`N of M entries failed to extract; first: …`) so partial failures are
 visible on the job instead of only in the R2 log. A client also gets their
-number as `failedFiles`, which follows from the job's `totalFiles` and
-`fileCount`. The asset has no such field: it is `ready`, with the number of files
+number as `failedFiles`, which the extractor sends with the completion. A job
+that completed before that was recorded has only the `error`. The asset has no such field: it is `ready`, with the number of files
 that were stored.
 
 A run that stored none of the files fails (`no file could be extracted; the
 first of N: …`). It resets the checkpoint, so the next run that the cron starts
-extracts the archive again, up to the usual number of retries. An archive that
+extracts the archive again, up to the usual number of retries. This includes an
+archive whose entries are all refused for good, such as encrypted ones: errors
+are not classified (follow-up 2026-12-24). An archive that
 holds no files, only folders or nothing, still completes.
 
 ### Expiry windows scale with intent
@@ -314,9 +316,9 @@ saved none and started again from the first entry after a restart.
 - **At most three stops per job.** The checkpoint counts them, and a checkpoint
   without the count has 0. The run after the third stop goes on without retries
   once its limit is used up and records each failure at once. An archive with
-  many bad entries therefore still completes with an error summary, at the latest
-  in its fourth run. The cron allows six, so if no file was stored, the job ends
-  with the error of the first file and not with the retry limit.
+  many bad entries therefore still completes with an error summary. If
+  no file is stored in the fourth run either, that run fails with the error of
+  the first file, and the cron allows two more.
 - **Why 10,000.** Retries wait 2 or 4 seconds, so 10,000 of them add at most about
   14 minutes across 48 workers, and four runs at most about 56 minutes. This
   covers only these delays. The storage client also makes up to 3 attempts per

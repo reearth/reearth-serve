@@ -192,8 +192,8 @@ func buildArchive(t *testing.T, format string, names []string) []byte {
 }
 
 // buildUnsupportedZip writes n entries with a compression method that
-// archive/zip has no decompressor for.
-func buildUnsupportedZip(t *testing.T, n int) []byte {
+// archive/zip has no decompressor for, and then the given files without one.
+func buildUnsupportedZip(t *testing.T, n int, readable ...string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
@@ -203,6 +203,15 @@ func buildUnsupportedZip(t *testing.T, n int) []byte {
 			t.Fatal(err)
 		}
 		if _, err := w.Write([]byte{0}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range readable {
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(name)); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -185,10 +185,10 @@ func assertExtracted(t *testing.T, err error, mem *MemoryStorage, assetID string
 	}
 }
 
-func assertNothingStored(t *testing.T, err error, mem *MemoryStorage, assetID, reason string) {
+func assertNothingStored(t *testing.T, err error, mem *MemoryStorage, assetID string, failed int, reason string) {
 	t.Helper()
-	if !errors.Is(err, errNothingStored) || !strings.Contains(err.Error(), reason) {
-		t.Fatalf("Run error = %v, want that nothing was stored because of %q", err, reason)
+	if !errors.Is(err, errNothingStored) || !strings.Contains(err.Error(), fmt.Sprintf("the first of %d: ", failed)) || !strings.Contains(err.Error(), reason) {
+		t.Fatalf("Run error = %v, want that none of %d files was stored because of %q", err, failed, reason)
 	}
 	if got := extractedFiles(mem, assetID); len(got) != 0 {
 		t.Errorf("extracted %v, want no files", got)
@@ -277,7 +277,7 @@ func TestEntryLargerThanDeclaredIsNotStored(t *testing.T) {
 			mem := NewMemoryStorage()
 			archive := rawZip(t, deflatedZeros(t, name, declared, 1<<20))
 			err := runArchive(t, contentLengthStorage{mem}, "a", "a.zip", archive, ExtractionConfig{})
-			assertNothingStored(t, err, mem, "a", "larger than its declared 2048 bytes")
+			assertNothingStored(t, err, mem, "a", 1, "larger than its declared 2048 bytes")
 		})
 	}
 }

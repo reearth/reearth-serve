@@ -96,6 +96,30 @@ func (j *testJob) lost(t *testing.T, entries int) int {
 	return lost
 }
 
+func TestArchiveOfBadEntriesCompletesWithItsOneGoodFileAfterTheFourthRun(t *testing.T) {
+	const bad, retryLimit = 1000, 200
+	captureLog(t)
+	synctest.Test(t, func(t *testing.T) {
+		storage := &hookStorage{MemoryStorage: NewMemoryStorage()}
+		job := &testJob{storage: storage, retryLimit: retryLimit}
+		job.cfg = storeArchive(t, storage, "zip", buildUnsupportedZip(t, bad, "z.bin"))
+		if !job.run() {
+			t.Fatalf("cron gave up after %d runs, last error: %v", len(job.runErrs), job.runErrs[len(job.runErrs)-1])
+		}
+		if got := len(job.runErrs); got != maxRetryLimitStops {
+			t.Errorf("%d runs stopped before the job completed, want %d", got, maxRetryLimitStops)
+		}
+		for i, err := range job.runErrs {
+			if !strings.Contains(err.Error(), "retry limit reached: 200 retries used") {
+				t.Errorf("run %d error = %v, want the retry limit", i+1, err)
+			}
+		}
+		if got := job.lost(t, bad+1); got != bad {
+			t.Errorf("job reports %d failed entries, want %d", got, bad)
+		}
+	})
+}
+
 // The runs that stop at the retry limit must not use up all runs of the cron, or
 // the job never says what is wrong with the files.
 func TestArchiveOfBadEntriesFailsOnTheirErrorAfterTheRetryLimit(t *testing.T) {

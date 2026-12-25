@@ -100,7 +100,7 @@ describe("a client that reads the job", () => {
   };
 
   test("sees how many files a completed extraction could not store", async () => {
-    await report({ status: "completed", totalFiles: 5, fileCount: 3, error: "2 of 5 entries failed to extract; first: a.txt: upload: 503" });
+    await report({ status: "completed", totalFiles: 5, fileCount: 3, failedFiles: 2, error: "2 of 5 entries failed to extract; first: a.txt: upload: 503" });
     expect(await seen()).toMatchObject({ status: "completed", failedFiles: 2, error: expect.stringContaining("a.txt") });
   });
 
@@ -109,8 +109,9 @@ describe("a client that reads the job", () => {
     expect(await seen()).not.toHaveProperty("failedFiles");
   });
 
-  test("sees no failed files of a job that completed without a total", async () => {
-    await report({ status: "completed", fileCount: 3, error: "1 of 4 entries failed to extract; first: a.txt: upload: 503" });
+  test("sees the number of the last report when a run is repeated", async () => {
+    await report({ status: "completed", totalFiles: 5, fileCount: 3, failedFiles: 2, error: "2 of 5 entries failed to extract; first: a.txt: upload: 503" });
+    await report({ status: "completed", totalFiles: 5, fileCount: 5 });
     expect(await seen()).not.toHaveProperty("failedFiles");
   });
 

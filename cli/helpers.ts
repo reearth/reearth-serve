@@ -77,12 +77,17 @@ function formatHosting(hosting: AssetVersion["hosting"]): string[] {
   return lines;
 }
 
+/** Empty unless the job completed without some of its files. */
+export function lostFiles(job: Job): string {
+  return job.failedFiles ? `, without ${job.failedFiles} of ${job.totalFiles ?? "its"} files` : "";
+}
+
 export function formatJob(job: Job): string {
   const lines = [
     `ID:        ${job.id}`,
     `Asset:     ${job.assetId}`,
     `Type:      ${job.type}`,
-    `Status:    ${job.status}${job.failedFiles ? `, without ${job.failedFiles} of ${job.totalFiles} files` : ""}`,
+    `Status:    ${job.status}${lostFiles(job)}`,
     `Updated:   ${new Date(job.updatedAt).toISOString()}`,
   ];
   if (job.failureClass) lines.push(`Failure class: ${job.failureClass}`);

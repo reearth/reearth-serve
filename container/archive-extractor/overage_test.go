@@ -120,7 +120,7 @@ func TestBytesBeyondDeclaredSizesShareOneAllowance(t *testing.T) {
 		deflatedZeros(t, "a.gml", 2048, mib),
 		deflatedZeros(t, "b.gml", 2048, mib),
 	), ExtractionConfig{Limits: ExtractionLimits{MaxTotalBytes: 7 * mib / 2}, MaxConcurrency: 2})
-	assertNothingStored(t, err, storage.MemoryStorage, "a", "MAX_EXTRACTED_BYTES")
+	assertNothingStored(t, err, storage.MemoryStorage, "a", 2, "MAX_EXTRACTED_BYTES")
 
 	errs := beforeStartingOver(t, storage.checkpoints).Errors
 	if len(errs) != 2 {
@@ -137,5 +137,5 @@ func TestEntrySmallerThanDeclaredIsNotStored(t *testing.T) {
 	t.Parallel()
 	storage := &checkpointStorage{MemoryStorage: NewMemoryStorage()}
 	err := runArchive(t, storage, "a", "a.zip", rawZip(t, deflatedZeros(t, "a.gml", 4096, 2048)), ExtractionConfig{})
-	assertNothingStored(t, err, storage.MemoryStorage, "a", "decodes to 2048 bytes, central directory declares 4096")
+	assertNothingStored(t, err, storage.MemoryStorage, "a", 1, "decodes to 2048 bytes, central directory declares 4096")
 }
