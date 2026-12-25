@@ -251,7 +251,7 @@ Prepare the bucket as follows:
 | `GET` | `/api/v1/assets/:id/files` | List files of the active version (NDJSON stream, `?prefix=` filter; a single-file asset's entry carries its `sha256` and `integrity`). A zip is listed from its own central directory as soon as the upload completes |
 | `DELETE` | `/api/v1/assets/:id` | Delete asset and all versions |
 | `POST` | `/api/v1/assets/uploads` | Create presigned upload session |
-| `POST` | `/api/v1/assets/uploads/:id/complete` | Complete upload session |
+| `POST` | `/api/v1/assets/uploads/:id/complete` | Complete upload session. Answers `422` and has the cleanup cron delete the file when it is larger than the declared `size` |
 | `POST` | `/api/v1/assets/:id/extract` | Start archive extraction |
 | `POST` | `/api/v1/assets/:id/signed-urls` | Mint a delivery token for a restricted asset (`{ prefix?, versionId?, expiresIn? }`) |
 | `GET` | `/api/v1/assets/:id/hosts` | List the asset's site hosts (named subdomains and custom domains) |

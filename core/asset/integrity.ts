@@ -47,6 +47,14 @@ export class ChecksumMismatchError extends Error {
   }
 }
 
+/** Thrown when a presigned upload stored more bytes than its session declared. */
+export class DeclaredSizeExceededError extends Error {
+  constructor() {
+    super("The uploaded file is larger than its declared size; nothing was stored");
+    this.name = "DeclaredSizeExceededError";
+  }
+}
+
 /**
  * Thrown by `uploadVersion` while the asset's first upload declared a hash
  * that is still being verified (ADR-017 §2). A mismatch deletes that upload

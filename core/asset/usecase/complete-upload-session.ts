@@ -5,7 +5,7 @@ import type { Job } from "../../job/model";
 import { assetRoot, storageKey } from "./shared";
 import { finaliseArchive, writtenKeys } from "./finalise-archive";
 import type { ArchiveCache } from "../../archive";
-import { ChecksumMismatchError } from "../integrity";
+import { ChecksumMismatchError, DeclaredSizeExceededError } from "../integrity";
 import { siteUrlFor } from "../../site/url";
 import { enqueueThumbnail } from "../../thumbnail/queue";
 import type { ThumbnailMessage } from "../../thumbnail/queue";
@@ -64,6 +64,7 @@ export async function completeUploadSession(
   };
   const completed = await alreadyCompleted();
   if (completed) return completed;
+  if (session.oversized) throw new DeclaredSizeExceededError();
 
   // Complete the multipart upload unless a previous attempt already did and
   // then failed on the metadata write: the session survives that failure so
@@ -81,13 +82,15 @@ export async function completeUploadSession(
 
   const { blobRefs } = options;
   const { mismatch, ...integrity } = sessionIntegrity(session, head, options.blobStorage === true);
-  const refusal = mismatch
+  const refusal = (exceedsDeclaredSize(session, head) ? new DeclaredSizeExceededError() : undefined)
+    ?? mismatch
     ?? (head.contentEncoding === "gzip" && !(await holdsGzip(storage, key, head.size)) ? new NotGzipError() : undefined);
   if (refusal) {
     // The bytes went straight to storage, so this is the first look at them.
     // They are not what the client declared (a store that checks the hash would
-    // have refused the write), or nothing could read them under their label. So
-    // they are not kept and the session is spent (ADR-017 §2).
+    // have refused the write), there are more of them than it declared, or
+    // nothing could read them under their label. So they are not kept and the
+    // session is spent (ADR-017 §2).
     // Giving the key up first stops any other completion of this session; if
     // one was faster, the object is its asset's.
     await blobRefs.giveUp([key], id, Math.max(Date.now(), session.expiresAt));
@@ -95,7 +98,19 @@ export async function completeUploadSession(
     if (faster) return faster;
     // The sweep deletes the object. Deleting it here could hit the row of a
     // completion by a release that does not consult the ledger.
-    await sessions.delete(id);
+    if (refusal instanceof DeclaredSizeExceededError) {
+      // Kept until its URL expires, so a client that lost this answer gets it
+      // again, whatever it has stored under the URL since.
+      const secondsLeft = Math.ceil((session.expiresAt - Date.now()) / 1000);
+      try {
+        await sessions.save({ ...session, oversized: true }, Math.max(MIN_SESSION_TTL_SECONDS, secondsLeft));
+      } catch (e) {
+        // The answer stands. A retry finds the size too large again.
+        console.error("Failed to record a refused upload:", e);
+      }
+    } else {
+      await sessions.delete(id);
+    }
     throw refusal;
   }
 
@@ -274,6 +289,19 @@ function sessionIntegrity(
   if (!verifiable) return {};
   if (session.sha256) return { sha256: session.sha256, integrity: "pending" };
   return { integrity: "pending" };
+}
+
+/** Workers KV refuses a shorter life. */
+const MIN_SESSION_TTL_SECONDS = 60;
+
+/**
+ * The declared size of an upload labelled gzip is that of the file before
+ * compression. A file that does not compress grows a little, by less than a
+ * seventh with zlib's least effective settings, and the header takes room.
+ */
+function exceedsDeclaredSize(session: UploadSession, head: { size: number; contentEncoding?: string }): boolean {
+  const limit = head.contentEncoding === "gzip" ? session.size + Math.ceil(session.size / 7) + 1024 : session.size;
+  return head.size > limit;
 }
 
 async function holdsGzip(storage: FileStorage, key: string, size: number): Promise<boolean> {

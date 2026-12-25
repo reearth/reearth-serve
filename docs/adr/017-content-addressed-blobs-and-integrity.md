@@ -586,6 +586,13 @@ before; there is no `blobs/` layer yet.
   left to the sweep);
   when it does not, the declared hash is recorded as `pending`, or not at
   all while storage by hash is off (§7).
+- Presigned uploads of any kind: a presigned URL does not limit how much a
+  client stores under it, so completion compares the stored size with the
+  declared one. A larger object is answered with 422 and left to the sweep,
+  like a mismatch, and the session stays spent: until its URL expires, a retry
+  gets the same answer. The declared size of an upload labelled gzip is the
+  size before compression, so there the object may be a seventh and 1 KiB
+  larger than declared.
 - Reads: `/files` sends `X-Content-SHA256` (CORS-exposed) only when the body
   is the upload's own stored bytes (whole, ranged, or gzip passed through),
   the row is `verified`, and the object was not replaced since completion (§5);
