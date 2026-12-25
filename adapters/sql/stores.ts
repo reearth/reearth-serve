@@ -210,11 +210,28 @@ export function jobUpsertArgs(job: Job): SqlValue[] {
   ] as SqlValue[];
 }
 
+/** The same write, only while the job has the status ?12 and the update time ?13. */
+const JOB_REPLACE_SQL =
+  `INSERT OR REPLACE INTO jobs
+         (id, asset_id, type, status, created_at, updated_at, retry_count, session_id, project_id, version_id, meta)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11
+         WHERE EXISTS (SELECT 1 FROM jobs WHERE id = ?1 AND status = ?12 AND updated_at = ?13)`;
+
+/** Shared with the batch writer. Affects no row when the job is not as it was `seen`. */
+export function jobReplace(seen: Pick<Job, "status" | "updatedAt">, next: Job): { sql: string; args: SqlValue[] } {
+  return { sql: JOB_REPLACE_SQL, args: [...jobUpsertArgs(next), seen.status, seen.updatedAt] };
+}
+
 export class SqlJobStore implements JobStore {
   constructor(private db: SqlClient) {}
 
   async save(job: Job): Promise<void> {
     await this.db.execute(JOB_UPSERT_SQL, jobUpsertArgs(job));
+  }
+
+  async replace(seen: Pick<Job, "status" | "updatedAt">, next: Job): Promise<boolean> {
+    const { sql, args } = jobReplace(seen, next);
+    return (await this.db.execute(sql, args)).rowsAffected > 0;
   }
 
   async find(id: string): Promise<Job | null> {

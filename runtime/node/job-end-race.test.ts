@@ -3,9 +3,11 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { createApp } from "../../core/app";
 import { handleScheduled } from "../../core/cleanup/handler";
+import { touchPendingJob } from "../../core/job/usecase";
 import { buildNodeRuntime, type NodeRuntime } from "./deps";
 
 const SECRET = "test-secret";
+const SESSION = "0".repeat(16);
 
 let runtime: NodeRuntime;
 let app: ReturnType<typeof createApp>;
@@ -30,7 +32,7 @@ function between(other: () => Promise<unknown>) {
 const state = async () => [(await runtime.deps.jobs.find("a1"))?.status, (await runtime.deps.metadata.find("a1"))?.status];
 
 beforeEach(async () => {
-  runtime = buildNodeRuntime({ INTERNAL_API_SECRET: SECRET });
+  runtime = buildNodeRuntime({ INTERNAL_API_SECRET: SECRET, ANONYMOUS_UPLOAD_ENABLED: "true" });
   runtime.deps.extractionQueue = { send: async () => {} };
   app = createApp(runtime.deps);
   const now = Date.now();
@@ -65,5 +67,56 @@ describe("a job that completes while something else decides about it", () => {
     between(complete);
     await handleScheduled(runtime.deps);
     expect(await state()).toEqual(completed);
+  });
+});
+
+describe("other writers that read a job before it completed", () => {
+  const completeRow = async (id = "a1") => {
+    const job = (await runtime.deps.jobs.find(id))!;
+    await runtime.deps.jobs.save({ ...job, status: "completed", updatedAt: job.updatedAt + 1 });
+  };
+  /** Completes the job right after the next writer has read it. */
+  const completeAfterFind = (id: string) => {
+    const find = runtime.deps.jobs.find.bind(runtime.deps.jobs);
+    vi.spyOn(runtime.deps.jobs, "find").mockImplementationOnce(async (wanted) => {
+      const job = await find(wanted);
+      await completeRow(id);
+      return job;
+    });
+  };
+  const post = (path: string) => app.fetch(new Request(`http://localhost/api/v1${path}`, { method: "POST", headers: { "X-Session-Id": SESSION } }));
+  const setStatus = async (status: "failed" | "pending") => {
+    const job = (await runtime.deps.jobs.find("a1"))!;
+    await runtime.deps.jobs.save({ ...job, status });
+  };
+
+  test("a job that is touched after a failed launch stays completed", async () => {
+    await setStatus("pending");
+    completeAfterFind("a1");
+    await touchPendingJob(runtime.deps.jobs, "a1");
+    expect((await runtime.deps.jobs.find("a1"))?.status).toBe("completed");
+  });
+
+  test.each(["running", "failed"])("a verification that completed is not set back by a %s report", async (status) => {
+    const now = Date.now();
+    await runtime.deps.metadata.save({ id: "a2", filename: "b.bin", contentType: "x/y", size: 1, createdAt: now, expiresAt: 0, integrity: "pending" }, 0);
+    await runtime.deps.jobs.save({ id: "check", assetId: "a2", type: "integrity-verification", status: "running", createdAt: now, updatedAt: now });
+    between(() => completeRow("check"));
+    await app.fetch(new Request("http://localhost/api/internal/jobs/check/status", {
+      method: "POST", body: JSON.stringify({ status, error: "late" }), headers: { "Content-Type": "application/json", Authorization: `Bearer ${SECRET}` },
+    }));
+    expect((await runtime.deps.jobs.find("check"))?.status).toBe("completed");
+  });
+
+  test.each(["/jobs/a1/retry", "/assets/a1/extract"])("POST %s does not start a job again that completed meanwhile", async (path) => {
+    const now = Date.now();
+    const asset = (await runtime.deps.metadata.find("a1"))!;
+    await runtime.deps.sessions.save({ id: SESSION, createdAt: now, expiresAt: now + 60_000 }, 60);
+    await runtime.deps.jobs.save({ ...(await runtime.deps.jobs.find("a1"))!, sessionId: SESSION });
+    await runtime.deps.metadata.save({ ...asset, type: "archive", sessionId: SESSION, status: "failed" }, 0);
+    await setStatus("failed");
+    completeAfterFind("a1");
+    expect((await post(path)).status).toBe(409);
+    expect((await runtime.deps.jobs.find("a1"))?.status).toBe("completed");
   });
 });

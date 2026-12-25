@@ -80,6 +80,8 @@ export type BackfillOutcome =
   | "recorded"
   /** The read failed; the cron runs the job again. */
   | "retry"
+  /** The job is no longer as it was read; nothing written. */
+  | "changed"
   /** The row's object is not in the store; nothing written, the job is closed. */
   | "missing"
   /** Nothing to do: row gone, already hashed or replaced, or the job closed. */
@@ -140,11 +142,11 @@ async function findRow(deps: Pick<BackfillDeps, "metadata" | "versions">, job: J
 async function openRow(deps: BackfillDeps, job: Job, now: number): Promise<Row | null> {
   const row = await findRow(deps, job);
   if (!row) {
-    await deps.jobs.save(closedAsFailed(job, `${job.versionId ? "version" : "asset"} no longer exists`, now));
+    await deps.jobs.replace(job, closedAsFailed(job, `${job.versionId ? "version" : "asset"} no longer exists`, now));
     return null;
   }
   if (!isUnhashed(row)) {
-    await deps.jobs.save({ ...job, status: "completed", updatedAt: now, completedAt: now });
+    await deps.jobs.replace(job, { ...job, status: "completed", updatedAt: now, completedAt: now });
     return null;
   }
   return row;
@@ -163,7 +165,7 @@ async function objectMissing(storage: FileStorage, key: string): Promise<boolean
 }
 
 async function closeMissing(deps: BackfillDeps, job: Job, key: string, now: number): Promise<void> {
-  await deps.jobs.save(closedAsFailed(job, `object ${key} is missing from the store; no hash recorded`, now));
+  await deps.jobs.replace(job, closedAsFailed(job, `object ${key} is missing from the store; no hash recorded`, now));
   console.warn(`integrity backfill: ${job.versionId ? `version ${job.versionId}` : `asset ${job.assetId}`} has no object at ${key}; left without a hash`);
 }
 
@@ -194,8 +196,8 @@ export async function applyBackfillResult(
   if (!row) return "settled";
 
   if (report.status === "running") {
-    await deps.jobs.save({ ...job, status: "running", updatedAt: now, startedAt: job.startedAt ?? now });
-    return "running";
+    const running: Job = { ...job, status: "running", updatedAt: now, startedAt: job.startedAt ?? now };
+    return (await deps.jobs.replace(job, running)) ? "running" : "changed";
   }
 
   if (report.status === "failed" || !isSha256Hex(report.sha256)) {
@@ -206,8 +208,8 @@ export async function applyBackfillResult(
     }
     // `failed` with budget left is what the cron's retry pass re-runs.
     const error = report.status === "failed" ? report.error : `verifier reported a malformed SHA-256: ${report.sha256}`;
-    await deps.jobs.save({ ...job, status: "failed", error, updatedAt: now, completedAt: now });
-    return "retry";
+    const failed: Job = { ...job, status: "failed", error, updatedAt: now, completedAt: now };
+    return (await deps.jobs.replace(job, failed)) ? "retry" : "changed";
   }
 
   const recorded = await deps.integrityBackfills.complete({

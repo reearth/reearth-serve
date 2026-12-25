@@ -328,6 +328,7 @@ if (import.meta.vitest) {
   function mockJobs(existing: Set<string>): import("../job/repository").JobStore {
     return {
       save: vi.fn(),
+      replace: vi.fn(async () => true),
       find: vi.fn(async (id: string) => existing.has(id) ? { id } as any : null),
       delete: vi.fn(async (id: string) => { existing.delete(id); }),
       list: vi.fn(async () => ({ items: [], cursor: undefined })),

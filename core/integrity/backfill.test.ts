@@ -263,7 +263,7 @@ describe("applyBackfillResult", () => {
 
     expect(await applyBackfillResult(deps, job, { status: "failed", error: "connection reset" })).toBe("retry");
     expect(await deps.jobs.find(job.id)).toMatchObject({ status: "failed", retryCount: 0, error: "connection reset" });
-    expect(await applyBackfillResult(deps, job, { status: "completed", sha256: "nothex" })).toBe("retry");
+    expect(await applyBackfillResult(deps, (await deps.jobs.find(job.id))!, { status: "completed", sha256: "nothex" })).toBe("retry");
     expect((await deps.metadata.find("a1"))?.sha256).toBeUndefined();
   });
 

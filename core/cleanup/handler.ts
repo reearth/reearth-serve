@@ -184,8 +184,7 @@ async function retriggerPendingJobs(deps: Deps, queues: RetryQueues): Promise<vo
       if (!reportsStatus(job)) {
         // Out of retries means the object could not be read, not that it is
         // wrong: the row stays as it was, and the closed job says so.
-        await jobs.save(updatedJob);
-        console.log(`Marked ${job.type} job ${job.id} (asset ${job.assetId}) as permanently failed: max retries exceeded`);
+        if (await jobs.replace(job, updatedJob)) console.log(`Marked ${job.type} job ${job.id} (asset ${job.assetId}) as permanently failed: max retries exceeded`);
         continue;
       }
       const asset = await metadata.find(job.assetId);
@@ -202,8 +201,8 @@ async function retriggerPendingJobs(deps: Deps, queues: RetryQueues): Promise<vo
       // already settled):
       // close the job instead of finding it again every tick, where it would
       // take one of the MAX_RETRIABLE_PER_TICK slots forever.
-      await jobs.save(closedAsFailed(job, "nothing left to run: the asset or version is gone, or already settled", Date.now()));
-      console.log(`Closed job ${job.id} (asset ${job.assetId}): nothing left to run`);
+      const closed = closedAsFailed(job, "nothing left to run: the asset or version is gone, or already settled", Date.now());
+      if (await jobs.replace(job, closed)) console.log(`Closed job ${job.id} (asset ${job.assetId}): nothing left to run`);
       continue;
     }
     if (sent === "unsent") continue;

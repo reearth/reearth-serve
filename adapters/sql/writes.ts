@@ -4,7 +4,7 @@ import type { SqlClient, SqlResult, SqlStatement, SqlValue } from "../../core/sq
 import {
   ASSET_UPSERT_SQL, assetCreateArgs,
   ASSET_EXTRACTION_UPDATE_SQL, assetExtractionUpdateArgs,
-  JOB_UPSERT_SQL, jobUpsertArgs,
+  JOB_UPSERT_SQL, jobReplace, jobUpsertArgs,
   VERSION_INSERT_SQL, versionInsertArgs, assignedVersion,
   VERSION_EXTRACTION_UPDATE_SQL, versionExtractionUpdateArgs,
   USAGE_INCREMENT_SQL, usageIncrementArgs,
@@ -107,9 +107,8 @@ export class SqlAtomicWrites implements AtomicWrites {
     const mirrors: SqlStatement[] = [];
     if (asset) mirrors.push({ sql: ASSET_EXTRACTION_UPDATE_SQL, args: assetExtractionUpdateArgs(asset) });
     if (version) mirrors.push({ sql: VERSION_EXTRACTION_UPDATE_SQL, args: versionExtractionUpdateArgs(version) });
-    const row: SqlStatement = { sql: JOB_UPSERT_SQL, args: jobUpsertArgs(job) };
     if (!seen) {
-      await this.db.batch([row, ...mirrors]);
+      await this.db.batch([{ sql: JOB_UPSERT_SQL, args: jobUpsertArgs(job) }, ...mirrors]);
       return true;
     }
     const holds = (first: number) => ({
@@ -122,7 +121,7 @@ export class SqlAtomicWrites implements AtomicWrites {
         const guard = holds(args.length + 1);
         return { sql: `${sql} AND ${guard.sql}`, args: [...args, ...guard.args] };
       }),
-      guarded(row, holds),
+      jobReplace(seen, job),
     ]);
     return results[results.length - 1].rowsAffected > 0;
   }
