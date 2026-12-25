@@ -44,13 +44,9 @@ if [ -z "${DOCKER_TEST_THUMBNAIL_IMAGE:-}" ]; then
   docker build --quiet --tag "$DOCKER_TEST_THUMBNAIL_IMAGE" container/thumbnail
 fi
 
-# node_modules of the host may hold binaries of another platform, so Serve goes
-# in as one file. The thumbnail handler needs a bundler that loads wasm.
-npx esbuild runtime/node/index.ts --bundle --platform=node --format=esm --target=node22 \
-  --external:../../core/thumbnail/handler --log-level=warning --outfile="$BUILD/runtime/node/index.mjs"
-mkdir -p "$BUILD/runtime/cloudflare" "$BUILD/runtime/sql"
-cp -R adapters/cloudflare/migrations "$BUILD/runtime/cloudflare/"
-cp -R adapters/sql/migrations "$BUILD/runtime/sql/"
+# node_modules of the host may hold binaries of another platform, so Serve goes in bundled.
+npm run --silent build:node
+cp -R dist/node/. "$BUILD/"
 
 docker network create "$STORE_NETWORK" > /dev/null
 docker network create --internal --opt com.docker.network.bridge.gateway_mode_ipv4=isolated "$JOBS_NETWORK" > /dev/null
@@ -75,7 +71,7 @@ docker create --name "$NAME-serve" --network "$STORE_NETWORK" \
   --env CONTAINER_CALLBACK_URL=http://serve:8788 \
   --env CONTAINER_EXTRACTOR_IMAGE="$DOCKER_TEST_EXTRACTOR_IMAGE" --env CONTAINER_EXTRACTOR_MEMORY_MB=256 \
   --env CONTAINER_THUMBNAIL_IMAGE="$DOCKER_TEST_THUMBNAIL_IMAGE" \
-  "$NODE_IMAGE" node --experimental-sqlite /app/runtime/node/index.mjs > /dev/null
+  "$NODE_IMAGE" node --experimental-sqlite /app/bin/start.mjs > /dev/null
 docker network connect --alias serve "$JOBS_NETWORK" "$NAME-serve"
 docker start "$NAME-serve" > /dev/null
 

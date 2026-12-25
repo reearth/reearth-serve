@@ -35,7 +35,10 @@
     "db:hash": "bash scripts/atlas.sh migrate hash --env d1 && bash scripts/atlas.sh migrate hash --env node",
     "db:check": "bash scripts/db-check.sh",
     "keys:revoke": "NODE_OPTIONS=--experimental-sqlite tsx scripts/revoke-service-keys.ts",
-    "start:node": "NODE_OPTIONS=--experimental-sqlite tsx runtime/node/index.ts",
+    "build:node": "node scripts/build-node.mjs",
+    "start:node": "NODE_OPTIONS=--experimental-sqlite tsx runtime/node/start.ts",
+    "check:node": "NODE_OPTIONS=--experimental-sqlite tsx runtime/node/check.ts",
+    "db:adopt": "NODE_OPTIONS=--experimental-sqlite tsx runtime/node/adopt.ts",
     "cli": "tsx cli/index.ts"
   },
   "dependencies": {

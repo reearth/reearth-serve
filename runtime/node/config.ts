@@ -136,11 +136,32 @@ const MAX_THUMBNAIL_MEGAPIXELS = 30;
 
 export type Env = Record<string, string | undefined>;
 
+/** Each setting that can be wrong on its own. `loadConfig` stops at the first mistake. */
+export const SETTING_PARSERS: readonly ((env: Env) => unknown)[] = [
+  checkSiteIsolation,
+  containerLauncher,
+  parseS3Config,
+  parseLibsqlConfig,
+  parseTenancyConfig,
+  (env) => anonymousUploadEnabled(env, env.BASE_URL || "http://localhost"),
+  (env) => parseCredentialedOrigins(env.CREDENTIALED_ORIGINS),
+  (env) => env.DELIVERY_TOKEN_KEYS && parseDeliveryTokenKeys(env.DELIVERY_TOKEN_KEYS),
+  (env) => parseSignedPathPrefix(env.COMPAT_SIGNED_PATH_PREFIX),
+  (env) => thumbnailMegapixels(env.THUMBNAIL_MAX_MEGAPIXELS),
+  parseStorageQuotas,
+  (env) => parseEventRetention(env),
+  (env) => parseOriginalVersions(env.ORIGINAL_VERSIONS),
+  (env) => parseUpstreams(env.COMPAT_UPSTREAMS),
+  compatHostsOf,
+  (env) => compatS3Of(env, compatHostsOf(env)),
+  (env) => compatNoticeOf(env, compatHostsOf(env)),
+];
+
 export function loadConfig(env: Env): NodeConfig {
   const port = intOr(env.PORT, DEFAULT_PORT);
   const isolation = checkSiteIsolation(env);
-  const baseUrl = env.BASE_URL || `http://localhost:${port}`;
-  const compatHosts = parseCompatHosts({ api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST, s3: env.COMPAT_S3_HOST }, { baseUrl, siteHostSuffix: env.SITE_HOST_SUFFIX });
+  const baseUrl = baseUrlOf(env);
+  const compatHosts = compatHostsOf(env);
   const anonymousUpload = anonymousUploadEnabled(env, baseUrl);
   const blobStorageEnabled = env.BLOB_STORAGE_ENABLED === "true";
   const launcher = containerLauncher(env);
@@ -193,13 +214,24 @@ export function loadConfig(env: Env): NodeConfig {
     deliveryTokenKeys: env.DELIVERY_TOKEN_KEYS ? parseDeliveryTokenKeys(env.DELIVERY_TOKEN_KEYS) : null,
     compatApiHost: compatHosts.api,
     compatObjectsHost: compatHosts.objects,
-    compatS3: parseS3Settings(compatHosts.s3, { region: env.COMPAT_S3_REGION, secretKeys: env.COMPAT_SECRET_KEYS }),
+    compatS3: compatS3Of(env, compatHosts),
     compatSignedPathPrefix: parseSignedPathPrefix(env.COMPAT_SIGNED_PATH_PREFIX),
     compatUpstreams: parseUpstreams(env.COMPAT_UPSTREAMS),
-    compatNotice: parseNoticeConfig({ notice: env.COMPAT_ARCHIVE_NOTICE, key: env.COMPAT_NOTICE_KEY }, compatApiOrigin(compatHosts.api, baseUrl)),
+    compatNotice: compatNoticeOf(env, compatHosts),
     storageQuotas: parseStorageQuotas(env),
   };
 }
+
+const baseUrlOf = (env: Env) => env.BASE_URL || `http://localhost:${env.PORT || DEFAULT_PORT}`;
+
+function compatHostsOf(env: Env): CompatHostConfig {
+  return parseCompatHosts({ api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST, s3: env.COMPAT_S3_HOST }, { baseUrl: baseUrlOf(env), siteHostSuffix: env.SITE_HOST_SUFFIX });
+}
+
+const compatS3Of = (env: Env, { s3 }: CompatHostConfig) => parseS3Settings(s3, { region: env.COMPAT_S3_REGION, secretKeys: env.COMPAT_SECRET_KEYS });
+
+const compatNoticeOf = (env: Env, { api }: CompatHostConfig) =>
+  parseNoticeConfig({ notice: env.COMPAT_ARCHIVE_NOTICE, key: env.COMPAT_NOTICE_KEY }, compatApiOrigin(api, baseUrlOf(env)));
 
 function callbackUrl(value: string, others: { compatHosts: CompatHostConfig; siteHostSuffix: string | undefined }): string {
   const url = URL.canParse(value) ? new URL(value) : null;

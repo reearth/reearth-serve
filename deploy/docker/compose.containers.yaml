@@ -1,0 +1,24 @@
+# Archive extraction, in a container of its own for each archive. Use it with
+# compose.yaml, after building the image it starts:
+#
+#   docker build -t serve-extractor container/archive-extractor
+#   docker compose -f deploy/docker/compose.yaml -f deploy/docker/compose.containers.yaml up --detach
+#
+# This gives Serve the Docker socket, which is full control of this machine.
+# Set DOCKER_GROUP in .env to the group that owns the socket.
+services:
+  serve:
+    environment:
+      CONTAINER_LAUNCHER: docker
+      CONTAINER_NETWORK: serve-jobs
+      CONTAINER_EXTRACTOR_IMAGE: serve-extractor
+    group_add: ["${DOCKER_GROUP:?set DOCKER_GROUP to the ID of the group that owns /var/run/docker.sock}"]
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]
+    networks: [jobs]
+
+networks:
+  jobs:
+    name: serve-jobs
+    internal: true
+    # Docker 28 or later. The jobs cannot reach ports of this machine either.
+    driver_opts: { com.docker.network.bridge.gateway_mode_ipv4: isolated }

@@ -54,6 +54,20 @@ describe("the Node runtime's client IP (ADR-013 B7)", () => {
   });
 });
 
+test("the health check answers a probe by address, and nothing else does", async () => {
+  const handler = createNodeHandler(buildNodeRuntime({
+    BASE_URL: "https://serve.example.com",
+    SITE_HOST_SUFFIX: ".sites.example.net",
+    SITE_REGISTRABLE_DOMAIN: "example.net",
+  }));
+  const probe = (path: string, host: string) => handler(new Request(`http://${host}${path}`, { headers: { Host: host } }));
+  for (const host of ["10.0.3.7:8788", "[fd00::7]:8788"]) {
+    expect((await probe("/api/v1/health", host)).status).toBe(200);
+    expect((await probe("/api/v1/assets", host)).status).toBe(404);
+  }
+  expect((await probe("/api/v1/health", "unknown.example.org")).status).toBe(404);
+});
+
 describe("the Node runtime's compat host gate (ADR-019 §5)", () => {
   const request = (path: string, method = "GET") =>
     new Request(`http://localhost:8788${path}`, { method, headers: { Host: "storage.localhost:8788" } });
