@@ -55,4 +55,8 @@ describe("the cleanup trigger", () => {
   test("says nothing about one that is long enough", async () => {
     expect(await run("s".repeat(32))).toEqual([]);
   });
+
+  test("leaves it to the cleanup trigger, not the one for events", async () => {
+    expect(await run("s".repeat(31), "5-55/10 * * * *")).toEqual([]);
+  });
 });
