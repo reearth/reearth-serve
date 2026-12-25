@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { R2PresignedUrlGenerator } from "./presigned";
 
 const generator = new R2PresignedUrlGenerator({
@@ -51,5 +51,28 @@ describe("R2PresignedUrlGenerator checksum (ADR-017 §2)", () => {
     const put = await generator.generatePutUrl("assets/abc/a.txt", "text/plain", 60);
     expect(new URL(put.url).searchParams.get("X-Amz-SignedHeaders")).toBe("host");
     expect(put.headers).toEqual({});
+  });
+});
+
+describe("R2PresignedUrlGenerator.completeMultipartUpload", () => {
+  afterEach(() => void vi.unstubAllGlobals());
+
+  async function sentFor(etag: string): Promise<string> {
+    const fetch = vi.fn(async (_: Request) => new Response("<CompleteMultipartUploadResult/>"));
+    vi.stubGlobal("fetch", fetch);
+    await generator.completeMultipartUpload("assets/abc/a.bin", "u1", [{ partNumber: 1, etag }]);
+    return fetch.mock.calls[0][0].text();
+  }
+
+  test("sends an ETag as the store gave it", async () => {
+    expect(await sentFor('"9b2cf535f27731c974343645a3985328"')).toBe(
+      '<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>"9b2cf535f27731c974343645a3985328"</ETag></Part></CompleteMultipartUpload>',
+    );
+  });
+
+  test("sends markup in an ETag as text", async () => {
+    expect(await sentFor("a</ETag></Part><Part>&")).toBe(
+      "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>a&#60;/ETag&#62;&#60;/Part&#62;&#60;Part&#62;&#38;</ETag></Part></CompleteMultipartUpload>",
+    );
   });
 });

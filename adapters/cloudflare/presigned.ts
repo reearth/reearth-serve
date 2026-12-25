@@ -3,6 +3,9 @@ import type { UploadPart } from "../../core/asset/model";
 import type { PresignedPut, PresignedPutOptions, PresignedUrlGenerator } from "../../core/asset/repository";
 import { sha256HexToBase64 } from "../../core/asset/integrity";
 
+/** A quote needs no escape in an element's text, so an ordinary ETag is sent as the store gave it. */
+const xmlText = (text: string) => text.replace(/[&<>]/g, (c) => `&#${c.charCodeAt(0)};`);
+
 export class R2PresignedUrlGenerator implements PresignedUrlGenerator {
   private client: AwsClient;
   private endpoint: string;
@@ -116,7 +119,7 @@ export class R2PresignedUrlGenerator implements PresignedUrlGenerator {
 
     const xmlParts = parts
       .sort((a, b) => a.partNumber - b.partNumber)
-      .map((p) => `<Part><PartNumber>${p.partNumber}</PartNumber><ETag>${p.etag}</ETag></Part>`)
+      .map((p) => `<Part><PartNumber>${p.partNumber}</PartNumber><ETag>${xmlText(p.etag)}</ETag></Part>`)
       .join("");
     const body = `<CompleteMultipartUpload>${xmlParts}</CompleteMultipartUpload>`;
 
