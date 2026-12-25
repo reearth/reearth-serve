@@ -1,0 +1,70 @@
+# The event exporter (ADR-007, "Export"): moves events from D1 to Basin Catalog,
+# deletes them after the whole period, and repeats erasures.
+#
+# A Worker of its own, so that the Worker behind the public API can reach
+# neither bucket. scripts/deploy.sh does not deploy it. An operator does, after
+# the steps in docs/adr/007-webhooks-and-event-log.md:
+#   npx wrangler deploy -c runtime/event-exporter/wrangler.toml
+#
+# Secrets, set with `wrangler secret put <name> -c runtime/event-exporter/wrangler.toml`:
+#   CATALOG_TOKEN    reads and writes the warehouse bucket and its catalog, and nothing else
+#   OPERATOR_SECRET  32 characters or more; guards /status and /erasures
+# Without the first the scheduled job fails, without the second every route answers 503.
+
+name = "reearth-serve-event-exporter"
+main = "./index.ts"
+compatibility_date = "2025-03-10"
+compatibility_flags = ["nodejs_compat"]
+
+# No address until the operator gives it one, for example:
+# routes = [{ pattern = "event-exporter.example.net", custom_domain = true }]
+workers_dev = false
+preview_urls = false
+
+[observability]
+enabled = true
+
+# A full run reads, hashes and deletes 300,000 rows.
+[limits]
+cpu_ms = 300_000
+
+[vars]
+# From `wrangler basin catalog get <warehouse bucket>`.
+CATALOG_URI = "CATALOG_URI_PLACEHOLDER"
+CATALOG_WAREHOUSE = "CATALOG_WAREHOUSE_PLACEHOLDER"
+# Whole days. The live window is at least 30, because a D1 restore reaches back that far.
+EVENT_LIVE_DAYS = "30"
+EVENT_ARCHIVE_DAYS = "1825"
+
+# The database of the API Worker, which also applies its migrations.
+[[d1_databases]]
+binding = "DB"
+database_name = "reearth-serve"
+database_id = "D1_DATABASE_ID"
+
+# Private. Holds staging/ and erasures/. Give it a lifecycle rule that deletes
+# staging/ after one day, and none for erasures/.
+[[r2_buckets]]
+binding = "STAGING"
+bucket_name = "EVENT_STAGING_BUCKET"
+
+# `container.ts` picks the image and the size when it starts the container. The
+# policy cannot be changed once the application exists.
+[[containers]]
+class_name = "EventWarehouseContainer"
+scheduling_policy = "durable_object"
+
+[containers.images.warehouse]
+dockerfile = "../../container/event-warehouse/Dockerfile"
+build_context = "../../container/event-warehouse"
+
+[[durable_objects.bindings]]
+name = "WAREHOUSE"
+class_name = "EventWarehouseContainer"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["EventWarehouseContainer"]
+
+[triggers]
+crons = ["*/10 * * * *"]
