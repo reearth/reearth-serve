@@ -229,7 +229,7 @@ describe("the XML API's object subresources", () => {
   test.each([
     ["?acl", false], ["?acl=", false], ["?uploadId=u&partNumber=1", false], ["?retention", false], ["?legalHold", false],
     ["?encryption", false], ["?compose", false], ["?upload_id=abc", false],
-    ["", true], ["?userProject=p", true], ["?ACL", true],
+    ["", true], ["?userProject=p", true],
   ] as [string, boolean][])("a PUT with %s writes the object: %s", async (query, writes) => {
     const { f, id, editor } = await seeded("restricted");
     const body = "<AccessControlList/>";

@@ -28,7 +28,7 @@ import { storedMediaType } from "../file/media-type";
 import { newLeaseToken, type BindingKey, type CompatPublish, type LeaseToken, type RecordRef, type VersionRecord } from "./repository";
 import {
   parseBucketName,
-  type BucketName, type CommitIds, type CompatBucket, type CompatError, type ExactHashes, type ObjectInfo, type ObjectKey,
+  type BucketName, type CommitIds, type CompatBucket, type CompatError, type CredentialId, type ExactHashes, type ObjectInfo, type ObjectKey,
   type PutMeta, type Result, type SizedBody,
 } from "./model";
 
@@ -151,7 +151,7 @@ export function objectReader(deps: BindingDeps & Pick<ObjectLayerDeps, "storage"
 export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, now: () => number = Date.now): ObjectLayer {
   const deps = { ...base, ...base.recordAs({ type: "service", id: service.id }) };
   const { compat } = deps;
-  const authorized = (raw: string, action: ProjectAction) => authorizeBucket(deps, service, raw, action);
+  const authorized = (raw: string, action: ProjectAction, as = service) => authorizeBucket(deps, as, raw, action);
   const resolve = (bucket: CompatBucket, key: ObjectKey) => resolveKey(deps, bucket, key);
 
   async function describeAll(bucket: CompatBucket, objects: Resolved[]): Promise<ObjectInfo[]> {
@@ -400,8 +400,14 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
     return bound && { kind: "file", key: item.key, ...bound };
   }
 
-  async function described(raw: string, key: ObjectKey, action: ProjectAction): Promise<Result<{ r: Resolved; info: ObjectInfo }>> {
-    const auth = await authorized(raw, action);
+  /** The caller as it is now: its credential may have been revoked since the request began. */
+  async function currentService(): Promise<ServicePrincipal> {
+    const credential = await compat.findCredential(service.id as CredentialId);
+    return { ...service, revokedAt: credential ? credential.revokedAt : now() };
+  }
+
+  async function described(raw: string, key: ObjectKey, action: ProjectAction, as = service): Promise<Result<{ r: Resolved; info: ObjectInfo }>> {
+    const auth = await authorized(raw, action, as);
     if (!auth.ok) return auth;
     const found = await resolve(auth.value.bucket, key);
     if (!found.ok) return found;
@@ -499,11 +505,16 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
     },
 
     async changeGrant(raw, key, authorizedRequest) {
-      const found = await described(raw, key, "update_asset");
-      if (!found.ok) return found;
+      const before = await described(raw, key, "update_asset");
+      if (!before.ok) return before;
       const asked = await authorizedRequest();
       if (!asked.ok) return asked;
+      // The body can arrive long after the first check, so nothing read before it decides.
+      const found = await described(raw, key, "update_asset", await currentService());
+      if (!found.ok) return found;
       const { r, info } = found.value;
+      const seen = before.value.r.asset;
+      if (r.asset.id !== seen.id || accessModeOf(r.asset) !== accessModeOf(seen)) return fail({ code: "busy" });
       if (r.kind === "entry") return fail(ENTRY_HAS_NO_ACL);
       const decision = decideGrant(accessModeOf(r.asset), asked.value);
       if (decision.kind === "refuse") return fail({ code: decision.error });

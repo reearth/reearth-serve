@@ -244,12 +244,17 @@ it is the stricter of the two readings. Every other value or entity,
 `authenticatedRead` included, and a `predefinedAcl` given more than once,
 answers 400 before anything is stored, because an ACL the layer ignored
 would leave the object more visible than its writer asked. For the same
-reason an ACL in the other API's form, `x-goog-acl` on the request that
-starts a JSON upload or `predefinedAcl` on an XML `PUT`, answers 400. A V4 signature
+reason an ACL in a form the request does not read answers 400, whether
+it is a header or a query parameter: the other API's form (`x-goog-acl` on
+the request that starts a JSON upload, `predefinedAcl` on an XML `PUT`), a
+misspelt `predefinedacl`, `x-amz-acl`, the `x-amz-grant-*` headers, and any
+ACL on a chunk of a resumable upload. So does a name for an ACL other than
+`acl` in the metadata of a JSON upload. A V4 signature
 covers the method, path, query and signed headers, not the body. On a
 signed `PUT`, `x-goog-acl` therefore counts only when the URL signs it, and
 on a signed JSON upload an `acl` in the body answers 400 while a signed
-`predefinedAcl` applies.
+`predefinedAcl` applies. The object's name on such an upload must be in the signed
+query too: a name only in the body answers 400.
 
 The mode is written with the asset row, in the same write, and reads never
 consult the bucket: changing a bucket's default never publishes or hides an
@@ -348,7 +353,9 @@ on the same state. Real GCS answers `404` there. The write is a
 compare-and-set on the mode the decision read, so an access change that
 lands in between, a REST password above all, is never overwritten: the
 ACL call answers `503` instead, and the Go client leaves the retry to the
-application. Delivery reads the mode
+application. The mode and the credential are read again once the call's
+body has arrived, so a slow body cannot carry a permission past its
+revocation. Delivery reads the mode
 on every request (ADR-014 §5), so `/files` and the public delivery host
 (§6) follow the change at once, apart from copies of a version URL or a
 thumbnail that caches already hold.

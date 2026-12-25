@@ -71,10 +71,22 @@ function predefinedAclQuery(c: Context<GcsEnv>): AclParse {
 }
 
 function jsonAclOf(c: Context<GcsEnv>, resource: ObjectResource): AclParse {
+  const unread = Object.keys(resource).find((name) => name !== "acl" && isAclName(name));
+  if (unread) return { ok: false, message: `${unread} is not read in the object's metadata; use acl, or the query parameter predefinedAcl.` };
   if (c.get("signedHeaders") !== undefined && resource.acl !== undefined) {
     return { ok: false, message: "A signed URL does not cover the object's acl; sign predefinedAcl instead." };
   }
   return combineAcl(predefinedAclQuery(c), resourceAclOf(resource.acl));
+}
+
+const UNSIGNED_NAME = "A signed URL does not cover the object's name in the body; sign the name query parameter instead.";
+
+/** The key a JSON upload writes. A signature covers the query and not the body, so a signed upload takes its name from the query alone. */
+function objectNameOf(c: Context<GcsEnv>, resource: ObjectResource): { ok: true; name: string | null } | { ok: false; message: string } {
+  const signed = queryOf(c, "name");
+  const named = optionalString(resource.name);
+  if (signed === null && named !== null && c.get("signedHeaders") !== undefined) return { ok: false, message: UNSIGNED_NAME };
+  return { ok: true, name: signed ?? named };
 }
 
 function stringRecord(value: unknown): Record<string, string> | null {
@@ -171,6 +183,8 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
   aclRoutes(app, layerOf, apiOrigin);
 
   async function continueUpload(c: Context<GcsEnv>, id: string): Promise<Response> {
+    const unread = unreadAcl(c, {}, "set the ACL on the request that starts the upload");
+    if (unread) return gcsError("json", "invalid", unread);
     const range = contentRangeOf(c.req.header("Content-Range"));
     if (!range) return gcsError("json", "invalid", "Invalid Content-Range.");
     const declared = declaredHashesOf(c.req.header("X-Goog-Hash"));
@@ -209,8 +223,8 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
     }
     const generationMatch = generationQuery(c, "ifGenerationMatch");
     if (!generationMatch.ok) return gcsError("json", "invalid", "Invalid ifGenerationMatch.");
-    const unreadAcl = unreadJsonAcl(c);
-    if (unreadAcl) return gcsError("json", "invalid", unreadAcl);
+    const unread = unreadAcl(c, { query: "predefinedAcl" }, "use the query parameter predefinedAcl");
+    if (unread) return gcsError("json", "invalid", unread);
     if (uploadType === "resumable") {
       const begun = await beginUpload(c);
       if (begun instanceof Response) return begun;
@@ -238,8 +252,8 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
     if (!target) return gcsError("xml", "invalid", "Invalid object name.");
     const length = c.req.header("Content-Length");
     if (length === undefined || !/^\d+$/.test(length)) return gcsError("xml", "length_required");
-    const unreadAcl = unreadXmlAcl(c);
-    if (unreadAcl) return gcsError("xml", "invalid", unreadAcl);
+    const unread = unreadAcl(c, { header: WRITE_HEADERS.acl }, `use the ${WRITE_HEADERS.acl} header`);
+    if (unread) return gcsError("xml", "invalid", unread);
     const write = xmlWriteOf(c.req.raw.headers, Number(length), c.get("signedHeaders") ?? null);
     if (write instanceof Response) return write;
     const stream = c.req.raw.body ?? streamOf(new Uint8Array(0));
@@ -280,24 +294,26 @@ function xmlObjectOf(path: string | null): { bucket: string; key: ObjectKey } | 
   return key ? { bucket: path.slice(0, slash), key } : null;
 }
 
-function hasQueryParam(c: Context<GcsEnv>, lowerCaseName: string): boolean {
-  return [...new URL(c.req.url).searchParams.keys()].some((name) => name.toLowerCase() === lowerCaseName);
+function isAclName(name: string): boolean {
+  return /^(acl|predefinedacl|x-(goog|amz)-(acl|grant-.*))$/i.test(name);
 }
 
-function unreadJsonAcl(c: Context<GcsEnv>): string | null {
-  return c.req.header(WRITE_HEADERS.acl) !== undefined || hasQueryParam(c, WRITE_HEADERS.acl)
-    ? `${WRITE_HEADERS.acl} is read only on the XML API; use predefinedAcl.` : null;
+/**
+ * Names an ACL that this request does not read, because ignoring one could
+ * leave the object more visible than its writer asked. `read` is the one form
+ * the request does read, spelled exactly.
+ */
+function unreadAcl(c: Context<GcsEnv>, read: { header?: string; query?: string }, advice: string): string | null {
+  const header = [...c.req.raw.headers.keys()].find((name) => name !== read.header && isAclName(name));
+  if (header) return `The header ${header} is not read here; ${advice}.`;
+  const param = [...new URL(c.req.url).searchParams.keys()].find((name) => name !== read.query && isAclName(name));
+  return param === undefined ? null : `The query parameter ${param} is not read here; ${advice}.`;
 }
 
-function unreadXmlAcl(c: Context<GcsEnv>): string | null {
-  if (hasQueryParam(c, WRITE_HEADERS.acl)) return `${WRITE_HEADERS.acl} is read only as a header, not as a query parameter.`;
-  return hasQueryParam(c, "predefinedacl") ? `predefinedAcl is read only on the JSON API; use the ${WRITE_HEADERS.acl} header.` : null;
-}
-
-const UNSUPPORTED_XML_PRECONDITIONS = ["x-goog-if-generation-not-match", "x-goog-if-metageneration-match", "x-goog-if-metageneration-not-match"];
+const UNSUPPORTED_XML_HEADERS = ["x-goog-copy-source", "x-amz-copy-source", "x-goog-if-generation-not-match", "x-goog-if-metageneration-match", "x-goog-if-metageneration-not-match"];
 
 function xmlWriteOf(headers: Headers, size: number, signedHeaders: readonly string[] | null): { meta: PutMeta; md5: Uint8Array | null } | Response {
-  const unsupported = UNSUPPORTED_XML_PRECONDITIONS.find((name) => headers.has(name));
+  const unsupported = UNSUPPORTED_XML_HEADERS.find((name) => headers.has(name));
   if (unsupported) return gcsError("xml", "not_implemented", `Not implemented: ${unsupported}.`);
   const declaredMd5 = headers.get("Content-MD5");
   const md5 = declaredMd5 === null ? null : md5Of(declaredMd5);
@@ -400,8 +416,10 @@ async function beginUpload(c: Context<GcsEnv>): Promise<Omit<Upload, "body"> | R
   if (!userMeta) return gcsError("json", "invalid", "Invalid object metadata.");
   const acl = jsonAclOf(c, resource);
   if (!acl.ok) return gcsError("json", "invalid", acl.message);
+  const object = objectNameOf(c, resource);
+  if (!object.ok) return gcsError("json", "invalid", object.message);
   return {
-    name: queryOf(c, "name") ?? optionalString(resource.name),
+    name: object.name,
     meta: {
       contentType: optionalString(resource.contentType) ?? c.req.header("X-Upload-Content-Type") ?? "application/octet-stream",
       contentEncoding: optionalString(resource.contentEncoding),
@@ -500,8 +518,10 @@ async function multipartUpload(c: Context<GcsEnv>): Promise<Upload | Response> {
   if (mismatch) return gcsError("json", "invalid", mismatch);
   const acl = jsonAclOf(c, resource);
   if (!acl.ok) return gcsError("json", "invalid", acl.message);
+  const object = objectNameOf(c, resource);
+  if (!object.ok) return gcsError("json", "invalid", object.message);
   return {
-    name: queryOf(c, "name") ?? optionalString(resource.name),
+    name: object.name,
     meta: {
       contentType: optionalString(resource.contentType) ?? parts.mediaType ?? "application/octet-stream",
       contentEncoding: optionalString(resource.contentEncoding),
