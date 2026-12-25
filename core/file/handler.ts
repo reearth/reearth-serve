@@ -400,6 +400,7 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
     cacheControl: cacheControlFor({ pinned: immutable, contentType: sentMediaType(located.mediaType) }, policy),
     siteHost: rules.siteDisposition,
     storedEncoding: "omit",
+    farRange: "whole",
   });
 
   // `_headers` rules go on first, so everything the handler sets below — and
@@ -643,6 +644,8 @@ interface ServeOptions extends ReadConditions {
   siteHost: boolean;
   quotedEtag?: string;
   storedEncoding: "label" | "omit";
+  /** What a range past `MAX_DECODED_BEFORE_RANGE` gets: its part, or the whole file. */
+  farRange: "part" | "whole";
 }
 
 const SERVICE_GRANT: ServiceGrant = { proof: "service" };
@@ -650,6 +653,7 @@ const SERVICE_GRANT: ServiceGrant = { proof: "service" };
 export interface DeliveryTarget {
   object: OpenObject;
   quotedEtag: string;
+  farRange: ServeOptions["farRange"];
 }
 
 /**
@@ -667,7 +671,7 @@ async function locateSentAs(object: OpenObject, quotedEtag: string, { range, ifR
   return object.locate({ range: null, ifRange: undefined });
 }
 
-export async function deliverObject(request: Request, { object, quotedEtag }: DeliveryTarget): Promise<Response | null> {
+export async function deliverObject(request: Request, { object, quotedEtag, farRange }: DeliveryTarget): Promise<Response | null> {
   const conditions = conditionsOf(request);
   const located = await locateSentAs(object, quotedEtag, conditions);
   if (!located) return null;
@@ -681,6 +685,7 @@ export async function deliverObject(request: Request, { object, quotedEtag }: De
     siteHost: false,
     quotedEtag,
     storedEncoding: "label",
+    farRange,
   });
   if (res.status === 404) return null;
   res.headers.set("X-Content-Type-Options", "nosniff");
@@ -711,7 +716,8 @@ async function sendLocated(located: Located, opts: ServeOptions): Promise<Respon
   const isGzipStored = contentEncoding === "gzip";
   // A part of a gzip-stored file is cut from its decoded bytes, whose ETag is weak.
   const rangeEtag = isGzipStored ? undefined : opts.quotedEtag ?? representationEtag(file.etag, { transformed: false });
-  const honorsRange = ifRangeHolds(opts.ifRange, rangeEtag) && !(isGzipStored && startsTooFarIn(opts.range, located));
+  const isTooFar = isGzipStored && opts.farRange === "whole" && startsTooFarIn(opts.range, located);
+  const honorsRange = ifRangeHolds(opts.ifRange, rangeEtag) && !isTooFar;
   const { range, rangeHeader } = honorsRange ? opts : { range: null, rangeHeader: undefined };
   // Pass the stored gzip bytes through untouched when the client can take
   // them and asked for the whole file; every other path decodes.

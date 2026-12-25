@@ -337,8 +337,9 @@ describe.runIf(COMPAT_HOST && GO)("Go storage client v1.69 (e2e/compat-gcs)", ()
     const { admin, bucket, path, projectId } = await keyFileOnDisk({ mount: { prefix: "assets/", depth: 2, strip: "skip-top" } });
     const { stdout } = await scenario("mount", { E2E_GCS_KEY_FILE: path, E2E_GCS_BUCKET: bucket, E2E_GZIP_PASSTHROUGH: String(NODE_RUNTIME) });
     expect(stdout.trim().split("\n")).toEqual([
-      "listed: the archive and its 2 entries, whole, delimited and from an offset",
+      "listed: the archive and its 3 entries, whole, delimited and from an offset",
       "entries: attributes, whole reads and ranges match",
+      "a range more than 64 MiB into a deflated entry: the part",
       NODE_RUNTIME ? "gzip passthrough: the entry's own deflate stream" : "gzip passthrough: not checked behind a decoding proxy",
       "gocloud blob: list, attributes, read and range match",
       "write over an entry: 409",
