@@ -1,8 +1,13 @@
 import { describe, expect, test, vi } from "vitest";
 
 // The real base class needs the `cloudflare:workers` runtime.
-const stop = vi.hoisted(() => vi.fn());
-vi.mock("@cloudflare/containers", () => ({ Container: class { async onActivityExpired() { stop(); } } }));
+const { stop, destroy } = vi.hoisted(() => ({ stop: vi.fn(), destroy: vi.fn(async () => {}) }));
+vi.mock("@cloudflare/containers", () => ({
+  Container: class {
+    async onActivityExpired() { stop(); }
+    destroy() { return destroy(); }
+  },
+}));
 
 import { MemoryFileStorage } from "../memory/storage";
 import { CloudflareContainerLauncher, ThumbnailContainer } from "./container";
@@ -43,6 +48,72 @@ const answered = () => new Response('{"ok":true,"sizes":["xs","sm"]}');
 const params = { assetId: "a1", versionId: "v1", sourceKey: "assets/a1/v/v1/my photo.png", contentType: "image/png" };
 
 describe("ThumbnailContainer", () => {
+  const containerWith = (containerFetch: () => Promise<Response>, startAndWaitForPorts = async () => {}) =>
+    Object.assign(new (ThumbnailContainer as unknown as new () => ThumbnailContainer)(), { startAndWaitForPorts, containerFetch });
+
+  test("gives its instance back as soon as it has answered, and the answer can still be read", async () => {
+    destroy.mockClear();
+    let gone = false;
+    destroy.mockImplementationOnce(async () => { gone = true; });
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (gone) return controller.error(new Error("the container is gone"));
+        controller.enqueue(new TextEncoder().encode('{"permanent":true,"error":"not an image"}'));
+        controller.close();
+      },
+    }, { highWaterMark: 0 });
+    const res = await containerWith(async () => new Response(body, { status: 422 })).generate({}, {});
+    expect(destroy).toHaveBeenCalledTimes(1);
+    expect(res.status).toBe(422);
+    expect(await res.json()).toEqual({ permanent: true, error: "not an image" });
+  });
+
+  test.each([
+    ["the run", containerWith(async () => { throw new Error("gone"); }), "gone"],
+    ["the start", containerWith(async () => new Response(), async () => { throw new Error("no instance"); }), "no instance"],
+  ])("gives its instance back when %s fails", async (_, container, message) => {
+    destroy.mockClear();
+    await expect(container.generate({}, {})).rejects.toThrow(message);
+    expect(destroy).toHaveBeenCalledTimes(1);
+  });
+
+  test("keeps its instance while another run for the same image goes on", async () => {
+    destroy.mockClear();
+    const finish: (() => void)[] = [];
+    const container = containerWith(() => new Promise((resolve) => finish.push(() => resolve(new Response("{}")))));
+    const runs = [container.generate({}, {}), container.generate({}, {})];
+    await vi.waitFor(() => expect(finish).toHaveLength(2));
+    finish[0]();
+    await runs[0];
+    expect(destroy).not.toHaveBeenCalled();
+    finish[1]();
+    await runs[1];
+    expect(destroy).toHaveBeenCalledTimes(1);
+  });
+
+  test("a run that starts while the instance is being stopped waits for it", async () => {
+    destroy.mockClear();
+    let stopped = () => {};
+    destroy.mockImplementationOnce(() => new Promise<void>((resolve) => { stopped = resolve; }));
+    const start = vi.fn(async () => {});
+    const container = containerWith(async () => new Response("{}"), start);
+    await container.generate({}, {});
+    const next = container.generate({}, {});
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(start).toHaveBeenCalledTimes(1);
+    stopped();
+    expect((await next).status).toBe(200);
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+
+  test("an instance that cannot be stopped does not cost the answer", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    destroy.mockRejectedValueOnce(new Error("busy"));
+    expect((await containerWith(async () => new Response("{}")).generate({}, {})).status).toBe(200);
+    await vi.waitFor(() => expect(logged).toHaveBeenCalled());
+    logged.mockRestore();
+  });
+
   test.each(["answers", "fails"])("is not stopped as idle until a run %s", async (end) => {
     stop.mockClear();
     let settle = () => {};

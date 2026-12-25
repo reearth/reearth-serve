@@ -149,7 +149,7 @@ The write (`adapters/sql/thumbnails.ts`) sets this one key in SQL and leaves the
 
 ### 4. Generation pipeline
 
-Queue `reearth-serve-thumbnail` (producer and consumer in `wrangler.toml`), three retries, then a dead-letter queue.
+Queue `reearth-serve-thumbnail` (producer and consumer in `wrangler.toml`), ten retries, then a dead-letter queue.
 
 Enqueue trigger: the uploads in `core/asset/usecase/{upload,upload-version,complete-upload-session}.ts` when `contentType` is `image/jpeg`, `image/png`, `image/webp` or `image/gif`. Enqueueing is best effort: a queue error is logged and the upload succeeds. Regeneration (§7) is the other producer.
 
@@ -176,7 +176,7 @@ The cost is that most photos use the container, which is slower to start and is 
 
 **A runtime says what it can generate with** (`Deps.thumbnails.generators`): the in-process limits, or none, and whether it has a container. An image that needs a missing generator gets no thumbnails. Before, a runtime without the container tried every image under 20 MiB in process, which could exhaust the isolate's memory.
 
-**Failures.** A failure that would repeat is acknowledged with one log line and not retried: bytes that do not decode, a source that is gone, an image over the limits, or a GIF with no container. The container reports one as `422` with `permanent: true`. A source is also gone when its signed URL answers `404`. Anything else is retried after a delay that doubles from one minute, so that the attempts outlast a container start or rollout, and ends in the dead-letter queue.
+**Failures.** A failure that would repeat is acknowledged with one log line and not retried: bytes that do not decode, a source that is gone, an image over the limits, or a GIF with no container. The container reports one as `422` with `permanent: true`. A source is also gone when its signed URL answers `404`. Anything else is retried after a delay that doubles from one minute, up to 20 minutes, and ends in the dead-letter queue after ten retries. The attempts cover about two hours, which outlasts a container start, a rollout, or a time without a free instance.
 
 **Worker path** (`core/thumbnail/`):
 - Packages: `@jsquash/jpeg`, `@jsquash/png`, `@jsquash/webp`, `@jsquash/resize`.
@@ -190,10 +190,11 @@ The cost is that most photos use the container, which is slower to start and is 
 - **Credentials.** On Cloudflare the container holds no object store key. The Worker signs one GET URL for the source and one PUT URL for each of the four sizes, valid for 15 minutes, the longest a queue consumer may run, and sends them in the request. The container never logs or returns them. A request with some of the URLs missing answers 400. A request with none makes the container use its `OBJECT_STORE_*` settings, which is how it runs off Cloudflare (ADR-012). It then builds the keys itself, so it answers 400 to an asset or version ID that is not one plain path segment, and to a source key that is not under `assets/` or `blobs/` or holds an empty or dot segment.
 - **Accepted formats.** The first bytes must be those of a JPEG, PNG, WebP or GIF. The declared type is not used. The format read from the bytes names the libvips loader, so libvips does not search for one. `VIPS_BLOCK_UNTRUSTED=1` in the image also makes libvips refuse the loaders it marks as unsafe for untrusted input.
 - **Limits.** The source is at most 256 MiB and 16383 × 16383 pixels, the largest canvas WebP allows. Pixels are checked from the header, before any are decoded. Only the first frame of an animation is decoded, so the frame count does not multiply the pixels. In local runs with 4 GiB, the memory of `standard-1`, images of that size used up to 3.2 GiB, file cache included. A JPEG has at most 100 scans, because each one makes the decoder go over the whole image again. Encoders write about ten.
+- **Instances.** An instance serves one asset or version and is stopped as soon as it has answered every open request for it, so images of different tenants never share one. An idle instance would count towards the limit of 20. When they stayed up for two idle minutes, 100 large images at once used up the free instances and the retries of some of them. The queue runs at most 10 consumers, so at most 10 instances work at a time and the others are left for those still stopping. The rest of a burst waits in the queue, which uses no retries.
 - **One pass per size.** Each size is made from the pixels of the one before it. libvips does not compute an image until it is written, so the container first copies a resized image into memory. Without that, every smaller size repeated the work of all the larger ones.
-- **Time.** A run may take 10 minutes, which leaves some of the consumer's 15 for the start of the container. Reading the source may take 3 of them. A read or a write that is cut off answers 500, and an image that takes too long answers 422. A libvips call cannot be stopped, so one that still goes on 10 seconds later ends the process as well. The same happens when the caller is gone. An instance serves one asset or version, and the next request starts it again. The Worker does not stop a container as idle while it waits for a run.
+- **Time.** A run may take 10 minutes, which leaves some of the consumer's 15 for the start of the container. Reading the source may take 3 of them. A read or a write that is cut off answers 500, and an image that takes too long answers 422. A libvips call cannot be stopped, so one that still goes on 10 seconds later ends the process as well. The same happens when the caller is gone. The next request starts the instance again. The Worker does not stop a container as idle while it waits for a run.
 - **Metadata.** A thumbnail keeps the orientation tag of its source, and no other EXIF, no XMP and no colour profile.
-- **Answers.** 422 with `{"ok":false,"permanent":true,"error":"…"}` means that trying again would not help: the source is gone, is over a limit, is in another format, cannot be decoded, or takes too long. The consumer does not retry it. Every other failure answers 500. The consumer retries it after one, two and four minutes, and then the message goes to the dead-letter queue.
+- **Answers.** 422 with `{"ok":false,"permanent":true,"error":"…"}` means that trying again would not help: the source is gone, is over a limit, is in another format, cannot be decoded, or takes too long. The consumer does not retry it. Every other failure answers 500. The consumer retries it as described above.
 - The image runs as uid 65532.
 
 **During a rollout** the Worker and the container image change at different times. Either order gives the right thumbnails or an error that is retried:
@@ -201,7 +202,7 @@ The cost is that most photos use the container, which is slower to start and is 
 | Worker | Container | Result |
 |---|---|---|
 | Signs URLs | Older image, started with keys in its environment | It ignores the URLs and uses its keys. Correct thumbnails |
-| Signs URLs | Older image, started without keys | Answers 500 because no object store is configured. Retried. The three retries span seven minutes, and a container rollout takes one to two |
+| Signs URLs | Older image, started without keys | Answers 500 because no object store is configured. Retried. The retries span two hours, and a container rollout takes one to two |
 | Older, sends keys and no URLs | New image, started with those keys | It uses the keys. Correct thumbnails |
 | Older, sends keys and no URLs | New image that is already running without keys | Answers 500 because no object store is configured. Retried without a delay, so a job can use up its attempts and go to the dead-letter queue. This needs a rollback of the Worker within minutes |
 
@@ -318,7 +319,7 @@ A bulk regeneration mode (across all versions / all image assets) is deferred un
 - Without the container, only JPEG, PNG and plain lossy WebP up to 1024² pixels and 4 MiB get thumbnails.
 - Thumbnails cannot be independently versioned or accessed across versions — acceptable for this use case.
 - AVIF / HEIC deferral means clients without WebP support (rare in 2026) get no thumbnail.
-- Container cold start (a few seconds) hits the first large-image upload after idle. Acceptable because generation is async.
+- Every image that uses the container pays its cold start (a few seconds). Acceptable because generation is async.
 
 ## Implementation Plan
 

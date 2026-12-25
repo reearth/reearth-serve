@@ -81,31 +81,42 @@ export class ArchiveExtractorContainer extends Container {
 // regular HTTP request — the queue consumer awaits the response before acking.
 export class ThumbnailContainer extends Container {
   defaultPort = 8080;
-  // Idle quickly: thumbnail generation is bursty and short, so we don't keep
-  // instances warm long after a batch completes. Cost-vs-cold-start tradeoff
-  // favors short here because we already paid the queue-dispatch latency.
+  // Only for an instance that `generate` could not stop itself.
   sleepAfter = "2m";
   enableInternet = true;
 
   private runs = 0;
   private lastRunAt = 0;
+  private stopping = Promise.resolve();
 
   async generate(envVars: Record<string, string>, request: object): Promise<Response> {
     this.envVars = envVars;
     this.runs++;
     this.lastRunAt = Date.now();
     try {
+      // Until it is gone, an instance still looks as if it could take the run.
+      await this.stopping;
       await this.startAndWaitForPorts(8080);
-      return await this.containerFetch(
+      const res = await this.containerFetch(
         new Request("http://container/generate", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(request),
         }),
       );
+      // Read here, because the instance is stopped before the caller reads it.
+      return new Response(await res.arrayBuffer(), { status: res.status });
     } finally {
       this.runs--;
+      if (this.runs === 0) this.release();
     }
+  }
+
+  // An instance serves one image. Left idle, it would count towards
+  // max_instances for `sleepAfter`, and a burst of uploads would find none
+  // free. Not awaited: the answer does not depend on it.
+  private release(): void {
+    this.stopping = this.destroy().catch((e: unknown) => console.error("Thumbnail container did not stop:", e));
   }
 
   // The base class counts the time since a request started, so it would stop

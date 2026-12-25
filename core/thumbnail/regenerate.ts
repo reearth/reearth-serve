@@ -7,13 +7,13 @@ import type { ContextDeps } from "../types";
 import { planByBytes, planThumbnails, type Refusal } from "./plan";
 import type { ThumbnailGenerators, ThumbnailTarget } from "./port";
 
-/** Enough for one generation to finish, so repeated requests rarely overlap, and short enough to try again by hand. */
+/** Enough for one generation to finish, so requests rarely overlap unless the first is still being retried, and short enough to try again by hand. */
 export const VERSION_COOLDOWN_MS = 5 * 60 * 1000;
 /**
  * In each window of an hour, which opens with a first request, so the end of one
  * window and the start of the next can hold twice as many. About one a minute:
- * enough to repair a gallery by hand, and at most an hour of one container if
- * every source is large. An upload starts the same work without a limit, so
+ * enough to repair a gallery by hand, and about an hour of one container if
+ * every source is large and none has to be retried. An upload starts the same work without a limit, so
  * this only has to stop repetition from being cheaper.
  */
 export const OWNER_HOURLY_CAP = 60;
