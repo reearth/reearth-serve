@@ -123,8 +123,8 @@ export function buildTenancy(config: TenancyConfig, deps: { sql: SqlClient; kv: 
 
 function observed(tenancy: Tenancy, onDecision: OnDecision): Tenancy {
   return {
-    async enter(caller) {
-      const { user, scope } = await tenancy.enter(caller);
+    async enter(caller, options) {
+      const { user, scope } = await tenancy.enter(caller, options);
       return { user, scope: { ...scope, onDecision } };
     },
   };
@@ -148,7 +148,7 @@ export function serviceAuthorizer(config: TenancyConfig): Authorizer {
 function lazyExternalDirectory(opts: { origin: string; issuer: string; kv: KeyValue }): Tenancy {
   let loaded: Promise<Tenancy> | null = null;
   return {
-    async enter(caller) {
+    async enter(caller, options) {
       loaded ??= import("./external-directory").then(
         ({ externalDirectoryTenancy }) => externalDirectoryTenancy(opts),
         (error: unknown) => {
@@ -156,7 +156,7 @@ function lazyExternalDirectory(opts: { origin: string; issuer: string; kv: KeyVa
           throw error;
         },
       );
-      return (await loaded).enter(caller);
+      return (await loaded).enter(caller, options);
     },
   };
 }
