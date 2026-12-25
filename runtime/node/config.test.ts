@@ -25,7 +25,14 @@ describe("loadConfig", () => {
 
   test("containers call back at BASE_URL unless CONTAINER_CALLBACK_URL names another origin", () => {
     expect(loadConfig({ BASE_URL: "https://serve.test" }).containerCallbackUrl).toBe("https://serve.test");
-    expect(loadConfig({ CONTAINER_CALLBACK_URL: "http://serve:8788/" }).containerCallbackUrl).toBe("http://serve:8788");
+    expect(loadConfig({ INTERNAL_PORT: "8789", CONTAINER_CALLBACK_URL: "http://serve:8789/" }).containerCallbackUrl).toBe("http://serve:8789");
+  });
+
+  test("CONTAINER_CALLBACK_URL with another host needs a side that answers it", () => {
+    const env = { BASE_URL: "https://serve.test", CONTAINER_CALLBACK_URL: "http://serve:8788" };
+    expect(() => loadConfig(env)).toThrow("CONTAINER_CALLBACK_URL with another host than BASE_URL needs INTERNAL_PORT or SERVE_SIDE");
+    expect(loadConfig({ ...env, SERVE_SIDE: "internal" }).side).toBe("internal");
+    expect(loadConfig({ ...env, CONTAINER_CALLBACK_URL: "http://localhost:8788" }).side).toBe("both");
   });
 
   test.each(["serve:8788", "ftp://serve", "http://serve/path", "http://user:hunter2@serve", "http://serve?x=1"])(

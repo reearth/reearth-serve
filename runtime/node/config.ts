@@ -178,6 +178,10 @@ export function loadConfig(env: Env, platform: Platform = PLAIN_NODE): NodeConfi
   const containerCallbackUrl = env.CONTAINER_CALLBACK_URL
     ? callbackUrl(env.CONTAINER_CALLBACK_URL, { compatHosts, siteHostSuffix: env.SITE_HOST_SUFFIX })
     : baseUrl;
+  // Any other host is a site's, so the cron and containers would get 404 there.
+  if (ownSide === null && internalPort === null && !isApexHost(new URL(containerCallbackUrl).host, baseUrl, env.SITE_HOST_SUFFIX)) {
+    throw new Error("CONTAINER_CALLBACK_URL with another host than BASE_URL needs INTERNAL_PORT or SERVE_SIDE");
+  }
   const objectStore = objectStoreConfig(env, platform);
   const loopbackOnly = anonymousUpload && env.ANONYMOUS_UPLOAD_IN_PRODUCTION !== "true";
   if (env.HTTP2 === "true" && loopbackOnly) throw new Error("HTTP2=true is for a server behind a proxy, and this one listens on loopback only");
