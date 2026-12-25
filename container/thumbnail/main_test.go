@@ -80,7 +80,7 @@ func (s *store) signedRequest() map[string]any {
 }
 
 func keyedRequest() map[string]any {
-	return map[string]any{"assetId": "a1", "versionId": "v1", "sourceKey": "src", "contentType": "image/png"}
+	return map[string]any{"assetId": "a1", "versionId": "v1", "sourceKey": "assets/a1/v/v1/src.png", "contentType": "image/png"}
 }
 
 func setKeys(t *testing.T, endpoint string) {
@@ -460,6 +460,34 @@ func TestGenerateNeedsEveryURL(t *testing.T) {
 	delete(noThumbs, "thumbnailUrls")
 	for name, req := range map[string]map[string]any{"source": noSource, "lg": noLarge, "thumbnails": noThumbs} {
 		t.Run(name, func(t *testing.T) {
+			if status, answer, _ := post(t, req); status != http.StatusBadRequest {
+				t.Errorf("status %d, want 400: %s", status, answer)
+			}
+			if len(s.puts) != 0 {
+				t.Errorf("wrote %d objects", len(s.puts))
+			}
+		})
+	}
+}
+
+func TestGenerateRefusesUnsafeNames(t *testing.T) {
+	s := newStore(t, pngImage(t, 200, 100))
+	setKeys(t, s.URL)
+	for _, tc := range []struct {
+		name  string
+		field string
+		value string
+		make  func() map[string]any
+	}{
+		{"asset", "assetId", "../b2", keyedRequest},
+		{"version", "versionId", "../../b2", keyedRequest},
+		{"source", "sourceKey", "assets/a1/../b2/a.png", keyedRequest},
+		{"source elsewhere", "sourceKey", "compat-staging/u1/0", keyedRequest},
+		{"asset beside signed URLs", "assetId", "a1/v", s.signedRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := tc.make()
+			req[tc.field] = tc.value
 			if status, answer, _ := post(t, req); status != http.StatusBadRequest {
 				t.Errorf("status %d, want 400: %s", status, answer)
 			}

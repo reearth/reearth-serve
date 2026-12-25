@@ -59,6 +59,26 @@ func (req generateRequest) signed() bool {
 	return req.SourceURL != "" || len(req.ThumbnailURLs) > 0
 }
 
+// checkNames refuses names that would lead out of an asset's own keys. A signed
+// URL already names its object, so the source key is not used beside one.
+func (req generateRequest) checkNames() error {
+	if err := objectstore.CheckID(req.AssetID); err != nil {
+		return fmt.Errorf("assetId: %w", err)
+	}
+	if req.VersionID != "" {
+		if err := objectstore.CheckID(req.VersionID); err != nil {
+			return fmt.Errorf("versionId: %w", err)
+		}
+	}
+	if req.signed() {
+		return nil
+	}
+	if err := objectstore.CheckSourceKey(req.SourceKey); err != nil {
+		return fmt.Errorf("sourceKey: %w", err)
+	}
+	return nil
+}
+
 func (req generateRequest) hasEveryURL() bool {
 	for _, spec := range thumbSpecsLargestFirst {
 		if req.ThumbnailURLs[spec.Name] == "" {
@@ -114,6 +134,11 @@ func handleGenerate(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.AssetID == "" || req.SourceKey == "" {
 		http.Error(w, "missing assetId or sourceKey", http.StatusBadRequest)
+		return
+	}
+
+	if err := req.checkNames(); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
