@@ -112,7 +112,7 @@ output "serve" {
 
 `settings` can be read in Terraform's state, so the module refuses secrets there.
 Name a further secret, such as `DELIVERY_TOKEN_KEYS`, in `optional_secrets`, and
-store its value as in step 3.
+store its value like the others. This holds for Google Cloud as well.
 
 1. Run `new-settings.mjs` as above to generate the secrets. Copy the value of
    `DATABASE_AUTH_JWT_KEY` into `public_key`. It is a public key.
@@ -198,7 +198,7 @@ application load balancer in front and set `ingress = "load-balancer"` and
 wrong passwords. If it is too high, a client can forge its address and avoid the
 limit. For that reason the module refuses more than one proxy with
 `ingress = "all"`, where clients on the internet can connect past the balancer.
-Clients inside your network always can, and can forge their address.
+Clients inside your network always can, and with more than one proxy they can then forge their address.
 
 Cloud Run ends a request after an hour. An extraction that reads one archive for
 longer starts again from the last point it saved. For a very large `tar.gz` that is
