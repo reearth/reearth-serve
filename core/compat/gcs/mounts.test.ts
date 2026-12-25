@@ -266,8 +266,8 @@ describe("a range that starts far into a deflated entry", { timeout: 30_000 }, (
   let f: Fixture;
   let auth: Record<string, string>;
   beforeAll(async () => {
-    ({ f, auth } = await mounted(undefined, writeZip([deflated("site/far.json", FAR)])));
-  });
+    ({ f, auth } = await mounted(undefined, writeZip([deflated("site/far.json", FAR), stored("site/far.txt", FAR)])));
+  }, 30_000);
   const answer = async (res: Response) => [res.status, res.headers.get("Content-Range"), await res.text()];
   const RANGES = [`bytes=${START}-`, "bytes=-10"];
 
@@ -285,6 +285,16 @@ describe("a range that starts far into a deflated entry", { timeout: 30_000 }, (
     for (const extra of [{}, auth]) {
       expect(await answer(await onApi(f, url.slice(API.length), { headers: { ...extra, Range: range } }))).toEqual(WHOLE);
     }
+  });
+
+  test("into an entry stored as it is, it is the part for every reader", async () => {
+    const key = `${F}site/far.txt`;
+    const HOST = "cms.objects.example.test";
+    const headers = { Range: `bytes=${START}-` };
+    expect(await answer(await onApi(f, `/cms/${key}`, { headers: { ...auth, ...headers } }))).toEqual(PART);
+    expect(await answer(await f.app.request(`https://${HOST}/${key}`, { headers: { Host: HOST, ...headers } }))).toEqual(PART);
+    const url = await signedUrl(await keyFor(f, "viewer", "cms"), { method: "GET", path: `/cms/${key}` });
+    expect(await answer(await onApi(f, url.slice(API.length), { headers }))).toEqual(PART);
   });
 
   test("the storage API answers no reader without a credential", async () => {

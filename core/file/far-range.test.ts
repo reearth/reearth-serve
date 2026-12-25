@@ -11,7 +11,7 @@ describe("a range that starts far into a file", { timeout: 30_000 }, () => {
   let gzip: Uint8Array<ArrayBuffer>;
   beforeAll(() => {
     gzip = new Uint8Array(gzipSync(data, { level: 1 }));
-  });
+  }, 30_000);
 
   async function stored(as: "gzip" | "plain") {
     const { app, storage } = await fixture();

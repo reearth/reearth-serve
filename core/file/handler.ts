@@ -700,7 +700,7 @@ function undecodableResponse(): Response {
   });
 }
 
-/** Decoding this much takes a Worker about a third of a second of CPU. */
+/** The most that is decoded only to be skipped, for a reader who needs no credentials. */
 export const MAX_DECODED_BEFORE_RANGE = 64 * 1024 * 1024;
 
 /** Gzip decodes only from its start, so a range costs everything before it. RFC 9110 §14.2 lets a server ignore any range. */

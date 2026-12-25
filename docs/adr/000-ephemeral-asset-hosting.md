@@ -78,7 +78,7 @@ Assets are write-once. Once uploaded, the content cannot be overwritten — only
 - `Cache-Control: public, max-age=3600, immutable`
 - CORS `Access-Control-Allow-Origin: *`
 
-For gzip-stored files with Range requests from non-gzip clients, the server decompresses the full stream and slices to the requested byte range. This is acceptable because Range requests on compressed files are rare in practice. A range that starts more than 64 MiB into the decompressed file is ignored: the client gets `200` with the whole file, which RFC 9110 §14.2 allows, as stored when it accepts gzip.
+For gzip-stored files with Range requests from non-gzip clients, the server decompresses the full stream and slices to the requested byte range. This is acceptable because Range requests on compressed files are rare in practice. A range that starts more than 64 MiB into the decompressed file is ignored: the client gets `200` with the whole file, which RFC 9110 §14.2 allows, as stored when it accepts gzip. A service that sends its own token to the storage API still gets the part (ADR-019).
 
 ### KV metadata model
 
