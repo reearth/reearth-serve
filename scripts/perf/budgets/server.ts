@@ -67,7 +67,7 @@ export async function startServer(runtime: Runtime, { inspect = false, withDirec
   const vars: Record<string, string> = {
     BASE_URL: `http://localhost:${port}`, ASSET_TTL_SECONDS: "86400",
     ANONYMOUS_UPLOAD_ENABLED: "true", ANONYMOUS_UPLOAD_IN_PRODUCTION: "true", BLOB_STORAGE_ENABLED: "true",
-    INTERNAL_API_SECRET: "budgets-internal", SIGNING_SECRET: "budgets-signing",
+    INTERNAL_API_SECRET: "budgets-internal", SIGNING_SECRET: "budgets".repeat(5),
     DELIVERY_TOKEN_KEYS: ring("budgets-delivery"), WEBHOOK_SECRET_KEYS: ring("budgets-webhook"),
     OIDC_ISSUER_URL: issuer.url, OIDC_AUDIENCE: AUDIENCE, ...(directory && { EXTERNAL_DIRECTORY_URL: directory.url }),
     SITE_HOST_SUFFIX: `.localhost:${port}`, SITE_REGISTRABLE_DOMAIN: "localhost", SITE_DOMAIN_IS_PUBLIC_SUFFIX: "true",
