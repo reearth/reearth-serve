@@ -341,7 +341,7 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 		if errors.Is(cause, errUploadsRefused) {
 			return cause
 		}
-		return fmt.Errorf("%w: %d retries used, the next run starts by itself and continues from here; stopped on: %s", errRetryLimitReached, w.retryLimit, w.errorText(cause))
+		return fmt.Errorf("%w: %d retries used; %s; stopped on: %s", errRetryLimitReached, w.retryLimit, nextRun, w.errorText(cause))
 	}
 	if err != nil {
 		return fmt.Errorf("failed to stream entry list: %w", err)

@@ -396,12 +396,16 @@ These limits remain:
   files past its checkpoint before it stops. If the store refuses them when a
   later run stores them again, they can count as lost, although they are there and in
   the manifest.
-- If the whole store fails for more than about an hour, the cron can use up its
-  retries. The job then ends as failed. A manual retry continues from the last
+- If the store refuses every write for more than about 50 minutes, the cron can use
+  up its retries. So it can if uploads fail that long from the first files on,
+  before the reported count grows. The job then ends as failed, although some files
+  may be stored. A manual retry continues from the last
   checkpoint, unless the asset has an expiry that passed in the meantime: a
   failed job does not extend it.
 - A job shows `failed` between a stop and the next run, up to about 10 minutes, and
-  then `running` again. Its text says that the next run starts by itself. If the
+  then `running` again. Its text says that the
+  next run starts by itself. An asset that cannot be served before its extraction
+  shows `failed` for that time too. If the
   last files are refused for good, the job completes with their count only after
   the three stops, about 30 minutes later. In a zip that includes a single such
   file, because its retries end after the other uploads.

@@ -174,7 +174,7 @@ func (p *runProgress) failed(ctx context.Context, e EntryError, cause error) err
 		}
 	}
 	if stopping {
-		return fmt.Errorf("%w: %d in a row, the next run starts by itself and continues from here; stopped on: %s", errUploadsRefused, p.refusedLimit, p.w.errorText(cause))
+		return fmt.Errorf("%w: %d in a row; %s; stopped on: %s", errUploadsRefused, p.refusedLimit, nextRun, p.w.errorText(cause))
 	}
 	return nil
 }
@@ -210,7 +210,7 @@ func (p *runProgress) heldBackAtTheEnd() error {
 	if len(p.heldBack) == 0 {
 		return nil
 	}
-	return fmt.Errorf("%w: the last %d of this run failed, the next run starts by itself and continues from here; the first: %s", errUploadsRefused, p.refusedCount, p.heldBack[0].Error)
+	return fmt.Errorf("%w: the last %d of this run failed; %s; the first: %s", errUploadsRefused, p.refusedCount, nextRun, p.heldBack[0].Error)
 }
 
 // stopAtRetryLimit saves the progress of a run that stops at the retry limit or

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"path"
 	"strings"
 	"sync"
 	"testing"
@@ -308,7 +310,7 @@ func TestFilesRefusedAtTheEndOfARunAreStoredByTheNext(t *testing.T) {
 					if !job.run() {
 						t.Fatalf("cron gave up, run errors: %v", job.runErrs)
 					}
-					if len(job.runErrs) != 1 || !errors.Is(job.runErrs[0], errUploadsRefused) || !strings.Contains(job.runErrs[0].Error(), "the next run starts by itself") {
+					if len(job.runErrs) != 1 || !errors.Is(job.runErrs[0], errUploadsRefused) || !strings.Contains(job.runErrs[0].Error(), nextRun) {
 						t.Errorf("run errors = %v, want one for refused uploads that says how it goes on", job.runErrs)
 					}
 					if got := job.lost(t, entries); got != 0 {
@@ -320,6 +322,34 @@ func TestFilesRefusedAtTheEndOfARunAreStoredByTheNext(t *testing.T) {
 				})
 			})
 		}
+	}
+}
+
+func TestAssetGoneDuringTheLastUploadEndsTheJob(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if path.Base(r.URL.Path) == "exists" {
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+	for name, uploadErr := range map[string]error{"stored": nil, "refused": errInjected} {
+		t.Run(name, func(t *testing.T) {
+			captureLog(t)
+			storage := &hookStorage{MemoryStorage: NewMemoryStorage()}
+			cfg := storeArchive(t, storage, "zip", buildArchive(t, "zip", entryNames(1)))
+			cfg.WorkerAPIURL = ts.URL
+			clock := &fakeClock{}
+			storage.onPut = func(context.Context, string) error {
+				clock.advance(statusUpdateInterval)
+				return uploadErr
+			}
+			if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); !errors.Is(err, errAssetExpired) {
+				t.Errorf("Run error = %v, want errAssetExpired", err)
+			}
+			if data, _ := storage.GetData("assets/A/_archive/_checkpoint.json"); bytes.Contains(data, []byte(`"completing"`)) {
+				t.Errorf("checkpoint = %s, want the extraction unfinished", data)
+			}
+		})
 	}
 }
 
