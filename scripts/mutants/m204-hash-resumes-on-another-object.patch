@@ -5,9 +5,9 @@ kills: ^TestVerifyDoesNotResumeWithoutAnETag$
 diff --git a/container/archive-extractor/verify.go b/container/archive-extractor/verify.go
 --- a/container/archive-extractor/verify.go
 +++ b/container/archive-extractor/verify.go
-@@ -185,7 +185,7 @@ func (p *hashPass) read(ctx context.Context, storage ObjectStorage, key string)
- 	object := infoOf(body)
- 	if p.offset == 0 {
+@@ -191,7 +191,7 @@
+ 			return errors.New("the store did not send the size of the object")
+ 		}
  		p.object = object
 -	} else if object.etag == "" || object != p.object {
 +	} else if false {

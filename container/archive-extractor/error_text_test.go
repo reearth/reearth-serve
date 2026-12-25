@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -57,6 +58,20 @@ func TestCheckpointCutsLongErrorText(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestCompletedJobCutsLongErrorText(t *testing.T) {
+	captureLog(t)
+	srv := &statusServer{}
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+	archive := zerosTar(t, &tar.Header{Name: "../" + strings.Repeat("a", 100_000) + ".txt", Size: 1}, &tar.Header{Name: "ok.txt", Size: 1})
+	if err := runArchive(t, NewMemoryStorage(), "a", "a.tar", archive, ExtractionConfig{WorkerAPIURL: ts.URL}); err != nil {
+		t.Fatal(err)
+	}
+	if msg := lastJobError(srv); len(msg) > 3*errorTextCap || !strings.HasSuffix(msg, "outside the extraction root") {
+		t.Errorf("job error is %d bytes, want at most %d ending in the reason", len(msg), 3*errorTextCap)
 	}
 }
 

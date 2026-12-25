@@ -9,7 +9,8 @@ import (
 	"sync"
 )
 
-// objectInfo identifies the version of an object that a read returned.
+// objectInfo identifies the version of an object that a read returned. The size
+// is -1 when the store did not send it.
 type objectInfo struct {
 	size int64
 	etag string

@@ -177,6 +177,9 @@ func (p *hashPass) read(ctx context.Context, storage ObjectStorage, key string) 
 	} else {
 		body, err = storage.GetObjectRange(ctx, key, p.offset, p.object.size-p.offset)
 	}
+	if errors.Is(err, errRangeNotServed) {
+		return fmt.Errorf("%w: %w", errObjectChanged, err)
+	}
 	if err != nil {
 		return err
 	}
@@ -184,6 +187,9 @@ func (p *hashPass) read(ctx context.Context, storage ObjectStorage, key string) 
 
 	object := infoOf(body)
 	if p.offset == 0 {
+		if object.size < 0 {
+			return errors.New("the store did not send the size of the object")
+		}
 		p.object = object
 	} else if object.etag == "" || object != p.object {
 		return errObjectChanged

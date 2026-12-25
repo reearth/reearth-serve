@@ -79,7 +79,10 @@ function formatHosting(hosting: AssetVersion["hosting"]): string[] {
 
 /** Empty unless the job completed without some of its files. */
 export function lostFiles(job: Job): string {
-  return job.failedFiles ? `, without ${job.failedFiles} of ${job.totalFiles ?? "its"} files` : "";
+  if (job.failedFiles) return `, without ${job.failedFiles} of ${job.totalFiles ?? "its"} files`;
+  // A job that completed before the number was recorded. Its error may also be that of an earlier run.
+  const [, failed, total] = (job.status === "completed" && /^(\d+) of (\d+) entries failed to extract/.exec(job.error ?? "")) || [];
+  return failed ? `, without ${failed} of ${total} files` : "";
 }
 
 export function formatJob(job: Job): string {
