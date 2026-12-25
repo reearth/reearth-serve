@@ -271,6 +271,13 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ ...LAUNCHER, ...settings })).toThrow(message);
   });
 
+  test("a misspelled container setting refuses to start, with a launcher or without", () => {
+    expect(() => loadConfig({ ...LAUNCHER, CONTAINER_MAX_RUNING: "8" })).toThrow("unknown container setting: CONTAINER_MAX_RUNING");
+    expect(() => loadConfig({ CONTAINER_LAUNCHR: "docker" })).toThrow("CONTAINER_LAUNCHR");
+    // Azure Container Apps and Distrobox set these in every container.
+    expect(loadConfig({ CONTAINER_APP_NAME: "serve", CONTAINER_ID: "box" }).containerLauncher).toBe("none");
+  });
+
   test("a launcher that has only BASE_URL to call back to needs one that is not localhost", () => {
     const settings = { ...LAUNCHER, CONTAINER_CALLBACK_URL: undefined };
     expect(loadConfig(settings).containerCallbackUrl).toBe("https://serve.example.test");

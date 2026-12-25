@@ -2,6 +2,20 @@ import { THUMBNAIL_GRANT_SECONDS } from "../../core/container/grant";
 
 export type Env = Record<string, string | undefined>;
 
+const KNOWN = [
+  "CONTAINER_LAUNCHER", "CONTAINER_CALLBACK_URL", "CONTAINER_NETWORK", "CONTAINER_MAX_RUNNING",
+  "CONTAINER_EXTRACTOR_IMAGE", "CONTAINER_EXTRACTOR_MEMORY_MB", "CONTAINER_EXTRACTOR_CPUS",
+  "CONTAINER_THUMBNAIL_IMAGE", "CONTAINER_THUMBNAIL_MEMORY_MB", "CONTAINER_THUMBNAIL_CPUS", "CONTAINER_THUMBNAIL_TIMEOUT_SECONDS",
+];
+/** Set by Azure Container Apps and by Distrobox in every container. */
+const OF_THE_PLATFORM = /^CONTAINER_(APP_.*|ID)$/;
+
+/** A misspelled limit would quietly mean its default. */
+export function refuseUnknownContainerSettings(env: Env): void {
+  const unknown = Object.keys(env).filter((name) => name.startsWith("CONTAINER_") && env[name] && !KNOWN.includes(name) && !OF_THE_PLATFORM.test(name));
+  if (unknown.length > 0) throw new Error(`unknown container setting: ${unknown.join(", ")}`);
+}
+
 /**
  * `CONTAINER_MAX_RUNNING`: how many containers of one kind may run at once. Each
  * kind has places of its own, because extractions can hold theirs for hours.

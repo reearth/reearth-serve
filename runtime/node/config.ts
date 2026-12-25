@@ -5,6 +5,7 @@ import { parseDeliveryTokenKeys, type DeliveryKeyRing } from "../../core/access/
  * it can be unit-tested without opening a database or a socket.
  */
 import type { LauncherSetup } from "../../adapters/container/launcher";
+import { refuseUnknownContainerSettings } from "../../adapters/container/limits";
 import { parseLibsqlConfig, type LibsqlConfig } from "../../adapters/libsql/config";
 import { parseS3Config, parseS3Location, type S3ClientConfig } from "../../adapters/s3/config";
 import { parseTenancyConfig, type TenancyConfig } from "../../adapters/tenancy";
@@ -14,6 +15,7 @@ import { classifyCompatHost, parseCompatHosts, type CompatHostConfig } from "../
 import { parseSignedPathPrefix } from "../../core/compat/gcs/signed-url";
 import { checkSiteIsolation } from "../../core/site/isolation";
 import { isApexHost, normalizeSiteHostSuffix, siteHostLabel } from "../../core/site/middleware";
+import { MIN_GRANT_SECRET_LENGTH } from "../../core/container/grant";
 import { anonymousUploadEnabled } from "../../core/auth/anonymous-upload";
 import { DEFAULT_BACKFILL_BATCH_SIZE } from "../../core/integrity/backfill";
 import { PLAIN_NODE, type Platform } from "./platform";
@@ -130,7 +132,6 @@ const DEFAULT_ASSET_TTL_SECONDS = 3600;
 const DEFAULT_STOP_TIMEOUT_SECONDS = 9;
 /** The extractor reports every two minutes. Without a launcher, sooner retries would only use up a job's few. */
 const DEFAULT_STUCK_THRESHOLD_SECONDS = { withLauncher: 30 * 60, without: 24 * 60 * 60 };
-const MIN_LAUNCHER_SECRET_LENGTH = 32;
 /** A photo of a phone. Decoding one that large takes about half a gigabyte for a few seconds. */
 const DEFAULT_THUMBNAIL_MEGAPIXELS = 16;
 /** Beyond this, the codecs reach their own memory limit. */
@@ -141,6 +142,7 @@ export type Env = Record<string, string | undefined>;
 /** Each setting that can be wrong on its own. `loadConfig` stops at the first mistake. */
 export const settingParsers = (platform: Platform): ((env: Env) => unknown)[] => [
   checkSwitches,
+  refuseUnknownContainerSettings,
   checkSiteIsolation,
   (env) => containerLauncher(env, platform),
   (env) => objectStoreConfig(env, platform),
@@ -163,6 +165,7 @@ export const settingParsers = (platform: Platform): ((env: Env) => unknown)[] =>
 
 export function loadConfig(env: Env, platform: Platform = PLAIN_NODE): NodeConfig {
   checkSwitches(env);
+  refuseUnknownContainerSettings(env);
   const port = portOf(env, "PORT") ?? DEFAULT_PORT;
   const internalPort = portOf(env, "INTERNAL_PORT");
   if (internalPort === port) throw new Error("INTERNAL_PORT must not be PORT");
@@ -271,9 +274,8 @@ function requireLauncherSettings(settings: {
 }): void {
   const required = "a container launcher needs";
   if (!settings.objectStore) throw new Error(`${required} OBJECT_STORE_*: containers read and write files there`);
-  if ((settings.internalApiSecret ?? "").length < MIN_LAUNCHER_SECRET_LENGTH) {
-    // A container that was taken over can test guesses against its own grant.
-    throw new Error(`${required} INTERNAL_API_SECRET with at least ${MIN_LAUNCHER_SECRET_LENGTH} random characters`);
+  if ((settings.internalApiSecret ?? "").length < MIN_GRANT_SECRET_LENGTH) {
+    throw new Error(`${required} INTERNAL_API_SECRET with at least ${MIN_GRANT_SECRET_LENGTH} random characters`);
   }
   if (isApexHost(new URL(settings.containerCallbackUrl).host, "", undefined)) {
     throw new Error(`${required} CONTAINER_CALLBACK_URL, an address of this server that containers can reach; localhost is the container itself`);
