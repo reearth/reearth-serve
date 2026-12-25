@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { RunGrantCodec } from "../../core/container/grant";
-import { PermanentThumbnailFailure } from "../../core/thumbnail/port";
+import { PermanentThumbnailFailure, ThumbnailTimeout } from "../../core/thumbnail/port";
 import { RunEnvironments } from "../container/run-env";
 import { MemoryFileStorage } from "../memory/storage";
 import { DockerEngine } from "./engine";
@@ -199,14 +199,14 @@ describe("thumbnails", () => {
   test("a run that takes too long is stopped", async () => {
     docker.exitStatus = null;
     const slow = launcher({ thumbnail: { image: "thumbnail", memoryMiB: 256, cpus: 1, timeoutSeconds: 0.05 } });
-    await expect(slow.generateThumbnails(image)).rejects.toThrow("timed out");
+    await expect(slow.generateThumbnails(image)).rejects.toThrow(ThumbnailTimeout);
     expect(docker.containers).toEqual([]);
   });
 
   test("a second run of the same image leaves the first alone", async () => {
     docker.exitStatus = null;
     const first = launcher({ thumbnail: { image: "thumbnail", memoryMiB: 256, cpus: 1, timeoutSeconds: 0.5 } }).generateThumbnails(image);
-    const ended = expect(first).rejects.toThrow("timed out");
+    const ended = expect(first).rejects.toThrow(ThumbnailTimeout);
     await vi.waitFor(() => expect(docker.calls).toContain("POST /containers/c1/wait"));
     await expect(launcher().generateThumbnails(image)).rejects.toThrow("another run");
     expect(names()).toEqual(["serve-thumbnail-a1-v1 running"]);
@@ -264,7 +264,7 @@ describe("sweep", () => {
   test("leaves a thumbnail run to the server that waits for it, unless that server is gone", async () => {
     docker.exitStatus = null;
     const waiting = launcher({ thumbnail: { image: "thumbnail", memoryMiB: 256, cpus: 1, timeoutSeconds: 0.5 } }).generateThumbnails(image);
-    const ended = expect(waiting).rejects.toThrow("timed out");
+    const ended = expect(waiting).rejects.toThrow(ThumbnailTimeout);
     await vi.waitFor(() => expect(docker.calls).toContain("POST /containers/c1/wait"));
     docker.containers[0].state = "exited";
     await launcher().sweep();

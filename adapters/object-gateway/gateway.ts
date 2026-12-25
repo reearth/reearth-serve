@@ -9,15 +9,12 @@ import { ORIGINAL_SIZE_HEADER } from "../s3/storage";
 import { SizedBody } from "../s3/sized-body";
 import { S3FileStorage } from "../s3/storage";
 import { completedParts } from "../s3/xml";
+import { GATEWAY_BUCKET, GATEWAY_PATH } from "./address";
 import { ACTIONS, parseKey, parseOperation, parseRange, type Operation } from "./operation";
 import { denied, invalid, Refusal } from "./refusal";
 import { RunQuotas } from "./quota";
 import type { RunLookup } from "./runs";
 import { isEmptyPayload, parseSignedRequest, verifiedBody, type PayloadHash } from "./sigv4";
-
-export const GATEWAY_PATH = "/internal/object-store";
-/** The one bucket a container sees. The name of the real one is not its business. */
-export const GATEWAY_BUCKET = "files";
 
 const MAX_UPLOAD_BYTES = 5 * 1024 ** 3;
 /** 10,000 parts, each with a number and an ETag. */
