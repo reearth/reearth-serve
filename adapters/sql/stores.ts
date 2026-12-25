@@ -808,7 +808,7 @@ export class SqlVersionStore implements VersionStore {
         ? [versionUpdated(id, [{ field: "userMeta", column: "v.user_meta", to: patch.userMeta && JSON.stringify(patch.userMeta) }])]
         : []),
       { sql, args: binds },
-      // `status` and `hosting` of version 0 are the asset's own (`MetadataStore.updateExtraction`).
+      // The `status` of version 0 is the asset's own (`MetadataStore.updateExtraction`).
       ...original,
     ]);
   }
