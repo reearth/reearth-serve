@@ -87,6 +87,10 @@ describe("objects host", () => {
     expect(head.status).toBe(200);
     expect(head.headers.get("Content-Length")).toBe(String(BODY.length));
     expect(await head.text()).toBe("");
+    const etag = (await virtual(f, "/assets/ab/r.txt")).headers.get("ETag")!;
+    for (const [ifRange, status] of [[etag, 206], ['"0000"', 200]] as const) {
+      expect((await virtual(f, "/assets/ab/r.txt", { headers: { Range: "bytes=0-4", "If-Range": ifRange } })).status).toBe(status);
+    }
     const range = await virtual(f, "/assets/ab/r.txt", { headers: { Range: "bytes=0-4" } });
     expect(range.status).toBe(206);
     expect(await range.text()).toBe(BODY.slice(0, 5));
