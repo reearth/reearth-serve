@@ -327,17 +327,82 @@ func TestUploadStoredWhileStoppingLosesNothing(t *testing.T) {
 	}
 }
 
+func TestBadEntryBetweenRefusedUploadsLosesNoneOfThem(t *testing.T) {
+	captureLog(t)
+	w := NewExtractionWorker(NewMemoryStorage(), ExtractionConfig{AssetID: "A"})
+	w.refusedLimit = 2
+	cp := &JobCheckpoint{LastProcessedIndex: -1}
+	p := newRunProgress(w, cp, true)
+	ctx, refused := context.Background(), &refusedError{errInjected}
+	for i, cause := range []error{refused, errEntryOutsideRoot} {
+		if err := p.failed(ctx, EntryError{Index: i}, cause); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := p.failed(ctx, EntryError{Index: 2}, refused); !errors.Is(err, errUploadsRefused) {
+		t.Fatalf("error = %v, want errUploadsRefused", err)
+	}
+	if cp.ErrorCount != 0 || cp.LastProcessedIndex != -1 {
+		t.Errorf("checkpoint = %+v, want all three entries left for the next run", cp)
+	}
+}
+
+func TestRefusedUploadsApartFromEachOtherDoNotStopTheRun(t *testing.T) {
+	captureLog(t)
+	w := NewExtractionWorker(NewMemoryStorage(), ExtractionConfig{AssetID: "A"})
+	w.refusedLimit = 2
+	cp := &JobCheckpoint{LastProcessedIndex: -1}
+	p := newRunProgress(w, cp, false)
+	ctx := context.Background()
+	for i := 0; i < 10; i += 2 {
+		if err := p.failed(ctx, EntryError{Index: i}, &refusedError{errInjected}); err != nil {
+			t.Fatalf("entry %d: %v", i, err)
+		}
+		if err := p.stored(ctx, ArchiveEntry{Index: i + 1, NormalizedPath: "a"}, entryHashes{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if cp.ErrorCount != 5 || cp.LastProcessedIndex != 9 {
+		t.Errorf("checkpoint = %+v, want 5 failed entries of 10", cp)
+	}
+}
+
+func TestEntriesHeldBackAreBounded(t *testing.T) {
+	captureLog(t)
+	w := NewExtractionWorker(NewMemoryStorage(), ExtractionConfig{AssetID: "A"})
+	cp := &JobCheckpoint{LastProcessedIndex: -1}
+	p := newRunProgress(w, cp, false)
+	ctx := context.Background()
+	cause := error(&refusedError{errInjected})
+	for i := range maxHeldBack {
+		if err := p.failed(ctx, EntryError{Index: i}, cause); err != nil {
+			t.Fatal(err)
+		}
+		cause = errEntryOutsideRoot
+	}
+	if cp.ErrorCount != maxHeldBack || len(p.heldBack) != 0 {
+		t.Errorf("%d entries counted and %d held back, want %d and 0", cp.ErrorCount, len(p.heldBack), maxHeldBack)
+	}
+}
+
 func TestOnlyTheStoreRefusesAnUpload(t *testing.T) {
 	var refused *refusedError
-	good := newStoredReader(strings.NewReader("data"))
+	good := newStoredReader(strings.NewReader("data"), 4)
 	_, _ = io.Copy(io.Discard, good)
 	if !errors.As(good.uploadError("key", errInjected), &refused) {
 		t.Error("an upload whose data was read does not count as refused")
 	}
-	broken := newStoredReader(errReader{})
+	broken := newStoredReader(errReader{}, 4)
 	_, _ = io.Copy(io.Discard, broken)
 	if errors.As(broken.uploadError("key", errInjected), &refused) {
 		t.Error("an upload whose data could not be read counts as refused")
+	}
+	for _, data := range []string{"dat", "data+"} {
+		wrong := newStoredReader(strings.NewReader(data), 4)
+		_, _ = io.Copy(io.Discard, wrong)
+		if errors.As(wrong.uploadError("key", errInjected), &refused) {
+			t.Errorf("an upload with %d of 4 bytes counts as refused", len(data))
+		}
 	}
 	if errors.As(good.uploadError(strings.Repeat("k", maxKeyBytes+1), errInjected), &refused) {
 		t.Error("an upload with a key that no store accepts counts as refused")

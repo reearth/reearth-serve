@@ -8,9 +8,9 @@ diff --git a/container/archive-extractor/progress.go b/container/archive-extract
  
  	p.mu.Lock()
 -	if !p.stopping() {
--		p.settleRefused(ctx)
+-		p.settleHeldBack(ctx)
 -	}
-+	p.settleRefused(ctx)
++	p.settleHeldBack(ctx)
  	p.storedCount++
  	p.settle(e.Index, outcome{files: 1, bytes: e.Size})
  	if err := p.w.manifest.Add(ctx, fe, &p.chunkIndex); err != nil {

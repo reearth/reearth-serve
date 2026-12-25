@@ -71,7 +71,7 @@ type ExtractionWorker struct {
 	sleep func(ctx context.Context, d time.Duration) error
 
 	retryLimit   int
-	refusedLimit int           // see refusedInARow
+	refusedLimit int
 	lastStatus   *atomic.Int64 // when the last status update was sent, in Unix milliseconds
 
 	container *atomic.Pointer[containerReport] // the index of this archive, once there is one
@@ -350,7 +350,7 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 		return err
 	}
 
-	progress.finish(ctx)
+	progress.settleRest(ctx)
 	if err := w.manifest.FlushChunk(ctx, &progress.chunkIndex); err != nil {
 		return fmt.Errorf("failed to flush final manifest chunk: %w", err)
 	}
@@ -448,7 +448,7 @@ func (w *ExtractionWorker) phaseBSequential(ctx context.Context, cp *JobCheckpoi
 	if err != nil {
 		return err
 	}
-	progress.finish(ctx)
+	progress.settleRest(ctx)
 
 	if err := w.manifest.FlushChunk(ctx, &progress.chunkIndex); err != nil {
 		return fmt.Errorf("failed to flush final manifest chunk: %w", err)
@@ -674,7 +674,7 @@ func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExt
 		bytes.NewReader(gzipMemberHeader),
 		io.TeeReader(rc, pw),
 		bytes.NewReader(gzipTrailer(wantCRC, entry.Size)),
-	))
+	), size)
 
 	r2Key := w.cfg.keyRoot() + "/files/" + entry.NormalizedPath
 	putErr := w.storage.PutObject(ctx, r2Key, body, size, DetectContentType(entry.NormalizedPath), &PutOptions{ContentEncoding: "gzip", OriginalSize: entry.Size})
@@ -713,7 +713,7 @@ func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExt
 		entry.Size = res.size
 		return w.transmuxUpload(ctx, rde, entry, overage)
 	}
-	return entryHashes{md5: res.sum, sha256: body.sum(size)}, true, nil
+	return entryHashes{md5: res.sum, sha256: body.sum()}, true, nil
 }
 
 // uploadFromReader uploads a single entry's bytes to storage. Caller owns
@@ -748,12 +748,12 @@ func (w *ExtractionWorker) uploadFromReader(ctx context.Context, entry ArchiveEn
 		}
 	}
 
-	stored := newStoredReader(body)
+	stored := newStoredReader(body, contentLength)
 	if err := w.storage.PutObject(ctx, r2Key, stored, contentLength, contentType, opts); err != nil {
 		return entryHashes{}, stored.uploadError(r2Key, err)
 	}
 
-	return entryHashes{md5: fmt.Sprintf("md5:%x", hash.Sum(nil)), sha256: stored.sum(contentLength)}, nil
+	return entryHashes{md5: fmt.Sprintf("md5:%x", hash.Sum(nil)), sha256: stored.sum()}, nil
 }
 
 // streamEntryList reads the JSONL entry list from R2 and yields each entry

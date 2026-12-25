@@ -1,0 +1,14 @@
+A bad entry moves the checkpoint of a tar past the refused uploads before it.
+kills: ^TestBadEntryBetweenRefusedUploadsLosesNoneOfThem$
+diff --git a/container/archive-extractor/progress.go b/container/archive-extractor/progress.go
+--- a/container/archive-extractor/progress.go
++++ b/container/archive-extractor/progress.go
+@@ -148,7 +148,7 @@
+ 	byStore := errors.As(cause, &refused) && p.refusedLimit > 0
+ 	p.mu.Lock()
+ 	switch {
+-	case byStore || len(p.heldBack) > 0:
++	case byStore:
+ 		p.heldBack = append(p.heldBack, e.cut())
+ 		if byStore {
+ 			p.refusedCount++

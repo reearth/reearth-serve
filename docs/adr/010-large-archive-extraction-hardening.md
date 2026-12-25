@@ -345,14 +345,18 @@ saved none and started again from the first entry after a restart.
 
 ### Outages of the object store
 
-When the store refuses an upload although its data could be read and its key is
-short enough for any store, the entry is not recorded as failed at once. It is
+When the store refuses an upload although its data could be read in full and its
+key is short enough for any store, the entry is not recorded as failed at once. It is
 held back until another upload succeeds. After 20 refused uploads with none
 stored in between, the run saves its checkpoint in front of the first of them
 and stops, as it does at the retry limit. The next run of the cron starts there.
 Such a stop counts as one of the three. After those, entries are recorded as
 failed at once, so an archive whose uploads are refused for good still ends with
 its count.
+
+An entry that fails for another reason in the meantime is held back too, or the
+checkpoint of a tar would move past the refused ones. At 1,000 entries all of
+them are recorded as failed, and the count of refusals starts over.
 
 The wait for the cron can outlast the outage. In a simulation with 30,000 entries, 48 workers and 50 ms per request, these files were
 lost:
@@ -371,7 +375,8 @@ since the last good checkpoint.
 These limits remain:
 
 - Fewer than 20 refused uploads in a row are still lost, and so is what is held
-  back when the last entry has had its turn.
+  back when the last entry has had its turn. An archive with about 50 or more bad
+  entries for each refused one reaches 1,000 before 20, and does not stop.
 - The three stops count for the whole job and are not reset by progress, so that
   the number of runs stays bounded. They cover an outage of uploads of about 30
   minutes. The run after them records failures without delay and can lose more
@@ -379,9 +384,9 @@ These limits remain:
   56,920 files against 34,272, of 60,000. Several outages in one job use up the
   stops too, and so do about 20,000 entries that can never be extracted. Entries
   after them then get no retries.
-- The count of lost files can be too high after three stops. A run may store some
-  files past its checkpoint before it stops. If the store refuses them when the
-  last run stores them again, they count as lost, although they are there and in
+- The count of lost files can be too high after a stop. A run may store some
+  files past its checkpoint before it stops. If the store refuses them when a
+  later run stores them again, they can count as lost, although they are there and in
   the manifest.
 - If the whole store fails for more than about an hour, the cron can use up its
   retries. The job then ends as failed. A manual retry continues from the last

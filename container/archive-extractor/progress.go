@@ -27,15 +27,16 @@ type runProgress struct {
 	storedCount  int             // files stored by this run
 	settled      map[int]outcome // settled indexes above cp.LastProcessedIndex
 
-	// refused holds the failed entries since the store refused an upload, until
+	// heldBack holds the failed entries since the store refused an upload, until
 	// it takes one again. They do not count as lost before that, so a run that
 	// stops leaves them to the next one. A limit of 0 holds none back.
-	refused      []EntryError
+	heldBack     []EntryError
 	refusedCount int // those that were refused by the store
 	refusedLimit int
 }
 
 // maxHeldBack bounds the entries held back when most fail for other reasons.
+// At the bound all of them count as lost, and the count of refusals starts over.
 const maxHeldBack = 1000
 
 // outcome is what a settled entry adds to the checkpoint's counts. It is zero
@@ -123,7 +124,7 @@ func (p *runProgress) stored(ctx context.Context, e ArchiveEntry, hashes entryHa
 
 	p.mu.Lock()
 	if !p.stopping() {
-		p.settleRefused(ctx)
+		p.settleHeldBack(ctx)
 	}
 	p.storedCount++
 	p.settle(e.Index, outcome{files: 1, bytes: e.Size})
@@ -147,13 +148,13 @@ func (p *runProgress) failed(ctx context.Context, e EntryError, cause error) err
 	byStore := errors.As(cause, &refused) && p.refusedLimit > 0
 	p.mu.Lock()
 	switch {
-	case byStore || len(p.refused) > 0:
-		p.refused = append(p.refused, e.cut())
+	case byStore || len(p.heldBack) > 0:
+		p.heldBack = append(p.heldBack, e.cut())
 		if byStore {
 			p.refusedCount++
 		}
-		if !p.stopping() && len(p.refused) >= maxHeldBack {
-			p.settleRefused(ctx)
+		if !p.stopping() && len(p.heldBack) >= maxHeldBack {
+			p.settleHeldBack(ctx)
 		}
 	default:
 		p.settleFailed(ctx, e)
@@ -185,19 +186,19 @@ func (p *runProgress) stopping() bool {
 	return p.refusedLimit > 0 && p.refusedCount >= p.refusedLimit
 }
 
-// settleRefused records the entries held back as lost. The caller holds mu.
-func (p *runProgress) settleRefused(ctx context.Context) {
-	for _, e := range p.refused {
+// settleHeldBack records the entries held back as lost. The caller holds mu.
+func (p *runProgress) settleHeldBack(ctx context.Context) {
+	for _, e := range p.heldBack {
 		p.settleFailed(ctx, e)
 	}
-	p.refused, p.refusedCount = nil, 0
+	p.heldBack, p.refusedCount = nil, 0
 }
 
-// finish records what is still held back once every entry had its turn.
-func (p *runProgress) finish(ctx context.Context) {
+// settleRest records what is still held back once every entry had its turn.
+func (p *runProgress) settleRest(ctx context.Context) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.settleRefused(ctx)
+	p.settleHeldBack(ctx)
 }
 
 // stopAtRetryLimit saves the progress of a run that stops at the retry limit or
