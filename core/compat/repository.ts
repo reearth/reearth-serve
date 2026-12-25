@@ -72,6 +72,11 @@ export type CompatPublish = {
   reclaim: string[];
 };
 
+/** Buckets one project may hold. Names are shared by every project of a server. */
+export const BUCKET_QUOTA = 20;
+
+export class BucketQuotaReached extends Error {}
+
 export interface CompatStore {
   /** Access key pairs of the S3 front end. `deleteBucket` revokes them and `deleteProject` deletes them. */
   readonly accessKeys: AccessKeyStore;
@@ -86,7 +91,8 @@ export interface CompatStore {
   listBuckets(projectId: string): Promise<CompatBucket[]>;
   /**
    * False when the name is taken, in any project. Throws `ProjectGone` when the
-   * bucket's project does not exist. A new bucket's high mark starts at `generationSeed()`.
+   * bucket's project does not exist, and `BucketQuotaReached` when the project holds
+   * `BUCKET_QUOTA` already, checked in the write itself. A new bucket's high mark starts at `generationSeed()`.
    */
   insertBucket(bucket: CompatBucket): Promise<boolean>;
   /**

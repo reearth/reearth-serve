@@ -133,6 +133,14 @@ describe("compat management routes", () => {
     expect((await call("POST", "/compat/buckets", { name: "media", mount: { prefix: "assets/", depth: 1, strip: "none" } })).status).toBe(201);
   });
 
+  test("a project's 21st bucket is refused with 400, also of two asked for at once", async () => {
+    const { call } = await compatApp("admin");
+    for (let i = 0; i < 19; i++) expect((await call("POST", "/compat/buckets", { name: `media-${i}` })).status).toBe(201);
+    const last = await Promise.all(["media-a", "media-b"].map((name) => call("POST", "/compat/buckets", { name })));
+    expect(last.map((res) => res.status).sort()).toEqual([201, 400]);
+    expect(await last.find((res) => res.status === 400)!.json()).toEqual({ error: "Project has reached its limit of 20 buckets" });
+  });
+
   test("a bucket defaults new objects to restricted unless it is created or changed to public, and shows its default", async () => {
     const { call } = await compatApp("admin");
     const created = await call("POST", "/compat/buckets", { name: "media" });

@@ -5,7 +5,7 @@ import type {
 import { parseObjectAccess } from "../../core/compat/model";
 import { base64Of, fromBase64 } from "../../core/compat/hash";
 import {
-  generationSeed, newClaimToken, type BindingKey, type ClaimResult, type ClaimToken, type CompatPublish, type CompatStore,
+  BUCKET_QUOTA, BucketQuotaReached, generationSeed, newClaimToken, type BindingKey, type ClaimResult, type ClaimToken, type CompatPublish, type CompatStore,
   type BucketPatch, type BucketUpdate, type DeleteBucketResult, type LeaseToken, type RecordRef, type VersionRecord,
 } from "../../core/compat/repository";
 import { ProjectGone } from "../../core/asset/repository";
@@ -56,19 +56,23 @@ export class SqlCompatStore implements CompatStore {
   }
 
   async insertBucket(bucket: CompatBucket): Promise<boolean> {
-    const [inserted, project] = await this.db.batch([
+    const [inserted, project, named] = await this.db.batch([
       {
         sql: `INSERT OR IGNORE INTO compat_buckets (${BUCKET_COLUMNS}, last_generation)
-              SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE EXISTS (SELECT 1 FROM projects WHERE id = ?2)`,
+              SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE EXISTS (SELECT 1 FROM projects WHERE id = ?2)
+                AND (SELECT COUNT(*) FROM compat_buckets WHERE project_id = ?2) < ?8`,
         args: [
           bucket.name, bucket.projectId, bucket.mount ? JSON.stringify(bucket.mount) : null, bucket.createdAt, bucket.defaultObjectAccess,
-          bucket.upstream, generationSeed(),
+          bucket.upstream, generationSeed(), BUCKET_QUOTA,
         ],
       },
       { sql: "SELECT 1 FROM projects WHERE id = ?1", args: [bucket.projectId] },
+      { sql: "SELECT 1 FROM compat_buckets WHERE name = ?1", args: [bucket.name] },
     ]);
     if (project.rows.length === 0) throw new ProjectGone();
-    return inserted.rowsAffected > 0;
+    if (inserted.rowsAffected > 0) return true;
+    if (named.rows.length === 0) throw new BucketQuotaReached();
+    return false;
   }
 
   async updateBucket(projectId: string, name: BucketName, patch: BucketPatch): Promise<BucketUpdate | null> {

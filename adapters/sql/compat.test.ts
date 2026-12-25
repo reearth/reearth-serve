@@ -5,6 +5,7 @@ import { MemoryProjectStore } from "../memory/site-fixture";
 import { SqlCompatStore } from "./compat";
 import { SqlAtomicWrites } from "./writes";
 import { SqlMetadataStore, SqlProjectStore } from "./stores";
+import { BUCKET_QUOTA, BucketQuotaReached } from "../../core/compat/repository";
 import type { BindingKey, ClaimToken, CompatStore, LeaseToken } from "../../core/compat/repository";
 import type {
   BucketName, CompatBucket, CompatCredential, CredentialId, FolderKey, ObjectKey, UploadId, UploadPhase, UploadSession,
@@ -110,6 +111,21 @@ describe.each([
       expect(await s.findBucket(media)).toEqual(bucket());
       expect(await s.listBuckets("p1")).toEqual([bucket()]);
       expect(await s.listBuckets("p2")).toEqual([]);
+    });
+
+    test("requests at once cannot pass a project's limit, a taken name is still told, and a deleted bucket makes room", async () => {
+      const s = await make();
+      const named = (i: number) => bucket({ name: `b-${i}` as BucketName });
+      const made = await Promise.allSettled(Array.from({ length: BUCKET_QUOTA + 5 }, (_, i) => s.insertBucket(named(i))));
+      expect(made.filter((r) => r.status === "fulfilled" && r.value)).toHaveLength(BUCKET_QUOTA);
+      expect(made.filter((r) => r.status === "rejected" && r.reason instanceof BucketQuotaReached)).toHaveLength(5);
+      const [{ name }] = await s.listBuckets("p1");
+      expect(await s.insertBucket(bucket({ name }))).toBe(false);
+      expect(await s.insertBucket(bucket({ projectId: "p2" }))).toBe(true);
+
+      expect(await s.deleteBucket("p1", name, 1)).toBe("deleted");
+      expect(await s.insertBucket(bucket({ name }))).toBe(true);
+      await expect(s.insertBucket(bucket({ name: "late" as BucketName }))).rejects.toThrow(BucketQuotaReached);
     });
 
     test("changing a bucket's default answers the value it replaced, and another project's bucket is not found", async () => {

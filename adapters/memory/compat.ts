@@ -3,7 +3,7 @@ import type {
   UploadId, UploadPhase, UploadSession,
 } from "../../core/compat/model";
 import {
-  generationSeed, newClaimToken, type BindingKey, type ClaimResult, type ClaimToken, type CompatPublish, type CompatStore,
+  BUCKET_QUOTA, BucketQuotaReached, generationSeed, newClaimToken, type BindingKey, type ClaimResult, type ClaimToken, type CompatPublish, type CompatStore,
   type BucketPatch, type BucketUpdate, type DeleteBucketResult, type LeaseToken, type RecordRef, type VersionRecord,
 } from "../../core/compat/repository";
 import { ProjectGone } from "../../core/asset/repository";
@@ -83,6 +83,7 @@ export class MemoryCompatStore implements CompatStore {
   async insertBucket(bucket: CompatBucket): Promise<boolean> {
     if (!(await this.projectExists(bucket.projectId))) throw new ProjectGone();
     if (this.buckets.has(bucket.name)) return false;
+    if ([...this.buckets.values()].filter((b) => b.projectId === bucket.projectId).length >= BUCKET_QUOTA) throw new BucketQuotaReached();
     this.buckets.set(bucket.name, { ...bucket });
     this.generations.set(bucket.name, generationSeed());
     return true;
