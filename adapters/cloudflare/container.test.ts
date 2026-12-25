@@ -46,6 +46,7 @@ function launcherWith(answer: Response) {
     thumbnailGenerator,
     baseUrl: "https://serve.example",
     objectStore,
+    scopedCredentials: undefined,
     internalApiSecret: null,
     archiveIndex: false,
   });

@@ -10,11 +10,15 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 )
 
 type r2Scope struct {
@@ -31,17 +35,23 @@ func (s r2Scope) allows(action, bucket, key string) bool {
 		slices.ContainsFunc(s.Paths.PrefixPaths, func(prefix string) bool { return strings.HasPrefix(key, prefix) }))
 }
 
-// scopedStore is an object store that holds each session token to its scope, as
-// R2 documents it.
+// scopedKey is one temporary credential. used holds the actions it was used for.
+type scopedKey struct {
+	secret string
+	scope  r2Scope
+	used   map[string]bool
+}
+
+// scopedStore is an object store that holds each credential to its scope, as R2
+// documents it. It checks signatures, but not the claims in a session token.
 type scopedStore struct {
-	mem    *MemoryStorage
-	scopes map[string]r2Scope // by session token
+	mem  *MemoryStorage
+	keys map[string]scopedKey // by session token
 
 	mu           sync.Mutex
 	parts        map[string][]byte
 	requests     int
 	expiresAfter int // requests; 0 for never
-	used         map[string]bool
 	written      map[string]bool
 	refused      []string
 }
@@ -65,19 +75,45 @@ func s3Action(r *http.Request) string {
 	}[r.Method]
 }
 
+// signedWith is whether r, and its session token with it, is signed with secret.
+func signedWith(r *http.Request, secret string) bool {
+	authorization := r.Header.Get("Authorization")
+	_, names, _ := strings.Cut(authorization, "SignedHeaders=")
+	names, _, _ = strings.Cut(names, ",")
+	again := &http.Request{Method: r.Method, Host: r.Host, Header: http.Header{}, URL: &url.URL{
+		Scheme: "http", Host: r.Host, Path: r.URL.Path, RawPath: r.URL.RawPath, RawQuery: r.URL.RawQuery,
+	}}
+	signed := strings.Split(names, ";")
+	for _, name := range signed {
+		switch name {
+		case "host", "x-amz-date", "x-amz-security-token": // the signer sets them
+		case "content-length":
+			again.ContentLength = r.ContentLength
+		default:
+			again.Header[http.CanonicalHeaderKey(name)] = r.Header.Values(name)
+		}
+	}
+	at, _ := time.Parse("20060102T150405Z", r.Header.Get("X-Amz-Date"))
+	key := aws.Credentials{AccessKeyID: "id", SecretAccessKey: secret, SessionToken: r.Header.Get("X-Amz-Security-Token")}
+	err := v4.NewSigner().SignHTTP(context.Background(), key, again, r.Header.Get("X-Amz-Content-Sha256"), "s3", defaultRegion, at,
+		func(o *v4.SignerOptions) { o.DisableURIPathEscaping = true })
+	return err == nil && slices.Contains(signed, "x-amz-security-token") && again.Header.Get("Authorization") == authorization
+}
+
 // admit is the status a request is refused with, or 0.
-func (s *scopedStore) admit(token, action, bucket, key string) int {
+func (s *scopedStore) admit(r *http.Request, action, bucket, key string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.requests++
 	if s.expiresAfter > 0 && s.requests > s.expiresAfter {
 		return http.StatusUnauthorized
 	}
-	if scope, ok := s.scopes[token]; !ok || !scope.allows(action, bucket, key) {
+	credential, ok := s.keys[r.Header.Get("X-Amz-Security-Token")]
+	if !ok || !signedWith(r, credential.secret) || !credential.scope.allows(action, bucket, key) {
 		s.refused = append(s.refused, action+" "+key)
 		return http.StatusForbidden
 	}
-	s.used[action] = true
+	credential.used[action] = true
 	return 0
 }
 
@@ -85,7 +121,7 @@ func (s *scopedStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	bucket, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	action := s3Action(r)
-	if status := s.admit(r.Header.Get("X-Amz-Security-Token"), action, bucket, key); status != 0 {
+	if status := s.admit(r, action, bucket, key); status != 0 {
 		w.WriteHeader(status)
 		return
 	}
@@ -150,8 +186,11 @@ func scopedRuns(t *testing.T) []scopedRun {
 func newScopedStore(t *testing.T, run scopedRun, archive []byte) (*scopedStore, map[string]string) {
 	t.Helper()
 	store := &scopedStore{
-		mem: NewMemoryStorage(), scopes: map[string]r2Scope{"output-token": run.Output, "source-token": run.Source},
-		parts: map[string][]byte{}, used: map[string]bool{}, written: map[string]bool{},
+		mem: NewMemoryStorage(), parts: map[string][]byte{}, written: map[string]bool{},
+		keys: map[string]scopedKey{
+			"output-token": {"output-secret", run.Output, map[string]bool{}},
+			"source-token": {"source-secret", run.Source, map[string]bool{}},
+		},
 	}
 	if err := store.mem.PutObject(context.Background(), run.Run.ArchiveKey, bytes.NewReader(archive), int64(len(archive)), "", nil); err != nil {
 		t.Fatal(err)
@@ -212,26 +251,34 @@ func TestEveryRequestOfARunIsInsideItsScope(t *testing.T) {
 	// Its large file ends early, after the first part was uploaded.
 	damaged := rawZip(t, deflatedZeros(t, "good.txt", 16, 16),
 		rawEntry{name: "large.bin", method: zip.Store, declared: uint64(len(large)) + 1, data: large})
+	// The build of its index stops, which looks for an index from before.
+	stopped := bytes.Clone(readFile(t, sevenZipFixtures+"libarchive-lzma2.7z"))
+	stopped[len(stopped)/2] ^= 0xff
 	archives := map[string][]byte{
 		"a.zip":    zipOf(t, files...),
 		"bad.zip":  damaged,
+		"bad.7z":   stopped,
 		"a.tar":    tarOf(t, files...),
 		"a.tar.gz": gzipMember(t, 6, tarOf(t, files...)),
 		"a.7z":     readFile(t, sevenZipFixtures+"libarchive-lzma2.7z"),
 	}
-	used, archiveData := map[string]bool{}, map[string]bool{}
+	used, archiveData := map[string]map[string]bool{"output-token": {}, "source-token": {}}, map[string]bool{}
 	for _, run := range scopedRuns(t) {
 		for filename, archive := range archives {
 			t.Run(run.Run.VersionID+"/"+filename, func(t *testing.T) {
 				store, env := newScopedStore(t, run, archive)
 				srv, err := extractScoped(t, run, env, filename)
-				if err != nil || srv.last()["status"] != "completed" || (srv.last()["failedFiles"] != nil) != (filename == "bad.zip") {
-					t.Fatalf("err = %v, last report = %v", err, srv.last())
+				report := srv.last()
+				complete := err == nil && report["status"] == "completed" && report["failedFiles"] == nil
+				if complete == strings.HasPrefix(filename, "bad") {
+					t.Fatalf("err = %v, last report = %v", err, report)
 				}
 				if len(store.refused) > 0 {
 					t.Errorf("outside the scope: %q", store.refused)
 				}
-				maps.Copy(used, store.used)
+				for token, key := range store.keys {
+					maps.Copy(used[token], key.used)
+				}
 				for key := range store.written {
 					if _, name, ok := strings.Cut(key, "/_archive/"); ok {
 						archiveData[name] = true
@@ -247,10 +294,10 @@ func TestEveryRequestOfARunIsInsideItsScope(t *testing.T) {
 			t.Errorf("no run wrote %s, only %q", name, slices.Sorted(maps.Keys(archiveData)))
 		}
 	}
-	// And no run needs less than the scope has.
-	for _, action := range scopedRuns(t)[0].Output.Actions {
-		if !used[action] {
-			t.Errorf("no run used %s", action)
+	// And neither credential allows more than the runs use.
+	for token, scope := range map[string]r2Scope{"output-token": scopedRuns(t)[0].Output, "source-token": scopedRuns(t)[0].Source} {
+		if got, want := slices.Sorted(maps.Keys(used[token])), slices.Sorted(slices.Values(scope.Actions)); !slices.Equal(got, want) {
+			t.Errorf("%s: the runs used %q, the scope allows %q", token, got, want)
 		}
 	}
 }
@@ -292,7 +339,8 @@ func TestARunThatOutlivesItsCredentialsIsFinishedByTheNext(t *testing.T) {
 func TestVerificationReadsWithASessionToken(t *testing.T) {
 	run := scopedRuns(t)[0]
 	store, env := newScopedStore(t, run, []byte("the object"))
-	env["OBJECT_STORE_SESSION_TOKEN"], env["JOB_ID"], env["OBJECT_KEY"] = "source-token", "j1", run.Run.ArchiveKey
+	env["OBJECT_STORE_SECRET_ACCESS_KEY"], env["OBJECT_STORE_SESSION_TOKEN"] = "source-secret", "source-token"
+	env["JOB_ID"], env["OBJECT_KEY"] = "j1", run.Run.ArchiveKey
 	cfg, objectStore, err := loadVerifyConfig(envFrom(env))
 	if err != nil {
 		t.Fatal(err)

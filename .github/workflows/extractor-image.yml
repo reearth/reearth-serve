@@ -9,6 +9,7 @@ on:
       - ".github/workflows/extractor-image.yml"
       - "adapters/cloudflare/cloudflare-deps.ts"
       - "adapters/cloudflare/container-env.ts"
+      - "adapters/cloudflare/scoped-credentials.ts"
       - "adapters/cloudflare/container.ts"
       - "adapters/s3/**"
       - "container/archive-extractor/**"

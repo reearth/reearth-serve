@@ -164,7 +164,7 @@ export interface CloudflareContainerConfig {
   baseUrl: string;
   objectStore: ObjectStoreCredentials | null;
   /** R2_SCOPED_CREDENTIALS as set. Read at each launch, so a wrong value stops these runs and nothing else. */
-  scopedCredentials?: string;
+  scopedCredentials: string | undefined;
   internalApiSecret: string | null;
   /** Read directly to hash small objects without a container. */
   storage: FileStorage;

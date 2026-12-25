@@ -4,7 +4,7 @@ import { createArchiveCache } from "../../core/archive";
 import { buildDeps } from "./cloudflare-deps";
 
 // The real launcher imports `cloudflare:workers`, which only exists inside workerd.
-vi.mock("./container", () => ({ CloudflareContainerLauncher: class {} }));
+vi.mock("./container", () => ({ CloudflareContainerLauncher: class { constructor(readonly config: object) {} } }));
 
 const archives = createArchiveCache();
 const env = { BASE_URL: "https://api.example.test", ASSET_TTL_SECONDS: "3600" } as unknown as Env;
@@ -26,6 +26,12 @@ describe("buildDeps", () => {
 
   test.each(["ACCOUNTS_URL", "EXTERNAL_DIRECTORY_URL"])("a binding named %s that is not a string is a config error naming it", (setting) => {
     expect(() => buildDeps({ ...env, [setting]: { get() {} } } as unknown as Env, archives)).toThrow(`${setting} must be a string`);
+  });
+
+  test("R2_SCOPED_CREDENTIALS reaches the launcher as set", () => {
+    for (const R2_SCOPED_CREDENTIALS of ["true", "false", "yes", undefined]) {
+      expect(buildDeps({ ...env, R2_SCOPED_CREDENTIALS }, archives).containers).toMatchObject({ config: { scopedCredentials: R2_SCOPED_CREDENTIALS } });
+    }
   });
 
   test("COMPAT_GCS_HOST takes a bare host[:port]", () => {

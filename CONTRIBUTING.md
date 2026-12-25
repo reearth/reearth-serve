@@ -222,6 +222,7 @@ Set via `npx wrangler secret put <NAME>`:
 | `R2_ACCESS_KEY_ID` | Yes* | R2 API token access key ID |
 | `R2_SECRET_ACCESS_KEY` | Yes* | R2 API token secret access key |
 | `R2_BUCKET_NAME` | Yes* | R2 bucket name |
+| `R2_SCOPED_CREDENTIALS` | No | `"true"` gives each run of the archive extractor temporary R2 credentials for its own objects (ADR-012 §2). Unset or `"false"` ⇒ it gets the key above. Any other value ⇒ no such run starts. A var, set in `wrangler.toml` |
 | `OIDC_ISSUER_URL` | No | OIDC Issuer URL for JWT authentication |
 | `OIDC_AUDIENCE` | No | JWT audience claim for token validation |
 | `CERBOS_ENDPOINT` | No | Cerbos PDP endpoint URL (http or https) for authorization; starting policies in `docs/examples/cerbos/`. An outage answers 503 with `Retry-After: 5`. An invalid value stops Node at startup; on Workers every `/api/` and `/files` request answers `500`. |
