@@ -53,6 +53,32 @@ describe("the expiry of an asset", () => {
     expect((await asset()).expiresAt).toBe(expiresAt);
   });
 
+  describe("of a demo", () => {
+    const versionId = "aaaabbbbccccdddd";
+    const reportOnVersion = async (status: string, stored: boolean) => {
+      const { deps } = runtime;
+      const expiresAt = Date.now() + MINUTE;
+      await deps.metadata.update(assetId, { expiresAt });
+      if (stored) {
+        await deps.versions.save({
+          id: versionId, assetId, version: 1, filename: "b.zip", contentType: "application/zip", size: 7,
+          createdAt: Date.now(), type: "archive", archiveFormat: "zip", status: "extracting",
+        });
+      }
+      await deps.jobs.save({ ...(await job()), id: "jobofversion0001", versionId });
+      expect((await post({ status }, "jobofversion0001")).status).toBe(200);
+      return (await asset()).expiresAt - expiresAt;
+    };
+
+    test.each(["running", "completed"])("moves on a %s report for a version of it", async (status) => {
+      expect(await reportOnVersion(status, true)).toBeGreaterThan(0);
+    });
+
+    test.each(["running", "completed", "failed"])("stays on a %s report for a version that was deleted", async (status) => {
+      expect(await reportOnVersion(status, false)).toBe(0);
+    });
+  });
+
   test.each(["running", "completed", "failed"])("of a project stays when a member sets it during a %s report", async (status) => {
     await inProject(0);
     const expiresAt = Date.now() + MINUTE;

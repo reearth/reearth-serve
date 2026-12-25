@@ -17,6 +17,8 @@ export const INDEX_HEAD_BYTES = 64 * 1024;
 export const PAGE_ENTRIES = 256;
 /** A page is read and held whole, so an index with a longer one is neither written nor read. */
 export const MAX_PAGE_BYTES = 2 * 1024 * 1024;
+/** The fence is held as long as the archive is open, so an index with a longer one is neither written nor read. */
+export const MAX_FENCE_END = 16 * 1024 * 1024;
 export const FENCE_RECORD = 20;
 export const MAX_ETAG = 44;
 

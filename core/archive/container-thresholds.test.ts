@@ -49,4 +49,22 @@ describe("container index thresholds", () => {
     expect(await outcome(directoryOf(1024, -22)).then((o) => [o.result, o.directorySize, o.bytes])).toEqual(["small", fits, null]);
     expect(await outcome(directoryOf(1024, -21)).then((o) => [o.result, o.directorySize])).toEqual(["index", fits + 1]);
   }, 120_000);
+
+  test("a fence of 16 MiB is indexed and one byte more is too large", async () => {
+    // One entry of every page has a long name, and sorts first in its page.
+    const pages = 260;
+    const HEADER = 128;
+    const FENCE_RECORD = 20;
+    const heap = 16 * 1024 * 1024 - HEADER - pages * FENCE_RECORD;
+    const zip = (extra: number) => writeZip(Array.from({ length: pages * 256 }, (_, i) => {
+      const page = String(Math.floor(i / 256)).padStart(3, "0");
+      if (i % 256 > 0) return { name: `${page}b${i % 256}`, data: new Uint8Array(0) };
+      const length = Math.floor(heap / pages) + (page === "000" ? (heap % pages) + extra : 0);
+      return { name: `${page}a`.padEnd(length, "x"), data: new Uint8Array(0) };
+    }));
+    const atLimit = await outcome(zip(0));
+    expect(atLimit.result).toBe("index");
+    expect(new DataView(atLimit.bytes!.buffer).getFloat64(64, true)).toBe(16 * 1024 * 1024);
+    expect((await outcome(zip(1))).result).toBe("too-large");
+  }, 120_000);
 });
