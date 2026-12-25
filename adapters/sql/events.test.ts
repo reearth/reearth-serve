@@ -116,8 +116,10 @@ test("a name taken from a project is released in that project's log only", async
   await db.execute(`INSERT INTO site_hosts (hostname, asset_id, project_id, kind, verified_at, previews, created_at)
     VALUES ('a.test', 'a1', 'p1', 'custom', NULL, 0, 1)`);
   const recorder = new EventRecorder(db, { webhooks: false });
-  const seen = { hostname: "a.test", assetId: "a1", projectId: "p1", createdAt: 1, verifiedAt: null };
-  await recorder.batch([siteHostTaken({ ...seen, projectId: "p2" })]);
+  const seen = { hostname: "a.test", assetId: "a1", projectId: "p1", createdAt: 1, verifiedAt: null, releasedAt: null };
+  for (const other of [{ projectId: "p2" }, { assetId: "a2" }, { assetId: null }, { createdAt: 2 }, { verifiedAt: 3 }, { releasedAt: 3 }]) {
+    await recorder.batch([siteHostTaken({ ...seen, ...other })]);
+  }
   expect(await all("SELECT * FROM events")).toEqual([]);
   await recorder.batch([siteHostTaken(seen)]);
   expect(await all("SELECT type, project_id FROM events")).toEqual([{ type: "site_host.released", project_id: "p1" }]);

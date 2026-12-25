@@ -85,7 +85,8 @@ export function targetPolicy(
  * it, because it is logged.
  */
 export function parseAllowedInternalHosts(raw: string | undefined): ReadonlySet<string> {
-  const names = (raw ?? "").split(",").map((name) => name.trim().toLowerCase()).filter((name) => name !== "");
+  // `String`, since a variable in a Worker's configuration can be a number or an object.
+  const names = String(raw ?? "").split(",").map((name) => name.trim().toLowerCase()).filter((name) => name !== "");
   for (const [i, name] of names.entries()) {
     if (parseWebhookUrl(`https://${name}/`)?.hostname !== name) {
       throw new Error(`WEBHOOK_ALLOWED_INTERNAL_HOSTS: name ${i + 1} of ${names.length} is not a host name a webhook URL can have`);
