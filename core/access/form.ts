@@ -25,6 +25,7 @@ import {
   formTooLargeResponse,
   noStoreHeaders,
   passwordPageResponse,
+  attemptUnavailableResponse,
   rateLimitedResponse,
   signingSecretMissingResponse,
 } from "./page";
@@ -64,8 +65,9 @@ export async function handleAuthSubmit(
   const next = safeNextPath(form.next, fallback);
 
   const now = deps.now ?? Date.now();
-  const result = await attemptPassword(deps.kv, asset.id, protection, form.password, clientIp(request), now);
+  const result = await attemptPassword({ limits: deps.limits, signingSecret: secret }, asset.id, protection, form.password, clientIp(request), now);
   if (result.kind === "limited") return rateLimitedResponse(result.retryAfterSeconds, true);
+  if (result.kind === "unavailable") return attemptUnavailableResponse(true);
   if (result.kind === "wrong") {
     return passwordPageResponse({ action, next, error: "Wrong password. Try again." });
   }

@@ -22,13 +22,14 @@
 
 import type { AssetMetadata } from "../asset/model";
 import type { MetadataStore } from "../asset/repository";
-import type { KeyValue } from "../kv/port";
+import type { RequestLimits } from "../limits/port";
 import { authCookieName, parseCookieHeader, verifyAuthCookie } from "./cookie";
 import {
   basicChallengeResponse,
   looksLikeBrowserNavigation,
   noStoreHeaders,
   passwordPageResponse,
+  attemptUnavailableResponse,
   rateLimitedResponse,
   signingSecretMissingResponse,
 } from "./page";
@@ -62,8 +63,8 @@ export const AUTH_PATH_SEGMENT = "_serve/auth";
 
 export interface AccessDeps extends Omit<RestrictedDeps, "siteHost"> {
   metadata: MetadataStore;
-  /** Where the failed-attempt counters live (ADR-012 §2). */
-  kv: KeyValue;
+  /** Counts password attempts. */
+  limits: RequestLimits;
   /** `SIGNING_SECRET`. Undefined ⇒ protected assets fail closed. */
   signingSecret: string | undefined;
   /**
@@ -149,11 +150,12 @@ export async function resolveAccess(
   //    from costing a PBKDF2 per request.
   const submitted = basicPassword(request.headers.get("Authorization"));
   if (submitted !== null) {
-    const result = await attemptPassword(deps.kv, asset.id, protection, submitted, clientIp(request), now);
+    const result = await attemptPassword({ limits: deps.limits, signingSecret: secret }, asset.id, protection, submitted, clientIp(request), now);
     if (result.kind === "ok") return { kind: "allow", grant: { proof: "basic" } };
     if (result.kind === "limited") {
       return { kind: "challenge", response: rateLimitedResponse(result.retryAfterSeconds, false) };
     }
+    if (result.kind === "unavailable") return { kind: "challenge", response: attemptUnavailableResponse(false) };
   }
 
   // 3. Nothing valid: a page for a browser, the Basic challenge for everyone
