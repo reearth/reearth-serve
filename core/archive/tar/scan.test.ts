@@ -139,7 +139,7 @@ describe("limits", () => {
   const unread = new Proxy({}, { get: () => () => { throw new Error("storage was read"); } }) as FileStorage;
 
   test("the stored size, known before any read", async () => {
-    for (const [format, most] of [["tar", 128 * MIB], ["tar.gz", 32 * MIB]] as const) {
+    for (const [format, most] of [["tar", 128 * MIB], ["tar.gz", 16 * MIB]] as const) {
       const source = { key: "k", filename: "x", format };
       expect(await scanTar(unread, { ...source, size: most + 1 })).toEqual({ ok: false, reason: "too-large" });
       await expect(scanTar(unread, { ...source, size: most })).rejects.toThrow("storage was read");
@@ -186,16 +186,4 @@ test("long names are listed in batches that stay small", async () => {
   }
   expect(paths.every((path, i) => path === name(i))).toBe(true);
   expect(paths).toHaveLength(600);
-});
-
-test("a tar.gz filled with empty deflate blocks waits for its index", async () => {
-  const withEmptyBlocks = (bytes: number) => {
-    const gz = gzipOf(TAR);
-    const empty = Buffer.alloc(bytes - (bytes % 5));
-    for (let at = 3; at < empty.length; at += 5) empty.writeUInt16LE(0xffff, at);
-    // After the 10 bytes of the gzip header, which gzipOf writes without a filename.
-    return concat(gz.subarray(0, 10), empty, gz.subarray(10));
-  };
-  expect(await scan("tar.gz", withEmptyBlocks(MIB))).toMatchObject({ ok: true });
-  expect(await scan("tar.gz", withEmptyBlocks(9 * MIB))).toEqual({ ok: false, reason: "too-large" });
 });

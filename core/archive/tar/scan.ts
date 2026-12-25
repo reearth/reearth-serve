@@ -10,17 +10,18 @@ import { createTarTable } from "./table";
 
 const MIB = 1024 * 1024;
 const PIECE = 64 * 1024;
-/** How much more than twice what it decodes to a tar.gz may hold. Empty deflate blocks cost time and give nothing. */
-const MAX_WASTE = 8 * MIB;
 
 export interface ScanLimits extends TarLimits {
+  /**
+   * Every read of a tar.gz without an index decodes it from its start, so these
+   * two bound the work of one read. Data that decodes to nothing costs the most.
+   */
   maxGzipBytes: number;
-  /** Every read of a tar.gz without an index decodes it from its start, so this bounds the work of one read. */
   maxDecodedBytes: number;
   maxTableBytes: number;
 }
 
-export const SCAN_LIMITS: ScanLimits = { maxBytes: 128 * MIB, maxGzipBytes: 32 * MIB, maxDecodedBytes: 64 * MIB, maxEntries: 100_000, maxTableBytes: 32 * MIB };
+export const SCAN_LIMITS: ScanLimits = { maxBytes: 128 * MIB, maxGzipBytes: 16 * MIB, maxDecodedBytes: 64 * MIB, maxEntries: 100_000, maxTableBytes: 32 * MIB };
 
 export interface ScanSource {
   key: string;
@@ -54,7 +55,6 @@ export async function scanTar(storage: FileStorage, source: ScanSource, limits: 
   try {
     read = gzip ? await scanGzip(opened.bytes, push, parser.end) : await scanPlain(opened.bytes, push, parser.end);
   } catch (e) {
-    if (e instanceof Wasteful) return { ok: false, reason: "too-large" };
     if (e instanceof Undecodable) return { ok: false, reason: "corrupt" };
     throw e;
   } finally {
@@ -67,8 +67,6 @@ export async function scanTar(storage: FileStorage, source: ScanSource, limits: 
   const content = gzip ? gunzippedContent(object) : tarContent(object);
   return { ok: true, view: memoryView(entries, read.entries, rootPrefix, { offset: read.bytes, etag: head.etag }, content), bytes };
 }
-
-class Wasteful extends Undecodable {}
 
 async function scanPlain(bytes: ObjectBytes, push: (chunk: Uint8Array) => boolean, end: () => TarOutcome): Promise<TarOutcome> {
   for (let chunk = await bytes.next(PIECE); chunk && push(chunk); ) chunk = await bytes.next(PIECE);
@@ -84,21 +82,14 @@ async function scanPlain(bytes: ObjectBytes, push: (chunk: Uint8Array) => boolea
 async function scanGzip(bytes: ObjectBytes, push: (chunk: Uint8Array) => boolean, end: () => TarOutcome): Promise<TarOutcome> {
   const header = readGzipHeader();
   const trailer = new Uint8Array(4);
-  let consumed = 0;
-  let decoded = 0;
   const input = async function* () {
     for (let piece = await bytes.next(PIECE); piece; piece = await bytes.next(PIECE)) {
       if (!header.push(piece)) throw new Undecodable("the gzip header is not one that every decoder accepts");
-      consumed += piece.byteLength;
-      if (consumed > 2 * decoded + MAX_WASTE) throw new Wasteful("the gzip data holds too little for its size");
       keepLast(trailer, piece);
       yield piece;
     }
   };
-  for await (const chunk of inflate(input(), { format: "gzip", toEnd: true })) {
-    decoded += chunk.byteLength;
-    if (!push(chunk)) return end();
-  }
+  for await (const chunk of inflate(input(), { format: "gzip", toEnd: true })) if (!push(chunk)) return end();
   const read = end();
   if (!read.ok) return read;
   const single = new DataView(trailer.buffer).getUint32(0, true) === read.bytes;
