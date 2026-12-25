@@ -3,6 +3,7 @@ import { createSqliteClient, DOMAIN_MIGRATIONS } from "../memory/sqlite-node";
 import type { Row, SqlClient } from "../../core/sql/port";
 import { MAX_OPEN_DELIVERIES_PER_PROJECT } from "../../core/webhook/model";
 import { EVENT_TYPES, isEventFilter, matchesFilter } from "../../core/event/model";
+import { eventReads } from "./event-reads-fixture";
 import { EventRecorder, ENDPOINT_WANTS_EVENT_SQL } from "./events";
 import { assetCreated, assetDeleted, assetStatusChanged, eventContentType, siteHostTaken } from "./event-drafts";
 
@@ -96,6 +97,10 @@ describe("EventRecorder", () => {
     expect(await all("SELECT event_id, state, error, left_out FROM webhook_deliveries WHERE id NOT LIKE 'owed%'"))
       .toEqual([{ event_id: first.id, state: "dead", error: "project_limit", left_out: 3 }]);
     expect(wakes).toBe(0);
+  });
+
+  test("a write reads its own events, and not the whole log", async () => {
+    expect(await eventReads(db)).toEqual(["SEARCH", "SEARCH"]);
   });
 
   test("a wake that fails does not fail the write", async () => {
