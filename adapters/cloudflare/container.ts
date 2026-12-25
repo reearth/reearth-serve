@@ -26,6 +26,13 @@ const EXTRACTOR_MAX_LIFETIME_MS = 24 * 60 * 60 * 1000;
 // so a signed URL never has to outlive that.
 const THUMBNAIL_URL_TTL_SECONDS = 15 * 60;
 
+// An image that makes the container die would do so on every retry. The time is
+// longer than one message is retried, and short enough to try again later.
+const MAX_UNANSWERED_RUNS = 3;
+const UNANSWERED_RUNS_KEPT_MS = 3 * 60 * 60 * 1000;
+const STOP_WAIT_MS = 10_000;
+const UNANSWERED_RUNS_KEY = "unansweredRuns";
+
 export class ArchiveExtractorContainer extends Container {
   defaultPort = 8080;
   sleepAfter = "5m";
@@ -96,7 +103,16 @@ export class ThumbnailContainer extends Container {
     try {
       // Until it is gone, an instance still looks as if it could take the run.
       await this.stopping;
+      const unanswered = await this.unansweredRuns();
+      // An error and not a refusal: the retries go on without a container and
+      // end in the dead-letter queue, from where the message can be sent again.
+      if (unanswered >= MAX_UNANSWERED_RUNS) {
+        throw new Error(`not run again: the container stopped ${unanswered} times while it worked on this image`);
+      }
       await this.startAndWaitForPorts(8080);
+      // Counted before the run, so that one whose end nobody sees counts as well.
+      // A start that fails does not: it says nothing about the image.
+      await this.ctx.storage.put(UNANSWERED_RUNS_KEY, { count: unanswered + 1, at: Date.now() });
       const res = await this.containerFetch(
         new Request("http://container/generate", {
           method: "POST",
@@ -105,18 +121,28 @@ export class ThumbnailContainer extends Container {
         }),
       );
       // Read here, because the instance is stopped before the caller reads it.
-      return new Response(await res.arrayBuffer(), { status: res.status });
+      const answer = new Response(await res.arrayBuffer(), { status: res.status });
+      // The base class answers in plain text when it lost the container.
+      if (res.headers.get("Content-Type") === "application/json") await this.ctx.storage.delete(UNANSWERED_RUNS_KEY);
+      return answer;
     } finally {
       this.runs--;
       if (this.runs === 0) this.release();
     }
   }
 
+  private async unansweredRuns(): Promise<number> {
+    const runs = await this.ctx.storage.get<{ count: number; at: number }>(UNANSWERED_RUNS_KEY);
+    return runs && Date.now() - runs.at < UNANSWERED_RUNS_KEPT_MS ? runs.count : 0;
+  }
+
   // An instance serves one image. Left idle, it would count towards
   // max_instances for `sleepAfter`, and a burst of uploads would find none
   // free. Not awaited: the answer does not depend on it.
   private release(): void {
-    this.stopping = this.destroy().catch((e: unknown) => console.error("Thumbnail container did not stop:", e));
+    const stopped = this.destroy().catch((e: unknown) => console.error("Thumbnail container did not stop:", e));
+    // A stop that never ends must not hold up the next run for good.
+    this.stopping = Promise.race([stopped, new Promise<void>((resolve) => setTimeout(resolve, STOP_WAIT_MS))]);
   }
 
   // The base class counts the time since a request started, so it would stop

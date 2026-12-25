@@ -176,7 +176,7 @@ The cost is that most photos use the container, which is slower to start and is 
 
 **A runtime says what it can generate with** (`Deps.thumbnails.generators`): the in-process limits, or none, and whether it has a container. An image that needs a missing generator gets no thumbnails. Before, a runtime without the container tried every image under 20 MiB in process, which could exhaust the isolate's memory.
 
-**Failures.** A failure that would repeat is acknowledged with one log line and not retried: bytes that do not decode, a source that is gone, an image over the limits, or a GIF with no container. The container reports one as `422` with `permanent: true`. A source is also gone when its signed URL answers `404`. Anything else is retried after a delay that doubles from one minute, up to 20 minutes, and ends in the dead-letter queue after ten retries. The attempts cover about two hours, which outlasts a container start, a rollout, or a time without a free instance.
+**Failures.** A failure that would repeat is acknowledged with one log line and not retried: bytes that do not decode, a source that is gone, an image over the limits, or a GIF with no container. The container reports one as `422` with `permanent: true`. A source is also gone when its signed URL answers `404`. Anything else is retried after a delay that doubles from one minute, up to 20 minutes, and ends in the dead-letter queue after ten retries. The attempts cover about two hours, which outlasts a container start, a rollout, or a time without a free instance. An image on which the container dies, or never answers, gets three runs in a row. The Durable Object counts them, and the remaining retries start no container. The message still ends in the dead-letter queue, because a broken release looks the same and the message can then be sent again. The count is forgotten three hours after the last run, and after any result or error that the container reports, so a failed start or an object store error keeps all its retries. All messages for one image share the count: a regeneration in those three hours is accepted, but it can end in the dead-letter queue without a run.
 
 **Worker path** (`core/thumbnail/`):
 - Packages: `@jsquash/jpeg`, `@jsquash/png`, `@jsquash/webp`, `@jsquash/resize`.
@@ -202,7 +202,7 @@ The cost is that most photos use the container, which is slower to start and is 
 | Worker | Container | Result |
 |---|---|---|
 | Signs URLs | Older image, started with keys in its environment | It ignores the URLs and uses its keys. Correct thumbnails |
-| Signs URLs | Older image, started without keys | Answers 500 because no object store is configured. Retried. The retries span two hours, and a container rollout takes one to two |
+| Signs URLs | Older image, started without keys | Answers 500 because no object store is configured. Retried. The retries span two hours, and a container rollout takes one to two minutes. An image that answers errors in plain text gets three runs instead |
 | Older, sends keys and no URLs | New image, started with those keys | It uses the keys. Correct thumbnails |
 | Older, sends keys and no URLs | New image that is already running without keys | Answers 500 because no object store is configured. Retried without a delay, so a job can use up its attempts and go to the dead-letter queue. This needs a rollback of the Worker within minutes |
 

@@ -4,6 +4,14 @@ import { describe, expect, test, vi } from "vitest";
 const { stop, destroy } = vi.hoisted(() => ({ stop: vi.fn(), destroy: vi.fn(async () => {}) }));
 vi.mock("@cloudflare/containers", () => ({
   Container: class {
+    private kept = new Map<string, unknown>();
+    ctx = {
+      storage: {
+        get: async (key: string) => this.kept.get(key),
+        put: async (key: string, value: unknown) => { this.kept.set(key, value); },
+        delete: async (key: string) => this.kept.delete(key),
+      },
+    };
     async onActivityExpired() { stop(); }
     destroy() { return destroy(); }
   },
@@ -89,6 +97,64 @@ describe("ThumbnailContainer", () => {
     finish[1]();
     await runs[1];
     expect(destroy).toHaveBeenCalledTimes(1);
+  });
+
+  describe("an image the container dies on", () => {
+    const own = (status: number, body: object) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+    // What the base class answers when the connection to the container is lost.
+    const died = async () => new Response("Container suddenly disconnected, try again", { status: 500 });
+    const attempt = (container: ThumbnailContainer) => container.generate({}, {}).then((res) => res.status, (e: Error) => e.message);
+    const NOT_RUN = expect.stringMatching(/^not run again/);
+
+    test.each([["answers for it", died], ["throws", async () => { throw new Error("gone"); }]])(
+      "gets three runs for one message, and three more hours later, when the base class %s", async (_, fetch) => {
+        const run = vi.fn(fetch);
+        const container = containerWith(run);
+        for (let i = 0; i < 3; i++) expect(await attempt(container)).not.toEqual(NOT_RUN);
+        vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 131 * 60_000 });
+        for (let i = 0; i < 8; i++) expect(await attempt(container)).toEqual(NOT_RUN);
+        expect(run).toHaveBeenCalledTimes(3);
+        vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 60 * 60_000 });
+        for (let i = 0; i < 4; i++) await attempt(container);
+        vi.useRealTimers();
+        expect(run).toHaveBeenCalledTimes(6);
+      });
+
+    test("runs that never came back count as well", async () => {
+      const run = vi.fn(() => new Promise<Response>(() => {}));
+      const container = containerWith(run);
+      for (let i = 0; i < 3; i++) {
+        void container.generate({}, {});
+        await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(i + 1));
+      }
+      expect(await attempt(container)).toEqual(NOT_RUN);
+      expect(run).toHaveBeenCalledTimes(3);
+    });
+
+    test("a failed start and an error of the object store do not count", async () => {
+      const waiting = containerWith(died, async () => { throw new Error("no instance"); });
+      for (let i = 0; i < 6; i++) expect(await attempt(waiting)).toBe("no instance");
+      const failing = containerWith(async () => own(500, { ok: false, error: "put failed" }));
+      for (let i = 0; i < 6; i++) expect(await attempt(failing)).toBe(500);
+    });
+
+    test("an answer of the container starts the count again", async () => {
+      const answers = [died, died, async () => own(500, { error: "put failed" }), died, died, died];
+      const container = containerWith(() => answers.shift()!());
+      for (let i = 0; i < 6; i++) expect(await attempt(container)).toBe(500);
+      expect(await attempt(container)).toEqual(NOT_RUN);
+    });
+  });
+
+  test("a stop that never ends holds up the next run for ten seconds at most", async () => {
+    destroy.mockImplementationOnce(() => new Promise<void>(() => {}));
+    vi.useFakeTimers();
+    const container = containerWith(async () => new Response("{}"));
+    await container.generate({}, {});
+    const next = container.generate({}, {});
+    await vi.advanceTimersByTimeAsync(10_000);
+    vi.useRealTimers();
+    expect((await next).status).toBe(200);
   });
 
   test("a run that starts while the instance is being stopped waits for it", async () => {
