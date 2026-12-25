@@ -30,12 +30,14 @@ export function registerGetRoute(app: Hono<AppEnv>) {
       const access = await authorizeWorkspace(accessCtx(c), id, "read");
       if (!access.ok) return deniedResponse(c, access, { notFound: "Workspace not found" });
 
-      const workspace = await getWorkspace(c.get("tenancy").workspaces, id);
+      const [workspace, storageUsage] = await Promise.all([
+        getWorkspace(c.get("tenancy").workspaces, id),
+        c.get("storageUsage").get(workspaceUsageScope(id)),
+      ]);
       if (!workspace) {
         return c.json({ error: "Workspace not found" }, 404);
       }
 
-      const storageUsage = await c.get("storageUsage").get(workspaceUsageScope(id));
       return c.json({ workspace: { ...workspace, storageUsage } });
     },
   );

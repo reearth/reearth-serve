@@ -436,6 +436,24 @@ describe("usage", () => {
     expect((await call("GET", "/projects")).body.projects[0]).not.toHaveProperty("storageUsage");
   });
 
+  test.each(["projects", "workspaces"])("the counter of one of the %s is read while its row is, so it adds no round trip", async (table) => {
+    const { workspace } = (await call("POST", "/workspaces", JSON.stringify({ name: "W" }), { ...owner, "Content-Type": "application/json" })).body;
+    const client = database.client!;
+    const execute = client.execute.bind(client);
+    const order: string[] = [];
+    vi.spyOn(client, "execute").mockImplementation(async (sql, args) => {
+      const read = /FROM (projects|workspaces|storage_usage)\b/.exec(sql)?.[1];
+      order.push(`${read} asked`);
+      const result = await execute(sql, args);
+      await new Promise((resolve) => setImmediate(resolve));
+      order.push(`${read} answered`);
+      return result;
+    });
+    expect((await call("GET", table === "projects" ? "/projects/p1" : `/workspaces/${workspace.id}`)).status).toBe(200);
+    expect(order).toContain("storage_usage asked");
+    expect(order.indexOf("storage_usage asked")).toBeLessThan(order.indexOf(`${table} answered`));
+  });
+
   test("the scheduled run fills in a counter that was never written", async () => {
     await runtime.deps.writes.createAsset({ asset: {
       id: "0123456789abcdef", filename: "f.bin", contentType: "text/plain", size: 12, createdAt: 1, expiresAt: 0, projectId: "p1",

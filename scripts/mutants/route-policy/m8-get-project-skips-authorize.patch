@@ -5,16 +5,14 @@ diff --git a/core/project/handler.ts b/core/project/handler.ts
 index 7fe9a8c..1216691 100644
 --- a/core/project/handler.ts
 +++ b/core/project/handler.ts
-@@ -118,9 +118,9 @@ projectRoutes.get("/:id",
-     }
- 
-     const access = await authorizeProject(accessCtx(c), c.req.valid("param").id, "read");
+@@ -123,8 +123,8 @@ projectRoutes.get("/:id",
+       authorizeProject(accessCtx(c), id, "read"),
+       c.get("storageUsage").get(projectUsageScope(id)),
+     ]);
 -    if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found" });
-+    void access;
--    const storageUsage = await c.get("storageUsage").get(projectUsageScope(access.value.id));
 -    return c.json({ project: { ...access.value, storageUsage } });
-+    const storageUsage = await c.get("storageUsage").get(projectUsageScope(c.req.valid("param").id));
-+    return c.json({ project: { ...(await c.get("projects").find(c.req.valid("param").id)), storageUsage } });
++    void access;
++    return c.json({ project: { ...(await c.get("projects").find(id)), storageUsage } });
    },
  );
  

@@ -117,9 +117,13 @@ projectRoutes.get("/:id",
       return c.json({ error: "Authentication required" }, 401);
     }
 
-    const access = await authorizeProject(accessCtx(c), c.req.valid("param").id, "read");
+    const { id } = c.req.valid("param");
+    // The counter is read beside the access decision to save a round trip.
+    const [access, storageUsage] = await Promise.all([
+      authorizeProject(accessCtx(c), id, "read"),
+      c.get("storageUsage").get(projectUsageScope(id)),
+    ]);
     if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found" });
-    const storageUsage = await c.get("storageUsage").get(projectUsageScope(access.value.id));
     return c.json({ project: { ...access.value, storageUsage } });
   },
 );

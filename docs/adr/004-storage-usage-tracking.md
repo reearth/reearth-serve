@@ -174,7 +174,7 @@ Deleting a workspace, which needs it to have no projects, deletes its `workspace
 }
 ```
 
-Without a counter the field is `null`. Only a caller who may read the project or workspace gets the response. A quota that is set is the exception, because a refusal always tells something: whoever may upload can find out, by trying sizes, how much still fits, and so how much the others who share the limit store. That holds for the projects of one workspace, and for all visitors with the anonymous quota. They learn a size, not a name, a content or a project, and quotas are off by default.
+The counter is read at the same time as the row or its access check, so the field costs a statement but no round trip. Without a counter the field is `null`. Only a caller who may read the project or workspace gets the response. A quota that is set is the exception, because a refusal always tells something: whoever may upload can find out, by trying sizes, how much still fits, and so how much the others who share the limit store. That holds for the projects of one workspace, and for all visitors with the anonymous quota. They learn a size, not a name, a content or a project, and quotas are off by default.
 
 The list endpoints leave the field out. With an external directory the workspace list comes from the directory, so one query cannot return the rows with their counters.
 
