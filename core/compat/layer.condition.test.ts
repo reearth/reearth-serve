@@ -30,7 +30,7 @@ async function memoryDeps(): Promise<Deps> {
 }
 
 async function sqlDeps(ORIGINAL_VERSIONS?: string): Promise<Deps> {
-  const { deps } = buildNodeRuntime({ SIGNING_SECRET: "x", ORIGINAL_VERSIONS });
+  const { deps } = buildNodeRuntime({ SIGNING_SECRET: "x".repeat(32), ORIGINAL_VERSIONS });
   deps.recordAs = () => deps;
   await deps.projects.save(project);
   await deps.compat.insertBucket(bucket);
