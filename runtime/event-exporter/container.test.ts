@@ -1,0 +1,122 @@
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { EventWarehouseContainer } from "./container";
+
+vi.mock("cloudflare:workers", () => ({ DurableObject: class { constructor(protected ctx: unknown, protected env: unknown) {} } }));
+
+const MINUTE = 60_000;
+const CATALOG = { CATALOG_TOKEN: "made-up" };
+
+/** One container as the platform keeps it: it outlives the object in memory, and the idle timeout does not. */
+class FakeContainer {
+  readonly images: Record<string, string> = { warehouse: "registry.example/warehouse@sha256:00" };
+  readonly starts: unknown[] = [];
+  bootMs = 3000;
+  crashes = false;
+  private startedAt = 0;
+  private up = false;
+  private idleTimeout = 0;
+  private stopAt = Infinity;
+  private task = { path: "", endsAt: 0 };
+
+  get running() { return this.up && Date.now() < this.stopAt && !(this.crashes && Date.now() >= this.startedAt + this.bootMs); }
+
+  start(options: unknown) {
+    if (this.running) throw new Error("already running");
+    this.starts.push(options);
+    Object.assign(this, { up: true, startedAt: Date.now(), stopAt: Infinity, task: { path: "", endsAt: 0 } });
+  }
+
+  async setInactivityTimeout(ms: number) { this.idleTimeout = ms; }
+
+  objectReplaced() {
+    this.stopAt = Date.now() + this.idleTimeout;
+    this.idleTimeout = 0;
+  }
+
+  objectActive() { if (this.running) this.stopAt = Infinity; }
+
+  getTcpPort(port: number) {
+    return {
+      fetch: async (url: string, init?: RequestInit) => {
+        if (!this.running || port !== 8080 || Date.now() < this.startedAt + this.bootMs) throw new Error("the container is not listening");
+        const { pathname } = new URL(url);
+        if (pathname === "/health") return Response.json({ busy: Date.now() < this.task.endsAt });
+        if (init?.method === "POST") {
+          this.task = { path: pathname, endsAt: Date.now() + MINUTE };
+          return new Response("{}", { status: 202 });
+        }
+        if (this.task.path !== pathname) return Response.json({ state: "unknown" });
+        return Response.json({ state: Date.now() < this.task.endsAt ? "running" : "succeeded" });
+      },
+    };
+  }
+}
+
+let container: FakeContainer;
+
+/** The object as the next run finds it: a new one, since it was idle in between. */
+async function nextObject(): Promise<EventWarehouseContainer> {
+  container.objectActive();
+  const pending: Promise<unknown>[] = [];
+  const ctx = { container, blockConcurrencyWhile: (work: () => Promise<unknown>) => { pending.push(work()); } };
+  const object = new EventWarehouseContainer(ctx as unknown as DurableObjectState, {});
+  await Promise.all(pending);
+  return object;
+}
+
+async function idle(ms: number) {
+  container.objectReplaced();
+  await vi.advanceTimersByTimeAsync(ms);
+}
+
+async function settled<T>(work: Promise<T>): Promise<T> {
+  work.catch(() => {});
+  await vi.advanceTimersByTimeAsync(10 * MINUTE);
+  return work;
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: 0 });
+  container = new FakeContainer();
+});
+afterEach(() => { vi.useRealTimers(); });
+
+test("starts the configured image at its size, with the catalog settings, and answers once it listens", async () => {
+  const object = await nextObject();
+  expect(await settled(object.send(CATALOG, "POST", "/tasks/t1", "{}"))).toEqual({ status: 202, body: "{}" });
+  expect(container.starts).toEqual([{ image: container.images.warehouse, instance: "standard-2", enableInternet: true, env: CATALOG }]);
+});
+
+test("two calls at once start one container", async () => {
+  const object = await nextObject();
+  const replies = await settled(Promise.all([object.send(CATALOG, "PUT", "/tasks/t1/parts/a", ""), object.send(CATALOG, "POST", "/tasks/t1", "{}")]));
+  expect(replies.map(({ status }) => status)).toEqual([200, 202]);
+  expect(container.starts).toHaveLength(1);
+});
+
+test("a result is still known to each of the next runs, although the object was replaced in between", async () => {
+  await settled((await nextObject()).send(CATALOG, "POST", "/tasks/t1", "{}"));
+  for (let run = 0; run < 4; run++) {
+    await idle(10 * MINUTE);
+    expect(await settled((await nextObject()).read("/tasks/t1"))).toMatchObject({ body: '{"state":"succeeded"}' });
+  }
+  expect(container.starts).toHaveLength(1);
+});
+
+test("the container stops once no run has used it for 25 minutes, and then knows no task", async () => {
+  await settled((await nextObject()).send(CATALOG, "POST", "/tasks/t1", "{}"));
+  await idle(26 * MINUTE);
+  expect(await (await nextObject()).read("/tasks/t1")).toBeNull();
+  expect(container.starts).toHaveLength(1);
+});
+
+test.each([["stops while it starts", { crashes: true }], ["never listens", { bootMs: Infinity }]])("a container that %s fails the call", async (_, state) => {
+  Object.assign(container, state);
+  await expect(settled((await nextObject()).send(CATALOG, "POST", "/tasks/t1", "{}"))).rejects.toThrow("did not become ready");
+});
+
+test("a missing image fails the call and starts nothing", async () => {
+  delete container.images.warehouse;
+  await expect((await nextObject()).send(CATALOG, "POST", "/tasks/t1", "{}")).rejects.toThrow("not configured");
+  expect(container.starts).toEqual([]);
+});

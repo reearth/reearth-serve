@@ -33,6 +33,7 @@ export function docOnlyDeps(): Deps {
       compatApiHost: undefined,
       compatObjectsHost: undefined,
       compatSignedPathPrefix: null,
+      webhooks: null,
       tenancy: { enter: async () => ({ user: null, scope: unused as TenantScope }) },
     } as Partial<Deps>,
     { get: (target, key: string) => (key in target ? target[key as keyof Deps] : unused) },

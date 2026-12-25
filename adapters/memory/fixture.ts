@@ -540,6 +540,9 @@ export async function fixture(overrides?: Partial<Deps>) {
     deliveryTokens: null,
     compatObjectsHost: undefined,
     compatSignedPathPrefix: null,
+    recordAs() { return this; },
+    eventLog: unused("eventLog"),
+    webhooks: null,
     serviceAuthorizer: new SimpleAuthorizer(),
     ...overrides,
   };

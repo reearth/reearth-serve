@@ -22,6 +22,11 @@ import type { MemberAdmin, MemberStore } from "../../core/member/repository";
 import type { SqlClient, SqlValue } from "../../core/sql/port";
 import { compatDeleteByProject } from "./compat";
 import { rowToModel, modelToRow, encodeCursor, decodeCursor, queryAll, queryFirst } from "./helpers";
+import { EventRecorder } from "./events";
+import {
+  activeVersionChanged, assetAccessChanged, assetDeleted, assetStatusChanged, assetUpdated, versionCreated, versionDeleted,
+  versionStatusChanged, versionUpdated,
+} from "./event-drafts";
 
 // Meta keys: fields stored in the JSON `meta` column instead of dedicated columns.
 // `hosting` is ADR-013 C3's parsed `_headers` / `_redirects` — system metadata
@@ -412,7 +417,7 @@ function assetRowArgs(asset: Omit<AssetMetadata, "access">): SqlValue[] {
 }
 
 export class SqlMetadataStore implements MetadataStore {
-  constructor(private db: SqlClient) {}
+  constructor(private db: SqlClient, private events = EventRecorder.off(db)) {}
 
   async save(asset: Omit<AssetMetadata, "access">, _ttlSeconds: number): Promise<void> {
     await this.db.execute(ASSET_UPSERT_SQL, assetUpsertArgs(asset));
@@ -456,7 +461,17 @@ export class SqlMetadataStore implements MetadataStore {
 
     const sql = `UPDATE assets SET ${sets.join(", ")} WHERE id = ?${idx}`;
     binds.push(id);
-    await this.db.execute(sql, binds);
+    const changes = ([
+      { field: "description", column: "a.description", to: patch.description },
+      { field: "expiresAt", column: "a.expires_at", to: patch.expiresAt },
+      { field: "spa", column: "a.spa", to: patch.spa === undefined ? undefined : Number(patch.spa) },
+      { field: "userMeta", column: "a.user_meta", to: patch.userMeta && JSON.stringify(patch.userMeta) },
+    ] as const).flatMap(({ to, ...change }) => (to === undefined ? [] : [{ ...change, to }]));
+    await this.events.batch([
+      ...(patch.activeVersionId !== undefined ? [activeVersionChanged(id, patch.activeVersionId)] : []),
+      ...(changes.length > 0 ? [assetUpdated(id, changes)] : []),
+      { sql, args: binds },
+    ]);
   }
 
   async findProtection(id: string): Promise<AssetProtection | null> {
@@ -479,38 +494,41 @@ export class SqlMetadataStore implements MetadataStore {
     if (value.access !== "password") {
       // The counter survives: a cookie minted at version N must not become
       // valid again when the asset is protected a second time.
-      await this.db.execute(
-        "UPDATE assets SET access = ?1, password_hash = NULL, password_salt = NULL WHERE id = ?2",
-        [value.access, id],
-      );
+      await this.events.batch([assetAccessChanged(id, value.access), {
+        sql: "UPDATE assets SET access = ?1, password_hash = NULL, password_salt = NULL WHERE id = ?2",
+        args: [value.access, id],
+      }]);
       return;
     }
     // The increment happens in the statement, so two concurrent rotations both
     // move the counter and neither can hand back a version the other issued.
-    await this.db.execute(
-      `UPDATE assets
+    await this.events.batch([assetAccessChanged(id, "password"), {
+      sql: `UPDATE assets
           SET access = 'password', password_hash = ?1, password_salt = ?2,
               password_version = password_version + 1
         WHERE id = ?3`,
-      [value.hash, value.salt, id],
-    );
+      args: [value.hash, value.salt, id],
+    }]);
   }
 
   async setAccessIfStill(id: string, from: OpenAccess, to: OpenAccess): Promise<boolean> {
     const reads = from === "public" ? "(access IS NULL OR access = 'public')" : "access = 'restricted'";
-    const result = await this.db.execute(
-      `UPDATE assets SET access = ?1, password_hash = NULL, password_salt = NULL WHERE id = ?2 AND ${reads}`,
-      [to, id],
-    );
+    const [result] = await this.events.batch([assetAccessChanged(id, to, reads), {
+      sql: `UPDATE assets SET access = ?1, password_hash = NULL, password_salt = NULL WHERE id = ?2 AND ${reads}`,
+      args: [to, id],
+    }]);
     return result.rowsAffected > 0;
   }
 
   async delete(id: string): Promise<void> {
-    await this.db.execute("DELETE FROM assets WHERE id = ?1", [id]);
+    await this.events.batch([assetDeleted(id), { sql: "DELETE FROM assets WHERE id = ?1", args: [id] }]);
   }
 
   async updateExtraction(asset: AssetMetadata): Promise<void> {
-    await this.db.execute(ASSET_EXTRACTION_UPDATE_SQL, assetExtractionUpdateArgs(asset));
+    await this.events.batch([
+      assetStatusChanged(asset.id, asset.status ?? null),
+      { sql: ASSET_EXTRACTION_UPDATE_SQL, args: assetExtractionUpdateArgs(asset) },
+    ]);
   }
 
   async list(options: ListOptions): Promise<ListResult<AssetMetadata>> {
@@ -657,10 +675,13 @@ export function versionExtractionUpdateArgs(version: AssetVersion): SqlValue[] {
 }
 
 export class SqlVersionStore implements VersionStore {
-  constructor(private db: SqlClient) {}
+  constructor(private db: SqlClient, private events = EventRecorder.off(db)) {}
 
   async save(version: AssetVersion): Promise<AssetVersion> {
-    const { rows } = await this.db.execute(VERSION_INSERT_SQL, versionInsertArgs(version));
+    const [{ rows }] = await this.events.batch([
+      { sql: VERSION_INSERT_SQL, args: versionInsertArgs(version) },
+      versionCreated(version.id, version.contentType),
+    ]);
     return { ...version, version: assignedVersion(rows) };
   }
 
@@ -752,11 +773,17 @@ export class SqlVersionStore implements VersionStore {
 
     const sql = `UPDATE asset_versions SET ${sets.join(", ")} WHERE id = ?${idx}`;
     binds.push(id);
-    await this.db.execute(sql, binds);
+    await this.events.batch([
+      ...(patch.status !== undefined ? [versionStatusChanged(id, patch.status)] : []),
+      ...(patch.userMeta !== undefined
+        ? [versionUpdated(id, [{ field: "userMeta", column: "v.user_meta", to: patch.userMeta && JSON.stringify(patch.userMeta) }])]
+        : []),
+      { sql, args: binds },
+    ]);
   }
 
   async delete(id: string): Promise<void> {
-    await this.db.execute("DELETE FROM asset_versions WHERE id = ?1", [id]);
+    await this.events.batch([versionDeleted(id), { sql: "DELETE FROM asset_versions WHERE id = ?1", args: [id] }]);
   }
 
   async deleteByAssetId(assetId: string): Promise<{ totalSize: number; count: number }> {

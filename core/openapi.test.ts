@@ -89,7 +89,11 @@ describe("OpenAPI document", () => {
     const { paths, components } = await loadSpec();
     const sharedKeys = new Set(Object.values(components.parameters ?? {}).map((p) => `${p.in} ${p.name}`));
     // Deliberately different from the shared parameter of the same name.
-    const ownDefinition = new Set(["GET /files/{id}/{path} path id"]); // asset *or version* ID
+    const ownDefinition = new Set([
+      "GET /files/{id}/{path} path id", // asset *or version* ID
+      "GET /api/v1/projects/{id}/events query limit", // up to 200
+      "GET /api/v1/projects/{id}/events query cursor", // also takes "latest"
+    ]);
     const seen = new Map<string, string[]>();
     const drifted: string[] = [];
     for (const [path, ops] of Object.entries(paths)) {
