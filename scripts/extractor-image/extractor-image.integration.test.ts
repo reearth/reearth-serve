@@ -5,9 +5,9 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { createGunzip } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
-import { createArchiveCache, openArchive, toArchivePath, type ArchiveSource } from "../../core/archive";
+import { createArchiveCache, openArchive, toArchivePath, type ArchiveReader, type ArchiveSource } from "../../core/archive";
 import { FORMATS, checkWithItsProgram, makeArchive, makeLargeTree, makeTree, makeWithDictionary, type Format, type Tree } from "./archives";
-import { startStand } from "./image";
+import { startStand, type Store } from "./image";
 
 // Its base class needs the Workers runtime.
 vi.mock("@cloudflare/containers", () => ({ Container: class {} }));
@@ -42,13 +42,13 @@ afterAll(async () => {
   rmSync(dir, { recursive: true, force: true });
 }, 60_000);
 
-async function extract(file: string, format: Format, seconds: number) {
+async function extract(file: string, format: Format, seconds: number, store?: Store) {
   const filename = path.basename(file);
   const assetId = `t${filename.replace(/[^a-z0-9]/g, "")}`;
   const key = `assets/${assetId}/${filename}`;
   const size = statSync(file).size;
   await stand.storage.put(key, Readable.toWeb(createReadStream(file)) as ReadableStream<Uint8Array>, "application/octet-stream", size);
-  const run = await stand.extract({ jobId: `job-${assetId}`, assetId, archiveKey: key, archiveFilename: filename, archiveFormat: format as "zip" }, seconds);
+  const run = await stand.extract({ jobId: `job-${assetId}`, assetId, archiveKey: key, archiveFilename: filename, archiveFormat: format as "zip" }, seconds, store);
   const last = run.calls.at(-1)?.body;
   const container = run.calls.filter((c) => c.body.container).at(-1)?.body.container;
   const reason = last?.error?.split("\n")[0] ?? "";
@@ -89,12 +89,25 @@ async function openInPlace({ container, key, size, filename, root }: Extracted, 
   expect(container).toMatchObject({ index: `${root}/_archive/container.v2`, format });
   expect(container!.pack).toBe(REPACKED.includes(format) ? `${root}/_archive/pack.v1` : undefined);
   const source = { key, size, filename, format, index: container!.index, pack: container!.pack } as ArchiveSource;
+  return open(source);
+}
+
+async function open(source: ArchiveSource): Promise<ArchiveReader> {
   const opened = await openArchive({ storage: stand.storage, archives: createArchiveCache() }, source);
-  if (!opened.ok) throw new Error(`the index was refused: ${opened.reason}`);
+  if (!opened.ok) throw new Error(`${source.filename} cannot be read in place: ${opened.reason}`);
   return opened.reader;
 }
 
-const listed = async (reader: Awaited<ReturnType<typeof openInPlace>>) => (await reader.list({ limit: 10_000 })).entries.map((e) => e.path as string).sort();
+async function expectReadable(reader: ArchiveReader, tree: Tree) {
+  expect(await listed(reader)).toEqual([...tree.keys()].sort());
+  for (const [name, want] of tree) {
+    const read = await reader.open(toArchivePath(name)!);
+    if (!read.ok) throw new Error(`${name}: ${read.reason}`);
+    expect([name, await hashOf(read.file.body, read.file.contentEncoding)]).toEqual([name, want]);
+  }
+}
+
+const listed = async (reader: ArchiveReader) => (await reader.list({ limit: 10_000 })).entries.map((e) => e.path as string).sort();
 
 describe.each(FORMATS)("%s", (format) => {
   test("is extracted, and what is stored is what was archived", { timeout: 300_000 }, async () => {
@@ -107,13 +120,7 @@ describe.each(FORMATS)("%s", (format) => {
       expect(await stand.storage.head(`${extracted.root}/_archive/container.v2`)).toBeNull();
       return;
     }
-    const reader = await openInPlace(extracted, format);
-    expect(await listed(reader)).toEqual([...small.keys()].sort());
-    for (const [name, want] of small) {
-      const read = await reader.open(toArchivePath(name)!);
-      if (!read.ok) throw new Error(`${name}: ${read.reason}`);
-      expect([name, await hashOf(read.file.body, read.file.contentEncoding)]).toEqual([name, want]);
-    }
+    await expectReadable(await openInPlace(extracted, format), small);
   });
 });
 
@@ -128,6 +135,24 @@ test.each(["zip", "tar.xz", "7z"] as const)("a %s that was cut off ends as faile
   makeArchive(format, smallTree, file);
   truncateSync(file, Math.floor(statSync(file).size / 2));
   expectFailed(await extract(file, format, SMALL_SECONDS));
+});
+
+test.each([401, 403] as const)("a zip whose storage answers %i to the extractor ends as failed at once, and stays readable in place", { timeout: 300_000 }, async (status) => {
+  const file = path.join(dir, `refused-${status}.zip`);
+  makeArchive("zip", smallTree, file);
+  const before = stand.refusals.length;
+  const extracted = await extract(file, "zip", SMALL_SECONDS, stand.refusedBy[status]);
+  expectFailed(extracted);
+  expect(extracted.reason).toContain(`StatusCode: ${status}`);
+  expect(extracted.run.seconds).toBeLessThan(30);
+  if (status === 401) {
+    const asked = stand.refusals.slice(before);
+    report(`\nRequests to the storage that answers 401: ${asked.join(", ")}\n`);
+    expect(asked.length).toBeGreaterThan(0);
+    expect(asked.length).toBeLessThan(10);
+  }
+  const { key, size, filename } = extracted;
+  await expectReadable(await open({ key, size, filename }), small);
 });
 
 // More data than the largest dictionary allowed holds, so that a decoder uses all of it. A 7z states

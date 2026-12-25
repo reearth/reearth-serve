@@ -3,6 +3,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import http from "node:http";
+import https from "node:https";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -36,6 +37,9 @@ export interface StatusCall {
     container?: { index: string; pack?: string; entryCount: number; rootPrefix: string; format: string };
   };
 }
+
+/** Object storage as the Worker is told about it. */
+export interface Store { endpoint: string; id: string; secret: string }
 
 export interface Run {
   exitCode: number;
@@ -79,12 +83,20 @@ export async function startStand(settings: Record<string, string>, dir: string) 
       res.writeHead(authorized ? 200 : 401, { "Content-Type": "application/json" }).end("{}");
     });
   });
-  // The container reaches it through the bridge of its network, not through loopback.
-  await new Promise<void>((resolve) => server.listen(0, "0.0.0.0", resolve));
+  await listen(server);
+  const refusals: string[] = [];
+  const refusing = https.createServer({ cert: readFileSync(path.join(certificates, "cert.pem")), key: readFileSync(path.join(certificates, "key.pem")) }, (req, res) => {
+    refusals.push(`${req.method} ${req.url}`);
+    req.resume();
+    res.writeHead(401, { "Content-Type": "application/xml" }).end('<?xml version="1.0"?><Error><Code>Unauthorized</Code><Message>Unauthorized</Message></Error>');
+  });
+  await listen(refusing);
 
   const stop = async () => {
-    server.close();
-    server.closeAllConnections();
+    for (const s of [server, refusing]) {
+      s.close();
+      s.closeAllConnections();
+    }
     const left = await docker("ps", "-aq", "--filter", `network=${network}`).catch(() => "");
     if (left) await docker("rm", "--force", "--volumes", ...left.split("\n"));
     await docker("network", "rm", network).catch(() => {});
@@ -101,17 +113,22 @@ export async function startStand(settings: Record<string, string>, dir: string) 
     const endpoint = `https://${(await docker("port", s3, "7070/tcp")).split("\n")[0]}`;
     await answers(endpoint, 30);
 
-    // Everything the container is given comes out of the Worker's own code.
-    let given: Record<string, string> = {};
-    const deps = buildDeps({
-      ...config.vars, DB: {}, KV: {}, STORAGE: {}, ...settings,
-      BASE_URL: `http://${HOST}:${(server.address() as AddressInfo).port}`, INTERNAL_API_SECRET: secret,
-      R2_S3_ENDPOINT: `https://${s3}:7070`, R2_ACCESS_KEY_ID: keys.id, R2_SECRET_ACCESS_KEY: keys.secret,
-      ARCHIVE_EXTRACTOR: {
-        idFromName: (id: string) => id,
-        get: () => ({ startExtraction: async (vars: Record<string, string>) => { given = vars; return "started"; } }),
-      },
-    } as unknown as Parameters<typeof buildDeps>[0], createArchiveCache());
+    const store: Store = { endpoint: `https://${s3}:7070`, ...keys };
+    /** Everything a container is given comes out of the Worker's own code. */
+    const environmentOf = async (params: ArchiveExtractorParams, { endpoint, id, secret: storeSecret }: Store) => {
+      let given: Record<string, string> = {};
+      const deps = buildDeps({
+        ...config.vars, DB: {}, KV: {}, STORAGE: {}, ...settings,
+        BASE_URL: `http://${HOST}:${(server.address() as AddressInfo).port}`, INTERNAL_API_SECRET: secret,
+        R2_S3_ENDPOINT: endpoint, R2_ACCESS_KEY_ID: id, R2_SECRET_ACCESS_KEY: storeSecret,
+        ARCHIVE_EXTRACTOR: {
+          idFromName: (name: string) => name,
+          get: () => ({ startExtraction: async (vars: Record<string, string>) => { given = vars; return "started"; } }),
+        },
+      } as unknown as Parameters<typeof buildDeps>[0], createArchiveCache());
+      await deps.containers.launchArchiveExtractor(params);
+      return Object.entries(given).flatMap(([key, value]) => ["--env", `${key}=${value}`]);
+    };
 
     const client = new S3Client(parseS3Config({
       OBJECT_STORE_ENDPOINT: endpoint, OBJECT_STORE_ACCESS_KEY_ID: keys.id, OBJECT_STORE_SECRET_ACCESS_KEY: keys.secret,
@@ -121,13 +138,13 @@ export async function startStand(settings: Record<string, string>, dir: string) 
     const where = Buffer.from(`<CreateBucketConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><LocationConstraint>${REGION}</LocationConstraint></CreateBucketConfiguration>`);
     await client.sendForHeaders({ operation: "CreateBucket", method: "PUT", path: "bucket", headers: { "Content-Type": "application/xml", "Content-Length": String(where.byteLength) }, body: [where] });
 
-    const extract = async (params: ArchiveExtractorParams, limitSeconds: number): Promise<Run> => {
-      await deps.containers.launchArchiveExtractor(params);
+    const extract = async (params: ArchiveExtractorParams, limitSeconds: number, from: Store = store): Promise<Run> => {
+      const environment = await environmentOf(params, from);
       const [firstCall, firstUnknown, started] = [calls.length, unknownRequests.length, Date.now()];
       const id = await docker("run", "--detach", "--network", network, "--add-host", `${HOST}:host-gateway`, "--publish", "127.0.0.1::8080",
         "--volume", `${certificates}/cert.pem:/etc/ssl/certs/ca-certificates.crt:ro`,
         "--cpus", String(limits.cpus), "--memory", `${limits.memoryMiB}m`, "--memory-swap", `${limits.memoryMiB}m`,
-        ...Object.entries(given).flatMap(([key, value]) => ["--env", `${key}=${value}`]), image);
+        ...environment, image);
       const health = docker("port", id, "8080/tcp").then((at) => fetch(`http://${at.split("\n")[0]}/health`)).then((r) => r.status, () => undefined);
       let ended = false;
       const exit = docker("wait", id).finally(() => { ended = true; });
@@ -149,12 +166,22 @@ export async function startStand(settings: Record<string, string>, dir: string) 
         calls: calls.slice(firstCall), unknownRequests: unknownRequests.slice(firstUnknown), health: await health, log,
       };
     };
-    return { storage: new S3FileStorage(client), limits, extract, stop };
+    return {
+      storage: new S3FileStorage(client), limits, extract, stop, refusals,
+      /** The S3 server answers 403 to a wrong key. R2 answers 401 to one it does not know, and so does the second store. */
+      refusedBy: {
+        403: { ...store, secret: randomBytes(20).toString("hex") },
+        401: { ...store, endpoint: `https://${HOST}:${(refusing.address() as AddressInfo).port}` },
+      },
+    };
   } catch (e) {
     await stop();
     throw e;
   }
 }
+
+/** On every address: a container comes through the bridge of its network, not through loopback. */
+const listen = (server: http.Server | https.Server) => new Promise<void>((resolve) => server.listen(0, "0.0.0.0", resolve));
 
 function measure(id: string, memory: { peak: number; process: number }): void {
   const dir = `/sys/fs/cgroup/system.slice/docker-${id}.scope`;
@@ -171,7 +198,7 @@ function measure(id: string, memory: { peak: number; process: number }): void {
 function makeCertificate(dir: string, host: string): void {
   mkdirSync(dir);
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=extractor-image-test",
-    "-addext", `subjectAltName=DNS:${host},IP:127.0.0.1`, "-keyout", path.join(dir, "key.pem"), "-out", path.join(dir, "cert.pem")], { stdio: "ignore" });
+    "-addext", `subjectAltName=DNS:${host},DNS:${HOST},IP:127.0.0.1`, "-keyout", path.join(dir, "key.pem"), "-out", path.join(dir, "cert.pem")], { stdio: "ignore" });
   tls.setDefaultCACertificates([...tls.getCACertificates("default"), readFileSync(path.join(dir, "cert.pem"), "utf8")]);
 }
 
