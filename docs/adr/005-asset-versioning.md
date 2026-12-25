@@ -177,7 +177,7 @@ PATCH /api/v1/assets/:id
 }
 ```
 
-Updates mutable asset fields. Supported fields: `description`, `userMeta`, `activeVersionId`, `expiresAt`. Returns the updated asset.
+Updates mutable asset fields. Supported fields: `description`, `userMeta`, `activeVersionId`, `expiresAt`. Returns the updated asset. Every field is checked before the first write, so an invalid one leaves the asset as it was.
 
 #### Version Management
 
@@ -272,7 +272,8 @@ original archive (eukarya-inc/compliance#258 REL-09). The contract is now:
 - A version job's status mirrors onto its version row (`pending` →
   `extracting` → `ready`/`failed`, plus `fileCount` and `extractedSize`),
   never onto the asset. The asset row only gets its demo expiry extended.
-  An expiry that a member set on a project's asset is never moved.
+  An expiry that a member set on a project's asset is never moved, and a report
+  for a version that is gone moves none.
   Exhausting the retry budget fails the version, not the asset.
 
 <a id="proposed-amendment-2026-12-24-the-original-upload-is-version-0"></a>
