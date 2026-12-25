@@ -118,6 +118,7 @@ describe("the body of a completion", () => {
 
   test.each([
     ["no JSON", "{"], ["nothing", ""], ["null", "null"], ["a list", "[]"], ["parts that are no list", '{"parts":"abc"}'], ["an empty part", '{"parts":[null]}'],
+    ["a part number that S3 does not have", '{"parts":[{"partNumber":0,"etag":"e"}]}'],
     ["a tag that is no text", '{"parts":[{"partNumber":1,"etag":2}]}'],
     ["a part number that is text", '{"parts":[{"partNumber":"1</PartNumber><x>","etag":"e"}]}'],
   ])("%s is refused before the store is asked, and the upload can still be completed", async (_name, body) => {
@@ -128,6 +129,12 @@ describe("the body of a completion", () => {
     expect(await refused.json()).toEqual({ error: expect.any(String) });
     expect(finish).not.toHaveBeenCalled();
     expect((await send(id, '{"parts":[{"partNumber":1,"etag":"a"},{"partNumber":2,"etag":"b"}]}')).status).toBe(201);
+  });
+
+  test.each(["{}", '{"parts":[]}', '{"parts":null}'])("%s completes an upload without parts", async (body) => {
+    const id = await openSession();
+    await put(id);
+    expect((await send(id, body)).status).toBe(201);
   });
 });
 

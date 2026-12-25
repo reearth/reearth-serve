@@ -66,7 +66,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
       if (!body.success) {
         return c.json({ error: "The body must be JSON with `parts`, each with a `partNumber` and an `etag`" }, 400);
       }
-      parts = body.data.parts;
+      parts = body.data.parts ?? undefined;
     }
 
     const sessionId = c.get("sessionId");
