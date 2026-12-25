@@ -18,7 +18,7 @@ export type { UploadVersionResult };
 
 export async function uploadVersion(
   metadata: MetadataStore,
-  writes: AtomicWrites,
+  writes: Pick<AtomicWrites, "createVersion">,
   storage: FileStorage,
   assetId: string,
   file: {

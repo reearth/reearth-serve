@@ -104,6 +104,18 @@ export function ifRangeHolds(ifRange: string | undefined, etag: string | undefin
   return etag !== undefined && !etag.startsWith("W/") && ifRange.trim() === etag;
 }
 
+/**
+ * Whether a request may go on under its `If-Match`: always without one, else
+ * only when the list holds the strong ETag of what is served (RFC 9110 §13.1.1).
+ * The tag may come without its quotes, as clients of Cloud Storage send the
+ * `etag` of an object resource.
+ */
+export function ifMatchHolds(ifMatch: string | undefined, etag: string | undefined): boolean {
+  if (ifMatch === undefined || ifMatch.trim() === "*") return true;
+  if (etag === undefined || etag.startsWith("W/")) return false;
+  return ifMatch.split(",").map((tag) => tag.trim()).some((tag) => tag === etag || `"${tag}"` === etag);
+}
+
 function stripWeak(tag: string): string {
   return tag.startsWith("W/") ? tag.slice(2) : tag;
 }
@@ -166,6 +178,23 @@ if (import.meta.vitest) {
     ["", '"a"', false],
   ])("ifRangeHolds(%s, %s) is %s", (ifRange, etag, holds) => {
     expect(ifRangeHolds(ifRange, etag)).toBe(holds);
+  });
+
+  test.each([
+    [undefined, '"a"', true],
+    ["*", 'W/"a"', true],
+    ['"a"', '"a"', true],
+    ['"x", "a"', '"a"', true],
+    ['"b"', '"a"', false],
+    ['W/"a"', '"a"', false],
+    ['"a"', 'W/"a"', false],
+    ['"a"', undefined, false],
+    ["a", '"a"', true],
+    ["b, a", '"a"', true],
+    ["W/a", '"a"', false],
+    ["a", 'W/"a"', false],
+  ])("ifMatchHolds(%s, %s) is %s", (ifMatch, etag, holds) => {
+    expect(ifMatchHolds(ifMatch, etag)).toBe(holds);
   });
 
   test("etagMatches uses weak comparison over a list", () => {

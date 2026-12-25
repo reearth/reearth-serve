@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { describe, expect, test, vi } from "vitest";
 import type { Hono } from "hono";
@@ -6,6 +6,7 @@ import { findTargetHandler } from "hono/utils/handler";
 import { SignJWT, type JWTVerifyGetKey } from "jose";
 import { createApp, siteApp } from "./app";
 import { gcsApp } from "./compat/gcs/app";
+import { s3App } from "./compat/s3/app";
 import type { Deps } from "./types";
 import type { PresignedUrlGenerator } from "./asset/repository";
 import { storageKey } from "./asset/usecase/shared";
@@ -48,11 +49,13 @@ const CLASSES = {
     viewer: true,
   },
   "compat-credential": { callers: { anonymous: "refused", "other tenant": "refused" }, viewer: false },
+  // A bearer token is a malformed S3 request, so it answers 400.
+  "compat-access-key": { callers: { anonymous: "refused", "other tenant": "scoped" }, viewer: false },
 } as const satisfies Record<string, ClassRule>;
 type RouteClass = keyof typeof CLASSES;
 const isRouteClass = (value: string): value is RouteClass => Object.hasOwn(CLASSES, value);
 
-type Surface = "api" | "site" | "gcs";
+type Surface = "api" | "site" | "gcs" | "s3";
 type Policy = Record<Surface, Record<string, RouteClass>>;
 
 const SNAPSHOT = new URL("./route-policy.snapshot.json", import.meta.url);
@@ -63,6 +66,11 @@ const TOKEN_SECRET = new TextEncoder().encode("a-test-secret-that-is-long-enough
 const BASE_URL = "https://serve.example.test";
 const SITE_SUFFIX = ".sites.example.net";
 const GCS_HOST = "gcs.example.test";
+const S3_HOST = "s3.example.test";
+const NOTICE = {
+  url: "https://app.example.test/", audience: "app", projectId: "p", bucket: "media", messageType: "t", metadataKey: "k", idField: "id",
+};
+const NOTICE_KEYS = { keys: [{ ...generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ format: "jwk" }), kid: "k1" }] };
 const INTERNAL_SECRET = "internal-api-secret";
 
 const presignedUrls: PresignedUrlGenerator = {
@@ -78,6 +86,10 @@ function runtimeDeps(): Deps {
     BASE_URL,
     SIGNING_SECRET,
     COMPAT_GCS_HOST: GCS_HOST,
+    COMPAT_S3_HOST: S3_HOST,
+    COMPAT_SECRET_KEYS: JSON.stringify({ active: "k1", keys: { k1: Buffer.alloc(32, 9).toString("base64") } }),
+    COMPAT_ARCHIVE_NOTICE: JSON.stringify(NOTICE),
+    COMPAT_NOTICE_KEY: JSON.stringify(NOTICE_KEYS),
     INTERNAL_API_SECRET: INTERNAL_SECRET,
     WEBHOOK_SECRET_KEYS: JSON.stringify({ active: "k1", keys: { k1: Buffer.alloc(32, 9).toString("base64") } }),
     DELIVERY_TOKEN_KEYS: JSON.stringify({ active: "k1", keys: { k1: Buffer.alloc(32, 7).toString("base64") } }),
@@ -110,6 +122,7 @@ function registeredRoutes(): Record<Surface, string[]> {
     api: routesOf(createApp(deps) as unknown as Hono<never>),
     site: routesOf(siteApp(deps) as unknown as Hono<never>),
     gcs: routesOf(gcsApp(deps, `https://${GCS_HOST}`) as unknown as Hono<never>),
+    s3: routesOf(s3App(deps, deps.compatS3!, BASE_URL) as unknown as Hono<never>),
   };
 }
 
@@ -227,7 +240,7 @@ async function world() {
   };
   return {
     credentials,
-    apps: { api: app, site: siteApp(deps) as unknown as Hono<never>, gcs: app } satisfies Record<Surface, Hono<never>>,
+    apps: { api: app, site: siteApp(deps) as unknown as Hono<never>, gcs: app, s3: app } satisfies Record<Surface, Hono<never>>,
     ids: { workspace, project, archive, file, version, job, host, bucket, credential, uploadSession, webhook, member: "member" },
   };
 }
@@ -238,11 +251,11 @@ type Ids = World["ids"];
 type OwnerControl =
   | { kind: "succeeds" }
   | { kind: "answers"; status: number }
-  | { kind: "no-credential" };
+  | { kind: "no-credential"; anonymous: number };
 type Probe = { call: (ids: Ids) => Call; owner: OwnerControl; viewer: "reaches" | "refused" };
 
 const answers = (status: number): OwnerControl => ({ kind: "answers", status });
-const noCredential: OwnerControl = { kind: "no-credential" };
+const noCredential: OwnerControl = { kind: "no-credential", anonymous: 401 };
 const get = (path: (ids: Ids) => string): Probe => ({
   call: (ids) => ({ method: "GET", path: path(ids) }), owner: { kind: "succeeds" }, viewer: "reaches",
 });
@@ -294,6 +307,10 @@ const PROBES: Record<Surface, Record<string, Probe>> = {
     "POST /api/v1/projects/:id/compat/buckets": req("POST", (i) => `/api/v1/projects/${i.project}/compat/buckets`, () => ({ name: "second-bucket" })),
     "PATCH /api/v1/projects/:id/compat/buckets/:bucket": req("PATCH", (i) => `/api/v1/projects/${i.project}/compat/buckets/${i.bucket}`, () => ({ defaultObjectAccess: "public" })),
     "DELETE /api/v1/projects/:id/compat/buckets/:bucket": req("DELETE", (i) => `/api/v1/projects/${i.project}/compat/buckets/${i.bucket}`),
+    "GET /api/v1/projects/:id/compat/buckets/:bucket/imports": { ...get((i) => `/api/v1/projects/${i.project}/compat/buckets/${i.bucket}/imports`), viewer: "refused" },
+    "POST /api/v1/projects/:id/compat/buckets/:bucket/imports": {
+      ...req("POST", (i) => `/api/v1/projects/${i.project}/compat/buckets/${i.bucket}/imports`, () => ({ keys: ["a"] })), owner: answers(409),
+    },
     "GET /api/v1/projects/:id/compat/credentials": { ...get((i) => `/api/v1/projects/${i.project}/compat/credentials`), viewer: "refused" },
     "POST /api/v1/projects/:id/compat/credentials": req("POST", (i) => `/api/v1/projects/${i.project}/compat/credentials`, (i) => ({ bucket: i.bucket, role: "viewer" })),
     "DELETE /api/v1/projects/:id/compat/credentials/:credentialId": req("DELETE", (i) => `/api/v1/projects/${i.project}/compat/credentials/${i.credential}`),
@@ -322,7 +339,7 @@ const PROBES: Record<Surface, Record<string, Probe>> = {
     "GET /files/:id/:path{.+}": { ...get((i) => `/files/${i.file}/data.txt`), owner: noCredential },
   },
   gcs: Object.fromEntries(Object.entries({
-    "ALL /*": (i: Ids) => ({ method: "PATCH", path: `/storage/v1/b/${i.bucket}/o/data.txt` }),
+    "ALL /*": (i: Ids) => ({ method: "PATCH", path: `/storage/v1/b/${i.bucket}` }),
     "DELETE /storage/v1/b/:bucket/o/:object": (i: Ids) => ({ method: "DELETE", path: `/storage/v1/b/${i.bucket}/o/data.txt` }),
     "DELETE /upload/storage/v1/b/:bucket/o": (i: Ids) => ({ method: "DELETE", path: `/upload/storage/v1/b/${i.bucket}/o?upload_id=x` }),
     "GET /*": (i: Ids) => ({ method: "GET", path: `/${i.bucket}/data.txt` }),
@@ -335,12 +352,21 @@ const PROBES: Record<Surface, Record<string, Probe>> = {
     "PUT /storage/v1/b/:bucket/o/:object/acl/:entity": (i: Ids) => ({ method: "PUT", path: `/storage/v1/b/${i.bucket}/o/data.txt/acl/allUsers`, body: { entity: "allUsers", role: "READER" } }),
     "PATCH /storage/v1/b/:bucket/o/:object/acl/:entity": (i: Ids) => ({ method: "PATCH", path: `/storage/v1/b/${i.bucket}/o/data.txt/acl/allUsers`, body: { entity: "allUsers", role: "READER" } }),
     "DELETE /storage/v1/b/:bucket/o/:object/acl/:entity": (i: Ids) => ({ method: "DELETE", path: `/storage/v1/b/${i.bucket}/o/data.txt/acl/allUsers` }),
+    "PATCH /storage/v1/b/:bucket/o/:object": (i: Ids) => ({ method: "PATCH", path: `/storage/v1/b/${i.bucket}/o/data.txt`, body: {} }),
+    "PUT /storage/v1/b/:bucket/o/:object": (i: Ids) => ({ method: "PUT", path: `/storage/v1/b/${i.bucket}/o/data.txt`, body: {} }),
+    "POST /storage/v1/b/:bucket/o/:object/copyTo/b/:toBucket/o/:toObject": (i: Ids) => ({ method: "POST", path: `/storage/v1/b/${i.bucket}/o/data.txt/copyTo/b/${i.bucket}/o/x.txt` }),
+    "POST /storage/v1/b/:bucket/o/:object/rewriteTo/b/:toBucket/o/:toObject": (i: Ids) => ({ method: "POST", path: `/storage/v1/b/${i.bucket}/o/data.txt/rewriteTo/b/${i.bucket}/o/x.txt` }),
     "POST /upload/storage/v1/b/:bucket/o": (i: Ids) => ({ method: "POST", path: `/upload/storage/v1/b/${i.bucket}/o?uploadType=media&name=x.txt`, body: "bytes" }),
     "PUT /*": (i: Ids) => ({ method: "PUT", path: `/${i.bucket}/x.txt`, body: "bytes" }),
     "PUT /upload/storage/v1/b/:bucket/o": (i: Ids) => ({ method: "PUT", path: `/upload/storage/v1/b/${i.bucket}/o?upload_id=x`, body: "bytes" }),
   }).map(([route, call]): [string, Probe] => [
     route, { call: (i: Ids) => ({ ...call(i), host: GCS_HOST }), owner: noCredential, viewer: "refused" },
   ])),
+  s3: {
+    "ALL /*": {
+      call: (i) => ({ method: "GET", path: `/${i.bucket}/data.txt`, host: S3_HOST }), owner: { kind: "no-credential", anonymous: 403 }, viewer: "refused",
+    },
+  },
 };
 
 const TODAY = new Date().toISOString().slice(0, 10);
@@ -366,7 +392,7 @@ function meetsControl(control: Exclude<OwnerControl, { kind: "no-credential" }>,
 }
 
 describe("route policy probe", () => {
-  const routes = (["api", "site", "gcs"] as const).flatMap((surface) =>
+  const routes = (["api", "site", "gcs", "s3"] as const).flatMap((surface) =>
     Object.entries(policy[surface]).flatMap(([route, cls]) => {
       const rule: ClassRule = CLASSES[cls];
       return rule ? [{ surface, route, cls, rule }] : [];
@@ -404,7 +430,7 @@ describe("route policy probe", () => {
 
     if (control.kind === "no-credential") {
       const anonymous = checks.find((check) => check.caller === "anonymous");
-      expect(anonymous?.res.status, `${route} never reached its credential check`).toBe(401);
+      expect(anonymous?.res.status, `${route} never reached its credential check`).toBe(control.anonymous);
       return;
     }
     const owner = await as(w.credentials.owner);

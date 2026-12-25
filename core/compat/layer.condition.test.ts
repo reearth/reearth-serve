@@ -2,10 +2,14 @@
 // may arrive long after the first check, and others may write the key meanwhile.
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { fixture } from "../../adapters/memory/fixture";
+import { storeCredentials } from "../../adapters/memory/service-fixture";
 import { MemoryProjectStore } from "../../adapters/memory/site-fixture";
 import { buildNodeRuntime } from "../../runtime/node/deps";
 import { updateAsset } from "../asset/usecase/update-asset";
 import { uploadVersion } from "../asset/usecase/upload-version";
+import { BLOB_GRACE_MS } from "../blob/model";
+import { sweepBlobs } from "../blob/usecase";
+import { SubrequestBudget } from "../cleanup/usecase";
 import type { Deps } from "../types";
 import { HOLD_STALE_MS, objectLayer } from "./layer";
 import type { BucketName, CredentialId, ObjectInfo, ObjectKey, PutMeta, Result, SizedBody } from "./model";
@@ -14,7 +18,7 @@ import { resumableUploads } from "./upload";
 const BUCKET = "media" as BucketName;
 const KEY = "doc.txt" as ObjectKey;
 const PRECONDITION_FAILED = { ok: false, error: { code: "precondition_failed" } };
-const bucket = { name: BUCKET, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" as const };
+const bucket = { name: BUCKET, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" as const, upstream: null };
 const project = { id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" };
 
 async function memoryDeps(): Promise<Deps> {
@@ -63,8 +67,9 @@ function written(result: Result<ObjectInfo>): ObjectInfo {
   return result.value;
 }
 
-async function client(deps: Deps) {
+async function client(deps: Deps, swept = true) {
   const clock = { now: 1_000_000 };
+  await storeCredentials(deps.compat, ["cred-a"]);
   const service = { kind: "service" as const, id: "cred-a" as CredentialId, grant: { projectId: "p1", bucket: BUCKET, role: "editor" as const }, revokedAt: null };
   const layer = objectLayer(deps, service, () => clock.now);
   const uploads = resumableUploads(deps, service, layer, () => clock.now);
@@ -78,8 +83,11 @@ async function client(deps: Deps) {
   const live = async () => written(await layer.head(BUCKET, KEY));
   const count = async () => [(await deps.versions.findByAssetId(assetId)).items.length, (await deps.storage.list(`assets/${assetId}/`)).keys.length];
   const before = await count();
-  /** The versions and the stored objects since the first write. */
-  const added = async () => (await count()).map((n, i) => n - before[i]);
+  /** The versions and the stored objects since the first write, once the sweep has removed what a refused write gave up. */
+  const added = async () => {
+    if (swept) await sweepBlobs(deps, new SubrequestBudget(500), Date.now() + BLOB_GRACE_MS + 60_000);
+    return (await count()).map((n, i) => n - before[i]);
+  };
   return { layer, uploads, clock, put, first, assetId, rest, live, added };
 }
 
@@ -88,9 +96,11 @@ afterEach(() => { vi.restoreAllMocks(); });
 const STORES = [["memory", memoryDeps], ["sql", () => sqlDeps()], ["sql, with a version 0", () => sqlDeps("on")]] as const;
 
 describe.each(STORES)("an overwrite that names the generation it replaces (%s)", (_, mk) => {
+  const swept = mk !== memoryDeps;
+
   async function started() {
     const deps = await mk();
-    const c = await client(deps);
+    const c = await client(deps, swept);
     const late = slow("late");
     const pending = c.layer.put(BUCKET, KEY, meta(c.first.generation), late.body);
     await late.asked;
@@ -124,7 +134,7 @@ describe.each(STORES)("an overwrite that names the generation it replaces (%s)",
 
   test("answers 412 when an older version was pinned meanwhile", async () => {
     const deps = await mk();
-    const c = await client(deps);
+    const c = await client(deps, swept);
     const old = await c.rest("old");
     const newest = written(await c.put("newest"));
     const late = slow("late");
@@ -145,7 +155,7 @@ describe.each(STORES)("an overwrite that names the generation it replaces (%s)",
 
   test("writes over a pinned version it names", async () => {
     const deps = await mk();
-    const c = await client(deps);
+    const c = await client(deps, swept);
     const pinned = await c.rest("pinned");
     await c.rest("newer");
     await updateAsset(deps.metadata, deps.versions, c.assetId, { activeVersionId: pinned.id });
@@ -176,7 +186,7 @@ describe.each(STORES)("an overwrite that names the generation it replaces (%s)",
 
   test("without a condition the last write stays the live one", async () => {
     const deps = await mk();
-    const c = await client(deps);
+    const c = await client(deps, swept);
     const late = slow("late");
     const pending = c.layer.put(BUCKET, KEY, meta(null), late.body);
     await late.asked;
@@ -188,7 +198,7 @@ describe.each(STORES)("an overwrite that names the generation it replaces (%s)",
 
   test("a resumable commit publishes nothing over a version that came in while it copied, and its next try is 412", async () => {
     const deps = await mk();
-    const c = await client(deps);
+    const c = await client(deps, swept);
     const begun = await c.uploads.begin(BUCKET, KEY, meta(c.first.generation));
     if (!begun.ok) throw new Error(begun.error.code);
     const put = deps.storage.put.bind(deps.storage);

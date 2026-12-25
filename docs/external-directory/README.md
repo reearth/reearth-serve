@@ -77,7 +77,7 @@ Service keys (ADR-019) do not go through the directory. A key keeps working afte
 ## Deactivating a workspace
 
 1. Deactivate the workspace in the directory. From then on nobody can issue a key for it, or revoke one through the API.
-2. List its service keys. This changes nothing:
+2. List its service keys, those of the GCS API (`gcs`) and those of the S3 API (`s3`). This changes nothing:
 
    ```sh
    # Cloudflare: wrangler.prod.toml stands for a wrangler configuration that holds your database's id
@@ -86,7 +86,7 @@ Service keys (ADR-019) do not go through the directory. A key keeps working afte
    npm run keys:revoke -- --sqlite <SQLITE_PATH> --workspace <workspace id>
    ```
 
-3. Check the workspace and the projects in the list, then run the same command with `--revoke`. The next request with one of the keys is refused, and so are the access tokens and signed URLs made with it. Running it again changes nothing. It fails when the id is not in the database.
+3. Check the workspace and the projects in the list, then run the same command with `--revoke`. The next request with one of the keys is refused, and so are the access tokens and signed URLs of either API made with it. Running it again changes nothing. It fails when the id is not in the database, and when the database is older than the script and lacks a table of keys.
 
 `--key <key id>` in place of `--workspace` selects one key. The script needs access to the database and prints ids, names and counts, never key material. A revoked key stays revoked when the workspace is restored; issue a new one then.
 

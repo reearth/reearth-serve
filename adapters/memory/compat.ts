@@ -1,13 +1,16 @@
 import type {
-  Binding, BindingKind, BucketName, CompatBucket, CompatCredential, CredentialId, ObjectAccess,
+  Binding, BindingKind, BucketName, CompatBucket, CompatCredential, CredentialId,
   UploadId, UploadPhase, UploadSession,
 } from "../../core/compat/model";
 import {
-  generationSeed, newClaimToken, type BindingKey, type ClaimResult, type ClaimToken, type CompatPublish, type CompatStore,
-  type BucketUpdate, type DeleteBucketResult, type LeaseToken, type RecordRef, type VersionRecord,
+  BUCKET_QUOTA, BucketQuotaReached, generationSeed, OPEN_UPLOADS_PER_CREDENTIAL, newClaimToken, type BindingKey, type ClaimResult, type ClaimToken, type CompatPublish, type CompatStore,
+  type BucketPatch, type BucketUpdate, type DeleteBucketResult, type LeaseToken, type RecordRef, type VersionRecord,
 } from "../../core/compat/repository";
 import { ProjectGone } from "../../core/asset/repository";
 import { isServiceRole } from "../../core/auth/types";
+import { MemoryAccessKeyStore, MemoryUploadPartStore } from "./compat-s3";
+import { dropRowsOf, MemoryImportStore, MemoryNoticeStore, MemoryTombstoneStore } from "./compat-upstream";
+import { archiveContentOf } from "../../core/compat/tombstones";
 
 export type VersionsOf = (assetId: string) => { id: string; version: number }[];
 
@@ -24,10 +27,43 @@ export class MemoryCompatStore implements CompatStore {
   readonly credentials = new Map<string, CompatCredential>();
   readonly uploads = new Map<string, UploadSession>();
 
+  readonly accessKeys = new MemoryAccessKeyStore((bucket) => this.buckets.get(bucket)?.projectId);
+  readonly parts = new MemoryUploadPartStore(this.uploads);
+  readonly tombstones = new MemoryTombstoneStore();
+  readonly notices = new MemoryNoticeStore();
+  readonly imports = new MemoryImportStore((bucket, key, token, assetId) => {
+    const row = this.bindings.get(rowKey(bucket, key));
+    if (!row || row.assetId !== null || row.claimToken !== token) return false;
+    row.assetId = assetId;
+    return true;
+  }, (bucket) => this.buckets.get(bucket)?.upstream, this.tombstones);
+
+  /** `queueCleanup` stands for the rows the SQL store adds to `cleanup_pending` in the same batch. */
   constructor(
     private readonly versionsOf: VersionsOf = () => [],
     private readonly projectExists: (id: string) => Promise<boolean> = async () => true,
+    private readonly queueCleanup: (prefix: string) => void = () => {},
   ) {}
+
+  private dropUpstreamRows(names: ReadonlySet<string>): void {
+    dropRowsOf(names, this.tombstones.rows, this.imports.rows, this.notices.rows);
+  }
+
+  private dropUploads(matching: (upload: UploadSession) => boolean, limit = Infinity): number {
+    const dropped = [...this.uploads.values()].filter(matching).sort((a, b) => a.expiresAt - b.expiresAt || cmp(a.id, b.id)).slice(0, limit);
+    for (const u of dropped) {
+      this.queueCleanup(`compat-staging/${u.id}/`);
+      if (u.phase.state === "committing") {
+        for (const o of u.phase.owners) {
+          this.queueCleanup(`assets/${o.assetId}/`);
+          if (u.phase.overwritingAssetId) this.queueCleanup(`assets/${u.phase.overwritingAssetId}/v/${o.versionId}/`);
+        }
+      }
+      this.uploads.delete(u.id);
+      this.parts.drop(u.id);
+    }
+    return dropped.length;
+  }
 
   async findBucket(name: BucketName): Promise<CompatBucket | null> {
     return this.buckets.get(name) ?? null;
@@ -35,16 +71,20 @@ export class MemoryCompatStore implements CompatStore {
   async listBuckets(projectId: string): Promise<CompatBucket[]> {
     return [...this.buckets.values()].filter((b) => b.projectId === projectId).sort((a, b) => cmp(a.name, b.name));
   }
-  async updateBucket(projectId: string, name: BucketName, patch: { defaultObjectAccess: ObjectAccess }): Promise<BucketUpdate | null> {
+  async updateBucket(projectId: string, name: BucketName, patch: BucketPatch): Promise<BucketUpdate | null> {
     const bucket = this.buckets.get(name);
     if (bucket?.projectId !== projectId) return null;
-    const updated = { ...bucket, defaultObjectAccess: patch.defaultObjectAccess };
+    const updated = {
+      ...bucket, defaultObjectAccess: patch.defaultObjectAccess ?? bucket.defaultObjectAccess,
+      upstream: patch.upstream === undefined ? bucket.upstream : patch.upstream,
+    };
     this.buckets.set(name, updated);
-    return { previous: bucket.defaultObjectAccess, bucket: updated };
+    return { previous: bucket, bucket: updated };
   }
   async insertBucket(bucket: CompatBucket): Promise<boolean> {
     if (!(await this.projectExists(bucket.projectId))) throw new ProjectGone();
     if (this.buckets.has(bucket.name)) return false;
+    if ([...this.buckets.values()].filter((b) => b.projectId === bucket.projectId).length >= BUCKET_QUOTA) throw new BucketQuotaReached();
     this.buckets.set(bucket.name, { ...bucket });
     this.generations.set(bucket.name, generationSeed());
     return true;
@@ -55,7 +95,9 @@ export class MemoryCompatStore implements CompatStore {
     for (const c of this.credentials.values()) {
       if (c.bucket === name && c.revokedAt === null) this.credentials.set(c.id, { ...c, revokedAt });
     }
-    for (const u of this.uploads.values()) if (u.bucket === name) this.uploads.delete(u.id);
+    this.accessKeys.revokeBucket(name, revokedAt);
+    this.dropUploads((u) => u.bucket === name);
+    this.dropUpstreamRows(new Set([name]));
     this.buckets.delete(name);
     this.generations.delete(name);
     return "deleted";
@@ -63,7 +105,9 @@ export class MemoryCompatStore implements CompatStore {
   dropProject(projectId: string): void {
     const names = new Set([...this.buckets.values()].filter((b) => b.projectId === projectId).map((b) => b.name));
     for (const [id, row] of this.bindings) if (names.has(row.bucket)) this.bindings.delete(id);
-    for (const [id, u] of this.uploads) if (names.has(u.bucket)) this.uploads.delete(id);
+    this.dropUploads((u) => names.has(u.bucket));
+    this.dropUpstreamRows(names);
+    this.accessKeys.deleteProject(projectId);
     for (const [id, c] of this.credentials) if (c.projectId === projectId) this.credentials.delete(id);
     for (const name of names) {
       this.buckets.delete(name);
@@ -195,9 +239,13 @@ export class MemoryCompatStore implements CompatStore {
     return true;
   }
 
-  async createUpload(session: UploadSession): Promise<void> {
+  async createUpload(session: UploadSession, now: number): Promise<boolean> {
     if (this.uploads.has(session.id)) throw new Error(`upload ${session.id} already exists`);
+    const open = [...this.uploads.values()].filter((u) => u.bucket === session.bucket && u.credentialId === session.credentialId
+      && u.expiresAt > now && (u.phase.state === "open" || u.phase.state === "committing"));
+    if (open.length >= OPEN_UPLOADS_PER_CREDENTIAL) return false;
     this.uploads.set(session.id, structuredClone(session));
+    return true;
   }
   async findUpload(id: UploadId): Promise<UploadSession | null> {
     const u = this.uploads.get(id);
@@ -209,15 +257,14 @@ export class MemoryCompatStore implements CompatStore {
     this.uploads.set(id, { ...u, revision: revision + 1, phase: structuredClone(phase) });
     return true;
   }
-  async listExpiredUploads(now: number, limit: number): Promise<UploadSession[]> {
-    return [...this.uploads.values()]
-      .filter((u) => u.expiresAt < now)
-      .sort((a, b) => a.expiresAt - b.expiresAt)
-      .slice(0, limit);
+  async sweepUploads(now: number, ownedSince: number, limit: number): Promise<number> {
+    const isOwned = ({ phase }: UploadSession) => phase.state === "committing" && phase.owner !== null && phase.owner.since >= ownedSince;
+    return this.dropUploads((u) => u.expiresAt < now && !isOwned(u), limit);
   }
   async deleteUpload(id: UploadId, revision?: number): Promise<boolean> {
     const u = this.uploads.get(id);
     if (!u || (revision !== undefined && u.revision !== revision)) return false;
+    this.parts.drop(id);
     return this.uploads.delete(id);
   }
   async sweepStaleHolds(staleBefore: number): Promise<{ claims: number; leases: number }> {
@@ -260,8 +307,18 @@ export class MemoryCompatStore implements CompatStore {
     return generation;
   }
 
-  dropAsset(assetId: string): void {
-    for (const [id, row] of this.bindings) if (row.assetId === assetId) this.bindings.delete(id);
+  dropAsset({ id: assetId, filename }: { id: string; filename: string }, now = Date.now()): void {
+    for (const [id, row] of this.bindings) {
+      if (row.assetId !== assetId) continue;
+      this.bindings.delete(id);
+      if (!this.buckets.get(row.bucket)?.upstream) continue;
+      const original = row.kind === "folder" ? `${row.key}${filename}` : row.key;
+      const name = original.split("/").pop()!;
+      const content = archiveContentOf(name);
+      this.tombstones.bury(row.bucket, { scope: "object", key: original }, now);
+      if (content !== null) this.tombstones.bury(row.bucket, { scope: "folder", key: original.slice(0, -name.length) + content }, now);
+    }
+    for (const [ref, n] of this.notices.rows) if (n.assetId === assetId) this.notices.rows.delete(ref);
     for (const [ref, h] of this.hashes) if (h.assetId === assetId) this.hashes.delete(ref);
   }
 }

@@ -26,6 +26,9 @@ import type { ArchiveCache } from "./archive";
 import type { ArchiveSettings } from "./asset/archive-settings";
 import type { CompatStore } from "./compat/repository";
 import type { MountedEntry } from "./compat/mounts";
+import type { CompatS3Config } from "./compat/s3/app";
+import type { Upstreams } from "./compat/upstream";
+import type { NoticeConfig } from "./compat/notice-config";
 import type { Authorizer } from "./auth/authorizer";
 import type { EventLog } from "./event/log";
 import type { Actor } from "./event/model";
@@ -142,6 +145,10 @@ export type ContextDeps = {
   /** Buckets, bindings and credentials of the storage compatibility layer (ADR-019). */
   compat: CompatStore;
   compatApiHost: string | undefined;
+  /** The S3 API of the compatibility layer. Null when `COMPAT_S3_HOST` is unset. */
+  compatS3: CompatS3Config | null;
+  /** Read-only stores a compat bucket may fall back to. Null when `COMPAT_UPSTREAMS` is unset. */
+  compatUpstreams: Upstreams | null;
 };
 
 /**
@@ -154,6 +161,8 @@ export type ContextDeps = {
 export type Limits = {
   /** Storage/database calls one scheduled invocation may spend. */
   subrequestBudget: number;
+  /** Bytes one request may hash, where its processor time is limited. */
+  hashedBytesPerRequest?: number;
 };
 
 /**
@@ -174,6 +183,8 @@ export type Deps = ContextDeps & {
   limits: Limits;
   compatObjectsHost: string | undefined;
   compatSignedPathPrefix: string | null;
+  /** Null when `COMPAT_ARCHIVE_NOTICE` is unset. */
+  compatNotice: NoticeConfig | null;
   serviceAuthorizer: Authorizer;
   /**
    * `INTEGRITY_BACKFILL_ENABLED` / `INTEGRITY_BACKFILL_BATCH_SIZE`: whether the

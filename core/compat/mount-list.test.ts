@@ -1,7 +1,8 @@
 import { describe, expect, test, vi } from "vitest";
 import { BUCKET, k, mountFixture, seeded, zipOf, type MountFixture } from "../../adapters/memory/mount-fixture";
+import type { BucketName } from "./model";
 import { compareKeys, type ListQuery } from "./list";
-import { LIST_ARCHIVE_CAP } from "./mount-list";
+import { LIST_ARCHIVE_CAP, LIST_BURIED_CAP } from "./mount-list";
 
 const query = (q: Partial<ListQuery> = {}): ListQuery => ({
   prefix: "", delimiter: null, startOffset: null, endOffset: null, pageToken: null, maxResults: 1000, ...q,
@@ -113,6 +114,26 @@ describe("a listing of mounted folders", () => {
     }
   }, 60_000);
 
+  test.each([5, 6])("leaves out the entries that were deleted, at every page size (seed %i)", async (seed) => {
+    const rnd = seeded(seed * 7919);
+    for (let bucket = 0; bucket < 30; bucket++) {
+      const { f, keys } = await randomBucket(rnd);
+      await f.compat.updateBucket("p1", BUCKET as BucketName, { upstream: "old" });
+      const entries = (await f.viewer.list(BUCKET, query()) as Extract<Awaited<ReturnType<typeof f.viewer.list>>, { ok: true }>).value.objects
+        .filter((o) => o.etag.includes("-")).map((o) => o.key);
+      for (const key of entries) {
+        if (rnd(3) === 0) continue;
+        await f.editor.delete(BUCKET, k(key));
+        keys.delete(key);
+      }
+      for (let i = 0; i < 12; i++) {
+        const q = randomQuery(rnd, [...keys].sort(compareKeys));
+        const got = await everything(f, { ...q, maxResults: [1, 2, 3, 5, 1000][rnd(5)] });
+        expect(got.names, JSON.stringify({ keys: [...keys], q })).toEqual(reference(keys, q));
+      }
+    }
+  }, 60_000);
+
   test("resumes after each of its keys, wherever the page ends", async () => {
     const f = await mountFixture();
     await f.put("assets/a/a/m.zip", zipOf("m/1", "m/2/x", "m/2/y", "m/3"));
@@ -192,6 +213,32 @@ describe("what one page costs", () => {
     expect(seen).toHaveLength(count * 2);
     expect(new Set(seen).size).toBe(count * 2);
   });
+
+  test("ends early in an archive with more deleted entries than a page may pass over", async () => {
+    const f = await mountFixture();
+    await f.compat.updateBucket("p1", BUCKET as BucketName, { upstream: "old" });
+    const entries = Array.from({ length: 12_000 }, (_, i) => `m/${100_000 + i}`);
+    await f.put("assets/a/a/m.zip", zipOf(...entries, "m/last"));
+    await f.compat.tombstones.add(BUCKET as BucketName, entries.map((name) => ({ scope: "object", key: `assets/a/a/${name}` })), 0);
+    const lookups = vi.spyOn(f.compat.tombstones, "buried");
+    const { names, pages } = await everything(f, { maxResults: 1 });
+    expect(names).toEqual(["assets/a/a/m.zip", "assets/a/a/m/last"]);
+    expect(pages.length).toBeLessThan(6);
+    expect(lookups.mock.calls.length).toBeLessThanOrEqual(pages.length * LIST_BURIED_CAP);
+  }, 60_000);
+
+  test("a page that ends early on a key it lists does not list it again", async () => {
+    const f = await mountFixture();
+    await f.compat.updateBucket("p1", BUCKET as BucketName, { upstream: "old" });
+    const entries = Array.from({ length: 12_000 }, (_, i) => `m/${100_000 + i}`);
+    await f.put("assets/a/a/m.zip", zipOf(...entries));
+    const isLive = (_: string, i: number) => i % 60 === 11;
+    const deleted = entries.filter((name, i) => !isLive(name, i));
+    await f.compat.tombstones.add(BUCKET as BucketName, deleted.map((name) => ({ scope: "object", key: `assets/a/a/${name}` })), 0);
+    const { names, pages } = await everything(f, { maxResults: 1000 });
+    expect(pages).toHaveLength(2);
+    expect(names).toEqual(["assets/a/a/m.zip", ...entries.filter(isLive).map((name) => `assets/a/a/${name}`)]);
+  }, 60_000);
 
   test("a delimiter above the folders opens none of them", async () => {
     const f = await mountFixture();

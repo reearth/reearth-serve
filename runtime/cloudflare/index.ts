@@ -58,7 +58,7 @@ export default {
     if (
       url.pathname.startsWith("/api/") ||
       url.pathname.startsWith("/files") ||
-      classifyCompatHost(host, { api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST }) ||
+      classifyCompatHost(host, { api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST, s3: env.COMPAT_S3_HOST }) ||
       isSiteHost(host, { baseUrl: env.BASE_URL, suffix: env.SITE_HOST_SUFFIX })
     ) {
       let deps;

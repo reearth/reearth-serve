@@ -2,6 +2,8 @@ import type { AssetMetadata, AssetVersion, StoredFile, UploadSession, UploadPart
 import type { Job } from "../job/model";
 import type { SiteHost } from "../site/repository";
 import type { CompatPublish } from "../compat/repository";
+import type { MetadataEdit } from "../compat/model";
+import type { NewNotice } from "../compat/notice-store";
 import type { BlobRefKey, Retirement } from "../blob/model";
 
 /**
@@ -316,6 +318,16 @@ export interface AtomicWrites {
     releasedAt?: number;
     ifExpiredAt?: number;
   }): Promise<{ releasedSiteHosts: SiteHost[] }>;
+  /**
+   * Change the user metadata of an asset, or of its later version `versionId`,
+   * and record the archive notice the object then owes (ADR-019 section 7).
+   * Returns the metadata as it became, or null when the row is gone. Without
+   * `versionId` the caller means the asset's first version, so null too, with
+   * nothing changed, once that version was deleted.
+   */
+  editUserMeta(input: {
+    target: { assetId: string; versionId: string | null }; edit: MetadataEdit; notice: NewNotice | null; now: number;
+  }): Promise<Record<string, unknown> | null>;
 }
 
 /**

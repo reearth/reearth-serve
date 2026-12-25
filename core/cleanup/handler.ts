@@ -17,8 +17,15 @@ import { maintainOriginalVersions } from "../asset/original-versions";
 import { reopenVersionVerification, versionVerificationMessageForJob } from "../asset/version-verification";
 import type { JobQueue } from "../queue/port";
 import { failMirror, reportsStatus } from "../job/failure-class";
+import { resealAccessKeys } from "../compat/access-key";
 import { sweepUploads } from "../compat/upload";
+import { runImports } from "../compat/import";
+import { sendNotices } from "../compat/notice";
 import { MAX_RETRIES, outOfRetries } from "../job/retry-budget";
+
+// Above SWEEP_SESSIONS_PER_TICK, whose sessions each queue a prefix, so that
+// the queue of the deletes still moves while there are uploads to sweep.
+const MAX_PREFIXES_PER_TICK = 100;
 
 // Cap per-tick re-enqueue work so a backlog of failed jobs cannot blow the
 // Workers subrequest budget and break the recovery loop itself.
@@ -55,8 +62,14 @@ export async function handleScheduled(deps: Deps): Promise<void> {
     console.log(`Cleanup: swept ${swept.sessions} expired compat uploads, ${swept.claims} stale claims, ${swept.leases} stale leases`);
   }
 
+  if (deps.compatS3) {
+    const { resealed, unreadable } = await resealAccessKeys(deps.compat.accessKeys, deps.compatS3.secrets);
+    if (resealed > 0) console.log(`Cleanup: resealed ${resealed} compat access keys under the active key`);
+    if (unreadable > 0) console.error(`Cleanup: ${unreadable} compat access keys do not open under COMPAT_SECRET_KEYS`);
+  }
+
   // Drain R2 prefixes that earlier DELETE requests couldn't finish inline.
-  const drainResult = await drainPendingCleanups(storage, pending, budget);
+  const drainResult = await drainPendingCleanups(storage, pending, budget, { maxPrefixes: MAX_PREFIXES_PER_TICK });
   if (drainResult.drainedPrefixes.length > 0 || drainResult.budgetExhausted) {
     const suffix = drainResult.budgetExhausted ? " (budget exhausted — resuming next tick)" : "";
     console.log(`Cleanup: drained ${drainResult.drainedPrefixes.length} pending prefixes${suffix}`);
@@ -124,6 +137,17 @@ export async function handleScheduled(deps: Deps): Promise<void> {
       verification: deps.verificationQueue,
       backfill: deps.backfillQueue,
     });
+  }
+
+  const notices = await sendNotices(deps, budget);
+  if (notices.sent + notices.dropped + notices.failed > 0) {
+    console.log(`Compat: ${notices.sent} archive notices sent, ${notices.dropped} dropped, ${notices.failed} given up`);
+  }
+
+  // Last, because one import may read for minutes.
+  const imports = await runImports(deps, budget);
+  if (imports.done + imports.skipped + imports.failed + imports.retried + imports.interrupted > 0) {
+    console.log(`Compat: ${imports.done} upstream objects imported, ${imports.skipped} skipped, ${imports.failed} failed, ${imports.retried + imports.interrupted} to retry`);
   }
 }
 

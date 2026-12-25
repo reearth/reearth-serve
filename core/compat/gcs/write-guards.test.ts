@@ -140,13 +140,14 @@ describe("an ACL in a form Serve does not read, on a bucket that is public by de
     ["&predefinedacl=private", {}],
     ["&predefinedAcl=&predefinedacl=private", {}],
     ["&predefinedAcl=publicRead&predefinedacl=private", {}],
-    ["&destinationPredefinedAcl=private", {}],
     ["&destinationpredefinedacl=private", {}],
     ["&predefinedAcl=publicRead&destinationPredefinedAcl=private", {}],
     ["", { destinationPredefinedAcl: "private" }],
   ] as const;
 
-  test.each(FORMS)("is refused on a JSON upload: %s %j", async (query, header) => {
+  const COPY_FORM = ["&destinationPredefinedAcl=private", {}] as const;
+
+  test.each([...FORMS, COPY_FORM])("is refused on a JSON upload: %s %j", async (query, header) => {
     const { f, editor } = await publicBucket();
     const res = await onApi(f, `${UPLOADS}?uploadType=media&name=a.txt${query}`, {
       method: "POST", headers: { ...editor, "Content-Length": "1", ...header }, body: "a",
@@ -175,7 +176,7 @@ describe("an ACL in a form Serve does not read, on a bucket that is public by de
     expect(await assetOf(f, "a.txt")).toBeNull();
   });
 
-  test.each([...FORMS, ["&predefinedAcl=private", {}]] as const)("is refused on a chunk, and the upload goes on without it: %s %j", async (query, header) => {
+  test.each([...FORMS, COPY_FORM, ["&predefinedAcl=private", {}]] as const)("is refused on a chunk, and the upload goes on without it: %s %j", async (query, header) => {
     const { f, editor } = await publicBucket();
     const begun = await onApi(f, `${UPLOADS}?uploadType=resumable&name=a.txt`, { method: "POST", headers: { ...editor, "Content-Type": "application/json" }, body: "{}" });
     const location = new URL(begun.headers.get("Location")!);
@@ -185,6 +186,46 @@ describe("an ACL in a form Serve does not read, on a bucket that is public by de
     expect((await chunk(query, header)).status).toBe(400);
     expect(await assetOf(f, "a.txt")).toBeNull();
     expect((await chunk("", {})).status).toBe(200);
+  });
+
+  const COPIES = ["copyTo", "rewriteTo"].flatMap((verb) => FORMS.map(([query, header]) => [verb, query, header] as const));
+
+  test.each(COPIES)("is refused on a %s: %s %j", async (verb, query, header) => {
+    const { f, editor } = await publicBucket();
+    expect((await xmlPut(f, editor, "a.txt", "a")).status).toBe(200);
+    const copy = (extraQuery: string, extra: Record<string, string>) => onApi(f, `/storage/v1/b/media/o/a.txt/${verb}/b/media/o/b.txt?alt=json${extraQuery}`, {
+      method: "POST", headers: { ...editor, ...extra },
+    });
+    expect((await copy(query, header)).status).toBe(400);
+    expect(await assetOf(f, "b.txt")).toBeNull();
+    expect((await copy("&destinationPredefinedAcl=private", {})).status).toBe(200);
+    expect(await assetOf(f, "b.txt")).toMatchObject({ access: "restricted" });
+  });
+
+  const EDITS = ["PATCH", "PUT"].flatMap((method) => [
+    ...FORMS.map(([query, header]) => [method, query, header, {}] as const),
+    [method, "&destinationPredefinedAcl=private", {}, {}] as const,
+    ...[{ predefinedAcl: "private" }, { ACL: [] }].map((acl) => [method, "", {}, acl] as const),
+  ]);
+
+  test.each(["PATCH", "PUT"])("is refused on a %s of the metadata when a name is given again with a value", async (method) => {
+    const { f, editor } = await publicBucket();
+    expect((await xmlPut(f, editor, "a.txt", "a")).status).toBe(200);
+    const res = await onApi(f, "/storage/v1/b/media/o/a.txt?predefinedAcl=&predefinedAcl=private", {
+      method, headers: { ...editor, "Content-Type": "application/json" },
+      body: JSON.stringify({ contentType: (await assetOf(f, "a.txt"))!.contentType, metadata: { a: "1" } }),
+    });
+    expect(res.status).toBe(501);
+  });
+
+  test.each(EDITS)("is refused on a %s of the metadata: %s %j %j", async (method, query, header, acl) => {
+    const { f, editor } = await publicBucket();
+    expect((await xmlPut(f, editor, "a.txt", "a")).status).toBe(200);
+    const res = await onApi(f, `/storage/v1/b/media/o/a.txt?alt=json${query}`, {
+      method, headers: { ...editor, "Content-Type": "application/json", ...header }, body: JSON.stringify({ metadata: { a: "1" }, ...acl }),
+    });
+    expect(res.status).toBe(400);
+    expect((await assetOf(f, "a.txt"))?.userMeta).not.toMatchObject({ a: "1" });
   });
 });
 

@@ -414,6 +414,7 @@ export async function fixture(overrides?: Partial<Deps>) {
   const compat = new MemoryCompatStore(
     (assetId) => [...versions.versions.values()].filter((v) => v.assetId === assetId),
     async (projectId) => (await deps.projects.find(projectId)) !== null,
+    (prefix) => void deps.pendingCleanup.add(prefix),
   );
   // Custom domains (ADR-013 B5): a resolver with no records — a test publishes
   // the one it wants found — and a provisioner that issues instantly.
@@ -524,8 +525,20 @@ export async function fixture(overrides?: Partial<Deps>) {
       async deleteAsset({ asset, releasedAt }) {
         metadata.assets.delete(asset.id);
         for (const [id, v] of versions.versions) if (v.assetId === asset.id) versions.versions.delete(id);
-        compat.dropAsset(asset.id);
+        compat.dropAsset(asset);
         return { releasedSiteHosts: siteHosts.releaseByAsset(asset.id, releasedAt ?? Date.now()) };
+      },
+      async editUserMeta({ target: { assetId, versionId }, edit, notice, now }) {
+        const rows: Map<string, { userMeta?: Record<string, unknown>; originalDeleted?: boolean }> = versionId === null ? metadata.assets : versions.versions;
+        const id = versionId ?? assetId;
+        const row = rows.get(id);
+        if (!row || row.originalDeleted) return null;
+        const userMeta = Object.fromEntries(
+          Object.entries({ ...(edit.mode === "merge" && row.userMeta), ...edit.values }).filter(([, value]) => value !== null),
+        );
+        rows.set(id, { ...row, userMeta });
+        if (notice) compat.notices.record(notice, now);
+        return userMeta;
       },
     },
     uploadSessions: unused("uploadSessions"),
@@ -542,7 +555,14 @@ export async function fixture(overrides?: Partial<Deps>) {
     integrityBackfills: unused("integrityBackfills"),
     storageUsage: unused("storageUsage"),
     pendingCleanup: { add: async () => {}, list: async () => [], remove: async () => {} },
-    blobRefs: unused("blobRefs"),
+    blobRefs: Object.setPrototypeOf({
+      async reserve() {},
+      async findReusable() { return null; },
+      /** The sweep, which deletes the keys in time, runs at once here. */
+      async giveUp(keys: string[], rowId: string) {
+        if (!metadata.assets.has(rowId) && !versions.versions.has(rowId)) for (const key of keys) await deps.storage.delete(key);
+      },
+    } satisfies Partial<Deps["blobRefs"]>, unused<Deps["blobRefs"]>("blobRefs")),
     anonymousUploadEnabled: false,
     blobStorageEnabled: false,
     siteHostSuffix: undefined,
@@ -557,6 +577,9 @@ export async function fixture(overrides?: Partial<Deps>) {
     archiveSettings: NO_ARCHIVE_SETTINGS,
     compat,
     compatApiHost: undefined,
+    compatS3: null,
+    compatUpstreams: null,
+    compatNotice: null,
     sessions: new MemorySessionStore(),
     sessionTtlSeconds: 60,
     internalApiSecret: undefined,

@@ -14,6 +14,9 @@ export const LIST_FOLDER_CAP = 200;
 
 const FOLDERS_AT_ONCE = 20;
 const DELIMITED_BATCH = 1000;
+const BURIED_BATCH = 1000;
+/** How many scans of one page may find deleted entries. */
+export const LIST_BURIED_CAP = 10;
 
 type ObjectBinding = Extract<Binding, { kind: "object" }>;
 
@@ -28,7 +31,7 @@ type Folder = Omit<ResolvedFile, "kind" | "key" | "binding"> & { binding: Folder
 
 export async function listObjects(deps: MountDeps, bucket: CompatBucket, query: ListQuery): Promise<Result<ListedPage<Listed>>> {
   const batch = query.delimiter ? DELIMITED_BATCH : query.maxResults + 1;
-  const scan = bucket.mount ? mountedScan(deps, bucket, bucket.mount, query) : plainScan(deps, bucket);
+  const scan = bucket.mount ? unburied(deps, bucket, mountedScan(deps, bucket, bucket.mount, query)) : plainScan(deps, bucket);
   const page = await listPage(query, scan, batch);
   return page.ok ? { ok: true, value: { ...page.value, objects: page.value.objects.filter((row) => row.kind !== "folded") } } : page;
 }
@@ -40,6 +43,23 @@ function plainScan(deps: MountDeps, bucket: CompatBucket): KeyScan<Listed> {
     const bindings = await deps.compat.scanBindings(bucket.name, from, until, limit);
     const rest = bindings.length < limit ? null : after(bindings[bindings.length - 1].key);
     return { ok: true, value: { rows: bindings.flatMap((b) => b.kind === "object" ? [boundRow(b)] : []), rest } };
+  };
+}
+
+/** `scan` without the entries that were deleted under their keys, which a bucket records while it has an upstream. */
+function unburied(deps: MountDeps, bucket: CompatBucket, scan: KeyScan<Row>): KeyScan<Row> {
+  if (bucket.upstream === null) return scan;
+  let found = 0;
+  return async (from, until, limit) => {
+    const scanned = await scan(from, until, found > 0 ? Math.max(limit, BURIED_BATCH) : limit);
+    if (!scanned.ok) return scanned;
+    const { rows, rest } = scanned.value;
+    const entries = rows.flatMap((row) => row.kind === "resolved" && row.object.kind === "entry" ? [row.key] : []);
+    const buried = entries.length > 0 ? await deps.compat.tombstones.buried(bucket.name, entries) : new Set<string>();
+    if (buried.size === 0) return scanned;
+    found++;
+    const left = rows.filter((row) => row.kind !== "resolved" || row.object.kind !== "entry" || !buried.has(row.key));
+    return { ok: true, value: rest && found >= LIST_BURIED_CAP ? { rows: left, rest, paused: true } : { ...scanned.value, rows: left } };
   };
 }
 

@@ -65,7 +65,7 @@ export function createNodeHandler(
     // the docs and the API stay reachable on the apex alone.
     const host = request.headers.get("Host") ?? url.host;
     if (
-      classifyCompatHost(host, { api: runtime.deps.compatApiHost, objects: runtime.deps.compatObjectsHost }) ||
+      classifyCompatHost(host, { api: runtime.deps.compatApiHost, objects: runtime.deps.compatObjectsHost, s3: runtime.deps.compatS3?.host }) ||
       isSiteHost(host, { baseUrl: runtime.deps.baseUrl, suffix: runtime.deps.siteHostSuffix })
     ) {
       return answer(request, env);

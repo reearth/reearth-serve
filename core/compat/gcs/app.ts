@@ -1,13 +1,18 @@
-import { Hono, type Context, type MiddlewareHandler } from "hono";
+import { Hono, type Context } from "hono";
 import type { Deps } from "../../types";
 import { deliverObject } from "../../file/handler";
+import { attributesRefusal } from "../attributes";
+import { browserCors } from "../cors";
 import { createHasher, base64Of, crc32cBase64, fromBase64 } from "../hash";
 import { authorizeBucket, objectLayer, type ObjectLayerDeps } from "../layer";
 import { MAX_LIST_RESULTS, type ListQuery } from "../list";
 import { parseObjectKey, type ExactHashes, type ObjectKey, type PutMeta, type SizedBody } from "../model";
 import { resumableUploads, type Chunk, type DeclaredHashes, type UploadStatus } from "../upload";
 import { aclRoutes } from "./acl-routes";
-import { xGoogAclOf, combineAcl, predefinedAclOf, resourceAclOf, type AclParse } from "./acl";
+import { xGoogAclOf, combineAcl, isAclName, predefinedAclOf, resourceAclOf, unreadAcl, type AclParse } from "./acl";
+import { copyRoutes } from "./copy-routes";
+import { metadataRoutes } from "./metadata-routes";
+import { JWKS_PATH, publicKeySet } from "../notice-config";
 import { exchangeAssertion, gcsAuth, type GcsEnv, type TokenError } from "./auth";
 import { boundaryOf, MULTIPART_MAX_BYTES, parseRelated, readCapped } from "./multipart";
 import { objectPathOf, USER_META_PREFIX, WRITE_HEADERS } from "./signed-url";
@@ -129,7 +134,10 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
     return result.ok ? c.json(result.value) : c.json(result.value, result.status);
   });
 
-  app.use("*", browserCors(deps.credentialedOrigins));
+  const { compatNotice } = deps;
+  if (compatNotice) app.get(JWKS_PATH, (c) => c.json(publicKeySet(compatNotice), 200, { "Cache-Control": "public, max-age=300" }));
+
+  app.use("*", browserCors(deps.credentialedOrigins, EXPOSED_HEADERS));
   app.options("*", (c) => c.body(null, 204));
   app.use("*", gcsAuth(deps.compat, { ...tokenConfig, signedPathPrefix: deps.compatSignedPathPrefix }));
 
@@ -185,6 +193,8 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
   });
 
   aclRoutes(app, layerOf, apiOrigin);
+  copyRoutes(app, deps, layerOf, apiOrigin);
+  metadataRoutes(app, layerOf, apiOrigin);
 
   async function continueUpload(c: Context<GcsEnv>, id: string): Promise<Response> {
     const unread = unreadAcl(c, {}, "set the ACL on the request that starts the upload");
@@ -241,6 +251,8 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
     if (uploadType === "resumable") {
       const begun = await beginUpload(c);
       if (begun instanceof Response) return begun;
+      const refused = attributesRefusal(begun.meta);
+      if (refused) return gcsError("json", "invalid", refused);
       const key = parseObjectKey(begun.name ?? "");
       if (!key) return gcsError("json", "invalid", "Invalid object name.");
       const result = await uploadsOf(c).begin(bucket, key, { ...begun.meta, ifGenerationMatch: generationMatch.value });
@@ -250,6 +262,8 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
     }
     const upload = uploadType === "media" ? mediaUpload(c) : await multipartUpload(c);
     if (upload instanceof Response) return upload;
+    const refused = attributesRefusal(upload.meta);
+    if (refused) return gcsError("json", "invalid", refused);
     const key = parseObjectKey(upload.name ?? "");
     if (!key) return gcsError("json", "invalid", "Invalid object name.");
     const result = await layerOf(c).put(bucket, key, { ...upload.meta, ifGenerationMatch: generationMatch.value }, upload.body);
@@ -268,6 +282,8 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
     if (unread) return gcsError("xml", "invalid", unread);
     const write = xmlWriteOf(c.req.raw.headers, Number(length), c.get("signedHeaders") ?? null);
     if (write instanceof Response) return write;
+    const refused = attributesRefusal(write.meta);
+    if (refused) return gcsError("xml", "invalid", refused);
     const stream = c.req.raw.body ?? streamOf(new Uint8Array(0));
     const checked = write.md5 ? md5Checked(stream, write.md5) : { stream, mismatched: () => false };
     let result;
@@ -304,22 +320,6 @@ function xmlObjectOf(path: string | null): { bucket: string; key: ObjectKey } | 
   if (!path || slash < 1) return null;
   const key = parseObjectKey(path.slice(slash + 1));
   return key ? { bucket: path.slice(0, slash), key } : null;
-}
-
-function isAclName(name: string): boolean {
-  return /^(acl|(destination)?predefinedacl|x-(goog|amz)-(acl|grant-.*))$/i.test(name);
-}
-
-/**
- * Names an ACL that this request does not read, because ignoring one could
- * leave the object more visible than its writer asked. `read` is the one form
- * the request does read, spelled exactly.
- */
-function unreadAcl(c: Context<GcsEnv>, read: { header?: string; query?: string }, advice: string): string | null {
-  const header = [...c.req.raw.headers.keys()].find((name) => name !== read.header && isAclName(name));
-  if (header) return `The header ${header} is not read here; ${advice}.`;
-  const param = [...new URL(c.req.url).searchParams.keys()].find((name) => name !== read.query && isAclName(name));
-  return param === undefined ? null : `The query parameter ${param} is not read here; ${advice}.`;
 }
 
 const UNSUPPORTED_XML_HEADERS = ["x-goog-copy-source", "x-amz-copy-source", "x-goog-if-generation-not-match", "x-goog-if-metageneration-match", "x-goog-if-metageneration-not-match"];
@@ -386,27 +386,10 @@ function md5Checked(stream: ReadableStream<Uint8Array>, expected: Uint8Array): {
   return { stream: checked, mismatched: () => mismatch };
 }
 
-function browserCors(origins: readonly string[]): MiddlewareHandler<GcsEnv> {
-  return async (c, next) => {
-    const origin = c.req.header("Origin");
-    await next();
-    if (!origin || !origins.includes(origin)) return;
-    const headers = c.res.headers;
-    headers.set("Access-Control-Allow-Origin", origin);
-    headers.append("Vary", "Origin");
-    if (c.req.method === "OPTIONS") {
-      headers.set("Access-Control-Allow-Methods", "GET, HEAD, PUT, POST, DELETE");
-      const requested = c.req.header("Access-Control-Request-Headers");
-      if (requested) headers.set("Access-Control-Allow-Headers", requested);
-      headers.set("Access-Control-Max-Age", "3600");
-    } else {
-      headers.set("Access-Control-Expose-Headers", [
-        "ETag", "Content-Length", "Content-Range", "x-goog-generation", "x-goog-metageneration", "x-goog-hash",
-        "x-goog-stored-content-length", "x-goog-stored-content-encoding",
-      ].join(", "));
-    }
-  };
-}
+const EXPOSED_HEADERS = [
+  "ETag", "Content-Length", "Content-Range", "x-goog-generation", "x-goog-metageneration", "x-goog-hash",
+  "x-goog-stored-content-length", "x-goog-stored-content-encoding",
+];
 
 type Upload = { name: string | null; meta: Omit<PutMeta, "ifGenerationMatch">; body: SizedBody };
 

@@ -46,6 +46,17 @@ describe("buildDeps", () => {
       .toThrow(/COMPAT_OBJECTS_HOST/);
   });
 
+  test("COMPAT_UPSTREAMS gives a profile to its own project, and a partial one is a config error without its secret", () => {
+    const profile = { endpoint: "https://store.example.test", region: "auto", bucket: "old", accessKeyId: "AK", secretAccessKey: "upstream-secret", projectId: "p1" };
+    expect(buildDeps(env, archives)).toMatchObject({ compatUpstreams: null, compatNotice: null });
+    const { compatUpstreams } = buildDeps({ ...env, COMPAT_UPSTREAMS: JSON.stringify({ old: profile }) } as unknown as Env, archives);
+    expect([compatUpstreams!.find("old", "p1")?.name, compatUpstreams!.find("old", "p2")]).toEqual(["old", null]);
+    const start = () => buildDeps({ ...env, COMPAT_UPSTREAMS: JSON.stringify({ old: { ...profile, bucket: "" } }) } as unknown as Env, archives);
+    expect(start).toThrow(/COMPAT_UPSTREAMS/);
+    expect(start).not.toThrow(/upstream-secret/);
+    expect(() => buildDeps({ ...env, COMPAT_NOTICE_KEY: "{}" } as unknown as Env, archives)).toThrow(/COMPAT_ARCHIVE_NOTICE/);
+  });
+
   test("anonymous upload on a public BASE_URL is a config error unless ANONYMOUS_UPLOAD_IN_PRODUCTION is \"true\"", () => {
     expect(buildDeps(env, archives).anonymousUploadEnabled).toBe(false);
     expect(() => buildDeps({ ...env, ANONYMOUS_UPLOAD_ENABLED: "true" }, archives)).toThrow(/ANONYMOUS_UPLOAD_IN_PRODUCTION/);

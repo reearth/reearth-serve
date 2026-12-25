@@ -74,11 +74,12 @@ var scenarios = map[string]func(context.Context, *storage.Client, config) error{
 	"cms-url":                 cmsURL,
 	"acl":                     acl,
 	"mount":                   mount,
+	"metadata":                metadata,
 }
 
 func main() {
 	if len(os.Args) != 2 || scenarios[os.Args[1]] == nil {
-		fmt.Fprintln(os.Stderr, "usage: compat-gcs <attrs-missing|revoked|write-attrs-list-delete|paging|race|resumable-40m|resumable-16m|signed-put|signed-refusals|read|read-only-scope|cms-url|acl|mount>")
+		fmt.Fprintln(os.Stderr, "usage: compat-gcs <attrs-missing|revoked|write-attrs-list-delete|paging|race|resumable-40m|resumable-16m|signed-put|signed-refusals|read|read-only-scope|cms-url|acl|mount|metadata>")
 		os.Exit(2)
 	}
 	cfg, err := loadConfig()

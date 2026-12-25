@@ -724,9 +724,11 @@ accounting do not change.
   store refuses to delete keeps its `deleting` record, moves behind the others
   and is tried again by the next run; it holds up nothing else. The listing cursor lives in the `cache` KeyValue;
   losing it restarts the listing.
-- Uploads through the compatible APIs (ADR-019) write classic keys under their
-  own generation hold and take no part in the ledger. When the row write
-  fails they look the row up, remove their bytes if it is not there, and keep
+- A single-request upload through the compatible APIs (ADR-019), and an import from an
+  upstream, reserve their classic key in the ledger like any other upload without a
+  declared hash. The commit of a resumable or multipart upload writes classic keys
+  under its own generation hold and takes no part in the ledger. When its row write
+  fails it looks the row up, removes its bytes if it is not there, and keeps
   them if the lookup fails. Every upload names its check, the ledger or such a
   lookup (`RowCheck`, `core/asset/usecase/shared.ts`); there is no default.
 - Usage (ADR-004) moves per asset and version row by the row's size, whether or
@@ -1008,7 +1010,7 @@ an original uses, and the file listing passes them on.
 - Adoption keeps two copies of the bytes, the blob and the retired classic
   object, until a day after the upload's last URL could have expired: at most
   two days of double storage.
-- An upload through the compatible APIs whose row write reports an error decides
+- The commit of a resumable or multipart upload (ADR-019) whose row write reports an error decides
   by reading the row back whether to keep its bytes. A write that arrives after
   that check leaves a row without bytes, and a failed delete there leaves bytes
   without a row. A row write that is executed again after its version was

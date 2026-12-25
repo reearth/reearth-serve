@@ -40,7 +40,7 @@ let readOnly: Record<string, string>;
 async function readOnlyKey(runtime: NodeRuntime, port: number): Promise<Record<string, string>> {
   const { projects, compat } = runtime.deps;
   await projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
-  await compat.insertBucket({ name: "media" as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
+  await compat.insertBucket({ name: "media" as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
   const { credential, keyFile } = await issueCredential({
     projectId: "p1", bucket: "media" as BucketName, role: "viewer", label: null, createdBy: "u1",
     apiOrigin: `http://${STORAGE_HOST}:${port}`, now: Date.now(),

@@ -590,6 +590,6 @@ describe("the entry table", () => {
 test("a bucket's folders are its own", async () => {
   const f = await mountFixture();
   await f.put(`${F}a.txt`, "x");
-  await f.compat.insertBucket({ name: "other" as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
+  await f.compat.insertBucket({ name: "other" as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
   expect(await f.compat.findBindings("other" as BucketName, [F as FolderKey])).toEqual([]);
 });
