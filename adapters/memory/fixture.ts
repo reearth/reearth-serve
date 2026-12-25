@@ -414,6 +414,7 @@ export async function fixture(overrides?: Partial<Deps>) {
   const compat = new MemoryCompatStore(
     (assetId) => [...versions.versions.values()].filter((v) => v.assetId === assetId),
     async (projectId) => (await deps.projects.find(projectId)) !== null,
+    (prefix) => void deps.pendingCleanup.add(prefix),
   );
   // Custom domains (ADR-013 B5): a resolver with no records — a test publishes
   // the one it wants found — and a provisioner that issues instantly.

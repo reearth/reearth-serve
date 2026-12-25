@@ -480,9 +480,10 @@ folder, and only then lets go of its own key, so two writers of one key
 never end up with one asset on the folder and another on the key. A
 write of another key re-checks the folder while it holds its own claim.
 A commit publishes only while it still holds its session revision and, on an overwrite, the lease on a binding that
-still names the asset it writes. A swept or cancelled session is marked
-gone before its staged chunks are queued for cleanup, so a failed
-cleanup is retried on the next sweep.
+still names the asset it writes. A cancelled session is marked gone
+before its staged chunks are queued for cleanup, so a failed cleanup is
+retried by the sweep, which drops a session and queues its chunks in one
+batch.
 
 **Resumable uploads are staged, then committed once.** The Go client
 uploads anything at or above its 16 MiB chunk size as a resumable
@@ -568,6 +569,26 @@ are swept. When a cancel, a failed commit or the sweep ends a session
 that never committed, each recorded owner's prefixes are queued for
 cleanup too. None of them can hold the published object, because every
 owner writes under ids of its own.
+
+**Unfinished uploads are limited.** A credential may have 1,000 uploads,
+GCS sessions and S3 multipart uploads together, that are neither finished nor
+expired. The limit is counted in the insert itself, so requests at the same
+time cannot pass it. The next one is refused, with `429` over GCS and with
+`SlowDown` over S3, which clients retry; a finished, cancelled or expired
+upload makes room. A client that lost its upload ids cannot ask for them, since
+neither API lists unfinished uploads here, and has to wait. The number is far above what clients keep open. The AWS
+CLI runs 10 transfers at once, rclone 4, and the Go client opens one session
+per object, so 1,000 is about a hundred busy clients on one key. Uploads that
+were abandoned count for 7 days, which leaves room for 140 a day. A finished
+upload does not count, however many there are. One pass of the sweep takes up
+to 80 expired sessions, finished ones too, and drains up to 100 prefixes, so
+finished uploads alone do not make the queue grow that deletes share. It can
+still grow for a while when many expired assets use up the pass, or when many
+commits were tried and never ended, since each try queues a prefix of its own.
+On Cloudflare 80 a pass is 11,520 sessions a day, what 80 credentials leave
+behind that abandon all they may, all the time. Above that, expired sessions
+stay longer. The count reads every session of the bucket that was not swept
+yet, finished ones included.
 
 **A write leaves its events.** Every change of an asset through the layer is
 recorded in the event log (ADR-007) in the same batch as the change, with the

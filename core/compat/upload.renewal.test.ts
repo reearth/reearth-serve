@@ -6,6 +6,7 @@ import { buildNodeRuntime } from "../../runtime/node/deps";
 import { HOLD_STALE_MS, objectLayer } from "./layer";
 import { stagingPrefix } from "./commit";
 import { resumableUploads, sweepUploads, UPLOAD_TTL_MS, type DeclaredHashes } from "./upload";
+import type { SqlClient } from "../sql/port";
 import type { BucketName, CredentialId, ObjectKey, PutMeta, UploadId } from "./model";
 import type { Deps } from "../types";
 
@@ -155,13 +156,18 @@ describe("a new-key owner keeps its claim while it copies", () => {
 describe("a session leaves only after its staged chunks are queued for cleanup", () => {
   const BLIP = new Error("d1 blip");
 
-  test("(sql) R4: a sweep whose cleanup queue fails once queues the chunks on the next tick", async () => {
+  test("(sql) R4: a sweep that fails has dropped nothing, and queues the chunks on the next tick", async () => {
     const deps = await sqlDeps();
     const c = client(deps);
     const id = await begin(c, "x.bin");
     await c.uploads.append(id, BUCKET, { start: 0, size: 10, total: null }, stream(fill(10, "x")), NO_HASH);
-    vi.spyOn(deps.pendingCleanup, "add").mockRejectedValueOnce(BLIP);
-    await expect(sweepUploads(deps, c.clock.now + UPLOAD_TTL_MS + 1)).rejects.toThrow(BLIP);
+    const { db } = deps.compat as unknown as { db: SqlClient };
+    const batch = db.batch.bind(db);
+    // The last statement fails, as when the store goes away before the batch is through.
+    vi.spyOn(db, "batch").mockImplementationOnce((statements) => batch([...statements, { sql: "SELECT * FROM gone", args: [] }]));
+    await expect(sweepUploads(deps, c.clock.now + UPLOAD_TTL_MS + 1)).rejects.toThrow("no such table: gone");
+    expect(await deps.compat.findUpload(id)).not.toBeNull();
+    expect(await deps.pendingCleanup.list(100)).toEqual([]);
     expect(await sweepUploads(deps, c.clock.now + UPLOAD_TTL_MS + 2)).toMatchObject({ sessions: 1 });
     expect(await deps.compat.findUpload(id)).toBeNull();
     expect(await deps.pendingCleanup.list(100)).toContainEqual(expect.objectContaining({ prefix: stagingPrefix(id) }));

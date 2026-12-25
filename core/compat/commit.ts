@@ -15,11 +15,11 @@ const STAGING_DELETE_BUDGET = 20;
 export type Committing = Extract<UploadPhase, { state: "committing" }>;
 export type Held = Committing & { owner: CommitOwner };
 
-export function ownedAt(phase: UploadPhase, at: number): boolean {
+function ownedAt(phase: UploadPhase, at: number): boolean {
   return phase.state === "committing" && phase.owner !== null && phase.owner.since >= at - HOLD_STALE_MS;
 }
 
-export const GONE: UploadPhase = { state: "failed", error: { code: "no_such_upload" } };
+const GONE: UploadPhase = { state: "failed", error: { code: "no_such_upload" } };
 
 export function stagingPrefix(id: UploadId): string {
   return `compat-staging/${id}/`;
@@ -42,7 +42,7 @@ function leftovers({ owners, overwritingAssetId }: Committing, publisher: Commit
     .flatMap((o) => [assetPrefix(o.assetId), ...(overwritingAssetId ? [versionPrefix(overwritingAssetId, o.versionId)] : [])]);
 }
 
-export async function reclaim(deps: Pick<Deps, "pendingCleanup">, phase: UploadPhase): Promise<void> {
+async function reclaim(deps: Pick<Deps, "pendingCleanup">, phase: UploadPhase): Promise<void> {
   if (phase.state !== "committing") return;
   for (const prefix of leftovers(phase, null)) await deps.pendingCleanup.add(prefix);
 }

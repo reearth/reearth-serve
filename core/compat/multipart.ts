@@ -150,12 +150,12 @@ export function multipartUploads(
         if (!admitted.ok) return admitted;
       }
       const id = crypto.randomUUID().replaceAll("-", "") as UploadId;
-      await compat.createUpload({
+      const created = await compat.createUpload({
         id, protocol: "s3", bucket: auth.value.bucket.name, key, credentialId: service.id as CredentialId, meta,
         expiresAt: now() + UPLOAD_TTL_MS, revision: 0,
         phase: { state: "open", received: 0, total: null, hashState: initialHashState, parts: [] },
-      });
-      return { ok: true, value: id };
+      }, now());
+      return created ? { ok: true, value: id } : fail({ code: "too_many_uploads" });
     },
 
     async putPart(target, partNumber, body) {

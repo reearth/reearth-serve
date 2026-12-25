@@ -2,10 +2,11 @@ import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { beforeEach, describe, expect, test } from "vitest";
 import { codeOf, S3, s3Fixture, type S3Fixture, type S3Request } from "../../../adapters/memory/s3-fixture";
-import { compatFixture } from "../../../adapters/memory/gcs-fixture";
+import { accessToken, bearer, compatFixture, keyFor, onApi } from "../../../adapters/memory/gcs-fixture";
 import { checksumOf } from "../checksum";
 import { objectLayer } from "../layer";
-import type { BucketName, ObjectKey } from "../model";
+import type { BucketName, ObjectKey, UploadId } from "../model";
+import { OPEN_UPLOADS_PER_CREDENTIAL } from "../repository";
 
 let f: S3Fixture;
 beforeEach(async () => { f = await s3Fixture(); });
@@ -457,4 +458,24 @@ test("a viewer's Complete is refused before its body is parsed", async () => {
   const complete = (as: typeof viewer) => f.send("POST", "/media/x?uploadId=z", { body: "<not xml" }, as);
   expect(await codeOf(await complete(viewer))).toBe("403 AccessDenied");
   expect(await codeOf(await complete(editor))).toBe("400 MalformedXML");
+});
+
+test("a key at its limit of unfinished uploads is told to slow down, on either API, until one ends", async () => {
+  const gcsKey = await keyFor(f, "editor");
+  const auth = bearer(await accessToken(f, gcsKey));
+  const begin = () => f.send("POST", "/media/big.bin?uploads=");
+  const resumable = () => onApi(f, "/upload/storage/v1/b/media/o?uploadType=resumable&name=big.bin", { method: "POST", headers: auth });
+  const id = /<UploadId>(.*?)</.exec(await (await begin()).text())![1];
+  expect((await resumable()).status).toBe(200);
+  for (const first of [...f.compat.uploads.values()]) {
+    for (let i = 1; i < OPEN_UPLOADS_PER_CREDENTIAL; i++) f.compat.uploads.set(`${first.id}-${i}`, { ...first, id: `${first.id}-${i}` as UploadId });
+  }
+  const refused = await begin();
+  expect([refused.headers.get("Retry-After"), await codeOf(refused)]).toEqual(["1", "503 SlowDown"]);
+  const refusedJson = await resumable();
+  expect([refusedJson.status, refusedJson.headers.get("Retry-After")]).toEqual([429, "1"]);
+  expect(await refusedJson.json()).toMatchObject({ error: { code: 429, errors: [{ reason: "rateLimitExceeded" }] } });
+  expect((await f.send("PUT", "/media/small.txt", { body: "x" })).status).toBe(200);
+  expect((await f.send("DELETE", `/media/big.bin?uploadId=${id}`)).status).toBe(204);
+  expect((await begin()).status).toBe(200);
 });

@@ -5,7 +5,7 @@ import type {
 import { parseObjectAccess } from "../../core/compat/model";
 import { base64Of, fromBase64 } from "../../core/compat/hash";
 import {
-  BUCKET_QUOTA, BucketQuotaReached, generationSeed, newClaimToken, type BindingKey, type ClaimResult, type ClaimToken, type CompatPublish, type CompatStore,
+  BUCKET_QUOTA, BucketQuotaReached, generationSeed, OPEN_UPLOADS_PER_CREDENTIAL, newClaimToken, type BindingKey, type ClaimResult, type ClaimToken, type CompatPublish, type CompatStore,
   type BucketPatch, type BucketUpdate, type DeleteBucketResult, type LeaseToken, type RecordRef, type VersionRecord,
 } from "../../core/compat/repository";
 import { ProjectGone } from "../../core/asset/repository";
@@ -281,11 +281,18 @@ export class SqlCompatStore implements CompatStore {
     return result.rowsAffected > 0;
   }
 
-  async createUpload(u: UploadSession): Promise<void> {
-    await this.db.execute(
-      `INSERT INTO compat_uploads (${UPLOAD_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
-      [u.id, u.bucket, u.key, u.credentialId, JSON.stringify(u.meta), u.expiresAt, u.revision, encodePhase(u.phase), u.protocol],
+  async createUpload(u: UploadSession, now: number): Promise<boolean> {
+    // A credential is for one bucket, so the bucket's index finds its sessions.
+    const { rowsAffected } = await this.db.execute(
+      `INSERT INTO compat_uploads (${UPLOAD_COLUMNS}) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
+        WHERE (SELECT COUNT(*) FROM compat_uploads
+                WHERE bucket = ?2 AND credential_id = ?4 AND expires_at > ?10 AND json_extract(phase, '$.state') IN ('open', 'committing')) < ?11`,
+      [
+        u.id, u.bucket, u.key, u.credentialId, JSON.stringify(u.meta), u.expiresAt, u.revision, encodePhase(u.phase), u.protocol,
+        now, OPEN_UPLOADS_PER_CREDENTIAL,
+      ],
     );
+    return rowsAffected > 0;
   }
 
   async findUpload(id: UploadId): Promise<UploadSession | null> {
@@ -301,13 +308,13 @@ export class SqlCompatStore implements CompatStore {
     return result.rowsAffected > 0;
   }
 
-  async listExpiredUploads(now: number, limit: number): Promise<UploadSession[]> {
-    const rows = await queryAll(
-      this.db,
-      `SELECT ${UPLOAD_COLUMNS} FROM compat_uploads WHERE expires_at < ?1 ORDER BY expires_at ASC LIMIT ?2`,
-      [now, limit],
-    );
-    return rows.map(parseUpload);
+  async sweepUploads(now: number, ownedSince: number, limit: number): Promise<number> {
+    const expired = `compat_uploads.id IN (
+      SELECT id FROM compat_uploads
+       WHERE expires_at < ?1 AND (json_extract(phase, '$.state') <> 'committing' OR COALESCE(json_extract(phase, '$.owner.since'), 0) < ?2)
+       ORDER BY expires_at, id LIMIT ?3)`;
+    const results = await this.db.batch(dropUploads(expired, [now, ownedSince, limit], now));
+    return results[results.length - 1].rowsAffected;
   }
 
   async deleteUpload(id: UploadId, revision?: number): Promise<boolean> {

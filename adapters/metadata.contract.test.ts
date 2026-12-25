@@ -56,7 +56,7 @@ async function claimedPublish(s: Stores): Promise<CompatPublish> {
     id: "up1" as UploadId, protocol: "gcs", bucket: media, key, credentialId: "c1" as CredentialId,
     meta: { contentType: "application/zip", contentEncoding: null, userMeta: {}, ifGenerationMatch: null, access: null },
     expiresAt: 10_000, revision: 1, phase: { state: "failed", error: { code: "busy" } },
-  });
+  }, 0);
   const hashes = { md5: new Uint8Array(16), crc32c: 0 };
   return {
     upload: { id: "up1" as UploadId, revision: 1 },

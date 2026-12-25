@@ -153,7 +153,7 @@ describe.each([["SqlCompatStore", sql], ["MemoryCompatStore", memory]])("%s", (_
   describe("upload parts", () => {
     test("arrive in any order, list in part order a page at a time, and a part sent again replaces the first", async () => {
       const { store } = await withBucket(make());
-      await store.createUpload(session());
+      await store.createUpload(session(), 0);
       const checksum = { algorithm: "crc32", value: "y/Q5Jg==" } as const;
       expect(await store.parts.put(id, part(3), NOW, 10)).toEqual({ kind: "stored", replaced: null });
       expect(await store.parts.put(id, part(1, { checksum, restrictedSource: true }), NOW, 10)).toEqual({ kind: "stored", replaced: null });
@@ -168,7 +168,7 @@ describe.each([["SqlCompatStore", sql], ["MemoryCompatStore", memory]])("%s", (_
 
     test("a full upload refuses a new part number and still takes one it holds", async () => {
       const { store } = await withBucket(make());
-      await store.createUpload(session());
+      await store.createUpload(session(), 0);
       await store.parts.put(id, part(1), NOW, 1);
       expect(await store.parts.put(id, part(2), NOW, 1)).toEqual({ kind: "full" });
       expect(await store.parts.put(id, part(1, { stagedKey: "again" }), NOW, 1)).toMatchObject({ kind: "stored" });
@@ -177,8 +177,8 @@ describe.each([["SqlCompatStore", sql], ["MemoryCompatStore", memory]])("%s", (_
     test("no part is stored for a session that is missing, expired, sealed, or of the other protocol", async () => {
       const { store } = await withBucket(make());
       expect(await store.parts.put(id, part(1), NOW, 10)).toEqual({ kind: "closed" });
-      await store.createUpload(session());
-      await store.createUpload(session({ id: "gcs" as UploadId, protocol: "gcs" }));
+      await store.createUpload(session(), 0);
+      await store.createUpload(session({ id: "gcs" as UploadId, protocol: "gcs" }), 0);
       expect(await store.parts.put(id, part(1), 5000, 10)).toEqual({ kind: "closed" });
       expect((await store.parts.put("gcs" as UploadId, part(1), NOW, 10)).kind).not.toBe("stored");
       await store.updateUpload(id, 0, sealed());
@@ -188,7 +188,7 @@ describe.each([["SqlCompatStore", sql], ["MemoryCompatStore", memory]])("%s", (_
 
     test("sealing needs every named part still stored, drops the others, and happens once", async () => {
       const { store } = await withBucket(make());
-      await store.createUpload(session());
+      await store.createUpload(session(), 0);
       for (const n of [1, 2, 3]) await store.parts.put(id, part(n), NOW, 10);
       const keys = [part(1).stagedKey, part(3).stagedKey];
       expect(await store.parts.seal(id, 0, sealed(), [...keys, "replaced"])).toBe(false);
@@ -203,7 +203,7 @@ describe.each([["SqlCompatStore", sql], ["MemoryCompatStore", memory]])("%s", (_
 
     test("go with their session", async () => {
       const { store } = await withBucket(make());
-      await store.createUpload(session());
+      await store.createUpload(session(), 0);
       await store.parts.put(id, part(1), NOW, 10);
       expect(await store.deleteUpload(id, 7)).toBe(false);
       expect((await store.parts.list(id, 0, 10)).length).toBe(1);
@@ -217,8 +217,8 @@ describe.each([["SqlCompatStore", sql], ["MemoryCompatStore", memory]])("%s", (_
     ])("deleting the %s drops them and queues what the uploads left in storage", async (_, remove) => {
       const made = await withBucket(make());
       const { store, queued } = made;
-      await store.createUpload(session());
-      await store.createUpload(session({ id: "up2" as UploadId, revision: 1, phase: sealed({ overwritingAssetId: "live" }) }));
+      await store.createUpload(session(), 0);
+      await store.createUpload(session({ id: "up2" as UploadId, revision: 1, phase: sealed({ overwritingAssetId: "live" }) }), 0);
       await store.parts.put(id, part(1), NOW, 10);
       await remove(made);
       expect(await store.parts.list(id, 0, 10)).toEqual([]);
@@ -228,7 +228,7 @@ describe.each([["SqlCompatStore", sql], ["MemoryCompatStore", memory]])("%s", (_
 
     test("a bucket that stays keeps its uploads and queues nothing", async () => {
       const { store, queued } = await withBucket(make());
-      await store.createUpload(session());
+      await store.createUpload(session(), 0);
       await store.claim(media, "k" as ObjectKey, "object", NOW, 0);
       expect(await store.deleteBucket("p1", media, 50)).toBe("not_empty");
       expect(await store.findUpload(id)).not.toBeNull();
