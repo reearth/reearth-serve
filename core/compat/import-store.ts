@@ -13,6 +13,8 @@ export interface TombstoneStore {
   add(bucket: BucketName, tombstones: Tombstone[], now: number): Promise<void>;
   /** Whether any of `tombstones` exists. */
   covers(bucket: BucketName, tombstones: Tombstone[]): Promise<boolean>;
+  /** Those of `keys` that have an "object" tombstone. */
+  buried(bucket: BucketName, keys: ObjectKey[]): Promise<Set<ObjectKey>>;
 }
 
 export const IMPORT_STATES = ["queued", "running", "done", "skipped", "failed"] as const;

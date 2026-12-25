@@ -339,12 +339,17 @@ stored. An archive seen for the first time costs up to five for one with
 a central directory in its last MiB or of at most 8 MiB, one more pass
 over a larger directory, and one write. In the database it costs two
 reads per folder or object, one per table built, and a few for the bucket
-itself.
+itself. In a bucket with an upstream (§7) each scan of the listing also asks
+once which of its entries were deleted, and a page ends early once ten scans
+have found some. Only a scan that ends inside a common prefix the page already
+holds goes on past it.
 
 **Deletes are idempotent.** CMS lists a folder and deletes each object,
 and the order is not defined. Deleting the original deletes the asset.
-Deleting an entry inside a mount answers success and does nothing,
-because an entry is part of an immutable version. Deleting a key that no
+Deleting an entry inside a mount answers success and leaves the archive as
+it is, because an entry is part of an immutable version. In a bucket
+without an upstream it does nothing more. In a bucket with one, the
+entry's key names nothing from then on (§7, "Deletes hold"). Deleting a key that no
 longer resolves (its asset already gone) also answers success. Every
 order of the per-object deletes therefore ends with the asset deleted
 and no errors.
@@ -972,11 +977,21 @@ and under the same lease, so a delete that answers `503` has hidden nothing,
 unless an import bound the key at that very moment, and also in the same batch
 as every other way to delete the asset, the REST API and expiry among them. A
 process that dies in between leaves the key hidden, not revived. Deleting an
-archive also hides the files the old service had extracted beside it. A
-tombstone is never cleared while the bucket exists: the upstream is asked only
-about a key that names nothing, so a later write shows, and deleting that write
-hides the key again. Tombstones are recorded only while an upstream is set. One
-that is cleared and set again therefore shows what was deleted in between.
+archive also hides the files the old service had extracted beside it. The
+tombstone of a key also hides the entry of a mounted archive with that name,
+from reads and listings of the bucket, whether the archive was written before
+or after the delete, and so under every later version of the archive. The
+archive's own bytes, and its other addresses in Serve, still hold the entry.
+What the delete of an archive hides beside it is only the upstream's: a later
+archive of the same name shows its entries. When a client deleted every key of
+the folder one by one, as CMS does, the entries were deleted under their own
+keys, so the same archive written there again shows none of them. A new folder
+does, and so does each file written under its own key. A tombstone is never cleared while
+the bucket exists: the upstream is asked only about a key that names nothing,
+so a later write shows, and deleting that write hides the key again. Tombstones
+are recorded, and hide entries, only while an upstream is set. One that is
+cleared and set again therefore shows what was deleted in between, and an
+archive's deleted entries show again while it is cleared.
 
 **Imports.** An upstream hit on an original queues its import, and so does
 `POST /api/v1/projects/{id}/compat/buckets/{bucket}/imports` with up to 1,000

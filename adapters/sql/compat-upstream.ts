@@ -28,6 +28,15 @@ export class SqlTombstoneStore implements TombstoneStore {
   async covers(bucket: BucketName, tombstones: Tombstone[]): Promise<boolean> {
     return (await queryFirst(this.db, `SELECT 1 AS hit WHERE ${covered("?1", "?2")}`, [bucket, JSON.stringify(tombstones)])) !== null;
   }
+
+  async buried(bucket: BucketName, keys: ObjectKey[]): Promise<Set<ObjectKey>> {
+    const rows = await queryAll(
+      this.db,
+      `SELECT d.key FROM json_each(?2) AS t JOIN compat_tombstones AS d ON d.bucket = ?1 AND d.key = t.value AND d.scope = 'object'`,
+      [bucket, JSON.stringify(keys)],
+    );
+    return new Set(rows.map((row) => row.key as ObjectKey));
+  }
 }
 
 const IS_DUE = "state IN ('queued', 'running') AND next_at <= ?1";
