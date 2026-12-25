@@ -10,7 +10,7 @@ This record describes the first milestone. These parts of it no longer hold:
 
 | Here | Today |
 |---|---|
-| Asset metadata in KV, expired by its TTL | Rows in a SQL database ([ADR-003](./003-kv-to-d1-migration.md)). `expires_at` says when an asset expires, and 0 means never. Only anonymous uploads get one by default, `ASSET_TTL_SECONDS` (one hour) after the upload. KV still holds sessions and upload sessions |
+| Asset metadata in KV, expired by its TTL | Rows in a SQL database ([ADR-003](./003-kv-to-d1-migration.md)). `expires_at` says when an asset expires, and 0 means never. Only anonymous uploads get one by default, `ASSET_TTL_SECONDS` (one hour) after the upload. Whoever uploaded one can shorten that time, but not set a later one ([ADR-005](./005-asset-versioning.md)). An extraction restarts it while it makes progress ([ADR-010](./010-large-archive-extraction-hardening.md)). KV still holds sessions and upload sessions |
 | The cron finds orphans by listing the store | It deletes from records (see [Cleanup](#cleanup)) |
 | Only Cloudflare | Also a Node runtime, with in-memory storage so far ([ADR-012](./012-multi-cloud-portability.md)) |
 | An asset's content cannot be replaced | A version cannot. An asset can get new versions, and its URL follows the active one ([ADR-005](./005-asset-versioning.md)) |

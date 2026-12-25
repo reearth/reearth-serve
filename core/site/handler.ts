@@ -149,7 +149,7 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
         asset,
         hostname: body.hostname,
         kind: body.kind,
-        userId: c.get("user")?.sub ?? null,
+        userId: c.get("user")?.id ?? null,
       });
       if (!result.ok) return c.json({ error: result.error }, result.status);
 

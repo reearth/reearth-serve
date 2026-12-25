@@ -24,6 +24,7 @@ import type { Job } from "./model";
 import { readStatusReport, type StatusReport } from "./report";
 import { judgeReport, lastRunAfter } from "./last-run";
 import { outOfRetries } from "./retry-budget";
+import { startOver, tooManyStarts, tooManyStartsSpec } from "./start-limit";
 import { recordIndexedArchive } from "./indexed-archive";
 
 // --- Public API routes (mounted at /api/v1/jobs) ---
@@ -104,6 +105,7 @@ jobRoutes.post("/:id/retry",
       400: jsonError("Job already completed, or nothing left to run"),
       404: jsonError("Job not found"),
       409: jsonError("The job changed meanwhile"),
+      429: tooManyStartsSpec("job"),
     },
   }),
   zValidator("param", idParamSchema),
@@ -117,6 +119,11 @@ jobRoutes.post("/:id/retry",
       return c.json({ error: "Job already completed" }, 400);
     }
     const restarted: Job = { ...job, status: "pending", retryCount: 0, restarts: 0, updatedAt: Date.now() };
+    const refuseOrSave = async () => {
+      const start = await startOver(c.get("requestLimits"), job.id, () => jobs.replace(job, restarted));
+      if (start.ok) return null;
+      return start.reason === "limited" ? tooManyStarts(c, start.retryAfterSeconds) : c.json({ error: JOB_CHANGED }, 409);
+    };
 
     if (job.type === VERIFICATION_JOB_TYPE) {
       // A rejected upload is gone and a verified one is settled: either way
@@ -125,7 +132,8 @@ jobRoutes.post("/:id/retry",
         ? await versionVerificationMessageForJob(job, c.get("versions"))
         : await verificationMessageForJob(job, c.get("metadata"));
       if (!message) return c.json({ error: "Nothing left to verify" }, 400);
-      if (!(await jobs.replace(job, restarted))) return c.json({ error: JOB_CHANGED }, 409);
+      const refused = await refuseOrSave();
+      if (refused) return refused;
       await c.get("verificationQueue")?.send(message);
       return c.json(restarted);
     }
@@ -135,14 +143,16 @@ jobRoutes.post("/:id/retry",
       // closed because the object was missing can be re-armed here.
       const message = await backfillMessageForJob(job, c.get("metadata"), c.get("versions"));
       if (!message) return c.json({ error: "Nothing left to verify" }, 400);
-      if (!(await jobs.replace(job, restarted))) return c.json({ error: JOB_CHANGED }, 409);
+      const refused = await refuseOrSave();
+      if (refused) return refused;
       await c.get("backfillQueue")?.send(message);
       return c.json(restarted);
     }
 
     const message = await extractionMessageForJob(job, c.get("metadata"), c.get("versions"));
     if (!message) return c.json({ error: "Nothing left to extract" }, 400);
-    if (!(await jobs.replace(job, restarted))) return c.json({ error: JOB_CHANGED }, 409);
+    const refused = await refuseOrSave();
+    if (refused) return refused;
     await c.get("extractionQueue")?.send(message);
     return c.json(restarted);
   },

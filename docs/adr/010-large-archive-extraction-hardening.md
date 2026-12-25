@@ -427,9 +427,13 @@ therefore started over without end, and kept a container busy.
 
 The cron now also counts the restarts of a job, and progress does not reset that count.
 After 100 it closes the job as failed, with the error `Stopped after 100 restarts`. A
-retry by hand, or a new extraction, starts from 0. 100 is far more than a long
-extraction needs: apart from its own three stops, only deployments, crashes and
-capacity stop a run. The count is kept in the job row, with no migration.
+retry by hand, or a new extraction, starts from 0. By hand, one job can be started over
+three times an hour, by `POST /api/v1/jobs/:id/retry` and `POST /api/v1/assets/:id/extract`
+together. The hour begins with the first start. After three both answer `429` with
+`Retry-After`. The first extraction of an
+asset is not counted. The same limit holds for a job that checks or records a hash. 100
+is far more than a long extraction needs: apart from its own three stops, only
+deployments, crashes and capacity stop a run. The count is kept in the job row, with no migration.
 
 The count is saved before the message is sent, so that no run starts without being
 counted. If the server stops between the two, the job waits until it counts as stuck,

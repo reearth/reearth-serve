@@ -149,7 +149,7 @@ export function parseCookieHeader(header: string | null | undefined): Record<str
  * Build the `Set-Cookie` value.
  *
  * On a site host the whole origin is the asset, so the cookie is `Path=/`; on
- * the apex it is scoped to the asset's own file prefix. `secure` decides the
+ * the apex it is scoped to the file prefix the visitor used, `/files/{urlId}`. `secure` decides the
  * apex cookie only: plain-http loopback drops it so local development works,
  * while a `__Host-` cookie is always `Secure` (browsers treat loopback as a
  * secure context, so it still sticks there). `SameSite=Lax` keeps the cookie
@@ -159,13 +159,13 @@ export function parseCookieHeader(header: string | null | undefined): Record<str
 export function buildSetCookie(opts: {
   value: string;
   siteHost: boolean;
-  assetId: string;
+  urlId: string;
   secure: boolean;
   maxAgeSeconds?: number;
 }): string {
   const parts = [
     `${authCookieName(opts.siteHost)}=${opts.value}`,
-    `Path=${opts.siteHost ? "/" : `/files/${opts.assetId}`}`,
+    `Path=${opts.siteHost ? "/" : `/files/${opts.urlId}`}`,
     `Max-Age=${opts.maxAgeSeconds ?? COOKIE_MAX_AGE_SECONDS}`,
     "HttpOnly",
     "SameSite=Lax",

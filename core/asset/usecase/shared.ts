@@ -15,6 +15,11 @@ export function versionRoot(assetId: string, versionId: string): string {
   return `assets/${assetId}/v/${versionId}`;
 }
 
+/** Where the container index of a zip stored under `root` is. That of a blob is with the blob (`blobIndexKey`). */
+export function containerIndexKey(root: string): string {
+  return `${root}/_archive/container.v1`;
+}
+
 /** Version 0: the asset's first upload, stored under the asset's own prefix (ADR-005). */
 export function isOriginal(version: { version: number }): boolean {
   return version.version === 0;

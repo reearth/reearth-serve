@@ -92,7 +92,7 @@ export async function storeDirectUpload(
     ...(declared && { sha256: declared }),
   }).catch(async (e: unknown) => {
     // The object may still land, and a slow upload's reservation may be swept by now.
-    throw blob && placement ? await abandonUpload(blob.refs, placement, [], classic.rowId, e) : e;
+    throw blob && placement ? await abandonUpload(blob.refs, placement, classic.rowId, e) : e;
   });
   return { key, ...(placement && { placement }), sha256: stored.sha256, size: file.size };
 }

@@ -21,9 +21,9 @@ var (
 	ErrScans    = fmt.Errorf("%w: more than %d JPEG scans", ErrTooLarge, MaxJPEGScans)
 )
 
-// Read returns the whole source, or an error before it holds more than
-// MaxBytes of it. The format comes from the bytes, never from the declared
-// type.
+// Read returns the whole source, a PNG without its text, or an error before it
+// holds more than MaxBytes of it. The format comes from the bytes, never from
+// the declared type.
 func Read(r io.Reader) ([]byte, error) {
 	return read(r, MaxBytes)
 }
@@ -42,11 +42,14 @@ func read(r io.Reader, maxBytes int64) ([]byte, error) {
 	if bytes.HasPrefix(buf, []byte("\xff\xd8")) && tooManyScans(buf) {
 		return nil, ErrScans
 	}
+	if bytes.HasPrefix(buf, []byte(pngMagic)) {
+		return withoutText(buf), nil
+	}
 	return buf, nil
 }
 
 func supported(buf []byte) bool {
-	for _, magic := range []string{"\xff\xd8\xff", "\x89PNG\r\n\x1a\n", "GIF87a", "GIF89a"} {
+	for _, magic := range []string{"\xff\xd8\xff", pngMagic, "GIF87a", "GIF89a"} {
 		if bytes.HasPrefix(buf, []byte(magic)) {
 			return true
 		}

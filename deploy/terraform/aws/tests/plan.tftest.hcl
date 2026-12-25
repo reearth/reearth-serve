@@ -103,7 +103,13 @@ run "an_existing_database_needs_no_machine" {
 
 run "secrets_are_refused_as_settings" {
   command = plan
-  variables { settings = { SIGNING_SECRET = "x" } }
+  variables { settings = { COMPAT_UPSTREAMS = "x" } }
+  expect_failures = [var.settings]
+}
+
+run "keys_of_the_object_store_are_refused" {
+  command = plan
+  variables { settings = { OBJECT_STORE_SECRET_ACCESS_KEY = "x" } }
   expect_failures = [var.settings]
 }
 
