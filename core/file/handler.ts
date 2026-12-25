@@ -10,7 +10,7 @@ import { mayShareAssetPrefix } from "../asset/usecase/resolve-version";
 import type { OpenObject } from "../compat/layer";
 import { missingObjectResponse } from "./missing-object";
 import { legacyThumbKey, versionThumbKey } from "../asset/usecase/shared";
-import { cacheControlFor, etagMatches, representationEtag, thumbnailCacheControl, type CachePolicy } from "./caching";
+import { cacheControlFor, etagMatches, ifRangeHolds, representationEtag, thumbnailCacheControl, type CachePolicy } from "./caching";
 import { addVary, applyCors, preflightResponse, type CorsPolicy } from "./cors";
 import { contentHeaders } from "./disposition";
 import { sentMediaType } from "./media-type";
@@ -495,7 +495,7 @@ fileRoutes.get("/:id/:path{.+}",
       "Gzip-stored files are sent as-is with `Content-Encoding: gzip` when the request has `Accept-Encoding: gzip` and no `Range`; otherwise they are decompressed on the fly.",
       "",
       "Conditional requests: every file carries an `ETag`, and an `If-None-Match` that matches it answers `304` with no body. `If-Modified-Since` is ignored: no `Last-Modified` is sent.",
-      "`Range` takes one `bytes` range, `bytes=<first>-`, `bytes=<first>-<last>` or the suffix `bytes=-<n>`. A first byte at or past the end answers `416`; a malformed or inverted range, another unit or several ranges are ignored and the full file is returned with `200`, as is any range on a gzip-stored file whose original size is unknown or that comes with `If-Range`.",
+      "`Range` takes one `bytes` range, `bytes=<first>-`, `bytes=<first>-<last>` or the suffix `bytes=-<n>`. A first byte at or past the end answers `416`; a malformed or inverted range, another unit or several ranges are ignored and the full file is returned with `200`, as is any range on a gzip-stored file whose original size is unknown. With `If-Range`, the range is honored only when its value is the file's current strong `ETag`; otherwise, and for every date and every gzip-stored file, the full file is returned with `200`.",
       "",
       "Here, on the shared origin, only types a browser shows without running script are `inline`; HTML, SVG, XML, JavaScript, PDF and every other type download as an `attachment` with `Content-Security-Policy: sandbox`. A hosted site renders on its site host only.",
       "",
@@ -614,7 +614,7 @@ async function serveThumbnail(
 interface ReadConditions {
   range: RangeRequest | null;
   rangeHeader: string | undefined;
-  ifRange: boolean;
+  ifRange: string | undefined;
   clientAcceptsGzip: boolean;
   ifNoneMatch: string | undefined;
 }
@@ -624,7 +624,7 @@ function conditionsOf(request: Request): ReadConditions {
   return {
     range: parseRange(rangeHeader),
     rangeHeader,
-    ifRange: request.headers.has("If-Range"),
+    ifRange: request.headers.get("If-Range") ?? undefined,
     clientAcceptsGzip: (request.headers.get("Accept-Encoding") ?? "").includes("gzip"),
     ifNoneMatch: request.headers.get("If-None-Match") ?? undefined,
   };
@@ -675,8 +675,9 @@ async function sendLocated(located: Located, opts: ServeOptions): Promise<Respon
   const { file, rangeRead, mediaType, contentEncoding, displayName, originalSize } = located;
   const { clientAcceptsGzip } = opts;
   const isGzipStored = contentEncoding === "gzip";
-  // Only a strong ETag satisfies `If-Range` (RFC 9110 §13.1.5), and decoded bytes have a weak one.
-  const { range, rangeHeader } = isGzipStored && opts.ifRange ? { range: null, rangeHeader: undefined } : opts;
+  // A part of a gzip-stored file is cut from its decoded bytes, whose ETag is weak.
+  const rangeEtag = isGzipStored ? undefined : opts.quotedEtag ?? representationEtag(file.etag, { transformed: false });
+  const { range, rangeHeader } = ifRangeHolds(opts.ifRange, rangeEtag) ? opts : { range: null, rangeHeader: undefined };
   // Pass the stored gzip bytes through untouched when the client can take
   // them and asked for the whole file; every other path decodes.
   const passthrough = isGzipStored && clientAcceptsGzip && !rangeHeader;
