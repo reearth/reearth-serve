@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { RunGrantCodec } from "../../core/container/grant";
+import { PermanentThumbnailFailure } from "../../core/thumbnail/port";
 import { RunEnvironments } from "../container/run-env";
 import { MemoryFileStorage } from "../memory/storage";
 import { DockerEngine } from "./engine";
@@ -39,7 +40,7 @@ function launcher(overrides: Partial<DockerLauncherConfig> = {}): DockerContaine
       ...overrides,
     },
     engine: new DockerEngine(docker.host),
-    environments: new RunEnvironments({ grants: new RunGrantCodec("internal-secret"), callbackUrl: "http://serve:8788", now: () => now }),
+    environments: new RunEnvironments({ grants: new RunGrantCodec("internal-secret"), callbackUrl: "http://serve:8788", archiveIndex: false, now: () => now }),
     storage,
     phaseOf: async (jobId) => (over.has(jobId) ? "over" : "running"),
     now: () => now,
@@ -167,7 +168,8 @@ describe("an extraction", () => {
 
 describe("thumbnails", () => {
   test("wait for the container and remove it", async () => {
-    await launcher().generateThumbnails(image);
+    await storage.put("assets/a1/v/v1/_thumbs/xs.webp", new Blob(["webp"]).stream(), "image/webp", 4);
+    expect(await launcher().generateThumbnails(image)).toEqual({ sizes: ["xs"] });
     expect(docker.calls.slice(-2)).toEqual(["POST /containers/c1/wait", "DELETE /containers/c1"]);
     expect(docker.containers).toEqual([]);
   });
@@ -176,6 +178,13 @@ describe("thumbnails", () => {
     docker.exitStatus = 1;
     docker.log = "generate failed: not an image\n";
     await expect(launcher().generateThumbnails(image)).rejects.toThrow("ended with status 1: generate failed: not an image");
+    expect(docker.containers).toEqual([]);
+  });
+
+  test("an image that the container refuses is not tried again", async () => {
+    docker.exitStatus = 65;
+    docker.log = "generate failed: not an image\n";
+    await expect(launcher().generateThumbnails(image)).rejects.toThrow(new PermanentThumbnailFailure("generate failed: not an image"));
     expect(docker.containers).toEqual([]);
   });
 

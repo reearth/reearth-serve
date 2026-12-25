@@ -6,7 +6,7 @@
  * React Router UI is **not** served here — SSR on Node is out of scope, and
  * anything outside the two API prefixes returns 404 saying so.
  *
- * Start it with `npm run start:node` (tsx). Configuration is environment
+ * Start it with `npm run start:node` (`start.ts`, tsx). Configuration is environment
  * variables only; see `config.ts` and the README's "Running on Node" section.
  */
 import { createServer as createHttp2Server, Http2ServerRequest } from "node:http2";
@@ -14,6 +14,7 @@ import { BlockList, isIP } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { serve, type Http2Bindings, type HttpBindings, type ServerType } from "@hono/node-server";
 import { createApp } from "../../core/app";
+import { takesFile } from "../../core/body-limit";
 import { GATEWAY_PATH } from "../../adapters/object-gateway/gateway";
 import { apexHost, isSiteHost } from "../../core/site/middleware";
 import { classifyCompatHost } from "../../core/compat/hosts";
@@ -25,6 +26,7 @@ import { checkSettings } from "./settings";
 import { OpenBodies } from "./open-bodies";
 import { SmallBodies } from "./small-bodies";
 import type { NodeConfig } from "./config";
+import { withBodyRead } from "./request-body";
 
 /**
  * The password limiter keys on `CF-Connecting-IP`, else `X-Forwarded-For`. On
@@ -62,8 +64,6 @@ function decoded(pathname: string): string {
 }
 
 const isInternalPath = (path: string) => path.startsWith("/internal/") || path.startsWith("/api/internal/");
-/** `POST /api/v1/assets` and `POST /api/v1/assets/{id}`, whose body is a file. */
-const isUploadPath = (path: string) => /^\/api\/v1\/assets(\/(?!uploads$)[^/]+)?$/.test(path);
 
 export function createNodeHandler(
   runtime: NodeRuntime,
@@ -125,14 +125,14 @@ export function createNodeHandler(
     // host with no row gets the middleware's plain-text 404; the health check,
     // the docs and the API stay reachable on the apex alone.
     const host = request.headers.get("Host") ?? url.host;
-    const compat = classifyCompatHost(host, { api: runtime.deps.compatApiHost, objects: runtime.deps.compatObjectsHost });
+    const compat = classifyCompatHost(host, { api: runtime.deps.compatApiHost, objects: runtime.deps.compatObjectsHost, s3: runtime.deps.compatS3?.host });
     const site = isSiteHost(host, { baseUrl: runtime.deps.baseUrl, suffix: runtime.deps.siteHostSuffix });
     const hasOwnAddress = side === "public" || (side === "both" && callbackHost !== baseHost && !throughCallback);
     if (hasOwnAddress && !compat && !site && isInternalPath(path)) return json({ error: "Not found" }, 404);
 
     // Files stream through. The compatibility layer limits the bodies it holds, but for this one.
-    const takesFile = compat ? path !== "/token" : request.method === "POST" && !site && isUploadPath(path);
-    if (!takesFile) {
+    const streams = compat ? path !== "/token" : !site && takesFile(request.method, path);
+    if (!streams) {
       const small = await smallBodies.read(request);
       if ("refusal" in small) return json({ error: small.refusal }, small.status);
       request = small.request;
@@ -210,29 +210,43 @@ const HTTP1 = {
 };
 
 /**
+ * What a socket does around a handler, whatever is asked: it answers when the
+ * handler fails, and leaves the connection fit for the next request. Callers
+ * from `refused` get no further.
+ */
+function answersOf(handler: ReturnType<typeof createNodeHandler>, refused: BlockList | null = null) {
+  return async (request: Request, env: unknown) => {
+    const bindings = env as HttpBindings | Http2Bindings;
+    const { incoming } = bindings;
+    if (refused && isListed(incoming.socket.remoteAddress, refused)) return json({ error: "Forbidden" }, 403);
+    const overHttp2 = incoming instanceof Http2ServerRequest;
+    // HTTP/2 carries the host outside the headers.
+    if (overHttp2) request.headers.set("Host", incoming.authority);
+    const response = await handler(request, bindings as HttpBindings).catch((e: unknown) => {
+      console.error("Request failed:", e);
+      return json({ error: "Internal server error" }, 500);
+    });
+    // An unread body holds up nothing else there, unlike on an HTTP/1.1 connection.
+    if (!overHttp2) return withBodyRead(response, incoming);
+    // A header that HTTP/2 forbids.
+    response.headers.delete("Connection");
+    return response;
+  };
+}
+
+/**
  * Opens the server's sockets; `onListen` runs once the first accepts connections.
  * `jobs` holds the addresses of containers, which have no business at the public port.
  */
 export function listen(runtime: NodeRuntime, onListen: () => void, jobs: BlockList | null = null): ServerType[] {
   const { port, internalPort, loopbackOnly, http2 } = runtime.config;
-  const handler = createNodeHandler(runtime, internalPort === null ? "both" : "public");
+  const fetch = answersOf(createNodeHandler(runtime, internalPort === null ? "both" : "public"), jobs);
   const internal = internalPort === null ? [] : [serve({
-    fetch: createNodeHandler(runtime, "internal") as Parameters<typeof serve>[0]["fetch"],
+    fetch: answersOf(createNodeHandler(runtime, "internal")),
     port: internalPort,
     hostname: loopbackOnly ? "127.0.0.1" : undefined,
     serverOptions: HTTP1,
   })];
-  const fetch = async (request: Request, env: unknown) => {
-    const { incoming } = env as HttpBindings | Http2Bindings;
-    if (jobs && isListed(incoming.socket.remoteAddress, jobs)) return json({ error: "Forbidden" }, 403);
-    const overHttp2 = incoming instanceof Http2ServerRequest;
-    // HTTP/2 carries the host outside the headers.
-    if (overHttp2) request.headers.set("Host", incoming.authority);
-    const response = await handler(request, env as HttpBindings);
-    // A header that HTTP/2 forbids.
-    if (overHttp2) response.headers.delete("Connection");
-    return response;
-  };
   if (http2) return [...internal, serve({ fetch, port, createServer: createHttp2Server }, onListen)];
   if (!loopbackOnly) return [...internal, serve({ fetch, port, serverOptions: HTTP1 }, onListen)];
 

@@ -1,5 +1,6 @@
 import type { ArchiveFormat, FailureClass, Job } from "../../shared/api";
 import { openArchive, type ArchiveDeps } from "../archive";
+import { servedOnArrival, type ArchiveSettings } from "../asset/archive-settings";
 import { archiveSource, assetLayouts } from "../asset/layout";
 import type { AssetMetadata, AssetVersion } from "../asset/model";
 
@@ -9,6 +10,9 @@ const FAILURE_CLASS = new Map<Job["type"], Map<string, FailureClass>>([
     ["tar", "missing-feature"],
     ["tar.gz", "missing-feature"],
     ["tar.bz2", "missing-feature"],
+    ["tar.xz", "missing-feature"],
+    ["tar.zst", "missing-feature"],
+    ["7z", "missing-feature"],
   ])],
 ]);
 
@@ -42,6 +46,8 @@ export function classify(job: Job, mirror: { archiveFormat?: ArchiveFormat } | n
   return job.failureClass;
 }
 
+type FailureDeps = ArchiveDeps & { archiveSettings: ArchiveSettings };
+
 /** The rows a job reports to: a version's job reports to the version, any other to the asset. */
 export interface JobRows {
   asset: AssetMetadata | null;
@@ -49,20 +55,22 @@ export interface JobRows {
 }
 
 /**
- * Fail a job and put what that means on its row. A zip stays `ready` only
- * while its entries can be read from the original: the format alone does not
- * say so, since anything can be named .zip.
+ * Fail a job and put what that means on its row. An archive of a format served
+ * on arrival stays `ready` only while its entries can be read from the
+ * original: the format alone does not say so, since anything can be named .zip.
  */
-export async function failMirror(deps: ArchiveDeps, job: Job, rows: JobRows, reason: string): Promise<void> {
+export async function failMirror(deps: FailureDeps, job: Job, rows: JobRows, reason: string): Promise<void> {
   const mirror = job.versionId ? rows.version : rows.asset;
   // Looked at afresh each time, so one bad read of the original does not settle it.
   if (mirror) job.failureClass = failureClassOf(job.type, mirror.archiveFormat);
-  if (mirror && job.failureClass === "slower-reads" && !(await opensInPlace(deps, rows))) job.failureClass = "missing-feature";
+  if (mirror && servedOnArrival(mirror.archiveFormat, deps.archiveSettings)) {
+    job.failureClass = (await opensInPlace(deps, rows)) ? "slower-reads" : "missing-feature";
+  }
   if (mirror) mirror.status = job.failureClass === "slower-reads" ? "ready" : "failed";
   console.log(`job ${job.id} (asset ${job.assetId}) failed, failure class ${job.failureClass ?? "unknown"}: ${reason}`);
 }
 
-/** Only an original that was read and refused counts against it: a store that is down says nothing about the zip. */
+/** Only an original that was read and refused counts against it: a store that is down says nothing about the archive. */
 async function opensInPlace(deps: ArchiveDeps, { asset, version }: JobRows): Promise<boolean> {
   if (!asset) return true;
   const source = archiveSource(assetLayouts(asset, version)[0]);
@@ -81,7 +89,7 @@ if (import.meta.vitest) {
   describe("failureClassOf", () => {
     test("a zip extraction only slows reads, the tar family loses a feature", () => {
       expect(failureClassOf("archive-extraction", "zip")).toBe("slower-reads");
-      for (const format of ["tar", "tar.gz", "tar.bz2"] as const) {
+      for (const format of ["tar", "tar.gz", "tar.bz2", "tar.xz", "tar.zst", "7z"] as const) {
         expect(failureClassOf("archive-extraction", format)).toBe("missing-feature");
       }
     });

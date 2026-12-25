@@ -53,6 +53,17 @@ export function presignedUrlContract(create: () => PresignedFixture | Promise<Pr
       expect(await fixture.storage.head(key)).toMatchObject({ size: 5, sha256 });
     });
 
+    test("a PUT URL made to create only takes one write", async () => {
+      const key = unique();
+      const { url, headers: extra } = await fixture.generator.generatePutUrl(key, "text/plain", 60, { createOnly: true });
+      const put = (body: string, headers: Record<string, string> = extra) =>
+        fetch(url, { method: "PUT", headers: { "Content-Type": "text/plain", ...headers }, body: bytes(body) });
+      expect((await put("first")).status).toBe(200);
+      expect((await put("other")).status).toBe(412);
+      expect((await put("other", {})).status).toBe(403);
+      expect(await readText((await fixture.storage.get(key))!.body)).toBe("first");
+    });
+
     test("parts reported out of order become one object in part order", async () => {
       const key = unique();
       const uploadId = await fixture.generator.createMultipartUpload(key, "text/csv", { contentEncoding: "identity" });

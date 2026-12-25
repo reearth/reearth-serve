@@ -386,3 +386,33 @@ describe("a storage error on the index path falls back instead of rejecting", ()
     });
   });
 });
+
+test("an index built under a multipart upload's tag serves another copy of the same zip when the source names that tag", async () => {
+  const memory = new MemoryFileStorage();
+  await put(memory, "uploaded", zipA);
+  memory.setMultipartEtag("uploaded", 2);
+  const etag = (await memory.head("uploaded"))!.etag!;
+  const located = await locateDirectory(memory, "uploaded", zipA.byteLength);
+  if (!located.ok) throw new Error(located.reason);
+  const read = await directoryTable(memory, { key: "uploaded", size: zipA.byteLength, filename: "x.zip" }, located.directory);
+  if (!read.ok) throw new Error(read.reason);
+  await put(memory, "idx", encodeIndex({ ...read, directory: located.directory, sourceSize: zipA.byteLength })!);
+  await put(memory, "copy", zipA);
+
+  const entry = async (source: Partial<ArchiveSource>) => {
+    warn.mockClear();
+    const opened = await openArchive(
+      { storage: memory, archives: createArchiveCache() },
+      { key: "copy", size: zipA.byteLength, filename: "x.zip", index: "idx", ...source },
+    );
+    if (!opened.ok) throw new Error(opened.reason);
+    const file = await opened.reader.open(toArchivePath(names600[5]) as ArchivePath);
+    if (!file.ok) throw new Error(file.reason);
+    return { etag: file.file.etag, body: await new Response(file.file.body).text(), indexUsed: warn.mock.calls.length === 0 };
+  };
+
+  const original = await entry({ key: "uploaded" });
+  expect(original).toMatchObject({ etag: expect.stringContaining(etag.replaceAll('"', "")), indexUsed: true });
+  expect(await entry({ etag })).toEqual(original);
+  expect(await entry({})).toMatchObject({ body: original.body, indexUsed: false });
+});

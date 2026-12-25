@@ -23,6 +23,7 @@
 import type { KeyValue } from "../kv/port";
 import { ID_LABEL } from "./names";
 import type { VersionStore } from "../asset/repository";
+import { isOriginal } from "../asset/usecase/shared";
 import type { SiteHostQuery, SiteHostResolver, SiteTarget } from "./middleware";
 import type { SiteHostStore } from "./repository";
 
@@ -36,23 +37,23 @@ export function hostCacheKey(hostname: string): string {
 /**
  * The cached form of a resolution, including the miss (so a 404 is cheap too).
  *
- * `previews` rides along on the `asset` case because a name and its preview
+ * `previews` and `previewsOriginal` ride along on the `asset` case because a name and its preview
  * hosts share one row and therefore one cache entry: `v3--name` costs no extra
  * read, and the PATCH that turns previews on drops the one key that both
  * forms are answered from.
  */
 type CachedResolution =
-  | { t: "asset"; id: string; previews: boolean }
+  | { t: "asset"; id: string; previews: boolean; previewsOriginal?: boolean }
   | { t: "disabled" }
   | { t: "gone" }
   | { t: "miss" };
 
 /**
  * The left side of a preview label: `latest`, or `v` and a version number with
- * no leading zeros. `v0` is not a version (ADR-005 numbers from 1) and `v01`
- * is a second spelling of `v1` — two hostnames for one page, so both are 404.
+ * no leading zeros. `v0` is the original upload (ADR-005). `v01` is a second
+ * spelling of `v1`, two hostnames for one page, so it is 404.
  */
-const PREVIEW_VERSION = /^v([1-9][0-9]*)$/;
+const PREVIEW_VERSION = /^v(0|[1-9][0-9]*)$/;
 
 export interface ComposedResolverDeps {
   hosts: SiteHostStore;
@@ -117,6 +118,9 @@ async function resolvePreview(
     ? await deps.versions.findByAssetAndNumber(resolution.id, Number(match[1]))
     : await deps.versions.findLatest(resolution.id);
   if (!version) return null;
+  // Previews turned on before the original could be previewed did not agree to
+  // show it (ADR-005). An entry cached by an older release has no answer.
+  if (isOriginal(version) && resolution.previewsOriginal !== true) return null;
 
   // Resolved to the version ID either way, so the file handler serves those
   // exact bytes. `pinned` may cache them forever; `latest` may not — the host
@@ -136,7 +140,11 @@ async function resolveRow(deps: ComposedResolverDeps, hostname: string): Promise
   if (cached) return cached;
 
   const row = await deps.hosts.find(hostname);
-  const resolution: CachedResolution = !row
+  // A `custom` row that has not passed its TXT check does not resolve at all
+  // (B5), released or not, and 404, not 503 or 410: until the customer has
+  // proved they own the domain, the service must not admit that anyone
+  // registered it.
+  const resolution: CachedResolution = !row || (row.kind === "custom" && row.verifiedAt === null)
     ? { t: "miss" }
     // A released row holds the name for its cooldown and must answer 410, not
     // 404: a stale link should say the site is gone, not that the name is free
@@ -147,15 +155,10 @@ async function resolveRow(deps: ComposedResolverDeps, hostname: string): Promise
       // an unclaimed name (ADR-013 B3).
       : row.disabledAt !== null
         ? { t: "disabled" }
-        // A `custom` row that has not passed its TXT check does not resolve at
-        // all (B5) — and 404, not 503: until the customer has proved they own
-        // the domain, the service must not admit that anyone registered it.
-        : row.kind === "custom" && row.verifiedAt === null
-          ? { t: "miss" }
-          // `kind` is folded into `previews` rather than cached separately:
-          // `v{n}--` has no meaning on a customer's own domain (B5), so a
-          // `custom` row never has preview hosts whatever its flag says.
-          : { t: "asset", id: row.assetId, previews: row.kind === "subdomain" && row.previews };
+        // `kind` is folded into `previews` rather than cached separately:
+        // `v{n}--` has no meaning on a customer's own domain (B5), so a
+        // `custom` row never has preview hosts whatever its flag says.
+        : { t: "asset", id: row.assetId, previews: row.kind === "subdomain" && row.previews, previewsOriginal: row.previewsOriginal };
 
   await writeCache(deps.cache, key, resolution);
   return resolution;

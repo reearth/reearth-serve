@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { fixture } from "../../adapters/memory/fixture";
+import { storeCredentials } from "../../adapters/memory/service-fixture";
 import { MemoryProjectStore } from "../../adapters/memory/site-fixture";
 import { buildNodeRuntime } from "../../runtime/node/deps";
 import { uploadVersion } from "../asset/usecase/upload-version";
@@ -25,15 +26,18 @@ async function memoryDeps(): Promise<Deps> {
   const projects = new MemoryProjectStore();
   await projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
   const f = await fixture({ projects });
-  await f.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
+  await f.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
+  await storeCredentials(f.compat, ["cred-a"]);
   f.deps.pendingCleanup = { add: async () => {}, list: async () => [], remove: async () => {} };
   return f.deps as Deps;
 }
 
 async function sqlDeps(): Promise<Deps> {
   const { deps } = buildNodeRuntime({ SIGNING_SECRET: "x" });
+  deps.recordAs = () => deps;
   await deps.projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
-  await deps.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
+  await deps.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
+  await storeCredentials(deps.compat, ["cred-a"]);
   return deps;
 }
 
@@ -71,7 +75,7 @@ describe.each(STORES)("a resumable publish (%s)", (_, mk) => {
       if (!input.publish && input.version.filename === "rest.bin") { restAt.open(); await restGo.opened; }
       return original(input);
     });
-    const rest = uploadVersion(deps.metadata, deps.writes, deps.storage, assetId, { name: "rest.bin", type: "text/plain", body: stream(fill(4, "r")), size: 4 }, "http://x");
+    const rest = uploadVersion(deps.metadata, deps.writes, deps.storage, assetId, { name: "rest.bin", type: "text/plain", body: stream(fill(4, "r")), size: 4 }, "http://x", { written: { applied: async () => false } });
     await restAt.opened;
     const id = await c.begin("o.bin");
     const done = await c.uploads.append(id, BUCKET, { start: 0, size: 4, total: 4 }, stream(fill(4, "w")), NO_HASH);
@@ -89,7 +93,7 @@ describe.each(STORES)("a resumable overwrite records in version order (%s)", (_,
     await c.layer.put(BUCKET, "o.bin" as ObjectKey, meta(), { stream: stream(fill(3, "o")), size: 3 });
     const { assetId } = (await deps.compat.findBinding(BUCKET as BucketName, "o.bin" as ObjectKey))!;
     const rest = (text: string) =>
-      uploadVersion(deps.metadata, deps.writes, deps.storage, assetId, { name: "rest.bin", type: "text/plain", body: stream(fill(4, text)), size: 4 }, "http://x");
+      uploadVersion(deps.metadata, deps.writes, deps.storage, assetId, { name: "rest.bin", type: "text/plain", body: stream(fill(4, text)), size: 4 }, "http://x", { written: { applied: async () => false } });
     const older = [await rest("a"), await rest("b")];
     const id = await c.begin("o.bin");
     const done = await c.uploads.append(id, BUCKET, { start: 0, size: 4, total: 4 }, stream(fill(4, "w")), NO_HASH);

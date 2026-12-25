@@ -1,45 +1,31 @@
 /**
- * Where an upload's bytes go, and how blobs leave (ADR-017 §3, §5; phases
- * P2–P3, amended by the post-review change of 2026-11-10).
+ * Where an upload's bytes go, and how stored originals leave (ADR-017 §3, §5).
  *
- * Deduplication is never visible to the uploader (ADR-017 §4). The uploader
- * always sends the whole file and the server always reads it; what a
- * duplicate saves is storage, silently.
+ * Every key an upload writes is recorded in the ledger first, and the row
+ * write that uses it checks the record in the same batch (`OriginalSource`).
+ * An object is deleted only after its record has moved, in one conditional
+ * statement, to a state no row write accepts. So no delete can hit bytes a row
+ * uses, however late it lands. The one thing a clock decides is that a
+ * reservation is refused when it reaches the database long after it was sent:
+ * the sweep may have dropped its key by then.
  *
- * - A direct upload through the Worker is store-verified: a mismatch writes
- *   nothing. A declared hash gets the blob key. When the scope already holds
- *   those bytes (`isReusable`) the body is still read to its end and hashed,
- *   then discarded instead of written (core/blob/direct-upload.ts);
- *   otherwise the upload reserves the key and writes. When the key is held
- *   by a sweep or by an unverified upload, the upload goes to its classic
- *   key. The response is the same in every case.
- * - A presigned upload session always uploads to its classic per-asset key.
- *   Its URL names the key, so a key that depended on what the scope holds
- *   would tell the uploader. Once the bytes' hash is confirmed, the row is
- *   switched to the scope's identical blob if there is one, and the classic
- *   object is retired (core/blob/adoption.ts). Sessions never write a blob
- *   key, so nothing else can race them for one, and there is no claim.
- *
- * Only the uploader's own scope is ever looked up, so whether the bytes exist
- * in another workspace never changes what happens (the key differs).
- *
- * Removal. Rows release references in the batch that deletes them; objects
- * are deleted only here, by the cleanup cron, a grace period after the count
- * reaches zero (or after a classic object was retired) — or at once when the
- * integrity job rejects bytes that only the rejected upload referenced.
+ * No answer shows the uploader a duplicate (ADR-017 §4; the time can): the whole file
+ * is always sent and read, only the uploader's own scope is looked up, and a
+ * duplicate saves storage, silently.
  */
-import type { FileStorage } from "../asset/repository";
+import type { FileStorage, OriginalSource } from "../asset/repository";
 import type { KeyValue } from "../kv/port";
 import type { SubrequestBudget } from "../cleanup/usecase";
 import type { ProjectStore } from "../project/repository";
-import type { BlobRef, BlobRefStore } from "./repository";
-import { attachThreshold, BLOB_GRACE_MS, BLOB_PREFIX, blobRefKey, blobScope, parseBlobKey, type BlobRefKey } from "./model";
+import { QuotaExceeded } from "../usage/quota";
+import type { BlobRefStore } from "./repository";
+import { BLOB_GRACE_MS, BLOB_PREFIX, blobObjects, blobOfObject, blobScope, newBlobRef, type ClassicKey } from "./model";
 
-/** What an upload needs to place declared bytes in the blob layer. */
+/** What a direct upload needs to place its bytes. */
 export interface BlobContext {
   refs: BlobRefStore;
-  /** `blobScope` of the asset's project, or of the demo session. */
-  scope: string;
+  /** `blobScope` of the asset's project, or of the demo session. Null: stored at the classic key. */
+  scope: string | null;
 }
 
 /**
@@ -57,98 +43,45 @@ export async function blobScopeFor(
   return blobScope({ id: projectId, workspaceId: project?.workspaceId });
 }
 
-/**
- * Where to write a direct upload, and the blob it references when that is a
- * blob key. `reuse`: the blob already holds the declared bytes, so nothing is
- * written and the reference is attached with `existing` (see `BlobAttach`);
- * `since` is when the blob was looked up, which the attach needs.
- */
-export interface Placement {
-  key: string;
-  ref?: BlobRefKey;
-  reuse?: { since: number };
+/** Where a direct upload's bytes are, or will be once it has written them. */
+export type Placement = Extract<OriginalSource, { kind: "classic" | "written" | "shared" }>;
+
+export function placementKey(placement: Placement): string {
+  return placement.kind === "classic" ? placement.key : placement.ref.key;
 }
 
 /**
- * True when an upload may reuse this blob instead of writing it: `ready`
- * (verified bytes, no sweep holding it) and referenced by at least one row.
- * A row is written only after its bytes are in place (§5) and an object is
- * deleted only once its count is zero, so a referenced `ready` blob has its
- * object. A `ready` row at zero does not qualify: it may be a reservation
- * whose upload failed and left nothing behind.
- */
-export function isReusable(row: BlobRef | null): boolean {
-  return row !== null && row.state === "ready" && row.refCount > 0;
-}
-
-/**
- * Whether a blob found reusable at `since` can still be attached to: `ready`,
- * and either still referenced or unreferenced only since after `since`.
+ * Place a direct (store-verified) upload: a blob the scope already holds, else
+ * a new blob, else (nothing declared, or no scope) the asset's own key.
  *
- * Why the second case is safe: a blob that was referenced at `since` had no
- * `zero_since`; if its last row was deleted afterwards, `zero_since` is later
- * than `since`, and no sweep may take it (`markDeleting`) until
- * `BLOB_GRACE_MS` after that. So its object is still there for a day. A
- * `ready` row at zero that was never referenced after `since` — a
- * reservation by an upload that failed — has an older `zero_since`, or a
- * re-reservation's newer one only after a sweep had to wait out the grace
- * period first. Uploads take minutes, not a day, so in practice the attach
- * fails only if the ledger is wrong. The skew allowance loosens the check by
- * minutes against a grace period of a day.
- *
- * Mirrored in SQL by `blobAttachExistingStatements` (adapters/sql/blob-refs.ts).
- */
-export function stillAttachable(row: BlobRef | null, since: number): boolean {
-  if (row === null || row.state !== "ready") return false;
-  return row.refCount > 0 || (row.zeroSince !== undefined && row.zeroSince >= attachThreshold(since));
-}
-
-/**
- * The reusable blob for `sha256` in `scope`, as a placement, or null. Looks in
- * that scope only. `since` is taken before the lookup, so any later release
- * of the blob's last reference is stamped after it.
- */
-export async function findReusableBlob(
-  blobRefs: BlobRefStore,
-  scope: string,
-  sha256: string,
-  now = Date.now(),
-): Promise<(Placement & { ref: BlobRefKey; reuse: { since: number } }) | null> {
-  const ref = blobRefKey(scope, sha256);
-  return isReusable(await blobRefs.find(ref.key)) ? { key: ref.key, ref, reuse: { since: now } } : null;
-}
-
-/**
- * Placement of a direct (store-verified) upload: the existing blob when it
- * can be reused, else the blob key when the ledger lets this upload write it,
- * else `classicKey`.
+ * A key is reserved in every case, so that the ledger is written as often for
+ * bytes the scope holds as for new ones.
  */
 export async function placeDirectUpload(
-  blobRefs: BlobRefStore,
-  scope: string,
+  { refs, scope }: BlobContext,
   sha256: string | undefined,
-  classicKey: string,
+  classic: ClassicKey,
   now = Date.now(),
 ): Promise<Placement> {
-  if (!sha256) return { key: classicKey };
-  const reusable = await findReusableBlob(blobRefs, scope, sha256, now);
-  if (reusable) return reusable;
-  const ref = blobRefKey(scope, sha256);
-  if (await blobRefs.reserve(ref, now)) return { key: ref.key, ref };
-  return { key: classicKey };
+  if (!sha256 || !scope) {
+    await refs.reserve(classic, now);
+    return { kind: "classic", key: classic.key };
+  }
+  const ref = newBlobRef(scope, sha256);
+  await refs.reserve(ref, now);
+  const held = await refs.findReusable(scope, sha256);
+  return held ? { kind: "shared", ref: held, reservation: ref.key } : { kind: "written", ref };
 }
 
 /**
- * A direct upload that read its body to the end but did not store it found,
- * when it came to write its row, that it could not reference the stored
- * copy it meant to share. Nothing was recorded; the route answers 409 and the
- * client uploads again, which then writes the bytes in full.
+ * A direct upload read its body to the end without storing it and then could
+ * not reference the copy it meant to share. Nothing was recorded; the route
+ * answers 409 and the client uploads again.
  *
- * With `stillAttachable` this needs the ledger to disagree with the store
- * (the object missing under a referenced blob) or an upload that took longer
- * than `BLOB_GRACE_MS`. The message says only that the upload must be
- * repeated: it is the one answer only a duplicate can get, so it does not
- * name the duplicate.
+ * It takes an upload longer than `BLOB_GRACE_MS`, or a ledger that disagrees
+ * with the store. The message says only that the upload must be repeated: it
+ * is the one answer only a duplicate can get, so it does not name the
+ * duplicate.
  */
 export class BlobUnavailableError extends Error {
   constructor(readonly key: string) {
@@ -161,48 +94,52 @@ export const BLOB_UNAVAILABLE_MESSAGE =
   "The upload could not be stored because of a concurrent change; nothing was stored. Upload again";
 
 /**
- * Called when the row write of an upload that attaches to an existing blob
- * failed. The conditional attach (`BlobAttach.existing`) fails the write when
- * the blob no longer qualifies; reading the row again tells that apart from
- * any other failure without parsing a driver's error message. Returns the
- * error to throw (or, for adoption, to fall back on).
+ * Why a row write that was to share a blob failed: `BlobUnavailableError` when
+ * the blob is no longer `ready` or no longer shared, else the error itself. Reading the ledger
+ * again tells the two apart without parsing a driver's message.
  */
-export async function reuseFailure(blobRefs: BlobRefStore, key: string, since: number, error: unknown): Promise<unknown> {
-  const row = await blobRefs.find(key).catch(() => undefined);
-  if (row === undefined) return error;
-  return stillAttachable(row, since) ? error : new BlobUnavailableError(key);
+export async function sharingFailure(refs: BlobRefStore, key: string, error: unknown): Promise<unknown> {
+  // A quota refusal is the same for a duplicate as for new bytes (ADR-017 §4).
+  if (error instanceof QuotaExceeded) return error;
+  const row = await refs.find(key).catch(() => undefined);
+  if (row === undefined || (row?.state === "ready" && row.sha256)) return error;
+  return new BlobUnavailableError(key);
 }
-
-/** Any age: for a blob whose bytes are known bad, the grace period does not apply. */
-const ANY_AGE = Number.MAX_SAFE_INTEGER;
 
 /**
- * Delete a blob the integrity job rejected — but only while nothing else
- * references it (ADR-017 §3). The rejected row's reference has already been
- * released; if another row still holds the key, the bytes stay. Returns
- * whether the object was deleted.
- *
- * Only rows written before the post-review change can reach this: a blob is
- * `verifying` only when a presigned session claimed it, and sessions no
- * longer write blob keys. Kept so such rows still settle correctly. Only a
- * `ready` blob is reused, so the rejected upload's reference is normally the
- * only one, and `markDeleting` (which requires a count of zero) is what keeps
- * bytes another row holds.
+ * Clean up after a direct upload whose store or row write failed, and return the
+ * error to throw. The write may have been applied all the same (a lost response), or
+ * may still be on its way, so nothing is deleted here: the keys are given up
+ * in the ledger, which refuses while the row exists and stops it from
+ * appearing afterwards, and the sweep deletes them. `derived` are other
+ * objects the upload wrote for the row.
  */
-export async function discardRejectedBlob(
-  blobRefs: BlobRefStore,
-  storage: FileStorage,
-  key: string,
-  now = Date.now(),
-): Promise<boolean> {
-  if (!(await blobRefs.markDeleting(key, ANY_AGE, now))) return false;
-  await storage.delete(key);
-  await blobRefs.removeDeleted(key);
-  return true;
+export async function abandonUpload(
+  refs: BlobRefStore,
+  placement: Placement,
+  derived: string[],
+  rowId: string,
+  error: unknown,
+): Promise<unknown> {
+  const failure = placement.kind === "shared" ? await sharingFailure(refs, placement.ref.key, error) : error;
+  const reserved = placement.kind === "shared" ? placement.reservation : placementKey(placement);
+  await giveUpKeys(refs, [reserved, ...derived], rowId);
+  return failure;
 }
 
-/** Rows per tick for the grace sweep and the expired-claim purge. */
-const SWEEP_BATCH = 100;
+/** Give up keys of a failed upload. Best effort: a reservation that stays is left to the sweep. */
+export async function giveUpKeys(refs: BlobRefStore, keys: string[], rowId: string): Promise<void> {
+  await refs.giveUp(keys, rowId, Date.now()).catch((e: unknown) => {
+    console.error(`blobs: could not give up ${keys.join(", ")} after a failed write; a reservation is left to the sweep:`, e);
+  });
+}
+
+/** Objects of each state the sweep takes at a time: at least what one cleanup run can expire. */
+export const SWEEP_PER_STATE = 100;
+/** How often per tick it does so while there is a backlog. */
+export const SWEEP_ROUNDS = 5;
+/** Subrequests of a cleanup run that only `sweepBlobs` may use: all its rounds and a page of the listing. */
+export const SWEEP_RESERVE = 30;
 /** `blobs/` keys listed per tick by the orphan reconciliation (ADR-017 §5). */
 export const ORPHAN_PAGE_SIZE = 200;
 /** Where the orphan reconciliation's listing cursor is kept between ticks. */
@@ -211,8 +148,7 @@ export const ORPHAN_CURSOR_KEY = "blob-sweep:orphan-cursor";
 const ORPHAN_CURSOR_TTL_SECONDS = 24 * 3600;
 
 export interface BlobSweepResult {
-  droppedClaims: number;
-  /** Unreferenced blobs past the grace period, deleted. */
+  /** Objects nothing referenced for the grace period, deleted. */
   swept: string[];
   /** Objects in `blobs/` with no ledger row, deleted. */
   orphans: string[];
@@ -220,81 +156,123 @@ export interface BlobSweepResult {
 }
 
 /**
- * One cleanup-cron pass over the blob layer:
+ * One cleanup-cron pass over the ledger:
  *
- * 1. drop `uploading` claims whose session has expired (only claims written
- *    before the post-review change exist; sessions no longer claim);
- * 2. delete blobs that have had no reference for `BLOB_GRACE_MS`, and
- *    classic objects retired by adoption `BLOB_GRACE_MS` ago;
- * 3. reconcile one page of `blobs/` against the ledger and delete objects
- *    that have no row and were written more than `BLOB_GRACE_MS` ago — bytes
- *    whose row write failed after they landed. The page cursor is kept in
- *    `cache` between ticks; losing it restarts the listing, nothing more.
+ * 1. delete the objects nothing has referenced for `BLOB_GRACE_MS`:
+ *    released blobs, retired classic objects, unused reservations;
+ * 2. reconcile one page of `blobs/` against the ledger and delete objects that
+ *    have no row. A key is recorded before it is written and never recorded
+ *    twice, so such an object can never be used: its write landed after the
+ *    sweep had dropped its row. Its age is checked only to stay clear of a
+ *    ledger read that lags behind. The index of a zip goes by the record of its
+ *    blob. The page cursor is kept in `cache` between
+ *    ticks; losing it restarts the listing, nothing more.
  *
- * Every delete first takes the `deleting` lock in the ledger, so an upload
- * that reserves the key at the same moment either wins (and the sweep backs
- * off) or sees the lock and stores at its classic key.
+ * Any number of passes may overlap. A second delete of a key removes nothing,
+ * because the key is never written again for another row.
  */
 export async function sweepBlobs(
   deps: { blobRefs: BlobRefStore; storage: FileStorage; cache: KeyValue },
   budget: SubrequestBudget,
   now = Date.now(),
 ): Promise<BlobSweepResult> {
-  const result: BlobSweepResult = { droppedClaims: 0, swept: [], orphans: [], budgetExhausted: false };
+  const result: BlobSweepResult = { swept: [], orphans: [], budgetExhausted: false };
   const zeroBefore = now - BLOB_GRACE_MS;
 
-  if (!budget.canAfford(2)) return { ...result, budgetExhausted: true };
-  result.droppedClaims = await deps.blobRefs.dropExpiredClaims(now, SWEEP_BATCH);
-  const due = await deps.blobRefs.listSweepable(zeroBefore, SWEEP_BATCH);
-  budget.charge(2);
-
-  for (const key of due) {
-    // lock + delete + row removal, plus a find for a lock a crashed sweep left
-    if (!budget.canAfford(4)) return { ...result, budgetExhausted: true };
-    let locked = await deps.blobRefs.markDeleting(key, zeroBefore, now);
-    budget.charge();
-    if (!locked) {
-      locked = (await deps.blobRefs.find(key))?.state === "deleting";
-      budget.charge();
-    }
-    if (!locked) continue;
-    await deps.storage.delete(key);
-    await deps.blobRefs.removeDeleted(key);
-    budget.charge(2);
-    result.swept.push(key);
-  }
+  if (!(await sweepDue(deps, budget, zeroBefore, now, result.swept))) return { ...result, budgetExhausted: true };
 
   // cursor read + list + ledger lookup + cursor write
   if (!budget.canAfford(4)) return { ...result, budgetExhausted: true };
   const cursor = (await deps.cache.get(ORPHAN_CURSOR_KEY)) ?? undefined;
-  const page = await deps.storage.list(BLOB_PREFIX, { limit: ORPHAN_PAGE_SIZE, cursor });
-  const known = await deps.blobRefs.existing(page.keys);
+  const page = await deps.storage.list(BLOB_PREFIX, { limit: ORPHAN_PAGE_SIZE, cursor }).catch((e: unknown) => {
+    console.error(`blobs: could not list ${BLOB_PREFIX}; objects without a record stay until a later run can:`, e);
+    return null;
+  });
+  if (!page) {
+    budget.charge(2);
+    return result;
+  }
+  const known = await deps.blobRefs.known([...new Set(page.keys.map(blobOfObject))]);
   budget.charge(3);
 
   for (const key of page.keys) {
-    if (known.has(key)) continue;
-    const ref = parseBlobKey(key);
-    if (!ref) continue; // not ours to judge
-    // head + lock + delete + row removal, keeping one for the cursor write
-    if (!budget.canAfford(5)) {
+    if (known.has(blobOfObject(key))) continue;
+    // head + delete, keeping one for the cursor write
+    if (!budget.canAfford(3)) {
       // Resume at this page next time rather than skipping what is left of it.
       return { ...result, budgetExhausted: true };
     }
-    const head = await deps.storage.head(key);
-    budget.charge();
-    if (head?.uploadedAt === undefined || head.uploadedAt > zeroBefore) continue;
-    if (!(await deps.blobRefs.markOrphanDeleting({ key, ...ref }, now))) {
-      budget.charge();
-      continue;
+    budget.charge(2);
+    try {
+      const head = await deps.storage.head(key);
+      if (head?.uploadedAt === undefined || head.uploadedAt > zeroBefore) continue;
+      await deps.storage.delete(key);
+      result.orphans.push(key);
+    } catch (e) {
+      console.error(`blobs: could not delete ${key}, which has no record; the listing comes back to it:`, e);
     }
-    await deps.storage.delete(key);
-    await deps.blobRefs.removeDeleted(key);
-    budget.charge(3);
-    result.orphans.push(key);
   }
 
   if (page.cursor) await deps.cache.put(ORPHAN_CURSOR_KEY, page.cursor, { ttlSeconds: ORPHAN_CURSOR_TTL_SECONDS });
   else if (cursor) await deps.cache.delete(ORPHAN_CURSOR_KEY);
   budget.charge();
   return result;
+}
+
+/** Delete what is due, a page at a time. False when the budget ran out first. */
+async function sweepDue(
+  { blobRefs, storage }: { blobRefs: BlobRefStore; storage: FileStorage },
+  budget: SubrequestBudget,
+  zeroBefore: number,
+  now: number,
+  swept: string[],
+): Promise<boolean> {
+  const refused = new Set<string>();
+  for (let round = 0; round < SWEEP_ROUNDS; round++) {
+    // list + transition + delete + removal of the records
+    if (!budget.canAfford(4)) return false;
+    const due = (await blobRefs.listSweepable(zeroBefore, SWEEP_PER_STATE)).filter(({ key }) => !refused.has(key));
+    budget.charge();
+    if (due.length === 0) return true;
+    const left = due.filter(({ state }) => state === "deleting").map(({ key }) => key);
+    const taken = await blobRefs.markDeleting(due.filter(({ state }) => state !== "deleting").map(({ key }) => key), zeroBefore, now);
+    const deleting = [...left, ...taken];
+    const gone = await deleteObjects(storage, deleting, budget);
+    const deleted = new Set(gone);
+    const kept = deleting.filter((key) => !deleted.has(key));
+    await blobRefs.finishDeleting(gone, kept, now);
+    budget.charge(2);
+    swept.push(...gone);
+    for (const key of kept) refused.add(key);
+    if (due.length < SWEEP_PER_STATE) return true;
+  }
+  return true;
+}
+
+/** Delete `keys`, with the indexes of those that are blobs, and return those that are gone. One the store refuses does not hold up the others. */
+async function deleteObjects(storage: FileStorage, keys: string[], budget: SubrequestBudget): Promise<string[]> {
+  if (keys.length === 0) return [];
+  if (storage.deleteMany) {
+    budget.charge();
+    try {
+      await storage.deleteMany(keys.flatMap(blobObjects));
+      return keys;
+    } catch (e) {
+      console.warn(`blobs: deleting ${keys.length} objects together failed; trying them one by one:`, e);
+    }
+  }
+  const gone: string[] = [];
+  for (const key of keys) {
+    const objects = blobObjects(key);
+    // these deletes, and one for the caller's removal of the records
+    if (!budget.canAfford(objects.length + 1)) break;
+    budget.charge(objects.length);
+    try {
+      for (const object of objects) await storage.delete(object);
+      gone.push(key);
+    } catch (e) {
+      console.error(`blobs: could not delete ${key}; the next sweep tries again:`, e);
+    }
+  }
+  return gone;
 }

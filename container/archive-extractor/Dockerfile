@@ -1,4 +1,4 @@
-FROM golang:1.25-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 
 # mailcap provides /etc/mime.types; Go's mime package reads it at runtime
 # for extensions outside DetectContentType's explicit table (ADR-013 A4).
@@ -16,5 +16,9 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /archive-extractor .
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=builder /etc/mime.types /etc/mime.types
 COPY --from=builder /archive-extractor /archive-extractor
+# About twice what the extractor holds at once with the largest dictionary that
+# MAX_DECODER_MEMORY_BYTES allows by default (2.6 GiB). Go collects earlier near
+# this limit, but a single large allocation can still pass it. Raise both together.
+ENV GOMEMLIMIT=5GiB
 EXPOSE 8080
 ENTRYPOINT ["/archive-extractor"]

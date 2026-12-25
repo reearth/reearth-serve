@@ -7,8 +7,14 @@ export type Timeouts = {
   /** Until the connection, TLS included, is ready. */
   connectMs: number;
   /**
-   * For the store to act: accept a piece of an upload, answer a request, or send
-   * more of a response that is being read.
+   * For the store to start its answer to a GET or HEAD of an object. Shorter
+   * than `responseMs`, because a store that never answers holds a connection
+   * for this long even after the client that asked has left.
+   */
+  readMs: number;
+  /**
+   * For the store to act otherwise: accept a piece of an upload, answer a
+   * write or a listing, or send more of a response that is being read.
    */
   responseMs: number;
   /** For the reader of an object's body to ask for more before its connection is given up. */
@@ -23,6 +29,8 @@ export type OutgoingRequest = {
   url: URL;
   headers: Record<string, string>;
   body?: RequestBody;
+  /** For the store to start its answer. */
+  answerMs: number;
 };
 
 const MAX_WRITE_BYTES = 1024 * 1024;
@@ -46,14 +54,14 @@ export class Transport {
 
   /** Rejects with an `S3Error`, or with whatever a streamed body threw. */
   async exchange(outgoing: OutgoingRequest): Promise<Exchange> {
-    const { operation, method, url, headers, body } = outgoing;
+    const { operation, method, url, headers, body, answerMs } = outgoing;
     const secure = url.protocol === "https:";
     const request = (secure ? https : http).request(url, {
       method,
       headers,
       agent: body === undefined && this.#agents[secure ? "https" : "http"],
     });
-    const answered = this.#response(request, operation, secure);
+    const answered = this.#response(request, { operation, secure, answerMs });
     const abort = () => void request.destroy();
 
     if (body === undefined) {
@@ -78,8 +86,11 @@ export class Transport {
     }
   }
 
-  #response(request: http.ClientRequest, operation: string, secure: boolean): Promise<http.IncomingMessage> {
-    const { connectMs, responseMs } = this.#timeouts;
+  #response(
+    request: http.ClientRequest,
+    { operation, secure, answerMs }: { operation: string; secure: boolean; answerMs: number },
+  ): Promise<http.IncomingMessage> {
+    const { connectMs } = this.#timeouts;
     return new Promise((resolve, reject) => {
       let timer: NodeJS.Timeout | undefined;
       let settled = false;
@@ -106,7 +117,7 @@ export class Transport {
       });
       request.on("finish", () => {
         ended = true;
-        limit(responseMs, "ResponseTimeout");
+        limit(answerMs, "ResponseTimeout");
       });
       request.on("response", (response) => {
         settle();
@@ -132,14 +143,19 @@ export class Transport {
     response.on("close", () => clearTimeout(timer));
   }
 
-  /** Read a whole response, failing rather than holding more than `maxBytes`. */
-  async readText(response: http.IncomingMessage, operation: string, maxBytes: number): Promise<string> {
+  /** Read a whole response, failing rather than holding more than `maxBytes` or waiting over `pieceMs` for more. */
+  async readText(
+    response: http.IncomingMessage,
+    operation: string,
+    maxBytes: number,
+    pieceMs = this.#timeouts.responseMs,
+  ): Promise<string> {
     const status = response.statusCode ?? null;
     let stalled = false;
     const timer = setTimeout(() => {
       stalled = true;
       response.destroy();
-    }, this.#timeouts.responseMs);
+    }, pieceMs);
     const chunks: Uint8Array[] = [];
     let size = 0;
     try {

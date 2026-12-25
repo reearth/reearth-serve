@@ -32,7 +32,7 @@ describe("Error handling", () => {
     const session = await fetch(`${BASE}/api/v1/assets/uploads`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ filename: "../victim/data.geojson", size: 10 }),
+      body: JSON.stringify({ filename: "../victim/data.geojson", size: 10, sha256: "0".repeat(64) }),
     });
     expect(session.status).toBe(400);
 

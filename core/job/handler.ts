@@ -9,16 +9,20 @@ import {
 import { jobSchema } from "../../shared/api";
 import { hostingOnExtractionComplete } from "../site/hosting";
 import { extractionMessageForJob } from "../extraction/handler";
+import { queueLeftovers } from "../extraction/leftovers";
 import {
   applyVerificationResult, VERIFICATION_JOB_TYPE, verificationMessageForJob, type VerificationDeps,
 } from "../integrity/verification";
 import { applyBackfillResult, BACKFILL_JOB_TYPE, backfillMessageForJob } from "../integrity/backfill";
+import { applyVersionVerificationResult, versionVerificationMessageForJob } from "../asset/version-verification";
 import { isSha256Hex } from "../asset/integrity";
 import type { Context } from "hono";
 import { jsonError, jsonResponse } from "../openapi";
 import { classify, failMirror } from "./failure-class";
-import { readStatusReport } from "./report";
+import { readStatusReport, type StatusReport } from "./report";
+import type { Job } from "./model";
 import { outOfRetries } from "./retry-budget";
+import { recordIndexedArchive } from "./indexed-archive";
 
 // --- Public API routes (mounted at /api/v1/jobs) ---
 
@@ -87,14 +91,17 @@ jobRoutes.get("/:id",
   },
 );
 
+const JOB_CHANGED = "The job changed meanwhile";
+
 jobRoutes.post("/:id/retry",
   describeRoute({
     tags: ["Jobs"],
     summary: "Retry a stalled job",
     responses: {
       200: jsonResponse("Job restarted", jobSchema),
-      400: jsonError("Job already completed, or nothing left to verify"),
+      400: jsonError("Job already completed, or nothing left to run"),
       404: jsonError("Job not found"),
+      409: jsonError("The job changed meanwhile"),
     },
   }),
   zValidator("param", idParamSchema),
@@ -107,18 +114,18 @@ jobRoutes.post("/:id/retry",
     if (job.status === "completed") {
       return c.json({ error: "Job already completed" }, 400);
     }
+    const restarted: Job = { ...job, status: "pending", retryCount: 0, restarts: 0, updatedAt: Date.now() };
 
     if (job.type === VERIFICATION_JOB_TYPE) {
       // A rejected upload is gone and a verified one is settled: either way
       // there is nothing to run again.
-      const message = await verificationMessageForJob(job, c.get("metadata"));
+      const message = job.versionId
+        ? await versionVerificationMessageForJob(job, c.get("versions"))
+        : await verificationMessageForJob(job, c.get("metadata"));
       if (!message) return c.json({ error: "Nothing left to verify" }, 400);
-      job.status = "pending";
-      job.retryCount = 0;
-      job.updatedAt = Date.now();
-      await jobs.save(job);
+      if (!(await jobs.replace(job, restarted))) return c.json({ error: JOB_CHANGED }, 409);
       await c.get("verificationQueue")?.send(message);
-      return c.json(job);
+      return c.json(restarted);
     }
 
     if (job.type === BACKFILL_JOB_TYPE) {
@@ -126,26 +133,16 @@ jobRoutes.post("/:id/retry",
       // closed because the object was missing can be re-armed here.
       const message = await backfillMessageForJob(job, c.get("metadata"), c.get("versions"));
       if (!message) return c.json({ error: "Nothing left to verify" }, 400);
-      job.status = "pending";
-      job.retryCount = 0;
-      job.updatedAt = Date.now();
-      await jobs.save(job);
+      if (!(await jobs.replace(job, restarted))) return c.json({ error: JOB_CHANGED }, 409);
       await c.get("backfillQueue")?.send(message);
-      return c.json(job);
+      return c.json(restarted);
     }
 
-    job.status = "pending";
-    job.retryCount = 0;
-    job.updatedAt = Date.now();
-    await jobs.save(job);
-
-    const extractionQueue = c.get("extractionQueue");
-    if (extractionQueue) {
-      const message = await extractionMessageForJob(job, c.get("metadata"), c.get("versions"));
-      if (message) await extractionQueue.send(message);
-    }
-
-    return c.json(job);
+    const message = await extractionMessageForJob(job, c.get("metadata"), c.get("versions"));
+    if (!message) return c.json({ error: "Nothing left to extract" }, 400);
+    if (!(await jobs.replace(job, restarted))) return c.json({ error: JOB_CHANGED }, 409);
+    await c.get("extractionQueue")?.send(message);
+    return c.json(restarted);
   },
 );
 
@@ -156,14 +153,37 @@ export const jobInternalRoutes = new Hono<AppEnv>();
 // POST /api/internal/jobs/:id/status — Container → Worker: update job status
 jobInternalRoutes.post("/:id/status", async (c) => {
   const jobs = c.get("jobs");
-  const job = await jobs.find(c.req.param("id"));
-  if (!job) {
-    return c.json({ error: "Job not found" }, 404);
-  }
-
+  const id = c.req.param("id");
+  let job = await jobs.find(id);
+  if (!job) return jobGone(c, id);
   const report = await readStatusReport(c.req.raw.body);
   if (!report) return c.json({ error: "Invalid status report" }, 400);
-  let body = report;
+
+  for (let tries = 0; tries < MAX_TRIES; tries++) {
+    const answer = await applyReport(c, job, report);
+    if (answer) return answer;
+    job = await jobs.find(id);
+    if (!job) return jobGone(c, id);
+  }
+  return c.json({ error: "The job keeps changing" }, 503);
+});
+
+async function jobGone(c: Context<AppEnv>, id: string): Promise<Response> {
+  // Expiry deletes an asset's own job, whose ID is the asset's, with the
+  // asset. An extractor that was still running left files behind. An open
+  // upload has no rows either, and its bytes are not leftovers.
+  if (/^[0-9a-f]{16}$/.test(id) && !(await c.get("uploadSessions").find(id))) {
+    await queueLeftovers(leftoverStores(c), { assetId: id });
+  }
+  return c.json({ error: "Job not found" }, 404);
+}
+
+/** How often a report is judged again because the job changed meanwhile. */
+const MAX_TRIES = 3;
+
+/** Null when the job changed after it was read, and nothing was written. */
+async function applyReport(c: Context<AppEnv>, job: Job, body: StatusReport): Promise<Response | null> {
+  const seen = { status: job.status, updatedAt: job.updatedAt };
 
   // Hash verification (ADR-017 §2) and the hash backfill (P4) run the same
   // container mode: it reports the hash it computed, and what it means —
@@ -180,18 +200,25 @@ jobInternalRoutes.post("/:id/status", async (c) => {
     const deps = verificationDeps(c);
     const outcome = job.type === BACKFILL_JOB_TYPE
       ? await applyBackfillResult({ ...deps, versions: c.get("versions"), integrityBackfills: c.get("integrityBackfills") }, job, report)
-      : await applyVerificationResult(deps, job, report);
-    return c.json({ ok: true, outcome });
+      : job.versionId
+        ? await applyVersionVerificationResult({ ...deps, versions: c.get("versions") }, job, report)
+        : await applyVerificationResult(deps, job, report);
+    return outcome === "changed" ? null : c.json({ ok: true, outcome });
   }
 
   // An end is final until Serve starts the job again. Otherwise a container
-  // could reopen its job, and with it its access to the files, at any time.
-  const again = body.status !== "running" && job.status === body.status;
-  if ((job.status === "completed" && !again) || (job.status === "failed" && body.status === "running")) {
-    return c.json({ error: `The job has already ${job.status}` }, 409);
+  // could reopen its job, and with it its access to the files, at any time. A
+  // report that arrives after it repeats the one that ended the job, or comes
+  // from a run that was superseded. That run still wrote files, which are
+  // nobody's once the asset or version is deleted.
+  if (job.status === "completed" || (job.status === "failed" && body.status === "running")) {
+    await queueLeftovers(leftoverStores(c), job);
+    if (body.status !== job.status) return c.json({ error: `The job has already ${job.status}` }, 409);
+    return c.json({ ok: true });
   }
-  // Its last steps may have failed the first time, so they run again. The numbers stay.
-  if (again && body.status === "completed") body = { status: "completed", error: job.error };
+  // Its last steps may have failed the first time, so they run again. The numbers stay, and so does the reason.
+  const again = job.status === "failed" && body.status === "failed";
+  if (again) body = { status: "failed", error: job.error };
 
   job.status = body.status;
   job.updatedAt = Date.now();
@@ -221,6 +248,7 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   if (body.status === "completed") {
     job.fileCount ??= 0;
     job.extractedSize ??= 0;
+    job.failedFiles = body.failedFiles;
   }
 
   // Demo-mode assets expire `ttlSeconds` after upload, but extraction of a
@@ -230,8 +258,9 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   // status every CHECKPOINT_EVERY entries), keep pushing the expiry forward;
   // completion also restarts the window so the extracted asset is actually
   // usable for a full TTL.
-  const extendDemoExpiry = (asset: { expiresAt: number }, ttl: number) => {
-    if (asset.expiresAt > 0) {
+  // An expiry on a project's asset was set by a member, so it stays.
+  const extendDemoExpiry = (asset: { expiresAt: number; projectId?: string }, ttl: number) => {
+    if (!asset.projectId && asset.expiresAt > 0) {
       asset.expiresAt = Math.max(asset.expiresAt, Date.now() + ttl * 1000);
     }
   };
@@ -241,18 +270,25 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   // §3), because a job marked completed while its asset still says
   // "extracting" is exactly the drift the cleanup cron has to reconcile.
   //
-  // The job row is the one that must land: the container drops its checkpoint
-  // once "completed" is acknowledged, while a stale asset mirror is healed by
-  // `reconcileStuckAssets`. So a failed read or batch falls back to writing
-  // the job alone instead of losing the status.
+  // A completion is saved whole or not at all. The container drops its
+  // checkpoint once "completed" is acknowledged and nothing reports it again,
+  // so when a read or the batch fails the answer is an error: the container
+  // sends the report again, and the cron runs the job again after that, while
+  // there is still something to extract. For any other status a failed read or
+  // batch falls back to writing the job alone.
   const ttl = c.get("ttlSeconds");
-  let mirrorReadFailed = false;
+  let unread = false;
   const readFailed = (e: unknown) => {
+    if (body.status === "completed") throw e;
+    unread = true;
     console.warn(`job ${job.id}: mirror read failed, saving job only:`, e);
-    mirrorReadFailed = true;
     return null;
   };
-  const asset = await c.get("metadata").find(job.assetId).catch(readFailed);
+  const row = await c.get("metadata").find(job.assetId).catch(readFailed);
+  // The asset's own job extracts version 0. Once that is deleted there is no
+  // row to mirror onto, and the asset belongs to its later versions (ADR-005).
+  const originalDeleted = !job.versionId && row?.originalDeleted === true;
+  const asset = originalDeleted ? null : row;
   const version = job.versionId
     ? await c.get("versions").find(job.versionId).catch(readFailed)
     : null;
@@ -262,70 +298,67 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   if (mirror && body.status === "running") {
     mirror.status = "extracting";
   }
+  if (asset && mirror && body.container !== undefined) {
+    recordIndexedArchive({ asset, version }, body.container);
+  }
   if (mirror && body.status === "completed") {
     mirror.status = "ready";
     mirror.fileCount = job.fileCount;
     mirror.extractedSize = job.extractedSize;
   }
   if (body.status === "failed") {
-    await failMirror({ storage: c.get("storage"), archives: c.get("archives") }, job, { asset, version }, body.error ?? "reported by the extractor");
+    await failMirror({ storage: c.get("storage"), archives: c.get("archives"), archiveSettings: c.get("archiveSettings") }, job, { asset, version }, body.error ?? "reported by the extractor");
   }
-  if (asset && body.status !== "failed" && !again) {
+  if (asset && (mirror || unread) && body.status !== "failed") {
     extendDemoExpiry(asset, ttl);
   }
 
   // `_headers` / `_redirects` (ADR-013 C3). The archive's control files only
   // exist once extraction has written them, so this is the moment to read and
-  // parse them. The asset-row case joins the atomic write below; the version
-  // case follows it, since `saveJob` carries a job and an asset and nothing
-  // else.
-  const placement = body.status === "completed"
-    ? await hostingOnExtractionComplete(c.get("storage"), job, asset)
+  // parse them. They join the atomic write below: a row that is `ready` without
+  // its rules would be served, and cached, without them.
+  const hosting = body.status === "completed" && mirror
+    ? await hostingOnExtractionComplete(c.get("storage"), job)
     : null;
-  if (placement?.on === "asset" && asset) asset.hosting = placement.hosting;
+  if (hosting && mirror) mirror.hosting = hosting;
 
   // Only together with its row: the cron's next run is what repairs a row that
   // was not read or not saved.
   const permanent = body.status === "failed" && body.permanent === true && mirror !== null;
 
-  // The end may have been reported while this request was handled.
-  if (body.status === "running") {
-    const now = await jobs.find(job.id);
-    if (now?.status === "completed" || now?.status === "failed") return c.json({ error: `The job has already ${now.status}` }, 409);
-  }
-
   const writes = c.get("writes");
+  let saved: boolean;
   if (!asset && !version) {
-    await writes.saveJob({ job });
+    saved = await writes.saveJob({ job, seen });
   } else {
     try {
-      await writes.saveJob({ job: permanent ? { ...job, ...outOfRetries(job) } : job, asset: asset ?? undefined, version: version ?? undefined });
+      saved = await writes.saveJob({ job: permanent ? { ...job, ...outOfRetries(job) } : job, asset: asset ?? undefined, version: version ?? undefined, seen });
     } catch (e) {
+      if (body.status === "completed") throw e;
       console.warn(`job ${job.id}: job+mirror write failed, saving job only:`, e);
-      await writes.saveJob({ job });
+      saved = await writes.saveJob({ job, seen });
     }
   }
+  if (!saved) return null;
 
-  if (placement?.on === "version") {
-    await c.get("versions").update(placement.versionId, { hosting: placement.hosting });
-  }
-
-  // The asset (or version) was deleted while the extractor was running — by
+  // The asset (or version) was deleted while the extractor was running: by
   // its owner, by expiry, or because hash verification rejected the upload.
   // The delete cleared the prefix, but the extractor kept writing until its
-  // next existence check, and wrote its log on the way out. Its final report
-  // comes after all of that, so queueing the prefix now catches every key.
-  const terminal = body.status === "completed" || body.status === "failed";
-  if (terminal && !mirrorReadFailed && !mirror) {
-    await c.get("pendingCleanup").add(extractionPrefix(job));
+  // next existence check. Its final report comes after its last file, so
+  // queueing the prefix now catches them all.
+  // The row is read again: a delete after the first read has queued the prefix
+  // itself, but may have emptied it before the last key was written. When this
+  // read fails the answer is an error, and the extractor reports again.
+  // The reports before it queue the prefix too, for a run that dies without one.
+  if (body.status !== "running" || !mirror) {
+    await queueLeftovers(leftoverStores(c), job);
   }
 
   return c.json({ ok: true });
-});
+}
 
-/** The prefix an extraction job writes under (container/archive-extractor keyRoot). */
-function extractionPrefix(job: { assetId: string; versionId?: string }): string {
-  return job.versionId ? `assets/${job.assetId}/v/${job.versionId}/` : `assets/${job.assetId}/`;
+function leftoverStores(c: Context<AppEnv>) {
+  return { metadata: c.get("metadata"), versions: c.get("versions"), pendingCleanup: c.get("pendingCleanup") };
 }
 
 function verificationDeps(c: Context<AppEnv>): VerificationDeps {
@@ -341,5 +374,6 @@ function verificationDeps(c: Context<AppEnv>): VerificationDeps {
     customHostnames: c.get("customHostnames"),
     siteHostSuffix: c.get("siteHostSuffix"),
     blobRefs: c.get("blobRefs"),
+    blobStorageEnabled: c.get("blobStorageEnabled"),
   };
 }

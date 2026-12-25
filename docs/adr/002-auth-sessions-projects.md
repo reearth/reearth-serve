@@ -1,8 +1,40 @@
 # ADR-002: Authentication, Anonymous Sessions & Project Model
 
-- **Status:** Accepted (Revised 2026-04-17; amended 2026-11-05)
+- **Status:** Accepted (Revised 2026-04-17; amended 2026-12-25)
 - **Date:** 2026-03-12
 - **Deciders:** @rot1024
+
+## Amendment 2026-12-25: A session starts with an upload
+
+The session middleware used to create a session, and wait for the KV write, for every API request that had no caller and no known session. A read, a refused upload and a health check each caused a paid write, which any plain request could trigger, and the write was most of the time such a request took.
+
+A session exists to own what an anonymous caller uploads. It is now created by `POST /api/v1/assets` and `POST /api/v1/assets/uploads`, once anonymous uploads are allowed and the headers and body of the request are valid. It comes before the bytes are stored, because the place of a file stored by hash depends on it, so an upload that fails later, for example on its hash, has started a session too. The response carries the ID in `X-Session-Id`, also when it is an error, and the client sends it on later requests.
+
+- A request without a session, or with an ID the server never issued, has none. Lists are empty and every other asset and job answers `404`, as before.
+- An ID the server never issued is still not adopted. An upload that sends one gets a new ID.
+- Uploading a new version, extracting and completing a direct upload act on something a session already owns, so they never start one.
+- A client can no longer get an ID from a read. It takes the ID from its first upload. Several first uploads at once each start a session, as before.
+- `GET /api/v1/health` runs before sign-in and sessions. It uses no store and ignores credentials.
+
+## Amendment 2026-12-25: An email is carried with its verification
+
+Only `sub` identifies a caller. No role, membership or grant is given by email address. `GET /api/v1/me` shows the address, and nothing else reads it. The `client_email` of a storage-compatible credential is an ID that Serve issues, checked against that credential's own key, and not an address.
+
+An issuer can let people enter any address, so a later feature that admits people by email must accept verified ones only. The caller therefore holds `{ address, verified }`, never the bare address. `verified` is true only when the `email_verified` claim is the boolean `true`, the type OpenID Connect defines. Some issuers send the string `"true"`. It does not count, because a wrong refusal can be seen and fixed at the issuer, and a wrong admission cannot. An `email` or `name` claim that is not a string is dropped.
+
+## Amendment 2026-12-25: What later decisions changed
+
+The text below describes the first implementation. These parts no longer hold:
+
+| Text below | Now |
+|---|---|
+| Projects, workspaces, members, assets and jobs live in KV, under the listed key patterns | They live in SQL tables: D1 on Cloudflare, SQLite on Node ([ADR-003](./003-kv-to-d1-migration.md)). The "D1 for project storage: deferred" alternative was taken. Only sessions, upload sessions and caches stay in the key-value store |
+| A session lives as long as an asset, 3600 s | 7 days ([ADR-010](./010-large-archive-extraction-hardening.md)) |
+| `WorkspaceStore` and `MemberStore` are stand-ins for an external account application | The local SQL directory is a full mode and the default. An external directory is the optional one ([ADR-016](./016-external-directory-authorization.md)) |
+| `SimpleAuthorizer` is for local development and `CerbosAuthorizer` for production | `SimpleAuthorizer` over `POLICY` is the default everywhere. Cerbos is used only when `CERBOS_ENDPOINT` is set |
+| Files under `worker/` | `core/`, `adapters/` and `runtime/` ([ADR-012](./012-multi-cloud-portability.md)). `SimpleAuthorizer` is in `core/auth/permissions.ts`, `CerbosAuthorizer` in `core/auth/authorizer.ts`, the file delivery note in `core/file/handler.ts` |
+| Every object key starts with `assets/{assetId}/` | Derived files keep that prefix. An original can be a shared blob outside it ([ADR-017](./017-content-addressed-blobs-and-integrity.md)). No key holds a project ID, as decided here |
+| File delivery has no request-time check | Still true for a `public` asset. An asset can also be `password` ([ADR-013](./013-static-site-hosting.md) B7) or `restricted` ([ADR-014](./014-asset-access-control.md)) |
 
 ## Amendment 2026-11-05: Policy table and tenancy middleware
 
@@ -30,8 +62,9 @@ The hardening makes project scope mandatory for the authenticated track:
   header when the caller is authenticated; the server verifies workspace
   membership before accepting the upload. Anonymous callers continue to
   upload with session-id binding.
-- `canAccessAsset` / `canAccessJob` no longer treat "authenticated + no
-  projectId" as allowed — the resource must be project-scoped and the
+- The access checks (then `canAccessAsset` / `canAccessJob`, now
+  `authorizeAsset` / `authorizeJob` in `core/auth/access.ts`) no longer treat
+  "authenticated + no projectId" as allowed: the resource must be project-scoped and the
   caller must be a member of the project's workspace.
 - `GET /api/v1/assets` and `GET /api/v1/jobs` scope to the caller:
   anonymous requests to their own session, authenticated requests to the
@@ -47,10 +80,10 @@ scoped, not from per-request auth at the file edge.
 Additionally, the session middleware no longer silently accepts any
 client-asserted `X-Session-Id`. The header is now only honored when the
 ID already exists in KV (i.e. the server issued it earlier). Unknown
-well-formed IDs are ignored — a fresh session is minted and returned in
-the response header. This closes the replay path where a leaked session
-ID (from logs, shared URLs, or prior enumeration bugs) let an attacker
-inherit the victim's demo-mode assets and jobs.
+well-formed IDs are ignored (since the amendment of 2026-12-25 only an upload
+then starts a session), so a client cannot choose an ID of its own. An issued
+ID works for whoever holds it until it expires: it is a secret of the client
+that got it, to be kept out of logs and shared URLs.
 
 Projects also enforce workspace membership on read: `GET /projects/:id`
 and `GET /projects/?workspaceId=X` return 404 to non-members instead of
@@ -75,14 +108,20 @@ Authentication is handled by validating OIDC-compliant JWTs in a Hono middleware
 
 **Flow:**
 1. Check `Authorization: Bearer <token>` header
-2. Token present → `jose.jwtVerify()` using the JWKS at the `jwks_uri` advertised by OIDC discovery (`{issuer}/.well-known/openid-configuration`), falling back to `{issuer}/.well-known/jwks.json` (with a warning naming the reason) when discovery fails or omits `jwks_uri`. The discovery document's `issuer` must equal `OIDC_ISSUER_URL` exactly, and an `http:` `jwks_uri` is only accepted for an `http:` issuer. Discovery and the key fetch share one 3s timeout
-3. Valid → extract user identity (`sub`, `email`, `name`) into request context
+2. Token present → `jose.jwtVerify()` using the JWKS at the `jwks_uri` advertised by OIDC discovery (`{issuer}/.well-known/openid-configuration`), falling back to `{issuer}/.well-known/jwks.json` (with a warning naming the reason) when discovery fails or omits `jwks_uri`. The discovery document's `issuer` must equal `OIDC_ISSUER_URL` exactly, and an `http:` `jwks_uri` is only accepted for an `http:` issuer. Discovery and the key fetch share one 3s timeout, of which discovery may use half while keys are held
+3. Valid → extract user identity (`sub`, `email`, `name`) into request context. The address is carried together with whether the issuer verified it (see the amendment of 2026-12-25)
 4. No token → proceed as demo mode (`user = null`)
 5. Invalid token → 401 Unauthorized
 
 **Key design decisions:**
 - **OIDC not required**: When `OIDC_ISSUER_URL` is not configured, all requests proceed as demo mode. This preserves backward compatibility and allows local development without an IdP.
-- **JWKS caching**: `jose.createRemoteJWKSet` caches internally per Workers isolate. Since Workers isolates are short-lived, JWKS may be re-fetched across isolate recycling. KV-based caching is a future optimization if latency becomes an issue.
+- **JWKS caching**: keys are cached in memory and in the shared `KeyValue` cache (Cloudflare KV, or the SQL table on Node), together with the time the provider sent them and the URL they came from. The rules (`core/auth/jwks.ts`):
+  - A cached set is used for `JWKS_CACHE_TTL_SECONDS` (default one hour) from that time, in every instance (the Node runtime always uses the default). While the provider answers, a withdrawn key therefore stops working within one TTL.
+  - A token that names a key ID the set lacks refreshes the set, so a new key works before the TTL ends. An instance does this at most once a minute, and not at all when the shared cache holds a set less than a minute old. A key that comes into use right after a refresh can therefore be refused for about two minutes. On Workers a refresh runs under `waitUntil`, so it finishes when the request that started it is cancelled.
+  - An expired set starts one refresh at a time in each instance. For the three seconds a refresh can take, other requests use the set they have, so a crowd of requests does not run into the provider's rate limit.
+  - A response without a public key is never stored and counts as a failure. An empty key set is an answer: the provider stands behind no key, so sign-in ends when the TTL does.
+  - When the provider cannot be read, the last good keys stay in use for up to 24 hours after they were fetched (or for the TTL, when that is longer), and the provider is asked again once a minute. A key withdrawn during an outage works until the provider answers or the 24 hours end. While keys are held and discovery fails, they are refreshed from the URL they came from, never from the conventional location instead, so a key change also takes effect when only discovery is down.
+- **An expiry is required**: a token without `exp` is refused, because nothing else would end its use.
 - **No session cookies**: The Worker is stateless. Authentication state is carried entirely in the JWT.
 
 **Environment variables:**
@@ -98,13 +137,13 @@ Demo-mode users (not logged in) receive a temporary session ID so they can track
 
 **Flow:**
 1. If `X-Session-Id` header is present → validate against KV
-2. If absent → generate a new session ID, store in KV with asset TTL, return in `X-Session-Id` response header
+2. If absent or unknown → no session. An accepted anonymous upload then generates a session ID, stores it in KV, and returns it in the `X-Session-Id` response header (see the amendment of 2026-12-25)
 3. Record `sessionId` in asset metadata
 4. Authenticated users (`user != null`) skip session creation — `sessionId = null`
 
 **KV key pattern:**
 ```
-session:{id}  →  { id, createdAt, expiresAt }  TTL: 3600s (same as asset TTL)
+session:{id}  →  { id, createdAt, expiresAt }  TTL: 7 days
 ```
 
 Sessions are ephemeral and auto-expire via KV TTL, consistent with the ephemeral asset model.
@@ -209,7 +248,7 @@ Role definitions are in `shared/api.ts` (`roleSchema`). The permission map is in
 Middleware is registered in the following order on the Hono app:
 
 1. **Auth middleware** — extracts `user` from JWT (or sets `null`)
-2. **Session middleware** — generates/validates anonymous session (skipped if `user` is set)
+2. **Session middleware**: looks up the anonymous session (skipped if `user` is set)
 3. **DI middleware** — injects repository instances into request context
 
 This ordering ensures that the session middleware can inspect the `user` set by auth middleware.
@@ -227,10 +266,6 @@ Rejected because: R2 does not support object rename/move. Changing an asset's pr
 ### D1 for project storage
 
 Deferred. KV is sufficient for the current cardinality (tens of projects per user). D1 would be needed if projects require complex queries (filtering, sorting, pagination across all users), which is a future concern.
-
-### Worker-side OIDC discovery caching in KV
-
-Deferred. `jose.createRemoteJWKSet` handles in-memory caching per isolate. If JWKS fetch latency becomes an issue across isolate recycling, a KV-based cache with TTL can be added without changing the middleware interface.
 
 ## Consequences
 

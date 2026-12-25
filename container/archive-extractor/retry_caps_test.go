@@ -104,10 +104,9 @@ func TestEntryDeniedARetryGetsANewOverageAllowance(t *testing.T) {
 		clock.advance(statusUpdateInterval)
 		return clock.now()
 	}
-	if err := w.Run(context.Background()); err != nil {
-		t.Fatalf("resumed Run: %v", err)
+	if err := w.Run(context.Background()); !errors.Is(err, errNothingStored) || !strings.Contains(err.Error(), "the first of 2: a.gml") {
+		t.Fatalf("resumed Run error = %v, want both entries to fail", err)
 	}
-	assertJobError(t, srv, 2, 2, "a.gml")
 	errs := storage.checkpoints[len(storage.checkpoints)-1].Errors
 	if len(errs) != 2 || !strings.Contains(errs[1].Error, "larger than its declared 2048 bytes") {
 		t.Errorf("entry errors = %v, want b.gml to fail on its own size", errs)

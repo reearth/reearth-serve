@@ -38,7 +38,7 @@ async function assetCount(): Promise<number> {
 }
 
 beforeEach(async () => {
-  runtime = buildNodeRuntime({ ANONYMOUS_UPLOAD_ENABLED: "true" });
+  runtime = buildNodeRuntime({ ANONYMOUS_UPLOAD_ENABLED: "true", BLOB_STORAGE_ENABLED: "true" });
   app = createApp(runtime.deps);
   sessionId = "";
   // Mint a session so later uploads and reads share one scope.

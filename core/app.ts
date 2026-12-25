@@ -3,9 +3,11 @@ import { describeRoute } from "hono-openapi";
 import { Scalar } from "@scalar/hono-api-reference";
 import { assetRoutes } from "./asset/handler";
 import { SIGNED_URLS_PATH, signedUrlCors } from "./asset/handler/signed-urls";
-import { fileRoutes } from "./file/handler";
+import { deliverUpstream, fileRoutes } from "./file/handler";
+import { bodyNeedsUser, limitedBody, MAX_BODY_BYTES } from "./body-limit";
 import { jobRoutes, jobInternalRoutes } from "./job/handler";
 import { projectRoutes } from "./project/handler";
+import { registerInternalEventRoutes } from "./event/handler";
 import { workspaceRoutes } from "./workspace/handler";
 import { meRoutes } from "./me/handler";
 import { authMiddleware, verifyAccessToken } from "./auth/middleware";
@@ -21,10 +23,17 @@ import { compatHostMiddleware, type CompatHost } from "./compat/hosts";
 import { compatApiOrigin } from "./compat/handler";
 import { gcsApp } from "./compat/gcs/app";
 import { gcsError } from "./compat/gcs/wire";
+import { s3App } from "./compat/s3/app";
+import { s3Error, s3ErrorResponse } from "./compat/s3/errors";
 import { objectReader } from "./compat/layer";
+import type { MountedEntry } from "./compat/mounts";
 import { objectsHost } from "./compat/objects-host";
+import { QuotaExceeded } from "./usage/quota";
 import { healthExamples } from "./openapi-examples";
 import { healthResponseSchema } from "../shared/openapi";
+
+const eventInternalRoutes = new Hono<AppEnv>();
+registerInternalEventRoutes(eventInternalRoutes, (c) => c.get("eventLog"));
 
 /**
  * Builds the HTTP application from an already-assembled dependency set.
@@ -39,6 +48,7 @@ export function createApp(deps: Deps) {
   app.onError((err, c) => {
     const tenancyError = tenancyErrorResponse(err, c);
     if (tenancyError) return tenancyError;
+    if (err instanceof QuotaExceeded) return c.json({ error: err.message }, 413);
     if ("getResponse" in err) {
       const res = err.getResponse();
       return c.newResponse(res.body, res);
@@ -50,17 +60,16 @@ export function createApp(deps: Deps) {
   const site = siteApp(deps);
   const objects = objectsApp(deps);
   app.use("*", compatHostMiddleware(
-    { api: deps.compatApiHost, objects: deps.compatObjectsHost },
-    compatDispatch(deps, (req) => objects.fetch(req)),
+    { api: deps.compatApiHost, objects: deps.compatObjectsHost, s3: deps.compatS3?.host },
+    compatDispatch(deps, (req, mountedEntry) => objects.fetch(req, { mountedEntry })),
   ));
 
   // Site hosts (ADR-013 B1). First of the remaining middlewares and ahead of every
   // route: a request whose Host is `{id}{SITE_HOST_SUFFIX}` must resolve
   // through file delivery and nothing else, so it is dispatched into a
   // file-only app instead of continuing down this router. It also runs before
-  // OIDC and session tracking — a hosted page is pure file delivery, and
-  // minting an anonymous session per page view would burn a KV write for an
-  // identity nothing reads.
+  // OIDC and session tracking: a hosted page is pure file delivery, and
+  // nothing there reads an identity.
   // The resolver decides ID hosts, preview hosts and named hosts in that order
   // (ADR-013 B6). It needs the normalised suffix to rebuild the full hostname
   // a `site_hosts` row is keyed by; when site hosts are off the middleware
@@ -79,6 +88,20 @@ export function createApp(deps: Deps) {
       })
       : undefined,
   }));
+
+  // Ahead of sign-in and sessions, so a probe asks nothing of any store.
+  app.get("/api/v1/health",
+    describeRoute({
+      tags: ["System"],
+      summary: "Health check",
+      security: [],
+      description: "Liveness probe. `anonymousUploadEnabled` tells clients whether uploads without credentials (demo mode) are accepted.",
+      responses: {
+        200: jsonResponse("Service is up", healthResponseSchema, healthExamples),
+      },
+    }),
+    (c) => c.json({ ok: true, anonymousUploadEnabled: deps.anonymousUploadEnabled }),
+  );
 
   // The mint route's CORS wraps auth and tenancy, so a browser reads their
   // refusals too (ADR-014 §4 Mint).
@@ -105,8 +128,7 @@ export function createApp(deps: Deps) {
   app.use("*", tenancyMiddleware(deps.tenancy));
 
   // Anonymous session tracking (for unauthenticated users). Internal callers
-  // are machines with their own credential; minting a demo session per
-  // container callback would only burn a KV write.
+  // are machines with their own credential and own no demo session.
   app.use("*", exceptInternalApi(exceptFileDelivery(sessionMiddleware(deps.sessions, deps.sessionTtlSeconds))));
 
   // Inject dependencies into all routes
@@ -115,25 +137,20 @@ export function createApp(deps: Deps) {
     : null;
   app.use("*", injectDeps(deps, { deliveryHost: "apex", bearerVerifier }));
 
+  // Ahead of the routes, whose validators read the body before their handler checks the caller.
+  app.use("/api/v1/projects/*", bodyNeedsUser);
+  app.use("/api/v1/workspaces/*", bodyNeedsUser);
+  app.use("/api/v1/*", limitedBody);
+
   // Public API (versioned)
-  app.get("/api/v1/health",
-    describeRoute({
-      tags: ["System"],
-      summary: "Health check",
-      description: "Liveness probe. `anonymousUploadEnabled` tells clients whether uploads without credentials (demo mode) are accepted.",
-      responses: {
-        200: jsonResponse("Service is up", healthResponseSchema, healthExamples),
-        // From authMiddleware / sessionMiddleware, which run here like on every public route.
-        401: jsonError("Malformed Authorization header, invalid or expired token, or malformed X-Session-Id"),
-      },
-    }),
-    (c) => c.json({ ok: true, anonymousUploadEnabled: deps.anonymousUploadEnabled }),
-  );
   app.route("/api/v1/assets", assetRoutes);
   app.route("/api/v1/jobs", jobRoutes);
   app.route("/api/v1/me", meRoutes);
   app.route("/api/v1/projects", projectRoutes);
   app.route("/api/v1/workspaces", workspaceRoutes);
+
+  // Before the shared secret's check: an erasure takes a secret of its own.
+  app.route("/api/internal/events", eventInternalRoutes);
 
   // Internal API (no versioning, no compatibility guarantee).
   // Requires shared secret — these routes mutate job/asset state from the
@@ -142,11 +159,13 @@ export function createApp(deps: Deps) {
   // who sees a permalink could mark the victim's job failed or "complete"
   // with bogus metadata.
   app.use("/api/internal/*", internalApiAuth(deps.internalApiSecret, deps.jobs));
+  app.use("/api/internal/*", limitedBody);
   app.route("/api/internal/jobs", jobInternalRoutes);
 
   // Internal asset existence check (for container TTL checks). An extractor
   // stops at the first 404, which is also how it learns that its upload was
-  // rejected by hash verification (ADR-017 §2): the asset is deleted.
+  // rejected by hash verification (ADR-017 §2): the asset is deleted. It does
+  // not learn that its version is gone; its reports queue what it wrote.
   app.get("/api/internal/assets/:id/exists", async (c) => {
     const asset = await deps.metadata.find(c.req.param("id"));
     return asset ? c.json({ exists: true }) : c.json({ exists: false }, 404);
@@ -174,6 +193,7 @@ let cachedSpec: ReturnType<typeof buildSpec> | undefined;
 function openApiSpec(app: Hono<AppEnv>): ReturnType<typeof buildSpec> {
   cachedSpec ??= buildSpec(app)
     .then(declareTenancyUnavailable)
+    .then(declareBodyTooLarge)
     .catch((e: unknown) => {
       cachedSpec = undefined;
       throw e;
@@ -208,6 +228,25 @@ function declareTenancyUnavailable(spec: Spec): Spec {
   return spec;
 }
 
+const BODY_TOO_LARGE_RESPONSE = {
+  description: `The request body is larger than ${MAX_BODY_BYTES} bytes`,
+  content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+} as const;
+
+function declareBodyTooLarge(spec: Spec): Spec {
+  spec.components ??= {};
+  spec.components.responses = { ...spec.components.responses, BodyTooLarge: BODY_TOO_LARGE_RESPONSE };
+  for (const item of Object.values(spec.paths ?? {})) {
+    for (const op of Object.values(item ?? {})) {
+      if (!op || typeof op !== "object" || !("requestBody" in op) || !op.requestBody || !("responses" in op) || !op.responses) continue;
+      if ("content" in op.requestBody && "application/json" in op.requestBody.content) {
+        op.responses["413"] ??= { $ref: "#/components/responses/BodyTooLarge" };
+      }
+    }
+  }
+  return spec;
+}
+
 /**
  * The router a site host is served by (ADR-013 B1): file delivery and nothing
  * else. It is a separate Hono instance rather than a path guard on the main
@@ -234,17 +273,22 @@ function objectsApp(deps: Deps) {
 
 function compatDispatch(
   deps: Deps,
-  objectsFetch: (req: Request) => Response | Promise<Response>,
+  objectsFetch: (req: Request, entry: MountedEntry | null) => Response | Promise<Response>,
 ): (host: CompatHost, req: Request) => Response | Promise<Response> {
   const apiOrigin = compatApiOrigin(deps.compatApiHost, deps.baseUrl);
   const gcs = apiOrigin ? gcsApp(deps, apiOrigin) : null;
-  const objects = objectsHost(objectReader(deps), objectsFetch);
+  const s3 = deps.compatS3 ? s3App(deps, deps.compatS3, deps.baseUrl) : null;
+  const objects = objectsHost(objectReader(deps), objectsFetch, deliverUpstream);
   return (host, req) => {
     switch (host.kind) {
       case "gcs-api":
         return gcs ? gcs.fetch(req) : gcsError("xml", "not_implemented");
       case "gcs-api-virtual-host":
         return gcsError("xml", "not_implemented", `Not implemented: virtual-hosted-style URLs. Use path-style URLs on ${deps.compatApiHost}.`);
+      case "s3-api":
+        return s3 ? s3.fetch(req) : s3ErrorResponse(s3Error("NotImplemented"));
+      case "s3-virtual-host":
+        return s3ErrorResponse(s3Error("NotImplemented", `Virtual-hosted-style addressing is not implemented. Use path-style URLs on ${deps.compatS3?.host}.`));
       case "objects-path-style":
       case "objects-virtual-host":
       case "objects-no-bucket":
@@ -259,8 +303,10 @@ function injectDeps(
   opts: { deliveryHost: DeliveryHost; bearerVerifier: BearerVerifier | null },
 ): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
-    c.set("metadata", deps.metadata);
-    c.set("versions", deps.versions);
+    const user = c.get("user");
+    const recording = user ? deps.recordAs({ type: "user", userId: user.id }) : deps;
+    c.set("metadata", recording.metadata);
+    c.set("versions", recording.versions);
     c.set("storage", deps.storage);
     c.set("uploadSessions", deps.uploadSessions);
     c.set("presignedUrls", deps.presignedUrls);
@@ -273,13 +319,16 @@ function injectDeps(
     c.set("verificationQueue", deps.verificationQueue);
     c.set("backfillQueue", deps.backfillQueue);
     c.set("integrityBackfills", deps.integrityBackfills);
-    c.set("writes", deps.writes);
+    c.set("thumbnails", deps.thumbnails);
+    c.set("requestLimits", deps.requestLimits);
+    c.set("writes", recording.writes);
     c.set("storageUsage", deps.storageUsage);
     c.set("pendingCleanup", deps.pendingCleanup);
     c.set("blobRefs", deps.blobRefs);
     c.set("anonymousUploadEnabled", deps.anonymousUploadEnabled);
+    c.set("blobStorageEnabled", deps.blobStorageEnabled);
     c.set("siteHostSuffix", deps.siteHostSuffix);
-    c.set("siteHosts", deps.siteHosts);
+    c.set("siteHosts", recording.siteHosts);
     c.set("dns", deps.dns);
     c.set("customHostnames", deps.customHostnames);
     c.set("siteFallbackOrigin", deps.siteFallbackOrigin);
@@ -287,9 +336,14 @@ function injectDeps(
     c.set("signingSecret", deps.signingSecret);
     c.set("credentialedOrigins", deps.credentialedOrigins);
     c.set("archives", deps.archives);
+    c.set("archiveSettings", deps.archiveSettings);
     c.set("deliveryTokens", deps.deliveryTokens);
     c.set("compat", deps.compat);
+    c.set("eventLog", deps.eventLog);
+    c.set("webhooks", deps.webhooks);
     c.set("compatApiHost", deps.compatApiHost);
+    c.set("compatS3", deps.compatS3);
+    c.set("compatUpstreams", deps.compatUpstreams);
     c.set("deliveryHost", opts.deliveryHost);
     c.set("bearerVerifier", opts.bearerVerifier);
     await next();
