@@ -105,7 +105,7 @@ Workers' 128 MiB memory limit handles small images comfortably; a 30 MB DSLR JPE
 
 ### Event trigger
 
-ADR-007 (webhooks and event log) was not built when this was decided. Rather than block on that, thumbnail generation is enqueued directly from the upload code paths (`upload.ts`, `upload-version.ts`, `complete-upload-session.ts`), mirroring how archive extraction is enqueued. The event log and webhooks exist now, and the trigger has not changed. Nothing inside Serve can subscribe to events, because ADR-007 leaves out queues for system consumers, and assets without a project write no events but do get thumbnails.
+ADR-007 (webhooks and event log) was not built when this was decided. Rather than block on that, thumbnail generation is enqueued directly from the upload code paths (`upload.ts`, `upload-version.ts`, `complete-upload-session.ts`), mirroring how archive extraction is enqueued. The event log and webhooks exist now, and the trigger has not changed. Nothing inside Serve can subscribe to events, because ADR-007 leaves out queues for system consumers. Events would also miss some images: assets without a project write no events but do get thumbnails.
 
 ## Decision
 

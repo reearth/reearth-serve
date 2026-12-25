@@ -296,14 +296,14 @@ Introduce asset subtypes (uploaded, derived, composite, external) and a dependen
 
 ### Phase 5 — Webhooks & Event Log
 
-A durable event log per project, and webhooks that are told about its events. The event log is always on. Webhooks are built and off: their routes answer `501` until the operator sets `WEBHOOK_SECRET_KEYS`. The export to a warehouse is built, but no deploy script deploys it and it has not run on Cloudflare yet.
+A durable event log per project, and webhooks that are told about its events. The event log is always on. Webhooks are built and off: their routes answer `501` until the operator sets a usable `WEBHOOK_SECRET_KEYS`. The export to a warehouse is built, but no deploy script deploys it and it has not run on Cloudflare yet.
 
 - [x] **Event log**: changes to a project's assets, versions, site hosts and webhooks, written in the same batch as the change, with actor attribution. ADR-007 lists what is not recorded yet
 - [ ] **Event warehouse**: events older than 30 days exported to Basin Catalog, kept for 5 years, then deleted. The exporter is a separate Worker (`runtime/event-exporter/`). Still open: the checks on Cloudflare that ADR-007 lists. Without the exporter, events stay in the database for the whole period
 - [x] **Webhook subscriptions**: per-project CRUD for HTTP endpoints with event type filters
 - [x] **Signed delivery**: HMAC-SHA256 signatures on every webhook payload, as Standard Webhooks defines them
-- [x] **Delivery**: the database holds what is owed, and one optional queue wakes the sender. Without the queue, the scheduled run on Cloudflare sends at most 200 every ten minutes
-- [x] **Retry**: five attempts with growing delays, and automatic disabling of an endpoint that keeps failing. There is no dead letter queue: a failed delivery stays in the log and can be replayed
+- [x] **Delivery**: the database holds what is owed. On Cloudflare one optional queue wakes the sender; without it, the scheduled run makes at most 200 attempts every ten minutes. On Node the process wakes itself
+- [x] **Retry**: five attempts with growing delays, and automatic disabling of an endpoint that keeps failing or answers `410`. There is no dead letter queue: a failed delivery stays in the log and can be replayed
 - [x] **Delivery log**: one entry per delivery, with its attempts and last result, queryable for 30 days
 - [x] **CLI: listen**: forward events to a local development server (Stripe CLI-inspired)
 - [x] **CLI: trigger**: send synthetic test events
