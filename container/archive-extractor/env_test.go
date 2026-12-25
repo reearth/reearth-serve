@@ -19,7 +19,7 @@ func requiredExtractionVars() map[string]string {
 }
 
 func TestLoadObjectStoreConfigNewNames(t *testing.T) {
-	cfg, deprecated, err := loadObjectStoreConfig(envFrom(map[string]string{
+	cfg, err := loadObjectStoreConfig(envFrom(map[string]string{
 		"OBJECT_STORE_ENDPOINT":          "https://example.com",
 		"OBJECT_STORE_ACCESS_KEY_ID":     "key",
 		"OBJECT_STORE_SECRET_ACCESS_KEY": "secret",
@@ -27,9 +27,6 @@ func TestLoadObjectStoreConfigNewNames(t *testing.T) {
 	}), true)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(deprecated) != 0 {
-		t.Errorf("expected no deprecations, got %v", deprecated)
 	}
 	if cfg.Endpoint != "https://example.com" || cfg.AccessKeyID != "key" ||
 		cfg.SecretAccessKey != "secret" || cfg.Bucket != "bucket" {
@@ -43,55 +40,35 @@ func TestLoadObjectStoreConfigNewNames(t *testing.T) {
 	}
 }
 
-func TestLoadObjectStoreConfigLegacyNames(t *testing.T) {
-	cfg, deprecated, err := loadObjectStoreConfig(envFrom(map[string]string{
-		"R2_ENDPOINT":          "https://r2.example.com",
-		"R2_ACCESS_KEY_ID":     "key",
-		"R2_SECRET_ACCESS_KEY": "secret",
-		"R2_BUCKET":            "bucket",
-	}), true)
+// A worker that has not been redeployed yet still sends both sets of names.
+func TestLoadObjectStoreConfigIgnoresOldNames(t *testing.T) {
+	vars := map[string]string{
+		"OBJECT_STORE_ENDPOINT":          "https://new.example.com",
+		"OBJECT_STORE_ACCESS_KEY_ID":     "new-key",
+		"OBJECT_STORE_SECRET_ACCESS_KEY": "new-secret",
+		"OBJECT_STORE_BUCKET":            "new-bucket",
+		"R2_ENDPOINT":                    "https://old.example.com",
+		"R2_ACCESS_KEY_ID":               "old-key",
+		"R2_SECRET_ACCESS_KEY":           "old-secret",
+		"R2_BUCKET":                      "old-bucket",
+	}
+	cfg, err := loadObjectStoreConfig(envFrom(vars), true)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cfg.Endpoint != "https://r2.example.com" || cfg.Bucket != "bucket" {
+	if cfg.Endpoint != "https://new.example.com" || cfg.AccessKeyID != "new-key" ||
+		cfg.SecretAccessKey != "new-secret" || cfg.Bucket != "new-bucket" {
 		t.Errorf("unexpected config: %+v", cfg)
 	}
-	want := []string{"R2_ENDPOINT", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET"}
-	if len(deprecated) != len(want) {
-		t.Fatalf("expected %v, got %v", want, deprecated)
-	}
-	for i, name := range want {
-		if deprecated[i] != name {
-			t.Errorf("deprecated[%d] = %q, want %q", i, deprecated[i], name)
-		}
-	}
-	msg := deprecationMessage(deprecated)
-	if !strings.Contains(msg, "DEPRECATED") || !strings.Contains(msg, "R2_ENDPOINT") {
-		t.Errorf("unexpected deprecation message: %q", msg)
-	}
-}
 
-func TestLoadObjectStoreConfigNewNamesWin(t *testing.T) {
-	cfg, deprecated, err := loadObjectStoreConfig(envFrom(map[string]string{
-		"OBJECT_STORE_ENDPOINT":          "https://new.example.com",
-		"R2_ENDPOINT":                    "https://old.example.com",
-		"OBJECT_STORE_ACCESS_KEY_ID":     "key",
-		"OBJECT_STORE_SECRET_ACCESS_KEY": "secret",
-		"R2_BUCKET":                      "bucket",
-	}), true)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if cfg.Endpoint != "https://new.example.com" {
-		t.Errorf("expected the new name to win, got %q", cfg.Endpoint)
-	}
-	if len(deprecated) != 1 || deprecated[0] != "R2_BUCKET" {
-		t.Errorf("expected only R2_BUCKET reported, got %v", deprecated)
+	delete(vars, "OBJECT_STORE_BUCKET")
+	if _, err := loadObjectStoreConfig(envFrom(vars), true); err == nil || !strings.Contains(err.Error(), "OBJECT_STORE_BUCKET") {
+		t.Errorf("an old name alone must not supply a setting, got %v", err)
 	}
 }
 
 func TestLoadObjectStoreConfigRegionAndPathStyle(t *testing.T) {
-	cfg, _, err := loadObjectStoreConfig(envFrom(map[string]string{
+	cfg, err := loadObjectStoreConfig(envFrom(map[string]string{
 		"OBJECT_STORE_ENDPOINT":          "https://s3.example.com",
 		"OBJECT_STORE_ACCESS_KEY_ID":     "key",
 		"OBJECT_STORE_SECRET_ACCESS_KEY": "secret",
@@ -111,7 +88,7 @@ func TestLoadObjectStoreConfigRegionAndPathStyle(t *testing.T) {
 }
 
 func TestLoadObjectStoreConfigInvalidPathStyle(t *testing.T) {
-	_, _, err := loadObjectStoreConfig(envFrom(map[string]string{
+	_, err := loadObjectStoreConfig(envFrom(map[string]string{
 		"OBJECT_STORE_ENDPOINT":          "https://s3.example.com",
 		"OBJECT_STORE_ACCESS_KEY_ID":     "key",
 		"OBJECT_STORE_SECRET_ACCESS_KEY": "secret",
@@ -127,7 +104,7 @@ func TestLoadObjectStoreConfigInvalidPathStyle(t *testing.T) {
 }
 
 func TestLoadObjectStoreConfigMissingReportsNewName(t *testing.T) {
-	_, _, err := loadObjectStoreConfig(envFrom(map[string]string{
+	_, err := loadObjectStoreConfig(envFrom(map[string]string{
 		"OBJECT_STORE_ENDPOINT":      "https://s3.example.com",
 		"OBJECT_STORE_ACCESS_KEY_ID": "key",
 	}), true)
@@ -162,15 +139,10 @@ func TestLoadConfigDefaultsToPathStyle(t *testing.T) {
 }
 
 func TestLoadConfigMissingExtractionVar(t *testing.T) {
-	vars := map[string]string{
-		"R2_ENDPOINT":          "https://r2.example.com",
-		"R2_ACCESS_KEY_ID":     "key",
-		"R2_SECRET_ACCESS_KEY": "secret",
-		"R2_BUCKET":            "bucket",
-		"ASSET_ID":             "asset-1",
-	}
-	if _, err := loadConfig(envFrom(vars)); err == nil {
-		t.Fatal("expected an error for the missing ARCHIVE_KEY")
+	vars := extractorVars()
+	delete(vars, "ARCHIVE_KEY")
+	if _, err := loadConfig(envFrom(vars)); err == nil || !strings.Contains(err.Error(), "ARCHIVE_KEY") {
+		t.Fatalf("expected an error for the missing ARCHIVE_KEY, got %v", err)
 	}
 }
 
