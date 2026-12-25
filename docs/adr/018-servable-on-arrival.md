@@ -1,7 +1,8 @@
 # ADR-018: Servable on Arrival — Derived Artifacts Never Gate Correctness
 
 - **Status:** Accepted (2026-12-24, with [two limits](#limits-accepted-with-this-adr);
-  in-place listing and serving are built for zip only, and the items under
+  in-place listing and serving are built for every accepted format, always on
+  for zip and off by default for the others; the items under
   [Decisions](#decisions) are still open)
 - **Date:** 2026-11-09
 - **Deciders:** @rot1024
@@ -137,8 +138,8 @@ An archive stored before a setting was turned on has no index. It is served
 from the original only when it is small enough to scan (§2). Nothing builds
 indexes for existing archives.
 
-The Node runtime has no extractor, so nothing is indexed or repacked there.
-With the first setting on, it lists and serves a small tar or tar.gz by
+The Node runtime has an extractor only when `CONTAINER_LAUNCHER` is set. Without
+one, nothing is indexed or repacked there. With the first setting on, it then lists and serves a small tar or tar.gz by
 scanning it. An archive in a format that needs repacking has no file list
 there and its entries answer `404`; the archive itself can be downloaded.
 

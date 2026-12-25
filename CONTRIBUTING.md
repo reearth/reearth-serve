@@ -31,6 +31,7 @@ with only the first, every API request answers 500.
 | `npm run test:e2e:node` | Same suite against the Node runtime, no cloud credentials |
 | `npm run test:s3` | S3 storage adapter, and the Node runtime on it, against an S3-compatible server in Docker |
 | `npm run test:e2e:s3` | E2E tests of presigned uploads against the Node runtime on the same S3-compatible server |
+| `npm run test:extractor-image` | Builds the archive extractor's image and extracts every format with it, against an S3-compatible server in Docker. Needs `zip`, `tar`, `bzip2`, `xz`, `zstd`, `7z` and `openssl`. `ARCHIVE_SETTINGS=on` turns the three archive settings on |
 | `npm run test:e2e:accounts` | E2E suite for the optional external directory adapter ([`adapters/external-directory/README.md`](./adapters/external-directory/README.md)) |
 | `npm run test:e2e:directory` | Node runtime against a mock external directory, plus the contract suite and its planted faults. Needs Node only |
 | `npm run test:directory-contract` | Contract suite against the directory in `E2E_DIRECTORY_FIXTURE` ([`docs/external-directory/README.md`](./docs/external-directory/README.md)) |
@@ -84,6 +85,14 @@ runs unchanged.
 ```bash
 cd container/archive-extractor
 go test -v -race -count=1 ./...
+```
+
+Serve and the extractor test against the same zip and tar archives in `scripts/fixtures/`.
+After a change to the tar fixtures or to the index format, write them again:
+
+```bash
+(cd scripts/fixtures/tar && go run . -out data)
+(cd container/archive-extractor && go test -run TestIndexMatchesSharedFixtures -update .)
 ```
 
 ## Database

@@ -44,7 +44,7 @@ Serve is the **storage, versioning, and delivery** layer. It manages assets, the
 - Asset CRUD, versioning, and file storage (R2)
 - Access control (authentication, authorization, project/workspace scoping)
 - Event log, webhook subscriptions, and webhook delivery (Phase 5)
-- Archive extraction (zip/tar → files within the same asset version)
+- Archive extraction (zip, tar family, 7z → files within the same asset version)
 - Storage usage per project and workspace, recounted at most once a day, with optional quotas ([ADR-004](./docs/adr/004-storage-usage-tracking.md))
 - File serving (`/files/:id/:filename`) with version resolution
 
@@ -189,6 +189,9 @@ TTL:   3600s (auto-expire)
 Upload a `.zip` archive; the server extracts it and serves the contents as a directory.
 
 - [x] Zip extraction via Cloudflare Containers or in-worker decompression
+- [x] Extraction of tar, tar.gz and tar.bz2; of 7z, tar.xz and tar.zst with `ACCEPT_MORE_ARCHIVE_FORMATS` (off by default)
+- [x] Files of a zip listed and served from the upload on, before its extraction finishes ([ADR-018](./docs/adr/018-servable-on-arrival.md)); of the other accepted formats with `SERVE_ALL_ARCHIVES_ON_ARRIVAL` (off by default), once they can be read in place
+- [x] Files that an extraction left out served from the original with `SERVE_MISSED_ENTRIES_FROM_ORIGINAL` (off by default)
 - [x] Index file resolution (`/files/:id/` and `dir/` → `index.html`; `dir` → 301 to `dir/`)
 - [x] Enables uploading pre-built tile packages (XYZ directory structure, 3D Tiles tileset, etc.)
 - [ ] Directory listing (deliberately absent; see ADR-013)
