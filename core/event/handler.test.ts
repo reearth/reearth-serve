@@ -183,7 +183,8 @@ describe("the internal erasure route", () => {
     expect(parseErasureSecret({ EVENT_ERASURE_SECRET: SECRET })).toBe(SECRET);
     expect(parseErasureSecret({ EVENT_ERASURE_SECRET: SECRET, INTERNAL_API_SECRET: other })).toBe(SECRET);
     for (const env of [{}, { INTERNAL_API_SECRET: other }, { EVENT_ERASURE_SECRET: "" }, { EVENT_ERASURE_SECRET: "x".repeat(31) },
-      { EVENT_ERASURE_SECRET: other, INTERNAL_API_SECRET: other }]) expect(parseErasureSecret(env), JSON.stringify(env)).toBeNull();
+      { EVENT_ERASURE_SECRET: other, INTERNAL_API_SECRET: other }, { EVENT_ERASURE_SECRET: other, INTERNAL_API_SECRET: ` ${other}\n` },
+      { EVENT_ERASURE_SECRET: `${other}\n`, INTERNAL_API_SECRET: other }, { EVENT_ERASURE_SECRET: null as never }]) expect(parseErasureSecret(env), JSON.stringify(env)).toBeNull();
   });
 
   test("erases in SQL when there is no warehouse", async () => {
