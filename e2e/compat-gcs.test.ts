@@ -16,7 +16,7 @@ const GO = await run("go", ["version"]).then(() => true, () => false);
 const NODE_RUNTIME = process.env.E2E_NODE_RUNTIME === "true";
 
 if (COMPAT_HOST && !GO) {
-  console.warn("compat-gcs: `go` is not on PATH, so the Go client scenarios are skipped. Install Go 1.26 to run them.");
+  console.warn("compat-gcs: `go` is not on PATH, so the Go client scenarios are skipped. Install Go 1.27 to run them.");
 }
 
 function onCompatHost(path: string, headers: Record<string, string>, method = "GET", body?: string): Promise<HostResponse> {

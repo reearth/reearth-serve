@@ -358,6 +358,16 @@ describe("a Range an in-place entry cannot satisfy", () => {
     }
   });
 
+  // Decoded bytes have only a weak ETag, which `If-Range` cannot use (RFC 9110 §13.1.5).
+  test.each(["bytes=0-9", "bytes=999999-"])("on a deflate entry, %s with If-Range is answered whole", async (range) => {
+    const f = await arrived();
+    const headers = { Range: range, "If-Range": '"any"' };
+    const decoded = await f.get("dir/a.geojson", headers);
+    expect([decoded.status, await decoded.text()]).toEqual([200, DEFLATED]);
+    const stored = await f.get("dir/a.geojson", { ...headers, "Accept-Encoding": "gzip" });
+    expect([stored.status, await gunzip(stored)]).toEqual([200, DEFLATED]);
+  });
+
   test("a Range on a path the SPA fallback answers is 206 of the index, as it is once extracted", async () => {
     const f = await arrived();
     const asset = f.metadata.assets.get(ASSET_ID)!;

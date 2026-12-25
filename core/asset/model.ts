@@ -70,6 +70,8 @@ export interface StoredFile {
   size: number;
   contentType: string;
   contentEncoding?: string;
+  /** Size of the content once decoded, for an encoded object that was stored with it. */
+  originalSize?: number;
   /** Entity tag of the stored object in HTTP form (quoted), when the store provides one. */
   etag?: string;
   range?: { offset: number; length: number; totalSize: number };

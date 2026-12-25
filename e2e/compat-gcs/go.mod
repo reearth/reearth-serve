@@ -1,6 +1,6 @@
 module github.com/eukarya-inc/reearth-serve/e2e/compat-gcs
 
-go 1.26.0
+go 1.27.5
 
 require (
 	cloud.google.com/go/storage v1.69.0

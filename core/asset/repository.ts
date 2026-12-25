@@ -298,7 +298,7 @@ export interface FileStorage {
    *
    * Either way the result carries the SHA-256 of what was stored.
    */
-  put(key: string, body: ReadableStream<Uint8Array>, contentType: string, size: number, options?: { contentEncoding?: string; sha256?: string }): Promise<PutResult>;
+  put(key: string, body: ReadableStream<Uint8Array>, contentType: string, size: number, options?: { contentEncoding?: string; sha256?: string; originalSize?: number }): Promise<PutResult>;
   /**
    * Read `body` to its end and hash it, storing nothing. The body must be
    * exactly `size` bytes, enforced as `put` enforces it (the thrown message

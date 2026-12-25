@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/flate"
+	"context"
+	"errors"
 	"hash/crc32"
 	"io"
 	"strings"
@@ -56,6 +58,56 @@ func TestEntrySizeWrappedAt4GiBExtracts(t *testing.T) {
 	want := bytes.Join([][]byte{gzipMemberHeader, entry.data, gzipTrailer(entry.crc, tail)}, nil)
 	if !bytes.Equal(stored, want) {
 		t.Errorf("stored %d bytes, want the entry's %d compressed bytes as a gzip member", len(stored), len(entry.data))
+	}
+	if got := storage.Options("assets/a/files/a.gml").OriginalSize; got != 1<<32+tail {
+		t.Errorf("stored with original size %d, want the %d bytes it decodes to", got, int64(1<<32+tail))
+	}
+}
+
+// oneFileStorage refuses every upload after the first, whose answer it can lose.
+type oneFileStorage struct {
+	*MemoryStorage
+	uploads int
+	loseIt  bool
+}
+
+func (s *oneFileStorage) PutObject(ctx context.Context, key string, body io.Reader, size int64, contentType string, opts *PutOptions) error {
+	if s.uploads++; s.uploads > 1 {
+		return errors.New("storage is down")
+	}
+	if err := s.MemoryStorage.PutObject(ctx, key, body, size, contentType, opts); err != nil || !s.loseIt {
+		return err
+	}
+	return errors.New("the answer was lost")
+}
+
+type rawDeflate rawEntry
+
+func (e rawDeflate) OpenRawDeflate(context.Context, ArchiveEntry) (io.ReadCloser, uint32, bool, error) {
+	return io.NopCloser(bytes.NewReader(e.data)), e.crc, true, nil
+}
+
+func TestWrappedSizeIsNotLeftWhenStoringFails(t *testing.T) {
+	t.Parallel()
+	entry := wrappedZeros(t, "a.gml", 5000)
+	for name, tc := range map[string]struct {
+		loseIt  bool
+		uploads int
+	}{"the second time": {false, 2}, "but the object was stored": {true, 1}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			storage := &oneFileStorage{MemoryStorage: NewMemoryStorage(), loseIt: tc.loseIt}
+			w := NewExtractionWorker(storage, ExtractionConfig{AssetID: "a"})
+			_, _, err := w.transmuxUpload(context.Background(), rawDeflate(entry), ArchiveEntry{
+				NormalizedPath: "a.gml", Size: 5000, CompressedSize: int64(len(entry.data)),
+			}, newOverageAllowance(ExtractionLimits{MaxTotalBytes: 1 << 40, MaxRatio: 1 << 20}, 1<<20))
+			if err == nil || storage.uploads != tc.uploads {
+				t.Fatalf("err = %v after %d uploads, want upload %d to fail", err, storage.uploads, tc.uploads)
+			}
+			if _, ok := storage.GetData("assets/a/files/a.gml"); ok {
+				t.Error("the object with the wrapped size is still served")
+			}
+		})
 	}
 }
 

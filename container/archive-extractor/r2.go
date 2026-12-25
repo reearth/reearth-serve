@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -209,10 +210,20 @@ func (r *R2Client) PutObject(ctx context.Context, key string, body io.Reader, co
 	if opts != nil && opts.ContentEncoding != "" {
 		input.ContentEncoding = &opts.ContentEncoding
 	}
+	input.Metadata = opts.metadata()
 	if _, err := r.client.PutObject(ctx, input); err != nil {
 		return fmt.Errorf("failed to put object %s: %w", key, err)
 	}
 	return nil
+}
+
+// metadata holds what file delivery needs to answer a byte range of a file that
+// is stored compressed. The name is a stored format, which the core reads too.
+func (o *PutOptions) metadata() map[string]string {
+	if o == nil || o.OriginalSize <= 0 {
+		return nil
+	}
+	return map[string]string{"original-size": strconv.FormatInt(o.OriginalSize, 10)}
 }
 
 const multipartPartSize = 10 * 1024 * 1024 // 10MB per part
@@ -226,6 +237,7 @@ func (r *R2Client) putObjectMultipart(ctx context.Context, key string, body io.R
 	if opts != nil && opts.ContentEncoding != "" {
 		createInput.ContentEncoding = &opts.ContentEncoding
 	}
+	createInput.Metadata = opts.metadata()
 	createOut, err := r.client.CreateMultipartUpload(ctx, createInput)
 	if err != nil {
 		return fmt.Errorf("failed to create multipart upload for %s: %w", key, err)
