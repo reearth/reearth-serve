@@ -1,5 +1,10 @@
 import type { MetadataStore, VersionStore } from "../repository";
 
+/** Whether `versionId` can become the active version of the asset. Null, which stands for the latest one, always can. */
+export async function canActivate(versions: VersionStore, id: string, versionId: string | null | undefined): Promise<boolean> {
+  return versionId == null || (await versions.find(versionId))?.assetId === id;
+}
+
 /** False, with nothing written, when `activeVersionId` names no version of the asset. An asset that is gone stays gone. */
 export async function updateAsset(
   metadata: MetadataStore,
@@ -14,11 +19,7 @@ export async function updateAsset(
     spa?: boolean;
   },
 ): Promise<boolean> {
-  // Validate activeVersionId if provided
-  if (patch.activeVersionId !== undefined && patch.activeVersionId !== null) {
-    const version = await versions.find(patch.activeVersionId);
-    if (!version || version.assetId !== id) return false;
-  }
+  if (!(await canActivate(versions, id, patch.activeVersionId))) return false;
 
   const updatePatch: { activeVersionId?: string | null; expiresAt?: number; description?: string; userMeta?: Record<string, unknown>; spa?: boolean } = {};
   if (patch.description !== undefined) updatePatch.description = patch.description;

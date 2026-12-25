@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { MemoryFileStorage } from "../../adapters/memory/storage";
 import { writeZip } from "../../adapters/memory/zip";
-import { encodeIndex, readFence, readHeader, readPage, type IndexInputs } from "./index-format";
+import { encodeIndex, MAX_FENCE_END, readFence, readHeader, readPage, type IndexInputs } from "./index-format";
 import { directoryTable } from "./reader";
 import { entryAt } from "./table";
 import { crc32, locateDirectory } from "./zip/directory";
@@ -106,6 +106,18 @@ describe("container index encoding", () => {
       expect(decode(encode(input), { size: input.sourceSize, etag: undefined })).toEqual({ ok: false, reason: "etag" });
       const unrecorded = encode({ ...input, directory: { ...input.directory, etag: undefined } });
       expect(decode(unrecorded, { size: input.sourceSize, etag: input.directory.etag })).toEqual({ ok: false, reason: "etag" });
+    });
+
+    test("a fence of more than 16 MiB", async () => {
+      const input = await inputs(numbered(600));
+      const header = (fenceEnd: number) => {
+        const bytes = encode(input).slice();
+        new DataView(bytes.buffer).setFloat64(64, fenceEnd, true);
+        rewriteHeaderCrc(bytes);
+        return readHeader(bytes, { sourceSize: input.sourceSize, sourceEtag: input.directory.etag, objectSize: 2 ** 40 });
+      };
+      expect(header(MAX_FENCE_END).ok).toBe(true);
+      expect(header(MAX_FENCE_END + 1)).toEqual({ ok: false, reason: "format" });
     });
 
     test("a page whose bytes fail its CRC", async () => {
