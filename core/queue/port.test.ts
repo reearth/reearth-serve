@@ -357,6 +357,35 @@ describe("handleThumbnailQueue (thumbnail consumer)", () => {
     expect(queue.size).toBe(0);
   });
 
+  test.each([true, false])("refuses a JPEG with too many scans for good, with a container or without one: %s", async (thumbnailGeneratorAvailable) => {
+    const scan = [0xff, 0xda, 0x00, 0x02];
+    const jpeg = new Uint8Array([
+      0xff, 0xd8, 0xff, 0xc2, 0x00, 0x0b, 0x08, 0x00, 0x10, 0x00, 0x10, 0x01, 0x01, 0x11, 0x00,
+      ...Array.from({ length: 101 }, () => scan).flat(),
+    ]);
+    const storage = new MemoryFileStorage();
+    await storage.put("assets/a1/photo.jpg", new Response(jpeg).body!, "image/jpeg", jpeg.byteLength);
+    const queue = new MemoryJobQueue<ThumbnailMessage>();
+    await queue.send({ ...big, contentType: "image/jpeg", sourceKey: "assets/a1/photo.jpg", size: jpeg.byteLength });
+    const calls: unknown[] = [];
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    await handleThumbnailQueue(
+      queue.receive(),
+      deps({
+        storage,
+        containers: launcher({ thumbnailGeneratorAvailable, generateThumbnails: async (params) => { calls.push(params); } }),
+      }),
+    );
+
+    expect(warnings).toHaveBeenCalledWith("No thumbnails for a1/v1: the JPEG has more than 100 scans");
+    expect(errors).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+    expect(queue.size).toBe(0);
+    vi.restoreAllMocks();
+  });
+
   test("without a thumbnail container, a large-pixel image stays in-process", async () => {
     const header = new Uint8Array([
       0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52,

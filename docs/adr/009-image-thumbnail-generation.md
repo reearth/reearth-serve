@@ -170,6 +170,7 @@ Decode memory follows pixel count, not file size. RGBA costs 4 bytes per pixel a
 **Worker path** (`core/thumbnail/`):
 - Packages: `@jsquash/jpeg`, `@jsquash/png`, `@jsquash/webp`, `@jsquash/resize`.
 - Decode once, then resize from the largest size down, each step from the previous result, encode each to WebP and write it under `_thumbs/`.
+- A JPEG with more than 100 scans gets no thumbnails, as in the container, and is not sent there. Its size does not bound the decode time, because the decoder goes over the whole image once per scan.
 - No GIF decoder. A GIF of at most 20 MiB and 6 MP is sent to this path, fails, and ends in the dead-letter queue. It needs to go to the container instead.
 
 **Container path** (`container/thumbnail/`):

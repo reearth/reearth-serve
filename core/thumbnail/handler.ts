@@ -2,6 +2,7 @@ import type { ThumbnailMessage } from "./queue";
 import { generateThumbnails } from "./generator";
 import { retryDelaySeconds } from "../extraction/backoff";
 import { imageDimensions } from "./dimensions";
+import { hasTooManyScans, MAX_JPEG_SCANS } from "./scans";
 import { legacyThumbKey, versionThumbKey } from "../asset/usecase/shared";
 import { thumbnailFilename, THUMBNAIL_CONTENT_TYPE } from "./sizes";
 import type { Deps } from "../types";
@@ -48,6 +49,11 @@ async function processMessage(msg: ThumbnailMessage, deps: Deps): Promise<void> 
       throw new Error(`Source object not found: ${msg.sourceKey}`);
     }
     const buffer = await new Response(source.body).arrayBuffer();
+    if (hasTooManyScans(buffer)) {
+      // Not for the container either: it has the same limit and refuses it too.
+      console.warn(`No thumbnails for ${msg.versionId ? `${msg.assetId}/${msg.versionId}` : msg.assetId}: the JPEG has more than ${MAX_JPEG_SCANS} scans`);
+      return;
+    }
     const dims = imageDimensions(buffer);
     const pixels = dims ? dims.width * dims.height : 0;
     const fitsInline = pixels > 0 && pixels <= WORKER_INLINE_MAX_PIXELS;
