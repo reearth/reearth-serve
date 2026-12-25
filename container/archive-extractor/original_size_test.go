@@ -47,10 +47,7 @@ func TestStoredEntryShorterThanDeclaredIsNotStored(t *testing.T) {
 	storage := &checkpointStorage{MemoryStorage: NewMemoryStorage()}
 	short := rawEntry{name: "a.json", method: zip.Store, declared: 4096, data: bytes.Repeat([]byte("a"), 2048)}
 	err := runArchive(t, storage, "a", "a.zip", rawZip(t, short), ExtractionConfig{})
-	assertExtracted(t, err, storage.MemoryStorage, "a", 0)
-	if errs := entryErrors(storage); len(errs) != 1 || !strings.Contains(errs[0], "2048 bytes short of its declared 4096") {
-		t.Errorf("entry errors = %q, want the short entry reported", errs)
-	}
+	assertNothingStored(t, err, storage.MemoryStorage, "a", "2048 bytes short of its declared 4096")
 }
 
 func TestOriginalSizeReachesTheObjectStore(t *testing.T) {

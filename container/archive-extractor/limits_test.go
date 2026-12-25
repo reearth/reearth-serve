@@ -13,7 +13,6 @@ import (
 	"hash/crc32"
 	"io"
 	"math/rand/v2"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -186,6 +185,16 @@ func assertExtracted(t *testing.T, err error, mem *MemoryStorage, assetID string
 	}
 }
 
+func assertNothingStored(t *testing.T, err error, mem *MemoryStorage, assetID, reason string) {
+	t.Helper()
+	if !errors.Is(err, errNothingStored) || !strings.Contains(err.Error(), reason) {
+		t.Fatalf("Run error = %v, want that nothing was stored because of %q", err, reason)
+	}
+	if got := extractedFiles(mem, assetID); len(got) != 0 {
+		t.Errorf("extracted %v, want no files", got)
+	}
+}
+
 func TestZipAboveTheByteCapIsRefused(t *testing.T) {
 	const mib = 1 << 20
 	incompressible := make([]byte, mib)
@@ -265,21 +274,10 @@ func TestEntryLargerThanDeclaredIsNotStored(t *testing.T) {
 			if ShouldCompress(name, declared) != transmuxed {
 				t.Fatalf("ShouldCompress(%q) = %v, want %v", name, !transmuxed, transmuxed)
 			}
-			srv := &statusServer{}
-			ts := httptest.NewServer(srv)
-			defer ts.Close()
-
 			mem := NewMemoryStorage()
 			archive := rawZip(t, deflatedZeros(t, name, declared, 1<<20))
-			err := runArchive(t, contentLengthStorage{mem}, "a", "a.zip", archive, ExtractionConfig{WorkerAPIURL: ts.URL})
-			assertExtracted(t, err, mem, "a", 0)
-
-			srv.mu.Lock()
-			last := srv.bodies[len(srv.bodies)-1]
-			srv.mu.Unlock()
-			if msg, _ := last["error"].(string); !strings.Contains(msg, "larger than its declared 2048 bytes") {
-				t.Errorf("job error = %q, want the entry reported as larger than declared", msg)
-			}
+			err := runArchive(t, contentLengthStorage{mem}, "a", "a.zip", archive, ExtractionConfig{})
+			assertNothingStored(t, err, mem, "a", "larger than its declared 2048 bytes")
 		})
 	}
 }

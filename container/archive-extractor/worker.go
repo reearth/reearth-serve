@@ -443,6 +443,10 @@ func (w *ExtractionWorker) phaseBSequential(ctx context.Context, cp *JobCheckpoi
 }
 
 func (w *ExtractionWorker) phaseC(ctx context.Context, cp *JobCheckpoint) error {
+	if cp.ProcessedCount == 0 && cp.ErrorCount > 0 {
+		return w.failWithNothingStored(ctx, cp)
+	}
+
 	// "reporting" marks that the manifest is final and only the completion
 	// callback is left. The inputs (chunks, entry list) are deleted only after
 	// that checkpoint is saved, so a crash anywhere here can rerun Finalize.
@@ -466,7 +470,9 @@ func (w *ExtractionWorker) phaseC(ctx context.Context, cp *JobCheckpoint) error 
 	// Surface partial failures on the otherwise-completed job. Before this,
 	// entries that exhausted their retries were only visible in the R2 log —
 	// the job reported plain "completed" and the missing files went unnoticed.
-	var opts []jobStatusOption
+	// The total goes with it, because the report after phase A may have been
+	// lost, and the Worker counts the missing files from the two.
+	opts := []jobStatusOption{withTotalFiles(cp.TotalEntries)}
 	if n := cp.ErrorCount; n > 0 {
 		first := cp.Errors[0]
 		opts = append(opts, withError(fmt.Sprintf("%d of %d entries failed to extract; first: %s: %s", n, cp.TotalEntries, first.Path, first.Error)))
@@ -483,6 +489,32 @@ func (w *ExtractionWorker) phaseC(ctx context.Context, cp *JobCheckpoint) error 
 
 	log.Println("phase C: complete")
 	return nil
+}
+
+var errNothingStored = errors.New("no file could be extracted")
+
+// failWithNothingStored ends a run in which every file failed. The checkpoint
+// has passed all of them, so it starts over, or the next run would have nothing
+// left to extract. If it cannot be saved, the next run ends here again and
+// starts over then.
+func (w *ExtractionWorker) failWithNothingStored(ctx context.Context, cp *JobCheckpoint) error {
+	first := cp.Errors[0]
+	err := fmt.Errorf("%w; the first of %d: %s: %s", errNothingStored, cp.ErrorCount, first.Path, first.Error)
+
+	chunks := cp.ManifestChunksWritten
+	*cp = JobCheckpoint{
+		Phase:              "entries_listing",
+		LastProcessedIndex: -1,
+		RetryLimitStops:    cp.RetryLimitStops,
+		Container:          cp.Container,
+		IndexAttempts:      cp.IndexAttempts,
+	}
+	if saveErr := w.checkpoint.Save(ctx, cp); saveErr != nil {
+		log.Printf("no checkpoint saved: %v", saveErr)
+		return err
+	}
+	w.manifest.DeleteChunks(ctx, chunks)
+	return err
 }
 
 // statusUpdateInterval forces a checkpoint + status update even when fewer

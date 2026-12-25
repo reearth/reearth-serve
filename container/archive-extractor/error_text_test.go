@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -41,23 +40,20 @@ func TestCheckpointCutsLongErrorText(t *testing.T) {
 			"failed":  {long, "key too long"},
 		} {
 			t.Run(name, func(t *testing.T) {
-				srv := &statusServer{}
-				ts := httptest.NewServer(srv)
-				defer ts.Close()
-
 				storage := rejectingStorage{&checkpointStorage{MemoryStorage: NewMemoryStorage()}}
 				archive := zerosTar(t, &tar.Header{Name: tc.path, Size: 1})
-				if err := runArchive(t, storage, "a", "a.tar", archive, ExtractionConfig{WorkerAPIURL: ts.URL}); err != nil {
-					t.Fatal(err)
+				runErr := runArchive(t, storage, "a", "a.tar", archive, ExtractionConfig{})
+				if !errors.Is(runErr, errNothingStored) {
+					t.Fatalf("Run error = %v, want that nothing was stored", runErr)
 				}
-				errs := storage.checkpoints[len(storage.checkpoints)-1].Errors
+				errs := beforeStartingOver(t, storage.checkpoints).Errors
 				if len(errs) != 1 {
 					t.Fatalf("checkpoint holds %d errors, want 1", len(errs))
 				}
 				assertCut(t, "path", errs[0].Path, ".txt")
 				assertCut(t, "error", errs[0].Error, tc.reason)
-				if msg := lastJobError(srv); len(msg) > 3*errorTextCap || !strings.HasSuffix(msg, tc.reason) {
-					t.Errorf("job error is %d bytes, want at most %d ending in %q", len(msg), 3*errorTextCap, tc.reason)
+				if msg := runErr.Error(); len(msg) > 3*errorTextCap || !strings.HasSuffix(msg, tc.reason) {
+					t.Errorf("Run error is %d bytes, want at most %d ending in %q", len(msg), 3*errorTextCap, tc.reason)
 				}
 			})
 		}

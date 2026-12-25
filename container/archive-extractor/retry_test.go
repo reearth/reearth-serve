@@ -257,12 +257,9 @@ func TestRunStopsAtTheRetryLimit(t *testing.T) {
 		t.Errorf("%d checkpoints although no time passed, want only the one at the stop", got)
 	}
 
-	if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); err != nil {
-		t.Fatalf("resumed Run: %v", err)
-	}
-	want := fmt.Sprintf("%d of %d entries failed", entries, entries)
-	if msg, _ := srv.last()["error"].(string); !strings.HasPrefix(msg, want) {
-		t.Errorf("completion error = %q, want prefix %q", msg, want)
+	want := fmt.Sprintf("the first of %d: ", entries)
+	if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); !errors.Is(err, errNothingStored) || !strings.Contains(err.Error(), want) {
+		t.Fatalf("resumed Run error = %v, want that nothing was stored and %q", err, want)
 	}
 }
 
@@ -284,12 +281,9 @@ func TestFailuresAreNotCheckpointedByCount(t *testing.T) {
 			storage.onPut = func(context.Context, string) error { return errInjected }
 
 			clock := &fakeClock{}
-			if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); err != nil {
-				t.Fatalf("Run: %v", err)
-			}
-			want := fmt.Sprintf("%d of %d entries failed", entries, entries)
-			if msg, _ := srv.last()["error"].(string); !strings.HasPrefix(msg, want) {
-				t.Errorf("completion error = %q, want prefix %q", msg, want)
+			want := fmt.Sprintf("the first of %d: ", entries)
+			if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); !errors.Is(err, errNothingStored) || !strings.Contains(err.Error(), want) {
+				t.Fatalf("Run error = %v, want that nothing was stored and %q", err, want)
 			}
 			if got := len(storage.checkpoints); got != 0 {
 				t.Errorf("%d checkpoints although no time passed and nothing was stored, want none", got)
@@ -510,12 +504,9 @@ func TestResumeCountsAnErrorAboveTheResumeIndexOnce(t *testing.T) {
 	}
 
 	storage.onPut = func(context.Context, string) error { return errors.New("injected upload failure") }
-	if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); err != nil {
-		t.Fatalf("resumed Run: %v", err)
-	}
-	want := fmt.Sprintf("%d of %d entries failed", entries, entries)
-	if msg, _ := srv.last()["error"].(string); !strings.HasPrefix(msg, want) {
-		t.Errorf("completion error = %q, want prefix %q", msg, want)
+	want := fmt.Sprintf("the first of %d: ", entries)
+	if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); !errors.Is(err, errNothingStored) || !strings.Contains(err.Error(), want) {
+		t.Fatalf("resumed Run error = %v, want that nothing was stored and %q", err, want)
 	}
 }
 
