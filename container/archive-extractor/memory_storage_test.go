@@ -45,7 +45,7 @@ func (m *MemoryStorage) GetObjectRange(_ context.Context, key string, offset, le
 		return nil, fmt.Errorf("get object range %s: %w", key, ErrObjectNotFound)
 	}
 	if offset >= int64(len(obj.data)) {
-		return io.NopCloser(bytes.NewReader(nil)), nil
+		return nil, fmt.Errorf("get object range %s: %w", key, errRangeNotServed)
 	}
 	end := offset + length
 	if end > int64(len(obj.data)) {

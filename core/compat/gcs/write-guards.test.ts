@@ -33,6 +33,31 @@ describe("a copy", () => {
   });
 });
 
+describe("a caller who may not write the bucket", () => {
+  test.each([
+    ["multipart", "multipart/related; boundary=b", "viewer", "media", 403],
+    ["multipart", "multipart/related; boundary=b", "editor", "other", 404],
+    ["resumable", "application/json", "viewer", "media", 403],
+    ["resumable", "application/json", "editor", "other", 404],
+  ] as const)(
+    "is refused before the body of a %s upload is read (%s, %s of %s)", async (uploadType, contentType, role, bucket, status) => {
+      const f = await compatFixture();
+      const headers = bearer(await accessToken(f, await keyFor(f, role, bucket)));
+      let read = 0;
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          read++;
+          controller.enqueue(new Uint8Array(1024));
+          if (read === 64) controller.close();
+        },
+      }, { highWaterMark: 0 });
+      const res = await onApi(f, `${UPLOADS}?uploadType=${uploadType}&name=a.txt`, {
+        method: "POST", headers: { ...headers, "Content-Type": contentType }, body, duplex: "half",
+      } as RequestInit);
+      expect([res.status, read]).toEqual([status, 0]);
+    });
+});
+
 describe("the name of an object on a signed JSON upload", () => {
   const related = "multipart/related; boundary=b";
   const multipart = `--b\r\nContent-Type: application/json\r\n\r\n{"name":"body.txt"}\r\n--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--`;
@@ -92,6 +117,8 @@ describe("an ACL in a form Serve does not read, on a bucket that is public by de
     ["?X-Goog-Acl=private", {}],
     ["?predefinedAcl=private", {}],
     ["?ACL=private", {}],
+    ["?destinationPredefinedAcl=private", {}],
+    ["", { destinationPredefinedAcl: "private" }],
     ["", { "x-amz-grant-read": "id=1" }],
     ["?x-amz-grant-read=id%3D1", {}],
   ] as const)("is refused on an XML PUT: %s %j", async (query, header) => {
@@ -113,6 +140,10 @@ describe("an ACL in a form Serve does not read, on a bucket that is public by de
     ["&predefinedacl=private", {}],
     ["&predefinedAcl=&predefinedacl=private", {}],
     ["&predefinedAcl=publicRead&predefinedacl=private", {}],
+    ["&destinationPredefinedAcl=private", {}],
+    ["&destinationpredefinedacl=private", {}],
+    ["&predefinedAcl=publicRead&destinationPredefinedAcl=private", {}],
+    ["", { destinationPredefinedAcl: "private" }],
   ] as const;
 
   test.each(FORMS)("is refused on a JSON upload: %s %j", async (query, header) => {
@@ -126,8 +157,10 @@ describe("an ACL in a form Serve does not read, on a bucket that is public by de
 
   test.each([
     ["resumable", { predefinedAcl: "private" }],
+    ["resumable", { destinationPredefinedAcl: "private" }],
     ["resumable", { ACL: [] }],
     ["multipart", { predefinedAcl: "private" }],
+    ["multipart", { destinationPredefinedAcl: "private" }],
     ["multipart", { ACL: [] }],
   ])("is refused in the metadata of a %s upload: %j", async (uploadType, acl) => {
     const { f, editor } = await publicBucket();

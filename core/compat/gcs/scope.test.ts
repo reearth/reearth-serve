@@ -148,7 +148,7 @@ describe("a resumable upload begun with a write-scoped token", () => {
 
   test("takes no chunk from a read-only token, and the writer's bytes are what get stored", async () => {
     const id = await begun("chunks.txt");
-    expect((await chunk(read, id, "bytes 0-3/*", "EVIL")).status).toBe(403);
+    expect((await chunk(read, id, "bytes 0-262143/*", "E".repeat(262144))).status).toBe(403);
     expect((await chunk(read, id, "bytes 0-3/4", "EVIL")).status).toBe(403);
     expect((await chunk(write, id, "bytes 0-3/4", "good")).status).toBe(200);
     const res = await onApi(s, "/media/chunks.txt", { headers: { Authorization: `Bearer ${read}` } });

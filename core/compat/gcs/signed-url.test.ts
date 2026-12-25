@@ -80,9 +80,9 @@ describe("a URL the Go client v1.69 signed with an application's options (conten
     expect(await verifySignedUrl(store(), request(req), { ...cfg, ...config })).toEqual({ ok: false, failure: { reason: "signature_mismatch" } });
   });
 
-  test("a changed client email names no credential", async () => {
+  test("a client email that names no credential is a wrong signature", async () => {
     const url = withParam("X-Goog-Credential", (v) => v.replace("0001@", "0002@"));
-    expect(await verifySignedUrl(store(), request({ url }), cfg)).toEqual({ ok: false, failure: { reason: "unknown_credential" } });
+    expect(await verifySignedUrl(store(), request({ url }), cfg)).toEqual({ ok: false, failure: { reason: "signature_mismatch" } });
   });
 
   test.each([
@@ -106,8 +106,8 @@ describe("a URL the Go client v1.69 signed with an application's options (conten
     expect(await verifySignedUrl(store(), request(), { ...cfg, now: signedAt - 61_000 })).toEqual({ ok: false, failure: { reason: "not_yet_valid" } });
   });
 
-  test("a revoked credential's URL is refused", async () => {
-    expect(await verifySignedUrl(store({ ...credential, revokedAt: 1 }), request(), cfg)).toEqual({ ok: false, failure: { reason: "unknown_credential" } });
+  test("a revoked credential's URL is a wrong signature", async () => {
+    expect(await verifySignedUrl(store({ ...credential, revokedAt: 1 }), request(), cfg)).toEqual({ ok: false, failure: { reason: "signature_mismatch" } });
   });
 
   test("a URL rewritten onto another host under a path prefix verifies once the prefix is configured", async () => {

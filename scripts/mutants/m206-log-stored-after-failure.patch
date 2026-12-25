@@ -1,0 +1,14 @@
+The log of a failed run is stored after the failure is reported.
+kills: ^TestNothingIsStoredAfterTheFinalReport$/^failed$
+diff --git a/container/archive-extractor/run_and_report.go b/container/archive-extractor/run_and_report.go
+--- a/container/archive-extractor/run_and_report.go
++++ b/container/archive-extractor/run_and_report.go
+@@ -26,7 +26,7 @@
+ 		// phase C alone. The Worker may have recorded it all the same.
+ 		return err
+ 	}
+-	w.storeLog(ctx, logs)
++	defer w.storeLog(ctx, logs)
+ 	if reportErr := w.reportFailure(ctx, err, logs.String()); reportErr != nil {
+ 		log.Printf("warning: failed to report job failure: %v", reportErr)
+ 	}
