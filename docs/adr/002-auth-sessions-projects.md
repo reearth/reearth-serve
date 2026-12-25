@@ -66,9 +66,9 @@ Additionally, the session middleware no longer silently accepts any
 client-asserted `X-Session-Id`. The header is now only honored when the
 ID already exists in KV (i.e. the server issued it earlier). Unknown
 well-formed IDs are ignored (since the amendment of 2026-12-25 only an upload
-then starts a session). This closes the replay path where a leaked session
-ID (from logs, shared URLs, or prior enumeration bugs) let an attacker
-inherit the victim's demo-mode assets and jobs.
+then starts a session), so a client cannot choose an ID of its own. An issued
+ID works for whoever holds it until it expires: it is a secret of the client
+that got it, to be kept out of logs and shared URLs.
 
 Projects also enforce workspace membership on read: `GET /projects/:id`
 and `GET /projects/?workspaceId=X` return 404 to non-members instead of
@@ -128,7 +128,7 @@ Demo-mode users (not logged in) receive a temporary session ID so they can track
 
 **KV key pattern:**
 ```
-session:{id}  →  { id, createdAt, expiresAt }  TTL: 3600s (same as asset TTL)
+session:{id}  →  { id, createdAt, expiresAt }  TTL: 7 days
 ```
 
 Sessions are ephemeral and auto-expire via KV TTL, consistent with the ephemeral asset model.
