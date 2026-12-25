@@ -2,6 +2,7 @@ import type { SqlClient } from "../../core/sql/port";
 import type { Deps } from "../../core/types";
 import type { ExtractionMessage } from "../../core/extraction/handler";
 import type { ThumbnailMessage } from "../../core/thumbnail/queue";
+import { needsArchiveIndex } from "../../core/asset/archive-settings";
 import type { VerificationMessage } from "../../core/integrity/verification";
 import type { BackfillMessage } from "../../core/integrity/backfill";
 import { SqlIntegrityBackfillStore } from "../../adapters/sql/integrity-backfill";
@@ -35,6 +36,9 @@ import { SqlKeyValue } from "../../adapters/sql/kv";
 import { openLibsqlClient } from "../../adapters/libsql/migrate";
 import { MemoryFileStorage } from "../../adapters/memory/storage";
 import { S3Client } from "../../adapters/s3/client";
+import { RunEnvironments } from "../../adapters/container/run-env";
+import { DockerEngine } from "../../adapters/docker/engine";
+import { DockerContainerLauncher } from "../../adapters/docker/launcher";
 import { ObjectGateway } from "../../adapters/object-gateway/gateway";
 import { RunLookup } from "../../adapters/object-gateway/runs";
 import { RunGrantCodec } from "../../core/container/grant";
@@ -56,7 +60,8 @@ import { rawFetch } from "./raw-fetch";
 const MIGRATIONS = [DOMAIN_MIGRATIONS, NODE_MIGRATIONS];
 
 const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
-const STUCK_THRESHOLD_MS = 24 * 60 * 60 * 1000;
+/** About five hours of waiting for a free container, as on Cloudflare. */
+const EXTRACTION_MAX_ATTEMPTS = 20;
 
 // A Node process has no Workers subrequest cap, so the cleanup loop gets a much
 // larger budget than Cloudflare's 700. It is still finite: the number bounds how
@@ -79,8 +84,10 @@ export type NodeRuntime = {
   thumbnailQueue: SqlJobQueue<ThumbnailMessage>;
   /** Concrete KeyValue, so the cron can sweep expired rows. */
   kv: SqlKeyValue;
-  /** The object store as containers see it. Null without a store, or without a secret to sign grants with. */
+  /** The object store as containers see it. Null without a launcher. */
   objectGateway: ObjectGateway | null;
+  /** Removes containers that ended or ran for too long. */
+  sweepContainers: () => Promise<void>;
 };
 
 /**
@@ -105,9 +112,20 @@ export function buildNodeRuntime(env: Env = process.env, database?: SqlClient): 
   const s3 = config.objectStore && new S3Client(config.objectStore);
 
   const kv = new SqlKeyValue(sql);
-  const extractionQueue = new SqlJobQueue<ExtractionMessage | VerificationMessage | BackfillMessage>(sql, "extraction");
+  const extractionQueue = new SqlJobQueue<ExtractionMessage | VerificationMessage | BackfillMessage>(sql, "extraction", { maxAttempts: EXTRACTION_MAX_ATTEMPTS });
   const storage = s3 ? new S3FileStorage(s3) : new MemoryFileStorage();
   const thumbnailQueue = new SqlJobQueue<ThumbnailMessage>(sql, "thumbnail");
+
+  const secret = config.internalApiSecret;
+  const grants = secret ? new RunGrantCodec(secret) : null;
+  const launcher = config.containerLauncher !== "none" && grants
+    ? new DockerContainerLauncher({
+      config: config.containerLauncher,
+      engine: new DockerEngine(config.containerLauncher.host),
+      environments: new RunEnvironments({ grants, callbackUrl: config.containerCallbackUrl, archiveIndex: needsArchiveIndex(config.archiveSettings) }),
+      storage,
+    })
+    : null;
 
   const waker = new WebhookWaker(async (woken) => { if (webhooks) await deliverDue(webhooks, WEBHOOK_BUDGET, woken); });
   const webhookSettings = parseWebhookSettings(env);
@@ -137,8 +155,8 @@ export function buildNodeRuntime(env: Env = process.env, database?: SqlClient): 
     backfillQueue: extractionQueue,
     integrityBackfills: new SqlIntegrityBackfillStore(sql),
     thumbnailQueue,
-    // `cron.ts` cannot load the codecs here, and there is no container.
-    thumbnails: { generators: { inline: null, container: false }, rows: new SqlThumbnailRows(sql) },
+    // `cron.ts` cannot load the codecs here.
+    thumbnails: { generators: { inline: null, container: launcher?.thumbnailGeneratorAvailable ?? false }, rows: new SqlThumbnailRows(sql) },
     requestLimits: new SqlRequestLimits(sql),
     storageUsage: new SqlStorageUsageStore(sql, config.storageQuotas),
     pendingCleanup: new SqlCleanupPendingStore(sql),
@@ -178,8 +196,8 @@ export function buildNodeRuntime(env: Env = process.env, database?: SqlClient): 
       jwksCache: kv,
     },
     tenancy: buildTenancy(config.tenancy, { sql, kv }),
-    containers: new UnavailableContainerLauncher(storage),
-    extractionStuckThresholdMs: STUCK_THRESHOLD_MS,
+    containers: launcher ?? new UnavailableContainerLauncher(storage),
+    extractionStuckThresholdMs: config.extractionStuckThresholdSeconds * 1000,
     limits: { subrequestBudget: CLEANUP_SUBREQUEST_BUDGET },
     backfillSettings: config.backfill,
     originalVersions: { mode: config.originalVersions, store: new SqlOriginalVersionStore(sql, recorder) },
@@ -189,18 +207,17 @@ export function buildNodeRuntime(env: Env = process.env, database?: SqlClient): 
       : null,
   };
 
-  const secret = config.internalApiSecret;
-  const objectGateway = s3 && secret
+  const objectGateway = launcher && s3 && grants && secret
     ? new ObjectGateway({
       client: s3,
-      grants: new RunGrantCodec(secret),
+      grants,
       runs: new RunLookup(deps),
       secret,
       overTls: config.containerCallbackUrl.startsWith("https:"),
     })
     : null;
 
-  return { config, deps, extractionQueue, thumbnailQueue, kv, objectGateway };
+  return { config, deps, extractionQueue, thumbnailQueue, kv, objectGateway, sweepContainers: async () => launcher?.sweep() };
 }
 
 /** `buildNodeRuntime` for every configuration, `DATABASE_URL` included. */

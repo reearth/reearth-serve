@@ -49,6 +49,14 @@ export default defineConfig({
       },
       {
         test: {
+          name: "docker",
+          include: ["adapters/docker/**/*.integration.test.ts"],
+          testTimeout: 120000,
+          hookTimeout: 60000,
+        },
+      },
+      {
+        test: {
           name: "e2e",
           env,
           include: ["e2e/**/*.test.ts"],

@@ -1,4 +1,4 @@
-import type { ArchiveExtractorParams, IntegrityVerifierParams } from "../../core/container/port";
+import type { IntegrityVerifierParams } from "../../core/container/port";
 
 export interface ObjectStoreCredentials {
   endpoint: string;
@@ -25,19 +25,6 @@ export function objectStoreEnv(
   };
 }
 
-/** The archive extractor's run parameters, addressed by job (ADR-005, amendment 2026-11-05). */
-export function archiveExtractorEnv(params: ArchiveExtractorParams, options: { archiveIndex: boolean }): Record<string, string> {
-  return {
-    JOB_ID: params.jobId,
-    ASSET_ID: params.assetId,
-    ...(params.versionId && { VERSION_ID: params.versionId }),
-    ARCHIVE_KEY: params.archiveKey,
-    ARCHIVE_FILENAME: params.archiveFilename,
-    ARCHIVE_FORMAT: params.archiveFormat,
-    ...(options.archiveIndex && { ARCHIVE_INDEX: "true" }),
-  };
-}
-
 /**
  * The archive-extractor image's verification mode (ADR-017 §2): `MODE=verify`
  * hashes `OBJECT_KEY` and reports to `JOB_ID`. See
@@ -54,35 +41,6 @@ export function integrityVerifierEnv(params: IntegrityVerifierParams): Record<st
 
 if (import.meta.vitest) {
   const { describe, expect, it } = import.meta.vitest;
-
-  describe("archiveExtractorEnv", () => {
-    const params: ArchiveExtractorParams = {
-      jobId: "j1",
-      assetId: "a1",
-      archiveKey: "assets/a1/v/v1/data.zip",
-      archiveFilename: "data.zip",
-      archiveFormat: "zip",
-    };
-
-    it("addresses a version's run by its job and version", () => {
-      expect(archiveExtractorEnv({ ...params, versionId: "v1" }, { archiveIndex: false })).toEqual({
-        JOB_ID: "j1",
-        ASSET_ID: "a1",
-        VERSION_ID: "v1",
-        ARCHIVE_KEY: "assets/a1/v/v1/data.zip",
-        ARCHIVE_FILENAME: "data.zip",
-        ARCHIVE_FORMAT: "zip",
-      });
-    });
-
-    it("omits VERSION_ID for an asset's own job", () => {
-      expect(archiveExtractorEnv(params, { archiveIndex: false })).not.toHaveProperty("VERSION_ID");
-    });
-
-    it("asks for an index only when the deployment reads archives in place", () => {
-      expect(archiveExtractorEnv(params, { archiveIndex: true })).toMatchObject({ ARCHIVE_INDEX: "true" });
-    });
-  });
 
   describe("integrityVerifierEnv", () => {
     it("selects verify mode and names the object and the job to report to", () => {

@@ -1,6 +1,7 @@
 import { Container } from "@cloudflare/containers";
 import { extractionGrant, RunGrantCodec, verificationGrant } from "../../core/container/grant";
-import { archiveExtractorEnv, integrityVerifierEnv, objectStoreEnv, type ObjectStoreCredentials } from "./container-env";
+import { archiveExtractorEnv } from "../container/run-env";
+import { integrityVerifierEnv, objectStoreEnv, type ObjectStoreCredentials } from "./container-env";
 import { R2PresignedUrlGenerator } from "./presigned";
 import { legacyThumbKey, versionThumbKey } from "../../core/asset/usecase/shared";
 import { THUMBNAIL_CONTENT_TYPE, THUMBNAIL_SIZES, thumbnailFilename, type ThumbnailSize } from "../../core/thumbnail/sizes";

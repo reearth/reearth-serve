@@ -5,6 +5,7 @@ import { parseDeliveryTokenKeys, type DeliveryKeyRing } from "../../core/access/
  * Environment parsing for the Node runtime, kept separate from the wiring so
  * it can be unit-tested without opening a database or a socket.
  */
+import { parseDockerLauncherConfig, type DockerLauncherConfig } from "../../adapters/docker/config";
 import { parseLibsqlConfig, type LibsqlConfig } from "../../adapters/libsql/config";
 import { parseS3Config, type S3Config } from "../../adapters/s3/config";
 import { parseTenancyConfig, type TenancyConfig } from "../../adapters/tenancy";
@@ -17,14 +18,15 @@ import { compatApiOrigin } from "../../core/compat/handler";
 import { parseNoticeConfig, type NoticeConfig } from "../../core/compat/notice-config";
 import { parseUpstreams, type UpstreamProfile } from "../../core/compat/upstream";
 import { checkSiteIsolation } from "../../core/site/isolation";
-import { normalizeSiteHostSuffix, siteHostLabel } from "../../core/site/middleware";
+import { isApexHost, normalizeSiteHostSuffix, siteHostLabel } from "../../core/site/middleware";
 import { parseStorageQuotas, type StorageQuotas } from "../../core/usage/quota";
 import { anonymousUploadEnabled } from "../../core/auth/anonymous-upload";
 import { DEFAULT_BACKFILL_BATCH_SIZE } from "../../core/integrity/backfill";
 import { parseEventRetention, type EventRetention } from "../../core/event/settings";
 import { parseOriginalVersions, type OriginalVersionsMode } from "../../core/asset/original-versions";
 
-export type ContainerLauncherKind = "none";
+/** What starts containers for archives and large images. */
+export type ContainerLauncherConfig = "none" | DockerLauncherConfig;
 
 export type NodeConfig = {
   port: number;
@@ -87,7 +89,7 @@ export type NodeConfig = {
   siteFallbackOrigin: string | undefined;
   /** Parsed `OBJECT_STORE_*`. Null keeps files in memory. */
   objectStore: S3Config | null;
-  containerLauncher: ContainerLauncherKind;
+  containerLauncher: ContainerLauncherConfig;
   /**
    * `INTEGRITY_BACKFILL_ENABLED=true`: the cron hashes rows stored before
    * ADR-017, at most `INTEGRITY_BACKFILL_BATCH_SIZE` jobs open at once
@@ -104,6 +106,8 @@ export type NodeConfig = {
    * another one, only the internal endpoints answer.
    */
   containerCallbackUrl: string;
+  /** `EXTRACTION_STUCK_THRESHOLD_SECONDS`: how long a job may go without a report before the cron starts it again. */
+  extractionStuckThresholdSeconds: number;
   deliveryTokenKeys: DeliveryKeyRing | null;
   compatApiHost: string | undefined;
   compatObjectsHost: string | undefined;
@@ -117,6 +121,9 @@ export type NodeConfig = {
 
 const DEFAULT_PORT = 8788;
 const DEFAULT_ASSET_TTL_SECONDS = 3600;
+/** The extractor reports every two minutes. Without a launcher, sooner retries would only use up a job's few. */
+const DEFAULT_STUCK_THRESHOLD_SECONDS = { withLauncher: 30 * 60, without: 24 * 60 * 60 };
+const MIN_LAUNCHER_SECRET_LENGTH = 32;
 
 export type Env = Record<string, string | undefined>;
 
@@ -127,6 +134,15 @@ export function loadConfig(env: Env): NodeConfig {
   const compatHosts = parseCompatHosts({ api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST, s3: env.COMPAT_S3_HOST }, { baseUrl, siteHostSuffix: env.SITE_HOST_SUFFIX });
   const anonymousUpload = anonymousUploadEnabled(env, baseUrl);
   const blobStorageEnabled = env.BLOB_STORAGE_ENABLED === "true";
+  const launcher = containerLauncher(env);
+  const containerCallbackUrl = env.CONTAINER_CALLBACK_URL
+    ? callbackUrl(env.CONTAINER_CALLBACK_URL, { compatHosts, siteHostSuffix: env.SITE_HOST_SUFFIX })
+    : baseUrl;
+  const objectStore = parseS3Config(env);
+  const loopbackOnly = anonymousUpload && env.ANONYMOUS_UPLOAD_IN_PRODUCTION !== "true";
+  if (launcher !== "none") {
+    requireLauncherSettings({ objectStore, loopbackOnly, containerCallbackUrl, internalApiSecret: env.INTERNAL_API_SECRET });
+  }
   return {
     port,
     baseUrl,
@@ -140,7 +156,7 @@ export function loadConfig(env: Env): NodeConfig {
     credentialedOrigins: parseCredentialedOrigins(env.CREDENTIALED_ORIGINS),
     anonymousUploadEnabled: anonymousUpload,
     blobStorageEnabled,
-    loopbackOnly: anonymousUpload && env.ANONYMOUS_UPLOAD_IN_PRODUCTION !== "true",
+    loopbackOnly,
     trustProxy: env.TRUST_PROXY === "true",
     assetTtlSeconds: intOr(env.ASSET_TTL_SECONDS, DEFAULT_ASSET_TTL_SECONDS),
     oidcIssuerUrl: env.OIDC_ISSUER_URL || undefined,
@@ -150,8 +166,8 @@ export function loadConfig(env: Env): NodeConfig {
     siteDnsResolverUrl: env.SITE_DNS_RESOLVER_URL || undefined,
     siteFallbackOrigin: env.SITE_FALLBACK_ORIGIN || undefined,
     tenancy: parseTenancyConfig(env),
-    objectStore: parseS3Config(env),
-    containerLauncher: containerLauncher(env.CONTAINER_LAUNCHER),
+    objectStore,
+    containerLauncher: launcher,
     archiveSettings: parseArchiveSettings(env),
     backfill: {
       enabled: blobStorageEnabled && env.INTEGRITY_BACKFILL_ENABLED === "true",
@@ -159,9 +175,11 @@ export function loadConfig(env: Env): NodeConfig {
     },
     eventRetention: parseEventRetention(env),
     originalVersions: parseOriginalVersions(env.ORIGINAL_VERSIONS),
-    containerCallbackUrl: env.CONTAINER_CALLBACK_URL
-      ? callbackUrl(env.CONTAINER_CALLBACK_URL, { compatHosts, siteHostSuffix: env.SITE_HOST_SUFFIX })
-      : baseUrl,
+    containerCallbackUrl,
+    extractionStuckThresholdSeconds: intOr(
+      env.EXTRACTION_STUCK_THRESHOLD_SECONDS,
+      launcher === "none" ? DEFAULT_STUCK_THRESHOLD_SECONDS.without : DEFAULT_STUCK_THRESHOLD_SECONDS.withLauncher,
+    ),
     deliveryTokenKeys: env.DELIVERY_TOKEN_KEYS ? parseDeliveryTokenKeys(env.DELIVERY_TOKEN_KEYS) : null,
     compatApiHost: compatHosts.api,
     compatObjectsHost: compatHosts.objects,
@@ -186,16 +204,34 @@ function callbackUrl(value: string, others: { compatHosts: CompatHostConfig; sit
   return url.origin;
 }
 
-function containerLauncher(value: string | undefined): ContainerLauncherKind {
-  const kind = value || "none";
-  if (kind !== "none") {
-    // Deliberately not a silent fallback: a deployment that asked for docker
-    // and got a no-op would look healthy while every extraction stalled.
-    throw new Error(
-      `CONTAINER_LAUNCHER="${kind}" is not supported by the Node runtime (only "none" is implemented)`,
-    );
-  }
+function containerLauncher(env: Env): ContainerLauncherConfig {
+  const kind = env.CONTAINER_LAUNCHER || "none";
+  if (kind === "docker") return parseDockerLauncherConfig(env);
+  // Deliberately not a silent fallback: a deployment that asked for another
+  // launcher would look healthy while every extraction stalled.
+  if (kind !== "none") throw new Error('CONTAINER_LAUNCHER must be "none" or "docker"');
   return kind;
+}
+
+/** Containers reach files and report progress through this server, so a launcher is useless without these. */
+function requireLauncherSettings(settings: {
+  objectStore: S3Config | null;
+  loopbackOnly: boolean;
+  containerCallbackUrl: string;
+  internalApiSecret: string | undefined;
+}): void {
+  const required = "a container launcher needs";
+  if (!settings.objectStore) throw new Error(`${required} OBJECT_STORE_*: containers read and write files there`);
+  if ((settings.internalApiSecret ?? "").length < MIN_LAUNCHER_SECRET_LENGTH) {
+    // A container that was taken over can test guesses against its own grant.
+    throw new Error(`${required} INTERNAL_API_SECRET with at least ${MIN_LAUNCHER_SECRET_LENGTH} random characters`);
+  }
+  if (isApexHost(new URL(settings.containerCallbackUrl).host, "", undefined)) {
+    throw new Error(`${required} CONTAINER_CALLBACK_URL, an address of this server that containers can reach; localhost is the container itself`);
+  }
+  if (settings.loopbackOnly) {
+    throw new Error(`${required} a server that listens beyond loopback: set ANONYMOUS_UPLOAD_IN_PRODUCTION="true" or turn ANONYMOUS_UPLOAD_ENABLED off`);
+  }
 }
 
 function intOr(value: string | undefined, fallback: number): number {
