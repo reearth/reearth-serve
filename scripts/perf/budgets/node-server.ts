@@ -10,7 +10,7 @@ import type { SqlClient, SqlStatement } from "../../../core/sql/port";
 import { buildNodeRuntime } from "../../../runtime/node/deps";
 import { createNodeHandler } from "../../../runtime/node/index";
 import { withBodyRead } from "../../../runtime/node/request-body";
-import { record, reset, settled, taken, type Kind } from "./recorder";
+import { kindOfFetch, missed, record, recorded, taken, type Kind } from "./recorder";
 
 let sql: SqlClient | undefined;
 const asStatement = ({ sql, args }: SqlStatement) => ({ sql, args: JSON.stringify(args ?? [], (_, v: unknown) => (typeof v === "bigint" ? String(v) : v)) });
@@ -32,6 +32,14 @@ NodeSqlClient.prototype.batch = function (statements) {
 const { send } = S3Client.prototype;
 S3Client.prototype.send = function (request) {
   return record({ kind: "store", name: request.operation, target: `${request.path} ${request.headers?.Range ?? ""}` }, () => send.call(this, request));
+};
+
+const realFetch = globalThis.fetch;
+globalThis.fetch = (input, init) => {
+  const url = input instanceof Request ? input.url : String(input);
+  // The object-store client is counted by operation above.
+  if (url.startsWith(process.env.OBJECT_STORE_ENDPOINT!)) return realFetch(input, init);
+  return record({ kind: kindOfFetch(url, process.env.EXTERNAL_DIRECTORY_URL), name: init?.method ?? "GET", target: url }, () => realFetch(input, init));
 };
 
 const runtime = buildNodeRuntime();
@@ -79,13 +87,12 @@ function measured(env: HttpBindings, answer: () => Promise<Response>): Promise<R
 const controls: Record<string, (request: Request, url: URL) => Promise<unknown>> = {
   async reset(_, url) {
     watchMemory = url.searchParams.has("memory");
-    reset();
   },
   async take() {
     await finished;
-    await settled();
-    return { operations: taken(), ...used };
+    return { operations: await taken(), ...used };
   },
+  async missed() { return missed(); },
   async cold(_, url) {
     handler = freshHandler();
     if (url.searchParams.has("process")) resetJWKSCache();
@@ -116,7 +123,7 @@ const server = serve({
     const bindings = env as HttpBindings;
     const url = new URL(request.url);
     if (url.pathname.startsWith("/__perf/")) return Response.json(await controls[url.pathname.slice(8)](request, url) ?? null);
-    return withBodyRead(await measured(bindings, () => handler(request, bindings)), bindings.incoming);
+    return withBodyRead(await measured(bindings, () => recorded(() => handler(request, bindings))), bindings.incoming);
   },
 }, () => process.send!({ port: (server.address() as AddressInfo).port }));
 process.on("disconnect", () => process.exit(0));

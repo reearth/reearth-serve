@@ -14,7 +14,8 @@ export type World = Awaited<ReturnType<typeof buildWorld>>;
 
 export async function buildWorld(server: Server, { large, entries }: { large: boolean; entries?: number }) {
   const many = large ? 10_000 : 1_000;
-  const manyEntries = entries ?? (large ? 100_000 : 10_000);
+  // Large enough that the archive's directory does not fit in one read from its end, so it gets an index.
+  const manyEntries = entries ?? (large ? 100_000 : 20_000);
   const tokens = { alice: `Bearer ${await server.token("alice")}`, mallory: `Bearer ${await server.token("mallory")}` };
   const alice = { Authorization: tokens.alice };
 
@@ -25,8 +26,13 @@ export async function buildWorld(server: Server, { large, entries }: { large: bo
   };
   const post = <T>(path: string, body: unknown) => json<T>({ path, headers: alice, body: JSON.stringify(body) });
 
-  const workspace = (await post<{ workspace: { id: string } }>("/api/v1/workspaces", { name: "budgets" })).workspace.id;
-  const manyWorkspace = (await post<{ workspace: { id: string } }>("/api/v1/workspaces", { name: "many" })).workspace.id;
+  const newWorkspace = async (name: string) => {
+    if (!server.directory) return (await post<{ workspace: { id: string } }>("/api/v1/workspaces", { name })).workspace.id;
+    server.directory.set(name, ["alice"]);
+    return name;
+  };
+  const workspace = await newWorkspace("budgets");
+  const manyWorkspace = await newWorkspace("many");
   const project = (name: string, workspaceId: string) =>
     post<{ project: { id: string } }>("/api/v1/projects", { name, workspaceId }).then((r) => r.project.id);
   const files = await project("files", workspace);
@@ -69,6 +75,8 @@ export async function buildWorld(server: Server, { large, entries }: { large: bo
     return { id: await upload(`z${entries}.zip`, bytes, { type: "application/zip" }), entries };
   };
   const zips = { small: await zipOf(100), large: await zipOf(manyEntries) };
+  const [[indexed]] = await server.sql({ sql: "SELECT id FROM assets WHERE id = ? AND json_extract(meta, '$.container') IS NOT NULL", args: [zips.large.id] });
+  if (!indexed) throw new Error(`the archive of ${manyEntries} entries has no index`);
   /** The same archives, as they are when nothing has written an index for them. */
   const unindexed = { small: await zipOf(101), large: await zipOf(manyEntries - 1) };
   for (const zip of Object.values(unindexed)) {
@@ -90,9 +98,19 @@ export async function buildWorld(server: Server, { large, entries }: { large: bo
   await fillAssets(server, file1k, { project_id: null, session_id: session }, many);
   await fillRows(server, "asset_versions", version as string, { asset_id: "'0000000000000001'", version: "seq.n" }, 200);
 
-  const joined = 30;
-  await fillRows(server, "workspaces", workspace, {}, joined);
-  await server.sql({ sql: "INSERT INTO members (workspace_id, user_id, role, created_at, updated_at) SELECT id, 'bob', 'editor', 0, 0 FROM workspaces LIMIT ?", args: [joined] });
+  /** Bob belongs to 30 workspaces, with one project and one asset in each. */
+  const joined = Array.from({ length: 30 }, (_, i) => `joined-${i}`);
+  for (const id of joined) {
+    if (server.directory) server.directory.set(id, ["bob"]);
+    else {
+      await server.sql(
+        { sql: "INSERT INTO workspaces (id, name, created_at, updated_at) VALUES (?, ?, 0, 0)", args: [id, id] },
+        { sql: "INSERT INTO members (workspace_id, user_id, role, created_at, updated_at) VALUES (?, 'bob', 'editor', 0, 0)", args: [id] },
+      );
+    }
+    await server.sql({ sql: "INSERT INTO projects (id, name, owner_id, workspace_id, created_at, updated_at) VALUES (?, ?, 'bob', ?, 0, 0)", args: [`p-${id}`, id, id] });
+    await fillAssets(server, file1k, { project_id: `p-${id}`, session_id: null }, 1);
+  }
 
   await server.sql({
     sql: "INSERT INTO site_hosts (hostname, asset_id, project_id, kind, verified_at, created_at) VALUES (?, ?, ?, 'name', 0, 0)",
@@ -109,15 +127,16 @@ export async function buildWorld(server: Server, { large, entries }: { large: bo
     for (let i = 0; i < 40; i++) await server.put(`assets/${id}/files/${i}.bin`, new Uint8Array(8));
     return id;
   };
+  const expired = async () => Number((await server.sql({ sql: "SELECT COUNT(*) n FROM assets WHERE expires_at = 1" }))[0][0].n);
   /** Assets whose time is up, for the scheduled run. */
   const expire = async (count: number) => {
-    const [[{ n }]] = await server.sql({ sql: "SELECT COUNT(*) n FROM assets WHERE expires_at = 1" });
-    if (Number(n) >= count) return;
-    await fillRows(server, "assets", file1k, { project_id: "NULL", session_id: "'expired'", expires_at: "1" }, count - Number(n));
+    const n = await expired();
+    if (n >= count) return;
+    await fillRows(server, "assets", file1k, { project_id: "NULL", session_id: "'expired'", expires_at: "1" }, count - n);
   };
 
   return {
-    alice, bob: { Authorization: `Bearer ${await server.token("bob")}` }, spareArchive, expire, mallory: { Authorization: tokens.mallory }, workspace, manyWorkspace, files, small, big, session,
+    alice, bob: { Authorization: `Bearer ${await server.token("bob")}` }, spareArchive, expire, expired, mallory: { Authorization: tokens.mallory }, workspace, manyWorkspace, files, small, big, session,
     file1k, file1m, gzipped, versioned, version: version as string, huge, hugeSize: large ? GIB : 16 * MIB,
     restricted, deliveryToken: token, zips, unindexed, extracted, spare, upload, json, manyVersions: "0000000000000001",
   };

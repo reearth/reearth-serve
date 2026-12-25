@@ -43,7 +43,7 @@ const port = Number(process.env.PORT);
 /** The variables this process was started with, by the names it was given. */
 const vars = Object.fromEntries((process.env.WORKER_VARS ?? "").split(",").map((name) => [name, process.env[name]!]));
 const mf = new Miniflare(convertV4MiniflareOptions({
-  host: "127.0.0.1", port, inspectorPort: process.env.INSPECTOR_PORT ? Number(process.env.INSPECTOR_PORT) : undefined,
+  host: "127.0.0.1", port, cf: false, inspectorPort: process.env.INSPECTOR_PORT ? Number(process.env.INSPECTOR_PORT) : undefined,
   name: "serve", modulesRoot: out,
   modules: [{ type: "ESModule", path: path.join(out, "worker.js") }, ...wasm.map((m) => ({ ...m, path: path.join(out, m.path) }))],
   compatibilityDate: "2025-03-10", compatibilityFlags: ["nodejs_compat"],

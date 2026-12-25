@@ -5,7 +5,7 @@ import { once } from "node:events";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
-import { exportJWK, generateKeyPair, SignJWT } from "jose";
+import { decodeJwt, exportJWK, generateKeyPair, SignJWT } from "jose";
 import type { Operation } from "./recorder";
 
 export type Runtime = "node" | "workers";
@@ -25,6 +25,8 @@ export interface Reply {
   status: number;
   headers: http.IncomingHttpHeaders;
   bytes: number;
+  lines: number;
+  /** The start of the body. */
   body: Buffer;
   firstByteMs: number;
   ms: number;
@@ -34,6 +36,7 @@ export interface Taken { operations: Operation[]; cpuMs?: number; ms?: number; h
 
 const AUDIENCE = "budgets";
 const HELD_REPLY = 1024 * 1024;
+const REQUEST_TIMEOUT_MS = 60_000;
 const key = (text: string) => Buffer.from(text.padEnd(32, "-")).toString("base64");
 const ring = (text: string) => JSON.stringify({ active: "k", keys: { k: key(text) } });
 
@@ -47,18 +50,24 @@ export interface Server {
   /** Stores an object directly. A number stores that many zero bytes. */
   put(key: string, content: Uint8Array | number, contentType?: string, contentEncoding?: string): Promise<void>;
   token(sub: string): Promise<string>;
+  /** The workspaces of the external directory, when the runtime uses one. */
+  directory?: Directory;
   stop(): Promise<void>;
 }
 
-export async function startServer(runtime: Runtime, { inspect = false } = {}): Promise<Server> {
+/** Workspace IDs to the users who may write to them. */
+export type Directory = Map<string, string[]>;
+
+export async function startServer(runtime: Runtime, { inspect = false, withDirectory = false } = {}): Promise<Server> {
   const issuer = await startIssuer();
+  const directory = withDirectory ? await startDirectory() : undefined;
   const [port, inspectorPort] = [await freePort(), await freePort()];
   const vars: Record<string, string> = {
     BASE_URL: `http://localhost:${port}`, ASSET_TTL_SECONDS: "86400",
     ANONYMOUS_UPLOAD_ENABLED: "true", ANONYMOUS_UPLOAD_IN_PRODUCTION: "true", BLOB_STORAGE_ENABLED: "true",
     INTERNAL_API_SECRET: "budgets-internal", SIGNING_SECRET: "budgets-signing",
     DELIVERY_TOKEN_KEYS: ring("budgets-delivery"), WEBHOOK_SECRET_KEYS: ring("budgets-webhook"),
-    OIDC_ISSUER_URL: issuer.url, OIDC_AUDIENCE: AUDIENCE,
+    OIDC_ISSUER_URL: issuer.url, OIDC_AUDIENCE: AUDIENCE, ...(directory && { EXTERNAL_DIRECTORY_URL: directory.url }),
     SITE_HOST_SUFFIX: `.localhost:${port}`, SITE_REGISTRABLE_DOMAIN: "localhost", SITE_DOMAIN_IS_PUBLIC_SUFFIX: "true",
   };
   const children: ChildProcess[] = [];
@@ -112,11 +121,13 @@ export async function startServer(runtime: Runtime, { inspect = false } = {}): P
       if (reply.status !== 200) throw new Error(`put ${objectKey}: ${reply.status} ${reply.body.toString().slice(0, 300)}`);
     },
     token: (sub) => issuer.token(sub),
+    directory: directory?.workspaces,
     async stop() {
       agent.destroy();
       issuer.server.close();
+      directory?.server.close();
       await Promise.all(children.map(async (child) => {
-        if (child.exitCode !== null) return;
+        if (child.exitCode !== null || child.signalCode !== null) return;
         const gone = once(child, "exit");
         child.disconnect();
         await gone;
@@ -139,15 +150,18 @@ function request(agent: http.Agent, port: number, ask: Ask, held = HELD_REPLY, z
       const firstByteMs = performance.now() - from;
       const chunks: Buffer[] = [];
       let bytes = 0;
-      const done = () => resolve({ status: res.statusCode!, headers: res.headers, bytes, body: Buffer.concat(chunks), firstByteMs, ms: performance.now() - from });
+      let lines = 0;
+      const done = () => resolve({ status: res.statusCode!, headers: res.headers, bytes, lines, body: Buffer.concat(chunks), firstByteMs, ms: performance.now() - from });
       res.on("data", (chunk: Buffer) => {
         bytes += chunk.byteLength;
+        for (let at = chunk.indexOf(10); at >= 0; at = chunk.indexOf(10, at + 1)) lines++;
         if (bytes <= held) chunks.push(chunk);
       });
       res.on("end", done);
       res.on("error", reject);
     });
     req.on("error", reject);
+    req.setTimeout(REQUEST_TIMEOUT_MS, () => req.destroy(new Error(`${ask.method ?? "GET"} ${ask.path}: no answer in ${REQUEST_TIMEOUT_MS} ms`)));
     if (!zeros) return void req.end(body);
     const chunk = Buffer.alloc(1024 * 1024);
     let left = zeros;
@@ -176,6 +190,30 @@ async function startIssuer() {
   const token = (sub: string) => new SignJWT({ sub, email: `${sub}@example.com`, name: sub })
     .setProtectedHeader({ alg: "RS256", kid: "k" }).setIssuer(url).setAudience(AUDIENCE).setIssuedAt().setExpirationTime("2h").sign(privateKey);
   return { server, url, token };
+}
+
+/** The three routes of docs/external-directory/README.md. A user's ID is the subject of the token. */
+async function startDirectory() {
+  const workspaces: Directory = new Map();
+  const server = http.createServer((req, res) => {
+    const caller = decodeJwt(req.headers.authorization!.slice("Bearer ".length)).sub!;
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      res.setHeader("Content-Type", "application/json");
+      const route = `${req.method} ${req.url!.split("?")[0]}`;
+      if (route === "GET /api/users/me") return void res.end(JSON.stringify({ id: caller }));
+      if (route === "GET /api/workspaces") {
+        const mine = [...workspaces].filter(([, users]) => users.includes(caller));
+        return void res.end(JSON.stringify(mine.map(([id, users]) => ({ id, name: id, alias: `alias-${id}`, members: users.map((user_id) => ({ user_id, role: "owner" })) }))));
+      }
+      const { workspace_alias } = JSON.parse(Buffer.concat(chunks).toString()) as { workspace_alias: string };
+      res.end(JSON.stringify({ allowed: workspaces.get(workspace_alias.slice("alias-".length))?.includes(caller) ?? false }));
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return { server, workspaces, url: `http://localhost:${(server.address() as AddressInfo).port}` };
 }
 
 async function freePort(): Promise<number> {

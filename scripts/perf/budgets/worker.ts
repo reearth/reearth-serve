@@ -2,7 +2,7 @@
 import runtime, * as instrumented from "../../../runtime/cloudflare/index";
 import { resetJWKSCache } from "../../../core/auth/jwks";
 import type { SqlStatement } from "../../../core/sql/port";
-import { record, reset, settled, taken, type Operation } from "./recorder";
+import { kindOfFetch, missed, record, recorded, taken, type Operation } from "./recorder";
 
 export { ArchiveExtractorContainer, ThumbnailContainer } from "../../../runtime/cloudflare/index";
 
@@ -58,11 +58,12 @@ const rangeOf = (options: unknown) => JSON.stringify((options as { range?: unkno
 /** Multipart uploads go to the bucket's S3 endpoint, which only exists where the bucket does. */
 const S3_HOST = "s3.invalid";
 let bucket: R2Bucket;
+let directory: string | undefined;
 const realFetch = globalThis.fetch;
 globalThis.fetch = (input, init) => {
   const request = new Request(input as RequestInfo, init);
   const url = new URL(request.url);
-  if (url.hostname !== S3_HOST) return record({ kind: "fetch", name: request.method, target: request.url }, () => realFetch(request));
+  if (url.hostname !== S3_HOST) return record({ kind: kindOfFetch(request.url, directory), name: request.method, target: request.url }, () => realFetch(request));
   const key = decodeURIComponent(url.pathname.split("/").slice(2).join("/"));
   if (url.searchParams.has("uploads")) {
     return record({ kind: "store", name: "createMultipartUpload", target: key }, async () => new Response("<UploadId>upload</UploadId>"));
@@ -75,11 +76,9 @@ globalThis.fetch = (input, init) => {
 };
 
 const controls: Record<string, (request: Request, env: Env, url: URL) => Promise<unknown>> = {
-  async reset() { reset(); },
-  async take() {
-    await settled();
-    return { operations: taken() };
-  },
+  async reset() {},
+  async take() { return { operations: await taken() }; },
+  async missed() { return missed(); },
   async cold(_request, _env, url) {
     resetArchives();
     if (url.searchParams.has("process")) resetJWKSCache();
@@ -103,6 +102,7 @@ export default {
     const url = new URL(request.url);
     if (url.pathname.startsWith("/__perf/")) return Response.json(await controls[url.pathname.slice(8)](request, env, url) ?? null);
     bucket = env.STORAGE;
+    directory = env.EXTERNAL_DIRECTORY_URL;
     const measured = {
       ...env,
       DB: countedDb(env.DB),
@@ -113,9 +113,9 @@ export default {
     };
     // The Node runtime has a route for what a trigger starts here.
     if (url.pathname === "/internal/cron") {
-      await runtime.scheduled!({ cron: "*/10 * * * *", scheduledTime: Date.now(), noRetry() {} } as ScheduledController, measured, ctx);
+      await recorded(() => runtime.scheduled!({ cron: "*/10 * * * *", scheduledTime: Date.now(), noRetry() {} } as ScheduledController, measured, ctx));
       return Response.json(null);
     }
-    return runtime.fetch!(request, measured, ctx);
+    return recorded(() => runtime.fetch!(request, measured, ctx));
   },
 } satisfies ExportedHandler<Env>;

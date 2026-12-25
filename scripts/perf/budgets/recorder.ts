@@ -1,11 +1,14 @@
 /**
- * What one request asked of its database, key-value store, object store and
- * queues. Requests are measured one at a time, so one log per process is enough.
+ * What one request asked of its database, key-value store, object store, queues
+ * and external directory. Each request has a log of its own, which its work after
+ * the response still finds.
  *
  * `start` and `end` count events, not time: a Worker's clock stands still while
  * it computes, and order is all that `waits` needs.
  */
-export type Kind = "db" | "kv" | "store" | "queue" | "fetch";
+import { AsyncLocalStorage } from "node:async_hooks";
+
+export type Kind = "db" | "kv" | "store" | "queue" | "directory" | "fetch";
 
 export interface Statement {
   sql: string;
@@ -23,24 +26,38 @@ export interface Operation {
   end: number;
 }
 
-let clock = 0;
-let operations: Operation[] = [];
+const QUIET_MS = 15;
+const STUCK_MS = 10_000;
 
-export function reset(): void {
-  clock = 0;
-  operations = [];
+interface Log { clock: number; operations: Operation[]; closed: boolean }
+
+const current = new AsyncLocalStorage<Log>();
+let last: Log | undefined;
+const late: string[] = [];
+
+/** Counts what `work` asks for, and what it leaves running. */
+export function recorded<T>(work: () => T): T {
+  last = { clock: 0, operations: [], closed: false };
+  return current.run(last, work);
 }
 
-export function taken(): Operation[] {
-  return operations;
-}
-
-/** Resolves once no operation has run for a moment, so work left for after the response is counted. */
-export async function settled(): Promise<void> {
-  for (let seen = -1; seen !== clock || operations.some((op) => op.end === Infinity);) {
-    seen = clock;
-    await new Promise((resolve) => setTimeout(resolve, 15));
+/** The operations of the last request, once none has run for a moment. */
+export async function taken(): Promise<Operation[]> {
+  const log = last;
+  if (!log) return [];
+  const from = Date.now();
+  for (let seen = -1; seen !== log.clock || log.operations.some((op) => op.end === Infinity);) {
+    if (Date.now() - from > STUCK_MS) throw new Error(`still running: ${log.operations.filter((op) => op.end === Infinity).map((op) => `${op.kind} ${op.name}`).join(", ")}`);
+    seen = log.clock;
+    await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
   }
+  log.closed = true;
+  return log.operations;
+}
+
+/** Operations that began after their request had been counted. Any of them makes a count wrong. */
+export function missed(): string[] {
+  return late;
 }
 
 export async function record<T>(
@@ -48,14 +65,17 @@ export async function record<T>(
   work: () => Promise<T>,
   inspect?: (value: T, op: Operation) => void,
 ): Promise<T> {
-  const entry: Operation = { ...op, start: ++clock, end: Infinity };
-  operations.push(entry);
+  const log = current.getStore();
+  if (!log) return work();
+  if (log.closed) late.push(`${op.kind} ${op.name} ${op.target}`);
+  const entry: Operation = { ...op, start: ++log.clock, end: Infinity };
+  log.operations.push(entry);
   try {
     const value = await work();
     inspect?.(value, entry);
     return value;
   } finally {
-    entry.end = ++clock;
+    entry.end = ++log.clock;
   }
 }
 
@@ -66,6 +86,9 @@ export interface Summary {
   kvWrites: number;
   store: number;
   queue: number;
+  /** Calls to the external directory. */
+  directory: number;
+  /** Any other outbound request, such as one for the signing keys. */
   fetch: number;
   /** The longest chain of operations that each began after the one before had ended. */
   waits: number;
@@ -92,6 +115,7 @@ export function summarize(ops: Operation[]): Summary {
     kvWrites: ops.filter((op) => op.kind === "kv" && op.name !== "get").length,
     store: count("store"),
     queue: count("queue"),
+    directory: count("directory"),
     fetch: count("fetch"),
     waits: longestChain(ops),
     rowsRead: statements.reduce((n, s) => n + (s.rowsRead ?? 0), 0),
@@ -113,6 +137,11 @@ function longestChain(ops: Operation[]): number {
     longest = Math.max(longest, before + 1);
   }
   return longest;
+}
+
+/** The kind of an outbound request, by where it goes. */
+export function kindOfFetch(url: string, directory: string | undefined): Kind {
+  return directory && new URL(url).origin === new URL(directory).origin ? "directory" : "fetch";
 }
 
 export function brief(sql: string): string {

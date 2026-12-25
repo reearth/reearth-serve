@@ -12,6 +12,10 @@ export interface Case {
   pages?: number;
   /** What the request must have answered for its counts to mean anything. */
   check?: (reply: Reply) => boolean;
+  /** The same request on something small. This one must ask the database for as many statements. */
+  small?: string;
+  /** Reads back what the request must have changed. */
+  after?: () => Promise<boolean>;
   /** Runs before each request and is not measured. */
   prepare?: () => Promise<Ask>;
   ask?: Ask;
@@ -27,7 +31,8 @@ export function casesOf(server: Server, w: World): Case[] {
   const file = (id: string, rest: string, headers: Record<string, string> = {}): Ask => ({ path: `/files/${id}/${rest}`, headers });
   const api = (path: string, headers: Record<string, string> = w.alice): Ask => ({ path: `/api/v1${path}`, headers });
   const bytes = (n: number) => (reply: Reply) => reply.bytes === n;
-  const lines = (key: string, n: number) => (reply: Reply) => (JSON.parse(reply.body.toString()) as Record<string, unknown[]>)[key].length === n;
+  const entries = (n: number) => (reply: Reply) => reply.lines === n;
+  const listed = (key: string, n: number) => (reply: Reply) => (JSON.parse(reply.body.toString()) as Record<string, unknown[]>)[key].length === n;
   const etag = async (ask: Ask): Promise<Ask> => {
     const { headers } = await server.send(ask.headers ? { ...ask, headers: { ...ask.headers, Range: "bytes=0-0" } } : ask);
     return { ...ask, headers: { ...ask.headers, "If-None-Match": headers.etag! } };
@@ -70,7 +75,7 @@ export function casesOf(server: Server, w: World): Case[] {
     { name: "restricted, no proof", type: "refused", ask: file(w.restricted, "r.bin"), status: 401 },
     { name: "restricted, not a member", type: "refused", ask: file(w.restricted, "r.bin", w.mallory), status: 404 },
     { name: "no such entry, zip", type: "refused", ask: file(w.zips.small.id, "none.bin"), status: 404 },
-    { name: "no such entry, extracted", type: "refused", ask: file(w.extracted.small.id, "none.bin"), status: 404 },
+    { name: "no such entry, extracted", type: "refused-entry", ask: file(w.extracted.small.id, "none.bin"), status: 404 },
     { name: "API asset, not a member", type: "refused", ask: api(`/assets/${w.file1k}`, w.mallory), status: 404 },
     { name: "API asset, no caller", type: "refused", ask: api(`/assets/${w.file1k}`, {}), status: 404 },
     { name: "API bad token", type: "refused", ask: api(`/assets/${w.file1k}`, { Authorization: "Bearer x.y.z" }), status: 401 },
@@ -80,25 +85,26 @@ export function casesOf(server: Server, w: World): Case[] {
     { name: "GET asset with versions", type: "api-one", ask: api(`/assets/${w.versioned}`), status: 200 },
     { name: "GET project", type: "api-one", ask: api(`/projects/${w.files}`), status: 200 },
     { name: "GET workspace", type: "api-one", ask: api(`/workspaces/${w.workspace}`), status: 200 },
-    { name: "GET me, 30 workspaces", type: "api-one", ask: api("/me", w.bob), status: 200 },
+    { name: "GET me, 30 workspaces", type: "api-one", small: "GET me", ask: api("/me", w.bob), status: 200, check: listed("workspaces", 30) },
     { name: "GET me", type: "api-one", ask: api("/me"), status: 200 },
 
-    { name: "list assets, project of 10", type: "api-list", ask: api(`/assets?limit=100&projectId=${w.small}`), status: 200, check: lines("assets", 10) },
-    { name: "list assets, project of many", type: "api-list", ask: api(`/assets?limit=100&projectId=${w.big}`), status: 200, check: lines("assets", 100) },
-    { name: "list assets, workspace of many", type: "api-list", ask: api(`/assets?limit=100&workspaceId=${w.manyWorkspace}`), status: 200, check: lines("assets", 100) },
-    { name: "list assets, all visible", type: "api-list", ask: api("/assets?limit=100"), status: 200, check: lines("assets", 100) },
-    { name: "list assets, session of many", type: "api-list", ask: api("/assets?limit=100", { "X-Session-Id": w.session }), status: 200, check: lines("assets", 100) },
-    { name: "list assets, visible from 30 workspaces", type: "api-list", ask: api("/assets?limit=100", w.bob), status: 200 },
-    { name: "list projects, 30 workspaces", type: "api-list", ask: api("/projects", w.bob), status: 200 },
-    { name: "list projects", type: "api-list", ask: api("/projects"), status: 200 },
+    { name: "list assets, project of 10", type: "api-list", ask: api(`/assets?limit=100&projectId=${w.small}`), status: 200, check: listed("assets", 10) },
+    { name: "list assets, project of many", type: "api-list", small: "list assets, project of 10", ask: api(`/assets?limit=100&projectId=${w.big}`), status: 200, check: listed("assets", 100) },
+    { name: "list assets, workspace of many", type: "api-list", ask: api(`/assets?limit=100&workspaceId=${w.manyWorkspace}`), status: 200, check: listed("assets", 100) },
+    { name: "list assets, all visible", type: "api-list", ask: api("/assets?limit=100"), status: 200, check: listed("assets", 100) },
+    { name: "list assets, session of many", type: "api-list", ask: api("/assets?limit=100", { "X-Session-Id": w.session }), status: 200, check: listed("assets", 100) },
+    { name: "list assets, visible from 30 workspaces", type: "api-list", small: "list assets, all visible", ask: api("/assets?limit=100", w.bob), status: 200, check: listed("assets", 30) },
+    { name: "list projects, 30 workspaces", type: "api-list", small: "list projects", ask: api("/projects", w.bob), status: 200, check: listed("projects", 30) },
+    { name: "list projects", type: "api-list", ask: api("/projects"), status: 200, check: listed("projects", 3) },
     { name: "list jobs", type: "api-list", ask: api(`/jobs?projectId=${w.files}`), status: 200 },
     { name: "list versions of an asset", type: "api-list", ask: api(`/assets/${w.versioned}/versions`), status: 200 },
+    { name: "list versions, 200", type: "api-list", small: "list versions of an asset", ask: api(`/assets/${w.manyVersions}/versions`), status: 200 },
 
-    { name: "file list, extracted 100", type: "file-list", ask: api(`/assets/${w.extracted.small.id}/files`), status: 200 },
-    { name: "file list, extracted many", type: "file-list", ask: api(`/assets/${w.extracted.large.id}/files`), status: 200 },
-    { name: "file list, zip of 100, cold", type: "file-list", ask: api(`/assets/${w.zips.small.id}/files`), cold: "archives", status: 200 },
-    { name: "file list, zip of many, cold", type: "file-list", pages: Math.ceil(w.zips.large.entries / PAGE_ENTRIES), ask: api(`/assets/${w.zips.large.id}/files`), cold: "archives", status: 200 },
-    { name: "file list, zip of many, no index, cold", type: "file-list", ask: api(`/assets/${w.unindexed.large.id}/files`), cold: "archives", status: 200 },
+    { name: "file list, extracted 100", type: "file-list", ask: api(`/assets/${w.extracted.small.id}/files`), status: 200, check: entries(100) },
+    { name: "file list, extracted many", type: "file-list", small: "file list, extracted 100", ask: api(`/assets/${w.extracted.large.id}/files`), status: 200, check: entries(w.extracted.large.entries) },
+    { name: "file list, zip of 100, cold", type: "file-list", ask: api(`/assets/${w.zips.small.id}/files`), cold: "archives", status: 200, check: entries(100) },
+    { name: "file list, zip of many, cold", type: "file-list", small: "file list, zip of 100, cold", pages: Math.ceil(w.zips.large.entries / PAGE_ENTRIES), ask: api(`/assets/${w.zips.large.id}/files`), cold: "archives", status: 200, check: entries(w.zips.large.entries) },
+    { name: "file list, zip of many, no index, cold", type: "file-list", ask: api(`/assets/${w.unindexed.large.id}/files`), cold: "archives", status: 200, check: entries(w.unindexed.large.entries) },
   ];
 
   const project = { ...w.alice, "X-Project-Id": w.files };
@@ -132,11 +138,12 @@ export function casesOf(server: Server, w: World): Case[] {
     { name: "upload 1 MiB, project", type: "upload", prepare: async () => send("u.bin", fresh(MIB), project), status: 201 },
     { name: "upload 64 MiB, project", type: "upload", heavy: true, prepare: async () => send("u.bin", fresh(64 * MIB), project), status: 201 },
     { name: "upload 1 KiB, declared hash", type: "upload", prepare: async () => { const b = fresh(1024); return send("u.bin", b, { ...project, "X-Content-SHA256": sha256(b) }); }, status: 201 },
-    { name: "upload 1 KiB, new session", type: "upload", prepare: async () => send("u.bin", fresh(1024), {}), status: 201 },
+    { name: "upload 1 KiB, new session", type: "upload-new-session", prepare: async () => send("u.bin", fresh(1024), {}), status: 201 },
     { name: "upload 1 KiB, known session", type: "upload", prepare: async () => send("u.bin", fresh(1024), { "X-Session-Id": w.session }), status: 201 },
     { name: "upload new version", type: "upload", prepare: async () => ({ ...send("v.bin", fresh(1024), w.alice), path: `/api/v1/assets/${w.versioned}` }), status: 201 },
+    { name: "upload new version, after 200", type: "upload", small: "upload new version", prepare: async () => ({ ...send("v.bin", fresh(1024), w.alice), path: `/api/v1/assets/${w.manyVersions}` }), status: 201 },
 
-    { name: "start direct upload, new session", type: "upload-start", ask: { ...start(), headers: JSON_TYPE }, status: 201 },
+    { name: "start direct upload, new session", type: "upload-start-new-session", ask: { ...start(), headers: JSON_TYPE }, status: 201 },
     { name: "start direct upload", type: "upload-start", ask: start(), status: 201 },
     { name: "start direct upload, declared hash", type: "upload-start", ask: start({ sha256: "0".repeat(64) }), status: 201 },
     { name: "start direct upload, 100 parts", type: "upload-start", ask: start({ size: 1024 * MIB, partCount: 100 }), status: 201 },
@@ -148,10 +155,12 @@ export function casesOf(server: Server, w: World): Case[] {
     { name: "PATCH description", type: "change", prepare: async () => change(await w.spare(), { description: "x" }), status: 200 },
     { name: "PATCH access", type: "change", prepare: async () => change(await w.spare(), { access: "restricted" }), status: 200 },
     { name: "DELETE asset", type: "change", prepare: async () => ({ method: "DELETE", path: `/api/v1/assets/${await w.spare()}`, headers: w.alice }), status: 204 },
-    { name: "DELETE archive with 40 files", type: "change", prepare: async () => ({ method: "DELETE", path: `/api/v1/assets/${await w.spareArchive()}`, headers: w.alice }), status: 204 },
+    { name: "DELETE archive with 40 files", type: "change", small: "DELETE asset", prepare: async () => ({ method: "DELETE", path: `/api/v1/assets/${await w.spareArchive()}`, headers: w.alice }), status: 204 },
     { name: "scheduled run, nothing expired", type: "scheduled", ask: { method: "POST", path: "/internal/cron", headers: { Authorization: "Bearer budgets-internal" } }, status: 200 },
     {
       name: "scheduled run, 1,000 expired", type: "scheduled", status: 200,
+      // One run removes a hundred, so that it stays within the calls a Worker may make.
+      after: async () => (await w.expired()) === 900,
       prepare: async () => { await w.expire(1000); return { method: "POST", path: "/internal/cron", headers: { Authorization: "Bearer budgets-internal" } }; },
     },
   );
