@@ -161,8 +161,9 @@ describe("handleQueue (extraction consumer)", () => {
       }),
       jobs: {
         find: async () => job,
-        save: async (j: Job) => {
+        replace: async (_seen: Job, j: Job) => {
           saved.push(j);
+          return true;
         },
       } as unknown as Deps["jobs"],
     });
@@ -209,8 +210,9 @@ describe("handleQueue (extraction consumer)", () => {
         }),
         jobs: {
           find: async (id: string) => jobs.get(id) ?? null,
-          save: async (j: Job) => {
+          replace: async (_seen: Job, j: Job) => {
             jobs.set(j.id, j);
+            return true;
           },
         } as unknown as Deps["jobs"],
       }),

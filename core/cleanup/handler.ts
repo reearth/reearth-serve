@@ -309,8 +309,7 @@ async function retriggerJob(job: Job, deps: Deps, queues: RetryQueues): Promise<
     if (!reportsStatus(job)) {
       // Out of retries means the object could not be read, not that it is
       // wrong: the row stays as it was, and the closed job says so.
-      await jobs.save(updatedJob);
-      console.log(`Marked ${job.type} job ${job.id} (asset ${job.assetId}) as permanently failed: max retries exceeded`);
+      if (await jobs.replace(job, updatedJob)) console.log(`Marked ${job.type} job ${job.id} (asset ${job.assetId}) as permanently failed: max retries exceeded`);
       return;
     }
     const asset = await metadata.find(job.assetId);
@@ -318,25 +317,24 @@ async function retriggerJob(job: Job, deps: Deps, queues: RetryQueues): Promise<
     await failMirror(deps, updatedJob, { asset, version }, "max retries exceeded");
     await queueLeftovers(deps, job);
     // Job and its mirror in one atomic write (ADR-012 §3).
-    await writes.saveJob({ job: updatedJob, ...(job.versionId ? { version: version ?? undefined } : { asset: asset ?? undefined }) });
+    await writes.saveJob({ job: updatedJob, ...(job.versionId ? { version: version ?? undefined } : { asset: asset ?? undefined }), seen: job });
     return;
   }
 
-  const sent = await resend(job, deps, queues);
-  if (sent === "nothing") {
+  const send = await prepareResend(job, deps, queues);
+  if (send === "nothing") {
     // The asset or version is gone (or, for verification and backfill,
     // already settled):
     // close the job instead of finding it again every tick, where it would
     // take one of the MAX_RETRIABLE_PER_TICK slots forever.
-    await jobs.save(closedAsFailed(job, "nothing left to run: the asset or version is gone, or already settled", Date.now()));
-    console.log(`Closed job ${job.id} (asset ${job.assetId}): nothing left to run`);
+    const closed = closedAsFailed(job, "nothing left to run: the asset or version is gone, or already settled", Date.now());
+    if (await jobs.replace(job, closed)) console.log(`Closed job ${job.id} (asset ${job.assetId}): nothing left to run`);
     return;
   }
-  if (sent === "unsent") return;
+  if (!send) return;
 
-  // Only after successful enqueue, persist the incremented retry count
-  // (reset to zero first if the job progressed) and capture the progress
-  // markers this re-enqueue happened at.
+  // The incremented retry count (reset to zero first if the job progressed)
+  // and the progress markers this re-enqueue happened at.
   const updatedJob: Job = {
     ...job,
     retryCount: retryCount + 1,
@@ -345,51 +343,52 @@ async function retriggerJob(job: Job, deps: Deps, queues: RetryQueues): Promise<
     status: "pending",
     updatedAt: Date.now(),
   };
+  // Saved before the message goes out, so that no run starts without being
+  // counted. A run that reported meanwhile is left alone until the next tick.
+  if (!(await jobs.replace(job, updatedJob))) return;
   try {
-    await jobs.save(updatedJob);
+    await send();
   } catch (e) {
-    console.error(`Failed to persist retry count for job ${job.id} (job already enqueued):`, e);
+    console.error(`Failed to enqueue ${job.type} for job ${job.id} (retry budget preserved):`, e);
+    // The save dropped the mark that this job was tried, and without it the job
+    // would keep its place in front of the others.
+    if (await jobs.replace(updatedJob, job)) await jobs.markTried?.([job], Date.now());
     return;
   }
   console.log(`Re-enqueued ${job.type} for job ${job.id} (retry ${updatedJob.retryCount}/${MAX_RETRIES})`);
 }
 
 /**
- * Send the message that re-runs `job`. Sent FIRST, before the retry count is
- * persisted: if it fails, the job stays as it was and the next tick tries
- * again without burning a retry on a transient queue failure.
+ * How to send the message that runs `job` again. "nothing" when there is
+ * nothing left to run, and null when it cannot be sent now.
  */
-async function resend(
+async function prepareResend(
   job: Job,
   deps: Pick<Deps, "metadata" | "versions" | "pendingCleanup">,
   queues: RetryQueues,
-): Promise<"sent" | "unsent" | "nothing"> {
+): Promise<(() => Promise<unknown>) | "nothing" | null> {
   const { metadata, versions } = deps;
+  const { extraction, verification, backfill } = queues;
   try {
     if (job.type === VERIFICATION_JOB_TYPE) {
-      if (!queues.verification) return "unsent";
+      if (!verification) return null;
       const message = job.versionId
         ? await versionVerificationMessageForJob(job, versions)
         : await verificationMessageForJob(job, metadata);
-      if (!message) return "nothing";
-      await queues.verification.send(message);
-    } else if (job.type === BACKFILL_JOB_TYPE) {
-      if (!queues.backfill) return "unsent";
-      const message = await backfillMessageForJob(job, metadata, versions);
-      if (!message) return "nothing";
-      await queues.backfill.send(message);
-    } else {
-      const message = await extractionMessageForJob(job, metadata, versions);
-      if (!message) {
-        await queueLeftovers(deps, job);
-        return "nothing";
-      }
-      await queues.extraction.send(message);
+      return message ? () => verification.send(message) : "nothing";
     }
-    return "sent";
+    if (job.type === BACKFILL_JOB_TYPE) {
+      if (!backfill) return null;
+      const message = await backfillMessageForJob(job, metadata, versions);
+      return message ? () => backfill.send(message) : "nothing";
+    }
+    const message = await extractionMessageForJob(job, metadata, versions);
+    if (message) return () => extraction.send(message);
+    await queueLeftovers(deps, job);
+    return "nothing";
   } catch (e) {
-    console.error(`Failed to enqueue ${job.type} for job ${job.id} (retry budget preserved):`, e);
-    return "unsent";
+    console.error(`Failed to prepare ${job.type} for job ${job.id} (retry budget preserved):`, e);
+    return null;
   }
 }
 

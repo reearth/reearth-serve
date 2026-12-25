@@ -147,8 +147,9 @@ describe("version extraction jobs", () => {
     const saved: unknown[] = [];
     const saveJob = runtime.deps.writes.saveJob.bind(runtime.deps.writes);
     vi.spyOn(runtime.deps.writes, "saveJob").mockImplementation(async (input) => {
-      await saveJob(input);
+      const written = await saveJob(input);
       saved.push(await runtime.deps.versions.find(id!));
+      return written;
     });
     await postStatus(jobId, { status: "completed", fileCount: 1 });
     expect(saved).toMatchObject([{ status: "ready", hosting: { redirects: [expect.anything()] } }]);

@@ -77,6 +77,8 @@ export type VerificationOutcome =
   | "rejected"
   /** The read failed; the job will be run again. */
   | "retry"
+  /** The job is no longer as it was read; nothing written. */
+  | "changed"
   /** Nothing left to decide (asset gone, already settled, or a late report). */
   | "settled";
 
@@ -150,8 +152,8 @@ export async function applyVerificationResult(
   }
 
   if (report.status === "running") {
-    await deps.jobs.save({ ...job, status: "running", updatedAt: now, startedAt: job.startedAt ?? now });
-    return "running";
+    const running: Job = { ...job, status: "running", updatedAt: now, startedAt: job.startedAt ?? now };
+    return (await deps.jobs.replace(job, running)) ? "running" : "changed";
   }
 
   if (report.status === "failed" || !isSha256Hex(report.sha256)) {
@@ -159,8 +161,8 @@ export async function applyVerificationResult(
     // the comparison is made here. `failed` with budget left is what the
     // cron's retry pass re-runs; the row stays `pending` and servable.
     const error = report.status === "failed" ? report.error : `verifier reported a malformed SHA-256: ${report.sha256}`;
-    await deps.jobs.save({ ...job, status: "failed", error, updatedAt: now, completedAt: now });
-    return "retry";
+    const failed: Job = { ...job, status: "failed", error, updatedAt: now, completedAt: now };
+    return (await deps.jobs.replace(job, failed)) ? "retry" : "changed";
   }
 
   const computed = report.sha256.toLowerCase();
@@ -197,8 +199,8 @@ export async function applyVerificationResult(
  * its owner, expired, or rejected by an earlier run) or already settled.
  */
 async function closeWithoutVerdict(deps: Pick<VerificationDeps, "jobs">, job: Job, asset: AssetMetadata | null, now: number): Promise<void> {
-  if (!asset) await deps.jobs.save(closedAsFailed(job, "asset no longer exists", now));
-  else await deps.jobs.save({ ...job, status: "completed", updatedAt: now, completedAt: now });
+  if (!asset) await deps.jobs.replace(job, closedAsFailed(job, "asset no longer exists", now));
+  else await deps.jobs.replace(job, { ...job, status: "completed", updatedAt: now, completedAt: now });
 }
 
 /**
@@ -226,10 +228,11 @@ async function rejectUpload(deps: VerificationDeps, job: Job, asset: AssetMetada
   if (asset.jobId && asset.jobId !== job.id) {
     const extraction = await deps.jobs.find(asset.jobId);
     if (extraction && extraction.status !== "completed") {
-      await deps.jobs.save(closedAsFailed(extraction, "upload rejected: SHA-256 mismatch", now));
+      await deps.jobs.replace(extraction, closedAsFailed(extraction, "upload rejected: SHA-256 mismatch", now));
     }
   }
 
+  // Over any other state: the upload is gone, whatever another run reported.
   await deps.jobs.save(closedAsFailed(job, new ChecksumMismatchError(declared, computed).message, now));
   console.warn(`integrity: asset ${asset.id} rejected, declared ${declared} but stored bytes hash to ${computed}`);
 }

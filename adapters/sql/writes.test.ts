@@ -315,6 +315,36 @@ describe("SqlAtomicWrites.saveJob", () => {
     expect(await f.versions.find("v1")).toMatchObject({ container: versionContainer, storeEtag: '"tag-2"' });
   });
 
+  test.each([
+    ["has another status", { status: "completed" as const }],
+    ["was written again", { updatedAt: job.updatedAt + 1 }],
+  ])("writes nothing when the job %s than the one that was seen", async (_, change) => {
+    const f = await fixture();
+    const now = { ...job, ...change };
+    await f.writes.createAsset({ asset: { ...asset, status: "extracting" }, job: now });
+    await f.writes.createVersion({ version });
+
+    expect(await f.writes.saveJob({
+      job: { ...job, status: "failed" }, asset: { ...asset, status: "failed" }, version: { ...version, status: "failed" }, seen: job,
+    })).toBe(false);
+
+    expect((await f.jobs.find("a1"))?.status).toBe(now.status);
+    expect((await f.assets.find("a1"))?.status).toBe("extracting");
+    expect((await f.versions.find("v1"))?.status).not.toBe("failed");
+  });
+
+  test("writes all rows over the state that was seen, and does not bring a deleted job back", async () => {
+    const f = await fixture();
+    await f.writes.createAsset({ asset, job });
+    const write = () => f.writes.saveJob({ job: { ...job, status: "completed" }, asset: { ...asset, status: "ready" }, seen: job });
+    expect(await write()).toBe(true);
+    expect((await f.jobs.find("a1"))?.status).toBe("completed");
+    expect((await f.assets.find("a1"))?.status).toBe("ready");
+    await f.jobs.delete("a1");
+    expect(await write()).toBe(false);
+    expect(await f.jobs.find("a1")).toBeNull();
+  });
+
   test("writes the job alone when the asset is gone", async () => {
     const f = await fixture();
     await f.writes.saveJob({ job: { ...job, status: "failed" } });
