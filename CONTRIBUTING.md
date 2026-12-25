@@ -64,7 +64,7 @@ E2E_ENDPOINT=http://localhost:5173 npm run test:e2e
 | `E2E_CONTAINER` | (unset) | Set to `true` to enable container extraction tests (requires Docker) |
 | `E2E_THUMBNAILS` | (unset) | Set to `false` to skip thumbnail tests on a runtime without the jSquash wasm codecs |
 | `E2E_SITE_HOST_SUFFIX` | (unset) | The suffix the server was started with; unset ⇒ the site-host suite is skipped |
-| `E2E_COMPAT_GCS_HOST` | (unset) | The `COMPAT_GCS_HOST` the server was started with; unset ⇒ the compat credential and GCS API tests are skipped. The Go client scenarios (`e2e/compat-gcs/`) also need `go` 1.26 on `PATH`, and are skipped with a warning without it |
+| `E2E_COMPAT_GCS_HOST` | (unset) | The `COMPAT_GCS_HOST` the server was started with; unset ⇒ the compat credential and GCS API tests are skipped. The Go client scenarios (`e2e/compat-gcs/`) also need `go` 1.27 on `PATH`, and are skipped with a warning without it |
 | `E2E_COMPAT_SIGNED_PATH_PREFIX` | (unset) | The `COMPAT_SIGNED_PATH_PREFIX` the server was started with; set, the `signed-put` scenario also writes through a URL rewritten under it |
 | `E2E_MOCK_DOH` | (unset) | Base URL of the mock DoH resolver (`e2e/mock-doh.ts`); unset ⇒ the custom-domain verification tests are skipped |
 

@@ -56,6 +56,16 @@ describe("keys no object can have", () => {
 });
 
 describe("reading", () => {
+  test.each([["5000", 5000], [undefined, undefined], ["", undefined], ["-1", undefined], ["1e3", undefined], ["9".repeat(20), undefined]])(
+    "an original size stored as %j reads as %s", async (stored, size) => {
+      const store = await fakeStore((_, res) => {
+        res.writeHead(200, { "Content-Length": 1, ...(stored !== undefined && { "x-amz-meta-original-size": stored }) }).end("x");
+      });
+      const file = await new S3FileStorage(store.client).get("k");
+      expect(file!.originalSize).toBe(size);
+      await file!.body.cancel();
+    });
+
   test("a response cut short fails the stream", async () => {
     const store = await fakeStore((_, res) => {
       res.writeHead(200, { "Content-Length": "100" });

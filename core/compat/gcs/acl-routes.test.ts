@@ -356,7 +356,7 @@ describe("keys the ACL routes do not resolve", () => {
     expect((await call(f, editor, "DELETE", `${missing}/allUsers`)).status).toBe(404);
   });
 
-  test("a folder mount key and a key inside it answer 404 and leave the mounted asset's mode alone", async () => {
+  test("a folder binding in a bucket that mounts no folders answers 404 and leaves its asset's mode alone", async () => {
     const { f, id, editor } = await seeded("restricted");
     const folder = "assets/cd/ef/" as ObjectKey;
     const claim = await f.compat.claim("media" as BucketName, folder, "folder", Date.now(), 0);

@@ -103,6 +103,16 @@ export function etagMatches(ifNoneMatch: string | undefined, etag: string): bool
     .some((tag) => tag === wanted);
 }
 
+/**
+ * Whether a `Range` still applies under the request's `If-Range`: always
+ * without one, else only when it is the strong ETag of what is served
+ * (RFC 9110 §13.1.5). A date never matches, because no `Last-Modified` is sent.
+ */
+export function ifRangeHolds(ifRange: string | undefined, etag: string | undefined): boolean {
+  if (ifRange === undefined) return true;
+  return etag !== undefined && !etag.startsWith("W/") && ifRange.trim() === etag;
+}
+
 function stripWeak(tag: string): string {
   return tag.startsWith("W/") ? tag.slice(2) : tag;
 }
@@ -154,6 +164,20 @@ if (import.meta.vitest) {
     expect(representationEtag('"abc"', { transformed: true })).toBe('W/"abc"');
     expect(representationEtag('W/"abc"', { transformed: true })).toBe('W/"abc"');
     expect(representationEtag(undefined, { transformed: false })).toBeUndefined();
+  });
+
+  test.each([
+    [undefined, '"a"', true],
+    [undefined, undefined, true],
+    ['"a"', '"a"', true],
+    ['"b"', '"a"', false],
+    ['W/"a"', '"a"', false],
+    ['W/"a"', 'W/"a"', false],
+    ['"a"', undefined, false],
+    ["Fri, 25 Dec 2026 00:00:00 GMT", '"a"', false],
+    ["", '"a"', false],
+  ])("ifRangeHolds(%s, %s) is %s", (ifRange, etag, holds) => {
+    expect(ifRangeHolds(ifRange, etag)).toBe(holds);
   });
 
   test("etagMatches uses weak comparison over a list", () => {
