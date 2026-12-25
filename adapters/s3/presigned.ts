@@ -1,5 +1,6 @@
 import type { UploadPart } from "../../core/asset/model";
-import type { PresignedUrlGenerator } from "../../core/asset/repository";
+import { sha256HexToBase64 } from "../../core/asset/integrity";
+import type { PresignedPut, PresignedUrlGenerator } from "../../core/asset/repository";
 import { requireObjectPath, type S3Client } from "./client";
 import { abortUpload, completeUpload, createUpload } from "./multipart";
 
@@ -16,14 +17,17 @@ export class S3PresignedUrlGenerator implements PresignedUrlGenerator {
     key: string,
     contentType: string,
     expiresInSeconds: number,
-    options?: { contentEncoding?: string },
-  ): Promise<string> {
-    return this.#client.presign({
+    options?: { contentEncoding?: string; sha256?: string },
+  ): Promise<PresignedPut> {
+    // Signed, so a client cannot leave it out, and returned, so the client can send it.
+    const checksum = checksumHeaders(options?.sha256);
+    const url = await this.#client.presign({
       method: "PUT",
       path: requireObjectPath(key),
-      headers: contentHeaders(contentType, options?.contentEncoding),
+      headers: { ...contentHeaders(contentType, options?.contentEncoding), ...checksum },
       expiresInSeconds,
     });
+    return { url, headers: checksum };
   }
 
   async createMultipartUpload(key: string, contentType: string, options?: { contentEncoding?: string }): Promise<string> {
@@ -61,6 +65,11 @@ export class S3PresignedUrlGenerator implements PresignedUrlGenerator {
   async abortMultipartUpload(key: string, uploadId: string): Promise<void> {
     await abortUpload(this.#client, requireObjectPath(key), uploadId);
   }
+}
+
+/** Has the store check the body against a declared SHA-256 and keep it as the object's checksum. */
+export function checksumHeaders(sha256: string | undefined): Record<string, string> {
+  return sha256 ? { "x-amz-checksum-sha256": sha256HexToBase64(sha256) } : {};
 }
 
 export function contentHeaders(contentType: string, contentEncoding: string | undefined): Record<string, string> {

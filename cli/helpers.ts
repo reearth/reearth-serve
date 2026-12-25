@@ -1,11 +1,9 @@
-import { createHash } from "node:crypto";
-import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { createWriteStream, existsSync, mkdirSync, readdirSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { Writable } from "node:stream";
 import type { AssetMetadata, AssetVersion, FileEntry, Job } from "../shared/api";
 import { loadConfig, loadCredentials, loadStoredCredentials, loadOrCreateSessionId, loadSessionId, saveSessionId } from "./config";
 import { refreshAccessToken } from "./auth";
-import { crc32 } from "./zip";
 
 // --- Output helpers ---
 
@@ -335,22 +333,6 @@ export async function downloadFile(
   const ws = createWriteStream(dest);
   await res.body.pipeTo(Writable.toWeb(ws) as WritableStream<Uint8Array>);
   return true; // downloaded
-}
-
-export function localHash(filePath: string, remote: string): string | null {
-  const scheme = remote.slice(0, remote.indexOf(":"));
-  if (scheme === "md5") return `md5:${createHash("md5").update(readFileSync(filePath)).digest("hex")}`;
-  if (scheme === "crc32") return `crc32:${crc32(readFileSync(filePath)).toString(16).padStart(8, "0")}`;
-  return null;
-}
-
-export function matchesListing(filePath: string, entry: FileEntry): boolean {
-  const sameSize = statSync(filePath).size === entry.size;
-  if (!entry.hash) return sameSize;
-  const local = localHash(filePath, entry.hash);
-  if (local === null) return sameSize;
-  if (entry.hash.startsWith("crc32:")) return local === entry.hash && sameSize;
-  return local === entry.hash;
 }
 
 export function listLocalFiles(dir: string): string[] {

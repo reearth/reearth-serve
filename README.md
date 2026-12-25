@@ -55,6 +55,16 @@ When calling with `Authorization: Bearer <jwt>`, add
 and the caller needs `create_asset` on that project (see [Authorization](#authorization)). Anonymous
 (demo-mode) uploads omit both headers and are tracked by `X-Session-Id`.
 
+**Storage by hash.** `BLOB_STORAGE_ENABLED` decides whether bytes are stored by their hash, and it is off by default. While it is off, every upload is stored under `assets/…`, nothing is deduplicated, and a presigned upload whose hash the store did not confirm records no `sha256` and no `integrity`: a wrong hash on a multipart upload is then not noticed. What is said below about `pending` uploads, `integrity-verification` jobs, the backfill and shared bytes applies only while it is on. Before turning it on, read [Rollout in ADR-017](./docs/adr/017-content-addressed-blobs-and-integrity.md#7-rollout): from then on you can only go back to a release that reads storage by hash.
+
+**Integrity.** Add `-H "X-Content-SHA256: $(shasum -a 256 myfile.geojson | cut -d' ' -f1)"` to have the store verify the body: a mismatch answers `422` and nothing is stored, a malformed value `400`. The hash is of the bytes sent (after gzip, for a `Content-Encoding: gzip` upload). Without the header Serve hashes the body itself. Either way the asset (or version) records `sha256` and `integrity: "verified"`, and `/files` sends the hash back as `X-Content-SHA256` whenever it serves those stored bytes, so a consumer can check what it fetched. It sends no hash while an upload is `pending`, or once its bytes were replaced through its upload URL. It notices that by the store's entity tag, if one was recorded when the upload completed. Presigned upload sessions take the same hash as a `sha256` field: on a single PUT it is signed into the URL as `x-amz-checksum-sha256` (send every header in the session's `headers`); a multipart upload, or a single PUT whose checksum the store did not confirm, records it as `integrity: "pending"`, as does a presigned upload that declared nothing. A pending upload is servable. An `integrity-verification` job (listed under `/api/v1/jobs`) then hashes the stored object once: on a match, or when nothing was declared, the asset becomes `integrity: "verified"` with the computed `sha256`; on a mismatch the asset is deleted with its bytes and anything extracted from it, and the job ends `failed` with the two hashes in its `error`. While a declared upload is still pending, uploading a new version to it answers `409`. If the job runs out of retries, the answer has the code `verification_stopped` and names the job; run it again with `POST /api/v1/jobs/{id}/retry`. Presigned sessions also take `contentEncoding` (`gzip` or `identity`): the encoding the client will upload, which the server stores as stated and echoes back. A client that declares `sha256` should send it, so it never has to guess whether the server would gzip; without it the server decides by file name and size, as before. `skipExtraction: true` on a session stores an archive without extracting it, like the `X-Skip-Extraction: true` header on a direct upload. The upload errors a client acts on carry a stable `code` next to `error`: `checksum_mismatch` (422), `upload_under_verification`, `verification_stopped` and `blob_unavailable` (409).
+
+**Assets stored before hashes were recorded.** Assets and versions uploaded before Serve recorded hashes have no `sha256` or `integrity` (the fields are omitted). With `BLOB_STORAGE_ENABLED` on, set `INTEGRITY_BACKFILL_ENABLED=true` (a `[vars]` entry in `wrangler.toml`, or the environment variable on Node) and the cleanup cron hashes them a few at a time: each row gets an `integrity-backfill` job (listed under `/api/v1/jobs`) that reads the stored object once, in the same container as verification, and records its hash with `integrity: "verified"`. `INTEGRITY_BACKFILL_BATCH_SIZE` (default `2`) caps how many of these jobs are open at once, since each takes an extractor instance. A backfill never deletes or rejects anything: a row whose object is missing keeps no hash and its job ends `failed` with the reason, and a row is never picked twice (`POST /api/v1/jobs/{id}/retry` runs one again).
+
+**Where declared uploads are stored.** With `BLOB_STORAGE_ENABLED` on, a direct upload that declares its hash is stored once per workspace at `blobs/{workspaceId}/{sha256}/{random}` (`p_{projectId}` for a project with no workspace, `_demo_{sessionId}` for a demo upload, so anonymous sessions never share bytes); an undeclared one stays at `assets/{assetId}/…` as before. A presigned session always uploads to `assets/{assetId}/…`, declared or not. Nothing about this is visible to clients: URLs are unchanged, responses do not name the key, and storage usage is still counted per asset and version. Assets and versions with the same declared bytes in a workspace share one object, which is deleted by the cleanup cron 24 hours after the last of them is gone.
+
+**Uploading bytes the workspace already has.** The answer is the same as for new bytes, whether `BLOB_STORAGE_ENABLED` is on or off; with it on, the upload may end sooner. Every upload sends the whole file and the server reads all of it; the response, the jobs and the usage counters are the same either way. What a duplicate saves while it is on is storage, after the fact: a direct upload whose bytes the workspace already stores is checked in full and then not written again, and a presigned upload is moved onto the stored copy once its hash is confirmed (at `complete`, or when its verification job matches), its own object being deleted by the cleanup cron a day later. An empty body with `X-Content-SHA256` is an upload of an empty file: it answers `422` unless the hash is the SHA-256 of zero bytes, and `400` with `Content-Encoding: gzip`, whatever the workspace holds. Bytes stored in other workspaces never count. In the rare case a direct upload cannot be stored because of a concurrent change on the server, it answers `409` (`blob_unavailable`); upload again. See [ADR-017](./docs/adr/017-content-addressed-blobs-and-integrity.md).
+
 Point the CLI at a deployment with `REEARTH_SERVE_ENDPOINT=https://api.example.com` (or `--endpoint` per command). Values for the Re:Earth deployment are in [docs/examples/reearth](./docs/examples/reearth/README.md).
 
 ## Architecture
@@ -144,6 +154,9 @@ SSR on Node is out of scope, and any other path returns 404 saying so.
 | `CERBOS_ENDPOINT` | (unset) | Cerbos PDP base URL (http or https); unset ⇒ the built-in policy table decides (see [Authorization](#authorization)). Any other value fails at startup |
 | `OBJECT_STORE_*` | (unset) | S3-compatible bucket for uploaded files (see [File storage](#file-storage)); unset ⇒ files stay in memory and are lost on restart |
 | `CONTAINER_LAUNCHER` | `none` | Only `none` is implemented; any other value fails at startup |
+| `BLOB_STORAGE_ENABLED` | (unset) | `"true"` to store uploads by hash, once per workspace (ADR-017 §7). Turn it on only when every instance runs a release that reads this storage: from then on you can only go back to such a release, even after turning it off |
+| `INTEGRITY_BACKFILL_ENABLED` | (unset) | Needs `BLOB_STORAGE_ENABLED`. `"true"` to have the cron hash assets and versions stored before hashes were recorded (ADR-017 P4); hashing runs in process on this runtime |
+| `INTEGRITY_BACKFILL_BATCH_SIZE` | `2` | How many backfill jobs may be open at once |
 
 Cloudflare drives the cron trigger and the queue consumers for you; on Node the
 operator does. One tick — cleanup, both queue drains, and the `kv` expiry sweep —
@@ -198,10 +211,11 @@ Prepare the bucket as follows:
   public bucket a password-protected or restricted file could be read without
   Serve's access check.
 - Grant the access key `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` and
-  `s3:AbortMultipartUpload` on the objects under `assets/*` and
+  `s3:AbortMultipartUpload` on the objects under `assets/*`, `blobs/*` and
   `compat-staging/*`, and `s3:ListBucket` on the bucket. Serve writes nowhere
   else. It uses `compat-staging/*` only for resumable uploads through the
-  GCS-compatible API (`COMPAT_GCS_HOST`). Without `s3:ListBucket`, S3 answers 403
+  GCS-compatible API (`COMPAT_GCS_HOST`). The cleanup cron lists `blobs/` even
+  while `BLOB_STORAGE_ENABLED` is off. Without `s3:ListBucket`, S3 answers 403
   instead of 404 for a missing file, and Serve reports an error.
 - Add a lifecycle rule that aborts incomplete multipart uploads after 2 days or
   more. Serve does not remove an upload that a client abandons, and upload URLs
@@ -209,11 +223,12 @@ Prepare the bucket as follows:
 - If the bucket keeps object versions, add a lifecycle rule that removes
   noncurrent versions. Until it does, files that Serve deleted remain in the
   bucket.
-- Allow for files that were uploaded with a presigned URL but never completed.
-  Serve does not list or remove them.
+- A file that was uploaded with a presigned URL but never completed stays in the
+  bucket until the cleanup cron removes it, about a day after the URL expired.
 - If browsers use the presigned URLs, add a CORS rule that allows `PUT` from
-  your page's origin with the `Content-Type` and `Content-Encoding` headers, and
-  exposes `ETag`, which completing a multipart upload needs.
+  your page's origin with the `Content-Type`, `Content-Encoding` and
+  `x-amz-checksum-sha256` headers, and exposes `ETag`, which completing a
+  multipart upload needs.
 
 ## API
 
@@ -232,7 +247,7 @@ Prepare the bucket as follows:
 | `PATCH` | `/api/v1/assets/:id/versions/:vid` | Update version (`userMeta`) |
 | `DELETE` | `/api/v1/assets/:id/versions/:vid` | Delete a specific version |
 | `PUT` | `/api/v1/assets/:id/active-version` | Set active version (`{ versionId }` or `null` for latest) |
-| `GET` | `/api/v1/assets/:id/files` | List files of the active version (NDJSON stream, `?prefix=` filter). A zip is listed from its own central directory as soon as the upload completes |
+| `GET` | `/api/v1/assets/:id/files` | List files of the active version (NDJSON stream, `?prefix=` filter; a single-file asset's entry carries its `sha256` and `integrity`). A zip is listed from its own central directory as soon as the upload completes |
 | `DELETE` | `/api/v1/assets/:id` | Delete asset and all versions |
 | `POST` | `/api/v1/assets/uploads` | Create presigned upload session |
 | `POST` | `/api/v1/assets/uploads/:id/complete` | Complete upload session |
@@ -270,7 +285,7 @@ Prepare the bucket as follows:
 | `GET` | `/api/v1/doc` | OpenAPI 3.1 JSON spec |
 | `GET` | `/api/v1/docs` | Scalar interactive API reference |
 
-The OpenAPI document also covers file delivery (`/files/{id}/{path}`, marked `security: []`) and declares the `bearerAuth` / `X-Session-Id` security schemes. Shared models (`Asset`, `AssetVersion`, `FileEntry`, `Job`, `Project`, `Workspace`, `Member`, `Error`, upload sessions) the request bodies (`CreateUploadSessionRequest`, `UpdateAssetRequest`, `UploadPart`, …) and the response envelopes (`AssetResponse`, `ProjectListResponse`, …) are emitted as named `components.schemas` via `component()` in `shared/api.ts` / `shared/openapi.ts`, as are the enums `Role`, `AssetType`, `AssetStatus`, `ArchiveFormat` and `FailureClass` (`enumComponent()`) and the upload header enums `ContentEncoding` and `XSkipExtraction`, each with `x-enum-varnames` so Go constants are prefixed (`RoleOwner`), so generated clients such as oapi-codegen get stable type names. Repeated parameters are shared `components.parameters`: path IDs (`Id`, `VersionId`, `UserId`), list queries (`Limit`, `Cursor`, `WorkspaceFilter`, `ProjectFilter`) and upload headers (`ProjectIdHeader`, `FilenameHeader`, …). `core/openapi.ts` swaps every inline parameter identical to one of them for a `$ref`, so routes need no wiring; a copy that differs (say, in its description) stays inline and fails the duplicate-parameter test. Error responses work the same way: routes write `jsonError("Asset not found")`, and any response used by more than one operation must be one of the shared `components.responses` in `core/openapi.ts` (`Unauthorized`, `BadRequest`, `AssetNotFound`, …), which it is swapped for. Success bodies use `jsonResponse(description, schema, examples?)`. `core/openapi.ts` also holds the upload header parameters, `schemaRef()` for pointing at a named schema, and the document metadata. When a handler starts reading a header or returning a new status, declare it in that route's `describeRoute`. Request/response examples (upload sessions — single PUT and multipart — completion, upload results, the NDJSON file listing, health) live in `core/openapi-examples.ts`, typed against the shared API types. `npm run check` lints the generated document with Redocly's recommended OpenAPI 3.1 rules plus strict example validation (`core/openapi.test.ts`) and fails on any error.
+The OpenAPI document also covers file delivery (`/files/{id}/{path}`, marked `security: []`) and declares the `bearerAuth` / `X-Session-Id` security schemes. Shared models (`Asset`, `AssetVersion`, `FileEntry`, `Job`, `Project`, `Workspace`, `Member`, `Error`, upload sessions) the request bodies (`CreateUploadSessionRequest`, `UpdateAssetRequest`, `UploadPart`, …) and the response envelopes (`AssetResponse`, `ProjectListResponse`, …) are emitted as named `components.schemas` via `component()` in `shared/api.ts` / `shared/openapi.ts`, as are the enums `Role`, `AssetType`, `AssetStatus`, `ArchiveFormat`, `FailureClass`, `Integrity`, `JobType`, `UploadEncoding` and `ErrorCode` (`enumComponent()`) and the upload header enums `ContentEncoding` and `XSkipExtraction`, each with `x-enum-varnames` so Go constants are prefixed (`RoleOwner`), so generated clients such as oapi-codegen get stable type names. Repeated parameters are shared `components.parameters`: path IDs (`Id`, `VersionId`, `UserId`), list queries (`Limit`, `Cursor`, `WorkspaceFilter`, `ProjectFilter`) and upload headers (`ProjectIdHeader`, `FilenameHeader`, …). `core/openapi.ts` swaps every inline parameter identical to one of them for a `$ref`, so routes need no wiring; a copy that differs (say, in its description) stays inline and fails the duplicate-parameter test. Error responses work the same way: routes write `jsonError("Asset not found")`, and any response used by more than one operation must be one of the shared `components.responses` in `core/openapi.ts` (`Unauthorized`, `BadRequest`, `AssetNotFound`, …), which it is swapped for. Success bodies use `jsonResponse(description, schema, examples?)`. `core/openapi.ts` also holds the upload header parameters, `schemaRef()` for pointing at a named schema, and the document metadata. When a handler starts reading a header or returning a new status, declare it in that route's `describeRoute`. Request/response examples (upload sessions — single PUT and multipart — completion, upload results, the NDJSON file listing, health) live in `core/openapi-examples.ts`, typed against the shared API types. `npm run check` lints the generated document with Redocly's recommended OpenAPI 3.1 rules plus strict example validation (`core/openapi.test.ts`) and fails on any error.
 
 ### Internal API (`/api/internal`)
 
@@ -328,6 +343,8 @@ With `COMPAT_OBJECTS_HOST` set, `https://{bucket}.<host>/{key}` and `https://<ho
 | `GET` | `/files/:id/:filename?thumb=:size` | Same thumbnail, accessed via query parameter |
 | `POST` | `/files/:id/_serve/auth` | Password form of a protected asset (`/_serve/auth` on a site host) — sets the cookie and redirects back |
 
+When a response carries an upload's own stored bytes (the single file, or an archive fetched by its filename; whole, ranged, or gzip passed through) and the upload is `integrity: "verified"` and was not replaced since, it sends `X-Content-SHA256: <hex>`, listed in `Access-Control-Expose-Headers`. Extracted entries, decompressed bodies, thumbnails and `404.html` pages carry none, nor do assets uploaded before ADR-017.
+
 File delivery never reads or mints an anonymous session. `/files` responses carry no `X-Session-Id`, and the request's `X-Session-Id` header is ignored.
 
 Assets support **versioning** — uploading to an existing asset (`POST /api/v1/assets/:id`) creates a new version while keeping the asset ID and URL stable. Each asset can have an explicit active version; if unset, the latest version is served. File URLs (`/files/:id/:filename`) resolve the active/latest version automatically. Version IDs can also be used directly in file URLs. Demo mode assets (no project) auto-expire after 1 hour. Project assets are permanent. See [ADR-005](./docs/adr/005-asset-versioning.md).
@@ -375,7 +392,7 @@ Independently of the flag, if the archive has a root **`404.html`** it is served
 /*          /index.html     200
 ```
 
-Two things a rule may not do. It may not **redirect off the site**: targets must be paths inside the same archive (no `https://…`, no `//host`), because a site is served from a hostname Serve gave it and bouncing visitors elsewhere from that name is a phishing primitive. And it may not set a header delivery owns (`Cache-Control`, `ETag`, `Last-Modified`, `Vary`, `Content-Type`, `Content-Length`/`-Encoding`/`-Range`, `Accept-Ranges`, `Set-Cookie`, `WWW-Authenticate`, `Content-Disposition`, `X-Content-Type-Options`, `Refresh`, `Clear-Site-Data`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `Upgrade`, `Trailer`, `Location`, `Content-Location`, `Strict-Transport-Security`, `Alt-Svc`, `NEL`, `Report-To`, `Reporting-Endpoints`, `Service-Worker-Allowed`, `Accept-CH`, `Critical-CH`, `Expires`, `Pragma`, any `*-Cache-Control`, `Surrogate-Control`, `Cache-Tag`, `X-Accel-*` and the like, or any `Access-Control-*`), since those are decided per request by the cache policy, the ETag machinery, the inline allowlist and the asset's access mode, or their effect outlives the response. `X-Robots-Tag` *is* allowed, though a preview host still forces `noindex`. Which of the other headers apply depends on the host. The apex is shared by every asset, so a rule can set only these seven on `/files/…`: `X-Robots-Tag`, `X-Frame-Options`, `Permissions-Policy`, `Content-Language`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Embedder-Policy` and `Cross-Origin-Resource-Policy`. A site host applies those and every other name that is not refused, `Content-Security-Policy`, `Referrer-Policy` and `Link` among them.
+Two things a rule may not do. It may not **redirect off the site**: targets must be paths inside the same archive (no `https://…`, no `//host`), because a site is served from a hostname Serve gave it and bouncing visitors elsewhere from that name is a phishing primitive. And it may not set a header delivery owns (`Cache-Control`, `ETag`, `Last-Modified`, `Vary`, `Content-Type`, `Content-Length`/`-Encoding`/`-Range`, `Accept-Ranges`, `Set-Cookie`, `WWW-Authenticate`, `Content-Disposition`, `X-Content-Type-Options`, `X-Content-SHA256`, `Refresh`, `Clear-Site-Data`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `Upgrade`, `Trailer`, `Location`, `Content-Location`, `Strict-Transport-Security`, `Alt-Svc`, `NEL`, `Report-To`, `Reporting-Endpoints`, `Service-Worker-Allowed`, `Accept-CH`, `Critical-CH`, `Expires`, `Pragma`, any `*-Cache-Control`, `Surrogate-Control`, `Cache-Tag`, `X-Accel-*` and the like, or any `Access-Control-*`), since those are decided per request by the cache policy, the ETag machinery, the inline allowlist and the asset's access mode, or their effect outlives the response. `X-Robots-Tag` *is* allowed, though a preview host still forces `noindex`. Which of the other headers apply depends on the host. The apex is shared by every asset, so a rule can set only these seven on `/files/…`: `X-Robots-Tag`, `X-Frame-Options`, `Permissions-Policy`, `Content-Language`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Embedder-Policy` and `Cross-Origin-Resource-Policy`. A site host applies those and every other name that is not refused, `Content-Security-Policy`, `Referrer-Policy` and `Link` among them.
 
 Limits: 64 KB per file, 100 header rules with at most 20 headers each, 2 KB per header value, 500 redirect rules, 2,048 characters per redirect target, and 256 KB of parsed rules in total. Exceeding a size or count limit ignores that whole file (a half-applied rule set is worse than none), and exceeding the total drops the rules of both files. A single malformed or refused line, an over-long target included, only costs that line, except that a malformed path line in `_headers` costs its whole block. Either way the reason is recorded and shown by `reearth-serve asset version show <assetId> <versionId>` and in `GET /api/v1/assets/:id/versions/:versionId`, or for a first upload, which has no version, in `hosting` of `GET /api/v1/assets/:id` — a rule that was refused is invisible on the site itself, so that is where to look for it. See [ADR-013 C3](./docs/adr/013-static-site-hosting.md).
 
@@ -552,6 +569,7 @@ npm run cli -- asset protect <id> --off         # public again
 
 # Versioning
 npm run cli -- asset upload <id> ./updated-data.geojson   # upload new version
+npm run cli -- asset upload <id> ./data.zip --wait 0      # fail at once if the first upload is still being verified
 npm run cli -- asset versions <id>                        # list versions
 npm run cli -- asset version list <id>                    # alias for above
 npm run cli -- asset version show <id> <vid>              # version details
@@ -566,7 +584,7 @@ npm run cli -- file ls -l <id> tiles/           # detailed list with prefix filt
 npm run cli -- file cp <id>:tileset.json .       # download single file
 npm run cli -- file cp -r <id>:tiles/ ./out     # recursive download
 npm run cli -- file cp -rf <id>:tiles/ ./out    # recursive + overwrite
-npm run cli -- file sync <id> ./local           # hash-based diff sync
+npm run cli -- file sync <id> ./local           # SHA-256 / MD5 / size diff sync
 npm run cli -- file sync --delete <id> ./local  # sync + remove extra local files
 npm run cli -- file thumb <id> --size xs        # download xs thumbnail (default md)
 npm run cli -- file thumb <id> --size md --url  # print URL without downloading
@@ -611,7 +629,15 @@ npm run cli -- --json asset show <id>           # JSON output
 
 `login` opens the browser and waits up to five minutes for the answer on `http://localhost:18920/callback`, so register that URL with the provider. `--audience` is the API audience to request: set it to the server's `OIDC_AUDIENCE`. Some providers, such as Auth0, return an opaque access token without it, and `login` then fails and saves nothing. `REEARTH_SERVE_OIDC_ISSUER`, `REEARTH_SERVE_CLIENT_ID` and `REEARTH_SERVE_OIDC_AUDIENCE` work in place of the flags, and a successful login saves all three values for the next one. When the provider lists the `offline_access` scope, `login` requests it and the CLI renews the access token by itself. The tokens are stored in `~/.config/reearth-serve/credentials.json`, readable by you only.
 
-`file sync` uses MD5 hash comparison (matching R2 ETags) to skip unchanged files. When no hash is available, it falls back to size comparison.
+**Hashes on upload.** Every CLI upload declares the SHA-256 of the bytes it sends (`X-Content-SHA256` on a direct upload, `sha256` on an upload session), and the store verifies it on a direct upload and on a single presigned `PUT`. The store does not check a multipart upload: with `BLOB_STORAGE_ENABLED` on a job verifies it afterwards, with it off nothing does (see [ADR-017](./docs/adr/017-content-addressed-blobs-and-integrity.md)). The hash is computed before the first request. A file of up to 1 GiB is read into memory and hashed there; a larger one is streamed from disk twice, once to hash it (with a `hashing …` progress line) and once to upload it. The CLI decides whether to gzip a file and says so (`Content-Encoding`, or `contentEncoding` on a session), and the hash covers the gzipped bytes; files over 1 GiB are sent as they are. Every upload sends the whole file: the server never says whether the workspace already has those bytes.
+
+**When the server answers 409.** The CLI reads the error's `code`:
+
+- `upload_under_verification` (`asset upload` right after a large presigned first upload): the CLI waits for the asset's verification to finish, polling the asset every 5 to 60 seconds, then uploads the version. `--wait <minutes>` (default 30, `0` to fail at once) bounds the wait. If the asset disappears meanwhile, its first upload failed verification and was deleted, and the CLI says so.
+- `verification_stopped` (that verification ran out of retries): the CLI stops at once and prints the job to run again with `job retry <id>`.
+- `blob_unavailable` (a concurrent change on the server kept the upload from being stored): the CLI uploads again at once, up to twice.
+
+`file sync` compares each file by the server's SHA-256 when the listing has one that is `verified` and the file is not stored gzipped, and skips a file whose local copy has the same size and hash. Otherwise it compares the MD5 in the listing's `hash` (the store's ETag for a single file, which is not an MD5 after a multipart upload) and, when there is none, the size. Assets stored before hashes were recorded, uploads still pending verification, and extracted archive entries use the MD5 or size. Local files are hashed only when a comparison needs it, by streaming.
 
 ## Roadmap
 

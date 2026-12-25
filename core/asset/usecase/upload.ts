@@ -1,10 +1,12 @@
 import type { AssetMetadata, AssetUploadResult } from "../model";
 import { detectArchiveFormat } from "../model";
-import type { AtomicWrites, FileStorage, Publishing } from "../repository";
+import type { AtomicWrites, FileStorage } from "../repository";
 import type { Job } from "../../job/model";
-import { assetRoot, dropUnwrittenBytes, generateId, storageKey, type Written } from "./shared";
+import { assetRoot, dropUnwrittenBytes, generateId, storageKey, type RowCheck } from "./shared";
 import { finaliseArchive, writtenKeys } from "./finalise-archive";
 import type { ArchiveCache } from "../../archive";
+import { abandonUpload } from "../../blob/usecase";
+import { storeDirectUpload } from "../../blob/direct-upload";
 import { siteUrlFor } from "../../site/url";
 import { enqueueThumbnail } from "../../thumbnail/queue";
 import type { ThumbnailMessage } from "../../thumbnail/queue";
@@ -12,7 +14,6 @@ import type { JobQueue } from "../../queue/port";
 import type { ExtractionMessage } from "../../extraction/handler";
 import { failureClassOf } from "../../job/failure-class";
 import { storedMediaType } from "../../file/media-type";
-import { bodyMatchingLabel } from "../compression";
 
 export async function uploadAsset(
   writes: AtomicWrites,
@@ -24,35 +25,50 @@ export async function uploadAsset(
     size: number;
     contentEncoding?: string;
     originalSize?: number;
+    /**
+     * Declared SHA-256 of the body, lowercase hex (ADR-017 §1). The store
+     * verifies it and writes nothing on a mismatch (`ChecksumMismatchError`).
+     * With `size` 0 it must be the SHA-256 of zero bytes; anything else is a
+     * mismatch, whatever the scope holds (§4; see `storeDirectUpload`).
+     */
+    sha256?: string;
   },
   ttlSeconds: number,
   baseUrl: string,
-  options: { sessionId?: string | null; projectId?: string | null; extractionQueue?: JobQueue<ExtractionMessage> | null; thumbnailQueue?: JobQueue<ThumbnailMessage> | null; skipExtraction?: boolean; usageScopes?: string[]; siteHostSuffix?: string; id?: string; userMeta?: Record<string, unknown>; publish?: Publishing<AssetMetadata>; written?: Written; archives?: ArchiveCache;
-    access: "public" | "restricted" | "unset" },
-): Promise<AssetUploadResult & { generation?: number }> {
+  options: {
+    sessionId?: string | null; projectId?: string | null;
+    extractionQueue?: JobQueue<ExtractionMessage> | null; thumbnailQueue?: JobQueue<ThumbnailMessage> | null;
+    skipExtraction?: boolean; usageScopes?: string[]; siteHostSuffix?: string; id?: string;
+    userMeta?: Record<string, unknown>; archives?: ArchiveCache;
+    access: "public" | "restricted" | "unset";
+  } & RowCheck<AssetMetadata>,
+): Promise<AssetUploadResult & { asset: AssetMetadata; generation?: number }> {
   const id = options.id ?? generateId();
   const now = Date.now();
   const contentType = storedMediaType(file.type);
-  const key = storageKey(id, file.name);
-
-  const body = await bodyMatchingLabel(file.body, file.contentEncoding);
-  await storage.put(key, body, contentType, file.size,
-    file.contentEncoding ? { contentEncoding: file.contentEncoding } : undefined,
-  );
+  // A declared upload is a blob, one the scope already holds or a new one; any
+  // other is stored at the asset's own key. A declared mismatch throws here,
+  // before any row exists, with nothing stored.
+  const stored = await storeDirectUpload(storage, options.blob, {
+    body: file.body, size: file.size, contentType, contentEncoding: file.contentEncoding, sha256: file.sha256,
+  }, { key: storageKey(id, file.name), rowId: id }, now);
+  const key = stored.key;
 
   const archiveFormat = detectArchiveFormat(file.name);
   const finalised = await finaliseArchive(
     { storage, archives: options.archives },
-    { root: assetRoot(id), filename: file.name, size: file.size, archiveFormat },
+    { root: assetRoot(id), key, filename: file.name, size: stored.size, archiveFormat },
   );
 
   const asset: AssetMetadata = {
     id,
     filename: file.name,
     contentType,
-    size: file.size,
+    size: stored.size,
     createdAt: now,
     expiresAt: options.projectId ? 0 : now + ttlSeconds * 1000,
+    sha256: stored.sha256,
+    integrity: "verified",
     ...(file.contentEncoding && { contentEncoding: file.contentEncoding }),
     ...(file.contentEncoding && file.originalSize && { originalSize: file.originalSize }),
     ...(archiveFormat && {
@@ -65,6 +81,7 @@ export async function uploadAsset(
     ...(options.userMeta && { userMeta: options.userMeta }),
     ...(options.access !== "unset" && { access: options.access }),
     ...finalised,
+    ...(stored.placement && stored.placement.kind !== "classic" && { blobKey: key }),
   };
 
   // Create extraction job for archives (unless skipped)
@@ -89,7 +106,10 @@ export async function uploadAsset(
     // Job row, asset row and storage-usage counters in one atomic write, so a
     // failure never leaves an asset without its job or the counters short
     // (ADR-012 §3).
-    ({ generation } = await writes.createAsset({ asset, job, usageScopes: options.usageScopes, publish: options.publish?.of(asset) }));
+    // The claim on the bytes is checked in the same write (ADR-017 §5).
+    ({ generation } = await writes.createAsset({
+      asset, job, usageScopes: options.usageScopes, publish: options.publish?.of(asset), original: stored.placement,
+    }));
 
     // Enqueue only after the rows are committed: the consumer reads them.
     if (job && options.extractionQueue) {
@@ -111,9 +131,10 @@ export async function uploadAsset(
       assetId: id,
       sourceKey: key,
       contentType,
-      size: file.size,
+      size: stored.size,
     });
   } catch (e) {
+    if (options.blob) throw await abandonUpload(options.blob.refs, stored.placement!, writtenKeys(finalised), id, e);
     await dropUnwrittenBytes(storage, [key, ...writtenKeys(finalised)], e, options.publish ?? options.written);
     throw e;
   }
@@ -141,13 +162,18 @@ if (import.meta.vitest) {
   }
 
   type CreateAssetInput = Parameters<AtomicWrites["createAsset"]>[0];
+  const written = { applied: async () => false };
+  const COMPUTED_SHA256 = "a".repeat(64);
+  const DECLARED_SHA256 = "b".repeat(64);
 
   function mockWrites() {
     const calls: CreateAssetInput[] = [];
     const writes: AtomicWrites = {
       createAsset: vi.fn(async (input: CreateAssetInput) => { calls.push(input); return { generation: null }; }),
       createVersion: vi.fn(async () => { throw new Error("not used"); }),
+      deleteVersion: vi.fn(async () => { throw new Error("not used"); }),
       saveJob: vi.fn(async () => { throw new Error("not used"); }),
+      saveVerified: vi.fn(async () => { throw new Error("not used"); }),
       deleteAsset: vi.fn(async () => { throw new Error("not used"); }),
     };
     return { writes, calls };
@@ -155,10 +181,12 @@ if (import.meta.vitest) {
 
   function mockStorage(): FileStorage {
     return {
-      put: vi.fn(async (_key: string, body: ReadableStream<Uint8Array>, _ct: string, _size: number) => {
+      put: vi.fn(async (_key: string, body: ReadableStream<Uint8Array>, _ct: string, _size: number, opts?: { sha256?: string }) => {
         const reader = body.getReader();
         while (!(await reader.read()).done) {}
+        return { sha256: opts?.sha256 ?? COMPUTED_SHA256 };
       }),
+      digest: vi.fn(async () => { throw new Error("not used"); }),
       get: vi.fn(async () => null),
       head: vi.fn(async () => null),
       delete: vi.fn(async () => {}),
@@ -174,7 +202,7 @@ if (import.meta.vitest) {
       writes, st,
       { name: "test.txt", type: "text/plain", body: toStream(new TextEncoder().encode("hello")), size: 5 },
       3600, "https://example.com",
-      { access: "unset" },
+      { access: "unset", written },
     );
 
     expect(result.asset.filename).toBe("test.txt");
@@ -194,7 +222,7 @@ if (import.meta.vitest) {
       writes, mockStorage(),
       { name: "data.zip", type: "application/zip", body: toStream(new Uint8Array(10)), size: 10 },
       3600, "https://example.com",
-      { access: "unset" },
+      { access: "unset", written },
     );
 
     expect(result.asset.type).toBe("archive");
@@ -211,7 +239,7 @@ if (import.meta.vitest) {
       writes, mockStorage(),
       { name: "site.zip", type: "application/zip", body: toStream(new Uint8Array(10)), size: 10 },
       3600, "https://example.com",
-      { access: "unset", siteHostSuffix: ".serve.example.com" },
+      { access: "unset", written, siteHostSuffix: ".serve.example.com" },
     );
     expect(archive.siteUrl).toBe(`https://${archive.asset.id}.serve.example.com/`);
 
@@ -220,7 +248,7 @@ if (import.meta.vitest) {
       writes, mockStorage(),
       { name: "a.txt", type: "text/plain", body: toStream(new Uint8Array(3)), size: 3 },
       3600, "https://example.com",
-      { access: "unset", siteHostSuffix: ".serve.example.com" },
+      { access: "unset", written, siteHostSuffix: ".serve.example.com" },
     );
     expect(plain.siteUrl).toBeUndefined();
 
@@ -228,7 +256,7 @@ if (import.meta.vitest) {
       writes, mockStorage(),
       { name: "site.zip", type: "application/zip", body: toStream(new Uint8Array(10)), size: 10 },
       3600, "https://example.com",
-      { access: "unset" },
+      { access: "unset", written },
     );
     expect(unconfigured.siteUrl).toBeUndefined();
   });
@@ -240,7 +268,7 @@ if (import.meta.vitest) {
       writes, mockStorage(),
       { name: "data.tar.gz", type: "application/gzip", body: toStream(new Uint8Array(10)), size: 10 },
       3600, "https://example.com",
-      { access: "unset" },
+      { access: "unset", written },
     );
 
     expect(result.asset.archiveFormat).toBe("tar.gz");
@@ -254,7 +282,7 @@ if (import.meta.vitest) {
       writes, mockStorage(),
       { name: "a.txt", type: "text/plain", body: toStream(new Uint8Array(3)), size: 3 },
       3600, "https://example.com",
-      { access: "unset", projectId: "p1", usageScopes: ["project:p1", "workspace:ws1"] },
+      { access: "unset", written, projectId: "p1", usageScopes: ["project:p1", "workspace:ws1"] },
     );
 
     expect(calls[0].usageScopes).toEqual(["project:p1", "workspace:ws1"]);
@@ -270,7 +298,7 @@ if (import.meta.vitest) {
       writes, mockStorage(),
       { name: "data.zip", type: "application/zip", body: toStream(new Uint8Array(10)), size: 10 },
       3600, "https://example.com",
-      { access: "unset", extractionQueue },
+      { access: "unset", written, extractionQueue },
     );
 
     expect(order).toEqual(["write", "enqueue"]);
@@ -284,7 +312,7 @@ if (import.meta.vitest) {
       writes, mockStorage(),
       { name: "data.json", type: "application/json", body: toStream(data), size: data.byteLength },
       3600, "https://example.com",
-      { access: "unset" },
+      { access: "unset", written },
     );
 
     expect(result.asset.contentEncoding).toBeUndefined();
@@ -303,7 +331,7 @@ if (import.meta.vitest) {
         contentEncoding: "gzip", originalSize: 200,
       },
       3600, "https://example.com",
-      { access: "unset" },
+      { access: "unset", written },
     );
 
     expect(result.asset.contentEncoding).toBe("gzip");
@@ -318,7 +346,7 @@ if (import.meta.vitest) {
       writes, mockStorage(),
       { name: "data.zip", type: "application/zip", body: toStream(new Uint8Array(10)), size: 10 },
       3600, "https://example.com",
-      { access: "unset", skipExtraction: true },
+      { access: "unset", written, skipExtraction: true },
     );
 
     expect(result.asset.type).toBe("archive");
@@ -326,5 +354,52 @@ if (import.meta.vitest) {
     expect(result.asset.status).toBeUndefined();
     expect(result.asset.jobId).toBeUndefined();
     expect(calls[0].job).toBeUndefined();
+  });
+
+  // --- ADR-017 §1–§2: integrity ---
+
+  test("uploadAsset records the store's hash as verified when none is declared", async () => {
+    const { writes, calls } = mockWrites();
+    const st = mockStorage();
+
+    const result = await uploadAsset(
+      writes, st,
+      { name: "a.txt", type: "text/plain", body: toStream(new Uint8Array(3)), size: 3 },
+      3600, "https://example.com", { access: "unset", written },
+    );
+
+    expect(vi.mocked(st.put).mock.calls[0][4]?.sha256).toBeUndefined();
+    expect(result.asset.sha256).toBe(COMPUTED_SHA256);
+    expect(result.asset.integrity).toBe("verified");
+    expect(calls[0].asset.sha256).toBe(COMPUTED_SHA256);
+  });
+
+  test("uploadAsset hands a declared hash to the store and records it", async () => {
+    const { writes, calls } = mockWrites();
+    const st = mockStorage();
+
+    await uploadAsset(
+      writes, st,
+      { name: "a.txt", type: "text/plain", body: toStream(new Uint8Array(3)), size: 3, sha256: DECLARED_SHA256 },
+      3600, "https://example.com", { access: "unset", written },
+    );
+
+    expect(vi.mocked(st.put).mock.calls[0][4]?.sha256).toBe(DECLARED_SHA256);
+    expect(calls[0].asset.sha256).toBe(DECLARED_SHA256);
+    expect(calls[0].asset.integrity).toBe("verified");
+  });
+
+  test("uploadAsset writes no row when the store rejects the declared hash", async () => {
+    const { ChecksumMismatchError } = await import("../integrity");
+    const { writes } = mockWrites();
+    const st = mockStorage();
+    vi.mocked(st.put).mockRejectedValueOnce(new ChecksumMismatchError(DECLARED_SHA256));
+
+    await expect(uploadAsset(
+      writes, st,
+      { name: "a.txt", type: "text/plain", body: toStream(new Uint8Array(3)), size: 3, sha256: DECLARED_SHA256 },
+      3600, "https://example.com", { access: "unset", written },
+    )).rejects.toBeInstanceOf(ChecksumMismatchError);
+    expect(writes.createAsset).not.toHaveBeenCalled();
   });
 }

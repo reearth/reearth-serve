@@ -12,8 +12,29 @@ const FAILURE_CLASS = new Map<Job["type"], Map<string, FailureClass>>([
   ])],
 ]);
 
+/**
+ * Classes that follow from the job's type alone (ADR-018 §6).
+ *
+ * - Verification decides whether the upload is kept (ADR-017 §2). Only read
+ *   errors are retried; a mismatch deletes the upload. Out of retries, the
+ *   upload stays `pending` and servable.
+ * - The backfill records a hash nobody waits for (ADR-017 P4). Out of retries,
+ *   the row stays without one.
+ *
+ * Neither job reports to a row's `status`: that belongs to extraction.
+ */
+const INTEGRITY_CLASS: Partial<Record<Job["type"], FailureClass>> = {
+  "integrity-verification": "rejected-version",
+  "integrity-backfill": "slower-reads",
+};
+
+/** True for a job whose progress and failure show on the row's `status`. */
+export function reportsStatus(job: Pick<Job, "type">): boolean {
+  return INTEGRITY_CLASS[job.type] === undefined;
+}
+
 export function failureClassOf(type: Job["type"], archiveFormat: ArchiveFormat | undefined): FailureClass {
-  return FAILURE_CLASS.get(type)?.get(archiveFormat ?? "") ?? "missing-feature";
+  return INTEGRITY_CLASS[type] ?? FAILURE_CLASS.get(type)?.get(archiveFormat ?? "") ?? "missing-feature";
 }
 
 export function classify(job: Job, mirror: { archiveFormat?: ArchiveFormat } | null): FailureClass | undefined {

@@ -20,10 +20,18 @@ function generator(overrides: Record<string, string> = {}, options?: S3ClientOpt
 
 describe("presigned URLs", () => {
   test("carry the requested expiry and cover the content headers", async () => {
-    const url = new URL(await generator().generatePutUrl("a/b.txt", "text/plain", 90, { contentEncoding: "gzip" }));
+    const put = await generator().generatePutUrl("a/b.txt", "text/plain", 90, { contentEncoding: "gzip" });
+    expect(put.headers).toEqual({});
+    const url = new URL(put.url);
     expect(url.searchParams.get("X-Amz-Expires")).toBe("90");
     expect(url.searchParams.get("X-Amz-SignedHeaders")).toBe("content-encoding;content-type;host");
     expect(url.href).not.toContain(SECRET);
+  });
+
+  test("a declared SHA-256 is signed and handed back for the client to send", async () => {
+    const { url, headers } = await generator().generatePutUrl("a", "text/plain", 60, { sha256: "00".repeat(32) });
+    expect(headers).toEqual({ "x-amz-checksum-sha256": Buffer.alloc(32).toString("base64") });
+    expect(new URL(url).searchParams.get("X-Amz-SignedHeaders")).toBe("content-type;host;x-amz-checksum-sha256");
   });
 
   test.each([0, -1, 1.5, 604_801, Number.NaN, Number.POSITIVE_INFINITY])("an expiry of %s seconds is refused", async (seconds) => {
@@ -33,15 +41,15 @@ describe("presigned URLs", () => {
 
   test("the longest and shortest expiry are accepted", async () => {
     for (const seconds of [1, 604_800]) {
-      expect(await generator().generatePutUrl("a", "text/plain", seconds)).toContain(`X-Amz-Expires=${seconds}`);
+      expect((await generator().generatePutUrl("a", "text/plain", seconds)).url).toContain(`X-Amz-Expires=${seconds}`);
     }
   });
 
   test("use the public endpoint, in either addressing style", async () => {
     const publicEndpoint = { OBJECT_STORE_PUBLIC_ENDPOINT: "https://files.example.com" };
-    const path = await generator(publicEndpoint).generatePutUrl("a", "text/plain", 60);
+    const { url: path } = await generator(publicEndpoint).generatePutUrl("a", "text/plain", 60);
     expect(path).toMatch(/^https:\/\/files\.example\.com\/bkt\/a\?/);
-    const virtual = await generator({ ...publicEndpoint, OBJECT_STORE_PATH_STYLE: "false" }).generatePutUrl("/a", "text/plain", 60);
+    const { url: virtual } = await generator({ ...publicEndpoint, OBJECT_STORE_PATH_STYLE: "false" }).generatePutUrl("/a", "text/plain", 60);
     expect(virtual).toMatch(/^https:\/\/bkt\.files\.example\.com\/\/a\?/);
   });
 
@@ -114,7 +122,7 @@ describe("signing many URLs", () => {
 
     now = new Date("2026-01-02T00:00:00Z");
     const fresh = await generator({}, { now: () => now }).generatePutUrl("a", "text/plain", 60);
-    expect((await cost()).url).toBe(fresh);
+    expect((await cost()).url).toEqual(fresh);
     hmac.mockRestore();
   });
 

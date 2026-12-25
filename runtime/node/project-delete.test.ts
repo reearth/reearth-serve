@@ -2,9 +2,14 @@
 import { describe, expect, test } from "vitest";
 import { siteFixture, USER, WORKSPACE_ID } from "../../adapters/memory/site-fixture";
 import { MemoryKeyValue } from "../../adapters/memory/memory-kv";
+import { createSqliteClient } from "../../adapters/memory/sqlite-node";
 import { writeZip } from "../../adapters/memory/zip";
+import { SqlBlobRefStore } from "../../adapters/sql/blob-refs";
 import { createApp } from "../../core/app";
 import type { PresignedUrlGenerator } from "../../core/asset/repository";
+import { BLOB_GRACE_MS } from "../../core/blob/model";
+import { sweepBlobs } from "../../core/blob/usecase";
+import { SubrequestBudget } from "../../core/cleanup/usecase";
 import type { BucketName, CredentialId, ObjectKey, PutMeta } from "../../core/compat/model";
 import { objectLayer } from "../../core/compat/layer";
 import { resumableUploads } from "../../core/compat/upload";
@@ -17,7 +22,7 @@ const BUCKET = "media" as BucketName;
 const BYTES = new TextEncoder().encode("0123456789");
 
 const presignedUrls: PresignedUrlGenerator = {
-  generatePutUrl: async () => "http://storage.invalid/put",
+  generatePutUrl: async () => ({ url: "http://storage.invalid/put", headers: {} }),
   createMultipartUpload: async () => "mpu",
   generateUploadPartUrl: async () => "http://storage.invalid/part",
   completeMultipartUpload: async () => {},
@@ -32,7 +37,10 @@ async function sqlDeps(): Promise<Deps> {
 }
 
 async function memoryDeps(): Promise<Deps> {
-  return (await siteFixture({ role: "owner", deps: { uploadSessions: new KeyValueUploadSessionStore(new MemoryKeyValue()), presignedUrls } })).deps;
+  const blobRefs = new SqlBlobRefStore(createSqliteClient());
+  return (await siteFixture({
+    role: "owner", deps: { uploadSessions: new KeyValueUploadSessionStore(new MemoryKeyValue()), presignedUrls, blobRefs },
+  })).deps;
 }
 
 async function setup(makeDeps: () => Promise<Deps>) {
@@ -74,7 +82,13 @@ async function setup(makeDeps: () => Promise<Deps>) {
     return () => status;
   }
 
+  /** The sweep deletes the bytes of an upload that got no row. */
+  const sweep = () => sweepBlobs(
+    { blobRefs: deps.blobRefs, storage: deps.storage, cache: new MemoryKeyValue() }, new SubrequestBudget(1000), Date.now() + 3 * BLOB_GRACE_MS,
+  );
+
   async function expectNothingLeft() {
+    await sweep();
     expect(await deps.projects.find(PROJECT)).toBeNull();
     expect(await assets()).toEqual([]);
     expect(await newKeys()).toEqual([]);

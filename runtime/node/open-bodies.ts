@@ -16,6 +16,7 @@ export class OpenBodies {
   static recordedBy(storage: FileStorage): FileStorage {
     return {
       put: (...args) => storage.put(...args),
+      digest: (...args) => storage.digest(...args),
       get: async (...args) => {
         const file = await storage.get(...args);
         const request = OpenBodies.#current.getStore();
