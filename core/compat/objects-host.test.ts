@@ -411,7 +411,7 @@ describe("objects host", () => {
   test("an unauthorized lookup cannot be delivered as an object the layer opened", () => {
     const deliverLookup = (located: UnauthorizedLookup) =>
       // @ts-expect-error a lookup made without a principal is not an OpenObject
-      deliverObject(new Request("http://localhost/"), { object: located, quotedEtag: "" });
+      deliverObject(new Request("http://localhost/"), { object: located, quotedEtag: "", farRange: "whole" });
     expect(typeof deliverLookup).toBe("function");
   });
 });

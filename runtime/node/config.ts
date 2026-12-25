@@ -13,6 +13,7 @@ import { parseSignedPathPrefix } from "../../core/compat/gcs/signed-url";
 import { checkSiteIsolation } from "../../core/site/isolation";
 import { anonymousUploadEnabled } from "../../core/auth/anonymous-upload";
 import { DEFAULT_BACKFILL_BATCH_SIZE } from "../../core/integrity/backfill";
+import { parseEventRetention, type EventRetention } from "../../core/event/settings";
 
 export type ContainerLauncherKind = "none";
 
@@ -81,6 +82,7 @@ export type NodeConfig = {
    * (ADR-017 P4). Off by default, and without `BLOB_STORAGE_ENABLED`.
    */
   backfill: { enabled: boolean; batchSize: number };
+  eventRetention: EventRetention;
   deliveryTokenKeys: DeliveryKeyRing | null;
   compatApiHost: string | undefined;
   compatObjectsHost: string | undefined;
@@ -127,6 +129,7 @@ export function loadConfig(env: Env): NodeConfig {
       enabled: blobStorageEnabled && env.INTEGRITY_BACKFILL_ENABLED === "true",
       batchSize: intOr(env.INTEGRITY_BACKFILL_BATCH_SIZE, DEFAULT_BACKFILL_BATCH_SIZE),
     },
+    eventRetention: parseEventRetention(env),
     deliveryTokenKeys: env.DELIVERY_TOKEN_KEYS ? parseDeliveryTokenKeys(env.DELIVERY_TOKEN_KEYS) : null,
     compatApiHost: compatHosts.api,
     compatObjectsHost: compatHosts.objects,

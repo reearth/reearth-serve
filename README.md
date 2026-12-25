@@ -11,7 +11,7 @@ Asset hosting built on Cloudflare Workers + R2 + D1 — upload any file or a 200
 - 📦 **Archive Extraction** — ZIP/tar/tar.gz uploads are automatically extracted and served as individual files. Supports 200 GB-class archives (tested with a 250 GiB PLATEAU CityGML zip), checkpoint-based resume, per-entry retries, and root folder auto-stripping. Deflate zip entries are transmuxed to gzip objects without recompression, so extraction is network-bound rather than CPU-bound. The extractor refuses an archive with more than 1,000,000 entries, or one that would expand past 4 TiB or 100 times its own size (never less than 1 GiB), and the job's error names the cap. These are the container image's defaults; the Worker does not forward settings for them. See [ADR-010](./docs/adr/010-large-archive-extraction-hardening.md) and [ADR-011](./docs/adr/011-recompression-free-extraction.md).
 - 📡 **HTTP Range Requests** — Full support for `Range` headers (HTTP 206), enabling partial file reads. Works with PMTiles, Cloud-Optimized GeoTIFF (COG), and other formats that rely on byte-range access — no full download needed.
 - 🚀 **Presigned URL Uploads** — Large files (>100MB) bypass the Worker body size limit via presigned URLs for direct-to-R2 uploads with automatic multipart splitting.
-- 🗜️ **Gzip Compression** — The CLI compresses compressible files (JSON, GeoJSON, CSV, 3D Tiles, glTF, MVT, etc.) locally before upload. The compressible-extension list comes from [`@reearth/compressible`](https://github.com/reearth/compressible) (curated from jshttp/mime-db). On download, gzip-stored files are decompressed on-the-fly. Range requests on compressed files are also supported.
+- 🗜️ **Gzip Compression** — The CLI compresses compressible files (JSON, GeoJSON, CSV, 3D Tiles, glTF, MVT, etc.) locally before upload. The compressible-extension list comes from [`@reearth/compressible`](https://github.com/reearth/compressible) (curated from jshttp/mime-db). On download, gzip-stored files are decompressed on-the-fly. Range requests on compressed files are also supported, except that a range starting more than 64 MiB into the file gets `200` with the whole file, because gzip decodes only from its start.
 - 🔐 **Authentication & RBAC** — JWT-based authentication via any OIDC-compliant IdP, with workspace-scoped role-based access control (owner/admin/editor/viewer). Optional Cerbos PDP integration for policy-based authorization.
 - 🖼️ **Image Thumbnails** — Uploaded JPEG/PNG/WebP/GIF images get four WebP thumbnails generated asynchronously (`xs` 64px, `sm` 128px, `md` 512px, `lg` 1280px) and served statically from R2 — zero per-request CPU cost. `xs` is sized to fit comfortably inside CesiumJS's TextureAtlas on mobile (≈800 unique billboards on a 2048 atlas). Images up to 6 MP (and 20 MiB) run through jSquash WASM in the Worker; larger ones offload to a libvips container. Accessible via `/files/:id/_thumbs/:size.webp` or `?thumb=:size` on any asset URL. See [ADR-009](./docs/adr/009-image-thumbnail-generation.md).
 
@@ -134,7 +134,8 @@ SSR on Node is out of scope, and any other path returns 404 saying so.
 | `PORT` | `8788` | Listen port |
 | `BASE_URL` | `http://localhost:$PORT` | Public base URL used in generated file links |
 | `SQLITE_PATH` | `:memory:` | SQLite database file; in-memory by default. A file survives restarts: each boot applies only pending migrations and refuses to start if an applied one was edited (ADR-020). A file created before the ledger is refused; recreate it |
-| `INTERNAL_API_SECRET` | (unset) | Shared secret for `/api/internal/*` and `POST /internal/cron`; unset ⇒ both refuse every request |
+| `INTERNAL_API_SECRET` | (unset) | Shared secret for `/api/internal/*`, except the erasure route, and for `POST /internal/cron`; unset ⇒ both refuse every request |
+| `EVENT_ERASURE_SECRET` | (unset) | Secret of `POST /api/internal/events/erasures` alone (ADR-007 §3): 32 characters or more, and not the value of `INTERNAL_API_SECRET`. Unset, too short or the same ⇒ that route answers 503 |
 | `SIGNING_SECRET` | (unset) | HMAC key for the password cookie of protected sites (ADR-013 B7); unset ⇒ protected assets answer 503 and protecting one is refused |
 | `CREDENTIALED_ORIGINS` | (unset) | Comma-separated exact origins, besides Serve's own, whose pages may read a protected file with the visitor's cookie; an entry with a path, a wildcard or `null` fails at startup |
 | `DELIVERY_TOKEN_KEYS` | (unset) | Delivery token key ring, `{"active":"<kid>","keys":{"<kid>":"<base64 secret>"}}`: at most two keys of 32 bytes or more. Unset ⇒ delivery tokens are off; an invalid value fails at startup |
@@ -293,8 +294,11 @@ The OpenAPI document also covers file delivery (`/files/{id}/{path}`, marked `se
 |--------|------|-------------|
 | `POST` | `/api/internal/jobs/:id/status` | Container → Worker job status update |
 | `GET` | `/api/internal/assets/:id/exists` | Container → Worker asset existence check |
+| `POST` | `/api/internal/events/erasures` | Operator request to erase a person (`{"userId"}`) or a project (`{"projectId"}`) from the event log |
 
-These endpoints require `Authorization: Bearer $INTERNAL_API_SECRET` — set it via `wrangler secret put INTERNAL_API_SECRET` in production. Without the secret configured the Worker rejects every internal-API request and the extraction container will not be launched.
+The first two endpoints require `Authorization: Bearer $INTERNAL_API_SECRET` — set it via `wrangler secret put INTERNAL_API_SECRET` in production. Without the secret configured the Worker rejects those requests and the extraction container will not be launched.
+
+The erasure endpoint takes `Authorization: Bearer $EVENT_ERASURE_SECRET` and no other credential. Set it to a value of its own, 32 characters or more, via `wrangler secret put EVENT_ERASURE_SECRET`. Until then it answers 503. See [ADR-007](./docs/adr/007-webhooks-and-event-log.md), section 3.
 
 ### GCS compatibility API (ADR-019)
 

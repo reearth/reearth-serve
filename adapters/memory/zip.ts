@@ -1,3 +1,5 @@
+import { crc32 } from "node:zlib";
+
 export interface SyntheticEntry {
   name: string;
   /** The name's bytes when they are not `name` in UTF-8. */
@@ -102,13 +104,4 @@ export function writeZip(entries: SyntheticEntry[]): Uint8Array {
     at += part.byteLength;
   }
   return out;
-}
-
-function crc32(bytes: Uint8Array): number {
-  let c = 0xffffffff;
-  for (const b of bytes) {
-    c ^= b;
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-  }
-  return (c ^ 0xffffffff) >>> 0;
 }

@@ -10,6 +10,9 @@ import {
 } from "../../shared/openapi";
 import { registerProjectHostRoutes } from "../site/handler";
 import { registerProjectCompatRoutes } from "../compat/handler";
+import { registerProjectEventRoutes } from "../event/handler";
+import { registerProjectWebhookRoutes } from "../webhook/handler";
+import { WebhookService } from "../webhook/service";
 import { jsonError, jsonResponse } from "../openapi";
 
 export const projectRoutes = new Hono<AppEnv>();
@@ -18,6 +21,11 @@ export const projectRoutes = new Hono<AppEnv>();
 // whole hosts API reads in one file.
 registerProjectHostRoutes(projectRoutes);
 registerProjectCompatRoutes(projectRoutes);
+registerProjectEventRoutes(projectRoutes, (c) => c.get("eventLog").store);
+registerProjectWebhookRoutes(projectRoutes, (c) => {
+  const webhooks = c.get("webhooks");
+  return webhooks && new WebhookService(webhooks);
+});
 
 projectRoutes.get("/",
   describeRoute({

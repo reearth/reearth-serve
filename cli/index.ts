@@ -9,6 +9,8 @@ import { login, logout, whoami, type LoginFlags } from "./auth";
 import { setConfigValue, SETTABLE_KEYS } from "./config";
 import { registerProjectCommands } from "./project";
 import { registerWorkspaceCommands } from "./workspace";
+import { registerEventCommands } from "./event";
+import { registerWebhookCommands } from "./webhook";
 
 const DEFAULT_ENDPOINT = process.env.REEARTH_SERVE_ENDPOINT || "http://localhost:8787";
 
@@ -471,6 +473,12 @@ const project = program
   .description("Manage projects");
 
 registerProjectCommands(program, project);
+
+// event
+registerEventCommands(program, program.command("event").description("Read the event log of a project"));
+
+// webhook
+registerWebhookCommands(program, program.command("webhook").description("Manage and test the webhooks of a project"));
 
 // workspace
 const workspace = program

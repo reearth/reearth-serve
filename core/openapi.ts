@@ -4,6 +4,7 @@ import type { z } from "zod";
 import type { AppEnv } from "./types";
 import { contentEncodingHeaderSchema, openApiComponentSchemas, skipExtractionHeaderSchema } from "../shared/api";
 import { compatBucketParamSchema } from "../shared/compat";
+import { webhookParamSchema } from "../shared/webhooks";
 import {
   errorResponseSchema, idParamSchema, scopedListQuerySchema, siteHostParamSchema, versionParamSchema,
   workspaceMemberParamSchema,
@@ -139,6 +140,10 @@ const sharedErrorResponses = {
   ChecksumMismatch: "Declared SHA-256 does not match the uploaded bytes; nothing was stored",
   MembersManagedExternally: "Members are managed by an external directory",
   WorkspacesManagedExternally: "Workspaces are managed by an external directory",
+  ProjectOrWebhookNotFound: "Project or webhook not found",
+  WebhookDisabled: "The webhook is disabled",
+  WebhookManualLimit: "More than 100 test and replay deliveries in the project within a minute",
+  WebhooksNotConfigured: "Webhooks are not configured on this server",
 } satisfies Record<string, string>;
 
 const OPENAPI_DOCUMENTATION: GenerateSpecOptions["documentation"] = {
@@ -154,6 +159,7 @@ const OPENAPI_DOCUMENTATION: GenerateSpecOptions["documentation"] = {
     { name: "Jobs", description: "Background job tracking" },
     { name: "Projects", description: "Project management" },
     { name: "Workspaces", description: "Workspace and member management" },
+    { name: "Webhooks", description: "Signed delivery of project events to HTTPS endpoints" },
     { name: "Auth", description: "Authentication and user info" },
     { name: "Files", description: "Public file delivery (permalink URLs)" },
     { name: "System", description: "Service health" },
@@ -250,6 +256,7 @@ async function sharedParameters(): Promise<Record<string, Parameter>> {
     ...await parametersFrom("path", workspaceMemberParamSchema, { userId: "UserId" }),
     ...await parametersFrom("path", siteHostParamSchema, { hostname: "Hostname" }),
     ...await parametersFrom("path", compatBucketParamSchema, { bucket: "Bucket" }),
+    ...await parametersFrom("path", webhookParamSchema, { webhookId: "WebhookId" }),
     ...await parametersFrom("query", scopedListQuerySchema, {
       limit: "Limit", cursor: "Cursor", workspaceId: "WorkspaceFilter", projectId: "ProjectFilter",
     }),

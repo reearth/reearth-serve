@@ -135,7 +135,12 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
     const object = opened.value;
     const missing = () => compatErrorResponse(surface, { code: "no_such_key" }, `${bucket}/${key}`);
     if (generation.value !== null && generation.value !== object.info.generation) return missing();
-    const res = await deliverObject(c.req.raw, { object, quotedEtag: etagHeader(object.info) });
+    const res = await deliverObject(c.req.raw, {
+      object,
+      quotedEtag: etagHeader(object.info),
+      // The Go client fails on a 200 to its range. A signed URL works for anyone who has the link, so it is bounded like a public read.
+      farRange: c.get("signedObjectPath") === undefined ? "part" : "whole",
+    });
     return res ? withReadHeaders(res, object.info) : missing();
   }
 
