@@ -30,7 +30,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
         201: jsonResponse("Upload completed", uploadResultResponseSchema, assetUploadResultExamples),
         400: jsonError("The body is not valid, or the uploaded content is labelled gzip but is not gzip data. Such an upload is discarded"),
         404: jsonError("Upload session not found"),
-        422: jsonError("Declared SHA-256 does not match the uploaded bytes; nothing was stored"),
+        422: jsonError("The uploaded bytes do not match the declared SHA-256, or there are more of them than the declared size; nothing was stored"),
       },
     }),
     zValidator("param", idParamSchema),

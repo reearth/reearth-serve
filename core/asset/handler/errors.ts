@@ -1,6 +1,6 @@
 import type { ErrorCode } from "../../../shared/api";
 import { NotGzipError } from "../compression";
-import { ChecksumMismatchError, UPLOAD_UNDER_VERIFICATION_MESSAGE, UploadUnderVerificationError, VerificationStoppedError } from "../integrity";
+import { ChecksumMismatchError, DeclaredSizeExceededError, UPLOAD_UNDER_VERIFICATION_MESSAGE, UploadUnderVerificationError, VerificationStoppedError } from "../integrity";
 import { BLOB_UNAVAILABLE_MESSAGE, BlobUnavailableError } from "../../blob/usecase";
 
 export const CHECKSUM_MISMATCH_MESSAGE = "Declared SHA-256 does not match the uploaded bytes; nothing was stored";
@@ -21,6 +21,7 @@ export function uploadErrorResponse(
   if (e instanceof ChecksumMismatchError) {
     return { status: 422, body: { error: CHECKSUM_MISMATCH_MESSAGE, code: "checksum_mismatch" } };
   }
+  if (e instanceof DeclaredSizeExceededError) return { status: 422, body: { error: e.message } };
   if (e instanceof UploadUnderVerificationError) {
     return { status: 409, body: { error: UPLOAD_UNDER_VERIFICATION_MESSAGE, code: "upload_under_verification" } };
   }
