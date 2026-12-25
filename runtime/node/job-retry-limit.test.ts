@@ -108,3 +108,13 @@ test("the first extraction of an asset is not counted", async () => {
   }
   expect((await post("/assets/a3/extract")).status).toBe(429);
 });
+
+test("first extractions asked for at once start one job, and all get that job", async () => {
+  await runtime.deps.metadata.save({ ...(await runtime.deps.metadata.find("a1"))!, id: "a3", status: "ready", jobId: undefined }, 0);
+  const answers = await Promise.all(Array.from({ length: 5 }, () => post("/assets/a3/extract")));
+  expect(answers.map((res) => res.status).sort()).toEqual([200, 200, 200, 200, 201]);
+  const { createdAt } = (await runtime.deps.jobs.find("a3"))!;
+  for (const res of answers) expect(await res.json()).toMatchObject({ job: { id: "a3", status: "pending", createdAt } });
+  expect(starts).toBe(1);
+  expect((await runtime.deps.metadata.find("a3"))?.jobId).toBe("a3");
+});

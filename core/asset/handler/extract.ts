@@ -77,7 +77,7 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
     asset.status = "pending";
     asset.jobId = id;
     // Job row and its asset mirror in one atomic write (ADR-012 §3).
-    const save = () => c.get("writes").saveJob({ job, asset, seen: existingJob ?? undefined });
+    const save = () => c.get("writes").saveJob({ job, asset, seen: existingJob });
     // The first extraction is not a repetition.
     const start: StartResult = existingJob
       ? await startOver(c.get("requestLimits"), id, save)

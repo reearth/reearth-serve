@@ -286,9 +286,10 @@ export interface AtomicWrites {
    * `MetadataStore.updateExtraction` does: a deleted asset stays deleted.
    *
    * With `seen`, the state the new one was decided on, nothing is written and
-   * the answer is false once the job has another state or is gone.
+   * the answer is false once the job has another state or is gone. Null
+   * stands for no job: then the answer is false once there is one.
    */
-  saveJob(input: { job: Job; asset?: AssetMetadata; version?: AssetVersion; seen?: Pick<Job, "status" | "updatedAt"> }): Promise<boolean>;
+  saveJob(input: { job: Job; asset?: AssetMetadata; version?: AssetVersion; seen?: Pick<Job, "status" | "updatedAt"> | null }): Promise<boolean>;
   /**
    * The verdict of the integrity job (ADR-017 §2): the job row, and
    * `verified` with the computed hash on the asset, or on its version
