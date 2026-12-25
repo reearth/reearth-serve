@@ -5,6 +5,7 @@ import type {
   IntegrityVerifierParams,
   ThumbnailGeneratorParams,
 } from "../../core/container/port";
+import { ThumbnailTimeout } from "../../core/thumbnail/port";
 import type { ThumbnailSize } from "../../core/thumbnail/sizes";
 import { hashInProcess } from "../container/integrity";
 import type { LauncherParts, LauncherSetup, RunLauncher } from "../container/launcher";
@@ -12,7 +13,7 @@ import type { RunEnvironment } from "../container/run-env";
 import { requireReported, RunWatch } from "../container/run-watch";
 import { thumbnailResult } from "../container/thumbnails";
 import { parseDockerLauncherConfig, type DockerLauncherConfig, type RunLimits } from "./config";
-import { DockerEngine, DockerError, type ContainerSummary, type Network } from "./engine";
+import { DockerEngine, DockerError, DockerTimeout, type ContainerSummary, type Network } from "./engine";
 
 const MIB = 1024 * 1024;
 /** The `nonroot` user of distroless images. Any image runs as it. */
@@ -88,7 +89,9 @@ export class DockerContainerLauncher implements RunLauncher {
     const id = await this.#start("thumbnail", name, thumbnail, env);
     if (id === null) throw new Error("another run makes thumbnails of this image");
     try {
-      const status = await this.#engine.wait(id, thumbnail.timeoutSeconds * 1000);
+      const status = await this.#engine.wait(id, thumbnail.timeoutSeconds * 1000).catch((e: unknown) => {
+        throw e instanceof DockerTimeout ? new ThumbnailTimeout(`the thumbnail run was not done after ${thumbnail.timeoutSeconds} seconds`) : e;
+      });
       const log = status === 0 ? "" : await this.#engine.logTail(id, LOG_LINES).catch(() => "");
       return await thumbnailResult(this.#storage, params, { status, reason: withoutSecrets(log, env).trim().slice(-MAX_LOG_LENGTH) });
     } finally {
