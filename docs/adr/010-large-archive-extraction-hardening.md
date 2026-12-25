@@ -363,8 +363,8 @@ lost:
 
 | Outage | Unlimited retries and no stop | With the stops |
 |---|---|---|
-| Uploads fail for 12 minutes | 5,472 | 0 |
-| Uploads fail for 40 minutes | 18,247 | 4,609 |
+| Uploads fail for 12 minutes | 5,473 | 0 |
+| Uploads fail for 40 minutes | 18,248 | 4,608 |
 | Whole store fails for 12 minutes | 5,616 | 0 |
 | Whole store fails for 40 minutes | 18,720 | 0 |
 
@@ -381,7 +381,7 @@ These limits remain:
   the number of runs stays bounded. They cover an outage of uploads of about 30
   minutes. The run after them records failures without delay and can lose more
   files than unlimited retries would: one outage of uploads for 75 minutes cost
-  56,920 files against 34,272, of 60,000. Several outages in one job use up the
+  about 57,000 files against 34,000, of 60,000. Several outages in one job use up the
   stops too, and so do about 20,000 entries that can never be extracted. Entries
   after them then get no retries.
 - The count of lost files can be too high after a stop. A run may store some
