@@ -18,7 +18,7 @@ export type { UploadVersionResult };
 
 export async function uploadVersion(
   metadata: MetadataStore,
-  writes: AtomicWrites,
+  writes: Pick<AtomicWrites, "createVersion">,
   storage: FileStorage,
   assetId: string,
   file: {
@@ -40,7 +40,7 @@ export async function uploadVersion(
   options: {
     extractionQueue?: JobQueue<ExtractionMessage> | null; thumbnailQueue?: JobQueue<ThumbnailMessage> | null;
     skipExtraction?: boolean; usageScopes?: string[]; siteHostSuffix?: string; versionId?: string;
-    userMeta?: Record<string, unknown>; archives?: ArchiveCache; archiveSettings?: ArchiveSettings; replaces?: string;
+    userMeta?: Record<string, unknown>; archives?: ArchiveCache; archiveSettings?: ArchiveSettings; replaces?: string | null;
   } & RowCheck<AssetVersion>,
 ): Promise<UploadVersionResult | null> {
   const asset = await metadata.find(assetId);

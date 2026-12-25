@@ -183,6 +183,14 @@ export const createProjectBodySchema = component("CreateProjectRequest", z.objec
   workspaceId: z.string().optional(),
 }));
 
+// --- Storage usage (ADR-004) ---
+
+export const storageUsageSchema = component("StorageUsage", z.object({
+  totalSize: z.number().describe("Bytes of the uploaded files, every version included. Extracted files and thumbnails are not counted."),
+  assetCount: z.number(),
+  updatedAt: z.number(),
+}));
+
 // --- Site hosting rules (ADR-013 C3) ---
 
 /**
@@ -239,6 +247,14 @@ export const containerSchema = component("Container", z.union([
   z.object({ skipped: z.enum(["small", "too-large"]), directory: directorySpanSchema, rootPrefix: z.string() }),
 ]));
 
+export const thumbnailSizeSchema = enumComponent("ThumbnailSize", z.enum(["xs", "sm", "md", "lg"]));
+
+/** The WebP thumbnails that exist. Absent until they are first generated; read-only. */
+export const thumbnailsSchema = component("Thumbnails", z.object({
+  generatedAt: z.number(),
+  sizes: z.array(thumbnailSizeSchema),
+}));
+
 // --- Asset ---
 
 export const assetVersionSchema = component("AssetVersion", z.object({
@@ -273,6 +289,7 @@ export const assetVersionSchema = component("AssetVersion", z.object({
    */
   hosting: siteHostingSchema.optional(),
   container: containerSchema.optional(),
+  thumbnails: thumbnailsSchema.optional(),
 }));
 
 export const assetMetadataSchema = component("Asset", z.object({
@@ -329,6 +346,7 @@ export const assetMetadataSchema = component("Asset", z.object({
    */
   hosting: siteHostingSchema.optional(),
   container: containerSchema.optional(),
+  thumbnails: thumbnailsSchema.optional(),
 }));
 
 export const assetUploadResultSchema = component("AssetUploadResponse", z.object({
@@ -637,6 +655,7 @@ export type Member = z.infer<typeof memberSchema>;
 export type AddMemberBody = z.infer<typeof addMemberBodySchema>;
 export type UpdateMemberBody = z.infer<typeof updateMemberBodySchema>;
 export type Project = z.infer<typeof projectSchema>;
+export type StorageUsage = z.infer<typeof storageUsageSchema>;
 export type CreateProjectBody = z.infer<typeof createProjectBodySchema>;
 export type AssetAccess = z.infer<typeof assetAccessSchema>;
 export type CreateSignedUrlBody = z.input<typeof createSignedUrlBodySchema>;

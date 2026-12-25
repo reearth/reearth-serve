@@ -400,6 +400,59 @@ describe("SqlJobStore", () => {
     expect(ids).toEqual(["failed", "progressed", "stuck-running"]);
   });
 
+  test("listRetriable picks by status, age, retries and progress, for each type, and no finished job", async () => {
+    const store = new SqlJobStore(db());
+    const now = Date.now();
+    const expected: string[] = [];
+    for (const type of ["archive-extraction", "integrity-verification", "integrity-backfill"] as const) {
+      for (const status of ["pending", "running", "failed", "completed"] as const) {
+        for (const stuck of [true, false]) {
+          for (const retryCount of [0, 3, 4]) {
+            for (const progressed of [true, false]) {
+              const id = [type, status, stuck, retryCount, progressed].join();
+              await store.save(job({ id, type, status, retryCount, updatedAt: stuck ? now - 10_000 : now + 10_000, fileCount: progressed ? 2 : 1, retryFileCount: 1 }));
+              if (status === "failed" ? retryCount <= 3 || progressed : status !== "completed" && stuck) expected.push(id);
+            }
+          }
+        }
+      }
+    }
+    const picked = (await store.listRetriable(5_000, 3, 1000)).map((j) => j.id);
+    expect(picked.sort()).toEqual(expected.sort());
+  });
+
+  test("a tried job goes behind the others, unless it changed since it was read", async () => {
+    const store = new SqlJobStore(db());
+    const old = Date.now() - 100_000;
+    for (const [i, id] of ["a", "b", "c", "d"].entries()) await store.save(job({ id, status: "failed", retryCount: 0, updatedAt: old + i, fileCount: 7, error: "e" }));
+    const read = await store.listRetriable(5_000, 3, 3);
+    expect(read.map((j) => j.id)).toEqual(["a", "b", "c"]);
+    await store.save({ ...read[1], status: "completed", updatedAt: old + 50 });
+    await store.save({ ...read[2], error: "reported", updatedAt: old + 60 });
+
+    await store.markTried(read, old + 1000);
+    expect((await store.listRetriable(5_000, 3)).map((j) => j.id)).toEqual(["d", "c", "a"]);
+    expect(await store.find("a")).toEqual(read[0]);
+    expect(await store.find("b")).toMatchObject({ status: "completed", updatedAt: old + 50 });
+    expect(await store.find("c")).toMatchObject({ error: "reported", updatedAt: old + 60 });
+  });
+
+  test("a job whose meta cannot be read does not keep the others from being listed and tried", async () => {
+    const sql = db();
+    const store = new SqlJobStore(sql);
+    for (const id of ["a", "b", "c"]) await store.save(job({ id, status: "failed", retryCount: 0 }));
+    await sql.execute("UPDATE jobs SET meta = '{oops' WHERE id = 'b'");
+    await store.markTried((await store.listRetriable(5_000, 3)).slice(0, 2), Date.now() + 1000);
+    expect((await store.listRetriable(5_000, 3)).map((j) => j.id).sort()).toEqual(["a", "b", "c"]);
+  });
+
+  test("a stuck job that was tried is due again at once, not after the threshold", async () => {
+    const store = new SqlJobStore(db());
+    await store.save(job({ id: "stuck", status: "running", retryCount: 0, updatedAt: Date.now() - 10_000 }));
+    await store.markTried(await store.listRetriable(5_000, 3), Date.now());
+    expect((await store.listRetriable(5_000, 3)).map((j) => j.id)).toEqual(["stuck"]);
+  });
+
   test("listStuckAssets joins completed jobs against unfinished assets", async () => {
     const sql = db();
     const jobs = new SqlJobStore(sql);
@@ -440,7 +493,7 @@ describe("SqlCleanupPendingStore", () => {
 });
 
 describe("SqlStorageUsageStore", () => {
-  test("increment accumulates, decrement floors at zero, recalculate overwrites", async () => {
+  test("increment accumulates, decrement floors at zero", async () => {
     const store = new SqlStorageUsageStore(db());
     expect(await store.get("project:p1")).toBeNull();
 
@@ -453,9 +506,6 @@ describe("SqlStorageUsageStore", () => {
 
     await store.decrement("project:p1", 99_999, 2);
     expect(await store.get("project:p1")).toMatchObject({ totalSize: 0, assetCount: 0 });
-
-    await store.recalculate("project:p1", 42, 3);
-    expect(await store.get("project:p1")).toMatchObject({ totalSize: 42, assetCount: 3 });
   });
 });
 

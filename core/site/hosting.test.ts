@@ -57,6 +57,7 @@ function memoryWrites(assets: Map<string, AssetMetadata>, versions: Map<string, 
     async deleteAsset() { return { releasedSiteHosts: [] }; },
     async deleteVersion() { return true; },
     async saveVerified() { throw new Error("not used"); },
+    async editUserMeta() { throw new Error("not used"); },
   };
 }
 

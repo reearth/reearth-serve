@@ -4,6 +4,23 @@
 - **Date:** 2026-03-12
 - **Deciders:** @rot1024
 
+## Amendment 2026-12-25: What later decisions changed
+
+The three phases, the checkpoint in object storage, the callback and the path rules are as described below. These details changed:
+
+| Text below | Now |
+|---|---|
+| The image is `FROM scratch` | `gcr.io/distroless/static-debian12:nonroot` ([ADR-013](./013-static-site-hosting.md) A4) |
+| Each zip entry is read through `R2ReaderAt` | One ranged GET per entry ([ADR-010](./010-large-archive-extraction-hardening.md)). A deflated entry of a compressible type is stored as gzip without compressing it again ([ADR-011](./011-recompression-free-extraction.md)) |
+| A checkpoint every 100 entries | Every 100 stored files or 2 minutes, whichever comes first |
+| `max_concurrency` 5 within `max_instances: 10`, `max_retries` 3 | `max_instances` is 20 and `max_retries` 20, with a delay that grows from 60 s to 20 min |
+| The container sleeps after 5 minutes without a request | It is kept while its process answers `/health`, for at most 24 hours |
+| `PutObject` has no length parameter | It takes `contentLength`, with -1 for an unknown size |
+| The archive is stored at `assets/{assetId}/{filename}` | It can also be a shared blob ([ADR-017](./017-content-addressed-blobs-and-integrity.md)). The job message carries its key |
+| Files of an archive are served only once it is `ready`, after extraction | A zip is served from the archive itself before and during extraction, and stays `ready` when extraction fails. `SERVE_ALL_ARCHIVES_ON_ARRIVAL` does the same for the other formats ([ADR-018](./018-servable-on-arrival.md)) |
+| Archives of any size within the storage limits | One archive has caps on entries, bytes and ratio ([ADR-010](./010-large-archive-extraction-hardening.md)) |
+| `worker/extraction/handler.ts` | `core/extraction/handler.ts` |
+
 ## Context
 
 Re:Earth Serve needs to support uploading archive files (ZIP, tar, tar.gz) containing spatial data (3D Tiles, vector tiles, GeoJSON collections, etc.) and serving individual extracted files via HTTP. Archives can be multi-GB with hundreds of thousands of files.

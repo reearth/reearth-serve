@@ -64,11 +64,11 @@ export interface WebhookStore {
   create(endpoint: NewEndpoint, actor: Actor): Promise<boolean>;
   list(projectId: string): Promise<WebhookEndpoint[]>;
   find(projectId: string, id: string): Promise<WebhookEndpoint | null>;
-  /** `fields` are the names that change. Disabling also ends every delivery still owed. */
+  /** `fields` are the names that change. Nothing already owed is sent once it is disabled, also after it is enabled again; `endOwedToDisabled` ends the rows. */
   update(projectId: string, id: string, patch: EndpointPatch, fields: EndpointField[], actor: Actor): Promise<void>;
   /** The secret in use becomes the previous one until `previousUntil`. */
   rotateSecret(projectId: string, id: string, secret: SealedSecret, previousUntil: number, actor: Actor): Promise<void>;
-  /** Also deletes its deliveries. False when there was nothing to delete. */
+  /** Nothing is sent from then on; `deleteOrphans` deletes its deliveries. False when there was nothing to delete. */
   delete(projectId: string, id: string, actor: Actor): Promise<boolean>;
 
   listDeliveries(projectId: string, endpointId: string, query: { status?: DeliveryStatus; limit: number; cursor?: string }): Promise<ListedDelivery>;
@@ -80,7 +80,7 @@ export interface WebhookStore {
   releaseExpired(now: number): Promise<number[]>;
   /** At most `limit` deliveries, and at most `slowLimit` of them to slow endpoints. */
   claim(now: number, limit: number, slowLimit?: number): Promise<ClaimedDelivery[]>;
-  /** Null when the endpoint is gone. */
+  /** Null when the endpoint is gone, or was disabled since the delivery was made. */
   outbound(delivery: ClaimedDelivery, now: number): Promise<Outbound | null>;
   /**
    * Does nothing when the sender no longer holds the delivery. The endpoint is
@@ -93,7 +93,10 @@ export interface WebhookStore {
   /** Ends deliveries made before `before` that are still owed and that no sender holds. */
   failOwedBefore(before: number, limit: number, now: number): Promise<number>;
   deleteFinishedBefore(before: number, limit: number): Promise<number>;
-  deleteOfMissingProjects(limit: number): Promise<number>;
+  /** Ends what is owed to endpoints that were disabled since. */
+  endOwedToDisabled(limit: number, now: number): Promise<number>;
+  /** Endpoints without a project, and deliveries without an endpoint. Returns the number of deliveries. */
+  deleteOrphans(limit: number): Promise<number>;
   forgetPreviousSecrets(now: number): Promise<void>;
   listSealedWithOtherKeys(activePrefix: string, limit: number): Promise<(SecretOwner & { secret: SealedSecret; previousSecret: SealedSecret | null })[]>;
   /** Replaces the stored value only while it is still `from`. */

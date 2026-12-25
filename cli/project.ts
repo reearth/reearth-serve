@@ -1,6 +1,7 @@
 import type { Command } from "commander";
 import { PATHS } from "../shared/paths";
-import { ApiError, apiGet, apiPost, apiDelete, output } from "./helpers";
+import type { StorageUsage } from "../shared/api";
+import { ApiError, apiGet, apiPost, apiDelete, formatStorageUsage, output } from "./helpers";
 import { loadConfig, saveConfig } from "./config";
 
 interface Project {
@@ -9,6 +10,7 @@ interface Project {
   ownerId: string;
   createdAt: number;
   updatedAt: number;
+  storageUsage?: StorageUsage | null;
 }
 
 export function formatProject(p: Project): string {
@@ -19,6 +21,7 @@ export function formatProject(p: Project): string {
     `Created: ${new Date(p.createdAt).toISOString()}`,
     `Updated: ${new Date(p.updatedAt).toISOString()}`,
   ];
+  if (p.storageUsage !== undefined) lines.push(`Storage: ${formatStorageUsage(p.storageUsage)}`);
   return lines.join("\n");
 }
 

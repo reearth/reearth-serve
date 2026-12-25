@@ -1,7 +1,7 @@
 import type { AssetMetadata, AssetUploadResult, UploadPart, UploadSession } from "../model";
 import { detectArchiveFormat } from "../model";
 import { NO_ARCHIVE_SETTINGS, type ArchiveSettings } from "../archive-settings";
-import { ProjectGone, type AtomicWrites, type BlobAdoption, type FileStorage, type MetadataStore, type OriginalSource, type PresignedUrlGenerator, type UploadSessionStore } from "../repository";
+import { ProjectGone, type AtomicWrites, type BlobAdoption, type FileStorage, type MetadataStore, type OriginalSource, type PresignedUrlGenerator, type StorageUsageStore, type UploadSessionStore } from "../repository";
 import type { Job } from "../../job/model";
 import { assetRoot, storageKey } from "./shared";
 import { finaliseArchive, writtenKeys } from "./finalise-archive";
@@ -26,7 +26,7 @@ export async function completeUploadSession(
   metadata: MetadataStore,
   storage: FileStorage,
   presignedUrls: PresignedUrlGenerator | null,
-  id: string,
+  session: UploadSession,
   ttlSeconds: number,
   baseUrl: string,
   parts: UploadPart[] | undefined,
@@ -39,10 +39,10 @@ export async function completeUploadSession(
     blobRefs: BlobRefStore;
     /** `BLOB_STORAGE_ENABLED`. Off: no adoption, and no hash that a job would have to confirm. */
     blobStorage?: boolean;
+    storageUsage?: Pick<StorageUsageStore, "admit">;
   },
 ): Promise<(AssetUploadResult & { asset: AssetMetadata }) | null> {
-  const session = await sessions.find(id);
-  if (!session) return null;
+  const { id } = session;
 
   // An anonymous upload is completed by the anonymous session that started it.
   // The caller of a project's upload was authorized for the project.
@@ -83,6 +83,33 @@ export async function completeUploadSession(
     // completion by a release that does not consult the ledger.
     await endRefusedSession(sessions, session, refusal);
     throw refusal;
+  }
+
+  // A session from before reservations existed has nothing to use up. There the
+  // insert refuses a second completion, and the record that a delete leaves of
+  // the key refuses one after the asset is gone.
+  const reserved = session.reserved === true;
+  // After a failure: what another completion wrote, null when no retry can succeed, or the error again.
+  const recover = async (e: unknown, derived: string[] = []) => {
+    // Whether the ledger still lets this upload become an asset. Read before the
+    // row: one write uses up the reservation and adds the row, and may land between the reads.
+    const claimable = (await blobRefs.find(key))?.state === (reserved ? "uploading" : undefined);
+    const faster = await alreadyCompleted();
+    if (faster) return faster;
+    if (!(e instanceof ProjectGone) && claimable) throw e;
+    // No retry can succeed. The project is gone, or the key is and there is no
+    // asset: the sweep took its reservation, or another completion used it and
+    // its asset has been deleted since. The object may be there all the same.
+    await blobRefs.giveUp([key, ...derived], id, Date.now());
+    await sessions.delete(id);
+    return null;
+  };
+
+  // Before the index of a zip is written, which nothing would remove if the client gave up after a refusal.
+  try {
+    await options.storageUsage?.admit(options.usageScopes ?? [], head.size);
+  } catch (e) {
+    return recover(e);
   }
 
   const finalised = await finaliseArchive(
@@ -159,10 +186,6 @@ export async function completeUploadSession(
   // ride in the same write; if the blob cannot be shared any more, the write is
   // made again without them and the row keeps its own key.
   //
-  // A session from before reservations existed has nothing to use up. There the
-  // insert refuses a second completion, and the record that a delete leaves of
-  // the key refuses one after the asset is gone.
-  const reserved = session.reserved === true;
   let adopted: BlobAdoption | null;
   try {
     adopted = await writeWithAdoption(blobRefs, adoption, async (a) => {
@@ -173,17 +196,7 @@ export async function completeUploadSession(
       });
     });
   } catch (e) {
-    const faster = await alreadyCompleted();
-    if (faster) return faster;
-    // Whether the ledger still lets this upload become an asset.
-    const claimable = async () => (await blobRefs.find(key))?.state === (reserved ? "uploading" : undefined);
-    if (!(e instanceof ProjectGone) && (await claimable())) throw e;
-    // No retry can succeed. The project is gone, or the key is and there is no
-    // asset: the sweep took its reservation, or another completion used it and
-    // its asset has been deleted since. The object may be there all the same.
-    await blobRefs.giveUp([key, ...writtenKeys(finalised)], id, Date.now());
-    await sessions.delete(id);
-    return null;
+    return recover(e, writtenKeys(finalised));
   }
   if (adopted) asset.blobKey = adopted.ref.key;
   // Readers of the bytes from here on go through the row (`originalKey`).
@@ -239,6 +252,7 @@ if (import.meta.vitest) {
       deleteVersion: vi.fn(async () => { throw new Error("not used"); }),
       saveJob: vi.fn(async () => { throw new Error("not used"); }),
       saveVerified: vi.fn(async () => { throw new Error("not used"); }),
+      editUserMeta: vi.fn(async () => { throw new Error("not used"); }),
       deleteAsset: vi.fn(async () => { throw new Error("not used"); }),
     };
     return { writes, calls };
@@ -298,7 +312,7 @@ if (import.meta.vitest) {
       3600,
     );
 
-    const result = await completeUploadSession(sessions, writes, noAssets, st, presigned, session.uploadId, 3600, "https://example.com", undefined, { blobRefs });
+    const result = await completeUploadSession(sessions, writes, noAssets, st, presigned, (await sessions.find(session.uploadId))!, 3600, "https://example.com", undefined, { blobRefs });
 
     expect(result).not.toBeNull();
     expect(result!.asset.id).toBe(session.uploadId);
@@ -341,7 +355,7 @@ if (import.meta.vitest) {
       { partNumber: 2, etag: '"etag2"' },
     ];
 
-    const result = await completeUploadSession(sessions, writes, noAssets, st, presigned, session.uploadId, 3600, "https://example.com", parts, { blobRefs });
+    const result = await completeUploadSession(sessions, writes, noAssets, st, presigned, (await sessions.find(session.uploadId))!, 3600, "https://example.com", parts, { blobRefs });
 
     expect(result).not.toBeNull();
     expect(result!.asset.filename).toBe("huge.tar");
@@ -366,16 +380,7 @@ if (import.meta.vitest) {
       3600,
     );
 
-    const result = await completeUploadSession(sessions, writes, noAssets, st, presigned, session.uploadId, 3600, "https://example.com", undefined, { blobRefs });
-    expect(result).toBeNull();
-  });
-
-  test("completeUploadSession returns null if session not found", async () => {
-    const sessions = mockSessions();
-    const { writes, calls } = mockWrites();
-    const st = mockStorage();
-
-    const result = await completeUploadSession(sessions, writes, noAssets, st, null, "nonexistent", 3600, "https://example.com", undefined, { blobRefs });
+    const result = await completeUploadSession(sessions, writes, noAssets, st, presigned, (await sessions.find(session.uploadId))!, 3600, "https://example.com", undefined, { blobRefs });
     expect(result).toBeNull();
   });
 
@@ -392,7 +397,7 @@ if (import.meta.vitest) {
       3600,
     );
 
-    const result = await completeUploadSession(sessions, writes, noAssets, st, presigned, session.uploadId, 3600, "https://example.com", undefined, { blobRefs });
+    const result = await completeUploadSession(sessions, writes, noAssets, st, presigned, (await sessions.find(session.uploadId))!, 3600, "https://example.com", undefined, { blobRefs });
     expect(result).toBeNull();
   });
 
@@ -411,11 +416,11 @@ if (import.meta.vitest) {
     const parts = [{ partNumber: 1, etag: '"e1"' }, { partNumber: 2, etag: '"e2"' }];
 
     await expect(
-      completeUploadSession(sessions, writes, noAssets, st, presigned, session.uploadId, 3600, "https://example.com", parts, { blobRefs }),
+      completeUploadSession(sessions, writes, noAssets, st, presigned, (await sessions.find(session.uploadId))!, 3600, "https://example.com", parts, { blobRefs }),
     ).rejects.toThrow("D1 timeout");
     expect(st.delete).not.toHaveBeenCalled();
 
-    const retry = await completeUploadSession(sessions, writes, noAssets, st, presigned, session.uploadId, 3600, "https://example.com", parts, { blobRefs });
+    const retry = await completeUploadSession(sessions, writes, noAssets, st, presigned, (await sessions.find(session.uploadId))!, 3600, "https://example.com", parts, { blobRefs });
     expect(retry?.asset.id).toBe(session.uploadId);
     expect(presigned.completeMultipartUpload).toHaveBeenCalledOnce();
     expect(sessions.delete).toHaveBeenCalledOnce();
@@ -437,7 +442,7 @@ if (import.meta.vitest) {
     };
     const metadata: MetadataStore = { ...noAssets, find: vi.fn(async () => existing) };
 
-    const result = await completeUploadSession(sessions, writes, metadata, st, presigned, session.uploadId, 3600, "https://example.com", undefined, { blobRefs });
+    const result = await completeUploadSession(sessions, writes, metadata, st, presigned, (await sessions.find(session.uploadId))!, 3600, "https://example.com", undefined, { blobRefs });
     expect(result?.asset).toBe(existing);
     expect(writes.createAsset).not.toHaveBeenCalled();
     expect(sessions.delete).toHaveBeenCalledOnce();
@@ -462,7 +467,7 @@ if (import.meta.vitest) {
     const presigned = mockPresignedUrls();
     const session = await singleSession(sessions, presigned, DECLARED);
 
-    await completeUploadSession(sessions, writes, noAssets, mockStorage({ size: 100, sha256: DECLARED }), presigned, session.uploadId, 3600, "https://example.com", undefined, { blobRefs });
+    await completeUploadSession(sessions, writes, noAssets, mockStorage({ size: 100, sha256: DECLARED }), presigned, (await sessions.find(session.uploadId))!, 3600, "https://example.com", undefined, { blobRefs });
 
     expect(calls[0].asset.sha256).toBe(DECLARED);
     expect(calls[0].asset.integrity).toBe("verified");
@@ -474,7 +479,7 @@ if (import.meta.vitest) {
     const presigned = mockPresignedUrls();
     const session = await singleSession(sessions, presigned, DECLARED);
 
-    await completeUploadSession(sessions, writes, noAssets, mockStorage({ size: 100 }), presigned, session.uploadId, 3600, "https://example.com", undefined, { blobRefs, blobStorage: true });
+    await completeUploadSession(sessions, writes, noAssets, mockStorage({ size: 100 }), presigned, (await sessions.find(session.uploadId))!, 3600, "https://example.com", undefined, { blobRefs, blobStorage: true });
 
     expect(calls[0].asset.sha256).toBe(DECLARED);
     expect(calls[0].asset.integrity).toBe("pending");
@@ -488,7 +493,7 @@ if (import.meta.vitest) {
     const session = await singleSession(sessions, presigned, DECLARED);
 
     await expect(
-      completeUploadSession(sessions, writes, noAssets, st, presigned, session.uploadId, 3600, "https://example.com", undefined, { blobRefs }),
+      completeUploadSession(sessions, writes, noAssets, st, presigned, (await sessions.find(session.uploadId))!, 3600, "https://example.com", undefined, { blobRefs }),
     ).rejects.toBeInstanceOf(ChecksumMismatchError);
     expect(blobRefs.giveUp).toHaveBeenCalledWith([`assets/${session.uploadId}/data.bin`], session.uploadId, expect.any(Number));
     expect(st.delete).not.toHaveBeenCalled();
@@ -502,13 +507,13 @@ if (import.meta.vitest) {
     const withHash = mockWrites();
     let sessions = mockSessions();
     let session = await singleSession(sessions, presigned);
-    await completeUploadSession(sessions, withHash.writes, noAssets, mockStorage({ size: 100, sha256: "f".repeat(64) }), presigned, session.uploadId, 3600, "https://example.com", undefined, { blobRefs });
+    await completeUploadSession(sessions, withHash.writes, noAssets, mockStorage({ size: 100, sha256: "f".repeat(64) }), presigned, (await sessions.find(session.uploadId))!, 3600, "https://example.com", undefined, { blobRefs });
     expect(withHash.calls[0].asset).toMatchObject({ sha256: "f".repeat(64), integrity: "verified" });
 
     const without = mockWrites();
     sessions = mockSessions();
     session = await singleSession(sessions, presigned);
-    await completeUploadSession(sessions, without.writes, noAssets, mockStorage({ size: 100 }), presigned, session.uploadId, 3600, "https://example.com", undefined, { blobRefs, blobStorage: true });
+    await completeUploadSession(sessions, without.writes, noAssets, mockStorage({ size: 100 }), presigned, (await sessions.find(session.uploadId))!, 3600, "https://example.com", undefined, { blobRefs, blobStorage: true });
     expect(without.calls[0].asset.sha256).toBeUndefined();
     expect(without.calls[0].asset.integrity).toBe("pending");
   });
@@ -527,7 +532,7 @@ if (import.meta.vitest) {
     const { sent, queue } = mockQueue<VerificationMessage>();
     const session = await singleSession(sessions, presigned, DECLARED);
 
-    await completeUploadSession(sessions, writes, noAssets, mockStorage({ size: 100, sha256: DECLARED }), presigned, session.uploadId, 3600, "https://example.com", undefined, { blobRefs, blobStorage: true, verificationQueue: queue });
+    await completeUploadSession(sessions, writes, noAssets, mockStorage({ size: 100, sha256: DECLARED }), presigned, (await sessions.find(session.uploadId))!, 3600, "https://example.com", undefined, { blobRefs, blobStorage: true, verificationQueue: queue });
 
     expect(calls[0].verificationJob).toBeUndefined();
     expect(sent).toEqual([]);
@@ -540,7 +545,7 @@ if (import.meta.vitest) {
     const { sent, queue } = mockQueue<VerificationMessage>();
     const session = await singleSession(sessions, presigned);
 
-    await completeUploadSession(sessions, writes, noAssets, mockStorage({ size: 100 }), presigned, session.uploadId, 3600, "https://example.com", undefined, { blobRefs, blobStorage: true, verificationQueue: queue, sessionId: "s1" });
+    await completeUploadSession(sessions, writes, noAssets, mockStorage({ size: 100 }), presigned, (await sessions.find(session.uploadId))!, 3600, "https://example.com", undefined, { blobRefs, blobStorage: true, verificationQueue: queue, sessionId: "s1" });
 
     const job = calls[0].verificationJob!;
     expect(job).toMatchObject({ assetId: session.uploadId, type: "integrity-verification", status: "pending", sessionId: "s1" });
@@ -562,7 +567,7 @@ if (import.meta.vitest) {
       { filename: "huge.zip", contentType: "application/zip", size: 10_000_000_000, partCount: 2, sha256: DECLARED },
       3600,
     );
-    await completeUploadSession(sessions, writes, noAssets, st, presigned, session.uploadId, 3600, "https://example.com",
+    await completeUploadSession(sessions, writes, noAssets, st, presigned, (await sessions.find(session.uploadId))!, 3600, "https://example.com",
       [{ partNumber: 1, etag: '"e1"' }, { partNumber: 2, etag: '"e2"' }],
       { blobRefs, blobStorage: true, verificationQueue: verification.queue, extractionQueue: extraction.queue });
 
@@ -581,7 +586,7 @@ if (import.meta.vitest) {
     const queue = { send: vi.fn(async () => { throw new Error("queue down"); }) };
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    const result = await completeUploadSession(sessions, writes, noAssets, mockStorage({ size: 100 }), presigned, session.uploadId, 3600, "https://example.com", undefined, { blobRefs, blobStorage: true, verificationQueue: queue });
+    const result = await completeUploadSession(sessions, writes, noAssets, mockStorage({ size: 100 }), presigned, (await sessions.find(session.uploadId))!, 3600, "https://example.com", undefined, { blobRefs, blobStorage: true, verificationQueue: queue });
 
     expect(result?.asset.integrity).toBe("pending");
     expect(calls[0].verificationJob).toBeDefined();
@@ -600,7 +605,7 @@ if (import.meta.vitest) {
       { filename: "huge.tar", contentType: "application/x-tar", size: 10_000_000_000, partCount: 2, sha256: DECLARED },
       3600,
     );
-    await completeUploadSession(sessions, writes, noAssets, st, presigned, session.uploadId, 3600, "https://example.com",
+    await completeUploadSession(sessions, writes, noAssets, st, presigned, (await sessions.find(session.uploadId))!, 3600, "https://example.com",
       [{ partNumber: 1, etag: '"e1"' }, { partNumber: 2, etag: '"e2"' }], { blobRefs, blobStorage: true });
 
     expect(calls[0].asset).toMatchObject({ sha256: DECLARED, integrity: "pending" });

@@ -8,7 +8,8 @@ import (
 	"io"
 )
 
-// Both limits fit the 4 GiB of a standard-1 instance (ADR-009 §4). 16383 x 16383 is the largest canvas WebP allows.
+// Both limits fit the 4 GiB of a standard-1 instance; ADR-009 §4 has the
+// reasons. 16383 x 16383 is the largest canvas WebP allows.
 const (
 	MaxBytes  = 256 * 1024 * 1024
 	MaxPixels = 16383 * 16383

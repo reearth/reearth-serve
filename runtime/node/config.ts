@@ -10,8 +10,13 @@ import { parseTenancyConfig, type TenancyConfig } from "../../adapters/tenancy";
 
 import { parseCredentialedOrigins } from "../../core/file/cors";
 import { parseCompatHosts } from "../../core/compat/hosts";
+import { parseS3Settings, type S3Settings } from "../../core/compat/s3/settings";
 import { parseSignedPathPrefix } from "../../core/compat/gcs/signed-url";
+import { compatApiOrigin } from "../../core/compat/handler";
+import { parseNoticeConfig, type NoticeConfig } from "../../core/compat/notice-config";
+import { parseUpstreams, type UpstreamProfile } from "../../core/compat/upstream";
 import { checkSiteIsolation } from "../../core/site/isolation";
+import { parseStorageQuotas, type StorageQuotas } from "../../core/usage/quota";
 import { anonymousUploadEnabled } from "../../core/auth/anonymous-upload";
 import { DEFAULT_BACKFILL_BATCH_SIZE } from "../../core/integrity/backfill";
 import { parseEventRetention, type EventRetention } from "../../core/event/settings";
@@ -92,6 +97,11 @@ export type NodeConfig = {
   compatApiHost: string | undefined;
   compatObjectsHost: string | undefined;
   compatSignedPathPrefix: string | null;
+  compatS3: S3Settings | null;
+  compatUpstreams: ReadonlyMap<string, UpstreamProfile> | null;
+  compatNotice: NoticeConfig | null;
+  /** `STORAGE_QUOTA_*_BYTES` (ADR-004). */
+  storageQuotas: StorageQuotas;
 };
 
 const DEFAULT_PORT = 8788;
@@ -103,7 +113,7 @@ export function loadConfig(env: Env): NodeConfig {
   const port = intOr(env.PORT, DEFAULT_PORT);
   const isolation = checkSiteIsolation(env);
   const baseUrl = env.BASE_URL || `http://localhost:${port}`;
-  const compatHosts = parseCompatHosts({ api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST }, { baseUrl, siteHostSuffix: env.SITE_HOST_SUFFIX });
+  const compatHosts = parseCompatHosts({ api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST, s3: env.COMPAT_S3_HOST }, { baseUrl, siteHostSuffix: env.SITE_HOST_SUFFIX });
   const anonymousUpload = anonymousUploadEnabled(env, baseUrl);
   const blobStorageEnabled = env.BLOB_STORAGE_ENABLED === "true";
   return {
@@ -140,7 +150,11 @@ export function loadConfig(env: Env): NodeConfig {
     deliveryTokenKeys: env.DELIVERY_TOKEN_KEYS ? parseDeliveryTokenKeys(env.DELIVERY_TOKEN_KEYS) : null,
     compatApiHost: compatHosts.api,
     compatObjectsHost: compatHosts.objects,
+    compatS3: parseS3Settings(compatHosts.s3, { region: env.COMPAT_S3_REGION, secretKeys: env.COMPAT_SECRET_KEYS }),
     compatSignedPathPrefix: parseSignedPathPrefix(env.COMPAT_SIGNED_PATH_PREFIX),
+    compatUpstreams: parseUpstreams(env.COMPAT_UPSTREAMS),
+    compatNotice: parseNoticeConfig({ notice: env.COMPAT_ARCHIVE_NOTICE, key: env.COMPAT_NOTICE_KEY }, compatApiOrigin(compatHosts.api, baseUrl)),
+    storageQuotas: parseStorageQuotas(env),
   };
 }
 

@@ -3,7 +3,7 @@ import { describeRoute } from "hono-openapi";
 import { Scalar } from "@scalar/hono-api-reference";
 import { assetRoutes } from "./asset/handler";
 import { SIGNED_URLS_PATH, signedUrlCors } from "./asset/handler/signed-urls";
-import { fileRoutes } from "./file/handler";
+import { deliverUpstream, fileRoutes } from "./file/handler";
 import { bodyNeedsUser, limitedBody, MAX_BODY_BYTES } from "./body-limit";
 import { jobRoutes, jobInternalRoutes } from "./job/handler";
 import { projectRoutes } from "./project/handler";
@@ -22,9 +22,12 @@ import { compatHostMiddleware, type CompatHost } from "./compat/hosts";
 import { compatApiOrigin } from "./compat/handler";
 import { gcsApp } from "./compat/gcs/app";
 import { gcsError } from "./compat/gcs/wire";
+import { s3App } from "./compat/s3/app";
+import { s3Error, s3ErrorResponse } from "./compat/s3/errors";
 import { objectReader } from "./compat/layer";
 import type { MountedEntry } from "./compat/mounts";
 import { objectsHost } from "./compat/objects-host";
+import { QuotaExceeded } from "./usage/quota";
 import { healthExamples } from "./openapi-examples";
 import { healthResponseSchema } from "../shared/openapi";
 
@@ -44,6 +47,7 @@ export function createApp(deps: Deps) {
   app.onError((err, c) => {
     const tenancyError = tenancyErrorResponse(err, c);
     if (tenancyError) return tenancyError;
+    if (err instanceof QuotaExceeded) return c.json({ error: err.message }, 413);
     if ("getResponse" in err) {
       const res = err.getResponse();
       return c.newResponse(res.body, res);
@@ -55,7 +59,7 @@ export function createApp(deps: Deps) {
   const site = siteApp(deps);
   const objects = objectsApp(deps);
   app.use("*", compatHostMiddleware(
-    { api: deps.compatApiHost, objects: deps.compatObjectsHost },
+    { api: deps.compatApiHost, objects: deps.compatObjectsHost, s3: deps.compatS3?.host },
     compatDispatch(deps, (req, mountedEntry) => objects.fetch(req, { mountedEntry })),
   ));
 
@@ -272,13 +276,18 @@ function compatDispatch(
 ): (host: CompatHost, req: Request) => Response | Promise<Response> {
   const apiOrigin = compatApiOrigin(deps.compatApiHost, deps.baseUrl);
   const gcs = apiOrigin ? gcsApp(deps, apiOrigin) : null;
-  const objects = objectsHost(objectReader(deps), objectsFetch);
+  const s3 = deps.compatS3 ? s3App(deps, deps.compatS3, deps.baseUrl) : null;
+  const objects = objectsHost(objectReader(deps), objectsFetch, deliverUpstream);
   return (host, req) => {
     switch (host.kind) {
       case "gcs-api":
         return gcs ? gcs.fetch(req) : gcsError("xml", "not_implemented");
       case "gcs-api-virtual-host":
         return gcsError("xml", "not_implemented", `Not implemented: virtual-hosted-style URLs. Use path-style URLs on ${deps.compatApiHost}.`);
+      case "s3-api":
+        return s3 ? s3.fetch(req) : s3ErrorResponse(s3Error("NotImplemented"));
+      case "s3-virtual-host":
+        return s3ErrorResponse(s3Error("NotImplemented", `Virtual-hosted-style addressing is not implemented. Use path-style URLs on ${deps.compatS3?.host}.`));
       case "objects-path-style":
       case "objects-virtual-host":
       case "objects-no-bucket":
@@ -309,6 +318,8 @@ function injectDeps(
     c.set("verificationQueue", deps.verificationQueue);
     c.set("backfillQueue", deps.backfillQueue);
     c.set("integrityBackfills", deps.integrityBackfills);
+    c.set("thumbnails", deps.thumbnails);
+    c.set("requestLimits", deps.requestLimits);
     c.set("writes", recording.writes);
     c.set("storageUsage", deps.storageUsage);
     c.set("pendingCleanup", deps.pendingCleanup);
@@ -330,6 +341,8 @@ function injectDeps(
     c.set("eventLog", deps.eventLog);
     c.set("webhooks", deps.webhooks);
     c.set("compatApiHost", deps.compatApiHost);
+    c.set("compatS3", deps.compatS3);
+    c.set("compatUpstreams", deps.compatUpstreams);
     c.set("deliveryHost", opts.deliveryHost);
     c.set("bearerVerifier", opts.bearerVerifier);
     await next();

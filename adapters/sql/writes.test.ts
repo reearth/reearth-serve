@@ -175,17 +175,17 @@ describe("SqlAtomicWrites with a compat publish", () => {
     vi.setSystemTime(NOW);
     const f = await fixture();
     const compat = new SqlCompatStore(f.sql);
-    await compat.insertBucket({ name: media, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
+    await compat.insertBucket({ name: media, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
     const claim = await compat.claim(media, key, "object", 1000, 0);
     if (claim.kind !== "claimed") throw new Error(claim.kind);
     await f.writes.createAsset({ asset: { ...asset, jobId: undefined, activeVersionId: "pinned" } });
     await compat.bind(media, key, claim.token, asset.id);
     await compat.lease(media, key, "lease-1" as LeaseToken, 1000, 0);
     await compat.createUpload({
-      id: "up1" as UploadId, bucket: media, key, credentialId: "c1" as CredentialId,
+      id: "up1" as UploadId, protocol: "gcs", bucket: media, key, credentialId: "c1" as CredentialId,
       meta: { contentType: "application/zip", contentEncoding: null, userMeta: {}, ifGenerationMatch: null, access: null },
       expiresAt: 10_000, revision: 3, phase: { state: "failed", error: { code: "busy" } },
-    });
+    }, 0);
     const publish = (revision: number, token: string, reclaim: string[] = []): CompatPublish => ({
       upload: { id: "up1" as UploadId, revision },
       hold: { kind: "lease", bucket: media, key, token, assetId: asset.id },
@@ -200,6 +200,15 @@ describe("SqlAtomicWrites with a compat publish", () => {
       f.writes.createVersion({ version: { ...version, id: "v9" }, job: { ...job, id: "j9", versionId: "v9" }, usageScopes: ["project:p1"], publish: p });
     return { f, compat, publish, write };
   }
+
+  test("a publish that queues a prefix again gives it a later time, so an earlier delete does not take it out", async () => {
+    const { f, publish, write } = await leased();
+    await f.pending.add("assets/earlier/");
+    const [{ createdAt }] = await f.pending.list(1);
+    await write(publish(3, "lease-1", ["assets/earlier/"]));
+    await f.pending.remove("assets/earlier/", createdAt);
+    expect(await f.pending.list(10)).toMatchObject([{ prefix: "assets/earlier/" }]);
+  });
 
   test.each([
     ["the session moved on", 2, "lease-1"],

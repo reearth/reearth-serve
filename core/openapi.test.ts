@@ -278,7 +278,13 @@ describe("OpenAPI document", () => {
     const json = Object.values(paths).flatMap((item) => Object.values(item))
       .filter((op) => "application/json" in ((op as { requestBody?: { content?: object } }).requestBody?.content ?? {}));
     expect(json.length).toBeGreaterThan(10);
-    for (const op of json) expect(op.responses["413"]).toEqual(shared);
+    // These can also exceed a storage quota, and say so.
+    const own = json.filter((op) => op.responses["413"] !== undefined && (op.responses["413"] as { $ref?: string }).$ref === undefined);
+    expect(own).toEqual([
+      paths["/api/v1/assets/uploads"].post, paths["/api/v1/assets/uploads/{id}/complete"].post, paths["/api/v1/assets/{id}/uploads"].post,
+    ]);
+    for (const op of own) expect(op.responses["413"]).toMatchObject({ description: expect.stringMatching(/^The request body is too large, or .*quota/) });
+    for (const op of json) if (!own.includes(op)) expect(op.responses["413"]).toEqual(shared);
     expect(paths["/api/v1/assets"].post.responses["413"]).not.toEqual(shared);
   });
 
@@ -290,6 +296,6 @@ describe("OpenAPI document", () => {
     expect(paramsOf(spec, op).map((p) => `${p.in}:${p.name}`)).toEqual(
       expect.arrayContaining(["path:id", "path:path", "query:thumb", "header:Range", "header:Accept-Encoding", "header:If-None-Match"]),
     );
-    expect(Object.keys(op.responses).sort()).toEqual(["200", "206", "301", "304", "400", "401", "403", "404", "416", "429", "501", "502", "503"]);
+    expect(Object.keys(op.responses).sort()).toEqual(["200", "206", "301", "304", "400", "401", "403", "404", "412", "416", "429", "501", "502", "503"]);
   });
 });

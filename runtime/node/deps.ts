@@ -19,6 +19,10 @@ import { deliverDue, type DeliveryBudget, type WebhookDeps } from "../../core/we
 import { NodeWebhookTransport, SystemAddressResolver } from "./webhook-transport";
 import { WebhookWaker } from "./webhook-waker";
 import { SqlOriginalVersionStore } from "../../adapters/sql/original-versions";
+import { MAX_DELETES } from "../../core/compat/s3/write";
+import { SqlRequestLimits } from "../../adapters/sql/request-limits";
+import { SqlThumbnailRows } from "../../adapters/sql/thumbnails";
+import { SqlUsageLedger } from "../../adapters/sql/usage";
 import { SqlCompatStore } from "../../adapters/sql/compat";
 import { SqlBlobRefStore } from "../../adapters/sql/blob-refs";
 import { DohDnsResolver } from "../../adapters/doh/dns";
@@ -39,6 +43,8 @@ import { WebCryptoDeliveryTokenCodec } from "../../adapters/webcrypto/delivery-t
 import { UnavailableContainerLauncher } from "./container";
 import { loadConfig, type Env, type NodeConfig } from "./config";
 import { createArchiveCache } from "../../core/archive";
+import { upstreamsOf } from "../../core/compat/upstream-client";
+import { rawFetch } from "./raw-fetch";
 
 const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
 const STUCK_THRESHOLD_MS = 24 * 60 * 60 * 1000;
@@ -49,6 +55,8 @@ const STUCK_THRESHOLD_MS = 24 * 60 * 60 * 1000;
 const CLEANUP_SUBREQUEST_BUDGET = 100_000;
 
 const WEBHOOK_BUDGET: DeliveryBudget = { attempts: 1000, concurrency: 20 };
+/** The in-process store holds an imported object in memory. */
+const MAX_IMPORT_BYTES = 1024 * 1024 * 1024;
 
 export type NodeRuntime = {
   config: NodeConfig;
@@ -89,7 +97,7 @@ export function buildNodeRuntime(env: Env = process.env): NodeRuntime {
   const waker = new WebhookWaker(async (woken) => { if (webhooks) await deliverDue(webhooks, WEBHOOK_BUDGET, woken); });
   const webhookSettings = parseWebhookSettings(env);
   const recorder = new EventRecorder(sql, { webhooks: webhookSettings !== null, wake: () => waker.send({ kind: "webhook-wake" }) });
-  const stores = recordingStores(sql, recorder, { assignOriginals: config.originalVersions === "on" });
+  const stores = recordingStores(sql, recorder, { assignOriginals: config.originalVersions === "on", quotas: config.storageQuotas });
   const webhooks: WebhookDeps | null = buildWebhooks(webhookSettings, {
     sql, events: recorder, siteHosts: stores.siteHosts, hosts: config,
     transport: (allowed) => new NodeWebhookTransport(new SystemAddressResolver(allowed), allowed), wake: waker,
@@ -114,7 +122,10 @@ export function buildNodeRuntime(env: Env = process.env): NodeRuntime {
     backfillQueue: extractionQueue,
     integrityBackfills: new SqlIntegrityBackfillStore(sql),
     thumbnailQueue,
-    storageUsage: new SqlStorageUsageStore(sql),
+    // `cron.ts` cannot load the codecs here, and there is no container.
+    thumbnails: { generators: { inline: null, container: false }, rows: new SqlThumbnailRows(sql) },
+    requestLimits: new SqlRequestLimits(sql),
+    storageUsage: new SqlStorageUsageStore(sql, config.storageQuotas),
     pendingCleanup: new SqlCleanupPendingStore(sql),
     blobRefs: new SqlBlobRefStore(sql),
     anonymousUploadEnabled: config.anonymousUploadEnabled,
@@ -140,6 +151,9 @@ export function buildNodeRuntime(env: Env = process.env): NodeRuntime {
     archiveSettings: config.archiveSettings,
     compat: new SqlCompatStore(sql),
     compatApiHost: config.compatApiHost,
+    compatS3: config.compatS3 && { ...config.compatS3, deletesPerRequest: MAX_DELETES },
+    compatUpstreams: config.compatUpstreams && upstreamsOf(config.compatUpstreams, rawFetch, MAX_IMPORT_BYTES),
+    compatNotice: config.compatNotice,
     compatObjectsHost: config.compatObjectsHost,
     compatSignedPathPrefix: config.compatSignedPathPrefix,
     serviceAuthorizer: serviceAuthorizer(config.tenancy),
@@ -154,6 +168,7 @@ export function buildNodeRuntime(env: Env = process.env): NodeRuntime {
     limits: { subrequestBudget: CLEANUP_SUBREQUEST_BUDGET },
     backfillSettings: config.backfill,
     originalVersions: { mode: config.originalVersions, store: new SqlOriginalVersionStore(sql, recorder) },
+    usageLedger: new SqlUsageLedger(sql),
     deliveryTokens: config.deliveryTokenKeys
       ? new WebCryptoDeliveryTokenCodec(config.deliveryTokenKeys)
       : null,

@@ -55,6 +55,7 @@ export function formatWebhook(w: Webhook): string {
 export function formatDelivery(d: Delivery): string {
   const result = [d.httpStatus, d.error].filter((part) => part !== null).join(" ");
   const next = d.nextAttemptAt === null ? "" : `  next ${time(d.nextAttemptAt)}`;
+  if (d.leftOut > 0) return `${time(d.createdAt)}  ${d.leftOut} deliveries left out until ${time(d.updatedAt)}, from ${d.eventId} on (${d.error})`;
   return `${time(d.createdAt)}  ${d.eventType}  ${d.eventId}  ${d.status}${result && ` (${result})`}  attempts ${d.attempts}${next}`;
 }
 

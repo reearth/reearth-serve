@@ -17,6 +17,7 @@ import type { FileStorage, OriginalSource } from "../asset/repository";
 import type { KeyValue } from "../kv/port";
 import type { SubrequestBudget } from "../cleanup/usecase";
 import type { ProjectStore } from "../project/repository";
+import { QuotaExceeded } from "../usage/quota";
 import type { BlobRefStore } from "./repository";
 import { BLOB_GRACE_MS, BLOB_PREFIX, blobObjects, blobOfObject, blobScope, newBlobRef, type ClassicKey } from "./model";
 
@@ -98,6 +99,8 @@ export const BLOB_UNAVAILABLE_MESSAGE =
  * again tells the two apart without parsing a driver's message.
  */
 export async function sharingFailure(refs: BlobRefStore, key: string, error: unknown): Promise<unknown> {
+  // A quota refusal is the same for a duplicate as for new bytes (ADR-017 §4).
+  if (error instanceof QuotaExceeded) return error;
   const row = await refs.find(key).catch(() => undefined);
   if (row === undefined || (row?.state === "ready" && row.sha256)) return error;
   return new BlobUnavailableError(key);

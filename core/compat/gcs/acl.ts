@@ -1,4 +1,6 @@
+import type { Context } from "hono";
 import type { ObjectAccess } from "../model";
+import type { GcsEnv } from "./auth";
 
 export type AclParse = { ok: true; access: ObjectAccess | null } | { ok: false; message: string };
 
@@ -108,4 +110,20 @@ if (import.meta.vitest) {
     expect(combineAcl(PUBLIC, RESTRICTED).ok).toBe(false);
     expect(combineAcl(refuse("x"), PUBLIC)).toEqual(refuse("x"));
   });
+}
+
+export function isAclName(name: string): boolean {
+  return /^(acl|(destination)?predefinedacl|x-(goog|amz)-(acl|grant-.*))$/i.test(name);
+}
+
+/**
+ * Names an ACL that this request does not read, because ignoring one could
+ * leave the object more visible than its writer asked. `read` is the one form
+ * the request does read, spelled exactly.
+ */
+export function unreadAcl(c: Context<GcsEnv>, read: { header?: string; query?: string }, advice: string): string | null {
+  const header = [...c.req.raw.headers.keys()].find((name) => name !== read.header && isAclName(name));
+  if (header) return `The header ${header} is not read here; ${advice}.`;
+  const param = [...new URL(c.req.url).searchParams.keys()].find((name) => name !== read.query && isAclName(name));
+  return param === undefined ? null : `The query parameter ${param} is not read here; ${advice}.`;
 }

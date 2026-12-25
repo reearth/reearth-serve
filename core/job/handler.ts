@@ -9,6 +9,7 @@ import {
 import { jobSchema } from "../../shared/api";
 import { hostingOnExtractionComplete } from "../site/hosting";
 import { extractionMessageForJob } from "../extraction/handler";
+import { queueLeftovers } from "../extraction/leftovers";
 import {
   applyVerificationResult, VERIFICATION_JOB_TYPE, verificationMessageForJob, type VerificationDeps,
 } from "../integrity/verification";
@@ -153,17 +154,27 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   const jobs = c.get("jobs");
   const id = c.req.param("id");
   let job = await jobs.find(id);
-  if (!job) return c.json({ error: "Job not found" }, 404);
+  if (!job) return jobGone(c, id);
   const body = await c.req.json<StatusReport>();
 
   for (let tries = 0; tries < MAX_TRIES; tries++) {
     const answer = await applyReport(c, job, body);
     if (answer) return answer;
     job = await jobs.find(id);
-    if (!job) return c.json({ error: "Job not found" }, 404);
+    if (!job) return jobGone(c, id);
   }
   return c.json({ error: "The job keeps changing" }, 503);
 });
+
+async function jobGone(c: Context<AppEnv>, id: string): Promise<Response> {
+  // Expiry deletes an asset's own job, whose ID is the asset's, with the
+  // asset. An extractor that was still running left files behind. An open
+  // upload has no rows either, and its bytes are not leftovers.
+  if (/^[0-9a-f]{16}$/.test(id) && !(await c.get("uploadSessions").find(id))) {
+    await queueLeftovers(leftoverStores(c), { assetId: id });
+  }
+  return c.json({ error: "Job not found" }, 404);
+}
 
 /** How often a report is judged again because the job changed meanwhile. */
 const MAX_TRIES = 3;
@@ -211,7 +222,7 @@ async function applyReport(c: Context<AppEnv>, job: Job, body: StatusReport): Pr
   // completed the job, or comes from a run that was superseded. That run still
   // wrote files, which are nobody's once the asset or version is deleted.
   if (job.status === "completed") {
-    await queueLeftovers(c, job);
+    await queueLeftovers(leftoverStores(c), job);
     return c.json({ ok: true });
   }
 
@@ -346,24 +357,14 @@ async function applyReport(c: Context<AppEnv>, job: Job, body: StatusReport): Pr
   // read fails the answer is an error, and the extractor reports again.
   // The reports before it queue the prefix too, for a run that dies without one.
   if (body.status !== "running" || !mirror) {
-    await queueLeftovers(c, job);
+    await queueLeftovers(leftoverStores(c), job);
   }
 
   return c.json({ ok: true });
 }
 
-/** Queues what an extraction wrote if its asset or version is gone. */
-async function queueLeftovers(c: Context<AppEnv>, job: { assetId: string; versionId?: string }): Promise<void> {
-  const row = job.versionId ? await c.get("versions").find(job.versionId) : await c.get("metadata").find(job.assetId);
-  // The prefix of version 0 also holds the later versions, so only its own parts (ADR-005).
-  const originalDeleted = row && "originalDeleted" in row && row.originalDeleted === true;
-  const parts = !row ? [""] : originalDeleted ? ["files/", "_archive/", "_thumbs/"] : [];
-  for (const part of parts) await c.get("pendingCleanup").add(`${extractionPrefix(job)}${part}`);
-}
-
-/** The prefix an extraction job writes under (container/archive-extractor keyRoot). */
-function extractionPrefix(job: { assetId: string; versionId?: string }): string {
-  return job.versionId ? `assets/${job.assetId}/v/${job.versionId}/` : `assets/${job.assetId}/`;
+function leftoverStores(c: Context<AppEnv>) {
+  return { metadata: c.get("metadata"), versions: c.get("versions"), pendingCleanup: c.get("pendingCleanup") };
 }
 
 function verificationDeps(c: Context<AppEnv>): VerificationDeps {

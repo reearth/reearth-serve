@@ -123,6 +123,9 @@ test("a name taken from a project is released in that project's log only", async
   expect(await all("SELECT * FROM events")).toEqual([]);
   await recorder.batch([siteHostTaken(seen)]);
   expect(await all("SELECT type, project_id FROM events")).toEqual([{ type: "site_host.released", project_id: "p1" }]);
+  await db.execute("UPDATE site_hosts SET asset_id = NULL");
+  await recorder.batch([siteHostTaken({ ...seen, assetId: null })]);
+  expect(await all("SELECT type FROM events")).toHaveLength(2);
 });
 
 test("eventContentType keeps the media type alone", () => {

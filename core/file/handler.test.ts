@@ -340,6 +340,16 @@ describe("X-Content-SHA256 (ADR-017 §2)", () => {
     }
   });
 
+  test("a thumbnail answers 412 when If-Match does not name its tag", async () => {
+    const { app, storage } = await fixture();
+    await storage.put(versionThumbKey(ASSET_ID, VERSION_ID, thumbnailFilename("md")), toStream(new TextEncoder().encode("RIFF")), "image/webp", 4);
+    const get = (ifMatch?: string) => app.request(`/files/${ASSET_ID}?thumb=md`, { headers: { ...(ifMatch && { "If-Match": ifMatch }) } });
+    const etag = (await get()).headers.get("ETag")!;
+    const refused = await get('"other"');
+    expect([refused.status, await refused.text(), refused.headers.get("Cache-Control")]).toEqual([412, "", "no-store"]);
+    for (const holds of [etag, "*"]) expect((await get(holds)).status).toBe(200);
+  });
+
   test("extracted entries, SPA/404 pages and thumbnails carry no hash", async () => {
     const { app, storage } = await fixture();
     await seedNotFoundPage(storage);

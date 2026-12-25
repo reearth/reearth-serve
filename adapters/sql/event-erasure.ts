@@ -5,7 +5,7 @@ import { hasExporter } from "./event-retention";
 
 type Subject<K extends ErasureSubject["kind"]> = Extract<ErasureSubject, { kind: K }>;
 
-/** `compat_credentials.created_by` cannot be null. */
+/** `created_by` of a storage credential cannot be null. */
 export const ERASED_USER = "erased";
 
 const BATCH = 1_000;
@@ -44,6 +44,7 @@ const WITH_WORK = [
   personRowsLeft("siteHosts", "site_hosts",
     "t.hostname = json_extract(k.value, '$.hostname') AND t.created_at = json_extract(k.value, '$.createdAt') AND t.created_by IS NOT NULL"),
   personRowsLeft("credentialIds", "compat_credentials", `t.id = k.value AND t.created_by <> '${ERASED_USER}'`),
+  personRowsLeft("credentialIds", "compat_access_keys", `t.access_key_id = k.value AND t.created_by <> '${ERASED_USER}'`),
 ];
 
 type Work = { table: string; where: string; args: (string | number)[]; change: string };
@@ -59,7 +60,11 @@ export class SqlEventErasure implements ErasureStore {
     const [actors, hosts, credentials] = await this.db.batch([
       { sql: "SELECT id FROM event_actors WHERE user_id = ?1", args: [userId] },
       { sql: "SELECT hostname, created_at FROM site_hosts WHERE created_by = ?1", args: [userId] },
-      { sql: "SELECT id FROM compat_credentials WHERE created_by = ?1 AND created_by <> ?2", args: [userId, ERASED_USER] },
+      {
+        sql: `SELECT id FROM compat_credentials WHERE created_by = ?1 AND created_by <> ?2
+              UNION ALL SELECT access_key_id FROM compat_access_keys WHERE created_by = ?1 AND created_by <> ?2`,
+        args: [userId, ERASED_USER],
+      },
     ]);
     if (actors.rows.length + hosts.rows.length + credentials.rows.length === 0) return null;
     return {
@@ -84,7 +89,7 @@ export class SqlEventErasure implements ErasureStore {
     return entry.subject.kind === "person" ? this.applyPerson(entry) : this.applyProject(entry);
   }
 
-  /** One batch: the actor rows say which user the other two tables have to forget, so they go last and together. */
+  /** One batch: the actor rows say which user the other tables have to forget, so they go last and together. */
   private async applyPerson(entry: ErasureEntry): Promise<{ changed: number; complete: boolean }> {
     const statements = work(entry).map(({ where, args, change }): SqlStatement => ({ sql: `${change} WHERE ${where}`, args }));
     const results = await this.db.batch(statements);
@@ -135,11 +140,11 @@ function personWork({ actorIds, siteHosts, credentialIds }: Subject<"person">, r
                 (SELECT json_extract(value, '$.hostname'), json_extract(value, '$.createdAt') FROM json_each(?2)))`,
       args: [actors, JSON.stringify(siteHosts), requestedAt],
     },
-    {
-      table: "compat_credentials", change: `UPDATE compat_credentials SET created_by = '${ERASED_USER}'`,
-      where: `created_by <> '${ERASED_USER}' AND (${byRestoredUser} OR id IN (SELECT value FROM json_each(?2)))`,
+    ...([["compat_credentials", "id"], ["compat_access_keys", "access_key_id"]] as const).map(([table, id]) => ({
+      table, change: `UPDATE ${table} SET created_by = '${ERASED_USER}'`,
+      where: `created_by <> '${ERASED_USER}' AND (${byRestoredUser} OR ${id} IN (SELECT value FROM json_each(?2)))`,
       args: [actors, JSON.stringify(credentialIds), requestedAt],
-    },
+    })),
     { table: "event_actors", change: "DELETE FROM event_actors", where: "id IN (SELECT value FROM json_each(?1))", args: [actors] },
   ];
 }

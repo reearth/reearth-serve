@@ -158,3 +158,12 @@ test("a delivery still owed after a week ends, and its event can go", async () =
   expect(await webhookHousekeeping(w.deps)).toMatchObject({ expired: 1 });
   expect(await w.rows("SELECT state, error FROM webhook_deliveries")).toEqual([{ state: "dead", error: "expired" }]);
 });
+
+test.each(["outbound", "settle"] as const)("a simulation ends when %s fails once, and the others are delivered", async (query) => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  await w.addEndpoint("p1", "https://a.example.com/");
+  await w.addEvents("p1", 5);
+  vi.spyOn(w.deps.store, query).mockRejectedValueOnce(new Error("database is busy"));
+  const answered = await simulate(w, { seconds: 30, senders: [1], setTime: (at) => vi.setSystemTime(at), answersAfter: () => 50 });
+  expect(answered.get("a.example.com")).toBe(query === "outbound" ? 4 : 5);
+}, 10_000);

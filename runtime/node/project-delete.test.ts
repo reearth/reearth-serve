@@ -51,7 +51,7 @@ async function setup(makeDeps: () => Promise<Deps>) {
   deps.extractionQueue = { send: async (message) => { queued.push(message); } };
   const app = createApp(deps);
   await deps.projects.save({ id: PROJECT, name: "P", createdAt: 0, updatedAt: 0, ownerId: USER, workspaceId: WORKSPACE_ID });
-  await deps.compat.insertBucket({ name: BUCKET, projectId: PROJECT, mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
+  await deps.compat.insertBucket({ name: BUCKET, projectId: PROJECT, mount: null, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
   await deps.compat.insertCredential({
     id: "c1" as CredentialId, projectId: PROJECT, bucket: BUCKET, role: "editor", clientEmail: "c1@example.test",
     publicJwk: {}, label: null, createdBy: USER, createdAt: 0, revokedAt: null,
@@ -96,7 +96,7 @@ async function setup(makeDeps: () => Promise<Deps>) {
     expect(await deps.storageUsage.get(`project:${PROJECT}`)).toBeNull();
   }
 
-  return { deps, call, upload, deleteProject, assets, newKeys, deleteDuring, expectNothingLeft, queued };
+  return { deps, call, upload, deleteProject, assets, newKeys, sweep, deleteDuring, expectNothingLeft, queued };
 }
 
 function compatClient(deps: Deps) {
@@ -281,7 +281,8 @@ describe.each([["sql", sqlDeps], ["memory", memoryDeps]] as const)("project dele
       await f.deps.compat.deleteBucket(PROJECT, BUCKET, 1);
       return claim(...args);
     };
-    await expect(compatClient(f.deps).layer.put(BUCKET, KEY, META, { stream: stream(), size: BYTES.length })).rejects.toThrow("is gone");
+    expect(await compatClient(f.deps).layer.put(BUCKET, KEY, META, { stream: stream(), size: BYTES.length })).toEqual({ ok: false, error: { code: "no_such_bucket" } });
+    await f.sweep();
     expect(await f.assets()).toEqual([]);
     expect(await f.newKeys()).toEqual([]);
   });
@@ -304,7 +305,7 @@ describe.each([["sql", sqlDeps], ["memory", memoryDeps]] as const)("project dele
 
   test("a bucket created after the delete answers 404 and leaves its name free", async () => {
     const f = await setup(makeDeps);
-    const late = { name: "late" as BucketName, mount: null, createdAt: 0, defaultObjectAccess: "restricted" as const };
+    const late = { name: "late" as BucketName, mount: null, createdAt: 0, defaultObjectAccess: "restricted" as const, upstream: null };
     const insertBucket = f.deps.compat.insertBucket.bind(f.deps.compat);
     let deleted: number | null = null;
     f.deps.compat.insertBucket = async (bucket) => {

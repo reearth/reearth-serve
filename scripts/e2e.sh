@@ -102,6 +102,8 @@ OIDC_AUDIENCE = \"e2e-audience\"
   echo "COMPAT_GCS_HOST = \"storage.localhost:${PORT}\""
   echo 'COMPAT_SIGNED_PATH_PREFIX = "/gcs-uploads"'
   echo "COMPAT_OBJECTS_HOST = \"objects.serve-e2e.test:${PORT}\""
+  echo "COMPAT_S3_HOST = \"s3.serve-e2e.test:${PORT}\""
+  echo 'COMPAT_SECRET_KEYS = '"'"'{"active":"e2e","keys":{"e2e":"ZTJlLWNvbXBhdC1zZWNyZXQta2V5LTMyLWJ5dGVzISE="}}'"'"''
 } > .dev.vars
 
 echo "Starting dev server on port ${PORT}..."
@@ -136,4 +138,5 @@ E2E_EVENT_ERASURE_SECRET="${EVENT_ERASURE_SECRET}" \
 E2E_COMPAT_GCS_HOST="storage.localhost:${PORT}" \
 E2E_COMPAT_SIGNED_PATH_PREFIX="/gcs-uploads" \
 E2E_COMPAT_OBJECTS_HOST="objects.serve-e2e.test:${PORT}" \
+E2E_COMPAT_S3_HOST="s3.serve-e2e.test:${PORT}" \
   npm run test:e2e -- "$@"

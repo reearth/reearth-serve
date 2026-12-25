@@ -1,6 +1,6 @@
 import type { Deps } from "../types";
 import type { AssetMetadata, AssetVersion } from "../asset/model";
-import { HoldLost, NotCurrent, ProjectGone, type Publishing } from "../asset/repository";
+import { HoldLost, NotCurrent, ProjectGone, type AtomicWrites, type Publishing } from "../asset/repository";
 import type { Project } from "../project/model";
 import { authorizeService } from "../auth/access";
 import type { ProjectAction } from "../auth/permissions";
@@ -9,7 +9,6 @@ import { NotGzipError } from "../asset/compression";
 import { uploadAsset } from "../asset/usecase/upload";
 import { uploadVersion, type UploadVersionResult } from "../asset/usecase/upload-version";
 import { deleteAsset } from "../asset/usecase/delete";
-import { updateAsset } from "../asset/usecase/update-asset";
 import { setAssetAccess } from "../asset/usecase/set-access";
 import { accessModeOf } from "../access/resolve";
 import { decideGrant, type GrantRequest } from "./acl";
@@ -25,10 +24,14 @@ import { generateId } from "../asset/usecase/shared";
 import { assetLayouts } from "../asset/layout";
 import { locateMain, type Asked, type Lookup } from "../file/locate";
 import { storedMediaType } from "../file/media-type";
+import { askUpstream, askUpstreamPublicly, type UpstreamHit } from "./fallback";
+import type { ImportAttempt, ImportCheck } from "./import-store";
+import { owedNotice } from "./notice";
+import { buried, hiding } from "./tombstones";
 import { newLeaseToken, type BindingKey, type CompatPublish, type LeaseToken, type RecordRef, type VersionRecord } from "./repository";
 import {
   parseBucketName,
-  type BucketName, type CommitIds, type CompatBucket, type CompatError, type CredentialId, type ExactHashes, type ObjectInfo, type ObjectKey,
+  type BucketName, type CommitIds, type CompatBucket, type CompatError, type CredentialId, type ExactHashes, type MetadataEdit, type ObjectInfo, type ObjectKey,
   type PutMeta, type Result, type SizedBody,
 } from "./model";
 
@@ -36,7 +39,7 @@ export type ObjectLayerDeps = Pick<
   Deps,
   | "compat" | "projects" | "serviceAuthorizer" | "metadata" | "versions" | "writes" | "storage" | "ttlSeconds"
   | "baseUrl" | "extractionQueue" | "thumbnailQueue" | "pendingCleanup" | "siteHosts" | "cache" | "siteHostSuffix"
-  | "dns" | "customHostnames" | "siteFallbackOrigin" | "archives" | "archiveSettings" | "recordAs"
+  | "dns" | "customHostnames" | "siteFallbackOrigin" | "archives" | "archiveSettings" | "blobRefs" | "recordAs" | "compatUpstreams" | "compatNotice" | "limits" | "storageUsage"
 >;
 
 export type ListPage = { objects: ObjectInfo[]; prefixes: string[]; nextPageToken: string | null };
@@ -69,9 +72,32 @@ export interface ObjectLayer {
   put(bucket: string, key: ObjectKey, meta: PutMeta, body: SizedBody, commit?: UploadCommit): Promise<Result<ObjectInfo>>;
   admitsOverwrite(bucket: string, key: ObjectKey, meta: PutMeta): Promise<Result<void>>;
   delete(bucket: string, key: ObjectKey): Promise<Result<void>>;
-  grant(bucket: string, key: ObjectKey): Promise<Result<ObjectGrant>>;
+  /** `stored` is false for an object that only the bucket's upstream has. */
+  grant(bucket: string, key: ObjectKey): Promise<Result<ObjectGrant & { stored: boolean }>>;
   changeGrant(bucket: string, key: ObjectKey, authorizedRequest: () => Promise<Result<GrantRequest>>): Promise<Result<ObjectGrant>>;
+  /** Change the object's metadata, never its bytes, access or generation. */
+  editMetadata(bucket: string, key: ObjectKey, authorizedRequest: () => Promise<Result<EditRequest>>): Promise<Result<ObjectInfo>>;
+  /**
+   * Write an upstream's object under a key that names nothing yet, with the
+   * bucket's default access. `conflict` when the key came to name something.
+   */
+  importObject(bucket: string, key: ObjectKey, meta: Pick<PutMeta, "contentType" | "contentEncoding" | "userMeta" | "access">, body: SizedBody, step: ImportHold): Promise<Result<ObjectInfo>>;
 }
+
+export type EditRequest = {
+  /** What the metadata becomes, or how it is refused, given the object it applies to. */
+  edit(current: ObjectInfo): Result<MetadataEdit>;
+};
+
+export type ImportHold = {
+  attempt: ImportAttempt;
+  upstream: string;
+  verifiedBy: ImportCheck;
+  since: number;
+  heartbeat(): Promise<boolean>;
+  /** Asked once the bytes are stored: whether the key may still be bound to them with the access they were given. */
+  stillFits(): Promise<boolean>;
+};
 
 export const HOLD_STALE_MS = 10 * 60 * 1000;
 
@@ -101,6 +127,36 @@ const ENTRY_HAS_NO_ACL: CompatError = {
   code: "conflict", message: "The object is an entry of a mounted archive and has the archive's access. Change the archive's ACL instead.",
 };
 
+const ENTRY_HAS_NO_METADATA: CompatError = {
+  code: "conflict", message: "The object is an entry of a mounted archive and has no metadata of its own.",
+};
+
+const NOT_IMPORTED: CompatError = {
+  code: "conflict", message: "The object is still in the bucket's upstream and is not being imported, so it cannot be changed here.",
+};
+
+const KEY_IS_TAKEN: CompatError = { code: "conflict", message: "The key already names an object." };
+
+type Described = { kind: "stored"; bucket: CompatBucket; r: Resolved; info: ObjectInfo } | ({ kind: "upstream" } & UpstreamHit);
+
+/** The largest object S3 and Cloud Storage hold. */
+const LARGEST_OBJECT_BYTES = 5 * 1024 ** 4;
+
+/** The largest object one write can store. */
+export function largestStored({ limits }: Pick<ObjectLayerDeps, "limits">): number {
+  return Math.min(LARGEST_OBJECT_BYTES, limits.storedBytesPerRequest ?? Infinity);
+}
+
+/** The largest object one request can both hash and store. */
+export function largestHashed(deps: Pick<ObjectLayerDeps, "limits">): number {
+  return Math.min(largestStored(deps), deps.limits.hashedBytesPerRequest ?? Infinity);
+}
+
+/** Whether one request can hash `size` bytes within its processor time. */
+export function hashable(deps: Pick<ObjectLayerDeps, "limits">, size: number): boolean {
+  return size <= largestHashed(deps);
+}
+
 export async function authorizeBucket(
   deps: Pick<ObjectLayerDeps, "compat" | "serviceAuthorizer" | "projects">, service: ServicePrincipal, raw: string, action: ProjectAction,
 ): Promise<Result<{ bucket: CompatBucket; project: Project }>> {
@@ -117,6 +173,17 @@ export async function authorizeBucket(
   return { ok: true, value: { bucket, project: decision.value } };
 }
 
+/** The caller as it is now: its credential may have been revoked, or given a lower role, since the request began. */
+export async function currentService(
+  compat: Pick<ObjectLayerDeps["compat"], "findCredential" | "accessKeys">, service: ServicePrincipal, now: number,
+): Promise<ServicePrincipal> {
+  const id = service.id as CredentialId;
+  const credential = await compat.findCredential(id) ?? await compat.accessKeys.find(id);
+  if (!credential) return { ...service, revokedAt: now };
+  const role = service.grant.role === "viewer" ? "viewer" : credential.role;
+  return { ...service, grant: { ...service.grant, role }, revokedAt: credential.revokedAt };
+}
+
 declare const locatedWithoutAuthorization: unique symbol;
 
 export type UnauthorizedLookup = {
@@ -131,17 +198,26 @@ const NO_ASSET_ID = "no-such-asset";
 export interface ObjectReader {
   /** A key that names no object locates an asset ID that does not exist, so a miss does a refusal's reads. */
   locate(bucket: BucketName, key: ObjectKey): Promise<UnauthorizedLookup>;
+  /** What the bucket's upstream shows anyone under a key that was a miss here. */
+  locateUpstream(bucket: BucketName, key: ObjectKey): Promise<Result<UpstreamHit | null>>;
 }
 
-export function objectReader(deps: BindingDeps & Pick<ObjectLayerDeps, "storage" | "archives">): ObjectReader {
+export function objectReader(
+  deps: BindingDeps & Pick<ObjectLayerDeps, "storage" | "archives" | "compatUpstreams">, now: () => number = Date.now,
+): ObjectReader {
   return {
+    async locateUpstream(name, key) {
+      const bucket = await deps.compat.findBucket(name);
+      return bucket ? askUpstreamPublicly(deps, bucket, key, now()) : { ok: true, value: null };
+    },
+
     async locate(name, key) {
       const bucket = await deps.compat.findBucket(name);
       const { exact, inFolder } = await bindingsAt(deps, { name, mount: bucket?.mount ?? null }, key);
       const binding = exact ?? inFolder?.binding;
       const found = await loadBound(deps, { projectId: bucket?.projectId ?? "" }, { assetId: bucket && binding ? binding.assetId : NO_ASSET_ID });
       const entry = bucket?.mount && inFolder && !exact && found && inFolder.name !== found.asset.filename
-        ? entryLocator(deps, inFolder.binding, bucket.mount.strip, inFolder.name)
+        ? entryLocator(deps, bucket, inFolder.binding, bucket.mount.strip, key)
         : null;
       return { assetId: found?.asset.id ?? NO_ASSET_ID, entry } as UnauthorizedLookup;
     },
@@ -151,8 +227,36 @@ export function objectReader(deps: BindingDeps & Pick<ObjectLayerDeps, "storage"
 export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, now: () => number = Date.now): ObjectLayer {
   const deps = { ...base, ...base.recordAs({ type: "service", id: service.id }) };
   const { compat } = deps;
+  /** An object is stored at its asset's own key, which the ledger reserves until the row is written (ADR-017 §5). */
+  const atOwnKey = { refs: deps.blobRefs, scope: null };
   const authorized = (raw: string, action: ProjectAction, as = service) => authorizeBucket(deps, as, raw, action);
   const resolve = (bucket: CompatBucket, key: ObjectKey) => resolveKey(deps, bucket, key);
+
+  async function allowedNow(bucket: CompatBucket, actions: ProjectAction[]): Promise<CompatBucket> {
+    const caller = await currentService(compat, service, now());
+    let current = bucket;
+    for (const action of actions) {
+      const auth = await authorized(bucket.name, action, caller);
+      if (!auth.ok) throw new NoLongerAllowed(auth.error);
+      current = auth.value.bucket;
+    }
+    return current;
+  }
+
+  /** A body can take long to arrive, so nothing read before it decides the write. */
+  async function mayStillCreate(bucket: CompatBucket, meta: PutMeta): Promise<void> {
+    const current = await allowedNow(bucket, ["create_asset"]);
+    // A new try reads the bucket's new default.
+    if (meta.access === null && bucket.defaultObjectAccess === "public" && current.defaultObjectAccess !== "public") {
+      throw new NoLongerAllowed({ code: "busy" });
+    }
+  }
+
+  async function mayStillOverwrite(bucket: CompatBucket, meta: PutMeta, { id }: AssetMetadata): Promise<void> {
+    await allowedNow(bucket, ["create_asset", "update_asset"]);
+    const current = meta.access === null ? null : await deps.metadata.find(id);
+    if (current && accessModeOf(current) !== meta.access) throw new NoLongerAllowed(ACCESS_CONTRADICTED);
+  }
 
   async function describeAll(bucket: CompatBucket, objects: Resolved[]): Promise<ObjectInfo[]> {
     const records = await compat.records(bucket.name, objects.map((r) => ({ objectRef: refOf(r), assetId: r.asset.id })));
@@ -179,9 +283,16 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
     const { asset } = live;
     const checked = lengthCheckedBody(body);
     const versionId = held?.versionId ?? generateId();
+    await recordOwed(bucket, key, { assetId: asset.id, versionId }, meta.userMeta);
+    const writes: Pick<AtomicWrites, "createVersion"> = {
+      async createVersion(input) {
+        await mayStillOverwrite(bucket, meta, asset);
+        return deps.writes.createVersion(input);
+      },
+    };
     let result: UploadVersionResult | null;
     try {
-      result = await uploadVersion(deps.metadata, deps.writes, deps.storage, asset.id, fileOf(key, meta, body, checked.stream), deps.baseUrl, {
+      result = await uploadVersion(deps.metadata, writes, deps.storage, asset.id, fileOf(key, meta, body, checked.stream), deps.baseUrl, {
         extractionQueue: deps.extractionQueue,
         thumbnailQueue: deps.thumbnailQueue,
         usageScopes: scopes,
@@ -191,10 +302,11 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
         versionId,
         ...(held
           ? { publish: held.publish }
-          : { replaces: replacedBy(meta, live), written: { applied: async () => (await deps.versions.find(versionId)) !== null } }),
+          : { replaces: replacedBy(meta, live) ?? null, blob: atOwnKey }),
       });
     } catch (e) {
       if (e instanceof NotCurrent) return fail({ code: "precondition_failed" });
+      if (e instanceof NoLongerAllowed) return fail(e.refusal);
       if (e instanceof HoldLost || held?.lost()) return fail({ code: "busy" });
       if (checked.lengthMismatched()) return fail(LENGTH_MISMATCH);
       if (e instanceof NotGzipError) return fail({ code: "invalid", message: `${e.message}.` });
@@ -203,30 +315,30 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
     if (!result) return fail({ code: (await compat.findBucket(bucket.name)) ? "busy" : "no_such_bucket" });
     const hashes = await checked.digest();
     if (result.generation !== undefined) return { ok: true, value: infoOf(bucket, key, asset, result.version, { generation: result.generation, hashes }) };
-    return activate(bucket, key, asset, result.version, hashes, replacedBy(meta, live) !== undefined);
-  }
-
-  async function activate(
-    bucket: CompatBucket, key: ObjectKey, asset: AssetMetadata, version: AssetVersion, hashes: ExactHashes, cleared: boolean,
-  ): Promise<Result<ObjectInfo>> {
-    // A write that names what it replaces has cleared the active version itself.
-    if (asset.activeVersionId && !cleared) await updateAsset(deps.metadata, deps.versions, asset.id, { activeVersionId: null });
-    const stored = await recordWrite(bucket, { objectRef: version.id, assetId: asset.id }, hashes);
-    return { ok: true, value: infoOf(bucket, key, asset, version, stored) };
+    const stored = await recordWrite(bucket, { objectRef: result.version.id, assetId: asset.id }, hashes);
+    return { ok: true, value: infoOf(bucket, key, asset, result.version, stored) };
   }
 
   async function writeAsset(
-    bucket: CompatBucket, key: ObjectKey, scopes: string[], meta: PutMeta, body: SizedBody, held: Held, commit?: UploadCommit,
+    bucket: CompatBucket, key: ObjectKey, scopes: string[], meta: PutMeta, body: SizedBody, held: Held, commit?: UploadCommit, step?: ImportHold,
   ): Promise<Result<ObjectInfo>> {
-    const beat = commit
-      ? beating(body.stream, commit.ownedSince, async () => (await compat.renewClaim(bucket.name, held.key, held.token, now())) && commit.heartbeat())
+    const owner = commit ? { since: commit.ownedSince, heartbeat: commit.heartbeat } : step;
+    const beat = owner
+      ? beating(body.stream, owner.since, async () => (await compat.renewClaim(bucket.name, held.key, held.token, now())) && owner.heartbeat())
       : null;
     if (beat) body = { ...body, stream: beat.stream };
     const checked = lengthCheckedBody(body);
-    const id = commit?.assetId ?? generateId();
-    const applied = async () => (await deps.metadata.find(id)) !== null;
+    const id = commit?.assetId ?? step?.attempt.assetId ?? generateId();
+    if (!step) await recordOwed(bucket, key, { assetId: id, versionId: null }, meta.userMeta);
+    const writes: Pick<AtomicWrites, "createAsset"> = {
+      async createAsset(input) {
+        // An import has no credential, and checks its own terms before it binds.
+        if (!step) await mayStillCreate(bucket, meta);
+        return deps.writes.createAsset(input);
+      },
+    };
     try {
-      const { asset, generation } = await uploadAsset(deps.writes, deps.storage, fileOf(key, meta, body, checked.stream), deps.ttlSeconds, deps.baseUrl, {
+      const { asset, generation } = await uploadAsset(writes, deps.storage, fileOf(key, meta, body, checked.stream), deps.ttlSeconds, deps.baseUrl, {
         projectId: bucket.projectId,
         extractionQueue: deps.extractionQueue,
         thumbnailQueue: deps.thumbnailQueue,
@@ -240,16 +352,17 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
           ? {
             publish: {
               of: (asset) => publishing(bucket, key, commit, { kind: "claim", key: held.key, token: held.token, assetId: asset.id }, asset, null),
-              applied,
+              applied: async () => (await deps.metadata.find(id)) !== null,
             },
           }
-          : { written: { applied } }),
+          : { blob: atOwnKey }),
       });
       const hashes = await checked.digest();
       if (generation !== undefined) return { ok: true, value: infoOf(bucket, key, asset, null, { generation, hashes }) };
-      return await bindAsset(bucket, key, scopes, held, asset, hashes);
+      return await bindAsset(bucket, key, scopes, held, asset, hashes, step);
     } catch (e) {
       await compat.releaseClaim(bucket.name, held.key, held.token);
+      if (e instanceof NoLongerAllowed) return fail(e.refusal);
       if (e instanceof ProjectGone) return fail({ code: "no_such_bucket" });
       if (e instanceof HoldLost || beat?.lost()) return fail({ code: "busy" });
       if (checked.lengthMismatched()) return fail(LENGTH_MISMATCH);
@@ -259,12 +372,19 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
   }
 
   async function bindAsset(
-    bucket: CompatBucket, key: ObjectKey, scopes: string[], held: Held, asset: AssetMetadata, hashes: ExactHashes,
+    bucket: CompatBucket, key: ObjectKey, scopes: string[], held: Held, asset: AssetMetadata, hashes: ExactHashes, step?: ImportHold,
   ): Promise<Result<ObjectInfo>> {
     try {
       const stored = await recordWrite(bucket, { objectRef: asset.id, assetId: asset.id }, hashes);
       const info = infoOf(bucket, key, asset, null, stored);
-      if (await compat.bind(bucket.name, held.key, held.token, asset.id)) return { ok: true, value: info };
+      const bound = step
+        ? await step.stillFits() && await compat.imports.bind(step.attempt, held, {
+          upstream: step.upstream, verifiedBy: step.verifiedBy, unless: hiding(bucket.mount, key), now: now(),
+        })
+        : await compat.bind(bucket.name, held.key, held.token, asset.id);
+      if (bound) return { ok: true, value: info };
+      // A step that no longer fits still holds the key, which its next try needs.
+      if (step) await compat.releaseClaim(bucket.name, held.key, held.token);
     } catch (e) {
       // The bind may have been stored although the call failed, and a later write may already use the asset.
       // Without its claim, a bind that is still on its way finds no row to fill.
@@ -343,6 +463,14 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
     };
   }
 
+  /** Recorded before the write, so a crash cannot lose it. One whose version never appears is dropped when it comes due. */
+  async function recordOwed(
+    bucket: CompatBucket, key: ObjectKey, version: { assetId: string; versionId: string | null }, userMeta: Record<string, string>,
+  ): Promise<void> {
+    const owed = owedNotice(deps.compatNotice, bucket, key, version, userMeta);
+    if (owed) await compat.notices.add(owed, now());
+  }
+
   function takeLease(bucket: CompatBucket, key: BindingKey, token: LeaseToken): Promise<boolean> {
     const at = now();
     return compat.lease(bucket.name, key, token, at, at - HOLD_STALE_MS);
@@ -407,26 +535,42 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
     return bound && { kind: "file", key: item.key, ...bound };
   }
 
-  /** The caller as it is now: its credential may have been revoked since the request began. */
-  async function currentService(): Promise<ServicePrincipal> {
-    const credential = await compat.findCredential(service.id as CredentialId);
-    return { ...service, revokedAt: credential ? credential.revokedAt : now() };
-  }
-
-  async function described(raw: string, key: ObjectKey, action: ProjectAction, as = service): Promise<Result<{ r: Resolved; info: ObjectInfo }>> {
+  async function described(raw: string, key: ObjectKey, action: ProjectAction, as = service): Promise<Result<Described>> {
     const auth = await authorized(raw, action, as);
     if (!auth.ok) return auth;
-    const found = await resolve(auth.value.bucket, key);
+    const { bucket } = auth.value;
+    const found = await resolve(bucket, key);
+    if (found.ok && found.value) {
+      const info = await describe(bucket, found.value);
+      return info ? { ok: true, value: { kind: "stored", bucket, r: found.value, info } } : fail({ code: "no_such_key" });
+    }
+    const hit = await askUpstream(deps, bucket, key, now());
+    if (!hit.ok) return hit;
+    if (hit.value) return { ok: true, value: { kind: "upstream", ...hit.value } };
+    return found.ok ? fail({ code: "no_such_key" }) : found;
+  }
+
+  /** `described` for a change. What only the upstream has can be changed once it is imported, for which it is queued. */
+  async function changeable(raw: string, key: ObjectKey, as = service): Promise<Result<Extract<Described, { kind: "stored" }>>> {
+    const found = await described(raw, key, "update_asset", as);
     if (!found.ok) return found;
-    const r = found.value;
-    const info = r && await describe(auth.value.bucket, r);
-    if (!r || !info) return fail({ code: "no_such_key" });
-    return { ok: true, value: { r, info } };
+    if (found.value.kind === "stored") return { ok: true, value: found.value };
+    return fail(await found.value.arriving() ? { code: "busy" } : NOT_IMPORTED);
+  }
+
+  /** The generation a write onto `key`, which names nothing here, is conditioned on: 0 unless the upstream shows it. */
+  async function upstreamGeneration(bucket: CompatBucket, key: ObjectKey): Promise<Result<number>> {
+    const hit = await askUpstream(deps, bucket, key, now());
+    return hit.ok ? { ok: true, value: hit.value?.info.generation ?? 0 } : hit;
   }
 
   async function open(raw: string, key: ObjectKey): Promise<Result<OpenObject>> {
     const found = await described(raw, key, "read_asset");
     if (!found.ok) return found;
+    if (found.value.kind === "upstream") {
+      const { info, locate } = found.value;
+      return { ok: true, value: { info, locate } as Omit<OpenObject, typeof openedByTheLayer> as OpenObject };
+    }
     const { r, info } = found.value;
     const locate = r.kind === "entry"
       ? (asked: Asked) => locateEntry(deps, r.archive, r.entry.path, asked)
@@ -458,7 +602,9 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
       const auth = await authorized(raw, "create_asset");
       if (!auth.ok) return auth;
       const { bucket, project } = auth.value;
+      if (!commit && !hashable(deps, body.size)) return fail({ code: "too_large" });
       const scopes = scopesOf(project);
+      if (!commit) await deps.storageUsage.admit(scopes, body.size);
       for (let attempt = 0; attempt < CLAIM_ATTEMPTS; attempt++) {
         const found = await resolve(bucket, key);
         if (!found.ok) return found;
@@ -466,7 +612,11 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
         if (live?.kind === "entry") return fail(ENTRY_IS_READ_ONLY);
         if (commit?.overwritingAssetId && live?.asset.id !== commit.overwritingAssetId) return fail({ code: "precondition_failed" });
         if (live) return overwrite(raw, bucket, live, scopes, meta, body, commit);
-        if (meta.ifGenerationMatch !== null && meta.ifGenerationMatch !== 0) return fail({ code: "precondition_failed" });
+        if (meta.ifGenerationMatch !== null) {
+          const current = await upstreamGeneration(bucket, key);
+          if (!current.ok) return current;
+          if (meta.ifGenerationMatch !== current.value) return fail({ code: "precondition_failed" });
+        }
         const at = now();
         const claim = await claimNewKey(deps, bucket, key, { now: at, staleBefore: at - HOLD_STALE_MS });
         switch (claim.kind) {
@@ -493,12 +643,23 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
       const auth = await authorized(raw, "delete_asset");
       if (!auth.ok) return auth;
       const { bucket, project } = auth.value;
-      const target = await deletable(bucket, key);
+      const bury = async () => {
+        if (bucket.upstream !== null) await compat.tombstones.add(bucket.name, buried(bucket.mount, key), now());
+      };
+      let target = await deletable(bucket, key);
+      if (!target) {
+        // An import cannot bind the key after this, and one that bound it just before is found now.
+        await bury();
+        target = bucket.upstream === null ? null : await deletable(bucket, key);
+      }
       if (!target) return { ok: true, value: undefined };
-      return leased(bucket, target.key, async () => {
+      const { key: row } = target;
+      return leased(bucket, row, async () => {
         const held = await deletable(bucket, key);
+        if (held && held.key !== row) return fail({ code: "busy" });
+        // Before the object goes, so that a delete cut short leaves the upstream's hidden.
+        await bury();
         if (!held) return { ok: true, value: undefined };
-        if (held.key !== target.key) return fail({ code: "busy" });
         if (held.asset) await removeAsset(held.asset, scopesOf(project));
         else await compat.deleteBinding(bucket.name, held.key, held.assetId);
         return { ok: true, value: undefined };
@@ -508,16 +669,19 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
     async grant(raw, key) {
       const found = await described(raw, key, "read_asset");
       if (!found.ok) return found;
-      return { ok: true, value: { info: found.value.info, public: accessModeOf(found.value.r.asset) === "public" } };
+      const { value } = found;
+      return value.kind === "upstream"
+        ? { ok: true, value: { info: value.info, public: value.public, stored: false } }
+        : { ok: true, value: { info: value.info, public: accessModeOf(value.r.asset) === "public", stored: true } };
     },
 
     async changeGrant(raw, key, authorizedRequest) {
-      const before = await described(raw, key, "update_asset");
+      const before = await changeable(raw, key);
       if (!before.ok) return before;
       const asked = await authorizedRequest();
       if (!asked.ok) return asked;
       // The body can arrive long after the first check, so nothing read before it decides.
-      const found = await described(raw, key, "update_asset", await currentService());
+      const found = await changeable(raw, key, await currentService(compat, service, now()));
       if (!found.ok) return found;
       const { r, info } = found.value;
       const seen = before.value.r.asset;
@@ -531,7 +695,45 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
       if (!set.ok) throw new Error(`setting ${r.asset.id} ${decision.access}: ${set.error}`);
       return { ok: true, value: { info, public: decision.access === "public" } };
     },
+
+    async editMetadata(raw, key, authorizedRequest) {
+      const before = await changeable(raw, key);
+      if (!before.ok) return before;
+      const asked = await authorizedRequest();
+      if (!asked.ok) return asked;
+      const found = await changeable(raw, key, await currentService(compat, service, now()));
+      if (!found.ok) return found;
+      const { bucket, r, info } = found.value;
+      if (r.kind === "entry") return fail(ENTRY_HAS_NO_METADATA);
+      const edit = asked.value.edit(info);
+      if (!edit.ok) return edit;
+      const target = { assetId: r.asset.id, versionId: r.version?.id ?? null };
+      const owed = owedNotice(deps.compatNotice, bucket, key, target, edited(info.userMeta, edit.value));
+      const userMeta = await deps.writes.editUserMeta({ target, edit: edit.value, notice: owed, now: now() });
+      return userMeta ? { ok: true, value: { ...info, userMeta: stringMeta(userMeta) } } : fail({ code: "busy" });
+    },
+
+    async importObject(raw, key, meta, body, step) {
+      const auth = await authorized(raw, "create_asset");
+      if (!auth.ok) return auth;
+      const { bucket, project } = auth.value;
+      const found = await resolve(bucket, key);
+      if (!found.ok) return found;
+      if (found.value) return fail(KEY_IS_TAKEN);
+      const at = now();
+      const claim = await claimNewKey(deps, bucket, key, { now: at, staleBefore: at - HOLD_STALE_MS });
+      if (claim.kind === "refused") return fail(claim.error);
+      if (claim.kind !== "claimed") return fail({ code: "busy" });
+      return writeAsset(bucket, key, scopesOf(project), { ...meta, ifGenerationMatch: null }, body, claim, undefined, step);
+    },
   };
+}
+
+/** What allowed a write when it began no longer does. Thrown between the bytes and the row, so they are dropped like those of any failed write. */
+class NoLongerAllowed extends Error {
+  constructor(readonly refusal: CompatError) {
+    super(`the write is refused at its end: ${refusal.code}`);
+  }
 }
 
 type LengthChecked = { stream: ReadableStream<Uint8Array>; lengthMismatched(): boolean };
@@ -579,7 +781,7 @@ function unissued({ generation: _, ...info }: ObjectInfo): Omit<ObjectInfo, "gen
   return info;
 }
 
-function scopesOf(project: Project): string[] {
+export function scopesOf(project: Project): string[] {
   return project.workspaceId ? [`project:${project.id}`, `workspace:${project.workspaceId}`] : [`project:${project.id}`];
 }
 
@@ -601,6 +803,11 @@ function stringMeta(meta: Record<string, unknown> | undefined): Record<string, s
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(meta ?? {})) out[k] = typeof v === "string" ? v : JSON.stringify(v);
   return out;
+}
+
+export function edited(meta: Record<string, string>, edit: MetadataEdit): Record<string, string> {
+  if (edit.mode === "replace") return edit.values;
+  return Object.fromEntries(Object.entries({ ...meta, ...edit.values }).filter((entry): entry is [string, string] => entry[1] !== null));
 }
 
 function resolvedInfo(bucket: CompatBucket, r: Resolved, record: VersionRecord): ObjectInfo {

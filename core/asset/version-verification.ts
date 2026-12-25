@@ -94,7 +94,7 @@ async function rejectVersion(
   deps: VersionVerificationDeps, job: Job, version: AssetVersion, declared: string, computed: string, now: number,
 ): Promise<void> {
   const asset = await deps.metadata.find(version.assetId);
-  await deleteVersion(deps.versions, deps.metadata, deps.writes, version.assetId, version.id, {
+  await deleteVersion(deps.versions, deps.writes, version.assetId, version.id, {
     storage: deps.storage, pendingCleanup: deps.pendingCleanup, rejected: true,
     usageScopes: await usageScopesFor(deps.projects, asset?.projectId),
   });

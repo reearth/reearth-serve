@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"time"
 )
+
+// ErrNotFound means that the store holds no object under the source's key.
+var ErrNotFound = errors.New("the object store has no such object")
 
 // SignedURLs names one source and its thumbnails by presigned URL, so the
 // container needs no object store key. A URL is a credential while it lives:
@@ -57,7 +59,7 @@ func do(ctx context.Context, method, target string, body []byte) (io.ReadCloser,
 	if res.StatusCode != http.StatusOK {
 		_ = res.Body.Close()
 		// The store's error document can repeat the signature.
-		return nil, fmt.Errorf("the object store answered %d", res.StatusCode)
+		return nil, answered(res.StatusCode)
 	}
 	return res.Body, nil
 }

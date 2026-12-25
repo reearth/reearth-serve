@@ -4,14 +4,15 @@ import { validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../../types";
 import type { Context } from "hono";
 import type { UploadPart } from "../model";
+import type { Project } from "../../project/model";
 import { toUploadResponse, toVersionResponse } from "../response";
-import { isOriginal } from "../usecase/shared";
+import { isOriginal, usageScopes } from "../usecase/shared";
 import { versionUploadResult } from "../usecase/version-row";
 import {
   abandonVersionUpload, completeUploadSession, completeVersionUpload, getAssetMetadata, isVersionUploadSession, type VersionUploadSession,
 } from "../usecase";
 import { accessCtx, authorizeAsset, authorizeProject } from "../../auth/access";
-import { denyAnonymousUpload, uploadScope, usageScopes } from "./shared";
+import { denyAnonymousUpload, uploadScope } from "./shared";
 import { assetUploadResultExamples, completeUploadExamples } from "../../openapi-examples";
 import { completeUploadBodySchema, completedUploadResponseSchema, idParamSchema } from "../../../shared/openapi";
 import { jsonError, jsonResponse, schemaRef } from "../../openapi";
@@ -37,6 +38,7 @@ async function completeVersion(c: Context<AppEnv>, session: VersionUploadSession
     storage: c.get("storage"), presignedUrls: c.get("presignedUrls"), baseUrl: c.get("baseUrl"), siteHostSuffix: c.get("siteHostSuffix"),
     extractionQueue: c.get("extractionQueue"), thumbnailQueue: c.get("thumbnailQueue"), verificationQueue: c.get("verificationQueue"),
     archives: c.get("archives"), archiveSettings: c.get("archiveSettings"), blobRefs: c.get("blobRefs"), blobStorage: c.get("blobStorageEnabled"),
+    storageUsage: c.get("storageUsage"),
   };
   const asset = await getAssetMetadata(deps.metadata, session.assetId);
   if (!asset) {
@@ -50,8 +52,8 @@ async function completeVersion(c: Context<AppEnv>, session: VersionUploadSession
   if (!body.ok) return c.json(INVALID_PARTS, 400);
   const result = await completeVersionUpload(deps, session, asset, {
     parts: body.parts,
-    usageScopes: await usageScopes(c, asset.projectId),
-    blobScope: await uploadScope(c, asset.projectId, asset.sessionId, session.sha256),
+    usageScopes: usageScopes(access.project),
+    blobScope: uploadScope(c, access.project, asset.sessionId, session.sha256),
   });
   if (!result) return c.json(NOTHING_TO_COMPLETE, 404);
   return c.json({ ...result, version: toVersionResponse(result.version) }, 201);
@@ -90,6 +92,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
         404: jsonError("Upload session not found, or the caller may not complete it"),
         409: jsonError("Version session: the asset's first upload is still being verified (`code: upload_under_verification`; complete again later), or that verification has stopped (`code: verification_stopped`)"),
         422: jsonError("The uploaded bytes do not match the declared SHA-256, or there are more of them than the declared size; nothing was stored"),
+        413: jsonError("The request body is too large, or the upload exceeds a storage quota. The session stays open, so completing it again works once space is freed."),
       },
     }),
     zValidator("param", idParamSchema),
@@ -102,19 +105,8 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
     const baseUrl = c.get("baseUrl");
     const { id } = c.req.valid("param");
 
-    // Re-verify that the completer still has access to the project the session
-    // was created for. createUploadSession stamped the projectId after a
-    // membership check; revisiting here closes the window where access could
-    // have been revoked before completion.
     const session = await sessions.find(id);
     if (!session) return completedVersion(c, id);
-    if (session.projectId && !isVersionUploadSession(session)) {
-      const access = await authorizeProject(accessCtx(c), session.projectId, "create_asset");
-      if (!access.ok) {
-        return c.json(NOTHING_TO_COMPLETE, 404);
-      }
-    }
-
     if (isVersionUploadSession(session)) {
       try {
         return await completeVersion(c, session);
@@ -126,6 +118,17 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
       }
     }
 
+    // Re-verify that the completer still has access to the project the session
+    // was created for. createUploadSession stamped the projectId after a
+    // membership check; revisiting here closes the window where access could
+    // have been revoked before completion.
+    let project: Project | null = null;
+    if (session.projectId) {
+      const access = await authorizeProject(accessCtx(c), session.projectId, "create_asset");
+      if (!access.ok) return c.json(NOTHING_TO_COMPLETE, 404);
+      project = access.value;
+    }
+
     const body = await completionParts(c);
     if (!body.ok) return c.json(INVALID_PARTS, 400);
     const { parts } = body;
@@ -133,11 +136,9 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
     const sessionId = c.get("sessionId");
     const extractionQueue = c.get("extractionQueue");
     const thumbnailQueue = c.get("thumbnailQueue");
-    // Resolved up front so the counters ride along in the asset's batch.
-    const scopes = await usageScopes(c, session.projectId);
     let result;
     try {
-      result = await completeUploadSession(sessions, writes, c.get("metadata"), storage, presignedUrls, id, ttlSeconds, baseUrl, parts, { sessionId, extractionQueue, verificationQueue: c.get("verificationQueue"), thumbnailQueue, usageScopes: scopes, siteHostSuffix: c.get("siteHostSuffix"), archives: c.get("archives"), archiveSettings: c.get("archiveSettings"), blobRefs: c.get("blobRefs"), blobStorage: c.get("blobStorageEnabled") });
+      result = await completeUploadSession(sessions, writes, c.get("metadata"), storage, presignedUrls, session, ttlSeconds, baseUrl, parts, { sessionId, extractionQueue, verificationQueue: c.get("verificationQueue"), thumbnailQueue, usageScopes: usageScopes(project), siteHostSuffix: c.get("siteHostSuffix"), archives: c.get("archives"), archiveSettings: c.get("archiveSettings"), blobRefs: c.get("blobRefs"), blobStorage: c.get("blobStorageEnabled"), storageUsage: c.get("storageUsage") });
     } catch (e) {
       const known = uploadErrorResponse(e);
       if (known) return c.json(known.body, known.status);
