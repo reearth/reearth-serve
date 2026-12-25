@@ -39,8 +39,8 @@ This ADR is in three parts. **Part A** records the delivery semantics that
 make an extracted archive behave like a static site; it is implemented.
 **Part B** designs site hosts — per-asset origins, user-chosen names,
 publish state, previews, custom domains, viewer authentication. **Part C** covers behaviour inside
-a site and the tooling around it. B and C are proposed and ordered in
-"Follow-ups".
+a site and the tooling around it. B and C are implemented too, except
+for what "Follow-ups" leaves open.
 
 ## Decision
 
@@ -190,7 +190,7 @@ on the apex, as an attachment with `Content-Security-Policy: sandbox`. The asset
 `/files` NDJSON listing report the same normalized type, so a stored value
 with control characters never reaches a client that prints it.
 
-## Part B — Site hosts (B1–B5 implemented; B6 apart from its event log; B7's `password` mode implemented, `members` deferred)
+## Part B — Site hosts (B1 to B6 and B7's `password` mode implemented, `members` deferred)
 
 Part B introduces one new concept, the **site host**: a hostname under the
 service's wildcard suffix (or a customer's own domain) that serves exactly
@@ -346,9 +346,9 @@ are the same table, so one resolver serves both.
   the table (B6).
 - **Not reserved.** A static list in code: `www api app admin dashboard
   login auth files static assets cdn mail ftp ns1 ns2 status docs help
-  support latest reearth eukarya plateau serve untiled` plus every current
-  or planned first-party subdomain. Reserved words are also blocked as
-  hyphen-delimited parts (`api-v2`, `login-reearth`) — cheap, and it
+  support latest serve`. It holds generic words only, no product or company
+  name, because any operator can run Serve. Reserved words are also blocked
+  as hyphen-delimited parts (`api-v2`, `login-portal`): cheap, and it
   removes the obvious phishing shapes. `latest` is reserved because B4
   gives it meaning; `v` followed by digits is rejected for the same
   reason.
@@ -666,11 +666,10 @@ domain, API and CLI are shared with B2 and B3.
   ours" check and the CNAME target are derived from, and it is also the switch
   that turns the middleware on at all. (2) Validation is its own rule set
   (`core/site/custom.ts`), not `names.ts`: a label under our suffix is ours to
-  reserve words in and `api.city.example.jp` is not. (3) No events —
-  `core/` still has no event store, so the verify emit point is an
-  `// ADR-007:` comment beside the others.
+  reserve words in and `api.city.example.jp` is not. The verification is
+  an event too (`site_host.verified`, ADR-007).
 
-### B6. Resolution order, API and CLI (implemented apart from the event log)
+### B6. Resolution order, API and CLI (implemented)
 
 The middleware decides in this order, before any I/O:
 
@@ -733,8 +732,8 @@ is the kind of thing an audit asks about.
   is C2.
 - The API shows a row without `verified_at` (B5) or `created_by`, plus the
   site `url`; `POST` answers `201 { host, siteUrl }`.
-- No events: `core/` has no event store yet. The five emit points are marked
-  with `// ADR-007:` comments in `core/site/usecase.ts`.
+- The events are the `site_host.*` types of ADR-007, each written in the same
+  batch as the change it records.
 
 ### B7. Viewer authentication: password-protected sites (`password` implemented; `members` deferred)
 
@@ -845,7 +844,8 @@ PATCH /api/v1/assets/:id   {"hosting": {"access": "public"}}
 or password is an event (ADR-007). Requires `editor` on the project.
 
 **`members` mode** is the real answer for "internal to the city" and is
-deferred until the OIDC integration listed open in ROADMAP Phase 2 lands:
+deferred until a browser can sign in on a site host. Bearer tokens from an
+OIDC issuer already work on the API host, but there is no sign-in flow yet:
 the `401` page becomes a redirect into the IdP with the site host as the
 return URL, and the cookie is minted after `authorizeAsset` passes. The
 cookie, caching and CORS rules are identical, which is why they are
@@ -981,11 +981,13 @@ every URL form, cookie/Basic proof, `private` caching, credentialed CORS
   `authorization` and `x-serve-token` (ADR-014 §8), with
   `Access-Control-Max-Age: 86400`.
 - **An unknown `access` value fails closed.** The SQL store reads `NULL`
-  and `public` as public and any other value as `password`, so a mode this
-  build does not know is challenged rather than served.
-- **Not implemented here:** the ADR-007 event on a mode or password change
-  (there is still no event store — same gap as B6). `upload --password`
-  landed with C2. `members` mode waits on the OIDC integration as specified.
+  and `public` as public, `restricted` as restricted (ADR-014) and any other
+  value as `password`, so a mode this build does not know is challenged
+  rather than served.
+- **A mode or password change is an event** (`asset.access.changed`,
+  ADR-007). A new password on a protected asset is one too.
+- **Not implemented here:** `members` mode, which waits for a sign-in on
+  site hosts. `upload --password` landed with C2.
 
 ## Part C — Site behaviour and tooling (implemented)
 
@@ -1143,8 +1145,8 @@ the handler; bounded in size and rule count. Rules cannot set
   name, and the root-folder prefix is already stripped by the time an
   entry is written, so they land at the files root — and the Worker reads
   them back from storage in `core/site/hosting.ts` when the internal
-  job-status route sees `completed`. That route is the **only** place a
-  job becomes `completed` (the Node runtime's only launcher is `none`, and
+  job-status route sees `completed`. That route is the **only** place an
+  extraction job becomes `completed` (the Node runtime's only launcher is `none`, and
   the cleanup cron can only fail a job), so the hook has one caller. No Go
   change was needed.
 - **A zip does not wait for that.** It is served in place from the moment it
@@ -1289,11 +1291,10 @@ immutable (redeploys invisible) or nothing is (pinned version URLs lose the
 free CDN caching they deserve). The URL already tells us which case we are
 in.
 
-**C. Revalidate everything at asset-ID URLs.** Correct but wasteful for
-tile pyramids: a Cesium viewer would issue a conditional request per tile
-on every session. Hashed bundler output and tiles are both safe for an
-hour; HTML is the one file whose name does not change when its content
-does.
+**C. Cache everything but HTML for an hour at asset-ID URLs.** The first
+draft did this, to spare tile viewers a conditional request per tile. A
+file without a hash in its name could then run against a newer
+`index.html` (A2). A viewer that wants the long cache pins the version ID.
 
 **D. Rely on `/etc/mime.types` alone, without the explicit table.** The
 file covers more, but its values are whatever the distribution chose and
@@ -1377,7 +1378,7 @@ case: tile viewers and data consumers rely on `404` for missing entries.
 - The extractor image is non-root and scanner-readable; no runtime change.
 - No directory listing, by design.
 
-### From Parts B and C (when built)
+### From Parts B and C
 
 - One new table (`site_hosts`), one middleware, one zone-side setup. The
   file handler itself does not change: hosts rewrite into paths it already
@@ -1414,14 +1415,13 @@ case: tile viewers and data consumers rely on `404` for missing entries.
    the zone, after which the variable is uncommented in `wrangler.toml`.
 2. ~~**B2, B3** named sites with publish state~~ — done: `site_hosts`
    table, validation and reserved list, disable/enable, release cooldown,
-   hosts API and `asset host` CLI. **B6** is done apart from the `--`
-   preview branch (B4) and the event-log entries, which wait on an event
-   store (ADR-007); the emit points are marked in `core/site/usecase.ts`.
+   hosts API and `asset host` CLI. **B6** is done
+   too, with its events (ADR-007).
 3. ~~**B4** preview hosts~~ — done: `v{n}--` / `latest--`, the per-name
    `previews` flag (off by default), `noindex` on every preview.
-4. **B7** `password` access mode — form + cookie, Basic fallback, PBKDF2
-   hash, rate limiter, `private` caching, credentialed CORS. Depends on B1
-   for origin-scoped cookies.
+4. ~~**B7** `password` access mode~~: done, with form and cookie, Basic
+   fallback, PBKDF2 hash, rate limiter, `private` caching and credentialed
+   CORS.
 5. ~~**C1** SPA fallback / `404.html`~~ — done: a flat `spa` column
    (`0007_asset_spa.sql`), the extensionless-miss rule, the root `404.html`
    with `no-store`, and `asset update --spa on|off`. ~~**C2** CLI
@@ -1435,5 +1435,5 @@ case: tile viewers and data consumers rely on `404` for missing entries.
    internal-only redirect targets, `200` rewrites and `!` forcing, the
    caps, and warnings surfaced in the version API and the CLI. No
    migration.
-7. **B7** `members` access mode, once OIDC integration lands.
+7. **B7** `members` access mode, once a browser can sign in on a site host.
 8. ~~Migrate `S3FileStorage` to return `etag`~~: done, the adapter returns it.
