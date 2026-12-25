@@ -1,5 +1,5 @@
 import type { MultipartUploadResult, PresignedUploadResult, UploadSession } from "../model";
-import type { PresignedPut, PresignedUrlGenerator, UploadSessionStore } from "../repository";
+import type { PresignedPut, PresignedPutOptions, PresignedUrlGenerator, UploadSessionStore } from "../repository";
 import { shouldCompress } from "../compression";
 import { generateId, storageKey, versionStorageKey } from "./shared";
 import { storedMediaType } from "../../file/media-type";
@@ -143,12 +143,15 @@ async function startSession(
     };
   }
 
-  // Single PUT upload. A declared hash is signed into the URL so the store
-  // verifies the body on write (ADR-017 §2); the header that carries it comes
-  // back from the generator and is handed to the client below.
+  // Single PUT upload. The URL outlives the completion, so two headers are
+  // signed into it that a store can refuse a later write by: the declared hash
+  // (ADR-017 §2), and a condition that the key is still empty. The key is this
+  // session's own, so nothing else can have written it. The headers come back
+  // from the generator and are handed to the client below.
   const put = await presignedUrls.generatePutUrl(key, contentType, urlExpirySeconds, {
     ...encodingOpts,
     ...(sha256 && { sha256 }),
+    createOnly: true,
   });
   await reserve();
 
@@ -197,9 +200,12 @@ if (import.meta.vitest) {
 
   function mockPresignedUrls(): PresignedUrlGenerator {
     return {
-      generatePutUrl: vi.fn(async (key: string, _ct: string, _exp: number, opts?: { contentEncoding?: string; sha256?: string }): Promise<PresignedPut> => ({
+      generatePutUrl: vi.fn(async (key: string, _ct: string, _exp: number, opts?: PresignedPutOptions): Promise<PresignedPut> => ({
         url: `https://r2.example.com/${key}?signed=true`,
-        headers: opts?.sha256 ? { "x-amz-checksum-sha256": `b64(${opts.sha256})` } : {},
+        headers: {
+          ...(opts?.sha256 && { "x-amz-checksum-sha256": `b64(${opts.sha256})` }),
+          ...(opts?.createOnly && { "If-None-Match": "*" }),
+        },
       })),
       createMultipartUpload: vi.fn(async (_key: string, _ct: string, _opts?: { contentEncoding?: string }) => "mp-upload-id-123"),
       generateUploadPartUrl: vi.fn(async (key: string, _uid: string, part: number, _exp: number) => `https://r2.example.com/${key}?partNumber=${part}&signed=true`),
@@ -289,7 +295,7 @@ if (import.meta.vitest) {
       const single = await createUploadSession(
         sessions, presigned, { filename: "a.bin", contentType, size: 10 }, 3600,
       ) as PresignedUploadResult;
-      expect(presigned.generatePutUrl, JSON.stringify(contentType)).toHaveBeenCalledWith(expect.any(String), stored, expect.any(Number), {});
+      expect(presigned.generatePutUrl, JSON.stringify(contentType)).toHaveBeenCalledWith(expect.any(String), stored, expect.any(Number), { createOnly: true });
       expect(single.headers["Content-Type"], JSON.stringify(contentType)).toBe(stored);
       expect((await sessions.find(single.uploadId))?.contentType, JSON.stringify(contentType)).toBe(stored);
 
@@ -330,8 +336,9 @@ if (import.meta.vitest) {
       3600,
     ) as PresignedUploadResult;
 
-    expect(vi.mocked(presigned.generatePutUrl).mock.calls[0][3]).toEqual({ sha256: declared.toLowerCase() });
-    expect(result.headers["x-amz-checksum-sha256"]).toBe(`b64(${declared.toLowerCase()})`);
+    expect(vi.mocked(presigned.generatePutUrl).mock.calls[0][3]).toEqual({ sha256: declared.toLowerCase(), createOnly: true });
+    // Without either of them the store refuses the signature.
+    expect(result.headers).toMatchObject({ "x-amz-checksum-sha256": `b64(${declared.toLowerCase()})`, "If-None-Match": "*" });
     const saved = vi.mocked(sessions.save).mock.calls[0][0];
     expect(saved.sha256).toBe(declared.toLowerCase());
   });
@@ -359,7 +366,7 @@ if (import.meta.vitest) {
     ) as PresignedUploadResult;
     expect(plain.contentEncoding).toBeUndefined();
     expect(plain.headers["Content-Encoding"]).toBeUndefined();
-    expect(vi.mocked(presigned.generatePutUrl).mock.calls[0][3]).toEqual({});
+    expect(vi.mocked(presigned.generatePutUrl).mock.calls[0][3]).toEqual({ createOnly: true });
 
     // A name the server would not gzip, stated gzip.
     const sessions = mockSessions();

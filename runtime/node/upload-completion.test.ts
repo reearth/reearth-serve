@@ -4,6 +4,7 @@
 // new row would have none of the settings the old one had, so a restricted
 // file would be public. Two ways lead there: a session that is still readable
 // after it was used, and a completion that overlaps the delete.
+import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { siteFixture, token } from "../../adapters/memory/site-fixture";
 import { createApp } from "../../core/app";
@@ -46,6 +47,7 @@ const publicRead = async (id: string) => (await app.fetch(new Request(`http://lo
 async function openSession(partCount?: number): Promise<string> {
   const res = await call("POST", "/api/v1/assets/uploads", {
     filename: "f.txt", contentType: "text/plain", size: BODY.length, contentEncoding: "identity", ...(partCount && { partCount }),
+    sha256: createHash("sha256").update(BODY).digest("hex"),
   });
   expect(res.status).toBe(201);
   return ((await res.json()) as { uploadId: string }).uploadId;

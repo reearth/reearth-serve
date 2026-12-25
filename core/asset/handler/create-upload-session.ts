@@ -12,7 +12,20 @@ import { denyAnonymousUpload, resolveUploadProject, uploadScope } from "./shared
 import {
   uploadSessionResponseSchema, createUploadSessionBodySchema, idParamSchema,
 } from "../../../shared/openapi";
+import type { CreateUploadSessionBody } from "../../../shared/api";
 import { jsonError, jsonResponse, projectIdHeaderParam, schemaRef } from "../../openapi";
+
+const HASH_REQUIRED = { error: "sha256 is required for an upload in one part. Without it, send the file in the request body instead" };
+
+/**
+ * A single PUT's URL outlives the completion. A store that checks the body
+ * against the signed hash keeps its holder from replacing the bytes afterwards;
+ * a multipart upload is over once completed. The routes ask this after their
+ * 501, on which older clients that send no hash fall back to a direct upload.
+ */
+function lacksHash(file: CreateUploadSessionBody): boolean {
+  return !file.sha256 && (file.partCount ?? 1) === 1;
+}
 
 export function registerCreateUploadSessionRoute(app: Hono<AppEnv>) {
   app.post("/uploads",
@@ -23,7 +36,7 @@ export function registerCreateUploadSessionRoute(app: Hono<AppEnv>) {
     describeRoute({
       tags: ["Assets"],
       summary: "Create upload session with presigned URL",
-      description: "Step 1 of a presigned upload. Without `partCount` (or with 1) the response is a single presigned PUT URL; with `partCount` > 1 it is one URL per part (multipart). On the single PUT, send exactly the returned `headers`: the URL is signed for them, and the `Content-Type` among them is the normalized form of the requested `contentType`, which can differ from what was sent. An optional `contentEncoding` states the encoding the client will upload (`gzip`: it gzips the file itself; `identity`: as is); the server stores exactly that and the response's `contentEncoding` echoes it. Omitted, the server decides by file name and size and says so in the response. An optional `sha256` declares the hash of the bytes to be stored (after gzip when the response says `contentEncoding: gzip`; a client that declares a hash should state `contentEncoding` so it never has to predict the server): on a single PUT it is signed into the URL, the client must send every header in the response's `headers` (including `x-amz-checksum-sha256`), and the store rejects a body that does not match; the store does not check it on multipart. There, with storage by hash on (`BLOB_STORAGE_ENABLED`, off by default), it is recorded and the asset stays `integrity: pending` until a job has verified it; with it off, the hash is not checked and the asset has neither `sha256` nor `integrity`. Every session issues upload URLs and expects the whole file, whatever the workspace already stores; the key the URLs name never depends on it. When the response has `contentEncoding: \"gzip\"`, upload gzip data: completing refuses anything else. `size` is the size of the file before compression, and completing refuses a file that is larger. Upload the bytes straight to storage, then call `POST /api/v1/assets/uploads/{id}/complete`.",
+      description: "Step 1 of a presigned upload. Without `partCount` (or with 1) the response is a single presigned PUT URL; with `partCount` > 1 it is one URL per part (multipart). On the single PUT, send exactly the returned `headers`: the URL is signed for them, and the `Content-Type` among them is the normalized form of the requested `contentType`, which can differ from what was sent. An optional `contentEncoding` states the encoding the client will upload (`gzip`: it gzips the file itself; `identity`: as is); the server stores exactly that and the response's `contentEncoding` echoes it. Omitted, the server decides by file name and size and says so in the response. `sha256` declares the hash of the bytes to be stored (after gzip when the response says `contentEncoding: gzip`; a client that declares a hash should state `contentEncoding`, because the hash of the plain bytes does not fit when the server decides for gzip, and the client then has to start another session). A single PUT requires it: it is signed into the URL, the client must send every header in the response's `headers` (including `x-amz-checksum-sha256`), and a store that checks it rejects a body that does not match. The URL is also signed for `If-None-Match: *`, so a store that evaluates it accepts one write only. If the answer to a PUT is lost, send it again; a 412 then means that the object is already there, so go on to the completion. It checks the stored object against the declared hash where the store reports one, or with storage by hash on. On multipart it is optional, and the store does not check it. There, with storage by hash on (`BLOB_STORAGE_ENABLED`, off by default), it is recorded and the asset stays `integrity: pending` until a job has verified it; with it off, the hash is not checked and the asset has neither `sha256` nor `integrity`. Every session issues upload URLs and expects the whole file, whatever the workspace already stores; the key the URLs name never depends on it. When the response has `contentEncoding: \"gzip\"`, upload gzip data: completing refuses anything else. `size` is the size of the file before compression, and completing refuses a file that is larger. Upload the bytes straight to storage, then call `POST /api/v1/assets/uploads/{id}/complete`.",
       parameters: [projectIdHeaderParam],
       requestBody: {
         required: true,
@@ -31,7 +44,7 @@ export function registerCreateUploadSessionRoute(app: Hono<AppEnv>) {
       },
       responses: {
         201: jsonResponse("Upload session created", uploadSessionResponseSchema, uploadSessionExamples),
-        400: jsonError("Bad request (invalid body, or X-Project-Id missing for an authenticated caller)"),
+        400: jsonError("Bad request (invalid body, no `sha256` for a single PUT, or X-Project-Id missing for an authenticated caller)"),
         401: jsonError("Anonymous upload disabled, or invalid token / session ID"),
         404: jsonError("Project not found"),
         501: jsonError("Presigned uploads not available"),
@@ -47,6 +60,7 @@ export function registerCreateUploadSessionRoute(app: Hono<AppEnv>) {
       }
 
       const body = c.req.valid("json");
+      if (lacksHash(body)) return c.json(HASH_REQUIRED, 400);
 
       const sessions = c.get("uploadSessions");
       const ttlSeconds = c.get("ttlSeconds");
@@ -82,7 +96,7 @@ export function registerCreateVersionUploadSessionRoute(app: Hono<AppEnv>) {
     describeRoute({
       tags: ["Versions"],
       summary: "Create upload session for a new version of an asset",
-      description: "The presigned counterpart of `POST /api/v1/assets/{id}`, for files too large for a request body. The body, the response and the upload itself are those of `POST /api/v1/assets/uploads`; finish with `POST /api/v1/assets/uploads/{uploadId}/complete`, which adds a version to this asset instead of creating an asset. The caller needs the same permission on the asset at both steps. `uploadId` becomes the version's ID. Without `partCount` greater than 1, `sha256` is required. Sessions of one asset are independent and may overlap; the version number is assigned at completion, in the order the completions arrive.",
+      description: "The presigned counterpart of `POST /api/v1/assets/{id}`, for files too large for a request body. The body, the response and the upload itself are those of `POST /api/v1/assets/uploads`; finish with `POST /api/v1/assets/uploads/{uploadId}/complete`, which adds a version to this asset instead of creating an asset. The caller needs the same permission on the asset at both steps. `uploadId` becomes the version's ID. Sessions of one asset are independent and may overlap; the version number is assigned at completion, in the order the completions arrive.",
       requestBody: {
         required: true,
         content: { "application/json": { schema: schemaRef(createUploadSessionBodySchema), examples: createUploadSessionExamples } },
@@ -115,12 +129,7 @@ export function registerCreateVersionUploadSessionRoute(app: Hono<AppEnv>) {
       }
 
       const { skipExtraction, ...file } = c.req.valid("json");
-      // A single PUT's URL outlives the completion. A store that checks the
-      // body against the signed hash keeps its holder from replacing a version
-      // that is served as unchanging; a multipart upload is over once completed.
-      if (!file.sha256 && (file.partCount ?? 1) === 1) {
-        return c.json({ error: "sha256 is required for a version uploaded in one part" }, 400);
-      }
+      if (lacksHash(file)) return c.json(HASH_REQUIRED, 400);
       const result = await createUploadSession(c.get("uploadSessions"), presignedUrls, file, c.get("ttlSeconds"), {
         assetId: asset.id, sessionId: asset.sessionId, projectId: asset.projectId, skipExtraction, blobRefs: c.get("blobRefs"),
       });

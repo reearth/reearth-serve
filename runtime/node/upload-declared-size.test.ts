@@ -33,8 +33,12 @@ const store = (id: string, body: Uint8Array | string, contentEncoding?: string) 
 };
 const complete = (id: string, body?: object) => call("POST", `/api/v1/assets/uploads/${id}/complete`, body);
 
-async function open(options: object = {}): Promise<string> {
-  const res = await call("POST", "/api/v1/assets/uploads", { filename: "f.txt", contentType: "text/plain", size: DECLARED, contentEncoding: "identity", ...options });
+const hashOf = (body: Uint8Array | string) => createHash("sha256").update(body).digest("hex");
+/** A single PUT must declare a hash. A file that is too large is refused before the hash is compared. */
+const ANY_HASH = "a".repeat(64);
+
+async function open(options: { partCount?: number; size?: number; sha256?: string; contentEncoding?: string } = {}): Promise<string> {
+  const res = await call("POST", "/api/v1/assets/uploads", { filename: "f.txt", contentType: "text/plain", size: DECLARED, contentEncoding: "identity", ...(!options.partCount && { sha256: ANY_HASH }), ...options });
   expect(res.status).toBe(201);
   return ((await res.json()) as { uploadId: string }).uploadId;
 }
@@ -96,7 +100,7 @@ describe.each(["true", "false"])("BLOB_STORAGE_ENABLED=%s", (blobStorage) => {
   test("a file that is too large and has another hash gets the same answer twice", async () => {
     const id = await open({ sha256: "a".repeat(64) });
     const body = "x".repeat(DECLARED + 1);
-    await runtime.deps.storage.put(keyOf(id), new Blob([body]).stream(), "text/plain", body.length, { sha256: createHash("sha256").update(body).digest("hex") });
+    await runtime.deps.storage.put(keyOf(id), new Blob([body]).stream(), "text/plain", body.length, { sha256: hashOf(body) });
     await expectRefused(await complete(id));
     await expectRefused(await complete(id));
   });
@@ -111,7 +115,7 @@ describe.each(["true", "false"])("BLOB_STORAGE_ENABLED=%s", (blobStorage) => {
   });
 
   test("a refusal leaves the file of a completion that was faster", async () => {
-    const id = await open();
+    const id = await open({ sha256: hashOf("x".repeat(DECLARED)) });
     await store(id, "x".repeat(DECLARED));
     const { storage } = runtime.deps;
     const head = storage.head.bind(storage);
@@ -131,7 +135,7 @@ describe.each(["true", "false"])("BLOB_STORAGE_ENABLED=%s", (blobStorage) => {
 
   test("a refusal leaves the same bytes that another asset holds", async () => {
     const body = "x".repeat(DECLARED + 1);
-    const sha256 = createHash("sha256").update(body).digest("hex");
+    const sha256 = hashOf(body);
     const other = await open({ size: body.length, sha256 });
     await store(other, body);
     expect((await complete(other)).status).toBe(201);
@@ -144,14 +148,14 @@ describe.each(["true", "false"])("BLOB_STORAGE_ENABLED=%s", (blobStorage) => {
   });
 
   test.each([["as large as declared", DECLARED], ["smaller than declared", DECLARED - 1]])("a file %s is accepted", async (_name, size) => {
-    const id = await open();
+    const id = await open({ sha256: hashOf("x".repeat(size)) });
     await store(id, "x".repeat(size));
     expect((await complete(id)).status).toBe(201);
   });
 
   test("a gzip upload declares the size before compression, and may be a little larger", async () => {
-    const small = await open({ contentEncoding: "gzip" });
     const body = gzipSync("x".repeat(DECLARED));
+    const small = await open({ contentEncoding: "gzip", sha256: hashOf(body) });
     expect(body.length).toBeGreaterThan(DECLARED);
     await store(small, body, "gzip");
     expect((await complete(small)).status).toBe(201);

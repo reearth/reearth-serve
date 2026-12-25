@@ -20,6 +20,8 @@ if (!process.env.E2E_PRESIGNED) {
   }
 }
 
+const sha256 = (body: string | Uint8Array) => createHash("sha256").update(body).digest("hex");
+
 /** Helper: POST JSON with session */
 async function postJson(path: string, body: unknown, sessionId?: string) {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -86,7 +88,7 @@ describe("Presigned URL upload", () => {
 
     test("Create upload session returns presigned URL", async () => {
       const res = await postJson("/api/v1/assets/uploads",
-        { filename: "single.txt", contentType: "text/plain", size: fileContent.length },
+        { filename: "single.txt", contentType: "text/plain", size: fileContent.length, sha256: sha256(fileContent), contentEncoding: "identity" },
         sessionId,
       );
       expect(res.status).toBe(201);
@@ -101,7 +103,7 @@ describe("Presigned URL upload", () => {
       // PUT file directly to R2
       const putRes = await fetch(body.url, {
         method: "PUT",
-        headers: { "Content-Type": "text/plain" },
+        headers: body.headers,
         body: fileContent,
       });
       expect(putRes.ok).toBe(true);
@@ -144,15 +146,13 @@ describe("Presigned URL upload", () => {
   describe("Presigned upload labelled gzip", { skip: !presignedAvailable }, () => {
     const text = JSON.stringify({ items: Array.from({ length: 200 }, (_, id) => ({ id })) });
 
-    async function uploadLabelled(content: BodyInit) {
+    async function uploadLabelled(content: string | Uint8Array<ArrayBuffer>) {
       const created = await postJson("/api/v1/assets/uploads",
-        { filename: "labelled.json", contentType: "application/json", size: text.length }, sessionId);
+        { filename: "labelled.json", contentType: "application/json", size: text.length, sha256: sha256(content) }, sessionId);
       expect(created.status).toBe(201);
-      const { uploadId, url, contentEncoding } = await created.json() as any;
+      const { uploadId, url, headers, contentEncoding } = await created.json() as any;
       expect(contentEncoding).toBe("gzip");
-      const put = await fetch(url, {
-        method: "PUT", headers: { "Content-Type": "application/json", "Content-Encoding": "gzip" }, body: content,
-      });
+      const put = await fetch(url, { method: "PUT", headers, body: content });
       expect(put.ok).toBe(true);
       return { uploadId, completed: await post(`/api/v1/assets/uploads/${uploadId}/complete`, sessionId) };
     }
@@ -175,8 +175,6 @@ describe("Presigned URL upload", () => {
   // ---- New version of an existing asset (requires S3 creds) ----
 
   describe("Presigned upload of a new version", { skip: !presignedAvailable }, () => {
-    const sha256 = (body: string) => createHash("sha256").update(body).digest("hex");
-
     async function begin(path: string, body: string) {
       const res = await postJson(path, {
         filename: "doc.txt", contentType: "text/plain", size: body.length, sha256: sha256(body), contentEncoding: "identity",

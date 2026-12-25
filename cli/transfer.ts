@@ -275,6 +275,36 @@ async function uploadPartWithRetry(url: string, data: Uint8Array, retries = 2): 
   throw new Error("Unreachable");
 }
 
+/** Waits before a single PUT is sent again. */
+const PUT_RETRY_DELAYS_MS = [1000, 5000];
+
+/** Answers after which the same PUT may succeed. After a 5xx nobody knows whether the bytes were stored; 409 and 429 refuse them. */
+const mayRetryPut = (status: number) => status >= 500 || status === 409 || status === 429;
+
+/**
+ * The single PUT of a session. When its answer is lost, nobody knows whether
+ * the bytes arrived, so it is sent again. The URL is signed to create only, so
+ * a 412 then means that they did, and the completion goes on from them. Without
+ * a lost answer, a 412 means that somebody else used the URL.
+ */
+async function putWithRetry(url: string, headers: Record<string, string>, data: Uint8Array, deps: TransferDeps): Promise<void> {
+  let mayBeStored = false;
+  for (let attempt = 0; ; attempt++) {
+    const last = attempt === PUT_RETRY_DELAYS_MS.length;
+    const res = await fetch(url, { method: "PUT", headers, body: data as BodyInit }).catch((e: unknown) => {
+      if (last) throw e;
+      return null;
+    });
+    if (res?.ok || (res?.status === 412 && mayBeStored)) return;
+    if (res && (last || !mayRetryPut(res.status))) {
+      throw new Error(`Direct upload to storage failed (${res.status}): ${await res.text()}\nTo send the file through the server instead, use --direct.`);
+    }
+    if (!res || res.status >= 500) mayBeStored = true;
+    await res?.body?.cancel().catch(() => {});
+    await deps.sleep(PUT_RETRY_DELAYS_MS[attempt]);
+  }
+}
+
 async function complete<T>(endpoint: string, uploadId: string, parts?: { partNumber: number; etag: string }[]): Promise<T> {
   const res = await fetch(`${endpoint}${PATHS.completeUpload(uploadId)}`, {
     method: "POST",
@@ -291,7 +321,7 @@ async function complete<T>(endpoint: string, uploadId: string, parts?: { partNum
  * upload the parts, complete.
  * `null` when the server has no presigned uploads (501) or no such route.
  */
-async function runSession<T>(endpoint: string, path: string, u: SessionUpload): Promise<T | null> {
+async function runSession<T>(endpoint: string, path: string, u: SessionUpload, deps: TransferDeps): Promise<T | null> {
   const { source } = u;
   const isMultipart = source.size > MULTIPART_THRESHOLD;
   const partCount = isMultipart ? Math.ceil(source.size / PART_SIZE) : undefined;
@@ -345,15 +375,7 @@ async function runSession<T>(endpoint: string, path: string, u: SessionUpload): 
     return complete(endpoint, session.uploadId, etags);
   }
 
-  const putRes = await fetch(session.url, {
-    method: "PUT",
-    headers: session.headers,
-    body: await source.read(0, source.size) as BodyInit,
-  });
-  if (!putRes.ok) {
-    const body = await putRes.text();
-    throw new Error(`Direct upload to storage failed (${putRes.status}): ${body}`);
-  }
+  await putWithRetry(session.url, session.headers, await source.read(0, source.size), deps);
   return complete(endpoint, session.uploadId);
 }
 
@@ -364,7 +386,7 @@ async function runSession<T>(endpoint: string, path: string, u: SessionUpload): 
 async function sessionWithRetry<T>(endpoint: string, path: string, u: SessionUpload, deps: TransferDeps): Promise<T | null> {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await runSession<T>(endpoint, path, u);
+      return await runSession<T>(endpoint, path, u, deps);
     } catch (e) {
       if (hasCode(e, "blob_unavailable") && attempt < BLOB_UNAVAILABLE_RETRIES) {
         deps.log("The server could not store the upload because of a concurrent change; starting a new upload session.");

@@ -389,13 +389,23 @@ export interface PresignedPut {
   headers: Record<string, string>;
 }
 
+export interface PresignedPutOptions {
+  contentEncoding?: string;
+  sha256?: string;
+  createOnly?: boolean;
+}
+
 export interface PresignedUrlGenerator {
   /**
    * `options.sha256` (lowercase hex) asks the store to verify the upload
    * against it on write (ADR-017 §2); the header that carries it is signed into
    * the URL and returned in `headers`.
+   *
+   * `options.createOnly` asks the store to refuse the write with 412 when the
+   * key already holds an object, by a header handled the same way. Not for a
+   * key that is meant to be written again, such as a thumbnail's.
    */
-  generatePutUrl(key: string, contentType: string, expiresInSeconds: number, options?: { contentEncoding?: string; sha256?: string }): Promise<PresignedPut>;
+  generatePutUrl(key: string, contentType: string, expiresInSeconds: number, options?: PresignedPutOptions): Promise<PresignedPut>;
   createMultipartUpload(key: string, contentType: string, options?: { contentEncoding?: string }): Promise<string>;
   generateUploadPartUrl(key: string, uploadId: string, partNumber: number, expiresInSeconds: number): Promise<string>;
   completeMultipartUpload(key: string, uploadId: string, parts: UploadPart[]): Promise<void>;

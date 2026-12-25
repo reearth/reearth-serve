@@ -38,7 +38,7 @@
 //   Also prints summary to stderr.
 
 import { appendFileSync, readFileSync } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 
 // --- types matching shared/api.ts ---
@@ -297,6 +297,9 @@ async function runFixture(args: Args, fx: Fixture, sessionId: string, rec: PerfR
       throw new Error(`too many parts: ${partCount} (raise --part-size)`);
     }
 
+    // A single PUT declares its hash, so its bytes are fetched before the session starts.
+    const whole = isMultipart ? null : await rangeFetch(fx.url, 0, fx.size - 1);
+
     // 1) init upload session
     const initStart = Date.now();
     const initRes = await fetch(`${args.endpoint}/api/v1/assets/uploads`, {
@@ -307,6 +310,7 @@ async function runFixture(args: Args, fx: Fixture, sessionId: string, rec: PerfR
         contentType,
         size: fx.size,
         partCount,
+        ...(whole && { sha256: createHash("sha256").update(whole).digest("hex"), contentEncoding: "identity" }),
         ...(args.skipExtraction ? { skipExtraction: true } : {}),
       }),
     });
@@ -329,11 +333,10 @@ async function runFixture(args: Args, fx: Fixture, sessionId: string, rec: PerfR
       });
     } else {
       // single PUT
-      const buf = await rangeFetch(fx.url, 0, fx.size - 1);
       const putRes = await fetch(session.url, {
         method: "PUT",
         headers: session.headers,
-        body: buf,
+        body: whole as BodyInit,
       });
       if (!putRes.ok) throw new Error(`single PUT ${putRes.status}: ${await putRes.text()}`);
     }
