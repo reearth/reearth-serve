@@ -6,7 +6,7 @@ import { WebCryptoDeliveryTokenCodec } from "../../adapters/webcrypto/delivery-t
 import { parseDeliveryTokenKeys, toUnixSeconds, type AssetPath, type UnixSeconds } from "../access/token";
 import type { BucketName, ObjectKey } from "./model";
 import type { UnauthorizedLookup } from "./layer";
-import { deliverAsset } from "../file/handler";
+import { deliverObject } from "../file/handler";
 import { accessToken, bearer, compatFixture, keyFor, onApi, type Fixture } from "../../adapters/memory/gcs-fixture";
 
 const OBJECTS = "objects.example.test";
@@ -263,7 +263,7 @@ describe("objects host", () => {
     expect(answers[0].headers["cache-control"]).toBe("no-store");
   });
 
-  test("a folder binding is not served before folder mounts exist", async () => {
+  test("a folder binding is not served in a bucket that mounts no folders", async () => {
     const { f, ids } = await written();
     const token = await f.compat.claim("media" as BucketName, "assets/cd/" as ObjectKey, "folder", Date.now(), 0);
     if (token.kind !== "claimed") throw new Error("claim failed");
@@ -317,7 +317,7 @@ describe("objects host", () => {
     await f.compat.bind("media" as BucketName, "folder/" as ObjectKey, token.token, ids["media/pw.txt"]);
 
     const spies = [
-      vi.spyOn(f.compat, "findBucket"), vi.spyOn(f.compat, "findBinding"),
+      vi.spyOn(f.compat, "findBucket"), vi.spyOn(f.compat, "findBinding"), vi.spyOn(f.compat, "findBindings"),
       vi.spyOn(f.metadata, "find"), vi.spyOn(f.metadata, "findProtection"),
       vi.spyOn(f.versions, "find"), vi.spyOn(f.versions, "findLatest"),
     ];
@@ -409,9 +409,9 @@ describe("objects host", () => {
   });
 
   test("an unauthorized lookup cannot be delivered as an object the layer opened", () => {
-    const deliverLookup = (f: Fixture, located: UnauthorizedLookup) =>
+    const deliverLookup = (located: UnauthorizedLookup) =>
       // @ts-expect-error a lookup made without a principal is not an OpenObject
-      deliverAsset(f.storage, new Request("http://localhost/"), { object: located, quotedEtag: "" });
+      deliverObject(new Request("http://localhost/"), { object: located, quotedEtag: "" });
     expect(typeof deliverLookup).toBe("function");
   });
 });

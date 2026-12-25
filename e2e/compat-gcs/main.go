@@ -12,7 +12,7 @@
 //	E2E_GCS_REVOKE_TOKEN  (revoked) an admin bearer token for that URL
 //	E2E_COMPAT_SIGNED_PATH_PREFIX  (signed-put) COMPAT_SIGNED_PATH_PREFIX of that server, if set
 //	E2E_OBJECTS_PUBLIC_BASES  (cms-url, acl) comma-separated publicBase values on the objects host
-//	E2E_GZIP_PASSTHROUGH  (read) "false" where a proxy rewrites gzip responses in front of Serve, as under wrangler dev, where ReadCompressed(true) receives decompressed bytes (see e2e/compression.test.ts)
+//	E2E_GZIP_PASSTHROUGH  (read, mount) "false" where a proxy rewrites gzip responses in front of Serve, as under wrangler dev, where ReadCompressed(true) receives decompressed bytes (see e2e/compression.test.ts)
 //
 // The compat host is a Host header on the e2e server's port, and its name
 // need not resolve. Every connection is dialled to E2E_ENDPOINT's address
@@ -73,11 +73,12 @@ var scenarios = map[string]func(context.Context, *storage.Client, config) error{
 	"read-only-scope":         readOnlyScope,
 	"cms-url":                 cmsURL,
 	"acl":                     acl,
+	"mount":                   mount,
 }
 
 func main() {
 	if len(os.Args) != 2 || scenarios[os.Args[1]] == nil {
-		fmt.Fprintln(os.Stderr, "usage: compat-gcs <attrs-missing|revoked|write-attrs-list-delete|paging|race|resumable-40m|resumable-16m|signed-put|signed-refusals|read|read-only-scope|cms-url|acl>")
+		fmt.Fprintln(os.Stderr, "usage: compat-gcs <attrs-missing|revoked|write-attrs-list-delete|paging|race|resumable-40m|resumable-16m|signed-put|signed-refusals|read|read-only-scope|cms-url|acl|mount>")
 		os.Exit(2)
 	}
 	cfg, err := loadConfig()

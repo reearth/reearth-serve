@@ -193,8 +193,8 @@ describe.runIf(COMPAT_HOST && GO)("Go storage client v1.69 (e2e/compat-gcs)", ()
     return run(binary, [name], { env: { ...process.env, E2E_ENDPOINT: BASE, E2E_COMPAT_GCS_HOST: COMPAT_HOST, ...env } });
   }
 
-  async function keyFileOnDisk() {
-    const issued = await issuedKeyFile();
+  async function keyFileOnDisk(bucketSettings?: Record<string, unknown>) {
+    const issued = await issuedKeyFile(bucketSettings);
     const path = join(dir, `${issued.keyFile.private_key_id}.json`);
     await writeFile(path, JSON.stringify(issued.keyFile), { mode: 0o600 });
     return { ...issued, path };
@@ -331,6 +331,20 @@ describe.runIf(COMPAT_HOST && GO)("Go storage client v1.69 (e2e/compat-gcs)", ()
     const { stdout } = await scenario("race", { E2E_GCS_KEY_FILE: path, E2E_GCS_BUCKET: bucket });
     expect(stdout.trim()).toBe("generation: the later of two distinct writes");
     expect((await assetsOf(admin, projectId)).map((a) => a.filename)).toEqual(["new.txt"]);
+  }, 120_000);
+
+  test("mount: an archive's entries list, read whole, in ranges and as gzip, refuse a write, and go with the folder", async () => {
+    const { admin, bucket, path, projectId } = await keyFileOnDisk({ mount: { prefix: "assets/", depth: 2, strip: "skip-top" } });
+    const { stdout } = await scenario("mount", { E2E_GCS_KEY_FILE: path, E2E_GCS_BUCKET: bucket, E2E_GZIP_PASSTHROUGH: String(NODE_RUNTIME) });
+    expect(stdout.trim().split("\n")).toEqual([
+      "listed: the archive and its 2 entries, whole, delimited and from an offset",
+      "entries: attributes, whole reads and ranges match",
+      NODE_RUNTIME ? "gzip passthrough: the entry's own deflate stream" : "gzip passthrough: not checked behind a decoding proxy",
+      "gocloud blob: list, attributes, read and range match",
+      "write over an entry: 409",
+      "deleted in a random order: nothing is left",
+    ]);
+    expect(await assetsOf(admin, projectId)).toEqual([]);
   }, 120_000);
 
   test.runIf(OBJECTS)("acl: ACL().Set and ACL().Delete for allUsers open and close anonymous reads on the objects host, and another entity is 501", async () => {
