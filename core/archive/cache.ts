@@ -29,6 +29,8 @@ export interface ArchiveCache {
    * like a damaged archive. Unset, the storage of the request that builds it.
    */
   readonly storage?: FileStorage;
+  /** The cache that this one wraps for a single request. What outlives a request is kept by it. */
+  readonly shared?: ArchiveCache;
   load(key: string, build: () => Promise<Built>): Promise<Built>;
   evict(key: string): void;
   /** A damaged index is not used again. One that storage failed to deliver is left alone for `refusalMs`. */
@@ -133,6 +135,7 @@ export function createArchiveCache(limits: Partial<ArchiveCacheLimits> = {}): Ar
 export function buildingBeyondRequest(cache: ArchiveCache, waitUntil: (work: Promise<unknown>) => void): ArchiveCache {
   return {
     ...cache,
+    shared: cache.shared ?? cache,
     load: (key, build) =>
       cache.load(key, () => {
         const building = build();

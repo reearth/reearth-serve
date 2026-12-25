@@ -9,6 +9,7 @@ import { ASSET_ID, protect, VERSION_ID } from "../../adapters/memory/fixture";
 import { siteFixture } from "../../adapters/memory/site-fixture";
 import { WebCryptoDeliveryTokenCodec } from "../../adapters/webcrypto/delivery-token";
 import { parseDeliveryTokenKeys, toUnixSeconds, type AssetPath, type UnixSeconds } from "../access/token";
+import { buildingBeyondRequest, type ArchiveCache } from "../archive";
 import { NO_ARCHIVE_SETTINGS, type ArchiveSettings } from "../asset/archive-settings";
 import type { ArchiveFormat, ContainerMeta } from "../asset/model";
 import type { AtomicWrites } from "../asset/repository";
@@ -139,6 +140,17 @@ describe("before extraction", () => {
     const f = await arrive(PACKED_TAR, { withIndex: false });
     expect(await f.list()).toEqual([]);
     expect((await f.get("before.txt")).status).toBe(404);
+    warn.mockRestore();
+  });
+
+  test.each([
+    ["a tar that waits for its index answers with", "sparse.tar", "tar", 200],
+    ["a damaged zip does not answer with", "damaged.zip", "zip", 404],
+  ] as const)("%s what is extracted so far", async (_, name, format, status) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const f = await arrive({ ...PACKED_TAR, name, format }, { withIndex: false }, bytesOf(PACKED_TAR.name));
+    await f.put(`${ROOT}/files/docs/index.html`, new TextEncoder().encode("extracted"), "text/html");
+    expect((await f.get("docs/index.html")).status).toBe(status);
     warn.mockRestore();
   });
 
@@ -345,6 +357,19 @@ describe("the extractor's report", () => {
     expect(all.map((res) => res.status)).toEqual(Array(20).fill(301));
     // One to list the archive, one for its rules.
     expect(read.mock.calls.filter(([key]) => key === `${ROOT}/rules.tar.gz`)).toHaveLength(2);
+  });
+
+  test("keeps the site rules between requests that each wrap the cache", async () => {
+    const f = await arrive({ ...TAR_GZ, name: "rules.tar.gz" }, { withIndex: false }, new Uint8Array(gzipSync(tarOf("_redirects", "/old /new 301\n"))));
+    const archives = f.deps.archives;
+    const visit = () => {
+      (f.deps as { archives: ArchiveCache }).archives = buildingBeyondRequest(archives, () => {});
+      return f.get("old");
+    };
+    expect((await visit()).status).toBe(301);
+    const read = vi.spyOn(f.storage, "get");
+    expect((await visit()).status).toBe(301);
+    expect(read.mock.calls.filter(([key]) => f.archiveKeys.includes(key))).toEqual([]);
   });
 
   test("reads the absence of site rules once as well", async () => {

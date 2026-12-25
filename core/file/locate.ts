@@ -57,8 +57,8 @@ export function fileSource(
  * - The archive's own filename → the archive.
  * - Anything else on an archive → the extracted entry at that path once
  *   extraction finished, and before that the same entry read in place from
- *   the original (ADR-018), or what the extraction has stored so far when the
- *   original cannot be read in place. A setting makes the original answer for
+ *   the original (ADR-018). While an archive that is not a zip cannot be read
+ *   in place, what the extraction has stored so far answers. A setting makes the original answer for
  *   an entry that the finished extraction left out as well.
  * - Anything else on a single-file asset → the uploaded file. The path after
  *   the ID has never been checked for single-file assets, and links in the
@@ -83,7 +83,12 @@ export async function locate(src: FileSource, filePath: string, asked: Asked): P
   if (!wantsEntry || !original || !path) return null;
   const found = await readOriginal(src, original, path, asked);
   if (found !== "unreadable") return found;
-  return src.inPlace ? locateExtracted(src.storage, src.layouts[0], entryPath) : null;
+  return waitsForIndex(src) ? locateExtracted(src.storage, src.layouts[0], entryPath) : null;
+}
+
+/** A zip needs no index, so one that cannot be read in place stays unread. Any other format may still get its index. */
+function waitsForIndex({ inPlace }: FileSource): boolean {
+  return inPlace?.format !== undefined;
 }
 
 /** The uploaded object itself, whatever the asset's type. */
@@ -185,7 +190,7 @@ export async function hasIndex(src: FileSource, path: string): Promise<boolean> 
   if (!original || !archivePath) return false;
   const opened = await openArchive(src, original);
   if (opened.ok) return (await opened.reader.stat(archivePath)) !== null;
-  return src.inPlace !== null && extracted();
+  return waitsForIndex(src) && extracted();
 }
 
 async function locateRootFile(src: FileSource, name: string, asked: Asked): Promise<Located | null> {

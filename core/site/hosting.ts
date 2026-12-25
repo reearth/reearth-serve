@@ -135,10 +135,14 @@ const rulesCaches = new WeakMap<ArchiveCache, ReturnType<typeof createRulesCache
  * them, and in a tar.gz without an index each read of one starts at its front.
  */
 export async function readSiteHostingInPlace(deps: ArchiveDeps, source: ArchiveSource): Promise<SiteHosting | null> {
-  const cached = rulesCaches.get(deps.archives) ?? createRulesCache();
-  rulesCaches.set(deps.archives, cached);
+  const { archives } = deps;
+  const owner = archives.shared ?? archives;
+  const cached = rulesCaches.get(owner) ?? createRulesCache();
+  rulesCaches.set(owner, cached);
+  // Requests share these reads, so they must not end with the client of one.
+  const shared = { archives, storage: archives.storage ?? deps.storage };
   for (let attempt = 0; attempt < 2; attempt++) {
-    const opened = await openArchive(deps, source);
+    const opened = await openArchive(shared, source);
     if (!opened.ok) return null;
     const { reader } = opened;
     const read = () => readRules(reader);
