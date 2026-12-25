@@ -19,8 +19,6 @@ export interface Ask {
   host?: string;
   headers?: Record<string, string>;
   body?: Uint8Array | string;
-  /** Stop reading after the first chunk of the body. */
-  firstChunk?: boolean;
 }
 
 export interface Reply {
@@ -32,7 +30,7 @@ export interface Reply {
   ms: number;
 }
 
-export interface Taken { operations: Operation[]; cpuMs?: number; ms?: number; heldBytes?: number }
+export interface Taken { operations: Operation[]; cpuMs?: number; ms?: number; heldBytes?: number; mostBytes?: number }
 
 const AUDIENCE = "budgets";
 const HELD_REPLY = 1024 * 1024;
@@ -145,13 +143,9 @@ function request(agent: http.Agent, port: number, ask: Ask, held = HELD_REPLY, z
       res.on("data", (chunk: Buffer) => {
         bytes += chunk.byteLength;
         if (bytes <= held) chunks.push(chunk);
-        if (ask.firstChunk) {
-          done();
-          res.destroy();
-        }
       });
       res.on("end", done);
-      res.on("error", (e) => { if (!ask.firstChunk) reject(e); });
+      res.on("error", reject);
     });
     req.on("error", reject);
     if (!zeros) return void req.end(body);

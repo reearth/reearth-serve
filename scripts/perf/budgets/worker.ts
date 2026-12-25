@@ -1,10 +1,13 @@
 /** The Cloudflare Worker with its bindings counted. Built by `worker-host.ts`, driven over HTTP by `run.ts`. */
-import runtime, { resetArchives } from "../../../runtime/cloudflare/index";
+import runtime, * as instrumented from "../../../runtime/cloudflare/index";
 import { resetJWKSCache } from "../../../core/auth/jwks";
 import type { SqlStatement } from "../../../core/sql/port";
 import { record, reset, settled, taken, type Operation } from "./recorder";
 
 export { ArchiveExtractorContainer, ThumbnailContainer } from "../../../runtime/cloudflare/index";
+
+/** `worker-host.ts` adds this export while it bundles. */
+const { resetArchives } = instrumented as unknown as { resetArchives: () => void };
 
 type Call = (...args: unknown[]) => Promise<unknown>;
 
@@ -105,8 +108,8 @@ export default {
       DB: countedDb(env.DB),
       KV: counted(env.KV, "kv"),
       STORAGE: counted(env.STORAGE, "store"),
-      EXTRACTION_QUEUE: counted(env.EXTRACTION_QUEUE, "queue"),
-      THUMBNAIL_QUEUE: counted(env.THUMBNAIL_QUEUE, "queue"),
+      EXTRACTION_QUEUE: counted(env.EXTRACTION_QUEUE!, "queue"),
+      THUMBNAIL_QUEUE: counted(env.THUMBNAIL_QUEUE!, "queue"),
     };
     // The Node runtime has a route for what a trigger starts here.
     if (url.pathname === "/internal/cron") {

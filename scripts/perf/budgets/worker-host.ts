@@ -14,7 +14,7 @@ await build({
   entryPoints: [path.join(import.meta.dirname, "worker.ts")],
   outfile: path.join(out, "worker.js"),
   bundle: true, format: "esm", target: "es2022", platform: "browser", conditions: ["workerd", "worker", "browser"],
-  mainFields: ["module", "main"], external: ["cloudflare:*", "node:*"], keepNames: true, sourcemap: "external", logLevel: "error",
+  mainFields: ["module", "main"], external: ["cloudflare:*", "node:*"], sourcemap: "external", logLevel: "error",
   define: { "import.meta.env.MODE": '"production"', "import.meta.vitest": "undefined", "process.env.NODE_ENV": '"production"' },
   plugins: [{
     name: "worker",

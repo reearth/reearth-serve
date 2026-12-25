@@ -1,7 +1,7 @@
 /**
  * Where the processor time of one request type goes, in both runtimes.
  *
- *   npm run perf:profile -- --only "GET asset" [--runtime node|workers] [--requests 300] [--batches 5] [--top 15] [--small]
+ *   npm run perf:profile -- --only "GET asset" [--runtime node|workers] [--requests 300] [--batches 5] [--top 15] [--small] [--entries N]
  *
  * The profiler samples; time the process spent idle is left out, and the rest is divided by the requests sent.
  */
@@ -13,7 +13,7 @@ import { buildWorld } from "./world";
 const { values } = parseArgs({
   options: {
     runtime: { type: "string", default: "node" }, only: { type: "string", default: "" }, requests: { type: "string", default: "300" },
-    batches: { type: "string", default: "5" }, top: { type: "string", default: "15" }, small: { type: "boolean", default: false }, brief: { type: "boolean", default: false },
+    batches: { type: "string", default: "5" }, top: { type: "string", default: "15" }, small: { type: "boolean", default: false }, entries: { type: "string" }, brief: { type: "boolean", default: false },
   },
 });
 
@@ -22,10 +22,10 @@ interface Profile { nodes: { id: number; callFrame: Frame; children?: number[] }
 
 const server = await startServer(values.runtime as Runtime, { inspect: true });
 try {
-  const world = await buildWorld(server, { large: !values.small });
+  const world = await buildWorld(server, { large: !values.small, entries: values.entries ? Number(values.entries) : undefined });
   const profiler = await (server.runtime === "node" ? overHttp(server) : overInspector(server));
   const wanted = values.only.split("|");
-  for (const c of casesOf(server, world).filter((c) => wanted.some((w) => c.name.includes(w)))) await profileCase(c, profiler);
+  for (const c of casesOf(server, world).filter((c) => !c.heavy && wanted.some((w) => c.name.includes(w)))) await profileCase(c, profiler);
 } finally {
   await server.stop();
 }

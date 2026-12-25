@@ -39,7 +39,7 @@ await runtime.kv.get("warm");
 const freshHandler = () => createNodeHandler({ ...runtime, deps: { ...runtime.deps, archives: createArchiveCache() } });
 let handler = freshHandler();
 
-let used = { cpuMs: 0, ms: 0, heldBytes: 0 };
+let used = { cpuMs: 0, ms: 0, heldBytes: 0, mostBytes: 0 };
 let finished: Promise<void> = Promise.resolve();
 let profiler: Session | undefined;
 let watchMemory = false;
@@ -54,14 +54,23 @@ function measured(env: HttpBindings, answer: () => Promise<Response>): Promise<R
   if (watchMemory) global.gc!();
   const before = held();
   let peak = before;
-  // Collected before each look, so this is what the request holds and not what it has dropped.
-  const timer = watchMemory ? setInterval(() => { global.gc!(); peak = Math.max(peak, held()); }, 10) : undefined;
+  // Collected before each look, so this is what the request holds and not what it has dropped. Between two
+  // looks the collector may have dropped something large, so the most seen without collecting is kept as well.
+  let most = before;
+  let watching = watchMemory;
+  const look = () => {
+    most = Math.max(most, held());
+    if (watching) setImmediate(look);
+  };
+  look();
+  const timer = watchMemory ? setInterval(() => { global.gc!(); peak = Math.max(peak, held()); }, 5) : undefined;
   const cpu = process.cpuUsage();
   const from = performance.now();
   finished = new Promise((resolve) => env.outgoing.once("close", () => {
     const { user, system } = process.cpuUsage(cpu);
     clearInterval(timer);
-    used = { cpuMs: (user + system) / 1000, ms: performance.now() - from, heldBytes: peak - before };
+    watching = false;
+    used = { cpuMs: (user + system) / 1000, ms: performance.now() - from, heldBytes: peak - before, mostBytes: most - before };
     resolve();
   }));
   return answer();

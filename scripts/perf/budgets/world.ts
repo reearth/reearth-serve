@@ -12,9 +12,9 @@ export interface Zip { id: string; entries: number }
 
 export type World = Awaited<ReturnType<typeof buildWorld>>;
 
-export async function buildWorld(server: Server, { large }: { large: boolean }) {
+export async function buildWorld(server: Server, { large, entries }: { large: boolean; entries?: number }) {
   const many = large ? 10_000 : 1_000;
-  const manyEntries = large ? 100_000 : 10_000;
+  const manyEntries = entries ?? (large ? 100_000 : 10_000);
   const tokens = { alice: `Bearer ${await server.token("alice")}`, mallory: `Bearer ${await server.token("mallory")}` };
   const alice = { Authorization: tokens.alice };
 

@@ -1,5 +1,6 @@
 import type { Ask, Reply, Server } from "./server";
 import type { RequestType } from "./budgets";
+import { PAGE_ENTRIES } from "../../../core/archive/index-format";
 import { MIB, type World } from "./world";
 import { sha256 } from "./server";
 
@@ -7,11 +8,15 @@ export interface Case {
   name: string;
   type: RequestType;
   status: number;
+  /** Store reads allowed on top of the budget, one for each page of the archive's index. */
+  pages?: number;
   /** What the request must have answered for its counts to mean anything. */
   check?: (reply: Reply) => boolean;
   /** Runs before each request and is not measured. */
   prepare?: () => Promise<Ask>;
   ask?: Ask;
+  /** Moves too many bytes to run except when memory is measured. */
+  heavy?: true;
   /** Start without the archives held in memory, or without anything a new process or isolate lacks. */
   cold?: "archives" | "process";
 }
@@ -34,6 +39,7 @@ export function casesOf(server: Server, w: World): Case[] {
     { name: "file 1 KiB", type: "file", ask: file(w.file1k, "a.bin"), status: 200, check: bytes(1024) },
     { name: "file 1 MiB", type: "file", ask: file(w.file1m, "b.bin"), status: 200, check: bytes(MIB) },
     { name: "file, 1 MiB range of the largest", type: "file", ask: file(w.huge, "huge.bin", { Range: `bytes=${8 * MIB}-${9 * MIB - 1}` }), status: 206, check: bytes(MIB) },
+    { name: "whole largest file", type: "file", heavy: true, ask: file(w.huge, "huge.bin"), status: 200, check: bytes(w.hugeSize) },
     { name: "file, asset with versions", type: "file", ask: file(w.versioned, "v.bin"), status: 200, check: bytes(1024) },
     { name: "file by version ID", type: "file", ask: file(w.version, "v.bin"), status: 200, check: bytes(1024) },
     { name: "file stored gzip, sent as stored", type: "file", ask: file(w.gzipped, "t.txt", { "Accept-Encoding": "gzip" }), status: 200, check: (r) => r.headers["content-encoding"] === "gzip" },
@@ -89,10 +95,10 @@ export function casesOf(server: Server, w: World): Case[] {
     { name: "list versions of an asset", type: "api-list", ask: api(`/assets/${w.versioned}/versions`), status: 200 },
 
     { name: "file list, extracted 100", type: "file-list", ask: api(`/assets/${w.extracted.small.id}/files`), status: 200 },
-    { name: "file list, extracted many, first line", type: "file-list", ask: { ...api(`/assets/${w.extracted.large.id}/files`), firstChunk: true }, status: 200 },
+    { name: "file list, extracted many", type: "file-list", ask: api(`/assets/${w.extracted.large.id}/files`), status: 200 },
     { name: "file list, zip of 100, cold", type: "file-list", ask: api(`/assets/${w.zips.small.id}/files`), cold: "archives", status: 200 },
-    { name: "file list, zip of many, cold, first line", type: "file-list", ask: { ...api(`/assets/${w.zips.large.id}/files`), firstChunk: true }, cold: "archives", status: 200 },
-    { name: "file list, zip of many, no index, cold, first line", type: "file-list", ask: { ...api(`/assets/${w.unindexed.large.id}/files`), firstChunk: true }, cold: "archives", status: 200 },
+    { name: "file list, zip of many, cold", type: "file-list", pages: Math.ceil(w.zips.large.entries / PAGE_ENTRIES), ask: api(`/assets/${w.zips.large.id}/files`), cold: "archives", status: 200 },
+    { name: "file list, zip of many, no index, cold", type: "file-list", ask: api(`/assets/${w.unindexed.large.id}/files`), cold: "archives", status: 200 },
   ];
 
   const project = { ...w.alice, "X-Project-Id": w.files };
@@ -124,6 +130,7 @@ export function casesOf(server: Server, w: World): Case[] {
   cases.push(
     { name: "upload 1 KiB, project", type: "upload", prepare: async () => send("u.bin", fresh(1024), project), status: 201 },
     { name: "upload 1 MiB, project", type: "upload", prepare: async () => send("u.bin", fresh(MIB), project), status: 201 },
+    { name: "upload 64 MiB, project", type: "upload", heavy: true, prepare: async () => send("u.bin", fresh(64 * MIB), project), status: 201 },
     { name: "upload 1 KiB, declared hash", type: "upload", prepare: async () => { const b = fresh(1024); return send("u.bin", b, { ...project, "X-Content-SHA256": sha256(b) }); }, status: 201 },
     { name: "upload 1 KiB, new session", type: "upload", prepare: async () => send("u.bin", fresh(1024), {}), status: 201 },
     { name: "upload 1 KiB, known session", type: "upload", prepare: async () => send("u.bin", fresh(1024), { "X-Session-Id": w.session }), status: 201 },

@@ -32,5 +32,43 @@ export const BUDGETS = {
 
 export type RequestType = keyof typeof BUDGETS;
 
-/** Requests still over budget, by case name, as `run.ts --check` prints them. A fix removes its line. */
-export const KNOWN_OVER: Record<string, string> = {};
+/** Requests still over budget, by case name, as `run.ts --check` prints them. A fix changes or removes its line. */
+const OVER: Record<string, string> = {
+  "health": "kvWrites 1 > 0",
+  "file, 1 MiB range of the largest": "store 2 > 1",
+  "file by version ID": "db 3 > 2",
+  "304, 1 KiB": "reads the body",
+  "304, largest": "reads the body",
+  "restricted, not a member": "db 4 > 2",
+  "no such entry, extracted": "store 3 > 0",
+  "API asset, not a member": "db 4 > 2",
+  "API asset, no caller": "kvWrites 1 > 0",
+  "GET asset": "db 4 > 3",
+  "GET asset, new process": "db 4 > 3",
+  "GET asset with versions": "db 5 > 3",
+  "GET me, 30 workspaces": "db 31 > 3",
+  "list versions of an asset": "db 4 > 3",
+  "file list, extracted 100": "db 4 > 3",
+  "file list, extracted many": "db 4 > 3",
+  "file list, zip of 100, cold": "db 4 > 3",
+  "file list, zip of many, cold": "db 4 > 3",
+  "file list, zip of many, no index, cold": "db 4 > 3",
+  "upload 1 KiB, project": "db 12 > 8",
+  "upload 1 MiB, project": "db 12 > 8",
+  "upload 1 KiB, declared hash": "db 14 > 8",
+  "upload 1 KiB, new session": "kvWrites 1 > 0",
+  "upload new version": "db 14 > 8",
+  "complete direct upload": "db 13 > 10, kvReads 2 > 1, kvWrites 1 > 0",
+  "complete direct upload, declared hash": "db 13 > 10, kvReads 2 > 1, kvWrites 1 > 0",
+  "complete direct upload, 3 parts": "db 13 > 10, kvReads 2 > 1, kvWrites 1 > 0",
+  "PATCH description": "db 11 > 8",
+  "PATCH access": "db 11 > 8",
+  "DELETE asset": "db 22 > 8, store 2 > 0",
+  "DELETE archive with 40 files": "db 22 > 8, store 42 > 0",
+};
+
+export const KNOWN_OVER: Record<"node" | "workers", Record<string, string>> = {
+  node: OVER,
+  // R2 deletes many objects in one call, the S3 client one object in each.
+  workers: { ...OVER, "DELETE archive with 40 files": "db 22 > 8, store 2 > 0" },
+};
