@@ -905,10 +905,10 @@ an original uses, and the file listing passes them on.
 
 **Open issues.**
 
-- R2's store-side check on a presigned single `PUT` is still unconfirmed
-  against a real bucket. Nothing depends on the answer: without it, such
-  uploads go through the verification job. **To check R2**, or another store that
-  accepts the signing region `auto`, take a bucket
+- R2 checks a presigned single `PUT` that declares its hash. On a real bucket
+  on 2026-12-25 it refused other bytes with `400 BadDigest`, and a missing or
+  changed hash header with `403`, before and after completion. **To check
+  another bucket**, or another store that accepts the signing region `auto`, take a bucket
   that holds nothing of value and a key that may read, write and delete in it,
   put them into `CHECK_S3_ENDPOINT`, `CHECK_S3_BUCKET`, `CHECK_S3_ACCESS_KEY_ID`
   and `CHECK_S3_SECRET_ACCESS_KEY`, and run
