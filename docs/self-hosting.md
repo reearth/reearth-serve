@@ -70,7 +70,9 @@ that read the archives do not get the socket. They need Docker 28 or later.
 
 For thumbnails of images that the server does not take itself, build
 `container/thumbnail` as well and add its name to `.env`, such as
-`CONTAINER_THUMBNAIL_IMAGE=serve-thumbnail`.
+`CONTAINER_THUMBNAIL_IMAGE=serve-thumbnail`. One such image can take 4 GiB of
+memory, so the machine needs about 8 GiB. On a smaller one, lower
+`CONTAINER_THUMBNAIL_MEMORY_MB`.
 
 ### Uploads straight to the store
 
