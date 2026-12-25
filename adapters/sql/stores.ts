@@ -692,6 +692,14 @@ export function assetExtractionUpdateArgs(asset: AssetMetadata): SqlValue[] {
   return [row.id, row.status ?? null, row.meta ?? null, row.expires_at] as SqlValue[];
 }
 
+/**
+ * What a version's extraction job may change on the asset: the expiry of a demo
+ * asset, which only ever moves later. The status and `meta` belong to the
+ * asset's own job, whose report may land after this job's read of the row.
+ */
+export const ASSET_EXPIRY_EXTEND_SQL =
+  "UPDATE assets SET expires_at = MAX(expires_at, ?2) WHERE id = ?1 AND project_id IS NULL AND expires_at > 0";
+
 /** The fields a version's extraction job mirrors onto it. */
 export const VERSION_EXTRACTION_UPDATE_SQL =
   `UPDATE asset_versions SET status = ?2, meta = ?3 WHERE id = ?1`;

@@ -201,38 +201,25 @@ async function parseControlFiles(read: (name: string) => Promise<ControlFile>): 
   return boundHosting({ headers, redirects, warnings });
 }
 
-/** Where a freshly parsed rule set belongs. */
-export type HostingPlacement =
-  | { on: "asset"; hosting: SiteHosting }
-  | { on: "version"; versionId: string; hosting: SiteHosting }
-  | null;
-
 /**
  * The completion hook: one function, called from the internal job-status
  * route, which is the only place a job becomes `completed` (the Node runtime's
  * only launcher is `none`, and the cleanup cron can only fail a job).
  *
- * It answers *where* the rules go rather than writing them, so the asset-row
- * case can ride the same atomic write as the status mirror (ADR-012 §3) and
- * the version case can follow it immediately. Anything that goes wrong here is
+ * `row` is the one the job reports to, the version for a version's job. The
+ * rules are returned and not written, so that they join the atomic write of
+ * its status (ADR-012 §3). Anything that goes wrong here is
  * logged and swallowed: a site whose `_redirects` could not be read is a site
  * without redirects, not a failed extraction.
  */
 export async function hostingOnExtractionComplete(
   storage: FileStorage,
   job: { assetId: string; versionId?: string },
-  asset: { type?: string } | null,
-): Promise<HostingPlacement> {
-  if (!asset || asset.type !== "archive") return null;
+  row: { type?: string } | null,
+): Promise<SiteHosting | null> {
+  if (row?.type !== "archive") return null;
   try {
-    const hosting = await readSiteHosting(storage, {
-      assetId: job.assetId,
-      versionId: job.versionId,
-    });
-    if (!hosting) return null;
-    return job.versionId
-      ? { on: "version", versionId: job.versionId, hosting }
-      : { on: "asset", hosting };
+    return await readSiteHosting(storage, { assetId: job.assetId, versionId: job.versionId });
   } catch (e) {
     console.error(`Failed to read site hosting rules for ${job.assetId}:`, e);
     return null;

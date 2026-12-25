@@ -120,6 +120,49 @@ describe("version extraction jobs", () => {
     expect(asset.fileCount).toBeUndefined();
   });
 
+  test("a version's report keeps what the asset's own report wrote while it was handled", async () => {
+    const { deps } = runtime;
+    const asset = (await deps.metadata.find(assetId))!;
+    const hosting = { headers: [], redirects: [], warnings: ["kept"] };
+    const find = deps.versions.find.bind(deps.versions);
+    vi.spyOn(deps.versions, "find").mockImplementationOnce(async (id) => {
+      const job = (await deps.jobs.find(assetId))!;
+      await deps.writes.saveJob({ job: { ...job, status: "completed" }, asset: { ...asset, status: "ready", fileCount: 1, hosting } });
+      return find(id);
+    });
+    await postStatus(versionJobId, { status: "running" });
+    const after = (await deps.metadata.find(assetId))!;
+    expect(after).toMatchObject({ status: "ready", fileCount: 1, hosting });
+    expect(after.expiresAt).toBeGreaterThan(asset.expiresAt);
+  });
+
+  test("a version is never ready without its site rules", async () => {
+    await post(`/api/v1/assets/${assetId}`, "tar", {
+      "Content-Type": "application/x-tar", "Content-Length": "3", "X-Filename": "site.tar", "X-Session-Id": sessionId,
+    });
+    const [{ jobId, versionId: id }] = await drainQueue();
+    const rules = "/a /b 301";
+    await runtime.deps.storage.put(`assets/${assetId}/v/${id}/files/_redirects`, new Response(rules).body!, "text/plain", rules.length);
+    const saved: unknown[] = [];
+    const saveJob = runtime.deps.writes.saveJob.bind(runtime.deps.writes);
+    vi.spyOn(runtime.deps.writes, "saveJob").mockImplementation(async (input) => {
+      await saveJob(input);
+      saved.push(await runtime.deps.versions.find(id!));
+    });
+    await postStatus(jobId, { status: "completed", fileCount: 1 });
+    expect(saved).toMatchObject([{ status: "ready", hosting: { redirects: [expect.anything()] } }]);
+  });
+
+  test("what an extractor writes for a deleted version goes, though it never sends a last report", async () => {
+    await postStatus(versionJobId, { status: "running" });
+    await runtime.deps.writes.deleteVersion({ version: (await runtime.deps.versions.find(versionId))! });
+    const late = `assets/${assetId}/v/${versionId}/files/late.txt`;
+    await seedFile(late);
+    await postStatus(versionJobId, { status: "running" });
+    await handleScheduled(runtime.deps);
+    expect(await runtime.deps.storage.head(late)).toBeNull();
+  });
+
   test("a version serves only its own files, through a lost status write and a repeated callback", async () => {
     await uploadVersion(readableZip());
     await seedFile(`assets/${assetId}/files/first-only.txt`);

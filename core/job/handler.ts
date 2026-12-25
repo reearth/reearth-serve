@@ -286,13 +286,12 @@ jobInternalRoutes.post("/:id/status", async (c) => {
 
   // `_headers` / `_redirects` (ADR-013 C3). The archive's control files only
   // exist once extraction has written them, so this is the moment to read and
-  // parse them. The asset-row case joins the atomic write below; the version
-  // case follows it, since `saveJob` carries a job and an asset and nothing
-  // else.
-  const placement = body.status === "completed"
-    ? await hostingOnExtractionComplete(c.get("storage"), job, asset)
+  // parse them. They join the atomic write below: a row that is `ready` without
+  // its rules would be served, and cached, without them.
+  const hosting = body.status === "completed"
+    ? await hostingOnExtractionComplete(c.get("storage"), job, mirror)
     : null;
-  if (placement?.on === "asset" && asset) asset.hosting = placement.hosting;
+  if (hosting && mirror) mirror.hosting = hosting;
 
   // Only together with its row: the cron's next run is what repairs a row that
   // was not read or not saved.
@@ -310,21 +309,17 @@ jobInternalRoutes.post("/:id/status", async (c) => {
     }
   }
 
-  if (placement?.on === "version") {
-    await c.get("versions").update(placement.versionId, { hosting: placement.hosting });
-  }
-
   // The asset (or version) was deleted while the extractor was running — by
   // its owner, by expiry, or because hash verification rejected the upload.
   // The delete cleared the prefix, but the extractor kept writing until its
   // next existence check, and wrote its log on the way out. Its final report
-  // comes after all of that, so queueing the prefix now catches every key.
-  const terminal = body.status === "completed" || body.status === "failed";
-  if (terminal && !mirrorReadFailed && !mirror) {
+  // comes after all of that, so queueing the prefix then catches every key. The
+  // reports before it queue the prefix too, for a run that dies without one.
+  if (!mirrorReadFailed && !mirror) {
     await c.get("pendingCleanup").add(extractionPrefix(job));
   }
   // The same for version 0, whose prefix also holds the later versions (ADR-005).
-  if (terminal && !job.versionId && asset?.originalDeleted) {
+  if (!job.versionId && asset?.originalDeleted) {
     for (const own of ["files/", "_archive/"]) await c.get("pendingCleanup").add(`${extractionPrefix(job)}${own}`);
   }
 

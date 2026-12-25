@@ -249,7 +249,7 @@ export interface AtomicWrites {
   /**
    * A job row plus the row that mirrors its status: the version for a
    * version's job, the asset otherwise. A version's job may still pass the
-   * asset to extend its expiry. Mirrors update existing rows only, as
+   * asset, and then changes nothing of it but its expiry. Mirrors update existing rows only, as
    * `MetadataStore.updateExtraction` does: a deleted asset stays deleted.
    */
   saveJob(input: { job: Job; asset?: AssetMetadata; version?: AssetVersion }): Promise<void>;

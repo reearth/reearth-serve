@@ -6,7 +6,7 @@ import type { CompatPublish } from "../../core/compat/repository";
 import type { SqlClient, SqlResult, SqlStatement } from "../../core/sql/port";
 import {
   ASSET_INSERT_SQL, assetCreateArgs,
-  ASSET_EXTRACTION_UPDATE_SQL, assetExtractionUpdateArgs,
+  ASSET_EXPIRY_EXTEND_SQL, ASSET_EXTRACTION_UPDATE_SQL, assetExtractionUpdateArgs,
   JOB_UPSERT_SQL, jobUpsertArgs,
   VERSION_INSERT_SQL, versionInsertArgs, assignedVersion,
   VERSION_EXTRACTION_UPDATE_SQL, versionExtractionUpdateArgs,
@@ -155,7 +155,9 @@ export class SqlAtomicWrites implements AtomicWrites {
 
   async saveJob({ job, asset, version }: Parameters<AtomicWrites["saveJob"]>[0]): Promise<void> {
     const steps: (SqlStatement | EventDraft)[] = [{ sql: JOB_UPSERT_SQL, args: jobUpsertArgs(job) }];
-    if (asset) {
+    if (asset && job.versionId) {
+      steps.push({ sql: ASSET_EXPIRY_EXTEND_SQL, args: [asset.id, asset.expiresAt] });
+    } else if (asset) {
       steps.push(assetStatusChanged(asset.id, asset.status ?? null));
       steps.push({ sql: ASSET_EXTRACTION_UPDATE_SQL, args: assetExtractionUpdateArgs(asset) });
     }
