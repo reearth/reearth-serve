@@ -10,3 +10,7 @@ CREATE TABLE upload_holds (
 );
 
 CREATE INDEX idx_upload_holds_upload ON upload_holds(upload);
+
+-- Tells which uploads are unfinished without reading their phase, which can be large.
+CREATE INDEX idx_compat_uploads_unfinished ON compat_uploads(id)
+  WHERE json_extract(phase, '$.state') IN ('open', 'committing');

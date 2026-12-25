@@ -1,10 +1,16 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import { createSqliteClient, type NodeSqlClient } from "../memory/sqlite-node";
+import { createSqliteClient, DOMAIN_MIGRATIONS, type NodeSqlClient } from "../memory/sqlite-node";
 import { SqlCompatStore } from "./compat";
 import { SqlProjectStore, SqlStorageUsageStore } from "./stores";
+import { heldBytes } from "./upload-holds";
 import { SqlAtomicWrites } from "./writes";
 import { initialHashState } from "../../core/compat/hash";
 import type { BucketName, CredentialId, ObjectKey, UploadId, UploadPhase, UploadSession } from "../../core/compat/model";
+import type { CompatPublish } from "../../core/compat/repository";
+import type { Sealed } from "../../core/compat/parts";
 import { NO_QUOTAS, type StorageQuotas } from "../../core/usage/quota";
 
 const media = "media" as BucketName;
@@ -93,6 +99,43 @@ describe("the bytes of unfinished uploads under a quota", () => {
     expect(await room(usage)).toBe(80);
   });
 
+  test("a commit that leaves parts out holds their bytes until it is done, also when it is taken over", async () => {
+    const { compat, usage } = stores({ project: 100 });
+    await compat.createUpload(upload("u1", "s3"), 0, SCOPES);
+    for (const [number, size] of [[1, 1], [2, 85]]) await compat.parts.put("u1" as UploadId, part("u1", number, size), 0, LIMITS);
+    expect(await compat.parts.seal("u1" as UploadId, 0, sealed(1) as Sealed, ["compat-staging/u1/1"])).toBe(true);
+    for (const revision of [1, 2]) {
+      await compat.updateUpload("u1" as UploadId, revision, sealed(1));
+      expect(await room(usage)).toBe(14);
+    }
+  });
+
+  test("a write that applied although its answer was lost is not reported as a refusal", async () => {
+    const { compat, usage } = stores({ project: 100 });
+    for (const id of ["u1", "u2"]) await compat.createUpload(upload(id, id === "u1" ? "s3" : "gcs"), 0, SCOPES);
+    const batch = sql.batch.bind(sql);
+    const lost = () => vi.spyOn(sql, "batch").mockImplementationOnce(async (statements) => {
+      await batch(statements);
+      await usage.increment("project:p1", 100, 0);
+      throw new Error("connection lost");
+    });
+    lost();
+    await expect(compat.parts.put("u1" as UploadId, part("u1", 1, 40), 0, LIMITS)).rejects.toThrow("connection lost");
+    await usage.decrement("project:p1", 100, 0);
+    lost();
+    await expect(compat.updateUpload("u2" as UploadId, 0, open(40))).rejects.toThrow("connection lost");
+  });
+
+  test("the sum over the unfinished uploads does not read what they have stored",  () => {
+    // `SqlClient` answers no rows for EXPLAIN.
+    const planner = new DatabaseSync(":memory:");
+    for (const file of readdirSync(DOMAIN_MIGRATIONS.dir).filter((name) => name.endsWith(".sql")).sort()) {
+      planner.exec(readFileSync(join(DOMAIN_MIGRATIONS.dir, file), "utf8"));
+    }
+    const steps = planner.prepare(`EXPLAIN QUERY PLAN SELECT ${heldBytes("'project:p1'")}`).all().map(({ detail }) => String(detail));
+    expect(steps.join("\n")).toContain("USING COVERING INDEX idx_compat_uploads_unfinished");
+  });
+
   test("a commit goes on when the quota was lowered under it", async () => {
     await stores({ project: 100 }).compat.createUpload(upload("u1"), 0, SCOPES);
     const { compat } = stores({ project: 100 });
@@ -100,6 +143,27 @@ describe("the bytes of unfinished uploads under a quota", () => {
     expect(await stores({ project: 10 }).compat.updateUpload("u1" as UploadId, 1, sealed(80))).toBe(true);
     expect(await stores({ workspace: 10 }).compat.updateUpload("u1" as UploadId, 2, sealed(80))).toBe(true);
   });
+});
+
+test("a commit that fails for another reason is not reported as a quota", async () => {
+  const { compat, writes } = stores({ project: 100 });
+  await compat.createUpload(upload("u1"), 0, SCOPES);
+  await compat.updateUpload("u1" as UploadId, 0, open(60));
+  await compat.claim(media, "u1" as ObjectKey, "object", 1000, 0);
+  await sql.execute("CREATE TRIGGER broken BEFORE INSERT ON assets BEGIN SELECT RAISE(ABORT, 'disk fault'); END");
+  const token = String((await sql.execute("SELECT claim_token FROM compat_bindings")).rows[0].claim_token);
+  const hashes = { md5: new Uint8Array(16), crc32c: 1 };
+  const publish: CompatPublish = {
+    upload: { id: "u1" as UploadId, revision: 1 },
+    hold: { kind: "claim", bucket: media, key: "u1" as ObjectKey, token, assetId: "a1" },
+    record: { objectRef: "a1", hashes },
+    result: {
+      bucket: media, key: "u1" as ObjectKey, size: 60, contentType: "a/b", contentEncoding: null, metageneration: 1, etag: "a1",
+      created: new Date(1), updated: new Date(1), hashes, userMeta: {},
+    },
+    reclaim: [],
+  };
+  await expect(writes.createAsset({ asset: asset("a1", 60), usageScopes: SCOPES, publish })).rejects.toThrow("disk fault");
 });
 
 describe("the end of an upload ends what it holds", () => {

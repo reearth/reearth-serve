@@ -10,8 +10,9 @@ import type { SqlClient, SqlResult, SqlStatement } from "../../core/sql/port";
 import { limitedScopes, QuotaExceeded, type LimitedScope, type StorageQuotas } from "../../core/usage/quota";
 import { queryAll } from "./helpers";
 
+/** Its condition is that of the index, word for word: SQLite refuses the statement otherwise. By itself it would read the phase, which can be large. */
 const UNFINISHED = `EXISTS (
-  SELECT 1 FROM compat_uploads WHERE id = h.upload AND json_extract(phase, '$.state') IN ('open', 'committing'))`;
+  SELECT 1 FROM compat_uploads INDEXED BY idx_compat_uploads_unfinished WHERE id = h.upload AND json_extract(phase, '$.state') IN ('open', 'committing'))`;
 
 /** What the upload ?1 has stored: its parts, or the bytes received in order. */
 const STORED = `COALESCE((
@@ -61,18 +62,22 @@ export class UploadHolds {
    * that takes a scope over its quota.
    *
    * A batch cannot branch, so the last step then sets NULL, which the column
-   * refuses. `wanted` is what the upload would have stored, for the check that
-   * tells a refusal from another failure. An upload that began before a quota
-   * was set has no hold.
+   * refuses. `wanted` is what the upload would have stored, or null when `steps`
+   * did apply, for the check that tells a refusal from another failure. An
+   * upload that began before a quota was set has no hold.
+   *
+   * A commit drops the parts it does not use from the record, while their bytes
+   * stay until it is done. So the hold of a sealed upload does not shrink.
    */
-  async batch(steps: SqlStatement[], upload: string, wanted: () => Promise<number>): Promise<SqlResult[]> {
+  async batch(steps: SqlStatement[], upload: string, wanted: () => Promise<number | null>): Promise<SqlResult[]> {
     const { project, workspace, anonymous } = this.quotas;
     if (project === null && workspace === null && anonymous === null) return this.db.batch(steps);
     const limit = "CASE WHEN scope LIKE 'project:%' THEN ?2 WHEN scope LIKE 'workspace:%' THEN ?3 ELSE ?4 END";
     const over = `${usedBytes("upload_holds.scope")} + ${heldBytes("upload_holds.scope", "?1")} + ${STORED} > ${limit}`;
+    const sealed = "CASE WHEN EXISTS (SELECT 1 FROM compat_uploads WHERE id = ?1 AND json_extract(phase, '$.state') = 'committing') THEN bytes ELSE 0 END";
     const raise: SqlStatement = {
       // Without a limit, as after a quota was removed, the comparison is NULL and refuses nothing.
-      sql: `UPDATE upload_holds SET bytes = CASE WHEN ${STORED} > bytes AND ${over} THEN NULL ELSE ${STORED} END WHERE upload = ?1`,
+      sql: `UPDATE upload_holds SET bytes = CASE WHEN ${STORED} > bytes AND ${over} THEN NULL ELSE MAX(${STORED}, ${sealed}) END WHERE upload = ?1`,
       args: [upload, project, workspace, anonymous],
     };
     try {
@@ -83,9 +88,11 @@ export class UploadHolds {
     }
   }
 
-  private async refusedBy(upload: string, wanted: () => Promise<number>): Promise<LimitedScope | null> {
+  private async refusedBy(upload: string, wanted: () => Promise<number | null>): Promise<LimitedScope | null> {
     const rows = await queryAll(this.db, "SELECT scope FROM upload_holds WHERE upload = ?1", [upload]);
     const limited = limitedScopes(this.quotas, rows.map((row) => String(row.scope)));
-    return limited.length === 0 ? null : scopeWithoutRoom(this.db, limited, await wanted(), upload);
+    if (limited.length === 0) return null;
+    const size = await wanted();
+    return size === null ? null : scopeWithoutRoom(this.db, limited, size, upload);
   }
 }

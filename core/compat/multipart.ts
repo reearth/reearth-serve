@@ -7,7 +7,7 @@ import { authorizeBucket, hashable, largestHashed, scopesOf, type ObjectLayer, t
 import type {
   CompatError, CredentialId, ExactHashes, ObjectInfo, ObjectKey, PutMeta, Result, UploadId, UploadSession,
 } from "./model";
-import type { UploadPart } from "./parts";
+import type { PartWrite, UploadPart } from "./parts";
 import { UPLOAD_TTL_MS } from "./upload";
 import { hashesOnceRead, verifiedStream } from "./verified";
 import { QuotaExceeded } from "../usage/quota";
@@ -124,11 +124,16 @@ export function multipartUploads(
   }
 
   async function store({ session: { id }, scopes }: { session: UploadSession; scopes: string[] }, partNumber: number, body: PartBody, stored: number): Promise<Result<UploadPart>> {
+    // The answer to a part without room: that its upload has ended, when it has since, or the refusal.
+    const refused = async (e: unknown): Promise<Result<never>> => {
+      if (e instanceof QuotaExceeded && (await compat.findUpload(id))?.phase.state !== "open") return fail(GONE);
+      throw e;
+    };
     try {
       await deps.storageUsage.admit(scopes, stored, id);
     } catch (e) {
       await body.stream.cancel().catch(() => undefined);
-      throw e;
+      return refused(e);
     }
     const stagedKey = `${stagingPrefix(id)}${String(partNumber).padStart(5, "0")}-${crypto.randomUUID()}`;
     try {
@@ -142,10 +147,13 @@ export function multipartUploads(
       partNumber, stagedKey, size: body.size, md5: body.hashes.md5, checksum: body.checksum(),
       restrictedSource: body.restrictedSource ?? false, uploadedAt: now(),
     };
-    const written = await compat.parts.put(id, part, now(), { parts: MAX_PARTS, bytes: largestHashed(deps) }).catch(async (e: unknown) => {
+    let written: PartWrite;
+    try {
+      written = await compat.parts.put(id, part, now(), { parts: MAX_PARTS, bytes: largestHashed(deps) });
+    } catch (e) {
       if (e instanceof QuotaExceeded) await engine.dropStaged(stagedKey);
-      throw e;
-    });
+      return refused(e);
+    }
     if (written.kind === "stored") {
       if (written.replaced) await storage.delete(written.replaced);
       return { ok: true, value: part };

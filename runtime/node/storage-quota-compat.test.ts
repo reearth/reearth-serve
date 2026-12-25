@@ -164,7 +164,9 @@ describe("what unfinished multipart uploads hold of a project quota of 100 bytes
     const upload = await begin("m.bin");
     expect((await upload.part(1, "b".repeat(60))).status).toBe(200);
     const before = await stored("compat-staging/");
+    const store = vi.spyOn(runtime.deps.storage, "put");
     expect((await upload.part(2, "b".repeat(41))).outcome).toEqual(REFUSED);
+    expect(store).not.toHaveBeenCalled();
     expect(await stored("compat-staging/")).toEqual(before);
     expect((await upload.part(2, "b".repeat(40))).status).toBe(200);
     // A part sent again takes the place of the first.
@@ -196,6 +198,18 @@ describe("what unfinished multipart uploads hold of a project quota of 100 bytes
 
     expect((await upload.abort()).status).toBe(204);
     expect((await put("c.txt", 70)).status).toBe(200);
+  });
+
+  test("a part for an upload that has just ended is told so, not that there is no room", async () => {
+    const upload = await begin("m.bin");
+    await upload.part(1, "b".repeat(70));
+    const admit = runtime.deps.storageUsage.admit.bind(runtime.deps.storageUsage);
+    vi.spyOn(runtime.deps.storageUsage, "admit").mockImplementationOnce(async (...args) => {
+      expect((await upload.complete("b".repeat(70))).status).toBe(200);
+      return admit(...args);
+    });
+    expect((await upload.part(2, "b".repeat(20))).outcome).toEqual([404, "NoSuchUpload"]);
+    expect(await stored("compat-staging/")).toEqual([]);
   });
 
   test("a finished upload holds nothing more", async () => {
