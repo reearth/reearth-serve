@@ -2,6 +2,7 @@ import { z } from "zod";
 import { bytesToBase64Url, decodeCanonicalBase64Url } from "../access/token";
 import { assetRoot, versionRoot } from "../asset/usecase/shared";
 import type { Job, JobType } from "../job/model";
+import { THUMBNAIL_SIZES, thumbnailFilename } from "../thumbnail/sizes";
 import type { ArchiveExtractorParams, IntegrityVerifierParams, ThumbnailGeneratorParams } from "./port";
 
 /** Launchers stop a job's container after 24 hours. The hour on top covers a slow start and that check. */
@@ -66,7 +67,7 @@ export function grantAllows(grant: RunGrant, action: ObjectAction, key: string):
     case "verify":
       return false;
     case "thumbnail":
-      return action === "write" && inside("_thumbs");
+      return action === "write" && THUMBNAIL_SIZES.some((size) => key === `${root}/_thumbs/${thumbnailFilename(size)}`);
   }
 }
 

@@ -5,6 +5,7 @@ import { RunGrantCodec, type RunGrant } from "../../core/container/grant";
 import type { Job } from "../../core/job/model";
 import { errorXml, fakeStore, SECRET, type FakeStore } from "../s3/fake-store";
 import { ObjectGateway } from "./gateway";
+import { RunQuotas } from "./quota";
 import { RunLookup } from "./runs";
 import { signedHeaders, type RawRequest, type SigningOptions } from "./signer";
 
@@ -21,6 +22,10 @@ let uploads: Map<string, { path: string; type?: string; encoding?: string; parts
 let store: FakeStore;
 let job: Job | null;
 let now: number;
+let failing: boolean;
+
+const MIB = 1024 ** 2;
+const GIB = 1024 ** 3;
 
 /** Enough of S3 for the calls the gateway repeats. */
 function respond(req: http.IncomingMessage, res: http.ServerResponse): void {
@@ -30,6 +35,7 @@ function respond(req: http.IncomingMessage, res: http.ServerResponse): void {
   req.on("error", () => {});
   req.on("data", (chunk) => chunks.push(chunk));
   req.on("end", () => {
+    if (failing) return res.writeHead(500).end(errorXml("InternalError"));
     const body = Buffer.concat(chunks);
     const described = { type: req.headers["content-type"], encoding: req.headers["content-encoding"] };
     if (url.searchParams.has("uploads")) {
@@ -72,6 +78,7 @@ beforeEach(async () => {
   store = await fakeStore(respond);
   job = { id: "a1", assetId: "a1", type: "archive-extraction", status: "running", createdAt: NOW, updatedAt: NOW };
   now = NOW;
+  failing = false;
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -330,6 +337,77 @@ describe("time", () => {
     now = NOW + 10_000;
     store.requests.length = 0;
     await expectRefused(await call(read, { to }), 403, "AccessDenied");
+  });
+});
+
+describe("how much one run may store", () => {
+  const thumb = (size: string) => `${FILES}/assets/a1/_thumbs/${size}.webp`;
+  const refused = async (response: Response) => [response.status, /<Code>(.*?)<\/Code>/.exec(await response.text())?.[1]];
+  /** The size of the body is only declared: the refusal has to come before a byte of it is read. */
+  const large = (target: string, size: number, options: CallOptions) =>
+    call({ method: "PUT", target, body: "x", headers: { "content-length": String(size) } }, { sentBody: "x", ...options });
+
+  test("a thumbnail run writes the four sizes, and nothing else", async () => {
+    const to = gateway();
+    for (const size of ["xs", "sm", "md", "lg"]) {
+      expect((await call({ method: "PUT", target: thumb(size), body: "x" }, { as: thumbnail, to })).status).toBe(200);
+    }
+    store.requests.length = 0;
+    for (const target of [thumb("xl"), thumb("xs/a"), `${FILES}/assets/a1/_thumbs/page.html`]) {
+      await expectRefused(await call({ method: "PUT", target, body: "x" }, { as: thumbnail, to }), 403, "AccessDenied");
+    }
+  });
+
+  test("a thumbnail run stops at 16 writes and 64 MiB", async () => {
+    const to = gateway();
+    for (let i = 0; i < 16; i++) expect((await call({ method: "PUT", target: thumb("xs"), body: "x" }, { as: thumbnail, to })).status).toBe(200);
+    expect(await refused(await call({ method: "PUT", target: thumb("xs"), body: "x" }, { as: thumbnail, to }))).toEqual([403, "QuotaExceeded"]);
+    expect(await refused(await large(thumb("xs"), 64 * MIB + 1, { as: thumbnail, to: gateway() }))).toEqual([403, "QuotaExceeded"]);
+  });
+
+  test("an extraction stops at what its archive may expand to, over all its parts", async () => {
+    const put = (runs: number) => {
+      const quotas = new RunQuotas(async () => 20 * MIB, () => now);
+      return Promise.all(Array.from({ length: runs }, () => quotas.reserve(grant, 4 * GIB)));
+    };
+    // 2 * max(1 GiB, 100 * 20 MiB) + 16 GiB is a little less than 20 GiB.
+    await expect(put(4)).resolves.toHaveLength(4);
+    await expect(put(5)).rejects.toMatchObject({ status: 403, code: "QuotaExceeded" });
+  });
+
+  test("what a failed upload had reserved is free again, and each run has its own share", async () => {
+    const quotas = new RunQuotas(async () => 0, () => now);
+    const release = await quotas.reserve(grant, 18 * GIB);
+    await expect(quotas.reserve(grant, 1)).rejects.toThrow();
+    await quotas.reserve({ ...grant, expiresAt: grant.expiresAt + 1 }, 18 * GIB);
+    release();
+    await quotas.reserve(grant, 18 * GIB);
+  });
+
+  test("an upload that the store refuses gives its share back", async () => {
+    const to = gateway();
+    const half = "x".repeat(33 * MIB);
+    const send = () => call({ method: "PUT", target: thumb("lg"), body: half }, { as: thumbnail, to });
+    failing = true;
+    expect((await send()).status).toBe(503);
+    failing = false;
+    expect((await send()).status).toBe(200);
+    expect((await send()).status).toBe(403);
+  });
+
+  test("a size that could not be read is asked for again", async () => {
+    const sizeOf = vi.fn().mockRejectedValueOnce(new Error("the store is away")).mockResolvedValue(0);
+    const quotas = new RunQuotas(sizeOf, () => now);
+    await expect(quotas.reserve(grant, 1)).rejects.toThrow("the store is away");
+    await quotas.reserve(grant, 1);
+    await quotas.reserve(grant, 1);
+    expect(sizeOf).toHaveBeenCalledTimes(2);
+  });
+
+  test("an empty part counts as a write", async () => {
+    const quotas = new RunQuotas(async () => 0, () => now);
+    for (let i = 0; i < 16; i++) await quotas.reserve(thumbnail, 0);
+    await expect(quotas.reserve(thumbnail, 0)).rejects.toMatchObject({ code: "QuotaExceeded" });
   });
 });
 

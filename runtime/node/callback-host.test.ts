@@ -103,6 +103,8 @@ describe("the callback host", () => {
     expect((await send(await signed({ method: "PUT", target: `${FILES}/assets/a1/v/v1/files/x`, body }))).status).toBe(200);
     expect(store.requests.map((r) => [r.method, r.url, r.headers["content-length"]])).toEqual([
       ["GET", "/bkt/assets/a1/v/v1/files/x", undefined],
+      // How much a run may store depends on the size of its source.
+      ["HEAD", "/bkt/assets/a1/v/v1/data.zip", undefined],
       ["PUT", "/bkt/assets/a1/v/v1/files/x", "3000000"],
     ]);
   });

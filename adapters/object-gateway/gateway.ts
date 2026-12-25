@@ -9,6 +9,7 @@ import { S3FileStorage } from "../s3/storage";
 import { completedParts } from "../s3/xml";
 import { ACTIONS, parseKey, parseOperation, parseRange, type Operation } from "./operation";
 import { denied, invalid, Refusal } from "./refusal";
+import { RunQuotas } from "./quota";
 import type { RunLookup } from "./runs";
 import { isEmptyPayload, parseSignedRequest, verifiedBody, type PayloadHash } from "./sigv4";
 
@@ -34,7 +35,7 @@ export type ObjectGatewayOptions = {
   now?: () => number;
 };
 
-type Call = { key: string; path: ObjectPath; headers: Headers; body: ReadableStream<Uint8Array> | null; payloadHash: PayloadHash };
+type Call = { grant: RunGrant; key: string; path: ObjectPath; headers: Headers; body: ReadableStream<Uint8Array> | null; payloadHash: PayloadHash };
 
 /**
  * The part of the S3 API the containers use, for runs that hold a grant.
@@ -48,12 +49,14 @@ export class ObjectGateway {
   readonly #storage: S3FileStorage;
   readonly #uploadIdKey: Buffer;
   readonly #now: () => number;
+  readonly #quotas: RunQuotas;
 
   constructor(options: ObjectGatewayOptions) {
     this.#options = options;
     this.#storage = new S3FileStorage(options.client);
     this.#uploadIdKey = Buffer.from(hkdfSync("sha256", options.secret, "", "reearth-serve/object-gateway/v1/upload-id", 32));
     this.#now = options.now ?? Date.now;
+    this.#quotas = new RunQuotas(async (key) => (await this.#storage.head(key))?.size ?? 0, this.#now);
   }
 
   /** `target` is the request target as received, before any URL parsing. */
@@ -89,7 +92,7 @@ export class ObjectGateway {
     if (!(await this.#options.runs.isActive(grant, this.#now()))) throw denied("the job of this grant has ended");
 
     const { payloadHash } = signed;
-    return this.#perform(operation, { key, path: requireObjectPath(key), headers, body: request.body, payloadHash });
+    return this.#perform(operation, { grant, key, path: requireObjectPath(key), headers, body: request.body, payloadHash });
   }
 
   async #authenticate(signed: ReturnType<typeof parseSignedRequest>): Promise<RunGrant> {
@@ -127,6 +130,7 @@ export class ObjectGateway {
 
       case "CreateMultipartUpload": {
         requireNoBody(call);
+        await this.#quotas.reserve(call.grant, 0);
         const uploadId = await createUpload(client, path, storedHeaders(headers));
         return xml(`<InitiateMultipartUploadResult><UploadId>${this.#sealUploadId(key, uploadId)}</UploadId></InitiateMultipartUploadResult>`);
       }
@@ -178,6 +182,7 @@ export class ObjectGateway {
   ): Promise<Response> {
     const { path, body, payloadHash } = call;
     const size = declaredLength(call.headers);
+    const release = await this.#quotas.reserve(call.grant, size);
     const source = new SizedBody(body ?? new Blob([]).stream(), size);
     try {
       const { headers } = await this.#options.client.sendForHeaders({
@@ -191,6 +196,7 @@ export class ObjectGateway {
       if (!headers.etag) throw new S3Error({ operation: to.operation, status: 200, code: "MissingETag" });
       return new Response(null, { headers: { ETag: headers.etag } });
     } catch (e) {
+      release();
       source.cancel();
       throw e;
     }

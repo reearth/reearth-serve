@@ -53,7 +53,7 @@ export class RunLookup {
   }
 
   async isActive(grant: RunGrant, nowMs: number): Promise<boolean> {
-    const id = JSON.stringify([grant.kind, grant.assetId, grant.versionId, grant.kind !== "thumbnail" && grant.jobId, grant.expiresAt]);
+    const id = JSON.stringify(grant);
     let known = this.#cache.get(id);
     if (!known || nowMs >= known.staleAt) {
       if (this.#cache.size >= MAX_CACHED) this.#cache.clear();
