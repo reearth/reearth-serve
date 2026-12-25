@@ -18,7 +18,7 @@ EVENT_ERASURE_SECRET="${EVENT_ERASURE_SECRET:-e2e-event-erasure-secret-32-chars}
 # Password-protected sites (ADR-013 B7). Without it a protected asset is
 # fail-closed 503 and the PATCH that protects one is refused, so the access
 # suite would be testing the missing-secret path rather than the feature.
-SIGNING_SECRET="${SIGNING_SECRET:-e2e-signing-secret}"
+SIGNING_SECRET="${SIGNING_SECRET:-e2e-signing-e2e-signing-e2e-signing}"
 # A valid delivery token key ring (ADR-014 §4), so every run proves the
 # runtime parses one and still serves.
 E2E_DELIVERY_TOKEN_KEYS='{"active":"e2e","keys":{"e2e":"ZTJlLWRlbGl2ZXJ5LXRva2VuLWtleS0zMi1ieXRlcyE="}}'

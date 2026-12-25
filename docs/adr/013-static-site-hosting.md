@@ -803,10 +803,11 @@ and 100k iterations, the most workerd allows (see Implementation) — checked on
 per file; the cookie carries the result. The hash is stripped from every
 API response.
 
-**Rate limiting.** Failed submits counted per `(assetId, client IP)` in
-KV with a 15-minute window; over 10 failures the form answers `429` for
-the rest of the window. Shared passwords are low-entropy by nature; the
-limiter is what keeps them from being guessable.
+**Rate limiting.** Attempts are counted in the database per asset and
+client network, and per asset over all clients, in 15-minute windows. Over
+a limit the form answers `429` for the rest of the window. Shared passwords
+are low-entropy by nature; the limiter is what keeps them from being
+guessable (numbers under Implementation).
 
 **Caching.** Responses from a protected asset carry `private` in
 `Cache-Control` (A2 policies otherwise unchanged) so no shared cache
@@ -926,9 +927,12 @@ every URL form, cookie/Basic proof, `private` caching, credentialed CORS
   cookie's `Path` to `/`.
 - **`SIGNING_SECRET`** is the cookie secret. It is set in both composition
   roots. Delivery tokens have their own key ring, `DELIVERY_TOKEN_KEYS`
-  (ADR-014 §4), so the two rotate apart. Unset, `PATCH` to `password`
-  is `503` and a protected asset answers `503 "SIGNING_SECRET not
-  configured"` rather than serving its bytes.
+  (ADR-014 §4), so the two rotate apart. Unset, or under 32 characters,
+  `PATCH` to `password` is `503` and a protected asset answers `503
+  "SIGNING_SECRET not configured"` rather than serving its bytes, and the
+  GCS token endpoint (ADR-019) answers `503` too. A short one is logged
+  without its value. A visitor has a cookie signed with the secret and could
+  try short keys against it without asking the server.
 - **Password storage.** PBKDF2-SHA256 via WebCrypto, 100 000 iterations,
   16-byte random salt, both base64. The work factor is encoded *inside* the
   stored hash (`pbkdf2-sha256$100000$…`); the unit suite injects a low count
@@ -950,25 +954,55 @@ every URL form, cookie/Basic proof, `private` caching, credentialed CORS
   route. `password_version` starts at 0 and is incremented by the store's own
   statement, so a rotation cannot hand back a version an outstanding cookie
   still names.
-- **Rate limiting** counts failures per `(assetId, client IP)` in the
-  `KeyValue` port over 15 minutes; the eleventh attempt in a window is `429`
-  with `Retry-After`, for the form and for Basic alike, and the check runs
-  *before* the PBKDF2. The IP is `CF-Connecting-IP`, else the first hop of
-  `X-Forwarded-For`. With neither, all visitors of the asset share one bucket
-  with a deliberately looser limit (100), so one anonymous client cannot lock
-  a site's form for everyone. Unless `TRUST_PROXY=true`, the Node runtime
-  deletes an incoming `CF-Connecting-IP` and sets `X-Forwarded-For` to the
-  socket address before the app runs, so a client that reaches the process
-  directly cannot pick its own bucket. On Workers the edge sets
-  `CF-Connecting-IP`.
+- **Rate limiting** counts every attempt in `request_limits` before the
+  PBKDF2 runs, for the form and for Basic alike, and gives it back when the
+  password was right. An attempt over a limit is `429` with `Retry-After` and
+  checks nothing. The limits, per asset and 15 minutes:
+
+  | Counted together | Attempts |
+  |---|---|
+  | An IPv4 address, or an IPv6 /64 | 10 |
+  | An IPv6 /48 | 50 |
+  | All visitors without a known address | 100 |
+  | All visitors | 500 |
+
+  An IPv4-mapped IPv6 address counts as its IPv4 address. A network is
+  stored as an HMAC under `SIGNING_SECRET`.
+
+  The limit over all visitors bounds what many networks can guess together
+  to 48,000 a day, and it can be used up: then nobody without a cookie can
+  enter the password until the window ends, at most 15 minutes later, and
+  it can be used up again. Guessing without a bound was judged the worse
+  of the two. The limit is 50 times that of one client, and the narrower
+  limits are taken first, so one client or one IPv6 /48 cannot use it up.
+  A visitor with a valid cookie never reaches the limiter.
+
+  When the attempt cannot be counted, the answer is `503` with `Retry-After:
+  5` and the password is not checked. An attempt writes one row per limit,
+  so two for IPv4 and three for IPv6, and a right password writes them
+  once more to give them back, as does an attempt that a wider limit
+  refuses for the narrower ones. Requests with a cookie, remembered
+  passwords and files without a password write nothing. The count is not
+  in the `KeyValue` port, because that port cannot add to a value in one
+  step.
+
+  The IP is `CF-Connecting-IP`, else the first hop of `X-Forwarded-For`.
+  Unless `TRUST_PROXY=true`, the Node runtime deletes an incoming
+  `CF-Connecting-IP` and sets `X-Forwarded-For` to the socket address before
+  the app runs, so a client that reaches the process directly cannot pick its
+  own bucket. On Workers the edge sets `CF-Connecting-IP`.
 - **Successful checks are memoized.** 100 000 iterations cost tens of
   milliseconds of CPU, and a tool sending Basic pays them on every tile.
   Each isolate remembers successful checks for 300 seconds, at most 1,000
   entries with least-recently-used eviction, keyed by
-  `HMAC-SHA256(isolateKey, assetId | password_version | password)` under a
-  random 32-byte key. The form and Basic share the memo. A hit skips the
-  limiter's KV read and delete. A password change misses at once, because
-  the version is in the key.
+  `HMAC-SHA256(isolateKey, assetId | password_version | client |
+  password)` under a random 32-byte key, where the client is what the
+  limiter counts as one. A client whose address is not known is not
+  remembered. The form and Basic share the memo. A hit skips the limiter.
+  Requests in which a client brings the same password to an isolate while
+  it is being checked share the result of that check, or wait 4
+  seconds at most and make their own. A password change
+  misses at once, because the version is in the key.
 - **The OIDC middleware no longer runs on `/files/*`.** It rejects every
   `Authorization` header that is not a Bearer token with `401`, so `curl -u`
   against a protected asset never reached the file handler. Those requests

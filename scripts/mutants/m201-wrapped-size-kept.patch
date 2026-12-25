@@ -3,12 +3,12 @@ kills: ^TestEntrySizeWrappedAt4GiBExtracts$
 diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
 --- a/container/archive-extractor/worker.go
 +++ b/container/archive-extractor/worker.go
-@@ -620,7 +620,7 @@
- 	// Delivery trusts the size stored with the object, and nothing else can
+@@ -715,7 +715,7 @@
  	// change one that had wrapped. The object goes first, because it would stay
- 	// if storing it again failed. A failed upload may have stored it too.
+ 	// if storing it again failed. A failed upload may have stored it too. When it
+ 	// cannot be deleted, storing it again overwrites it.
 -	wrapped := res.err == nil && res.size != entry.Size
 +	wrapped := false
- 	var delErr error
- 	if wrapped {
- 		if delErr = w.storage.DeleteObject(ctx, r2Key); delErr != nil {
+ 	replace := wrapped || res.err == nil && res.followed
+ 	if replace {
+ 		if delErr := w.storage.DeleteObject(ctx, r2Key); delErr != nil {
