@@ -69,6 +69,6 @@
   "PATCH access": "db 9 in 5, store 0, kv 0 + 0, queue 0, directory 0, fetch 0",
   "DELETE asset": "db 24 in 5, store 2, kv 0 + 0, queue 0, directory 0, fetch 0; OVER store 2 > 0",
   "DELETE archive with 40 files": "db 24 in 5, store 2, kv 0 + 0, queue 0, directory 0, fetch 0; OVER store 2 > 0",
-  "scheduled run, nothing expired": "db 16 in 11, store 1, kv 1 + 0, queue 0, directory 0, fetch 0",
-  "scheduled run, 1,000 expired": "db 2216 in 511, store 101, kv 1 + 0, queue 0, directory 0, fetch 0"
+  "scheduled run, nothing expired": "db 17 in 12, store 1, kv 1 + 0, queue 0, directory 0, fetch 0",
+  "scheduled run, 1,000 expired": "db 2217 in 512, store 101, kv 1 + 0, queue 0, directory 0, fetch 0"
 }
