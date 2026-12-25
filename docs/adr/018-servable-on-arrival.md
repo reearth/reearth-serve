@@ -148,6 +148,15 @@ be read in place, and an archive in another format has no in-place path while
 limit 1 holds. Those are marked `failed`, and the uploaded archive can still be
 downloaded.
 
+A zip in which very many entries are replaced by later ones of the same name
+can take several reads of its central directory to list. When it could take
+more than four, which one more read finds out, Serve does not list it in place.
+Its file list stays empty until the extraction finishes, and stays that way if
+the extraction fails, while its entries are still served. With
+`SERVE_MISSED_ENTRIES_FROM_ORIGINAL`, the list of such a zip after extraction
+leaves out the missed entries. An ordinary zip, however large, is listed in one
+read, after the one or two that open it.
+
 ADR-015 §3 already states the narrow form of this ("the original is always
 servable"). This ADR extends it from the original file to the entries
 inside an archive.

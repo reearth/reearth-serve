@@ -195,5 +195,6 @@ function tableView(table: Table, etag: string | undefined): TableView {
     async *entries({ prefix, after }) {
       yield (await this.list({ prefix, delimiter: "", after, limit: table.count })).entries;
     },
+    listable: async () => true,
   };
 }

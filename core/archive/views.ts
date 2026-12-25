@@ -5,6 +5,7 @@ import { createPageCache } from "./page-cache";
 import { INDEX_HEAD_BYTES, MAX_PAGE_BYTES, readFence, readHeader, readPage, type IndexFence, type IndexRejection, type PageRef } from "./index-format";
 import type { Locator } from "./locator";
 import type { ArchiveSource } from "./reader";
+import { createSingleFlight } from "./single-flight";
 import { parseRecord, readAll, readRecordBytes, readRecords, recordBatches, type CdRecord, type Directory } from "./zip/directory";
 import { compare, entryAt, lowerBound, upperBound, listedPath, nameAt, toEntry, type EntryTable, type NameRules, type TableEntry } from "./table";
 
@@ -49,6 +50,8 @@ export interface TableView {
    * scan, which takes one pass where `list` takes one per page.
    */
   entries(query: EntriesQuery): AsyncIterable<TableEntry[]>;
+  /** Whether `entries` stays within the passes it may take, asked before anything is answered. */
+  listable(): Promise<boolean>;
 }
 
 const encoder = new TextEncoder();
@@ -61,6 +64,10 @@ const ENTRIES_PAGE = 10_000;
 const ENTRIES_NAME_BYTES = 1024 * 1024;
 const HELD_ENTRY_BYTES = 16 * 1024 * 1024;
 const ENTRY_OVERHEAD = 200;
+const heldCost = (pathLength: number) => pathLength * 2 + ENTRY_OVERHEAD;
+/** What `entries` reads of a directory at most. More is needed only when very many records are replaced by later ones. */
+const MAX_LISTING_PASSES = 4;
+const PASS_SILENCE_MS = 2_000;
 
 async function* entriesByPath(sorted: SortedEntries, { prefix, after }: EntriesQuery): AsyncGenerator<TableEntry[]> {
   for (;;) {
@@ -86,6 +93,7 @@ function sortedView(sorted: SortedEntries, fields: ViewFields): TableView {
     find: (path) => findIn(sorted, path),
     list: (query) => listIn(sorted, query, PAGE_NAME_BYTES),
     entries: (query) => entriesByPath(sorted, query),
+    listable: async () => true,
   };
 }
 
@@ -297,6 +305,35 @@ export function scanView(
     if (!read.ok) throw changed();
   };
 
+  /** A pass is the last one when what waits fits the limit, and settles at least half of the limit when it does not. */
+  const fewPasses = async (): Promise<boolean> => {
+    if (locator.shadowed * heldCost(locator.longestPath) <= HELD_ENTRY_BYTES) return true;
+    const waiting = new Map<number, number>();
+    let held = 0;
+    let fits = true;
+    let total = 0;
+    await pass((path, { directoryOffset }) => {
+      const last = lastCandidate(locator, path);
+      if (last === null || last < directoryOffset) throw changed();
+      if (last > directoryOffset) {
+        const cost = heldCost(path.length);
+        total += cost;
+        if (!fits) return;
+        waiting.set(last, (waiting.get(last) ?? 0) + cost);
+        held += cost;
+        if (held <= HELD_ENTRY_BYTES) return;
+        fits = false;
+        waiting.clear();
+      } else if (fits) {
+        held -= waiting.get(last) ?? 0;
+        waiting.delete(last);
+      }
+    });
+    return fits || 1 + Math.ceil((total - HELD_ENTRY_BYTES) / (HELD_ENTRY_BYTES / 2)) <= MAX_LISTING_PASSES;
+  };
+  let listable: boolean | null = null;
+  const checks = createSingleFlight<"listable", boolean>(PASS_SILENCE_MS);
+
   return {
     entryCount,
     etag: directory.etag,
@@ -370,7 +407,8 @@ export function scanView(
       const floor = after ? encoder.encode(after) : null;
       const wanted = (path: string) => path.startsWith(prefix) && (!floor || compare(encoder.encode(path), floor) > 0);
       let settled = -1;
-      while (settled < directory.size) {
+      for (let passes = 0; settled < directory.size; passes++) {
+        if (passes === MAX_LISTING_PASSES) throw new Error(`archive ${key} takes too many reads of its central directory to list`);
         const undecided = createUndecided(directory.size);
         for await (const records of batches()) {
           const ready: TableEntry[] = [];
@@ -393,6 +431,7 @@ export function scanView(
         settled = undecided.bound();
       }
     },
+    listable: () => checks.run("listable", { known: () => listable, work: fewPasses, keep: (value) => void (listable = value) }),
   };
 }
 
@@ -413,11 +452,10 @@ function createUndecided(end: number) {
   const groups = new Map<number, Map<string, TableEntry>>();
   let bound = end;
   let held = 0;
-  const cost = (path: string) => path.length * 2 + ENTRY_OVERHEAD;
   const release = (last: number): TableEntry[] => {
     const entries = [...(groups.get(last)?.values() ?? [])];
     groups.delete(last);
-    for (const { path } of entries) held -= cost(path);
+    for (const { path } of entries) held -= heldCost(path.length);
     return entries;
   };
   return {
@@ -425,7 +463,7 @@ function createUndecided(end: number) {
     hold(last: number, entry: TableEntry): void {
       const group = groups.get(last) ?? new Map<string, TableEntry>();
       groups.set(last, group);
-      if (!group.has(entry.path)) held += cost(entry.path);
+      if (!group.has(entry.path)) held += heldCost(entry.path.length);
       group.set(entry.path, entry);
       if (held <= HELD_ENTRY_BYTES || groups.size === 1) return;
       let kept = 0;
@@ -435,7 +473,7 @@ function createUndecided(end: number) {
           continue;
         }
         bound = at;
-        for (const path of groups.get(at)!.keys()) kept += cost(path);
+        for (const path of groups.get(at)!.keys()) kept += heldCost(path.length);
       }
     },
     /** The entries settled by the record at `last`, less the one its own path replaces. */
