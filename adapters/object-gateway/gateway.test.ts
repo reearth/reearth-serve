@@ -441,6 +441,27 @@ describe("a run whose job Serve started again", () => {
     await expectRefused(await put(grant, to), 403, "AccessDenied");
   });
 
+  test.each([
+    ["its run", () => { job = { ...job!, status: "failed", completedAt: NOW }; now = NOW + 3 * 60_000; }],
+    ["its grant", () => { now = grant.expiresAt * 1000; }],
+  ])("stores nothing of an upload that is still open when %s has ended", async (_, end) => {
+    let finish!: () => void;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(Buffer.from("hal"));
+        finish = () => { controller.enqueue(Buffer.from("f")); controller.close(); };
+      },
+    });
+    const request = { method: "PUT", target: file("slow"), body: "half" };
+    const headers = signedHeaders(await codec.s3KeyPair(grant), request, HOST, { now });
+    const answer = gateway().handle(new Request(`http://${HOST}/`, { method: "PUT", headers, body, duplex: "half" } as RequestInit), request.target);
+    await vi.waitFor(() => expect(body.locked).toBe(true));
+    end();
+    finish();
+    expect((await answer).status).toBe(403);
+    expect(stored("slow")).toBeUndefined();
+  });
+
   test("cannot write after the grace of the end that it reported", async () => {
     job = { ...job!, status: "pending", lastRun: { startedAt: start, endedAt: NOW - 2 * 60_000 } };
     const to = gateway();

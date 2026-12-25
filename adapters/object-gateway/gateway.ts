@@ -89,7 +89,7 @@ export class ObjectGateway {
     const operation = parseOperation(method, signed.params);
     const key = parseKey(signed.path, `${GATEWAY_PATH}/${GATEWAY_BUCKET}/`);
     if (!grantAllows(grant, ACTIONS[operation.name], key)) throw denied();
-    if (!(await this.#options.runs.isActive(grant, this.#now()))) throw denied("the job of this grant has ended");
+    await this.#requireActive(grant);
 
     const { payloadHash } = signed;
     return this.#perform(operation, { grant, key, path: requireObjectPath(key), headers, body: request.body, payloadHash });
@@ -101,8 +101,12 @@ export class ObjectGateway {
     if (!signed.isSignedWith(pair.secretAccessKey)) {
       throw new Refusal(403, "SignatureDoesNotMatch", "the signature does not match the request");
     }
-    if (hasEnded(pair.claimed, this.#now())) throw new Refusal(403, "ExpiredToken", "the grant has ended");
     return pair.claimed;
+  }
+
+  async #requireActive(grant: RunGrant): Promise<void> {
+    if (hasEnded(grant, this.#now())) throw new Refusal(403, "ExpiredToken", "the grant has ended");
+    if (!(await this.#options.runs.isActive(grant, this.#now()))) throw denied("the job of this grant has ended");
   }
 
   async #perform(operation: Operation, call: Call): Promise<Response> {
@@ -191,7 +195,8 @@ export class ObjectGateway {
         path,
         query: to.query,
         headers: { ...to.headers, "Content-Length": String(size) },
-        body: verifiedBody(source.take(size), payloadHash),
+        // An upload can stay open for longer than its run.
+        body: verifiedBody(source.take(size), payloadHash, () => this.#requireActive(call.grant)),
       });
       if (!headers.etag) throw new S3Error({ operation: to.operation, status: 200, code: "MissingETag" });
       return new Response(null, { headers: { ETag: headers.etag } });
