@@ -52,6 +52,7 @@ import {
 import { WebCryptoDeliveryTokenCodec } from "../../adapters/webcrypto/delivery-token";
 import { UnavailableContainerLauncher } from "./container";
 import { loadConfig, type Env, type NodeConfig } from "./config";
+import { inlineLimits, ThumbnailThread } from "./thumbnail/generator";
 import { createArchiveCache } from "../../core/archive";
 import { upstreamsOf } from "../../core/compat/upstream-client";
 import { rawFetch } from "./raw-fetch";
@@ -86,6 +87,8 @@ export type NodeRuntime = {
   kv: SqlKeyValue;
   /** The object store as containers see it. Null without a launcher. */
   objectGateway: ObjectGateway | null;
+  /** Makes thumbnails outside the thread that serves requests. */
+  thumbnailThread: ThumbnailThread;
   /** Removes containers that ended or ran for too long. */
   sweepContainers: () => Promise<void>;
 };
@@ -155,8 +158,10 @@ export function buildNodeRuntime(env: Env = process.env, database?: SqlClient): 
     backfillQueue: extractionQueue,
     integrityBackfills: new SqlIntegrityBackfillStore(sql),
     thumbnailQueue,
-    // `cron.ts` cannot load the codecs here.
-    thumbnails: { generators: { inline: null, container: launcher?.thumbnailGeneratorAvailable ?? false }, rows: new SqlThumbnailRows(sql) },
+    thumbnails: {
+      generators: { inline: inlineLimits(config.thumbnailMaxMegapixels), container: launcher?.thumbnailGeneratorAvailable ?? false },
+      rows: new SqlThumbnailRows(sql),
+    },
     requestLimits: new SqlRequestLimits(sql),
     storageUsage: new SqlStorageUsageStore(sql, config.storageQuotas),
     pendingCleanup: new SqlCleanupPendingStore(sql),
@@ -217,7 +222,7 @@ export function buildNodeRuntime(env: Env = process.env, database?: SqlClient): 
     })
     : null;
 
-  return { config, deps, extractionQueue, thumbnailQueue, kv, objectGateway, sweepContainers: async () => launcher?.sweep() };
+  return { config, deps, extractionQueue, thumbnailQueue, kv, objectGateway, thumbnailThread: new ThumbnailThread(), sweepContainers: async () => launcher?.sweep() };
 }
 
 /** `buildNodeRuntime` for every configuration, `DATABASE_URL` included. */

@@ -106,6 +106,11 @@ export type NodeConfig = {
    * another one, only the internal endpoints answer.
    */
   containerCallbackUrl: string;
+  /**
+   * `THUMBNAIL_MAX_MEGAPIXELS`: larger images go to a container, or get no
+   * thumbnail without one. 0 makes none in this process.
+   */
+  thumbnailMaxMegapixels: number;
   /** `EXTRACTION_STUCK_THRESHOLD_SECONDS`: how long a job may go without a report before the cron starts it again. */
   extractionStuckThresholdSeconds: number;
   deliveryTokenKeys: DeliveryKeyRing | null;
@@ -124,6 +129,10 @@ const DEFAULT_ASSET_TTL_SECONDS = 3600;
 /** The extractor reports every two minutes. Without a launcher, sooner retries would only use up a job's few. */
 const DEFAULT_STUCK_THRESHOLD_SECONDS = { withLauncher: 30 * 60, without: 24 * 60 * 60 };
 const MIN_LAUNCHER_SECRET_LENGTH = 32;
+/** A photo of a phone. Decoding one that large takes about half a gigabyte for a few seconds. */
+const DEFAULT_THUMBNAIL_MEGAPIXELS = 16;
+/** Beyond this, the codecs reach their own memory limit. */
+const MAX_THUMBNAIL_MEGAPIXELS = 30;
 
 export type Env = Record<string, string | undefined>;
 
@@ -176,6 +185,7 @@ export function loadConfig(env: Env): NodeConfig {
     eventRetention: parseEventRetention(env),
     originalVersions: parseOriginalVersions(env.ORIGINAL_VERSIONS),
     containerCallbackUrl,
+    thumbnailMaxMegapixels: thumbnailMegapixels(env.THUMBNAIL_MAX_MEGAPIXELS),
     extractionStuckThresholdSeconds: intOr(
       env.EXTRACTION_STUCK_THRESHOLD_SECONDS,
       launcher === "none" ? DEFAULT_STUCK_THRESHOLD_SECONDS.without : DEFAULT_STUCK_THRESHOLD_SECONDS.withLauncher,
@@ -232,6 +242,14 @@ function requireLauncherSettings(settings: {
   if (settings.loopbackOnly) {
     throw new Error(`${required} a server that listens beyond loopback: set ANONYMOUS_UPLOAD_IN_PRODUCTION="true" or turn ANONYMOUS_UPLOAD_ENABLED off`);
   }
+}
+
+function thumbnailMegapixels(value: string | undefined): number {
+  if (!value) return DEFAULT_THUMBNAIL_MEGAPIXELS;
+  if (!/^\d+$/.test(value) || Number(value) > MAX_THUMBNAIL_MEGAPIXELS) {
+    throw new Error(`THUMBNAIL_MAX_MEGAPIXELS must be a whole number from 0 to ${MAX_THUMBNAIL_MEGAPIXELS}`);
+  }
+  return Number(value);
 }
 
 function intOr(value: string | undefined, fallback: number): number {

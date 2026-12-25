@@ -1,18 +1,17 @@
-import { expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import type { ContainerLauncher, ThumbnailGeneratorParams } from "../../core/container/port";
 import { runCron } from "./cron";
 import { buildNodeRuntime } from "./deps";
 
-vi.mock("../../core/thumbnail/handler", () => {
-  throw new Error("no wasm here");
-});
-
 const image = (assetId: string) => ({ assetId, sourceKey: `assets/${assetId}/photo.png`, contentType: "image/png" });
 
-test("without the codecs, every image goes to a container, and one that fails is tried again later", async () => {
-  vi.spyOn(console, "warn").mockImplementation(() => {});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+test("with THUMBNAIL_MAX_MEGAPIXELS=0, every image goes to a container, and one that fails is tried again later", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
-  const { deps, ...runtime } = buildNodeRuntime({});
+  const { deps, ...runtime } = buildNodeRuntime({ THUMBNAIL_MAX_MEGAPIXELS: "0" });
   for (const id of ["a1", "a2"]) {
     await deps.metadata.save({ id, filename: "photo.png", contentType: "image/png", size: 1, createdAt: 1, expiresAt: 0 }, 0);
     await runtime.thumbnailQueue.send({ ...image(id), size: 1 });
@@ -45,5 +44,4 @@ test("without the codecs, every image goes to a container, and one that fails is
   vi.useFakeTimers({ now: Date.now() + 24 * 60 * 60 * 1000 });
   expect((await runCron(withContainers)).thumbnail).toBe(1);
   expect(asked.at(-1)).toEqual(image("a1"));
-  vi.useRealTimers();
 });
