@@ -1,4 +1,4 @@
-import { authorizeBucket, type ObjectLayer, type ObjectLayerDeps } from "../layer";
+import { authorizeBucket, currentService, objectLayer, type ObjectLayer, type ObjectLayerDeps } from "../layer";
 import { copyObject, type Admission, type CopyMetadata, type ObjectName } from "../copy";
 import { parseObjectKey, type ObjectAccess, type ObjectKey, type PutMeta, type Result } from "../model";
 import type { AuthenticatedRequest } from "./auth";
@@ -162,7 +162,7 @@ function deleteRequestOf(bytes: Uint8Array): S3Result<{ keys: string[]; quiet: b
  * retryable error of their own instead of failing the ones that were deleted.
  */
 export async function deleteObjects(
-  deps: ObjectLayerDeps, layer: ObjectLayer, request: Request, auth: AuthenticatedRequest, bucket: string, most: number,
+  deps: ObjectLayerDeps, request: Request, auth: AuthenticatedRequest, bucket: string, most: number,
 ): Promise<Response | S3Error> {
   const authorized = await authorizeBucket(deps, auth.service, bucket, "delete_asset");
   if (!authorized.ok) {
@@ -171,6 +171,11 @@ export async function deleteObjects(
   }
   const body = await readBody(request, auth, MAX_XML_BYTES);
   if (!body.ok) return body.error;
+  // The body can take long to arrive, and the key may have been revoked since.
+  const service = await currentService(deps.compat, auth.service, Date.now());
+  const layer = objectLayer(deps, service);
+  const still = await authorizeBucket(deps, service, bucket, "delete_asset");
+  if (!still.ok) return s3ErrorOf(still.error);
   const asked = deleteRequestOf(body.value);
   if (!asked.ok) return asked.error;
   const { keys, quiet } = asked.value;

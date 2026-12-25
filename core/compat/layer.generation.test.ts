@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { fixture } from "../../adapters/memory/fixture";
+import { storeCredentials } from "../../adapters/memory/service-fixture";
 import { MemoryProjectStore } from "../../adapters/memory/site-fixture";
 import { buildNodeRuntime } from "../../runtime/node/deps";
 import { maintainOriginalVersions } from "../asset/original-versions";
@@ -20,6 +21,7 @@ async function memoryDeps(): Promise<Deps> {
   await projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
   const f = await fixture({ projects });
   await f.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
+  await storeCredentials(f.compat, ["cred-a"]);
   return f.deps as Deps;
 }
 
@@ -28,14 +30,15 @@ async function sqlDeps(): Promise<Deps> {
   deps.recordAs = () => deps;
   await deps.projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
   await deps.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
+  await storeCredentials(deps.compat, ["cred-a"]);
   return deps;
 }
 
 const STORES = [["memory", memoryDeps], ["sql", sqlDeps]] as const;
 
-function client(deps: Deps) {
+function client(deps: Deps, id = "cred-a") {
   const layer = objectLayer(deps, {
-    kind: "service", id: "cred-a" as CredentialId, grant: { projectId: "p1", bucket: BUCKET as BucketName, role: "editor" }, revokedAt: null,
+    kind: "service", id: id as CredentialId, grant: { projectId: "p1", bucket: BUCKET as BucketName, role: "editor" }, revokedAt: null,
   });
   const put = (key: string, text: string) => layer.put(BUCKET, key as ObjectKey, meta(), { stream: stream(text), size: bytes(text).length });
   const head = async (key: string) => written(await layer.head(BUCKET, key as ObjectKey));
@@ -115,7 +118,8 @@ describe.each(STORES)("generations (%s)", (_, mk) => {
     expect(await deps.compat.deleteBucket("p1", BUCKET as BucketName, Date.now())).toBe("deleted");
     vi.setSystemTime(AT + 1);
     expect(await deps.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: Date.now(), defaultObjectAccess: "restricted", upstream: null })).toBe(true);
-    expect(written(await c.put("k", "new")).generation).toBeGreaterThan(first.generation);
+    await storeCredentials(deps.compat, ["cred-b"]);
+    expect(written(await client(deps, "cred-b").put("k", "new")).generation).toBeGreaterThan(first.generation);
   });
 
   test("a REST version that lands after a layer write is live at a higher generation (R6-11)", async () => {

@@ -693,6 +693,30 @@ credential, the bucket and the role are checked. The keys of an S3
 a copy wait for the same checks. The token request is
 read before its caller is known, so it holds at most 64 KiB.
 
+A body can take long to arrive, so a write reads what allowed it again just
+before its row is written: the credential and its role, the bucket and its
+default access, and for an overwrite that named an ACL the object's access.
+This holds for a plain upload, the commit of a resumable or multipart upload, a
+copy and a metadata change, over both protocols:
+
+- With the credential revoked or lowered to `viewer`, the write is refused. No
+  row is written, its bytes are given up as those of any failed write are, and
+  an upload session ends. A revoked credential gets the answer of a bucket that
+  does not exist.
+- When the bucket stopped being `public` and the write named no ACL, the answer
+  is the retryable one, and a retry stores a `restricted` object.
+
+An S3 `DeleteObjects` reads the credential again once its body has arrived,
+before it deletes the first key.
+
+A chunk or a part whose body was already being read when the credential was
+revoked may still be stored. It is only staged: the upload cannot be committed
+or continued with that credential, so nothing becomes visible, and the sweep
+removes the bytes with the expired session.
+
+The read and the row are two statements, so a change made between them applies
+to the next write.
+
 A bearer token is also capped by its OAuth scope, as Google caps it.
 `devstorage.read_only` and `cloud-platform.read-only` narrow the
 credential's role to `viewer` for that token, so a read-only token from

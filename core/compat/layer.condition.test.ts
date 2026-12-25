@@ -2,6 +2,7 @@
 // may arrive long after the first check, and others may write the key meanwhile.
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { fixture } from "../../adapters/memory/fixture";
+import { storeCredentials } from "../../adapters/memory/service-fixture";
 import { MemoryProjectStore } from "../../adapters/memory/site-fixture";
 import { buildNodeRuntime } from "../../runtime/node/deps";
 import { updateAsset } from "../asset/usecase/update-asset";
@@ -68,6 +69,7 @@ function written(result: Result<ObjectInfo>): ObjectInfo {
 
 async function client(deps: Deps, swept = true) {
   const clock = { now: 1_000_000 };
+  await storeCredentials(deps.compat, ["cred-a"]);
   const service = { kind: "service" as const, id: "cred-a" as CredentialId, grant: { projectId: "p1", bucket: BUCKET, role: "editor" as const }, revokedAt: null };
   const layer = objectLayer(deps, service, () => clock.now);
   const uploads = resumableUploads(deps, service, layer, () => clock.now);
