@@ -77,6 +77,7 @@ async function arrive({ name, format, container }: Fixture, { settings = ARRIVAL
   const saveJob: AtomicWrites["saveJob"] = async ({ job, version }) => {
     await jobs.save(job);
     if (version) f.versions.versions.set(version.id, { ...version });
+    return true;
   };
   (f.deps as { writes: AtomicWrites }).writes = { ...f.deps.writes, saveJob };
   await f.storage.deleteMany((await f.storage.list(`${ROOT}/`)).keys);

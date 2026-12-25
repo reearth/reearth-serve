@@ -272,8 +272,11 @@ export interface AtomicWrites {
    * version's job, the asset otherwise. A version's job may still pass the
    * asset, and then changes nothing of it but its expiry. Mirrors update existing rows only, as
    * `MetadataStore.updateExtraction` does: a deleted asset stays deleted.
+   *
+   * With `seen`, the state the new one was decided on, nothing is written and
+   * the answer is false once the job has another state or is gone.
    */
-  saveJob(input: { job: Job; asset?: AssetMetadata; version?: AssetVersion }): Promise<void>;
+  saveJob(input: { job: Job; asset?: AssetMetadata; version?: AssetVersion; seen?: Pick<Job, "status" | "updatedAt"> }): Promise<boolean>;
   /**
    * The verdict of the integrity job (ADR-017 §2): the job row, and
    * `verified` with the computed hash on the asset, or on its version

@@ -18,6 +18,7 @@ import { isSha256Hex } from "../asset/integrity";
 import type { Context } from "hono";
 import { jsonError, jsonResponse } from "../openapi";
 import { classify, failMirror } from "./failure-class";
+import type { Job } from "./model";
 import { outOfRetries } from "./retry-budget";
 import { recordIndexedArchive } from "./indexed-archive";
 
@@ -155,24 +156,40 @@ export const jobInternalRoutes = new Hono<AppEnv>();
 // POST /api/internal/jobs/:id/status — Container → Worker: update job status
 jobInternalRoutes.post("/:id/status", async (c) => {
   const jobs = c.get("jobs");
-  const job = await jobs.find(c.req.param("id"));
-  if (!job) {
-    return c.json({ error: "Job not found" }, 404);
-  }
+  const id = c.req.param("id");
+  let job = await jobs.find(id);
+  if (!job) return c.json({ error: "Job not found" }, 404);
+  const body = await c.req.json<StatusReport>();
 
-  const body = await c.req.json<{
-    status: "running" | "completed" | "failed";
-    totalFiles?: number;
-    fileCount?: number;
-    /** Files that a completed extraction could not store. */
-    failedFiles?: number;
-    extractedSize?: number;
-    error?: string;
-    /** The archive itself is refused, so the cron must not run it again. */
-    permanent?: boolean;
-    sha256?: string;
-    container?: unknown;
-  }>();
+  for (let tries = 0; tries < MAX_TRIES; tries++) {
+    const answer = await applyReport(c, job, body);
+    if (answer) return answer;
+    job = await jobs.find(id);
+    if (!job) return c.json({ error: "Job not found" }, 404);
+  }
+  return c.json({ error: "The job keeps changing" }, 503);
+});
+
+/** How often a report is judged again because the job changed meanwhile. */
+const MAX_TRIES = 3;
+
+type StatusReport = {
+  status: "running" | "completed" | "failed";
+  totalFiles?: number;
+  fileCount?: number;
+  /** Files that a completed extraction could not store. */
+  failedFiles?: number;
+  extractedSize?: number;
+  error?: string;
+  /** The archive itself is refused, so the cron must not run it again. */
+  permanent?: boolean;
+  sha256?: string;
+  container?: unknown;
+};
+
+/** Null when the job changed after it was read, and nothing was written. */
+async function applyReport(c: Context<AppEnv>, job: Job, body: StatusReport): Promise<Response | null> {
+  const seen = { status: job.status, updatedAt: job.updatedAt };
 
   // Hash verification (ADR-017 §2) and the hash backfill (P4) run the same
   // container mode: it reports the hash it computed, and what it means —
@@ -308,17 +325,19 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   const permanent = body.status === "failed" && body.permanent === true && mirror !== null;
 
   const writes = c.get("writes");
+  let saved: boolean;
   if (!asset && !version) {
-    await writes.saveJob({ job });
+    saved = await writes.saveJob({ job, seen });
   } else {
     try {
-      await writes.saveJob({ job: permanent ? { ...job, ...outOfRetries(job) } : job, asset: asset ?? undefined, version: version ?? undefined });
+      saved = await writes.saveJob({ job: permanent ? { ...job, ...outOfRetries(job) } : job, asset: asset ?? undefined, version: version ?? undefined, seen });
     } catch (e) {
       if (body.status === "completed") throw e;
       console.warn(`job ${job.id}: job+mirror write failed, saving job only:`, e);
-      await writes.saveJob({ job });
+      saved = await writes.saveJob({ job, seen });
     }
   }
+  if (!saved) return null;
 
   // The asset (or version) was deleted while the extractor was running: by
   // its owner, by expiry, or because hash verification rejected the upload.
@@ -334,7 +353,7 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   }
 
   return c.json({ ok: true });
-});
+}
 
 /** Queues what an extraction wrote if its asset or version is gone. */
 async function queueLeftovers(c: Context<AppEnv>, job: { assetId: string; versionId?: string }): Promise<void> {

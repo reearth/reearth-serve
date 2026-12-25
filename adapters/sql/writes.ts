@@ -2,6 +2,7 @@ import { AssetGone, HoldLost, NotCurrent, ProjectGone, type AtomicWrites, type O
 import { MAX_UPLOAD_EXPIRY_SECONDS } from "../../core/asset/usecase/create-upload-session";
 import type { AssetVersion } from "../../core/asset/model";
 import { generateId } from "../../core/asset/usecase/shared";
+import type { Job } from "../../core/job/model";
 import type { CompatPublish } from "../../core/compat/repository";
 import type { SqlClient, SqlResult, SqlStatement } from "../../core/sql/port";
 import {
@@ -157,19 +158,30 @@ export class SqlAtomicWrites implements AtomicWrites {
     }
   }
 
-  async saveJob({ job, asset, version }: Parameters<AtomicWrites["saveJob"]>[0]): Promise<void> {
-    const steps: (SqlStatement | EventDraft)[] = [{ sql: JOB_UPSERT_SQL, args: jobUpsertArgs(job) }];
+  async saveJob({ job, asset, version, seen }: Parameters<AtomicWrites["saveJob"]>[0]): Promise<boolean> {
+    const mirrors: (SqlStatement | EventDraft)[] = [];
     if (asset && job.versionId) {
-      steps.push({ sql: ASSET_EXPIRY_EXTEND_SQL, args: [asset.id, asset.expiresAt] });
+      mirrors.push({ sql: ASSET_EXPIRY_EXTEND_SQL, args: [asset.id, asset.expiresAt] });
     } else if (asset) {
-      steps.push(assetStatusChanged(asset.id, asset.status ?? null));
-      steps.push({ sql: ASSET_EXTRACTION_UPDATE_SQL, args: assetExtractionUpdateArgs(asset) });
+      mirrors.push(assetStatusChanged(asset.id, asset.status ?? null));
+      mirrors.push({ sql: ASSET_EXTRACTION_UPDATE_SQL, args: assetExtractionUpdateArgs(asset) });
     }
     if (version) {
-      steps.push(versionStatusChanged(version.id, version.status ?? null));
-      steps.push({ sql: VERSION_EXTRACTION_UPDATE_SQL, args: versionExtractionUpdateArgs(version) });
+      mirrors.push(versionStatusChanged(version.id, version.status ?? null));
+      mirrors.push({ sql: VERSION_EXTRACTION_UPDATE_SQL, args: versionExtractionUpdateArgs(version) });
     }
-    await this.events.batch(steps);
+    const row: SqlStatement = { sql: JOB_UPSERT_SQL, args: jobUpsertArgs(job) };
+    if (!seen) {
+      await this.events.batch([row, ...mirrors]);
+      return true;
+    }
+    const unchanged = jobIsAsSeen(job.id, seen);
+    // The job goes last, because writing it ends the state the others ask for.
+    const results = await this.events.batch([
+      ...mirrors.map((step) => ("sql" in step ? updateOnlyIf(step, unchanged) : onlyIf(step, unchanged))),
+      guarded(row, unchanged),
+    ]);
+    return results[results.length - 1].rowsAffected > 0;
   }
 
   async saveVerified({ job, assetId, versionId, sha256, adopt }: Parameters<AtomicWrites["saveVerified"]>[0]): Promise<void> {
@@ -236,6 +248,19 @@ function activeVersionCleared({ id, assetId }: { id: string; assetId: string }):
       args: [assetId, id],
     },
   ];
+}
+
+/** Adds a condition to an `UPDATE ... WHERE`. */
+function updateOnlyIf({ sql, args = [] }: SqlStatement, condition: SqlGuard): SqlStatement {
+  const holds = condition(args.length + 1);
+  return { sql: `${sql} AND ${holds.sql}`, args: [...args, ...holds.args] };
+}
+
+function jobIsAsSeen(id: string, { status, updatedAt }: Pick<Job, "status" | "updatedAt">): SqlGuard {
+  return (first) => ({
+    sql: `EXISTS (SELECT 1 FROM jobs WHERE id = ?${first} AND status = ?${first + 1} AND updated_at = ?${first + 2})`,
+    args: [id, status, updatedAt],
+  });
 }
 
 function rowExists(table: "projects" | "assets" | "asset_versions", id: string): SqlGuard {
