@@ -1,7 +1,7 @@
 import type { ServicePrincipal } from "../auth/types";
 import { base64Of, createHasher, fromBase64, hexOf, initialHashState } from "./hash";
 import { digesterOf, type Checksum } from "./checksum";
-import { commitEngine, stagingPrefix } from "./commit";
+import { commitEngine, ownedAt, stagingPrefix } from "./commit";
 import { openSource, type Admission, type ObjectName, type SourceRange } from "./copy";
 import { authorizeBucket, hashable, largestHashed, scopesOf, type ObjectLayer, type ObjectLayerDeps } from "./layer";
 import type {
@@ -155,6 +155,17 @@ export function multipartUploads(
     }
   }
 
+  /** Checks the quota for a commit. An answer when another request moved the session, and with it the counter, first. */
+  async function admitCommit({ id, revision }: UploadSession, scopes: string[], size: number): Promise<Result<ObjectInfo> | null> {
+    try {
+      await deps.storageUsage.admit(scopes, size);
+      return null;
+    } catch (e) {
+      if ((await compat.findUpload(id))?.revision === revision) throw e;
+      return outcomeOf(id);
+    }
+  }
+
   return {
     async create(raw, key, meta) {
       const auth = await authorizeBucket(deps, service, raw, "create_asset");
@@ -214,9 +225,12 @@ export function multipartUploads(
     async complete(target, completion) {
       const found = await sessionFor(target);
       if (!found.ok) return found;
-      const { session } = found.value;
+      const { session, scopes } = found.value;
       const { id, phase, meta, revision } = session;
-      if (phase.state === "committing") return await engine.takeOver(session, phase) ?? outcomeOf(id);
+      if (phase.state === "committing") {
+        if (ownedAt(phase, now())) return fail({ code: "busy" });
+        return await admitCommit(session, scopes, phase.size) ?? await engine.takeOver(session, phase) ?? outcomeOf(id);
+      }
       if (phase.state !== "open") return outcomeOf(id);
       if (now() >= session.expiresAt) return fail(GONE);
       const parts = listedParts(await compat.parts.list(id, 0, MAX_PARTS), completion.parts);
@@ -230,6 +244,9 @@ export function multipartUploads(
       if (checksum?.kind === "composite" && !compositeAgrees(checksum, parts)) return fail({ code: "bad_digest" });
       const condition = await completion.condition();
       if (!condition.ok) return condition;
+      // The write decides, but only after it has copied every part.
+      const settled = await admitCommit(session, scopes, size);
+      if (settled) return settled;
       const held = await engine.handedOver(id, {
         state: "committing", size, hashState: null, parts: [], owners: [], overwritingAssetId: null,
         terms: {

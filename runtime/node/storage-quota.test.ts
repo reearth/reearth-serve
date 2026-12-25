@@ -151,6 +151,11 @@ describe("uploads against a project quota of 100 bytes", () => {
     expect(await openSession(large)).toMatchObject(REFUSED);
   });
 
+  test("a file too large for the client to compress is checked with its full size", async () => {
+    expect(await openSession({ filename: "p.json", size: 1024 ** 3 + 1 })).toMatchObject(REFUSED);
+    expect((await openSession({ filename: "p.json", size: 1024 ** 3 })).body).toMatchObject({ contentEncoding: "gzip" });
+  });
+
   test.each([-1, 0.5, 2 ** 53, 1e300, "5"])("a session of size %j is a bad request", async (size) => {
     expect((await openSession({ filename: "p.bin", size })).status).toBe(400);
   });
@@ -342,11 +347,50 @@ describe("the storage-compatible API against a project quota of 100 bytes", () =
     const put = await resumable("r.bin");
     expect((await put("0-69/*", "b".repeat(70))).status).toBe(308);
     expect((await object("a.txt", 60)).status).toBe(200);
+    const store = vi.spyOn(runtime.deps.storage, "put");
     expect((await put("*/70")).status).toBe(413);
+    expect(store).not.toHaveBeenCalled();
+    // Refused by the write itself, after its bytes were copied: the next tries copy nothing.
+    vi.spyOn(runtime.deps.storageUsage, "admit").mockResolvedValueOnce();
+    for (let i = 0; i < 3; i++) expect((await put("*/70")).status).toBe(413);
+    expect(store).toHaveBeenCalledTimes(1);
     expect(await usage()).toEqual([60, 1]);
     expect((await onApi(gcs, "/storage/v1/b/media/o/a.txt", { method: "DELETE", headers: auth })).status).toBe(204);
     expect((await put("*/70")).status).toBe(200);
     expect(await usage()).toEqual([70, 1]);
+  });
+
+  test.each([
+    ["a request without bytes", "*/70", ""],
+    ["the last chunk, sent again,", "50-69/70", "b".repeat(20)],
+  ])("%s gets the object when another request finished the upload first", async (_, range, body) => {
+    const put = await resumable("r.bin");
+    expect((await put("0-49/*", "b".repeat(50))).status).toBe(308);
+    if (!body) expect((await put("50-69/*", "b".repeat(20))).status).toBe(308);
+    const { compat } = runtime.deps;
+    const find = compat.findUpload.bind(compat);
+    vi.spyOn(compat, "findUpload").mockImplementationOnce(async (id) => {
+      const session = await find(id);
+      expect((await put(range, body)).status).toBe(200);
+      return session;
+    });
+    expect((await put(range, body)).status).toBe(200);
+    expect(await usage()).toEqual([70, 1]);
+  });
+
+  test("a request that finishes an upload is asked to wait while another one is at it", async () => {
+    const put = await resumable("r.bin");
+    expect((await put("0-69/*", "b".repeat(70))).status).toBe(308);
+    const store = runtime.deps.storage.put.bind(runtime.deps.storage);
+    let second = 0;
+    vi.spyOn(runtime.deps.storage, "put").mockImplementationOnce(async (...args) => {
+      const full = vi.spyOn(runtime.deps.storageUsage, "admit").mockRejectedValue(new Error("asked for room"));
+      second = (await put("*/70")).status;
+      full.mockRestore();
+      return store(...args);
+    });
+    expect((await put("*/70")).status).toBe(200);
+    expect(second).toBe(503);
   });
 
   test("a chunk that no longer fits is refused before it is staged, and accepted once there is room", async () => {

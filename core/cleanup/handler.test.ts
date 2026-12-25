@@ -3,6 +3,7 @@ import { fixture } from "../../adapters/memory/fixture";
 import { createSqliteClient } from "../../adapters/memory/sqlite-node";
 import { SqlBlobRefStore } from "../../adapters/sql/blob-refs";
 import { SqlCompatStore } from "../../adapters/sql/compat";
+import { SqlUsageLedger } from "../../adapters/sql/usage";
 import { SqlCleanupPendingStore, SqlJobStore } from "../../adapters/sql/stores";
 import { handleScheduled } from "./handler";
 
@@ -10,7 +11,7 @@ test("a delete left to the cleanup is finished within a few ticks while a thousa
   vi.spyOn(console, "log").mockImplementation(() => {});
   const sql = createSqliteClient();
   const pendingCleanup = new SqlCleanupPendingStore(sql);
-  const { deps } = await fixture({ compat: new SqlCompatStore(sql), pendingCleanup, blobRefs: new SqlBlobRefStore(sql), jobs: new SqlJobStore(sql) });
+  const { deps } = await fixture({ compat: new SqlCompatStore(sql), pendingCleanup, blobRefs: new SqlBlobRefStore(sql), jobs: new SqlJobStore(sql), usageLedger: new SqlUsageLedger(sql) });
   await sql.execute(
     `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
      INSERT INTO compat_uploads (id, bucket, key, credential_id, meta, expires_at, revision, phase, protocol)

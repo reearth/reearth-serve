@@ -3,7 +3,7 @@ import { describeRoute } from "hono-openapi";
 import { validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../../types";
 import { createUploadSession, getAssetMetadata } from "../usecase";
-import { shouldCompress } from "../compression";
+import { gzippedByClient } from "../compression";
 import { UploadUnderVerificationError } from "../integrity";
 import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
 import { waitingOrStopped } from "../../integrity/verification";
@@ -32,10 +32,9 @@ function lacksHash(file: CreateUploadSessionBody): boolean {
 /** A file the client gzips is stored smaller than declared, so only a full scope refuses it here. */
 async function admitDeclared(
   c: Context<AppEnv>, project: Project | null,
-  { filename, size, contentEncoding }: { filename: string; size: number; contentEncoding?: string },
+  file: Parameters<typeof gzippedByClient>[0],
 ): Promise<void> {
-  const gzipped = contentEncoding ? contentEncoding === "gzip" : shouldCompress(filename, size);
-  await c.get("storageUsage").admit(usageScopes(project), gzipped ? 1 : size);
+  await c.get("storageUsage").admit(usageScopes(project), gzippedByClient(file) ? 1 : file.size);
 }
 
 export function registerCreateUploadSessionRoute(app: Hono<AppEnv>) {

@@ -1,6 +1,6 @@
 import type { MultipartUploadResult, PresignedUploadResult, UploadSession } from "../model";
 import type { PresignedPut, PresignedPutOptions, PresignedUrlGenerator, UploadSessionStore } from "../repository";
-import { shouldCompress } from "../compression";
+import { gzippedByClient } from "../compression";
 import { generateId, storageKey, versionStorageKey } from "./shared";
 import { storedMediaType } from "../../file/media-type";
 import type { BlobRefStore } from "../../blob/repository";
@@ -14,11 +14,6 @@ const MIN_UPLOAD_EXPIRY_SECONDS = 3600; // 1 hour
 /** No URL of a session outlives this. */
 export const MAX_UPLOAD_EXPIRY_SECONDS = 24 * 3600; // 24 hours
 const ASSUMED_UPLOAD_BYTES_PER_SECOND = 2 * 1024 * 1024;
-
-// A client that asks for gzip compresses the whole file before it sends it.
-// Above this it streams the file from disk as it is, so the object must not be
-// labelled gzip.
-const MAX_COMPRESSED_UPLOAD_BYTES = 1024 ** 3;
 
 export function uploadExpirySeconds(size: number): number {
   return Math.min(
@@ -34,7 +29,7 @@ export async function createUploadSession(
     filename: string; contentType?: string; size: number; partCount?: number; sha256?: string;
     /**
      * The encoding the client states it will upload (ADR-017 P5). Honoured as
-     * given; omitted, the server decides with `shouldCompress`.
+     * given; omitted, the server decides (`gzippedByClient`).
      */
     contentEncoding?: "gzip" | "identity";
   },
@@ -57,11 +52,7 @@ export async function createUploadSession(
   const now = Date.now();
   const urlExpirySeconds = uploadExpirySeconds(params.size);
   const contentType = storedMediaType(params.contentType);
-  // A stated encoding is the client's description of the bytes its declared
-  // hash names, exactly like a direct upload's `Content-Encoding`; without
-  // one the encoding is the server's decision and the client is told it.
-  const stated = params.contentEncoding !== undefined;
-  const compress = stated ? params.contentEncoding === "gzip" : params.size <= MAX_COMPRESSED_UPLOAD_BYTES && shouldCompress(params.filename, params.size);
+  const compress = gzippedByClient(params);
   const sha256 = params.sha256?.toLowerCase();
   const expiresAt = now + urlExpirySeconds * 1000;
 
