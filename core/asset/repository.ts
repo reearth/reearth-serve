@@ -14,7 +14,7 @@ import type { BlobRefKey, Retirement } from "../blob/model";
  *   is never shared.
  * - `written`: a blob this upload reserved and wrote. It becomes `ready`.
  * - `shared`: a blob that was already there; it must be `ready`. `reservation`
- *   is the key this upload reserved and did not write; it is used up too.
+ *   is the key this upload reserved and did not write; it is retired.
  * - `adopted`: a `ready` blob in place of the classic object that was
  *   uploaded, which is retired. `reserved` says that the upload has a
  *   reservation for the classic key to use up.
