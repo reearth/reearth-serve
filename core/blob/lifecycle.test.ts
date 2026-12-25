@@ -24,7 +24,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
-import { createSqliteClient } from "../../adapters/memory/sqlite-node";
+import { createSqliteClient, type NodeSqlClient } from "../../adapters/memory/sqlite-node";
 import { MemoryFileStorage } from "../../adapters/memory/storage";
 import { MemoryKeyValue } from "../../adapters/memory/memory-kv";
 import { SqlBlobRefStore } from "../../adapters/sql/blob-refs";
@@ -721,7 +721,7 @@ const EXTRA_ACTIONS: Record<Setting, readonly Action[]> = {
 // --- one sequence
 
 const STEPS = 140;
-let database: SqlClient;
+let database: NodeSqlClient;
 let tables: string[];
 
 async function reset(): Promise<void> {
@@ -791,6 +791,8 @@ async function finish(w: World): Promise<void> {
 
 beforeAll(async () => {
   database = createSqliteClient();
+  // The database reads the model's clock too, which `run` puts behind `Date.now`.
+  database["db"].function("unixepoch", () => Math.floor(Date.now() / 1000));
   tables = (await database.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '\\_%' ESCAPE '\\'"))
     .rows.map((r) => r.name as string);
   for (const level of ["log", "warn", "error"] as const) vi.spyOn(console, level).mockImplementation(() => {});

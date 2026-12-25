@@ -271,7 +271,9 @@ an upload may still write or that waits to be deleted, and every blob a row
 uses. Five rules hold at every moment:
 
 1. A key is reserved at most once, before anyone can write it, and is never
-   used again.
+   used again. The database refuses a reservation that reaches it an hour or
+   more after it was sent, by its own clock. Otherwise one that is executed a
+   second time after the sweep would bring the key back without its object.
 2. `ready` means that the bytes are stored and their hash is confirmed. A
    reservation is `uploading`.
 3. A row takes its bytes only from its own upload's `uploading` reservation

@@ -5,7 +5,9 @@
  * write that uses it checks the record in the same batch (`OriginalSource`).
  * An object is deleted only after its record has moved, in one conditional
  * statement, to a state no row write accepts. So no delete can hit bytes a row
- * uses, however late it lands, and no clock is involved.
+ * uses, however late it lands. The one thing a clock decides is that a
+ * reservation is refused when it reaches the database long after it was sent:
+ * the sweep may have dropped its key by then.
  *
  * No answer shows the uploader a duplicate (ADR-017 §4; the time can): the whole file
  * is always sent and read, only the uploader's own scope is looked up, and a

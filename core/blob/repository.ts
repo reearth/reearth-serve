@@ -59,7 +59,8 @@ export interface BlobRefStore {
    * when the grace period of an unused reservation starts. Throws if the key
    * is recorded already, or if the row of a classic key exists: that row has
    * used its reservation up, and a second one would have the sweep delete the
-   * object from under it.
+   * object from under it. Throws too if the write reaches the database so late
+   * that the sweep may have dropped the key, by the database's own clock.
    */
   reserve(object: BlobRefKey | ClassicKey, since: number): Promise<void>;
   /**

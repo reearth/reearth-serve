@@ -1,12 +1,12 @@
 // The blob ledger (ADR-017 §3, §5; migration 0013) against a real SQLite
 // engine: the store's transitions, and the reference counts that ride inside
 // the asset and version writes.
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { createSqliteClient } from "../memory/sqlite-node";
 import { SqlBlobRefStore } from "./blob-refs";
 import { SqlAtomicWrites } from "./writes";
 import { SqlMetadataStore, SqlProjectStore, SqlStorageUsageStore, SqlVersionStore } from "./stores";
-import type { BlobRefKey } from "../../core/blob/model";
+import { BLOB_GRACE_MS, type BlobRefKey } from "../../core/blob/model";
 import type { OriginalSource } from "../../core/asset/repository";
 import { MAX_UPLOAD_EXPIRY_SECONDS } from "../../core/asset/usecase/create-upload-session";
 import type { AssetMetadata, AssetVersion } from "../../core/asset/model";
@@ -394,6 +394,29 @@ describe("SqlBlobRefStore", () => {
     expect(await refs.find(REF.key)).toMatchObject({ ...REF, refCount: 0, state: "uploading", zeroSince: 1000 });
     await expect(refs.reserve(REF, 2000)).rejects.toThrow();
     expect((await refs.find(REF.key))?.zeroSince).toBe(1000);
+  });
+
+  test.each([
+    ["a blob key", REF],
+    ["a classic key", { key: "assets/a1/data.bin", rowId: "a1" }],
+  ])("a reservation of %s that reaches the database again after the sweep does not bring the key back", async (_, object) => {
+    const f = await fixture();
+    const execute = vi.spyOn(f.sql, "execute");
+    await f.refs.reserve(object, Date.now());
+    const [sql, args] = execute.mock.lastCall!;
+
+    const later = Date.now() + 2 * BLOB_GRACE_MS;
+    f.sql["db"].function("unixepoch", () => Math.floor(later / 1000));
+    expect(await f.refs.markDeleting([object.key], later - BLOB_GRACE_MS, later)).toEqual([object.key]);
+    await f.refs.finishDeleting([object.key], [], later);
+    await f.sql.execute(sql, args);
+    expect(await f.refs.find(object.key)).toBeNull();
+  });
+
+  test("a reservation that reaches the database too late is an error for its upload", async () => {
+    const f = await fixture();
+    f.sql["db"].function("unixepoch", () => Math.floor((Date.now() + BLOB_GRACE_MS) / 1000));
+    await expect(f.refs.reserve(REF, Date.now())).rejects.toThrow("too late");
   });
 
   test("a classic key is not reserved again once its row exists", async () => {

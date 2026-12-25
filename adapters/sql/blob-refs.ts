@@ -221,6 +221,15 @@ function sweepKeys(keys: string[]): string {
 // SqlBlobRefStore
 // ---------------------------------------------------------------------------
 
+/**
+ * How late a reservation may reach the database. One that lands after the sweep
+ * dropped its key would bring the key back without its object, and the row write
+ * would accept it. The sweep comes a day after a reservation at the earliest;
+ * the hours in between cover clocks that differ and an upload that waited
+ * before it reserved.
+ */
+const RESERVATION_LATENESS_MS = 60 * 60 * 1000;
+
 const SWEEP_STATES = ["deleting", "ready", "retired", "uploading"] as const satisfies readonly BlobState[];
 
 export class SqlBlobRefStore implements BlobRefStore {
@@ -245,13 +254,14 @@ export class SqlBlobRefStore implements BlobRefStore {
   }
 
   async reserve(object: BlobRefKey | ClassicKey, since: number): Promise<void> {
-    const unused = "rowId" in object ? noRow(object.rowId)(6) : ALWAYS(6);
+    const unused = "rowId" in object ? noRow(object.rowId)(7) : ALWAYS(7);
+    const now = Date.now();
     const result = await this.db.execute(
       `INSERT INTO blob_refs (key, scope, sha256, ref_count, state, zero_since, created_at, updated_at)
-         SELECT ?1, ?2, ?3, 0, 'uploading', ?4, ?5, ?5 WHERE ${unused.sql}`,
-      ["scope" in object ? [object.key, object.scope, object.sha256] : [object.key, null, null], since, Date.now(), unused.args].flat(),
+         SELECT ?1, ?2, ?3, 0, 'uploading', ?4, ?5, ?5 WHERE unixepoch() * 1000 < ?6 AND ${unused.sql}`,
+      ["scope" in object ? [object.key, object.scope, object.sha256] : [object.key, null, null], since, now, now + RESERVATION_LATENESS_MS, unused.args].flat(),
     );
-    if (result.rowsAffected === 0) throw new Error(`${object.key} already has a row`);
+    if (result.rowsAffected === 0) throw new Error(`${object.key} already has a row, or its reservation came too late`);
   }
 
   async giveUp(keys: string[], rowId: string, now: number): Promise<void> {
