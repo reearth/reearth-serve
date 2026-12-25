@@ -72,6 +72,8 @@ type ExtractionWorker struct {
 
 	retryLimit int
 	lastStatus *atomic.Int64 // when the last status update was sent, in Unix milliseconds
+
+	container *atomic.Pointer[containerReport] // the index of this archive, once there is one
 }
 
 // NewExtractionWorker creates a new ExtractionWorker.
@@ -94,6 +96,7 @@ func NewExtractionWorker(storage ObjectStorage, cfg ExtractionConfig) *Extractio
 		sleep:      sleepContext,
 		retryLimit: extractRetryLimit,
 		lastStatus: &atomic.Int64{},
+		container:  new(atomic.Pointer[containerReport]),
 	}
 }
 
@@ -864,6 +867,9 @@ func (w *ExtractionWorker) updateJobStatus(ctx context.Context, status string, f
 		Status:        status,
 		FileCount:     fileCount,
 		ExtractedSize: extractedBytes,
+		// In every report, because the Worker API may acknowledge one that it
+		// could not record on the archive's row.
+		Container: w.container.Load(),
 	}
 	for _, opt := range opts {
 		opt(&p)

@@ -136,11 +136,11 @@ func TestIndexIsReported(t *testing.T) {
 		want     string
 	}{
 		{"site.tar.gz", gzipMember(t, 6, tarOf(t, tarFile{"site/a.txt", []byte("a")}, tarFile{"site/b.txt", nil}, tarFile{"site/a.txt", []byte("b")})),
-			`running {"entryCount":2,"format":"tar.gz","index":"assets/a/_archive/container.v2","rootPrefix":"site/"}`},
+			`{"entryCount":2,"format":"tar.gz","index":"assets/a/_archive/container.v2","rootPrefix":"site/"}`},
 		{"a.tar", tarOf(t, tarFile{"a.txt", nil}),
-			`running {"entryCount":1,"format":"tar","index":"assets/a/_archive/container.v2","rootPrefix":""}`},
+			`{"entryCount":1,"format":"tar","index":"assets/a/_archive/container.v2","rootPrefix":""}`},
 		{"a.tar", sparseTar(100),
-			`running {"entryCount":1,"format":"pack","index":"assets/a/_archive/container.v2","pack":"assets/a/_archive/pack.v1","rootPrefix":""}`},
+			`{"entryCount":1,"format":"pack","index":"assets/a/_archive/container.v2","pack":"assets/a/_archive/pack.v1","rootPrefix":""}`},
 	} {
 		srv := &statusServer{}
 		ts := httptest.NewServer(srv)
@@ -150,7 +150,8 @@ func TestIndexIsReported(t *testing.T) {
 			t.Fatal(err)
 		}
 		ts.Close()
-		if got := containerReports(srv); len(got) != 1 || got[0] != tc.want {
+		// The first report comes before the index, and every later one carries it.
+		if got := containerReports(srv); len(got) != len(srv.statuses())-1 || got[0] != "running "+tc.want || got[len(got)-1] != "completed "+tc.want {
 			t.Errorf("%s: reports = %q, want %q", tc.filename, got, tc.want)
 		}
 		if got := srv.statuses(); got[1] != "running" || got[len(got)-1] != "completed" {
@@ -253,7 +254,11 @@ func TestARecordedIndexIsNotBuiltAgain(t *testing.T) {
 	if indexWrites != 1 {
 		t.Errorf("index written %d times, want once", indexWrites)
 	}
-	if got := containerReports(srv); len(got) != 2 || got[0] != got[1] {
+	got := containerReports(srv)
+	for i, report := range got {
+		_, got[i], _ = strings.Cut(report, " ")
+	}
+	if len(got) < 2 || len(slices.Compact(got)) != 1 {
 		t.Errorf("reports = %q, want the same one from both runs", got)
 	}
 }
@@ -320,7 +325,7 @@ func TestAReportedIndexIsKeptWhenALaterBuildFails(t *testing.T) {
 	w := indexWorker(t, storage, "a.tar", sparseTar(100))
 	w.cfg.WorkerAPIURL = ts.URL
 	assertExtracted(t, w.Run(context.Background()), storage.mem, "a", 1)
-	if len(containerReports(srv)) != 1 {
+	if len(containerReports(srv)) == 0 {
 		t.Fatal("the first job was meant to report its index")
 	}
 	for _, attempts := range []int{0, maxIndexAttempts} {

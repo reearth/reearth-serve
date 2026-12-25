@@ -65,13 +65,10 @@ func (w *ExtractionWorker) ensureContainerIndex(ctx context.Context, cp *JobChec
 		}
 		log.Printf("container index: %d entries, format=%s", report.EntryCount, report.Format)
 	}
-	if err := w.updateJobStatusWithRetry(ctx, "running", 0, 0, withContainer(cp.Container)); err != nil {
+	w.container.Store(cp.Container)
+	if err := w.updateJobStatusWithRetry(ctx, "running", 0, 0); err != nil {
 		log.Printf("container index: not reported: %v", w.errorText(err))
 	}
-}
-
-func withContainer(r *containerReport) jobStatusOption {
-	return func(p *jobStatusPayload) { p.Container = r }
 }
 
 func (w *ExtractionWorker) buildContainerIndex(ctx context.Context, caps indexCaps) (report *containerReport, err error) {
