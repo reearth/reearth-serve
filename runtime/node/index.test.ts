@@ -14,7 +14,7 @@ const ASSET_ID = "3f9a1c2b4d5e6f70";
 const SOCKET = "192.0.2.10";
 
 async function protectedHandler(env: Record<string, string> = {}) {
-  const runtime = buildNodeRuntime({ SIGNING_SECRET: "node-test-signing-secret", ...env });
+  const runtime = buildNodeRuntime({ SIGNING_SECRET: "node-test-signing-secret-of-32-characters", ...env });
   await runtime.deps.metadata.save({
     id: ASSET_ID, filename: "site.zip", contentType: "application/zip", size: 3,
     createdAt: 0, expiresAt: 0, type: "archive", status: "ready",
@@ -145,7 +145,7 @@ describe("the Node runtime's compat host gate (ADR-019 §5)", () => {
   test("with an external directory a service credential is decided without calling it", async () => {
     const runtime = buildNodeRuntime({
       COMPAT_GCS_HOST: "storage.localhost:8788",
-      SIGNING_SECRET: "node-test-signing-secret",
+      SIGNING_SECRET: "node-test-signing-secret-of-32-characters",
       EXTERNAL_DIRECTORY_URL: "http://127.0.0.1:1",
       OIDC_ISSUER_URL: "https://issuer.example.test/",
       OIDC_AUDIENCE: "serve",
