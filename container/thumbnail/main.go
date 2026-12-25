@@ -121,7 +121,8 @@ func handleGenerate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := generate(r.Context(), req); err != nil {
+	err := inTime(r.Context(), func(ctx context.Context) error { return generate(ctx, req) })
+	if err != nil {
 		log.Printf("generate failed for %s: %v", req.SourceKey, err)
 		var permanent permanentError
 		if errors.As(err, &permanent) {
@@ -152,16 +153,7 @@ func generate(ctx context.Context, req generateRequest) error {
 		return err
 	}
 
-	body, err := store.Get(ctx)
-	if err != nil {
-		return fmt.Errorf("get source: %w", err)
-	}
-	defer func() { _ = body.Close() }()
-
-	buf, err := source.Read(body)
-	if errors.Is(err, source.ErrFormat) || errors.Is(err, source.ErrTooLarge) {
-		return permanentError{err}
-	}
+	buf, err := readSource(ctx, store)
 	if err != nil {
 		return err
 	}
@@ -169,7 +161,7 @@ func generate(ctx context.Context, req generateRequest) error {
 	if err != nil {
 		return err
 	}
-	defer img.Close()
+	defer func() { img.Close() }()
 
 	srcLongEdge := img.Width()
 	if img.Height() > srcLongEdge {
@@ -198,17 +190,25 @@ func generate(ctx context.Context, req generateRequest) error {
 			if err := img.Resize(scale, vips.KernelLanczos3); err != nil {
 				return fmt.Errorf("resize %s: %w", spec.Name, err)
 			}
+			fixed, err := fixPixels(img)
+			if err != nil {
+				return fmt.Errorf("resize %s: %w", spec.Name, err)
+			}
+			img.Close()
+			img = fixed
 		}
 
 		out, _, err := img.ExportWebp(&vips.WebpExportParams{
 			Quality:         spec.Quality,
-			StripMetadata:   true,
 			ReductionEffort: 4,
 		})
 		if err != nil {
 			return fmt.Errorf("encode %s: %w", spec.Name, err)
 		}
 
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return permanentError{errStuck}
+		}
 		if err := store.Put(ctx, spec.Name, out); err != nil {
 			return fmt.Errorf("put %s: %w", spec.Name, err)
 		}
@@ -216,6 +216,37 @@ func generate(ctx context.Context, req generateRequest) error {
 	}
 	log.Printf("generated %d thumbnail(s) for asset=%s version=%s", produced, req.AssetID, req.VersionID)
 	return nil
+}
+
+func readSource(ctx context.Context, store objects) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, maxRead)
+	defer cancel()
+	body, err := store.Get(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("get source: %w", err)
+	}
+	defer func() { _ = body.Close() }()
+
+	buf, err := source.Read(body)
+	if errors.Is(err, source.ErrFormat) || errors.Is(err, source.ErrTooLarge) {
+		return nil, permanentError{err}
+	}
+	return buf, err
+}
+
+// fixPixels computes a resized image once. libvips only records what to do, so
+// every size made from it would repeat all the steps before it. govips has no
+// call that copies an image into memory, and an uncompressed TIFF in memory
+// keeps the pixels, the bands and the profile as they are.
+func fixPixels(img *vips.ImageRef) (*vips.ImageRef, error) {
+	params := vips.NewTiffExportParams()
+	params.Compression = vips.TiffCompressionNone
+	params.Predictor = vips.TiffPredictorNone
+	buf, _, err := img.ExportTiff(params)
+	if err != nil {
+		return nil, err
+	}
+	return vips.NewImageFromBuffer(buf)
 }
 
 // decode opens the first frame of an accepted source. govips names the libvips
@@ -235,6 +266,14 @@ func decode(buf []byte) (*vips.ImageRef, error) {
 	if err := source.CheckDimensions(img.Width(), img.Height()); err != nil {
 		img.Close()
 		return nil, permanentError{err}
+	}
+	// Drops what the source says about itself, but not the orientation, which a
+	// viewer needs, or the colour profile, which the conversion of CMYK needs.
+	// Done here because newer versions of libvips drop the orientation as well
+	// when they are told to strip on export.
+	if err := img.RemoveMetadata(); err != nil {
+		img.Close()
+		return nil, fmt.Errorf("decode source: %w", err)
 	}
 	return img, nil
 }

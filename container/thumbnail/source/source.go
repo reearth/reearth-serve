@@ -17,6 +17,7 @@ const (
 var (
 	ErrFormat   = errors.New("the source is not a JPEG, PNG, WebP or GIF image")
 	ErrTooLarge = errors.New("the source is over the thumbnail limit")
+	ErrScans    = fmt.Errorf("%w: more than %d JPEG scans", ErrTooLarge, MaxJPEGScans)
 )
 
 // Read returns the whole source, or an error before it holds more than
@@ -36,6 +37,9 @@ func read(r io.Reader, maxBytes int64) ([]byte, error) {
 	}
 	if !supported(buf) {
 		return nil, ErrFormat
+	}
+	if bytes.HasPrefix(buf, []byte("\xff\xd8")) && tooManyScans(buf) {
+		return nil, ErrScans
 	}
 	return buf, nil
 }

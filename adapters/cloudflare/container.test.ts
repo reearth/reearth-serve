@@ -1,9 +1,10 @@
 import { describe, expect, test, vi } from "vitest";
 
 // The real base class needs the `cloudflare:workers` runtime.
-vi.mock("@cloudflare/containers", () => ({ Container: class {} }));
+const stop = vi.hoisted(() => vi.fn());
+vi.mock("@cloudflare/containers", () => ({ Container: class { async onActivityExpired() { stop(); } } }));
 
-import { CloudflareContainerLauncher } from "./container";
+import { CloudflareContainerLauncher, ThumbnailContainer } from "./container";
 
 const objectStore = {
   endpoint: "https://acct.r2.cloudflarestorage.com",
@@ -34,6 +35,44 @@ function launcherWith(answer: Response) {
 }
 
 const params = { assetId: "a1", versionId: "v1", sourceKey: "assets/a1/v/v1/my photo.png", contentType: "image/png" };
+
+describe("ThumbnailContainer", () => {
+  test.each(["answers", "fails"])("is not stopped as idle until a run %s", async (end) => {
+    stop.mockClear();
+    let settle = () => {};
+    const answer = new Promise<Response>((resolve, reject) => {
+      settle = end === "answers" ? () => resolve(new Response("{}")) : () => reject(new Error("gone"));
+    });
+    const container = Object.assign(new (ThumbnailContainer as unknown as new () => ThumbnailContainer)(), {
+      startAndWaitForPorts: async () => {},
+      containerFetch: () => answer,
+    });
+    const run = container.generate({}, {}).catch(() => null);
+    await container.onActivityExpired();
+    expect(stop).not.toHaveBeenCalled();
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 14 * 60_000 });
+    await container.onActivityExpired();
+    expect(stop).not.toHaveBeenCalled();
+    vi.useRealTimers();
+    settle();
+    await run;
+    await container.onActivityExpired();
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+});
+
+test("a thumbnail container whose run never ends is stopped after a quarter of an hour", async () => {
+  stop.mockClear();
+  const container = Object.assign(new (ThumbnailContainer as unknown as new () => ThumbnailContainer)(), {
+    startAndWaitForPorts: async () => {},
+    containerFetch: () => new Promise<Response>(() => {}),
+  });
+  void container.generate({}, {});
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 16 * 60_000 });
+  await container.onActivityExpired();
+  vi.useRealTimers();
+  expect(stop).toHaveBeenCalledTimes(1);
+});
 
 describe("CloudflareContainerLauncher.generateThumbnails", () => {
   test("passes no object store key to the container", async () => {
