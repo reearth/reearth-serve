@@ -27,6 +27,9 @@ jobs:
       - run: npm ci
       - run: npm run typegen
       - run: npm run check
+      - name: Request budgets (counts only)
+        timeout-minutes: 5
+        run: npm run perf:budgets:check
       - name: Route policy mutants
         run: scripts/mutants/route-policy/run.sh
 

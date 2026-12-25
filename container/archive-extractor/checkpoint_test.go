@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -205,6 +206,38 @@ func TestStatusIsUpdatedWhileEntriesFail(t *testing.T) {
 			want := int(entries * perUpload / (statusUpdateInterval + perUpload))
 			if got := len(srv.statuses()) - beforeExtraction - completed; got < want {
 				t.Errorf("%d status updates while entries failed, want at least %d", got, want)
+			}
+		})
+	}
+}
+
+func TestCheckpointsReportTheFilesSoFar(t *testing.T) {
+	const entries = 5
+	for _, format := range []string{"zip", "tar"} {
+		t.Run(format, func(t *testing.T) {
+			srv := &statusServer{}
+			ts := httptest.NewServer(srv)
+			defer ts.Close()
+			storage := &hookStorage{MemoryStorage: NewMemoryStorage()}
+			cfg := storeArchive(t, storage, format, buildArchive(t, format, entryNames(entries)))
+			cfg.WorkerAPIURL = ts.URL
+			cfg.MaxConcurrency = 1
+			clock := &fakeClock{}
+			storage.onPut = func(context.Context, string) error {
+				clock.advance(statusUpdateInterval)
+				return nil
+			}
+			if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			var got []float64
+			for _, body := range srv.bodies {
+				if n, ok := body["fileCount"].(float64); ok && body["status"] == "running" {
+					got = append(got, n)
+				}
+			}
+			if want := []float64{1, 2, 3, 4, 5}; !slices.Equal(got, want) {
+				t.Errorf("running updates reported %v files, want %v", got, want)
 			}
 		})
 	}
