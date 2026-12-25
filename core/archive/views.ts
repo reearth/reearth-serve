@@ -70,8 +70,9 @@ const MAX_LISTING_PASSES = 4;
 const PASS_SILENCE_MS = 2_000;
 /**
  * What a listing reads of an index at once, and holds until it has gone through
- * it. Every listing under way may hold twice this for a moment, as read and as
- * pages, or more when one page is larger.
+ * it. While the next run is read, every listing under way may hold twice this,
+ * as read and as pages, and the page it is on. A page larger than this is read
+ * alone and held whole.
  */
 const INDEX_RUN_BYTES = MAX_PAGE_BYTES / 8;
 
@@ -255,7 +256,6 @@ export function indexedView(
         // Copied, or one page still held would hold the bytes of all of them.
         const bytes = end === p + 1 ? read!.bytes : read!.bytes.slice(page.offset - offset, endOf(page));
         const table = readPage(bytes, page, fields.dataEnd);
-        // A bad page past the first is refused when its turn comes.
         if (!table || !accepts(table)) break;
         tables.push(table);
       }
