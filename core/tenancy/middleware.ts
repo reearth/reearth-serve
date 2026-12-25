@@ -52,7 +52,7 @@ if (import.meta.vitest) {
   const { BearerCredential } = await import("../auth/types");
 
   const caller: VerifiedCaller = { kind: "user", sub: "idp-1", credential: new BearerCredential("t0ken") };
-  const stores = { find: vi.fn(), list: vi.fn(), listForCaller: vi.fn(), save: vi.fn(), delete: vi.fn() };
+  const stores = { find: vi.fn(), findMany: vi.fn(), list: vi.fn(), listForCaller: vi.fn(), save: vi.fn(), delete: vi.fn() };
   const admin: TenancyAdmin = { workspaces: stores, members: stores };
 
   function fakeTenancy(opts: { fail?: Error; admin?: TenancyAdmin | null } = {}) {
