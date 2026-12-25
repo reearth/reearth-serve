@@ -78,6 +78,8 @@ export interface AccessDeps extends Omit<RestrictedDeps, "siteHost"> {
    * to be on a site host and move the cookie's `Path` to `/`.
    */
   siteHost: boolean;
+  /** The ID in the file URL: the asset's, or that of one of its versions. */
+  urlId: string;
   /** Injectable clock, for tests. */
   now?: number;
 }
@@ -158,15 +160,15 @@ export async function resolveAccess(
 
   // 3. Nothing valid: a page for a browser, the Basic challenge for everyone
   //    else. `401`, not `404` — protection hides the bytes, not the existence.
-  return { kind: "challenge", response: challengeFor(request, asset.id, deps.siteHost) };
+  return { kind: "challenge", response: challengeFor(request, deps.urlId, deps.siteHost) };
 }
 
 /** The `401` a request with no usable proof gets. */
-export function challengeFor(request: Request, assetId: string, siteHost: boolean): Response {
+export function challengeFor(request: Request, urlId: string, siteHost: boolean): Response {
   if (!looksLikeBrowserNavigation(request)) return basicChallengeResponse();
   return passwordPageResponse({
-    action: authActionPath(assetId, siteHost),
-    next: visitorPath(request, assetId, siteHost),
+    action: authActionPath(urlId, siteHost),
+    next: visitorPath(request, urlId, siteHost),
   });
 }
 
@@ -184,8 +186,8 @@ function misconfiguredResponse(): Response {
  * `/_serve/auth`; the site middleware rewrites it to `/files/{id}/_serve/auth`
  * on the way in, which is the same route the apex form uses directly.
  */
-export function authActionPath(assetId: string, siteHost: boolean): string {
-  return siteHost ? `/${AUTH_PATH_SEGMENT}` : `/files/${assetId}/${AUTH_PATH_SEGMENT}`;
+export function authActionPath(urlId: string, siteHost: boolean): string {
+  return siteHost ? `/${AUTH_PATH_SEGMENT}` : `/files/${urlId}/${AUTH_PATH_SEGMENT}`;
 }
 
 /**
@@ -196,14 +198,14 @@ export function authActionPath(assetId: string, siteHost: boolean): string {
  * `303` that follows it — point at `/docs/` rather than at
  * `{name}.serve…/files/{id}/docs/`.
  */
-export function visitorPath(request: Request, assetId: string, siteHost: boolean): string {
+export function visitorPath(request: Request, urlId: string, siteHost: boolean): string {
   const url = new URL(request.url);
-  const path = siteHost ? stripFilePrefix(url.pathname, assetId) : url.pathname;
+  const path = siteHost ? stripFilePrefix(url.pathname, urlId) : url.pathname;
   return `${path}${url.search}`;
 }
 
-function stripFilePrefix(pathname: string, assetId: string): string {
-  const prefix = `/files/${assetId}`;
+function stripFilePrefix(pathname: string, urlId: string): string {
+  const prefix = `/files/${urlId}`;
   if (!pathname.startsWith(prefix)) return pathname;
   return pathname.slice(prefix.length) || "/";
 }
