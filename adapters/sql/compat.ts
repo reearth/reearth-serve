@@ -11,7 +11,8 @@ import {
 import { ProjectGone } from "../../core/asset/repository";
 import type { Row, SqlClient, SqlStatement, SqlValue } from "../../core/sql/port";
 import type { SqlGuard } from "./blob-refs";
-import { queryAll, queryFirst } from "./helpers";
+import { queryAll, queryFirst, toBytes } from "./helpers";
+import { SqlAccessKeyStore } from "./compat-s3";
 import { VERSION_ROWS } from "./original-versions";
 import { isServiceRole } from "../../core/auth/types";
 
@@ -25,7 +26,11 @@ const BUCKET_IS_EMPTY = "NOT EXISTS (SELECT 1 FROM compat_bindings WHERE bucket 
 const BUCKET_IN_PROJECT = "EXISTS (SELECT 1 FROM compat_buckets WHERE name = ?2 AND project_id = ?1)";
 
 export class SqlCompatStore implements CompatStore {
-  constructor(private db: SqlClient) {}
+  readonly accessKeys: SqlAccessKeyStore;
+
+  constructor(private db: SqlClient) {
+    this.accessKeys = new SqlAccessKeyStore(db);
+  }
 
   async findBucket(name: BucketName): Promise<CompatBucket | null> {
     const row = await queryFirst(this.db, `SELECT ${BUCKET_COLUMNS} FROM compat_buckets WHERE name = ?1`, [name]);
@@ -69,9 +74,13 @@ export class SqlCompatStore implements CompatStore {
 
   async deleteBucket(projectId: string, name: BucketName, revokedAt: number): Promise<DeleteBucketResult> {
     const guard = `${BUCKET_IN_PROJECT} AND ${BUCKET_IS_EMPTY}`;
-    const results = await this.db.batch([
+    const statements: SqlStatement[] = [
       {
         sql: `UPDATE compat_credentials SET revoked_at = ?3 WHERE bucket = ?2 AND revoked_at IS NULL AND ${guard}`,
+        args: [projectId, name, revokedAt],
+      },
+      {
+        sql: `UPDATE compat_access_keys SET revoked_at = ?3 WHERE bucket = ?2 AND revoked_at IS NULL AND ${guard}`,
         args: [projectId, name, revokedAt],
       },
       { sql: `DELETE FROM compat_uploads WHERE bucket = ?2 AND ${guard}`, args: [projectId, name] },
@@ -79,8 +88,9 @@ export class SqlCompatStore implements CompatStore {
         sql: `DELETE FROM compat_buckets WHERE name = ?2 AND project_id = ?1 AND ${BUCKET_IS_EMPTY} RETURNING name`,
         args: [projectId, name],
       },
-    ]);
-    if (results[2].rows.length > 0) return "deleted";
+    ];
+    const results = await this.db.batch(statements);
+    if (results[statements.length - 1].rows.length > 0) return "deleted";
     const bucket = await this.findBucket(name);
     return bucket?.projectId === projectId ? "not_empty" : "absent";
   }
@@ -439,6 +449,7 @@ export function compatDeleteByProject(projectId: string, guard: string): SqlStat
     `DELETE FROM compat_bindings WHERE ${ofProject} AND ${guard}`,
     `DELETE FROM compat_uploads WHERE ${ofProject} AND ${guard}`,
     `DELETE FROM compat_credentials WHERE project_id = ?1 AND ${guard}`,
+    `DELETE FROM compat_access_keys WHERE project_id = ?1 AND ${guard}`,
     `DELETE FROM compat_buckets WHERE project_id = ?1 AND ${guard}`,
   ].map((sql) => ({ sql, args: [projectId] }));
 }
@@ -530,9 +541,4 @@ function decodePhase(text: string): UploadPhase {
       hashes: result.hashes && { md5: fromBase64(result.hashes.md5), crc32c: result.hashes.crc32c },
     },
   };
-}
-
-/** node:sqlite returns a BLOB as a Uint8Array, D1 as an array of numbers. */
-function toBytes(value: unknown): Uint8Array {
-  return value instanceof Uint8Array ? new Uint8Array(value) : Uint8Array.from(value as number[]);
 }
