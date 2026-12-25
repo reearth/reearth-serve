@@ -5,7 +5,7 @@ diff --git a/container/archive-extractor/worker.go b/container/archive-extractor
 +++ b/container/archive-extractor/worker.go
 @@ -153,7 +153,7 @@
  
- 	// Listing a zip costs one ranged GET per entry, but its count is known.
+ 	// A zip's entry count is known before anything is listed.
  	if z, ok := extractor.(*ZipExtractor); ok {
 -		if err := budget.checkEntryCount(len(z.reader.File)); err != nil {
 +		if err := budget.checkEntryCount(0 * len(z.reader.File)); err != nil {

@@ -1,8 +1,9 @@
 import type { MultipartUploadResult, PresignedUploadResult, UploadSession } from "../model";
-import type { PresignedPut, PresignedUrlGenerator, UploadSessionStore } from "../repository";
-import { shouldCompress } from "../compression";
-import { generateId, storageKey } from "./shared";
+import type { PresignedPut, PresignedPutOptions, PresignedUrlGenerator, UploadSessionStore } from "../repository";
+import { gzippedByClient } from "../compression";
+import { generateId, storageKey, versionStorageKey } from "./shared";
 import { storedMediaType } from "../../file/media-type";
+import type { BlobRefStore } from "../../blob/repository";
 
 // Upload window: scale with declared size so multi-GB archives uploaded over
 // slow links don't have their presigned URLs (and the KV session that the
@@ -10,7 +11,8 @@ import { storedMediaType } from "../../file/media-type";
 // conservative floor; the cap keeps capability URLs from living for days.
 // R2 itself allows presigned expiry up to 7 days.
 const MIN_UPLOAD_EXPIRY_SECONDS = 3600; // 1 hour
-const MAX_UPLOAD_EXPIRY_SECONDS = 24 * 3600; // 24 hours
+/** No URL of a session outlives this. */
+export const MAX_UPLOAD_EXPIRY_SECONDS = 24 * 3600; // 24 hours
 const ASSUMED_UPLOAD_BYTES_PER_SECOND = 2 * 1024 * 1024;
 
 export function uploadExpirySeconds(size: number): number {
@@ -27,7 +29,7 @@ export async function createUploadSession(
     filename: string; contentType?: string; size: number; partCount?: number; sha256?: string;
     /**
      * The encoding the client states it will upload (ADR-017 P5). Honoured as
-     * given; omitted, the server decides with `shouldCompress`.
+     * given; omitted, the server decides (`gzippedByClient`).
      */
     contentEncoding?: "gzip" | "identity";
   },
@@ -40,17 +42,17 @@ export async function createUploadSession(
      * It never changes where the bytes are uploaded.
      */
     blobScope?: string | null;
+    /** The ledger the session's key is reserved in (ADR-017 §5). Without it the session has no reservation. */
+    blobRefs?: BlobRefStore;
+    /** The asset the upload adds a version to. Omitted, completing the session creates an asset. */
+    assetId?: string;
   },
 ): Promise<PresignedUploadResult | MultipartUploadResult> {
   const id = generateId();
   const now = Date.now();
   const urlExpirySeconds = uploadExpirySeconds(params.size);
   const contentType = storedMediaType(params.contentType);
-  // A stated encoding is the client's description of the bytes its declared
-  // hash names, exactly like a direct upload's `Content-Encoding`; without
-  // one the encoding is the server's decision and the client is told it.
-  const stated = params.contentEncoding !== undefined;
-  const compress = stated ? params.contentEncoding === "gzip" : shouldCompress(params.filename, params.size);
+  const compress = gzippedByClient(params);
   const sha256 = params.sha256?.toLowerCase();
   const expiresAt = now + urlExpirySeconds * 1000;
 
@@ -61,7 +63,7 @@ export async function createUploadSession(
   // confirmed (core/blob/adoption.ts), out of the client's sight.
   return startSession(sessions, presignedUrls, {
     id, now, expiresAt, urlExpirySeconds, contentType, compress, sha256,
-    key: storageKey(id, params.filename),
+    key: options?.assetId ? versionStorageKey(options.assetId, id, params.filename) : storageKey(id, params.filename),
     blobScope: sha256 ? options?.blobScope ?? undefined : undefined,
     filename: params.filename, size: params.size, partCount: params.partCount,
   }, options);
@@ -75,11 +77,18 @@ async function startSession(
     compress: boolean; sha256: string | undefined; key: string; blobScope: string | undefined;
     filename: string; size: number; partCount?: number;
   },
-  options?: { sessionId?: string | null; projectId?: string | null; skipExtraction?: boolean },
+  options?: { sessionId?: string | null; projectId?: string | null; skipExtraction?: boolean; blobRefs?: BlobRefStore; assetId?: string },
 ): Promise<PresignedUploadResult | MultipartUploadResult> {
   const { id, now, urlExpirySeconds, contentType, compress, sha256, key } = params;
   const encodingOpts = compress ? { contentEncoding: "gzip" as const } : undefined;
-  const blobFields = params.blobScope ? { blobScope: params.blobScope } : {};
+  const blobFields = {
+    ...(params.blobScope && { blobScope: params.blobScope }),
+    ...(options?.blobRefs && { reserved: true as const }),
+  };
+  // Recorded before any URL leaves the server, so whatever a client writes has
+  // a ledger row. Called once every URL is signed: their lifetime is counted
+  // from then, and the grace period of an unused reservation from its end.
+  const reserve = () => options?.blobRefs?.reserve({ key, rowId: id }, Date.now() + urlExpirySeconds * 1000);
 
   // Multipart upload
   if (params.partCount && params.partCount > 1) {
@@ -92,8 +101,11 @@ async function startSession(
       ),
     );
 
+    await reserve();
+
     const session: UploadSession = {
       id,
+      ...(options?.assetId && { assetId: options.assetId }),
       filename: params.filename,
       contentType,
       size: params.size,
@@ -122,16 +134,18 @@ async function startSession(
     };
   }
 
-  // Single PUT upload. A declared hash is signed into the URL so the store
-  // verifies the body on write (ADR-017 §2); the header that carries it comes
-  // back from the generator and is handed to the client below.
+  // The URL outlives the completion. The signed hash (ADR-017 §2) and
+  // `createOnly` let a store refuse a later write.
   const put = await presignedUrls.generatePutUrl(key, contentType, urlExpirySeconds, {
     ...encodingOpts,
     ...(sha256 && { sha256 }),
+    createOnly: true,
   });
+  await reserve();
 
   const session: UploadSession = {
     id,
+    ...(options?.assetId && { assetId: options.assetId }),
     filename: params.filename,
     contentType,
     size: params.size,
@@ -174,9 +188,12 @@ if (import.meta.vitest) {
 
   function mockPresignedUrls(): PresignedUrlGenerator {
     return {
-      generatePutUrl: vi.fn(async (key: string, _ct: string, _exp: number, opts?: { contentEncoding?: string; sha256?: string }): Promise<PresignedPut> => ({
+      generatePutUrl: vi.fn(async (key: string, _ct: string, _exp: number, opts?: PresignedPutOptions): Promise<PresignedPut> => ({
         url: `https://r2.example.com/${key}?signed=true`,
-        headers: opts?.sha256 ? { "x-amz-checksum-sha256": `b64(${opts.sha256})` } : {},
+        headers: {
+          ...(opts?.sha256 && { "x-amz-checksum-sha256": `b64(${opts.sha256})` }),
+          ...(opts?.createOnly && { "If-None-Match": "*" }),
+        },
       })),
       createMultipartUpload: vi.fn(async (_key: string, _ct: string, _opts?: { contentEncoding?: string }) => "mp-upload-id-123"),
       generateUploadPartUrl: vi.fn(async (key: string, _uid: string, part: number, _exp: number) => `https://r2.example.com/${key}?partNumber=${part}&signed=true`),
@@ -266,7 +283,7 @@ if (import.meta.vitest) {
       const single = await createUploadSession(
         sessions, presigned, { filename: "a.bin", contentType, size: 10 }, 3600,
       ) as PresignedUploadResult;
-      expect(presigned.generatePutUrl, JSON.stringify(contentType)).toHaveBeenCalledWith(expect.any(String), stored, expect.any(Number), {});
+      expect(presigned.generatePutUrl, JSON.stringify(contentType)).toHaveBeenCalledWith(expect.any(String), stored, expect.any(Number), { createOnly: true });
       expect(single.headers["Content-Type"], JSON.stringify(contentType)).toBe(stored);
       expect((await sessions.find(single.uploadId))?.contentType, JSON.stringify(contentType)).toBe(stored);
 
@@ -307,8 +324,9 @@ if (import.meta.vitest) {
       3600,
     ) as PresignedUploadResult;
 
-    expect(vi.mocked(presigned.generatePutUrl).mock.calls[0][3]).toEqual({ sha256: declared.toLowerCase() });
-    expect(result.headers["x-amz-checksum-sha256"]).toBe(`b64(${declared.toLowerCase()})`);
+    expect(vi.mocked(presigned.generatePutUrl).mock.calls[0][3]).toEqual({ sha256: declared.toLowerCase(), createOnly: true });
+    // Without either of them the store refuses the signature.
+    expect(result.headers).toMatchObject({ "x-amz-checksum-sha256": `b64(${declared.toLowerCase()})`, "If-None-Match": "*" });
     const saved = vi.mocked(sessions.save).mock.calls[0][0];
     expect(saved.sha256).toBe(declared.toLowerCase());
   });
@@ -336,7 +354,7 @@ if (import.meta.vitest) {
     ) as PresignedUploadResult;
     expect(plain.contentEncoding).toBeUndefined();
     expect(plain.headers["Content-Encoding"]).toBeUndefined();
-    expect(vi.mocked(presigned.generatePutUrl).mock.calls[0][3]).toEqual({});
+    expect(vi.mocked(presigned.generatePutUrl).mock.calls[0][3]).toEqual({ createOnly: true });
 
     // A name the server would not gzip, stated gzip.
     const sessions = mockSessions();

@@ -66,6 +66,8 @@ func unicodeName(f *zip.File) (string, bool) {
 
 func unicodePath(raw, extra []byte) []byte {
 	var found []byte
+	var rawCRC uint32
+	hashed := false
 	for len(extra) >= 4 {
 		id := binary.LittleEndian.Uint16(extra)
 		size := int(binary.LittleEndian.Uint16(extra[2:]))
@@ -73,8 +75,13 @@ func unicodePath(raw, extra []byte) []byte {
 			break
 		}
 		body := extra[4 : 4+size]
-		if id == unicodePathExtra && size >= 5 && body[0] == 1 && binary.LittleEndian.Uint32(body[1:]) == crc32.ChecksumIEEE(raw) {
-			found = body[5:]
+		if id == unicodePathExtra && size >= 5 && body[0] == 1 {
+			if !hashed {
+				rawCRC, hashed = crc32.ChecksumIEEE(raw), true
+			}
+			if binary.LittleEndian.Uint32(body[1:]) == rawCRC {
+				found = body[5:]
+			}
 		}
 		extra = extra[4+size:]
 	}

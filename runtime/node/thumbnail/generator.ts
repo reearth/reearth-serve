@@ -1,9 +1,19 @@
 import { Worker } from "node:worker_threads";
-import type { GeneratedThumbnail } from "../../../core/thumbnail/generator";
+import type { GeneratedThumbnail, InlineGenerator } from "../../../core/thumbnail/consumer";
+import type { InlineFormat } from "../../../core/thumbnail/plan";
+import { PermanentThumbnailFailure, type InlineLimits } from "../../../core/thumbnail/port";
 
-export type ImageTask = { source: ArrayBuffer; contentType: string };
+export type ImageTask = { source: ArrayBuffer; format: InlineFormat };
 /** `failure` is about the image, so another attempt would end the same way. */
 export type TaskResult = { thumbnails: GeneratedThumbnail[] } | { failure: string };
+
+/** The encoded image is held in memory, next to its pixels. */
+const MAX_SOURCE_BYTES = 64 * 1024 * 1024;
+
+/** 0 leaves every image to a container. */
+export function inlineLimits(maxMegapixels: number): InlineLimits | null {
+  return maxMegapixels === 0 ? null : { maxBytes: MAX_SOURCE_BYTES, maxPixels: maxMegapixels * 1_000_000 };
+}
 
 /** Many times what the largest allowed image takes on a free processor. */
 const TIMEOUT_MS = 120_000;
@@ -29,14 +39,16 @@ export class ThumbnailThread {
   }
 
   /**
-   * Takes over `source`, which is empty afterwards. Rejects when time runs out,
-   * because a busy machine may be the reason.
+   * Takes over `source`, which is empty afterwards. Running out of time is not
+   * a permanent failure, because a busy machine may be the reason.
    */
-  generate(task: ImageTask): Promise<TaskResult> {
-    const result = this.#last.then(() => this.#run(task));
-    this.#last = result.catch(() => {});
-    return result;
-  }
+  readonly generate: InlineGenerator = async (source, format) => {
+    const running = this.#last.then(() => this.#run({ source, format }));
+    this.#last = running.catch(() => {});
+    const result = await running;
+    if ("failure" in result) throw new PermanentThumbnailFailure(result.failure);
+    return result.thumbnails;
+  };
 
   async #run(task: ImageTask): Promise<TaskResult> {
     const worker = new Worker(this.#entry, {

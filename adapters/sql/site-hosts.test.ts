@@ -36,6 +36,7 @@ function host(over: Partial<SiteHost> = {}): SiteHost {
     verifiedAt: null,
     disabledAt: null,
     previews: false,
+    previewsOriginal: false,
     releasedAt: null,
     createdAt: 1000,
     createdBy: "u1",
@@ -64,19 +65,19 @@ describe("SqlSiteHostStore", () => {
     const hostname = `flood-map${SUFFIX}`;
     await s.insert(host());
 
-    await s.update(hostname, { disabledAt: 4000 });
+    await s.update(hostname, "3f9a1c2b4d5e6f70", { disabledAt: 4000 });
     expect(await s.find(hostname)).toEqual(host({ disabledAt: 4000 }));
 
     // previews alone leaves disabled_at where it was, and the other way round.
-    await s.update(hostname, { previews: true });
-    expect(await s.find(hostname)).toEqual(host({ disabledAt: 4000, previews: true }));
+    await s.update(hostname, "3f9a1c2b4d5e6f70", { previews: true });
+    expect(await s.find(hostname)).toEqual(host({ disabledAt: 4000, previews: true, previewsOriginal: true }));
 
-    await s.update(hostname, { disabledAt: null });
-    expect(await s.find(hostname)).toEqual(host({ disabledAt: null, previews: true }));
+    await s.update(hostname, "3f9a1c2b4d5e6f70", { disabledAt: null });
+    expect(await s.find(hostname)).toEqual(host({ disabledAt: null, previews: true, previewsOriginal: true }));
 
     // An empty patch issues no statement at all.
-    await s.update(hostname, {});
-    expect(await s.find(hostname)).toEqual(host({ previews: true }));
+    await s.update(hostname, "3f9a1c2b4d5e6f70", {});
+    expect(await s.find(hostname)).toEqual(host({ previews: true, previewsOriginal: true }));
   });
 
   test("the B5 verification columns round-trip and patch independently", async () => {
@@ -90,20 +91,20 @@ describe("SqlSiteHostStore", () => {
     expect(await s.find("map.city.example.jp")).toEqual(host(custom));
 
     // Verification writes both columns at once…
-    await s.update("map.city.example.jp", { verifiedAt: 7000, certificateStatus: "pending" });
+    await s.update("map.city.example.jp", "3f9a1c2b4d5e6f70", { verifiedAt: 7000, certificateStatus: "pending" });
     expect(await s.find("map.city.example.jp")).toEqual(
       host({ ...custom, verifiedAt: 7000, certificateStatus: "pending" }),
     );
 
     // …and the single-row GET refreshes only the certificate afterwards.
-    await s.update("map.city.example.jp", { certificateStatus: "active" });
+    await s.update("map.city.example.jp", "3f9a1c2b4d5e6f70", { certificateStatus: "active" });
     expect(await s.find("map.city.example.jp")).toEqual(
       host({ ...custom, verifiedAt: 7000, certificateStatus: "active" }),
     );
 
     // A subdomain keeps both columns null through a B3/B4 patch.
     await s.insert(host());
-    await s.update(`flood-map${SUFFIX}`, { previews: true });
+    await s.update(`flood-map${SUFFIX}`, "3f9a1c2b4d5e6f70", { previews: true });
     const row = await s.find(`flood-map${SUFFIX}`);
     expect(row?.verificationToken).toBeNull();
     expect(row?.certificateStatus).toBeNull();
@@ -113,9 +114,9 @@ describe("SqlSiteHostStore", () => {
     const s = store();
     const hostname = `flood-map${SUFFIX}`;
     await s.insert(host({ disabledAt: 4000 }));
-    await s.release(hostname, 9000);
+    await s.release(hostname, "3f9a1c2b4d5e6f70", 9000);
 
-    await s.update(hostname, { disabledAt: null, previews: true });
+    await s.update(hostname, "3f9a1c2b4d5e6f70", { disabledAt: null, previews: true });
     const row = await s.find(hostname);
     expect(row?.releasedAt).toBe(9000);
     expect(row?.disabledAt).toBe(4000);
@@ -133,7 +134,7 @@ describe("SqlSiteHostStore", () => {
   test("a released row still holds the name against a new claim", async () => {
     const s = store();
     await s.insert(host());
-    await s.release(`flood-map${SUFFIX}`, 9000);
+    await s.release(`flood-map${SUFFIX}`, "3f9a1c2b4d5e6f70", 9000);
     expect(await s.insert(host({ createdAt: 9500 }))).toBe(false);
   });
 
@@ -150,7 +151,7 @@ describe("SqlSiteHostStore", () => {
     expect((await s.listByProject("p1")).length).toBe(3);
     expect((await s.listByProject("p2")).map((h) => h.hostname)).toEqual([`d${SUFFIX}`]);
 
-    await s.release(`a${SUFFIX}`, 5000);
+    await s.release(`a${SUFFIX}`, "3f9a1c2b4d5e6f70", 5000);
     expect((await s.listByAsset("3f9a1c2b4d5e6f70")).map((h) => h.hostname)).toEqual([
       `b${SUFFIX}`, `c${SUFFIX}`,
     ]);
@@ -160,7 +161,7 @@ describe("SqlSiteHostStore", () => {
   test("release sets released_at and nulls asset_id", async () => {
     const s = store();
     await s.insert(host());
-    await s.release(`flood-map${SUFFIX}`, 9000);
+    await s.release(`flood-map${SUFFIX}`, "3f9a1c2b4d5e6f70", 9000);
     const row = await s.find(`flood-map${SUFFIX}`);
     expect(row).toMatchObject({ releasedAt: 9000, assetId: null, projectId: "p1" });
   });
@@ -168,8 +169,8 @@ describe("SqlSiteHostStore", () => {
   test("release does not restart the cooldown of an already-released row", async () => {
     const s = store();
     await s.insert(host());
-    await s.release(`flood-map${SUFFIX}`, 9000);
-    await s.release(`flood-map${SUFFIX}`, 20000);
+    await s.release(`flood-map${SUFFIX}`, "3f9a1c2b4d5e6f70", 9000);
+    await s.release(`flood-map${SUFFIX}`, "3f9a1c2b4d5e6f70", 20000);
     expect((await s.find(`flood-map${SUFFIX}`))?.releasedAt).toBe(9000);
   });
 
@@ -189,10 +190,10 @@ describe("SqlSiteHostStore", () => {
     await s.insert(custom("unverified.example.com", { verifiedAt: null, certificateStatus: null }));
     await s.insert(custom("live.example.com"));
     await s.insert(host({ hostname: `sub${SUFFIX}` }));
-    await s.release("b.example.com", 2000);
-    await s.release("a.example.com", 1000);
-    await s.release("unverified.example.com", 1000);
-    await s.release(`sub${SUFFIX}`, 1000);
+    await s.release("b.example.com", "3f9a1c2b4d5e6f70", 2000);
+    await s.release("a.example.com", "3f9a1c2b4d5e6f70", 1000);
+    await s.release("unverified.example.com", "3f9a1c2b4d5e6f70", 1000);
+    await s.release(`sub${SUFFIX}`, "3f9a1c2b4d5e6f70", 1000);
 
     expect((await s.listCertificatesToRelease(10)).map((h) => h.hostname)).toEqual(["a.example.com", "b.example.com"]);
     expect((await s.listCertificatesToRelease(1)).map((h) => h.hostname)).toEqual(["a.example.com"]);
@@ -210,9 +211,9 @@ describe("SqlSiteHostStore", () => {
     await s.insert(host({ hostname: `older${SUFFIX}` }));
     await s.insert(host({ hostname: `fresh${SUFFIX}` }));
     await s.insert(host({ hostname: `active${SUFFIX}` }));
-    await s.release(`old${SUFFIX}`, 2000);
-    await s.release(`older${SUFFIX}`, 1000);
-    await s.release(`fresh${SUFFIX}`, 9000);
+    await s.release(`old${SUFFIX}`, "3f9a1c2b4d5e6f70", 2000);
+    await s.release(`older${SUFFIX}`, "3f9a1c2b4d5e6f70", 1000);
+    await s.release(`fresh${SUFFIX}`, "3f9a1c2b4d5e6f70", 9000);
 
     expect(await s.purgeReleasedBefore(5000, 1)).toEqual([`older${SUFFIX}`]);
     expect(await s.purgeReleasedBefore(5000, 10)).toEqual([`old${SUFFIX}`]);
@@ -225,9 +226,37 @@ describe("SqlSiteHostStore", () => {
   test("remove drops a row outright", async () => {
     const s = store();
     await s.insert(host());
-    await s.remove(`flood-map${SUFFIX}`);
+    await s.remove(host());
     expect(await s.find(`flood-map${SUFFIX}`)).toBeNull();
     // …and the name is claimable again.
     expect(await s.insert(host())).toBe(true);
+  });
+
+  test("remove leaves a row that changed since it was read", async () => {
+    const s = store();
+    await s.insert(host({ verifiedAt: 7000 }));
+    for (const change of [{ verifiedAt: null }, { projectId: "p2" }, { assetId: null }, { releasedAt: 1 }, { createdAt: 1 }]) {
+      await s.remove(host({ verifiedAt: 7000, ...change }));
+    }
+    expect(await s.find(`flood-map${SUFFIX}`)).not.toBeNull();
+    await s.remove(host({ verifiedAt: 7000 }));
+    expect(await s.find(`flood-map${SUFFIX}`)).toBeNull();
+  });
+
+  test("update changes nothing for an asset that does not hold the name", async () => {
+    const s = store();
+    await s.insert(host());
+    expect(await s.update(`flood-map${SUFFIX}`, "fedcba9876543210", { verifiedAt: 7000 })).toBe(false);
+    expect(await s.find(`flood-map${SUFFIX}`)).toEqual(host());
+    expect(await s.update(`flood-map${SUFFIX}`, "3f9a1c2b4d5e6f70", { verifiedAt: 7000 })).toBe(true);
+  });
+
+  test("release changes nothing for an asset that does not hold the name", async () => {
+    const s = store();
+    await s.insert(host());
+    expect(await s.release(`flood-map${SUFFIX}`, "fedcba9876543210", 9000)).toBe(false);
+    expect(await s.find(`flood-map${SUFFIX}`)).toEqual(host());
+    expect(await s.release(`flood-map${SUFFIX}`, "3f9a1c2b4d5e6f70", 9000)).toBe(true);
+    expect((await s.find(`flood-map${SUFFIX}`))?.releasedAt).toBe(9000);
   });
 });

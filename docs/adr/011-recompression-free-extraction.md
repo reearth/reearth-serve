@@ -35,7 +35,7 @@ DEFLATE stream*, and the zip central directory already records the CRC-32 and
 uncompressed size the trailer needs. So for every entry that we would
 gzip-recompress anyway (`ShouldCompress` — includes `.gml`), the worker now:
 
-- range-GETs the entry's compressed bytes (as before, one GET per entry),
+- range-GETs the entry's compressed bytes (one GET for the data, after a 30-byte read of the local header),
 - streams them to R2 verbatim between a fixed header and a computed trailer
   (`RawDeflateExtractor` / `transmuxUpload`),
 - tees the same bytes through a side-channel `flate → MD5 + CRC-32` decode to
@@ -86,3 +86,22 @@ provisioned memory (12 GiB at $0.0000025/GiB-s ≈ $0.11/h) and disk
 - Cost per extraction is dominated by R2 storage of the output, not compute;
   see the capacity notes in ADR-008 (instance-type table superseded by this
   ADR's choice of `standard-4`).
+
+## Follow-up (2026-12-25): the same method at request time
+
+ADR-018 uses the method of §1 when a file is requested, not only when an archive
+is extracted. The Worker wraps a zip entry's own DEFLATE bytes in a gzip header
+and trailer and sends them undecoded (ADR-018 §3). It does the same with a run
+of segments of a repacked archive, for an entry of 1 MiB or more (ADR-018 §5).
+
+The other formats have no DEFLATE stream of their own for each entry, so nothing
+can be copied through when they are extracted:
+
+- tar, tar.gz, tar.bz2, tar.xz, tar.zst and 7z entries are decoded and then
+  compressed again at `BestSpeed`, as §2 describes for tar.
+- Repacking also compresses the contents again, with a full flush at least every
+  1 MiB so that a reader can start there. It runs only when a setting that reads
+  archives in place is on, and only for an archive that cannot be read from the
+  middle as it is.
+
+Every gzip body, transmuxed, extracted or repacked, is a single gzip member.

@@ -27,6 +27,9 @@ type JobCheckpoint struct {
 	RetryLimitStops       int          `json:"retryLimitStops,omitempty"` // runs that stopped at the retry limit
 	Errors                []EntryError `json:"errors,omitempty"`          // the first maxCheckpointErrors by index
 	ErrorCount            int          `json:"errorCount,omitempty"`      // errors up to LastProcessedIndex
+
+	Container     *containerReport `json:"container,omitempty"` // the index, once written
+	IndexAttempts int              `json:"indexAttempts,omitempty"`
 }
 
 // keepError keeps the errors with the lowest indexes, because the resume index

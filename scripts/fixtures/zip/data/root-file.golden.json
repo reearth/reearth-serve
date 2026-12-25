@@ -1,0 +1,15 @@
+{
+  "archive": "root-file.zip",
+  "entries": [
+    {
+      "path": "other.txt",
+      "size": 5,
+      "crc32": "d9583520"
+    },
+    {
+      "path": "root-file",
+      "size": 43,
+      "crc32": "73d44f6f"
+    }
+  ]
+}

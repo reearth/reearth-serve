@@ -72,6 +72,7 @@ export function toSiteHostDto(host: SiteHostRow, baseUrl: string): SiteHostDto {
     projectId: host.projectId,
     kind: host.kind,
     previews: host.previews,
+    previewsOriginal: host.previews && host.previewsOriginal === true,
     verifiedAt: host.verifiedAt,
     certificateStatus: host.certificateStatus,
     disabledAt: host.disabledAt,
@@ -84,9 +85,8 @@ export function toSiteHostDto(host: SiteHostRow, baseUrl: string): SiteHostDto {
 /**
  * The DNS the customer still has to publish (ADR-013 B5), or nothing.
  *
- * Shown while a custom row is unverified and withheld once it is: after
- * verification the record has served its purpose, and echoing the token back
- * on every read would spread a secret for no reason.
+ * Shown while a custom row is unverified and left out once it is: after
+ * verification there is nothing left to publish.
  */
 function pendingInstructions(
   host: SiteHostRow,
@@ -126,10 +126,12 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
         "`hostname` may be the bare label or the full host. For `custom` it is the whole " +
         "hostname the customer owns; the response carries the TXT record to publish and " +
         "the CNAME target, and the host does not resolve until `POST …/verify` passes. " +
+        "A domain that another project claimed but did not verify can be claimed once this " +
+        "project's TXT record is published; until then the 400 names that record. " +
         "Project archive assets only; editor or above; 20 active names per project.",
       responses: {
         201: { description: "Host claimed", content: { "application/json": { schema: resolver(siteHostResponseSchema) } } },
-        400: { description: "Invalid, reserved, taken or on cooldown", content: { "application/json": { schema: resolver(errorResponseSchema) } } },
+        400: { description: "Invalid, reserved, taken, on cooldown, or claimed by another project and not proven yet", content: { "application/json": { schema: resolver(errorResponseSchema) } } },
         404: { description: "Asset not found", content: { "application/json": { schema: resolver(errorResponseSchema) } } },
         503: { description: "Site hosts are not enabled on this server", content: { "application/json": { schema: resolver(errorResponseSchema) } } },
       },
@@ -199,7 +201,7 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
         "Looks up `TXT _reearth-serve-verify.<hostname>` (ADR-013 B5). When it carries this " +
         "row's token the host is verified, certificate issuance starts and the domain begins " +
         "resolving; otherwise the record to publish is returned with a 409. Attempts are rate " +
-        "limited per hostname. Verifying an already-verified domain refreshes its certificate " +
+        "limited per project and hostname. Verifying an already-verified domain refreshes its certificate " +
         "status.",
       responses: {
         200: { description: "Verified", content: { "application/json": { schema: resolver(siteHostResponseSchema) } } },
@@ -244,7 +246,8 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
       summary: "Update a site host's publish state or preview flag",
       description:
         "Disables or enables a name (ADR-013 B3) and toggles `v{n}--` / `latest--` " +
-        "preview hosts (B4). A disabled name is held and answers 503. Released names " +
+        "preview hosts (B4). Turning previews on also covers `v0--`, the asset's first upload, once it " +
+        "has a version 0 (ADR-005). A disabled name is held and answers 503. Released names " +
         "cannot be updated.",
       responses: {
         200: { description: "Host updated", content: { "application/json": { schema: resolver(siteHostResponseSchema) } } },
@@ -284,7 +287,8 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
       summary: "Release a site host",
       description:
         "Releases the name (ADR-013 B3). The host answers 410 for 30 days and the name " +
-        "cannot be claimed again until that cooldown ends.",
+        "cannot be claimed again until that cooldown ends. A custom domain that was never " +
+        "verified has no cooldown.",
       responses: {
         204: { description: "Host released" },
         404: { description: "Asset or host not found", content: { "application/json": { schema: resolver(errorResponseSchema) } } },

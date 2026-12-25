@@ -1,8 +1,8 @@
 import type { Deps } from "../../core/types";
 import { R2FileStorage } from "./storage";
 import {
-  SqlMetadataStore, SqlJobStore, SqlProjectStore,
-  SqlStorageUsageStore, SqlVersionStore,
+  SqlJobStore, SqlProjectStore,
+  SqlStorageUsageStore,
   SqlCleanupPendingStore,
 } from "../sql/stores";
 import { R2PresignedUrlGenerator } from "./presigned";
@@ -16,8 +16,22 @@ import type { VerificationMessage } from "../../core/integrity/verification";
 import { DEFAULT_BACKFILL_BATCH_SIZE, type BackfillMessage } from "../../core/integrity/backfill";
 import { SqlIntegrityBackfillStore } from "../sql/integrity-backfill";
 import { D1SqlClient } from "./sql";
-import { SqlAtomicWrites } from "../sql/writes";
-import { SqlSiteHostStore } from "../sql/site-hosts";
+import { buildEventLog } from "../events";
+import { buildWebhooks, parseWebhookSettings } from "../webhooks";
+import { EventRecorder } from "../sql/events";
+import { recordingStores } from "../sql/recording-stores";
+import { parseErasureSecret } from "../../core/event/operator-auth";
+import { MIN_LIVE_DAYS_ON_D1, parseEventRetention } from "../../core/event/settings";
+import type { WebhookWake } from "../../core/webhook/deliver";
+import { DohAddressResolver } from "../doh/addresses";
+import { CloudflareWebhookTransport } from "./webhook-transport";
+import { parseOriginalVersions } from "../../core/asset/original-versions";
+import { SqlOriginalVersionStore } from "../sql/original-versions";
+import { SqlRequestLimits } from "../sql/request-limits";
+import { SqlThumbnailRows } from "../sql/thumbnails";
+import { ISOLATE_INLINE_LIMITS } from "../../core/thumbnail/port";
+import { SqlUsageLedger } from "../sql/usage";
+import { parseStorageQuotas } from "../../core/usage/quota";
 import { SqlCompatStore } from "../sql/compat";
 import { SqlBlobRefStore } from "../sql/blob-refs";
 import { DohDnsResolver } from "../doh/dns";
@@ -26,12 +40,19 @@ import { NoopProvisioner, type CustomHostnameProvisioner } from "../../core/site
 import { apexHost } from "../../core/site/middleware";
 import { parseCredentialedOrigins } from "../../core/file/cors";
 import { parseCompatHosts } from "../../core/compat/hosts";
+import { parseS3Settings } from "../../core/compat/s3/settings";
 import { parseSignedPathPrefix } from "../../core/compat/gcs/signed-url";
+import { compatApiOrigin } from "../../core/compat/handler";
+import { parseNoticeConfig } from "../../core/compat/notice-config";
+import { parseUpstreams } from "../../core/compat/upstream";
+import { upstreamsOf } from "../../core/compat/upstream-client";
+import { rawFetch } from "./raw-fetch";
 import { checkSiteIsolation, PUBLIC_SUFFIX_OVERRIDE_NOTICE } from "../../core/site/isolation";
 import { anonymousUploadEnabled } from "../../core/auth/anonymous-upload";
 import { WebCryptoDeliveryTokenCodec } from "../webcrypto/delivery-token";
 import { parseDeliveryTokenKeys, type DeliveryTokenCodec } from "../../core/access/token";
 import type { ArchiveCache } from "../../core/archive";
+import { needsArchiveIndex, parseArchiveSettings } from "../../core/asset/archive-settings";
 
 // Anonymous sessions are identity, not content — they must outlive the
 // demo asset TTL. A large multipart upload can take many hours between the
@@ -45,6 +66,21 @@ const DEFAULT_STUCK_THRESHOLD_MS = 24 * 60 * 60 * 1000; // 24 hours
 // Workers scheduled invocations cap around 1000 subrequests per run; the cron
 // spends ~70% of that on the cleanup loop and leaves the rest for retriggers.
 const CLEANUP_SUBREQUEST_BUDGET = 700;
+
+/** Keys one S3 DeleteObjects may delete: each costs about 14 of an invocation's ~1000 subrequests. */
+const S3_DELETES_PER_REQUEST = 50;
+
+/**
+ * A request has 30 seconds of processor time by default. MD5, CRC32C and a
+ * checksum the client asked for take about 16 of them for 2 GiB on a fast core.
+ */
+const HASHED_BYTES_PER_REQUEST = 2 * 1024 * 1024 * 1024;
+
+/** R2 takes at most 5 MiB less than 5 GiB in one put, which is how a finished upload is written. */
+const STORED_BYTES_PER_REQUEST = (5 * 1024 - 5) * 1024 * 1024;
+
+/** An import's MD5 and CRC32C run on the CPU time of one scheduled invocation. */
+const MAX_IMPORT_BYTES = 1024 * 1024 * 1024;
 
 /**
  * Cloudflare composition root: the one place that turns Workers bindings into
@@ -61,7 +97,11 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
   }
   const objectStore = r2Credentials(env);
   const tenancyConfig = parseTenancyConfig(env);
-  const compatHosts = parseCompatHosts({ api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST }, { baseUrl: env.BASE_URL, siteHostSuffix: env.SITE_HOST_SUFFIX });
+  const archiveSettings = parseArchiveSettings(env);
+  const quotas = parseStorageQuotas(env);
+  const compatHosts = parseCompatHosts({ api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST, s3: env.COMPAT_S3_HOST }, { baseUrl: env.BASE_URL, siteHostSuffix: env.SITE_HOST_SUFFIX });
+  const compatS3 = parseS3Settings(compatHosts.s3, { region: env.COMPAT_S3_REGION, secretKeys: env.COMPAT_SECRET_KEYS });
+  const upstreams = parseUpstreams(env.COMPAT_UPSTREAMS);
   // One KeyValue per invocation, shared by every store that only needs
   // "JSON blob under a key with a TTL" (ADR-012 §2).
   const kv = new CloudflareKeyValue(env.KV);
@@ -73,11 +113,40 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     ? new CloudflareJobQueue<ExtractionMessage | VerificationMessage | BackfillMessage>(env.EXTRACTION_QUEUE)
     : null;
 
+  const blobStorageEnabled = env.BLOB_STORAGE_ENABLED === "true";
+  const storage = new R2FileStorage(env.STORAGE);
+  const containers = new CloudflareContainerLauncher({
+    archiveExtractor: env.ARCHIVE_EXTRACTOR ?? null,
+    thumbnailGenerator: env.THUMBNAIL_GENERATOR ?? null,
+    baseUrl: env.BASE_URL,
+    objectStore,
+    internalApiSecret: env.INTERNAL_API_SECRET ?? null,
+    storage,
+    archiveIndex: needsArchiveIndex(archiveSettings),
+  });
+  const webhookQueue = env.WEBHOOK_QUEUE ? new CloudflareJobQueue<WebhookWake>(env.WEBHOOK_QUEUE) : null;
+  const webhookSettings = parseWebhookSettings(env);
+  const recorder = new EventRecorder(sql, {
+    webhooks: webhookSettings !== null,
+    wake: async () => { await webhookQueue?.send({ kind: "webhook-wake" }); },
+  });
+  const originalVersions = parseOriginalVersions(env.ORIGINAL_VERSIONS);
+  const stores = recordingStores(sql, recorder, { assignOriginals: originalVersions === "on", quotas });
+
   return {
-    metadata: new SqlMetadataStore(sql),
-    versions: new SqlVersionStore(sql),
-    writes: new SqlAtomicWrites(sql),
-    storage: new R2FileStorage(env.STORAGE),
+    ...stores,
+    eventLog: buildEventLog(sql, parseEventRetention(env, MIN_LIVE_DAYS_ON_D1), parseErasureSecret(env)),
+    webhooks: buildWebhooks(webhookSettings, {
+      sql, events: recorder, siteHosts: stores.siteHosts,
+      hosts: {
+        baseUrl: env.BASE_URL, siteHostSuffix: env.SITE_HOST_SUFFIX, siteFallbackOrigin: env.SITE_FALLBACK_ORIGIN,
+        compatApiHost: compatHosts.api, compatObjectsHost: compatHosts.objects, compatS3,
+      },
+      transport: (allowed) => new CloudflareWebhookTransport(new DohAddressResolver(env.SITE_DNS_RESOLVER_URL || undefined), allowed),
+      // Without the queue only the schedule sends, a bounded number each time.
+      wake: webhookQueue ?? { send: async () => {} },
+    }),
+    storage,
     uploadSessions: new KeyValueUploadSessionStore(kv),
     presignedUrls: objectStore ? new R2PresignedUrlGenerator(objectStore) : null,
     jobs: new SqlJobStore(sql),
@@ -89,19 +158,24 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     backfillQueue: containerJobs,
     integrityBackfills: new SqlIntegrityBackfillStore(sql),
     thumbnailQueue: env.THUMBNAIL_QUEUE ? new CloudflareJobQueue(env.THUMBNAIL_QUEUE) : null,
-    storageUsage: new SqlStorageUsageStore(sql),
+    thumbnails: {
+      generators: { inline: ISOLATE_INLINE_LIMITS, container: containers.thumbnailGeneratorAvailable },
+      rows: new SqlThumbnailRows(sql),
+    },
+    requestLimits: new SqlRequestLimits(sql),
+    storageUsage: new SqlStorageUsageStore(sql, quotas),
     pendingCleanup: new SqlCleanupPendingStore(sql),
     blobRefs: new SqlBlobRefStore(sql),
     // Both flags are wrangler secrets, not [vars], so a deploy never resets
     // them and `wrangler secret list` shows what is on (see wrangler.toml).
     anonymousUploadEnabled: anonymousUploadEnabled(env),
+    blobStorageEnabled,
     // Site hosts (ADR-013 B1). Off until the zone carries the wildcard DNS
     // record and a certificate for the suffix; see wrangler.toml.
     siteHostSuffix: env.SITE_HOST_SUFFIX || undefined,
     // Named sites (ADR-013 B2). The table is always wired up: reading and
     // listing names works even where the suffix is unset, so enabling the
     // feature later does not lose rows.
-    siteHosts: new SqlSiteHostStore(sql),
     // Custom domains (ADR-013 B5). DNS-over-HTTPS rather than a Cloudflare
     // binding, so the identical resolver runs on Node.
     dns: new DohDnsResolver(env.SITE_DNS_RESOLVER_URL || undefined),
@@ -119,6 +193,9 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     archives,
     compat: new SqlCompatStore(sql),
     compatApiHost: compatHosts.api,
+    compatS3: compatS3 && { ...compatS3, deletesPerRequest: S3_DELETES_PER_REQUEST },
+    compatUpstreams: upstreams && upstreamsOf(upstreams, rawFetch, MAX_IMPORT_BYTES),
+    compatNotice: parseNoticeConfig({ notice: env.COMPAT_ARCHIVE_NOTICE, key: env.COMPAT_NOTICE_KEY }, compatApiOrigin(compatHosts.api, env.BASE_URL)),
     compatObjectsHost: compatHosts.objects,
     compatSignedPathPrefix: parseSignedPathPrefix(env.COMPAT_SIGNED_PATH_PREFIX),
 
@@ -135,23 +212,25 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     },
     tenancy: buildTenancy(tenancyConfig, { sql, kv }),
     serviceAuthorizer: serviceAuthorizer(tenancyConfig),
-    containers: new CloudflareContainerLauncher({
-      archiveExtractor: env.ARCHIVE_EXTRACTOR ?? null,
-      thumbnailGenerator: env.THUMBNAIL_GENERATOR ?? null,
-      baseUrl: env.BASE_URL,
-      objectStore,
-      internalApiSecret: env.INTERNAL_API_SECRET ?? null,
-    }),
+    containers,
     extractionStuckThresholdMs:
       parseInt(env.EXTRACTION_STUCK_THRESHOLD_SECONDS || "", 10) * 1000 || DEFAULT_STUCK_THRESHOLD_MS,
-    limits: { subrequestBudget: CLEANUP_SUBREQUEST_BUDGET },
+    limits: {
+      subrequestBudget: CLEANUP_SUBREQUEST_BUDGET,
+      hashedBytesPerRequest: HASHED_BYTES_PER_REQUEST,
+      storedBytesPerRequest: STORED_BYTES_PER_REQUEST,
+    },
+    archiveSettings,
     // Hashing rows stored before ADR-017 (P4). Off unless "true": each run
     // reads a whole object in the extractor container, so turning it on is an
-    // operator's decision about capacity.
+    // operator's decision about capacity. Needs blob storage on: its jobs are
+    // unknown to a release from before ADR-017.
     backfillSettings: {
-      enabled: env.INTEGRITY_BACKFILL_ENABLED === "true",
+      enabled: blobStorageEnabled && env.INTEGRITY_BACKFILL_ENABLED === "true",
       batchSize: parseInt(env.INTEGRITY_BACKFILL_BATCH_SIZE || "", 10) || DEFAULT_BACKFILL_BATCH_SIZE,
     },
+    originalVersions: { mode: originalVersions, store: new SqlOriginalVersionStore(sql, recorder) },
+    usageLedger: new SqlUsageLedger(sql),
     deliveryTokens: codecForIsolate(env.DELIVERY_TOKEN_KEYS),
   };
 }

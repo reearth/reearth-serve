@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { fixture } from "../../adapters/memory/fixture";
+import { storeCredentials } from "../../adapters/memory/service-fixture";
 import { MemoryProjectStore } from "../../adapters/memory/site-fixture";
 import { buildNodeRuntime } from "../../runtime/node/deps";
 import { HOLD_STALE_MS, objectLayer } from "./layer";
-import { resumableUploads, stagingPrefix, sweepUploads, UPLOAD_TTL_MS, type DeclaredHashes } from "./upload";
+import { stagingPrefix } from "./commit";
+import { resumableUploads, sweepUploads, UPLOAD_TTL_MS, type DeclaredHashes } from "./upload";
+import type { SqlClient } from "../sql/port";
 import type { BucketName, CredentialId, ObjectKey, PutMeta, UploadId } from "./model";
 import type { Deps } from "../types";
 
@@ -23,15 +26,18 @@ async function memoryDeps(): Promise<Deps> {
   const projects = new MemoryProjectStore();
   await projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
   const f = await fixture({ projects });
-  await f.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
+  await f.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
+  await storeCredentials(f.compat, ["cred-a"]);
   f.deps.pendingCleanup = { add: async () => {}, list: async () => [], remove: async () => {} };
   return f.deps as Deps;
 }
 
 async function sqlDeps(): Promise<Deps> {
   const { deps } = buildNodeRuntime({ SIGNING_SECRET: "x" });
+  deps.recordAs = () => deps;
   await deps.projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
-  await deps.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
+  await deps.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
+  await storeCredentials(deps.compat, ["cred-a"]);
   return deps;
 }
 
@@ -147,32 +153,35 @@ describe("a new-key owner keeps its claim while it copies", () => {
   });
 });
 
-describe("a session leaves only after its staged chunks are queued for cleanup", () => {
+describe("a session leaves in the write that queues its staged chunks for cleanup", () => {
   const BLIP = new Error("d1 blip");
 
-  test("(sql) R4: a sweep whose cleanup queue fails once queues the chunks on the next tick", async () => {
+  test("(sql) R4: a sweep that fails has dropped nothing, and queues the chunks on the next tick", async () => {
     const deps = await sqlDeps();
     const c = client(deps);
     const id = await begin(c, "x.bin");
     await c.uploads.append(id, BUCKET, { start: 0, size: 10, total: null }, stream(fill(10, "x")), NO_HASH);
-    vi.spyOn(deps.pendingCleanup, "add").mockRejectedValueOnce(BLIP);
-    await expect(sweepUploads(deps, c.clock.now + UPLOAD_TTL_MS + 1)).rejects.toThrow(BLIP);
+    const { db } = deps.compat as unknown as { db: SqlClient };
+    const batch = db.batch.bind(db);
+    // The last statement fails, as when the store goes away before the batch is through.
+    vi.spyOn(db, "batch").mockImplementationOnce((statements) => batch([...statements, { sql: "SELECT * FROM gone", args: [] }]));
+    await expect(sweepUploads(deps, c.clock.now + UPLOAD_TTL_MS + 1)).rejects.toThrow("no such table: gone");
+    expect(await deps.compat.findUpload(id)).not.toBeNull();
+    expect(await deps.pendingCleanup.list(100)).toEqual([]);
     expect(await sweepUploads(deps, c.clock.now + UPLOAD_TTL_MS + 2)).toMatchObject({ sessions: 1 });
     expect(await deps.compat.findUpload(id)).toBeNull();
     expect(await deps.pendingCleanup.list(100)).toContainEqual(expect.objectContaining({ prefix: stagingPrefix(id) }));
   });
 
-  test("(sql) R4: a cancel whose cleanup fails leaves a gone session the sweep cleans up", async () => {
+  test("(sql) R4: a cancel that cannot delete the chunks has queued them", async () => {
     const deps = await sqlDeps();
     const c = client(deps);
     const id = await begin(c, "y.bin");
     await c.uploads.append(id, BUCKET, { start: 0, size: 10, total: null }, stream(fill(10, "y")), NO_HASH);
     vi.spyOn(deps.storage, "list").mockRejectedValueOnce(BLIP);
-    vi.spyOn(deps.pendingCleanup, "add").mockRejectedValueOnce(BLIP);
     vi.spyOn(console, "error").mockImplementation(() => {});
-    await expect(c.uploads.cancel(id, BUCKET)).rejects.toThrow(BLIP);
+    expect(await c.uploads.cancel(id, BUCKET)).toEqual({ ok: true, value: { kind: "cancelled" } });
     expect(await c.uploads.status(id, BUCKET)).toEqual({ ok: false, error: { code: "no_such_upload" } });
-    expect(await sweepUploads(deps, c.clock.now + UPLOAD_TTL_MS + 1)).toMatchObject({ sessions: 1 });
     expect(await deps.pendingCleanup.list(100)).toContainEqual(expect.objectContaining({ prefix: stagingPrefix(id) }));
   });
 });

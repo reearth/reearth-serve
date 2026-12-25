@@ -3,12 +3,13 @@ kills: ^TestOnlyAnArchiveOverALimitIsReportedAsPermanent$/^a_stop_at_the_retry_l
 diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
 --- a/container/archive-extractor/worker.go
 +++ b/container/archive-extractor/worker.go
-@@ -801,7 +801,7 @@
- 	}
+@@ -811,7 +811,7 @@
  	return w.updateJobStatusWithRetry(ctx, "failed", 0, 0,
- 		withError(runErr.Error()+"\n---LOG---\n"+logText),
--		func(p *jobStatusPayload) { p.Permanent = errors.Is(runErr, errArchiveLimit) })
-+		func(p *jobStatusPayload) { p.Permanent = true })
+ 		withError(errText+"\n---LOG---\n"+logText),
+ 		func(p *jobStatusPayload) {
+-			p.Permanent = errors.Is(runErr, errArchiveLimit) || errors.Is(runErr, errArchiveUnsupported)
++			p.Permanent = true
+ 		})
  }
  
- func (w *ExtractionWorker) updateJobStatus(ctx context.Context, status string, fileCount int, extractedBytes int64, opts ...jobStatusOption) error {
+ func (w *ExtractionWorker) withoutArchiveKey(text string) string {

@@ -1,0 +1,14 @@
+The checksum of a decoded 7z header is not checked.
+kills: ^TestSevenZipRefusals$/^encoded_header_checksum$
+diff --git a/container/archive-extractor/sevenzip.go b/container/archive-extractor/sevenzip.go
+--- a/container/archive-extractor/sevenzip.go
++++ b/container/archive-extractor/sevenzip.go
+@@ -96,7 +96,7 @@
+ 	if err != nil {
+ 		return nil, fmt.Errorf("failed to decode header: %w", err)
+ 	}
+-	if !checksum.matches(crc32.ChecksumIEEE(decoded)) {
++	if checksum.defined && len(decoded) == 0 {
+ 		return nil, errors.New("decoded header checksum mismatch")
+ 	}
+ 	return decoded, nil

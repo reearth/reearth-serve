@@ -14,6 +14,7 @@
  */
 
 import type { AssetMetadata } from "../asset/model";
+import { MAX_FORM_BYTES, readBody } from "../body-limit";
 import {
   buildSetCookie,
   COOKIE_MAX_AGE_SECONDS,
@@ -21,6 +22,7 @@ import {
   shouldUseSecureCookie,
 } from "./cookie";
 import {
+  formTooLargeResponse,
   noStoreHeaders,
   passwordPageResponse,
   rateLimitedResponse,
@@ -56,6 +58,7 @@ export async function handleAuthSubmit(
   if (!protection) return signingSecretMissingResponse();
 
   const form = await readForm(request);
+  if (!form) return formTooLargeResponse();
   const action = authActionPath(asset.id, deps.siteHost);
   const fallback = deps.siteHost ? "/" : `/files/${asset.id}/`;
   const next = safeNextPath(form.next, fallback);
@@ -93,11 +96,14 @@ export async function handleAuthSubmit(
  *
  * A body that is not a form at all (a probe, a crawler) yields neither field
  * and lands on the wrong-password path, which is the right answer: it is an
- * attempt, and it should be counted as one.
+ * attempt, and it should be counted as one. Null when the form is too large to
+ * read: no password in it is tried.
  */
-async function readForm(request: Request): Promise<{ password?: string; next?: string }> {
+async function readForm(request: Request): Promise<{ password?: string; next?: string } | null> {
   try {
-    const data = await request.formData();
+    const body = await readBody(request, MAX_FORM_BYTES);
+    if (!body) return null;
+    const data = await new Response(body, { headers: { "Content-Type": request.headers.get("Content-Type") ?? "" } }).formData();
     const password = data.get("password");
     const next = data.get("next");
     return {

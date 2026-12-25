@@ -7,6 +7,7 @@ import type { Deps } from "../types";
 import type { QueueMessage } from "../queue/port";
 import { touchPendingJob } from "../job/usecase";
 import { handleVerificationQueue, isVerificationMessage, type VerificationMessage } from "../integrity/verification";
+import { handleVersionVerificationQueue, isVersionVerification } from "../asset/version-verification";
 import { handleBackfillQueue, isBackfillMessage, type BackfillMessage } from "../integrity/backfill";
 
 /** One extraction run, addressed by job (ADR-005, amendment 2026-11-05). */
@@ -45,7 +46,7 @@ export async function extractionMessageForJob(
     };
   }
   const asset = await metadata.find(job.assetId);
-  if (!asset?.archiveFormat) return null;
+  if (!asset?.archiveFormat || asset.originalDeleted) return null;
   return {
     jobId: job.id,
     assetId: job.assetId,
@@ -69,17 +70,38 @@ export async function handleQueue(
   deps: Deps,
 ): Promise<void> {
   const verification: QueueMessage<VerificationMessage>[] = [];
+  const versionVerification: QueueMessage<VerificationMessage>[] = [];
   const backfill: QueueMessage<BackfillMessage>[] = [];
   const extraction: QueueMessage<ExtractionMessage>[] = [];
   for (const m of messages) {
-    if (isVerificationMessage(m.body)) verification.push(m as QueueMessage<VerificationMessage>);
+    if (isVerificationMessage(m.body)) {
+      const forVersion = await verifiesVersion(m.body, deps);
+      if (forVersion === null) m.retry();
+      else (forVersion ? versionVerification : verification).push(m as QueueMessage<VerificationMessage>);
+    }
     else if (isBackfillMessage(m.body)) backfill.push(m as QueueMessage<BackfillMessage>);
     else extraction.push(m as QueueMessage<ExtractionMessage>);
   }
   if (verification.length > 0) await handleVerificationQueue(verification, deps);
+  if (versionVerification.length > 0) await handleVersionVerificationQueue(versionVerification, deps);
   if (extraction.length > 0) await handleExtractionMessages(extraction, deps);
   // Last: the backfill is the lowest-priority work on this queue.
   if (backfill.length > 0) await handleBackfillQueue(backfill, deps);
+}
+
+/**
+ * The job decides: an older release sends a version's job again in a message
+ * that does not name the version. Null when the job could not be read; a
+ * version settled as its asset would be judged by the wrong bytes.
+ */
+async function verifiesVersion(message: VerificationMessage, deps: Deps): Promise<boolean | null> {
+  if (isVersionVerification(message)) return true;
+  try {
+    return Boolean((await deps.jobs.find(message.jobId))?.versionId);
+  } catch (e) {
+    console.error(`Could not read job ${message.jobId}; its message is tried again:`, e);
+    return null;
+  }
 }
 
 async function handleExtractionMessages(
@@ -100,6 +122,10 @@ async function handleExtractionMessages(
     // Messages enqueued before `jobId` existed belong to the asset's own job.
     const params = { ...message.body, jobId: message.body.jobId ?? message.body.assetId };
     try {
+      if (!params.versionId && (await deps.metadata.find(params.assetId))?.originalDeleted) {
+        message.ack();
+        continue;
+      }
       await deps.containers.launchArchiveExtractor(params);
       message.ack();
     } catch (e) {

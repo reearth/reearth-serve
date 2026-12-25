@@ -1,3 +1,4 @@
+import { parseArchiveSettings, type ArchiveSettings } from "../../core/asset/archive-settings";
 import { parseDeliveryTokenKeys, type DeliveryKeyRing } from "../../core/access/token";
 
 /**
@@ -11,11 +12,18 @@ import { parseTenancyConfig, type TenancyConfig } from "../../adapters/tenancy";
 
 import { parseCredentialedOrigins } from "../../core/file/cors";
 import { classifyCompatHost, parseCompatHosts, type CompatHostConfig } from "../../core/compat/hosts";
+import { parseS3Settings, type S3Settings } from "../../core/compat/s3/settings";
 import { parseSignedPathPrefix } from "../../core/compat/gcs/signed-url";
+import { compatApiOrigin } from "../../core/compat/handler";
+import { parseNoticeConfig, type NoticeConfig } from "../../core/compat/notice-config";
+import { parseUpstreams, type UpstreamProfile } from "../../core/compat/upstream";
 import { checkSiteIsolation } from "../../core/site/isolation";
 import { isApexHost, normalizeSiteHostSuffix, siteHostLabel } from "../../core/site/middleware";
+import { parseStorageQuotas, type StorageQuotas } from "../../core/usage/quota";
 import { anonymousUploadEnabled } from "../../core/auth/anonymous-upload";
 import { DEFAULT_BACKFILL_BATCH_SIZE } from "../../core/integrity/backfill";
+import { parseEventRetention, type EventRetention } from "../../core/event/settings";
+import { parseOriginalVersions, type OriginalVersionsMode } from "../../core/asset/original-versions";
 
 /** What starts containers for archives and large images. */
 export type ContainerLauncherConfig = "none" | DockerLauncherConfig;
@@ -38,6 +46,8 @@ export type NodeConfig = {
   /** `CREDENTIALED_ORIGINS`, parsed; a malformed entry fails `loadConfig`. */
   credentialedOrigins: string[];
   anonymousUploadEnabled: boolean;
+  /** `BLOB_STORAGE_ENABLED=true`: uploads may be stored by hash (ADR-017, Rollout). Off by default. */
+  blobStorageEnabled: boolean;
   /**
    * Listen on loopback addresses only: anonymous upload is on without
    * `ANONYMOUS_UPLOAD_IN_PRODUCTION=true`. `BASE_URL` alone cannot tell, since
@@ -83,9 +93,13 @@ export type NodeConfig = {
   /**
    * `INTEGRITY_BACKFILL_ENABLED=true`: the cron hashes rows stored before
    * ADR-017, at most `INTEGRITY_BACKFILL_BATCH_SIZE` jobs open at once
-   * (ADR-017 P4). Off by default.
+   * (ADR-017 P4). Off by default, and without `BLOB_STORAGE_ENABLED`.
    */
   backfill: { enabled: boolean; batchSize: number };
+  archiveSettings: ArchiveSettings;
+  eventRetention: EventRetention;
+  /** `ORIGINAL_VERSIONS`: whether first uploads get a version 0 (ADR-005). Off by default. */
+  originalVersions: OriginalVersionsMode;
   /**
    * `CONTAINER_CALLBACK_URL`: where containers reach this server, often a name
    * on a private network. It defaults to `BASE_URL`. On its host, when that is
@@ -103,6 +117,11 @@ export type NodeConfig = {
   compatApiHost: string | undefined;
   compatObjectsHost: string | undefined;
   compatSignedPathPrefix: string | null;
+  compatS3: S3Settings | null;
+  compatUpstreams: ReadonlyMap<string, UpstreamProfile> | null;
+  compatNotice: NoticeConfig | null;
+  /** `STORAGE_QUOTA_*_BYTES` (ADR-004). */
+  storageQuotas: StorageQuotas;
 };
 
 const DEFAULT_PORT = 8788;
@@ -121,8 +140,9 @@ export function loadConfig(env: Env): NodeConfig {
   const port = intOr(env.PORT, DEFAULT_PORT);
   const isolation = checkSiteIsolation(env);
   const baseUrl = env.BASE_URL || `http://localhost:${port}`;
-  const compatHosts = parseCompatHosts({ api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST }, { baseUrl, siteHostSuffix: env.SITE_HOST_SUFFIX });
+  const compatHosts = parseCompatHosts({ api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST, s3: env.COMPAT_S3_HOST }, { baseUrl, siteHostSuffix: env.SITE_HOST_SUFFIX });
   const anonymousUpload = anonymousUploadEnabled(env, baseUrl);
+  const blobStorageEnabled = env.BLOB_STORAGE_ENABLED === "true";
   const launcher = containerLauncher(env);
   const containerCallbackUrl = env.CONTAINER_CALLBACK_URL
     ? callbackUrl(env.CONTAINER_CALLBACK_URL, { compatHosts, siteHostSuffix: env.SITE_HOST_SUFFIX })
@@ -144,6 +164,7 @@ export function loadConfig(env: Env): NodeConfig {
     signingSecret: env.SIGNING_SECRET || undefined,
     credentialedOrigins: parseCredentialedOrigins(env.CREDENTIALED_ORIGINS),
     anonymousUploadEnabled: anonymousUpload,
+    blobStorageEnabled,
     loopbackOnly,
     trustProxy: env.TRUST_PROXY === "true",
     assetTtlSeconds: intOr(env.ASSET_TTL_SECONDS, DEFAULT_ASSET_TTL_SECONDS),
@@ -156,10 +177,13 @@ export function loadConfig(env: Env): NodeConfig {
     tenancy: parseTenancyConfig(env),
     objectStore,
     containerLauncher: launcher,
+    archiveSettings: parseArchiveSettings(env),
     backfill: {
-      enabled: env.INTEGRITY_BACKFILL_ENABLED === "true",
+      enabled: blobStorageEnabled && env.INTEGRITY_BACKFILL_ENABLED === "true",
       batchSize: intOr(env.INTEGRITY_BACKFILL_BATCH_SIZE, DEFAULT_BACKFILL_BATCH_SIZE),
     },
+    eventRetention: parseEventRetention(env),
+    originalVersions: parseOriginalVersions(env.ORIGINAL_VERSIONS),
     containerCallbackUrl,
     thumbnailMaxMegapixels: thumbnailMegapixels(env.THUMBNAIL_MAX_MEGAPIXELS),
     extractionStuckThresholdSeconds: intOr(
@@ -169,7 +193,11 @@ export function loadConfig(env: Env): NodeConfig {
     deliveryTokenKeys: env.DELIVERY_TOKEN_KEYS ? parseDeliveryTokenKeys(env.DELIVERY_TOKEN_KEYS) : null,
     compatApiHost: compatHosts.api,
     compatObjectsHost: compatHosts.objects,
+    compatS3: parseS3Settings(compatHosts.s3, { region: env.COMPAT_S3_REGION, secretKeys: env.COMPAT_SECRET_KEYS }),
     compatSignedPathPrefix: parseSignedPathPrefix(env.COMPAT_SIGNED_PATH_PREFIX),
+    compatUpstreams: parseUpstreams(env.COMPAT_UPSTREAMS),
+    compatNotice: parseNoticeConfig({ notice: env.COMPAT_ARCHIVE_NOTICE, key: env.COMPAT_NOTICE_KEY }, compatApiOrigin(compatHosts.api, baseUrl)),
+    storageQuotas: parseStorageQuotas(env),
   };
 }
 
@@ -181,7 +209,7 @@ function callbackUrl(value: string, others: { compatHosts: CompatHostConfig; sit
   }
   const suffix = normalizeSiteHostSuffix(others.siteHostSuffix);
   if (classifyCompatHost(url.host, others.compatHosts) || (suffix && siteHostLabel(url.host, suffix) !== null)) {
-    throw new Error("CONTAINER_CALLBACK_URL must not use a host of COMPAT_GCS_HOST, COMPAT_OBJECTS_HOST or SITE_HOST_SUFFIX");
+    throw new Error("CONTAINER_CALLBACK_URL must not use a host of COMPAT_GCS_HOST, COMPAT_OBJECTS_HOST, COMPAT_S3_HOST or SITE_HOST_SUFFIX");
   }
   return url.origin;
 }

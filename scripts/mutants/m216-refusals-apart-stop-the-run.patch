@@ -1,0 +1,15 @@
+Refused uploads stop a run although others were stored in between.
+kills: ^TestRefusedUploadsApartFromEachOtherDoNotStopTheRun$
+diff --git a/container/archive-extractor/progress.go b/container/archive-extractor/progress.go
+--- a/container/archive-extractor/progress.go
++++ b/container/archive-extractor/progress.go
+@@ -123,9 +123,6 @@
+ 	}
+ 
+ 	p.mu.Lock()
+-	if !p.stopping() {
+-		p.settleHeldBack(ctx)
+-	}
+ 	p.storedCount++
+ 	p.settle(e.Index, outcome{files: 1, bytes: e.Size})
+ 	if err := p.w.manifest.Add(ctx, fe, &p.chunkIndex); err != nil {

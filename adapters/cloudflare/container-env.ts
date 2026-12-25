@@ -8,7 +8,8 @@ export interface ObjectStoreCredentials {
 }
 
 /**
- * Object store environment for the Go containers (ADR-012 step 2).
+ * Object store environment for the archive extractor (ADR-012 step 2). The
+ * thumbnail container gets presigned URLs instead (ADR-009 §4).
  *
  * Lives outside container.ts so it can be unit-tested without the
  * `cloudflare:workers` runtime that `@cloudflare/containers` pulls in.

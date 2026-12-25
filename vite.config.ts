@@ -1,11 +1,30 @@
 import { reactRouter } from "@react-router/dev/vite";
 import { cloudflare } from "@cloudflare/vite-plugin";
 import tailwindcss from "@tailwindcss/vite";
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import tsconfigPaths from "vite-tsconfig-paths";
+
+/**
+ * At the edge a Worker finds the client's own Accept-Encoding in `request.cf`.
+ * The dev server puts an `identity` before it, which breaks the S3 requests of
+ * the AWS SDKs, since they sign that header. Miniflare takes the value from here.
+ */
+const acceptEncodingAsSent: Plugin = {
+  name: "accept-encoding-as-sent",
+  apply: "serve",
+  configureServer(server) {
+    server.middlewares.use((req, _res, next) => {
+      const cf = JSON.stringify({ clientAcceptEncoding: req.headers["accept-encoding"] ?? "" });
+      req.headers["mf-cf-blob"] = cf;
+      req.rawHeaders.push("MF-CF-Blob", cf);
+      next();
+    });
+  },
+};
 
 export default defineConfig({
   plugins: [
+    acceptEncodingAsSent,
     cloudflare({ viteEnvironment: { name: "ssr" } }),
     tailwindcss(),
     reactRouter(),

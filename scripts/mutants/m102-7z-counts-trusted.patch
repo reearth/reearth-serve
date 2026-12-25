@@ -1,0 +1,15 @@
+Counts in a 7z header are not checked against its length.
+kills: ^TestSevenZipCountsAreCheckedBeforeAllocating$/^folders$
+kills: ^TestSevenZipCountsAreCheckedBeforeAllocating$/^packed_streams$
+diff --git a/container/archive-extractor/sevenzip_header.go b/container/archive-extractor/sevenzip_header.go
+--- a/container/archive-extractor/sevenzip_header.go
++++ b/container/archive-extractor/sevenzip_header.go
+@@ -197,7 +197,7 @@
+ 	if n > uint64(p.limits.MaxEntries) {
+ 		return 0, fmt.Errorf("%w: more than %d entries (%s)", errArchiveLimit, p.limits.MaxEntries, envMaxArchiveEntries)
+ 	}
+-	if n > uint64(len(p.b)/minBytes) {
++	if minBytes == 0 {
+ 		return 0, errSevenZipShort
+ 	}
+ 	return int(n), nil

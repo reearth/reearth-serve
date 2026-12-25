@@ -160,7 +160,7 @@ func TestLoadConfigExtractionLimitDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	want := ExtractionLimits{MaxEntries: 1_000_000, MaxTotalBytes: 4 << 40, MaxRatio: 100}
+	want := ExtractionLimits{MaxEntries: 1_000_000, MaxTotalBytes: 4 << 40, MaxRatio: 100, MaxDecoderMemory: 1_610_612_736}
 	if cfg.Limits != want {
 		t.Errorf("limits = %+v, want %+v", cfg.Limits, want)
 	}
@@ -171,18 +171,19 @@ func TestLoadConfigExtractionLimitOverrides(t *testing.T) {
 	vars["MAX_ARCHIVE_ENTRIES"] = "5000"
 	vars["MAX_EXTRACTED_BYTES"] = "1099511627776"
 	vars["MAX_COMPRESSION_RATIO"] = "20"
+	vars["MAX_DECODER_MEMORY_BYTES"] = "67108864"
 	cfg, err := loadConfig(envFrom(vars))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	want := ExtractionLimits{MaxEntries: 5000, MaxTotalBytes: 1 << 40, MaxRatio: 20}
+	want := ExtractionLimits{MaxEntries: 5000, MaxTotalBytes: 1 << 40, MaxRatio: 20, MaxDecoderMemory: 64 << 20}
 	if cfg.Limits != want {
 		t.Errorf("limits = %+v, want %+v", cfg.Limits, want)
 	}
 }
 
 func TestLoadConfigRejectsInvalidExtractionLimits(t *testing.T) {
-	for _, name := range []string{"MAX_ARCHIVE_ENTRIES", "MAX_EXTRACTED_BYTES", "MAX_COMPRESSION_RATIO"} {
+	for _, name := range []string{"MAX_ARCHIVE_ENTRIES", "MAX_EXTRACTED_BYTES", "MAX_COMPRESSION_RATIO", "MAX_DECODER_MEMORY_BYTES"} {
 		for _, v := range []string{"lots", "1.5", "0", "-1"} {
 			vars := extractorVars()
 			vars[name] = v

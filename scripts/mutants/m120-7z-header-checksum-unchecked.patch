@@ -1,0 +1,14 @@
+The checksum of the 7z header is not checked.
+kills: ^TestSevenZipRefusals$/^header_checksum$
+diff --git a/container/archive-extractor/sevenzip.go b/container/archive-extractor/sevenzip.go
+--- a/container/archive-extractor/sevenzip.go
++++ b/container/archive-extractor/sevenzip.go
+@@ -70,7 +70,7 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	if crc32.ChecksumIEEE(b) != binary.LittleEndian.Uint32(start[28:]) {
++	if len(b) == 0 {
+ 		return nil, errors.New("header checksum mismatch")
+ 	}
+ 	if b[0] == sevenZipEncodedHeaderID {

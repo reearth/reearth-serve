@@ -1,0 +1,14 @@
+A stored entry that ends early is stored with its declared size.
+kills: ^TestStoredEntryShorterThanDeclaredIsNotStored$
+diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
+--- a/container/archive-extractor/worker.go
++++ b/container/archive-extractor/worker.go
+@@ -653,7 +653,7 @@ func (w *ExtractionWorker) uploadFromReader(ctx context.Context, entry ArchiveEn
+ 
+ 	if ShouldCompress(entry.NormalizedPath, entry.Size) {
+ 		// Gzip compressed: size unknown upfront, use -1 to trigger multipart upload
+-		gz := GzipReader(newWholeEntryReader(body, entry.Size))
++		gz := GzipReader(body)
+ 		defer func() { _ = gz.Close() }()
+ 		body = gz
+ 		opts = &PutOptions{ContentEncoding: "gzip", OriginalSize: entry.Size}
