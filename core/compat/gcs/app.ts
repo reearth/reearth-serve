@@ -1,6 +1,7 @@
-import { Hono, type Context, type MiddlewareHandler } from "hono";
+import { Hono, type Context } from "hono";
 import type { Deps } from "../../types";
 import { deliverObject } from "../../file/handler";
+import { browserCors } from "../cors";
 import { createHasher, base64Of, crc32cBase64, fromBase64 } from "../hash";
 import { authorizeBucket, objectLayer, type ObjectLayerDeps } from "../layer";
 import { MAX_LIST_RESULTS, type ListQuery } from "../list";
@@ -129,7 +130,7 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
     return result.ok ? c.json(result.value) : c.json(result.value, result.status);
   });
 
-  app.use("*", browserCors(deps.credentialedOrigins));
+  app.use("*", browserCors(deps.credentialedOrigins, EXPOSED_HEADERS));
   app.options("*", (c) => c.body(null, 204));
   app.use("*", gcsAuth(deps.compat, { ...tokenConfig, signedPathPrefix: deps.compatSignedPathPrefix }));
 
@@ -386,27 +387,10 @@ function md5Checked(stream: ReadableStream<Uint8Array>, expected: Uint8Array): {
   return { stream: checked, mismatched: () => mismatch };
 }
 
-function browserCors(origins: readonly string[]): MiddlewareHandler<GcsEnv> {
-  return async (c, next) => {
-    const origin = c.req.header("Origin");
-    await next();
-    if (!origin || !origins.includes(origin)) return;
-    const headers = c.res.headers;
-    headers.set("Access-Control-Allow-Origin", origin);
-    headers.append("Vary", "Origin");
-    if (c.req.method === "OPTIONS") {
-      headers.set("Access-Control-Allow-Methods", "GET, HEAD, PUT, POST, DELETE");
-      const requested = c.req.header("Access-Control-Request-Headers");
-      if (requested) headers.set("Access-Control-Allow-Headers", requested);
-      headers.set("Access-Control-Max-Age", "3600");
-    } else {
-      headers.set("Access-Control-Expose-Headers", [
-        "ETag", "Content-Length", "Content-Range", "x-goog-generation", "x-goog-metageneration", "x-goog-hash",
-        "x-goog-stored-content-length", "x-goog-stored-content-encoding",
-      ].join(", "));
-    }
-  };
-}
+const EXPOSED_HEADERS = [
+  "ETag", "Content-Length", "Content-Range", "x-goog-generation", "x-goog-metageneration", "x-goog-hash",
+  "x-goog-stored-content-length", "x-goog-stored-content-encoding",
+];
 
 type Upload = { name: string | null; meta: Omit<PutMeta, "ifGenerationMatch">; body: SizedBody };
 
