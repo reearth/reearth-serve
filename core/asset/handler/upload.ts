@@ -4,7 +4,8 @@ import type { AppEnv } from "../../types";
 import { toUploadResponse } from "../response";
 import { uploadAsset } from "../usecase";
 import { ProjectGone } from "../repository";
-import { blobContext, denyAnonymousUpload, parseDirectUploadHeaders, resolveUploadProject, usageScopes } from "./shared";
+import { blobContext, denyAnonymousUpload, parseDirectUploadHeaders, resolveUploadProject } from "./shared";
+import { usageScopes } from "../usecase/shared";
 import { assetUploadResultExamples } from "../../openapi-examples";
 import { uploadResultResponseSchema } from "../../../shared/openapi";
 import { BLOB_UNAVAILABLE_MESSAGE } from "../../blob/usecase";
@@ -67,12 +68,9 @@ export function registerUploadRoute(app: Hono<AppEnv>) {
     if (!projectResult.ok) {
       return c.json({ error: projectResult.error }, projectResult.status);
     }
-    const projectId = projectResult.projectId;
+    const { project } = projectResult;
     const sessionId = await c.get("startSession")();
 
-    // Resolved up front so the counters ride along in the upload's batch.
-    const scopes = await usageScopes(c, projectId);
-    const blob = await blobContext(c, projectId, sessionId, sha256);
 
     try {
       const result = await uploadAsset(
@@ -81,7 +79,7 @@ export function registerUploadRoute(app: Hono<AppEnv>) {
         { name: filename, type: contentType, body, size, contentEncoding, originalSize, sha256 },
         ttlSeconds,
         baseUrl,
-        { sessionId, projectId, extractionQueue, thumbnailQueue, skipExtraction, usageScopes: scopes, siteHostSuffix: c.get("siteHostSuffix"), archives: c.get("archives"), archiveSettings: c.get("archiveSettings"), access: "unset", blob },
+        { sessionId, projectId: project?.id ?? null, extractionQueue, thumbnailQueue, skipExtraction, usageScopes: usageScopes(project), siteHostSuffix: c.get("siteHostSuffix"), archives: c.get("archives"), archiveSettings: c.get("archiveSettings"), access: "unset", blob: blobContext(c, project, sessionId, sha256) },
       );
 
       return c.json(toUploadResponse(result), 201);

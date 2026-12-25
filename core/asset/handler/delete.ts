@@ -5,7 +5,7 @@ import type { AppEnv } from "../../types";
 import { getAssetMetadata, deleteAsset } from "../usecase";
 import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
 import { siteHostDeps } from "../../site/handler";
-import { usageScopes } from "./shared";
+import { usageScopes } from "../usecase/shared";
 import { idParamSchema } from "../../../shared/openapi";
 import { jsonError } from "../../openapi";
 
@@ -29,7 +29,7 @@ export function registerDeleteRoute(app: Hono<AppEnv>) {
       const asset = access.value;
 
       await deleteAsset(c.get("writes"), c.get("storage"), asset, {
-        usageScopes: await usageScopes(c, asset.projectId),
+        usageScopes: usageScopes(access.project),
         pendingCleanup: c.get("pendingCleanup"),
         siteHosts: siteHostDeps(c),
       });

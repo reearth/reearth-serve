@@ -2,15 +2,16 @@ Completing an upload skips the project check on its session.
 kills: core/route-policy.test.ts POST /api/v1/assets/uploads/:id/complete -- anonymous reached POST /api/v1/assets/uploads/:id/complete:
 
 diff --git a/core/asset/handler/complete-upload-session.ts b/core/asset/handler/complete-upload-session.ts
-index c1574ff9..7d6b0c89 100644
+index 12a50ad3..fda621a9 100644
 --- a/core/asset/handler/complete-upload-session.ts
 +++ b/core/asset/handler/complete-upload-session.ts
-@@ -109,7 +109,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
-     if (!session) return completedVersion(c, id);
-     if (session.projectId && !isVersionUploadSession(session)) {
+@@ -123,8 +123,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
+     let project: Project | null = null;
+     if (session.projectId) {
        const access = await authorizeProject(accessCtx(c), session.projectId, "create_asset");
--      if (!access.ok) {
-+      if (false && !access.ok) {
-         return c.json(NOTHING_TO_COMPLETE, 404);
-       }
+-      if (!access.ok) return c.json(NOTHING_TO_COMPLETE, 404);
+-      project = access.value;
++      if (access.ok) project = access.value;
      }
+ 
+     const body = await completionParts(c);
