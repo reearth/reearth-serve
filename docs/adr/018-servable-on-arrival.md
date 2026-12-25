@@ -92,8 +92,9 @@ is accepted now:
    an entry answers `404` unless the extractor has already written it. If the
    extraction fails, it stays that way. The uploaded archive itself can still
    be downloaded. An entry of a zip that cannot be read in place, such
-   as a damaged one, answers `404` until the extraction finishes. In a zip, an entry that is encrypted, or compressed with a
-   method other than store and deflate, answers `501`.
+   as a damaged one, answers `404` until the extraction finishes. In a zip, an
+   entry that is encrypted, or compressed with a method other than store and
+   deflate, answers `501`.
 2. **After extraction finishes, only extracted files are served**, unless
    `SERVE_MISSED_ENTRIES_FROM_ORIGINAL` is on. A file
    that extraction missed answers "not found" (`404`), even though the zip
@@ -181,8 +182,9 @@ holes, a tar.gz with a DEFLATE block that decodes to more than 32 MiB, a tar.gz
 that needs more than 8,388,608 access points, and a tar.gz that costs far more to
 decode than it holds, such as one made of tiny gzip members or empty DEFLATE
 blocks. The last one is decided for every stretch of the file: its compressed
-bytes, plus 16 KiB for each access point, may be at most 8 MiB more than twice
-what it decodes to.
+bytes, plus 2 KiB for each access point, may be at most 4 MiB more than twice
+what it decodes to. For the same reason an access point follows as soon as the
+data since the last one is 1 MiB more than it decodes to.
 
 **tar.gz is L2.** The deciding quantity is the decompressor's window.
 DEFLATE's dictionary is 32 KiB, so an access point costs 32 KiB of saved
@@ -203,15 +205,14 @@ the saved window, then empty blocks that bring the bit position to that of the
 access point, then the original bytes. The gzip bytes are never rewritten.
 
 **Before the index exists** the Worker reads a tar or tar.gz in one bounded
-pass: at most 100,000 entries, and 128 MiB of tar, or 32 MiB of gzip that
-decodes to at most 64 MiB and is at most 8 MiB larger than twice what it
-decodes to. An archive past these limits is not listed until its index is written. The scan refuses the whole archive
-when a header could be read in more than one way (for example a sparse file or
-a malformed extended header), so that it never names an entry differently from
-the extractor. The index then decides.
+pass: at most 100,000 entries, and 128 MiB of tar, or 16 MiB of gzip that
+decodes to at most 64 MiB. An archive past these limits is not listed until its
+index is written. The scan refuses the whole archive when a header could be read
+in more than one way (for example a sparse file or a malformed extended header),
+so that it never names an entry differently from the extractor. The index then
+decides.
 
-Until then, every read of one tar.gz entry decodes the file from its start, at
-most 64 MiB. A tar has no such cost.
+Until then, every read of one tar.gz entry decodes the file from its start. A tar has no such cost.
 
 A read that decodes holds back its last chunk until the length and the CRC-32 of
 the entry match, as for a zip entry. A range is not checked, because it does not
