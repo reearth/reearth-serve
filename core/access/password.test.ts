@@ -189,7 +189,7 @@ describe("the auth cookie", () => {
 
 describe("Set-Cookie", () => {
   test("on the apex: serve_access, scoped to the asset's file prefix", () => {
-    const value = buildSetCookie({ value: "v", siteHost: false, assetId: "abc", secure: true });
+    const value = buildSetCookie({ value: "v", siteHost: false, urlId: "abc", secure: true });
     expect(APEX_COOKIE).toBe("serve_access");
     expect(value.startsWith("serve_access=v;")).toBe(true);
     expect(value).toContain("Path=/files/abc");
@@ -201,7 +201,7 @@ describe("Set-Cookie", () => {
   });
 
   test("on a site host: __Host-serve_access, Path=/, no Domain, Secure even on http loopback", () => {
-    const value = buildSetCookie({ value: "v", siteHost: true, assetId: "abc", secure: false });
+    const value = buildSetCookie({ value: "v", siteHost: true, urlId: "abc", secure: false });
     expect(SITE_COOKIE).toBe("__Host-serve_access");
     expect(value.startsWith("__Host-serve_access=v;")).toBe(true);
     expect(value).toContain("Path=/;");
@@ -217,7 +217,7 @@ describe("Set-Cookie", () => {
     // A plain-http deployment that is not loopback still gets Secure — a
     // cookie that never comes back is the honest answer to cleartext.
     expect(shouldUseSecureCookie(new URL("http://serve.example.com/"))).toBe(true);
-    expect(buildSetCookie({ value: "v", siteHost: false, assetId: "abc", secure: false })).not.toContain("Secure");
+    expect(buildSetCookie({ value: "v", siteHost: false, urlId: "abc", secure: false })).not.toContain("Secure");
   });
 
   test("parseCookieHeader survives the shapes browsers send", () => {
