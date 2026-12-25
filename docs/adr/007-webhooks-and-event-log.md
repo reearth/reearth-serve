@@ -588,7 +588,8 @@ A webhook setting that cannot be used leaves webhooks off, as if it were not set
 logs an error that names the setting and the reason but never the value. Files are
 delivered as before. While webhooks are off, changes are recorded but no delivery is
 written for them, so look for `Webhooks are off` in the log after a change to these
-settings, and replay what was missed.
+settings. To send what was missed, list the project's events of that time and replay
+them by ID.
 
 A period that cannot be taken at its word stops the process, because a wrong one
 deletes the log early. On Cloudflare, set the two periods in `wrangler.toml` only. A
