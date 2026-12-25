@@ -197,7 +197,7 @@ Serve calls the directory only while it handles a request with a verified token,
 - Workspace and member writes answer 405 with an external directory.
 - The floor can be stricter than the directory. A platform-wide role grants nothing outside the caller's workspaces and nothing above the member's own role. A member with a role outside the contract is treated as a non-member.
 - Each directory mirrors `POLICY` by hand, and Serve's CI does not fail when one falls behind, except for the one directory described under Implementation reconciliation.
-- With an external directory a service caller is authorized by Serve, not by the directory. A key keeps working after the person who issued it leaves the workspace, until it is revoked. While the workspace is deactivated, only an operator can revoke it, in the database.
+- With an external directory a service caller is authorized by Serve, not by the directory. A key keeps working after the person who issued it leaves the workspace, until it is revoked. While the workspace is deactivated, only an operator can revoke it, with `npm run keys:revoke` on the database (see [the directory guide](../external-directory/README.md#deactivating-a-workspace)). Serve does not refuse such a key by itself: a request with a key carries no user token, and Serve has no other way to ask the directory about a workspace.
 - A project in a deactivated workspace answers 404 to every route, delete included, until the workspace is restored.
 
 **Default-mode behaviour changes**

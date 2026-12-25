@@ -26,6 +26,7 @@
     "test:directory-contract": "npm run test:directory -- e2e/directory-contract.test.ts",
     "db:hash": "bash scripts/atlas.sh migrate hash --env d1 && bash scripts/atlas.sh migrate hash --env node",
     "db:check": "bash scripts/db-check.sh",
+    "keys:revoke": "NODE_OPTIONS=--experimental-sqlite tsx scripts/revoke-service-keys.ts",
     "start:node": "NODE_OPTIONS=--experimental-sqlite tsx runtime/node/index.ts",
     "cli": "tsx cli/index.ts"
   },
