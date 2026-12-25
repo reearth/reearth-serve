@@ -30,6 +30,7 @@ export function makeTree(dir: string): Tree {
   const files: Record<string, Uint8Array> = {
     "a/index.html": Buffer.from("<!doctype html><title>a</title>\n".repeat(50)),
     "a/empty.txt": new Uint8Array(),
+    "a/book.epub": Buffer.from("not a real book\n"),
     "a/deep/er/日本語 と space.txt": Buffer.from("こんにちは\n".repeat(200)),
     "b/random.bin": randomBytes(12 * MIB),
     "b/text.json": Buffer.from(JSON.stringify(Array.from({ length: 200_000 }, (_, i) => ({ i, name: `entry ${i}` })))),

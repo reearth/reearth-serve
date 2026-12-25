@@ -33,7 +33,7 @@ export interface StatusCall {
   jobId: string;
   authorized: boolean;
   body: {
-    status: string; fileCount?: number; totalFiles?: number; error?: string; permanent?: boolean;
+    status: string; fileCount?: number; totalFiles?: number; failedFiles?: number; error?: string; permanent?: boolean;
     container?: { index: string; pack?: string; entryCount: number; rootPrefix: string; format: string };
   };
 }
@@ -124,7 +124,8 @@ export async function startStand(settings: Record<string, string>, dir: string) 
 
   try {
     const dockerfile = path.resolve(ROOT, container.image!);
-    execFileSync("docker", ["build", "--quiet", "--tag", image, "--file", dockerfile, path.resolve(ROOT, container.image_build_context ?? path.dirname(dockerfile))], { stdio: ["ignore", "ignore", "inherit"] });
+    execFileSync("docker", ["build", "--quiet", "--tag", image, "--file", dockerfile, path.resolve(ROOT, container.image_build_context ?? path.dirname(dockerfile))], { stdio: ["ignore", "ignore", "inherit"], timeout: 9 * 60_000 });
+    await expectCertificates(image, path.join(dir, "certificates-of-the-image"));
     await docker("network", "create", network);
     await docker("run", "--detach", "--name", s3, "--network", network, "--publish", "127.0.0.1::7070", "--volume", "/data", "--volume", "/meta", "--volume", `${certificates}:/tls:ro`,
       "--env", `ROOT_ACCESS_KEY=${keys.id}`, "--env", `ROOT_SECRET_KEY=${keys.secret}`,
@@ -162,11 +163,17 @@ export async function startStand(settings: Record<string, string>, dir: string) 
       const environment = await environmentOf(params, from);
       const [firstCall, firstUnknown, started] = [calls.length, unknownRequests.length, Date.now()];
       const id = await docker("run", "--detach", "--network", network, "--add-host", `${HOST}:host-gateway`, "--publish", "127.0.0.1::8080",
-        "--volume", `${certificates}/cert.pem:/etc/ssl/certs/ca-certificates.crt:ro`,
+        "--volume", `${certificates}/cert.pem:/test-cert.pem:ro`, "--env", "SSL_CERT_FILE=/test-cert.pem",
         "--cpus", String(limits.cpus), "--memory", `${limits.memoryMiB}m`, "--memory-swap", `${limits.memoryMiB}m`,
         ...environment, image);
-      const health = docker("port", id, "8080/tcp").then((at) => fetch(`http://${at.split("\n")[0]}/health`)).then((r) => r.status, () => undefined);
       let ended = false;
+      const health = (async () => {
+        const at = await docker("port", id, "8080/tcp").catch(() => "");
+        for (; at && !ended; await sleep(100)) {
+          const status = await fetch(`http://${at.split("\n")[0]}/health`).then((r) => r.status, () => undefined);
+          if (status !== undefined) return status;
+        }
+      })();
       const exit = docker("wait", id).finally(() => { ended = true; });
       const memory = { peak: 0, process: 0 };
       while (!ended && Date.now() - started < limitSeconds * 1000) {
@@ -217,6 +224,17 @@ function measure(id: string, memory: { peak: number; process: number }): void {
   } catch {
     // The container ended between the two reads.
   }
+}
+
+/** The runs trust the certificate of the test instead of these, so an image that lost them would go unnoticed. */
+async function expectCertificates(image: string, copy: string): Promise<void> {
+  const id = await docker("create", image);
+  try {
+    await docker("cp", "--follow-link", `${id}:/etc/ssl/certs/ca-certificates.crt`, copy);
+  } finally {
+    await docker("rm", "--volumes", id);
+  }
+  if (!readFileSync(copy, "utf8").includes("BEGIN CERTIFICATE")) throw new Error("the image has no CA certificates");
 }
 
 /** Object storage is reached over TLS, because the extractor's client signs an upload in another way without it. */

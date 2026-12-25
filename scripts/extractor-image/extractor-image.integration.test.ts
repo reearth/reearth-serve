@@ -15,8 +15,9 @@ vi.mock("@cloudflare/containers", () => ({ Container: class {} }));
 const GIB = 1024 ** 3;
 const SMALL_SECONDS = 120;
 const LARGE_SECONDS = 15 * 60;
-/** GOMEMLIMIT in the Dockerfile, and one more decoder with the largest dictionary, since a single allocation can pass that limit. */
-const LARGEST_PEAK_MIB = 5 * 1024 + 2.6 * 1024;
+const GO_MEMORY_LIMIT_MIB = 5 * 1024;
+/** That limit, GOMEMLIMIT in the Dockerfile, and one more decoder with the largest dictionary, since a single allocation can pass that limit. */
+const LARGEST_PEAK_MIB = GO_MEMORY_LIMIT_MIB + 2.6 * 1024;
 /** "on" runs with the settings that ask for an index, as far as the checked out release has them. */
 const indexed = process.env.ARCHIVE_SETTINGS === "on";
 const settings: Record<string, string> = indexed ? { SERVE_ALL_ARCHIVES_ON_ARRIVAL: "true", SERVE_MISSED_ENTRIES_FROM_ORIGINAL: "true", ACCEPT_MORE_ARCHIVE_FORMATS: "true" } : {};
@@ -60,7 +61,7 @@ async function extract(file: string, format: Format, seconds: number, store?: St
   expect(run.calls.length, `no status call arrived${told}`).toBeGreaterThan(0);
   expect(run.calls.filter((c) => !c.authorized || c.jobId !== `job-${assetId}`)).toEqual([]);
   expect(run.unknownRequests).toEqual([]);
-  expect(run.peakMiB, "the memory of the container was not measured").toBeGreaterThan(0);
+  expect(run.log).toContain(`memory limit of the Go runtime: ${GO_MEMORY_LIMIT_MIB} MiB`);
   return { run, last: last!, container, reason, key, size, root: `assets/${assetId}`, filename };
 }
 
@@ -73,17 +74,29 @@ async function hashOf(body: ReadableStream<Uint8Array>, encoding: string | undef
   return hash.digest("hex");
 }
 
-async function expectExtracted({ run, last, root }: Extracted, tree: Tree) {
+/** The path of each stored file to its content type. */
+async function manifestOf({ root }: Extracted): Promise<Map<string, string>> {
+  const manifest = await stand.storage.get(`${root}/_archive/_manifest.jsonl`);
+  const lines = (await new Response(manifest!.body).text()).trimEnd().split("\n").map((line) => JSON.parse(line) as { path: string; contentType: string });
+  return new Map(lines.map(({ path, contentType }) => [path, contentType]));
+}
+
+async function expectExtracted(extracted: Extracted, tree: Tree) {
+  const { run, last, root } = extracted;
   expect(last, run.log.slice(-3000)).toMatchObject({ status: "completed", fileCount: tree.size });
   expect(run.exitCode).toBe(0);
-  const manifest = await stand.storage.get(`${root}/_archive/_manifest.jsonl`);
-  const lines = (await new Response(manifest!.body).text()).trimEnd().split("\n").map((line) => (JSON.parse(line) as { path: string }).path);
-  expect(lines.sort()).toEqual([...tree.keys()].sort());
+  expect([...(await manifestOf(extracted)).keys()].sort()).toEqual([...tree.keys()].sort());
   for (const [name, want] of tree) {
     const file = await stand.storage.get(`${root}/files/${name}`);
     expect(file, `${name} is not stored`).not.toBeNull();
     expect([name, await hashOf(file!.body, file!.contentEncoding)]).toEqual([name, want]);
   }
+}
+
+function expectMeasuredBelowLimit({ run }: Extracted) {
+  // The dictionary alone takes this much.
+  expect(run.peakProcessMiB, "the memory of the container was not measured").toBeGreaterThan(1.5 * 1024);
+  expect(run.peakProcessMiB).toBeLessThan(LARGEST_PEAK_MIB);
 }
 
 /** What the extractor wrote is read with the code that serves it. */
@@ -119,6 +132,8 @@ describe.each(FORMATS)("%s", (format) => {
     makeArchive(format, smallTree, file);
     const extracted = await extract(file, format, SMALL_SECONDS);
     await expectExtracted(extracted, small);
+    // Go knows this type from the image's /etc/mime.types only.
+    expect((await manifestOf(extracted)).get("a/book.epub")).toBe("application/epub+zip");
     if (!indexed || format === "zip") {
       expect(extracted.container).toBeUndefined();
       expect(await stand.storage.head(`${extracted.root}/_archive/container.v2`)).toBeNull();
@@ -173,7 +188,7 @@ test("a zip one of whose files cannot be stored completes and says so", { timeou
   makeArchive("zip", smallTree, file);
   const [lost] = small.keys();
   const { last, reason } = await extract(file, "zip", SMALL_SECONDS, stand.without((name) => name === lost));
-  expect(last).toMatchObject({ status: "completed", totalFiles: small.size, fileCount: small.size - 1 });
+  expect(last).toMatchObject({ status: "completed", totalFiles: small.size, fileCount: small.size - 1, failedFiles: 1 });
   expect(reason).toContain(`1 of ${small.size} entries failed to extract; first: ${lost}`);
 });
 
@@ -183,6 +198,7 @@ describe("1.75 GiB of data", () => {
   const largeTree = path.join(dir, "large");
   let large: Tree;
   beforeAll(() => { large = makeLargeTree(largeTree, 1.75 * GIB); }, 300_000);
+  afterAll(() => rmSync(largeTree, { recursive: true, force: true }));
 
   test.each(["tar.xz", "7z"] as const)("a %s that needs more decoder memory than allowed is refused before it takes it", { timeout: 600_000 }, async (format) => {
     const file = path.join(dir, `dictionary-2g.${format}`);
@@ -203,9 +219,9 @@ describe("1.75 GiB of data", () => {
     const extracted = await extract(file, format, LARGE_SECONDS);
     rmSync(file);
     await expectExtracted(extracted, large);
-    expect(extracted.run.peakProcessMiB).toBeLessThan(LARGEST_PEAK_MIB);
+    expectMeasuredBelowLimit(extracted);
     expect(extracted.run.health).toBe(200);
-    if (indexed) expect(await listed(await openInPlace(extracted, format))).toEqual([...large.keys()]);
+    if (indexed) await expectReadable(await openInPlace(extracted, format), large);
     await Promise.all([`files/a/large.bin`, "_archive/pack.v1"].map((name) => stand.storage.delete(`${extracted.root}/${name}`)));
     await stand.storage.delete(extracted.key);
   });
@@ -220,6 +236,6 @@ test("a 7z of three blocks with the largest dictionary allowed is extracted with
   checkWithItsProgram("7z", file);
   const extracted = await extract(file, "7z", LARGE_SECONDS);
   await expectExtracted(extracted, files);
-  expect(extracted.run.peakProcessMiB).toBeLessThan(LARGEST_PEAK_MIB);
+  expectMeasuredBelowLimit(extracted);
   if (indexed) expect(await listed(await openInPlace(extracted, "7z"))).toEqual([...files.keys()]);
 });

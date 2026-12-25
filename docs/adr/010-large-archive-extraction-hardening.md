@@ -172,7 +172,7 @@ archive, before it extracts any file:
 The Go runtime is told to stay near 5 GiB (`GOMEMLIMIT` in the image), so that
 garbage does not fill the 12 GiB of the instance. With the largest dictionary,
 about 2.6 GiB are in use at once. Extracting such archives, with the index and
-the repacked copy, peaked at 5.1 to 5.7 GiB with the limit, and at up to 7.8 GiB
+the repacked copy, peaked at 5.0 to 5.5 GiB with the limit, and at up to 7.8 GiB
 without it. The limit is a soft one. Raise it along with
 `MAX_DECODER_MEMORY_BYTES`.
 
