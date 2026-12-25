@@ -10,6 +10,7 @@ import { readSiteHostingInPlace } from "../../site/hosting";
 import type { ArchiveFormat, ContainerMeta, SiteHosting } from "../../../shared/api";
 import { BLOB_PREFIX, blobIndexKey } from "../../blob/model";
 import type { FileStorage } from "../repository";
+import { containerIndexKey } from "./shared";
 
 export interface FinaliseArchiveDeps {
   storage: FileStorage;
@@ -29,10 +30,6 @@ export interface FinaliseArchiveInput {
 export interface ArchiveFinalisation {
   container?: ContainerMeta;
   hosting?: SiteHosting;
-}
-
-export function containerIndexKey(root: string): string {
-  return `${root}/_archive/container.v1`;
 }
 
 /** What to give up with the original when the row is not written. The index of a blob is not among it: other rows may read it, and it goes with the blob. */

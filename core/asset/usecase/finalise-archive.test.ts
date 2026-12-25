@@ -16,7 +16,8 @@ import { SubrequestBudget } from "../../cleanup/usecase";
 import { archiveSource, assetLayouts } from "../layout";
 import type { AssetMetadata } from "../model";
 import { completeUploadSession } from "./complete-upload-session";
-import { containerIndexKey, finaliseArchive } from "./finalise-archive";
+import { finaliseArchive } from "./finalise-archive";
+import { containerIndexKey } from "./shared";
 import { uploadAsset } from "./upload";
 import { uploadVersion } from "./upload-version";
 

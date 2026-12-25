@@ -349,6 +349,12 @@ otherwise have the sweep delete an object in use.
   deleting its object goes back to `retired`, since the late write may have
   landed after that delete. A failed store write is treated in the same way:
   the object may land after its reservation was swept.
+- **A zip whose row is never written**, because the client does not complete the
+  session again or the process dies, may have left a container index next to the
+  original. Nothing records it when it is written. The sweep that takes the
+  zip's open reservation records the index in the same batch, and the next
+  sweep deletes it. It does so only for a reservation: a key that a row gave up
+  for a blob is `retired`, and that row still reads its index.
 - **A session whose hash turns out wrong, or whose object is labelled gzip and
   is not**, is given up in the same way, and
   the sweep deletes the object. A multipart upload is not finished once its
@@ -995,10 +1001,6 @@ an original uses, and the file listing passes them on.
   whose tag is the MD5 of the bytes (R2, the in-memory store, S3 without KMS)
   each upload would have had the same tag anyway. On one that gives every
   object its own tag, equal tags show inside a scope that the bytes are shared.
-- A zip with a large directory gets its container index before its row. If the
-  row is never written and nothing gives the keys up (a session the client
-  never completes again, a process that dies), the sweep deletes the original
-  and the index stays without a record.
 - An unfinished multipart upload is not aborted. The bucket needs a lifecycle
   rule that removes incomplete multipart uploads. R2 has one by default, after
   seven days; other stores need it added.
