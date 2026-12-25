@@ -128,7 +128,7 @@ fileRoutes.use("*", async (c, next) => {
 });
 
 /** What `resolveAccess` and the auth form need, off the request context. */
-function accessDeps(c: Context<AppEnv>, asset: AssetMetadata): AccessDeps {
+function accessDeps(c: Context<AppEnv>, asset: AssetMetadata, urlId: string): AccessDeps {
   return {
     metadata: c.get("metadata"),
     kv: c.get("cache"),
@@ -136,6 +136,7 @@ function accessDeps(c: Context<AppEnv>, asset: AssetMetadata): AccessDeps {
     // Set by the composition root when it builds the file-only site router, not
     // read from a header: a visitor cannot claim to be on a site host.
     siteHost: hostRules(c).siteAccess,
+    urlId,
     verifyBearer: c.get("bearerVerifier"),
     tokens: c.get("deliveryTokens"),
     authorize: (caller) => authorizeBearer(c, asset, caller),
@@ -177,9 +178,10 @@ async function authorizeBearer(
 // site host the visitor posts to `/_serve/auth` and the site middleware
 // rewrites it to exactly this path.
 fileRoutes.post(`/:id/${AUTH_PATH_SEGMENT}`, async (c) => {
-  const asset = await c.get("metadata").find(c.req.param("id"));
-  if (!asset) return c.json({ error: "File not found" }, 404);
-  const res = await handleAuthSubmit(asset, c.req.raw, accessDeps(c, asset));
+  const id = c.req.param("id");
+  const served = await c.get("versions").findServed(id);
+  if (!served) return c.json({ error: "File not found" }, 404);
+  const res = await handleAuthSubmit(served.asset, c.req.raw, accessDeps(c, served.asset, id));
   // Null means the asset is not protected: there is no auth endpoint on a
   // public asset, and saying so would confirm the ID.
   return res ?? c.json({ error: "File not found" }, 404);
@@ -262,7 +264,7 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
     // Both thumbnail forms stand for the file they were made from. Filenames
     // are single validated segments, so the name is already an asset path.
     matchPath: thumb ? (version?.filename ?? asset.filename) as AssetPath : filePath,
-  }, accessDeps(c, asset));
+  }, accessDeps(c, asset, id));
   const granted = rules.refusals === "missing-object"
     ? await grantOrMissingObject(c, asset, check)
     : await grantOrRefusal(check, refuse);

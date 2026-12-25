@@ -59,8 +59,8 @@ export async function handleAuthSubmit(
 
   const form = await readForm(request);
   if (!form) return formTooLargeResponse();
-  const action = authActionPath(asset.id, deps.siteHost);
-  const fallback = deps.siteHost ? "/" : `/files/${asset.id}/`;
+  const action = authActionPath(deps.urlId, deps.siteHost);
+  const fallback = deps.siteHost ? "/" : `/files/${deps.urlId}/`;
   const next = safeNextPath(form.next, fallback);
 
   const now = deps.now ?? Date.now();
@@ -83,7 +83,7 @@ export async function handleAuthSubmit(
       "Set-Cookie": buildSetCookie({
         value,
         siteHost: deps.siteHost,
-        assetId: asset.id,
+        urlId: deps.urlId,
         secure: shouldUseSecureCookie(new URL(request.url)),
       }),
       ...noStoreHeaders(),
