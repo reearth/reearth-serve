@@ -403,6 +403,11 @@ const RESUMABLE_METADATA_MAX_BYTES = 64 * 1024;
 /** GCS answers a cancelled resumable upload with 499. */
 const CLIENT_CLOSED_REQUEST = 499;
 
+/** Null for metadata that is not an object, or whose own `metadata` is not one of strings. */
+function userMetaOf(resource: ObjectResource): Record<string, string> | null {
+  return resource && typeof resource === "object" && !Array.isArray(resource) ? stringRecord(resource.metadata) : null;
+}
+
 async function beginUpload(c: Context<GcsEnv>): Promise<Omit<Upload, "body"> | Response> {
   const raw = await readCapped(c.req.raw.body, RESUMABLE_METADATA_MAX_BYTES);
   if (!raw) return gcsError("json", "too_large");
@@ -412,7 +417,7 @@ async function beginUpload(c: Context<GcsEnv>): Promise<Omit<Upload, "body"> | R
   } catch {
     return gcsError("json", "invalid", "The object metadata is not JSON.");
   }
-  const userMeta = resource && typeof resource === "object" ? stringRecord(resource.metadata) : null;
+  const userMeta = userMetaOf(resource);
   if (!userMeta) return gcsError("json", "invalid", "Invalid object metadata.");
   const acl = jsonAclOf(c, resource);
   if (!acl.ok) return gcsError("json", "invalid", acl.message);
@@ -509,7 +514,7 @@ async function multipartUpload(c: Context<GcsEnv>): Promise<Upload | Response> {
   } catch {
     return gcsError("json", "invalid", "The metadata part is not JSON.");
   }
-  const userMeta = resource && typeof resource === "object" ? stringRecord(resource.metadata) : null;
+  const userMeta = userMetaOf(resource);
   if (!userMeta) return gcsError("json", "invalid", "Invalid object metadata.");
   const hasher = createHasher();
   hasher.update(parts.media);
