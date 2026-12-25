@@ -79,7 +79,7 @@ describe.runIf(UPSTREAM)("an upstream", () => {
     server = spawn(process.execPath, ["--experimental-sqlite", "--import", "tsx", "runtime/node/start.ts"], {
       stdio: ["ignore", "inherit", "inherit"],
       env: {
-        ...process.env, PORT: port, BASE_URL: BASE, SQLITE_PATH: join(dir, "serve.db"), INTERNAL_API_SECRET: CRON_SECRET, SIGNING_SECRET: "e2e-signing-secret",
+        ...process.env, PORT: port, BASE_URL: BASE, SQLITE_PATH: join(dir, "serve.db"), INTERNAL_API_SECRET: CRON_SECRET, SIGNING_SECRET: "e2e-signing-e2e-signing-e2e-signing",
         OIDC_ISSUER_URL: `${MOCK_OIDC}/`, OIDC_AUDIENCE: "e2e-audience", CONTAINER_LAUNCHER: "none",
         SITE_HOST_SUFFIX: `.localhost:${port}`, SITE_REGISTRABLE_DOMAIN: "localhost", SITE_DOMAIN_IS_PUBLIC_SUFFIX: "true",
         COMPAT_GCS_HOST: GCS_HOST, COMPAT_OBJECTS_HOST: OBJECTS_HOST, COMPAT_S3_HOST: S3_HOST,

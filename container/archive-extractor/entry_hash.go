@@ -22,6 +22,7 @@ const maxKeyBytes = 1024
 type entryHashes struct {
 	md5    string // "md5:<hex>" of the entry's own bytes
 	sha256 string // hex, of the bytes in the store, after gzip; empty when not known
+	size   *int64 // of the entry, when its directory may hold it modulo 2^32
 }
 
 // storedReader hashes an upload's body as the storage client reads it.

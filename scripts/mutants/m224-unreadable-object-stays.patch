@@ -1,0 +1,14 @@
+An object with bytes before its trailer stays when storing it again fails.
+kills: ^TestFirstObjectIsOnlyKeptWhenItIsReadable$/^followed_without_a_second_upload$
+diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
+--- a/container/archive-extractor/worker.go
++++ b/container/archive-extractor/worker.go
+@@ -716,7 +716,7 @@
+ 	// if storing it again failed. A failed upload may have stored it too. When it
+ 	// cannot be deleted, storing it again overwrites it.
+ 	wrapped := res.err == nil && res.size != entry.Size
+-	replace := wrapped || res.err == nil && res.followed
++	replace := wrapped
+ 	if replace {
+ 		if delErr := w.storage.DeleteObject(ctx, r2Key); delErr != nil {
+ 			log.Printf("warning: failed to delete object %s to replace it: %v", cutText(r2Key), w.errorText(delErr))
