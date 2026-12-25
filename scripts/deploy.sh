@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# deploy.sh          builds, then deploys
+# deploy.sh build    only builds, and needs no Cloudflare credentials
+# deploy.sh deploy   deploys what the last build made
+STEP="${1:-all}"
+case "${STEP}" in
+  all | build | deploy) ;;
+  *) echo "Usage: $0 [build|deploy]"; exit 2 ;;
+esac
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 WRANGLER_CONFIG="${PROJECT_DIR}/wrangler.toml"
@@ -75,22 +84,8 @@ resolve_account_id() {
   fi
   echo "Auto-selected Cloudflare account: $(printf '%s\n' "${accounts}" | awk -F'\t' -v id="${CLOUDFLARE_ACCOUNT_ID}" '$1 == id { print $2 }') (${CLOUDFLARE_ACCOUNT_ID})"
 }
-resolve_account_id
-export CLOUDFLARE_ACCOUNT_ID
 
-# Before the migrations: a commit older than the deployed one changes nothing.
-# A deploy by hand is the operator's own choice and is not checked.
 cd "${PROJECT_DIR}"
-if [ "${CI:-}" = "true" ]; then
-  DECISION=$(npx tsx scripts/deploy-order.ts)
-  case "${DECISION}" in
-    deploy) ;;
-    skip) exit 0 ;;
-    *) echo "Error: unexpected answer from scripts/deploy-order.ts"; exit 1 ;;
-  esac
-fi
-# Empty outside a git repository: the next run then finds no record.
-DEPLOYED_COMMIT=$(git rev-parse HEAD || true)
 
 # Backup and inject values into wrangler.toml
 WRANGLER_BACKUP="${WRANGLER_CONFIG}.bak.$$"
@@ -114,15 +109,51 @@ eval "$SED_I 's|id = \"KV_NAMESPACE_ID\"|id = \"${CLOUDFLARE_KV_NAMESPACE_ID}\"|
 eval "$SED_I 's|database_id = \"D1_DATABASE_ID\"|database_id = \"${CLOUDFLARE_D1_DATABASE_ID}\"|' '${WRANGLER_CONFIG}'"
 eval "$SED_I 's|bucket_name = \"reearth-serve\"|bucket_name = \"${CLOUDFLARE_R2_BUCKET_NAME}\"|' '${WRANGLER_CONFIG}'"
 
+# Empty outside a git repository: the next run then finds no record.
+DEPLOYED_COMMIT=$(git rev-parse HEAD || true)
+
+# The code of every package runs in the build, so it does not get the token.
+# Empty and not unset, or the build tools would load it from .env.
+if [ "${STEP}" != deploy ]; then
+  echo "Building..."
+  rm -rf build
+  CLOUDFLARE_API_TOKEN="" npm run build
+  echo "${DEPLOYED_COMMIT}" > build/commit
+fi
+if [ "${STEP}" = build ]; then
+  exit 0
+fi
+is_built() {
+  [ -f build/commit ] && [ "$(cat build/commit)" = "${DEPLOYED_COMMIT}" ] || return 1
+  local id
+  for id in "${CLOUDFLARE_KV_NAMESPACE_ID}" "${CLOUDFLARE_D1_DATABASE_ID}" "${CLOUDFLARE_R2_BUCKET_NAME}"; do
+    grep -qsF "\"${id}\"" build/server/wrangler.json || return 1
+  done
+}
+if ! is_built; then
+  echo "Error: there is no build of this commit with these ids. Run '$0 build' first"
+  exit 1
+fi
+
+resolve_account_id
+export CLOUDFLARE_ACCOUNT_ID
+
+# Before the migrations: a commit older than the deployed one changes nothing.
+# A deploy by hand is the operator's own choice and is not checked.
+if [ "${CI:-}" = "true" ]; then
+  DECISION=$(npx tsx scripts/deploy-order.ts)
+  case "${DECISION}" in
+    deploy) ;;
+    skip) exit 0 ;;
+    *) echo "Error: unexpected answer from scripts/deploy-order.ts"; exit 1 ;;
+  esac
+fi
+
 # Apply D1 migrations before deploying code
 echo "Applying D1 migrations..."
 CLOUDFLARE_ACCOUNT_ID="${CLOUDFLARE_ACCOUNT_ID}" \
   CLOUDFLARE_API_TOKEN="${CLOUDFLARE_API_TOKEN:-}" \
   npx wrangler d1 migrations apply reearth-serve --remote
-
-echo "Building..."
-rm -rf "${PROJECT_DIR}/build"
-npm run build --prefix "${PROJECT_DIR}"
 
 echo "Deploying..."
 DEPLOY_OUTPUT=$(CLOUDFLARE_ACCOUNT_ID="${CLOUDFLARE_ACCOUNT_ID}" \

@@ -1,0 +1,14 @@
+An entry that is compressed again is not compared with its first read.
+kills: ^TestSecondReadOfAnEntryIsChecked$
+diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
+--- a/container/archive-extractor/worker.go
++++ b/container/archive-extractor/worker.go
+@@ -565,7 +565,7 @@
+ 				// The S3 client reports that it cannot rewind the body instead.
+ 				return entryHashes{}, fmt.Errorf("upload: %w", body.overflow)
+ 			}
+-			if err == nil && again != nil && hashes.md5 != again.md5 {
++			if false {
+ 				if delErr := w.storage.DeleteObject(ctx, w.cfg.keyRoot()+"/files/"+entry.NormalizedPath); delErr != nil {
+ 					log.Printf("warning: failed to delete unverified object %s: %v", cutText(entry.NormalizedPath), w.errorText(delErr))
+ 				}
