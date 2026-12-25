@@ -84,16 +84,34 @@ export class ThumbnailContainer extends Container {
   sleepAfter = "2m";
   enableInternet = true;
 
+  private runs = 0;
+  private lastRunAt = 0;
+
   async generate(envVars: Record<string, string>, request: object): Promise<Response> {
     this.envVars = envVars;
-    await this.startAndWaitForPorts(8080);
-    return this.containerFetch(
-      new Request("http://container/generate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(request),
-      }),
-    );
+    this.runs++;
+    this.lastRunAt = Date.now();
+    try {
+      await this.startAndWaitForPorts(8080);
+      return await this.containerFetch(
+        new Request("http://container/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(request),
+        }),
+      );
+    } finally {
+      this.runs--;
+    }
+  }
+
+  // The base class counts the time since a request started, so it would stop
+  // the container in the middle of a run that takes longer than sleepAfter.
+  // The container ends a run by itself after ten minutes. One that is still
+  // open after the time a queue consumer may wait has lost its container.
+  override async onActivityExpired(): Promise<void> {
+    const waiting = this.runs > 0 && Date.now() - this.lastRunAt < THUMBNAIL_URL_TTL_SECONDS * 1000;
+    if (!waiting) await super.onActivityExpired();
   }
 }
 

@@ -2,7 +2,6 @@ import { Hono, type Context } from "hono";
 import { describeRoute, resolver } from "hono-openapi";
 import type { AppEnv, DeliveryHost } from "../types";
 import { startDecompressing } from "../asset/compression";
-import { assetLayouts } from "../asset/layout";
 import type { AssetMetadata } from "../asset/model";
 import type { FileStorage } from "../asset/repository";
 import { resolveAssetVersion } from "../asset/usecase";
@@ -32,7 +31,7 @@ import {
 } from "./site-routing";
 import { errorResponseSchema } from "../../shared";
 import { parseRange, resolveRange, sliceStream, withLength, type RangeRequest } from "./stream";
-import { archiveFallback, fileSource, hasIndex, isRefused, locate, locateMain, type Located } from "./locate";
+import { archiveFallback, fileSource, hasIndex, isRefused, locate, type Located, type Lookup } from "./locate";
 import { CONTENT_SHA256_HEADER } from "../asset/integrity";
 import {
   THUMBNAIL_SIZES,
@@ -336,7 +335,8 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   }
 
   const conditions = conditionsOf(c.req.raw);
-  let found = await locate(src, servePath, conditions);
+  const entry = rules.path === "own-file" ? c.env.mountedEntry : null;
+  let found = entry ? await entry(asset, version, conditions) : await locate(src, servePath, conditions);
 
   // Plain rules apply only to a path that is not a file — Netlify's shadowing
   // semantics — so they are consulted here, after the lookup missed and before
@@ -652,15 +652,31 @@ export interface DeliveryTarget {
   quotedEtag: string;
 }
 
-export async function deliverAsset(storage: FileStorage, request: Request, { object, quotedEtag }: DeliveryTarget): Promise<Response | null> {
-  const [exact] = assetLayouts(object.resolved.asset, object.resolved.version);
-  const located = await locateMain(storage, exact);
+/**
+ * An object goes out under `quotedEtag`, so that is what `If-Range` must name,
+ * and not the tag its bytes have in storage. Bytes that are decoded to be sent
+ * have no strong tag, so their range never applies with an `If-Range`.
+ */
+async function locateSentAs(object: OpenObject, quotedEtag: string, { range, ifRange }: ReadConditions): Promise<Lookup> {
+  if (ifRange === undefined) return object.locate({ range, ifRange });
+  if (range && ifRangeHolds(ifRange, quotedEtag)) {
+    const located = await object.locate({ range, ifRange: undefined });
+    if (!located || isRefused(located) || located.contentEncoding !== "gzip") return located;
+    await located.file.body.cancel().catch(() => {});
+  }
+  return object.locate({ range: null, ifRange: undefined });
+}
+
+export async function deliverObject(request: Request, { object, quotedEtag }: DeliveryTarget): Promise<Response | null> {
+  const conditions = conditionsOf(request);
+  const located = await locateSentAs(object, quotedEtag, conditions);
   if (!located) return null;
+  if (isRefused(located)) return Response.json({ error: located.error }, { status: located.refused, headers: { "Cache-Control": "no-store" } });
   const policy = deliveryPolicy(SERVICE_GRANT, toUnixSeconds(Date.now()));
   const res = await sendLocated(located, {
-    ...conditionsOf(request),
-    // GCS answers a gzip object whole whatever the Range (decompressive transcoding), and its clients expect that.
-    ...(located.contentEncoding === "gzip" && { range: null, rangeHeader: undefined }),
+    ...conditions,
+    // GCS answers an object stored as gzip whole whatever the Range (decompressive transcoding), and its clients expect that.
+    ...(object.info.contentEncoding === "gzip" && { range: null, rangeHeader: undefined }),
     cacheControl: cacheControlFor({ pinned: false, contentType: sentMediaType(located.mediaType) }, policy),
     siteHost: false,
     quotedEtag,

@@ -92,6 +92,16 @@ export class SqlCompatStore implements CompatStore {
     return row ? parseBinding(row) : null;
   }
 
+  async findBindings(bucket: BucketName, keys: BindingKey[]): Promise<Binding[]> {
+    const rows = await queryAll(
+      this.db,
+      `SELECT ${BINDING_COLUMNS} FROM compat_bindings
+         WHERE bucket = ?1 AND key IN (${keys.map((_, i) => `?${i + 2}`).join(", ")}) AND asset_id IS NOT NULL`,
+      [bucket, ...keys],
+    );
+    return rows.map(parseBinding);
+  }
+
   async claim(bucket: BucketName, key: BindingKey, kind: BindingKind, now: number, staleBefore: number): Promise<ClaimResult> {
     const token = newClaimToken();
     const claimed = await queryFirst(
@@ -124,8 +134,8 @@ export class SqlCompatStore implements CompatStore {
     );
   }
 
-  async deleteBinding(bucket: BucketName, key: BindingKey): Promise<void> {
-    await this.db.execute("DELETE FROM compat_bindings WHERE bucket = ?1 AND key = ?2", [bucket, key]);
+  async deleteBinding(bucket: BucketName, key: BindingKey, assetId: string): Promise<void> {
+    await this.db.execute("DELETE FROM compat_bindings WHERE bucket = ?1 AND key = ?2 AND asset_id = ?3", [bucket, key, assetId]);
   }
 
   async lease(bucket: BucketName, key: BindingKey, token: LeaseToken, now: number, staleBefore: number): Promise<boolean> {

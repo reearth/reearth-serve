@@ -1,12 +1,13 @@
 import { describe, expect, test } from "vitest";
-import { compareKeys, listPage, prefixEnd, type KeyScan, type ListedPage, type ListQuery } from "./list";
+import { after, at, compareKeys, listPage, prefixEnd, type KeyScan, type ListedPage, type ListQuery } from "./list";
 
 function store(keys: string[]) {
   const rows = [...new Set(keys)].sort(compareKeys).map((key) => ({ key }));
   const calls: string[] = [];
   const scan: KeyScan<{ key: string }> = async (from, until, limit) => {
     calls.push(from);
-    return rows.filter((r) => compareKeys(r.key, from) >= 0 && (until === null || compareKeys(r.key, until) < 0)).slice(0, limit);
+    const found = rows.filter((r) => compareKeys(r.key, from) >= 0 && (until === null || compareKeys(r.key, until) < 0)).slice(0, limit);
+    return { ok: true, value: { rows: found, rest: found.length < limit ? null : after(found[found.length - 1].key) } };
   };
   return { scan, calls };
 }
@@ -15,9 +16,15 @@ const query = (q: Partial<ListQuery> = {}): ListQuery => ({
   prefix: "", delimiter: null, startOffset: null, endOffset: null, pageToken: null, maxResults: 1000, ...q,
 });
 
-async function names(keys: string[], q: Partial<ListQuery>, batch?: number) {
+async function pageOf(keys: string[], q: Partial<ListQuery>, batch?: number): Promise<ListedPage<{ key: string }>> {
   const page = await listPage(query(q), store(keys).scan, batch);
-  return { objects: page!.objects.map((o) => o.key), prefixes: page!.prefixes, next: page!.nextPageToken };
+  if (!page.ok) throw new Error(page.error.code);
+  return page.value;
+}
+
+async function names(keys: string[], q: Partial<ListQuery>, batch?: number) {
+  const page = await pageOf(keys, q, batch);
+  return { objects: page.objects.map((o) => o.key), prefixes: page.prefixes, next: page.nextPageToken };
 }
 
 async function everything(keys: string[], q: Partial<ListQuery>, batch?: number) {
@@ -25,9 +32,9 @@ async function everything(keys: string[], q: Partial<ListQuery>, batch?: number)
   let pageToken: string | null = null;
   let pages = 0;
   do {
-    const page: ListedPage<{ key: string }> | null = await listPage(query({ ...q, pageToken }), store(keys).scan, batch);
-    seen.push(...page!.objects.map((o) => o.key), ...page!.prefixes);
-    pageToken = page!.nextPageToken;
+    const page = await pageOf(keys, { ...q, pageToken }, batch);
+    seen.push(...page.objects.map((o) => o.key), ...page.prefixes);
+    pageToken = page.nextPageToken;
     pages++;
   } while (pageToken);
   return { seen, pages };
@@ -85,9 +92,24 @@ describe("paging", () => {
     expect(seen).toEqual(["a/", "b", "c/", "d"]);
   });
 
+  test("a page that pauses where it began does not give that key again", async () => {
+    const answers = [
+      { rows: [{ key: "a" }, { key: "b" }], rest: after("b") },
+      { rows: [], rest: at("b"), paused: true },
+      { rows: [{ key: "b" }, { key: "c" }], rest: null },
+    ];
+    const scan: KeyScan<{ key: string }> = async () => ({ ok: true, value: answers.shift()! });
+    const first = await listPage(query(), scan);
+    if (!first.ok) throw new Error(first.error.code);
+    expect(first.value.objects).toEqual([{ key: "a" }, { key: "b" }]);
+    expect(await listPage(query({ pageToken: first.value.nextPageToken }), scan)).toMatchObject({
+      ok: true, value: { objects: [{ key: "c" }], nextPageToken: null },
+    });
+  });
+
   test("a token that was not issued here is refused", async () => {
-    expect(await listPage(query({ pageToken: "bm90LWEtdG9rZW4" }), store(keys).scan)).toBeNull();
-    expect(await listPage(query({ pageToken: "%%%" }), store(keys).scan)).toBeNull();
+    expect(await listPage(query({ pageToken: "bm90LWEtdG9rZW4" }), store(keys).scan)).toMatchObject({ ok: false, error: { code: "invalid" } });
+    expect(await listPage(query({ pageToken: "%%%" }), store(keys).scan)).toMatchObject({ ok: false, error: { code: "invalid" } });
   });
 });
 
@@ -135,10 +157,10 @@ describe("paging against a reference listing", () => {
     const seen: string[] = [];
     let pageToken: string | null = null;
     for (let pages = 0; pages <= keys.length + 1; pages++) {
-      const page: ListedPage<{ key: string }> | null = await listPage(query({ ...q, maxResults, pageToken }), store(keys).scan, batch);
-      expect(page!.objects.length + page!.prefixes.length).toBeLessThanOrEqual(maxResults);
-      seen.push(...page!.objects.map((o) => o.key), ...page!.prefixes);
-      pageToken = page!.nextPageToken;
+      const page = await pageOf(keys, { ...q, maxResults, pageToken }, batch);
+      expect(page.objects.length + page.prefixes.length).toBeLessThanOrEqual(maxResults);
+      seen.push(...page.objects.map((o) => o.key), ...page.prefixes);
+      pageToken = page.nextPageToken;
       if (pageToken === null) return seen.sort(compareKeys);
     }
     throw new Error("pages never ended");

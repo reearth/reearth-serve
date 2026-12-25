@@ -1,6 +1,6 @@
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import type { Deps } from "../../types";
-import { deliverAsset } from "../../file/handler";
+import { deliverObject } from "../../file/handler";
 import { createHasher, base64Of, crc32cBase64, fromBase64 } from "../hash";
 import { objectLayer, type ObjectLayerDeps } from "../layer";
 import { MAX_LIST_RESULTS, type ListQuery } from "../list";
@@ -135,7 +135,7 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
     const object = opened.value;
     const missing = () => compatErrorResponse(surface, { code: "no_such_key" }, `${bucket}/${key}`);
     if (generation.value !== null && generation.value !== object.info.generation) return missing();
-    const res = await deliverAsset(deps.storage, c.req.raw, { object, quotedEtag: etagHeader(object.info) });
+    const res = await deliverObject(c.req.raw, { object, quotedEtag: etagHeader(object.info) });
     return res ? withReadHeaders(res, object.info) : missing();
   }
 
