@@ -46,7 +46,7 @@ left: a container launcher, then the Hrana client.
 **One gap to accept or close.** CI runs the e2e suite on the Node runtime and on
 the local Cloudflare runtime (`npm run test:e2e:dev`). Neither run has
 credentials for an object store, so presigned uploads and extraction in a real
-container are not tested there.
+container are not tested there. Site hosts are tested on the Node runtime only.
 
 ## Context
 

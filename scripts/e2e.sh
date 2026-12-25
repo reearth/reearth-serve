@@ -9,12 +9,19 @@ MOCK_OIDC_PORT="${MOCK_OIDC_PORT:-18999}"
 WRANGLER_CONFIG="wrangler.toml"
 WRANGLER_BACKUP=""
 
+# Before the trap below, which removes the file this script writes.
+if [ -f .dev.vars ]; then
+  echo "Error: .dev.vars already exists; refusing to overwrite it." >&2
+  exit 1
+fi
+
 # Each background command gets a process group of its own, so that cleanup also
 # stops the children of npm and npx, which can outlive them. Such a group stops
 # when it reads the terminal, hence the empty input.
 set -m
 
 cleanup() {
+  set +e # writing to a closed terminal fails, and must not end the cleanup
   if [ -n "${DEV_PID:-}" ]; then
     echo "Stopping dev server (PID $DEV_PID)..."
     kill -- "-$DEV_PID" 2>/dev/null || true
@@ -77,10 +84,6 @@ OIDC_AUDIENCE = \"e2e-audience\"
 # server via .dev.vars, which the cleanup trap removes. BASE_URL is the
 # production host from wrangler.toml, so anonymous upload also needs
 # ANONYMOUS_UPLOAD_IN_PRODUCTION.
-if [ -f .dev.vars ]; then
-  echo "Error: .dev.vars already exists; refusing to overwrite it." >&2
-  exit 1
-fi
 # SIGNING_SECRET, DELIVERY_TOKEN_KEYS and the site-host settings match
 # scripts/e2e-node.sh, so the password and `upload --site --name` tests
 # exercise the feature rather than its fail-closed 503.
