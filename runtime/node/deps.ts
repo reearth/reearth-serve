@@ -11,7 +11,8 @@ import {
 } from "../../adapters/sql/stores";
 import { buildTenancy, serviceAuthorizer } from "../../adapters/tenancy";
 import { buildEventLog } from "../../adapters/events";
-import { buildWebhooks } from "../../adapters/webhooks";
+import { parseErasureSecret } from "../../core/event/operator-auth";
+import { buildWebhooks, parseWebhookSettings } from "../../adapters/webhooks";
 import { EventRecorder } from "../../adapters/sql/events";
 import { recordingStores } from "../../adapters/sql/recording-stores";
 import { deliverDue, type DeliveryBudget, type WebhookDeps } from "../../core/webhook/deliver";
@@ -85,16 +86,17 @@ export function buildNodeRuntime(env: Env = process.env): NodeRuntime {
   const thumbnailQueue = new SqlJobQueue<ThumbnailMessage>(sql, "thumbnail");
 
   const waker = new WebhookWaker(async (woken) => { if (webhooks) await deliverDue(webhooks, WEBHOOK_BUDGET, woken); });
-  const recorder = new EventRecorder(sql, { webhooks: Boolean(env.WEBHOOK_SECRET_KEYS), wake: () => waker.send({ kind: "webhook-wake" }) });
+  const webhookSettings = parseWebhookSettings(env);
+  const recorder = new EventRecorder(sql, { webhooks: webhookSettings !== null, wake: () => waker.send({ kind: "webhook-wake" }) });
   const stores = recordingStores(sql, recorder);
-  const webhooks: WebhookDeps | null = buildWebhooks(env, {
+  const webhooks: WebhookDeps | null = buildWebhooks(webhookSettings, {
     sql, events: recorder, siteHosts: stores.siteHosts, hosts: config,
     transport: (allowed) => new NodeWebhookTransport(new SystemAddressResolver(allowed), allowed), wake: waker,
   });
 
   const deps: Deps = {
     ...stores,
-    eventLog: buildEventLog(sql, config.eventRetention),
+    eventLog: buildEventLog(sql, config.eventRetention, parseErasureSecret(env)),
     webhooks,
     storage,
     uploadSessions: new KeyValueUploadSessionStore(kv),

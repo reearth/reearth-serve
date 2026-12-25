@@ -9,7 +9,7 @@ import { buildNodeRuntime, type NodeRuntime } from "./deps";
 const ISSUER = "https://issuer.example.test/";
 const TOKEN_SECRET = new TextEncoder().encode("a-test-secret-that-is-long-enough-32");
 const KEYS = JSON.stringify({ active: "k1", keys: { k1: Buffer.alloc(32, 9).toString("base64") } });
-const INTERNAL = "internal-api-secret";
+const ERASURE = "the-secret-of-the-erasure-route-0";
 
 const token = (sub: string) => new SignJWT({}).setProtectedHeader({ alg: "HS256" }).setIssuer(ISSUER).setSubject(sub).setExpirationTime("1h").sign(TOKEN_SECRET);
 
@@ -18,7 +18,7 @@ let sent: { url: string; request: WebhookRequest }[];
 let answer: number;
 
 function start(env: Record<string, string> = {}) {
-  runtime = buildNodeRuntime({ BASE_URL: "https://serve.example.test", OIDC_ISSUER_URL: ISSUER, INTERNAL_API_SECRET: INTERNAL, ...env });
+  runtime = buildNodeRuntime({ BASE_URL: "https://serve.example.test", OIDC_ISSUER_URL: ISSUER, EVENT_ERASURE_SECRET: ERASURE, ...env });
   runtime.deps.auth = { issuer: ISSUER, jwks: (async () => TOKEN_SECRET) as unknown as JWTVerifyGetKey };
   sent = [];
   answer = 204;
@@ -77,7 +77,7 @@ describe("the event log over HTTP", () => {
     const project = await newProject();
     await upload(project);
     expect((await call(null, "POST", "/api/internal/events/erasures", { userId: "owner" })).status).toBe(401);
-    const erased = await call(null, "POST", "/api/internal/events/erasures", { userId: "owner" }, { Authorization: `Bearer ${INTERNAL}` });
+    const erased = await call(null, "POST", "/api/internal/events/erasures", { userId: "owner" }, { Authorization: `Bearer ${ERASURE}` });
     expect(erased).toEqual({ status: 200, body: { changed: 1, complete: true } });
     const { events } = await eventsOf(project);
     expect(events).toHaveLength(1);
@@ -91,6 +91,22 @@ describe("the event log over HTTP", () => {
     expect(runtime.deps.webhooks).toBeNull();
     await runCron(runtime);
   });
+});
+
+test.each<Record<string, string>>([
+  { WEBHOOK_SECRET_KEYS: "not json" },
+  { WEBHOOK_SECRET_KEYS: KEYS, WEBHOOK_ALLOWED_INTERNAL_HOSTS: "receiver.internal" },
+])("with a webhook setting that cannot be used, files are stored and delivered and webhooks are off: %j", async (env) => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  start(env);
+  expect(log.mock.calls.flat().join("\n")).not.toMatch(/not json|receiver/);
+  log.mockRestore();
+  const project = await newProject();
+  const asset = await upload(project);
+  const file = await createApp(runtime.deps).request(`https://serve.example.test/files/${asset}`);
+  expect([file.status, await file.text()]).toEqual([200, "hello"]);
+  expect((await call("owner", "GET", `/api/v1/projects/${project}/webhooks`)).status).toBe(501);
+  expect((await eventsOf(project)).events).toHaveLength(1);
 });
 
 describe("webhooks over HTTP", () => {

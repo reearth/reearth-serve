@@ -4,6 +4,7 @@ set -euo pipefail
 PORT="${E2E_PORT:-5173}"
 ENDPOINT="http://localhost:${PORT}"
 INTERNAL_API_SECRET="${INTERNAL_API_SECRET:-e2e-internal-secret}"
+EVENT_ERASURE_SECRET="${EVENT_ERASURE_SECRET:-e2e-event-erasure-secret-32-chars}"
 MOCK_OIDC_PORT="${MOCK_OIDC_PORT:-18999}"
 WRANGLER_CONFIG="wrangler.toml"
 WRANGLER_BACKUP=""
@@ -83,6 +84,7 @@ fi
   echo "BLOB_STORAGE_ENABLED = \"${BLOB_STORAGE_ENABLED:-true}\""
   echo 'ANONYMOUS_UPLOAD_IN_PRODUCTION = "true"'
   echo "INTERNAL_API_SECRET = \"${INTERNAL_API_SECRET}\""
+  echo "EVENT_ERASURE_SECRET = \"${EVENT_ERASURE_SECRET}\""
   echo 'SIGNING_SECRET = "e2e-signing-secret"'
   echo 'DELIVERY_TOKEN_KEYS = '"'"'{"active":"e2e","keys":{"e2e":"ZTJlLWRlbGl2ZXJ5LXRva2VuLWtleS0zMi1ieXRlcyE="}}'"'"''
   echo 'WEBHOOK_SECRET_KEYS = '"'"'{"active":"e2e","keys":{"e2e":"ZTJlLXdlYmhvb2stc2VjcmV0LWtleS0zMi1ieXRlcyE="}}'"'"''
@@ -121,6 +123,7 @@ echo "Running E2E tests..."
 E2E_ENDPOINT="${ENDPOINT}" \
 E2E_MOCK_OIDC="http://localhost:${MOCK_OIDC_PORT}" \
 E2E_INTERNAL_API_SECRET="${INTERNAL_API_SECRET}" \
+E2E_EVENT_ERASURE_SECRET="${EVENT_ERASURE_SECRET}" \
 E2E_COMPAT_GCS_HOST="storage.localhost:${PORT}" \
 E2E_COMPAT_SIGNED_PATH_PREFIX="/gcs-uploads" \
 E2E_COMPAT_OBJECTS_HOST="objects.serve-e2e.test:${PORT}" \

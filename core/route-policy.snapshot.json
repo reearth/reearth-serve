@@ -46,7 +46,7 @@
     "PATCH /api/v1/projects/:id/compat/buckets/:bucket": "project-role",
     "PATCH /api/v1/projects/:id/webhooks/:webhookId": "project-role",
     "PATCH /api/v1/workspaces/:id/members/:userId": "workspace-role",
-    "POST /api/internal/events/erasures": "internal-secret",
+    "POST /api/internal/events/erasures": "erasure-secret",
     "POST /api/internal/jobs/:id/status": "internal-secret",
     "POST /api/v1/assets": "project-role",
     "POST /api/v1/assets/:id": "asset-role",

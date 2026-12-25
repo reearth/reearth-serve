@@ -17,9 +17,10 @@ import { DEFAULT_BACKFILL_BATCH_SIZE, type BackfillMessage } from "../../core/in
 import { SqlIntegrityBackfillStore } from "../sql/integrity-backfill";
 import { D1SqlClient } from "./sql";
 import { buildEventLog } from "../events";
-import { buildWebhooks } from "../webhooks";
+import { buildWebhooks, parseWebhookSettings } from "../webhooks";
 import { EventRecorder } from "../sql/events";
 import { recordingStores } from "../sql/recording-stores";
+import { parseErasureSecret } from "../../core/event/operator-auth";
 import { MIN_LIVE_DAYS_ON_D1, parseEventRetention } from "../../core/event/settings";
 import type { WebhookWake } from "../../core/webhook/deliver";
 import { DohAddressResolver } from "../doh/addresses";
@@ -81,16 +82,17 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
 
   const blobStorageEnabled = env.BLOB_STORAGE_ENABLED === "true";
   const webhookQueue = env.WEBHOOK_QUEUE ? new CloudflareJobQueue<WebhookWake>(env.WEBHOOK_QUEUE) : null;
+  const webhookSettings = parseWebhookSettings(env);
   const recorder = new EventRecorder(sql, {
-    webhooks: Boolean(env.WEBHOOK_SECRET_KEYS),
+    webhooks: webhookSettings !== null,
     wake: async () => { await webhookQueue?.send({ kind: "webhook-wake" }); },
   });
   const stores = recordingStores(sql, recorder);
 
   return {
     ...stores,
-    eventLog: buildEventLog(sql, parseEventRetention(env, MIN_LIVE_DAYS_ON_D1)),
-    webhooks: buildWebhooks(env, {
+    eventLog: buildEventLog(sql, parseEventRetention(env, MIN_LIVE_DAYS_ON_D1), parseErasureSecret(env)),
+    webhooks: buildWebhooks(webhookSettings, {
       sql, events: recorder, siteHosts: stores.siteHosts,
       hosts: {
         baseUrl: env.BASE_URL, siteHostSuffix: env.SITE_HOST_SUFFIX, siteFallbackOrigin: env.SITE_FALLBACK_ORIGIN,

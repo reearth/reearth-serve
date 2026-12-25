@@ -83,7 +83,7 @@ test("assets from before the event log get events, deliveries are owed with them
   expect(await webhooks.find("p1", "wh_1")).toMatchObject({ enabled: false, disabledReason: "gone" });
   expect((await webhooks.listDeliveries("p1", "wh_1", { limit: 10 })).deliveries.map(({ state }) => state).sort()).toEqual(["dead", "succeeded"]);
 
-  const log = buildEventLog(db, parseEventRetention({}));
+  const log = buildEventLog(db, parseEventRetention({}), null);
   expect(await log.store.lastSeq()).toBe(4);
   const actorId = (await db.execute("SELECT id FROM event_actors")).rows[0].id as string;
   const entries: ErasureEntry[] = [

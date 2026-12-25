@@ -14,6 +14,7 @@ MOCK_OIDC_PORT="${MOCK_OIDC_PORT:-18998}"
 # not own.
 MOCK_DOH_PORT="${MOCK_DOH_PORT:-18997}"
 INTERNAL_API_SECRET="${INTERNAL_API_SECRET:-e2e-internal-secret}"
+EVENT_ERASURE_SECRET="${EVENT_ERASURE_SECRET:-e2e-event-erasure-secret-32-chars}"
 # Password-protected sites (ADR-013 B7). Without it a protected asset is
 # fail-closed 503 and the PATCH that protects one is refused, so the access
 # suite would be testing the missing-secret path rather than the feature.
@@ -95,6 +96,7 @@ PORT="${PORT}" \
 BASE_URL="${ENDPOINT}" \
 SQLITE_PATH=":memory:" \
 INTERNAL_API_SECRET="${INTERNAL_API_SECRET}" \
+EVENT_ERASURE_SECRET="${EVENT_ERASURE_SECRET}" \
 SIGNING_SECRET="${SIGNING_SECRET}" \
 DELIVERY_TOKEN_KEYS="${DELIVERY_TOKEN_KEYS}" \
 WEBHOOK_SECRET_KEYS="${WEBHOOK_SECRET_KEYS}" \
@@ -141,6 +143,7 @@ echo "Running E2E tests against the Node runtime..."
 E2E_ENDPOINT="${ENDPOINT}" \
 E2E_MOCK_OIDC="http://localhost:${MOCK_OIDC_PORT}" \
 E2E_INTERNAL_API_SECRET="${INTERNAL_API_SECRET}" \
+E2E_EVENT_ERASURE_SECRET="${EVENT_ERASURE_SECRET}" \
 E2E_SITE_HOST_SUFFIX="${SITE_HOST_SUFFIX}" \
 E2E_COMPAT_GCS_HOST="${COMPAT_GCS_HOST}" \
 E2E_COMPAT_SIGNED_PATH_PREFIX="${COMPAT_SIGNED_PATH_PREFIX}" \

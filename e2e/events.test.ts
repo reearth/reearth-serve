@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { BASE, internalHeaders, signToken } from "./helpers";
+import { BASE, EVENT_ERASURE_SECRET, internalHeaders, signToken } from "./helpers";
 
 async function api(token: string, method: string, path: string, body?: unknown) {
   return fetch(`${BASE}/api/v1${path}`, {
@@ -56,13 +56,14 @@ describe("event log", () => {
     expect((await follow(next.cursor ?? "")).events).toEqual([]);
   });
 
-  test("an erasure needs the internal secret and takes the person out of the log", async () => {
+  test("an erasure needs its own secret and takes the person out of the log", async () => {
     const p = await projectWithAnAsset();
     const erase = (headers: Record<string, string>) => fetch(`${BASE}/api/internal/events/erasures`, {
       method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify({ userId: p.user }),
     });
     expect((await erase({})).status).toBe(401);
-    const erased = await erase(internalHeaders());
+    expect((await erase(internalHeaders())).status).toBe(401);
+    const erased = await erase({ Authorization: `Bearer ${EVENT_ERASURE_SECRET}` });
     expect(erased.status).toBe(200);
     expect(await erased.json()).toEqual({ changed: 1, complete: true });
     const { events } = await (await api(p.owner, "GET", `/projects/${p.project}/events`)).json() as Page;

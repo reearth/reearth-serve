@@ -36,6 +36,7 @@ type ClassRule = { callers: Partial<Record<Caller, Expectation>>; viewer: boolea
 const CLASSES = {
   public: null,
   "internal-secret": null,
+  "erasure-secret": null,
   session: { callers: { anonymous: "scoped", "other tenant": "scoped" }, viewer: false },
   "signed-in": { callers: { anonymous: "refused", "other tenant": "scoped" }, viewer: false },
   "asset-role": { callers: { anonymous: "refused", "other tenant": "refused" }, viewer: true },

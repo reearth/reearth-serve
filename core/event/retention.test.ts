@@ -41,7 +41,7 @@ describe("webhooks switched off while a delivery was open", () => {
     const at = Date.now() - 2000 * DAY;
     await insertEvents(db, [{ id: "old", at }]);
     await insertDelivery(db, "old", "pending", "p1", at);
-    await handleEventSchedule({ eventLog: buildEventLog(db, parseEventRetention({})), webhooks: null }, { attempts: 1, concurrency: 1 });
+    await handleEventSchedule({ eventLog: buildEventLog(db, parseEventRetention({}), null), webhooks: null }, { attempts: 1, concurrency: 1 });
     expect(await liveIds(db)).toEqual([]);
   });
 
@@ -50,7 +50,7 @@ describe("webhooks switched off while a delivery was open", () => {
     await insertEvents(f.db, [{ id: "e1", at: NOW - 40 * DAY }]);
     await insertDelivery(f.db, "e1", state, "p1", NOW - 40 * DAY);
     await f.db.execute("UPDATE webhook_deliveries SET lease_until = 1 WHERE state = 'sending'");
-    await webhookUpkeep(buildEventLog(f.db, parseEventRetention({})).deliveries);
+    await webhookUpkeep(buildEventLog(f.db, parseEventRetention({}), null).deliveries);
     vi.useRealTimers();
     await runFor(f.deps, 60);
     expect(idsOf(f.deps.archive.rows)).toEqual(["e1"]);

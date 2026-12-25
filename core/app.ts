@@ -27,7 +27,7 @@ import { healthExamples } from "./openapi-examples";
 import { healthResponseSchema } from "../shared/openapi";
 
 const eventInternalRoutes = new Hono<AppEnv>();
-registerInternalEventRoutes(eventInternalRoutes, (c) => c.get("eventLog").erasure);
+registerInternalEventRoutes(eventInternalRoutes, (c) => c.get("eventLog"));
 
 /**
  * Builds the HTTP application from an already-assembled dependency set.
@@ -138,6 +138,9 @@ export function createApp(deps: Deps) {
   app.route("/api/v1/projects", projectRoutes);
   app.route("/api/v1/workspaces", workspaceRoutes);
 
+  // Before the shared secret's check: an erasure takes a secret of its own.
+  app.route("/api/internal/events", eventInternalRoutes);
+
   // Internal API (no versioning, no compatibility guarantee).
   // Requires shared secret — these routes mutate job/asset state from the
   // extraction container, so they must never be reachable from public callers.
@@ -146,7 +149,6 @@ export function createApp(deps: Deps) {
   // with bogus metadata.
   app.use("/api/internal/*", internalApiAuth(deps.internalApiSecret));
   app.route("/api/internal/jobs", jobInternalRoutes);
-  app.route("/api/internal/events", eventInternalRoutes);
 
   // Internal asset existence check (for container TTL checks). An extractor
   // stops at the first 404, which is also how it learns that its upload was
