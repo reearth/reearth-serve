@@ -215,7 +215,7 @@ if (import.meta.vitest) {
       const reader = decompressStream(source).getReader();
       await reader.read();
       await expect(reader.cancel()).rejects.toThrow("storage is down");
-      expect(aborted).toEqual([true]);
+      await vi.waitFor(() => expect(aborted).toEqual([true]));
     } finally {
       vi.unstubAllGlobals();
     }
