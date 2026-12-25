@@ -10,6 +10,9 @@ const JOB_SECONDS = 25 * 60 * 60;
 /** Longer than any time limit a launcher gives a thumbnail run. */
 export const THUMBNAIL_GRANT_SECONDS = 30 * 60;
 
+/** A container that was taken over can test guesses of the secret against its own grant. */
+export const MIN_GRANT_SECRET_LENGTH = 32;
+
 /** An ID becomes part of a key prefix and of a callback path, so it holds no separator. */
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
 const run = {

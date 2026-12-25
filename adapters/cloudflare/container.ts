@@ -1,5 +1,5 @@
 import { Container } from "@cloudflare/containers";
-import { extractionGrant, RunGrantCodec, verificationGrant } from "../../core/container/grant";
+import { extractionGrant, MIN_GRANT_SECRET_LENGTH, RunGrantCodec, verificationGrant } from "../../core/container/grant";
 import { archiveExtractorEnv } from "../container/run-env";
 import { integrityVerifierEnv, objectStoreEnv, type ObjectStoreCredentials } from "./container-env";
 import type {
@@ -127,7 +127,7 @@ export class CloudflareContainerLauncher implements ContainerLauncher {
 
     // The container parses an untrusted archive, so it may report on this job
     // only, and never sees the shared secret.
-    const grant = await new RunGrantCodec(internalApiSecret).bearer(extractionGrant(params, Date.now()));
+    const grant = await codecOf(internalApiSecret).bearer(extractionGrant(params, Date.now()));
     const envVars = {
       ...objectStoreEnv(objectStore),
       ...archiveExtractorEnv(params),
@@ -167,7 +167,7 @@ export class CloudflareContainerLauncher implements ContainerLauncher {
       ...objectStoreEnv(objectStore),
       ...integrityVerifierEnv(params),
       WORKER_API_URL: this.config.baseUrl,
-      INTERNAL_API_SECRET: await new RunGrantCodec(internalApiSecret).bearer(verificationGrant(params, Date.now())),
+      INTERNAL_API_SECRET: await codecOf(internalApiSecret).bearer(verificationGrant(params, Date.now())),
     });
     if (result !== "started") {
       throw new Error(`verifier container failed to start: ${result}`);
@@ -210,4 +210,11 @@ export class CloudflareContainerLauncher implements ContainerLauncher {
       throw new Error(`container returned ${res.status}: ${body}`);
     }
   }
+}
+
+function codecOf(internalApiSecret: string): RunGrantCodec {
+  if (internalApiSecret.length < MIN_GRANT_SECRET_LENGTH) {
+    throw new Error(`containers need INTERNAL_API_SECRET with at least ${MIN_GRANT_SECRET_LENGTH} random characters`);
+  }
+  return new RunGrantCodec(internalApiSecret);
 }
