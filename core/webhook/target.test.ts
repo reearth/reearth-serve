@@ -87,7 +87,7 @@ describe("this deployment's own hosts", () => {
   });
 });
 
-test("the allow list holds exact names, and refuses to start with one that no URL can have", () => {
+test("the allow list holds exact names, and one that no URL can have is an error", () => {
   expect([...parseAllowedInternalHosts(" Hooks.corp.example.com ,b.example.com,")]).toEqual(["hooks.corp.example.com", "b.example.com"]);
   expect(parseAllowedInternalHosts(undefined).size).toBe(0);
   for (const bad of ["10.0.0.1", "*.example.com", "hooks.example.com:8443", "https://hooks.example.com", "receiver.internal", "localhost", "a.example.com/x"]) {

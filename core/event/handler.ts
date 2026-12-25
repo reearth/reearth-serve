@@ -6,9 +6,11 @@ import { accessCtx, authorizeProject, deniedResponse } from "../auth/access";
 import { jsonError, jsonResponse } from "../openapi";
 import type { AppEnv } from "../types";
 import { decodeEventCursor } from "./cursor";
-import { erase, type ErasureStore } from "./erasure";
+import { erase } from "./erasure";
 import { CursorAheadOfLog, followFromNow, listEvents } from "./list";
+import type { EventLog } from "./log";
 import { isEventFilter } from "./model";
+import { requireOperator } from "./operator-auth";
 import type { EventStore } from "./repository";
 
 export function registerProjectEventRoutes(app: Hono<AppEnv>, get: (c: Context<AppEnv>) => EventStore) {
@@ -59,10 +61,10 @@ export function registerProjectEventRoutes(app: Hono<AppEnv>, get: (c: Context<A
   );
 }
 
-/** Mount under `/api/internal/events`, behind the shared secret. */
-export function registerInternalEventRoutes(app: Hono<AppEnv>, get: (c: Context<AppEnv>) => ErasureStore) {
-  app.post("/erasures", describeRoute({ hide: true }), zValidator("json", eraseEventsBodySchema), async (c) => {
-    const store = get(c);
+/** Mount under `/api/internal/events`, before the internal API's own check. The route has a secret of its own. */
+export function registerInternalEventRoutes(app: Hono<AppEnv>, get: (c: Context<AppEnv>) => Pick<EventLog, "erasure" | "erasureSecret">) {
+  app.post("/erasures", describeRoute({ hide: true }), requireOperator("EVENT_ERASURE_SECRET", (c: Context<AppEnv>) => get(c).erasureSecret), zValidator("json", eraseEventsBodySchema), async (c) => {
+    const store = get(c).erasure;
     if (await store.hasExporter()) {
       return c.json({ error: "Events are exported to a warehouse. Send this request to the event exporter's POST /erasures" }, 409);
     }

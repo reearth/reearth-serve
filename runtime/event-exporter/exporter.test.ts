@@ -11,10 +11,11 @@ import { SqlEventErasure } from "../../adapters/sql/event-erasure";
 import { SqlEventRetention } from "../../adapters/sql/event-retention";
 import type { StagingManifest } from "../../core/event/archive";
 import { runExporter, STAGING_LIMITS, type ExporterDeps } from "../../core/event/export";
+import { operatorSecret } from "../../core/event/operator-auth";
 import { parseEventRetention } from "../../core/event/settings";
 import { exporterApp } from "./app";
 import { ContainerEventArchive, type WarehouseService } from "./archive";
-import { exporterConfig, operatorSecret } from "./env";
+import { exporterConfig } from "./env";
 import { BucketErasureList, BucketExportStaging } from "./files";
 
 // Simulations and real servers: they need longer than the default on a busy machine.
@@ -34,8 +35,8 @@ describe("configuration", () => {
   });
 
   test("a missing or short operator secret is none", () => {
-    expect(operatorSecret({ OPERATOR_SECRET: SECRET })).toBe(SECRET);
-    for (const value of [undefined, "", "short"]) expect(operatorSecret({ OPERATOR_SECRET: value })).toBeNull();
+    expect(operatorSecret(SECRET)).toBe(SECRET);
+    for (const value of [undefined, "", "short"]) expect(operatorSecret(value)).toBeNull();
   });
 });
 

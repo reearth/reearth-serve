@@ -3,7 +3,7 @@ import { createSqliteClient, DOMAIN_MIGRATIONS } from "../memory/sqlite-node";
 import type { Row, SqlClient } from "../../core/sql/port";
 import { EVENT_TYPES, isEventFilter, matchesFilter } from "../../core/event/model";
 import { EventRecorder, ENDPOINT_WANTS_EVENT_SQL } from "./events";
-import { assetCreated, assetDeleted, assetStatusChanged, eventContentType } from "./event-drafts";
+import { assetCreated, assetDeleted, assetStatusChanged, eventContentType, siteHostTaken } from "./event-drafts";
 
 let db: SqlClient;
 beforeEach(() => { db = createSqliteClient(":memory:", [DOMAIN_MIGRATIONS]); });
@@ -110,6 +110,17 @@ test("the SQL filter and the TypeScript filter agree on every type", async () =>
     }
   }
   for (const bad of ["", "asset", "asset.", ".*", "asset*", "nope.*", "asset.ver.*", "asset.*.*"]) expect(isEventFilter(bad), bad).toBe(false);
+});
+
+test("a name taken from a project is released in that project's log only", async () => {
+  await db.execute(`INSERT INTO site_hosts (hostname, asset_id, project_id, kind, verified_at, previews, created_at)
+    VALUES ('a.test', 'a1', 'p1', 'custom', NULL, 0, 1)`);
+  const recorder = new EventRecorder(db, { webhooks: false });
+  const seen = { hostname: "a.test", assetId: "a1", projectId: "p1", createdAt: 1, verifiedAt: null };
+  await recorder.batch([siteHostTaken({ ...seen, projectId: "p2" })]);
+  expect(await all("SELECT * FROM events")).toEqual([]);
+  await recorder.batch([siteHostTaken(seen)]);
+  expect(await all("SELECT type, project_id FROM events")).toEqual([{ type: "site_host.released", project_id: "p1" }]);
 });
 
 test("eventContentType keeps the media type alone", () => {

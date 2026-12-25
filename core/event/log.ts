@@ -8,6 +8,8 @@ import type { EventRetention } from "./settings";
 export type EventLog = {
   store: EventStore;
   erasure: ErasureStore;
+  /** What an erasure request must carry. Null: no request is let in. */
+  erasureSecret: string | null;
   expiry: EventExpiryStore;
   /** Deliveries hold events, also those left from before webhooks were switched off. */
   deliveries: WebhookUpkeepStore;

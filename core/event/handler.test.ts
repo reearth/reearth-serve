@@ -13,6 +13,7 @@ import type { SqlClient } from "../sql/port";
 import type { AppEnv } from "../types";
 import { registerInternalEventRoutes, registerProjectEventRoutes } from "./handler";
 import { encodeEventCursor } from "./cursor";
+import { parseErasureSecret } from "./operator-auth";
 
 let db: SqlClient;
 beforeEach(() => { db = createSqliteClient(); });
@@ -160,11 +161,30 @@ describe("following", () => {
 });
 
 describe("the internal erasure route", () => {
-  const post = (body: unknown) => {
+  const SECRET = "the-secret-of-the-erasure-route-0";
+  const post = (body: unknown, token: string | null = SECRET, erasureSecret: string | null = SECRET) => {
     const app = new Hono<AppEnv>();
-    registerInternalEventRoutes(app, () => new SqlEventErasure(db));
-    return app.request("/erasures", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    registerInternalEventRoutes(app, () => ({ erasure: new SqlEventErasure(db), erasureSecret }));
+    const headers = { "Content-Type": "application/json", ...(token !== null && { Authorization: `Bearer ${token}` }) };
+    return app.request("/erasures", { method: "POST", headers, body: JSON.stringify(body) });
   };
+
+  test("needs its secret, looks at nothing before it, and lets nobody in without one", async () => {
+    await insertEvents(db, [{ id: "e1", at: AT }]);
+    for (const body of [{ projectId: "p1" }, { nonsense: 1 }]) {
+      for (const token of [null, "", "wrong", `${SECRET}x`]) expect((await post(body, token)).status, `${token}`).toBe(401);
+      for (const token of [null, SECRET, "null", ""]) expect((await post(body, token, null)).status, `${token}`).toBe(503);
+    }
+    expect(await liveIds(db)).toEqual(["e1"]);
+  });
+
+  test("the secret has 32 characters or more and is not the internal API's", () => {
+    const other = "the-secret-of-the-internal-api-00";
+    expect(parseErasureSecret({ EVENT_ERASURE_SECRET: SECRET })).toBe(SECRET);
+    expect(parseErasureSecret({ EVENT_ERASURE_SECRET: SECRET, INTERNAL_API_SECRET: other })).toBe(SECRET);
+    for (const env of [{}, { INTERNAL_API_SECRET: other }, { EVENT_ERASURE_SECRET: "" }, { EVENT_ERASURE_SECRET: "x".repeat(31) },
+      { EVENT_ERASURE_SECRET: other, INTERNAL_API_SECRET: other }]) expect(parseErasureSecret(env), JSON.stringify(env)).toBeNull();
+  });
 
   test("erases in SQL when there is no warehouse", async () => {
     await insertEvents(db, [{ id: "e1", at: AT }, { id: "e2", project: "p2", at: AT }]);
