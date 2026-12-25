@@ -12,15 +12,19 @@ import type { BlobRefKey, Retirement } from "../blob/model";
  * - `classic`: the asset's own key, which this upload reserved. The
  *   reservation is used up, so no second write can rely on it. A classic key
  *   is never shared.
+ * - `unreserved`: the same for an upload session from before reservations. The
+ *   ledger must have no record of the key: a deleted asset leaves one.
  * - `written`: a blob this upload reserved and wrote. It becomes `ready`.
  * - `shared`: a blob that was already there; it must be `ready`. `reservation`
- *   is the key this upload reserved and did not write; it is used up too.
+ *   is the key this upload reserved and did not write; it is retired.
  * - `adopted`: a `ready` blob in place of the classic object that was
  *   uploaded, which is retired. `reserved` says that the upload has a
- *   reservation for the classic key to use up.
+ *   reservation for the classic key to use up; without one the ledger must
+ *   have no record of it, as for `unreserved`.
  */
 export type OriginalSource =
   | { kind: "classic"; key: string }
+  | { kind: "unreserved"; key: string }
   | { kind: "written"; ref: BlobRefKey }
   | { kind: "shared"; ref: BlobRefKey; reservation: string }
   | ({ kind: "adopted"; reserved: boolean } & BlobAdoption);

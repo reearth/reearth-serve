@@ -15,7 +15,7 @@ import { uploadAsset } from "./upload";
 import { uploadVersion } from "./upload-version";
 
 const notApplied = { applied: async () => false };
-const unusedLedger = {} as BlobRefStore;
+const unusedLedger = { find: async () => null } as unknown as BlobRefStore;
 const text = (s: string) => new TextEncoder().encode(s);
 const ROOT = "assets/a1";
 const FILENAME = "site.zip";

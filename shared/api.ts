@@ -433,7 +433,7 @@ export const multipartUploadResultSchema = component("MultipartUploadSession", z
 }));
 
 export const uploadPartSchema = component("UploadPart", z.object({
-  partNumber: z.number(),
+  partNumber: z.number().int().min(1).max(10_000),
   etag: z.string(),
 }));
 
@@ -521,7 +521,7 @@ export const createUploadSessionBodySchema = component("CreateUploadSessionReque
 }));
 
 export const completeUploadBodySchema = component("CompleteUploadSessionRequest", z.object({
-  parts: z.array(uploadPartSchema).optional(),
+  parts: z.array(uploadPartSchema).nullish(),
 }));
 
 export const updateJobStatusBodySchema = z.object({

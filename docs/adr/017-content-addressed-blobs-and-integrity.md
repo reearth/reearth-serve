@@ -224,7 +224,7 @@ shows it to the uploader**. The time an upload takes can (see below).
   the superseded object is deleted later by the cleanup cron, not inline.
 - **Every upload writes the ledger once before its bytes** (§5), whether or
   not the scope holds them. A direct upload always reserves a key and then
-  looks the content up; when it shares a blob, the row write drops the
+  looks the content up; when it shares a blob, the row write retires the
   reservation. A session reserves its own key and looks nothing up.
 
 Why inside a workspace too. Everyone in a workspace can read its assets
@@ -245,6 +245,9 @@ anything about a duplicate ever did leak, it would leak only inside one
 tenant. And it keeps a blob's lifecycle inside one tenant: references,
 grace periods and deletion never cross workspaces, and deleting one
 workspace's assets never touches another's bytes.
+`runtime/node/blob-secrecy.test.ts` runs one script twice, once while another
+scope holds the same bytes and once while it holds other ones, and requires
+equal responses, jobs, and calls to the store and the ledger.
 
 Bytes held only in another workspace are written again for this one, and
 cross-tenant storage saving is given up. Cross-tenant bandwidth saving was
@@ -290,8 +293,8 @@ uses. Five rules hold at every moment:
             blob row written          no references for a day
  uploading ──────────────────▶ ready ─────────────────────────▶ deleting ──▶ (no record)
      │                                                              ▲
-     ├── classic row written, or key not needed ──▶ (no record)     │
-     ├── given up, or adopted ──▶ retired ──────────────────────────┤
+     ├── classic row written ──▶ (no record)                        │
+     ├── given up, shared or adopted ──▶ retired ───────────────────┤
      └── never finished ────────────────────────────────────────────┘
 ```
 
@@ -314,7 +317,14 @@ otherwise have the sweep delete an object in use.
   period starts when the last URL expires. That time is taken from the
   lifetime the URLs are signed with. One completion uses the reservation up.
   Another one that runs at the same time gets the same answer, and usage and
-  references are counted once.
+  references are counted once. One that comes after the asset was deleted is
+  refused, also when the client has stored the object again.
+- **Who may complete a session.** A project's session needs the permission to
+  create assets in it, checked again at completion. An anonymous one needs the
+  anonymous session that started it. The upload ID is random and not
+  published, but it is part of every upload URL, so knowing it is not taken as
+  proof of who the caller is. A logged-in caller has no anonymous session and
+  is refused.
 - **Deleting an asset** retires its classic key in the same batch, with a
   grace period that starts no earlier than the last possible expiry of a URL
   for it. Until then a client can still put an object there. Deleting a version
@@ -363,7 +373,11 @@ with the hash of the bytes that were checked.
 
 **Sessions created before reservations existed** carry no mark for one and
 are completed under a weaker check: a create never replaces an existing asset
-row. That path is dead once those sessions have expired, a day after the
+row, and it is refused when the ledger has any record of the key. Deleting an
+asset leaves such a record for longer than the session lives, so a completion
+that is repeated, or that overlaps the delete, cannot bring the asset back
+without its access setting. An asset that the previous release deletes during
+the upgrade leaves no record. That path is dead once those sessions have expired, a day after the
 upgrade, and can then be removed. No released version stored blobs under
 other keys or states, so the ledger has nothing else to convert.
 
@@ -430,6 +444,10 @@ It does not know the ledger, however:
   the other can write the row again after its bytes are gone. Two
   overlapping completions can count usage twice. Two instances of the
   previous release have the same races between them.
+
+If every upload and every new session answers 500 and the log says that the
+reservation came too late, the database's clock is more than an hour ahead of
+the server's (§5). Correct the clock; nothing was stored.
 
 **To turn it on**, set `BLOB_STORAGE_ENABLED` to `"true"` once every
 instance runs this release and no rollback to an earlier one is planned.
