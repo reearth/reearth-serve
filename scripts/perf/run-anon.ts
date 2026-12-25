@@ -274,19 +274,10 @@ type PerfRecord = {
   error?: string;
 };
 
-// Mint a server-issued anonymous session.
-// X-Session-Id must be a 16-char hex string previously issued by the server,
-// so we GET /api/v1/health without headers and read the response header.
-async function mintSession(endpoint: string): Promise<string> {
-  const res = await fetch(`${endpoint}/api/v1/health`);
-  const id = res.headers.get("x-session-id");
-  if (!id) throw new Error(`could not mint session: no X-Session-Id header (status ${res.status})`);
-  return id;
-}
+async function runFixture(args: Args, fx: Fixture, rec: PerfRecord): Promise<PerfRecord> {
 
-async function runFixture(args: Args, fx: Fixture, sessionId: string, rec: PerfRecord): Promise<PerfRecord> {
-
-  const commonHeaders: Record<string, string> = { "X-Session-Id": sessionId };
+  // The server issues a session with the upload it accepts.
+  const commonHeaders: Record<string, string> = {};
   const filename = `citygml-${fx.id}-${fx.year}.zip`;
   const contentType = "application/zip";
 
@@ -311,6 +302,10 @@ async function runFixture(args: Args, fx: Fixture, sessionId: string, rec: PerfR
       }),
     });
     if (!initRes.ok) throw new Error(`init upload session ${initRes.status}: ${await initRes.text()}`);
+    const sessionId = initRes.headers.get("x-session-id");
+    if (!sessionId) throw new Error("init upload session: no X-Session-Id header");
+    rec.sessionId = commonHeaders["X-Session-Id"] = sessionId;
+    console.error(`[${fx.id}] sessionId=${sessionId}`);
     const session = (await initRes.json()) as PresignedUploadResult | MultipartUploadResult;
     const initMs = Date.now() - initStart;
 
@@ -469,7 +464,7 @@ async function runFixture(args: Args, fx: Fixture, sessionId: string, rec: PerfR
       try {
         await fetch(`${args.endpoint}/api/v1/assets/${rec.asset.id}`, {
           method: "DELETE",
-          headers: { "X-Session-Id": sessionId },
+          headers: commonHeaders,
         });
       } catch {}
     } else if (!args.keep && rec.asset?.id) {
@@ -481,15 +476,15 @@ async function runFixture(args: Args, fx: Fixture, sessionId: string, rec: PerfR
 
 // --- main ---
 
-// In-flight records, indexed by sessionId. Flushed on signal.
+// In-flight records. Flushed on signal.
 type InFlight = { runId: string; rec: PerfRecord };
-const inFlight = new Map<string, InFlight>();
+const inFlight = new Set<InFlight>();
 let signalOutPath: string | null = null;
 
 function installSignalHandlers() {
   const handler = (sig: NodeJS.Signals) => {
     if (signalOutPath && inFlight.size) {
-      for (const { runId, rec } of inFlight.values()) {
+      for (const { runId, rec } of inFlight) {
         rec.finishedAt ||= new Date().toISOString();
         rec.error ||= `interrupted by ${sig}`;
         try {
@@ -539,9 +534,7 @@ async function main() {
   signalOutPath = outPath;
   installSignalHandlers();
 
-  // shared session id per fixture? Use one per fixture so anonymous-mode
-  // quotas/edges don't accumulate; could also share if you want a single
-  // session view.
+  // Each fixture is uploaded under a session of its own.
   const startedAtRun = Date.now();
   let idx = 0;
   let okCount = 0;
@@ -551,24 +544,23 @@ async function main() {
       const i = idx++;
       if (i >= selected.length) return;
       const fx = selected[i];
-      const sessionId = await mintSession(args.endpoint);
-      console.error(`[${fx.id}] sessionId=${sessionId}`);
       // Register an empty record so SIGINT can flush at least the session id.
       const placeholder: PerfRecord = {
         fixture: fx,
-        sessionId,
+        sessionId: "",
         startedAt: new Date().toISOString(),
         finishedAt: "",
         upload: null,
         extraction: null,
         ok: false,
       };
-      inFlight.set(sessionId, { runId, rec: placeholder });
+      const running: InFlight = { runId, rec: placeholder };
+      inFlight.add(running);
       let rec: PerfRecord;
       try {
-        rec = await runFixture(args, fx, sessionId, placeholder);
+        rec = await runFixture(args, fx, placeholder);
       } finally {
-        inFlight.delete(sessionId);
+        inFlight.delete(running);
       }
       appendFileSync(outPath, JSON.stringify({ runId, ...rec }) + "\n");
       if (rec.ok) okCount++; else failCount++;
