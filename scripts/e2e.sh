@@ -9,15 +9,20 @@ MOCK_OIDC_PORT="${MOCK_OIDC_PORT:-18999}"
 WRANGLER_CONFIG="wrangler.toml"
 WRANGLER_BACKUP=""
 
+# Each background command gets a process group of its own, so that cleanup also
+# stops the children of npm and npx, which can outlive them. Such a group stops
+# when it reads the terminal, hence the empty input.
+set -m
+
 cleanup() {
   if [ -n "${DEV_PID:-}" ]; then
     echo "Stopping dev server (PID $DEV_PID)..."
-    kill "$DEV_PID" 2>/dev/null || true
+    kill -- "-$DEV_PID" 2>/dev/null || true
     wait "$DEV_PID" 2>/dev/null || true
   fi
   if [ -n "${OIDC_PID:-}" ]; then
     echo "Stopping mock OIDC server (PID $OIDC_PID)..."
-    kill "$OIDC_PID" 2>/dev/null || true
+    kill -- "-$OIDC_PID" 2>/dev/null || true
     wait "$OIDC_PID" 2>/dev/null || true
   fi
   # Restore wrangler.jsonc
@@ -31,7 +36,7 @@ trap cleanup EXIT
 
 # Start mock OIDC server
 echo "Starting mock OIDC server on port ${MOCK_OIDC_PORT}..."
-MOCK_OIDC_PORT="${MOCK_OIDC_PORT}" npx tsx e2e/mock-oidc.ts &
+MOCK_OIDC_PORT="${MOCK_OIDC_PORT}" npx tsx e2e/mock-oidc.ts < /dev/null &
 OIDC_PID=$!
 
 # Wait for mock OIDC server to be ready
@@ -97,7 +102,7 @@ fi
 } > .dev.vars
 
 echo "Starting dev server on port ${PORT}..."
-SERVE_DEV_ALLOWED_HOSTS=".serve-e2e.test" npm run dev -- --port "$PORT" &
+SERVE_DEV_ALLOWED_HOSTS=".serve-e2e.test" npm run dev -- --port "$PORT" < /dev/null &
 DEV_PID=$!
 
 # The dev server builds the container images before it listens, which takes
