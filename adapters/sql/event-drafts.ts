@@ -24,12 +24,12 @@ export function assetCreated(id: string, contentType: string): EventDraft {
   };
 }
 
-/** What an update writes. `column` is where the value is now. */
-type Change<F> = { field: F; column: string; to: SqlValue };
+/** What an update writes. `column` is where the value is now, and `as` makes the new one of the parameter `to` is bound to. */
+type Change<F> = { field: F; column: string; to: SqlValue; as?: (param: string) => string };
 
 /** The names of the fields whose value differs, and the condition that there is one. Binds from `?2`. */
 function changed<F extends string>(changes: Change<F>[]): { fields: string; any: string; args: SqlValue[] } {
-  const differs = changes.map(({ column }, i) => `${column} IS NOT ?${i + 2}`);
+  const differs = changes.map(({ column, as }, i) => `${column} IS NOT ${as ? as(`?${i + 2}`) : `?${i + 2}`}`);
   const names = changes.map(({ field }, i) => `CASE WHEN ${differs[i]} THEN '${field}' END`);
   return {
     fields: `json((SELECT json_group_array(value) FROM json_each(json_array(${names.join(", ")})) WHERE value IS NOT NULL))`,
@@ -39,11 +39,11 @@ function changed<F extends string>(changes: Change<F>[]): { fields: string; any:
 }
 
 /** Before the update. */
-export function assetUpdated(id: string, changes: Change<AssetField>[]): EventDraft {
+export function assetUpdated(id: string, changes: Change<AssetField>[], guard = "1 = 1"): EventDraft {
   const { fields, any, args } = changed(changes);
   return {
     ...asset, type: "asset.updated",
-    data: `json_object('assetId', a.id, 'fields', ${fields})`, from: `${FROM_ASSET} AND ${any}`, args: [id, ...args],
+    data: `json_object('assetId', a.id, 'fields', ${fields})`, from: `${FROM_ASSET} AND ${any} AND ${guard}`, args: [id, ...args],
   };
 }
 
@@ -52,11 +52,11 @@ export function assetDeleted(id: string): EventDraft {
   return { ...asset, type: "asset.deleted", data: "json_object('assetId', a.id)", from: FROM_ASSET, args: [id] };
 }
 
-/** Before the update. */
+/** Before the update, which an asset whose version 0 was deleted does not take. */
 export function assetStatusChanged(id: string, to: string | null): EventDraft {
   return {
     ...asset, type: "asset.status_changed",
-    data: "json_object('assetId', a.id, 'from', a.status, 'to', ?2)", from: `${FROM_ASSET} AND a.status IS NOT ?2`, args: [id, to],
+    data: "json_object('assetId', a.id, 'from', a.status, 'to', ?2)", from: `${FROM_ASSET} AND a.status IS NOT ?2 AND a.original_deleted_at IS NULL`, args: [id, to],
   };
 }
 
@@ -137,12 +137,12 @@ export function siteHostChanged(type: HostChange, hostname: string, assetId: str
   return { ...host, type, data: `json_object(${HOST_REF})`, from: `${FROM_HOST} AND ${HOST_CHANGES[type]}`, args: [hostname, assetId] };
 }
 
-/** Before the update. */
+/** Before the update. Setting previews again on a host from before version 0 adds the original to them, which is a change too. */
 export function siteHostPreviewsChanged(hostname: string, assetId: string, previews: boolean): EventDraft {
   return {
     ...host, type: "site_host.previews_changed",
     data: `json_object(${HOST_REF}, 'previews', json(CASE ?3 WHEN 1 THEN 'true' ELSE 'false' END))`,
-    from: `${FROM_HOST} AND h.previews <> ?3`, args: [hostname, assetId, previews ? 1 : 0],
+    from: `${FROM_HOST} AND (h.previews <> ?3 OR h.previews_original <> ?3)`, args: [hostname, assetId, previews ? 1 : 0],
   };
 }
 

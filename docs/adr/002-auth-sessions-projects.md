@@ -22,6 +22,20 @@ Only `sub` identifies a caller. No role, membership or grant is given by email a
 
 An issuer can let people enter any address, so a later feature that admits people by email must accept verified ones only. The caller therefore holds `{ address, verified }`, never the bare address. `verified` is true only when the `email_verified` claim is the boolean `true`, the type OpenID Connect defines. Some issuers send the string `"true"`. It does not count, because a wrong refusal can be seen and fixed at the issuer, and a wrong admission cannot. An `email` or `name` claim that is not a string is dropped.
 
+## Amendment 2026-12-25: What later decisions changed
+
+The text below describes the first implementation. These parts no longer hold:
+
+| Text below | Now |
+|---|---|
+| Projects, workspaces, members, assets and jobs live in KV, under the listed key patterns | They live in SQL tables: D1 on Cloudflare, SQLite on Node ([ADR-003](./003-kv-to-d1-migration.md)). The "D1 for project storage: deferred" alternative was taken. Only sessions, upload sessions and caches stay in the key-value store |
+| A session lives as long as an asset, 3600 s | 7 days ([ADR-010](./010-large-archive-extraction-hardening.md)) |
+| `WorkspaceStore` and `MemberStore` are stand-ins for an external account application | The local SQL directory is a full mode and the default. An external directory is the optional one ([ADR-016](./016-external-directory-authorization.md)) |
+| `SimpleAuthorizer` is for local development and `CerbosAuthorizer` for production | `SimpleAuthorizer` over `POLICY` is the default everywhere. Cerbos is used only when `CERBOS_ENDPOINT` is set |
+| Files under `worker/` | `core/`, `adapters/` and `runtime/` ([ADR-012](./012-multi-cloud-portability.md)). `SimpleAuthorizer` is in `core/auth/permissions.ts`, `CerbosAuthorizer` in `core/auth/authorizer.ts`, the file delivery note in `core/file/handler.ts` |
+| Every object key starts with `assets/{assetId}/` | Derived files keep that prefix. An original can be a shared blob outside it ([ADR-017](./017-content-addressed-blobs-and-integrity.md)). No key holds a project ID, as decided here |
+| File delivery has no request-time check | Still true for a `public` asset. An asset can also be `password` ([ADR-013](./013-static-site-hosting.md) B7) or `restricted` ([ADR-014](./014-asset-access-control.md)) |
+
 ## Amendment 2026-11-05: Policy table and tenancy middleware
 
 [ADR-016](016-external-directory-authorization.md) replaces two parts of this ADR. The rest is unchanged.
@@ -48,8 +62,9 @@ The hardening makes project scope mandatory for the authenticated track:
   header when the caller is authenticated; the server verifies workspace
   membership before accepting the upload. Anonymous callers continue to
   upload with session-id binding.
-- `canAccessAsset` / `canAccessJob` no longer treat "authenticated + no
-  projectId" as allowed — the resource must be project-scoped and the
+- The access checks (then `canAccessAsset` / `canAccessJob`, now
+  `authorizeAsset` / `authorizeJob` in `core/auth/access.ts`) no longer treat
+  "authenticated + no projectId" as allowed: the resource must be project-scoped and the
   caller must be a member of the project's workspace.
 - `GET /api/v1/assets` and `GET /api/v1/jobs` scope to the caller:
   anonymous requests to their own session, authenticated requests to the
@@ -66,9 +81,9 @@ Additionally, the session middleware no longer silently accepts any
 client-asserted `X-Session-Id`. The header is now only honored when the
 ID already exists in KV (i.e. the server issued it earlier). Unknown
 well-formed IDs are ignored (since the amendment of 2026-12-25 only an upload
-then starts a session). This closes the replay path where a leaked session
-ID (from logs, shared URLs, or prior enumeration bugs) let an attacker
-inherit the victim's demo-mode assets and jobs.
+then starts a session), so a client cannot choose an ID of its own. An issued
+ID works for whoever holds it until it expires: it is a secret of the client
+that got it, to be kept out of logs and shared URLs.
 
 Projects also enforce workspace membership on read: `GET /projects/:id`
 and `GET /projects/?workspaceId=X` return 404 to non-members instead of
@@ -128,7 +143,7 @@ Demo-mode users (not logged in) receive a temporary session ID so they can track
 
 **KV key pattern:**
 ```
-session:{id}  →  { id, createdAt, expiresAt }  TTL: 3600s (same as asset TTL)
+session:{id}  →  { id, createdAt, expiresAt }  TTL: 7 days
 ```
 
 Sessions are ephemeral and auto-expire via KV TTL, consistent with the ephemeral asset model.

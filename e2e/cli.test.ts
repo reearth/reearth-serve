@@ -5,6 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { BASE, fetchRetrying, MOCK_OIDC, rewriteUrl, signToken } from "./helpers";
+import { tinyImage } from "./tiny-image";
 
 // The named-site half of `upload --site --name` needs a project, hence a real
 // login, hence the mock OIDC server.
@@ -101,6 +102,15 @@ describe("CLI", () => {
     const { version } = JSON.parse(cli(`--json asset upload ${asset.id} "${big}"`));
     expect(version.sha256).toBe(createHash("sha256").update(bytes).digest("hex"));
     expect(version.size).toBe(bytes.byteLength);
+  });
+
+  test.each(["", "--direct "])("CLI asset upload %sadds a version whose URL serves the new bytes", async (flag) => {
+    const { asset } = JSON.parse(cli(`--json upload "${tmpFile}"`));
+    const next = join(tmpDir, "next.txt");
+    writeFileSync(next, `next content ${flag}`);
+    const { version, url } = JSON.parse(cli(`--json asset upload ${flag}${asset.id} "${next}"`));
+    expect(version).toMatchObject({ assetId: asset.id, version: 1, filename: "next.txt" });
+    expect(await (await fetchRetrying(rewriteUrl(url))).text()).toBe(`next content ${flag}`);
   });
 
   test("CLI asset create works same as upload", async () => {
@@ -263,6 +273,27 @@ describe("CLI", () => {
   });
 
   // --- file ls / cp / sync ---
+
+  describe("file thumb --regenerate", () => {
+    test("queues an image, by asset and by version", () => {
+      const src = tinyImage();
+      const image = join(tmpDir, src.filename);
+      writeFileSync(image, src.bytes);
+      const { asset } = JSON.parse(cli(`--json upload "${image}"`));
+      if (process.env.E2E_THUMBNAILS === "false") {
+        expect(() => cli(`file thumb ${asset.id} --regenerate`)).toThrow(/501/);
+        return;
+      }
+      expect(JSON.parse(cli(`--json file thumb ${asset.id} --regenerate`))).toMatchObject({ assetId: asset.id });
+      const { version } = JSON.parse(cli(`--json asset upload ${asset.id} "${image}"`));
+      expect(cli(`file thumb ${asset.id} --regenerate --version-id ${version.id}`)).toBe(`Queued thumbnails for ${version.id}`);
+    });
+
+    test("a file that is not an image is refused with the server's reason", () => {
+      const { asset } = JSON.parse(cli(`--json upload "${tmpFile}"`));
+      expect(() => cli(`file thumb ${asset.id} --regenerate`)).toThrow(/422.*text\/plain/);
+    });
+  });
 
   describe("file ls", () => {
     test("file ls lists uploaded file", () => {

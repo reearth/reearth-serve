@@ -1,5 +1,6 @@
 import { gzipSync } from "node:zlib";
 import { describe, test, expect, beforeAll } from "vitest";
+import { createHash } from "node:crypto";
 import { BASE, rewriteUrl, uploadFile } from "./helpers";
 
 // Auto-detect if presigned uploads are available by probing the endpoint.
@@ -18,6 +19,8 @@ if (!process.env.E2E_PRESIGNED) {
     // server unreachable — will fail in beforeAll anyway
   }
 }
+
+const sha256 = (body: string | Uint8Array) => createHash("sha256").update(body).digest("hex");
 
 /** Helper: POST JSON with session */
 async function postJson(path: string, body: unknown, sessionId?: string) {
@@ -85,7 +88,7 @@ describe("Presigned URL upload", () => {
 
     test("Create upload session returns presigned URL", async () => {
       const res = await postJson("/api/v1/assets/uploads",
-        { filename: "single.txt", contentType: "text/plain", size: fileContent.length },
+        { filename: "single.txt", contentType: "text/plain", size: fileContent.length, sha256: sha256(fileContent), contentEncoding: "identity" },
         sessionId,
       );
       expect(res.status).toBe(201);
@@ -100,7 +103,7 @@ describe("Presigned URL upload", () => {
       // PUT file directly to R2
       const putRes = await fetch(body.url, {
         method: "PUT",
-        headers: { "Content-Type": "text/plain" },
+        headers: body.headers,
         body: fileContent,
       });
       expect(putRes.ok).toBe(true);
@@ -143,15 +146,13 @@ describe("Presigned URL upload", () => {
   describe("Presigned upload labelled gzip", { skip: !presignedAvailable }, () => {
     const text = JSON.stringify({ items: Array.from({ length: 200 }, (_, id) => ({ id })) });
 
-    async function uploadLabelled(content: BodyInit) {
+    async function uploadLabelled(content: string | Uint8Array<ArrayBuffer>) {
       const created = await postJson("/api/v1/assets/uploads",
-        { filename: "labelled.json", contentType: "application/json", size: text.length }, sessionId);
+        { filename: "labelled.json", contentType: "application/json", size: text.length, sha256: sha256(content) }, sessionId);
       expect(created.status).toBe(201);
-      const { uploadId, url, contentEncoding } = await created.json() as any;
+      const { uploadId, url, headers, contentEncoding } = await created.json() as any;
       expect(contentEncoding).toBe("gzip");
-      const put = await fetch(url, {
-        method: "PUT", headers: { "Content-Type": "application/json", "Content-Encoding": "gzip" }, body: content,
-      });
+      const put = await fetch(url, { method: "PUT", headers, body: content });
       expect(put.ok).toBe(true);
       return { uploadId, completed: await post(`/api/v1/assets/uploads/${uploadId}/complete`, sessionId) };
     }
@@ -168,6 +169,47 @@ describe("Presigned URL upload", () => {
       const { url } = await completed.json() as any;
       expect(await (await fetch(rewriteUrl(url))).text()).toBe(text);
       expect((await del(`/api/v1/assets/${uploadId}`, sessionId)).status).toBe(204);
+    });
+  });
+
+  // ---- New version of an existing asset (requires S3 creds) ----
+
+  describe("Presigned upload of a new version", { skip: !presignedAvailable }, () => {
+    async function begin(path: string, body: string) {
+      const res = await postJson(path, {
+        filename: "doc.txt", contentType: "text/plain", size: body.length, sha256: sha256(body), contentEncoding: "identity",
+      }, sessionId);
+      expect(res.status).toBe(201);
+      const session = await res.json() as any;
+      const put = await fetch(session.url, { method: "PUT", headers: session.headers, body });
+      expect(put.ok).toBe(true);
+      return session.uploadId as string;
+    }
+
+    test("concurrent sessions each add one version, and earlier content stays reachable", async () => {
+      const first = await begin("/api/v1/assets/uploads", "first");
+      const created = await post(`/api/v1/assets/uploads/${first}/complete`, sessionId);
+      expect(created.status).toBe(201);
+      const { asset } = await created.json() as any;
+
+      // A store that keeps no whole-object checksum leaves the first upload to be verified.
+      await expect.poll(async () => ((await (await get(`/api/v1/assets/${asset.id}`, sessionId)).json()) as any).asset.integrity, {
+        timeout: 60_000, interval: 1000,
+      }).toBe("verified");
+
+      const ids = await Promise.all(["second", "third"].map((body) => begin(`/api/v1/assets/${asset.id}/uploads`, body)));
+      const done = await Promise.all(ids.map((id) => post(`/api/v1/assets/uploads/${id}/complete`, sessionId)));
+      expect(done.map((r) => r.status)).toEqual([201, 201]);
+      const versions = await Promise.all(done.map(async (r) => ((await r.json()) as any).version));
+      expect(versions.map((v) => v.id)).toEqual(ids);
+      expect(versions.map((v) => v.version).sort()).toEqual([1, 2]);
+
+      for (const [i, body] of ["second", "third"].entries()) {
+        expect(await (await fetch(`${BASE}/files/${ids[i]}/doc.txt`)).text()).toBe(body);
+      }
+      expect((await get(`/api/v1/assets/${asset.id}`, sessionId)).status).toBe(200);
+      expect((await postJson(`/api/v1/assets/${asset.id}/uploads`, { filename: "x.txt", contentType: "text/plain", size: 1 })).status).toBe(404);
+      expect((await del(`/api/v1/assets/${asset.id}`, sessionId)).status).toBe(204);
     });
   });
 

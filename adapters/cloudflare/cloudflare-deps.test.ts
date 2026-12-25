@@ -39,11 +39,34 @@ describe("buildDeps", () => {
     }
   });
 
+  test("the storage quotas reach the uploads, and a malformed one is a config error naming the setting", async () => {
+    const DB = {
+      prepare: () => ({ bind() { return this; }, all: async () => ({ results: [{ scope: "project:p1", total_size: 90 }], meta: {} }) }),
+    };
+    const { storageUsage } = buildDeps({ ...env, DB, STORAGE_QUOTA_PROJECT_BYTES: "100" } as unknown as Env, archives);
+    await expect(storageUsage.admit(["project:p1"], 10)).resolves.toBeUndefined();
+    await expect(storageUsage.admit(["project:p1"], 11)).rejects.toThrow("Storage quota exceeded");
+    for (const setting of ["STORAGE_QUOTA_PROJECT_BYTES", "STORAGE_QUOTA_WORKSPACE_BYTES", "STORAGE_QUOTA_ANONYMOUS_BYTES"]) {
+      expect(() => buildDeps({ ...env, [setting]: "10GB" } as unknown as Env, archives)).toThrow(setting);
+    }
+  });
+
   test("a compat host on the BASE_URL host, or one host for both, is a config error naming the setting", () => {
     expect(() => buildDeps({ ...env, COMPAT_GCS_HOST: "api.example.test" }, archives)).toThrow(/COMPAT_GCS_HOST/);
     expect(() => buildDeps({ ...env, COMPAT_OBJECTS_HOST: "example.test" }, archives)).toThrow(/COMPAT_OBJECTS_HOST/);
     expect(() => buildDeps({ ...env, COMPAT_GCS_HOST: "storage.example.test", COMPAT_OBJECTS_HOST: "storage.example.test" }, archives))
       .toThrow(/COMPAT_OBJECTS_HOST/);
+  });
+
+  test("COMPAT_UPSTREAMS gives a profile to its own project, and a partial one is a config error without its secret", () => {
+    const profile = { endpoint: "https://store.example.test", region: "auto", bucket: "old", accessKeyId: "AK", secretAccessKey: "upstream-secret", projectId: "p1" };
+    expect(buildDeps(env, archives)).toMatchObject({ compatUpstreams: null, compatNotice: null });
+    const { compatUpstreams } = buildDeps({ ...env, COMPAT_UPSTREAMS: JSON.stringify({ old: profile }) } as unknown as Env, archives);
+    expect([compatUpstreams!.find("old", "p1")?.name, compatUpstreams!.find("old", "p2")]).toEqual(["old", null]);
+    const start = () => buildDeps({ ...env, COMPAT_UPSTREAMS: JSON.stringify({ old: { ...profile, bucket: "" } }) } as unknown as Env, archives);
+    expect(start).toThrow(/COMPAT_UPSTREAMS/);
+    expect(start).not.toThrow(/upstream-secret/);
+    expect(() => buildDeps({ ...env, COMPAT_NOTICE_KEY: "{}" } as unknown as Env, archives)).toThrow(/COMPAT_ARCHIVE_NOTICE/);
   });
 
   test("anonymous upload on a public BASE_URL is a config error unless ANONYMOUS_UPLOAD_IN_PRODUCTION is \"true\"", () => {
@@ -67,5 +90,19 @@ describe("buildDeps", () => {
     expect(() => buildDeps({ ...env, SITE_HOST_SUFFIX: ".sites.example.net", SITE_REGISTRABLE_DOMAIN: "example.net", COMPAT_OBJECTS_HOST: "o.sites.example.net" }, archives)).toThrow(/COMPAT_OBJECTS_HOST/);
     expect(() => buildDeps({ ...env, COMPAT_GCS_HOST: "storage.example.test", COMPAT_OBJECTS_HOST: "objects.storage.example.test" }, archives)).toThrow(/COMPAT_OBJECTS_HOST/);
     expect(() => buildDeps({ ...env, COMPAT_OBJECTS_HOST: `objects.${new URL(env.BASE_URL).hostname}` }, archives)).toThrow(/COMPAT_OBJECTS_HOST/);
+  });
+
+  test("a request hashes at most 2 GiB, and one write stores at most what R2 takes in one put", () => {
+    expect(buildDeps(env, archives).limits).toMatchObject({ hashedBytesPerRequest: 2 * 1024 ** 3, storedBytesPerRequest: 5 * 1024 ** 3 - 5 * 1024 ** 2 });
+  });
+
+  test.each([["on", true], ["off", false], [undefined, false]])("ORIGINAL_VERSIONS=%s: a new asset is given a version 0: %s", async (setting, given) => {
+    const batch = vi.fn(async (statements: { sql: string }[]) => statements.map(() => ({ results: [], meta: { changes: 1 } })));
+    const DB = { batch, prepare: (sql: string) => ({ bind: () => ({ sql }) }) };
+    const { writes, originalVersions } = buildDeps({ ...env, DB, ORIGINAL_VERSIONS: setting } as unknown as Env, archives);
+    await writes.createAsset({ asset: { id: "3f9a1c2b4d5e6f70", filename: "a.txt", contentType: "text/plain", size: 1, createdAt: 1, expiresAt: 0 } });
+    const written = batch.mock.calls[0][0].map((s) => s.sql);
+    expect(written.some((sql) => /^\s*UPDATE assets\s+SET original_version_id/.test(sql))).toBe(given);
+    expect(originalVersions.mode).toBe(setting ?? "off");
   });
 });

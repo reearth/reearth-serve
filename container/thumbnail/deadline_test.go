@@ -135,7 +135,7 @@ func TestAnImageThatTakesTooLongIsNotTriedAgain(t *testing.T) {
 	if err := json.Unmarshal(body, &req); err != nil {
 		t.Fatal(err)
 	}
-	err = generate(expiring{context.Background(), &sent}, req)
+	_, err = generate(expiring{context.Background(), &sent}, req)
 	var permanent permanentError
 	if !errors.As(err, &permanent) || puts.Load() > 0 {
 		t.Errorf("got %v after %d writes", err, puts.Load())

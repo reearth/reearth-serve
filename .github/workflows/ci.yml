@@ -74,11 +74,11 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      # The GCS compatibility suite drives the Go storage client (e2e/compat-gcs).
+      # The compatibility suites drive the Go storage clients (e2e/compat-gcs, e2e/compat-s3).
       - uses: actions/setup-go@v5.6.0
         with:
           go-version-file: e2e/compat-gcs/go.mod
-          cache-dependency-path: e2e/compat-gcs/go.sum
+          cache-dependency-path: e2e/compat-*/go.sum
       - run: npm ci
       - run: npm run test:e2e:node
 
@@ -152,6 +152,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run test:s3
+      # The e2e tests of presigned uploads, which every other job skips.
+      - run: npm run test:e2e:s3
 
   e2e-accounts:
     name: E2E / accounts policy contract
@@ -215,6 +217,8 @@ jobs:
       - name: Lint
         uses: golangci/golangci-lint-action@v7.0.1
         with:
+          # Exact, or the action downloads a list of versions first in each run.
+          version: v2.16.0
           working-directory: container/archive-extractor
       - name: Test
         run: go test -v -race -count=1 ./...
@@ -255,6 +259,7 @@ jobs:
       - name: Lint
         uses: golangci/golangci-lint-action@v7.0.1
         with:
+          version: v2.16.0
           working-directory: container/thumbnail
       - name: Test
         run: go test -v -race -count=1 ./...

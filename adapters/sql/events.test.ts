@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, test } from "vitest";
 import { createSqliteClient, DOMAIN_MIGRATIONS } from "../memory/sqlite-node";
 import type { Row, SqlClient } from "../../core/sql/port";
+import { MAX_OPEN_DELIVERIES_PER_PROJECT } from "../../core/webhook/model";
 import { EVENT_TYPES, isEventFilter, matchesFilter } from "../../core/event/model";
+import { eventReads } from "./event-reads-fixture";
 import { EventRecorder, ENDPOINT_WANTS_EVENT_SQL } from "./events";
 import { assetCreated, assetDeleted, assetStatusChanged, eventContentType, siteHostTaken } from "./event-drafts";
 
@@ -79,6 +81,28 @@ describe("EventRecorder", () => {
     expect(wakes).toBe(1);
   });
 
+  test("a project that is owed too many: several events of one write count in one row from the first of them, and nobody is woken", async () => {
+    await addEndpoint("all", "p1", ["*"]);
+    await db.execute(
+      `INSERT INTO webhook_deliveries (id, endpoint_id, project_id, event_id, event_type, kind, replay, state, attempts, next_attempt_at, created_at, updated_at)
+       WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+       SELECT 'owed' || i, 'all', 'p1', 'e' || i, 'asset.created', 'event', 0, 'pending', 0, 1, 1, 1 FROM n`,
+      [MAX_OPEN_DELIVERIES_PER_PROJECT],
+    );
+    let wakes = 0;
+    const recorder = new EventRecorder(db, { webhooks: true, wake: async () => { wakes++; } });
+    const one = assetCreated("a1", "text/plain");
+    await recorder.batch([insertAsset("a1", "p1"), insertAsset("a2", "p1"), insertAsset("a3", "p1"), { ...one, from: "FROM assets a WHERE (a.project_id = 'p1' OR a.id = ?1)" }]);
+    const [first] = await all("SELECT id FROM events ORDER BY seq");
+    expect(await all("SELECT event_id, state, error, left_out FROM webhook_deliveries WHERE id NOT LIKE 'owed%'"))
+      .toEqual([{ event_id: first.id, state: "dead", error: "project_limit", left_out: 3 }]);
+    expect(wakes).toBe(0);
+  });
+
+  test("a write reads its own events, and not the whole log", async () => {
+    expect(await eventReads(db)).toEqual(["SEARCH", "SEARCH"]);
+  });
+
   test("a wake that fails does not fail the write", async () => {
     await addEndpoint("all", "p1", ["*"]);
     const recorder = new EventRecorder(db, { webhooks: true, wake: async () => { throw new Error("queue down"); } });
@@ -123,6 +147,9 @@ test("a name taken from a project is released in that project's log only", async
   expect(await all("SELECT * FROM events")).toEqual([]);
   await recorder.batch([siteHostTaken(seen)]);
   expect(await all("SELECT type, project_id FROM events")).toEqual([{ type: "site_host.released", project_id: "p1" }]);
+  await db.execute("UPDATE site_hosts SET asset_id = NULL");
+  await recorder.batch([siteHostTaken({ ...seen, assetId: null })]);
+  expect(await all("SELECT type FROM events")).toHaveLength(2);
 });
 
 test("eventContentType keeps the media type alone", () => {

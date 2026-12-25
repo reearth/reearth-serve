@@ -20,18 +20,14 @@ const PART_URL = "https://storage.example.com/assets/8f3a2c1d9b7e4f60/city.zip?p
 export const createUploadSessionExamples = {
   single: {
     summary: "Single PUT (omit partCount)",
-    value: { filename: "buildings.geojson", contentType: "application/geo+json", size: 52_428_800 },
-  },
-  declared: {
-    summary: "Single PUT with a declared SHA-256",
-    description: "`sha256` is the hash of the bytes that will be stored (after gzip if the response says `contentEncoding: gzip`). The store verifies the PUT against it; send the `x-amz-checksum-sha256` header the response lists.",
+    description: "`sha256` is required, and is the hash of the bytes that will be stored (after gzip if the response says `contentEncoding: gzip`). Send every header the response lists.",
     value: {
       filename: "city.zip", contentType: "application/zip", size: 52_428_800,
       sha256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
     },
   },
   stated: {
-    summary: "Declared SHA-256 with a stated encoding",
+    summary: "Single PUT with a stated encoding",
     description: "What the CLI sends: it gzips the file itself, says so with `contentEncoding: gzip`, and declares the hash of the gzipped bytes. The server stores exactly that encoding, so the client never predicts the server's choice. `identity` states the bytes are sent as they are.",
     value: {
       filename: "buildings.geojson", contentType: "application/geo+json", size: 52_428_800,
@@ -46,26 +42,31 @@ export const createUploadSessionExamples = {
 } satisfies Record<string, Example<CreateUploadSessionBody>>;
 
 export const uploadSessionExamples = {
-  single: {
-    summary: "Single PUT",
-    description: "PUT the file to `url` with exactly `headers`. `contentEncoding: gzip` means the server chose to store it compressed: gzip the body before uploading. Then call `POST /api/v1/assets/uploads/{id}/complete` with no body.",
+  gzip: {
+    summary: "Single PUT of a gzip-stored file",
+    description: "PUT the file to `url` with exactly `headers`. `contentEncoding: gzip` means it is stored compressed: upload the gzipped bytes that `sha256` names. Then call `POST /api/v1/assets/uploads/{id}/complete` with no body.",
     value: {
       uploadId: "5d1e7b0c2a9f4e38",
-      url: "https://storage.example.com/assets/5d1e7b0c2a9f4e38/buildings.geojson?X-Amz-Signature=…",
+      url: "https://storage.example.com/assets/5d1e7b0c2a9f4e38/buildings.geojson?X-Amz-SignedHeaders=content-encoding%3Bhost%3Bif-none-match%3Bx-amz-checksum-sha256&X-Amz-Signature=…",
       method: "PUT",
-      headers: { "Content-Type": "application/geo+json", "Content-Encoding": "gzip" },
+      headers: {
+        "Content-Type": "application/geo+json", "x-amz-checksum-sha256": "n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=",
+        "If-None-Match": "*", "Content-Encoding": "gzip",
+      },
       contentEncoding: "gzip",
       expiresAt: EXPIRES_AT,
     },
   } satisfies Example<PresignedUploadResult>,
-  declared: {
-    summary: "Single PUT with a declared SHA-256",
-    description: "The session declared `sha256`, so the signature also binds `x-amz-checksum-sha256` (the digest in base64). Send it exactly as given; the store rejects a body that does not hash to it.",
+  single: {
+    summary: "Single PUT",
+    description: "The signature binds `x-amz-checksum-sha256` (the declared digest in base64) and `If-None-Match: *`. Send both exactly as given. A store that checks them rejects a body that does not hash to it, and answers 412 once the object exists. If the answer to a PUT was lost, send it again, and take a 412 as a reason to go on to the completion.",
     value: {
       uploadId: "8f3a2c1d9b7e4f60",
-      url: "https://storage.example.com/assets/8f3a2c1d9b7e4f60/city.zip?X-Amz-SignedHeaders=host%3Bx-amz-checksum-sha256&X-Amz-Signature=…",
+      url: "https://storage.example.com/assets/8f3a2c1d9b7e4f60/city.zip?X-Amz-SignedHeaders=host%3Bif-none-match%3Bx-amz-checksum-sha256&X-Amz-Signature=…",
       method: "PUT",
-      headers: { "Content-Type": "application/zip", "x-amz-checksum-sha256": "n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=" },
+      headers: {
+        "Content-Type": "application/zip", "x-amz-checksum-sha256": "n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=", "If-None-Match": "*",
+      },
       expiresAt: EXPIRES_AT,
     },
   } satisfies Example<PresignedUploadResult>,

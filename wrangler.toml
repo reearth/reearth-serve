@@ -67,6 +67,10 @@ EXTRACTION_STUCK_THRESHOLD_SECONDS = "1800"
 # caps how many backfill runs are open at once (default 2).
 # INTEGRITY_BACKFILL_ENABLED = "true"
 # INTEGRITY_BACKFILL_BATCH_SIZE = "2"
+# The first upload of every asset as its version 0 (ADR-005). "on" gives new
+# assets one and has the cron add it to the others; "undo" has the cron take it
+# back. Set either only once no older release is serving.
+# ORIGINAL_VERSIONS = "off"
 # Per-asset site hosts (ADR-013 B1): every request whose Host is
 # "{assetId|versionId}.sites.example.net" is served as /files/{id}/… and
 # nothing else is reachable on that hostname. Commented out on purpose:
@@ -97,6 +101,14 @@ EXTRACTION_STUCK_THRESHOLD_SECONDS = "1800"
 # SITE_DNS_RESOLVER_URL overrides the DoH endpoint the TXT check uses.
 # Zone-side prerequisite: Cloudflare for SaaS enabled, with a fallback origin
 # configured — without it no certificate is ever issued.
+
+# Storage quotas in bytes (ADR-004). Each is off while unset, and a value that is
+# not a whole number of at least 1 is a config error. Extracted files and
+# thumbnails are not counted, so real storage can be larger.
+# STORAGE_QUOTA_PROJECT_BYTES = "107374182400"     # per project
+# STORAGE_QUOTA_WORKSPACE_BYTES = "1099511627776"  # per workspace, all its projects
+# STORAGE_QUOTA_ANONYMOUS_BYTES = "10737418240"    # all anonymous uploads together
+
 # Password-protected sites (ADR-013 B7) need one more secret, the HMAC key the
 # viewer's auth cookie is signed with. Delivery tokens (ADR-014 §4) use their
 # own key ring, so it signs cookies only:
@@ -194,7 +206,11 @@ queue = "reearth-serve-thumbnail"
 # just stack memory usage inside the Worker without throughput benefit.
 max_batch_size = 1
 max_batch_timeout = 5
-max_retries = 3
+# The delay between attempts grows from 1 to 20 minutes, so 10 retries cover
+# about two hours without a free container instance.
+max_retries = 10
+# For an attempt that ended before it could name its own delay.
+retry_delay = 60
 dead_letter_queue = "reearth-serve-thumbnail-dlq"
 # Headroom for bursty uploads (an archive expansion may release many small
 # images at once). Lower than extraction since each generation may also

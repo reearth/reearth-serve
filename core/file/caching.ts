@@ -4,7 +4,8 @@
  * Two kinds of URL reach the same bytes:
  *
  * - `/files/{versionId}/…` is pinned. A version is immutable, so the response
- *   can be cached for a year and never revalidated.
+ *   can be cached for a year and never revalidated. Version 0 counts as pinned
+ *   only once its upload URL has expired (ADR-005).
  * - `/files/{assetId}/…` follows the asset's active version. Every file at
  *   such a URL is revalidated on every use (`max-age=0, must-revalidate`, the
  *   same default Netlify applies to a whole deploy): switching the active
@@ -103,6 +104,18 @@ export function ifRangeHolds(ifRange: string | undefined, etag: string | undefin
   return etag !== undefined && !etag.startsWith("W/") && ifRange.trim() === etag;
 }
 
+/**
+ * Whether a request may go on under its `If-Match`: always without one, else
+ * only when the list holds the strong ETag of what is served (RFC 9110 §13.1.1).
+ * The tag may come without its quotes, as clients of Cloud Storage send the
+ * `etag` of an object resource.
+ */
+export function ifMatchHolds(ifMatch: string | undefined, etag: string | undefined): boolean {
+  if (ifMatch === undefined || ifMatch.trim() === "*") return true;
+  if (etag === undefined || etag.startsWith("W/")) return false;
+  return ifMatch.split(",").map((tag) => tag.trim()).some((tag) => tag === etag || `"${tag}"` === etag);
+}
+
 function stripWeak(tag: string): string {
   return tag.startsWith("W/") ? tag.slice(2) : tag;
 }
@@ -165,6 +178,23 @@ if (import.meta.vitest) {
     ["", '"a"', false],
   ])("ifRangeHolds(%s, %s) is %s", (ifRange, etag, holds) => {
     expect(ifRangeHolds(ifRange, etag)).toBe(holds);
+  });
+
+  test.each([
+    [undefined, '"a"', true],
+    ["*", 'W/"a"', true],
+    ['"a"', '"a"', true],
+    ['"x", "a"', '"a"', true],
+    ['"b"', '"a"', false],
+    ['W/"a"', '"a"', false],
+    ['"a"', 'W/"a"', false],
+    ['"a"', undefined, false],
+    ["a", '"a"', true],
+    ["b, a", '"a"', true],
+    ["W/a", '"a"', false],
+    ["a", 'W/"a"', false],
+  ])("ifMatchHolds(%s, %s) is %s", (ifMatch, etag, holds) => {
+    expect(ifMatchHolds(ifMatch, etag)).toBe(holds);
   });
 
   test("etagMatches uses weak comparison over a list", () => {

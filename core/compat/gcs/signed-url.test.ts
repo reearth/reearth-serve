@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import type { CompatCredential, CredentialId, BucketName } from "../model";
 import type { CredentialLookup } from "./auth";
 import { parseSignedPathPrefix, parseSignedUrl, verifySignedUrl, type SignedRequest, type SignedUrlConfig } from "./signed-url";
@@ -83,6 +83,28 @@ describe("a URL the Go client v1.69 signed with an application's options (conten
   test("a client email that names no credential is a wrong signature", async () => {
     const url = withParam("X-Goog-Credential", (v) => v.replace("0001@", "0002@"));
     expect(await verifySignedUrl(store(), request({ url }), cfg)).toEqual({ ok: false, failure: { reason: "signature_mismatch" } });
+  });
+
+  test("an unknown and a revoked credential cost the key import and the checks of a wrong signature", async () => {
+    const wrong = withParam("X-Goog-Signature", (v) => `${v.slice(0, -1)}${v.endsWith("0") ? "1" : "0"}`);
+    const unknown = new URL(wrong);
+    unknown.searchParams.set("X-Goog-Credential", unknown.searchParams.get("X-Goog-Credential")!.replace("0001@", "0002@"));
+    const calls = (["importKey", "verify", "digest"] as const).map((name) => vi.spyOn(crypto.subtle, name));
+    const costOf = async (row: CompatCredential, url: string) => {
+      calls.forEach((spy) => spy.mockClear());
+      const config = { ...cfg, pathPrefix: "/media" };
+      expect(await verifySignedUrl(store(row), request({ url }), config)).toEqual({ ok: false, failure: { reason: "signature_mismatch" } });
+      return calls.map((spy) => spy.mock.calls.length);
+    };
+    try {
+      const known = await costOf(credential, wrong);
+      expect(known.every((n) => n > 0)).toBe(true);
+      expect(await costOf(credential, unknown.toString())).toEqual(known);
+      expect(await costOf({ ...credential, revokedAt: 1 }, wrong)).toEqual(known);
+      expect(await costOf({ ...credential, revokedAt: 1 }, fixture.url)).toEqual(known);
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   test.each([

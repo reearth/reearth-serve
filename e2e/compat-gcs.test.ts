@@ -152,7 +152,8 @@ describe.runIf(COMPAT_HOST)("GCS API visibility", () => {
       status = (await (await api(issued.admin, "GET", `/assets/${zip}`)).json() as { asset: { status?: string } }).asset.status;
     }
     expect(await anonymous(zip, "a.zip")).toBe(401);
-  });
+    // A local Worker does not start the extractor, so the wait above takes its whole 10 s.
+  }, 30_000);
 
   test("a bucket made public by its admin makes later writes public, keeps earlier ones, and an explicit private ACL still wins", async () => {
     const issued = await issuedKeyFile();
@@ -331,6 +332,12 @@ describe.runIf(COMPAT_HOST && GO)("Go storage client v1.69 (e2e/compat-gcs)", ()
     const { stdout } = await scenario("race", { E2E_GCS_KEY_FILE: path, E2E_GCS_BUCKET: bucket });
     expect(stdout.trim()).toBe("generation: the later of two distinct writes");
     expect((await assetsOf(admin, projectId)).map((a) => a.filename)).toEqual(["new.txt"]);
+  }, 120_000);
+
+  test("Update changes an object's metadata alone, under its preconditions", async () => {
+    const { bucket, path } = await keyFileOnDisk();
+    const { stdout } = await scenario("metadata", { E2E_GCS_KEY_FILE: path, E2E_GCS_BUCKET: bucket });
+    expect(stdout.trim().split("\n")).toEqual(["metadata merged", "metadata matched", "metadata cleared", "refused with 412", "refused with 501"]);
   }, 120_000);
 
   test("mount: an archive's entries list, read whole, in ranges and as gzip, refuse a write, and go with the folder", async () => {

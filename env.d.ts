@@ -63,6 +63,7 @@ interface Env {
   WEBHOOK_QUEUE?: Queue;
   EVENT_LIVE_DAYS?: string;
   EVENT_ARCHIVE_DAYS?: string;
+  ORIGINAL_VERSIONS?: string;
   // Anonymous (demo-mode) upload: "true" to allow uploads without a token.
   // Unset ⇒ off. On a BASE_URL that is not loopback it also needs
   // ANONYMOUS_UPLOAD_IN_PRODUCTION="true", or everything but the UI pages
@@ -99,8 +100,27 @@ interface Env {
   // credentials cannot be issued.
   COMPAT_GCS_HOST?: string;
   COMPAT_OBJECTS_HOST?: string;
+  // Host the S3-compatible API answers on (ADR-019), a bare host[:port], and the key ring its
+  // access key secrets are sealed under, shaped like DELIVERY_TOKEN_KEYS. Both or neither.
+  COMPAT_S3_HOST?: string;
+  COMPAT_SECRET_KEYS?: string;
+  // Region S3 requests are signed for. Default: us-east-1
+  COMPAT_S3_REGION?: string;
   // Path CMS's toPublicUrl prepends to a signed URL (ADR-019 §4), stripped before verifying.
   COMPAT_SIGNED_PATH_PREFIX?: string;
+  // Read-only stores compat buckets may fall back to and import from (ADR-019 section 7), a wrangler secret:
+  // {"<name>":{"endpoint","region","bucket","accessKeyId","secretAccessKey","projectId"}}. Unset ⇒ no bucket has one.
+  COMPAT_UPSTREAMS?: string;
+  // Completion notice of mounted archives (ADR-019 section 7): {"url","audience","projectId","bucket","messageType",
+  // "metadataKey","idField"}, and the private RSA keys that sign it, {"keys":[<JWK>]}, a wrangler secret. Both or
+  // neither, and they need COMPAT_GCS_HOST, which serves the public keys.
+  COMPAT_ARCHIVE_NOTICE?: string;
+  COMPAT_NOTICE_KEY?: string;
+  // Storage quotas in bytes (ADR-004): what one project, one workspace, or all
+  // anonymous uploads together may hold. Each is off while unset.
+  STORAGE_QUOTA_PROJECT_BYTES?: string;
+  STORAGE_QUOTA_WORKSPACE_BYTES?: string;
+  STORAGE_QUOTA_ANONYMOUS_BYTES?: string;
   // Cloudflare Containers
   ARCHIVE_EXTRACTOR?: DurableObjectNamespace;
   THUMBNAIL_GENERATOR?: DurableObjectNamespace;

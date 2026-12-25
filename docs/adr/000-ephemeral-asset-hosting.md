@@ -4,6 +4,19 @@
 - **Date:** 2026-03-11
 - **Deciders:** @rot1024
 
+## What later decisions changed
+
+This record describes the first milestone. These parts of it no longer hold:
+
+| Here | Today |
+|---|---|
+| Asset metadata in KV, expired by its TTL | Rows in a SQL database ([ADR-003](./003-kv-to-d1-migration.md)). `expires_at` says when an asset expires, and 0 means never. Only anonymous uploads get one by default, `ASSET_TTL_SECONDS` (one hour) after the upload. KV still holds sessions and upload sessions |
+| The cron finds orphans by listing the store | It deletes from records (see [Cleanup](#cleanup)) |
+| Only Cloudflare | Also a Node runtime, with in-memory storage so far ([ADR-012](./012-multi-cloud-portability.md)) |
+| An asset's content cannot be replaced | A version cannot. An asset can get new versions, and its URL follows the active one ([ADR-005](./005-asset-versioning.md)) |
+| `Cache-Control: public, max-age=3600, immutable` | Revalidated at an asset URL, one year and `immutable` at a version URL ([ADR-013](./013-static-site-hosting.md)) |
+| Every file is public | Assets can be restricted ([ADR-014](./014-asset-access-control.md)) |
+
 ## Context
 
 Re:Earth Serve is a spatial data delivery layer for the Re:Earth ecosystem. The first milestone is a minimal viable file hosting service — no UI, no auth, no tile processing — that validates the Cloudflare-native architecture and provides immediate utility for sharing spatial data files.
@@ -91,24 +104,40 @@ Value: {
 TTL:   3600s (auto-expire)
 ```
 
-KV's built-in TTL handles ephemeral asset cleanup. A scheduled worker (`Cron Trigger`) cleans up orphaned R2 objects whose KV entries have already expired.
+### Cleanup
 
-### Cron cleanup for expired R2 objects
+*Rewritten 2026-12-25. The original design listed `assets/` and deleted every prefix without a metadata entry. An upload that is still running has files and no entry yet, so that comparison can delete it. It must not come back.*
 
-KV's built-in TTL handles metadata expiration, but R2 objects persist after their KV entries expire. A Cron Trigger (`*/10 * * * *`) runs a scheduled worker that:
+A scheduled run (every 10 minutes on Cloudflare, `POST /internal/cron` on Node) deletes stored objects. Each deletion starts from a record that was written before the objects could be left behind:
 
-1. Scans `R2Bucket.list({ prefix: "assets/" })` to enumerate asset ID prefixes
-2. For each asset ID, checks `KV.get("asset:{id}")` — if null (TTL expired), the asset is orphaned
-3. Deletes all R2 keys under `assets/{id}/` (main file, archive artifacts, extracted files)
-4. Deletes the corresponding `job:{id}` from KV
-5. Limits to 100 assets per invocation with cursor-based pagination to stay within Worker CPU limits (30 seconds)
+| What is stored | Record | Deleted when |
+|---|---|---|
+| Originals | the asset or version row, or the ledger of stored originals ([ADR-017](./017-content-addressed-blobs-and-integrity.md) §5) | the row is deleted or expires, or the upload never finishes |
+| Extracted files, manifests, checkpoints, logs, the zip index | the asset or version row, or, for the index of a zip stored by hash, the ledger | its prefix is queued in `cleanup_pending` when the row is deleted. For version 0, whose prefix also holds the later versions, only its own folders are ([ADR-005](./005-asset-versioning.md)) |
+| The same, written by an extraction that was still running at the delete | the job row | the extractor reports, be it progress or its end, or the run finds its job stuck and its asset or version gone. What the job wrote until then is queued again |
+| Thumbnails written after a delete | the queue message | the consumer finds the row gone and deletes what it wrote ([ADR-009](./009-image-thumbnail-generation.md)) |
+| Chunks of resumable uploads and parts of S3 uploads | the upload session row ([ADR-019](./019-storage-compatibility-layer.md) §3) | the session ends or expires, or its bucket or project is deleted |
+| Objects of commits that failed | the upload session row, which names every request that tried to finish the upload | another request finishes the upload, or the session fails, ends or expires |
+| Objects of single writes and imports that failed | the ledger of stored originals, which has every key before it is written | a day later |
+| Parts of a multipart upload that never completes | the store itself | see below |
 
-R2 and KV both return max 1000 keys per page. The cleanup worker processes incrementally across cron invocations rather than attempting to clean everything in one pass.
+A prefix in `cleanup_pending` can be deleted at any time, because the IDs in it are random and never used again, and a job row is only ever created together with its asset or version. The steps that delete objects stop when the run's subrequest budget is used up, and the next run goes on from the records that are left. Expiry comes first, but leaves a share of the budget to each of the others: the queue, the sweep of stored originals, the recount of storage usage, archive notices and one import. On Cloudflare a run therefore deletes about 90 small expired assets, some 540 an hour, and fewer of those with many files. If more expire than that for good, they wait longer and longer, but the other steps go on. Only the SHA-256 backfill and the upkeep of version 0 have no share and wait for calls that the others leave. While 50 prefixes or more are queued, expiry gets only a small share before the queue and what is left after it, because it adds to the queue. No prefix holds up the ones behind it: each gets a few calls first, a large one gets what is left after that, and goes to the back of the queue if it is still not empty. A run that leaves expired assets or queued prefixes logs how many wait and how long the oldest has, without any names. For a prefix, that is the time since it was queued or last tried, so the count is what shows a prefix that no run can empty. An upload session is removed in the write that queues what it stored: its row is the only record of those objects, so the two must not come apart. A prefix that is queued again while a run empties it stays queued, so what arrived meanwhile is deleted by the next one.
 
-This approach (R2 scan → KV existence check) was chosen over maintaining a separate expiry index because:
-- It requires no additional state — the KV TTL is the source of truth
-- R2 `list()` is efficient with prefix filtering
-- Incremental processing fits naturally within Worker CPU limits
+An expired asset is kept while an extraction of it, or of one of its versions, waits or runs. Such assets are left out of the query, so they do not hold up the other expired assets.
+
+Expiry works like a delete by the owner: the rows go first, with the prefix queued in the same write, and then the files. An asset is therefore never left without its files, and one whose files the store refuses leaves the list of expired assets.
+
+A step that fails is logged and the steps after it still run. The same holds for a single asset, job or prefix within a step, and a prefix that the store refuses goes to the back of the queue. Jobs to send again are marked as tried before the run handles them, so one that fails every time, or ends the whole run, goes behind the others too. Chance decides the order of jobs that were tried together. The run as a whole then reports a failure.
+
+**Unfinished multipart uploads.** The store has to abort them. R2 buckets have a default lifecycle rule that does so after seven days. On another store the operator sets one (`AbortIncompleteMultipartUpload` on S3). Check the rule on every bucket: without it, parts that no listing shows are kept, and charged for, forever.
+
+**What is not covered:**
+
+- Chunks under `compat-staging/` whose bucket or project was deleted by a release that did not queue them. The session rows went with it, and they were the only record of the chunks. An operator can delete every `compat-staging/<id>/` whose ID is not in the `compat_uploads` table.
+- Objects abandoned by a release that did not record them before it wrote them. Serve has no tool that deletes them, because telling them from a running upload needs a person. To find them, compare a listing of `assets/` with the IDs in the `assets` table, and look only at objects older than the longest upload session, 24 hours, and the longest extraction, also 24 hours.
+- A chunk or part that is still being written when its upload is cancelled, if the write ends after the upload's prefix was emptied and the process stops, or cannot reach the database, right then. The same holds if the store reports that write as failed and still finishes it after the object was deleted. Recording each one before it is written would cost one more statement for every chunk and part.
+- The index of a zip whose presigned upload stored it and then failed to write its row, if the client never completes the upload again. The ledger removes the zip and not the index. Completing again writes the same key.
+- Files that an extractor writes for a deleted asset or version after its job was given up as stuck, if it then stops without another report. Every report queues what was written before it, and a working extractor reports often and always reports its end. So this needs one that was silent for longer than the stuck limit, went on, and was killed before its next report.
 
 ### CLI
 
@@ -155,13 +184,12 @@ Considered for presigned upload state tracking. Deferred — KV is sufficient fo
 
 ### R2 lifecycle rules for cleanup
 
-R2 doesn't support object-level TTL or lifecycle policies (unlike S3). A Cron Trigger worker is needed to scan and delete expired objects.
+Rejected because: a lifecycle rule deletes by prefix and age. The expiry of an asset is a row that its owner can change, so the store cannot know it. (At the time of the decision R2 had no lifecycle rules at all.)
 
 ## Consequences
 
 - Files up to several GB can be uploaded via presigned multipart upload
 - Compressible files are stored 60–90% smaller, reducing R2 storage costs
-- Ephemeral assets auto-expire via KV TTL — no manual cleanup needed for metadata
-- R2 object cleanup is handled by a Cron Trigger scheduled worker (every 10 minutes)
+- Expired assets are deleted by the scheduled run, rows and files together
 - The CLI provides immediate utility for sharing spatial data without a UI
 - The architecture validates Cloudflare Workers + R2 + KV as viable for the full roadmap

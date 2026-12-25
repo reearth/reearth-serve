@@ -81,6 +81,9 @@ An event is a fact about a change that was committed.
   one needs a new version.
 - **No event for derived-asset edges or dirty marks.** ADR-015 replaces ADR-006,
   which described them.
+- **An original upload that has a version 0** (ADR-005) leaves the version events
+  with `version` 0. Its status is the asset's, so a change of it is only
+  `asset.status_changed`.
 - **Deleting an asset is one event.** Its versions go with it, without an
   `asset.version.deleted` for each.
 - **Not recorded yet:** the checksum and integrity result that Serve adds to a stored
@@ -261,7 +264,7 @@ Basin Catalog has no setting that expires rows. The job deletes them.
   one per user and project, and a table in the live database, `event_actors`,
   says which user it belongs to. Erasing a person deletes that user's rows, and
   removes the user ID from the `created_by` columns of site hosts (null) and
-  compatibility credentials (`erased`, as that column cannot be null), which could otherwise be matched to an event. After that Serve
+  compatibility credentials and S3 access keys (`erased`, as that column cannot be null), which could otherwise be matched to an event. After that Serve
   has no record of whose events they were, in the live database or in the
   warehouse, and no file has to be rewritten. The project keeps its history. The
   project, time and type of an event remain, so someone who knows that a project
@@ -485,10 +488,29 @@ only picks up what a restart left.
   after 7 days, because an event cannot be exported or deleted while a delivery of
   it is open. This also holds after webhooks are switched off.
 - **Switching off.** A webhook is disabled after 50 failures in a row over at least
-  24 hours, or when it answers `410`. Its open deliveries end. A `webhook.disabled`
+  24 hours, or when it answers `410`. Its open deliveries end, as below. A `webhook.disabled`
   event says so. Nobody is notified in another way. A failure on Serve's side does
   not count: a missing key, or a DNS lookup that fails. A new URL starts at zero, and
   an answer from the old one does not touch it.
+- **Ending what is owed.** Deleting or disabling a webhook changes only the row of the
+  webhook, so it takes about a millisecond however much is owed. From then on nothing
+  owed is sent, also if a sender had already claimed it, and also if the webhook is
+  enabled again. Only a request already on its way still arrives. The delivery log
+  shows what was owed as `failed` with `endpoint_disabled`. The schedule then ends or
+  deletes the rows, 500 at a time and at most 50,000 of each kind in one run, so other
+  queries get their turn. What is still owed goes first, so the long log of one deleted
+  webhook does not hold up others. An event whose delivery is not ended yet waits for
+  that before it is exported or deleted. If a webhook is enabled again and the clock of
+  the server then goes back, deliveries made in that time end as `endpoint_disabled` too,
+  until the schedule has run.
+- **Limit for each project.** A project can be owed 10,000 deliveries. Above that a
+  change is recorded as an event as always, but no delivery is written for it. The
+  delivery log of each webhook then has one `failed` entry for each hour, with the
+  error `project_limit`, the number of deliveries left out and the first event. The
+  event log has the others, and they can be replayed by ID. The limit is looked at once
+  for each event, so a project can go over it by the deliveries of one event. A replay
+  is made above the limit too, and is held only to its own limit of 100 a minute. What a
+  deleted or disabled webhook was owed counts until the schedule has cleared it.
 - **Delivery log.** One row for each delivery with the last status code, a fixed
   error word and the duration. It is kept for 30 days and not exported. There is no
   history of single attempts.
@@ -598,13 +620,21 @@ exporter, whose other settings are described in `runtime/event-exporter/wrangler
 
 ### 10. Setting it up on Cloudflare
 
-Webhooks:
+Webhooks. Do all of this before the last step, which turns them on:
 
-1. Create the queue `reearth-serve-webhooks`. Then remove the comment signs from its
+1. Set an alert on the size of the D1 database at 5 GB, half of what D1 allows. Every
+   change to an asset adds an event, and every webhook adds a delivery, so a busy
+   client can fill the database. At the limit uploads and deletes fail for everyone.
+   Nothing in this repository creates the alert.
+2. Check that the Cloudflare zone of the API Worker holds no origin that relies on the
+   zone for protection, such as Access or firewall rules. A request from Serve to a
+   host in its own zone goes past those (§6). If there is one, protect the origin
+   itself first, or leave webhooks off.
+3. Create the queue `reearth-serve-webhooks` first. Then remove the comment signs from its
    block in `wrangler.toml` and deploy. A deploy fails while the queue is bound but
    does not exist, which is why the block is commented out. Without the queue,
    only the schedule sends, slowly (§5).
-2. Set the secret `WEBHOOK_SECRET_KEYS`. Then check that
+4. Set the secret `WEBHOOK_SECRET_KEYS`. Then check that
    `GET /api/v1/projects/:id/webhooks` answers 200. A 501 means that webhooks are
    off, and the log says why.
 
@@ -633,6 +663,11 @@ Export:
    `OPERATOR_SECRET`, and deploy it by hand after migration 0015. From its first run
    on, erasure requests go to it.
 6. Set the alerts of §3 on its `event_log_status` log line.
+
+The exporter starts its container again when the catalog settings, the token or the
+image have changed and no task is running, so a new token is used from the next run
+that has a task. A container that does not answer a call within two minutes, or its
+health check within six, is stopped, and the next run starts a new one.
 
 To stop using the warehouse, remove the exporter and empty `event_tasks` by hand.
 The API Worker recognises an exporter by its rows in that table. A setting that

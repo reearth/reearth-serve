@@ -125,7 +125,7 @@ export async function listPage<T extends { key: string }>(
     if (lastPrefix !== null && rest.from.startsWith(lastPrefix)) {
       ({ from, skip } = at(prefixEnd(lastPrefix)!));
     } else if (paused) {
-      next = { kind: rest.from === skip ? "o" : "f", name: rest.from };
+      next = { kind: rest.from === skip || rest.from === rest.skip ? "o" : "f", name: rest.from };
       break;
     } else {
       ({ from, skip } = rest);

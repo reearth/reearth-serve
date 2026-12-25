@@ -59,7 +59,7 @@ export async function simulate(w: WebhookWorld, { seconds, senders, answersAfter
   return counted;
 }
 
-/** Counts the queries that run and the deliveries that senders hold. */
+/** Counts the queries that run and the deliveries that senders hold. A sender that comes to wait for anything else has to be counted here too. */
 function watched(inner: WebhookStore): { store: WebhookStore; work: { queries: number; held: number } } {
   const work = { queries: 0, held: 0 };
   const during = async <T>(query: Promise<T>, after: (result: T) => void = () => {}): Promise<T> => {
@@ -75,8 +75,8 @@ function watched(inner: WebhookStore): { store: WebhookStore; work: { queries: n
   const store: WebhookStore = Object.assign(Object.create(inner) as WebhookStore, {
     releaseExpired: (now) => during(inner.releaseExpired(now)),
     claim: (...args) => during(inner.claim(...args), (claimed) => { work.held += claimed.length; }),
-    outbound: (...args) => during(inner.outbound(...args), (outbound) => { if (!outbound) work.held--; }),
-    settle: (...args) => during(inner.settle(...args), () => { work.held--; }),
+    outbound: (...args) => during(inner.outbound(...args).catch((e) => { work.held--; throw e; }), (outbound) => { if (!outbound) work.held--; }),
+    settle: (...args) => during(inner.settle(...args).finally(() => { work.held--; })),
   } satisfies Partial<WebhookStore>);
   return { store, work };
 }

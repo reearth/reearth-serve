@@ -31,7 +31,11 @@ export function toVersionResponse(version: AssetVersion): ApiAssetVersion {
 }
 
 export function toAssetResponse(asset: AssetMetadata): ApiAssetMetadata {
-  const { blobKey: _blobKey, storeEtag: _storeEtag, currentVersion, ...rest } = asset;
+  const { blobKey: _blobKey, storeEtag: _storeEtag, originalDeleted, currentVersion, ...rest } = asset;
+  if (originalDeleted) {
+    delete rest.integrity;
+    delete rest.thumbnails;
+  }
   return {
     ...rest,
     contentType: storedMediaType(asset.contentType),

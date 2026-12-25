@@ -66,7 +66,7 @@ The version row gains `sha256` (hex) and `integrity`:
 | `failed` | Declared hash did not match; the version is unreadable and is deleted |
 
 Clients **may declare** the hash on upload (`X-Content-SHA256`, or a field
-of the upload session). The CLI always does — the file is local, and a pass
+of the upload session), and must for a presigned upload in one part (§2). The CLI always does — the file is local, and a pass
 over a few hundred MB is cheaper than the upload. When no hash is declared,
 Serve computes and records one; the version is still `verified`, just not
 against a client claim.
@@ -86,7 +86,7 @@ the client.**
 | Path | How the hash is checked |
 |------|-------------------------|
 | Direct `PUT` through the Worker (≤ 100 MB) | The R2 binding is given the declared hash (`put(key, body, { sha256 })`); R2 rejects a mismatch and nothing is written. Without a declaration, the Worker hashes the stream as it passes and records the result |
-| Presigned single `PUT` | The presigned URL carries the declared checksum header (`x-amz-checksum-sha256`) so the store verifies on write. Portable: S3 and GCS accept an equivalent |
+| Presigned single `PUT` | The presigned URL carries the declared checksum header (`x-amz-checksum-sha256`) so a store that supports it verifies on write. Portable: S3 and GCS accept an equivalent |
 | Presigned multipart (> 100 MB) | Per-part checksums protect the transfer, but the whole-object SHA-256 is not something the store computes. The version is created `pending`; a built-in derivation (ADR-015 §2 — deterministic, bounded, structural) streams the object once, hashes it, and flips the row to `verified` or `failed`. A `pending` version is servable — the bytes are there and the declared hash is recorded — but a `failed` one is deleted and the asset's active version is left where it was |
 
 A version that fails verification never becomes active and never enters a
@@ -203,7 +203,7 @@ shows it to the uploader**. The time an upload takes can (see below).
 - **Entity tags stay what they were.** A multipart upload's tag is not the
   MD5 of its bytes, while a blob written by one `PUT` has a plain MD5. So the
   tag the store gave a presigned upload is recorded on the row
-  (`store_etag`), and after a switch to a blob the row's `ETag`, its listed
+  (`store_etag` on an asset, in `meta` on a version), and after a switch to a blob the row's `ETag`, its listed
   `hash` and the tags of zip entries read in place are still built from it.
   Using the SHA-256 instead was rejected: released versions of the CLI compare
   only sizes when they do not know a listing's hash scheme, so `file sync`
@@ -334,8 +334,13 @@ otherwise have the sweep delete an object in use.
   is refused.
 - **Deleting an asset** retires its classic key in the same batch, with a
   grace period that starts no earlier than the last possible expiry of a URL
-  for it. Until then a client can still put an object there. Deleting a version
-  at a classic key retires it too, from that moment on.
+  for it. Until then a client can still put an object there. The classic keys of
+  its versions are retired the same way, except those of versions older than
+  two days: a write that began before the URL expired has had a day to end.
+  Deleting a version from 1 on at a classic key retires it too, with the same
+  start of the grace period, and so does deleting version 0 (ADR-005). The
+  sweep spares the key of an asset row that has no blob, except when version 0
+  of that asset was deleted.
 - **A failed row write** does not delete anything, because the write may have
   been applied or may still arrive. The upload gives its keys up instead: the
   ledger refuses while the row exists, and once the keys are given up the row
@@ -368,11 +373,12 @@ page at a time: it deletes an object only if there is no record of it, no row
 names it, and it is older than the grace period. It finds bytes that a write
 stored after the sweep had already dropped the record.
 
-**What a URL holder can still do.** Until a single `PUT` URL without a
-declared hash expires, whoever holds it can replace the bytes of that one
-asset, also after completion, and its recorded hash may then no longer match.
-No other row is affected, because a classic key is never shared. A declared
-hash is signed into the URL. `/files` sends the hash only while the object
+**What a URL holder can still do.** Until a single `PUT` URL expires, whoever
+holds it can replace the bytes of that one asset, also after completion, if the
+store neither checks the signed hash nor evaluates the signed condition (§2), or
+if an older release signed the URL without them. The recorded hash may then no
+longer match. No other row is affected, because a classic key is never shared.
+`/files` sends the hash only while the object
 still has the tag recorded at completion, if one was recorded, so it does not
 send the old hash with the new bytes. The check is as strong as the store's
 entity tag, which for a single `PUT` is usually an MD5. The API still lists the row as `verified`
@@ -471,9 +477,9 @@ deletes released blobs. On Cloudflare the archive-extractor container of this
 release must be deployed, because it hashes the uploads that the store did not
 confirm. A verification job that ran out of retries is listed under
 `/api/v1/jobs` as `failed` and runs again with `POST /api/v1/jobs/{id}/retry`.
-A browser that declares a hash on a presigned upload sends
-`x-amz-checksum-sha256`, which the bucket's CORS rules must allow whether the
-setting is on or off.
+A browser that uploads with a single presigned `PUT` sends
+`x-amz-checksum-sha256` and `If-None-Match`, which the bucket's CORS rules must
+allow, on R2 as elsewhere, whether the setting is on or off.
 
 **Turning it off again** stops new blobs, switches to blobs and new hash
 jobs. It does not move anything: blobs stay readable, are deleted when their
@@ -578,11 +584,23 @@ before; there is no `blobs/` layer yet.
   `crypto.DigestStream`; the memory adapter (Node) hashes with `node:crypto`
   and writes nothing on a mismatch. A mismatch is `ChecksumMismatchError` →
   **422**, with no object and no row. Either way the row is `verified`.
-- Presigned single `PUT`: a declared hash is signed into the URL as
-  `x-amz-checksum-sha256` (base64), and the session response lists it in
-  `headers`. R2's S3 API reference does not list the `x-amz-checksum-*`
-  headers under `PutObject`, though its checksum table names SHA-256, so
-  store-side verification there is not confirmed. Completion therefore
+- Presigned single `PUT`: the session must declare the hash (400 without it,
+  for a first upload and for a new version). It is signed into the URL as
+  `x-amz-checksum-sha256` (base64), together with `If-None-Match: *`, and the
+  session response lists both in `headers`. A store that checks the signature
+  refuses a request without them.
+  Both exist because the URL outlives the completion: a store that checks the
+  hash takes no other bytes, and one that evaluates the condition takes no
+  second write. The key belongs to one session, so the first write is always
+  allowed. A client that lost the answer to its `PUT` sends it again. If it
+  then gets 412, an object is already there, and it goes on to the completion;
+  the CLI does. Where the store checks the hash, that object is the client's
+  file. Where it does not, the completion compares the hashes, if the store
+  reports one or storage by hash is on. Thumbnail URLs carry neither
+  header, because a thumbnail may be made again. A server without presigned
+  uploads answers 501 before it asks for the hash, because older clients that
+  send none then upload directly. R2 checks the hash (see Open issues), but not
+  every store does. Completion therefore
   trusts only what the store itself reports: when `head` returns a SHA-256
   for the object (R2 `checksums.sha256`), the row is `verified` (a
   different hash from the declared one is answered with 422 and the object is
@@ -606,9 +624,9 @@ before; there is no `blobs/` layer yet.
 **P1b — the verification job (done).** Every presigned upload the store did
 not vouch for is now hashed once by Serve.
 
-- Scope: only first uploads go through upload sessions; a new version is
-  uploaded through the Worker and verified in line (P1a). So the job always
-  settles an **asset** row. Completion records `integrity: "pending"` for a
+- Scope: a first upload through an upload session. The job settles the
+  **asset** row. A new version uploaded through a session has a job of its own,
+  which settles only that version (ADR-005, Presigned Upload). Completion records `integrity: "pending"` for a
   declared multipart or unconfirmed single PUT (with the declared `sha256`)
   and, new in P1b, for an undeclared presigned upload (no `sha256`), and
   writes an `integrity-verification` job in the same batch as the asset.
@@ -706,9 +724,11 @@ accounting do not change.
   store refuses to delete keeps its `deleting` record, moves behind the others
   and is tried again by the next run; it holds up nothing else. The listing cursor lives in the `cache` KeyValue;
   losing it restarts the listing.
-- Uploads through the compatible APIs (ADR-019) write classic keys under their
-  own generation hold and take no part in the ledger. When the row write
-  fails they look the row up, remove their bytes if it is not there, and keep
+- A single-request upload through the compatible APIs (ADR-019), and an import from an
+  upstream, reserve their classic key in the ledger like any other upload without a
+  declared hash. The commit of a resumable or multipart upload writes classic keys
+  under its own generation hold and takes no part in the ledger. When its row write
+  fails it looks the row up, removes its bytes if it is not there, and keeps
   them if the lookup fails. Every upload names its check, the ledger or such a
   lookup (`RowCheck`, `core/asset/usecase/shared.ts`); there is no default.
 - Usage (ADR-004) moves per asset and version row by the row's size, whether or
@@ -833,8 +853,8 @@ ledger has a confirmed one. Code: `cli/transfer.ts` (uploads), `cli/hash.ts`
 - Encoding on sessions: `POST /api/v1/assets/uploads` takes an optional
   `contentEncoding`, `gzip` or `identity`. When given, the server stores exactly
   that encoding and the response echoes it; any other value is 400. When
-  omitted, the server decides with `shouldCompress`, so old clients are
-  unaffected. If a server answers a different encoding, the CLI stops with an
+  omitted, the server decides with `shouldCompress`. A client that then hashed
+  the plain bytes, and is told `gzip`, has to start another session. If a server answers a different encoding, the CLI stops with an
   explanation instead of uploading bytes its hash does not name. Mirroring
   `shouldCompress` in the CLI was not chosen: the two copies would have to agree
   forever.
@@ -902,17 +922,23 @@ an original uses, and the file listing passes them on.
 
 **Open issues.**
 
-- R2's store-side check on a presigned single `PUT` is still unconfirmed
-  against a real bucket. Nothing depends on the answer: without it, such
-  uploads go through the verification job. **To check R2**, or another store that
-  accepts the signing region `auto`, take a bucket
+- R2 checks a presigned single `PUT` that declares its hash. On a real bucket
+  on 2026-12-25 it refused other bytes with `400 BadDigest`, before and after
+  completion, and a missing or changed hash header with `403`. It also honoured
+  `If-None-Match: *` sent along with a presigned URL: a second write got `412`,
+  before and after completion, and the file stayed the same. In that test the
+  header was not part of the signature, so the signed form is not confirmed. A
+  store that ignores the condition still takes no other bytes. A store that refuses it cannot
+  take single presigned uploads at all; there is no setting to leave it out.
+  **To check another bucket**, or another store that accepts the signing region
+  `auto`, take a bucket
   that holds nothing of value and a key that may read, write and delete in it,
   put them into `CHECK_S3_ENDPOINT`, `CHECK_S3_BUCKET`, `CHECK_S3_ACCESS_KEY_ID`
   and `CHECK_S3_SECRET_ACCESS_KEY`, and run
   `npx tsx scripts/check-presigned-checksum.ts`. For R2 the endpoint is
-  `https://<account>.r2.cloudflarestorage.com`. Four times `yes` means that the
-  store refuses other bytes, a missing header and a changed one, and keeps the
-  hash. The Worker reads the hash through its R2 binding, not through the S3
+  `https://<account>.r2.cloudflarestorage.com`. Six times `yes` means that the
+  store accepts a correct upload, refuses other bytes, a missing header, a
+  changed one and a second write, and keeps the hash. The Worker reads the hash through its R2 binding, not through the S3
   API, so finish with Serve itself: upload a file through a session that
   declares `sha256` and complete it. `integrity` is `verified` in that answer
   if the binding reports the hash, and `pending` or absent if not.
@@ -984,7 +1010,7 @@ an original uses, and the file listing passes them on.
 - Adoption keeps two copies of the bytes, the blob and the retired classic
   object, until a day after the upload's last URL could have expired: at most
   two days of double storage.
-- An upload through the compatible APIs whose row write reports an error decides
+- The commit of a resumable or multipart upload (ADR-019) whose row write reports an error decides
   by reading the row back whether to keep its bytes. A write that arrives after
   that check leaves a row without bytes, and a failed delete there leaves bytes
   without a row. A row write that is executed again after its version was
@@ -996,16 +1022,13 @@ an original uses, and the file listing passes them on.
 - A store that applies a write more than a day after it reported an error can
   leave an object at a classic key with no record of it. Under `blobs/` the
   listing finds such an object; under `assets/` nothing does.
-- An asset deleted soon after a direct upload, and any version deleted at a
-  classic key, leaves a `retired` record for a
+- An asset deleted soon after a direct upload, with each of its versions
+  from the last two days at a classic key, and any version from 1 on deleted at one, leaves a `retired` record for a
   key that no URL was ever issued for. The sweep drops it within two days,
   or later when more is deleted than its rounds can take.
 - The CLI's wait for a pending first upload is 30 minutes by default. Hashing
   a 250 GiB upload can take about that long once the container is running, so
   a version uploaded right after such an upload may need a longer `--wait`.
-- New versions have no upload session. `asset upload` reads the file into
-  memory and sends it through the Worker, so versions are limited to what the
-  Worker accepts (100 MB on Cloudflare).
 - Files over 1 GiB are uploaded by the CLI without gzip: compressing them
   would take another full pass to learn the size before the parts are cut.
 - `file sync` cannot use the SHA-256 of a gzip-stored file (it names the

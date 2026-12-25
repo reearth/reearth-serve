@@ -284,7 +284,7 @@ function toEndpointDto(e: WebhookEndpoint): z.infer<typeof webhookEndpointSchema
 function toDeliveryDto(d: WebhookDelivery): z.infer<typeof webhookDeliverySchema> {
   return {
     id: d.id, eventId: d.eventId, eventType: d.eventType, kind: d.kind, replay: d.replay, status: STATUS[d.state], attempts: d.attempts,
-    nextAttemptAt: d.state === "pending" ? d.nextAttemptAt : null, httpStatus: d.httpStatus, error: d.error, durationMs: d.durationMs,
+    nextAttemptAt: d.state === "pending" ? d.nextAttemptAt : null, httpStatus: d.httpStatus, error: d.error, durationMs: d.durationMs, leftOut: d.leftOut,
     createdAt: d.createdAt, updatedAt: d.updatedAt,
   };
 }

@@ -1,5 +1,6 @@
 import type { ProjectStore } from "../../project/repository";
 import type { BlobContext } from "../../blob/usecase";
+import { projectUsageScope, workspaceUsageScope } from "../../usage/scope";
 import { HoldLost, type FileStorage, type Publishing } from "../repository";
 
 export function generateId(): string {
@@ -12,6 +13,11 @@ export function assetRoot(id: string): string {
 
 export function versionRoot(assetId: string, versionId: string): string {
   return `assets/${assetId}/v/${versionId}`;
+}
+
+/** Version 0: the asset's first upload, stored under the asset's own prefix (ADR-005). */
+export function isOriginal(version: { version: number }): boolean {
+  return version.version === 0;
 }
 
 export function storageKey(id: string, filename: string): string {
@@ -46,9 +52,7 @@ export function versionThumbKey(assetId: string, versionId: string, filename: st
   return `assets/${assetId}/v/${versionId}/_thumbs/${filename}`;
 }
 
-// Legacy (no-version) thumbnail layout — used when an asset has no version row
-// (initial upload via POST /api/v1/assets that did not go through the versioned
-// path). Once all assets carry versions this can go away.
+// Thumbnails of the original upload.
 export function legacyThumbsPrefix(assetId: string): string {
   return `assets/${assetId}/_thumbs/`;
 }
@@ -64,11 +68,19 @@ export async function usageScopesFor(
   projects: Pick<ProjectStore, "find">,
   projectId: string | null | undefined,
 ): Promise<string[]> {
-  if (!projectId) return [ANONYMOUS_USAGE_SCOPE];
-  const scopes = [`project:${projectId}`];
-  const project = await projects.find(projectId);
-  if (project?.workspaceId) scopes.push(`workspace:${project.workspaceId}`);
-  return scopes;
+  if (!projectId) return usageScopes(null);
+  return usageScopes(await projects.find(projectId) ?? { id: projectId });
+}
+
+/**
+ * Storage-usage counter scopes for an asset of `project`: the project itself
+ * and, when it belongs to one, its workspace. Session-scoped (demo) assets all
+ * count under the one `anonymous` scope. The write takes them, so the counters
+ * change in the same atomic batch as the asset or version row (ADR-012 §3).
+ */
+export function usageScopes(project: { id: string; workspaceId?: string | null } | null): string[] {
+  if (!project) return [ANONYMOUS_USAGE_SCOPE];
+  return [projectUsageScope(project.id), ...(project.workspaceId ? [workspaceUsageScope(project.workspaceId)] : [])];
 }
 
 export type Written = { applied(): Promise<boolean> };

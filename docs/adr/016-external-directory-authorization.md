@@ -47,7 +47,7 @@ Two problems shape the design. First, `core/auth/roles.ts` has no `project:uploa
 | `project` | `create_asset`, `update_asset`, `delete_asset`, `extract_asset`, `retry_job`, `manage_hosts` | editor |
 | `project` | `manage_webhooks`, `manage_compat` | admin |
 
-This table replaces the role and permission table of ADR-002. Project delete stays owner-only, as there. `workspace:update` is dropped, because no route uses it. `manage_webhooks` has no route yet. It is in the table so that webhook management needs no policy change later. `canManageRole` moves into the same file unchanged.
+This table replaces the role and permission table of ADR-002. Project delete stays owner-only, as there. `workspace:update` is dropped, because no route uses it. `manage_webhooks` is for the webhook routes of a project and for reading its events ([ADR-007](007-webhooks-and-event-log.md)). `canManageRole` moves into the same file unchanged.
 
 Any new action goes in through one procedure, the policy action change.
 
@@ -63,7 +63,7 @@ Any new action goes in through one procedure, the policy action change.
 - `CerbosAuthorizer` sends kind `workspace` or `project`, the workspace or project id as the resource id, `roles: [role]` and `attr: { workspaceId }`.
 - `VerifiedCaller` is `user`, and will also be `service` once decision 11 is built. Both hold a `BearerCredential`, which keeps the token in a `#private` field and prints `[redacted]` from `toJSON`, `toString` and `util.inspect`. Handlers never see the token.
 - `AuthUser` gains `id`, the directory key. It is `sub` in the local directory and the directory's user id with an external directory. `GET /me` still returns `sub`.
-- `TenantScope` is `{ workspaces, members, authorizer, admin }`, bound to one caller. Read ports and write ports are separate, and `admin: null` means another system owns membership. `members.listByUser(userId)` becomes `members.listForCaller()` with no row cap.
+- `TenantScope` is `{ workspaces, members, authorizer, admin }`, bound to one caller, with an optional `onDecision` that receives each decision for the log ([Decision latency](#decision-latency)). Read ports and write ports are separate, and `admin: null` means another system owns membership. `members.listByUser(userId)` becomes `members.listForCaller()` with no row cap.
 - `ListScope` is `session`, `project`, `workspace` or `visible`. `visible` carries the caller's workspace ids and owner id, so unscoped lists keep the caller's ownerless projects without a `members` join. SQL binds the ids as one JSON parameter through `json_each(?)`, so D1's 100-parameter limit never applies.
 - `ProjectStore.list` takes a `workspace` or `created` scope, where `created` carries `ownerId` and `memberOf`, and SQL binds `memberOf` through `json_each(?)` as it does for `visible`.
 
@@ -75,7 +75,7 @@ A public file read makes no directory call, and neither does a read that a deliv
 
 ### 2. One decision path
 
-`core/auth/access.ts` is the only caller of `Authorizer.check`. `authorizeWorkspace`, `authorizeProject`, `authorizeAsset` and `authorizeJob` return `ok`, `not_found` or `forbidden`, and replace the inline `members.find` plus `check` chains in the handlers. `deniedResponse` maps the decision to a status. `not_found` is always 404. `forbidden` is 403 on `POST /api/v1/projects` with a `workspaceId`, `DELETE /api/v1/workspaces/:id`, and the three member writes (`POST /api/v1/workspaces/:workspaceId/members`, and `PATCH` and `DELETE` on `/api/v1/workspaces/:workspaceId/members/:userId`), as today, because those routes pass `forbiddenAs: 403`. A route that names no `forbiddenAs` gets 404, so a caller who cannot act learns nothing about existence. Those routes are workspace and member reads, `GET` and `DELETE /api/v1/projects/:id`, asset, job and upload routes, and restricted `/files` reads. The ownerless-project shortcut and the anonymous session match stay as they are.
+`core/auth/access.ts` is the only caller of `Authorizer.check`. `authorizeWorkspace`, `authorizeProject`, `authorizeAsset` and `authorizeJob` return `ok`, `not_found` or `forbidden`, and replace the inline `members.find` plus `check` chains in the handlers. `deniedResponse` maps the decision to a status. `not_found` is always 404. `forbidden` is 403 on `POST /api/v1/projects` with a `workspaceId`, `DELETE /api/v1/workspaces/:id`, and the three member writes (`POST /api/v1/workspaces/:workspaceId/members`, and `PATCH` and `DELETE` on `/api/v1/workspaces/:workspaceId/members/:userId`), as today, because those routes pass `forbiddenAs: 403`. The routes that manage buckets and credentials of the storage-compatible API ([ADR-019](019-storage-compatibility-layer.md)) do the same, and so do the webhook and event routes of a project. A route that names no `forbiddenAs` gets 404, so a caller who cannot act learns nothing about existence. Those routes are workspace and member reads, `GET` and `DELETE /api/v1/projects/:id`, asset, job and upload routes, and restricted `/files` reads. The ownerless-project shortcut and the anonymous session match stay as they are.
 
 A list scoped by project checks the item action, so `GET /api/v1/assets?projectId=` checks `read_asset` and `GET /api/v1/jobs?projectId=` checks `read_job`, and listing an asset needs the same action as reading it. Trunk checked project `read` there. The `workspaceId` branches of the project, asset and job lists check `workspace:read`. Those branches and the unscoped asset and job lists are decided at workspace granularity, by `workspace:read` or the SQL visibility join, never per project. A policy that narrows one project does not hide that project's rows from those lists. The unscoped project list is also decided by membership, so a policy that denies one project does not hide its name from `GET /api/v1/projects`.
 
@@ -125,7 +125,7 @@ The adapter lives only in `adapters/external-directory/`, and `adapters/tenancy.
 
 ### 9. Boundaries are enforced by a test
 
-`scripts/boundaries.test.ts` runs in the unit project and fails `npm run check` in six cases. It sits outside `core/`, so rule 3 never matches the test's own patterns.
+`scripts/boundaries.test.ts` runs in the unit project and fails `npm run check` in seven cases. It sits outside `core/`, so rule 3 never matches the test's own patterns.
 
 1. A non-test file under `core/` or `shared/` imports from `adapters/` or `runtime/`. Files named `*.test.ts` are exempt from this rule only, because they test ports against `adapters/memory/`.
 2. A file outside `adapters/external-directory/` imports past its `index.ts`.
@@ -133,6 +133,7 @@ The adapter lives only in `adapters/external-directory/`, and `adapters/tenancy.
 4. A file other than `core/auth/access.ts` calls `Authorizer.check`, directly or through an alias of the authorizer.
 5. A file outside `adapters/` calls `reveal()` on a credential. `core/auth/types.ts`, which defines `BearerCredential`, is exempt.
 6. A file outside `adapters/external-directory/` and `e2e/` that is not a test statically imports or re-exports from `adapters/external-directory/`. Type-only imports are exempt.
+7. A file outside `core/archive/` imports past its `index.ts`.
 
 ### 10. Serve publishes the policy and the contract test
 

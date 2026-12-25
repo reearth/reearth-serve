@@ -183,6 +183,14 @@ export const createProjectBodySchema = component("CreateProjectRequest", z.objec
   workspaceId: z.string().optional(),
 }));
 
+// --- Storage usage (ADR-004) ---
+
+export const storageUsageSchema = component("StorageUsage", z.object({
+  totalSize: z.number().describe("Bytes of the uploaded files, every version included. Extracted files and thumbnails are not counted."),
+  assetCount: z.number(),
+  updatedAt: z.number(),
+}));
+
 // --- Site hosting rules (ADR-013 C3) ---
 
 /**
@@ -239,6 +247,14 @@ export const containerSchema = component("Container", z.union([
   z.object({ skipped: z.enum(["small", "too-large"]), directory: directorySpanSchema, rootPrefix: z.string() }),
 ]));
 
+export const thumbnailSizeSchema = enumComponent("ThumbnailSize", z.enum(["xs", "sm", "md", "lg"]));
+
+/** The WebP thumbnails that exist. Absent until they are first generated; read-only. */
+export const thumbnailsSchema = component("Thumbnails", z.object({
+  generatedAt: z.number(),
+  sizes: z.array(thumbnailSizeSchema),
+}));
+
 // --- Asset ---
 
 export const assetVersionSchema = component("AssetVersion", z.object({
@@ -273,6 +289,7 @@ export const assetVersionSchema = component("AssetVersion", z.object({
    */
   hosting: siteHostingSchema.optional(),
   container: containerSchema.optional(),
+  thumbnails: thumbnailsSchema.optional(),
 }));
 
 export const assetMetadataSchema = component("Asset", z.object({
@@ -324,12 +341,12 @@ export const assetMetadataSchema = component("Asset", z.object({
   spa: z.boolean().optional(),
   /**
    * `_headers` / `_redirects` for an archive that has no version row
-   * (ADR-013 C3). A first upload creates only the asset — versions start at the
-   * second — so the rules of a one-version site have nowhere else to live. When
-   * a version does carry them, the version's win.
+   * (ADR-013 C3). A first upload has no row but the asset's, so its rules live here. When
+   * a later version carries rules, the version's win.
    */
   hosting: siteHostingSchema.optional(),
   container: containerSchema.optional(),
+  thumbnails: thumbnailsSchema.optional(),
 }));
 
 export const assetUploadResultSchema = component("AssetUploadResponse", z.object({
@@ -361,6 +378,12 @@ export const siteHostSchema = component("SiteHost", z.object({
   kind: siteHostKindSchema,
   /** Whether `v{n}--` / `latest--` hosts resolve (ADR-013 B4). */
   previews: z.boolean(),
+  /**
+   * Whether those hosts may show the first upload, version 0 (ADR-005). False
+   * where previews were turned on before version 0 existed; turning them on
+   * again sets it.
+   */
+  previewsOriginal: z.boolean().optional(),
   /**
    * When the TXT check passed (ADR-013 B5). Always null on `subdomain` rows —
    * there is nothing to verify about a name under our own suffix — and null on
@@ -507,14 +530,14 @@ export const MAX_CONTENT_TYPE_LENGTH = 256;
 export const createUploadSessionBodySchema = component("CreateUploadSessionRequest", z.object({
   filename: filenameSchema,
   contentType: z.string().max(MAX_CONTENT_TYPE_LENGTH).optional(),
-  size: z.number(),
+  size: z.number().int().nonnegative(),
   partCount: z.number().int().positive().max(MAX_UPLOAD_PARTS).optional(),
   /**
    * Declared SHA-256 of the bytes that will be uploaded, hex (ADR-017 §1) —
    * of the stored bytes, i.e. after gzip when the session answers
-   * `contentEncoding: gzip`. On a single-PUT session it is signed into the URL
-   * as `x-amz-checksum-sha256`, which the client must send (see the response's
-   * `headers`).
+   * `contentEncoding: gzip`. A single-PUT session requires it and signs it into
+   * the URL as `x-amz-checksum-sha256`, which the client must send (see the
+   * response's `headers`).
    */
   sha256: z.string().regex(/^[0-9a-fA-F]{64}$/, "sha256 must be 64 hex characters").optional(),
   /**
@@ -632,6 +655,7 @@ export type Member = z.infer<typeof memberSchema>;
 export type AddMemberBody = z.infer<typeof addMemberBodySchema>;
 export type UpdateMemberBody = z.infer<typeof updateMemberBodySchema>;
 export type Project = z.infer<typeof projectSchema>;
+export type StorageUsage = z.infer<typeof storageUsageSchema>;
 export type CreateProjectBody = z.infer<typeof createProjectBodySchema>;
 export type AssetAccess = z.infer<typeof assetAccessSchema>;
 export type CreateSignedUrlBody = z.input<typeof createSignedUrlBodySchema>;

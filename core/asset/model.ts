@@ -40,8 +40,16 @@ interface StorageFields {
   storeEtag?: string;
 }
 
+interface AssetLedgerFields extends StorageFields {
+  /**
+   * The original upload, version 0, was deleted while later versions stay.
+   * The row's file fields then describe bytes that no longer exist.
+   */
+  originalDeleted?: boolean;
+}
+
 export type AssetVersion = ApiAssetVersion & StorageFields;
-export type AssetMetadata = Omit<ApiAssetMetadata, "currentVersion"> & StorageFields & {
+export type AssetMetadata = Omit<ApiAssetMetadata, "currentVersion"> & AssetLedgerFields & {
   currentVersion?: AssetVersion;
 };
 
@@ -91,6 +99,8 @@ export interface StoredFile {
 
 export interface UploadSession {
   id: string;
+  /** Set on an upload of a new version: the asset it goes to. `id` is then the version's ID, otherwise the new asset's. */
+  assetId?: string;
   filename: string;
   contentType: string;
   size: number;

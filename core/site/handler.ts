@@ -72,6 +72,7 @@ export function toSiteHostDto(host: SiteHostRow, baseUrl: string): SiteHostDto {
     projectId: host.projectId,
     kind: host.kind,
     previews: host.previews,
+    previewsOriginal: host.previews && host.previewsOriginal === true,
     verifiedAt: host.verifiedAt,
     certificateStatus: host.certificateStatus,
     disabledAt: host.disabledAt,
@@ -245,7 +246,8 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
       summary: "Update a site host's publish state or preview flag",
       description:
         "Disables or enables a name (ADR-013 B3) and toggles `v{n}--` / `latest--` " +
-        "preview hosts (B4). A disabled name is held and answers 503. Released names " +
+        "preview hosts (B4). Turning previews on also covers `v0--`, the asset's first upload, once it " +
+        "has a version 0 (ADR-005). A disabled name is held and answers 503. Released names " +
         "cannot be updated.",
       responses: {
         200: { description: "Host updated", content: { "application/json": { schema: resolver(siteHostResponseSchema) } } },

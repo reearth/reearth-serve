@@ -9,6 +9,7 @@ import {
 import { jobSchema } from "../../shared/api";
 import { hostingOnExtractionComplete } from "../site/hosting";
 import { extractionMessageForJob } from "../extraction/handler";
+import { queueLeftovers } from "../extraction/leftovers";
 import {
   applyVerificationResult, VERIFICATION_JOB_TYPE, verificationMessageForJob, type VerificationDeps,
 } from "../integrity/verification";
@@ -94,7 +95,7 @@ jobRoutes.post("/:id/retry",
     summary: "Retry a stalled job",
     responses: {
       200: jsonResponse("Job restarted", jobSchema),
-      400: jsonError("Job already completed, or nothing left to verify"),
+      400: jsonError("Job already completed, or nothing left to run"),
       404: jsonError("Job not found"),
     },
   }),
@@ -137,17 +138,13 @@ jobRoutes.post("/:id/retry",
       return c.json(job);
     }
 
+    const message = await extractionMessageForJob(job, c.get("metadata"), c.get("versions"));
+    if (!message) return c.json({ error: "Nothing left to extract" }, 400);
     job.status = "pending";
     job.retryCount = 0;
     job.updatedAt = Date.now();
     await jobs.save(job);
-
-    const extractionQueue = c.get("extractionQueue");
-    if (extractionQueue) {
-      const message = await extractionMessageForJob(job, c.get("metadata"), c.get("versions"));
-      if (message) await extractionQueue.send(message);
-    }
-
+    await c.get("extractionQueue")?.send(message);
     return c.json(job);
   },
 );
@@ -159,8 +156,15 @@ export const jobInternalRoutes = new Hono<AppEnv>();
 // POST /api/internal/jobs/:id/status — Container → Worker: update job status
 jobInternalRoutes.post("/:id/status", async (c) => {
   const jobs = c.get("jobs");
-  const job = await jobs.find(c.req.param("id"));
+  const id = c.req.param("id");
+  const job = await jobs.find(id);
   if (!job) {
+    // Expiry deletes an asset's own job, whose ID is the asset's, with the
+    // asset. An extractor that was still running left files behind. An open
+    // upload has no rows either, and its bytes are not leftovers.
+    if (/^[0-9a-f]{16}$/.test(id) && !(await c.get("uploadSessions").find(id))) {
+      await queueLeftovers(leftoverStores(c), { assetId: id });
+    }
     return c.json({ error: "Job not found" }, 404);
   }
 
@@ -203,7 +207,7 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   // completed the job, or comes from a run that was superseded. That run still
   // wrote files, which are nobody's once the asset or version is deleted.
   if (job.status === "completed") {
-    await queueLeftovers(c, job);
+    await queueLeftovers(leftoverStores(c), job);
     return c.json({ ok: true });
   }
 
@@ -264,12 +268,18 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   // there is still something to extract. For any other status a failed read or
   // batch falls back to writing the job alone.
   const ttl = c.get("ttlSeconds");
+  let unread = false;
   const readFailed = (e: unknown) => {
     if (body.status === "completed") throw e;
+    unread = true;
     console.warn(`job ${job.id}: mirror read failed, saving job only:`, e);
     return null;
   };
-  const asset = await c.get("metadata").find(job.assetId).catch(readFailed);
+  const row = await c.get("metadata").find(job.assetId).catch(readFailed);
+  // The asset's own job extracts version 0. Once that is deleted there is no
+  // row to mirror onto, and the asset belongs to its later versions (ADR-005).
+  const originalDeleted = !job.versionId && row?.originalDeleted === true;
+  const asset = originalDeleted ? null : row;
   const version = job.versionId
     ? await c.get("versions").find(job.versionId).catch(readFailed)
     : null;
@@ -290,19 +300,18 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   if (body.status === "failed") {
     await failMirror({ storage: c.get("storage"), archives: c.get("archives"), archiveSettings: c.get("archiveSettings") }, job, { asset, version }, body.error ?? "reported by the extractor");
   }
-  if (asset && body.status !== "failed") {
+  if (asset && (mirror || unread) && body.status !== "failed") {
     extendDemoExpiry(asset, ttl);
   }
 
   // `_headers` / `_redirects` (ADR-013 C3). The archive's control files only
   // exist once extraction has written them, so this is the moment to read and
   // parse them. They join the atomic write below: a row that is `ready` without
-  // its rules would be served without them.
-  const placement = body.status === "completed"
-    ? await hostingOnExtractionComplete(c.get("storage"), job, asset)
+  // its rules would be served, and cached, without them.
+  const hosting = body.status === "completed" && mirror
+    ? await hostingOnExtractionComplete(c.get("storage"), job)
     : null;
-  if (placement?.on === "asset" && asset) asset.hosting = placement.hosting;
-  if (placement?.on === "version" && version) version.hosting = placement.hosting;
+  if (hosting && mirror) mirror.hosting = hosting;
 
   // Only together with its row: the cron's next run is what repairs a row that
   // was not read or not saved.
@@ -329,22 +338,16 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   // The row is read again: a delete after the first read has queued the prefix
   // itself, but may have emptied it before the last key was written. When this
   // read fails the answer is an error, and the extractor reports again.
-  if (body.status === "completed" || body.status === "failed") {
-    await queueLeftovers(c, job);
+  // The reports before it queue the prefix too, for a run that dies without one.
+  if (body.status !== "running" || !mirror) {
+    await queueLeftovers(leftoverStores(c), job);
   }
 
   return c.json({ ok: true });
 });
 
-/** Queues what an extraction wrote if its asset or version is gone. */
-async function queueLeftovers(c: Context<AppEnv>, job: { assetId: string; versionId?: string }): Promise<void> {
-  const row = job.versionId ? await c.get("versions").find(job.versionId) : await c.get("metadata").find(job.assetId);
-  if (!row) await c.get("pendingCleanup").add(extractionPrefix(job));
-}
-
-/** The prefix an extraction job writes under (container/archive-extractor keyRoot). */
-function extractionPrefix(job: { assetId: string; versionId?: string }): string {
-  return job.versionId ? `assets/${job.assetId}/v/${job.versionId}/` : `assets/${job.assetId}/`;
+function leftoverStores(c: Context<AppEnv>) {
+  return { metadata: c.get("metadata"), versions: c.get("versions"), pendingCleanup: c.get("pendingCleanup") };
 }
 
 function verificationDeps(c: Context<AppEnv>): VerificationDeps {

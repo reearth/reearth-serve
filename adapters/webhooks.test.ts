@@ -12,7 +12,7 @@ function build(env: WebhookEnv) {
   const allowed: string[][] = [];
   const deps = buildWebhooks(parseWebhookSettings(env), {
     sql, events: new EventRecorder(sql, { webhooks: true }), siteHosts: new SqlSiteHostStore(sql),
-    hosts: { baseUrl: "https://serve.example.com", siteHostSuffix: undefined, siteFallbackOrigin: undefined, compatApiHost: undefined, compatObjectsHost: undefined },
+    hosts: { baseUrl: "https://serve.example.com", siteHostSuffix: undefined, siteFallbackOrigin: undefined, compatApiHost: undefined, compatObjectsHost: undefined, compatS3: null },
     transport: (hosts) => {
       allowed.push([...hosts]);
       return new FakeTransport();

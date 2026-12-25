@@ -2,6 +2,8 @@ import type { AssetMetadata, AssetVersion, StoredFile, UploadSession, UploadPart
 import type { Job } from "../job/model";
 import type { SiteHost } from "../site/repository";
 import type { CompatPublish } from "../compat/repository";
+import type { MetadataEdit } from "../compat/model";
+import type { NewNotice } from "../compat/notice-store";
 import type { BlobRefKey, Retirement } from "../blob/model";
 
 /**
@@ -114,6 +116,16 @@ export interface MetadataStore {
   list(options: ListOptions): Promise<ListResult<AssetMetadata>>;
 }
 
+/** An asset and the version it serves: its active one, else its latest. Null for an asset without versions. */
+export interface ServedAsset {
+  asset: AssetMetadata;
+  version: AssetVersion | null;
+}
+
+/**
+ * An asset's versions. Its original upload is version 0 once it has an ID
+ * (ADR-005); until then, or after it was deleted, no method returns it.
+ */
 export interface VersionStore {
   /**
    * Insert a new version. The `version` field on the input is ignored —
@@ -125,6 +137,14 @@ export interface VersionStore {
   find(id: string): Promise<AssetVersion | null>;
   findByAssetId(assetId: string, options?: { limit?: number; cursor?: string }): Promise<ListResult<AssetVersion>>;
   findLatest(assetId: string): Promise<AssetVersion | null>;
+  /**
+   * By the ID of an asset or of a version. For a version's ID, `version` is
+   * that version. Both rows come from one moment. Read apart, the bytes of an
+   * old version could go out under the access its asset got later.
+   */
+  findServed(id: string): Promise<ServedAsset | null>;
+  /** By the ID of an asset only, with how many versions it has. */
+  findCurrent(assetId: string): Promise<(ServedAsset & { count: number }) | null>;
   /**
    * One version by its per-asset number (ADR-005's `version` column), which is
    * what a `v{n}--` preview host names (ADR-013 B4). Paging `findByAssetId`
@@ -144,6 +164,20 @@ export interface VersionStore {
 }
 
 export type Published = { generation: number | null };
+
+/** A version that cannot be deleted because nothing would be left for the asset to serve. Nothing was written. */
+export class LastVersionError extends Error {
+  constructor(versionId: string) {
+    super(`version ${versionId} is the asset's last one`);
+  }
+}
+
+/** Version 0 cannot be deleted while its archive is being extracted. Nothing was written. */
+export class OriginalInUseError extends Error {
+  constructor(versionId: string) {
+    super(`version ${versionId} is being extracted`);
+  }
+}
 
 /** A `CompatPublish` whose session revision or key hold no longer holds: nothing was written. */
 export class HoldLost extends Error {
@@ -173,6 +207,13 @@ export class AssetGone extends Error {
   }
 }
 
+/** The asset that was to go for having expired has not, or an extraction still reads it: nothing was written. */
+export class AssetStillNeeded extends Error {
+  constructor() {
+    super("the asset has not expired, or is being extracted");
+  }
+}
+
 /**
  * The `CompatPublish` a create write applies for `row`, and a re-read that
  * tells whether a write that failed some other way than `HoldLost` (a lost
@@ -190,7 +231,8 @@ export type Publishing<Row> = { of(row: Row): CompatPublish; applied(): Promise<
  * one method here, and the adapter turns it into one batch.
  *
  * `usageScopes` are `project:<id>` / `workspace:<id>` / `anonymous` counters incremented by
- * the size of the asset or version being written.
+ * the size of the asset or version being written. A create that would take one
+ * over its quota throws `QuotaExceeded` and writes nothing (ADR-004).
  */
 export interface AtomicWrites {
   /**
@@ -205,31 +247,42 @@ export interface AtomicWrites {
   createAsset(input: { asset: AssetMetadata; job?: Job; verificationJob?: Job; usageScopes?: string[]; original?: OriginalSource; publish?: CompatPublish }): Promise<Published>;
   /**
    * A new version, its optional extraction job, its optional hash
-   * verification job, storage-usage increments, and its claim on its bytes. Fails without writing anything when the asset is
-   * gone, or when `original` no longer holds.
+   * verification job, storage-usage increments, and its claim on its bytes.
+   * Fails without writing anything when the asset is gone, or when `original`
+   * no longer holds.
    * Returns the version with the number the store assigned (see `VersionStore.save`).
    * With `publish`, also that publish, and the generation it issued.
    * Throws `AssetGone` when the version's asset does not exist.
    *
    * With `replaces`, the write applies only while that is what the asset
    * serves: the id of its active or else newest version, or the asset's own
-   * id when it has none. Otherwise it throws `NotCurrent`. The same write
+   * id when that is version 0 or there is none. Otherwise it throws `NotCurrent`. The same write
    * clears the active version, so the new version is what the asset serves.
+   * `replaces: null` clears it too, whatever the asset serves by then.
    */
-  createVersion(input: { version: AssetVersion; job?: Job; verificationJob?: Job; usageScopes?: string[]; publish?: CompatPublish; original?: OriginalSource; replaces?: string }): Promise<AssetVersion & Published>;
+  createVersion(input: { version: AssetVersion; job?: Job; verificationJob?: Job; usageScopes?: string[]; publish?: CompatPublish; original?: OriginalSource; replaces?: string | null }): Promise<AssetVersion & Published>;
   /**
    * Removes one version row, releases its blob reference (a blob at zero
    * starts its grace period; the object is never deleted here), retires its
    * classic key so that its reservation cannot be made again, and decrements
-   * each usage scope by the version's size. `cleanupPrefix` is recorded in
-   * `cleanup_pending`, as for `deleteAsset`. Returns false when the row was
-   * already gone, in which case nothing changed.
+   * each usage scope by the version's size. `cleanupPrefixes` are recorded in
+   * `cleanup_pending` in the same write. Returns false when the row was
+   * already gone, in which case nothing changed. The version's number is not
+   * given out again. `queuedAt` is the time the prefixes are queued with
+   * (default now), for `CleanupPendingStore.remove`.
+   *
+   * Version 0 is part of the asset's row, which stays and records that its
+   * original is gone.
+   *
+   * Throws `LastVersionError` or `OriginalInUseError`, writing nothing.
+   * `rejected` is for a version whose bytes are not the declared ones: it goes
+   * even when it is the last, because it must not be served.
    */
-  deleteVersion(input: { version: AssetVersion; usageScopes?: string[]; cleanupPrefix?: string }): Promise<boolean>;
+  deleteVersion(input: { version: AssetVersion; usageScopes?: string[]; cleanupPrefixes?: string[]; queuedAt?: number; rejected?: boolean }): Promise<boolean>;
   /**
    * A job row plus the row that mirrors its status: the version for a
    * version's job, the asset otherwise. A version's job may still pass the
-   * asset to extend its expiry. Mirrors update existing rows only, as
+   * asset, and then changes nothing of it but its expiry. Mirrors update existing rows only, as
    * `MetadataStore.updateExtraction` does: a deleted asset stays deleted.
    */
   saveJob(input: { job: Job; asset?: AssetMetadata; version?: AssetVersion }): Promise<void>;
@@ -254,11 +307,15 @@ export interface AtomicWrites {
    * the same write (ADR-017 §5). Blob objects are not under `cleanupPrefix`
    * and are never deleted here: one that reaches zero references is swept by
    * the cleanup cron after `BLOB_GRACE_MS`. A classic original is recorded as
-   * `retired` too (`classicRetirement`): an upload URL can outlive the asset
-   * and write the object again after the prefix was emptied.
+   * `retired` too (`classicRetirement`), the asset's and those of its recent
+   * versions: an upload URL can outlive the asset and write the object again
+   * after the prefix was emptied.
    *
-   * With `ifExpiredAt` the write fails, changing nothing, unless the asset has
-   * expired by then: its owner may have extended it since it was read.
+   * With `ifExpiredAt` the write throws `AssetStillNeeded`, changing nothing,
+   * unless the asset has expired by then and no extraction of it or of its
+   * versions waits or runs: either may have changed since it was read.
+   * `queuedAt` is the time `cleanupPrefix` is queued with (default now), for
+   * `CleanupPendingStore.remove`.
    *
    * The asset's active site hosts are released (ADR-013 B3) in the same write,
    * stamped `releasedAt` (default now). Releasing them in a write of their own
@@ -271,9 +328,21 @@ export interface AtomicWrites {
     asset: AssetMetadata;
     usageScopes?: string[];
     cleanupPrefix?: string;
+    queuedAt?: number;
     releasedAt?: number;
     ifExpiredAt?: number;
   }): Promise<{ releasedSiteHosts: SiteHost[] }>;
+  /**
+   * Change the user metadata of an asset, or of its later version `versionId`,
+   * and record the archive notice the object then owes (ADR-019 section 7).
+   * Returns the metadata as it became, or null when the row is gone. Without
+   * `versionId` the caller means the asset's first version: the metadata is
+   * its version 0's own, or the asset's when it has no version 0. Null too,
+   * with nothing changed, once that version was deleted.
+   */
+  editUserMeta(input: {
+    target: { assetId: string; versionId: string | null }; edit: MetadataEdit; notice: NewNotice | null; now: number;
+  }): Promise<Record<string, unknown> | null>;
 }
 
 /**
@@ -291,10 +360,11 @@ export interface StorageUsage {
 
 export interface StorageUsageStore {
   get(scope: string): Promise<StorageUsage | null>;
+  /** Throws `QuotaExceeded` when `sizeBytes` more do not fit under a quota of `scopes`. */
+  admit(scopes: string[], sizeBytes: number): Promise<void>;
   /** `assetCount` is the number of assets added or removed: 0 for a version. */
   increment(scope: string, sizeBytes: number, assetCount: number): Promise<void>;
   decrement(scope: string, sizeBytes: number, assetCount: number): Promise<void>;
-  recalculate(scope: string, totalSize: number, assetCount: number): Promise<void>;
 }
 
 /** What a `FileStorage.put` reports about the bytes it stored (ADR-017 §2). */
@@ -361,13 +431,23 @@ export interface PresignedPut {
   headers: Record<string, string>;
 }
 
+export interface PresignedPutOptions {
+  contentEncoding?: string;
+  sha256?: string;
+  createOnly?: boolean;
+}
+
 export interface PresignedUrlGenerator {
   /**
    * `options.sha256` (lowercase hex) asks the store to verify the upload
    * against it on write (ADR-017 §2); the header that carries it is signed into
    * the URL and returned in `headers`.
+   *
+   * `options.createOnly` asks the store to refuse the write with 412 when the
+   * key already holds an object, by a header handled the same way. Not for a
+   * key that is meant to be written again, such as a thumbnail's.
    */
-  generatePutUrl(key: string, contentType: string, expiresInSeconds: number, options?: { contentEncoding?: string; sha256?: string }): Promise<PresignedPut>;
+  generatePutUrl(key: string, contentType: string, expiresInSeconds: number, options?: PresignedPutOptions): Promise<PresignedPut>;
   createMultipartUpload(key: string, contentType: string, options?: { contentEncoding?: string }): Promise<string>;
   generateUploadPartUrl(key: string, uploadId: string, partNumber: number, expiresInSeconds: number): Promise<string>;
   completeMultipartUpload(key: string, uploadId: string, parts: UploadPart[]): Promise<void>;

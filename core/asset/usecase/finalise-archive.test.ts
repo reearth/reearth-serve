@@ -143,6 +143,7 @@ describe("upload paths", { timeout: 60_000 }, () => {
     createVersion: async () => { throw new Error("D1 down"); },
     saveJob: async () => {},
     saveVerified: async () => {},
+    editUserMeta: async () => null,
     deleteVersion: async () => false,
     deleteAsset: async () => ({ deleted: false }) as never,
   };
@@ -291,7 +292,7 @@ describe("presigned multipart completion", { timeout: 60_000 }, () => {
     const rows: AssetMetadata[] = [];
     const writes = { createAsset: async (i: { asset: AssetMetadata }) => { rows.push(i.asset); return { generation: null }; } } as unknown as AtomicWrites;
 
-    const result = await completeUploadSession(sessions, writes, metadata, storage, presigned, "mp1", 60, "https://x", [{ partNumber: 1, etag: "e" }], { blobRefs: unusedLedger });
+    const result = await completeUploadSession(sessions, writes, metadata, storage, presigned, session, 60, "https://x", [{ partNumber: 1, etag: "e" }], { blobRefs: unusedLedger });
     expect(result?.asset.container).toMatchObject({ index: containerIndexKey("assets/mp1") });
     expect(rows[0].container).toEqual(result?.asset.container);
   });
@@ -305,7 +306,7 @@ describe("presigned multipart completion", { timeout: 60_000 }, () => {
     const metadata = { find: async () => null } as unknown as MetadataStore;
     let attempts = 0;
     const writes = { createAsset: async () => { if (++attempts === 1) throw new Error("D1 down"); return { generation: null }; } } as unknown as AtomicWrites;
-    const complete = () => completeUploadSession(sessions, writes, metadata, storage, null, "mp2", 60, "https://x", undefined, { blobRefs: unusedLedger });
+    const complete = () => completeUploadSession(sessions, writes, metadata, storage, null, session, 60, "https://x", undefined, { blobRefs: unusedLedger });
 
     await expect(complete()).rejects.toThrow("D1 down");
     const kept = await objectBytes(storage, containerIndexKey("assets/mp2"));

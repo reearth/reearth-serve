@@ -1,4 +1,4 @@
-h1:MMyfaewqa1l7srS2Bbw2PbCQOrwdFbNNy4ToESAVoLQ=
+h1:svZRGrtxkk0I4ue9PvyuNPYp8EG7RdUrcKNLtQAmQtk=
 0001_create_initial_tables.sql h1:p6iCNMN4ea/PgUSrI+zj/mOPjDJ7EKRQtJfPlSKoBNg=
 0002_add_asset_versions.sql h1:6GmzJOxu3yikrtH76hl6jkXmJtedLiCv//UcO/0xr/4=
 0003_add_cleanup_pending.sql h1:4B9Z1S9FNMjj92hxvj1oh0AvakHenHTHCDkn4RxjFd0=
@@ -16,3 +16,7 @@ h1:MMyfaewqa1l7srS2Bbw2PbCQOrwdFbNNy4ToESAVoLQ=
 0015_events.sql h1:G/cKUQxcVQtEy29ADZYu9po5W9R5YIEVqH/bQKz6+5c=
 0016_webhooks.sql h1:7jIh5t4uid/ALT7BV6IcMKJaWjLpXvhkLINx5/HLNiU=
 0017_versions.sql h1:FzNzL1xPd5hy+PFCro6BEBnZdbYHO54mESWyDa3Ej9Q=
+0018_compat_s3.sql h1:smyUVHOJ/q1TosnaHinS/A0td5QeJbG0TJ+U7yxD6l8=
+0019_compat_upstream.sql h1:kVaTLLTolREM3tUYB7bW0bua/MgPtlMQ1GoE9WtUbvY=
+0020_upkeep.sql h1:RuFP9nMXOOttZjxIYK0IC+OBQpiRojcHWms3ldeE13M=
+0021_webhook_limits.sql h1:AUWzuAvKznsKnsff8DAMwLf4VKGQqdBbQJvenyDXN/E=

@@ -1,3 +1,4 @@
+import { gzipSync } from "node:zlib";
 import { beforeAll, describe, expect, test, vi } from "vitest";
 import { WebCryptoDeliveryTokenCodec } from "../../../adapters/webcrypto/delivery-token";
 import { protect } from "../../../adapters/memory/fixture";
@@ -19,7 +20,7 @@ const CODEC = new WebCryptoDeliveryTokenCodec(parseDeliveryTokenKeys(JSON.string
 
 async function mounted(archive = `${F}site.zip`, bytes: Uint8Array = ZIP) {
   const f = await compatFixture({ deliveryTokens: CODEC });
-  await f.compat.insertBucket({ name: "cms" as BucketName, projectId: "p1", mount: MOUNT, createdAt: 0, defaultObjectAccess: "public" });
+  await f.compat.insertBucket({ name: "cms" as BucketName, projectId: "p1", mount: MOUNT, createdAt: 0, defaultObjectAccess: "public", upstream: null });
   const auth = bearer(await accessToken(f, await keyFor(f, "editor", "cms")));
   const put = (key: string, body: Uint8Array | string, headers: Record<string, string> = {}) => onApi(f, `/cms/${key}`, {
     method: "PUT", headers: { ...auth, "Content-Type": "application/zip", "Content-Length": String(new Blob([body as BlobPart]).size), ...headers }, body: body as BodyInit,
@@ -68,6 +69,40 @@ describe("reading an entry over the GCS API", () => {
     expect(await resumed(data, await tagOf(data))).toEqual([200, DATA]);
     expect(await resumed(data, await tagOf(data), `bytes=${DATA.length}-`)).toEqual([200, DATA]);
     expect((await xml(plain, { Range: "bytes=99-", "If-Range": await tagOf(plain) })).status).toBe(416);
+  });
+
+  test("If-Match is held to the strong tag of what is sent", async () => {
+    const { xml } = await mounted();
+    const plain = `${F}site/plain.txt`;
+    const data = `${F}site/data.geojson`;
+    const tag = async (key: string) => (await xml(key)).headers.get("ETag")!;
+    const status = async (key: string, headers: Record<string, string>) => (await xml(key, headers)).status;
+    expect(await status(plain, { "If-Match": await tag(plain) })).toBe(200);
+    expect(await status(plain, { "If-Match": await tag(plain), Range: "bytes=2-3" })).toBe(206);
+    expect(await status(plain, { "If-Match": "*" })).toBe(200);
+    expect(await status(plain, { "If-Match": '"0000"', Range: "bytes=2-3" })).toBe(412);
+    expect(await status(data, { "If-Match": await tag(data), Range: "bytes=2-3" })).toBe(206);
+    expect(await status(data, { "If-Match": await tag(data), "Accept-Encoding": "gzip" })).toBe(412);
+  });
+
+  test("the strong tag of an entry names its decoded bytes, whole or in part, and the gzip form has the weak one", async () => {
+    const { xml } = await mounted();
+    const data = `${F}site/data.geojson`;
+    const tagOf = async (headers: Record<string, string>) => (await xml(data, headers)).headers.get("ETag")!;
+    const decoded = await tagOf({});
+    expect(decoded).toMatch(/^"/);
+    expect(await tagOf({ Range: "bytes=3-6" })).toBe(decoded);
+    expect(await tagOf({ "Accept-Encoding": "gzip", Range: "bytes=3-6" })).toBe(decoded);
+    expect(await tagOf({ "Accept-Encoding": "gzip" })).toBe(`W/${decoded}`);
+    for (const headers of [{}, { "Accept-Encoding": "gzip" }] as Record<string, string>[]) expect((await xml(data, { ...headers, "If-None-Match": decoded })).status).toBe(304);
+  });
+
+  test("the strong tag of an object stored as gzip names its stored bytes, and the decoded form has the weak one", async () => {
+    const { xml, put } = await mounted();
+    expect((await put("plain.json", gzipSync(DATA), { "Content-Encoding": "gzip" })).status).toBe(200);
+    const stored = (await xml("plain.json", { "Accept-Encoding": "gzip" })).headers.get("ETag")!;
+    expect(stored).toMatch(/^"/);
+    expect((await xml("plain.json")).headers.get("ETag")).toBe(`W/${stored}`);
   });
 
   test("HEAD answers the headers alone", async () => {
@@ -181,6 +216,8 @@ describe("an entry on the public objects host", () => {
     expect((await at(f, ENTRY, { headers: { "If-None-Match": res.headers.get("ETag")! } })).status).toBe(304);
     const part = await at(f, ENTRY, { headers: { Range: "bytes=2-3" } });
     expect([part.status, await part.text()]).toEqual([206, "23"]);
+    const matched = async (tag: string) => (await at(f, ENTRY, { headers: { Range: "bytes=2-3", "If-Match": tag } })).status;
+    expect([await matched(res.headers.get("ETag")!), await matched('"0000"')]).toEqual([206, 412]);
     const DATA_ENTRY = `${F}site/data.geojson`;
     for (const [key, tag, answer] of [
       [ENTRY, res.headers.get("ETag")!, [206, "23"]], [ENTRY, '"0000"', [200, "0123456789"]],
@@ -221,7 +258,7 @@ describe("an entry on the public objects host", () => {
     else await f.metadata.setProtection(id, { access: "restricted" });
     const stores = [
       vi.spyOn(f.compat, "findBucket"), vi.spyOn(f.compat, "findBinding"), vi.spyOn(f.compat, "findBindings"),
-      vi.spyOn(f.metadata, "find"), vi.spyOn(f.metadata, "findProtection"), vi.spyOn(f.versions, "find"), vi.spyOn(f.versions, "findLatest"),
+      vi.spyOn(f.metadata, "find"), vi.spyOn(f.metadata, "findProtection"), vi.spyOn(f.versions, "find"), vi.spyOn(f.versions, "findServed"),
     ];
     const storage = [vi.spyOn(f.storage, "get"), vi.spyOn(f.storage, "head")];
     const costOf = async (key: string, headers: Record<string, string>) => {

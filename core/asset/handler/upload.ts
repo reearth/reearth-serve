@@ -4,7 +4,8 @@ import type { AppEnv } from "../../types";
 import { toUploadResponse } from "../response";
 import { uploadAsset } from "../usecase";
 import { ProjectGone } from "../repository";
-import { blobContext, denyAnonymousUpload, parseDirectUploadHeaders, resolveUploadProject, usageScopes } from "./shared";
+import { blobContext, denyAnonymousUpload, parseDirectUploadHeaders, resolveUploadProject } from "./shared";
+import { usageScopes } from "../usecase/shared";
 import { assetUploadResultExamples } from "../../openapi-examples";
 import { uploadResultResponseSchema } from "../../../shared/openapi";
 import { BLOB_UNAVAILABLE_MESSAGE } from "../../blob/usecase";
@@ -37,7 +38,7 @@ export function registerUploadRoute(app: Hono<AppEnv>) {
         401: jsonError("Anonymous upload disabled, or invalid token / session ID"),
         404: jsonError("Project not found"),
         409: jsonError(`${BLOB_UNAVAILABLE_MESSAGE} (\`code: blob_unavailable\`)`),
-        413: jsonError("Upload exceeds storage capacity"),
+        413: jsonError("Upload exceeds storage capacity or a storage quota"),
         422: jsonError("Declared SHA-256 does not match the uploaded bytes; nothing was stored"),
       },
     }),
@@ -67,12 +68,11 @@ export function registerUploadRoute(app: Hono<AppEnv>) {
     if (!projectResult.ok) {
       return c.json({ error: projectResult.error }, projectResult.status);
     }
-    const projectId = projectResult.projectId;
+    const { project } = projectResult;
     const sessionId = await c.get("startSession")();
 
-    // Resolved up front so the counters ride along in the upload's batch.
-    const scopes = await usageScopes(c, projectId);
-    const blob = await blobContext(c, projectId, sessionId, sha256);
+    const scopes = usageScopes(project);
+    await c.get("storageUsage").admit(scopes, size);
 
     try {
       const result = await uploadAsset(
@@ -81,7 +81,7 @@ export function registerUploadRoute(app: Hono<AppEnv>) {
         { name: filename, type: contentType, body, size, contentEncoding, originalSize, sha256 },
         ttlSeconds,
         baseUrl,
-        { sessionId, projectId, extractionQueue, thumbnailQueue, skipExtraction, usageScopes: scopes, siteHostSuffix: c.get("siteHostSuffix"), archives: c.get("archives"), archiveSettings: c.get("archiveSettings"), access: "unset", blob },
+        { sessionId, projectId: project?.id ?? null, extractionQueue, thumbnailQueue, skipExtraction, usageScopes: scopes, siteHostSuffix: c.get("siteHostSuffix"), archives: c.get("archives"), archiveSettings: c.get("archiveSettings"), access: "unset", blob: blobContext(c, project, sessionId, sha256) },
       );
 
       return c.json(toUploadResponse(result), 201);

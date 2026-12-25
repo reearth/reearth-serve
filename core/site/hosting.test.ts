@@ -10,7 +10,7 @@
 import { gzipSync } from "node:zlib";
 import { describe, expect, test } from "vitest";
 import { ASSET_ID, fixture, seedEntry, VERSION_ID } from "../../adapters/memory/fixture";
-import type { AssetMetadata } from "../asset/model";
+import type { AssetMetadata, AssetVersion } from "../asset/model";
 import type { AtomicWrites } from "../asset/repository";
 import type { Job } from "../job/model";
 import type { JobStore } from "../job/repository";
@@ -43,17 +43,19 @@ class MemoryJobStore implements JobStore {
 }
 
 /** Job + asset in one write, as the SQL adapter does it with a D1 batch. */
-function memoryWrites(assets: Map<string, AssetMetadata>, jobs: MemoryJobStore): AtomicWrites {
+function memoryWrites(assets: Map<string, AssetMetadata>, versions: Map<string, AssetVersion>, jobs: MemoryJobStore): AtomicWrites {
   return {
     async createAsset() { return { generation: null }; },
     async createVersion(input) { return { ...input.version, generation: null }; },
-    async saveJob({ job, asset }) {
+    async saveJob({ job, asset, version }) {
       await jobs.save(job);
       if (asset && assets.has(asset.id)) assets.set(asset.id, asset);
+      if (version && versions.has(version.id)) versions.set(version.id, version);
     },
     async deleteAsset() { return { releasedSiteHosts: [] }; },
     async deleteVersion() { return true; },
     async saveVerified() { throw new Error("not used"); },
+    async editUserMeta() { throw new Error("not used"); },
   };
 }
 
@@ -65,7 +67,7 @@ async function hookFixture(opts: { versionId?: string } = {}) {
     writes: undefined as never,
   });
   // `writes` needs the metadata map the fixture built, so it is wired after.
-  (f.deps as { writes: AtomicWrites }).writes = memoryWrites(f.metadata.assets, jobs);
+  (f.deps as { writes: AtomicWrites }).writes = memoryWrites(f.metadata.assets, f.versions.versions, jobs);
 
   await jobs.save({
     id: "job1",
@@ -102,8 +104,7 @@ describe("completing an archive extraction", () => {
     expect(hosting.warnings[0]).toContain("cache-control");
     expect(hosting.warnings[1]).toContain("must be a path inside the site");
 
-    // The status mirror still happened.
-    expect(f.metadata.assets.get(ASSET_ID)!.status).toBe("ready");
+    expect(await f.versions.find(VERSION_ID)).toMatchObject({ status: "ready", fileCount: 3 });
   });
 
   test("one control file alone is enough", async () => {

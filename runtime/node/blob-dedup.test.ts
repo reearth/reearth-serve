@@ -446,11 +446,12 @@ describe("presigned sessions for bytes already stored", () => {
     expect(lookup).not.toHaveBeenCalled();
   });
 
-  test("an undeclared session is never adopted", async () => {
+  test("an undeclared session, which older releases could start, is never adopted", async () => {
     const body = bytes("undeclared but stored");
     await uploadDeclared("held.txt", body);
-    const created = await call("POST", "/api/v1/assets/uploads", { filename: "data.txt", contentType: "text/plain", size: body.byteLength });
-    const session = (await created.json()) as Session;
+    const session = (await (await createSession("data.txt", body)).json()) as Session;
+    const { sha256: _, blobScope: __, ...undeclared } = (await runtime.deps.uploadSessions.find(session.uploadId))!;
+    await runtime.deps.uploadSessions.save(undeclared, 3600);
     await putAsClient(session, body);
     expect((await call("POST", `/api/v1/assets/uploads/${session.uploadId}/complete`)).status).toBe(201);
     expect(await runtime.deps.metadata.find(session.uploadId)).not.toHaveProperty("blobKey");

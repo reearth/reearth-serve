@@ -15,8 +15,8 @@ const configDir = await vi.hoisted(async () => {
 });
 
 import { login, logout, type LoginFlags } from "./auth";
-import { loadConfig, loadCredentials, saveCredentials, setConfigValue } from "./config";
-import { commonHeaders } from "./helpers";
+import { loadConfig, loadCredentials, loadSessionId, saveCredentials, saveSessionId, setConfigValue } from "./config";
+import { adoptSessionId, commonHeaders } from "./helpers";
 
 const CONFIG = join(configDir, "config.json");
 const CREDENTIALS = join(configDir, "credentials.json");
@@ -292,4 +292,14 @@ test("config set saves a known key, removes it when empty and rejects an unknown
   setConfigValue("oidcAudience", "");
   expect(JSON.parse(readFileSync(CONFIG, "utf-8"))).toEqual({ clientId: "cli" });
   expect(() => setConfigValue("audience", "api")).toThrow(/oidcAudience/);
+});
+
+test("a session the server issued is kept by what the request sent, not by the login saved now", () => {
+  const issued = (id: string) => new Response(null, { headers: { "X-Session-Id": id } });
+  saveSessionId("0123456789abcdef");
+  saveCredentials({ accessToken: jwt("user") } as Parameters<typeof saveCredentials>[0]);
+  adoptSessionId(issued("fedcba9876543210"), { "X-Session-Id": "0123456789abcdef" });
+  expect(loadSessionId()).toBe("fedcba9876543210");
+  adoptSessionId(issued("1111111111111111"), { Authorization: "Bearer t" });
+  expect(loadSessionId()).toBe("fedcba9876543210");
 });

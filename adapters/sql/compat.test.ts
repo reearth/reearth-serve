@@ -5,6 +5,7 @@ import { MemoryProjectStore } from "../memory/site-fixture";
 import { SqlCompatStore } from "./compat";
 import { SqlAtomicWrites } from "./writes";
 import { SqlMetadataStore, SqlProjectStore } from "./stores";
+import { BUCKET_QUOTA, BucketQuotaReached, OPEN_UPLOADS_PER_CREDENTIAL } from "../../core/compat/repository";
 import type { BindingKey, ClaimToken, CompatStore, LeaseToken } from "../../core/compat/repository";
 import type {
   BucketName, CompatBucket, CompatCredential, CredentialId, FolderKey, ObjectKey, UploadId, UploadPhase, UploadSession,
@@ -17,7 +18,7 @@ const key = "assets/aa/bb/photo.jpg" as ObjectKey;
 const folder = "assets/aa/bb/" as FolderKey;
 
 function bucket(over: Partial<CompatBucket> = {}): CompatBucket {
-  return { name: media, projectId: "p1", mount: { prefix: "assets/", depth: 2, strip: "skip-top" }, createdAt: 1000, defaultObjectAccess: "restricted", ...over };
+  return { name: media, projectId: "p1", mount: { prefix: "assets/", depth: 2, strip: "skip-top" }, createdAt: 1000, defaultObjectAccess: "restricted", upstream: null, ...over };
 }
 
 function credential(over: Partial<CompatCredential> = {}): CompatCredential {
@@ -51,7 +52,7 @@ async function claimed(s: CompatStore, k: BindingKey, now: number, staleBefore =
 
 function upload(over: Partial<UploadSession> = {}): UploadSession {
   return {
-    id: "up1" as UploadId,
+    id: "up1" as UploadId, protocol: "gcs",
     bucket: media,
     key,
     credentialId: "c1" as CredentialId,
@@ -81,8 +82,8 @@ test.each([
   await s.insertCredential(credential({ id: "c2" as CredentialId, clientEmail: "c2@x", projectId: "p2", bucket: other }));
   await s.bind(media, key, await claimed(s, key, 1000), "a1");
   await s.claim(other, key, "object", 1000, 0);
-  await s.createUpload(upload());
-  await s.createUpload(upload({ id: "up2" as UploadId, bucket: other }));
+  await s.createUpload(upload(), 0);
+  await s.createUpload(upload({ id: "up2" as UploadId, bucket: other }), 0);
 
   expect(await projects.delete("p1")).toBe("deleted");
 
@@ -112,13 +113,28 @@ describe.each([
       expect(await s.listBuckets("p2")).toEqual([]);
     });
 
+    test("requests at once cannot pass a project's limit, a taken name is still told, and a deleted bucket makes room", async () => {
+      const s = await make();
+      const named = (i: number) => bucket({ name: `b-${i}` as BucketName });
+      const made = await Promise.allSettled(Array.from({ length: BUCKET_QUOTA + 5 }, (_, i) => s.insertBucket(named(i))));
+      expect(made.filter((r) => r.status === "fulfilled" && r.value)).toHaveLength(BUCKET_QUOTA);
+      expect(made.filter((r) => r.status === "rejected" && r.reason instanceof BucketQuotaReached)).toHaveLength(5);
+      const [{ name }] = await s.listBuckets("p1");
+      expect(await s.insertBucket(bucket({ name }))).toBe(false);
+      expect(await s.insertBucket(bucket({ projectId: "p2" }))).toBe(true);
+
+      expect(await s.deleteBucket("p1", name, 1)).toBe("deleted");
+      expect(await s.insertBucket(bucket({ name }))).toBe(true);
+      await expect(s.insertBucket(bucket({ name: "late" as BucketName }))).rejects.toThrow(BucketQuotaReached);
+    });
+
     test("changing a bucket's default answers the value it replaced, and another project's bucket is not found", async () => {
       const s = await make();
       await s.insertBucket(bucket());
       expect(await s.updateBucket("p1", media, { defaultObjectAccess: "public" }))
-        .toMatchObject({ previous: "restricted", bucket: { name: media, defaultObjectAccess: "public" } });
+        .toMatchObject({ previous: { defaultObjectAccess: "restricted" }, bucket: { name: media, defaultObjectAccess: "public" } });
       expect(await s.updateBucket("p1", media, { defaultObjectAccess: "public" }))
-        .toMatchObject({ previous: "public", bucket: { defaultObjectAccess: "public" } });
+        .toMatchObject({ previous: { defaultObjectAccess: "public" }, bucket: { defaultObjectAccess: "public" } });
       expect(await s.updateBucket("p2", media, { defaultObjectAccess: "restricted" })).toBeNull();
       expect(await s.findBucket(media)).toMatchObject({ defaultObjectAccess: "public" });
     });
@@ -128,7 +144,7 @@ describe.each([
       await s.insertBucket(bucket());
       await s.insertCredential(credential());
       await s.insertCredential(credential({ id: "c2" as CredentialId, clientEmail: "c2@x", revokedAt: 10 }));
-      await s.createUpload(upload());
+      await s.createUpload(upload(), 0);
       expect(await s.deleteBucket("p1", media, 2000)).toBe("deleted");
       expect(await s.findBucket(media)).toBeNull();
       expect((await s.findCredential("c1" as CredentialId))?.revokedAt).toBe(2000);
@@ -355,7 +371,7 @@ describe.each([
   describe("upload sessions", () => {
     test("updateUpload moves the session only from the revision it read", async () => {
       const s = await make();
-      await s.createUpload(upload());
+      await s.createUpload(upload(), 0);
       expect(await s.findUpload("up1" as UploadId)).toEqual(upload());
       const hasher = createHasher();
       hasher.update(new Uint8Array(300).fill(7));
@@ -370,7 +386,7 @@ describe.each([
 
     test("a committed session keeps the object it became, hashes and dates intact", async () => {
       const s = await make();
-      await s.createUpload(upload());
+      await s.createUpload(upload(), 0);
       const result = {
         bucket: media, key, size: 300, contentType: "image/jpeg", contentEncoding: null, generation: 1_700_000_000_000_001,
         metageneration: 1, etag: "e1", created: new Date(1000), updated: new Date(2000),
@@ -380,17 +396,59 @@ describe.each([
       expect(await s.findUpload("up1" as UploadId)).toEqual(upload({ revision: 1, phase: { state: "committed", result } }));
     });
 
-    test("expired sessions are listed oldest first, and delete removes one, from its revision when given", async () => {
+    test("delete removes a session, only from its revision", async () => {
       const s = await make();
-      await s.createUpload(upload({ id: "late" as UploadId, expiresAt: 3000 }));
-      await s.createUpload(upload({ id: "early" as UploadId, expiresAt: 2000 }));
-      await s.createUpload(upload({ id: "live" as UploadId, expiresAt: 9000 }));
-      expect((await s.listExpiredUploads(5000, 10)).map((u) => u.id)).toEqual(["early", "late"]);
-      expect(await s.deleteUpload("early" as UploadId)).toBe(true);
+      await s.createUpload(upload({ id: "early" as UploadId }), 0);
+      await s.createUpload(upload({ id: "late" as UploadId }), 0);
+      expect(await s.deleteUpload("early" as UploadId, 0)).toBe(true);
       expect(await s.deleteUpload("late" as UploadId, 3)).toBe(false);
-      expect((await s.listExpiredUploads(5000, 10)).map((u) => u.id)).toEqual(["late"]);
       expect(await s.deleteUpload("late" as UploadId, 0)).toBe(true);
+      expect([await s.findUpload("early" as UploadId), await s.findUpload("late" as UploadId)]).toEqual([null, null]);
     });
+
+    test("the sweep takes expired sessions, oldest first, and leaves one that a commit still owns", async () => {
+      const s = await make();
+      await s.createUpload(upload({ id: "late" as UploadId, expiresAt: 3000 }), 0);
+      await s.createUpload(upload({ id: "early" as UploadId, expiresAt: 2000 }), 0);
+      await s.createUpload(upload({ id: "live" as UploadId, expiresAt: 9000 }), 0);
+      const committing = (since: number | null) => ({
+        state: "committing" as const, size: 0, hashState: null, parts: [], owners: [], overwritingAssetId: null, owner: since === null ? null : { token: "t", since },
+      });
+      await s.createUpload(upload({ id: "owned" as UploadId, expiresAt: 1000, phase: committing(4000) }), 0);
+      await s.createUpload(upload({ id: "left" as UploadId, expiresAt: 1000, phase: committing(3999) }), 0);
+      await s.createUpload(upload({ id: "released" as UploadId, expiresAt: 1001, phase: committing(null) }), 0);
+      const ids = async () => {
+        const all = ["owned", "left", "released", "early", "late", "live"];
+        return (await Promise.all(all.map((id) => s.findUpload(id as UploadId)))).flatMap((u) => u ? [u.id as string] : []);
+      };
+      expect(await s.sweepUploads(5000, 4000, 2)).toBe(2);
+      expect(await ids()).toEqual(["owned", "early", "late", "live"]);
+      expect(await s.sweepUploads(5000, 4000, 1)).toBe(1);
+      expect(await ids()).toEqual(["owned", "late", "live"]);
+      expect(await s.sweepUploads(5000, 4000, 100)).toBe(1);
+      expect(await s.sweepUploads(5000, 4000, 100)).toBe(0);
+      expect(await ids()).toEqual(["owned", "live"]);
+    });
+
+    test("a credential's unfinished uploads are limited, however many begin at once", async () => {
+      const s = await make();
+      const begin = (id: string, over: Partial<UploadSession> = {}, now = 0) => s.createUpload(upload({ id: id as UploadId, expiresAt: 3000, ...over }), now);
+      const made = await Promise.all(Array.from({ length: OPEN_UPLOADS_PER_CREDENTIAL + 5 }, (_, i) => begin(`u${i}`)));
+      expect(made.filter(Boolean)).toHaveLength(OPEN_UPLOADS_PER_CREDENTIAL);
+      expect(await s.findUpload(`u${made.indexOf(false)}` as UploadId)).toBeNull();
+      expect(await begin("s3", { protocol: "s3" })).toBe(false);
+      expect(await begin("other", { credentialId: "another" as CredentialId })).toBe(true);
+      expect(await begin("after they expired", {}, 3000)).toBe(true);
+      expect(await s.deleteUpload("after they expired" as UploadId, 0)).toBe(true);
+
+      const [first, second] = made.flatMap((ok, i) => ok ? [`u${i}` as UploadId] : []);
+      expect(await s.updateUpload(first, 0, { state: "committing", size: 0, hashState: null, parts: [], owners: [], overwritingAssetId: null, owner: null })).toBe(true);
+      expect(await begin("while one commits")).toBe(false);
+      expect(await s.updateUpload(first, 1, { state: "failed", error: { code: "invalid_part" } })).toBe(true);
+      expect([await begin("one failed"), await begin("no more")]).toEqual([true, false]);
+      expect(await s.deleteUpload(second, 0)).toBe(true);
+      expect([await begin("one cancelled"), await begin("still no more")]).toEqual([true, false]);
+    }, 60_000);
   });
 });
 
@@ -442,7 +500,7 @@ describe("SqlCompatStore upload sessions stored before writes carried an access 
   test("read as naming no ACL, and an unknown mode reads as restricted", async () => {
     const sql = createSqliteClient();
     const store = new SqlCompatStore(sql);
-    await store.createUpload(upload());
+    await store.createUpload(upload(), 0);
     const { access: _, ...older } = upload().meta;
     await sql.execute("UPDATE compat_uploads SET meta = ?1 WHERE id = ?2", [JSON.stringify(older), "up1"]);
     expect((await store.findUpload("up1" as UploadId))?.meta.access).toBeNull();

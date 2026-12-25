@@ -45,12 +45,13 @@ export function onHost(host: string, path: string, headers: Record<string, strin
 }
 
 export async function selfSignedBearer(keyFile: KeyFile): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
   const jwt = await new SignJWT({})
     .setProtectedHeader({ alg: "RS256", kid: keyFile.private_key_id })
     .setIssuer(keyFile.client_email)
     .setAudience(new URL(keyFile.token_uri).origin)
-    .setIssuedAt()
-    .setExpirationTime("1h")
+    .setIssuedAt(now)
+    .setExpirationTime(now + 3600)
     .sign(await importPKCS8(keyFile.private_key, "RS256"));
   return `Bearer ${jwt}`;
 }

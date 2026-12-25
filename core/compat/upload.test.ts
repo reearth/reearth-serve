@@ -1,6 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { fixture } from "../../adapters/memory/fixture";
+import { storeCredentials } from "../../adapters/memory/service-fixture";
 import { MemoryProjectStore } from "../../adapters/memory/site-fixture";
 import { initialHashState } from "./hash";
 import { objectLayer } from "./layer";
@@ -17,7 +18,7 @@ const COMMITTING: UploadPhase = {
 
 function session(phase: UploadPhase = OPEN): UploadSession {
   return {
-    id: "u1" as UploadId, bucket: BUCKET as BucketName, key: "k" as ObjectKey, credentialId: "c1" as CredentialId,
+    id: "u1" as UploadId, protocol: "gcs", bucket: BUCKET as BucketName, key: "k" as ObjectKey, credentialId: "c1" as CredentialId,
     meta: { contentType: "text/plain", contentEncoding: null, userMeta: {}, ifGenerationMatch: null, access: null },
     expiresAt: 1000, revision: 0, phase,
   };
@@ -59,10 +60,15 @@ describe("applyChunk", () => {
       { kind: "reject", error: { code: "invalid", message: "The chunk ends at byte 160, past the total of 150 bytes." } }],
     ["a full session refuses another chunk, the final one too", FULL, chunk(100, 10, 110), 0,
       { kind: "reject", error: { code: "invalid", message: "An upload holds at most 900 chunks. Use a larger chunk size." } }],
+    ["a chunk past the largest upload is refused", { ...OPEN, received: 950 } as UploadPhase, chunk(950, 51, null), 0, { kind: "reject", error: { code: "too_large" } }],
+    ["a chunk up to the largest upload is staged", { ...OPEN, received: 950 } as UploadPhase, chunk(950, 50, 1000), 0, { kind: "stage", final: true, total: 1000 }],
+    ["a total above the largest upload is refused with its first chunk", OPEN, chunk(100, 10, 1001), 0, { kind: "reject", error: { code: "too_large" } }],
+    ["a total above the largest upload is refused without a chunk", OPEN, chunk(null, 0, 1001), 0, { kind: "reject", error: { code: "too_large" } }],
+    ["a chunk above the largest chunk is refused", OPEN, chunk(100, 101, null), 0, { kind: "reject", error: { code: "too_large" } }],
     ["a full session acks a chunk it holds", FULL, chunk(50, 50, null), 0, { kind: "ack" }],
     ["a full session commits", FULL, chunk(null, 0, 100), 0, { kind: "commit" }],
   ])("%s", (_, phase, c, now, want) => {
-    expect(applyChunk(session(phase), c, now)).toEqual(want);
+    expect(applyChunk(session(phase), c, now, { chunk: 100, upload: 1000 })).toEqual(want);
   });
 });
 
@@ -89,7 +95,8 @@ async function uploadFixture() {
   const projects = new MemoryProjectStore();
   await projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
   const f = await fixture({ projects });
-  await f.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
+  await f.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
+  await storeCredentials(f.compat, ["cred-a", "cred-b"]);
   const pending: string[] = [];
   f.deps.pendingCleanup = { add: async (p) => { pending.push(p); }, list: async () => [], remove: async () => {} };
   let clock = 1_000_000;
