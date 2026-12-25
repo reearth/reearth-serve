@@ -319,9 +319,13 @@ function readerOver(view: TableView, archive: ArchiveObject, archiveEtag: string
   };
 }
 
+/** How much more than twice its size a deflate entry may take up. Blocks that decode to nothing cost as much to read as any others. */
+const MAX_DEFLATE_WASTE = 1024 * 1024;
+
 /** A stored entry's bytes are its data, and deflate never encodes a non-empty entry in zero bytes. */
 function sizesAgree(entry: TableEntry): boolean {
   if (entry.method === STORED) return entry.compressedSize === entry.size;
+  if (entry.compressedSize > 2 * entry.size + MAX_DEFLATE_WASTE) return false;
   return entry.compressedSize > 0 || entry.size === 0;
 }
 

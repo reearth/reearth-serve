@@ -18,6 +18,8 @@ export interface InflateOptions {
  *
  * What was decoded before a failure is given first, unless nothing has left
  * yet: the caller can then still answer with an error.
+ *
+ * Input that takes up far more than what it decodes to is refused.
  */
 export async function* inflate(input: AsyncGenerator<Uint8Array>, { format, toEnd, stallMs = STALL_MS }: InflateOptions): AsyncGenerator<Uint8Array> {
   const decoder = new DecompressionStream(format);
@@ -31,6 +33,8 @@ export async function* inflate(input: AsyncGenerator<Uint8Array>, { format, toEn
   let failed = false;
   let begun = false;
   let written = Promise.resolve();
+  let taken = 0;
+  let decoded = 0;
   let ready: Uint8Array[] = [];
   let readyBytes = 0;
   const gathered = () => {
@@ -67,6 +71,8 @@ export async function* inflate(input: AsyncGenerator<Uint8Array>, { format, toEn
           if (toEnd) writer.close().catch(() => {});
           break;
         }
+        if (taken > 2 * decoded + MAX_WASTE) throw new Undecodable("the data decodes to far less than it takes up");
+        taken += piece.value.byteLength;
         // The decoder reports what it refuses on its readable side.
         written = writer.write(piece.value).catch(() => {});
         await Promise.race([written, read.settling]);
@@ -77,6 +83,7 @@ export async function* inflate(input: AsyncGenerator<Uint8Array>, { format, toEn
       if (fed && !toEnd && !read.settled && readyBytes > 0) yield gathered();
       const { done, value } = await (fed && !toEnd ? within(stallMs, read.result) : read.result);
       if (done) break;
+      decoded += value.byteLength;
       ready.push(value);
       readyBytes += value.byteLength;
       if (readyBytes >= CHUNK_BYTES) yield gathered();
@@ -99,6 +106,8 @@ export async function* inflate(input: AsyncGenerator<Uint8Array>, { format, toEn
 
 /** Deflate expands up to 1032 times, so this much input decodes to 8 MiB at most. */
 const FEED_BYTES = 8 * 1024;
+/** How much more than twice its output the input may take up at any point. A deflate block needs at most twice its data, but may also hold none. */
+const MAX_WASTE = 2 * 1024 * 1024;
 /** workerd's decoder gives 4 KiB at a time, and each chunk costs every stream after it a step. */
 const CHUNK_BYTES = 64 * 1024;
 /** Output that is ready reaches a read within two in workerd, and input at hand arrives in fewer than this. */

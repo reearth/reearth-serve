@@ -199,6 +199,27 @@ if (import.meta.vitest) {
     expect(await startDecompressing(new Blob([spoil(await gzipped("small ".repeat(500))) as BlobPart]).stream())).toBeNull();
   });
 
+  test("startDecompressing gives null for a stored gzip file that takes up far more than its data, after a part of it", async () => {
+    const small = await gzipped("small ".repeat(500));
+    const HEADER = 10;
+    // Stored blocks of no data, put before the blocks of the file.
+    const emptyBlocks = new Uint8Array(5 * 13_000).map((_, i) => (i % 5 > 2 ? 0xff : 0));
+    let given = 0;
+    const source = new ReadableStream<Uint8Array>({
+      start: (c) => c.enqueue(small.slice(0, HEADER)),
+      pull(c) {
+        if (given < 16 * 1024 * 1024) {
+          given += emptyBlocks.byteLength;
+          return c.enqueue(emptyBlocks.slice());
+        }
+        c.enqueue(small.slice(HEADER));
+        c.close();
+      },
+    });
+    expect(await startDecompressing(source)).toBeNull();
+    expect(given).toBeLessThan(3 * 1024 * 1024);
+  });
+
   test("a reader that leaves ends the decoding even when the source cannot be cancelled", async () => {
     const aborted: boolean[] = [];
     const Decoder = DecompressionStream;

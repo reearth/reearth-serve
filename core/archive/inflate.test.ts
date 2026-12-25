@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { deflateRawSync, gzipSync } from "node:zlib";
+import { constants, createGzip, deflateRawSync, gzipSync } from "node:zlib";
 import { describe, expect, test, vi } from "vitest";
 import { inflate, Undecodable, type InflateOptions } from "./inflate";
 
@@ -57,6 +57,78 @@ describe("inflate", () => {
     expect(read).toBe("hellohello");
     await chunks.return(undefined);
   }, 5_000);
+
+  describe("input that takes up far more than it decodes to", () => {
+    const MIB = 1024 * 1024;
+    // Stored blocks of no data, none of them the final one.
+    const emptyBlocks = Buffer.alloc(5 * 64 * 1024, Buffer.from([0, 0, 0, 0xff, 0xff]));
+    const block = (data: Buffer) => Buffer.concat([Buffer.from([0, data.length & 0xff, data.length >> 8, ~data.length & 0xff, (~data.length >> 8) & 0xff]), data]);
+    const END = Buffer.from([1, 0, 0, 0xff, 0xff]);
+
+    function counted(before: Buffer[], padding: number, after: Buffer[] = []) {
+      const input = { given: 0, chunks: padded() };
+      async function* padded() {
+        yield* before;
+        for (; input.given < padding; input.given += emptyBlocks.byteLength) yield emptyBlocks;
+        yield* after;
+      }
+      return input;
+    }
+
+    test.each([true, false])("is refused after a bounded part of it (to its end: %s)", async (toEnd) => {
+      const input = counted([], 64 * MIB, [END]);
+      await expect(decoded(input.chunks, { format: "deflate-raw", toEnd })).rejects.toThrow(Undecodable);
+      expect(input.given).toBeLessThan(3 * MIB);
+    });
+
+    test("is refused where the waste begins, after the data before it", async () => {
+      const data = randomBytes(60_000);
+      const input = counted([block(data), block(data)], 64 * MIB, [END]);
+      const chunks: Uint8Array[] = [];
+      const read = async () => {
+        for await (const chunk of inflate(input.chunks, { format: "deflate-raw", toEnd: true })) chunks.push(chunk);
+      };
+      await expect(read()).rejects.toThrow(Undecodable);
+      expect(Buffer.concat(chunks).equals(Buffer.concat([data, data]))).toBe(true);
+      expect(input.given).toBeLessThan(3 * MIB);
+    });
+
+    test("is read when the waste stays small", async () => {
+      const input = counted([], 2 * MIB - emptyBlocks.byteLength, [block(Buffer.from("hello")), END]);
+      expect((await decoded(input.chunks, { format: "deflate-raw", toEnd: true })).toString()).toBe("hello");
+    });
+
+    test("is read when it is made of many small blocks that take up less than twice their data", async () => {
+      const data = randomBytes(6 * 500_000);
+      const flushed = Array.from({ length: 500_000 }, (_, i) => block(data.subarray(i * 6, i * 6 + 6)));
+      expect((await decoded(pieces(Buffer.concat([...flushed, END])), { format: "deflate-raw", toEnd: true })).equals(data)).toBe(true);
+    });
+  });
+
+  test.each([
+    ["flushed after every 7 bytes", constants.Z_SYNC_FLUSH, 7, 6],
+    ["flushed in full after every 100 bytes", constants.Z_FULL_FLUSH, 100, 9],
+    ["flushed after every 7 bytes without compression", constants.Z_SYNC_FLUSH, 7, 0],
+  ])("reads data that does not compress, %s", async (_, flush, every, level) => {
+    const data = randomBytes(3 * 1024 * 1024);
+    const gzip = createGzip({ level });
+    const out: Buffer[] = [];
+    gzip.on("data", (chunk: Buffer) => out.push(chunk));
+    const ended = new Promise((resolve) => gzip.on("end", resolve));
+    const count = Math.floor((512 * 1024) / every);
+    for (let i = 0; i < count; i++) {
+      gzip.write(data.subarray(i * every, (i + 1) * every));
+      await new Promise<void>((resolve) => gzip.flush(flush, resolve));
+    }
+    gzip.end(data.subarray(count * every));
+    await ended;
+    expect((await decoded(pieces(Buffer.concat(out)), { format: "gzip", toEnd: true })).equals(data)).toBe(true);
+  }, 30_000);
+
+  test.each([0, 1, 9])("reads data that does not compress, at level %d", async (level) => {
+    const data = randomBytes(8 * 1024 * 1024);
+    expect((await decoded(pieces(gzipSync(data, { level })), { format: "gzip", toEnd: true })).equals(data)).toBe(true);
+  });
 
   test("a failed read is reported as it is", async () => {
     const failing = async function* () {
