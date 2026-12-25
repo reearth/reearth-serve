@@ -5,7 +5,7 @@ import type { AssetMetadata, AssetVersion } from "../asset/model";
 import { originalKey } from "../blob/model";
 import { retryDelaySeconds } from "../extraction/backoff";
 import { planByBytes, planThumbnails, type InlineFormat, type Plan } from "./plan";
-import { PermanentThumbnailFailure, type ThumbnailTarget } from "./port";
+import { PermanentThumbnailFailure, ThumbnailTimeout, type ThumbnailTarget } from "./port";
 import type { ThumbnailMessage } from "./queue";
 import { THUMBNAIL_CONTENT_TYPE, THUMBNAIL_SIZES, thumbnailFilename, type ThumbnailSize } from "./sizes";
 
@@ -19,6 +19,9 @@ export type InlineGenerator = (source: ArrayBuffer, format: InlineFormat) => Pro
 
 export type ConsumerDeps = Pick<Deps, "metadata" | "versions" | "storage" | "containers" | "thumbnails">;
 
+/** How often an image is started that does not end in time. */
+const MAX_SLOW_ATTEMPTS = 2;
+
 export async function consumeThumbnails(
   messages: QueueMessage<ThumbnailMessage>[],
   deps: ConsumerDeps,
@@ -31,7 +34,7 @@ export async function consumeThumbnails(
       message.ack();
     } catch (e) {
       const name = versionId ? `${assetId}/${versionId}` : assetId;
-      if (e instanceof PermanentThumbnailFailure) {
+      if (e instanceof PermanentThumbnailFailure || (e instanceof ThumbnailTimeout && message.attempts >= MAX_SLOW_ATTEMPTS)) {
         // The reason can repeat what an uploader or a decoder wrote.
         console.warn(`No thumbnails for ${name}: ${e.message.split(/[\r\n]/, 1)[0]}`);
         message.ack();

@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, test } from "vitest";
 import { createSqliteClient, DOMAIN_MIGRATIONS, NODE_MIGRATIONS, NodeSqlClient } from "../../adapters/memory/sqlite-node";
 import { HAS_LEDGER_SQL, readMigrations } from "../../adapters/sql/ledger";
-import { adoptD1Copy } from "./adoption";
+import { adoptD1Copy, loadD1Export } from "./adoption";
 
 const migrations = readMigrations([DOMAIN_MIGRATIONS]);
 const empty = () => new NodeSqlClient(new DatabaseSync(":memory:"));
@@ -45,6 +45,16 @@ describe("adoptD1Copy", () => {
     change(file);
     await expect(adoptD1Copy(db, empty(), migrations)).rejects.toThrow(reason);
     expect((await db.execute(HAS_LEDGER_SQL)).rows).toEqual([]);
+  });
+
+  test("an export fills an empty database, and nothing else", async () => {
+    const insert = (n: number) => `INSERT INTO "notes" ("id","text") VALUES(${n},'a; b ''${n}''');`;
+    const rows = Array.from({ length: 1201 }, (_, n) => insert(n));
+    const exported = ["PRAGMA defer_foreign_keys=TRUE;", "CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT);", ...rows].join("\n");
+    const db = empty();
+    await loadD1Export(db, exported);
+    expect((await db.execute("SELECT COUNT(*) AS n, MAX(text) AS last FROM notes")).rows).toEqual([{ n: 1201, last: "a; b '999'" }]);
+    await expect(loadD1Export(db, exported)).rejects.toThrow("not empty");
   });
 
   test("refuses a database that Serve migrates already", async () => {

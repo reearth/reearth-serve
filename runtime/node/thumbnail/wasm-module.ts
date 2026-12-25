@@ -1,17 +1,24 @@
+import { workerData } from "node:worker_threads";
+import type { ImageTask } from "./generator";
+
 const PAGE_BYTES = 65_536;
 const MEMORY_SECTION = 5;
 const HEADER_BYTES = 8;
-/** Enough for the pixels of the largest image that is let through, and for a decoder's own copy. */
-const MAX_PAGES = (1024 * 1024 * 1024) / PAGE_BYTES;
+/** For the encoded file, and for tables of the codec. */
+const FIXED_BYTES = 64 * 1024 * 1024;
+/** Measured: the hungriest decoder holds an image about five times, at 4 bytes per pixel. */
+const BYTES_PER_PIXEL = 24;
 
 /**
- * Compiles a codec whose memory cannot grow past a fixed size.
+ * Compiles a codec whose memory cannot grow past what the largest image that is let through takes.
  *
  * The limits of a worker thread cover its JavaScript heap and not WebAssembly
  * memory, so the limit is written into the module itself.
  */
 export function compileCodec(wasm: Uint8Array): WebAssembly.Module {
-  return new WebAssembly.Module(withMemoryLimit(wasm, MAX_PAGES));
+  const { source, maxPixels } = workerData as ImageTask;
+  const bytes = FIXED_BYTES + source.byteLength + maxPixels * BYTES_PER_PIXEL;
+  return new WebAssembly.Module(withMemoryLimit(wasm, Math.ceil(bytes / PAGE_BYTES)));
 }
 
 export function withMemoryLimit(wasm: Uint8Array, maxPages: number): Uint8Array<ArrayBuffer> {

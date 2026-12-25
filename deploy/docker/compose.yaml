@@ -28,8 +28,9 @@ services:
       OBJECT_STORE_ALLOW_HTTP: "true"
       OBJECT_STORE_REGION: us-east-1
       OBJECT_STORE_BUCKET: files
-      # On this name, only the cron endpoint and the ones for containers answer.
-      CONTAINER_CALLBACK_URL: http://serve:8788
+      # Only the cron and containers use this port. Do not publish it.
+      INTERNAL_PORT: "8789"
+      CONTAINER_CALLBACK_URL: http://serve:8789
     ports: ["127.0.0.1:${SERVE_PORT:-8788}:8788"]
     networks: [outside, data]
     mem_limit: 2g
@@ -42,7 +43,7 @@ services:
     image: serve
     command: [node, bin/tick.mjs, --every, "60"]
     environment:
-      CONTAINER_CALLBACK_URL: http://serve:8788
+      CONTAINER_CALLBACK_URL: http://serve:8789
       INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:?run deploy/docker/new-settings.mjs first}
     healthcheck: { disable: true }
     networks: [data]

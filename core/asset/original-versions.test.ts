@@ -574,17 +574,17 @@ describe("after the original was deleted", () => {
   });
 
   test.each([
-    { status: "running", fileCount: 1 },
-    { status: "completed", fileCount: 7, extractedSize: 70 },
-    { status: "failed", error: "late", permanent: true },
-  ])("an extractor still running then changes nothing on the asset and leaves no file: $status", async (body) => {
+    [{ status: "running", fileCount: 1 }, 409, "failed"],
+    [{ status: "completed", fileCount: 7, extractedSize: 70 }, 200, "completed"],
+    [{ status: "failed", error: "late", permanent: true }, 200, "failed"],
+  ])("an extractor still running then changes nothing on the asset and leaves no file: %o", async (body, answer, status) => {
     await deleteOriginal({ ...zip, expiresAt: Date.now() + 1000 });
     await deps.jobs.save({ ...lateJob });
     for (const key of ["files/index.html", "files/_redirects", "_archive/_manifest.jsonl", "_thumbs/sm.webp"]) await put(`assets/${A}/${key}`, "/a /b 301");
     const before = await rows();
-    expect((await report(body)).status).toBe(200);
+    expect((await report(body)).status).toBe(answer);
     expect(await rows()).toEqual(before);
-    expect((await deps.jobs.find(A))?.status).toBe(body.status);
+    expect((await deps.jobs.find(A))?.status).toBe(status);
     await handleScheduled(deps);
     expect(await keys()).toEqual([`assets/${A}/v/${V1}/f.txt`]);
   });

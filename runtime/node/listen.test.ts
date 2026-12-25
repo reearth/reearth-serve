@@ -1,11 +1,13 @@
 // Which addresses the Node server accepts connections on, over real sockets.
 import { once } from "node:events";
+import http from "node:http";
 import { connect, createServer, type AddressInfo } from "node:net";
 import { networkInterfaces } from "node:os";
 import { afterEach, describe, expect, test } from "vitest";
 import type { ServerType } from "@hono/node-server";
-import { buildNodeRuntime } from "./deps";
+import { buildNodeRuntime, openNodeRuntime } from "./deps";
 import { listen } from "./index";
+import { PLAIN_NODE } from "./platform";
 
 const addresses = Object.values(networkInterfaces()).flatMap((entries) => entries ?? []);
 const external = addresses.find((a) => a.family === "IPv4" && !a.internal)?.address;
@@ -86,3 +88,27 @@ describe("the Node server's listen address", () => {
     expect(await connection(external!, port)).toBe("connected");
   });
 });
+
+test("a proxy may keep a connection idle for five minutes", async () => {
+  const port = await start({ ANONYMOUS_UPLOAD_ENABLED: "true" });
+  const response = await fetch(`http://127.0.0.1:${port}/api/v1/health`);
+  await response.arrayBuffer();
+  expect(Number(/timeout=(\d+)/.exec(response.headers.get("Keep-Alive") ?? "")?.[1])).toBeGreaterThan(300);
+});
+
+test("the server waits for a database that starts later, and only as long as it is told", async () => {
+  const port = await freePort();
+  const env = { DATABASE_URL: `http://127.0.0.1:${port}` };
+  await expect(openNodeRuntime(env)).rejects.toThrow("the database is unavailable");
+
+  let asked = false;
+  const database = http.createServer((_, response) => {
+    asked = true;
+    // Not a database after all, so the wait ends in vain.
+    response.writeHead(400).end();
+  });
+  setTimeout(() => database.listen(port, "127.0.0.1"), 1000);
+  await expect(openNodeRuntime(env, PLAIN_NODE, 3000)).rejects.toThrow("HTTP 400");
+  expect(asked).toBe(true);
+  database.close();
+}, 20_000);

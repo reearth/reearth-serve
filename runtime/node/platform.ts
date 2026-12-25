@@ -24,10 +24,11 @@ export const PLAIN_NODE: Platform = {
 };
 
 /** For clouds whose machines lose their disk when they stop, and where many of them serve at once. */
-export function objectionsOfCloud({ remoteDatabase, objectStore, internalApiSecret }: NodeConfig): string[] {
+export function objectionsOfCloud({ remoteDatabase, objectStore, internalApiSecret, oidcIssuerUrl, oidcAudience }: NodeConfig): string[] {
   const objections: string[] = [];
   if (!remoteDatabase) objections.push("DATABASE_URL is not set: metadata on this machine is lost when it stops");
   if (!objectStore) objections.push("OBJECT_STORE_* is not set: files on this machine are lost when it stops");
   if ((internalApiSecret ?? "").length < 32) objections.push("INTERNAL_API_SECRET must have at least 32 characters");
+  if (oidcIssuerUrl && !oidcAudience) objections.push("OIDC_AUDIENCE is not set: a token the issuer made for another application would be accepted");
   return objections;
 }

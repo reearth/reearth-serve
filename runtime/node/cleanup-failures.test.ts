@@ -81,8 +81,8 @@ describe("expired assets with a waiting extraction", () => {
     const jobId = whose === "own" ? asset.id : (await upload("b.tar", `/api/v1/assets/${asset.id}`)).version!.jobId;
     const job = (await runtime.deps.jobs.find(jobId))!;
     await runtime.deps.jobs.save({ ...job, status: "failed", retryCount: 6, retryFileCount: 0, retryExtractedSize: 0 });
-    expect((await report(jobId, { status: "running" })).status).toBe(200);
-    expect((await runtime.deps.jobs.find(jobId))?.status).toBe("running");
+    expect((await report(jobId, { status: "running" })).status).toBe(409);
+    expect((await runtime.deps.jobs.find(jobId))?.status).toBe("failed");
     for (let i = 0; i < 3; i++) { later(25 * HOUR); await tick(); }
     expect(await runtime.deps.metadata.find(asset.id)).toBeNull();
   });
@@ -227,7 +227,7 @@ test.each([
   await tick();
   expect(await keys(prefix)).toEqual([]);
   await write(`${prefix}files/late.txt`);
-  expect((await report(jobId, { status })).status).toBe(200);
+  expect((await report(jobId, { status })).status).toBe(409);
   await tick();
   expect(await keys(prefix)).toEqual([]);
 });

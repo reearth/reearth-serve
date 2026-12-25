@@ -122,7 +122,9 @@ async function handleExtractionMessages(
     // Messages enqueued before `jobId` existed belong to the asset's own job.
     const params = { ...message.body, jobId: message.body.jobId ?? message.body.assetId };
     try {
-      if (!params.versionId && (await deps.metadata.find(params.assetId))?.originalDeleted) {
+      // A queue may deliver twice, and the first run may have finished since.
+      const job = await deps.jobs.find(params.jobId);
+      if (!job || job.status === "completed" || (!params.versionId && (await deps.metadata.find(params.assetId))?.originalDeleted)) {
         message.ack();
         continue;
       }

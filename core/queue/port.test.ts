@@ -124,7 +124,19 @@ describe("enqueueThumbnail over a JobQueue", () => {
   });
 });
 
+const jobsWith = (status: Job["status"] | null) =>
+  ({ find: async (id: string) => status && { id, assetId: "a1", status } }) as unknown as Deps["jobs"];
+
 describe("handleQueue (extraction consumer)", () => {
+  test.each(["completed", null] as const)("acks a message without a launch when its job is %s", async (status) => {
+    const queue = new MemoryJobQueue<ExtractionMessage>();
+    await queue.send(extraction);
+    const launchArchiveExtractor = vi.fn(async () => {});
+    await handleQueue(queue.receive(), deps({ containers: launcher({ launchArchiveExtractor }), jobs: jobsWith(status) }));
+    expect(launchArchiveExtractor).not.toHaveBeenCalled();
+    expect(queue.size).toBe(0);
+  });
+
   test("acks a message whose extractor launched", async () => {
     const queue = new MemoryJobQueue<ExtractionMessage>();
     await queue.send(extraction);
@@ -138,6 +150,7 @@ describe("handleQueue (extraction consumer)", () => {
             launched.push(params as ExtractionMessage);
           },
         }),
+        jobs: jobsWith("pending"),
       }),
     );
 
@@ -238,6 +251,7 @@ describe("handleQueue (extraction consumer)", () => {
             launched.push(params.jobId);
           },
         }),
+        jobs: jobsWith("pending"),
       }),
     );
 

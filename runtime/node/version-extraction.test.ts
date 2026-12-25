@@ -6,6 +6,7 @@ import { handleScheduled } from "../../core/cleanup/handler";
 import { drainPendingCleanups, SubrequestBudget } from "../../core/cleanup/usecase";
 import type { ExtractionMessage } from "../../core/extraction/handler";
 import { writeZip } from "../../adapters/memory/zip";
+import { runCron } from "./cron";
 import { buildNodeRuntime, type NodeRuntime } from "./deps";
 
 const SECRET = "test-secret";
@@ -84,6 +85,25 @@ const versionMessage = () => ({
 });
 
 describe("version extraction jobs", () => {
+  test("a message that comes back after its job has completed starts nothing", async () => {
+    const launched: string[] = [];
+    runtime.deps.containers = {
+      archiveExtractorAvailable: true, thumbnailGeneratorAvailable: false, integrityVerifierAvailable: false,
+      launchArchiveExtractor: async ({ jobId }) => void launched.push(jobId),
+      verifyIntegrity: async () => ({ started: true }),
+      generateThumbnails: async () => ({ sizes: [] }),
+    };
+    await runtime.extractionQueue.send(versionMessage() as ExtractionMessage);
+    await runCron(runtime);
+    expect(launched).toEqual([versionJobId]);
+
+    await postStatus(versionJobId, { status: "completed", fileCount: 1 });
+    await runtime.extractionQueue.send(versionMessage() as ExtractionMessage);
+    await runCron(runtime);
+    expect(launched).toEqual([versionJobId]);
+    expect(await runtime.extractionQueue.depth()).toBe(0);
+  });
+
   test("the upload enqueues the version's job and archive", async () => {
     await upload(`/api/v1/assets/${assetId}`, "v3.zip");
     const [message] = await drainQueue();

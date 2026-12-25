@@ -51,6 +51,23 @@ describe("the Node runtime's client IP (ADR-013 B7)", () => {
     expect((await wrongAttempt(handler, RATE_LIMIT_PER_IP)).status).toBe(429);
   });
 
+  test("reads no more than 2 MiB of a body that is not a file", async () => {
+    const handler = createNodeHandler(buildNodeRuntime({ BASE_URL: "https://serve.example.com" }));
+    const send = async (path: string, headers = {}) => {
+      let sent = 0;
+      const body = new ReadableStream<Uint8Array>({ pull: (to) => (++sent > 100 ? to.close() : to.enqueue(new Uint8Array(1024 * 1024))) });
+      const request = new Request(`https://serve.example.com${path}`, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body, duplex: "half" } as RequestInit);
+      return { status: (await handler(request)).status, sent };
+    };
+    for (const path of ["/api/v1/projects", "/api/v1/workspaces", "/api/v1/assets/uploads", "/api/v1/assets/%75ploads", "/api/v1/assets/uploads/u1/complete", "/api/internal/jobs/j1/status"]) {
+      const { status, sent } = await send(path);
+      expect(status, path).toBe(413);
+      expect(sent, path).toBeLessThan(6);
+    }
+    expect((await send("/api/v1/projects", { "Content-Length": String(3 * 1024 * 1024) })).status).toBe(413);
+    expect((await send("/api/v1/assets", { "Content-Length": String(100 * 1024 * 1024), "X-Filename": "a.bin" })).status).not.toBe(413);
+  });
+
   test("with TRUSTED_PROXY_HOPS, only what the proxies appended counts", async () => {
     const handler = await protectedHandler({ TRUSTED_PROXY_HOPS: "2" });
     const attempt = (forged: number, client: string) =>

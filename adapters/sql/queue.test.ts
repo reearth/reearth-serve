@@ -124,6 +124,23 @@ describe("SqlJobQueue", () => {
     expect(again).toMatchObject({ body: { id: "a" }, attempts: 2 });
   });
 
+  test("a renewed lease starts anew, but not for a message that is settled or lost", async () => {
+    const { queue, advance } = fixture({ leaseSeconds: 60 });
+    await queue.send({ id: "a" });
+    await queue.send({ id: "b" });
+    const [a, b] = await queue.receive();
+    b.retry();
+    advance(50);
+    await queue.renew();
+    advance(50);
+    const [again, ...others] = await queue.receive();
+    expect([again.body.id, others]).toEqual(["b", []]);
+    a.ack();
+    again.ack();
+    await queue.flush();
+    expect(await queue.depth()).toBe(0);
+  });
+
   test("a message that is never settled is given up after its attempts", async () => {
     const { queue, advance } = fixture({ maxAttempts: 2, leaseSeconds: 60 });
     await queue.send({ id: "a" });

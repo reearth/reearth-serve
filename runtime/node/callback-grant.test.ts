@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import { RunGrantCodec, type RunGrant } from "../../core/container/grant";
 import { buildNodeRuntime, type NodeRuntime } from "./deps";
 import { createNodeHandler } from "./index";
@@ -19,12 +19,15 @@ beforeEach(async () => {
 });
 
 async function request(method: string, path: string, token: string, report: object = { status: "running", fileCount: 7 }): Promise<number> {
-  const response = await createNodeHandler(runtime)(new Request(`http://localhost:8788${path}`, {
+  return (await send(method, path, token, report)).status;
+}
+
+function send(method: string, path: string, token: string, report: object): Promise<Response> {
+  return createNodeHandler(runtime)(new Request(`http://localhost:8788${path}`, {
     method,
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: method === "POST" ? JSON.stringify(report) : undefined,
   }));
-  return response.status;
 }
 
 const bearer = (changes: Partial<RunGrant> = {}, secret = SECRET) => new RunGrantCodec(secret).bearer({ ...grant, ...changes } as RunGrant);
@@ -91,5 +94,68 @@ describe("a content hash", () => {
     expect((await runtime.deps.jobs.find("job1"))?.status).toBe("running");
     expect(await request("POST", "/api/internal/jobs/check1/status", await sign(verification), report)).toBe(200);
     expect(await hashOf("a1")).toEqual(["verified", "a".repeat(64)]);
+  });
+});
+
+describe("a report that a container made up", () => {
+  const path = "/api/internal/jobs/job1/status";
+
+  test.each([
+    { status: "zzz" },
+    { status: "running", fileCount: "<img src=x>" },
+    { status: "running", extractedSize: -5 },
+    { status: "running", fileCount: 1e308 },
+    { status: "failed", error: { a: 1 } },
+    { status: "running", error: "a".repeat(100_000) },
+  ])("is refused and changes nothing (%#)", async (report) => {
+    const before = await runtime.deps.jobs.find("job1");
+    expect(await request("POST", path, await bearer(), report)).toBe(400);
+    expect(await runtime.deps.jobs.find("job1")).toEqual(before);
+  });
+
+  test("keeps the start of a long error", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await request("POST", path, await bearer(), { status: "failed", error: "a".repeat(10_000) })).toBe(200);
+    expect((await runtime.deps.jobs.find("job1"))?.error).toBe("a".repeat(4096));
+  });
+
+  test("cannot reopen a job, or move its end", async () => {
+    for (const end of ["failed", "completed"]) {
+      expect(await request("POST", path, await bearer(), { status: end })).toBe(200);
+      const { status, completedAt } = (await runtime.deps.jobs.find("job1"))!;
+      expect(await request("POST", path, await bearer(), { status: "running" })).toBe(409);
+      expect(await request("POST", path, await bearer(), { status: end })).toBe(200);
+      expect(await runtime.deps.jobs.find("job1")).toMatchObject({ status, completedAt });
+    }
+    expect(await request("POST", path, await bearer(), { status: "failed" })).toBe(409);
+  });
+
+  test("runs the last steps of a completed job again when they failed", async () => {
+    const report = async () => request("POST", path, await bearer(), { status: "completed", fileCount: 3, error: "1 of 4 entries failed" });
+    await runtime.deps.metadata.delete("a1");
+    await runtime.deps.versions.deleteByAssetId("a1");
+    const add = vi.spyOn(runtime.deps.pendingCleanup, "add").mockRejectedValueOnce(new Error("the database is away"));
+    expect(await report()).toBe(500);
+    const { completedAt } = (await runtime.deps.jobs.find("job1"))!;
+    expect(await report()).toBe(200);
+    expect(add).toHaveBeenCalledTimes(2);
+    expect(await runtime.deps.jobs.find("job1")).toMatchObject({ status: "completed", fileCount: 3, error: "1 of 4 entries failed", completedAt });
+  });
+
+  test("does not reopen a job that ends while the report is handled", async () => {
+    const find = runtime.deps.metadata.find.bind(runtime.deps.metadata);
+    vi.spyOn(runtime.deps.metadata, "find").mockImplementationOnce(async (id) => {
+      expect(await request("POST", path, await bearer(), { status: "completed" })).toBe(200);
+      return find(id);
+    });
+    expect(await request("POST", path, await bearer(), { status: "running" })).toBe(409);
+    expect(await runtime.deps.jobs.find("job1")).toMatchObject({ status: "completed" });
+  });
+
+  test("is welcome again once Serve has started the job again", async () => {
+    await request("POST", path, await bearer(), { status: "failed" });
+    const job = (await runtime.deps.jobs.find("job1"))!;
+    await runtime.deps.jobs.save({ ...job, status: "pending" });
+    expect(await request("POST", path, await bearer(), { status: "running" })).toBe(200);
   });
 });

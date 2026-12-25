@@ -181,10 +181,12 @@ describe("loadConfig", () => {
     expect(loadConfig({ PORT: "9000", BASE_URL: "https://x.test" }).baseUrl).toBe("https://x.test");
   });
 
-  test("anonymous uploads stay closed unless the value is exactly \"true\"", () => {
+  test("anonymous uploads stay closed unless the value is \"true\", and an unclear value refuses to start", () => {
     expect(loadConfig({}).anonymousUploadEnabled).toBe(false);
-    expect(loadConfig({ ANONYMOUS_UPLOAD_ENABLED: "1" }).anonymousUploadEnabled).toBe(false);
-    expect(loadConfig({ ANONYMOUS_UPLOAD_ENABLED: "TRUE" }).anonymousUploadEnabled).toBe(false);
+    expect(loadConfig({ ANONYMOUS_UPLOAD_ENABLED: "false" }).anonymousUploadEnabled).toBe(false);
+    for (const unclear of ["1", "TRUE", "yes"]) {
+      expect(() => loadConfig({ ANONYMOUS_UPLOAD_ENABLED: unclear })).toThrow("ANONYMOUS_UPLOAD_ENABLED");
+    }
     expect(loadConfig({ ANONYMOUS_UPLOAD_ENABLED: "true" }).anonymousUploadEnabled).toBe(true);
   });
 
@@ -210,10 +212,12 @@ describe("loadConfig", () => {
     expect(loadConfig(env).loopbackOnly).toBe(loopbackOnly);
   });
 
-  test("a non-numeric or zero TTL falls back to the default", () => {
-    expect(loadConfig({ ASSET_TTL_SECONDS: "60" }).assetTtlSeconds).toBe(60);
-    expect(loadConfig({ ASSET_TTL_SECONDS: "nope" }).assetTtlSeconds).toBe(3600);
-    expect(loadConfig({ ASSET_TTL_SECONDS: "0" }).assetTtlSeconds).toBe(3600);
+  test("numbers take no unit, and switches only true or false", () => {
+    expect(loadConfig({ ASSET_TTL_SECONDS: "60", TRUST_PROXY: "false" })).toMatchObject({ assetTtlSeconds: 60, trustProxy: false });
+    expect(loadConfig({ ASSET_TTL_SECONDS: "" }).assetTtlSeconds).toBe(3600);
+    for (const [name, value] of [["ASSET_TTL_SECONDS", "1h"], ["ASSET_TTL_SECONDS", "0"], ["EXTRACTION_STUCK_THRESHOLD_SECONDS", "30m"], ["PORT", "http"], ["TRUST_PROXY", "1"], ["HTTP2", "yes"]]) {
+      expect(() => loadConfig({ [name]: value }), `${name}=${value}`).toThrow(name);
+    }
   });
 
   test("OBJECT_STORE_* selects the object store, with path-style addressing by default", () => {
@@ -245,14 +249,15 @@ describe("loadConfig", () => {
     CONTAINER_LAUNCHER: "docker",
     CONTAINER_NETWORK: "serve-jobs",
     CONTAINER_EXTRACTOR_IMAGE: "extractor",
-    CONTAINER_CALLBACK_URL: "http://serve:8788",
+    CONTAINER_CALLBACK_URL: "http://serve:8789",
+    INTERNAL_PORT: "8789",
     INTERNAL_API_SECRET: "x".repeat(32),
   };
 
   test("CONTAINER_LAUNCHER=docker, and stalled jobs are retried sooner with a launcher", () => {
     expect(loadConfig(LAUNCHER)).toMatchObject({
       containerLauncher: { kind: "docker" },
-      containerCallbackUrl: "http://serve:8788",
+      containerCallbackUrl: "http://serve:8789",
       extractionStuckThresholdSeconds: 1800,
     });
     expect(loadConfig({}).extractionStuckThresholdSeconds).toBe(86_400);
@@ -262,6 +267,8 @@ describe("loadConfig", () => {
   test.each([
     ["no network", { CONTAINER_NETWORK: undefined }, "CONTAINER_NETWORK"],
     ["no image", { CONTAINER_EXTRACTOR_IMAGE: undefined }, "CONTAINER_EXTRACTOR_IMAGE"],
+    ["no port of its own for containers", { INTERNAL_PORT: undefined }, "INTERNAL_PORT"],
+    ["the same port for everyone", { INTERNAL_PORT: "8788" }, "INTERNAL_PORT"],
     ["no object store", Object.fromEntries(Object.keys(OBJECT_STORE).map((name) => [name, undefined])), "OBJECT_STORE_*"],
     ["no internal secret", { INTERNAL_API_SECRET: undefined }, "INTERNAL_API_SECRET"],
     ["a short internal secret", { INTERNAL_API_SECRET: "x".repeat(31) }, "INTERNAL_API_SECRET"],

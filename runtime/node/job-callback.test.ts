@@ -107,10 +107,10 @@ describe("the expiry of an asset", () => {
 });
 
 describe("a completed job", () => {
-  test.each(["running", "failed"])("ignores a late %s report", async (status) => {
+  test.each(["running", "failed"])("refuses a late %s report", async (status) => {
     await report({ status: "completed", fileCount: 3, extractedSize: 9 });
     const before = [await job(), await asset()];
-    await report({ status, error: "late", fileCount: 1 });
+    expect((await post({ status, error: "late", fileCount: 1 })).status).toBe(409);
     expect([await job(), await asset()]).toEqual(before);
   });
 

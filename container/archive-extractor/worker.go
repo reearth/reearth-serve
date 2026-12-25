@@ -586,7 +586,7 @@ func (w *ExtractionWorker) extractAndUpload(ctx context.Context, extractor Archi
 				return entryHashes{}, fmt.Errorf("extract: %w", err)
 			}
 			defer func() { _ = rc.Close() }()
-			body := newEntryReader(rc, entry)
+			body := newEntryReader(w.reporting(ctx, rc), entry)
 			hashes, err := w.uploadFromReader(ctx, entry, body)
 			if err != nil && body.overflowed.Load() {
 				// The S3 client reports that it cannot rewind the body instead.
@@ -663,6 +663,7 @@ func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExt
 		return entryHashes{}, ok, err
 	}
 	defer func() { _ = rc.Close() }()
+	rc = w.reporting(ctx, rc)
 
 	// Side-channel decoder: every byte tee'd to the upload also flows through
 	// flate→MD5/CRC. It consumes at the same rate as the upload, and the

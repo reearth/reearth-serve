@@ -35,6 +35,10 @@ const WARNINGS: ((config: NodeConfig) => string | false)[] = [
   ({ internalApiSecret }) => !internalApiSecret && "INTERNAL_API_SECRET is not set: the cron endpoint refuses every call, so nothing expires and no thumbnail is made",
   ({ internalApiSecret: secret }) => Boolean(secret && secret.length < MIN_SECRET_LENGTH) && `INTERNAL_API_SECRET is shorter than ${MIN_SECRET_LENGTH} characters`,
   ({ signingSecret: secret }) => Boolean(secret && secret.length < MIN_SECRET_LENGTH) && `SIGNING_SECRET is shorter than ${MIN_SECRET_LENGTH} characters`,
+  ({ internalApiSecret, signingSecret }) => Boolean(signingSecret && signingSecret === internalApiSecret) && "SIGNING_SECRET and INTERNAL_API_SECRET are the same: use two, so that losing one does not lose both",
+  ({ containerLauncher, containerCallbackUrl, baseUrl }) =>
+    containerLauncher !== "none" && containerCallbackUrl.startsWith("http:") && new URL(containerCallbackUrl).hostname === new URL(baseUrl).hostname &&
+    "CONTAINER_CALLBACK_URL is http:// on the public host: what containers send can be read on the way. Use an address inside a private network",
   ({ oidcIssuerUrl }) => !oidcIssuerUrl && "OIDC_ISSUER_URL is not set: nobody can sign in",
   ({ oidcIssuerUrl, oidcAudience }) => Boolean(oidcIssuerUrl && !oidcAudience) && "OIDC_AUDIENCE is not set: a token the issuer made for another application may be accepted",
   ({ objectStore }) => Boolean(objectStore && isInternal(objectStore.publicEndpoint)) && "OBJECT_STORE_PUBLIC_ENDPOINT is not set to an address that clients outside can reach, so direct uploads work only inside this network",
@@ -58,7 +62,7 @@ export async function checkConnections({ remoteDatabase, objectStore, containerL
   if (storage) probes.push(problemOf(() => storage.get("assets/settings-check"), describeStoreError));
   if (containerLauncher !== "none" && storage && internalApiSecret) {
     const environments = new RunEnvironments({ grants: new RunGrantCodec(internalApiSecret), callbackUrl: containerCallbackUrl, archiveIndex: false });
-    probes.push(problemOf(() => containerLauncher.create({ environments, storage }).check(), describeError));
+    probes.push(problemOf(() => containerLauncher.create({ environments, storage, phaseOf: async () => "running" }).check(), describeError));
   }
   return (await Promise.all(probes)).filter((problem) => problem !== null);
 }

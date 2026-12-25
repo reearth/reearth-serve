@@ -3,12 +3,12 @@ kills: ^TestEntryLargerThanDeclaredIsNotStored$/^a.png$
 diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
 --- a/container/archive-extractor/worker.go
 +++ b/container/archive-extractor/worker.go
-@@ -592,7 +592,7 @@
+@@ -581,7 +581,7 @@
  				return entryHashes{}, fmt.Errorf("extract: %w", err)
  			}
  			defer func() { _ = rc.Close() }()
--			body := newEntryReader(rc, entry)
-+			body := newCappedReader(rc, 1<<62, nil)
+-			body := newEntryReader(w.reporting(ctx, rc), entry)
++			body := newCappedReader(w.reporting(ctx, rc), 1<<62, nil)
  			hashes, err := w.uploadFromReader(ctx, entry, body)
  			if err != nil && body.overflowed.Load() {
  				// The S3 client reports that it cannot rewind the body instead.

@@ -1,9 +1,9 @@
 import { Worker } from "node:worker_threads";
 import type { GeneratedThumbnail, InlineGenerator } from "../../../core/thumbnail/consumer";
 import type { InlineFormat } from "../../../core/thumbnail/plan";
-import { PermanentThumbnailFailure, type InlineLimits } from "../../../core/thumbnail/port";
+import { PermanentThumbnailFailure, ThumbnailTimeout, type InlineLimits } from "../../../core/thumbnail/port";
 
-export type ImageTask = { source: ArrayBuffer; format: InlineFormat };
+export type ImageTask = { source: ArrayBuffer; format: InlineFormat; maxPixels: number };
 /** `failure` is about the image, so another attempt would end the same way. */
 export type TaskResult = { thumbnails: GeneratedThumbnail[] } | { failure: string };
 
@@ -30,12 +30,14 @@ const HEAP_MIB = 128;
 export class ThumbnailThread {
   readonly #entry: URL;
   readonly #timeoutMs: number;
+  readonly #maxPixels: number;
   /** One image at a time, because each may need hundreds of megabytes. */
   #last: Promise<unknown> = Promise.resolve();
 
-  constructor({ entry = new URL("./worker.mjs", import.meta.url), timeoutMs = TIMEOUT_MS }: { entry?: URL; timeoutMs?: number } = {}) {
+  constructor({ maxPixels, entry = new URL("./worker.mjs", import.meta.url), timeoutMs = TIMEOUT_MS }: { maxPixels: number; entry?: URL; timeoutMs?: number }) {
     this.#entry = entry;
     this.#timeoutMs = timeoutMs;
+    this.#maxPixels = maxPixels;
   }
 
   /**
@@ -43,7 +45,7 @@ export class ThumbnailThread {
    * a permanent failure, because a busy machine may be the reason.
    */
   readonly generate: InlineGenerator = async (source, format) => {
-    const running = this.#last.then(() => this.#run({ source, format }));
+    const running = this.#last.then(() => this.#run({ source, format, maxPixels: this.#maxPixels }));
     this.#last = running.catch(() => {});
     const result = await running;
     if ("failure" in result) throw new PermanentThumbnailFailure(result.failure);
@@ -62,7 +64,7 @@ export class ThumbnailThread {
     let timer: NodeJS.Timeout | undefined;
     try {
       return await new Promise<TaskResult>((resolve, reject) => {
-        timer = setTimeout(() => reject(new Error(`no thumbnails after ${this.#timeoutMs / 1000} seconds`)), this.#timeoutMs);
+        timer = setTimeout(() => reject(new ThumbnailTimeout(`no thumbnails after ${this.#timeoutMs / 1000} seconds`)), this.#timeoutMs);
         worker.once("message", resolve);
         worker.once("error", (e: Error & { code?: string }) => {
           if (e.code === "ERR_WORKER_OUT_OF_MEMORY") resolve({ failure: "out of memory" });

@@ -39,6 +39,26 @@ export async function adoptD1Copy(db: SqlClient, empty: SqlClient, migrations: M
   return names;
 }
 
+const LOAD_STATEMENTS = 500;
+const LOAD_LENGTH = 1024 * 1024;
+
+/** Fills an empty database from what `wrangler d1 export` wrote. After a failure it holds a part, and has to be emptied. */
+export async function loadD1Export(db: SqlClient, sql: string): Promise<void> {
+  const { rows } = await db.execute(SCHEMA_SQL);
+  if (rows.length > 0) throw new Error("the database is not empty");
+  let batch: { sql: string }[] = [];
+  let length = 0;
+  for (const statement of splitStatements(sql)) {
+    if (batch.length === LOAD_STATEMENTS || length + statement.length > LOAD_LENGTH) {
+      await db.batch(batch);
+      [batch, length] = [[], 0];
+    }
+    batch.push({ sql: statement });
+    length += statement.length;
+  }
+  await db.batch(batch);
+}
+
 async function schemaOf(db: SqlClient): Promise<Map<string, string>> {
   const { rows } = await db.execute(SCHEMA_SQL);
   return new Map(rows.map((row) => [`${row.type} ${row.name}`, String(row.sql).replace(/\s+/g, " ").trim()]));

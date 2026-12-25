@@ -72,7 +72,7 @@ describe("config", () => {
     expect(loadConfig({ BLOB_STORAGE_ENABLED: "true", INTEGRITY_BACKFILL_ENABLED: "true", INTEGRITY_BACKFILL_BATCH_SIZE: "7" }).backfill)
       .toEqual({ enabled: true, batchSize: 7 });
     expect(loadConfig({ INTEGRITY_BACKFILL_ENABLED: "true" }).backfill.enabled).toBe(false);
-    expect(loadConfig({ INTEGRITY_BACKFILL_BATCH_SIZE: "nope" }).backfill.batchSize).toBe(2);
+    expect(() => loadConfig({ INTEGRITY_BACKFILL_BATCH_SIZE: "nope" })).toThrow("INTEGRITY_BACKFILL_BATCH_SIZE");
   });
 });
 

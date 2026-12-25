@@ -4,7 +4,9 @@ import type { ThumbnailGeneratorParams } from "../../core/container/port";
 import { runCron } from "./cron";
 import { buildNodeRuntime, type NodeRuntime } from "./deps";
 import { createNodeHandler } from "./index";
-import { png, put } from "./thumbnail-fixture";
+import { consumeThumbnails } from "../../core/thumbnail/consumer";
+import { message, png, put } from "./thumbnail-fixture";
+import { ThumbnailThread } from "./thumbnail/generator";
 
 let warnings: string[];
 beforeEach(() => {
@@ -67,6 +69,21 @@ test("a container gets only what this process does not take", async () => {
   expect(asked.map((params) => params.assetId)).toEqual(["large"]);
   expect(await runtime.thumbnailQueue.depth()).toBe(0);
 }, 60_000);
+
+test("an image that runs out of time is tried once more, then given up", async () => {
+  const { deps } = buildNodeRuntime({});
+  const image = png(300, 200);
+  await deps.metadata.save({ id: "slow", filename: "photo.png", contentType: "image/png", size: image.byteLength, createdAt: 1, expiresAt: 0 }, 0);
+  await put(deps, "assets/slow/photo.png", image);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const thread = new ThumbnailThread({ timeoutMs: 1, maxPixels: 1_000_000 });
+
+  for (const [attempts, outcome] of [[1, "retry"], [2, "ack"]] as const) {
+    const delivery = { ...message({ assetId: "slow", sourceKey: "assets/slow/photo.png", contentType: "image/png", size: image.byteLength }), attempts };
+    await consumeThumbnails([delivery], deps, thread.generate);
+    expect(delivery.outcome).toBe(outcome);
+  }
+});
 
 test.each([["0", 501, 0], [undefined, 202, 1]])("with THUMBNAIL_MAX_MEGAPIXELS=%s, a request for thumbnails is answered %i", async (limit, status, queued) => {
   const runtime = buildNodeRuntime({ BASE_URL: "http://localhost:8787", ANONYMOUS_UPLOAD_ENABLED: "true", THUMBNAIL_MAX_MEGAPIXELS: limit });

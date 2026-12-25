@@ -19,6 +19,7 @@ import { isSha256Hex } from "../asset/integrity";
 import type { Context } from "hono";
 import { jsonError, jsonResponse } from "../openapi";
 import { classify, failMirror } from "./failure-class";
+import { readStatusReport, type StatusReport } from "./report";
 import type { Job } from "./model";
 import { outOfRetries } from "./retry-budget";
 import { recordIndexedArchive } from "./indexed-archive";
@@ -155,10 +156,11 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   const id = c.req.param("id");
   let job = await jobs.find(id);
   if (!job) return jobGone(c, id);
-  const body = await c.req.json<StatusReport>();
+  const report = await readStatusReport(c.req.raw.body);
+  if (!report) return c.json({ error: "Invalid status report" }, 400);
 
   for (let tries = 0; tries < MAX_TRIES; tries++) {
-    const answer = await applyReport(c, job, body);
+    const answer = await applyReport(c, job, report);
     if (answer) return answer;
     job = await jobs.find(id);
     if (!job) return jobGone(c, id);
@@ -178,20 +180,6 @@ async function jobGone(c: Context<AppEnv>, id: string): Promise<Response> {
 
 /** How often a report is judged again because the job changed meanwhile. */
 const MAX_TRIES = 3;
-
-type StatusReport = {
-  status: "running" | "completed" | "failed";
-  totalFiles?: number;
-  fileCount?: number;
-  /** Files that a completed extraction could not store. */
-  failedFiles?: number;
-  extractedSize?: number;
-  error?: string;
-  /** The archive itself is refused, so the cron must not run it again. */
-  permanent?: boolean;
-  sha256?: string;
-  container?: unknown;
-};
 
 /** Null when the job changed after it was read, and nothing was written. */
 async function applyReport(c: Context<AppEnv>, job: Job, body: StatusReport): Promise<Response | null> {
@@ -218,13 +206,19 @@ async function applyReport(c: Context<AppEnv>, job: Job, body: StatusReport): Pr
     return outcome === "changed" ? null : c.json({ ok: true, outcome });
   }
 
-  // Completion is final. A report that arrives after it repeats the one that
-  // completed the job, or comes from a run that was superseded. That run still
-  // wrote files, which are nobody's once the asset or version is deleted.
-  if (job.status === "completed") {
+  // An end is final until Serve starts the job again. Otherwise a container
+  // could reopen its job, and with it its access to the files, at any time. A
+  // report that arrives after it repeats the one that ended the job, or comes
+  // from a run that was superseded. That run still wrote files, which are
+  // nobody's once the asset or version is deleted.
+  if (job.status === "completed" || (job.status === "failed" && body.status === "running")) {
     await queueLeftovers(leftoverStores(c), job);
+    if (body.status !== job.status) return c.json({ error: `The job has already ${job.status}` }, 409);
     return c.json({ ok: true });
   }
+  // Its last steps may have failed the first time, so they run again. The numbers stay, and so does the reason.
+  const again = job.status === "failed" && body.status === "failed";
+  if (again) body = { status: "failed", error: job.error };
 
   job.status = body.status;
   job.updatedAt = Date.now();
@@ -232,7 +226,7 @@ async function applyReport(c: Context<AppEnv>, job: Job, body: StatusReport): Pr
   if (body.status === "running" && !job.startedAt) {
     job.startedAt = Date.now();
   }
-  if (body.status === "completed" || body.status === "failed") {
+  if (body.status !== "running" && !again) {
     job.completedAt = Date.now();
   }
   if (body.totalFiles !== undefined) {

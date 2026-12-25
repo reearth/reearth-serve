@@ -1,8 +1,10 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { ArchiveExtractorParams, IntegrityVerifierOutcome, IntegrityVerifierParams, ThumbnailGeneratorParams } from "../../core/container/port";
+import { ThumbnailTimeout } from "../../core/thumbnail/port";
 import type { ThumbnailSize } from "../../core/thumbnail/sizes";
 import { hashInProcess } from "./integrity";
 import type { LauncherParts, RunLauncher } from "./launcher";
+import { requireReported, RunWatch } from "./run-watch";
 import type { RunEnvironment } from "./run-env";
 import { thumbnailResult } from "./thumbnails";
 
@@ -41,6 +43,7 @@ export class CloudContainerLauncher implements RunLauncher {
   readonly integrityVerifierAvailable = true;
   readonly #options: CloudLauncherOptions;
   readonly #now: () => number;
+  readonly #watch = new RunWatch();
   /** Counting the runs and starting one must not interleave. */
   #starting: Promise<unknown> = Promise.resolve();
 
@@ -72,7 +75,7 @@ export class CloudContainerLauncher implements RunLauncher {
     while ((status = await service.exitStatus(id)) === null) {
       if (this.#now() >= deadline) {
         await service.stop(id);
-        throw new Error(`the thumbnail run ${id} was not done after ${thumbnailTimeoutSeconds} seconds`);
+        throw new ThumbnailTimeout(`the thumbnail run ${id} was not done after ${thumbnailTimeoutSeconds} seconds`);
       }
       await sleep(pollMs);
     }
@@ -84,38 +87,43 @@ export class CloudContainerLauncher implements RunLauncher {
   }
 
   async sweep(): Promise<void> {
-    const { service, thumbnailTimeoutSeconds } = this.#options;
+    const { service, thumbnailTimeoutSeconds, phaseOf } = this.#options;
     const limits: [RunKind, number][] = [["extract", EXTRACTION_LIMIT_MS]];
     // Whoever waits for a thumbnail run stops it, unless that server is gone.
     if (thumbnailTimeoutSeconds !== null) limits.push(["thumbnail", thumbnailTimeoutSeconds * 2000]);
     for (const [kind, limit] of limits) {
-      for (const run of await service.active(kind)) {
-        if (this.#now() - run.createdAt <= limit) continue;
-        console.log(`Stopping run ${run.id}: it is older than ${limit / 1000} seconds`);
+      const runs = await service.active(kind);
+      if (kind === "extract") this.#watch.keepOnly(runs.map(({ id }) => id));
+      for (const run of runs) {
+        const tooOld = this.#now() - run.createdAt > limit;
+        if (!tooOld && !(kind === "extract" && this.#watch.shouldStop(run, await phaseOf(run.subject), this.#now()))) continue;
+        console.log(`Stopping run ${run.id}: ${tooOld ? `it is older than ${limit / 1000} seconds` : "its job is over, or has heard nothing from it"}`);
         await service.stop(run.id);
       }
     }
   }
 
   async check(): Promise<void> {
-    await this.#active();
+    const { service } = this.#options;
+    await Promise.all([service.active("extract"), this.thumbnailGeneratorAvailable && service.active("thumbnail")]);
+  }
+
+  async addressesOfJobs(): Promise<null> {
+    return null;
   }
 
   /** The new run's ID, or null when one for the same subject goes on already. */
   #start(kind: RunKind, subject: string, env: RunEnvironment): Promise<string | null> {
     const started = this.#starting.then(async () => {
-      const active = await this.#active();
-      if (active.some((run) => run.kind === kind && run.subject === subject)) return null;
+      const active = await this.#options.service.active(kind);
+      if (active.some((run) => run.subject === subject)) {
+        if (kind === "extract") requireReported(await this.#options.phaseOf(subject));
+        return null;
+      }
       if (active.length >= this.#options.maxRunning) throw new Error(`no capacity: ${active.length} containers are running`);
       return this.#options.service.start(kind, subject, env);
     });
     this.#starting = started.catch(() => {});
     return started;
-  }
-
-  async #active(): Promise<(ActiveRun & { kind: RunKind })[]> {
-    const kinds: RunKind[] = this.thumbnailGeneratorAvailable ? ["extract", "thumbnail"] : ["extract"];
-    const runs = await Promise.all(kinds.map(async (kind) => (await this.#options.service.active(kind)).map((run) => ({ ...run, kind }))));
-    return runs.flat();
   }
 }

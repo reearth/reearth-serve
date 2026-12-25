@@ -2,6 +2,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, expect, test } from "vitest";
 import { loadConfig, type Env } from "./config";
+import { objectionsOfCloud } from "./platform";
 import { checkConnections, checkSettings } from "./settings";
 
 const COMPLETE: Env = {
@@ -51,6 +52,17 @@ test("what a restart would lose, and what is off, is a warning", () => {
   expect(warnings.map((warning) => warning.split(" ")[0])).toEqual(["OBJECT_STORE_*", "neither", "INTERNAL_API_SECRET", "OIDC_ISSUER_URL"]);
   const internal = checkSettings({ ...COMPLETE, OBJECT_STORE_ENDPOINT: "http://store:7070", OBJECT_STORE_ALLOW_HTTP: "true" });
   expect(internal.warnings).toEqual([expect.stringContaining("OBJECT_STORE_PUBLIC_ENDPOINT")]);
+});
+
+test("one secret for two purposes is a warning", () => {
+  const { warnings } = checkSettings({ ...COMPLETE, SIGNING_SECRET: COMPLETE.INTERNAL_API_SECRET });
+  expect(warnings).toEqual([expect.stringContaining("are the same")]);
+});
+
+test("a cloud refuses what this machine would lose, and tokens made for other applications", () => {
+  expect(objectionsOfCloud(loadConfig({ ...COMPLETE, SQLITE_PATH: "", DATABASE_URL: "https://db.example.com", DATABASE_AUTH_TOKEN: "t" }))).toEqual([]);
+  expect(objectionsOfCloud(loadConfig({ OIDC_ISSUER_URL: "https://id.example.com" })).map((objection) => objection.split(" ")[0]))
+    .toEqual(["DATABASE_URL", "OBJECT_STORE_*", "INTERNAL_API_SECRET", "OIDC_AUDIENCE"]);
 });
 
 let store: Server | undefined;

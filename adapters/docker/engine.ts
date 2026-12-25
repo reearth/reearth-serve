@@ -18,7 +18,12 @@ const summarySchema = z.object({
 });
 export type ContainerSummary = z.infer<typeof summarySchema>;
 
-const networkSchema = z.object({ Name: z.string(), Internal: z.boolean(), Options: z.record(z.string(), z.string()).nullish() });
+const networkSchema = z.object({
+  Name: z.string(),
+  Internal: z.boolean(),
+  Options: z.record(z.string(), z.string()).nullish(),
+  IPAM: z.object({ Config: z.array(z.object({ Subnet: z.string() })).nullish() }).nullish(),
+});
 export type Network = z.infer<typeof networkSchema>;
 const createdSchema = z.object({ Id: z.string() });
 const waitSchema = z.object({ StatusCode: z.number() });
@@ -32,6 +37,13 @@ export class DockerError extends Error {
     super(`docker ${operation} failed (${status ?? "no answer"}): ${reason}`);
     this.name = "DockerError";
     this.status = status;
+  }
+}
+
+/** The daemon, or the container that was waited for, took too long. */
+export class DockerTimeout extends DockerError {
+  constructor(operation: string) {
+    super(operation, null, "timed out");
   }
 }
 
@@ -129,7 +141,7 @@ export class DockerEngine {
         response.on("end", () => resolve({ status: response.statusCode ?? 0, body: Buffer.concat(chunks) }));
         response.on("error", (e) => fail(e.message));
       });
-      request.on("error", (e: NodeJS.ErrnoException) => fail(e.code === "ABORT_ERR" ? "timed out" : (e.code ?? e.message)));
+      request.on("error", (e: NodeJS.ErrnoException) => (e.code === "ABORT_ERR" ? reject(new DockerTimeout(operation)) : fail(e.code ?? e.message)));
       request.end(payload);
     });
   }

@@ -40,6 +40,11 @@ export interface InlineLimits {
  */
 export const ISOLATE_INLINE_LIMITS: InlineLimits = { maxBytes: 4 * 1024 * 1024, maxPixels: 1024 * 1024 };
 
+/** Generation that ran out of time. Trying again helps only when the machine was busy, and holds up everyone else meanwhile. */
+export class ThumbnailTimeout extends Error {
+  override name = "ThumbnailTimeout";
+}
+
 /** Generation that would fail the same way again, so it is not retried. */
 export class PermanentThumbnailFailure extends Error {
   override name = "PermanentThumbnailFailure";

@@ -123,7 +123,10 @@ export class S3Client {
       operation,
       method,
       url,
-      headers: Object.fromEntries(headers),
+      // Cloud Storage unpacks a file stored with gzip for a client that does not ask
+      // for it, and then says neither its encoding nor its length. Not signed,
+      // because Google's front end changes this header.
+      headers: { ...Object.fromEntries(headers), ...(readsObject && { "Accept-Encoding": "gzip" }) },
       body,
       answerMs,
     });

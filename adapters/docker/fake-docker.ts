@@ -17,7 +17,7 @@ export type FakeContainer = {
 export type FakeDocker = {
   host: DockerHost;
   containers: FakeContainer[];
-  networks: Record<string, { Internal: boolean; Options?: Record<string, string> }>;
+  networks: Record<string, { Internal: boolean; Options?: Record<string, string>; IPAM?: { Config: { Subnet: string }[] } }>;
   /** `METHOD /path` of every request, without the API version and the query. */
   calls: string[];
   /** Answers a call instead of the fake. Return false to leave it to the fake. */

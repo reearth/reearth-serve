@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { RunGrantCodec } from "../../core/container/grant";
-import { PermanentThumbnailFailure } from "../../core/thumbnail/port";
+import { PermanentThumbnailFailure, ThumbnailTimeout } from "../../core/thumbnail/port";
 import { RunEnvironments } from "../container/run-env";
 import { MemoryFileStorage } from "../memory/storage";
 import { DockerEngine } from "./engine";
@@ -16,11 +16,13 @@ const image = { assetId: "a1", versionId: "v1", sourceKey: "assets/a1/v/v1/photo
 let docker: FakeDocker;
 let now: number;
 let storage: MemoryFileStorage;
+let over: Set<string>;
 
 beforeEach(async () => {
   docker = await fakeDocker();
   now = NOW;
   storage = new MemoryFileStorage();
+  over = new Set();
   docker.now = () => now;
   vi.spyOn(console, "log").mockImplementation(() => {});
 });
@@ -40,6 +42,7 @@ function launcher(overrides: Partial<DockerLauncherConfig> = {}): DockerContaine
     engine: new DockerEngine(docker.host),
     environments: new RunEnvironments({ grants: new RunGrantCodec("internal-secret"), callbackUrl: "http://serve:8788", archiveIndex: false, now: () => now }),
     storage,
+    phaseOf: async (jobId) => (over.has(jobId) ? "over" : "running"),
     now: () => now,
   });
 }
@@ -124,6 +127,23 @@ describe("an extraction", () => {
     expect(docker.containers).toEqual([]);
   });
 
+  test("is stopped once its job is over, although it still runs", async () => {
+    const one = launcher();
+    await one.launchArchiveExtractor(extraction);
+    await one.launchArchiveExtractor({ ...extraction, jobId: "job2" });
+    over.add("job1");
+    await one.sweep();
+    expect(names()).toEqual(["serve-extract-job2 running"]);
+  });
+
+  test("connects from the addresses of its network", async () => {
+    docker.networks.jobs.IPAM = { Config: [{ Subnet: "172.30.0.0/16" }, { Subnet: "fd00:1::/64" }] };
+    const list = await launcher().addressesOfJobs();
+    expect([list.check("172.30.9.1"), list.check("172.31.0.1"), list.check("fd00:1::5", "ipv6")]).toEqual([true, false, true]);
+    docker.networks.jobs.IPAM = { Config: [] };
+    await expect(launcher().addressesOfJobs()).rejects.toThrow("which addresses");
+  });
+
   test("that cannot start leaves nothing behind", async () => {
     docker.override = (call, res) => call.endsWith("/start") && (res.writeHead(500).end('{"message":"no such file"}'), true);
     await expect(launcher().launchArchiveExtractor(extraction)).rejects.toThrow("docker start failed (500): no such file");
@@ -171,14 +191,14 @@ describe("thumbnails", () => {
   test("a run that takes too long is stopped", async () => {
     docker.exitStatus = null;
     const slow = launcher({ thumbnail: { image: "thumbnail", memoryMiB: 256, cpus: 1, timeoutSeconds: 0.05 } });
-    await expect(slow.generateThumbnails(image)).rejects.toThrow("timed out");
+    await expect(slow.generateThumbnails(image)).rejects.toThrow(ThumbnailTimeout);
     expect(docker.containers).toEqual([]);
   });
 
   test("a second run of the same image leaves the first alone", async () => {
     docker.exitStatus = null;
     const first = launcher({ thumbnail: { image: "thumbnail", memoryMiB: 256, cpus: 1, timeoutSeconds: 0.5 } }).generateThumbnails(image);
-    const ended = expect(first).rejects.toThrow("timed out");
+    const ended = expect(first).rejects.toThrow(ThumbnailTimeout);
     await vi.waitFor(() => expect(docker.calls).toContain("POST /containers/c1/wait"));
     await expect(launcher().generateThumbnails(image)).rejects.toThrow("another run");
     expect(names()).toEqual(["serve-thumbnail-a1-v1 running"]);
@@ -224,7 +244,7 @@ describe("sweep", () => {
   test("leaves a thumbnail run to the server that waits for it, unless that server is gone", async () => {
     docker.exitStatus = null;
     const waiting = launcher({ thumbnail: { image: "thumbnail", memoryMiB: 256, cpus: 1, timeoutSeconds: 0.5 } }).generateThumbnails(image);
-    const ended = expect(waiting).rejects.toThrow("timed out");
+    const ended = expect(waiting).rejects.toThrow(ThumbnailTimeout);
     await vi.waitFor(() => expect(docker.calls).toContain("POST /containers/c1/wait"));
     docker.containers[0].state = "exited";
     await launcher().sweep();
