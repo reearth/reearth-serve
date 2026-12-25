@@ -1,0 +1,14 @@
+An unsupported archive is reported as worth another run.
+kills: ^TestUnsupportedArchiveIsAPermanentFailure$
+diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
+--- a/container/archive-extractor/worker.go
++++ b/container/archive-extractor/worker.go
+@@ -811,7 +811,7 @@
+ 	return w.updateJobStatusWithRetry(ctx, "failed", 0, 0,
+ 		withError(runErr.Error()+"\n---LOG---\n"+logText),
+ 		func(p *jobStatusPayload) {
+-			p.Permanent = errors.Is(runErr, errArchiveLimit) || errors.Is(runErr, errArchiveUnsupported)
++			p.Permanent = errors.Is(runErr, errArchiveLimit)
+ 		})
+ }
+ 

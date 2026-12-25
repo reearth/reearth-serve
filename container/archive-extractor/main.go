@@ -215,6 +215,7 @@ func loadConfig(env getenv) (*envConfig, error) {
 		setPositive(env, envMaxArchiveEntries, &cfg.Limits.MaxEntries),
 		setPositive(env, envMaxExtractedBytes, &cfg.Limits.MaxTotalBytes),
 		setPositive(env, envMaxCompressionRatio, &cfg.Limits.MaxRatio),
+		setPositive(env, envMaxDecoderMemory, &cfg.Limits.MaxDecoderMemory),
 	); err != nil {
 		return nil, err
 	}

@@ -2,34 +2,32 @@ package main
 
 import (
 	"archive/tar"
-	"compress/gzip"
 	"context"
 	"fmt"
 	"io"
 	"strings"
 )
 
-// TarExtractor implements ArchiveExtractor for tar and tar.gz files.
+// TarExtractor implements ArchiveExtractor for tar files, compressed or not.
 type TarExtractor struct {
-	storage   ObjectStorage
-	key       string
-	isGzipped bool
-	limits    ExtractionLimits
+	storage     ObjectStorage
+	key         string
+	compression tarCompression
+	limits      ExtractionLimits
 }
 
 // NewTarExtractor creates a TarExtractor.
-// Set isGzipped to true for .tar.gz / .tgz files.
-func NewTarExtractor(storage ObjectStorage, key string, isGzipped bool, limits ExtractionLimits) *TarExtractor {
-	return &TarExtractor{storage: storage, key: key, isGzipped: isGzipped, limits: limits}
+func NewTarExtractor(storage ObjectStorage, key string, compression tarCompression, limits ExtractionLimits) *TarExtractor {
+	return &TarExtractor{storage: storage, key: key, compression: compression, limits: limits}
 }
 
 // ListEntries streams tar headers through the callback one at a time.
 func (t *TarExtractor) ListEntries(ctx context.Context, yield func(entry ArchiveEntry) error) error {
-	tr, cleanup, err := t.openTarReader(ctx)
+	tr, err := t.open(ctx)
 	if err != nil {
 		return err
 	}
-	defer cleanup()
+	defer tr.close()
 
 	var offset int64
 	index := 0
@@ -38,7 +36,7 @@ func (t *TarExtractor) ListEntries(ctx context.Context, yield func(entry Archive
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		hdr, err := tr.Next()
+		hdr, err := tr.next()
 		if err == io.EOF {
 			return nil
 		}
@@ -69,44 +67,44 @@ func (t *TarExtractor) ListEntries(ctx context.Context, yield func(entry Archive
 // ExtractAllSequential for batch extraction; this method exists to satisfy
 // the ArchiveExtractor interface and as a fallback for single-entry needs.
 func (t *TarExtractor) ExtractEntry(ctx context.Context, entry ArchiveEntry) (io.ReadCloser, error) {
-	tr, cleanup, err := t.openTarReader(ctx)
+	tr, err := t.open(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	for i := 0; i <= entry.Index; i++ {
-		hdr, err := tr.Next()
+		hdr, err := tr.next()
 		if err == io.EOF {
-			cleanup()
+			tr.close()
 			return nil, fmt.Errorf("entry index %d not found (EOF at %d)", entry.Index, i)
 		}
 		if err != nil {
-			cleanup()
+			tr.close()
 			return nil, fmt.Errorf("failed to read tar header at index %d: %w", i, err)
 		}
 
 		if i == entry.Index {
 			if hdr.Typeflag == tar.TypeDir {
-				cleanup()
+				tr.close()
 				return nil, fmt.Errorf("entry %q is a directory", entry.Path)
 			}
-			return &tarEntryReader{Reader: io.LimitReader(tr, hdr.Size), cleanup: cleanup}, nil
+			return &entryReader{Reader: io.LimitReader(tr, hdr.Size), cleanup: tr.close}, nil
 		}
 	}
 
-	cleanup()
+	tr.close()
 	return nil, fmt.Errorf("entry index %d not found", entry.Index)
 }
 
 // ExtractAllSequential opens the tar archive once and invokes fn for every
 // entry in archive order. This avoids the O(N²) re-scan that
-// per-entry ExtractEntry would incur for tar/tar.gz.
+// per-entry ExtractEntry would incur.
 func (t *TarExtractor) ExtractAllSequential(ctx context.Context, fn func(entry ArchiveEntry, r io.Reader) error) error {
-	tr, cleanup, err := t.openTarReader(ctx)
+	tr, err := t.open(ctx)
 	if err != nil {
 		return err
 	}
-	defer cleanup()
+	defer tr.close()
 
 	index := 0
 	for {
@@ -114,7 +112,7 @@ func (t *TarExtractor) ExtractAllSequential(ctx context.Context, fn func(entry A
 			return err
 		}
 
-		hdr, err := tr.Next()
+		hdr, err := tr.next()
 		if err == io.EOF {
 			return nil
 		}
@@ -139,47 +137,66 @@ func (t *TarExtractor) ExtractAllSequential(ctx context.Context, fn func(entry A
 	}
 }
 
-func (t *TarExtractor) openTarReader(ctx context.Context) (*tar.Reader, func(), error) {
+type tarStream struct {
+	*tar.Reader
+	// tail is what follows the tar data in a compressed stream, or nil when
+	// it is not read.
+	tail    io.Reader
+	closers []io.Closer
+}
+
+func (t *TarExtractor) open(ctx context.Context) (*tarStream, error) {
 	size, err := t.storage.HeadObject(ctx, t.key)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get archive size: %w", err)
+		return nil, fmt.Errorf("failed to get archive size: %w", err)
 	}
 	body, err := t.storage.GetObject(ctx, t.key)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get tar archive: %w", err)
+		return nil, fmt.Errorf("failed to get tar archive: %w", err)
+	}
+	if t.compression.open == nil {
+		return &tarStream{Reader: tar.NewReader(body), closers: []io.Closer{body}}, nil
 	}
 
-	var reader io.Reader = body
-	var closers []io.Closer
-	closers = append(closers, body)
-
-	if t.isGzipped {
-		gz, err := gzip.NewReader(body)
-		if err != nil {
-			_ = body.Close()
-			return nil, nil, fmt.Errorf("failed to create gzip reader: %w", err)
-		}
-		reader = t.limits.capTarStream(gz, size)
-		closers = append(closers, gz)
+	decoded, err := t.compression.open(body, t.limits)
+	if err != nil {
+		_ = body.Close()
+		return nil, fmt.Errorf("failed to create %s reader: %w", t.compression.name, err)
 	}
-
-	tr := tar.NewReader(reader)
-	cleanup := func() {
-		for i := len(closers) - 1; i >= 0; i-- {
-			_ = closers[i].Close()
-		}
+	capped := t.limits.capTarStream(decoded, size)
+	s := &tarStream{Reader: tar.NewReader(capped), closers: []io.Closer{body, decoded}}
+	if t.compression.checkTail {
+		s.tail = capped
 	}
-
-	return tr, cleanup, nil
+	return s, nil
 }
 
-type tarEntryReader struct {
+// next is tar.Reader.Next. At the end of the tar data it reads the rest of the
+// compressed stream, because the checksums come last.
+func (s *tarStream) next() (*tar.Header, error) {
+	hdr, err := s.Next()
+	if err == io.EOF && s.tail != nil {
+		if _, err := io.Copy(io.Discard, s.tail); err != nil {
+			return nil, err
+		}
+	}
+	return hdr, err
+}
+
+func (s *tarStream) close() {
+	for i := len(s.closers) - 1; i >= 0; i-- {
+		_ = s.closers[i].Close()
+	}
+}
+
+// entryReader releases what an entry was read from when it is closed.
+type entryReader struct {
 	io.Reader
 	cleanup func()
 	closed  bool
 }
 
-func (r *tarEntryReader) Close() error {
+func (r *entryReader) Close() error {
 	if !r.closed {
 		r.closed = true
 		r.cleanup()
@@ -195,6 +212,12 @@ func DetectArchiveFormat(filename string) string {
 		return "tar.gz"
 	case strings.HasSuffix(lower, ".tar.bz2"):
 		return "tar.bz2"
+	case strings.HasSuffix(lower, ".tar.xz") || strings.HasSuffix(lower, ".txz"):
+		return "tar.xz"
+	case strings.HasSuffix(lower, ".tar.zst") || strings.HasSuffix(lower, ".tzst"):
+		return "tar.zst"
+	case strings.HasSuffix(lower, ".7z"):
+		return "7z"
 	case strings.HasSuffix(lower, ".tar"):
 		return "tar"
 	case strings.HasSuffix(lower, ".zip"):

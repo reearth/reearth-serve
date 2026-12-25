@@ -33,7 +33,7 @@ type ExtractionConfig struct {
 	VersionID         string // set for a version's job
 	ArchiveKey        string // storage key for the archive file
 	ArchiveFilename   string // original filename (for root prefix detection)
-	ArchiveFormat     string // "zip", "tar", "tar.gz"
+	ArchiveFormat     string // "zip", "7z", "tar", "tar.gz", "tar.bz2", "tar.xz", "tar.zst"
 	WorkerAPIURL      string // Worker API base URL for status updates
 	InternalAPISecret string // shared bearer secret for /api/internal/* callbacks
 	MaxConcurrency    int    // max parallel uploads (default: 48)
@@ -724,10 +724,18 @@ func (w *ExtractionWorker) createExtractor(ctx context.Context) (ArchiveExtracto
 	switch w.cfg.ArchiveFormat {
 	case "zip":
 		return NewZipExtractor(ctx, w.storage, w.cfg.ArchiveKey, w.cfg.ArchiveFilename)
+	case "7z":
+		return NewSevenZipExtractor(ctx, w.storage, w.cfg.ArchiveKey, w.cfg.Limits)
 	case "tar":
-		return NewTarExtractor(w.storage, w.cfg.ArchiveKey, false, w.cfg.Limits), nil
+		return NewTarExtractor(w.storage, w.cfg.ArchiveKey, uncompressed, w.cfg.Limits), nil
 	case "tar.gz", "tgz":
-		return NewTarExtractor(w.storage, w.cfg.ArchiveKey, true, w.cfg.Limits), nil
+		return NewTarExtractor(w.storage, w.cfg.ArchiveKey, gzipCompression, w.cfg.Limits), nil
+	case "tar.bz2":
+		return NewTarExtractor(w.storage, w.cfg.ArchiveKey, bzip2Compression, w.cfg.Limits), nil
+	case "tar.xz":
+		return NewTarExtractor(w.storage, w.cfg.ArchiveKey, xzCompression, w.cfg.Limits), nil
+	case "tar.zst":
+		return NewTarExtractor(w.storage, w.cfg.ArchiveKey, zstdCompression, w.cfg.Limits), nil
 	default:
 		return nil, fmt.Errorf("unsupported archive format: %s", w.cfg.ArchiveFormat)
 	}
@@ -810,7 +818,8 @@ func withError(msg string) jobStatusOption {
 }
 
 // reportFailure sends runErr with the end of the log. An archive over a limit
-// is a permanent failure, because another run would meet the same limit.
+// or of an unsupported kind is a permanent failure, because another run would
+// refuse it too.
 //
 // The key is replaced before the log is cut, or its length would show in what is
 // left.
@@ -822,7 +831,9 @@ func (w *ExtractionWorker) reportFailure(ctx context.Context, runErr error, logT
 	}
 	return w.updateJobStatusWithRetry(ctx, "failed", 0, 0,
 		withError(errText+"\n---LOG---\n"+logText),
-		func(p *jobStatusPayload) { p.Permanent = errors.Is(runErr, errArchiveLimit) })
+		func(p *jobStatusPayload) {
+			p.Permanent = errors.Is(runErr, errArchiveLimit) || errors.Is(runErr, errArchiveUnsupported)
+		})
 }
 
 func (w *ExtractionWorker) withoutArchiveKey(text string) string {

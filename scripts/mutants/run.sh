@@ -22,6 +22,9 @@ for patch in scripts/mutants/*.patch; do
   work="$tmp/$name"
   mkdir -p "$work/$(dirname "$module")"
   cp -R "$module" "$work/$module"
+  # Without them a test that reads fixtures fails for any mutant.
+  mkdir -p "$work/scripts"
+  cp -R scripts/fixtures "$work/scripts/"
   (cd "$work" && git apply "$root/$patch")
   # A mutant that does not compile would fail every test and prove nothing.
   (cd "$work/$module" && go test -count=1 -run '^$' . >/dev/null)

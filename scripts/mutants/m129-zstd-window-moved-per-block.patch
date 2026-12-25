@@ -1,0 +1,14 @@
+The zstd decoder has room for little more than one window.
+kills: ^TestZstdDecoderHasRoomForTwoWindows$
+diff --git a/container/archive-extractor/compression.go b/container/archive-extractor/compression.go
+--- a/container/archive-extractor/compression.go
++++ b/container/archive-extractor/compression.go
+@@ -57,7 +57,7 @@ func newZstdReader(r io.Reader, limits ExtractionLimits) (io.ReadCloser, error)
+ 	maxWindow := uint64(max(limits.MaxDecoderMemory/2, zstd.MinWindowSize))
+ 	d, err := zstd.NewReader(bufio.NewReaderSize(r, decoderBufferSize),
+ 		zstd.WithDecoderConcurrency(1),
+-		zstd.WithDecoderLowmem(false),
++		zstd.WithDecoderLowmem(true),
+ 		zstd.WithDecoderMaxWindow(maxWindow),
+ 		zstd.WithDecoderMaxMemory(maxWindow))
+ 	if err != nil {
