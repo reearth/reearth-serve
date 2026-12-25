@@ -136,3 +136,35 @@ describe("other writers that read a job before it completed", () => {
     expect((await runtime.deps.jobs.find("a1"))?.status).toBe("completed");
   });
 });
+
+describe("the cron starts a job again", () => {
+  const tick = async () => {
+    runtime.deps.extractionStuckThresholdMs = -1000;
+    await handleScheduled(runtime.deps);
+  };
+  const retries = async () => (await runtime.deps.jobs.find("a1"))?.retryCount ?? 0;
+
+  test.each(["failed", "running"])("and counts it when the job reports %s while the message is sent", async (status) => {
+    let starts = 0;
+    runtime.deps.extractionQueue = { send: async () => { starts++; await report({ status, error: "stopped" }); } };
+    for (let i = 0; i < 20; i++) await tick();
+    expect(starts).toBe(5);
+    expect((await state())[0]).toBe("failed");
+  });
+
+  test("only when the count can be saved", async () => {
+    const send = vi.fn(async () => {});
+    runtime.deps.extractionQueue = { send };
+    vi.spyOn(runtime.deps.jobs, "replace").mockRejectedValue(new Error("database"));
+    await tick().catch(() => {});
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  test("and does not count a message that could not be sent", async () => {
+    const before = await runtime.deps.jobs.find("a1");
+    runtime.deps.extractionQueue = { send: async () => { throw new Error("queue"); } };
+    await tick();
+    expect(await retries()).toBe(0);
+    expect(await runtime.deps.jobs.find("a1")).toEqual(before);
+  });
+});
