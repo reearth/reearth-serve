@@ -14,7 +14,7 @@ import { parseCredentialedOrigins } from "../../core/file/cors";
 import { classifyCompatHost, parseCompatHosts, type CompatHostConfig } from "../../core/compat/hosts";
 import { parseSignedPathPrefix } from "../../core/compat/gcs/signed-url";
 import { checkSiteIsolation } from "../../core/site/isolation";
-import { isApexHost, normalizeSiteHostSuffix, siteHostLabel } from "../../core/site/middleware";
+import { isApexHost, isSiteHost, normalizeSiteHostSuffix, siteHostLabel } from "../../core/site/middleware";
 import { MIN_GRANT_SECRET_LENGTH } from "../../core/container/grant";
 import { anonymousUploadEnabled } from "../../core/auth/anonymous-upload";
 import { DEFAULT_BACKFILL_BATCH_SIZE } from "../../core/integrity/backfill";
@@ -178,8 +178,8 @@ export function loadConfig(env: Env, platform: Platform = PLAIN_NODE): NodeConfi
   const containerCallbackUrl = env.CONTAINER_CALLBACK_URL
     ? callbackUrl(env.CONTAINER_CALLBACK_URL, { compatHosts, siteHostSuffix: env.SITE_HOST_SUFFIX })
     : baseUrl;
-  // Any other host is a site's, so the cron and containers would get 404 there.
-  if (ownSide === null && internalPort === null && !isApexHost(new URL(containerCallbackUrl).host, baseUrl, env.SITE_HOST_SUFFIX)) {
+  // With site hosts, any other host is a site's, so the cron would get 404 there.
+  if (ownSide === null && internalPort === null && isSiteHost(new URL(containerCallbackUrl).host, { baseUrl, suffix: env.SITE_HOST_SUFFIX })) {
     throw new Error("CONTAINER_CALLBACK_URL with another host than BASE_URL needs INTERNAL_PORT or SERVE_SIDE");
   }
   const objectStore = objectStoreConfig(env, platform);

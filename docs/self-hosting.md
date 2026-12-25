@@ -222,7 +222,7 @@ settings that every Node server has. These matter when you host Serve yourself:
 | `CONTAINER_LAUNCHER` | `none` | `docker`, or `ecs` and `cloud-run` in those clouds. With `none`, archives are not extracted |
 | `INTERNAL_PORT` | unset | A second port that answers only the cron and containers. The public port then refuses their paths. Required by `docker` and `ecs` |
 | `SERVE_SIDE` | unset | `public` or `internal`: what a server with one port answers. Required by `cloud-run`, where the module starts one service for each |
-| `CONTAINER_CALLBACK_URL` | `BASE_URL` | Where jobs and the cron reach that port. Another host than that of `BASE_URL` needs `INTERNAL_PORT` or `SERVE_SIDE` |
+| `CONTAINER_CALLBACK_URL` | `BASE_URL` | Where jobs and the cron reach that port. With `SITE_HOST_SUFFIX`, another host than that of `BASE_URL` needs `INTERNAL_PORT` or `SERVE_SIDE` |
 | `CONTAINER_MAX_RUNNING` | `4` | Extractions at once, and as many jobs for thumbnails |
 | `CONTAINER_THUMBNAIL_TIMEOUT_SECONDS` | `300` | When a thumbnail job is stopped |
 | `CONTAINER_EXTRACTOR_MEMORY_MB` | `1024` with Docker | Memory of an extraction. The cloud modules set it |

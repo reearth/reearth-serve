@@ -28,8 +28,10 @@ describe("loadConfig", () => {
     expect(loadConfig({ INTERNAL_PORT: "8789", CONTAINER_CALLBACK_URL: "http://serve:8789/" }).containerCallbackUrl).toBe("http://serve:8789");
   });
 
-  test("CONTAINER_CALLBACK_URL with another host needs a side that answers it", () => {
-    const env = { BASE_URL: "https://serve.test", CONTAINER_CALLBACK_URL: "http://serve:8788" };
+  test("with site hosts, CONTAINER_CALLBACK_URL with another host needs a side that answers it", () => {
+    const withoutSites = { BASE_URL: "https://serve.test", CONTAINER_CALLBACK_URL: "http://serve:8788" };
+    expect(loadConfig(withoutSites).containerCallbackUrl).toBe("http://serve:8788");
+    const env = { ...withoutSites, SITE_HOST_SUFFIX: ".sites.example.net", SITE_REGISTRABLE_DOMAIN: "example.net" };
     expect(() => loadConfig(env)).toThrow("CONTAINER_CALLBACK_URL with another host than BASE_URL needs INTERNAL_PORT or SERVE_SIDE");
     expect(loadConfig({ ...env, SERVE_SIDE: "internal" }).side).toBe("internal");
     expect(loadConfig({ ...env, CONTAINER_CALLBACK_URL: "http://localhost:8788" }).side).toBe("both");
