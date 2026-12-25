@@ -86,8 +86,10 @@ async function expectExtracted({ run, last, root }: Extracted, tree: Tree) {
 
 /** What the extractor wrote is read with the code that serves it. */
 async function openInPlace({ container, key, size, filename, root }: Extracted, format: Format) {
-  expect(container).toMatchObject({ index: `${root}/_archive/container.v2`, format });
-  expect(container!.pack).toBe(REPACKED.includes(format) ? `${root}/_archive/pack.v1` : undefined);
+  // The index of a repacked archive describes the copy.
+  const repacked = REPACKED.includes(format);
+  expect(container).toMatchObject({ index: `${root}/_archive/container.v2`, format: repacked ? "pack" : format });
+  expect(container!.pack).toBe(repacked ? `${root}/_archive/pack.v1` : undefined);
   const source = { key, size, filename, format, index: container!.index, pack: container!.pack } as ArchiveSource;
   return open(source);
 }
