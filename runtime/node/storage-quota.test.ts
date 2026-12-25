@@ -323,6 +323,14 @@ describe("a presigned zip whose directory is large enough for an index", () => {
     expect(await indexes()).toHaveLength(1);
   });
 
+  test.each(["an asset", "a version"])("%s whose upload can no longer be used is gone, and not over the quota", async (target) => {
+    const complete = await begin(target);
+    expect((await upload(20)).status).toBe(201);
+    const [key] = (await stored()).filter((k) => k.endsWith("/p.zip"));
+    await runtime.deps.blobRefs.giveUp([key], key.split("/").at(-2)!, Date.now());
+    expect((await complete()).status).toBe(404);
+  });
+
   test.each(["an asset", "a version"])("%s that another request completed first is the answer, although it took the last room", async (target) => {
     const complete = await begin(target);
     const { storageUsage } = runtime.deps;

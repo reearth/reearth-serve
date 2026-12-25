@@ -85,13 +85,30 @@ export async function completeUploadSession(
     throw refusal;
   }
 
+  // A session from before reservations existed has nothing to use up. There the
+  // insert refuses a second completion, and the record that a delete leaves of
+  // the key refuses one after the asset is gone.
+  const reserved = session.reserved === true;
+  // After a failure: what another completion wrote, null when no retry can succeed, or the error again.
+  const recover = async (e: unknown, derived: string[] = []) => {
+    const faster = await alreadyCompleted();
+    if (faster) return faster;
+    // Whether the ledger still lets this upload become an asset.
+    const claimable = async () => (await blobRefs.find(key))?.state === (reserved ? "uploading" : undefined);
+    if (!(e instanceof ProjectGone) && (await claimable())) throw e;
+    // No retry can succeed. The project is gone, or the key is and there is no
+    // asset: the sweep took its reservation, or another completion used it and
+    // its asset has been deleted since. The object may be there all the same.
+    await blobRefs.giveUp([key, ...derived], id, Date.now());
+    await sessions.delete(id);
+    return null;
+  };
+
   // Before the index of a zip is written, which nothing would remove if the client gave up after a refusal.
   try {
     await options.storageUsage?.admit(options.usageScopes ?? [], head.size);
   } catch (e) {
-    const faster = await alreadyCompleted();
-    if (faster) return faster;
-    throw e;
+    return recover(e);
   }
 
   const finalised = await finaliseArchive(
@@ -168,10 +185,6 @@ export async function completeUploadSession(
   // ride in the same write; if the blob cannot be shared any more, the write is
   // made again without them and the row keeps its own key.
   //
-  // A session from before reservations existed has nothing to use up. There the
-  // insert refuses a second completion, and the record that a delete leaves of
-  // the key refuses one after the asset is gone.
-  const reserved = session.reserved === true;
   let adopted: BlobAdoption | null;
   try {
     adopted = await writeWithAdoption(blobRefs, adoption, async (a) => {
@@ -182,17 +195,7 @@ export async function completeUploadSession(
       });
     });
   } catch (e) {
-    const faster = await alreadyCompleted();
-    if (faster) return faster;
-    // Whether the ledger still lets this upload become an asset.
-    const claimable = async () => (await blobRefs.find(key))?.state === (reserved ? "uploading" : undefined);
-    if (!(e instanceof ProjectGone) && (await claimable())) throw e;
-    // No retry can succeed. The project is gone, or the key is and there is no
-    // asset: the sweep took its reservation, or another completion used it and
-    // its asset has been deleted since. The object may be there all the same.
-    await blobRefs.giveUp([key, ...writtenKeys(finalised)], id, Date.now());
-    await sessions.delete(id);
-    return null;
+    return recover(e, writtenKeys(finalised));
   }
   if (adopted) asset.blobKey = adopted.ref.key;
   // Readers of the bytes from here on go through the row (`originalKey`).
