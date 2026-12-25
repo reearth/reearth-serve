@@ -3,6 +3,9 @@ export interface PendingCleanup {
   createdAt: number;
 }
 
+/** How many wait, and since when the one that waits longest does. */
+export type Waiting = { count: number; since: number };
+
 /**
  * Records R2 prefixes whose synchronous deletion (e.g. DELETE /assets/:id)
  * couldn't be completed within the HTTP request's subrequest budget. The
@@ -17,4 +20,9 @@ export interface CleanupPendingStore {
    * written since then may not have been in the listing that emptied it.
    */
   remove(prefix: string, queuedBy: number): Promise<void>;
+  /**
+   * What a run has left to do: the expired assets it may delete, and the queued
+   * prefixes. A prefix waits since it was queued or last moved to the end.
+   */
+  backlog?(now: number): Promise<{ expired: Waiting; queued: Waiting }>;
 }

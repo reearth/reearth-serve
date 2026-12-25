@@ -13,3 +13,6 @@ export type PendingPrefix = { prefix: string; queuedAt: number };
 export const IN_EXTRACTION =
   `EXISTS (SELECT 1 FROM jobs WHERE asset_id = assets.id
      AND type = 'archive-extraction' AND status IN ('pending', 'running'))`;
+
+/** An asset that a run at ?1 may delete. */
+export const EXPIRED = `expires_at > 0 AND expires_at < ?1 AND NOT ${IN_EXTRACTION}`;

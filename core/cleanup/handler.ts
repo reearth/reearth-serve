@@ -1,3 +1,4 @@
+import type { CleanupPendingStore } from "./repository";
 import { cleanupExpiredAssets, drainPendingCleanups, SubrequestBudget } from "./usecase";
 import { SWEEP_RESERVE, sweepBlobs } from "../blob/usecase";
 import { hostingOnExtractionComplete } from "../site/hosting";
@@ -115,6 +116,7 @@ export async function handleScheduled(deps: Deps): Promise<void> {
     console.log(`Cleanup: drained ${drainResult.drainedPrefixes.length} pending prefixes${suffix}`);
   }
   if (longQueue) await expire();
+  await step("counting what still waits", () => logBacklog(pending, budget));
 
   // Stored originals (ADR-017 §5): objects past their grace period with no
   // reference, and one page of orphan reconciliation.
@@ -197,6 +199,18 @@ export async function handleScheduled(deps: Deps): Promise<void> {
   }
 
   if (failures.length > 0) throw new AggregateError(failures, `Cleanup steps failed: ${failures.map(String).join("; ")}`);
+}
+
+/** So that a backlog shows before it costs storage: counts and ages only. */
+async function logBacklog(pending: CleanupPendingStore, budget: SubrequestBudget): Promise<void> {
+  const now = Date.now();
+  const backlog = await pending.backlog?.(now);
+  budget.charge();
+  if (!backlog) return;
+  const minutes = (since: number) => Math.floor((now - since) / 60_000);
+  const { expired, queued } = backlog;
+  if (expired.count > 0) console.warn(`Cleanup: ${expired.count} expired assets still wait, the oldest for ${minutes(expired.since)} minutes`);
+  if (queued.count > 0) console.warn(`Cleanup: ${queued.count} queued prefixes still wait, the oldest for ${minutes(queued.since)} minutes since it was queued or last tried`);
 }
 
 async function reconcileStuckAssets(metadata: MetadataStore, jobs: JobStore, storage: FileStorage): Promise<void> {

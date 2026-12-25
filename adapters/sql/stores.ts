@@ -23,10 +23,10 @@ import { MAX_RETRIES } from "../../core/job/retry-budget";
 import { NO_QUOTAS, type StorageQuotas } from "../../core/usage/quota";
 import { workspaceUsageScope } from "../../core/usage/scope";
 import { admitUsage } from "./usage";
-import type { Row, SqlClient, SqlValue } from "../../core/sql/port";
+import type { Row, SqlClient, SqlResult, SqlValue } from "../../core/sql/port";
 import { compatDeleteByProject } from "./compat";
 import { storageKey } from "../../core/asset/usecase/shared";
-import { CLEANUP_REQUEUE, IN_EXTRACTION } from "./cleanup";
+import { CLEANUP_REQUEUE, EXPIRED } from "./cleanup";
 import { originalUserMetaSteps, VERSION_ROWS } from "./original-versions";
 import { rowToModel, modelToRow, encodeCursor, decodeCursor, queryAll, queryFirst } from "./helpers";
 import { EventRecorder } from "./events";
@@ -618,7 +618,7 @@ export class SqlMetadataStore implements MetadataStore {
   async listExpired(now: number, limit: number): Promise<AssetMetadata[]> {
     const rows = await queryAll(
       this.db,
-      `SELECT * FROM assets WHERE expires_at > 0 AND expires_at < ?1 AND NOT ${IN_EXTRACTION} LIMIT ?2`,
+      `SELECT * FROM assets WHERE ${EXPIRED} LIMIT ?2`,
       [now, limit],
     );
     return rows.map((r) => parseAssetRow(r));
@@ -941,7 +941,7 @@ function parseVersionRow(row: Record<string, unknown>): AssetVersion {
 // SqlCleanupPendingStore (SCA-02)
 // ---------------------------------------------------------------------------
 
-import type { CleanupPendingStore, PendingCleanup } from "../../core/cleanup/repository";
+import type { CleanupPendingStore, PendingCleanup, Waiting } from "../../core/cleanup/repository";
 
 /** Shared with the batch writer's asset delete. */
 export const CLEANUP_PENDING_ADD_SQL =
@@ -965,6 +965,15 @@ export class SqlCleanupPendingStore implements CleanupPendingStore {
 
   async remove(prefix: string, queuedBy: number): Promise<void> {
     await this.db.execute("DELETE FROM cleanup_pending WHERE prefix = ?1 AND created_at <= ?2", [prefix, queuedBy]);
+  }
+
+  async backlog(now: number): Promise<{ expired: Waiting; queued: Waiting }> {
+    const [expired, queued] = await this.db.batch([
+      { sql: `SELECT COUNT(*) AS count, MIN(expires_at) AS since FROM assets WHERE ${EXPIRED}`, args: [now] },
+      { sql: "SELECT COUNT(*) AS count, MIN(created_at) AS since FROM cleanup_pending" },
+    ]);
+    const waiting = ({ rows: [row] }: SqlResult): Waiting => ({ count: row.count as number, since: (row.since as number | null) ?? now });
+    return { expired: waiting(expired), queued: waiting(queued) };
   }
 }
 

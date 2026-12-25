@@ -274,3 +274,30 @@ test("an expired asset with very many files does not hold up the other expired o
   for (let run = 0; run < 5; run++) await handleScheduled(deps);
   expect(left()).toBe(0);
 });
+
+test("a run logs how much still waits and for how long, and nothing when nothing does", async () => {
+  const { deps } = runtime;
+  const lines = () => vi.mocked(console.warn).mock.calls.map(([line]) => String(line)).filter((line) => line.includes("still wait"));
+  neverEmpty("assets/large");
+  await deps.pendingCleanup.add("assets/large/");
+  await expire(0, 100);
+  vi.setSystemTime(Date.now() + 30 * 60_000);
+  await handleScheduled(deps);
+  const { length: left } = await expired();
+  expect(left).toBeGreaterThan(0);
+  expect(lines()).toEqual([
+    `Cleanup: ${left} expired assets still wait, the oldest for 30 minutes`,
+    "Cleanup: 1 queued prefixes still wait, the oldest for 0 minutes since it was queued or last tried",
+  ]);
+
+  vi.mocked(console.warn).mockClear();
+  await deps.pendingCleanup.remove("assets/large/", Date.now());
+  await handleScheduled(deps);
+  await handleScheduled(deps);
+  vi.mocked(console.warn).mockClear();
+  // Not waiting for a run: its archive is still to be extracted.
+  await expire(1, 1);
+  await deps.jobs.save({ id: idOf("a", 1000), assetId: idOf("a", 1000), type: "archive-extraction", status: "pending", createdAt: Date.now(), updatedAt: Date.now(), retryCount: 0 });
+  await handleScheduled(deps);
+  expect(lines()).toEqual([]);
+});
