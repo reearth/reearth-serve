@@ -31,7 +31,7 @@ export interface ContainerLauncher {
   readonly integrityVerifierAvailable: boolean;
   /**
    * Hash a stored object once (ADR-017 §2). A verifier that can do it in
-   * process returns the hash; one that starts an out-of-process run returns
+   * process, for this object, returns the hash; one that starts an out-of-process run returns
    * `{ started: true }`, and the run reports through
    * `POST /api/internal/jobs/:id/status` instead. Either way the result reaches
    * the same use case (`core/integrity/verification.ts`), so nothing above the

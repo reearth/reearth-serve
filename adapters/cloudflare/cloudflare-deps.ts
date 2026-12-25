@@ -74,11 +74,12 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     : null;
 
   const blobStorageEnabled = env.BLOB_STORAGE_ENABLED === "true";
+  const storage = new R2FileStorage(env.STORAGE);
   return {
     metadata: new SqlMetadataStore(sql),
     versions: new SqlVersionStore(sql),
     writes: new SqlAtomicWrites(sql),
-    storage: new R2FileStorage(env.STORAGE),
+    storage,
     uploadSessions: new KeyValueUploadSessionStore(kv),
     presignedUrls: objectStore ? new R2PresignedUrlGenerator(objectStore) : null,
     jobs: new SqlJobStore(sql),
@@ -143,6 +144,7 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
       baseUrl: env.BASE_URL,
       objectStore,
       internalApiSecret: env.INTERNAL_API_SECRET ?? null,
+      storage,
     }),
     extractionStuckThresholdMs:
       parseInt(env.EXTRACTION_STUCK_THRESHOLD_SECONDS || "", 10) * 1000 || DEFAULT_STUCK_THRESHOLD_MS,
