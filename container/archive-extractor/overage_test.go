@@ -62,6 +62,31 @@ func TestEntrySizeWrappedAt4GiBExtracts(t *testing.T) {
 	if got := storage.Options("assets/a/files/a.gml").OriginalSize; got != 1<<32+tail {
 		t.Errorf("stored with original size %d, want the %d bytes it decodes to", got, int64(1<<32+tail))
 	}
+	if manifest := readManifest(t, storage.MemoryStorage, "a"); len(manifest) != 1 || manifest[0].Size != 1<<32+tail {
+		t.Errorf("manifest = %+v, want a size of %d", manifest, int64(1<<32+tail))
+	}
+}
+
+func TestEntrySizeWrappedAt4GiBIsCompressedAgain(t *testing.T) {
+	t.Parallel()
+	const tail = 5000
+	entry := wrappedZeros(t, "a.gml", tail)
+	entry.data = append(entry.data, "other bytes"...)
+
+	storage := &checkpointStorage{MemoryStorage: NewMemoryStorage()}
+	err := runArchive(t, storage, "a", "a.zip", rawZip(t, entry), ExtractionConfig{
+		Limits: ExtractionLimits{MaxRatio: 1 << 20},
+	})
+	if errs := entryErrors(storage); len(errs) > 0 {
+		t.Errorf("entry errors = %q, want none", errs)
+	}
+	assertExtracted(t, err, storage.MemoryStorage, "a", 1)
+	if got := storage.Options("assets/a/files/a.gml").OriginalSize; got != 1<<32+tail {
+		t.Errorf("stored with original size %d, want the %d bytes it decodes to", got, int64(1<<32+tail))
+	}
+	if manifest := readManifest(t, storage.MemoryStorage, "a"); len(manifest) != 1 || manifest[0].Size != 1<<32+tail {
+		t.Errorf("manifest = %+v, want a size of %d", manifest, int64(1<<32+tail))
+	}
 }
 
 // oneFileStorage refuses every upload after the first, whose answer it can lose.

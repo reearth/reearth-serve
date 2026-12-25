@@ -16,8 +16,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/klauspost/compress/flate"
 )
 
 // workerAPITimeout caps every callback to the Worker API. http.DefaultClient
@@ -323,6 +321,9 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 					return
 				}
 			} else {
+				if hashes.size != nil {
+					e.Size = *hashes.size
+				}
 				err = progress.stored(ctx, e, hashes)
 			}
 			if err != nil {
@@ -555,6 +556,7 @@ func (w *ExtractionWorker) extractAndUpload(ctx context.Context, extractor Archi
 	rde, transmuxable := extractor.(RawDeflateExtractor)
 	transmuxable = transmuxable && ShouldCompress(entry.NormalizedPath, entry.Size)
 
+	var again *compressAgainError
 	var lastErr error
 	for attempt := 1; attempt <= extractEntryAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
@@ -563,11 +565,14 @@ func (w *ExtractionWorker) extractAndUpload(ctx context.Context, extractor Archi
 		hashes, err := func() (entryHashes, error) {
 			if transmuxable {
 				hashes, handled, err := w.transmuxUpload(ctx, rde, entry, overage)
-				if handled {
+				if errors.As(err, &again) {
+					log.Printf("compressing %q again: its data has tiny blocks or is followed by something else", cutText(entry.NormalizedPath))
+					entry.Size = again.size
+				} else if handled {
 					return hashes, err
 				}
-				// Entry turned out not to be raw-deflate (stored, exotic
-				// method) — take the decompress path below from now on.
+				// Take the decompress path below from now on: the entry is not
+				// raw-deflate (stored, exotic method), or not worth keeping so.
 				transmuxable = false
 			}
 			rc, err := extractor.ExtractEntry(ctx, entry)
@@ -580,6 +585,15 @@ func (w *ExtractionWorker) extractAndUpload(ctx context.Context, extractor Archi
 			if err != nil && body.overflowed.Load() {
 				// The S3 client reports that it cannot rewind the body instead.
 				return entryHashes{}, fmt.Errorf("upload: %w", body.overflow)
+			}
+			if err == nil && again != nil && hashes.md5 != again.md5 {
+				if delErr := w.storage.DeleteObject(ctx, w.cfg.keyRoot()+"/files/"+entry.NormalizedPath); delErr != nil {
+					log.Printf("warning: failed to delete unverified object %s: %v", cutText(entry.NormalizedPath), w.errorText(delErr))
+				}
+				return entryHashes{}, errors.New("the entry was read differently the second time")
+			}
+			if again != nil {
+				hashes.size = &again.size
 			}
 			return hashes, err
 		}()
@@ -604,6 +618,17 @@ func (w *ExtractionWorker) extractAndUpload(ctx context.Context, extractor Archi
 	return entryHashes{}, lastErr
 }
 
+// compressAgainError is returned for an entry that passed every check but whose
+// data should not be stored as it is: it is cut into tiny blocks, or something
+// follows it that would end up before the gzip trailer. It holds what the entry
+// decodes to, because the directory may hold its size modulo 2^32.
+type compressAgainError struct {
+	size int64
+	md5  string
+}
+
+func (e *compressAgainError) Error() string { return "the data has to be compressed again" }
+
 // singlePutMaxBytes is the largest object we upload with one PutObject call.
 // R2 caps a single PUT at ~5 GiB; transmuxed objects above this stream
 // through the multipart path instead (contentLength -1).
@@ -625,7 +650,7 @@ const singlePutMaxBytes = 4 << 30
 // gzip trailer holds the length modulo 2^32 as well.
 //
 // handled=false means the entry isn't raw-deflate-accessible and the caller
-// must extract it the normal way.
+// must extract it the normal way. So it must after a compressAgainError.
 func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExtractor, entry ArchiveEntry, overage *overageAllowance) (hashes entryHashes, handled bool, err error) {
 	rc, wantCRC, ok, err := rde.OpenRawDeflate(ctx, entry)
 	if !ok || err != nil {
@@ -639,19 +664,18 @@ func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExt
 	// the TeeReader can never block on a stalled pipe.
 	pr, pw := io.Pipe()
 	type hashResult struct {
-		sum  string
-		size int64
-		err  error
+		sum      string
+		size     int64
+		followed bool // by bytes that no client can read past
+		wasteful bool
+		err      error
 	}
 	hashCh := make(chan hashResult, 1)
 	go func() {
 		h := md5.New()
 		c := crc32.NewIEEE()
-		fr := flate.NewReader(pr)
-		n, err := io.Copy(io.MultiWriter(h, c), &overageReader{r: fr, declared: entry.Size, allowance: overage})
-		if cerr := fr.Close(); err == nil {
-			err = cerr
-		}
+		data, blocks := newDeflateReader(pr)
+		n, err := io.Copy(io.MultiWriter(h, c), &overageReader{r: data, declared: entry.Size, allowance: overage})
 		lengthDiffers := uint32(n) != uint32(entry.Size)
 		switch {
 		case err != nil:
@@ -663,7 +687,10 @@ func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExt
 			err = fmt.Errorf("crc32 mismatch: central directory %08x, decoded %08x", wantCRC, c.Sum32())
 		}
 		_, _ = io.Copy(io.Discard, pr)
-		hashCh <- hashResult{sum: fmt.Sprintf("md5:%x", h.Sum(nil)), size: n, err: err}
+		hashCh <- hashResult{
+			sum: fmt.Sprintf("md5:%x", h.Sum(nil)), size: n, err: err,
+			followed: blocks.end != entry.CompressedSize, wasteful: blocks.wasteful(n),
+		}
 	}()
 
 	size := int64(len(gzipMemberHeader)) + entry.CompressedSize + gzipTrailerSize
@@ -686,12 +713,13 @@ func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExt
 	res := <-hashCh
 	// Delivery trusts the size stored with the object, and nothing else can
 	// change one that had wrapped. The object goes first, because it would stay
-	// if storing it again failed. A failed upload may have stored it too.
+	// if storing it again failed. A failed upload may have stored it too. When it
+	// cannot be deleted, storing it again overwrites it.
 	wrapped := res.err == nil && res.size != entry.Size
-	var delErr error
-	if wrapped {
-		if delErr = w.storage.DeleteObject(ctx, r2Key); delErr != nil {
-			log.Printf("warning: failed to delete object %s with a wrapped size: %v", cutText(r2Key), w.errorText(delErr))
+	replace := wrapped || res.err == nil && res.followed
+	if replace {
+		if delErr := w.storage.DeleteObject(ctx, r2Key); delErr != nil {
+			log.Printf("warning: failed to delete object %s to replace it: %v", cutText(r2Key), w.errorText(delErr))
 		}
 	}
 	if putErr != nil {
@@ -706,12 +734,16 @@ func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExt
 		}
 		return entryHashes{}, true, fmt.Errorf("verify deflate stream: %w", res.err)
 	}
+	// The ordinary path decides by the true size whether to compress at all, as
+	// the manifest does. It overwrites an object that only has tiny blocks.
+	if res.followed || res.wasteful || !ShouldCompress(entry.NormalizedPath, res.size) {
+		return entryHashes{}, true, &compressAgainError{size: res.size, md5: res.sum}
+	}
 	if wrapped {
-		if delErr != nil {
-			return entryHashes{}, true, fmt.Errorf("replace object: %w", delErr)
-		}
 		entry.Size = res.size
-		return w.transmuxUpload(ctx, rde, entry, overage)
+		hashes, handled, err := w.transmuxUpload(ctx, rde, entry, overage)
+		hashes.size = &res.size
+		return hashes, handled, err
 	}
 	return entryHashes{md5: res.sum, sha256: body.sum()}, true, nil
 }
