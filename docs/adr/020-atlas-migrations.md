@@ -145,8 +145,9 @@ second of two PRs that both add `0008`, which then renumbers.
 
 A `migrations` CI job runs `npm run db:check` against the PR's base branch,
 and on a push to `main` against the commit before the push. It
-has `contents: read` and no secrets. `deploy` needs it, so a failing gate
-blocks a deploy. The deploy job itself never downloads Atlas.
+has `contents: read` and no secrets. The `CI` job needs it and `deploy` needs
+the `CI` job, so a failing gate blocks a deploy. The deploy job itself never
+downloads Atlas.
 
 The job must stay secretless. `migrate validate` and `migrate lint` replay
 the PR's SQL in a real SQLite, and SQL such as `ATTACH DATABASE` can write

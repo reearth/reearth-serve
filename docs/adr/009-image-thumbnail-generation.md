@@ -161,16 +161,17 @@ Enqueue trigger: the uploads in `core/asset/usecase/{upload,upload-version,compl
 Consumer dispatch logic:
 
 ```
-size ≤ 20 MiB and width × height ≤ 6 MP  → Worker in-process (jSquash)
+size ≤ 4 MiB and width × height ≤ 6 MP   → Worker in-process (jSquash)
 otherwise                                → Cloudflare Container (Go + libvips)
 ```
 
-Decode memory follows pixel count, not file size. RGBA costs 4 bytes per pixel and the Worker pipeline holds about three copies at peak (decoder WASM heap, JS `ImageData`, resize WASM heap). The original rule assumed a 20 MiB file decodes to under 120 MiB; in practice a 4 MB, 12 MP phone JPEG peaks near 150 MiB and exceeds the 128 MiB isolate limit. The consumer therefore reads the dimensions from the image header (`core/thumbnail/dimensions.ts`) and sends anything over 6 MP, or with an unreadable header, to the container. Both thresholds are constants in `core/thumbnail/handler.ts`. The pixel limit applies only when `ContainerLauncher.thumbnailGeneratorAvailable` is true; a runtime without the container (Node, or a Worker missing the binding or R2 credentials) keeps every image under 20 MiB in-process rather than failing it.
+Decode memory follows pixel count, not file size. RGBA costs 4 bytes per pixel and the Worker pipeline holds about three copies at peak (decoder WASM heap, JS `ImageData`, resize WASM heap). The original rule assumed a 20 MiB file decodes to under 120 MiB; in practice a 4 MB, 12 MP phone JPEG peaks near 150 MiB and exceeds the 128 MiB isolate limit. The consumer therefore reads the dimensions from the image header (`core/thumbnail/dimensions.ts`) and sends anything over 6 MP, or with an unreadable header, to the container. Both thresholds are constants in `core/thumbnail/handler.ts`. The pixel limit applies only when `ContainerLauncher.thumbnailGeneratorAvailable` is true; a runtime without the container (Node, or a Worker missing the binding or R2 credentials) keeps every image up to 4 MiB in-process rather than failing it. A larger one fails there. The size is that of the stored object, and it bounds the decode time: a PNG of 3 MiB can unpack to 3 GiB, which took 2 seconds, and the limit was 20 MiB before.
 
 **Worker path** (`core/thumbnail/`):
 - Packages: `@jsquash/jpeg`, `@jsquash/png`, `@jsquash/webp`, `@jsquash/resize`.
 - Decode once, then resize from the largest size down, each step from the previous result, encode each to WebP and write it under `_thumbs/`.
-- No GIF decoder. A GIF of at most 20 MiB and 6 MP is sent to this path, fails, and ends in the dead-letter queue. It needs to go to the container instead.
+- A JPEG with more than 100 scans gets no thumbnails, as in the container, and is not sent there. A JPEG over 4 MiB goes to the container before its scans are counted; the container refuses it, and the message ends in the dead-letter queue. Its size does not bound the decode time, because the decoder goes over the whole image once per scan.
+- No GIF decoder. A GIF of at most 4 MiB and 6 MP is sent to this path, fails, and ends in the dead-letter queue. It needs to go to the container instead.
 
 **Container path** (`container/thumbnail/`):
 - Go and libvips through `govips`. libvips streams JPEG/PNG decode with bounded memory.
@@ -277,7 +278,7 @@ A bulk regeneration mode (across all versions / all image assets) is deferred un
 | 1 | Key helpers. Delivery by path and by `?thumb=` in `core/file/handler.ts`, and the 404 | Built |
 | 2 | `reearth-serve-thumbnail` queue, with a producer in the three upload paths | Built |
 | 3 | In-process generator (`core/thumbnail/`) with jSquash, all four sizes | Built, except GIF and the marker |
-| 4 | Container generator (`container/thumbnail/`) with libvips, for sources over 20 MiB or 6 MP | Built |
+| 4 | Container generator (`container/thumbnail/`) with libvips, for sources over 4 MiB or 6 MP | Built |
 | 5 | Web UI: thumbnails in the asset list and detail, with fallback | Not built |
 | 6 | Regeneration endpoint. Metrics: success rate, generation latency, size distribution | Not built |
 | 7 | AVIF output, HEIC input. Re-evaluate sizes against real corpus | Not built |

@@ -3,9 +3,9 @@ kills: ^TestDroppedTarConnectionLeavesTheEntryForTheNextRun$
 diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
 --- a/container/archive-extractor/worker.go
 +++ b/container/archive-extractor/worker.go
-@@ -412,7 +412,7 @@
- 			}
+@@ -435,7 +435,7 @@
  			log.Printf("error extracting %q: %v", cutText(e.NormalizedPath), w.errorText(err))
+ 			failedOn = err
  			failed = &EntryError{Index: e.Index, Path: e.NormalizedPath, Error: w.withoutArchiveKey(err.Error())}
 -			return nil // continue with the next entry
 +			return settleFailed()

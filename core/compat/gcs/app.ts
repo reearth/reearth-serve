@@ -2,7 +2,7 @@ import { Hono, type Context, type MiddlewareHandler } from "hono";
 import type { Deps } from "../../types";
 import { deliverObject } from "../../file/handler";
 import { createHasher, base64Of, crc32cBase64, fromBase64 } from "../hash";
-import { objectLayer, type ObjectLayerDeps } from "../layer";
+import { authorizeBucket, objectLayer, type ObjectLayerDeps } from "../layer";
 import { MAX_LIST_RESULTS, type ListQuery } from "../list";
 import { parseObjectKey, type ExactHashes, type ObjectKey, type PutMeta, type SizedBody } from "../model";
 import { resumableUploads, type Chunk, type DeclaredHashes, type UploadStatus } from "../upload";
@@ -114,8 +114,12 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
   });
 
   app.post("/token", async (c) => {
-    const form = await c.req.parseBody().catch(() => ({} as Record<string, unknown>));
-    const field = (name: string) => (typeof form[name] === "string" ? form[name] : undefined);
+    const form = await tokenForm(c);
+    if (!form) return c.json({ error: "invalid_request", error_description: "The request body is too large." } satisfies TokenError, 413, { "Cache-Control": "no-store" });
+    const field = (name: string) => {
+      const value = form.get(name);
+      return typeof value === "string" ? value : undefined;
+    };
     const result = await exchangeAssertion(
       deps.compat,
       { grantType: field("grant_type"), assertion: field("assertion") },
@@ -187,6 +191,9 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
     if (unread) return gcsError("json", "invalid", unread);
     const range = contentRangeOf(c.req.header("Content-Range"));
     if (!range) return gcsError("json", "invalid", "Invalid Content-Range.");
+    if (range !== "query" && isShortChunk(range)) {
+      return gcsError("json", "invalid", `Every chunk but the last holds at least ${MIN_CHUNK_BYTES} bytes.`);
+    }
     const declared = declaredHashesOf(c.req.header("X-Goog-Hash"));
     if (!declared) return gcsError("json", "invalid", "Invalid X-Goog-Hash.");
     const uploads = uploadsOf(c);
@@ -225,12 +232,17 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
     if (!generationMatch.ok) return gcsError("json", "invalid", "Invalid ifGenerationMatch.");
     const unread = unreadAcl(c, { query: "predefinedAcl" }, "use the query parameter predefinedAcl");
     if (unread) return gcsError("json", "invalid", unread);
+    const bucket = c.req.param("bucket");
+    // The layer checks again when it writes. These two read a body before they reach it.
+    if (uploadType !== "media") {
+      const allowed = await authorizeBucket(deps, c.get("service"), bucket, "create_asset");
+      if (!allowed.ok) return compatErrorResponse("json", allowed.error);
+    }
     if (uploadType === "resumable") {
       const begun = await beginUpload(c);
       if (begun instanceof Response) return begun;
       const key = parseObjectKey(begun.name ?? "");
       if (!key) return gcsError("json", "invalid", "Invalid object name.");
-      const bucket = c.req.param("bucket");
       const result = await uploadsOf(c).begin(bucket, key, { ...begun.meta, ifGenerationMatch: generationMatch.value });
       if (!result.ok) return compatErrorResponse("json", result.error);
       const location = `${apiOrigin}/upload/storage/v1/b/${encodeURIComponent(bucket)}/o?uploadType=resumable&upload_id=${result.value}`;
@@ -240,7 +252,7 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
     if (upload instanceof Response) return upload;
     const key = parseObjectKey(upload.name ?? "");
     if (!key) return gcsError("json", "invalid", "Invalid object name.");
-    const result = await layerOf(c).put(c.req.param("bucket"), key, { ...upload.meta, ifGenerationMatch: generationMatch.value }, upload.body);
+    const result = await layerOf(c).put(bucket, key, { ...upload.meta, ifGenerationMatch: generationMatch.value }, upload.body);
     if (!result.ok) return compatErrorResponse("json", result.error);
     return c.json(objectResource(result.value, apiOrigin));
   });
@@ -295,7 +307,7 @@ function xmlObjectOf(path: string | null): { bucket: string; key: ObjectKey } | 
 }
 
 function isAclName(name: string): boolean {
-  return /^(acl|predefinedacl|x-(goog|amz)-(acl|grant-.*))$/i.test(name);
+  return /^(acl|(destination)?predefinedacl|x-(goog|amz)-(acl|grant-.*))$/i.test(name);
 }
 
 /**
@@ -400,6 +412,16 @@ type Upload = { name: string | null; meta: Omit<PutMeta, "ifGenerationMatch">; b
 
 const RESUMABLE_METADATA_MAX_BYTES = 64 * 1024;
 
+const TOKEN_FORM_MAX_BYTES = 64 * 1024;
+
+/** Null for a body over the limit: it is read before the caller is known. A body that is no form reads as an empty one. */
+async function tokenForm(c: Context<GcsEnv>): Promise<FormData | null> {
+  const raw = await readCapped(c.req.raw.body, TOKEN_FORM_MAX_BYTES);
+  if (!raw) return null;
+  return new Response(raw as Uint8Array<ArrayBuffer>, { headers: { "Content-Type": c.req.header("Content-Type") ?? "" } }).formData()
+    .catch(() => new FormData());
+}
+
 /** GCS answers a cancelled resumable upload with 499. */
 const CLIENT_CLOSED_REQUEST = 499;
 
@@ -444,6 +466,13 @@ export function contentRangeOf(header: string | undefined): Chunk | "query" | nu
   const end = Number(match[2]);
   if (!Number.isSafeInteger(end) || end < start || (total !== null && end >= total)) return null;
   return { start, size: end - start + 1, total };
+}
+
+/** GCS asks for multiples of this from every chunk but the last, which is the one that ends at the declared total. */
+export const MIN_CHUNK_BYTES = 256 * 1024;
+
+function isShortChunk({ start, size, total }: Chunk): boolean {
+  return start !== null && start + size !== total && size < MIN_CHUNK_BYTES;
 }
 
 export function declaredHashesOf(header: string | undefined): DeclaredHashes | null {
