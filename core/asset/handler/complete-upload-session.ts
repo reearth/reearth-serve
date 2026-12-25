@@ -2,6 +2,7 @@ import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../../types";
+import type { UploadPart } from "../model";
 import { toUploadResponse } from "../response";
 import { completeUploadSession } from "../usecase";
 import { accessCtx, authorizeProject } from "../../auth/access";
@@ -21,13 +22,13 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
       requestBody: {
         required: false,
         description: "Only read when Content-Type is application/json. Required for multipart sessions.",
-        // This route parses its body by hand (no validator), so it points at the
+        // This route reads its body only when there is one (no validator), so it points at the
         // named component directly; core/openapi.ts emits it from the registry.
         content: { "application/json": { schema: schemaRef(completeUploadBodySchema), examples: completeUploadExamples } },
       },
       responses: {
         201: jsonResponse("Upload completed", uploadResultResponseSchema, assetUploadResultExamples),
-        400: jsonError("The uploaded content is labelled gzip but is not gzip data. The upload is discarded"),
+        400: jsonError("The body is not valid, or the uploaded content is labelled gzip but is not gzip data. Such an upload is discarded"),
         404: jsonError("Upload session not found"),
         422: jsonError("Declared SHA-256 does not match the uploaded bytes; nothing was stored"),
       },
@@ -58,11 +59,14 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
     }
 
     // For multipart uploads, client sends parts with ETags
-    let parts: { partNumber: number; etag: string }[] | undefined;
+    let parts: UploadPart[] | undefined;
     const contentType = c.req.header("Content-Type") || "";
     if (contentType.includes("application/json")) {
-      const body = await c.req.json<{ parts?: { partNumber: number; etag: string }[] }>();
-      parts = body.parts;
+      const body = completeUploadBodySchema.safeParse(await c.req.json().catch(() => undefined));
+      if (!body.success) {
+        return c.json({ error: "The body must be JSON with `parts`, each with a `partNumber` and an `etag`" }, 400);
+      }
+      parts = body.data.parts;
     }
 
     const sessionId = c.get("sessionId");

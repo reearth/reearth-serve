@@ -62,6 +62,16 @@ function attach(ref: BlobRefKey, from: "uploading" | "ready", now: number, guard
   ];
 }
 
+/** Fail the batch, as `requireState` does, if the ledger has a row for `key`. */
+function requireUnknown(key: string, now: number, guard: SqlGuard): SqlStatement {
+  const g = guard(3);
+  return {
+    sql: `INSERT INTO blob_refs (key, ref_count, state, created_at, updated_at)
+            SELECT ?1, 0, NULL, ?2, ?2 WHERE EXISTS (SELECT 1 FROM blob_refs WHERE key = ?1) AND ${g.sql}`,
+    args: [key, now, ...g.args],
+  };
+}
+
 /** End a reservation whose key the ledger need not remember. */
 function useUp(key: string, now: number, guard: SqlGuard): SqlStatement[] {
   const g = guard(2);
@@ -97,6 +107,8 @@ export function originalStatements(original: OriginalSource, now: number, guard:
   switch (original.kind) {
     case "classic":
       return useUp(original.key, now, guard);
+    case "unreserved":
+      return [requireUnknown(original.key, now, guard)];
     case "written":
       return attach(original.ref, "uploading", now, guard);
     case "shared":
@@ -108,7 +120,7 @@ export function originalStatements(original: OriginalSource, now: number, guard:
       ];
     case "adopted":
       return [
-        ...(original.reserved ? [requireState(original.retire.key, "uploading", now, guard)] : []),
+        original.reserved ? requireState(original.retire.key, "uploading", now, guard) : requireUnknown(original.retire.key, now, guard),
         ...attach(original.ref, "ready", now, guard),
         retire(original.retire, now, guard),
       ];
