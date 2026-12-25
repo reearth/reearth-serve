@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from "vitest";
 import type { HttpBindings } from "@hono/node-server";
 import { BearerCredential } from "../../core/auth/types";
 import { hashPassword } from "../../core/access/password";
-import { ATTEMPTS_PER_CLIENT } from "../../core/access/ratelimit";
+import { RATE_LIMIT_PER_IP } from "../../core/access/ratelimit";
 import { SignJWT, importPKCS8 } from "jose";
 import { issueCredential } from "../../core/compat/credential";
 import type { BucketName } from "../../core/compat/model";
@@ -40,15 +40,15 @@ function wrongAttempt(handler: Awaited<ReturnType<typeof protectedHandler>>, i: 
 describe("the Node runtime's client IP (ADR-013 B7)", () => {
   test("a forged CF-Connecting-IP or X-Forwarded-For does not buy a fresh rate-limit bucket", async () => {
     const handler = await protectedHandler();
-    for (let i = 0; i < ATTEMPTS_PER_CLIENT; i++) {
+    for (let i = 0; i < RATE_LIMIT_PER_IP; i++) {
       expect((await wrongAttempt(handler, i)).status).toBe(401);
     }
-    expect((await wrongAttempt(handler, ATTEMPTS_PER_CLIENT)).status).toBe(429);
+    expect((await wrongAttempt(handler, RATE_LIMIT_PER_IP)).status).toBe(429);
   });
 
   test("TRUST_PROXY=true keeps the forwarded headers", async () => {
     const handler = await protectedHandler({ TRUST_PROXY: "true" });
-    for (let i = 0; i <= ATTEMPTS_PER_CLIENT; i++) {
+    for (let i = 0; i <= RATE_LIMIT_PER_IP; i++) {
       expect((await wrongAttempt(handler, i)).status).toBe(401);
     }
   });

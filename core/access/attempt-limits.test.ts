@@ -6,7 +6,7 @@ import type { AssetProtection } from "../asset/repository";
 import type { RequestLimits } from "../limits/port";
 import { attemptPassword } from "./attempt";
 import { hashPassword } from "./password";
-import { ATTEMPTS_PER_ASSET, ATTEMPTS_PER_CLIENT, ATTEMPTS_PER_SITE, ATTEMPTS_WITHOUT_ADDRESS, ATTEMPT_WINDOW_MS } from "./ratelimit";
+import { ATTEMPTS_PER_ASSET, RATE_LIMIT_PER_IP, ATTEMPTS_PER_SITE, ATTEMPTS_WITHOUT_ADDRESS, ATTEMPT_WINDOW_MS } from "./ratelimit";
 
 const SECRET = "attempt-limits-secret-of-32-bytes!";
 const NOW = 1_800_000_000_000;
@@ -51,31 +51,31 @@ describe("one client", () => {
   test("guesses sent together are limited like guesses sent in turn, and a refused one is not checked", async () => {
     const derive = vi.spyOn(crypto.subtle, "deriveBits");
     const sent = Array.from({ length: 500 }, (_, i) => attempt(`guess-${i}`, "192.0.2.1"));
-    expect(await kinds(sent)).toEqual({ wrong: ATTEMPTS_PER_CLIENT, limited: 500 - ATTEMPTS_PER_CLIENT });
-    expect(derivations(derive)).toBe(ATTEMPTS_PER_CLIENT);
+    expect(await kinds(sent)).toEqual({ wrong: RATE_LIMIT_PER_IP, limited: 500 - RATE_LIMIT_PER_IP });
+    expect(derivations(derive)).toBe(RATE_LIMIT_PER_IP);
     expect((await attempt(right, "192.0.2.1")).kind).toBe("limited");
   });
 
   test("the addresses of one IPv6 /64 are one client", async () => {
-    expect(await inSequence(100, (i) => `2001:db8:1:2:${(i + 1).toString(16)}::1`)).toEqual({ wrong: ATTEMPTS_PER_CLIENT, limited: 100 - ATTEMPTS_PER_CLIENT });
+    expect(await inSequence(100, (i) => `2001:db8:1:2:${(i + 1).toString(16)}::1`)).toEqual({ wrong: RATE_LIMIT_PER_IP, limited: 100 - RATE_LIMIT_PER_IP });
     expect(await attempt(right, "2001:db8:1:3::1")).toEqual({ kind: "ok" });
   });
 
   test("the limit holds to the last second of the window, and ends with it", async () => {
     await attempt("first", "192.0.2.1");
     const late = NOW + ATTEMPT_WINDOW_MS - 1000;
-    expect(await inSequence(50, () => "192.0.2.1", late)).toEqual({ wrong: ATTEMPTS_PER_CLIENT - 1, limited: 51 - ATTEMPTS_PER_CLIENT });
+    expect(await inSequence(50, () => "192.0.2.1", late)).toEqual({ wrong: RATE_LIMIT_PER_IP - 1, limited: 51 - RATE_LIMIT_PER_IP });
     expect(await attempt(right, "192.0.2.1", late)).toEqual({ kind: "limited", retryAfterSeconds: 1 });
     expect(await attempt(right, "192.0.2.1", NOW + ATTEMPT_WINDOW_MS)).toEqual({ kind: "ok" });
   });
 
   test("a form without a password counts", async () => {
-    for (let i = 0; i < ATTEMPTS_PER_CLIENT; i++) expect((await attempt(undefined, "192.0.2.1")).kind).toBe("wrong");
+    for (let i = 0; i < RATE_LIMIT_PER_IP; i++) expect((await attempt(undefined, "192.0.2.1")).kind).toBe("wrong");
     expect((await attempt(right, "192.0.2.1")).kind).toBe("limited");
   });
 
   test("a right password is not counted, and does not clear the wrong ones before it", async () => {
-    expect(await inSequence(ATTEMPTS_PER_CLIENT - 1, () => "192.0.2.1")).toEqual({ wrong: ATTEMPTS_PER_CLIENT - 1 });
+    expect(await inSequence(RATE_LIMIT_PER_IP - 1, () => "192.0.2.1")).toEqual({ wrong: RATE_LIMIT_PER_IP - 1 });
     expect(await attempt(right, "192.0.2.1")).toEqual({ kind: "ok" });
     expect(await inSequence(2, () => "192.0.2.1")).toEqual({ wrong: 1, limited: 1 });
   });
@@ -156,7 +156,7 @@ describe("one asset", () => {
   });
 
   test.each(["192.0.2.1", "2001:db8:1:1::1"])("a client over its limit, %s, takes nothing from the others, not even for a moment", async (spent) => {
-    await inSequence(ATTEMPTS_PER_CLIENT, () => spent);
+    await inSequence(RATE_LIMIT_PER_IP, () => spent);
     const take = vi.spyOn(limits, "take");
     expect((await attempt("one more", spent)).kind).toBe("limited");
     expect(take).toHaveBeenCalledOnce();

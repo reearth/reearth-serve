@@ -13,7 +13,7 @@ import { macHex } from "./cookie";
 export const ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
 
 /** For an IPv4 address, or an IPv6 /64: one connection usually has all of a /64. */
-export const ATTEMPTS_PER_CLIENT = 10;
+export const RATE_LIMIT_PER_IP = 10;
 
 /** For an IPv6 /48, the most that one site is normally given, so that it cannot use up an asset's attempts. */
 export const ATTEMPTS_PER_SITE = 50;
@@ -75,12 +75,12 @@ export function networksOf(ip: string | null): Network[] {
   const mapped = groups?.slice(0, 6).join(":") === "0:0:0:0:0:ffff";
   if (groups && !mapped) {
     return [
-      { name: `${groups.slice(0, 4).join(":")}::/64`, limit: ATTEMPTS_PER_CLIENT },
+      { name: `${groups.slice(0, 4).join(":")}::/64`, limit: RATE_LIMIT_PER_IP },
       { name: `${groups.slice(0, 3).join(":")}::/48`, limit: ATTEMPTS_PER_SITE },
     ];
   }
   const ipv4 = groups ? ipv4Of(groups[6], groups[7]) : ipv4In(text);
-  return [ipv4 ? { name: ipv4, limit: ATTEMPTS_PER_CLIENT } : { name: UNKNOWN, limit: ATTEMPTS_WITHOUT_ADDRESS }];
+  return [ipv4 ? { name: ipv4, limit: RATE_LIMIT_PER_IP } : { name: UNKNOWN, limit: ATTEMPTS_WITHOUT_ADDRESS }];
 }
 
 /** The eight groups in lowercase without leading zeros, or null. */

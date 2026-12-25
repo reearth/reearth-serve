@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
-import { ATTEMPTS_PER_CLIENT, ATTEMPTS_PER_SITE, ATTEMPTS_WITHOUT_ADDRESS, networksOf } from "./ratelimit";
+import { RATE_LIMIT_PER_IP, ATTEMPTS_PER_SITE, ATTEMPTS_WITHOUT_ADDRESS, networksOf } from "./ratelimit";
 
-const client = (name: string) => ({ name, limit: ATTEMPTS_PER_CLIENT });
+const client = (name: string) => ({ name, limit: RATE_LIMIT_PER_IP });
 const site = (name: string) => ({ name, limit: ATTEMPTS_PER_SITE });
 const v4 = [client("192.0.2.1")];
 const v6 = [client("2001:db8:1:2::/64"), site("2001:db8:1::/48")];

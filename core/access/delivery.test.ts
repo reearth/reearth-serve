@@ -14,7 +14,7 @@ import {
 import { siteFixture, SUFFIX } from "../../adapters/memory/site-fixture";
 import { setAssetAccess } from "../asset/usecase";
 import { APEX_COOKIE, SITE_COOKIE } from "./cookie";
-import { ATTEMPTS_PER_CLIENT } from "./ratelimit";
+import { RATE_LIMIT_PER_IP } from "./ratelimit";
 import { MemoryKeyValue } from "../../adapters/memory/memory-kv";
 import { createSqliteClient } from "../../adapters/memory/sqlite-node";
 import { SqlRequestLimits } from "../../adapters/sql/request-limits";
@@ -157,14 +157,14 @@ describe("Authorization: Basic", () => {
     expect(res.status).toBe(401);
   });
 
-  test(`${ATTEMPTS_PER_CLIENT} wrong passwords from one IP, then 429`, async () => {
+  test(`${RATE_LIMIT_PER_IP} wrong passwords from one IP, then 429`, async () => {
     // A password this isolate has never verified, so no memo entry lets it
     // past the limiter.
     const fresh = "limiter-basic-password";
     const { app, metadata } = await siteFixture();
     await protect(metadata, ASSET_ID, fresh);
     const headers = { ...basic("wrong-password"), "CF-Connecting-IP": "203.0.113.7" };
-    for (let i = 0; i < ATTEMPTS_PER_CLIENT; i++) {
+    for (let i = 0; i < RATE_LIMIT_PER_IP; i++) {
       expect((await app.request(`/files/${ASSET_ID}`, { headers })).status).toBe(401);
     }
     const res = await app.request(`/files/${ASSET_ID}`, { headers });
@@ -303,7 +303,7 @@ describe("the password form", () => {
     const { app, metadata } = await siteFixture();
     await protect(metadata, ASSET_ID, fresh);
     const headers = { "CF-Connecting-IP": "203.0.113.9" };
-    for (let i = 0; i < ATTEMPTS_PER_CLIENT; i++) {
+    for (let i = 0; i < RATE_LIMIT_PER_IP; i++) {
       const res = await submit(app, `/files/${ASSET_ID}/_serve/auth`, { password: "nope" }, headers);
       expect(res.status).toBe(401);
     }
@@ -375,12 +375,12 @@ describe("guessing over HTTP", () => {
 
   test("from the addresses of one IPv6 /64", async () => {
     const { statuses } = await guesses(40, (i) => `2001:db8:1:2::${(i + 1).toString(16)}`);
-    expect(checked(statuses)).toBe(ATTEMPTS_PER_CLIENT);
+    expect(checked(statuses)).toBe(RATE_LIMIT_PER_IP);
   });
 
   test("with 500 requests at once", async () => {
     const { statuses } = await guesses(500, () => "203.0.113.20", true);
-    expect(checked(statuses)).toBe(ATTEMPTS_PER_CLIENT);
+    expect(checked(statuses)).toBe(RATE_LIMIT_PER_IP);
   });
 
   test("in the last minute of a window", async () => {
@@ -389,7 +389,7 @@ describe("guessing over HTTP", () => {
       const { statuses, one } = await guesses(1, () => "203.0.113.21");
       vi.setSystemTime(Date.now() + 15 * 60_000 - 30_000);
       for (let i = 1; i < 40; i++) statuses.push(await one(i));
-      expect(checked(statuses)).toBe(ATTEMPTS_PER_CLIENT);
+      expect(checked(statuses)).toBe(RATE_LIMIT_PER_IP);
     } finally {
       vi.useRealTimers();
     }

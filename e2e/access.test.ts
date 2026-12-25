@@ -24,8 +24,8 @@ try {
 
 const PASSWORD = "e2e-site-password";
 const NODE_RUNTIME = process.env.E2E_NODE_RUNTIME === "true";
-/** `ATTEMPTS_PER_CLIENT` in core/access/ratelimit.ts; e2e tests talk to the server only. */
-const ATTEMPTS_PER_CLIENT = 10;
+/** `RATE_LIMIT_PER_IP` in core/access/ratelimit.ts; e2e tests talk to the server only. */
+const RATE_LIMIT_PER_IP = 10;
 const BROWSER = { Accept: "text/html,application/xhtml+xml" };
 const EMPTY_ZIP = new Uint8Array([0x50, 0x4b, 0x05, 0x06, ...new Array(18).fill(0)]);
 
@@ -233,7 +233,7 @@ describe("password-protected sites", { skip: !mockOidcAvailable }, () => {
       const { url } = await protectedFile(PASSWORD);
       const statuses: number[] = [];
       let retryAfter: string | null = null;
-      for (let i = 1; i <= ATTEMPTS_PER_CLIENT + 1; i++) {
+      for (let i = 1; i <= RATE_LIMIT_PER_IP + 1; i++) {
         const res = await fetch(url, {
           headers: { ...basic(`wrong-password-${i}`), [header]: `198.51.100.${i}` },
         });
@@ -241,8 +241,8 @@ describe("password-protected sites", { skip: !mockOidcAvailable }, () => {
         retryAfter = res.headers.get("Retry-After");
         await res.body?.cancel();
       }
-      expect(statuses.slice(0, ATTEMPTS_PER_CLIENT)).toEqual(new Array(ATTEMPTS_PER_CLIENT).fill(401));
-      expect(statuses[ATTEMPTS_PER_CLIENT]).toBe(429);
+      expect(statuses.slice(0, RATE_LIMIT_PER_IP)).toEqual(new Array(RATE_LIMIT_PER_IP).fill(401));
+      expect(statuses[RATE_LIMIT_PER_IP]).toBe(429);
       expect(Number(retryAfter)).toBeGreaterThan(0);
     });
   }
