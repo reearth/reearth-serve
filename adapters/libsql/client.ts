@@ -99,6 +99,9 @@ function transportFailure(e: unknown): TransportFailure | null {
   return new TransportFailure("unreadable answer", "maybe", false);
 }
 
+/** What a proxy answers when it stopped waiting, for the request or for the server behind it. */
+const PROXY_GAVE_UP = new Set([408, 499]);
+
 /**
  * Reads the whole body, so that a connection lost halfway fails here. A
  * redirect is refused: following one would send the statements elsewhere.
@@ -115,7 +118,8 @@ async function send(request: Request, timeoutMs: number): Promise<Response> {
   }
   if (!response.ok) {
     const { status } = response;
-    throw new TransportFailure(`HTTP ${status}`, status < 500 ? "no" : "maybe", status === 429 || status >= 500);
+    const mayHaveRun = status >= 500 || PROXY_GAVE_UP.has(status);
+    throw new TransportFailure(`HTTP ${status}`, mayHaveRun ? "maybe" : "no", status === 429 || mayHaveRun);
   }
   return new Response(body, { status: response.status, headers: response.headers });
 }
