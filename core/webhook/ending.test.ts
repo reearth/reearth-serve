@@ -91,6 +91,85 @@ describe("ending a webhook", () => {
     expect(await w.rows("SELECT ended_before FROM webhook_endpoints")).toEqual([{ ended_before: null }]);
   });
 
+  test("an event that commits while the webhook is being disabled is not sent, also after it is enabled again", async () => {
+    const { endpointId } = await w.addEndpoint("p1", HOOK);
+    later(20);
+    await w.addEvents("p1", 3);
+    later(-20);
+    await w.service.update("p1", endpointId, { enabled: false }, USER);
+    await w.service.update("p1", endpointId, { enabled: true }, USER);
+    later(1000);
+    await deliverDue(w.deps, BUDGET);
+    expect(w.transport.sent).toEqual([]);
+    await webhookUpkeep(w.deps.store);
+    expect(await states()).toEqual([{ state: "dead", error: "endpoint_disabled", n: 3 }]);
+  });
+
+  test("the same holds when the webhook is disabled because it answers 410", async () => {
+    const { endpointId } = await w.addEndpoint("p1", HOOK);
+    await w.addEvents("p1", 1);
+    w.transport.answer = async () => {
+      later(20);
+      await w.addEvents("p1", 3);
+      later(-20);
+      return { status: 410, retryAfter: null };
+    };
+    await deliverDue(w.deps, { attempts: 1, concurrency: 1 });
+    await w.service.update("p1", endpointId, { enabled: true }, USER);
+    later(1000);
+    await deliverDue(w.deps, BUDGET);
+    expect(w.transport.sent).toHaveLength(1);
+  });
+
+  test("a second disabling with an earlier clock does not bring back what the first one ended", async () => {
+    const { endpointId } = await w.addEndpoint("p1", HOOK);
+    later(20);
+    await w.service.update("p1", endpointId, { enabled: false }, USER);
+    const ended = await w.rows("SELECT ended_before FROM webhook_endpoints");
+    later(-20);
+    await w.service.update("p1", endpointId, { enabled: true }, USER);
+    await w.service.update("p1", endpointId, { enabled: false }, USER);
+    expect(await w.rows("SELECT ended_before FROM webhook_endpoints")).toEqual(ended);
+  });
+
+  test("the schedule does not forget the disabling while a sender still holds a delivery", async () => {
+    const { endpointId } = await w.addEndpoint("p1", HOOK);
+    await w.addEvents("p1", 1);
+    const [claimed] = await w.deps.store.claim(Date.now(), 1);
+    await w.service.update("p1", endpointId, { enabled: false }, USER);
+    await webhookUpkeep(w.deps.store);
+    await w.service.update("p1", endpointId, { enabled: true }, USER);
+    expect(await w.deps.store.outbound(claimed, Date.now())).toBeNull();
+    later(DELIVERY_LEASE_MS);
+    await deliverDue(w.deps, BUDGET);
+    expect(w.transport.sent).toEqual([]);
+  });
+
+  test("a replay of what failed includes deliveries that the schedule has not ended yet", async () => {
+    const { endpointId } = await w.addEndpoint("p1", HOOK);
+    await w.addEvents("p1", 3);
+    const since = Date.now();
+    await w.service.update("p1", endpointId, { enabled: false }, USER);
+    await w.service.update("p1", endpointId, { enabled: true }, USER);
+    later(1);
+    expect(await w.service.replay({ projectId: "p1", endpointId }, { failedSince: since })).toMatchObject({ ok: true });
+    await deliverDue(w.deps, BUDGET);
+    expect(w.transport.sent).toHaveLength(3);
+  });
+
+  test("what deleted webhooks were owed goes before their ended deliveries, so another project gets room again", async () => {
+    await w.addProject("p2");
+    const [x, y] = [await w.addEndpoint("p1", HOOK), await w.addEndpoint("p2", HOOK)];
+    // The schedule goes by endpoint ID, so the long log belongs to the first one.
+    const [log, owed] = x.endpointId < y.endpointId ? [x, y] : [y, x];
+    await owe(log.endpointId, 60_000, log.projectId);
+    await w.db.execute("UPDATE webhook_deliveries SET state = 'succeeded'");
+    await owe(owed.endpointId, MAX_OPEN_DELIVERIES_PER_PROJECT, owed.projectId);
+    for (const { projectId, endpointId } of [log, owed]) await w.service.delete(projectId, endpointId, USER);
+    await webhookUpkeep(w.deps.store);
+    expect(await states()).toEqual([{ state: "succeeded", error: null, n: 20_000 }]);
+  });
+
   test("the schedule lets other work run between its batches", async () => {
     const { endpointId } = await w.addEndpoint("p1", HOOK);
     await owe(endpointId, 5000);

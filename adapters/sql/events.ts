@@ -160,7 +160,7 @@ function leftOutStatement(idPrefix: string, now: number): SqlStatement {
   return {
     sql: `INSERT INTO webhook_deliveries
             (id, endpoint_id, project_id, event_id, event_type, kind, replay, state, attempts, next_attempt_at, error, left_out, created_at, updated_at)
-          SELECT 'whd_left_out_' || w.id || '_' || ?4, w.id, e.project_id, e.id, e.type, 'event', 0, 'dead', 0, ?3, 'project_limit', 1, ?3, ?3
+          SELECT 'whd_left_out_' || w.id || '_' || CAST(?4 AS INTEGER), w.id, e.project_id, e.id, e.type, 'event', 0, 'dead', 0, ?3, 'project_limit', 1, ?3, ?3
             FROM events e JOIN webhook_endpoints w ON w.project_id = e.project_id AND w.enabled = 1
            WHERE e.id >= ?1 AND e.id < ?2 AND ${ENDPOINT_WANTS_EVENT_SQL}
              AND NOT EXISTS (SELECT 1 FROM webhook_deliveries d WHERE d.event_id = e.id AND d.endpoint_id = w.id)

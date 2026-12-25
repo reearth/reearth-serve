@@ -73,7 +73,7 @@ export class SqlWebhookStore implements WebhookStore {
     if (patch.enabled !== undefined) {
       assign("enabled", patch.enabled ? 1 : 0);
       assign("disabled_reason", patch.enabled ? null : "manual");
-      if (!patch.enabled) set.push("ended_before = ?3");
+      if (!patch.enabled) set.push(`ended_before = ${endedBefore("webhook_endpoints", "?3")}`);
     }
     await this.events.as(actor).batch([
       { sql: `UPDATE webhook_endpoints SET ${set.join(", ")} WHERE id = ?1 AND project_id = ?2`, args },
@@ -260,7 +260,7 @@ export class SqlWebhookStore implements WebhookStore {
         },
         { ...disabled, args: [...disabled.args, ...lease, url] },
         {
-          sql: `UPDATE webhook_endpoints AS w SET enabled = 0, disabled_reason = ?2, ended_before = ?6, updated_at = ?6 WHERE w.id = ?1 AND w.enabled = 1 AND ${guard}`,
+          sql: `UPDATE webhook_endpoints AS w SET enabled = 0, disabled_reason = ?2, ended_before = ${endedBefore("w", "?6")}, updated_at = ?6 WHERE w.id = ?1 AND w.enabled = 1 AND ${guard}`,
           args: [endpointId, reason, ...lease, url, now],
         },
       ] : []),
@@ -315,28 +315,19 @@ export class SqlWebhookStore implements WebhookStore {
     return ended.rowsAffected;
   }
 
+  /** Open deliveries first, since they count toward the limit of their project. */
   async deleteOrphans(limit: number): Promise<number> {
-    const [, deliveries] = await this.db.batch([
+    const [, { rowsAffected: open }] = await this.db.batch([
       {
         sql: `DELETE FROM webhook_endpoints WHERE id IN (
                 SELECT w.id FROM webhook_endpoints w WHERE NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = w.project_id) LIMIT ?1)`,
         args: [limit],
       },
-      {
-        // Steps through the index from one endpoint to the next, as a claim does.
-        sql: `DELETE FROM webhook_deliveries WHERE id IN (
-                WITH RECURSIVE owners(endpoint_id) AS (
-                  SELECT MIN(endpoint_id) FROM webhook_deliveries
-                  UNION ALL
-                  SELECT (SELECT MIN(n.endpoint_id) FROM webhook_deliveries n WHERE n.endpoint_id > owners.endpoint_id)
-                    FROM owners WHERE owners.endpoint_id IS NOT NULL
-                )
-                SELECT d.id FROM owners CROSS JOIN webhook_deliveries d ON d.endpoint_id = owners.endpoint_id
-                 WHERE NOT EXISTS (SELECT 1 FROM webhook_endpoints w WHERE w.id = owners.endpoint_id) LIMIT ?1)`,
-        args: [limit],
-      },
+      deleteOrphansStatement(limit, "pending"),
     ]);
-    return deliveries.rowsAffected;
+    if (open >= limit) return open;
+    const [rest] = await this.db.batch([deleteOrphansStatement(limit - open, "any")]);
+    return open + rest.rowsAffected;
   }
 
   async forgetPreviousSecrets(now: number): Promise<void> {
@@ -385,6 +376,32 @@ export function failOwedStatement(before: number, limit: number, now: number): S
 /** Whether the sender still holds the delivery. */
 function held(id: string, token: string): string {
   return `EXISTS (SELECT 1 FROM webhook_deliveries h WHERE h.id = ${id} AND h.lease_token = ${token})`;
+}
+
+/**
+ * No earlier than the newest delivery made so far: an event that commits while the
+ * disabling is on its way to the database has a later time than `now`.
+ */
+function endedBefore(endpoint: string, now: string): string {
+  return `MAX(${now}, COALESCE(${endpoint}.ended_before, 0),
+              COALESCE((SELECT MAX(d.created_at) FROM webhook_deliveries d WHERE d.endpoint_id = ${endpoint}.id), 0))`;
+}
+
+/** Steps through the index from one endpoint to the next, as a claim does. */
+function deleteOrphansStatement(limit: number, only: "pending" | "any"): SqlStatement {
+  const open = only === "pending" ? " AND n.state = 'pending'" : "";
+  return {
+    sql: `DELETE FROM webhook_deliveries WHERE id IN (
+            WITH RECURSIVE owners(endpoint_id) AS (
+              SELECT (SELECT MIN(n.endpoint_id) FROM webhook_deliveries n WHERE 1 = 1${open})
+              UNION ALL
+              SELECT (SELECT MIN(n.endpoint_id) FROM webhook_deliveries n WHERE n.endpoint_id > owners.endpoint_id${open})
+                FROM owners WHERE owners.endpoint_id IS NOT NULL
+            )
+            SELECT n.id FROM owners CROSS JOIN webhook_deliveries n ON n.endpoint_id = owners.endpoint_id${open}
+             WHERE NOT EXISTS (SELECT 1 FROM webhook_endpoints w WHERE w.id = owners.endpoint_id) LIMIT ?1)`,
+    args: [limit],
+  };
 }
 
 function inProject(draft: EventDraft, projectId: string): EventDraft {

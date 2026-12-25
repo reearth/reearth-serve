@@ -495,14 +495,18 @@ only picks up what a restart left.
   enabled again. Only a request already on its way still arrives. The delivery log
   shows what was owed as `failed` with `endpoint_disabled`. The schedule then ends or
   deletes the rows, 500 at a time and at most 50,000 of each kind in one run, so other
-  queries get their turn. An event whose delivery is not ended yet waits for that
-  before it is exported or deleted.
+  queries get their turn. What is still owed goes first, so the long log of one deleted
+  webhook does not hold up others. An event whose delivery is not ended yet waits for
+  that before it is exported or deleted. If a webhook is enabled again and the clock of
+  the server then goes back, deliveries made in that time end as `endpoint_disabled` too,
+  until the schedule has run.
 - **Limit for each project.** A project can be owed 10,000 deliveries. Above that a
   change is recorded as an event as always, but no delivery is written for it. The
   delivery log of each webhook then has one `failed` entry for each hour, with the
   error `project_limit`, the number of deliveries left out and the first event. The
   event log has the others, and they can be replayed by ID. The limit is looked at once
-  for each event, so a project can go over it by the deliveries of one event. What a
+  for each event, so a project can go over it by the deliveries of one event. A replay
+  is made above the limit too, and is held only to its own limit of 100 a minute. What a
   deleted or disabled webhook was owed counts until the schedule has cleared it.
 - **Delivery log.** One row for each delivery with the last status code, a fixed
   error word and the duration. It is kept for 30 days and not exported. There is no
