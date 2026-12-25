@@ -167,13 +167,15 @@ export interface CompatStore {
   /**
    * Insert unless the session's credential has `OPEN_UPLOADS_PER_CREDENTIAL`
    * unfinished ones that have not expired at `now`, counted in the write
-   * itself. False when it has.
+   * itself. False when it has. Its bytes count under the quotas of `usageScopes`
+   * from then on, until it ends.
    */
-  createUpload(session: UploadSession, now: number): Promise<boolean>;
+  createUpload(session: UploadSession, now: number, usageScopes?: string[]): Promise<boolean>;
   findUpload(id: UploadId): Promise<UploadSession | null>;
   /**
    * Set the phase and bump the revision, only from `revision`, and queue the `reclaim` prefixes for cleanup in the
-   * same write. False when another request moved the session first, or it is gone.
+   * same write. False when another request moved the session first, or it is gone. Throws `QuotaExceeded`, with nothing
+   * changed, when the bytes the session has received no longer fit.
    */
   updateUpload(id: UploadId, revision: number, phase: UploadPhase, reclaim?: string[]): Promise<boolean>;
   /**

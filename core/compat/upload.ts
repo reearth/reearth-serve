@@ -7,6 +7,7 @@ import { authorizeBucket, HOLD_STALE_MS, largestHashed, largestStored, lengthChe
 import type {
   CompatError, CredentialId, ExactHashes, ObjectInfo, ObjectKey, PutMeta, Result, StagedPart, UploadId, UploadPhase, UploadSession,
 } from "./model";
+import { QuotaExceeded } from "../usage/quota";
 
 /** As long as GCS keeps a resumable session URI. */
 export const UPLOAD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -153,7 +154,15 @@ export function resumableUploads(
     const next: Held | Open = decision.final
       ? await sealed(session.id, received, hashState, parts)
       : { state: "open", received, total: decision.total, hashState, parts };
-    if (mismatch || !(await compat.updateUpload(session.id, session.revision, next))) {
+    const taken = async () => {
+      try {
+        return await compat.updateUpload(session.id, session.revision, next);
+      } catch (e) {
+        if (e instanceof QuotaExceeded) await engine.dropStaged(key);
+        throw e;
+      }
+    };
+    if (mismatch || !(await taken())) {
       await engine.dropStaged(key);
       return mismatch ? fail({ code: "invalid", message: mismatch }) : settled(session.id);
     }
@@ -164,7 +173,7 @@ export function resumableUploads(
   /** Checks the quota. An answer when another request moved the session, and with it the counter, first. */
   async function admitted({ id, revision }: UploadSession, scopes: string[], size: number): Promise<Result<UploadStatus> | null> {
     try {
-      await deps.storageUsage.admit(scopes, size);
+      await deps.storageUsage.admit(scopes, size, id);
       return null;
     } catch (e) {
       if ((await compat.findUpload(id))?.revision === revision) throw e;
@@ -202,7 +211,7 @@ export function resumableUploads(
         revision: 0,
         phase: { state: "open", received: 0, total: null, hashState: initialHashState, parts: [] },
       };
-      return await compat.createUpload(session, now()) ? { ok: true, value: session.id } : fail({ code: "too_many_uploads" });
+      return await compat.createUpload(session, now(), scopesOf(auth.value.project)) ? { ok: true, value: session.id } : fail({ code: "too_many_uploads" });
     },
 
     async append(id, bucket, chunk, body, declared) {

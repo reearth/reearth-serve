@@ -3,34 +3,25 @@ import { limitedScopes, QuotaExceeded, type LimitedScope, type StorageQuotas } f
 import type { UsageCorrection, UsageLedger } from "../../core/usage/reconcile";
 import { parseUsageScope, type UsageScopeKind } from "../../core/usage/scope";
 import { queryAll, queryFirst } from "./helpers";
+import { heldBytes, scopeWithoutRoom } from "./upload-holds";
 
 // --- Quotas ---
 
-/** The asset or version row a batch inserts, and what it adds to `scopes`. */
-export type CountedWrite = { table: "assets" | "asset_versions"; id: string; size: number; scopes: string[] | undefined };
+/** The asset or version row a batch inserts, what it adds to `scopes`, and the unfinished upload it ends. */
+export type CountedWrite = { table: "assets" | "asset_versions"; id: string; size: number; scopes: string[] | undefined; upload?: string };
 
-/** The first of `limited` that `size` more bytes would take over its limit. */
-async function scopeWithoutRoom(db: SqlClient, limited: LimitedScope[], size: number): Promise<LimitedScope | null> {
-  const rows = await queryAll(
-    db,
-    "SELECT scope, total_size FROM storage_usage WHERE scope IN (SELECT value FROM json_each(?1))",
-    [JSON.stringify(limited.map((l) => l.scope))],
-  );
-  const used = new Map(rows.map((row) => [row.scope, Number(row.total_size)]));
-  return limited.find(({ scope, limit }) => (used.get(scope) ?? 0) + size > limit) ?? null;
-}
-
-/** Throws `QuotaExceeded` when `size` more bytes do not fit now. The write checks again. */
-export async function admitUsage(db: SqlClient, quotas: StorageQuotas, scopes: string[], size: number): Promise<void> {
+/** Throws `QuotaExceeded` when `size` more bytes, those of `upload` if given, do not fit now. The write checks again. */
+export async function admitUsage(db: SqlClient, quotas: StorageQuotas, scopes: string[], size: number, upload?: string): Promise<void> {
   const limited = limitedScopes(quotas, scopes);
   if (limited.length === 0) return;
-  const full = await scopeWithoutRoom(db, limited, size);
+  const full = await scopeWithoutRoom(db, limited, size, upload);
   if (full) throw new QuotaExceeded(full.kind);
 }
 
 /**
  * Runs `steps`, which insert `write` and raise its counters, and rolls
- * them all back when a counter ends over its quota.
+ * them all back when a counter and what unfinished uploads hold end over its
+ * quota. The upload that `write` ends holds nothing any more by then.
  *
  * A batch cannot branch, so the last statements set such a counter to NULL,
  * which its NOT NULL constraint refuses. They act only when the row is there:
@@ -44,7 +35,7 @@ export async function batchWithinQuota<Step>(
   if (limited.length === 0) return run(steps);
   const guards = limited.map(({ scope, limit }) => ({
     sql: `UPDATE storage_usage SET total_size = NULL
-            WHERE scope = ?1 AND total_size > ?2 AND EXISTS (SELECT 1 FROM ${write.table} WHERE id = ?3)`,
+            WHERE scope = ?1 AND total_size + ${heldBytes("?1")} > ?2 AND EXISTS (SELECT 1 FROM ${write.table} WHERE id = ?3)`,
     args: [scope, limit, write.id],
   }));
   try {
@@ -63,7 +54,7 @@ export async function batchWithinQuota<Step>(
  */
 async function refusedBy(db: SqlClient, limited: LimitedScope[], write: CountedWrite): Promise<LimitedScope | null> {
   if (await queryFirst(db, `SELECT 1 FROM ${write.table} WHERE id = ?1`, [write.id])) return null;
-  return scopeWithoutRoom(db, limited, write.size);
+  return scopeWithoutRoom(db, limited, write.size, write.upload);
 }
 
 // --- Recount ---

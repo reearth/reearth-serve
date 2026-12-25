@@ -14,9 +14,11 @@ import type { SqlGuard } from "./blob-refs";
 import { CLEANUP_REQUEUE } from "./cleanup";
 import { queryAll, queryFirst, toBytes } from "./helpers";
 import { SqlAccessKeyStore, SqlUploadPartStore } from "./compat-s3";
+import { UploadHolds } from "./upload-holds";
 import { VERSION_ROWS } from "./original-versions";
 import { buryAsset, dropUpstreamRows, SqlImportStore, SqlNoticeStore, SqlTombstoneStore } from "./compat-upstream";
 import { isServiceRole } from "../../core/auth/types";
+import { NO_QUOTAS, type StorageQuotas } from "../../core/usage/quota";
 
 const BUCKET_COLUMNS = "name, project_id, mount_rule, created_at, default_object_access, upstream";
 const BINDING_COLUMNS = "bucket, key, binding, asset_id";
@@ -34,9 +36,12 @@ export class SqlCompatStore implements CompatStore {
   readonly imports: SqlImportStore;
   readonly notices: SqlNoticeStore;
 
-  constructor(private db: SqlClient) {
+  private readonly holds: UploadHolds;
+
+  constructor(private db: SqlClient, quotas: StorageQuotas = NO_QUOTAS) {
+    this.holds = new UploadHolds(db, quotas);
     this.accessKeys = new SqlAccessKeyStore(db);
-    this.parts = new SqlUploadPartStore(db, encodePhase);
+    this.parts = new SqlUploadPartStore(db, encodePhase, this.holds);
     this.tombstones = new SqlTombstoneStore(db);
     this.imports = new SqlImportStore(db);
     this.notices = new SqlNoticeStore(db);
@@ -282,18 +287,20 @@ export class SqlCompatStore implements CompatStore {
     return result.rowsAffected > 0;
   }
 
-  async createUpload(u: UploadSession, now: number): Promise<boolean> {
+  async createUpload(u: UploadSession, now: number, usageScopes: string[] = []): Promise<boolean> {
     // A credential is for one bucket, so the bucket's index finds its sessions.
-    const { rowsAffected } = await this.db.execute(
-      `INSERT INTO compat_uploads (${UPLOAD_COLUMNS}) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
+    const insert = {
+      sql: `INSERT INTO compat_uploads (${UPLOAD_COLUMNS}) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
         WHERE (SELECT COUNT(*) FROM compat_uploads
                 WHERE bucket = ?2 AND credential_id = ?4 AND expires_at > ?10 AND json_extract(phase, '$.state') IN ('open', 'committing')) < ?11`,
-      [
+      args: [
         u.id, u.bucket, u.key, u.credentialId, JSON.stringify(u.meta), u.expiresAt, u.revision, encodePhase(u.phase), u.protocol,
         now, OPEN_UPLOADS_PER_CREDENTIAL,
       ],
-    );
-    return rowsAffected > 0;
+    };
+    const holds = this.holds.open(u.id, usageScopes);
+    if (holds.length === 0) return (await this.db.execute(insert.sql, insert.args)).rowsAffected > 0;
+    return (await this.db.batch([insert, ...holds]))[0].rowsAffected > 0;
   }
 
   async findUpload(id: UploadId): Promise<UploadSession | null> {
@@ -306,7 +313,10 @@ export class SqlCompatStore implements CompatStore {
       sql: "UPDATE compat_uploads SET phase = ?3, revision = ?2 + 1 WHERE id = ?1 AND revision = ?2",
       args: [id, revision, encodePhase(phase)],
     };
-    if (reclaim.length === 0) return (await this.db.execute(update.sql, update.args)).rowsAffected > 0;
+    if (reclaim.length === 0) {
+      if (phase.state !== "open" && phase.state !== "committing") return (await this.db.execute(update.sql, update.args)).rowsAffected > 0;
+      return (await this.holds.batch([update], id))[0].rowsAffected > 0;
+    }
     const results = await this.db.batch([
       {
         sql: `INSERT INTO cleanup_pending (prefix, created_at) SELECT value, ?4 FROM json_each(?3)

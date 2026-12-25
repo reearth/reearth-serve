@@ -193,7 +193,7 @@ export function buildNodeRuntime(env: Env = process.env, database?: SqlClient, p
     credentialedOrigins: config.credentialedOrigins,
     archives: createArchiveCache(),
     archiveSettings: config.archiveSettings,
-    compat: new SqlCompatStore(sql),
+    compat: new SqlCompatStore(sql, config.storageQuotas),
     compatApiHost: config.compatApiHost,
     compatS3: config.compatS3 && { ...config.compatS3, deletesPerRequest: MAX_DELETES },
     compatUpstreams: config.compatUpstreams && upstreamsOf(config.compatUpstreams, rawFetch, MAX_IMPORT_BYTES),

@@ -193,7 +193,7 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     signingSecret: usableSigningSecret(env.SIGNING_SECRET),
     credentialedOrigins: parseCredentialedOrigins(env.CREDENTIALED_ORIGINS),
     archives,
-    compat: new SqlCompatStore(sql),
+    compat: new SqlCompatStore(sql, quotas),
     compatApiHost: compatHosts.api,
     compatS3: compatS3 && { ...compatS3, deletesPerRequest: S3_DELETES_PER_REQUEST },
     compatUpstreams: upstreams && upstreamsOf(upstreams, rawFetch, MAX_IMPORT_BYTES),

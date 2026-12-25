@@ -97,7 +97,7 @@ What can still be off, until the next pass:
 What a counter never holds:
 
 - Extracted files and thumbnails.
-- Presigned uploads that have not completed, blobs that no asset or version references, and the staged parts of unfinished uploads through the storage-compatible API.
+- Presigned uploads that have not completed, blobs that no asset or version references, and the staged parts of unfinished uploads through the storage-compatible API. A quota does count the last of these (see Quotas).
 - Assets whose project no longer exists.
 
 ### Quotas
@@ -116,7 +116,15 @@ A value is a whole number of bytes from 1 to 2^53 - 1. Anything else, including 
 
 A failed batch says nothing portable about its cause, so the store reads the row and the counters again: when the row is absent and a counter has no room, the failure is a quota refusal. If space was freed in between, the original error is returned as a server error and a retry succeeds.
 
-**An early check saves the transfer.** Direct uploads, new versions, new presigned sessions (of an asset or of a version) and objects written through the storage-compatible APIs are refused before any bytes move when the declared size does not fit. A resumable or multipart upload through those APIs is refused at its start when there is no room at all, a chunk when the bytes received so far no longer fit, and a part when it does not fit by itself. The commit of such an upload is checked with its full size before it copies the staged bytes. An import asks its upstream for the size and copies nothing that does not fit; it is tried again later like any other failed import (ADR-019), and fails for good after the last attempt. For a file that the client compresses before sending, the declared size is larger than what is stored, so only a scope with no room at all refuses it at that point.
+**Unfinished uploads count too.** What a multipart or resumable upload through the storage-compatible API has stored so far takes room under the quota of its project and its workspace, although no counter holds it. `upload_holds` has one row for each such upload and scope. The batch that records a part or a chunk brings the row up to date and, as above, rolls back when the scope is over its limit. The bytes of a refused part or chunk are deleted. Every check adds up the counter, what unfinished uploads hold, and the new bytes.
+
+- A row counts only while its upload is unfinished, which the row of the upload says. So the write that ends an upload (its commit, an abort, a failure, the sweep, the deletion of its bucket or project) ends the hold in the same step, and a row that is left behind takes no room. The next upload of the scope removes such rows.
+- A part that a commit leaves out keeps its room until the commit is done, because its bytes stay until then.
+- An unfinished upload that nobody aborts keeps its room until the sweep removes it, seven days after its start. Only the credential that began it can abort it, so the uploads of a revoked credential keep their room as well, unless their bucket is deleted.
+- An upload that began before a quota was set, or in a release without this rule, has no row. It counts when it is committed.
+- Without a quota no row is written and no statement is added.
+
+**An early check saves the transfer.** Direct uploads, new versions, new presigned sessions (of an asset or of a version) and objects written through the storage-compatible APIs are refused before any bytes move when the declared size does not fit. A resumable or multipart upload through those APIs is refused at its start when there is no room at all, a chunk when the bytes received so far no longer fit, and a part when it does not fit next to the other parts. The commit of such an upload is checked with its full size before it copies the staged bytes. An import asks its upstream for the size and copies nothing that does not fit; it is tried again later like any other failed import (ADR-019), and fails for good after the last attempt. For a file that the client compresses before sending, the declared size is larger than what is stored, so only a scope with no room at all refuses it at that point.
 
 A presigned upload is checked again when it completes, with the size that arrived, before the index of a zip is written. The write decides, as for every upload.
 
@@ -127,7 +135,8 @@ A presigned upload is checked again when it completes, with the size that arrive
 **What the counter leaves out.** The quota limits what assets hold. It is not an exact cap on the storage bill, so watch the size of the bucket as well:
 
 - **Extracted files and thumbnails are not counted.** The extraction limits bound the extracted files.
-- Bytes that are on their way count when the upload completes. An upload that never completes is not in the counter. [ADR-000](./000-ephemeral-asset-hosting.md) says what is cleaned up after it.
+- Bytes that are on their way count once they are stored: those of a direct upload with its row, those of a multipart or resumable upload with each part or chunk. When the database fails right after a part was stored, the bytes stay uncounted until the upload ends.
+- **A presigned upload counts when it completes.** The size declared for one session is checked against the quota, but open sessions do not add up. An upload that never completes is not in the counter. [ADR-000](./000-ephemeral-asset-hosting.md) says what is cleaned up after it.
 - Bytes stored by hash stay for a day after their last asset is deleted, and are not counted during that day (ADR-017 §5).
 - The size is the one recorded at completion. The recount adds up the same sizes, and does not measure the objects again.
 - A project outside any workspace has only the project quota.
@@ -186,6 +195,7 @@ The list endpoints leave the field out. With an external directory the workspace
 - 2026-12-24: Expiry removes the asset and its usage in one atomic write, and `assetCount` counts assets only: a version upload or delete changes `totalSize` alone. The claims that a reconciliation job corrects drift or backfills counters are removed.
 - 2026-12-24: A project that still has assets cannot be deleted, and its counter is deleted with it. The workspace counter is no longer said to change then. A version adds to the counters only while its asset exists.
 - 2026-12-24: The scheduled run recounts every counter at most once a day, which also backfills missing ones. `recalculate()` is removed. A version delete is one atomic write. Quotas can be set per project, per workspace and for anonymous uploads. `storageUsage` is in the project and workspace responses.
+- 2026-12-26: A quota also counts what unfinished uploads through the storage-compatible API have stored (`upload_holds`).
 
 ## Alternatives Considered
 

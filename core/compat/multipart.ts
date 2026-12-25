@@ -7,9 +7,10 @@ import { authorizeBucket, hashable, largestHashed, scopesOf, type ObjectLayer, t
 import type {
   CompatError, CredentialId, ExactHashes, ObjectInfo, ObjectKey, PutMeta, Result, UploadId, UploadSession,
 } from "./model";
-import type { UploadPart } from "./parts";
+import type { PartWrite, UploadPart } from "./parts";
 import { UPLOAD_TTL_MS } from "./upload";
 import { hashesOnceRead, verifiedStream } from "./verified";
+import { QuotaExceeded } from "../usage/quota";
 
 export const MAX_PART_NUMBER = 10_000;
 
@@ -112,18 +113,27 @@ export function multipartUploads(
     return phase.state === "open" && now() < expiresAt ? found : fail(GONE);
   }
 
-  /** Asked before a part is read. The write that stores it asks again, since parts arrive at once. */
-  async function fits(id: UploadId, partNumber: number, size: number): Promise<boolean> {
-    return hashable(deps, size) && hashable(deps, size + await compat.parts.bytesBeside(id, partNumber));
+  /**
+   * What the upload stores with this part, or null when that is too much. Asked before the part is read.
+   * The write that stores it asks again, since parts arrive at once.
+   */
+  async function storedWith(id: UploadId, partNumber: number, size: number): Promise<number | null> {
+    if (!hashable(deps, size)) return null;
+    const stored = size + await compat.parts.bytesBeside(id, partNumber);
+    return hashable(deps, stored) ? stored : null;
   }
 
-  async function store({ session: { id }, scopes }: { session: UploadSession; scopes: string[] }, partNumber: number, body: PartBody): Promise<Result<UploadPart>> {
-    // One part at a time: the commit decides about the whole, and only it counts the bytes.
+  async function store({ session: { id }, scopes }: { session: UploadSession; scopes: string[] }, partNumber: number, body: PartBody, stored: number): Promise<Result<UploadPart>> {
+    // The answer to a part without room: that its upload has ended, when it has since, or the refusal.
+    const refused = async (e: unknown): Promise<Result<never>> => {
+      if (e instanceof QuotaExceeded && (await compat.findUpload(id))?.phase.state !== "open") return fail(GONE);
+      throw e;
+    };
     try {
-      await deps.storageUsage.admit(scopes, body.size);
+      await deps.storageUsage.admit(scopes, stored, id);
     } catch (e) {
       await body.stream.cancel().catch(() => undefined);
-      throw e;
+      return refused(e);
     }
     const stagedKey = `${stagingPrefix(id)}${String(partNumber).padStart(5, "0")}-${crypto.randomUUID()}`;
     try {
@@ -137,7 +147,13 @@ export function multipartUploads(
       partNumber, stagedKey, size: body.size, md5: body.hashes.md5, checksum: body.checksum(),
       restrictedSource: body.restrictedSource ?? false, uploadedAt: now(),
     };
-    const written = await compat.parts.put(id, part, now(), { parts: MAX_PARTS, bytes: largestHashed(deps) });
+    let written: PartWrite;
+    try {
+      written = await compat.parts.put(id, part, now(), { parts: MAX_PARTS, bytes: largestHashed(deps) });
+    } catch (e) {
+      if (e instanceof QuotaExceeded) await engine.dropStaged(stagedKey);
+      return refused(e);
+    }
     if (written.kind === "stored") {
       if (written.replaced) await storage.delete(written.replaced);
       return { ok: true, value: part };
@@ -164,7 +180,7 @@ export function multipartUploads(
   /** Checks the quota for a commit. An answer when another request moved the session, and with it the counter, first. */
   async function admitCommit({ id, revision }: UploadSession, scopes: string[], size: number): Promise<Result<ObjectInfo> | null> {
     try {
-      await deps.storageUsage.admit(scopes, size);
+      await deps.storageUsage.admit(scopes, size, id);
       return null;
     } catch (e) {
       if ((await compat.findUpload(id))?.revision === revision) throw e;
@@ -186,13 +202,14 @@ export function multipartUploads(
         id, protocol: "s3", bucket: auth.value.bucket.name, key, credentialId: service.id as CredentialId, meta,
         expiresAt: now() + UPLOAD_TTL_MS, revision: 0,
         phase: { state: "open", received: 0, total: null, hashState: initialHashState, parts: [] },
-      }, now());
+      }, now(), scopesOf(auth.value.project));
       return created ? { ok: true, value: id } : fail({ code: "too_many_uploads" });
     },
 
     async putPart(target, partNumber, body) {
       const found = await openSession(target);
-      if (found.ok && await fits(found.value.session.id, partNumber, body.size)) return store(found.value, partNumber, body);
+      const stored = found.ok ? await storedWith(found.value.session.id, partNumber, body.size) : null;
+      if (found.ok && stored !== null) return store(found.value, partNumber, body, stored);
       await body.stream.cancel().catch(() => undefined);
       return found.ok ? fail({ code: "too_large" }) : found;
     },
@@ -203,7 +220,8 @@ export function multipartUploads(
       const opened = await openSource(layer, source, admits, range);
       if (!opened.ok) return opened;
       const { body: { stream, size }, public: readable } = opened.value;
-      if (!await fits(found.value.session.id, partNumber, size)) {
+      const stored = await storedWith(found.value.session.id, partNumber, size);
+      if (stored === null) {
         await stream.cancel().catch(() => undefined);
         return fail({ code: "too_large" });
       }
@@ -218,7 +236,7 @@ export function multipartUploads(
       });
       return store(found.value, partNumber, {
         stream: whole.stream, size, hashes: hashesOnceRead(hasher), checksum: () => null, restrictedSource: !readable,
-      });
+      }, stored);
     },
 
     async listParts(target, after, limit) {

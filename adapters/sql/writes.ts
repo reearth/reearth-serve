@@ -152,7 +152,7 @@ export class SqlAtomicWrites implements AtomicWrites {
     { publish, original, parent, after, last = [] }: { publish?: CompatPublish; original?: OriginalSource; parent?: SqlGuard; after: SqlStatement[]; last?: (SqlStatement | EventDraft)[] },
   ): Promise<{ results: SqlResult[] } & Published> {
     const run = (steps: (SqlStatement | EventDraft)[]) =>
-      batchWithinQuota(this.db, (batch) => this.events.batch(batch), this.options.quotas ?? NO_QUOTAS, write, steps);
+      batchWithinQuota(this.db, (batch) => this.events.batch(batch), this.options.quotas ?? NO_QUOTAS, { ...write, upload: publish?.upload.id }, steps);
     const condition = publish ? (first: number) => compatHolds(publish, first) : parent;
     const claims = original ? originalStatements(original, Date.now(), condition) : [];
     const statements = [...(condition ? rows.map((s) => guarded(s, condition)) : rows), ...claims, ...after];

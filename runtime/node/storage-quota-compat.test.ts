@@ -46,6 +46,7 @@ async function begin(name: string) {
   const target = `/media/${name}?uploadId=${id}`;
   return {
     begun,
+    abort: () => s3("DELETE", target),
     partPath: (number: number) => `${target}&partNumber=${number}`,
     part: (number: number, text: string) => s3("PUT", `${target}&partNumber=${number}`, text),
     copy: (number: number, source: string) => s3("PUT", `${target}&partNumber=${number}`, undefined, { "x-amz-copy-source": source }),
@@ -135,11 +136,12 @@ describe("the S3 API against a project quota of 100 bytes", () => {
     }
   });
 
-  test("parts that fit one by one but not together are refused at the end, and complete once there is room", async () => {
-    await put("a.txt", 40);
+  test("an upload whose room went away is refused at the end, and completes once there is room", async () => {
     const upload = await begin("m.bin");
     const parts = ["b".repeat(35), "c".repeat(35)];
     for (const [i, text] of parts.entries()) expect((await upload.part(i + 1, text)).status).toBe(200);
+    // As when the quota is lowered, or a recount corrects a counter.
+    await runtime.deps.storageUsage.increment("project:p1", 40, 0);
     const before = await stored("compat-staging/");
     const store = vi.spyOn(runtime.deps.storage, "put");
     expect((await upload.complete(...parts)).outcome).toEqual(REFUSED);
@@ -148,12 +150,74 @@ describe("the S3 API against a project quota of 100 bytes", () => {
     vi.spyOn(runtime.deps.storageUsage, "admit").mockResolvedValueOnce();
     for (let i = 0; i < 3; i++) expect((await upload.complete(...parts)).outcome).toEqual(REFUSED);
     expect(store).toHaveBeenCalledTimes(1);
-    expect(await usage()).toEqual([40, 1]);
+    expect(await usage()).toEqual([40, 0]);
     expect(await stored("compat-staging/")).toEqual(before);
 
-    expect((await remove("a.txt")).status).toBe(204);
+    await runtime.deps.storageUsage.decrement("project:p1", 40, 0);
     expect((await upload.complete(...parts)).status).toBe(200);
     expect(await usage()).toEqual([70, 1]);
+  });
+});
+
+describe("what unfinished multipart uploads hold of a project quota of 100 bytes", () => {
+  test("the parts of one upload count together, and a refused part leaves no bytes", async () => {
+    const upload = await begin("m.bin");
+    expect((await upload.part(1, "b".repeat(60))).status).toBe(200);
+    const before = await stored("compat-staging/");
+    const store = vi.spyOn(runtime.deps.storage, "put");
+    expect((await upload.part(2, "b".repeat(41))).outcome).toEqual(REFUSED);
+    expect(store).not.toHaveBeenCalled();
+    expect(await stored("compat-staging/")).toEqual(before);
+    expect((await upload.part(2, "b".repeat(40))).status).toBe(200);
+    // A part sent again takes the place of the first.
+    expect((await upload.part(1, "c".repeat(60))).status).toBe(200);
+    expect((await upload.complete("c".repeat(60), "b".repeat(40))).status).toBe(200);
+    expect(await usage()).toEqual([100, 1]);
+  });
+
+  test("parts that pass the early check together cannot pass the limit together", async () => {
+    const uploads = await Promise.all(Array.from({ length: 5 }, (_, i) => begin(`${i}.bin`)));
+    vi.spyOn(runtime.deps.storageUsage, "admit").mockResolvedValue();
+    const results = await Promise.all(uploads.map((upload) => upload.part(1, "b".repeat(40))));
+    expect(results.map((r) => r.status).sort()).toEqual([200, 200, 403, 403, 403]);
+    expect(await stored("compat-staging/")).toHaveLength(2);
+  });
+
+  test("another upload, an object and a copy find only what is left, until the upload is aborted", async () => {
+    await put("a.txt", 20);
+    const upload = await begin("m.bin");
+    await upload.part(1, "b".repeat(70));
+    const other = await begin("n.bin");
+    expect((await other.part(1, "b".repeat(11))).outcome).toEqual(REFUSED);
+    expect((await put("b.txt", 11)).outcome).toEqual(REFUSED);
+    expect((await s3("PUT", "/media/copy.txt", undefined, { "x-amz-copy-source": "/media/a.txt" })).outcome).toEqual(REFUSED);
+    // Also when the early check had still found room.
+    vi.spyOn(runtime.deps.storageUsage, "admit").mockResolvedValueOnce();
+    expect((await put("b.txt", 11)).outcome).toEqual(REFUSED);
+    expect((await put("b.txt", 10)).status).toBe(200);
+
+    expect((await upload.abort()).status).toBe(204);
+    expect((await put("c.txt", 70)).status).toBe(200);
+  });
+
+  test("a part for an upload that has just ended is told so, not that there is no room", async () => {
+    const upload = await begin("m.bin");
+    await upload.part(1, "b".repeat(70));
+    const admit = runtime.deps.storageUsage.admit.bind(runtime.deps.storageUsage);
+    vi.spyOn(runtime.deps.storageUsage, "admit").mockImplementationOnce(async (...args) => {
+      expect((await upload.complete("b".repeat(70))).status).toBe(200);
+      return admit(...args);
+    });
+    expect((await upload.part(2, "b".repeat(20))).outcome).toEqual([404, "NoSuchUpload"]);
+    expect(await stored("compat-staging/")).toEqual([]);
+  });
+
+  test("a finished upload holds nothing more", async () => {
+    const upload = await begin("m.bin");
+    await upload.part(1, "b".repeat(50));
+    expect((await upload.complete("b".repeat(50))).status).toBe(200);
+    expect((await put("a.txt", 50)).status).toBe(200);
+    expect(await usage()).toEqual([100, 2]);
   });
 });
 
