@@ -1,4 +1,4 @@
-import { FENCE_RECORD, MAX_ETAG, readEntryFence, type EntryFence, type FenceShape, type IndexRejection } from "./index-format";
+import { FENCE_RECORD, MAX_ETAG, MAX_FENCE_END, readEntryFence, type EntryFence, type FenceShape, type IndexRejection } from "./index-format";
 import { crc32 } from "./zip/directory";
 
 /**
@@ -16,8 +16,6 @@ const VERSION = 2;
 export const HEADER_V2 = 160;
 const PAGE_ENTRIES = 256;
 const FORMATS: Record<number, IndexedFormat> = { 2: "tar", 3: "tar.gz", 4: "pack" };
-/** The fence is held as long as the archive is open. */
-export const MAX_FENCE_END = 16 * 1024 * 1024;
 
 const H_VERSION = 8;
 const H_FORMAT = 10;

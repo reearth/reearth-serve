@@ -37,7 +37,7 @@ export interface CompleteVersionUploadDeps {
   archiveSettings: ArchiveSettings;
   /** The ledger: this session's reservation (ADR-017 §5), and blobs to adopt (§4). */
   blobRefs: BlobRefStore;
-  /** `BLOB_STORAGE_ENABLED`. Off: no hash that a job would have to confirm. */
+  /** `BLOB_STORAGE_ENABLED`. Off: no adoption, and no hash that a job would have to confirm. */
   blobStorage: boolean;
 }
 
@@ -131,7 +131,7 @@ export async function completeVersionUpload(
 
   // As for a first upload: a declared hash the store confirmed may name bytes
   // the scope already holds (ADR-017 §4).
-  const found = session.sha256 && version.integrity === "verified"
+  const found = deps.blobStorage && session.sha256 && version.integrity === "verified"
     ? await findAdoption({ blobRefs, storage }, options.blobScope, version, session.sha256, now)
     : null;
   const adoption = found && { ref: found.ref, retire: { key, since: urlsEnd(session) } };

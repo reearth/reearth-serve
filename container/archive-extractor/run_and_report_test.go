@@ -71,7 +71,7 @@ func TestNothingIsStoredAfterTheFinalReport(t *testing.T) {
 			logs := &logBuffer{}
 			_, _ = logs.Write([]byte("what happened"))
 
-			err := (&fakeClock{}).use(NewExtractionWorker(storage, cfg)).RunAndReport(context.Background(), logs)
+			err := (&fakeClock{}).use(withoutStop(NewExtractionWorker(storage, cfg))).RunAndReport(context.Background(), logs)
 			if !errors.Is(err, tc.wantErr) {
 				t.Errorf("err = %v, want %v", err, tc.wantErr)
 			}
