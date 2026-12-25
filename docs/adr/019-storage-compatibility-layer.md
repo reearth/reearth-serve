@@ -1304,7 +1304,9 @@ Copying them multiplies object count and GCS egress for no gain.
 - **Credential lifecycle.** Managed through the existing REST API under
   `/api/v1/projects/{id}/compat/`. Revocation is immediate (§4).
   Rotation is issue, deploy, revoke. SigV4 pairs follow the same routes,
-  and each issue and revocation is logged with ids only.
+  and each issue and revocation is logged with the ids of the credential
+  and its project, not with who did it. The credential's row keeps who issued
+  it. Who revoked it, or changed a bucket, is not recorded.
 - **S3 front end** runs on the same object layer as the GCS one (§3, §4).
   A request it would not honour in full answers `NotImplemented`.
 - **S3 secrets** are encrypted, not hashed, under an operator key ring kept
