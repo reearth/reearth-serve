@@ -10,6 +10,8 @@ import type {
   IntegrityVerifierParams,
   ThumbnailGeneratorParams,
 } from "../../core/container/port";
+import type { FileStorage } from "../../core/asset/repository";
+import { hashSmallObject } from "./small-object";
 
 export type { ObjectStoreCredentials } from "./container-env";
 
@@ -121,6 +123,8 @@ export interface CloudflareContainerConfig {
   baseUrl: string;
   objectStore: ObjectStoreCredentials | null;
   internalApiSecret: string | null;
+  /** Read directly to hash small objects without a container. */
+  storage: FileStorage;
 }
 
 export class CloudflareContainerLauncher implements ContainerLauncher {
@@ -180,6 +184,8 @@ export class CloudflareContainerLauncher implements ContainerLauncher {
     if (!archiveExtractor || !objectStore || !internalApiSecret) {
       throw new Error("archive extractor container is not configured");
     }
+    const sha256 = await hashSmallObject(this.config.storage, params.objectKey);
+    if (sha256) return { sha256 };
     // Its own instance per job, never the one extracting the same asset.
     const stub = archiveExtractor.get(archiveExtractor.idFromName(`verify:${params.jobId}`)) as
       DurableObjectStub & ArchiveExtractorContainer;

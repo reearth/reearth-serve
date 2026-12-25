@@ -4,6 +4,7 @@ import { describe, expect, test, vi } from "vitest";
 const stop = vi.hoisted(() => vi.fn());
 vi.mock("@cloudflare/containers", () => ({ Container: class { async onActivityExpired() { stop(); } } }));
 
+import { MemoryFileStorage } from "../memory/storage";
 import { CloudflareContainerLauncher, ThumbnailContainer } from "./container";
 
 const objectStore = {
@@ -25,6 +26,7 @@ function launcherWith(answer: Response) {
     }),
   } as unknown as DurableObjectNamespace;
   const launcher = new CloudflareContainerLauncher({
+    storage: new MemoryFileStorage(),
     archiveExtractor: null,
     thumbnailGenerator,
     baseUrl: "https://serve.example",

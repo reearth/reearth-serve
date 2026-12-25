@@ -640,9 +640,11 @@ not vouch for is now hashed once by Serve.
   `failed` to `POST /api/internal/jobs/:id/status` with
   `INTERNAL_API_SECRET`. Node: `ContainerLauncher.verifyIntegrity` hashes in
   process and returns the hash, which the queue consumer settles at once.
-  `core/` sees one port and does not branch on the runtime. Verifying small
-  objects inside the Worker queue consumer was not done: every object still
-  goes to the container.
+  `core/` sees one port and does not branch on the runtime. On Cloudflare an
+  object of up to 32 MiB is read and hashed in the queue consumer
+  (`adapters/cloudflare/small-object.ts`), and only a larger one starts a
+  container. Otherwise every small upload would start one, for longer than the
+  read takes, and hold an instance that extraction needs.
 - Ledger safety: the job-status callback rewrites the asset row from a copy
   read earlier, so the asset upsert keeps `sha256` / `integrity` once the row
   is `verified`, whatever the copy says.
@@ -744,9 +746,7 @@ usage accounting do not change, and nothing moves into the blob layer.
   the archive-extractor image in `MODE=verify` (the container only hashes
   and reports, and never sees a declared hash, so it needed no change);
   Node hashes in process through the same `ContainerLauncher.verifyIntegrity`
-  port. A small-object path inside the Worker was not added: it would be a
-  second hashing path to keep correct, for rows that the container handles
-  anyway.
+  port. Small objects are hashed in the queue consumer here too.
 - Job: a new type, `integrity-backfill` (`JobType` in the OpenAPI document),
   rather than a mode of `integrity-verification`. Verification settles only
   asset rows and can delete the upload; the backfill settles asset and
@@ -856,8 +856,8 @@ ledger has a confirmed one. Code: `cli/transfer.ts` (uploads), `cli/hash.ts`
 - The R2 adapter recognises a checksum mismatch by the error message
   (`/sha-?256|checksum|digest|10037/i`). R2 has no typed error for it; if
   the wording changes, a mismatch surfaces as 500 instead of 422.
-- Verification runs in the archive-extractor container and shares its
-  `max_instances`, so it competes with extraction for capacity. The P4
+- Verification of an object over 32 MiB runs in the archive-extractor container
+  and shares its `max_instances`, so it competes with extraction for capacity. The P4
   backfill does too; `INTEGRITY_BACKFILL_BATCH_SIZE` bounds its share, but
   nothing yields to extraction when the instances run out.
 - A rejected upload is recorded only on its job. There is no channel to
