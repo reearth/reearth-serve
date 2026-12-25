@@ -15,6 +15,8 @@ vi.mock("@cloudflare/containers", () => ({ Container: class {} }));
 const GIB = 1024 ** 3;
 const SMALL_SECONDS = 120;
 const LARGE_SECONDS = 15 * 60;
+/** GOMEMLIMIT in the Dockerfile, and one more decoder with the largest dictionary, since a single allocation can pass that limit. */
+const LARGEST_PEAK_MIB = 5 * 1024 + 2.6 * 1024;
 /** "on" runs with the settings that ask for an index, as far as the checked out release has them. */
 const indexed = process.env.ARCHIVE_SETTINGS === "on";
 const settings: Record<string, string> = indexed ? { SERVE_ALL_ARCHIVES_ON_ARRIVAL: "true", SERVE_MISSED_ENTRIES_FROM_ORIGINAL: "true", ACCEPT_MORE_ARCHIVE_FORMATS: "true" } : {};
@@ -201,6 +203,7 @@ describe("1.75 GiB of data", () => {
     const extracted = await extract(file, format, LARGE_SECONDS);
     rmSync(file);
     await expectExtracted(extracted, large);
+    expect(extracted.run.peakProcessMiB).toBeLessThan(LARGEST_PEAK_MIB);
     expect(extracted.run.health).toBe(200);
     if (indexed) expect(await listed(await openInPlace(extracted, format))).toEqual([...large.keys()]);
     await Promise.all([`files/a/large.bin`, "_archive/pack.v1"].map((name) => stand.storage.delete(`${extracted.root}/${name}`)));
@@ -217,5 +220,6 @@ test("a 7z of three blocks with the largest dictionary allowed is extracted with
   checkWithItsProgram("7z", file);
   const extracted = await extract(file, "7z", LARGE_SECONDS);
   await expectExtracted(extracted, files);
+  expect(extracted.run.peakProcessMiB).toBeLessThan(LARGEST_PEAK_MIB);
   if (indexed) expect(await listed(await openInPlace(extracted, "7z"))).toEqual([...files.keys()]);
 });

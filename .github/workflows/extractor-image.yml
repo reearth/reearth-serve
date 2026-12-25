@@ -1,0 +1,53 @@
+name: Extractor image
+
+# Builds the extractor's image as it is deployed and extracts every archive
+# format with it, with the memory and processors of its instance type.
+on:
+  pull_request:
+    branches: [main, "stack/**"]
+    paths:
+      - ".github/workflows/extractor-image.yml"
+      - "adapters/cloudflare/cloudflare-deps.ts"
+      - "adapters/cloudflare/container.ts"
+      - "adapters/s3/**"
+      - "container/archive-extractor/**"
+      - "core/archive/**"
+      - "core/container/**"
+      - "scripts/extractor-image/**"
+      - "scripts/test-s3.sh"
+      - "wrangler.toml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: extractor-image-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  extractor-image:
+    name: Extractor image, archive settings ${{ matrix.settings }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        settings: ["off", "on"]
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@v2.22.3
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Programs that make the archives
+        run: for program in zip tar bzip2 xz zstd 7z; do command -v "$program"; done
+      - name: Extract every format with the deployed image
+        env:
+          ARCHIVE_SETTINGS: ${{ matrix.settings }}
+        run: npm run test:extractor-image

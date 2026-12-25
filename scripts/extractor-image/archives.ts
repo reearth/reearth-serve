@@ -71,10 +71,10 @@ export const DICTIONARY = { "1.5 GiB": 37, "2 GiB": 38 } as const;
 
 /**
  * An archive in LZMA2 that names the given dictionary size, a 7z in one block
- * for each file and a tar.xz in one block. An
- * encoder with such a dictionary needs more memory than the machine that runs
- * this has, so the archive is made with a small one and its header rewritten.
- * A decoder has to provide the size that the header names either way.
+ * for each file and a tar.xz in one block. An encoder with such a dictionary
+ * needs more memory than the machine that runs this has, so the archive is made
+ * with a small one and its header rewritten. A decoder has to provide the size
+ * that the header names either way.
  */
 export function makeWithDictionary(format: "tar.xz" | "7z", dictionary: keyof typeof DICTIONARY, tree: string, out: string, blocks = 1): void {
   const code = DICTIONARY[dictionary];
