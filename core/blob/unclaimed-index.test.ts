@@ -111,6 +111,15 @@ describe.each(["asset", "version"])("a zip whose %s was never written", (kind) =
     expect(await records()).toEqual([]);
   });
 
+  test("leaves no index when the client's next attempt is refused", async () => {
+    const large = ZIP.byteLength + 1;
+    await storage.put(upload.original, new Blob([new Uint8Array(large)]).stream(), "application/zip", large);
+    await expect(complete(upload.id)).rejects.toMatchObject({ name: "DeclaredSizeExceededError" });
+    await sweepTwice(Date.now() + LATER);
+    expect(await stored()).toEqual(before);
+    expect(await records()).toEqual([]);
+  });
+
   test("keeps both until the upload can no longer be completed", async () => {
     await sweepTwice(Date.now());
     expect(await stored()).toEqual([...before, upload.original, upload.index].sort());

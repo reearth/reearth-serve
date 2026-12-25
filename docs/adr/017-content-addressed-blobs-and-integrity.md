@@ -349,12 +349,13 @@ otherwise have the sweep delete an object in use.
   deleting its object goes back to `retired`, since the late write may have
   landed after that delete. A failed store write is treated in the same way:
   the object may land after its reservation was swept.
-- **A zip whose row is never written**, because the client does not complete the
-  session again or the process dies, may have left a container index next to the
-  original. Nothing records it when it is written. The sweep that takes the
-  zip's open reservation records the index in the same batch, and the next
-  sweep deletes it. It does so only for a reservation: a key that a row gave up
-  for a blob is `retired`, and that row still reads its index.
+- **A zip whose row is never written** may have left a container index next to
+  the original. Nothing records it when it is written, so it follows the key of
+  the zip: giving the key up retires the index too, and the sweep that takes an
+  open reservation (the client never completed the session again, or the process
+  died) records the index in the same batch, for a later round or run to delete.
+  Only these two do so. A zip whose row moved to a blob is `retired` as well,
+  and that row still reads its index.
 - **A session whose hash turns out wrong, or whose object is labelled gzip and
   is not**, is given up in the same way, and
   the sweep deletes the object. A multipart upload is not finished once its

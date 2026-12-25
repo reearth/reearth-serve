@@ -32,7 +32,7 @@ export interface ArchiveFinalisation {
   hosting?: SiteHosting;
 }
 
-/** What to give up with the original when the row is not written. The index of a blob is not among it: other rows may read it, and it goes with the blob. */
+/** What to delete with the original when the row is not written and the ledger has no part in it. The index of a blob is not among it: other rows may read it, and it goes with the blob. */
 export function writtenKeys(finalised: ArchiveFinalisation): string[] {
   const index = finalised.container && "index" in finalised.container ? finalised.container.index : undefined;
   return index && !index.startsWith(BLOB_PREFIX) ? [index] : [];

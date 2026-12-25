@@ -263,7 +263,7 @@ function sweepKeys(keys: string[]): string {
   }));
 }
 
-/** The index a completion may have written for the classic zip at `key` before the row that would use both. */
+/** The index an upload may have written for the classic zip at `key`, before the row that would use both. */
 function unclaimedIndexKey(key: string): string | undefined {
   if (key.startsWith(BLOB_PREFIX) || detectArchiveFormat(key, NO_ARCHIVE_SETTINGS) !== "zip") return undefined;
   return containerIndexKey(key.slice(0, key.lastIndexOf("/")));
@@ -317,7 +317,8 @@ export class SqlBlobRefStore implements BlobRefStore {
   }
 
   async giveUp(keys: string[], rowId: string, now: number): Promise<void> {
-    await this.db.batch(keys.map((key) => retire({ key, since: now }, now, noRow(rowId))));
+    const objects = keys.flatMap((key) => [key, unclaimedIndexKey(key)]).filter((key) => key !== undefined);
+    await this.db.batch(objects.map((key) => retire({ key, since: now }, now, noRow(rowId))));
   }
 
   /**

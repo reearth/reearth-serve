@@ -126,7 +126,7 @@ describe("failed uploads", () => {
 
   test("a row write that was applied, though it reported an error, keeps its bytes", async () => {
     const ref = await store("a1", sha(26));
-    expect(await abandonUpload(refs, { kind: "written", ref }, [], "a1", failed)).toBe(failed);
+    expect(await abandonUpload(refs, { kind: "written", ref }, "a1", failed)).toBe(failed);
     await sweep(NOW + 100 * BLOB_GRACE_MS);
     expect(await exists(ref.key)).toBe(true);
   });
@@ -135,7 +135,7 @@ describe("failed uploads", () => {
     const ref = newBlobRef("w1", sha(27));
     await refs.reserve(ref, NOW);
     await putObject(ref.key);
-    await abandonUpload(refs, { kind: "written", ref }, [], "a1", failed);
+    await abandonUpload(refs, { kind: "written", ref }, "a1", failed);
     await expect(writes.createAsset({ asset: assetWith("a1", ref.key), original: { kind: "written", ref } })).rejects.toThrow();
     await sweep(Date.now() + 2 * BLOB_GRACE_MS);
     expect(await exists(ref.key)).toBe(false);
@@ -145,11 +145,9 @@ describe("failed uploads", () => {
     await store("a1", sha(28));
     const placement = await placeDirectUpload({ refs, scope: "w1" }, sha(28), classicKey("a2"));
     if (placement.kind !== "shared") throw new Error(placement.kind);
-    await putObject("assets/a2/index");
-    expect(await abandonUpload(refs, placement, ["assets/a2/index"], "a2", failed)).toBe(failed);
+    expect(await abandonUpload(refs, placement, "a2", failed)).toBe(failed);
     await expect(writes.createAsset({ asset: assetWith("a2", placement.ref.key), original: placement })).rejects.toThrow();
     await sweep(Date.now() + 2 * BLOB_GRACE_MS);
-    expect(await exists("assets/a2/index")).toBe(false);
     expect(await refs.find(placement.ref.key)).toMatchObject({ refCount: 1 });
   });
 });
@@ -327,7 +325,7 @@ describe("deletes that arrive late (ADR-017 §5)", () => {
       const row = { ...assetWith("a1", key), blobKey: placement.kind === "classic" ? undefined : key };
       const error = await writes.createAsset({ asset: row, original: placement }).catch((e: unknown) => e);
       expect(error).toBeInstanceOf(Error);
-      await abandonUpload(refs, placement, [], "a1", error);
+      await abandonUpload(refs, placement, "a1", error);
       await sweep(Date.now() + 2 * BLOB_GRACE_MS);
       expect(await exists(key)).toBe(false);
       expect(await refs.find(key)).toBeNull();

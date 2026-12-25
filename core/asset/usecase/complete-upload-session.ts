@@ -4,7 +4,7 @@ import { NO_ARCHIVE_SETTINGS, type ArchiveSettings } from "../archive-settings";
 import { ProjectGone, type AtomicWrites, type BlobAdoption, type FileStorage, type MetadataStore, type OriginalSource, type PresignedUrlGenerator, type StorageUsageStore, type UploadSessionStore } from "../repository";
 import type { Job } from "../../job/model";
 import { assetRoot, storageKey } from "./shared";
-import { finaliseArchive, writtenKeys } from "./finalise-archive";
+import { finaliseArchive } from "./finalise-archive";
 import type { ArchiveCache } from "../../archive";
 import { DeclaredSizeExceededError } from "../integrity";
 import { siteUrlFor } from "../../site/url";
@@ -90,7 +90,7 @@ export async function completeUploadSession(
   // the key refuses one after the asset is gone.
   const reserved = session.reserved === true;
   // After a failure: what another completion wrote, null when no retry can succeed, or the error again.
-  const recover = async (e: unknown, derived: string[] = []) => {
+  const recover = async (e: unknown) => {
     // Whether the ledger still lets this upload become an asset. Read before the
     // row: one write uses up the reservation and adds the row, and may land between the reads.
     const claimable = (await blobRefs.find(key))?.state === (reserved ? "uploading" : undefined);
@@ -100,7 +100,7 @@ export async function completeUploadSession(
     // No retry can succeed. The project is gone, or the key is and there is no
     // asset: the sweep took its reservation, or another completion used it and
     // its asset has been deleted since. The object may be there all the same.
-    await blobRefs.giveUp([key, ...derived], id, Date.now());
+    await blobRefs.giveUp([key], id, Date.now());
     await sessions.delete(id);
     return null;
   };
@@ -196,7 +196,7 @@ export async function completeUploadSession(
       });
     });
   } catch (e) {
-    return recover(e, writtenKeys(finalised));
+    return recover(e);
   }
   if (adopted) asset.blobKey = adopted.ref.key;
   // Readers of the bytes from here on go through the row (`originalKey`).
