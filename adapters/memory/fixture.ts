@@ -16,6 +16,8 @@ import { AssetGone, HoldLost, NotCurrent, ProjectGone, type AccessChange, type A
 import { hashPassword } from "../../core/access/password";
 import type { Session, SessionStore } from "../../core/session/repository";
 import { CERTIFICATE_RELEASED, type SiteHost, type SiteHostPatch, type SiteHostStore } from "../../core/site/repository";
+import { SqlRequestLimits } from "../sql/request-limits";
+import { createSqliteClient } from "./sqlite-node";
 import { MemoryFileStorage } from "./storage";
 import { MemoryCompatStore } from "./compat";
 import type { CompatPublish } from "../../core/compat/repository";
@@ -43,6 +45,17 @@ export const APP_JS_GZIP = Uint8Array.from(atob(
 ), (c) => c.charCodeAt(0));
 /** The archive's own error page, seeded on demand by {@link seedNotFoundPage}. */
 export const NOT_FOUND_HTML = "<!doctype html><title>not found</title><p>gone";
+
+/** A database only for the tests that count something. */
+function lazyRequestLimits(): Deps["requestLimits"] {
+  let opened: SqlRequestLimits | undefined;
+  const limits = () => (opened ??= new SqlRequestLimits(createSqliteClient()));
+  return {
+    take: (rule, now) => limits().take(rule, now),
+    refund: (grant) => limits().refund(grant),
+    purge: async (before) => opened?.purge(before) ?? 0,
+  };
+}
 
 export class MemoryMetadataStore implements MetadataStore {
   readonly assets = new Map<string, AssetMetadata>();
@@ -559,7 +572,7 @@ export async function fixture(overrides?: Partial<Deps>) {
     backfillQueue: null,
     integrityBackfills: unused("integrityBackfills"),
     thumbnails: { generators: { inline: null, container: false }, rows: unused("thumbnails.rows") },
-    requestLimits: Object.setPrototypeOf({ async purge() { return 0; } } satisfies Partial<Deps["requestLimits"]>, unused("requestLimits")),
+    requestLimits: lazyRequestLimits(),
     storageUsage: { admit: async () => {} } as unknown as Deps["storageUsage"],
     pendingCleanup: { add: async () => {}, list: async () => [], remove: async () => {} },
     blobRefs: Object.setPrototypeOf({
