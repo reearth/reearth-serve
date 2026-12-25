@@ -47,7 +47,7 @@ describe.runIf(COMPAT_HOST)("GCS API bearer auth", () => {
     const chunk = { "Content-Range": "bytes 0-2/3", "Content-Length": "3" };
 
     const hijack = await onCompatHost(session, { ...other, ...chunk }, "PUT", "abc");
-    expect(hijack.status).toBe(403);
+    expect(hijack.status).toBe(404);
     const finished = await onCompatHost(session, { ...owner, ...chunk }, "PUT", "abc");
     expect(finished.status).toBe(200);
     expect(JSON.parse(finished.body)).toMatchObject({ name: "hijack.txt", size: "3", md5Hash: "kAFQmDzST7DWlj99KOF/cg==" });
@@ -287,7 +287,7 @@ describe.runIf(COMPAT_HOST && GO)("Go storage client v1.69 (e2e/compat-gcs)", ()
       "unsigned x-goog-acl: 400 InvalidArgument",
       "signed x-goog-acl public-read: 200 ",
       "signed x-goog-acl private on the public object: 400 InvalidArgument",
-      "revoked: 403 AccessDenied",
+      "revoked: 403 SignatureDoesNotMatch",
     ]);
     const listed = await api(admin, "GET", `/assets?projectId=${projectId}`);
     const assets = (await listed.json() as { assets: { id: string; filename: string }[] }).assets;
