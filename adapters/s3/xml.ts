@@ -53,3 +53,21 @@ export function completeUploadBody(parts: readonly UploadPart[]): string {
     .map((p) => `<Part><PartNumber>${p.partNumber}</PartNumber><ETag>${escapeXml(p.etag)}</ETag></Part>`);
   return `<CompleteMultipartUpload xmlns="http://s3.amazonaws.com/doc/2006-03-01/">${items.join("")}</CompleteMultipartUpload>`;
 }
+
+/** The parts of a `CompleteMultipartUpload` body, or null for anything but a plain list of numbers and ETags. */
+export function completedParts(xml: string): UploadPart[] | null {
+  const list = /^\s*(?:<\?xml[^>]*\?>\s*)?<CompleteMultipartUpload(?:\s+xmlns="[^"<>]*")?>(.*)<\/CompleteMultipartUpload>\s*$/s.exec(xml)?.[1];
+  if (list === undefined) return null;
+  const parts: UploadPart[] = [];
+  const part = /\s*<Part>((?:(?!<\/Part>).)*)<\/Part>\s*/sy;
+  while (part.lastIndex < list.length) {
+    const fields = part.exec(list)?.[1];
+    if (fields === undefined) return null;
+    const partNumber = elementText(fields, "PartNumber");
+    const etag = elementText(fields, "ETag");
+    const rest = fields.replace(/<(PartNumber|ETag)>[^<]*<\/\1>/g, "").trim();
+    if (!partNumber || !/^[1-9]\d{0,4}$/.test(partNumber) || !etag || rest !== "") return null;
+    parts.push({ partNumber: Number(partNumber), etag });
+  }
+  return parts.length > 0 ? parts : null;
+}

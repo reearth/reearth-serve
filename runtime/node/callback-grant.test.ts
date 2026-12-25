@@ -1,0 +1,95 @@
+import { beforeEach, describe, expect, test } from "vitest";
+import { RunGrantCodec, type RunGrant } from "../../core/container/grant";
+import { buildNodeRuntime, type NodeRuntime } from "./deps";
+import { createNodeHandler } from "./index";
+
+const SECRET = "internal-secret";
+const expiresAt = Math.floor(Date.now() / 1000) + 3600;
+const grant: RunGrant = { kind: "extract", jobId: "job1", assetId: "a1", sourceKey: "assets/a1/data.zip", expiresAt };
+
+let runtime: NodeRuntime;
+
+beforeEach(async () => {
+  runtime = buildNodeRuntime({ INTERNAL_API_SECRET: SECRET });
+  const now = Date.now();
+  for (const [id, assetId] of [["job1", "a1"], ["job2", "a2"]]) {
+    await runtime.deps.metadata.save({ id: assetId, filename: "data.zip", contentType: "application/zip", size: 1, createdAt: now, expiresAt: 0 }, 0);
+    await runtime.deps.jobs.save({ id, assetId, type: "archive-extraction", status: "running", createdAt: now, updatedAt: now });
+  }
+});
+
+async function request(method: string, path: string, token: string, report: object = { status: "running", fileCount: 7 }): Promise<number> {
+  const response = await createNodeHandler(runtime)(new Request(`http://localhost:8788${path}`, {
+    method,
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: method === "POST" ? JSON.stringify(report) : undefined,
+  }));
+  return response.status;
+}
+
+const bearer = (changes: Partial<RunGrant> = {}, secret = SECRET) => new RunGrantCodec(secret).bearer({ ...grant, ...changes } as RunGrant);
+
+test("a grant reports on its own job and asks about its own asset", async () => {
+  expect(await request("POST", "/api/internal/jobs/job1/status", await bearer())).toBe(200);
+  expect((await runtime.deps.jobs.find("job1"))?.fileCount).toBe(7);
+  expect(await request("GET", "/api/internal/assets/a1/exists", await bearer())).toBe(200);
+});
+
+test("a grant opens nothing else, the cron included", async () => {
+  for (const [method, path] of [
+    ["POST", "/api/internal/jobs/job2/status"],
+    ["GET", "/api/internal/assets/a2/exists"],
+    ["POST", "/api/internal/jobs/job1/other"],
+    ["POST", "/internal/cron"],
+  ]) {
+    expect(await request(method, path, await bearer()), path).toBe(401);
+  }
+  expect((await runtime.deps.jobs.find("job2"))?.fileCount).toBeUndefined();
+});
+
+test("a grant that ended, or that another secret signed, is refused", async () => {
+  const path = "/api/internal/jobs/job1/status";
+  expect(await request("POST", path, await bearer({ expiresAt: 1 }))).toBe(401);
+  expect(await request("POST", path, await bearer({}, "another-secret"))).toBe(401);
+  const { accessKeyId, secretAccessKey } = await new RunGrantCodec(SECRET).s3KeyPair(grant);
+  expect(await request("POST", path, `${accessKeyId}.${secretAccessKey}`)).toBe(401);
+});
+
+test("the shared secret still works for both callbacks", async () => {
+  expect(await request("POST", "/api/internal/jobs/job2/status", SECRET)).toBe(200);
+  expect(await request("GET", "/api/internal/assets/a2/exists", SECRET)).toBe(200);
+});
+
+describe("a content hash", () => {
+  const FORGED = "f".repeat(64);
+  const verification: RunGrant = { kind: "verify", jobId: "check1", assetId: "a1", sourceKey: "assets/a1/data.zip", expiresAt };
+  const hashOf = async (assetId: string) => {
+    const asset = await runtime.deps.metadata.find(assetId);
+    return [asset?.integrity, asset?.sha256];
+  };
+
+  beforeEach(async () => {
+    const now = Date.now();
+    await runtime.deps.metadata.save({ id: "a1", filename: "data.zip", contentType: "application/zip", size: 1, createdAt: now, expiresAt: 0, integrity: "pending" }, 0);
+    await runtime.deps.jobs.save({ id: "check1", assetId: "a1", type: "integrity-verification", status: "running", createdAt: now, updatedAt: now });
+  });
+
+  test("is not taken from an extraction, whichever job it names", async () => {
+    const report = { status: "completed", sha256: FORGED };
+    expect(await request("POST", "/api/internal/jobs/check1/status", await bearer(), report)).toBe(401);
+    expect(await request("POST", "/api/internal/jobs/check1/status", await bearer({ jobId: "check1" }), report)).toBe(401);
+    expect(await request("POST", "/api/internal/jobs/job1/status", await bearer(), report)).toBe(200);
+    expect(await hashOf("a1")).toEqual(["pending", undefined]);
+    expect((await runtime.deps.jobs.find("check1"))?.status).toBe("running");
+  });
+
+  test("is taken from the verification, which cannot complete an extraction", async () => {
+    const sign = (grant: RunGrant) => new RunGrantCodec(SECRET).bearer(grant);
+    const report = { status: "completed", sha256: "a".repeat(64) };
+    expect(await request("POST", "/api/internal/jobs/job1/status", await sign(verification), report)).toBe(401);
+    expect(await request("POST", "/api/internal/jobs/job1/status", await sign({ ...verification, jobId: "job1" }), report)).toBe(401);
+    expect((await runtime.deps.jobs.find("job1"))?.status).toBe("running");
+    expect(await request("POST", "/api/internal/jobs/check1/status", await sign(verification), report)).toBe(200);
+    expect(await hashOf("a1")).toEqual(["verified", "a".repeat(64)]);
+  });
+});

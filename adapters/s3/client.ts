@@ -32,7 +32,7 @@ export function requireObjectPath(key: string): ObjectPath {
 }
 
 /** RFC 3986 encoding, the form the signature is computed over. */
-function encode(text: string): string {
+export function encode(text: string): string {
   return encodeURIComponent(text).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 }
 

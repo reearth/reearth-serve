@@ -23,6 +23,25 @@ describe("loadConfig", () => {
     expect(config.signingSecret).toBeUndefined();
   });
 
+  test("containers call back at BASE_URL unless CONTAINER_CALLBACK_URL names another origin", () => {
+    expect(loadConfig({ BASE_URL: "https://serve.test" }).containerCallbackUrl).toBe("https://serve.test");
+    expect(loadConfig({ CONTAINER_CALLBACK_URL: "http://serve:8788/" }).containerCallbackUrl).toBe("http://serve:8788");
+  });
+
+  test.each(["serve:8788", "ftp://serve", "http://serve/path", "http://user:hunter2@serve", "http://serve?x=1"])(
+    "a CONTAINER_CALLBACK_URL that is more than an origin fails without showing its value: %s",
+    (value) => {
+      expect(() => loadConfig({ CONTAINER_CALLBACK_URL: value })).toThrow(/^CONTAINER_CALLBACK_URL must be (?!.*hunter2)/);
+    },
+  );
+
+  test("CONTAINER_CALLBACK_URL must not take over a compat or site host", () => {
+    const taken = { BASE_URL: "https://serve.example", COMPAT_GCS_HOST: "gcs.test", SITE_HOST_SUFFIX: ".sites.example.net", SITE_REGISTRABLE_DOMAIN: "example.net" };
+    for (const host of ["gcs.test", "abc.sites.example.net"]) {
+      expect(() => loadConfig({ ...taken, CONTAINER_CALLBACK_URL: `http://${host}` })).toThrow(/^CONTAINER_CALLBACK_URL/);
+    }
+  });
+
   test("SIGNING_SECRET is read, and an empty value is no secret at all", () => {
     expect(loadConfig({ SIGNING_SECRET: "s3cret" }).signingSecret).toBe("s3cret");
     expect(loadConfig({ SIGNING_SECRET: "" }).signingSecret).toBeUndefined();

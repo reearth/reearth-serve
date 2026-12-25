@@ -11,7 +11,8 @@
  */
 import { serve, type HttpBindings, type ServerType } from "@hono/node-server";
 import { createApp } from "../../core/app";
-import { isSiteHost } from "../../core/site/middleware";
+import { GATEWAY_PATH } from "../../adapters/object-gateway/gateway";
+import { apexHost, isSiteHost } from "../../core/site/middleware";
 import { classifyCompatHost } from "../../core/compat/hosts";
 import { PUBLIC_SUFFIX_OVERRIDE_NOTICE } from "../../core/site/isolation";
 import { openNodeRuntime, type NodeRuntime } from "./deps";
@@ -37,6 +38,8 @@ export function createNodeHandler(
   runtime: NodeRuntime,
 ): (request: Request, env?: HttpBindings) => Promise<Response> {
   const { storage, archives } = runtime.deps;
+  const baseHost = apexHost(runtime.config.baseUrl);
+  const callbackHost = apexHost(runtime.config.containerCallbackUrl);
   const app = createApp({ ...runtime.deps, storage: OpenBodies.recordedBy(storage), archives: { ...archives, storage } });
 
   const answer = async (request: Request, env: HttpBindings | undefined): Promise<Response> => {
@@ -53,6 +56,18 @@ export function createNodeHandler(
   return async (request: Request, env?: HttpBindings): Promise<Response> => {
     if (!runtime.config.trustProxy) pinClientIp(request, env);
     const url = new URL(request.url);
+
+    if (callbackHost && request.headers.get("Host")?.toLowerCase() === callbackHost) {
+      // As received, because a URL has its dot segments resolved.
+      const target = env?.incoming.url ?? `${url.pathname}${url.search}`;
+      if (runtime.objectGateway && target.startsWith(`${GATEWAY_PATH}/`)) return runtime.objectGateway.handle(request, target);
+      if (callbackHost !== baseHost) {
+        const internal = url.pathname === "/internal/cron" || url.pathname.startsWith("/api/internal/");
+        if (!internal) return json({ error: "Not found" }, 404);
+        // To the app, any host but its own is a site.
+        if (baseHost) request.headers.set("Host", baseHost);
+      }
+    }
 
     // Site hosts (ADR-013 B1) serve files at every path, so they are decided
     // before the API-only guard below — and before /internal/cron, which must
@@ -126,6 +141,9 @@ function timingSafeEqual(a: string, b: string): boolean {
   return mismatch === 0;
 }
 
+/** A file of a few gigabytes from a container takes longer than Node's limit of five minutes. */
+const UPLOAD_TIMEOUT_MS = 60 * 60 * 1000;
+
 /** Opens the server's sockets; `onListen` runs once the first accepts connections. */
 export function listen(runtime: NodeRuntime, onListen: () => void): ServerType[] {
   const { port, loopbackOnly } = runtime.config;
@@ -138,11 +156,12 @@ export function listen(runtime: NodeRuntime, onListen: () => void): ServerType[]
     });
     return withBodyRead(response, bindings.incoming);
   };
-  if (!loopbackOnly) return [serve({ fetch, port }, onListen)];
+  const serverOptions = runtime.objectGateway ? { requestTimeout: UPLOAD_TIMEOUT_MS } : {};
+  if (!loopbackOnly) return [serve({ fetch, port, serverOptions }, onListen)];
 
   // Both, because `localhost` resolves to either and a client may try only one.
-  const ipv4 = serve({ fetch, port, hostname: "127.0.0.1" }, onListen);
-  const ipv6 = serve({ fetch, port, hostname: "::1" });
+  const ipv4 = serve({ fetch, port, hostname: "127.0.0.1", serverOptions }, onListen);
+  const ipv6 = serve({ fetch, port, hostname: "::1", serverOptions });
   ipv6.on("error", (e: NodeJS.ErrnoException) => {
     if (e.code !== "EADDRNOTAVAIL" && e.code !== "EAFNOSUPPORT") throw e;
     console.warn("No IPv6 loopback on this machine; listening on 127.0.0.1 only");

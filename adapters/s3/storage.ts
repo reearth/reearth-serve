@@ -11,7 +11,7 @@ import { checksumHeaders, contentHeaders } from "./presigned";
 import { SizedBody } from "./sized-body";
 import { errorCode, listResult, rootElement } from "./xml";
 
-const ORIGINAL_SIZE_HEADER = `x-amz-meta-${ORIGINAL_SIZE}`;
+export const ORIGINAL_SIZE_HEADER = `x-amz-meta-${ORIGINAL_SIZE}`;
 const GIB = 1024 ** 3;
 const MAX_PARTS = 10_000;
 const MAX_LIST_BYTES = 16 * 1024 * 1024;
