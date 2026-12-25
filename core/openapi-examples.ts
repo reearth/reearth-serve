@@ -144,16 +144,16 @@ export const assetUploadResultExamples = {
 // --- File listing (GET /api/v1/assets/{id}/files, application/x-ndjson) ---
 
 const archiveEntries: FileEntry[] = [
-  { path: "tileset.json", size: 4_812, contentType: "application/json", contentEncoding: "gzip", hash: "md5:5eb63bbbe01eeed093cb22bb8f5acdc3" },
-  { path: "tiles/0/0/0.b3dm", size: 1_048_576, contentType: "application/octet-stream", hash: "md5:7215ee9c7d9dc229d2921a40e899ec5f" },
-  { path: "tiles/1/0/0.b3dm", size: 786_432, contentType: "application/octet-stream", hash: "md5:e4d909c290d0fb1ca068ffaddf22cbd0" },
+  { path: "tileset.json", size: 4_812, contentType: "application/json", contentEncoding: "gzip", hash: "md5:5eb63bbbe01eeed093cb22bb8f5acdc3", sha256: "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae", integrity: "verified" },
+  { path: "tiles/0/0/0.b3dm", size: 1_048_576, contentType: "application/octet-stream", hash: "md5:7215ee9c7d9dc229d2921a40e899ec5f", sha256: "fcde2b2edba56bf408601fb721fe9b5c338d10ee429ea04fae5511b68fbf8fb9", integrity: "verified" },
+  { path: "tiles/1/0/0.b3dm", size: 786_432, contentType: "application/octet-stream", hash: "md5:e4d909c290d0fb1ca068ffaddf22cbd0", sha256: "baa5a0964d3320fbc0c6a922140453c8513ea24ab8fd0577034804a967248096", integrity: "verified" },
 ];
 
 /** NDJSON body: one FileEntry per line, newline-terminated. */
 export const fileListExamples = {
   archive: {
     summary: "Extracted archive",
-    description: "One FileEntry JSON object per line (`\\n`-terminated), streamed in manifest order. `hash` is `md5:<hex>`. Filter with `?prefix=tiles/`.",
+    description: "One FileEntry JSON object per line (`\\n`-terminated), streamed in manifest order. `hash` is `md5:<hex>` of the entry, and `sha256` names its stored bytes, after gzip when `contentEncoding` says so. Archives extracted before entries were hashed have no `sha256`. Filter with `?prefix=tiles/`.",
     value: archiveEntries.map((e) => JSON.stringify(e)).join("\n") + "\n",
   },
   file: {

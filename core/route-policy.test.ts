@@ -265,6 +265,7 @@ const PROBES: Record<Surface, Record<string, Probe>> = {
     "POST /api/v1/assets/:id": req("POST", (i) => `/api/v1/assets/${i.file}`, () => "again",
       () => ({ "X-Filename": "data.txt", "Content-Length": "5", "Content-Type": "text/plain" })),
     "POST /api/v1/assets/:id/extract": req("POST", (i) => `/api/v1/assets/${i.archive}/extract`),
+    "POST /api/v1/assets/:id/uploads": req("POST", (i) => `/api/v1/assets/${i.file}/uploads`, () => ({ filename: "x.txt", size: 5, sha256: "0".repeat(64) })),
     "GET /api/v1/assets/:id/files": get((i) => `/api/v1/assets/${i.archive}/files`),
     "GET /api/v1/assets/:id/versions": get((i) => `/api/v1/assets/${i.file}/versions`),
     "GET /api/v1/assets/:id/versions/:versionId": get((i) => `/api/v1/assets/${i.file}/versions/${i.version}`),

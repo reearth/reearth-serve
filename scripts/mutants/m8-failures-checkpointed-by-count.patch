@@ -4,10 +4,11 @@ kills: ^TestFailuresAreNotCheckpointedByCount$/^tar$
 diff --git a/container/archive-extractor/progress.go b/container/archive-extractor/progress.go
 --- a/container/archive-extractor/progress.go
 +++ b/container/archive-extractor/progress.go
-@@ -125,7 +125,7 @@
+@@ -125,8 +125,8 @@
  	p.mu.Lock()
  	p.cp.keepError(e)
  	p.settle(e.Index, outcome{errors: 1})
+ 	p.w.manifest.AddFailed(ctx, e.Path, &p.chunkIndex)
 -	cp, due := p.takeCheckpoint(ctx, false)
 +	cp, due := p.takeCheckpoint(ctx, p.cp.ErrorCount%p.w.cfg.CheckpointEvery == 0)
  	p.mu.Unlock()

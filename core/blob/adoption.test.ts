@@ -161,7 +161,7 @@ describe("completeUploadSession with adoption", () => {
     }, 3600, { projectId: "p1", blobScope: "w1", blobRefs: refs });
     const key = new URL((created as { url: string }).url).pathname.slice(1);
     // The store kept other bytes (and their hash) than the ones declared.
-    await storage.put(key, new Blob(["other"]).stream(), "text/plain", 5);
+    await storage.put(key, new Blob(["oops"]).stream(), "text/plain", 4);
     await expect(completeUploadSession(sessions, writes, metadata, storage, presigned, created.uploadId, 3600, BASE, undefined, {
       projectId: "p1", usageScopes: SCOPES, blobRefs: refs, blobStorage: true,
     })).rejects.toMatchObject({ name: "ChecksumMismatchError" });

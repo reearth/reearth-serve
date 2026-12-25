@@ -19,6 +19,8 @@ import type {
   AssetVersion as ApiAssetVersion,
 } from "../../shared/api";
 
+import type { ArchiveSettings } from "./archive-settings";
+
 /**
  * Ledger fields of an asset or version row that are not part of the API.
  *
@@ -30,17 +32,25 @@ import type {
  */
 interface StorageFields {
   blobKey?: string;
-}
-
-export type AssetVersion = ApiAssetVersion & StorageFields;
-export type AssetMetadata = Omit<ApiAssetMetadata, "currentVersion"> & StorageFields & {
-  currentVersion?: AssetVersion;
   /**
    * The entity tag the store gave a presigned upload (quoted, as `head`
    * returns it). Responses keep it when the row is moved to a blob, whose own
    * tag would tell the uploader that the bytes were already there (ADR-017 §4).
    */
   storeEtag?: string;
+}
+
+interface AssetLedgerFields extends StorageFields {
+  /**
+   * The original upload, version 0, was deleted while later versions stay.
+   * The row's file fields then describe bytes that no longer exist.
+   */
+  originalDeleted?: boolean;
+}
+
+export type AssetVersion = ApiAssetVersion & StorageFields;
+export type AssetMetadata = Omit<ApiAssetMetadata, "currentVersion"> & AssetLedgerFields & {
+  currentVersion?: AssetVersion;
 };
 
 const archiveExtensions: Record<string, ArchiveFormat> = {
@@ -51,9 +61,19 @@ const archiveExtensions: Record<string, ArchiveFormat> = {
   ".tar.bz2": "tar.bz2",
 };
 
-export function detectArchiveFormat(filename: string): ArchiveFormat | null {
+/** Accepted only with `ArchiveSettings.moreFormats`; a single file otherwise, as before. */
+const moreArchiveExtensions: Record<string, ArchiveFormat> = {
+  ".tar.xz": "tar.xz",
+  ".txz": "tar.xz",
+  ".tar.zst": "tar.zst",
+  ".tzst": "tar.zst",
+  ".7z": "7z",
+};
+
+export function detectArchiveFormat(filename: string, settings: Pick<ArchiveSettings, "moreFormats">): ArchiveFormat | null {
   const lower = filename.toLowerCase();
-  for (const [ext, format] of Object.entries(archiveExtensions)) {
+  const accepted = { ...archiveExtensions, ...(settings.moreFormats && moreArchiveExtensions) };
+  for (const [ext, format] of Object.entries(accepted)) {
     if (lower.endsWith(ext)) return format;
   }
   return null;
@@ -79,6 +99,8 @@ export interface StoredFile {
 
 export interface UploadSession {
   id: string;
+  /** Set on an upload of a new version: the asset it goes to. `id` is then the version's ID, otherwise the new asset's. */
+  assetId?: string;
   filename: string;
   contentType: string;
   size: number;
@@ -105,4 +127,6 @@ export interface UploadSession {
    * existed.
    */
   reserved?: true;
+  /** A completion found more bytes than `size` declares. Every later one is refused too. */
+  oversized?: true;
 }

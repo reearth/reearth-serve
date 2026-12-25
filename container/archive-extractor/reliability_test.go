@@ -152,8 +152,8 @@ func TestTransmuxCRCMismatchLeavesNoObject(t *testing.T) {
 	w := NewExtractionWorker(storage, ExtractionConfig{
 		AssetID: "crc", ArchiveKey: key, ArchiveFilename: "archive.zip", ArchiveFormat: "zip",
 	})
-	if err := w.Run(ctx); err != nil {
-		t.Fatalf("Run: %v", err)
+	if err := w.Run(ctx); !errors.Is(err, errNothingStored) || !strings.Contains(err.Error(), "crc32 mismatch") {
+		t.Fatalf("Run error = %v, want the CRC mismatch", err)
 	}
 	if _, ok := storage.GetData("assets/crc/files/city.gml"); ok {
 		t.Fatal("object that failed CRC verification is still stored")

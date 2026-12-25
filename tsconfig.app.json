@@ -12,6 +12,7 @@
     "cli/**/*",
     "e2e/**/*",
     "scripts/*.ts",
+    "scripts/perf/budgets/*.ts",
     "env.d.ts",
     "wasm.d.ts"
   ],

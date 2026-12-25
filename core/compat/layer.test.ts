@@ -4,16 +4,17 @@ import { fixture } from "../../adapters/memory/fixture";
 import { MemoryProjectStore } from "../../adapters/memory/site-fixture";
 import type { ServiceRole } from "../auth/types";
 import { objectLayer } from "./layer";
+import { NO_ARCHIVE_SETTINGS, type ArchiveSettings } from "../asset/archive-settings";
 import { updateAsset } from "../asset/usecase/update-asset";
 import { deleteVersion } from "../asset/usecase/delete-version";
 import type { BucketName, CredentialId, ObjectInfo, ObjectKey, PutMeta, Result, SizedBody } from "./model";
 
 const BUCKET = "media";
 
-async function layerFixture() {
+async function layerFixture(deps: { archiveSettings?: ArchiveSettings } = {}) {
   const projects = new MemoryProjectStore();
   await projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
-  const f = await fixture({ projects });
+  const f = await fixture({ projects, ...deps });
   await f.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
   const as = (role: ServiceRole) => objectLayer(f.deps, {
     kind: "service", id: `cred-${role}` as CredentialId, grant: { projectId: "p1", bucket: BUCKET as BucketName, role }, revokedAt: null,
@@ -79,6 +80,14 @@ describe("put and head", () => {
     expect(f.assets()).toHaveLength(1);
     expect(f.versionsOf(f.assets()[0].id)).toHaveLength(1);
     expect((await f.viewer.head(BUCKET, key("k.txt")))).toMatchObject({ ok: true, value: { generation: second.value.generation } });
+  });
+
+  test.each([[true, "7z"], [false, undefined]])("a .7z is an archive only while its setting is on (%s), overwritten or new", async (moreFormats, format) => {
+    const f = await layerFixture({ archiveSettings: { ...NO_ARCHIVE_SETTINGS, moreFormats } });
+    written(await f.editor.put(BUCKET, key("a.7z"), meta(), body("one")));
+    written(await f.editor.put(BUCKET, key("a.7z"), meta(), body("two!")));
+    const [asset] = f.assets();
+    expect([asset.archiveFormat, f.versionsOf(asset.id)[0].archiveFormat]).toEqual([format, format]);
   });
 
   test("ifGenerationMatch guards both the absent and the present case", async () => {

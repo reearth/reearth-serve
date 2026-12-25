@@ -1,0 +1,14 @@
+A compressed 7z header may decode to any size.
+kills: ^TestSevenZipDecodedHeaderSizeCap$
+diff --git a/container/archive-extractor/sevenzip_header.go b/container/archive-extractor/sevenzip_header.go
+--- a/container/archive-extractor/sevenzip_header.go
++++ b/container/archive-extractor/sevenzip_header.go
+@@ -336,7 +336,7 @@
+ 	if len(folders) != 1 || len(streams) != 1 {
+ 		return nil, optionalCRC{}, sevenZipCorrupt("the compressed header has %d parts", len(streams))
+ 	}
+-	if size := folders[0].size(); size > maxSevenZipHeader {
++	if size := folders[0].size(); size > 1<<62 {
+ 		return nil, optionalCRC{}, errSevenZipHeaderSize(uint64(size))
+ 	}
+ 	return &folders[0], streams[0].checksum, nil

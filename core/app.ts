@@ -153,7 +153,8 @@ export function createApp(deps: Deps) {
 
   // Internal asset existence check (for container TTL checks). An extractor
   // stops at the first 404, which is also how it learns that its upload was
-  // rejected by hash verification (ADR-017 §2): the asset is deleted.
+  // rejected by hash verification (ADR-017 §2): the asset is deleted. It does
+  // not learn that its version is gone; its reports queue what it wrote.
   app.get("/api/internal/assets/:id/exists", async (c) => {
     const asset = await deps.metadata.find(c.req.param("id"));
     return asset ? c.json({ exists: true }) : c.json({ exists: false }, 404);
@@ -297,6 +298,7 @@ function injectDeps(
     c.set("signingSecret", deps.signingSecret);
     c.set("credentialedOrigins", deps.credentialedOrigins);
     c.set("archives", deps.archives);
+    c.set("archiveSettings", deps.archiveSettings);
     c.set("deliveryTokens", deps.deliveryTokens);
     c.set("compat", deps.compat);
     c.set("eventLog", deps.eventLog);

@@ -1,6 +1,6 @@
 import type { Deps } from "../types";
 import type { AssetMetadata, AssetVersion } from "../asset/model";
-import { HoldLost, ProjectGone, type Publishing } from "../asset/repository";
+import { HoldLost, NotCurrent, ProjectGone, type Publishing } from "../asset/repository";
 import type { Project } from "../project/model";
 import { authorizeService } from "../auth/access";
 import type { ProjectAction } from "../auth/permissions";
@@ -28,7 +28,7 @@ import { storedMediaType } from "../file/media-type";
 import { newLeaseToken, type BindingKey, type CompatPublish, type LeaseToken, type RecordRef, type VersionRecord } from "./repository";
 import {
   parseBucketName,
-  type BucketName, type CommitIds, type CompatBucket, type CompatError, type ExactHashes, type ObjectInfo, type ObjectKey,
+  type BucketName, type CommitIds, type CompatBucket, type CompatError, type CredentialId, type ExactHashes, type ObjectInfo, type ObjectKey,
   type PutMeta, type Result, type SizedBody,
 } from "./model";
 
@@ -36,7 +36,7 @@ export type ObjectLayerDeps = Pick<
   Deps,
   | "compat" | "projects" | "serviceAuthorizer" | "metadata" | "versions" | "writes" | "storage" | "ttlSeconds"
   | "baseUrl" | "extractionQueue" | "thumbnailQueue" | "pendingCleanup" | "siteHosts" | "cache" | "siteHostSuffix"
-  | "dns" | "customHostnames" | "siteFallbackOrigin" | "archives" | "recordAs"
+  | "dns" | "customHostnames" | "siteFallbackOrigin" | "archives" | "archiveSettings" | "recordAs"
 >;
 
 export type ListPage = { objects: ObjectInfo[]; prefixes: string[]; nextPageToken: string | null };
@@ -151,7 +151,7 @@ export function objectReader(deps: BindingDeps & Pick<ObjectLayerDeps, "storage"
 export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, now: () => number = Date.now): ObjectLayer {
   const deps = { ...base, ...base.recordAs({ type: "service", id: service.id }) };
   const { compat } = deps;
-  const authorized = (raw: string, action: ProjectAction) => authorizeBucket(deps, service, raw, action);
+  const authorized = (raw: string, action: ProjectAction, as = service) => authorizeBucket(deps, as, raw, action);
   const resolve = (bucket: CompatBucket, key: ObjectKey) => resolveKey(deps, bucket, key);
 
   async function describeAll(bucket: CompatBucket, objects: Resolved[]): Promise<ObjectInfo[]> {
@@ -173,9 +173,10 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
   }
 
   async function writeVersion(
-    bucket: CompatBucket, key: ObjectKey, scopes: string[], meta: PutMeta, body: SizedBody, asset: AssetMetadata,
+    bucket: CompatBucket, key: ObjectKey, scopes: string[], meta: PutMeta, body: SizedBody, live: ResolvedFile,
     held?: { versionId: string; publish: Publishing<AssetVersion>; lost(): boolean },
   ): Promise<Result<ObjectInfo>> {
+    const { asset } = live;
     const checked = lengthCheckedBody(body);
     const versionId = held?.versionId ?? generateId();
     let result: UploadVersionResult | null;
@@ -185,13 +186,15 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
         thumbnailQueue: deps.thumbnailQueue,
         usageScopes: scopes,
         siteHostSuffix: deps.siteHostSuffix,
+        archiveSettings: deps.archiveSettings,
         userMeta: meta.userMeta,
         versionId,
         ...(held
           ? { publish: held.publish }
-          : { written: { applied: async () => (await deps.versions.find(versionId)) !== null } }),
+          : { replaces: replacedBy(meta, live), written: { applied: async () => (await deps.versions.find(versionId)) !== null } }),
       });
     } catch (e) {
+      if (e instanceof NotCurrent) return fail({ code: "precondition_failed" });
       if (e instanceof HoldLost || held?.lost()) return fail({ code: "busy" });
       if (checked.lengthMismatched()) return fail(LENGTH_MISMATCH);
       if (e instanceof NotGzipError) return fail({ code: "invalid", message: `${e.message}.` });
@@ -200,13 +203,14 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
     if (!result) return fail({ code: (await compat.findBucket(bucket.name)) ? "busy" : "no_such_bucket" });
     const hashes = await checked.digest();
     if (result.generation !== undefined) return { ok: true, value: infoOf(bucket, key, asset, result.version, { generation: result.generation, hashes }) };
-    return activate(bucket, key, asset, result.version, hashes);
+    return activate(bucket, key, asset, result.version, hashes, replacedBy(meta, live) !== undefined);
   }
 
   async function activate(
-    bucket: CompatBucket, key: ObjectKey, asset: AssetMetadata, version: AssetVersion, hashes: ExactHashes,
+    bucket: CompatBucket, key: ObjectKey, asset: AssetMetadata, version: AssetVersion, hashes: ExactHashes, cleared: boolean,
   ): Promise<Result<ObjectInfo>> {
-    if (asset.activeVersionId) await updateAsset(deps.metadata, deps.versions, asset.id, { activeVersionId: null });
+    // A write that names what it replaces has cleared the active version itself.
+    if (asset.activeVersionId && !cleared) await updateAsset(deps.metadata, deps.versions, asset.id, { activeVersionId: null });
     const stored = await recordWrite(bucket, { objectRef: version.id, assetId: asset.id }, hashes);
     return { ok: true, value: infoOf(bucket, key, asset, version, stored) };
   }
@@ -228,6 +232,7 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
         thumbnailQueue: deps.thumbnailQueue,
         usageScopes: scopes,
         siteHostSuffix: deps.siteHostSuffix,
+        archiveSettings: deps.archiveSettings,
         userMeta: meta.userMeta,
         access: meta.access ?? bucket.defaultObjectAccess,
         id,
@@ -284,7 +289,7 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
       if (!found.ok) return found;
       const live = found.value;
       if (live?.kind !== "file" || live.binding.key !== target.binding.key) return fail({ code: "busy" });
-      if (!commit) return preconditioned(bucket, meta, live, () => writeVersion(bucket, key, scopes, meta, body, live.asset));
+      if (!commit) return preconditioned(bucket, meta, live, () => writeVersion(bucket, key, scopes, meta, body, live));
       return commitVersion(bucket, scopes, meta, body, live, commit, lease);
     });
   }
@@ -311,10 +316,12 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
     return preconditioned(bucket, meta, live, async () => {
       if (commit.overwritingAssetId === null && !(await commit.overwrite(live.asset.id))) return fail({ code: "busy" });
       const beat = beating(body.stream, commit.ownedSince, async () => (await compat.renewLease(bucket.name, binding.key, lease, now())) && commit.heartbeat());
-      return writeVersion(bucket, key, scopes, meta, { ...body, stream: beat.stream }, live.asset, {
+      return writeVersion(bucket, key, scopes, meta, { ...body, stream: beat.stream }, live, {
         versionId: commit.versionId,
         publish: {
-          of: (version) => publishing(bucket, key, commit, { kind: "lease", key: binding.key, token: lease, assetId: live.asset.id }, live.asset, version),
+          of: (version) => publishing(bucket, key, commit, {
+            kind: "lease", key: binding.key, token: lease, assetId: live.asset.id, replaces: replacedBy(meta, live),
+          }, live.asset, version),
           applied: async () => (await deps.versions.find(commit.versionId)) !== null,
         },
         lost: beat.lost,
@@ -400,8 +407,14 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
     return bound && { kind: "file", key: item.key, ...bound };
   }
 
-  async function described(raw: string, key: ObjectKey, action: ProjectAction): Promise<Result<{ r: Resolved; info: ObjectInfo }>> {
-    const auth = await authorized(raw, action);
+  /** The caller as it is now: its credential may have been revoked since the request began. */
+  async function currentService(): Promise<ServicePrincipal> {
+    const credential = await compat.findCredential(service.id as CredentialId);
+    return { ...service, revokedAt: credential ? credential.revokedAt : now() };
+  }
+
+  async function described(raw: string, key: ObjectKey, action: ProjectAction, as = service): Promise<Result<{ r: Resolved; info: ObjectInfo }>> {
+    const auth = await authorized(raw, action, as);
     if (!auth.ok) return auth;
     const found = await resolve(auth.value.bucket, key);
     if (!found.ok) return found;
@@ -499,11 +512,16 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
     },
 
     async changeGrant(raw, key, authorizedRequest) {
-      const found = await described(raw, key, "update_asset");
-      if (!found.ok) return found;
+      const before = await described(raw, key, "update_asset");
+      if (!before.ok) return before;
       const asked = await authorizedRequest();
       if (!asked.ok) return asked;
+      // The body can arrive long after the first check, so nothing read before it decides.
+      const found = await described(raw, key, "update_asset", await currentService());
+      if (!found.ok) return found;
       const { r, info } = found.value;
+      const seen = before.value.r.asset;
+      if (r.asset.id !== seen.id || accessModeOf(r.asset) !== accessModeOf(seen)) return fail({ code: "busy" });
       if (r.kind === "entry") return fail(ENTRY_HAS_NO_ACL);
       const decision = decideGrant(accessModeOf(r.asset), asked.value);
       if (decision.kind === "refuse") return fail({ code: decision.error });
@@ -549,6 +567,11 @@ function lengthCheckedBody(body: SizedBody): LengthCheckedBody {
 
 function refOf(r: Resolved): string {
   return r.version?.id ?? r.asset.id;
+}
+
+/** What a conditional overwrite of `live` replaces. The body can arrive long after the condition was checked. */
+function replacedBy(meta: PutMeta, live: ResolvedFile): string | undefined {
+  return meta.ifGenerationMatch === null ? undefined : refOf(live);
 }
 
 /** `info` before its publish issues the generation. */

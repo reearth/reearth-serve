@@ -12,8 +12,11 @@ export function bindsCaller(path: string): boolean {
   return path.startsWith("/api/v1/") && !UNBOUND_API_PATHS.has(path);
 }
 
+/** A request with a body is decided after the body has arrived, which can take as long as its client likes. */
+const hasNoBody = (method: string) => method === "GET" || method === "HEAD";
+
 export async function enterCaller(c: Context<AppEnv>, caller: VerifiedCaller | null): Promise<void> {
-  const { user, scope } = await c.get("directory").enter(caller);
+  const { user, scope } = await c.get("directory").enter(caller, { readAhead: hasNoBody(c.req.method) });
   c.set("user", user);
   c.set("tenancy", scope);
 }
@@ -49,7 +52,7 @@ if (import.meta.vitest) {
   const { BearerCredential } = await import("../auth/types");
 
   const caller: VerifiedCaller = { kind: "user", sub: "idp-1", credential: new BearerCredential("t0ken") };
-  const stores = { find: vi.fn(), list: vi.fn(), listForCaller: vi.fn(), save: vi.fn(), delete: vi.fn() };
+  const stores = { find: vi.fn(), findMany: vi.fn(), list: vi.fn(), listForCaller: vi.fn(), save: vi.fn(), delete: vi.fn() };
   const admin: TenancyAdmin = { workspaces: stores, members: stores };
 
   function fakeTenancy(opts: { fail?: Error; admin?: TenancyAdmin | null } = {}) {
@@ -90,7 +93,13 @@ if (import.meta.vitest) {
       const tenancy = fakeTenancy();
       const res = await appWith(tenancy).request("/api/v1/me");
       expect(await res.json()).toEqual({ user: { id: "dir-idp-1", sub: "idp-1" } });
-      expect(tenancy.enter).toHaveBeenCalledExactlyOnceWith(caller);
+      expect(tenancy.enter).toHaveBeenCalledExactlyOnceWith(caller, { readAhead: true });
+    });
+
+    test("nothing is read ahead for a request that may carry a body", async () => {
+      const tenancy = fakeTenancy();
+      await appWith(tenancy).request("/api/v1/workspaces", { method: "POST" });
+      expect(tenancy.enter).toHaveBeenCalledExactlyOnceWith(caller, { readAhead: false });
     });
 
     test("an identity the directory does not know answers 401 with a neutral message", async () => {

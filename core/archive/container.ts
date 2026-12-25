@@ -26,7 +26,7 @@ export type ContainerOutcome =
 export async function buildContainerIndex(
   storage: FileStorage,
   source: ArchiveSource,
-  target: string,
+  target: string | ((rootPrefix: string) => string),
   limits: ContainerLimits = CONTAINER_LIMITS,
 ): Promise<ContainerOutcome> {
   const located = await locateDirectory(storage, source.key, source.size);
@@ -51,8 +51,9 @@ export async function buildContainerIndex(
   if (!pagesFit(read.table)) return { ok: true, skipped: "too-large", directory: span, rootPrefix };
   const bytes = encodeIndex({ ...read, directory, sourceSize: source.size });
   if (!bytes) throw new Error(`container index for ${source.key}: the etag or root prefix does not fit the index header`);
-  await storage.put(target, inSlices(bytes), "application/octet-stream", bytes.byteLength);
-  return { ok: true, index: target, directory: span, rootPrefix };
+  const index = typeof target === "string" ? target : target(rootPrefix);
+  await storage.put(index, inSlices(bytes), "application/octet-stream", bytes.byteLength);
+  return { ok: true, index, directory: span, rootPrefix };
 }
 
 /** A stream over the bytes themselves, where a Blob would copy an index of up to tens of MiB first. */

@@ -2,7 +2,7 @@
 // (`adapters/memory/sqlite-node.ts`) instead of a hand-written D1 mock. The SQL is
 // the same string the Worker sends to D1, so a syntax or column mistake fails
 // here rather than in production (ADR-012 §3).
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { createSqliteClient } from "../memory/sqlite-node";
 import type { SqlClient } from "../../core/sql/port";
 import {
@@ -51,6 +51,13 @@ describe("SqlWorkspaceStore", () => {
     expect(await store.find("nope")).toBeNull();
     await store.delete("ws1");
     expect(await store.find("ws1")).toBeNull();
+  });
+
+  test("findMany reads the ones that exist, each once", async () => {
+    const store = new SqlWorkspaceStore(db());
+    for (const id of ["ws1", "ws2", "ws3"]) await store.save({ id, name: id, createdAt: 100, updatedAt: 100 });
+    expect((await store.findMany(["ws3", "nope", "ws1", "ws3"])).map((ws) => ws.id).sort()).toEqual(["ws1", "ws3"]);
+    expect(await store.findMany([])).toEqual([]);
   });
 });
 
@@ -243,6 +250,17 @@ describe("workspace list scope", () => {
   });
 });
 
+test("the columns of version 0 are no fields of the asset", async () => {
+  const sql = db();
+  const store = new SqlMetadataStore(sql);
+  await store.save(asset({ id: "a1" }), 3600);
+  await sql.execute("UPDATE assets SET original_version_id = 'v0', original_user_meta = '{}', version_mark = 2");
+  const internal = ["originalVersionId", "originalUserMeta", "originalDeletedAt", "versionMark"];
+  const found = await store.find("a1");
+  expect(found).not.toBeNull();
+  for (const name of internal) expect(found).not.toHaveProperty(name);
+});
+
 describe("SqlVersionStore", () => {
   test("save assigns increasing version numbers per asset", async () => {
     const store = new SqlVersionStore(db());
@@ -347,8 +365,23 @@ describe("SqlCleanupPendingStore", () => {
     await store.add("assets/a1/");
     await store.add("assets/a2/");
     expect((await store.list(10)).map((p) => p.prefix).sort()).toEqual(["assets/a1/", "assets/a2/"]);
-    await store.remove("assets/a1/");
+    await store.remove("assets/a1/", Date.now());
     expect((await store.list(10)).map((p) => p.prefix)).toEqual(["assets/a2/"]);
+  });
+
+  test("remove keeps an entry that was queued again since", async () => {
+    vi.useFakeTimers({ now: 1_000 });
+    try {
+      const store = new SqlCleanupPendingStore(db());
+      await store.add("assets/a1/");
+      const [{ createdAt }] = await store.list(10);
+      vi.setSystemTime(2_000);
+      await store.add("assets/a1/");
+      await store.remove("assets/a1/", createdAt);
+      expect(await store.list(10)).toEqual([{ prefix: "assets/a1/", createdAt: 2_000 }]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

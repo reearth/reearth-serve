@@ -37,18 +37,13 @@ what is built. Anything marked "Not built" is still open.
 It does not commit us to the marker, the web UI, metrics, AVIF or HEIC. Each
 can be dropped or decided later.
 
-**One choice to make while accepting.** This ADR first gave an asset-ID URL a
-five-minute lifetime for thumbnails. The code does not do that: it sends
-`immutable` for a year, except under a delivery token, and ADR-013 A2 records
-that as the rule. After an overwrite
-or a change of active version, a browser that has the old thumbnail keeps it.
-Files at the same kind of URL are revalidated on each use. The options are to
-keep the long cache and ask callers to pin the version ID, or to revalidate at
-asset-ID URLs and keep `immutable` at version-ID URLs. **Recommended:**
-revalidate, and add an `ETag` so that an unchanged thumbnail answers `304`.
-Other files work this way. Thumbnails have no `ETag` today, so without one each
-use would download the image again. The thumbnail row in ADR-013 A2 changes
-with it.
+**Cache lifetime.** This ADR first gave an asset-ID URL a five-minute lifetime
+for thumbnails. A thumbnail now follows the rule of any other file (ADR-013
+A2): an asset-ID URL is revalidated on each use, so an overwrite or a change of
+active version shows at once, and a version-ID URL is `immutable`. Thumbnails
+have an `ETag`, so an unchanged one answers `304`. Before 2026-12-25 both forms
+were `immutable` for a year. A browser that kept a thumbnail from an asset-ID
+URL then keeps it until that year ends or its cache is cleared.
 
 ## Context
 
@@ -161,16 +156,17 @@ Enqueue trigger: the uploads in `core/asset/usecase/{upload,upload-version,compl
 Consumer dispatch logic:
 
 ```
-size ≤ 20 MiB and width × height ≤ 6 MP  → Worker in-process (jSquash)
+size ≤ 4 MiB and width × height ≤ 6 MP   → Worker in-process (jSquash)
 otherwise                                → Cloudflare Container (Go + libvips)
 ```
 
-Decode memory follows pixel count, not file size. RGBA costs 4 bytes per pixel and the Worker pipeline holds about three copies at peak (decoder WASM heap, JS `ImageData`, resize WASM heap). The original rule assumed a 20 MiB file decodes to under 120 MiB; in practice a 4 MB, 12 MP phone JPEG peaks near 150 MiB and exceeds the 128 MiB isolate limit. The consumer therefore reads the dimensions from the image header (`core/thumbnail/dimensions.ts`) and sends anything over 6 MP, or with an unreadable header, to the container. Both thresholds are constants in `core/thumbnail/handler.ts`. The pixel limit applies only when `ContainerLauncher.thumbnailGeneratorAvailable` is true; a runtime without the container (Node, or a Worker missing the binding or R2 credentials) keeps every image under 20 MiB in-process rather than failing it.
+Decode memory follows pixel count, not file size. RGBA costs 4 bytes per pixel and the Worker pipeline holds about three copies at peak (decoder WASM heap, JS `ImageData`, resize WASM heap). The original rule assumed a 20 MiB file decodes to under 120 MiB; in practice a 4 MB, 12 MP phone JPEG peaks near 150 MiB and exceeds the 128 MiB isolate limit. The consumer therefore reads the dimensions from the image header (`core/thumbnail/dimensions.ts`) and sends anything over 6 MP, or with an unreadable header, to the container. Both thresholds are constants in `core/thumbnail/handler.ts`. The pixel limit applies only when `ContainerLauncher.thumbnailGeneratorAvailable` is true; a runtime without the container (Node, or a Worker missing the binding or R2 credentials) keeps every image up to 4 MiB in-process rather than failing it. A larger one fails there. The size is that of the stored object, and it bounds the decode time: a PNG of 3 MiB can unpack to 3 GiB, which took 2 seconds, and the limit was 20 MiB before.
 
 **Worker path** (`core/thumbnail/`):
 - Packages: `@jsquash/jpeg`, `@jsquash/png`, `@jsquash/webp`, `@jsquash/resize`.
 - Decode once, then resize from the largest size down, each step from the previous result, encode each to WebP and write it under `_thumbs/`.
-- No GIF decoder. A GIF of at most 20 MiB and 6 MP is sent to this path, fails, and ends in the dead-letter queue. It needs to go to the container instead.
+- A JPEG with more than 100 scans gets no thumbnails, as in the container, and is not sent there. A JPEG over 4 MiB goes to the container before its scans are counted; the container refuses it, and the message ends in the dead-letter queue. Its size does not bound the decode time, because the decoder goes over the whole image once per scan.
+- No GIF decoder. A GIF of at most 4 MiB and 6 MP is sent to this path, fails, and ends in the dead-letter queue. It needs to go to the container instead.
 
 **Container path** (`container/thumbnail/`):
 - Go and libvips through `govips`. libvips streams JPEG/PNG decode with bounded memory.
@@ -205,7 +201,7 @@ GET /files/:assetId/_thumbs/:size.webp
 GET /files/:versionId/_thumbs/:size.webp
 ```
 
-`:size` is `xs`, `sm`, `md` or `lg`. The first form follows the active version, the second pins one version, as for any file. The route in `core/file/handler.ts` applies the asset's access mode (ADR-014) before it reads the thumbnail. A thumbnail response is a whole small file: it carries no `ETag` and does not answer `Range`.
+`:size` is `xs`, `sm`, `md` or `lg`. The first form follows the active version, the second pins one version, as for any file. The route in `core/file/handler.ts` applies the asset's access mode (ADR-014) before it reads the thumbnail. A thumbnail response is a whole small file: it carries an `ETag`, answers `If-None-Match` with `304`, and does not answer `Range`.
 
 #### 5b. Query-parameter override on the original asset URL
 
@@ -224,7 +220,7 @@ Behavior:
 
 #### Cache headers
 
-`Cache-Control: public, max-age=31536000, immutable` at both URL forms (`thumbnailCacheControl` in `core/file/caching.ts`). A protected asset gets `private` in place of `public`. Under a delivery token, an asset-ID URL revalidates and the lifetime never exceeds the token's. The long cache at asset-ID URLs is the choice raised at the top of this ADR.
+`Cache-Control: public, max-age=0, must-revalidate` at an asset-ID URL and `public, max-age=31536000, immutable` at a version-ID URL (`cacheControlFor` in `core/file/caching.ts`), as for any file. A protected asset gets `private` in place of `public`. Under a delivery token the lifetime never exceeds the token's.
 
 #### Fallback policy
 
@@ -277,7 +273,7 @@ A bulk regeneration mode (across all versions / all image assets) is deferred un
 | 1 | Key helpers. Delivery by path and by `?thumb=` in `core/file/handler.ts`, and the 404 | Built |
 | 2 | `reearth-serve-thumbnail` queue, with a producer in the three upload paths | Built |
 | 3 | In-process generator (`core/thumbnail/`) with jSquash, all four sizes | Built, except GIF and the marker |
-| 4 | Container generator (`container/thumbnail/`) with libvips, for sources over 20 MiB or 6 MP | Built |
+| 4 | Container generator (`container/thumbnail/`) with libvips, for sources over 4 MiB or 6 MP | Built |
 | 5 | Web UI: thumbnails in the asset list and detail, with fallback | Not built |
 | 6 | Regeneration endpoint. Metrics: success rate, generation latency, size distribution | Not built |
 | 7 | AVIF output, HEIC input. Re-evaluate sizes against real corpus | Not built |

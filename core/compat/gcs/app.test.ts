@@ -4,8 +4,9 @@ import { gzipSync } from "node:zlib";
 import { protect } from "../../../adapters/memory/fixture";
 import type { Deps } from "../../types";
 import { issueCredential } from "../credential";
+import { base64Of, crc32cBase64, createHasher } from "../hash";
 import type { BucketName, CredentialId, ObjectKey } from "../model";
-import { contentRangeOf, declaredHashesOf } from "./app";
+import { contentRangeOf, declaredHashesOf, MIN_CHUNK_BYTES } from "./app";
 import {
   API, API_HOST, GO_LIST_PARAMS, JWT_BEARER, accessToken, assertion, bearer, compatFixture, issuedAhead, keyFor, multipart, onApi,
   postToken, signedUrl, type Fixture,
@@ -17,6 +18,24 @@ describe("POST /token", () => {
     const res = await postToken(f, { assertion: await assertion(await keyFor(f)) });
     expect(res.status).toBe(400);
     expect(await res.json()).toMatchObject({ error: "invalid_request" });
+  });
+
+  test("a form over the limit is refused, and no more of it is read than that", async () => {
+    const f = await compatFixture();
+    let sent = 0;
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        sent += 16 * 1024;
+        if (sent > 1024 * 1024) controller.close();
+        else controller.enqueue(new Uint8Array(16 * 1024).fill(97));
+      },
+    });
+    const res = await onApi(f, "/token", {
+      method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: endless, duplex: "half",
+    } as RequestInit);
+    expect(res.status).toBe(413);
+    expect(await res.json()).toMatchObject({ error: "invalid_request" });
+    expect(sent).toBeLessThan(256 * 1024);
   });
 
   test("an assertion issued ten years ahead buys no token, and is no bearer either", async () => {
@@ -197,27 +216,43 @@ describe("resumable uploads", () => {
   test("the Go client's exchange: begin, an incomplete chunk acknowledged without a 308, then the final chunk with its CRC32C", async () => {
     const { f, headers } = await editor();
     const session = await begin(f, headers);
+    const first = "x".repeat(MIN_CHUNK_BYTES);
     const chunk = await onApi(f, session, {
-      method: "POST", headers: { ...headers, "Content-Range": "bytes 0-5/*", "X-GUploader-No-308": "yes" }, body: "hello ",
+      method: "POST", headers: { ...headers, "Content-Range": "bytes 0-262143/*", "X-GUploader-No-308": "yes" }, body: first,
     });
     expect(chunk.status).toBe(200);
     expect(chunk.headers.get("X-Http-Status-Code-Override")).toBe("308");
-    expect(chunk.headers.get("Range")).toBe("bytes=0-5");
+    expect(chunk.headers.get("Range")).toBe("bytes=0-262143");
 
     const status = await onApi(f, session, { method: "PUT", headers: { ...headers, "Content-Range": "bytes */*" } });
     expect(status.status).toBe(308);
-    expect(status.headers.get("Range")).toBe("bytes=0-5");
+    expect(status.headers.get("Range")).toBe("bytes=0-262143");
 
+    const whole = createHasher();
+    whole.update(new TextEncoder().encode(`${first}world`));
+    const { md5, crc32c } = whole.digest();
     const final = await onApi(f, session, {
       method: "POST",
-      headers: { ...headers, "Content-Range": "bytes 6-10/11", "X-GUploader-No-308": "yes", "X-Goog-Hash": "crc32c=yZRlqg==" },
+      headers: { ...headers, "Content-Range": "bytes 262144-262148/262149", "X-GUploader-No-308": "yes", "X-Goog-Hash": `crc32c=${crc32cBase64(crc32c)}` },
       body: "world",
     });
     expect(final.status).toBe(200);
     expect(await final.json()).toMatchObject({
-      name: "big.txt", size: "11", contentType: "text/plain; charset=utf-8", metadata: { k: "v" },
-      md5Hash: "XrY7u+Ae7tCTyyK7j1rNww==", crc32c: "yZRlqg==",
+      name: "big.txt", size: "262149", contentType: "text/plain; charset=utf-8", metadata: { k: "v" },
+      md5Hash: base64Of(md5), crc32c: crc32cBase64(crc32c),
     });
+  });
+
+  test.each([
+    ["of an unknown total", `bytes 0-${MIN_CHUNK_BYTES - 2}/*`, MIN_CHUNK_BYTES - 1],
+    ["short of the total", "bytes 0-9/20", 10],
+  ])("a chunk under 256 KiB %s is 400 and stores nothing", async (_, range, size) => {
+    const { f, headers } = await editor();
+    const session = await begin(f, headers);
+    const res = await onApi(f, session, { method: "PUT", headers: { ...headers, "Content-Range": range }, body: "x".repeat(size) });
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain("at least 262144 bytes");
+    expect((await f.deps.storage.list("compat-staging/")).keys).toEqual([]);
   });
 
   test("a final chunk whose X-Goog-Hash does not match is 400 and stores nothing", async () => {
@@ -235,13 +270,31 @@ describe("resumable uploads", () => {
     const session = await begin(f, headers);
     const other = bearer(await accessToken(f, await keyFor(f, "editor")));
     const res = await onApi(f, session, { method: "PUT", headers: { ...other, "Content-Range": "bytes 0-2/3" }, body: "abc" });
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(404);
+    const unknown = await onApi(f, session.replace(/upload_id=\w+/, "upload_id=nope"), { method: "PUT", headers: { ...other, "Content-Range": "bytes 0-2/3" }, body: "abc" });
+    expect([unknown.status, await unknown.text()]).toEqual([404, await res.text()]);
+  });
+
+  test("a credential of another bucket gets one answer for a session, whether or not it exists", async () => {
+    const { f, headers } = await editor();
+    const session = await begin(f, headers);
+    const elsewhere = bearer(await accessToken(f, await keyFor(f, "editor", "other")));
+    const ask = async (path: string) => {
+      const res = await onApi(f, path, { method: "PUT", headers: { ...elsewhere, "Content-Range": "bytes */*" } });
+      return [res.status, await res.text()];
+    };
+    const answer = await ask(session);
+    expect(answer[0]).toBe(404);
+    expect(answer).toEqual(await ask(session.replace(/upload_id=\w+/, "upload_id=nope")));
   });
 
   test("DELETE on the session cancels it with 499, and the session is then unknown", async () => {
     const { f, headers } = await editor();
     const session = await begin(f, headers);
-    await onApi(f, session, { method: "PUT", headers: { ...headers, "Content-Range": "bytes 0-5/*" }, body: "hello " });
+    const chunk = await onApi(f, session, {
+      method: "PUT", headers: { ...headers, "Content-Range": "bytes 0-262143/*" }, body: "x".repeat(MIN_CHUNK_BYTES),
+    });
+    expect(chunk.status).toBe(308);
     const cancel = await onApi(f, session, { method: "DELETE", headers });
     expect(cancel.status).toBe(499);
     const status = await onApi(f, session, { method: "PUT", headers: { ...headers, "Content-Range": "bytes */*" } });
@@ -669,13 +722,18 @@ describe("V4 signed URLs", () => {
     expect(await res.text()).toContain("<Code>ExpiredToken</Code>");
   });
 
-  test("a revoked credential's URL is refused", async () => {
+  test("a URL of a revoked or an unknown credential gets the answer of a wrong signature", async () => {
     const { f, keyFile } = await editor();
     const url = await signedUrl(keyFile, cms);
+    const answer = async (signed: string) => {
+      const res = await put(f, signed, "x", cmsHeaders);
+      return { status: res.status, headers: [...res.headers], body: await res.text() };
+    };
+    const wrong = await answer(url.replace(/X-Goog-Signature=./, (v) => (v.endsWith("0") ? `${v.slice(0, -1)}1` : `${v.slice(0, -1)}0`)));
+    expect(wrong).toMatchObject({ status: 403, body: expect.stringContaining("<Code>SignatureDoesNotMatch</Code>") });
+    expect(await answer(await signedUrl({ ...keyFile, client_email: "nobody@storage.example.test" }, cms))).toEqual(wrong);
     await f.compat.revokeCredential("p1", keyFile.private_key_id as CredentialId, Date.now());
-    const res = await put(f, url, "x", cmsHeaders);
-    expect(res.status).toBe(403);
-    expect(await res.text()).toContain("<Code>AccessDenied</Code>");
+    expect(await answer(url)).toEqual(wrong);
   });
 
   test("a viewer's signed PUT is refused by the layer", async () => {

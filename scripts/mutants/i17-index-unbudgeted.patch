@@ -1,0 +1,14 @@
+The index build does not apply the extraction limits.
+kills: ^TestIndexStepKeepsTheExtractionLimits$
+diff --git a/container/archive-extractor/index_build.go b/container/archive-extractor/index_build.go
+--- a/container/archive-extractor/index_build.go
++++ b/container/archive-extractor/index_build.go
+@@ -238,7 +238,7 @@ func (c *countingReader) Read(p []byte) (int, error) {
+ func (b *indexBuild) addEntries(ext SequentialExtractor, locate func(e ArchiveEntry, copyData func(io.Writer) (int64, error)) (int64, error)) error {
+ 	return ext.ExtractAllSequential(b.ctx, func(e ArchiveEntry, r io.Reader) error {
+ 		b.recordsSeen++
+-		if err := b.budget.admit(e); err != nil {
++		if err := error(nil); err != nil {
+ 			return err
+ 		}
+ 		b.detector.Observe(e.Path)

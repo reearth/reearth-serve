@@ -2,6 +2,7 @@ export { buildContainerIndex, CONTAINER_LIMITS, type ContainerLimits, type Conta
 export { buildingBeyondRequest, createArchiveCache, type ArchiveCache, type Built } from "./cache";
 export { allOf, chunksOf } from "./chunks";
 export { inflate } from "./inflate";
+export { createSingleFlight } from "./single-flight";
 export {
   holdDirectory,
   MEMORY_TABLE_LIMIT,

@@ -522,6 +522,19 @@ describe("the entry table", () => {
     expect(await f.storage.head(key)).toBeNull();
   });
 
+  test("goes when the original upload is deleted while the table is stored, though the asset stays", async () => {
+    const f = await mountFixture();
+    await f.put(`${F}a.zip`, zipOf("a/x.txt"));
+    const put = f.storage.put.bind(f.storage);
+    const key = tableKey(f);
+    vi.spyOn(f.storage, "put").mockImplementation(async (...args) => {
+      if (args[0] === key) for (const a of f.assets()) f.metadata.assets.set(a.id, { ...a, originalDeleted: true });
+      return put(...args);
+    });
+    await listed(f);
+    expect(await f.storage.head(key)).toBeNull();
+  });
+
   test("being built for one reader serves another, though the first one's reads are given up", async () => {
     const f = await mountFixture();
     await f.put(`${F}a.zip`, zipOf("a/x.txt"));

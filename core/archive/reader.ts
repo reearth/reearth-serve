@@ -1,11 +1,15 @@
 import type { StoredFile } from "../asset/model";
 import type { FileStorage } from "../asset/repository";
 import { ifRangeHolds } from "../file/caching";
-import { resolveRange, type RangeRequest } from "../file/stream";
-import type { ArchiveCache, Built, IndexFault } from "./cache";
+import { resolveRange, type RangeRequest, type ResolvedRange } from "../file/stream";
+import type { ArchiveFormat } from "../../shared/api";
+import type { ArchiveCache, ArchiveRefusal, Built, IndexFault } from "./cache";
+import type { EntryContent } from "./content";
 import { contentTypeOf } from "./content-type";
 import { createLocatorBuilder } from "./locator";
 import { createSurvey, createTableBuilder, listedPath, tableBytes, type EntryTable, type NameRules, type Survey, type TableEntry } from "./table";
+import { openIndexedTar } from "./indexed-tar";
+import { scanTar } from "./tar/scan";
 import { gzipMember, GZIP_HEADER_BYTES, GZIP_TRAILER_BYTES } from "./transmux";
 import { IndexUnusable, memoryView, openIndexedView, scanView, type TableView } from "./views";
 import { locateDirectory, readAll, readRecords, type Directory, type DirectoryRefusal, type RecordsRead } from "./zip/directory";
@@ -44,6 +48,10 @@ export interface ArchiveSource {
   index?: string;
   /** The tag the archive is known by, and its index was built under, when the object at `key` is another copy of it. */
   etag?: string;
+  /** The original's format, a zip when absent. */
+  format?: ArchiveFormat | "tar.xz" | "tar.zst" | "7z";
+  /** The repacked archive, when the index describes one. */
+  pack?: string;
 }
 
 export interface ArchiveDeps {
@@ -51,7 +59,7 @@ export interface ArchiveDeps {
   archives: ArchiveCache;
 }
 
-export type OpenRefusal = DirectoryRefusal;
+export type OpenRefusal = ArchiveRefusal;
 export type OpenResult = { ok: true; reader: ArchiveReader } | { ok: false; reason: OpenRefusal };
 
 export interface ArchiveEntryInfo {
@@ -92,10 +100,14 @@ export interface ArchiveReader {
   readonly rootPrefix: string;
   /** Records in the central directory, directories and duplicates included. */
   readonly entryCount: number;
+  /** The original's ETag, when the store has one. */
+  readonly etag: string | undefined;
   stat(path: ArchivePath): Promise<ArchiveEntryInfo | null>;
   list(query: ArchiveListQuery): Promise<ArchiveListPage>;
   /** Every entry under `prefix` and past `after`, once each and in no promised order, for a caller that wants them all. */
   entries(prefix: string, after?: string): AsyncIterable<ArchiveEntryInfo[]>;
+  /** False for a zip whose directory `entries` would read too many times. Its entries can still be opened, and `list` answers page by page. */
+  listable(): Promise<boolean>;
   /** `ifRange` is the request's `If-Range`. An entry that is decoded to be served has no strong ETag for it to match. */
   open(path: ArchivePath, options?: { range?: RangeRequest | null; ifRange?: string }): Promise<ArchiveOpenResult>;
 }
@@ -103,19 +115,20 @@ export interface ArchiveReader {
 /**
  * Open a zip original for in-place reads. A warm open costs no storage reads.
  * A cold one with a container index reads the index head and then a page per
- * lookup. Without one it costs one tail read, plus one central directory read
- * when the directory lies outside the last MiB, or two when it is over 8 MiB.
+ * lookup. Without one a tar is read whole, and a zip costs one tail read, plus
+ * one central directory read when the directory lies outside the last MiB, or
+ * two when it is over 8 MiB.
  * It never reads extracted objects or the manifest.
  */
 export async function openArchive(deps: ArchiveDeps, source: ArchiveSource): Promise<OpenResult> {
-  // Rows that share a blob share its key, but the filename decides the root prefix, and each has its own index.
-  const cacheKey = `${source.key}#${source.size}#${source.filename}#${source.index ?? ""}`;
+  const cacheKey = cacheKeyOf(source);
   const evict = () => deps.archives.evict(cacheKey);
   const trusted = source.index && !deps.archives.distrusted(cacheKey) ? source : { ...source, index: undefined };
   let builtThisRequest = false;
   const built = await deps.archives.load(cacheKey, () => {
     builtThisRequest = true;
-    return buildView(deps.archives.storage ?? deps.storage, trusted, evict);
+    const storage = deps.archives.storage ?? deps.storage;
+    return isZip(source) ? buildView(storage, trusted, evict) : buildTarView(storage, trusted);
   });
   if (!built.ok) return built;
   const archive: ArchiveObject = { storage: deps.storage, key: source.key, dataEnd: built.view.dataEnd, etag: built.view.etag };
@@ -123,20 +136,51 @@ export async function openArchive(deps: ArchiveDeps, source: ArchiveSource): Pro
   if (built.view.from !== "index") return { ok: true, reader };
   return {
     ok: true,
-    reader: fallingBack(reader, (reason, fault) => {
+    reader: fallingBack(reader, isZip(source), (reason, fault) => {
       console.warn(`archive: index ${source.index} for ${source.key} distrusted (${reason})`);
-      deps.archives.distrust(cacheKey, fault);
+      // An index of another format may be written again under the same name, so it gets another chance.
+      deps.archives.distrust(cacheKey, isZip(source) ? fault : "unread");
       return openArchive(deps, source);
     }),
   };
 }
 
-function fallingBack(indexed: ArchiveReader, reopen: (reason: string, fault: IndexFault) => Promise<OpenResult>): ArchiveReader {
+function isZip({ format }: ArchiveSource): boolean {
+  return format === undefined || format === "zip";
+}
+
+/**
+ * Rows that share a blob share its key, but the filename decides the root
+ * prefix, and with it the index. An index that arrives makes a new key, so an
+ * archive refused for want of one is looked at afresh.
+ */
+function cacheKeyOf(source: ArchiveSource): string {
+  if (isZip(source)) return `${source.key}#${source.size}#${source.filename}#${source.index ?? ""}`;
+  return JSON.stringify([source.key, source.size, source.filename, source.format, source.index, source.pack]);
+}
+
+async function buildTarView(storage: FileStorage, source: ArchiveSource): Promise<Built> {
+  const { key, size, filename, format, index, pack, etag } = source;
+  if (index) {
+    const indexed = await openIndexedTar(storage, { key, size, format: format!, index, pack, etag });
+    if (indexed.ok) return indexed;
+    console.warn(`archive: index ${index} for ${key} not used (${indexed.reason})`);
+  }
+  if (format !== "tar" && format !== "tar.gz") return { ok: false, reason: "not-indexed" };
+  return scanTar(storage, { key, size, filename, format });
+}
+
+/**
+ * A zip answers from its directory as soon as a read of its index fails. For
+ * other formats that is often no answer, so the request fails instead.
+ */
+function fallingBack(indexed: ArchiveReader, afterFailedRead: boolean, reopen: (reason: string, fault: IndexFault) => Promise<OpenResult>): ArchiveReader {
+  const givesUp = (e: unknown): e is IndexUnusable => e instanceof IndexUnusable && (afterFailedRead || e.fault !== "unread");
   const guarded = async <T, F = T>(answer: () => Promise<T>, fallback: (reader: ArchiveReader) => Promise<F>): Promise<T | F> => {
     try {
       return await answer();
     } catch (e) {
-      if (!(e instanceof IndexUnusable)) throw e;
+      if (!givesUp(e)) throw e;
       const opened = await reopen(e.message, e.fault);
       if (!opened.ok) throw new Error(`archive is not readable from its central directory (${opened.reason})`);
       return fallback(opened.reader);
@@ -145,13 +189,17 @@ function fallingBack(indexed: ArchiveReader, reopen: (reason: string, fault: Ind
   return {
     rootPrefix: indexed.rootPrefix,
     entryCount: indexed.entryCount,
+    etag: indexed.etag,
     stat: (path) => guarded(() => indexed.stat(path), (reader) => reader.stat(path)),
     list: (query) => guarded(() => indexed.list(query), (reader) => reader.list(query)),
     async *entries(prefix, after = "") {
       let reached = after;
       const batches = indexed.entries(prefix, after)[Symbol.asyncIterator]();
       for (;;) {
-        const next = await guarded(() => batches.next(), async (reader) => reader.entries(prefix, reached));
+        const next = await guarded(() => batches.next(), async (reader) => {
+          if (!(await reader.listable())) throw new Error("archive is not listable from its central directory");
+          return reader.entries(prefix, reached);
+        });
         if (Symbol.asyncIterator in next) return yield* next;
         if (next.done) return;
         yield next.value;
@@ -159,6 +207,7 @@ function fallingBack(indexed: ArchiveReader, reopen: (reason: string, fault: Ind
         reached = next.value.at(-1)?.path ?? reached;
       }
     },
+    listable: () => guarded(() => indexed.listable(), (reader) => reader.listable()),
     async open(path, options) {
       let reason: string;
       let fault: IndexFault = "damaged";
@@ -167,7 +216,7 @@ function fallingBack(indexed: ArchiveReader, reopen: (reason: string, fault: Ind
         if (read.ok || (read.reason !== "changed" && read.reason !== "corrupt")) return read;
         reason = `entry read for ${path} was ${read.reason}`;
       } catch (e) {
-        if (!(e instanceof IndexUnusable)) throw e;
+        if (!givesUp(e)) throw e;
         reason = e.message;
         fault = e.fault;
       }
@@ -264,6 +313,7 @@ function readerOver(view: TableView, archive: ArchiveObject, archiveEtag: string
   return {
     rootPrefix: view.rootPrefix,
     entryCount: view.entryCount,
+    etag: archiveEtag,
     async stat(path) {
       const entry = await view.find(path);
       return entry && toInfo(entry);
@@ -280,6 +330,7 @@ function readerOver(view: TableView, archive: ArchiveObject, archiveEtag: string
     async *entries(prefix, after = "") {
       for await (const entries of view.entries({ prefix, after })) yield entries.map(toInfo);
     },
+    listable: () => view.listable(),
     async open(path, options) {
       const entry = await view.find(path);
       if (!entry) return { ok: false, reason: "not-found" };
@@ -287,9 +338,13 @@ function readerOver(view: TableView, archive: ArchiveObject, archiveEtag: string
       if (!info.readable) return { ok: false, reason: info.unreadableReason === "encrypted" ? "encrypted" : "unsupported-method" };
       if (!sizesAgree(entry)) return { ok: false, reason: "corrupt" };
       const etag = entryEtag(archiveEtag, entry);
-      const servedAsStored = entry.method === STORED || entry.size === 0;
+      const servedAsStored = entry.size === 0 || (view.content ? !(await mayBeGzip(view.content, entry, options)) : entry.method === STORED);
       const ranged = ifRangeHolds(options?.ifRange, servedAsStored ? etag : undefined);
       const part = resolveRange((ranged && options?.range) || null, entry.size);
+      if (view.content) {
+        const read = await openContent(view.content, entry, part, { contentType: info.contentType, etag });
+        return read ?? stale();
+      }
       const describe = (body: ReadableStream<Uint8Array>): StoredFile => servedAsStored
         ? { body, size: entry.size, contentType: info.contentType, etag }
         : {
@@ -319,9 +374,40 @@ function readerOver(view: TableView, archive: ArchiveObject, archiveEtag: string
   };
 }
 
+/** Looked up only for a request that depends on it. */
+async function mayBeGzip(content: EntryContent, entry: TableEntry, options: { ifRange?: string } | undefined): Promise<boolean> {
+  return options?.ifRange !== undefined && content.sentAsGzip(entry);
+}
+
+/** Null when the data is gone or replaced. */
+async function openContent(
+  content: EntryContent,
+  entry: TableEntry,
+  part: ResolvedRange,
+  { contentType, etag }: { contentType: string; etag: string },
+): Promise<ArchiveOpenResult | null> {
+  const { size } = entry;
+  if (part.kind === "unsatisfiable" || size === 0) {
+    const file = { body: new Blob([]).stream(), size, contentType, etag };
+    return part.kind === "unsatisfiable" ? { ok: false, reason: "unsatisfiable", file, originalSize: size } : { ok: true, file, originalSize: size };
+  }
+  const span = part.kind === "part" ? { offset: part.offset, length: part.length } : null;
+  const read = await content.open(entry, span);
+  if (!read.ok) return null;
+  const { body, gzipBytes, partOfGzip } = read;
+  if (gzipBytes !== undefined) return { ok: true, file: { body, size: gzipBytes, contentType, contentEncoding: "gzip", etag }, originalSize: size };
+  // The whole entry goes out as gzip under this etag, so its decoded bytes only match it weakly.
+  const decodedEtag = partOfGzip ? `W/${etag}` : etag;
+  return { ok: true, file: { body, size, contentType, etag: decodedEtag, ...(span && { range: { ...span, totalSize: size } }) }, originalSize: size };
+}
+
+/** How much more than twice its size a deflate entry may take up. Blocks that decode to nothing cost as much to read as any others. */
+const MAX_DEFLATE_WASTE = 1024 * 1024;
+
 /** A stored entry's bytes are its data, and deflate never encodes a non-empty entry in zero bytes. */
 function sizesAgree(entry: TableEntry): boolean {
   if (entry.method === STORED) return entry.compressedSize === entry.size;
+  if (entry.compressedSize > 2 * entry.size + MAX_DEFLATE_WASTE) return false;
   return entry.compressedSize > 0 || entry.size === 0;
 }
 

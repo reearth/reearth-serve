@@ -2,7 +2,7 @@ import { Hono, type Context, type MiddlewareHandler } from "hono";
 import type { Deps } from "../../types";
 import { deliverObject } from "../../file/handler";
 import { createHasher, base64Of, crc32cBase64, fromBase64 } from "../hash";
-import { objectLayer, type ObjectLayerDeps } from "../layer";
+import { authorizeBucket, objectLayer, type ObjectLayerDeps } from "../layer";
 import { MAX_LIST_RESULTS, type ListQuery } from "../list";
 import { parseObjectKey, type ExactHashes, type ObjectKey, type PutMeta, type SizedBody } from "../model";
 import { resumableUploads, type Chunk, type DeclaredHashes, type UploadStatus } from "../upload";
@@ -71,10 +71,22 @@ function predefinedAclQuery(c: Context<GcsEnv>): AclParse {
 }
 
 function jsonAclOf(c: Context<GcsEnv>, resource: ObjectResource): AclParse {
+  const unread = Object.keys(resource).find((name) => name !== "acl" && isAclName(name));
+  if (unread) return { ok: false, message: `${unread} is not read in the object's metadata; use acl, or the query parameter predefinedAcl.` };
   if (c.get("signedHeaders") !== undefined && resource.acl !== undefined) {
     return { ok: false, message: "A signed URL does not cover the object's acl; sign predefinedAcl instead." };
   }
   return combineAcl(predefinedAclQuery(c), resourceAclOf(resource.acl));
+}
+
+const UNSIGNED_NAME = "A signed URL does not cover the object's name in the body; sign the name query parameter instead.";
+
+/** The key a JSON upload writes. A signature covers the query and not the body, so a signed upload takes its name from the query alone. */
+function objectNameOf(c: Context<GcsEnv>, resource: ObjectResource): { ok: true; name: string | null } | { ok: false; message: string } {
+  const signed = queryOf(c, "name");
+  const named = optionalString(resource.name);
+  if (signed === null && named !== null && c.get("signedHeaders") !== undefined) return { ok: false, message: UNSIGNED_NAME };
+  return { ok: true, name: signed ?? named };
 }
 
 function stringRecord(value: unknown): Record<string, string> | null {
@@ -102,8 +114,12 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
   });
 
   app.post("/token", async (c) => {
-    const form = await c.req.parseBody().catch(() => ({} as Record<string, unknown>));
-    const field = (name: string) => (typeof form[name] === "string" ? form[name] : undefined);
+    const form = await tokenForm(c);
+    if (!form) return c.json({ error: "invalid_request", error_description: "The request body is too large." } satisfies TokenError, 413, { "Cache-Control": "no-store" });
+    const field = (name: string) => {
+      const value = form.get(name);
+      return typeof value === "string" ? value : undefined;
+    };
     const result = await exchangeAssertion(
       deps.compat,
       { grantType: field("grant_type"), assertion: field("assertion") },
@@ -171,8 +187,13 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
   aclRoutes(app, layerOf, apiOrigin);
 
   async function continueUpload(c: Context<GcsEnv>, id: string): Promise<Response> {
+    const unread = unreadAcl(c, {}, "set the ACL on the request that starts the upload");
+    if (unread) return gcsError("json", "invalid", unread);
     const range = contentRangeOf(c.req.header("Content-Range"));
     if (!range) return gcsError("json", "invalid", "Invalid Content-Range.");
+    if (range !== "query" && isShortChunk(range)) {
+      return gcsError("json", "invalid", `Every chunk but the last holds at least ${MIN_CHUNK_BYTES} bytes.`);
+    }
     const declared = declaredHashesOf(c.req.header("X-Goog-Hash"));
     if (!declared) return gcsError("json", "invalid", "Invalid X-Goog-Hash.");
     const uploads = uploadsOf(c);
@@ -209,14 +230,19 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
     }
     const generationMatch = generationQuery(c, "ifGenerationMatch");
     if (!generationMatch.ok) return gcsError("json", "invalid", "Invalid ifGenerationMatch.");
-    const unreadAcl = unreadJsonAcl(c);
-    if (unreadAcl) return gcsError("json", "invalid", unreadAcl);
+    const unread = unreadAcl(c, { query: "predefinedAcl" }, "use the query parameter predefinedAcl");
+    if (unread) return gcsError("json", "invalid", unread);
+    const bucket = c.req.param("bucket");
+    // The layer checks again when it writes. These two read a body before they reach it.
+    if (uploadType !== "media") {
+      const allowed = await authorizeBucket(deps, c.get("service"), bucket, "create_asset");
+      if (!allowed.ok) return compatErrorResponse("json", allowed.error);
+    }
     if (uploadType === "resumable") {
       const begun = await beginUpload(c);
       if (begun instanceof Response) return begun;
       const key = parseObjectKey(begun.name ?? "");
       if (!key) return gcsError("json", "invalid", "Invalid object name.");
-      const bucket = c.req.param("bucket");
       const result = await uploadsOf(c).begin(bucket, key, { ...begun.meta, ifGenerationMatch: generationMatch.value });
       if (!result.ok) return compatErrorResponse("json", result.error);
       const location = `${apiOrigin}/upload/storage/v1/b/${encodeURIComponent(bucket)}/o?uploadType=resumable&upload_id=${result.value}`;
@@ -226,7 +252,7 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
     if (upload instanceof Response) return upload;
     const key = parseObjectKey(upload.name ?? "");
     if (!key) return gcsError("json", "invalid", "Invalid object name.");
-    const result = await layerOf(c).put(c.req.param("bucket"), key, { ...upload.meta, ifGenerationMatch: generationMatch.value }, upload.body);
+    const result = await layerOf(c).put(bucket, key, { ...upload.meta, ifGenerationMatch: generationMatch.value }, upload.body);
     if (!result.ok) return compatErrorResponse("json", result.error);
     return c.json(objectResource(result.value, apiOrigin));
   });
@@ -238,8 +264,8 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
     if (!target) return gcsError("xml", "invalid", "Invalid object name.");
     const length = c.req.header("Content-Length");
     if (length === undefined || !/^\d+$/.test(length)) return gcsError("xml", "length_required");
-    const unreadAcl = unreadXmlAcl(c);
-    if (unreadAcl) return gcsError("xml", "invalid", unreadAcl);
+    const unread = unreadAcl(c, { header: WRITE_HEADERS.acl }, `use the ${WRITE_HEADERS.acl} header`);
+    if (unread) return gcsError("xml", "invalid", unread);
     const write = xmlWriteOf(c.req.raw.headers, Number(length), c.get("signedHeaders") ?? null);
     if (write instanceof Response) return write;
     const stream = c.req.raw.body ?? streamOf(new Uint8Array(0));
@@ -280,24 +306,26 @@ function xmlObjectOf(path: string | null): { bucket: string; key: ObjectKey } | 
   return key ? { bucket: path.slice(0, slash), key } : null;
 }
 
-function hasQueryParam(c: Context<GcsEnv>, lowerCaseName: string): boolean {
-  return [...new URL(c.req.url).searchParams.keys()].some((name) => name.toLowerCase() === lowerCaseName);
+function isAclName(name: string): boolean {
+  return /^(acl|(destination)?predefinedacl|x-(goog|amz)-(acl|grant-.*))$/i.test(name);
 }
 
-function unreadJsonAcl(c: Context<GcsEnv>): string | null {
-  return c.req.header(WRITE_HEADERS.acl) !== undefined || hasQueryParam(c, WRITE_HEADERS.acl)
-    ? `${WRITE_HEADERS.acl} is read only on the XML API; use predefinedAcl.` : null;
+/**
+ * Names an ACL that this request does not read, because ignoring one could
+ * leave the object more visible than its writer asked. `read` is the one form
+ * the request does read, spelled exactly.
+ */
+function unreadAcl(c: Context<GcsEnv>, read: { header?: string; query?: string }, advice: string): string | null {
+  const header = [...c.req.raw.headers.keys()].find((name) => name !== read.header && isAclName(name));
+  if (header) return `The header ${header} is not read here; ${advice}.`;
+  const param = [...new URL(c.req.url).searchParams.keys()].find((name) => name !== read.query && isAclName(name));
+  return param === undefined ? null : `The query parameter ${param} is not read here; ${advice}.`;
 }
 
-function unreadXmlAcl(c: Context<GcsEnv>): string | null {
-  if (hasQueryParam(c, WRITE_HEADERS.acl)) return `${WRITE_HEADERS.acl} is read only as a header, not as a query parameter.`;
-  return hasQueryParam(c, "predefinedacl") ? `predefinedAcl is read only on the JSON API; use the ${WRITE_HEADERS.acl} header.` : null;
-}
-
-const UNSUPPORTED_XML_PRECONDITIONS = ["x-goog-if-generation-not-match", "x-goog-if-metageneration-match", "x-goog-if-metageneration-not-match"];
+const UNSUPPORTED_XML_HEADERS = ["x-goog-copy-source", "x-amz-copy-source", "x-goog-if-generation-not-match", "x-goog-if-metageneration-match", "x-goog-if-metageneration-not-match"];
 
 function xmlWriteOf(headers: Headers, size: number, signedHeaders: readonly string[] | null): { meta: PutMeta; md5: Uint8Array | null } | Response {
-  const unsupported = UNSUPPORTED_XML_PRECONDITIONS.find((name) => headers.has(name));
+  const unsupported = UNSUPPORTED_XML_HEADERS.find((name) => headers.has(name));
   if (unsupported) return gcsError("xml", "not_implemented", `Not implemented: ${unsupported}.`);
   const declaredMd5 = headers.get("Content-MD5");
   const md5 = declaredMd5 === null ? null : md5Of(declaredMd5);
@@ -384,8 +412,23 @@ type Upload = { name: string | null; meta: Omit<PutMeta, "ifGenerationMatch">; b
 
 const RESUMABLE_METADATA_MAX_BYTES = 64 * 1024;
 
+const TOKEN_FORM_MAX_BYTES = 64 * 1024;
+
+/** Null for a body over the limit: it is read before the caller is known. A body that is no form reads as an empty one. */
+async function tokenForm(c: Context<GcsEnv>): Promise<FormData | null> {
+  const raw = await readCapped(c.req.raw.body, TOKEN_FORM_MAX_BYTES);
+  if (!raw) return null;
+  return new Response(raw as Uint8Array<ArrayBuffer>, { headers: { "Content-Type": c.req.header("Content-Type") ?? "" } }).formData()
+    .catch(() => new FormData());
+}
+
 /** GCS answers a cancelled resumable upload with 499. */
 const CLIENT_CLOSED_REQUEST = 499;
+
+/** Null for metadata that is not an object, or whose own `metadata` is not one of strings. */
+function userMetaOf(resource: ObjectResource): Record<string, string> | null {
+  return resource && typeof resource === "object" && !Array.isArray(resource) ? stringRecord(resource.metadata) : null;
+}
 
 async function beginUpload(c: Context<GcsEnv>): Promise<Omit<Upload, "body"> | Response> {
   const raw = await readCapped(c.req.raw.body, RESUMABLE_METADATA_MAX_BYTES);
@@ -396,12 +439,14 @@ async function beginUpload(c: Context<GcsEnv>): Promise<Omit<Upload, "body"> | R
   } catch {
     return gcsError("json", "invalid", "The object metadata is not JSON.");
   }
-  const userMeta = resource && typeof resource === "object" ? stringRecord(resource.metadata) : null;
+  const userMeta = userMetaOf(resource);
   if (!userMeta) return gcsError("json", "invalid", "Invalid object metadata.");
   const acl = jsonAclOf(c, resource);
   if (!acl.ok) return gcsError("json", "invalid", acl.message);
+  const object = objectNameOf(c, resource);
+  if (!object.ok) return gcsError("json", "invalid", object.message);
   return {
-    name: queryOf(c, "name") ?? optionalString(resource.name),
+    name: object.name,
     meta: {
       contentType: optionalString(resource.contentType) ?? c.req.header("X-Upload-Content-Type") ?? "application/octet-stream",
       contentEncoding: optionalString(resource.contentEncoding),
@@ -421,6 +466,13 @@ export function contentRangeOf(header: string | undefined): Chunk | "query" | nu
   const end = Number(match[2]);
   if (!Number.isSafeInteger(end) || end < start || (total !== null && end >= total)) return null;
   return { start, size: end - start + 1, total };
+}
+
+/** GCS asks for multiples of this from every chunk but the last, which is the one that ends at the declared total. */
+export const MIN_CHUNK_BYTES = 256 * 1024;
+
+function isShortChunk({ start, size, total }: Chunk): boolean {
+  return start !== null && start + size !== total && size < MIN_CHUNK_BYTES;
 }
 
 export function declaredHashesOf(header: string | undefined): DeclaredHashes | null {
@@ -491,7 +543,7 @@ async function multipartUpload(c: Context<GcsEnv>): Promise<Upload | Response> {
   } catch {
     return gcsError("json", "invalid", "The metadata part is not JSON.");
   }
-  const userMeta = resource && typeof resource === "object" ? stringRecord(resource.metadata) : null;
+  const userMeta = userMetaOf(resource);
   if (!userMeta) return gcsError("json", "invalid", "Invalid object metadata.");
   const hasher = createHasher();
   hasher.update(parts.media);
@@ -500,8 +552,10 @@ async function multipartUpload(c: Context<GcsEnv>): Promise<Upload | Response> {
   if (mismatch) return gcsError("json", "invalid", mismatch);
   const acl = jsonAclOf(c, resource);
   if (!acl.ok) return gcsError("json", "invalid", acl.message);
+  const object = objectNameOf(c, resource);
+  if (!object.ok) return gcsError("json", "invalid", object.message);
   return {
-    name: queryOf(c, "name") ?? optionalString(resource.name),
+    name: object.name,
     meta: {
       contentType: optionalString(resource.contentType) ?? parts.mediaType ?? "application/octet-stream",
       contentEncoding: optionalString(resource.contentEncoding),

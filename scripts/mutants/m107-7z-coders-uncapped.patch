@@ -1,0 +1,14 @@
+A 7z folder may chain any number of coders.
+kills: ^TestSevenZipCoderCap$
+diff --git a/container/archive-extractor/sevenzip_header.go b/container/archive-extractor/sevenzip_header.go
+--- a/container/archive-extractor/sevenzip_header.go
++++ b/container/archive-extractor/sevenzip_header.go
+@@ -512,7 +512,7 @@
+ 	if n == 0 {
+ 		return nil, sevenZipCorrupt("folder without coders")
+ 	}
+-	if n > maxSevenZipCoders {
++	if n > 1<<62 {
+ 		return nil, fmt.Errorf("%w: a 7z folder has %d coders, more than %d", errArchiveLimit, n, maxSevenZipCoders)
+ 	}
+ 	count := int(n)

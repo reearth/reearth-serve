@@ -56,12 +56,14 @@ billed for hours), or routing container→Worker status updates through the DO
 to count as activity (checkpoint gaps between huge entries can still exceed
 any fixed window).
 
-### ZIP entries: one ranged GET per entry, local decompression
+### ZIP entries: one ranged GET for an entry's data, local decompression
 
-The Central Directory already provides each entry's data offset and compressed
-size, so `ZipExtractor.ExtractEntry` fetches the whole compressed span with a
-single ranged GET and decompresses locally (store/deflate). Exotic methods or
-missing offsets fall back to `zip.File.Open`. This trades the per-entry CRC32
+The Central Directory gives each entry's compressed size and where its local
+header starts. `ZipExtractor.ExtractEntry` reads that header (30 bytes) to find
+where the data starts, then fetches the whole compressed span with a single
+ranged GET and decompresses locally (store/deflate). Neither
+listing nor an empty entry reads a local header. Exotic methods or a malformed local header fall back to
+`zip.File.Open`; a failed read is an error, and the entry is tried again. This trades the per-entry CRC32
 check for the manifest MD5 the worker already computes. Throughput went from
 <1 MiB/s to ~50 MiB/s of extracted output on `standard-2`.
 
@@ -69,8 +71,18 @@ check for the manifest MD5 the worker already computes. Throughput went from
 
 `extractAndUpload` retries each entry up to 3 times with backoff. Entries that
 still fail are attached to the final `completed` status update as an error
-summary (`N of M entries failed; first: …`) so partial failures are visible on
-the job instead of only in the R2 log.
+summary (`N of M entries failed to extract; first: …`) so partial failures are
+visible on the job instead of only in the R2 log. A client also gets their
+number as `failedFiles`, which the extractor sends with the completion. A job
+that completed before that was recorded has only the `error`. The asset has no such field: it is `ready`, with the number of files
+that were stored.
+
+A run that stored none of the files fails (`no file could be extracted; the
+first of N: …`). It resets the checkpoint, so the next run that the cron starts
+extracts the archive again, up to the usual number of retries. This includes an
+archive whose entries are all refused for good, such as encrypted ones: errors
+are not classified (follow-up 2026-12-24). An archive that
+holds no files, only folders or nothing, still completes.
 
 ### Expiry windows scale with intent
 
@@ -118,8 +130,8 @@ accept gzip).
   integrity relies on the manifest MD5 and R2 upload checksums.
 - Anonymous sessions persist 7 days, so demo-mode users keep access to their
   assets/jobs across long uploads (and across CLI invocations).
-- A `completed` job may carry an `error` field describing partially failed
-  entries; clients should surface it.
+- A `completed` job may carry an `error` and `failedFiles` for entries that
+  failed; clients should surface them.
 
 ## Follow-up (2026-06-12): capacity-overflow handling
 
@@ -155,10 +167,13 @@ archive, before it extracts any file:
 | Entries, directories included | `MAX_ARCHIVE_ENTRIES` | 1,000,000 |
 | Bytes the entries may write | `MAX_EXTRACTED_BYTES` | 4 TiB |
 | Bytes written per archive byte | `MAX_COMPRESSION_RATIO` | 100 |
+| Memory for the dictionaries of the decoders open at one time | `MAX_DECODER_MEMORY_BYTES` | 1.5 GiB |
 
 The byte cap for an archive of size `s` is
 `min(MAX_EXTRACTED_BYTES, max(1 GiB, MAX_COMPRESSION_RATIO * s))`. The 1 GiB
-floor lets a small archive of compressible data extract. The extractor targets
+floor lets a small archive of compressible data extract. A zstd decoder counts
+two windows. The other tables of an LZMA decoder are not counted: at most 6 MiB
+for each of the at most eight coders of a 7z folder. The extractor targets
 500,000 entries.
 
 The largest ratio measured in production is higashiizu-cho's: 159.2 GB from
@@ -170,7 +185,7 @@ size not recorded) comes to about 3 TiB at 12.3x and would be refused above
 16.3x.
 
 The defaults belong to the container image. The Cloudflare launcher passes a
-fixed list of variables to the container and does not forward these three, so
+fixed list of variables to the container and does not forward these four, so
 setting them on the Worker has no effect. An invalid or non-positive value is
 a configuration error.
 
@@ -199,7 +214,8 @@ cleanup cron does not run such a job again. A manual retry
 after a cap is raised. The failure class is unchanged (ADR-018 §6): a refused
 zip stays `ready` and is served in place, unless its central directory is too
 large to read in place (over 128 MiB). That zip is `failed`, and so is a refused
-tar.
+archive of another format, unless `SERVE_ALL_ARCHIVES_ON_ARRIVAL` is on and it
+can be read in place.
 
 When a job runs out of cron retries for another reason, its error becomes
 `Max retries (5) exceeded; last reported error: ` followed by the last message
@@ -228,9 +244,11 @@ limit denies it a retry and stops the run, it is left for the next run.
 
 The manifest lists a wrapped entry at its declared size, not its real one.
 
-An archive listed before this change keeps its entry list. If it is a zip, only
-the entry size checks above apply to it. If it is a tar or tar.gz, the caps
-apply too, because extraction reads its headers again.
+An archive listed before this change keeps its entry list if a checkpoint says
+that the listing was finished. If it is a zip, only the entry size checks above
+apply to it. If it is a tar or tar.gz, the caps apply too, because extraction
+reads its headers again. An archive without such a checkpoint is listed again,
+and every cap applies.
 
 A checkpoint keeps the 100 entry errors with the lowest indexes and a total
 count. The count covers failed entries up to the resume index only. The list can
@@ -275,8 +293,6 @@ Not bounded by these caps:
   with a new allowance.
 - Refusing a zip for its entry count still costs the ranged reads of its whole
   central directory.
-- Listing a zip within the caps makes one ranged read per entry, one after
-  another, and sends no status update until it ends.
 - The caps are per archive. The total across a user's archives is a quota
   matter (ADR-004).
 
@@ -300,8 +316,9 @@ saved none and started again from the first entry after a restart.
 - **At most three stops per job.** The checkpoint counts them, and a checkpoint
   without the count has 0. The run after the third stop goes on without retries
   once its limit is used up and records each failure at once. An archive with
-  many bad entries therefore still completes with an error summary. Even if no
-  file is stored, that is the fourth run, and the cron allows six.
+  many bad entries therefore still completes with an error summary. If
+  no file is stored in the fourth run either, that run fails with the error of
+  the first file, and the cron allows two more.
 - **Why 10,000.** Retries wait 2 or 4 seconds, so 10,000 of them add at most about
   14 minutes across 48 workers, and four runs at most about 56 minutes. This
   covers only these delays. The storage client also makes up to 3 attempts per

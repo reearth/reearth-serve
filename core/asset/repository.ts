@@ -114,6 +114,10 @@ export interface MetadataStore {
   list(options: ListOptions): Promise<ListResult<AssetMetadata>>;
 }
 
+/**
+ * An asset's versions. Its original upload is version 0 once it has an ID
+ * (ADR-005); until then, or after it was deleted, no method returns it.
+ */
 export interface VersionStore {
   /**
    * Insert a new version. The `version` field on the input is ignored —
@@ -131,23 +135,45 @@ export interface VersionStore {
    * would read every newer version to find it.
    */
   findByAssetAndNumber(assetId: string, version: number): Promise<AssetVersion | null>;
-  /**
-   * `hosting` is ADR-013 C3's parsed `_headers` / `_redirects`. It is *system*
-   * metadata, written only by the extraction-completion hook and never by the
-   * PATCH route, which is why it sits beside `userMeta` here rather than in it.
-   */
-  update(id: string, patch: Partial<Pick<AssetVersion, 'status' | 'userMeta' | 'hosting'>>): Promise<void>;
+  update(id: string, patch: Partial<Pick<AssetVersion, 'status' | 'userMeta'>>): Promise<void>;
   delete(id: string): Promise<void>;
+  /**
+   * Versions stored before `before` whose hash is still `pending` and that no
+   * open verification job covers, at most `limit`. One that has had
+   * `maxJobs` jobs is given up on.
+   */
+  listUnverified?(before: number, maxJobs: number, limit: number): Promise<AssetVersion[]>;
   deleteByAssetId(assetId: string): Promise<{ totalSize: number; count: number }>;
   count(assetId: string): Promise<number>;
 }
 
 export type Published = { generation: number | null };
 
+/** A version that cannot be deleted because nothing would be left for the asset to serve. Nothing was written. */
+export class LastVersionError extends Error {
+  constructor(versionId: string) {
+    super(`version ${versionId} is the asset's last one`);
+  }
+}
+
+/** Version 0 cannot be deleted while its archive is being extracted. Nothing was written. */
+export class OriginalInUseError extends Error {
+  constructor(versionId: string) {
+    super(`version ${versionId} is being extracted`);
+  }
+}
+
 /** A `CompatPublish` whose session revision or key hold no longer holds: nothing was written. */
 export class HoldLost extends Error {
   constructor() {
     super("the upload commit no longer holds its session or lease");
+  }
+}
+
+/** Another version took the place of the one a new version was to replace: nothing was written. */
+export class NotCurrent extends Error {
+  constructor() {
+    super("the version to replace is no longer the current one");
   }
 }
 
@@ -196,39 +222,54 @@ export interface AtomicWrites {
    */
   createAsset(input: { asset: AssetMetadata; job?: Job; verificationJob?: Job; usageScopes?: string[]; original?: OriginalSource; publish?: CompatPublish }): Promise<Published>;
   /**
-   * A new version, its optional extraction job, storage-usage increments, and
-   * its claim on its bytes. Fails without writing anything when the asset is
-   * gone, or when `original` no longer holds.
+   * A new version, its optional extraction job, its optional hash
+   * verification job, storage-usage increments, and its claim on its bytes.
+   * Fails without writing anything when the asset is gone, or when `original`
+   * no longer holds.
    * Returns the version with the number the store assigned (see `VersionStore.save`).
    * With `publish`, also that publish, and the generation it issued.
    * Throws `AssetGone` when the version's asset does not exist.
+   *
+   * With `replaces`, the write applies only while that is what the asset
+   * serves: the id of its active or else newest version, or the asset's own
+   * id when that is version 0 or there is none. Otherwise it throws `NotCurrent`. The same write
+   * clears the active version, so the new version is what the asset serves.
    */
-  createVersion(input: { version: AssetVersion; job?: Job; usageScopes?: string[]; publish?: CompatPublish; original?: OriginalSource }): Promise<AssetVersion & Published>;
+  createVersion(input: { version: AssetVersion; job?: Job; verificationJob?: Job; usageScopes?: string[]; publish?: CompatPublish; original?: OriginalSource; replaces?: string }): Promise<AssetVersion & Published>;
   /**
    * Removes one version row, releases its blob reference (a blob at zero
    * starts its grace period; the object is never deleted here), retires its
    * classic key so that its reservation cannot be made again, and decrements
-   * each usage scope by the version's size. `cleanupPrefix` is recorded in
-   * `cleanup_pending`, as for `deleteAsset`. Returns false when the row was
-   * already gone, in which case nothing changed.
+   * each usage scope by the version's size. `cleanupPrefixes` are recorded in
+   * `cleanup_pending` in the same write. Returns false when the row was
+   * already gone, in which case nothing changed. The version's number is not
+   * given out again.
+   *
+   * Version 0 is part of the asset's row, which stays and records that its
+   * original is gone.
+   *
+   * Throws `LastVersionError` or `OriginalInUseError`, writing nothing.
+   * `rejected` is for a version whose bytes are not the declared ones: it goes
+   * even when it is the last, because it must not be served.
    */
-  deleteVersion(input: { version: AssetVersion; usageScopes?: string[]; cleanupPrefix?: string }): Promise<boolean>;
+  deleteVersion(input: { version: AssetVersion; usageScopes?: string[]; cleanupPrefixes?: string[]; rejected?: boolean }): Promise<boolean>;
   /**
    * A job row plus the row that mirrors its status: the version for a
    * version's job, the asset otherwise. A version's job may still pass the
-   * asset to extend its expiry. Mirrors update existing rows only, as
+   * asset, and then changes nothing of it but its expiry. Mirrors update existing rows only, as
    * `MetadataStore.updateExtraction` does: a deleted asset stays deleted.
    */
   saveJob(input: { job: Job; asset?: AssetMetadata; version?: AssetVersion }): Promise<void>;
   /**
    * The verdict of the integrity job (ADR-017 §2): the job row, and
-   * `verified` with the computed hash on the asset while it is still
-   * `pending`. A deleted or already settled asset is left as it is.
+   * `verified` with the computed hash on the asset, or on its version
+   * `versionId`, while that row is still `pending`. A deleted or already
+   * settled row is left as it is.
    *
    * `adopt` switches the asset to a blob in the same write (ADR-017 §4): the
-   * scope holds the bytes just confirmed. See `BlobAdoption`.
+   * scope holds the bytes just confirmed. See `BlobAdoption`. Assets only.
    */
-  saveVerified(input: { job: Job; assetId: string; sha256: string; adopt?: BlobAdoption }): Promise<void>;
+  saveVerified(input: { job: Job; assetId: string; versionId?: string; sha256: string; adopt?: BlobAdoption }): Promise<void>;
   /**
    * Removes the asset row and all its version rows, decrements each usage
    * scope by the asset's size plus its versions' sizes, and records
@@ -240,8 +281,9 @@ export interface AtomicWrites {
    * the same write (ADR-017 §5). Blob objects are not under `cleanupPrefix`
    * and are never deleted here: one that reaches zero references is swept by
    * the cleanup cron after `BLOB_GRACE_MS`. A classic original is recorded as
-   * `retired` too (`classicRetirement`): an upload URL can outlive the asset
-   * and write the object again after the prefix was emptied.
+   * `retired` too (`classicRetirement`), the asset's and those of its recent
+   * versions: an upload URL can outlive the asset and write the object again
+   * after the prefix was emptied.
    *
    * With `ifExpiredAt` the write fails, changing nothing, unless the asset has
    * expired by then: its owner may have extended it since it was read.

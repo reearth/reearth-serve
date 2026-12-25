@@ -12,7 +12,7 @@ import { createApp } from "../../core/app";
 import type { Deps } from "../../core/types";
 import type { AssetMetadata, AssetVersion } from "../../core/asset/model";
 import type { SiteHosting } from "../../shared/api";
-import { AssetGone, HoldLost, ProjectGone, type AccessChange, type AssetProtection, type ListResult, type MetadataStore, type OpenAccess, type VersionStore } from "../../core/asset/repository";
+import { AssetGone, HoldLost, NotCurrent, ProjectGone, type AccessChange, type AssetProtection, type ListResult, type MetadataStore, type OpenAccess, type VersionStore } from "../../core/asset/repository";
 import { hashPassword } from "../../core/access/password";
 import type { Session, SessionStore } from "../../core/session/repository";
 import { CERTIFICATE_RELEASED, type SiteHost, type SiteHostPatch, type SiteHostStore } from "../../core/site/repository";
@@ -26,6 +26,7 @@ import { SimpleAuthorizer } from "../../core/auth/permissions";
 import type { MemberStore } from "../../core/member/repository";
 import type { Tenancy, TenantScope } from "../../core/tenancy/port";
 import { createArchiveCache } from "../../core/archive";
+import { NO_ARCHIVE_SETTINGS } from "../../core/asset/archive-settings";
 
 /** Archive asset, active version {@link VERSION_ID}. */
 export const ASSET_ID = "3f9a1c2b4d5e6f70";
@@ -71,9 +72,9 @@ export class MemoryMetadataStore implements MetadataStore {
   async updateExtraction(asset: AssetMetadata): Promise<void> {
     const current = this.assets.get(asset.id);
     if (!current) return;
-    const { status, expiresAt, contentEncoding, originalSize, archiveFormat, fileCount, extractedSize, jobId, hosting } = asset;
+    const { status, expiresAt, contentEncoding, originalSize, archiveFormat, fileCount, extractedSize, jobId, hosting, container } = asset;
     this.assets.set(asset.id, {
-      ...current, status, expiresAt, contentEncoding, originalSize, archiveFormat, fileCount, extractedSize, jobId, hosting,
+      ...current, status, expiresAt, contentEncoding, originalSize, archiveFormat, fileCount, extractedSize, jobId, hosting, container,
     });
   }
   async find(id: string): Promise<AssetMetadata | null> {
@@ -149,7 +150,8 @@ export class MemoryVersionStore implements VersionStore {
     return version;
   }
   async find(id: string): Promise<AssetVersion | null> {
-    return this.versions.get(id) ?? null;
+    const version = this.versions.get(id);
+    return version ? { ...version } : null;
   }
   async findByAssetId(assetId: string): Promise<ListResult<AssetVersion>> {
     return { items: [...this.versions.values()].filter((v) => v.assetId === assetId) };
@@ -231,7 +233,7 @@ export class MemorySiteHostStore implements SiteHostStore {
     this.hosts.set(hostname, {
       ...host,
       ...(patch.disabledAt !== undefined && { disabledAt: patch.disabledAt }),
-      ...(patch.previews !== undefined && { previews: patch.previews }),
+      ...(patch.previews !== undefined && { previews: patch.previews, previewsOriginal: patch.previews }),
       ...(patch.verifiedAt !== undefined && { verifiedAt: patch.verifiedAt }),
       ...(patch.certificateStatus !== undefined && { certificateStatus: patch.certificateStatus }),
     });
@@ -449,6 +451,14 @@ export async function fixture(overrides?: Partial<Deps>) {
   });
   await storage.put(`assets/${SINGLE_FILE_ID}/data.geojson`, stream(bytes(geojson)), "application/geo+json", geojson.length);
 
+  /** See `AtomicWrites.createVersion`'s `replaces`. */
+  function servedBy(assetId: string): string | null {
+    const asset = metadata.assets.get(assetId);
+    if (!asset) return null;
+    const own = [...versions.versions.values()].filter((v) => v.assetId === assetId).sort((a, b) => b.version - a.version);
+    return (own.find((v) => v.id === asset.activeVersionId) ?? own[0] ?? asset).id;
+  }
+
   /**
    * The memory side of `SqlAtomicWrites`' publish batch; see `compatPublish`.
    * The caller writes its rows before it awaits `reclaim`, so a failing queue
@@ -456,6 +466,7 @@ export async function fixture(overrides?: Partial<Deps>) {
    * once its rows apply.
    */
   function published(publish: CompatPublish): { generation: number; reclaim: () => Promise<void> } {
+    if (publish.hold.replaces !== undefined && publish.hold.replaces !== servedBy(publish.hold.assetId)) throw new HoldLost();
     const generation = compat.publish(publish);
     if (generation === null) throw new HoldLost();
     return {
@@ -480,10 +491,11 @@ export async function fixture(overrides?: Partial<Deps>) {
         await done?.reclaim();
         return { generation: done?.generation ?? null };
       },
-      async createVersion({ version, publish }) {
+      async createVersion({ version, publish, replaces }) {
+        if (replaces !== undefined && replaces !== servedBy(version.assetId)) throw new NotCurrent();
         const done = publish ? published(publish) : null;
         if (!metadata.assets.has(version.assetId)) throw new AssetGone();
-        const parent = publish && metadata.assets.get(version.assetId);
+        const parent = (publish || replaces !== undefined) && metadata.assets.get(version.assetId);
         if (parent) metadata.assets.set(parent.id, { ...parent, activeVersionId: undefined });
         const numbers = [...versions.versions.values()].filter((v) => v.assetId === version.assetId).map((v) => v.version);
         const saved = { ...version, version: Math.max(0, ...numbers) + 1 };
@@ -527,6 +539,7 @@ export async function fixture(overrides?: Partial<Deps>) {
     signingSecret: SIGNING_SECRET,
     credentialedOrigins: [],
     archives: createArchiveCache(),
+    archiveSettings: NO_ARCHIVE_SETTINGS,
     compat,
     compatApiHost: undefined,
     sessions: new MemorySessionStore(),
@@ -537,6 +550,7 @@ export async function fixture(overrides?: Partial<Deps>) {
     extractionStuckThresholdMs: 1000,
     limits: { subrequestBudget: 700 },
     backfillSettings: { enabled: false, batchSize: 0 },
+    originalVersions: { mode: "off", store: unused("originalVersions") },
     deliveryTokens: null,
     compatObjectsHost: undefined,
     compatSignedPathPrefix: null,

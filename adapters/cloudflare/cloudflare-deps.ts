@@ -25,6 +25,8 @@ import { MIN_LIVE_DAYS_ON_D1, parseEventRetention } from "../../core/event/setti
 import type { WebhookWake } from "../../core/webhook/deliver";
 import { DohAddressResolver } from "../doh/addresses";
 import { CloudflareWebhookTransport } from "./webhook-transport";
+import { parseOriginalVersions } from "../../core/asset/original-versions";
+import { SqlOriginalVersionStore } from "../sql/original-versions";
 import { SqlCompatStore } from "../sql/compat";
 import { SqlBlobRefStore } from "../sql/blob-refs";
 import { DohDnsResolver } from "../doh/dns";
@@ -39,6 +41,7 @@ import { anonymousUploadEnabled } from "../../core/auth/anonymous-upload";
 import { WebCryptoDeliveryTokenCodec } from "../webcrypto/delivery-token";
 import { parseDeliveryTokenKeys, type DeliveryTokenCodec } from "../../core/access/token";
 import type { ArchiveCache } from "../../core/archive";
+import { needsArchiveIndex, parseArchiveSettings } from "../../core/asset/archive-settings";
 
 // Anonymous sessions are identity, not content — they must outlive the
 // demo asset TTL. A large multipart upload can take many hours between the
@@ -68,6 +71,7 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
   }
   const objectStore = r2Credentials(env);
   const tenancyConfig = parseTenancyConfig(env);
+  const archiveSettings = parseArchiveSettings(env);
   const compatHosts = parseCompatHosts({ api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST }, { baseUrl: env.BASE_URL, siteHostSuffix: env.SITE_HOST_SUFFIX });
   // One KeyValue per invocation, shared by every store that only needs
   // "JSON blob under a key with a TTL" (ADR-012 §2).
@@ -81,13 +85,15 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     : null;
 
   const blobStorageEnabled = env.BLOB_STORAGE_ENABLED === "true";
+  const storage = new R2FileStorage(env.STORAGE);
   const webhookQueue = env.WEBHOOK_QUEUE ? new CloudflareJobQueue<WebhookWake>(env.WEBHOOK_QUEUE) : null;
   const webhookSettings = parseWebhookSettings(env);
   const recorder = new EventRecorder(sql, {
     webhooks: webhookSettings !== null,
     wake: async () => { await webhookQueue?.send({ kind: "webhook-wake" }); },
   });
-  const stores = recordingStores(sql, recorder);
+  const originalVersions = parseOriginalVersions(env.ORIGINAL_VERSIONS);
+  const stores = recordingStores(sql, recorder, { assignOriginals: originalVersions === "on" });
 
   return {
     ...stores,
@@ -102,7 +108,7 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
       // Without the queue only the schedule sends, a bounded number each time.
       wake: webhookQueue ?? { send: async () => {} },
     }),
-    storage: new R2FileStorage(env.STORAGE),
+    storage,
     uploadSessions: new KeyValueUploadSessionStore(kv),
     presignedUrls: objectStore ? new R2PresignedUrlGenerator(objectStore) : null,
     jobs: new SqlJobStore(sql),
@@ -166,10 +172,13 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
       baseUrl: env.BASE_URL,
       objectStore,
       internalApiSecret: env.INTERNAL_API_SECRET ?? null,
+      storage,
+      archiveIndex: needsArchiveIndex(archiveSettings),
     }),
     extractionStuckThresholdMs:
       parseInt(env.EXTRACTION_STUCK_THRESHOLD_SECONDS || "", 10) * 1000 || DEFAULT_STUCK_THRESHOLD_MS,
     limits: { subrequestBudget: CLEANUP_SUBREQUEST_BUDGET },
+    archiveSettings,
     // Hashing rows stored before ADR-017 (P4). Off unless "true": each run
     // reads a whole object in the extractor container, so turning it on is an
     // operator's decision about capacity. Needs blob storage on: its jobs are
@@ -178,6 +187,7 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
       enabled: blobStorageEnabled && env.INTEGRITY_BACKFILL_ENABLED === "true",
       batchSize: parseInt(env.INTEGRITY_BACKFILL_BATCH_SIZE || "", 10) || DEFAULT_BACKFILL_BATCH_SIZE,
     },
+    originalVersions: { mode: originalVersions, store: new SqlOriginalVersionStore(sql, recorder) },
     deliveryTokens: codecForIsolate(env.DELIVERY_TOKEN_KEYS),
   };
 }

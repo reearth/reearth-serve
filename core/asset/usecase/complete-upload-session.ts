@@ -1,11 +1,12 @@
 import type { AssetMetadata, AssetUploadResult, UploadPart, UploadSession } from "../model";
 import { detectArchiveFormat } from "../model";
+import { NO_ARCHIVE_SETTINGS, type ArchiveSettings } from "../archive-settings";
 import { ProjectGone, type AtomicWrites, type BlobAdoption, type FileStorage, type MetadataStore, type OriginalSource, type PresignedUrlGenerator, type UploadSessionStore } from "../repository";
 import type { Job } from "../../job/model";
 import { assetRoot, storageKey } from "./shared";
 import { finaliseArchive, writtenKeys } from "./finalise-archive";
 import type { ArchiveCache } from "../../archive";
-import { ChecksumMismatchError } from "../integrity";
+import { DeclaredSizeExceededError } from "../integrity";
 import { siteUrlFor } from "../../site/url";
 import { enqueueThumbnail } from "../../thumbnail/queue";
 import type { ThumbnailMessage } from "../../thumbnail/queue";
@@ -17,7 +18,7 @@ import { newVerificationJob, verificationMessage, type VerificationMessage } fro
 import type { BlobRefStore } from "../../blob/repository";
 import { findAdoption, writeWithAdoption } from "../../blob/adoption";
 import { originalKey } from "../../blob/model";
-import { GZIP_SIGNATURE_LENGTH, NotGzipError, peek, startsLikeGzip } from "../compression";
+import { endRefusedSession, inspectUpload, uploadedObject } from "./session-object";
 
 export async function completeUploadSession(
   sessions: UploadSessionStore,
@@ -33,7 +34,7 @@ export async function completeUploadSession(
     sessionId?: string | null; projectId?: string | null;
     extractionQueue?: JobQueue<ExtractionMessage> | null; verificationQueue?: JobQueue<VerificationMessage> | null;
     thumbnailQueue?: JobQueue<ThumbnailMessage> | null;
-    skipExtraction?: boolean; usageScopes?: string[]; siteHostSuffix?: string; archives?: ArchiveCache;
+    skipExtraction?: boolean; usageScopes?: string[]; siteHostSuffix?: string; archives?: ArchiveCache; archiveSettings?: ArchiveSettings;
     /** The ledger: this session's reservation (ADR-017 §5), and blobs to adopt (§4). */
     blobRefs: BlobRefStore;
     /** `BLOB_STORAGE_ENABLED`. Off: no adoption, and no hash that a job would have to confirm. */
@@ -50,7 +51,7 @@ export async function completeUploadSession(
   // Every session uploads to the asset's own key (ADR-017 §4).
   const key = storageKey(id, session.filename);
   const url = `${baseUrl}/files/${id}/${encodeURIComponent(session.filename)}`;
-  const archiveFormat = detectArchiveFormat(session.filename);
+  const archiveFormat = detectArchiveFormat(session.filename, options.archiveSettings ?? NO_ARCHIVE_SETTINGS);
   const siteUrl = siteUrlFor({ assetId: id, baseUrl, siteHostSuffix: options.siteHostSuffix, archive: Boolean(archiveFormat) });
 
   // The session outlives a completed call when its KV delete has not
@@ -64,30 +65,15 @@ export async function completeUploadSession(
   };
   const completed = await alreadyCompleted();
   if (completed) return completed;
+  if (session.oversized) throw new DeclaredSizeExceededError();
 
-  // Complete the multipart upload unless a previous attempt already did and
-  // then failed on the metadata write: the session survives that failure so
-  // the client can retry, and the completed UploadId cannot be completed twice.
-  let head = await storage.head(key);
-  if (!head && session.s3UploadId) {
-    if (!parts || parts.length === 0) return null;
-    if (!presignedUrls) return null;
-    // Its reservation may be swept already, and nothing would remove the object.
-    if (session.expiresAt <= Date.now()) return null;
-    await presignedUrls.completeMultipartUpload(key, session.s3UploadId, parts);
-    head = await storage.head(key);
-  }
+  const head = await uploadedObject(storage, presignedUrls, session, key, parts);
   if (!head) return null;
 
   const { blobRefs } = options;
-  const { mismatch, ...integrity } = sessionIntegrity(session, head, options.blobStorage === true);
-  const refusal = mismatch
-    ?? (head.contentEncoding === "gzip" && !(await holdsGzip(storage, key, head.size)) ? new NotGzipError() : undefined);
+  const { integrity, refusal } = await inspectUpload(storage, session, key, head, options.blobStorage === true);
   if (refusal) {
-    // The bytes went straight to storage, so this is the first look at them.
-    // They are not what the client declared (a store that checks the hash would
-    // have refused the write), or nothing could read them under their label. So
-    // they are not kept and the session is spent (ADR-017 §2).
+    // The bytes are not kept and the session is spent (ADR-017 §2).
     // Giving the key up first stops any other completion of this session; if
     // one was faster, the object is its asset's.
     await blobRefs.giveUp([key], id, Math.max(Date.now(), session.expiresAt));
@@ -95,7 +81,7 @@ export async function completeUploadSession(
     if (faster) return faster;
     // The sweep deletes the object. Deleting it here could hit the row of a
     // completion by a release that does not consult the ledger.
-    await sessions.delete(id);
+    await endRefusedSession(sessions, session, refusal);
     throw refusal;
   }
 
@@ -238,55 +224,10 @@ export async function completeUploadSession(
   return { asset, url, ...(siteUrl && { siteUrl }) };
 }
 
-/**
- * The `sha256` / `integrity` a completed presigned upload is recorded with
- * (ADR-017 §2).
- *
- * - Single PUT, and the store reports a SHA-256 for the object: that hash is
- *   the store's own, so the row is `verified`. R2 keeps one when the PUT
- *   carried `x-amz-checksum-sha256`, which the session signed into the URL.
- *   If it differs from the declared one, the upload is refused (`mismatch`).
- * - Declared, but the store reports none (multipart, or a store that did not
- *   keep the checksum): the declared hash is recorded as `pending`.
- * - Neither: `pending` with no hash.
- *
- * With blob storage off there is no job to settle a `pending` row, so such an
- * upload is recorded with neither field, as before ADR-017. The backfill finds
- * it once blob storage is on.
- *
- * A `pending` row gets an `integrity-verification` job, which hashes the
- * stored object and settles the row (core/integrity/verification.ts).
- */
-function sessionIntegrity(
-  session: UploadSession,
-  head: { sha256?: string },
-  verifiable: boolean,
-): Pick<AssetMetadata, "sha256" | "integrity"> & { mismatch?: ChecksumMismatchError } {
-  // A multipart object's store-side checksum, if any, is composite (a hash of
-  // part hashes), never the whole-object SHA-256.
-  const storeHash = session.s3UploadId ? undefined : head.sha256?.toLowerCase();
-  if (storeHash) {
-    if (session.sha256 && session.sha256 !== storeHash) {
-      return { mismatch: new ChecksumMismatchError(session.sha256, storeHash) };
-    }
-    return { sha256: storeHash, integrity: "verified" };
-  }
-  if (!verifiable) return {};
-  if (session.sha256) return { sha256: session.sha256, integrity: "pending" };
-  return { integrity: "pending" };
-}
-
-async function holdsGzip(storage: FileStorage, key: string, size: number): Promise<boolean> {
-  if (size < GZIP_SIGNATURE_LENGTH) return false;
-  const file = await storage.get(key, { offset: 0, length: GZIP_SIGNATURE_LENGTH });
-  if (!file) throw new Error("the uploaded object disappeared while it was being checked");
-  const { start, body } = await peek(file.body, GZIP_SIGNATURE_LENGTH);
-  await body.cancel().catch(() => {});
-  return startsLikeGzip(start);
-}
-
 if (import.meta.vitest) {
   const { test, expect, vi } = import.meta.vitest;
+  const { NotGzipError } = await import("../compression");
+  const { ChecksumMismatchError } = await import("../integrity");
 
   type CreateAssetInput = Parameters<AtomicWrites["createAsset"]>[0];
 

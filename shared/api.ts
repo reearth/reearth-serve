@@ -51,7 +51,7 @@ export function enumComponent<T extends z.ZodEnum>(ref: string, schema: T): T {
 
 export const assetTypeSchema = enumComponent("AssetType", z.enum(["file", "archive"]));
 export const assetStatusSchema = enumComponent("AssetStatus", z.enum(["pending", "ready", "extracting", "failed"]));
-export const archiveFormatSchema = enumComponent("ArchiveFormat", z.enum(["zip", "tar", "tar.gz", "tar.bz2"]));
+export const archiveFormatSchema = enumComponent("ArchiveFormat", z.enum(["zip", "tar", "tar.gz", "tar.bz2", "tar.xz", "tar.zst", "7z"]));
 export const failureClassSchema = enumComponent("FailureClass", z.enum(["missing-feature", "slower-reads", "rejected-version"]));
 /**
  * How an asset's files are guarded (ADR-013 B7, ADR-014 §1).
@@ -223,9 +223,19 @@ const directorySpanSchema = z.object({ offset: z.number(), size: z.number() });
  * `skipped` says why no index was built: the central directory fits the 1 MiB
  * tail read (`small`), or it is above the build threshold (`too-large`). An
  * absent `container` means finalisation did not run or failed.
+ *
+ * Any other archive format has `format`, once the extractor has indexed it:
+ * how its entries are read, which for `pack` is from a repacked copy.
  */
 export const containerSchema = component("Container", z.union([
   z.object({ index: z.string(), directory: directorySpanSchema, rootPrefix: z.string() }),
+  z.object({
+    index: z.string(),
+    format: z.enum(["tar", "tar.gz", "pack"]),
+    pack: z.string().optional(),
+    entryCount: z.number(),
+    rootPrefix: z.string(),
+  }),
   z.object({ skipped: z.enum(["small", "too-large"]), directory: directorySpanSchema, rootPrefix: z.string() }),
 ]));
 
@@ -314,9 +324,8 @@ export const assetMetadataSchema = component("Asset", z.object({
   spa: z.boolean().optional(),
   /**
    * `_headers` / `_redirects` for an archive that has no version row
-   * (ADR-013 C3). A first upload creates only the asset — versions start at the
-   * second — so the rules of a one-version site have nowhere else to live. When
-   * a version does carry them, the version's win.
+   * (ADR-013 C3). A first upload has no row but the asset's, so its rules live here. When
+   * a later version carries rules, the version's win.
    */
   hosting: siteHostingSchema.optional(),
   container: containerSchema.optional(),
@@ -351,6 +360,12 @@ export const siteHostSchema = component("SiteHost", z.object({
   kind: siteHostKindSchema,
   /** Whether `v{n}--` / `latest--` hosts resolve (ADR-013 B4). */
   previews: z.boolean(),
+  /**
+   * Whether those hosts may show the first upload, version 0 (ADR-005). False
+   * where previews were turned on before version 0 existed; turning them on
+   * again sets it.
+   */
+  previewsOriginal: z.boolean().optional(),
   /**
    * When the TXT check passed (ADR-013 B5). Always null on `subdomain` rows —
    * there is nothing to verify about a name under our own suffix — and null on
@@ -452,6 +467,7 @@ export const jobSchema = component("Job", z.object({
   error: z.string().optional(),
   totalFiles: z.number().optional(),
   fileCount: z.number().optional(),
+  failedFiles: z.number().optional().describe("Files of the archive that a completed extraction could not store. Absent when it stored all of them. A job that completed before this was recorded has only the `error`."),
   extractedSize: z.number().optional(),
   retryCount: z.number().optional(),
   // Progress markers captured at the last re-enqueue. The cleanup cron resets
@@ -474,11 +490,12 @@ export const fileEntrySchema = component("FileEntry", z.object({
   contentEncoding: z.string().optional(),
   hash: z.string().optional().describe("`md5:<hex>` for a single file or an extracted entry. `crc32:<8 hex>` for a zip entry listed in place from the central directory, before or without extraction."),
   /**
-   * SHA-256 of the stored bytes and its `integrity` (ADR-017), on the entry of
-   * a non-archive asset only; absent for rows stored before ADR-017 that the
-   * backfill has not reached, and for extracted archive entries. When
-   * `contentEncoding` is set the hash is of the encoded bytes, not of what a
-   * decompressing client ends up with.
+   * SHA-256 of the stored bytes and its `integrity` (ADR-017), for a single
+   * file and for an extracted entry. Absent for rows stored before ADR-017 that
+   * the backfill has not reached, for archives extracted before entries were
+   * hashed, for an entry whose stored bytes are in doubt, and for a zip entry
+   * listed in place. When `contentEncoding` is set the hash is of the encoded
+   * bytes, not of what a decompressing client ends up with.
    */
   sha256: z.string().optional(),
   integrity: integritySchema.optional(),
@@ -495,7 +512,7 @@ export const MAX_CONTENT_TYPE_LENGTH = 256;
 export const createUploadSessionBodySchema = component("CreateUploadSessionRequest", z.object({
   filename: filenameSchema,
   contentType: z.string().max(MAX_CONTENT_TYPE_LENGTH).optional(),
-  size: z.number(),
+  size: z.number().int().nonnegative(),
   partCount: z.number().int().positive().max(MAX_UPLOAD_PARTS).optional(),
   /**
    * Declared SHA-256 of the bytes that will be uploaded, hex (ADR-017 §1) —
@@ -527,6 +544,7 @@ export const completeUploadBodySchema = component("CompleteUploadSessionRequest"
 export const updateJobStatusBodySchema = z.object({
   status: z.enum(["running", "completed", "failed"]),
   fileCount: z.number().optional(),
+  failedFiles: z.number().optional(),
   extractedSize: z.number().optional(),
   error: z.string().optional(),
   /** `integrity-verification` jobs: the SHA-256 the verifier computed, sent with `completed`. */

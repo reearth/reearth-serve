@@ -44,6 +44,11 @@ interface Env {
   // "true" stores uploads by hash (ADR-017, Rollout). Unset: off, and a
   // rollback to a release from before ADR-017 is safe.
   BLOB_STORAGE_ENABLED?: string;
+  // Reading archives beyond the limits ADR-018 accepts, each off unless "true"
+  // (core/asset/archive-settings.ts).
+  SERVE_ALL_ARCHIVES_ON_ARRIVAL?: string;
+  SERVE_MISSED_ENTRIES_FROM_ORIGINAL?: string;
+  ACCEPT_MORE_ARCHIVE_FORMATS?: string;
   // SHA-256 backfill of rows stored before ADR-017 (P4): "true" turns it on,
   // together with BLOB_STORAGE_ENABLED;
   // the batch size caps how many backfill jobs are open at once (default 2).
@@ -58,6 +63,7 @@ interface Env {
   WEBHOOK_QUEUE?: Queue;
   EVENT_LIVE_DAYS?: string;
   EVENT_ARCHIVE_DAYS?: string;
+  ORIGINAL_VERSIONS?: string;
   // Anonymous (demo-mode) upload: "true" to allow uploads without a token.
   // Unset ⇒ off. On a BASE_URL that is not loopback it also needs
   // ANONYMOUS_UPLOAD_IN_PRODUCTION="true", or everything but the UI pages

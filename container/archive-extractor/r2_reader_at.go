@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
@@ -22,6 +23,9 @@ type R2ReaderAt struct {
 func (r *R2ReaderAt) ReadAt(p []byte, off int64) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
+	}
+	if off < 0 || off > math.MaxInt64-int64(len(p)) {
+		return 0, errOutsideArchive
 	}
 
 	rangeHeader := fmt.Sprintf("bytes=%d-%d", off, off+int64(len(p))-1)

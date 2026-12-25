@@ -200,7 +200,6 @@ function signedUrlError(failure: SignedUrlFailure): [GcsErrorCode, string?] {
     case "malformed": return ["invalid", "Invalid signed URL."];
     case "not_yet_valid": return ["invalid", "The signed URL is not yet valid."];
     case "expired": return ["expired_token"];
-    case "unknown_credential": return ["forbidden"];
     case "signature_mismatch": return ["signature_mismatch"];
     case "unsupported": return ["not_implemented", `Not implemented: signed ${failure.header}.`];
   }

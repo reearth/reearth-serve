@@ -1,4 +1,5 @@
 import type { AtomicWrites, FileStorage, MetadataStore, VersionStore, UploadSessionStore, PresignedUrlGenerator } from "./asset/repository";
+import type { OriginalVersions } from "./asset/original-versions";
 import type { JobStore } from "./job/repository";
 import type { AuthUser, VerifiedCaller } from "./auth/types";
 import type { AuthConfig } from "./auth/middleware";
@@ -22,6 +23,7 @@ import type { BackfillMessage, BackfillSettings } from "./integrity/backfill";
 import type { IntegrityBackfillStore } from "./integrity/repository";
 import type { DeliveryTokenCodec } from "./access/token";
 import type { ArchiveCache } from "./archive";
+import type { ArchiveSettings } from "./asset/archive-settings";
 import type { CompatStore } from "./compat/repository";
 import type { MountedEntry } from "./compat/mounts";
 import type { Authorizer } from "./auth/authorizer";
@@ -127,6 +129,7 @@ export type ContextDeps = {
    */
   credentialedOrigins: readonly string[];
   archives: ArchiveCache;
+  archiveSettings: ArchiveSettings;
   /**
    * Signs and verifies delivery tokens (ADR-014 §4). Null when
    * `DELIVERY_TOKEN_KEYS` is unset: the mint route answers `501` and a token
@@ -180,6 +183,8 @@ export type Deps = ContextDeps & {
   backfillSettings: BackfillSettings;
   /** The recording stores for a known caller. The ones above record the system as the actor. */
   recordAs(actor: Actor): RecordingStores;
+  /** `ORIGINAL_VERSIONS`, and the cron's access to the rows it changes (ADR-005). */
+  originalVersions: OriginalVersions;
 };
 
 export type DeliveryHost = "apex" | "site" | "objects";

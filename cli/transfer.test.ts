@@ -6,7 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createHash } from "node:crypto";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
@@ -18,8 +18,7 @@ vi.mock("./helpers", async (importOriginal) => ({
 }));
 
 const {
-  bufferSource, preparePayload, uploadDirect, uploadLargeFile,
-  uploadVersionDirect, uploadViaSession,
+  bufferSource, preparePayload, uploadDirect, uploadVersionDirect, uploadVersionViaSession, uploadViaSession, withLargeFile,
 } = await import("./transfer");
 const { sha256File, EMPTY_SHA256 } = await import("./hash");
 
@@ -260,6 +259,66 @@ describe("upload sessions", () => {
   });
 });
 
+describe("versions through a session", () => {
+  const upload = () => {
+    const { data, ...p } = preparePayload("v.zip", "application/zip", new Uint8Array(5000), true);
+    return { ...p, source: bufferSource(data) };
+  };
+  const created = { status: 201, json: { version: { id: "u1", version: 2 }, url: "u" } };
+  const session = { status: 201, json: { uploadId: "u1", url: "http://store/put", method: "PUT", headers: {}, expiresAt: 0 } };
+
+  test("the session is created on the asset, and the answer is the version", async () => {
+    const requests = fakeServer((req) => {
+      if (req.url.endsWith("/uploads")) return session;
+      return req.url === "http://store/put" ? { status: 200 } : created;
+    });
+    const u = upload();
+    expect((await uploadVersionViaSession("http://srv", "a1", u, 0, deps()))?.version.id).toBe("u1");
+    expect(requests.map((r) => new URL(r.url).pathname)).toEqual(["/api/v1/assets/a1/uploads", "/put", "/api/v1/assets/uploads/u1/complete"]);
+    expect(JSON.parse(new TextDecoder().decode(requests[0].body))).toMatchObject({ sha256: u.sha256, size: 5000, skipExtraction: true });
+  });
+
+  test("waits for the first upload to be verified before it sends any bytes", async () => {
+    let verified = false;
+    const requests = fakeServer((req) => {
+      if (req.method === "GET") { verified = true; return { status: 200, json: { asset: { id: "a1", integrity: "verified" } } }; }
+      if (req.url.endsWith("/uploads")) return verified ? session : conflict("upload_under_verification");
+      return req.url === "http://store/put" ? { status: 200 } : created;
+    });
+    await uploadVersionViaSession("http://srv", "a1", upload(), 60_000, deps());
+    expect(requests.map((r) => r.method)).toEqual(["POST", "GET", "POST", "PUT", "POST"]);
+  });
+
+  test("a 501 means no presigned uploads", async () => {
+    fakeServer(() => ({ status: 501, json: { error: "no" } }));
+    expect(await uploadVersionViaSession("http://srv", "a1", upload(), 0, deps())).toBeNull();
+  });
+
+  test("a 404 that is not this API's means the server has no such route", async () => {
+    fakeServer(() => ({ status: 404, headers: { "Content-Type": "text/plain" } }));
+    expect(await uploadVersionViaSession("http://srv", "a1", upload(), 0, deps())).toBeNull();
+  });
+
+  test("the API's own 404 is an error, at creation and at completion: nothing is sent twice", async () => {
+    const missing = fakeServer(() => ({ status: 404, json: { error: "Asset not found" } }));
+    await expect(uploadVersionViaSession("http://srv", "a1", upload(), 0, deps())).rejects.toThrow(/Asset not found/);
+    expect(missing).toHaveLength(1);
+    const requests = fakeServer((req) => (req.url.endsWith("/uploads")
+      ? { status: 201, json: { uploadId: "u1", url: "http://store/put", method: "PUT", headers: {}, expiresAt: 0 } }
+      : req.method === "PUT" ? { status: 200 } : { status: 404, json: { error: "Upload session not found" } }));
+    await expect(uploadVersionViaSession("http://srv", "a1", upload(), 0, deps())).rejects.toThrow(/Upload session not found/);
+    expect(requests).toHaveLength(3);
+  });
+
+  test("too few part URLs for the file: nothing is sent", async () => {
+    const size = 100 * 1024 * 1024 + 1;
+    const requests = fakeServer(() => ({ status: 201, json: { uploadId: "u1", expiresAt: 0, parts: [{ partNumber: 1, url: "http://store/1" }] } }));
+    const large = { ...upload(), originalSize: size, source: { size, read: async () => new Uint8Array(1) } };
+    await expect(uploadVersionViaSession("http://srv", "a1", large, 0, deps())).rejects.toThrow(/too few/);
+    expect(requests).toHaveLength(1);
+  });
+});
+
 describe("large files", () => {
   test("are hashed by streaming and uploaded as is, part by part from disk", async () => {
     const dir = await mkdtemp(join(tmpdir(), "cli-transfer-"));
@@ -269,11 +328,25 @@ describe("large files", () => {
     const requests = fakeServer((req) => (req.url.endsWith("/uploads")
       ? { status: 201, json: { uploadId: "u1", url: "http://store/put", method: "PUT", headers: {}, expiresAt: 0 } }
       : req.url === "http://store/put" ? { status: 200 } : { status: 201, json: assetResult }));
-    await uploadLargeFile("http://srv", file, "huge.geojson", "application/geo+json", content.byteLength, undefined, deps());
+    await withLargeFile(
+      { path: file, name: "huge.geojson", contentType: "application/geo+json", size: content.byteLength },
+      (u) => uploadViaSession("http://srv", u, deps()),
+    );
     const init = JSON.parse(new TextDecoder().decode(requests[0].body));
     // A compressible name, but streamed files are stated identity, never predicted.
     expect(init).toMatchObject({ sha256: sha256(content), contentEncoding: "identity" });
     expect(requests[1].body).toEqual(content);
+  });
+});
+
+describe("a large file that changes", () => {
+  test("is not padded when it shrank after it was hashed", async () => {
+    const file = join(await mkdtemp(join(tmpdir(), "cli-transfer-")), "a.bin");
+    await writeFile(file, new Uint8Array(1000).fill(7));
+    await expect(withLargeFile({ path: file, name: "a.bin", contentType: "x/y", size: 1000 }, async (u) => {
+      await truncate(file, 10);
+      return u.source.read(0, 1000);
+    })).rejects.toThrow(/changed while/);
   });
 });
 

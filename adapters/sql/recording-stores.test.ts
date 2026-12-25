@@ -1,5 +1,6 @@
 import { beforeEach, expect, test } from "vitest";
 import type { AssetMetadata, AssetVersion } from "../../core/asset/model";
+import { NotCurrent } from "../../core/asset/repository";
 import type { SiteHost } from "../../core/site/repository";
 import type { SqlClient } from "../../core/sql/port";
 import { createSqliteClient, DOMAIN_MIGRATIONS } from "../memory/sqlite-node";
@@ -52,6 +53,14 @@ test("asset writes", async () => {
   await stores.metadata.update("a1", { activeVersionId: "v9" });
   await stores.metadata.update("a1", { activeVersionId: "v9" });
   expect(await events()).toEqual([["asset.active_version.changed", { from: null, to: "v9" }]]);
+  await stores.writes.createVersion({ version: version({ id: "v1" }) });
+  expect(await events()).toMatchObject([["asset.version.created", {}]]);
+  await stores.metadata.update("a1", { activeVersionId: "v1" });
+  await events();
+  await expect(stores.writes.createVersion({ version: version({ id: "v2" }), replaces: "a1" })).rejects.toThrow(NotCurrent);
+  expect(await events()).toEqual([]);
+  await stores.writes.createVersion({ version: version({ id: "v2" }), replaces: "v1" });
+  expect(await events()).toMatchObject([["asset.version.created", {}], ["asset.active_version.changed", { from: "v1", to: null }]]);
   await stores.metadata.update("gone", { description: "x" });
   expect(await events()).toEqual([]);
 
@@ -62,6 +71,11 @@ test("asset writes", async () => {
   expect(await events()).toEqual([
     ["asset.status_changed", { from: "pending", to: "ready" }], ["asset.status_changed", { from: "ready", to: "failed" }],
   ]);
+
+  // The asset's own job is version 0's: without that version its status stays.
+  await db.execute("UPDATE assets SET original_deleted_at = 1");
+  await stores.writes.saveJob({ job, asset: asset({ status: "ready" }) });
+  expect(await events()).toEqual([]);
 
   await stores.writes.deleteAsset({ asset: asset() });
   await stores.writes.deleteAsset({ asset: asset() });
@@ -96,8 +110,8 @@ test("version writes carry the number the database assigned", async () => {
   ]);
   await stores.versions.update("v1", { userMeta: { owner: PRIVATE } });
   await stores.versions.update("v1", { status: "ready" });
-  expect(await stores.writes.deleteVersion({ version: version() })).toBe(true);
-  expect(await stores.writes.deleteVersion({ version: version() })).toBe(false);
+  expect(await stores.writes.deleteVersion({ version: version({ version: 1 }) })).toBe(true);
+  expect(await stores.writes.deleteVersion({ version: version({ version: 1 }) })).toBe(false);
   await stores.versions.delete("v2");
   const ref = { versionId: "v1", version: saved.version };
   expect(await events()).toEqual([
