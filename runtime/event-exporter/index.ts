@@ -2,10 +2,11 @@ import { D1SqlClient } from "../../adapters/cloudflare/sql";
 import { SqlEventErasure } from "../../adapters/sql/event-erasure";
 import { SqlEventRetention } from "../../adapters/sql/event-retention";
 import { runExporter, STAGING_LIMITS } from "../../core/event/export";
+import { operatorSecret } from "../../core/event/operator-auth";
 import { exporterApp } from "./app";
 import { ContainerEventArchive } from "./archive";
 import { INSTANCE } from "./container";
-import { exporterConfig, operatorSecret, type ExporterEnv } from "./env";
+import { exporterConfig, type ExporterEnv } from "./env";
 import { BucketErasureList, BucketExportStaging } from "./files";
 
 export { EventWarehouseContainer } from "./container";
@@ -17,7 +18,7 @@ function stores(env: ExporterEnv) {
 
 export default {
   fetch(request, env, ctx) {
-    return exporterApp(operatorSecret(env), () => stores(env)).fetch(request, env, ctx);
+    return exporterApp(operatorSecret(env.OPERATOR_SECRET), () => stores(env)).fetch(request, env, ctx);
   },
 
   async scheduled(_event, env) {
