@@ -354,6 +354,37 @@ describe("a Range an in-place entry cannot satisfy", () => {
     }
   });
 
+  test("on a stored entry, If-Range gets the range with the current ETag only", async () => {
+    const f = await arrived([...SITE, { name: "empty.bin", data: new Uint8Array() }, { ...deflated("empty.json", ""), data: new Uint8Array() }]);
+    const etag = (await f.get("tile.bin")).headers.get("ETag")!;
+    const part = await f.get("tile.bin", { Range: "bytes=1000-1999", "If-Range": etag });
+    expect([part.status, part.headers.get("Content-Range")]).toEqual([206, "bytes 1000-1999/4000"]);
+    expect(new Uint8Array(await part.arrayBuffer())).toEqual(STORED.subarray(1000, 2000));
+    expect((await f.get("tile.bin", { Range: "bytes=4000-", "If-Range": etag })).status).toBe(416);
+    for (const ifRange of ['"0000"', `W/${etag}`, new Date().toUTCString()]) {
+      for (const range of ["bytes=1000-1999", "bytes=4000-"]) {
+        const whole = await f.get("tile.bin", { Range: range, "If-Range": ifRange });
+        expect([whole.status, whole.headers.get("Content-Range"), whole.headers.get("Content-Length")]).toEqual([200, null, "4000"]);
+        expect(new Uint8Array(await whole.arrayBuffer())).toEqual(STORED);
+      }
+    }
+    for (const path of ["empty.bin", "empty.json"]) {
+      const empty = (await f.get(path)).headers.get("ETag")!;
+      expect((await f.get(path, { Range: "bytes=0-", "If-Range": empty })).status).toBe(416);
+      expect((await f.get(path, { Range: "bytes=0-", "If-Range": '"0000"' })).status).toBe(200);
+    }
+  });
+
+  // Decoded bytes have only a weak ETag, which `If-Range` cannot use (RFC 9110 §13.1.5).
+  test.each(["bytes=0-9", "bytes=999999-"])("on a deflate entry, %s with If-Range is answered whole", async (range) => {
+    const f = await arrived();
+    const headers = { Range: range, "If-Range": '"any"' };
+    const decoded = await f.get("dir/a.geojson", headers);
+    expect([decoded.status, await decoded.text()]).toEqual([200, DEFLATED]);
+    const stored = await f.get("dir/a.geojson", { ...headers, "Accept-Encoding": "gzip" });
+    expect([stored.status, await gunzip(stored)]).toEqual([200, DEFLATED]);
+  });
+
   test("a Range on a path the SPA fallback answers is 206 of the index, as it is once extracted", async () => {
     const f = await arrived();
     const asset = f.metadata.assets.get(ASSET_ID)!;

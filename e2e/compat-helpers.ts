@@ -13,14 +13,14 @@ export async function api(token: string, method: string, path: string, body?: un
   });
 }
 
-export async function issuedKeyFile() {
+export async function issuedKeyFile(bucketSettings: Record<string, unknown> = {}) {
   const suffix = crypto.randomUUID().slice(0, 8);
   const admin = await signToken({ sub: `compat-gcs-${suffix}` });
   const ws = await (await api(admin, "POST", "/workspaces", { name: `compat-gcs-${suffix}` })).json() as { workspace: { id: string } };
   const created = await api(admin, "POST", "/projects", { name: "compat-gcs", workspaceId: ws.workspace.id });
   const { project } = await created.json() as { project: { id: string } };
   const bucket = `gcs-${suffix}`;
-  expect((await api(admin, "POST", `/projects/${project.id}/compat/buckets`, { name: bucket })).status).toBe(201);
+  expect((await api(admin, "POST", `/projects/${project.id}/compat/buckets`, { name: bucket, ...bucketSettings })).status).toBe(201);
   const issued = await api(admin, "POST", `/projects/${project.id}/compat/credentials`, { bucket, role: "editor" });
   expect(issued.status).toBe(201);
   const keyFile = await issued.json() as KeyFile;

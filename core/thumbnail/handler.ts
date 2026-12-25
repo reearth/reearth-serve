@@ -1,5 +1,6 @@
 import type { ThumbnailMessage } from "./queue";
 import { generateThumbnails } from "./generator";
+import { retryDelaySeconds } from "../extraction/backoff";
 import { imageDimensions } from "./dimensions";
 import { legacyThumbKey, versionThumbKey } from "../asset/usecase/shared";
 import { thumbnailFilename, THUMBNAIL_CONTENT_TYPE } from "./sizes";
@@ -30,7 +31,9 @@ export async function handleThumbnailQueue(
       message.ack();
     } catch (e) {
       console.error(`Failed to generate thumbnail for ${message.body.assetId}:`, e);
-      message.retry();
+      // The container may be starting or being replaced by a deploy, so an
+      // immediate retry would use up the attempts within seconds.
+      message.retry({ delaySeconds: retryDelaySeconds(message.attempts) });
     }
   }
 }

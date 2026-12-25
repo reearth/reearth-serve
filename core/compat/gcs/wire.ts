@@ -89,6 +89,7 @@ export function compatErrorResponse(surface: GcsSurface, error: CompatError, obj
     case "forbidden": return gcsError(surface, "forbidden");
     case "precondition_failed": return gcsError(surface, "precondition_failed");
     case "busy": return gcsError(surface, "busy");
+    case "conflict": return gcsError(surface, "conflict", error.message);
     case "invalid": return gcsError(surface, "invalid", error.message);
     case "too_large": return gcsError(surface, "too_large");
     case "not_implemented": return gcsError(surface, "not_implemented", `Not implemented: ${error.what}.`);

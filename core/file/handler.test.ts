@@ -6,6 +6,7 @@ import {
   SINGLE_FILE_ID, VERSION_ID,
 } from "../../adapters/memory/fixture";
 import { siteFixture, SUFFIX } from "../../adapters/memory/site-fixture";
+import { writeZip } from "../../adapters/memory/zip";
 import type { AssetMetadata } from "../asset/model";
 import { versionThumbKey } from "../asset/usecase/shared";
 import { thumbnailFilename } from "../thumbnail/sizes";
@@ -144,6 +145,68 @@ describe("cache policy", () => {
     expect(res.headers.get("Accept-Ranges")).toBe("bytes");
     expect(res.headers.get("ETag")).toBeTruthy();
     expect(await res.text()).toBe("<!doc");
+  });
+});
+
+describe("a gzip-stored file extracted from an archive", () => {
+  const TEXT = JSON.stringify(Array.from({ length: 5_000 }, (_, id) => ({ id })));
+  const GZIP = new Uint8Array(gzipSync(TEXT));
+
+  async function extracted(originalSize?: number) {
+    const { app, storage } = await fixture();
+    await storage.put(
+      `assets/${ASSET_ID}/v/${VERSION_ID}/files/data.json`, new Blob([GZIP]).stream(), "application/json", GZIP.byteLength,
+      { contentEncoding: "gzip", originalSize },
+    );
+    return (headers: Record<string, string>) =>
+      app.request(`/files/${ASSET_ID}/data.json`, { headers: { "Accept-Encoding": "gzip", ...headers } });
+  }
+
+  test.each([
+    ["bytes=0-9", 0, 10],
+    ["bytes=40000-40999", 40_000, 1000],
+    ["bytes=-7", TEXT.length - 7, 7],
+    [`bytes=${TEXT.length - 1}-`, TEXT.length - 1, 1],
+  ])("answers %s with that part of its content", async (range, offset, length) => {
+    const res = await (await extracted(TEXT.length))({ Range: range });
+    expect(res.status).toBe(206);
+    expect(res.headers.get("Content-Range")).toBe(`bytes ${offset}-${offset + length - 1}/${TEXT.length}`);
+    expect(res.headers.get("Content-Length")).toBe(String(length));
+    expect(res.headers.get("Content-Encoding")).toBeNull();
+    expect(await res.text()).toBe(TEXT.slice(offset, offset + length));
+  });
+
+  test("answers a range past its end with 416 and its size", async () => {
+    const res = await (await extracted(TEXT.length))({ Range: `bytes=${TEXT.length}-` });
+    expect(res.status).toBe(416);
+    expect(res.headers.get("Content-Range")).toBe(`bytes */${TEXT.length}`);
+  });
+
+  test("says its length when it is decoded whole", async () => {
+    const res = await (await extracted(TEXT.length))({ "Accept-Encoding": "identity" });
+    expect([res.status, res.headers.get("Content-Length")]).toEqual([200, String(TEXT.length)]);
+    expect(await res.text()).toBe(TEXT);
+  });
+
+  // Its decoded bytes have only a weak ETag, which `If-Range` cannot use (RFC 9110 §13.1.5).
+  test("answers a range with If-Range whole, as stored for a client that takes gzip", async () => {
+    const get = await extracted(TEXT.length);
+    const etag = (await get({})).headers.get("ETag")!;
+    for (const ifRange of [etag, `W/${etag}`, '"stale"']) {
+      const stored = await get({ Range: "bytes=0-9", "If-Range": ifRange });
+      expect([stored.status, stored.headers.get("Content-Encoding"), stored.headers.get("ETag")]).toEqual([200, "gzip", etag]);
+      expect(new Uint8Array(await stored.arrayBuffer())).toEqual(GZIP);
+      const decoded = await get({ Range: "bytes=0-9", "If-Range": ifRange, "Accept-Encoding": "identity" });
+      expect([decoded.status, await decoded.text()]).toEqual([200, TEXT]);
+    }
+  });
+
+  test("answers a range whole with 200 when its original size was not stored", async () => {
+    const res = await (await extracted())({ Range: "bytes=0-9" });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Range")).toBeNull();
+    expect(res.headers.get("Content-Length")).toBeNull();
+    expect(await res.text()).toBe(TEXT);
   });
 });
 
@@ -359,6 +422,44 @@ describe("X-Content-SHA256 (ADR-017 §2)", () => {
       await f.storage.delete(KEY);
       expect(await f.hashes()).toEqual(all(sha256Hex(body)));
       expect((await f.app.request(`/files/${ID}/site.zip`)).headers.get("ETag")).toContain("tag-of-a-multipart-upload-2");
+    });
+
+    test("If-Range is compared with the tag a row keeps when it moved to a blob, for the archive and for an entry read in place", async () => {
+      const zip = writeZip([{ name: "tile.bin", data: new TextEncoder().encode("0123456789") }]);
+      const [blobKey, etag] = [`blobs/w1/${sha256Hex(zip)}/one`, '"tag-of-a-multipart-upload-2"'];
+      const f = await upload({ blobKey, storeEtag: etag, sha256: sha256Hex(zip), size: zip.byteLength, status: "pending" });
+      await f.storage.put(blobKey, toStream(zip), "application/zip", zip.byteLength);
+      await f.storage.delete(KEY);
+      const copyTag = (await f.storage.head(blobKey))!.etag!;
+      const read = async (path: string, ifRange: string) => {
+        const res = await f.app.request(`/files/${ID}/${path}`, { headers: { Range: "bytes=2-3", "If-Range": ifRange } });
+        return [res.status, res.headers.get("X-Content-SHA256"), new Uint8Array(await res.arrayBuffer())];
+      };
+      expect(await read("site.zip", etag)).toEqual([206, sha256Hex(zip), zip.slice(2, 4)]);
+      expect(await read("site.zip", copyTag)).toEqual([200, sha256Hex(zip), zip]);
+
+      const entryTag = (await f.app.request(`/files/${ID}/tile.bin`)).headers.get("ETag")!;
+      expect(entryTag).toContain("tag-of-a-multipart-upload-2");
+      expect(await read("tile.bin", entryTag)).toEqual([206, null, new TextEncoder().encode("23")]);
+      expect(await read("tile.bin", copyTag)).toEqual([200, null, new TextEncoder().encode("0123456789")]);
+    });
+
+    test("beside an original stored by its hash, an extracted file answers a Range from its stored size and sends no hash", async () => {
+      const blobKey = `blobs/w1/${sha256Hex(body)}/one`;
+      const f = await upload({ blobKey, storeEtag: '"tag-of-the-upload"', fileCount: 1 });
+      await f.storage.put(blobKey, toStream(new TextEncoder().encode(body)), "application/zip", body.length, { sha256: sha256Hex(body) });
+      await f.storage.delete(KEY);
+      const text = "extracted ".repeat(500);
+      const gz = new Uint8Array(gzipSync(text));
+      await f.storage.put(`assets/${ID}/files/data.json`, toStream(gz), "application/json", gz.byteLength, { contentEncoding: "gzip", originalSize: text.length });
+
+      const part = await f.app.request(`/files/${ID}/data.json`, { headers: { Range: "bytes=4000-4009", "Accept-Encoding": "gzip" } });
+      expect([part.status, part.headers.get("Content-Range")]).toEqual([206, `bytes 4000-4009/${text.length}`]);
+      expect(await part.text()).toBe(text.slice(4000, 4010));
+      const whole = await f.app.request(`/files/${ID}/data.json`, { headers: { "Accept-Encoding": "gzip" } });
+      expect(new Uint8Array(await whole.arrayBuffer())).toEqual(gz);
+      for (const res of [part, whole]) expect(res.headers.get("X-Content-SHA256")).toBeNull();
+      expect(await f.hashes()).toEqual(all(sha256Hex(body)));
     });
 
     test("a Range whose second read finds other bytes sends no hash", async () => {
