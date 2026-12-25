@@ -96,26 +96,53 @@ func (j *testJob) lost(t *testing.T, entries int) int {
 	return lost
 }
 
-func TestArchiveOfBadEntriesCompletesAfterTheFourthRun(t *testing.T) {
-	const entries, retryLimit = 1000, 200
+func TestArchiveOfBadEntriesCompletesWithItsOneGoodFileAfterTheFourthRun(t *testing.T) {
+	const bad, retryLimit = 1000, 200
 	captureLog(t)
 	synctest.Test(t, func(t *testing.T) {
 		storage := &hookStorage{MemoryStorage: NewMemoryStorage()}
 		job := &testJob{storage: storage, retryLimit: retryLimit}
-		job.cfg = storeArchive(t, storage, "zip", buildUnsupportedZip(t, entries))
+		job.cfg = storeArchive(t, storage, "zip", buildUnsupportedZip(t, bad, "z.bin"))
 		if !job.run() {
 			t.Fatalf("cron gave up after %d runs, last error: %v", len(job.runErrs), job.runErrs[len(job.runErrs)-1])
 		}
-		if got := len(job.runErrs); got != 3 {
-			t.Errorf("%d runs stopped before the job completed, want 3", got)
+		if got := len(job.runErrs); got != maxRetryLimitStops {
+			t.Errorf("%d runs stopped before the job completed, want %d", got, maxRetryLimitStops)
 		}
 		for i, err := range job.runErrs {
 			if !strings.Contains(err.Error(), "retry limit reached: 200 retries used") {
 				t.Errorf("run %d error = %v, want the retry limit", i+1, err)
 			}
 		}
-		if got := job.lost(t, entries); got != entries {
-			t.Errorf("job reports %d failed entries, want %d", got, entries)
+		if got := job.lost(t, bad+1); got != bad {
+			t.Errorf("job reports %d failed entries, want %d", got, bad)
+		}
+	})
+}
+
+// The runs that stop at the retry limit must not use up all runs of the cron, or
+// the job never says what is wrong with the files.
+func TestArchiveOfBadEntriesFailsOnTheirErrorAfterTheRetryLimit(t *testing.T) {
+	const entries, retryLimit = 1000, 200
+	captureLog(t)
+	synctest.Test(t, func(t *testing.T) {
+		storage := &hookStorage{MemoryStorage: NewMemoryStorage()}
+		job := &testJob{storage: storage, retryLimit: retryLimit}
+		job.cfg = storeArchive(t, storage, "zip", buildUnsupportedZip(t, entries))
+		if job.run() {
+			t.Fatal("the job completed without a file")
+		}
+		for i, err := range job.runErrs {
+			want := "retry limit reached: 200 retries used"
+			if i >= maxRetryLimitStops {
+				want = "no file could be extracted; the first of 1000: 00000.bin: extract:"
+			}
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("run %d error = %v, want %q", i+1, err, want)
+			}
+		}
+		if got := len(job.runErrs); got != cronMaxRetries+1 {
+			t.Errorf("%d runs before the cron gave up, want %d", got, cronMaxRetries+1)
 		}
 	})
 }
@@ -126,6 +153,19 @@ func TestOutageLosesNoMoreFilesThanUnlimitedRetries(t *testing.T) {
 	archive := buildArchive(t, "zip", entryNames(entries))
 	uploads := func(key string) bool { return strings.Contains(key, "/files/") }
 	wholeStore := func(string) bool { return true }
+	// Outside the outage, one file in a hundred fails its first upload, and one in
+	// a thousand its second too. The faults belong to files, not to the count of
+	// all uploads: that count depends on the order of the uploads, and could hit
+	// one file on each of its attempts, which loses it without any outage.
+	faults := map[string]int{}
+	for i, name := range entryNames(entries) {
+		switch {
+		case i%1000 == 0:
+			faults["assets/A/files/"+name] = 2
+		case i%100 == 0:
+			faults["assets/A/files/"+name] = 1
+		}
+	}
 
 	for _, tc := range []struct {
 		name     string
@@ -148,7 +188,7 @@ func TestOutageLosesNoMoreFilesThanUnlimitedRetries(t *testing.T) {
 					outageStart := time.Now().Add(10 * time.Second)
 					outageEnd := outageStart.Add(tc.length)
 					var mu sync.Mutex
-					uploaded := 0
+					attempts := map[string]int{}
 					storage.onAccess = func(key string) error {
 						// A chunk is written under the progress mutex, and virtual time
 						// stands still while a goroutine waits for a mutex.
@@ -158,12 +198,9 @@ func TestOutageLosesNoMoreFilesThanUnlimitedRetries(t *testing.T) {
 						if now := time.Now(); tc.affected(key) && now.After(outageStart) && now.Before(outageEnd) {
 							return errInjected
 						}
-						if !uploads(key) {
-							return nil
-						}
 						mu.Lock()
 						defer mu.Unlock()
-						if uploaded++; uploaded%100 == 0 {
+						if attempts[key]++; attempts[key] <= faults[key] {
 							return errInjected
 						}
 						return nil

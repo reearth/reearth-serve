@@ -40,7 +40,7 @@ export async function uploadVersion(
   options: {
     extractionQueue?: JobQueue<ExtractionMessage> | null; thumbnailQueue?: JobQueue<ThumbnailMessage> | null;
     skipExtraction?: boolean; usageScopes?: string[]; siteHostSuffix?: string; versionId?: string;
-    userMeta?: Record<string, unknown>; archives?: ArchiveCache; archiveSettings?: ArchiveSettings;
+    userMeta?: Record<string, unknown>; archives?: ArchiveCache; archiveSettings?: ArchiveSettings; replaces?: string;
   } & RowCheck<AssetVersion>,
 ): Promise<UploadVersionResult | null> {
   const asset = await metadata.find(assetId);
@@ -90,6 +90,7 @@ export async function uploadVersion(
       usageScopes: options.usageScopes,
       publish: options.publish?.of(version),
       original: stored.placement,
+      replaces: options.replaces,
     }));
 
     // Only after the rows are committed: the consumers read them.

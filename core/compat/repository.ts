@@ -50,7 +50,9 @@ export type BucketUpdate = { previous: ObjectAccess; bucket: CompatBucket };
  * only while the session is still at `upload.revision` and `hold` still holds:
  * the unfilled claim `token` for a new key, which the write fills with
  * `assetId`, or the lease `token` on the binding that names `assetId` for an
- * overwrite, whose pinned version the write clears. In the same write the
+ * overwrite, whose pinned version the write clears. An overwrite with
+ * `hold.replaces` also needs that to be what the asset serves, as for
+ * `AtomicWrites.createVersion`. In the same write the
  * next generation is issued from the bucket's high mark, the hash record of
  * `objectRef` is stored at it, the `reclaim` prefixes (the bytes of the
  * session's earlier owners) are queued for cleanup, and the session moves to
@@ -58,7 +60,7 @@ export type BucketUpdate = { previous: ObjectAccess; bucket: CompatBucket };
  */
 export type CompatPublish = {
   upload: { id: UploadId; revision: number };
-  hold: { kind: "claim" | "lease"; bucket: BucketName; key: BindingKey; token: string; assetId: string };
+  hold: { kind: "claim" | "lease"; bucket: BucketName; key: BindingKey; token: string; assetId: string; replaces?: string };
   record: { objectRef: string; hashes: ExactHashes };
   result: Omit<ObjectInfo, "generation">;
   reclaim: string[];

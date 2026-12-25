@@ -1,7 +1,7 @@
 import { Command } from "commander";
 import { PATHS } from "../shared/paths";
 import type { AssetMetadata, AssetVersion, CreateSignedUrlBody, Job, SignedUrl } from "../shared/api";
-import { apiGet, apiPost, apiPatch, apiPut, apiDelete, output, formatAsset, formatJob, formatVersion, formatBytes, freshCredentials, parseDuration, parseOnOff, printError, promptPasswordTwice } from "./helpers";
+import { apiGet, apiPost, apiPatch, apiPut, apiDelete, output, formatAsset, formatJob, formatVersion, formatBytes, lostFiles, freshCredentials, parseDuration, parseOnOff, printError, promptPasswordTwice } from "./helpers";
 import { doUpload, doUploadVersion } from "./upload";
 import { registerFileCommands } from "./file";
 import { registerHostCommands } from "./host";
@@ -426,7 +426,7 @@ job
       }
       for (const j of data.jobs) {
         const updated = new Date(j.updatedAt).toISOString().replace("T", " ").slice(0, 19);
-        console.log(`${j.id}  ${j.status.padEnd(10)}  ${j.type}  ${updated}`);
+        console.log(`${j.id}  ${j.status.padEnd(10)}  ${j.type}  ${updated}${lostFiles(j)}`);
       }
       if (data.cursor) {
         console.log(`\nNext page: --cursor ${data.cursor}`);

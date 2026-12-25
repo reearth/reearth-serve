@@ -54,11 +54,16 @@ func TestErrorsPastTheKeptListAreCountedOnceOnResume(t *testing.T) {
 			saved.LastProcessedIndex, saved.ErrorCount, len(saved.Errors), unfinished-1, unfinished)
 	}
 
-	storage.onPut = func(context.Context, string) error { return errInjected }
+	storage.onPut = func(_ context.Context, name string) error {
+		if name == names[entries-1] {
+			return nil
+		}
+		return errInjected
+	}
 	if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); err != nil {
 		t.Fatalf("resumed Run: %v", err)
 	}
-	assertJobError(t, srv, entries, entries, names[0])
+	assertJobError(t, srv, entries-1, entries, names[0])
 }
 
 // Older checkpoints hold every error, in the order of completion, with no count.
@@ -141,6 +146,7 @@ func TestFirstErrorIsTheLowestEntryNotTheEarliestFailure(t *testing.T) {
 			default:
 				close(lastStarted)
 			}
+			return nil
 		}
 		return errInjected
 	}
@@ -148,7 +154,7 @@ func TestFirstErrorIsTheLowestEntryNotTheEarliestFailure(t *testing.T) {
 	if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	assertJobError(t, srv, entries, entries, names[0])
+	assertJobError(t, srv, entries-1, entries, names[0])
 }
 
 // A checkpoint is written while other entries go on failing.

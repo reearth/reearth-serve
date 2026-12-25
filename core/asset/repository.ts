@@ -152,6 +152,13 @@ export class HoldLost extends Error {
   }
 }
 
+/** Another version took the place of the one a new version was to replace: nothing was written. */
+export class NotCurrent extends Error {
+  constructor() {
+    super("the version to replace is no longer the current one");
+  }
+}
+
 /** The project of the asset or bucket being created does not exist: nothing was written. */
 export class ProjectGone extends Error {
   constructor() {
@@ -203,8 +210,13 @@ export interface AtomicWrites {
    * Returns the version with the number the store assigned (see `VersionStore.save`).
    * With `publish`, also that publish, and the generation it issued.
    * Throws `AssetGone` when the version's asset does not exist.
+   *
+   * With `replaces`, the write applies only while that is what the asset
+   * serves: the id of its active or else newest version, or the asset's own
+   * id when it has none. Otherwise it throws `NotCurrent`. The same write
+   * clears the active version, so the new version is what the asset serves.
    */
-  createVersion(input: { version: AssetVersion; job?: Job; verificationJob?: Job; usageScopes?: string[]; publish?: CompatPublish; original?: OriginalSource }): Promise<AssetVersion & Published>;
+  createVersion(input: { version: AssetVersion; job?: Job; verificationJob?: Job; usageScopes?: string[]; publish?: CompatPublish; original?: OriginalSource; replaces?: string }): Promise<AssetVersion & Published>;
   /**
    * Removes one version row, releases its blob reference (a blob at zero
    * starts its grace period; the object is never deleted here), retires its
