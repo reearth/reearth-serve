@@ -1,12 +1,13 @@
 import type { IncomingMessage } from "node:http";
 import type { StoredFile, UploadPart } from "../../core/asset/model";
-import type { FileStorage } from "../../core/asset/repository";
+import { ChecksumMismatchError, EMPTY_SHA256 } from "../../core/asset/integrity";
+import type { FileStorage, PutResult } from "../../core/asset/repository";
 import { ORIGINAL_SIZE, readOriginalSize } from "../original-size";
 import { bodyStream } from "./body-stream";
 import { objectPath, requireObjectPath, type ObjectPath, type S3Client } from "./client";
 import { S3Error } from "./error";
 import { abortUpload, completeUpload, createUpload } from "./multipart";
-import { contentHeaders } from "./presigned";
+import { checksumHeaders, contentHeaders } from "./presigned";
 import { SizedBody } from "./sized-body";
 import { errorCode, listResult, rootElement } from "./xml";
 
@@ -15,9 +16,12 @@ const GIB = 1024 ** 3;
 const MAX_PARTS = 10_000;
 const MAX_LIST_BYTES = 16 * 1024 * 1024;
 const DELETE_CONCURRENCY = 16;
+/** Without it a store does not say which checksum it holds. */
+const CHECKSUM_MODE = { "x-amz-checksum-mode": "ENABLED" };
 
 type Range = { offset: number; length: number };
-type Description = Omit<StoredFile, "body">;
+type Head = NonNullable<Awaited<ReturnType<FileStorage["head"]>>>;
+type Description = Omit<StoredFile, "body"> & Pick<Head, "sha256" | "uploadedAt">;
 
 export type S3FileStorageOptions = {
   /** Largest object sent in one request. S3 allows 5 GiB. */
@@ -43,11 +47,14 @@ export class S3FileStorage implements FileStorage {
     body: ReadableStream<Uint8Array>,
     contentType: string,
     size: number,
-    options?: { contentEncoding?: string; originalSize?: number },
-  ): Promise<void> {
-    const source = new SizedBody(body, size);
+    options?: { contentEncoding?: string; sha256?: string; originalSize?: number },
+  ): Promise<PutResult> {
+    const source = new SizedBody(body, size, options?.sha256);
     try {
       if (!Number.isSafeInteger(size) || size < 0) throw new RangeError("the object size must be a whole number of bytes");
+      const declared = options?.sha256?.toLowerCase();
+      // An empty object is complete before any chunk could be held back.
+      if (size === 0 && declared && declared !== EMPTY_SHA256) throw new ChecksumMismatchError(declared, EMPTY_SHA256);
       const path = requireObjectPath(key);
       const headers = {
         ...contentHeaders(contentType, options?.contentEncoding),
@@ -60,10 +67,23 @@ export class S3FileStorage implements FileStorage {
           operation: "PutObject",
           method: "PUT",
           path,
-          headers: { ...headers, "Content-Length": String(size) },
+          headers: { ...headers, ...checksumHeaders(declared), "Content-Length": String(size) },
           body: source.take(size),
         });
       }
+      return { sha256: size === 0 ? EMPTY_SHA256 : source.sha256 };
+    } catch (e) {
+      source.cancel();
+      throw e;
+    }
+  }
+
+  /** Hash a body without storing it, with the length check of `put`. */
+  async digest(body: ReadableStream<Uint8Array>, size: number): Promise<PutResult> {
+    const source = new SizedBody(body, size);
+    try {
+      for await (const _chunk of source.take(size));
+      return { sha256: source.sha256 };
     } catch (e) {
       source.cancel();
       throw e;
@@ -162,10 +182,12 @@ export class S3FileStorage implements FileStorage {
     };
   }
 
-  async head(key: string): Promise<{ size: number; contentEncoding?: string; etag?: string } | null> {
+  async head(key: string): Promise<Head | null> {
     const path = objectPath(key);
     const file = path && (await this.#describe(path));
-    return file && { size: file.size, contentEncoding: file.contentEncoding, etag: file.etag };
+    if (!file) return null;
+    const { size, contentEncoding, etag, sha256, uploadedAt } = file;
+    return { size, contentEncoding, etag, sha256, uploadedAt };
   }
 
   async #describe(path: ObjectPath): Promise<Description | null> {
@@ -180,12 +202,12 @@ export class S3FileStorage implements FileStorage {
   async #headOrProbe(path: ObjectPath): Promise<Description> {
     const operation = "HeadObject";
     try {
-      return describe(await this.#client.sendForHeaders({ operation, method: "HEAD", path }), operation);
+      return describe(await this.#client.sendForHeaders({ operation, method: "HEAD", path, headers: CHECKSUM_MODE }), operation);
     } catch (e) {
       if (!(e instanceof S3Error && e.status === 400)) throw e;
       // A HEAD response cannot carry an error code, and some stores answer 400
       // for a key too long to exist. A GET says which it was.
-      const response = await this.#client.send({ operation, method: "GET", path, headers: { Range: "bytes=0-0" } });
+      const response = await this.#client.send({ operation, method: "GET", path, headers: { Range: "bytes=0-0", ...CHECKSUM_MODE } });
       response.destroy();
       return describe(response, operation);
     }
@@ -256,6 +278,8 @@ function describe(response: IncomingMessage, operation: string): Description {
     contentEncoding: headers["content-encoding"],
     originalSize: readOriginalSize(headers[ORIGINAL_SIZE_HEADER]?.toString()),
     etag: headers.etag,
+    sha256: storedSha256(headers["x-amz-checksum-sha256"]),
+    uploadedAt: headers["last-modified"] ? Date.parse(headers["last-modified"]) || undefined : undefined,
   };
   // Without it a cut connection looks like the end.
   if (headers["content-length"] === undefined) {
@@ -271,6 +295,12 @@ function describe(response: IncomingMessage, operation: string): Description {
     return { ...file, size: totalSize, range: { offset, length, totalSize } };
   }
   return { ...file, size: length };
+}
+
+/** A multipart object may report a hash of its part hashes (`<base64>-<parts>`), which says nothing about its bytes. */
+function storedSha256(header: string | string[] | undefined): string | undefined {
+  if (typeof header !== "string" || !/^[A-Za-z0-9+/]{43}=$/.test(header)) return undefined;
+  return Buffer.from(header, "base64").toString("hex");
 }
 
 function requireRange(received: Range | undefined, asked: Range | undefined, operation: string): void {

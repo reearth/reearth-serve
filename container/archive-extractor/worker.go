@@ -281,8 +281,8 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 		// e.NormalizedPath for storage keys and manifest entries.
 		keyPath, err := EntryKeyPath(entry.Path, rootPrefix)
 		if err != nil {
-			log.Printf("skipping entry %d: %v", entry.Index, cutText(err.Error()))
-			return progress.failed(ctx, EntryError{Index: entry.Index, Path: entry.Path, Error: err.Error()})
+			log.Printf("skipping entry %d: %v", entry.Index, w.errorText(err))
+			return progress.failed(ctx, EntryError{Index: entry.Index, Path: entry.Path, Error: w.withoutArchiveKey(err.Error())})
 		}
 		entry.NormalizedPath = keyPath
 
@@ -305,8 +305,8 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 				return // the next run extracts the entry again
 			}
 			if err != nil {
-				log.Printf("error extracting %q: %v", cutText(e.NormalizedPath), cutText(err.Error()))
-				err = progress.failed(ctx, EntryError{Index: e.Index, Path: e.NormalizedPath, Error: err.Error()})
+				log.Printf("error extracting %q: %v", cutText(e.NormalizedPath), w.errorText(err))
+				err = progress.failed(ctx, EntryError{Index: e.Index, Path: e.NormalizedPath, Error: w.withoutArchiveKey(err.Error())})
 			} else {
 				err = progress.stored(ctx, e, fileHash)
 			}
@@ -323,7 +323,7 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 		if err := progress.stopAtRetryLimit(ctx); err != nil {
 			return err
 		}
-		return fmt.Errorf("%w: %d retries used, the next run continues from the checkpoint; stopped on: %s", errRetryLimitReached, w.retryLimit, cutText(cause.Error()))
+		return fmt.Errorf("%w: %d retries used, the next run continues from the checkpoint; stopped on: %s", errRetryLimitReached, w.retryLimit, w.errorText(cause))
 	}
 	if err != nil {
 		return fmt.Errorf("failed to stream entry list: %w", err)
@@ -400,8 +400,8 @@ func (w *ExtractionWorker) phaseBSequential(ctx context.Context, cp *JobCheckpoi
 		}
 		keyPath, err := EntryKeyPath(rawEntry.Path, rootPrefix)
 		if err != nil {
-			log.Printf("skipping entry %d: %v", e.Index, cutText(err.Error()))
-			return progress.failed(ctx, EntryError{Index: e.Index, Path: rawEntry.Path, Error: err.Error()})
+			log.Printf("skipping entry %d: %v", e.Index, w.errorText(err))
+			return progress.failed(ctx, EntryError{Index: e.Index, Path: rawEntry.Path, Error: w.withoutArchiveKey(err.Error())})
 		}
 		e.NormalizedPath = keyPath
 
@@ -410,8 +410,8 @@ func (w *ExtractionWorker) phaseBSequential(ctx context.Context, cp *JobCheckpoi
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			log.Printf("error extracting %q: %v", cutText(e.NormalizedPath), cutText(err.Error()))
-			failed = &EntryError{Index: e.Index, Path: e.NormalizedPath, Error: err.Error()}
+			log.Printf("error extracting %q: %v", cutText(e.NormalizedPath), w.errorText(err))
+			failed = &EntryError{Index: e.Index, Path: e.NormalizedPath, Error: w.withoutArchiveKey(err.Error())}
 			return nil // continue with the next entry
 		}
 		return progress.stored(ctx, e, fileHash)
@@ -532,7 +532,7 @@ func (w *ExtractionWorker) extractAndUpload(ctx context.Context, extractor Archi
 				}
 				break
 			}
-			log.Printf("retrying %q (attempt %d/%d) after error: %v", cutText(entry.NormalizedPath), attempt+1, extractEntryAttempts, cutText(err.Error()))
+			log.Printf("retrying %q (attempt %d/%d) after error: %v", cutText(entry.NormalizedPath), attempt+1, extractEntryAttempts, w.errorText(err))
 			if err := w.sleep(ctx, time.Duration(attempt)*2*time.Second); err != nil {
 				return "", err
 			}
@@ -624,7 +624,7 @@ func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExt
 	var delErr error
 	if wrapped {
 		if delErr = w.storage.DeleteObject(ctx, r2Key); delErr != nil {
-			log.Printf("warning: failed to delete object %s with a wrapped size: %v", cutText(r2Key), cutText(delErr.Error()))
+			log.Printf("warning: failed to delete object %s with a wrapped size: %v", cutText(r2Key), w.errorText(delErr))
 		}
 	}
 	if putErr != nil {
@@ -635,7 +635,7 @@ func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExt
 		// through the manifest, so leaving it would serve a gzip body that
 		// fails its CRC. A missing file 404s cleanly instead.
 		if delErr := w.storage.DeleteObject(ctx, r2Key); delErr != nil {
-			log.Printf("warning: failed to delete unverified object %s: %v", cutText(r2Key), cutText(delErr.Error()))
+			log.Printf("warning: failed to delete unverified object %s: %v", cutText(r2Key), w.errorText(delErr))
 		}
 		return "", true, fmt.Errorf("verify deflate stream: %w", res.err)
 	}
@@ -813,15 +813,31 @@ func withError(msg string) jobStatusOption {
 
 // reportFailure sends runErr with the end of the log. An archive over a limit
 // is a permanent failure, because another run would meet the same limit.
+//
+// The key is replaced before the log is cut, or its length would show in what is
+// left.
 func (w *ExtractionWorker) reportFailure(ctx context.Context, runErr error, logText string) error {
+	errText := w.withoutArchiveKey(runErr.Error())
+	logText = w.withoutArchiveKey(logText)
 	if len(logText) > 500 {
 		logText = logText[len(logText)-500:]
 	}
 	return w.updateJobStatusWithRetry(ctx, "failed", 0, 0,
-		withError(runErr.Error()+"\n---LOG---\n"+logText),
+		withError(errText+"\n---LOG---\n"+logText),
 		func(p *jobStatusPayload) { p.Permanent = errors.Is(runErr, errArchiveLimit) })
 }
 
+func (w *ExtractionWorker) withoutArchiveKey(text string) string {
+	return withoutKey(text, w.cfg.ArchiveKey)
+}
+
+// errorText is err for a log line. The key goes first: a cut could leave part of it.
+func (w *ExtractionWorker) errorText(err error) string {
+	return cutText(w.withoutArchiveKey(err.Error()))
+}
+
+// updateJobStatus reports to a job its owner can read, so no error in it says
+// where the archive is stored.
 func (w *ExtractionWorker) updateJobStatus(ctx context.Context, status string, fileCount int, extractedBytes int64, opts ...jobStatusOption) error {
 	if w.cfg.WorkerAPIURL == "" {
 		return nil
@@ -835,11 +851,12 @@ func (w *ExtractionWorker) updateJobStatus(ctx context.Context, status string, f
 	for _, opt := range opts {
 		opt(&p)
 	}
+	p.Error = w.withoutArchiveKey(p.Error)
 
 	payload, _ := json.Marshal(p)
 
-	url := strings.TrimRight(w.cfg.WorkerAPIURL, "/") + fmt.Sprintf("/api/internal/jobs/%s/status", w.cfg.jobID())
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+	endpoint := strings.TrimRight(w.cfg.WorkerAPIURL, "/") + fmt.Sprintf("/api/internal/jobs/%s/status", w.cfg.jobID())
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}

@@ -1199,7 +1199,8 @@ the handler; bounded in size and rule count. Rules cannot set
     what a browser sends when the URL carries a `serve_token` (ADR-014 §4).
     `Content-Security-Policy` is left out, because it would replace the
     sandbox (A4).
-  - *Site host, denied:* the headers delivery owns; `Set-Cookie`,
+  - *Site host, denied:* the headers delivery owns, `X-Content-SHA256`
+    (ADR-017) among them; `Set-Cookie`,
     `Set-Cookie2`, `WWW-Authenticate` and `access-control-*` (B7);
     `Refresh`, `Location` and `Content-Location`, because `_redirects` is
     the one way to move a visitor and its targets are checked;

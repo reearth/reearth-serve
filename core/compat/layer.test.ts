@@ -202,7 +202,7 @@ describe("generations", () => {
     await f.editor.put(BUCKET, key("k"), meta(), body("one"));
     const two = written(await f.editor.put(BUCKET, key("k"), meta(), body("two")));
     const asset = f.assets()[0];
-    await deleteVersion(f.versions, f.metadata, asset.id, f.versionsOf(asset.id)[0].id);
+    await deleteVersion(f.versions, f.metadata, f.deps.writes, asset.id, f.versionsOf(asset.id)[0].id);
     const three = written(await f.editor.put(BUCKET, key("k"), meta(), body("three")));
     expect(three.generation).toBeGreaterThan(two.generation);
     expect(written(await f.viewer.head(BUCKET, key("k")))).toEqual(three);

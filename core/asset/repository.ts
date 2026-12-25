@@ -2,6 +2,37 @@ import type { AssetMetadata, AssetVersion, StoredFile, UploadSession, UploadPart
 import type { Job } from "../job/model";
 import type { SiteHost } from "../site/repository";
 import type { CompatPublish } from "../compat/repository";
+import type { BlobRefKey, Retirement } from "../blob/model";
+
+/**
+ * Where a new row's original bytes are, and what entitles the row to them
+ * (ADR-017 §5). Checked in the batch that writes the row: when it does not
+ * hold, the whole batch fails and nothing is recorded.
+ *
+ * - `classic`: the asset's own key, which this upload reserved. The
+ *   reservation is used up, so no second write can rely on it. A classic key
+ *   is never shared.
+ * - `written`: a blob this upload reserved and wrote. It becomes `ready`.
+ * - `shared`: a blob that was already there; it must be `ready`. `reservation`
+ *   is the key this upload reserved and did not write; it is used up too.
+ * - `adopted`: a `ready` blob in place of the classic object that was
+ *   uploaded, which is retired. `reserved` says that the upload has a
+ *   reservation for the classic key to use up.
+ */
+export type OriginalSource =
+  | { kind: "classic"; key: string }
+  | { kind: "written"; ref: BlobRefKey }
+  | { kind: "shared"; ref: BlobRefKey; reservation: string }
+  | ({ kind: "adopted"; reserved: boolean } & BlobAdoption);
+
+/**
+ * Switching a row from its classic object to the scope's blob with the same
+ * bytes (ADR-017 §4).
+ */
+export interface BlobAdoption {
+  ref: BlobRefKey;
+  retire: Retirement;
+}
 
 export interface ListResult<T> {
   items: T[];
@@ -151,18 +182,33 @@ export type Publishing<Row> = { of(row: Row): CompatPublish; applied(): Promise<
  */
 export interface AtomicWrites {
   /**
-   * A new asset, its optional extraction job, and storage-usage increments.
+   * A new asset, its optional extraction job, its optional hash verification
+   * job (ADR-017 §2), its claim on its bytes, and storage-usage increments.
    * With `publish`, also that publish; returns the generation it issued.
+   *
+   * Fails without writing anything when the asset exists already, or when
+   * `original` no longer holds.
    * Throws `ProjectGone` when the asset names a project that does not exist.
    */
-  createAsset(input: { asset: AssetMetadata; job?: Job; usageScopes?: string[]; publish?: CompatPublish }): Promise<Published>;
+  createAsset(input: { asset: AssetMetadata; job?: Job; verificationJob?: Job; usageScopes?: string[]; original?: OriginalSource; publish?: CompatPublish }): Promise<Published>;
   /**
-   * A new version, its optional extraction job, and storage-usage increments.
+   * A new version, its optional extraction job, storage-usage increments, and
+   * its claim on its bytes. Fails without writing anything when the asset is
+   * gone, or when `original` no longer holds.
    * Returns the version with the number the store assigned (see `VersionStore.save`).
    * With `publish`, also that publish, and the generation it issued.
    * Throws `AssetGone` when the version's asset does not exist.
    */
-  createVersion(input: { version: AssetVersion; job?: Job; usageScopes?: string[]; publish?: CompatPublish }): Promise<AssetVersion & Published>;
+  createVersion(input: { version: AssetVersion; job?: Job; usageScopes?: string[]; publish?: CompatPublish; original?: OriginalSource }): Promise<AssetVersion & Published>;
+  /**
+   * Removes one version row, releases its blob reference (a blob at zero
+   * starts its grace period; the object is never deleted here), retires its
+   * classic key so that its reservation cannot be made again, and decrements
+   * each usage scope by the version's size. `cleanupPrefix` is recorded in
+   * `cleanup_pending`, as for `deleteAsset`. Returns false when the row was
+   * already gone, in which case nothing changed.
+   */
+  deleteVersion(input: { version: AssetVersion; usageScopes?: string[]; cleanupPrefix?: string }): Promise<boolean>;
   /**
    * A job row plus the row that mirrors its status: the version for a
    * version's job, the asset otherwise. A version's job may still pass the
@@ -171,12 +217,30 @@ export interface AtomicWrites {
    */
   saveJob(input: { job: Job; asset?: AssetMetadata; version?: AssetVersion }): Promise<void>;
   /**
+   * The verdict of the integrity job (ADR-017 §2): the job row, and
+   * `verified` with the computed hash on the asset while it is still
+   * `pending`. A deleted or already settled asset is left as it is.
+   *
+   * `adopt` switches the asset to a blob in the same write (ADR-017 §4): the
+   * scope holds the bytes just confirmed. See `BlobAdoption`.
+   */
+  saveVerified(input: { job: Job; assetId: string; sha256: string; adopt?: BlobAdoption }): Promise<void>;
+  /**
    * Removes the asset row and all its version rows, decrements each usage
    * scope by the asset's size plus its versions' sizes, and records
    * `cleanupPrefix` in `cleanup_pending`, so the R2 objects are always
-   * reclaimed even if the inline delete that follows fails. Omit it when the
-   * objects are already gone. Decrements apply only while the asset row still
-   * exists, so a repeated delete is a no-op.
+   * reclaimed even if the inline delete that follows fails. Decrements apply
+   * only while the asset row still exists, so a repeated delete is a no-op.
+   *
+   * The blob references the asset row and its versions hold are released in
+   * the same write (ADR-017 §5). Blob objects are not under `cleanupPrefix`
+   * and are never deleted here: one that reaches zero references is swept by
+   * the cleanup cron after `BLOB_GRACE_MS`. A classic original is recorded as
+   * `retired` too (`classicRetirement`): an upload URL can outlive the asset
+   * and write the object again after the prefix was emptied.
+   *
+   * With `ifExpiredAt` the write fails, changing nothing, unless the asset has
+   * expired by then: its owner may have extended it since it was read.
    *
    * The asset's active site hosts are released (ADR-013 B3) in the same write,
    * stamped `releasedAt` (default now). Releasing them in a write of their own
@@ -190,6 +254,7 @@ export interface AtomicWrites {
     usageScopes?: string[];
     cleanupPrefix?: string;
     releasedAt?: number;
+    ifExpiredAt?: number;
   }): Promise<{ releasedSiteHosts: SiteHost[] }>;
 }
 
@@ -214,11 +279,47 @@ export interface StorageUsageStore {
   recalculate(scope: string, totalSize: number, assetCount: number): Promise<void>;
 }
 
+/** What a `FileStorage.put` reports about the bytes it stored (ADR-017 §2). */
+export interface PutResult {
+  /** SHA-256 of the stored bytes, lowercase hex, as computed or confirmed by the store. */
+  sha256: string;
+}
+
 export interface FileStorage {
-  put(key: string, body: ReadableStream<Uint8Array>, contentType: string, size: number, options?: { contentEncoding?: string; originalSize?: number }): Promise<void>;
+  /**
+   * Store `body` under `key`.
+   *
+   * Integrity (ADR-017 §2) lives here because hashing a stream is runtime
+   * specific (`crypto.DigestStream` on Workers, `node:crypto` on Node):
+   *
+   * - `options.sha256` declared → the store verifies the bytes against it and,
+   *   on a mismatch, throws `ChecksumMismatchError` having written **nothing**.
+   * - not declared → the store hashes the stream as it is written.
+   *
+   * Either way the result carries the SHA-256 of what was stored.
+   */
+  put(key: string, body: ReadableStream<Uint8Array>, contentType: string, size: number, options?: { contentEncoding?: string; sha256?: string; originalSize?: number }): Promise<PutResult>;
+  /**
+   * Read `body` to its end and hash it, storing nothing. The body must be
+   * exactly `size` bytes, enforced as `put` enforces it (the thrown message
+   * names the "declared Content-Length").
+   *
+   * What a direct upload does instead of `put` when its blob already holds
+   * the declared bytes (ADR-017 §4): the body is still received and checked
+   * in full, it is just not written again.
+   */
+  digest(body: ReadableStream<Uint8Array>, size: number): Promise<PutResult>;
   get(key: string, range?: { offset: number; length: number }): Promise<StoredFile | null>;
-  /** `etag` is in HTTP form (quoted), the same form `get` returns. */
-  head(key: string): Promise<{ size: number; contentEncoding?: string; etag?: string } | null>;
+  /**
+   * `etag` is in HTTP form (quoted), the same form `get` returns.
+   * `sha256` (lowercase hex) is present only when the store itself holds a
+   * SHA-256 for the object — R2 does when the upload supplied one, which is
+   * how a presigned single PUT's checksum is confirmed at completion.
+   * `uploadedAt` (epoch ms) is when the object was last written, when the
+   * store reports it; the blob orphan sweep (ADR-017 §5) leaves an object
+   * alone without it.
+   */
+  head(key: string): Promise<{ size: number; contentEncoding?: string; etag?: string; sha256?: string; uploadedAt?: number } | null>;
   delete(key: string): Promise<void>;
   /**
    * Optional batch delete. R2 supports up to 1000 keys per call; cleanup paths
@@ -235,8 +336,20 @@ export interface UploadSessionStore {
   delete(id: string): Promise<void>;
 }
 
+/** A presigned single PUT: the URL, plus any headers the signature binds that the client must send verbatim. */
+export interface PresignedPut {
+  url: string;
+  /** Extra headers beyond `Content-Type` / `Content-Encoding`, e.g. `x-amz-checksum-sha256`. */
+  headers: Record<string, string>;
+}
+
 export interface PresignedUrlGenerator {
-  generatePutUrl(key: string, contentType: string, expiresInSeconds: number, options?: { contentEncoding?: string }): Promise<string>;
+  /**
+   * `options.sha256` (lowercase hex) asks the store to verify the upload
+   * against it on write (ADR-017 §2); the header that carries it is signed into
+   * the URL and returned in `headers`.
+   */
+  generatePutUrl(key: string, contentType: string, expiresInSeconds: number, options?: { contentEncoding?: string; sha256?: string }): Promise<PresignedPut>;
   createMultipartUpload(key: string, contentType: string, options?: { contentEncoding?: string }): Promise<string>;
   generateUploadPartUrl(key: string, uploadId: string, partNumber: number, expiresInSeconds: number): Promise<string>;
   completeMultipartUpload(key: string, uploadId: string, parts: UploadPart[]): Promise<void>;

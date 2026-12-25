@@ -31,14 +31,13 @@ export function registerDeleteVersionRoute(app: Hono<AppEnv>) {
 
       const storage = c.get("storage");
       const pendingCleanup = c.get("pendingCleanup");
-      const deleted = await deleteVersion(versions, metadata, id, versionId, { storage, pendingCleanup });
+      // The usage counters move in the same write as the row (ADR-004,
+      // ADR-012 §3), by the version's own size whether or not its bytes are a
+      // blob other rows share (ADR-017 §4).
+      const scopes = await usageScopes(c, asset.projectId);
+      const deleted = await deleteVersion(versions, metadata, c.get("writes"), id, versionId, { storage, pendingCleanup, usageScopes: scopes });
       if (!deleted) {
         return c.json({ error: "Version not found" }, 404);
-      }
-
-      const storageUsage = c.get("storageUsage");
-      for (const scope of await usageScopes(c, asset.projectId)) {
-        await storageUsage.decrement(scope, deleted.size, 0);
       }
 
       return c.body(null, 204);

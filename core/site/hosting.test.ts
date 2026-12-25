@@ -35,6 +35,7 @@ class MemoryJobStore implements JobStore {
   readonly jobs = new Map<string, Job>();
   async save(job: Job): Promise<void> { this.jobs.set(job.id, { ...job }); }
   async find(id: string): Promise<Job | null> { return this.jobs.get(id) ?? null; }
+  async findForAsset(): Promise<Job | null> { return null; }
   async list(): Promise<{ items: Job[]; cursor?: string }> { return { items: [...this.jobs.values()] }; }
   async listStuck(): Promise<Job[]> { return []; }
   async listPending(): Promise<Job[]> { return []; }
@@ -51,6 +52,8 @@ function memoryWrites(assets: Map<string, AssetMetadata>, jobs: MemoryJobStore):
       if (asset && assets.has(asset.id)) assets.set(asset.id, asset);
     },
     async deleteAsset() { return { releasedSiteHosts: [] }; },
+    async deleteVersion() { return true; },
+    async saveVerified() { throw new Error("not used"); },
   };
 }
 

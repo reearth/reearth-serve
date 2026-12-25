@@ -123,13 +123,13 @@ describe("presigned URLs", () => {
     const key = unique();
     const anHourAgo = new Date(Date.now() - 3_600_000);
     const earlier = new S3PresignedUrlGenerator(client({}, { now: () => anHourAgo }));
-    expect((await put(await earlier.generatePutUrl(key, "text/plain", 3599), "text/plain")).status).toBe(403);
-    expect((await put(await earlier.generatePutUrl(key, "text/plain", 7200), "text/plain")).status).toBe(200);
+    expect((await put((await earlier.generatePutUrl(key, "text/plain", 3599)).url, "text/plain")).status).toBe(403);
+    expect((await put((await earlier.generatePutUrl(key, "text/plain", 7200)).url, "text/plain")).status).toBe(200);
   });
 
   test("a URL works only for its key, method and content type", async () => {
     const key = unique();
-    const url = await generator.generatePutUrl(key, "text/plain", 60);
+    const { url } = await generator.generatePutUrl(key, "text/plain", 60);
     expect((await put(url, "text/html")).status).toBe(403);
     expect((await put(url.replace(key, `${key}-other`), "text/plain")).status).toBe(403);
     expect((await fetch(url, { headers: { "Content-Type": "text/plain" } })).status).toBe(403);

@@ -3,6 +3,8 @@ import { ASSET_ID, fixture, MemoryVersionStore, seedEntry, SINGLE_FILE_ID, VERSI
 import { PROJECT_ID, siteFixture, SUFFIX } from "../../adapters/memory/site-fixture";
 import type { AssetMetadata, AssetVersion } from "../asset/model";
 import type { AtomicWrites } from "../asset/repository";
+import { createSqliteClient } from "../../adapters/memory/sqlite-node";
+import { SqlBlobRefStore } from "../../adapters/sql/blob-refs";
 import { createApp } from "../app";
 
 const SANDBOXED = { type: "application/octet-stream", disposition: /^attachment; /, csp: "sandbox" };
@@ -73,6 +75,7 @@ describe("uploading a Content-Type through the API", () => {
       async createAsset({ asset }: { asset: AssetMetadata }) { f.metadata.assets.set(asset.id, asset); return { generation: null }; },
     } as AtomicWrites;
     f.deps.writes = writes;
+    f.deps.blobRefs = new SqlBlobRefStore(createSqliteClient());
     return { ...f, app: createApp(f.deps) };
   }
 
@@ -122,6 +125,7 @@ describe("uploading a version's Content-Type through the API", () => {
         writes: {
           async createVersion({ version }: { version: AssetVersion }) { return holder.versions!.save(version); },
         } as unknown as AtomicWrites,
+        blobRefs: new SqlBlobRefStore(createSqliteClient()),
       },
     });
     holder.versions = f.versions;
@@ -194,6 +198,7 @@ describe("a pathological Content-Type is rejected quickly", () => {
 
   test.each(PATHOLOGICAL)("upload: %s", async (_name, header) => {
     const f = await fixture({ anonymousUploadEnabled: true });
+    f.deps.blobRefs = new SqlBlobRefStore(createSqliteClient());
     f.deps.writes = {
       ...f.deps.writes,
       async createAsset({ asset }: { asset: AssetMetadata }) { f.metadata.assets.set(asset.id, asset); return { generation: null }; },
