@@ -350,7 +350,16 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: bash scripts/deploy.sh
+      # The code of every package runs here, so this step has no API token.
+      - name: Build
+        run: bash scripts/deploy.sh build
+        env:
+          CI: "true"
+          CLOUDFLARE_KV_NAMESPACE_ID: ${{ secrets.CLOUDFLARE_KV_NAMESPACE_ID }}
+          CLOUDFLARE_D1_DATABASE_ID: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID }}
+          CLOUDFLARE_R2_BUCKET_NAME: ${{ secrets.CLOUDFLARE_R2_BUCKET_NAME }}
+      - name: Deploy
+        run: bash scripts/deploy.sh deploy
         env:
           CI: "true"
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
