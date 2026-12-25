@@ -426,9 +426,10 @@ const CRC32_SLICE8_TABLES = (() => {
   return tables;
 })();
 
-export function crc32(bytes: Uint8Array): number {
+/** `previous` is the CRC-32 of the bytes that come before these. */
+export function crc32(bytes: Uint8Array, previous = 0): number {
   const t = CRC32_SLICE8_TABLES;
-  let c = 0xffffffff;
+  let c = previous ^ 0xffffffff;
   let i = 0;
   const n = bytes.length;
   for (; i + 8 <= n; i += 8) {
