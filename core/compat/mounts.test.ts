@@ -18,7 +18,7 @@ const DONE = { ok: true, value: undefined };
 async function read(f: MountFixture, key: string, range: RangeRequest | null = null) {
   const opened = await f.viewer.open(BUCKET, k(key));
   if (!opened.ok) return opened.error.code;
-  const located = await opened.value.locate({ range, ifRange: false });
+  const located = await opened.value.locate({ range, ifRange: undefined });
   if (!located) return "gone";
   if ("refused" in located) return located.refused;
   const body = located.file.body as ReadableStream<Uint8Array<ArrayBuffer>>;
@@ -425,7 +425,7 @@ describe("an entry", () => {
     await f.put(`${F}a.zip`, zipOf("a/x.txt", "a/y.txt"));
     const tagOf = async () => {
       const opened = await f.viewer.open(BUCKET, k(`${F}a/x.txt`));
-      const located = opened.ok ? await opened.value.locate({ range: null, ifRange: false }) : null;
+      const located = opened.ok ? await opened.value.locate({ range: null, ifRange: undefined }) : null;
       return located && "file" in located ? located.file.etag : null;
     };
     const [names, text, tag] = [await listed(f), await read(f, `${F}a/x.txt`), await tagOf()];

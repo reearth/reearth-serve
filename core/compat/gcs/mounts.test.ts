@@ -52,12 +52,21 @@ describe("reading an entry over the GCS API", () => {
     expect(await (await json(`${object(`${F}site/plain.txt`)}?alt=media`)).text()).toBe("0123456789");
   });
 
-  test("a range with If-Range gets a deflated entry whole, and a stored one in part", async () => {
+  test("If-Range keeps the range of a stored entry under the tag it was sent with, and of nothing else", async () => {
     const { xml } = await mounted();
-    const asked = { Range: "bytes=2-3", "If-Range": '"any"' };
-    const [whole, part] = [await xml(`${F}site/data.geojson`, asked), await xml(`${F}site/plain.txt`, asked)];
-    expect([whole.status, await whole.text()]).toEqual([200, DATA]);
-    expect([part.status, await part.text()]).toEqual([206, "23"]);
+    const plain = `${F}site/plain.txt`;
+    const data = `${F}site/data.geojson`;
+    const tagOf = async (key: string) => (await xml(key)).headers.get("ETag")!;
+    const resumed = async (key: string, tag: string, range = "bytes=2-3") => {
+      const res = await xml(key, { Range: range, "If-Range": tag });
+      return [res.status, await res.text()];
+    };
+    expect(await resumed(plain, await tagOf(plain))).toEqual([206, "23"]);
+    expect(await resumed(plain, '"0000"')).toEqual([200, "0123456789"]);
+    expect(await resumed(plain, '"0000"', "bytes=99-")).toEqual([200, "0123456789"]);
+    expect(await resumed(data, await tagOf(data))).toEqual([200, DATA]);
+    expect(await resumed(data, await tagOf(data), `bytes=${DATA.length}-`)).toEqual([200, DATA]);
+    expect((await xml(plain, { Range: "bytes=99-", "If-Range": await tagOf(plain) })).status).toBe(416);
   });
 
   test("HEAD answers the headers alone", async () => {
@@ -171,8 +180,14 @@ describe("an entry on the public objects host", () => {
     expect((await at(f, ENTRY, { headers: { "If-None-Match": res.headers.get("ETag")! } })).status).toBe(304);
     const part = await at(f, ENTRY, { headers: { Range: "bytes=2-3" } });
     expect([part.status, await part.text()]).toEqual([206, "23"]);
-    const whole = await at(f, `${F}site/data.geojson`, { headers: { Range: "bytes=2-3", "If-Range": '"any"' } });
-    expect([whole.status, await whole.text()]).toEqual([200, DATA]);
+    const DATA_ENTRY = `${F}site/data.geojson`;
+    for (const [key, tag, answer] of [
+      [ENTRY, res.headers.get("ETag")!, [206, "23"]], [ENTRY, '"0000"', [200, "0123456789"]],
+      [DATA_ENTRY, (await at(f, DATA_ENTRY)).headers.get("ETag")!, [200, DATA]],
+    ] as const) {
+      const resumed = await at(f, key, { headers: { Range: "bytes=2-3", "If-Range": tag } });
+      expect([resumed.status, await resumed.text()]).toEqual(answer);
+    }
     expect(await ungzip(await at(f, `${F}site/data.geojson`, { headers: { "Accept-Encoding": "gzip" } }))).toBe(DATA);
     const head = await at(f, ENTRY, { method: "HEAD" });
     expect([head.status, head.headers.get("Content-Length"), await head.text()]).toEqual([200, "10", ""]);

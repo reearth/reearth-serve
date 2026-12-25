@@ -10,7 +10,7 @@ const NOT_FOUND_FILE = "404.html";
 
 type Span = { offset: number; length: number };
 
-export type Asked = { range: RangeRequest | null; ifRange: boolean };
+export type Asked = { range: RangeRequest | null; ifRange: string | undefined };
 
 /** The decompressed size of a gzip-stored file. A file extracted before that size was stored has none. */
 type OriginalSize = number | "unknown";
@@ -217,6 +217,6 @@ export async function archiveFallback(
     return index ? { kind: "spa", located: index } : null;
   }
 
-  const page = await locateRootFile(src, NOT_FOUND_FILE, { range: null, ifRange: false });
+  const page = await locateRootFile(src, NOT_FOUND_FILE, { range: null, ifRange: undefined });
   return page ? { kind: "notFound", located: page } : null;
 }
