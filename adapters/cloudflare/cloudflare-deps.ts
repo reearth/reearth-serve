@@ -30,6 +30,8 @@ import { SqlOriginalVersionStore } from "../sql/original-versions";
 import { SqlRequestLimits } from "../sql/request-limits";
 import { SqlThumbnailRows } from "../sql/thumbnails";
 import { ISOLATE_INLINE_LIMITS } from "../../core/thumbnail/port";
+import { SqlUsageLedger } from "../sql/usage";
+import { parseStorageQuotas } from "../../core/usage/quota";
 import { SqlCompatStore } from "../sql/compat";
 import { SqlBlobRefStore } from "../sql/blob-refs";
 import { DohDnsResolver } from "../doh/dns";
@@ -96,6 +98,7 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
   const objectStore = r2Credentials(env);
   const tenancyConfig = parseTenancyConfig(env);
   const archiveSettings = parseArchiveSettings(env);
+  const quotas = parseStorageQuotas(env);
   const compatHosts = parseCompatHosts({ api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST, s3: env.COMPAT_S3_HOST }, { baseUrl: env.BASE_URL, siteHostSuffix: env.SITE_HOST_SUFFIX });
   const compatS3 = parseS3Settings(compatHosts.s3, { region: env.COMPAT_S3_REGION, secretKeys: env.COMPAT_SECRET_KEYS });
   const upstreams = parseUpstreams(env.COMPAT_UPSTREAMS);
@@ -128,7 +131,7 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     wake: async () => { await webhookQueue?.send({ kind: "webhook-wake" }); },
   });
   const originalVersions = parseOriginalVersions(env.ORIGINAL_VERSIONS);
-  const stores = recordingStores(sql, recorder, { assignOriginals: originalVersions === "on" });
+  const stores = recordingStores(sql, recorder, { assignOriginals: originalVersions === "on", quotas });
 
   return {
     ...stores,
@@ -160,7 +163,7 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
       rows: new SqlThumbnailRows(sql),
     },
     requestLimits: new SqlRequestLimits(sql),
-    storageUsage: new SqlStorageUsageStore(sql),
+    storageUsage: new SqlStorageUsageStore(sql, quotas),
     pendingCleanup: new SqlCleanupPendingStore(sql),
     blobRefs: new SqlBlobRefStore(sql),
     // Both flags are wrangler secrets, not [vars], so a deploy never resets
@@ -227,6 +230,7 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
       batchSize: parseInt(env.INTEGRITY_BACKFILL_BATCH_SIZE || "", 10) || DEFAULT_BACKFILL_BATCH_SIZE,
     },
     originalVersions: { mode: originalVersions, store: new SqlOriginalVersionStore(sql, recorder) },
+    usageLedger: new SqlUsageLedger(sql),
     deliveryTokens: codecForIsolate(env.DELIVERY_TOKEN_KEYS),
   };
 }

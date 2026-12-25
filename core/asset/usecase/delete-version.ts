@@ -1,5 +1,5 @@
 import type { AssetVersion } from "../model";
-import type { AtomicWrites, VersionStore, MetadataStore, FileStorage } from "../repository";
+import type { AtomicWrites, VersionStore, FileStorage } from "../repository";
 import type { CleanupPendingStore } from "../../cleanup/repository";
 import { deleteAllR2Objects, SubrequestBudget } from "../../cleanup/usecase";
 import { assetPrefix, assetRoot, isOriginal, storageKey, versionPrefix } from "./shared";
@@ -17,7 +17,6 @@ interface DeleteVersionOptions {
 
 export async function deleteVersion(
   versions: VersionStore,
-  metadata: MetadataStore,
   writes: AtomicWrites,
   assetId: string,
   versionId: string,
@@ -28,20 +27,14 @@ export async function deleteVersion(
 
   if (isOriginal(version)) return deleteOriginal(writes, version, options);
 
-  // Row, usage counters and blob reference in one write. A blob is never
-  // deleted here — another version or asset in the scope may hold the same
-  // key — and one that drops to zero is swept by the cron after its grace
-  // period (ADR-017 §5).
+  // Row, usage counters, blob reference and the asset's active version in one
+  // write. A blob is never deleted here, because another version or asset in
+  // the scope may hold the same key. One that drops to zero is swept by the
+  // cron after its grace period (ADR-017 §5).
   // The version's prefix is queued for cleanup in the same write, so a failure
   // below cannot leave its files behind.
   const prefix = versionPrefix(assetId, versionId);
   if (!(await writes.deleteVersion({ version, usageScopes: options?.usageScopes, cleanupPrefixes: [prefix], rejected: options?.rejected }))) return null;
-
-  // If the deleted version was the active version, reset to null (latest)
-  const asset = await metadata.find(assetId);
-  if (asset?.activeVersionId === versionId) {
-    await metadata.update(assetId, { activeVersionId: null });
-  }
 
   // Wipe the version's R2 prefix (archive body + any extracted files). A
   // blob is outside it.

@@ -38,6 +38,7 @@ async function completeVersion(c: Context<AppEnv>, session: VersionUploadSession
     storage: c.get("storage"), presignedUrls: c.get("presignedUrls"), baseUrl: c.get("baseUrl"), siteHostSuffix: c.get("siteHostSuffix"),
     extractionQueue: c.get("extractionQueue"), thumbnailQueue: c.get("thumbnailQueue"), verificationQueue: c.get("verificationQueue"),
     archives: c.get("archives"), archiveSettings: c.get("archiveSettings"), blobRefs: c.get("blobRefs"), blobStorage: c.get("blobStorageEnabled"),
+    storageUsage: c.get("storageUsage"),
   };
   const asset = await getAssetMetadata(deps.metadata, session.assetId);
   if (!asset) {
@@ -91,6 +92,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
         404: jsonError("Upload session not found, or the caller may not complete it"),
         409: jsonError("Version session: the asset's first upload is still being verified (`code: upload_under_verification`; complete again later), or that verification has stopped (`code: verification_stopped`)"),
         422: jsonError("The uploaded bytes do not match the declared SHA-256, or there are more of them than the declared size; nothing was stored"),
+        413: jsonError("The request body is too large, or the upload exceeds a storage quota. The session stays open, so completing it again works once space is freed."),
       },
     }),
     zValidator("param", idParamSchema),
@@ -136,7 +138,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
     const thumbnailQueue = c.get("thumbnailQueue");
     let result;
     try {
-      result = await completeUploadSession(sessions, writes, c.get("metadata"), storage, presignedUrls, session, ttlSeconds, baseUrl, parts, { sessionId, extractionQueue, verificationQueue: c.get("verificationQueue"), thumbnailQueue, usageScopes: usageScopes(project), siteHostSuffix: c.get("siteHostSuffix"), archives: c.get("archives"), archiveSettings: c.get("archiveSettings"), blobRefs: c.get("blobRefs"), blobStorage: c.get("blobStorageEnabled") });
+      result = await completeUploadSession(sessions, writes, c.get("metadata"), storage, presignedUrls, session, ttlSeconds, baseUrl, parts, { sessionId, extractionQueue, verificationQueue: c.get("verificationQueue"), thumbnailQueue, usageScopes: usageScopes(project), siteHostSuffix: c.get("siteHostSuffix"), archives: c.get("archives"), archiveSettings: c.get("archiveSettings"), blobRefs: c.get("blobRefs"), blobStorage: c.get("blobStorageEnabled"), storageUsage: c.get("storageUsage") });
     } catch (e) {
       const known = uploadErrorResponse(e);
       if (known) return c.json(known.body, known.status);

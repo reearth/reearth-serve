@@ -20,6 +20,9 @@ import { WorkspaceGone, type DeleteWorkspaceResult, type WorkspaceAdmin, type Wo
 import type { Member } from "../../core/member/model";
 import type { MemberAdmin, MemberStore } from "../../core/member/repository";
 import { MAX_RETRIES } from "../../core/job/retry-budget";
+import { NO_QUOTAS, type StorageQuotas } from "../../core/usage/quota";
+import { workspaceUsageScope } from "../../core/usage/scope";
+import { admitUsage } from "./usage";
 import type { Row, SqlClient, SqlValue } from "../../core/sql/port";
 import { compatDeleteByProject } from "./compat";
 import { storageKey } from "../../core/asset/usecase/shared";
@@ -107,8 +110,9 @@ export class SqlWorkspaceStore implements WorkspaceStore, WorkspaceAdmin {
 
   async delete(id: string): Promise<DeleteWorkspaceResult> {
     const hasProjects = "EXISTS (SELECT 1 FROM projects WHERE workspace_id = ?1)";
-    const [, , left] = await this.db.batch([
+    const [, , , left] = await this.db.batch([
       { sql: `DELETE FROM members WHERE workspace_id = ?1 AND NOT ${hasProjects}`, args: [id] },
+      { sql: `DELETE FROM storage_usage WHERE scope = ?2 AND NOT ${hasProjects}`, args: [id, workspaceUsageScope(id)] },
       { sql: `DELETE FROM workspaces WHERE id = ?1 AND NOT ${hasProjects}`, args: [id] },
       { sql: `SELECT ${hasProjects} AS has_projects`, args: [id] },
     ]);
@@ -962,12 +966,15 @@ export const USAGE_DECREMENT_FOR_ASSET_SQL =
      WHERE scope = ?1 AND EXISTS (SELECT 1 FROM assets WHERE id = ?2)`;
 
 export class SqlStorageUsageStore implements StorageUsageStore {
-  constructor(private db: SqlClient) {}
+  constructor(private db: SqlClient, private quotas: StorageQuotas = NO_QUOTAS) {}
+
+  async admit(scopes: string[], sizeBytes: number): Promise<void> {
+    await admitUsage(this.db, this.quotas, scopes, sizeBytes);
+  }
 
   async get(scope: string): Promise<StorageUsage | null> {
-    const row = await queryFirst(this.db, "SELECT * FROM storage_usage WHERE scope = ?1", [scope]);
-    if (!row) return null;
-    return rowToModel<StorageUsage>(row);
+    const row = await queryFirst(this.db, "SELECT total_size, asset_count, updated_at FROM storage_usage WHERE scope = ?1", [scope]);
+    return row ? rowToModel<StorageUsage>(row) : null;
   }
 
   async increment(scope: string, sizeBytes: number, assetCount: number): Promise<void> {
@@ -982,14 +989,6 @@ export class SqlStorageUsageStore implements StorageUsageStore {
              updated_at = ?4
          WHERE scope = ?1`,
       [scope, sizeBytes, assetCount, Date.now()],
-    );
-  }
-
-  async recalculate(scope: string, totalSize: number, assetCount: number): Promise<void> {
-    await this.db.execute(
-      `INSERT OR REPLACE INTO storage_usage (scope, total_size, asset_count, updated_at)
-         VALUES (?1, ?2, ?3, ?4)`,
-      [scope, totalSize, assetCount, Date.now()],
     );
   }
 }

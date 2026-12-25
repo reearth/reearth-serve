@@ -116,6 +116,11 @@ interface Env {
   // neither, and they need COMPAT_GCS_HOST, which serves the public keys.
   COMPAT_ARCHIVE_NOTICE?: string;
   COMPAT_NOTICE_KEY?: string;
+  // Storage quotas in bytes (ADR-004): what one project, one workspace, or all
+  // anonymous uploads together may hold. Each is off while unset.
+  STORAGE_QUOTA_PROJECT_BYTES?: string;
+  STORAGE_QUOTA_WORKSPACE_BYTES?: string;
+  STORAGE_QUOTA_ANONYMOUS_BYTES?: string;
   // Cloudflare Containers
   ARCHIVE_EXTRACTOR?: DurableObjectNamespace;
   THUMBNAIL_GENERATOR?: DurableObjectNamespace;

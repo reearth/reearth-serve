@@ -72,6 +72,7 @@ export async function consuming<T>(body: S3Body, write: () => Promise<Result<T>>
     result = await write();
   } catch (e) {
     const refused = body.refusal();
+    await body.stream.cancel().catch(() => undefined);
     if (refused) return { ok: false, error: refused };
     throw e;
   }

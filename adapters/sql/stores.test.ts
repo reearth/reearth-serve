@@ -440,7 +440,7 @@ describe("SqlCleanupPendingStore", () => {
 });
 
 describe("SqlStorageUsageStore", () => {
-  test("increment accumulates, decrement floors at zero, recalculate overwrites", async () => {
+  test("increment accumulates, decrement floors at zero", async () => {
     const store = new SqlStorageUsageStore(db());
     expect(await store.get("project:p1")).toBeNull();
 
@@ -453,9 +453,6 @@ describe("SqlStorageUsageStore", () => {
 
     await store.decrement("project:p1", 99_999, 2);
     expect(await store.get("project:p1")).toMatchObject({ totalSize: 0, assetCount: 0 });
-
-    await store.recalculate("project:p1", 42, 3);
-    expect(await store.get("project:p1")).toMatchObject({ totalSize: 42, assetCount: 3 });
   });
 });
 

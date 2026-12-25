@@ -8,6 +8,7 @@ import type { Tenancy, TenantScope } from "./tenancy/port";
 import type { SessionStore } from "./session/repository";
 import type { ContainerLauncher } from "./container/port";
 import type { StorageUsageStore } from "./asset/repository";
+import type { UsageLedger } from "./usage/reconcile";
 import type { CleanupPendingStore } from "./cleanup/repository";
 import type { BlobRefStore } from "./blob/repository";
 import type { JobQueue } from "./queue/port";
@@ -187,6 +188,7 @@ export type Deps = ContextDeps & {
   /** How long an extraction job may sit untouched before the cron retriggers it. */
   extractionStuckThresholdMs: number;
   limits: Limits;
+  usageLedger: UsageLedger;
   compatObjectsHost: string | undefined;
   compatSignedPathPrefix: string | null;
   /** Null when `COMPAT_ARCHIVE_NOTICE` is unset. */

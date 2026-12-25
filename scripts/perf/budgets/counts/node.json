@@ -33,8 +33,8 @@
   "GET asset": "db 4 in 3, store 0, kv 0 + 0, queue 0, directory 0, fetch 0; OVER db 4 > 3",
   "GET asset, new process": "db 4 in 3, store 0, kv 1 + 0, queue 0, directory 0, fetch 0; OVER db 4 > 3",
   "GET asset with versions": "db 4 in 3, store 0, kv 0 + 0, queue 0, directory 0, fetch 0; OVER db 4 > 3",
-  "GET project": "db 2 in 2, store 0, kv 0 + 0, queue 0, directory 0, fetch 0",
-  "GET workspace": "db 2 in 2, store 0, kv 0 + 0, queue 0, directory 0, fetch 0",
+  "GET project": "db 3 in 3, store 0, kv 0 + 0, queue 0, directory 0, fetch 0",
+  "GET workspace": "db 3 in 3, store 0, kv 0 + 0, queue 0, directory 0, fetch 0",
   "GET me, 30 workspaces": "db 2 in 2, store 0, kv 0 + 0, queue 0, directory 0, fetch 0",
   "GET me": "db 2 in 2, store 0, kv 0 + 0, queue 0, directory 0, fetch 0",
   "list assets, project of 10": "db 3 in 3, store 0, kv 0 + 0, queue 0, directory 0, fetch 0",
@@ -69,6 +69,6 @@
   "PATCH access": "db 9 in 5, store 0, kv 0 + 0, queue 0, directory 0, fetch 0",
   "DELETE asset": "db 24 in 5, store 2, kv 0 + 0, queue 0, directory 0, fetch 0; OVER store 2 > 0",
   "DELETE archive with 40 files": "db 24 in 5, store 42, kv 0 + 0, queue 0, directory 0, fetch 0; OVER store 42 > 0",
-  "scheduled run, nothing expired": "db 29 in 22, store 1, kv 1 + 1, queue 1, directory 0, fetch 0",
-  "scheduled run, 1,000 expired": "db 2229 in 522, store 101, kv 1 + 1, queue 1, directory 0, fetch 0"
+  "scheduled run, nothing expired": "db 30 in 23, store 1, kv 1 + 1, queue 1, directory 0, fetch 0",
+  "scheduled run, 1,000 expired": "db 2230 in 523, store 101, kv 1 + 1, queue 1, directory 0, fetch 0"
 }

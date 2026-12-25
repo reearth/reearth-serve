@@ -26,6 +26,7 @@ const ERRORS = {
   NoSuchUpload: [404, "The specified multipart upload does not exist."],
   NotImplemented: [501, "A header or operation you provided implies functionality that is not implemented."],
   PreconditionFailed: [412, "At least one of the preconditions that you specified did not hold."],
+  QuotaExceeded: [403, "The storage quota is exceeded."],
   RequestTimeTooSkewed: [403, "The difference between the request time and the server's time is too large."],
   ServiceUnavailable: [503, "The object's store did not answer. Please try again."],
   SignatureDoesNotMatch: [403, "The request signature that the server calculated does not match the signature that you provided."],

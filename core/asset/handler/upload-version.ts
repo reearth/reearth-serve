@@ -36,7 +36,7 @@ export function registerUploadVersionRoute(app: Hono<AppEnv>) {
         400: jsonError("Bad request"),
         401: jsonError("Anonymous upload disabled, or invalid token / session ID"),
         404: jsonError("Asset not found"),
-        413: jsonError("Upload exceeds storage capacity"),
+        413: jsonError("Upload exceeds storage capacity or a storage quota"),
         409: jsonError("The asset's first upload is still being verified against its declared SHA-256 (`code: upload_under_verification`) or that verification ran out of retries (`code: verification_stopped`; retry the job the message names), or a concurrent change on the server kept the upload from being stored (`code: blob_unavailable`; upload again)"),
         422: jsonError("Declared SHA-256 does not match the uploaded bytes; nothing was stored"),
       },
@@ -67,11 +67,14 @@ export function registerUploadVersionRoute(app: Hono<AppEnv>) {
       const extractionQueue = c.get("extractionQueue");
       const thumbnailQueue = c.get("thumbnailQueue");
 
+      const scopes = usageScopes(access.project);
+      await c.get("storageUsage").admit(scopes, size);
+
       const result = await uploadVersion(
         metadata, writes, storage, id,
         { name: filename, type: c.req.header("Content-Type"), body, size, contentEncoding, originalSize, sha256 },
         baseUrl,
-        { extractionQueue, thumbnailQueue, skipExtraction, usageScopes: usageScopes(access.project), siteHostSuffix: c.get("siteHostSuffix"), archives: c.get("archives"), archiveSettings: c.get("archiveSettings"), blob: blobContext(c, access.project, asset.sessionId, sha256) },
+        { extractionQueue, thumbnailQueue, skipExtraction, usageScopes: scopes, siteHostSuffix: c.get("siteHostSuffix"), archives: c.get("archives"), archiveSettings: c.get("archiveSettings"), blob: blobContext(c, access.project, asset.sessionId, sha256) },
       ).catch(async (error: unknown) => {
         const e = await waitingOrStopped(c.get("jobs"), error);
         const known = uploadErrorResponse(e);

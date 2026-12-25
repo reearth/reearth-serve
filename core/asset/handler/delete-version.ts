@@ -39,7 +39,7 @@ export function registerDeleteVersionRoute(app: Hono<AppEnv>) {
       // blob other rows share (ADR-017 §4).
       let deleted: AssetVersion | null;
       try {
-        deleted = await deleteVersion(versions, metadata, c.get("writes"), id, versionId, { storage, pendingCleanup, usageScopes: usageScopes(access.project) });
+        deleted = await deleteVersion(versions, c.get("writes"), id, versionId, { storage, pendingCleanup, usageScopes: usageScopes(access.project) });
       } catch (e) {
         if (e instanceof LastVersionError) return c.json({ error: "This is the asset's last version; delete the asset instead" }, 409);
         if (e instanceof OriginalInUseError) return c.json({ error: "The archive is still being extracted" }, 409);

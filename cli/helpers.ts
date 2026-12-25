@@ -1,7 +1,7 @@
 import { createWriteStream, existsSync, mkdirSync, readdirSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { Writable } from "node:stream";
-import type { AssetMetadata, AssetVersion, FileEntry, Job } from "../shared/api";
+import type { AssetMetadata, AssetVersion, FileEntry, Job, StorageUsage } from "../shared/api";
 import { loadConfig, loadCredentials, loadStoredCredentials, loadOrCreateSessionId, loadSessionId, saveSessionId } from "./config";
 import { refreshAccessToken } from "./auth";
 
@@ -105,6 +105,11 @@ export function formatJob(job: Job): string {
   if (job.extractedSize) lines.push(`Extracted: ${formatBytes(job.extractedSize)}`);
   if (job.error) lines.push(`Error:     ${job.error}`);
   return lines.join("\n");
+}
+
+export function formatStorageUsage(usage: StorageUsage | null): string {
+  if (!usage) return "nothing counted yet";
+  return `${formatBytes(usage.totalSize)} in ${usage.assetCount} ${usage.assetCount === 1 ? "asset" : "assets"}`;
 }
 
 export function formatBytes(bytes: number): string {

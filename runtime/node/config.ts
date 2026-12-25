@@ -16,6 +16,7 @@ import { compatApiOrigin } from "../../core/compat/handler";
 import { parseNoticeConfig, type NoticeConfig } from "../../core/compat/notice-config";
 import { parseUpstreams, type UpstreamProfile } from "../../core/compat/upstream";
 import { checkSiteIsolation } from "../../core/site/isolation";
+import { parseStorageQuotas, type StorageQuotas } from "../../core/usage/quota";
 import { anonymousUploadEnabled } from "../../core/auth/anonymous-upload";
 import { DEFAULT_BACKFILL_BATCH_SIZE } from "../../core/integrity/backfill";
 import { parseEventRetention, type EventRetention } from "../../core/event/settings";
@@ -99,6 +100,8 @@ export type NodeConfig = {
   compatS3: S3Settings | null;
   compatUpstreams: ReadonlyMap<string, UpstreamProfile> | null;
   compatNotice: NoticeConfig | null;
+  /** `STORAGE_QUOTA_*_BYTES` (ADR-004). */
+  storageQuotas: StorageQuotas;
 };
 
 const DEFAULT_PORT = 8788;
@@ -151,6 +154,7 @@ export function loadConfig(env: Env): NodeConfig {
     compatSignedPathPrefix: parseSignedPathPrefix(env.COMPAT_SIGNED_PATH_PREFIX),
     compatUpstreams: parseUpstreams(env.COMPAT_UPSTREAMS),
     compatNotice: parseNoticeConfig({ notice: env.COMPAT_ARCHIVE_NOTICE, key: env.COMPAT_NOTICE_KEY }, compatApiOrigin(compatHosts.api, baseUrl)),
+    storageQuotas: parseStorageQuotas(env),
   };
 }
 

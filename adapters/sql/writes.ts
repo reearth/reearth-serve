@@ -19,6 +19,8 @@ import {
   raiseVersionMarkStatement,
 } from "./original-versions";
 import { parseSiteHost, SITE_HOSTS_RELEASE_BY_ASSET_SQL } from "./site-hosts";
+import { batchWithinQuota, type CountedWrite } from "./usage";
+import { NO_QUOTAS, type StorageQuotas } from "../../core/usage/quota";
 import { compatDeleteByAsset, compatHolds, compatPublish, replacing } from "./compat";
 import { insertNotice } from "./compat-upstream";
 import {
@@ -53,7 +55,8 @@ const USAGE_DECREMENT_FOR_VERSION_SQL =
 export class SqlAtomicWrites implements AtomicWrites {
   /** `assignOriginals`: a new asset's first upload gets its version 0 ID in the same write (ADR-005). */
   constructor(
-    private db: SqlClient, private events = EventRecorder.off(db), private options: { assignOriginals?: boolean } = {},
+    private db: SqlClient, private events = EventRecorder.off(db),
+    private options: { assignOriginals?: boolean; quotas?: StorageQuotas } = {},
   ) {}
 
   async createAsset({ asset, job, verificationJob, usageScopes, publish, original }: Parameters<AtomicWrites["createAsset"]>[0]): Promise<Published> {
@@ -64,6 +67,7 @@ export class SqlAtomicWrites implements AtomicWrites {
     const assetIndex = statements.length;
     statements.push({ sql: ASSET_INSERT_SQL, args: assetCreateArgs(asset) });
     statements.push(...usageStatements(usageScopes, asset.size, 1));
+    const write = { table: "assets", id: asset.id, size: asset.size, scopes: usageScopes } as const;
     // A publish holds an upload session, which is deleted with its project.
     const parent = asset.projectId ? rowExists("projects", asset.projectId) : undefined;
     const events = [assetCreated(asset.id, asset.contentType)];
@@ -73,7 +77,7 @@ export class SqlAtomicWrites implements AtomicWrites {
       after.push(assignOriginalStatement(asset.id, versionId));
       events.push(originalsCreated([versionId]));
     }
-    const { results, generation } = await this.batchPublishing(statements, events, { publish, original, parent, after });
+    const { results, generation } = await this.batchPublishing(statements, write, events, { publish, original, parent, after });
     if (results[assetIndex].rowsAffected === 0) throw new ProjectGone();
     return { generation };
   }
@@ -85,10 +89,11 @@ export class SqlAtomicWrites implements AtomicWrites {
     const versionIndex = statements.length;
     statements.push({ sql: VERSION_INSERT_SQL, args: versionInsertArgs(version) });
     statements.push(...usageStatements(usageScopes, version.size, 0));
+    const write = { table: "asset_versions", id: version.id, size: version.size, scopes: usageScopes } as const;
     // A publish holds a lease on the asset's binding, which is deleted with the asset.
     const parent = replaces == null ? rowExists("assets", version.assetId) : replacing(version.assetId, replaces, version.id);
     const { results, generation } = await this.batchPublishing(
-      statements, [versionCreated(version.id, version.contentType)],
+      statements, write, [versionCreated(version.id, version.contentType)],
       {
         publish, original, parent, after: [raiseVersionMarkStatement(version.assetId)],
         last: replaces === undefined ? [] : activeVersionCleared(version),
@@ -140,17 +145,19 @@ export class SqlAtomicWrites implements AtomicWrites {
    * has no condition of its own and must do nothing without the row.
    */
   private async batchPublishing(
-    rows: SqlStatement[], events: EventDraft[],
+    rows: SqlStatement[], write: CountedWrite, events: EventDraft[],
     { publish, original, parent, after, last = [] }: { publish?: CompatPublish; original?: OriginalSource; parent?: SqlGuard; after: SqlStatement[]; last?: (SqlStatement | EventDraft)[] },
   ): Promise<{ results: SqlResult[] } & Published> {
+    const run = (steps: (SqlStatement | EventDraft)[]) =>
+      batchWithinQuota(this.db, (batch) => this.events.batch(batch), this.options.quotas ?? NO_QUOTAS, write, steps);
     const condition = publish ? (first: number) => compatHolds(publish, first) : parent;
     const claims = original ? originalStatements(original, Date.now(), condition) : [];
     const statements = [...(condition ? rows.map((s) => guarded(s, condition)) : rows), ...claims, ...after];
-    if (!publish) return { results: await this.events.batch([...statements, ...events, ...last]), generation: null };
+    if (!publish) return { results: await run([...statements, ...events, ...last]), generation: null };
     const published = compatPublish(publish);
     const activeVersion = publish.hold.kind === "lease" ? [heldActiveVersionCleared(publish)] : [];
     // Ahead of the statements that move the session on, while the hold the rows were written under can still be seen.
-    const results = await this.events.batch([...activeVersion, ...statements, ...events.map((event) => whileHeld(event, publish)), ...published.statements]);
+    const results = await run([...activeVersion, ...statements, ...events.map((event) => whileHeld(event, publish)), ...published.statements]);
     const issued = results[statements.length + published.generationAt].rows[0]?.last_generation;
     if (issued === undefined) throw new HoldLost();
     return { results, generation: Number(issued) };
@@ -245,8 +252,16 @@ function deleteLaterSteps(version: AssetVersion, usageScopes: string[], cleanupP
     }, now),
     ...cleanupPrefixes.map((prefix) => ({ sql: CLEANUP_PENDING_ADD_SQL, args: [prefix, now] })),
     raiseVersionMarkStatement(version.assetId),
+    deletedVersionCleared(version),
+    { sql: "UPDATE assets SET active_version_id = NULL WHERE id = ?1 AND active_version_id = ?2", args: [version.assetId, version.id] },
     { sql: "DELETE FROM asset_versions WHERE id = ?1", args: [version.id] },
   ];
+}
+
+/** Only when it is the version being deleted that was active. */
+function deletedVersionCleared({ assetId, id }: AssetVersion): EventDraft {
+  const event = activeVersionChanged(assetId, null);
+  return { ...event, from: `${event.from} AND a.active_version_id = ?${event.args.length + 1}`, args: [...event.args, id] };
 }
 
 /** `compatPublish` clears the active version of an asset it holds, so that the new version is served. */

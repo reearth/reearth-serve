@@ -22,6 +22,7 @@ import { SqlOriginalVersionStore } from "../../adapters/sql/original-versions";
 import { MAX_DELETES } from "../../core/compat/s3/write";
 import { SqlRequestLimits } from "../../adapters/sql/request-limits";
 import { SqlThumbnailRows } from "../../adapters/sql/thumbnails";
+import { SqlUsageLedger } from "../../adapters/sql/usage";
 import { SqlCompatStore } from "../../adapters/sql/compat";
 import { SqlBlobRefStore } from "../../adapters/sql/blob-refs";
 import { DohDnsResolver } from "../../adapters/doh/dns";
@@ -96,7 +97,7 @@ export function buildNodeRuntime(env: Env = process.env): NodeRuntime {
   const waker = new WebhookWaker(async (woken) => { if (webhooks) await deliverDue(webhooks, WEBHOOK_BUDGET, woken); });
   const webhookSettings = parseWebhookSettings(env);
   const recorder = new EventRecorder(sql, { webhooks: webhookSettings !== null, wake: () => waker.send({ kind: "webhook-wake" }) });
-  const stores = recordingStores(sql, recorder, { assignOriginals: config.originalVersions === "on" });
+  const stores = recordingStores(sql, recorder, { assignOriginals: config.originalVersions === "on", quotas: config.storageQuotas });
   const webhooks: WebhookDeps | null = buildWebhooks(webhookSettings, {
     sql, events: recorder, siteHosts: stores.siteHosts, hosts: config,
     transport: (allowed) => new NodeWebhookTransport(new SystemAddressResolver(allowed), allowed), wake: waker,
@@ -124,7 +125,7 @@ export function buildNodeRuntime(env: Env = process.env): NodeRuntime {
     // `cron.ts` cannot load the codecs here, and there is no container.
     thumbnails: { generators: { inline: null, container: false }, rows: new SqlThumbnailRows(sql) },
     requestLimits: new SqlRequestLimits(sql),
-    storageUsage: new SqlStorageUsageStore(sql),
+    storageUsage: new SqlStorageUsageStore(sql, config.storageQuotas),
     pendingCleanup: new SqlCleanupPendingStore(sql),
     blobRefs: new SqlBlobRefStore(sql),
     anonymousUploadEnabled: config.anonymousUploadEnabled,
@@ -167,6 +168,7 @@ export function buildNodeRuntime(env: Env = process.env): NodeRuntime {
     limits: { subrequestBudget: CLEANUP_SUBREQUEST_BUDGET },
     backfillSettings: config.backfill,
     originalVersions: { mode: config.originalVersions, store: new SqlOriginalVersionStore(sql, recorder) },
+    usageLedger: new SqlUsageLedger(sql),
     deliveryTokens: config.deliveryTokenKeys
       ? new WebCryptoDeliveryTokenCodec(config.deliveryTokenKeys)
       : null,

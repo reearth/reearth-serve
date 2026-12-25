@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {
   assetMetadataSchema, assetUploadResultSchema, assetVersionSchema, jobSchema,
-  projectSchema, workspaceSchema, memberSchema, roleSchema,
+  projectSchema, storageUsageSchema, workspaceSchema, memberSchema, roleSchema,
   errorResponseSchema, fileEntrySchema,
   presignedUploadResultSchema, multipartUploadResultSchema,
   createUploadSessionBodySchema, completeUploadBodySchema,
@@ -28,9 +28,13 @@ export const jobListResponseSchema = component("JobListResponse", z.object({
 }));
 
 export const projectResponseSchema = component("ProjectResponse", z.object({ project: projectSchema }));
+const storageUsageField = { storageUsage: storageUsageSchema.nullable().describe("Null while nothing has been counted.") };
+export const projectDetailResponseSchema = component("ProjectDetailResponse", z.object({ project: projectSchema.extend(storageUsageField) }));
 export const projectListResponseSchema = component("ProjectListResponse", z.object({ projects: z.array(projectSchema) }));
 
 export const workspaceResponseSchema = component("WorkspaceResponse", z.object({ workspace: workspaceSchema }));
+
+export const workspaceDetailResponseSchema = component("WorkspaceDetailResponse", z.object({ workspace: workspaceSchema.extend(storageUsageField) }));
 
 export const memberResponseSchema = component("MemberResponse", z.object({ member: memberSchema }));
 export const memberListResponseSchema = component("MemberListResponse", z.object({ members: z.array(memberSchema) }));

@@ -1,7 +1,7 @@
 import type { AssetMetadata, AssetVersion, UploadPart, UploadSession } from "../model";
 import { detectArchiveFormat } from "../model";
 import type { ArchiveSettings } from "../archive-settings";
-import { AssetGone, type AtomicWrites, type FileStorage, type MetadataStore, type PresignedUrlGenerator, type UploadSessionStore, type VersionStore } from "../repository";
+import { AssetGone, type AtomicWrites, type FileStorage, type MetadataStore, type PresignedUrlGenerator, type StorageUsageStore, type UploadSessionStore, type VersionStore } from "../repository";
 import type { ArchiveCache } from "../../archive";
 import { findAdoption, writeWithAdoption } from "../../blob/adoption";
 import type { BlobRefStore } from "../../blob/repository";
@@ -39,6 +39,7 @@ export interface CompleteVersionUploadDeps {
   blobRefs: BlobRefStore;
   /** `BLOB_STORAGE_ENABLED`. Off: no adoption, and no hash that a job would have to confirm. */
   blobStorage: boolean;
+  storageUsage: Pick<StorageUsageStore, "admit">;
 }
 
 /**
@@ -109,6 +110,12 @@ export async function completeVersionUpload(
     }
     await endRefusedSession(sessions, session, refusal);
     throw refusal;
+  }
+  // As for a first upload, before the index of a zip is written.
+  try {
+    await deps.storageUsage.admit(options.usageScopes, head.size);
+  } catch (e) {
+    return recover(e);
   }
   const archiveFormat = detectArchiveFormat(session.filename, deps.archiveSettings);
   const finalised = await finaliseArchive(

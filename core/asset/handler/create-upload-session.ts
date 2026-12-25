@@ -1,17 +1,20 @@
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../../types";
 import { createUploadSession, getAssetMetadata } from "../usecase";
+import { gzippedByClient } from "../compression";
 import { UploadUnderVerificationError } from "../integrity";
 import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
 import { waitingOrStopped } from "../../integrity/verification";
 import { uploadErrorResponse } from "./errors";
 import { createUploadSessionExamples, uploadSessionExamples } from "../../openapi-examples";
 import { denyAnonymousUpload, resolveUploadProject, uploadScope } from "./shared";
+import { usageScopes } from "../usecase/shared";
 import {
   uploadSessionResponseSchema, createUploadSessionBodySchema, idParamSchema,
 } from "../../../shared/openapi";
+import type { Project } from "../../project/model";
 import type { CreateUploadSessionBody } from "../../../shared/api";
 import { jsonError, jsonResponse, projectIdHeaderParam, schemaRef } from "../../openapi";
 
@@ -24,6 +27,14 @@ const HASH_REQUIRED = { error: "sha256 is required for an upload in one part. Wi
  */
 function lacksHash(file: CreateUploadSessionBody): boolean {
   return !file.sha256 && (file.partCount ?? 1) === 1;
+}
+
+/** A file the client gzips is stored smaller than declared, so only a full scope refuses it here. */
+async function admitDeclared(
+  c: Context<AppEnv>, project: Project | null,
+  file: Parameters<typeof gzippedByClient>[0],
+): Promise<void> {
+  await c.get("storageUsage").admit(usageScopes(project), gzippedByClient(file) ? 1 : file.size);
 }
 
 export function registerCreateUploadSessionRoute(app: Hono<AppEnv>) {
@@ -46,6 +57,7 @@ export function registerCreateUploadSessionRoute(app: Hono<AppEnv>) {
         400: jsonError("Bad request (invalid body, no `sha256` for a single PUT, or X-Project-Id missing for an authenticated caller)"),
         401: jsonError("Anonymous upload disabled, or invalid token / session ID"),
         404: jsonError("Project not found"),
+        413: jsonError("The request body is too large, or the declared size exceeds a storage quota"),
         501: jsonError("Presigned uploads not available"),
       },
     }),
@@ -69,8 +81,10 @@ export function registerCreateUploadSessionRoute(app: Hono<AppEnv>) {
         return c.json({ error: projectResult.error }, projectResult.status);
       }
 
-      const sessionId = await c.get("startSession")();
       const { project } = projectResult;
+      await admitDeclared(c, project, body);
+
+      const sessionId = await c.get("startSession")();
       const result = await createUploadSession(sessions, presignedUrls, {
         filename: body.filename,
         contentType: body.contentType,
@@ -106,6 +120,7 @@ export function registerCreateVersionUploadSessionRoute(app: Hono<AppEnv>) {
         401: jsonError("Anonymous upload disabled, or invalid token / session ID"),
         404: jsonError("Asset not found"),
         409: jsonError("The asset's first upload is still being verified against its declared SHA-256 (`code: upload_under_verification`), or that verification has stopped (`code: verification_stopped`)"),
+        413: jsonError("The request body is too large, or a version of the declared size exceeds a storage quota"),
         501: jsonError("Presigned uploads not available; upload the version with `POST /api/v1/assets/{id}`"),
       },
     }),
@@ -129,6 +144,7 @@ export function registerCreateVersionUploadSessionRoute(app: Hono<AppEnv>) {
 
       const { skipExtraction, ...file } = c.req.valid("json");
       if (lacksHash(file)) return c.json(HASH_REQUIRED, 400);
+      await admitDeclared(c, access.project, file);
       const result = await createUploadSession(c.get("uploadSessions"), presignedUrls, file, c.get("ttlSeconds"), {
         assetId: asset.id, sessionId: asset.sessionId, projectId: asset.projectId, skipExtraction, blobRefs: c.get("blobRefs"),
       });

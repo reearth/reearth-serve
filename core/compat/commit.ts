@@ -15,7 +15,7 @@ const STAGING_DELETE_BUDGET = 20;
 export type Committing = Extract<UploadPhase, { state: "committing" }>;
 export type Held = Committing & { owner: CommitOwner };
 
-function ownedAt(phase: UploadPhase, at: number): boolean {
+export function ownedAt(phase: UploadPhase, at: number): boolean {
   return phase.state === "committing" && phase.owner !== null && phase.owner.since >= at - HOLD_STALE_MS;
 }
 
