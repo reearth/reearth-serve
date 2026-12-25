@@ -203,7 +203,7 @@ export interface AtomicWrites {
   /**
    * Removes one version row, releases its blob reference (a blob at zero
    * starts its grace period; the object is never deleted here), retires its
-   * classic key so that no late write can use it again, and decrements
+   * classic key so that its reservation cannot be made again, and decrements
    * each usage scope by the version's size. `cleanupPrefix` is recorded in
    * `cleanup_pending`, as for `deleteAsset`. Returns false when the row was
    * already gone, in which case nothing changed.

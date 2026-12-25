@@ -357,7 +357,7 @@ No other row is affected, because a classic key is never shared. A declared
 hash is signed into the URL. `/files` sends the hash only while the object
 still has the tag recorded at completion, if one was recorded, so it does not
 send the old hash with the new bytes. The check is as strong as the store's
-entity tag, which for a single `PUT` is an MD5. The API still lists the row as `verified`
+entity tag, which for a single `PUT` is usually an MD5. The API still lists the row as `verified`
 with the hash of the bytes that were checked.
 
 **Sessions created before reservations existed** carry no mark for one and
@@ -895,7 +895,8 @@ ledger has a confirmed one. Code: `cli/transfer.ts` (uploads), `cli/hash.ts`
 - An upload through the compatible APIs whose row write reports an error decides
   by reading the row back whether to keep its bytes. A write that arrives after
   that check leaves a row without bytes, and a failed delete there leaves bytes
-  without a row. Reserving those keys in the ledger too would close both.
+  without a row. A row write that is executed again after its version was
+  deleted brings the row back without bytes. Reserving those keys in the ledger too would close all three.
 - An upload that takes more than a day between reserving its key and storing its
   bytes may find the reservation swept. It then gives the key up, which records
   it again. If that write fails too, an object at a classic key stays without a
@@ -903,7 +904,8 @@ ledger has a confirmed one. Code: `cli/transfer.ts` (uploads), `cli/hash.ts`
 - A store that applies a write more than a day after it reported an error can
   leave an object at a classic key with no record of it. Under `blobs/` the
   listing finds such an object; under `assets/` nothing does.
-- An asset or a version deleted soon after a direct upload leaves a `retired` record for a
+- An asset deleted soon after a direct upload, and any version deleted at a
+  classic key, leaves a `retired` record for a
   key that no URL was ever issued for. The sweep drops it within two days,
   or later when more is deleted than its rounds can take.
 - The CLI's wait for a pending first upload is 30 minutes by default. Hashing
