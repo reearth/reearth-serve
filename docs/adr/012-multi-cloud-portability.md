@@ -352,7 +352,7 @@ Run the SQL server on `localhost` next to each Serve instance (the usual sidecar
 
 - A directory move (`worker/` → `core/`, `adapters/`, `runtime/`) touches most imports once. It is mechanical but noisy in review.
 - Off Cloudflare, every SQL write is a network round trip to a separate service rather than a binding call. Serve's write rate is low (asset creation, a job heartbeat every two minutes, storage-usage updates), so this is acceptable, but it is why `batch` is mandatory for multi-statement writes.
-- The outbox queue has cron-tick latency (tens of seconds) instead of Queues' near-immediate dispatch. Acceptable for extraction and thumbnails; a managed-queue adapter exists as the escape hatch.
+- The outbox queue has cron-tick latency (tens of seconds) instead of Queues' near-immediate dispatch. Acceptable for extraction and thumbnails; an adapter for a managed queue, which is not built, would be the escape hatch.
 - Zero egress and edge execution are not reproduced. Documentation must state that the AWS/GCP deployment has different cost characteristics.
 
 **Neutral**

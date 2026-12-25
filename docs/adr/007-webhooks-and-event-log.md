@@ -33,7 +33,8 @@ can install, as with Slack or GitHub apps, are out of scope.
 |---|---|
 | Event log, query API, `event list` | Built, always on |
 | Webhooks, delivery, `webhook` commands | Built. Off, and answering 501, until `WEBHOOK_SECRET_KEYS` is set |
-| Deletion after the whole period, erasure in the live database | Built, always on |
+| Deletion after the whole period | Built, always on |
+| Erasure in the live database | Built. Off, and answering 503, until `EVENT_ERASURE_SECRET` is set |
 | Export to Basin | Built as a separate Worker that no deploy script deploys. Not yet run on Cloudflare (see "Not yet tested on Cloudflare") |
 | `asset.derivation.ready` | Not built. It comes with ADR-015, which adds the slots it reports on |
 | System queues (`EVENT_QUEUE_*`) | Not built. See "Alternatives considered" |
