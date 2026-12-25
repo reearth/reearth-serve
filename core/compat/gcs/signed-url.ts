@@ -14,7 +14,7 @@ export type SignedUrlConfig = {
 };
 
 export type SignedUrlFailure =
-  | { reason: "malformed" | "not_yet_valid" | "expired" | "unknown_credential" | "signature_mismatch" }
+  | { reason: "malformed" | "not_yet_valid" | "expired" | "signature_mismatch" }
   | { reason: "unsupported"; header: string };
 
 export type SignedUrlClaim = {
@@ -185,7 +185,7 @@ export async function verifySignedUrl(
   const readings = signedPathCandidates(req.url.pathname, cfg.pathPrefix);
   if (readings.length === 0) return fail("malformed");
   const credential = await store.findCredentialByEmail(claim.clientEmail);
-  if (!credential || credential.revokedAt !== null) return fail("unknown_credential");
+  if (!credential || credential.revokedAt !== null) return fail("signature_mismatch");
   for (const objectPath of readings) {
     if (await signatureValid(credential, claim, canonicalRequest(req, claim, { apiHost: cfg.apiHost, objectPath }))) {
       return { ok: true, credential, objectPath, signedHeaders: claim.signedHeaders };

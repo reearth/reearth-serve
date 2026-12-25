@@ -296,7 +296,7 @@ describe.each([["sql", sqlDeps], ["memory", memoryDeps]] as const)("project dele
     const deleted = f.deleteDuring("put");
     expect((await send()).ok).toBe(false);
     expect(deleted()).toBe(204);
-    expect(await send()).toEqual({ ok: false, error: { code: "no_such_upload" } });
+    expect(await send()).toEqual({ ok: false, error: { code: "no_such_bucket" } });
     expect(await f.assets()).toEqual([]);
     expect((await f.newKeys()).filter((key) => key.startsWith("assets/"))).toEqual([]);
   });
