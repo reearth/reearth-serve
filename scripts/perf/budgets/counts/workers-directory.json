@@ -45,6 +45,6 @@
   "complete direct upload, 3 parts": "db 12 in 4, store 3, kv 2 + 1, queue 1, directory 2, fetch 0; OVER kvReads 2 > 1, kvWrites 1 > 0",
   "PATCH description": "db 10 in 7, store 0, kv 0 + 0, queue 0, directory 2, fetch 0",
   "PATCH access": "db 10 in 7, store 0, kv 0 + 0, queue 0, directory 2, fetch 0",
-  "DELETE asset": "db 21 in 5, store 2, kv 0 + 0, queue 0, directory 2, fetch 0; OVER store 2 > 0",
-  "DELETE archive with 40 files": "db 21 in 5, store 2, kv 0 + 0, queue 0, directory 2, fetch 0; OVER store 2 > 0"
+  "DELETE asset": "db 22 in 5, store 2, kv 0 + 0, queue 0, directory 2, fetch 0; OVER store 2 > 0",
+  "DELETE archive with 40 files": "db 22 in 5, store 2, kv 0 + 0, queue 0, directory 2, fetch 0; OVER store 2 > 0"
 }

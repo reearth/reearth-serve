@@ -254,8 +254,9 @@ export interface AtomicWrites {
    * the same write (ADR-017 §5). Blob objects are not under `cleanupPrefix`
    * and are never deleted here: one that reaches zero references is swept by
    * the cleanup cron after `BLOB_GRACE_MS`. A classic original is recorded as
-   * `retired` too (`classicRetirement`): an upload URL can outlive the asset
-   * and write the object again after the prefix was emptied.
+   * `retired` too (`classicRetirement`), the asset's and those of its recent
+   * versions: an upload URL can outlive the asset and write the object again
+   * after the prefix was emptied.
    *
    * With `ifExpiredAt` the write fails, changing nothing, unless the asset has
    * expired by then: its owner may have extended it since it was read.

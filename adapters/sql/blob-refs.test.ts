@@ -311,6 +311,33 @@ describe("deleting rows with classic originals", () => {
     expect(row!.zeroSince).toBe(createdAt + MAX_UPLOAD_EXPIRY_SECONDS * 1000);
   });
 
+  test("the versions of a deleted asset are retired until their last URL expires, and nobody else's", async () => {
+    const f = await fixture();
+    const lifetime = MAX_UPLOAD_EXPIRY_SECONDS * 1000;
+    const recent = Date.now() - 1000;
+    const add = (id: string, assetId: string, createdAt: number, over: Partial<AssetVersion> = {}, original?: OriginalSource) =>
+      f.writes.createVersion({ version: { ...version(id, assetId), createdAt, ...over }, original });
+    await store(f, "a1");
+    await f.writes.createAsset({ asset: asset("b1") });
+    await add("v1", "a1", recent);
+    await add("v2", "a1", recent - 5000, { filename: "it's 100%.bin" });
+    await add("v3", "a1", recent - lifetime);
+    await add("old", "a1", recent - lifetime - BLOB_GRACE_MS);
+    await add("blob", "a1", recent, { blobKey: REF.key }, await shared(f));
+    await add("w1", "b1", recent);
+
+    const deletedAt = vi.spyOn(Date, "now").mockReturnValue(recent + 1000);
+    await remove(f, "a1");
+    deletedAt.mockRestore();
+    const { rows } = await f.sql.execute("SELECT key, zero_since FROM blob_refs WHERE key LIKE 'assets/%/v/%' ORDER BY key");
+    expect(rows).toEqual([
+      { key: "assets/a1/v/v1/data.bin", zero_since: recent + lifetime },
+      { key: "assets/a1/v/v2/it's 100%.bin", zero_since: recent - 5000 + lifetime },
+      // Its URL has expired; a write that began before may still be under way.
+      { key: "assets/a1/v/v3/data.bin", zero_since: recent + 1000 },
+    ]);
+  });
+
   test("a delete that finds no asset retires nothing", async () => {
     const f = await fixture();
     await remove(f, "a1");

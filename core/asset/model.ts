@@ -91,6 +91,8 @@ export interface StoredFile {
 
 export interface UploadSession {
   id: string;
+  /** Set on an upload of a new version: the asset it goes to. `id` is then the version's ID, otherwise the new asset's. */
+  assetId?: string;
   filename: string;
   contentType: string;
   size: number;

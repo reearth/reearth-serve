@@ -9,7 +9,8 @@ import type { AssetMetadata, AssetUploadResult, SiteHost } from "../shared/api";
 import { output } from "./helpers";
 import { zipDirectory } from "./zip";
 import {
-  bufferSource, preparePayload, uploadDirect, uploadLargeFile, uploadVersionDirect, uploadViaSession,
+  bufferSource, preparePayload, uploadDirect, uploadVersionDirect, uploadVersionViaSession, uploadViaSession,
+  withLargeFile, type Payload, type SessionUpload,
 } from "./transfer";
 
 /** Over this size `upload` streams the file from disk instead of reading it into memory. */
@@ -107,7 +108,10 @@ async function uploadAndConfigure(filePath: string, opts: UploadOptions): Promis
   // into memory wholesale. Stream multipart parts straight from disk.
   const fileSize = statSync(filePath).size;
   if (!opts.direct && fileSize > LARGE_FILE_THRESHOLD) {
-    const large = await uploadLargeFile(opts.endpoint, filePath, fileName, contentType, fileSize, opts.skipExtraction);
+    const large = await withLargeFile(
+      { path: filePath, name: fileName, contentType, size: fileSize, skipExtraction: opts.skipExtraction },
+      (u) => uploadViaSession(opts.endpoint, u),
+    );
     if (!large) {
       console.error("Error: Server does not support presigned uploads; file is too large for direct upload.");
       process.exit(1);
@@ -123,19 +127,20 @@ async function uploadAndConfigure(filePath: string, opts: UploadOptions): Promis
   if (opts.direct) {
     result = await direct();
   } else {
-    const presigned = await uploadViaSession(opts.endpoint, {
-      fileName, contentType, originalSize: payload.originalSize, encoding: payload.encoding, sha256: payload.sha256,
-      skipExtraction: payload.skipExtraction, source: bufferSource(payload.data),
-    });
-    result = presigned ?? await direct();
+    result = await uploadViaSession(opts.endpoint, sessionUpload(payload)) ?? await direct();
   }
 
   await finish(result, opts);
 }
 
+function sessionUpload({ data, ...payload }: Payload): SessionUpload {
+  return { ...payload, source: bufferSource(data) };
+}
+
 /** Options of `asset upload <id> <file>`. */
 export interface VersionUploadOptions {
   endpoint: string;
+  direct: boolean;
   json: boolean;
   skipExtraction?: boolean;
   /**
@@ -146,9 +151,9 @@ export interface VersionUploadOptions {
 }
 
 /**
- * `asset upload <id> <file>`: a new version, always through the Worker (the
- * server has no upload sessions for versions). Declares the hash like every
- * upload and sends the whole file.
+ * `asset upload <id> <file>`: a new version, sent the way `upload` sends a new
+ * asset: through a session, or through the server with `--direct` or when it
+ * has no presigned uploads.
  */
 export async function doUploadVersion(assetId: string, filePath: string, opts: VersionUploadOptions): Promise<void> {
   try {
@@ -157,15 +162,37 @@ export async function doUploadVersion(assetId: string, filePath: string, opts: V
     console.error(`Error: File not found: ${filePath}`);
     process.exit(1);
   }
-  const fileName = basename(filePath);
-  const payload = preparePayload(fileName, lookup(fileName), new Uint8Array(readFileSync(filePath)), opts.skipExtraction);
-  const data = await uploadVersionDirect(opts.endpoint, assetId, payload, opts.waitMinutes * 60_000);
+  const data = await sendVersion(assetId, filePath, opts);
   if (opts.json) {
     output(data, true);
   } else {
     console.log(`Version ${data.version.version} created: ${data.version.id}`);
     console.log(data.url);
   }
+}
+
+async function sendVersion(assetId: string, filePath: string, opts: VersionUploadOptions) {
+  const { endpoint, skipExtraction } = opts;
+  const waitMs = opts.waitMinutes * 60_000;
+  const name = basename(filePath);
+  const contentType = lookup(name);
+  const size = statSync(filePath).size;
+
+  if (!opts.direct && size > LARGE_FILE_THRESHOLD) {
+    const large = await withLargeFile(
+      { path: filePath, name, contentType, size, skipExtraction },
+      (u) => uploadVersionViaSession(endpoint, assetId, u, waitMs),
+    );
+    if (!large) {
+      console.error("Error: Server does not support presigned uploads; file is too large for direct upload.");
+      process.exit(1);
+    }
+    return large;
+  }
+
+  const payload = preparePayload(name, contentType, new Uint8Array(readFileSync(filePath)), skipExtraction);
+  const viaSession = opts.direct ? null : await uploadVersionViaSession(endpoint, assetId, sessionUpload(payload), waitMs);
+  return viaSession ?? uploadVersionDirect(endpoint, assetId, payload, waitMs);
 }
 
 /**

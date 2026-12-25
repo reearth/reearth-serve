@@ -14,6 +14,11 @@ export async function activeVersion(versions: VersionStore, asset: AssetMetadata
 /** Versions uploaded since then are extracted under their own prefix (ADR-005, amendment 2026-11-05). */
 const OWN_PREFIX_SINCE = Date.UTC(2026, 10, 8);
 
+/** Its declared hash is still being checked, and a mismatch deletes it: nothing may keep its bytes for good. */
+export function mayBeRejected(version: Pick<AssetVersion, "integrity" | "sha256">): boolean {
+  return version.integrity === "pending" && version.sha256 !== undefined;
+}
+
 /**
  * True for an archive version whose files may still lie under the asset's
  * prefix, mixed with the first upload's. Extracting it again ends that. For

@@ -203,7 +203,7 @@ shows it to the uploader**. The time an upload takes can (see below).
 - **Entity tags stay what they were.** A multipart upload's tag is not the
   MD5 of its bytes, while a blob written by one `PUT` has a plain MD5. So the
   tag the store gave a presigned upload is recorded on the row
-  (`store_etag`), and after a switch to a blob the row's `ETag`, its listed
+  (`store_etag` on an asset, in `meta` on a version), and after a switch to a blob the row's `ETag`, its listed
   `hash` and the tags of zip entries read in place are still built from it.
   Using the SHA-256 instead was rejected: released versions of the CLI compare
   only sizes when they do not know a listing's hash scheme, so `file sync`
@@ -334,8 +334,11 @@ otherwise have the sweep delete an object in use.
   is refused.
 - **Deleting an asset** retires its classic key in the same batch, with a
   grace period that starts no earlier than the last possible expiry of a URL
-  for it. Until then a client can still put an object there. Deleting a version
-  at a classic key retires it too, from that moment on.
+  for it. Until then a client can still put an object there. The classic keys of
+  its versions are retired the same way, except those of versions older than
+  two days: a write that began before the URL expired has had a day to end.
+  Deleting a version at a classic key retires it too, with the same start of
+  the grace period.
 - **A failed row write** does not delete anything, because the write may have
   been applied or may still arrive. The upload gives its keys up instead: the
   ledger refuses while the row exists, and once the keys are given up the row
@@ -902,10 +905,10 @@ an original uses, and the file listing passes them on.
 
 **Open issues.**
 
-- R2's store-side check on a presigned single `PUT` is still unconfirmed
-  against a real bucket. Nothing depends on the answer: without it, such
-  uploads go through the verification job. **To check R2**, or another store that
-  accepts the signing region `auto`, take a bucket
+- R2 checks a presigned single `PUT` that declares its hash. On a real bucket
+  on 2026-12-25 it refused other bytes with `400 BadDigest`, before and after
+  completion, and a missing or changed hash header with `403`. **To check
+  another bucket**, or another store that accepts the signing region `auto`, take a bucket
   that holds nothing of value and a key that may read, write and delete in it,
   put them into `CHECK_S3_ENDPOINT`, `CHECK_S3_BUCKET`, `CHECK_S3_ACCESS_KEY_ID`
   and `CHECK_S3_SECRET_ACCESS_KEY`, and run
@@ -996,16 +999,13 @@ an original uses, and the file listing passes them on.
 - A store that applies a write more than a day after it reported an error can
   leave an object at a classic key with no record of it. Under `blobs/` the
   listing finds such an object; under `assets/` nothing does.
-- An asset deleted soon after a direct upload, and any version deleted at a
-  classic key, leaves a `retired` record for a
+- An asset deleted soon after a direct upload, with each of its versions
+  from the last two days at a classic key, and any version deleted at one, leaves a `retired` record for a
   key that no URL was ever issued for. The sweep drops it within two days,
   or later when more is deleted than its rounds can take.
 - The CLI's wait for a pending first upload is 30 minutes by default. Hashing
   a 250 GiB upload can take about that long once the container is running, so
   a version uploaded right after such an upload may need a longer `--wait`.
-- New versions have no upload session. `asset upload` reads the file into
-  memory and sends it through the Worker, so versions are limited to what the
-  Worker accepts (100 MB on Cloudflare).
 - Files over 1 GiB are uploaded by the CLI without gzip: compressing them
   would take another full pass to learn the size before the parts are cut.
 - `file sync` cannot use the SHA-256 of a gzip-stored file (it names the

@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import type { AppEnv } from "../../types";
-import { registerCreateUploadSessionRoute } from "./create-upload-session";
+import { registerCreateUploadSessionRoute, registerCreateVersionUploadSessionRoute } from "./create-upload-session";
 import { registerCompleteUploadSessionRoute } from "./complete-upload-session";
 import { registerUploadRoute } from "./upload";
 import { registerListFilesRoute } from "./list-files";
@@ -44,6 +44,7 @@ registerListFilesRoute(assetRoutes);
 registerExtractRoute(assetRoutes);
 registerSignedUrlsRoute(assetRoutes);
 registerUploadVersionRoute(assetRoutes);
+registerCreateVersionUploadSessionRoute(assetRoutes);
 registerUpdateAssetRoute(assetRoutes);
 registerGetRoute(assetRoutes);
 registerDeleteRoute(assetRoutes);

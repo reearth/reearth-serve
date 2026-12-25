@@ -148,13 +148,14 @@ asset
   .description("Upload a new version to an existing asset")
   .argument("<id>", "Asset ID")
   .argument("<file>", "File to upload")
+  .option("--direct", "Force direct upload (skip presigned URL)")
   .option("--no-extract", "Skip automatic archive extraction")
   .option(
     "--wait <minutes>",
     "While the asset's first upload is still being verified, wait this long before giving up (0: fail at once)",
     "30",
   )
-  .action(async (id: string, file: string, cmdOpts: { extract?: boolean; wait: string }) => {
+  .action(async (id: string, file: string, cmdOpts: { direct?: boolean; extract?: boolean; wait: string }) => {
     const opts = program.opts<{ endpoint: string; json: boolean }>();
     const waitMinutes = Number(cmdOpts.wait);
     if (!Number.isFinite(waitMinutes) || waitMinutes < 0) {
@@ -162,7 +163,8 @@ asset
       process.exit(1);
     }
     await doUploadVersion(id, file, {
-      endpoint: opts.endpoint, json: opts.json, skipExtraction: cmdOpts.extract === false, waitMinutes,
+      endpoint: opts.endpoint, json: opts.json, direct: cmdOpts.direct ?? false,
+      skipExtraction: cmdOpts.extract === false, waitMinutes,
     });
   });
 
