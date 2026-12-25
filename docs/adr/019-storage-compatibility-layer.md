@@ -306,7 +306,8 @@ APIs the strong ETag of an entry names its decoded bytes, whole or in part. Its 
 so no client joins parts of the two. For an object stored as gzip it is the
 other way round, and on the public objects host it is so for both, as under
 `/files`. A read whose `If-Match` does not name the strong tag of what it would
-get answers `412`. An encrypted entry, or one compressed with a method other
+get answers `412`. The tag may come without quotes, as clients send the `etag`
+of an object resource. An encrypted entry, or one compressed with a method other
 than store and deflate, is listed and its read answers `501`.
 
 **A list is merged and bounded.** Keys come in UTF-8 byte order: the
