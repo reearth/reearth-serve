@@ -28,9 +28,16 @@ async function issueCredential(db: SqlClient, id: string, by: string, at = BEFOR
   );
 }
 
+async function issueAccessKey(db: SqlClient, id: string, by: string, at = BEFORE): Promise<void> {
+  await db.execute(
+    "INSERT INTO compat_access_keys (access_key_id, project_id, bucket, role, secret, key_ring_id, created_by, created_at) VALUES (?1, 'p1', 'b', 'editor', x'00', 'k', ?2, ?3)",
+    [id, by, at],
+  );
+}
+
 const creators = async (db: SqlClient) => ({
   hosts: Object.fromEntries((await db.execute("SELECT hostname, created_by FROM site_hosts")).rows.map((r) => [r.hostname, r.created_by])),
-  credentials: Object.fromEntries((await db.execute("SELECT id, created_by FROM compat_credentials")).rows.map((r) => [r.id, r.created_by])),
+  credentials: Object.fromEntries((await db.execute("SELECT id, created_by FROM compat_credentials UNION ALL SELECT access_key_id, created_by FROM compat_access_keys")).rows.map((r) => [r.id, r.created_by])),
   actors: (await db.execute("SELECT id FROM event_actors ORDER BY id")).rows.map((r) => r.id),
 });
 
@@ -43,12 +50,14 @@ async function seedPeople(db: SqlClient): Promise<void> {
   await claimHost(db, "nobody.test", null);
   await issueCredential(db, "c-alice", ALICE);
   await issueCredential(db, "c-bob", "bob");
+  await issueAccessKey(db, "k-alice", ALICE);
+  await issueAccessKey(db, "k-bob", "bob");
   await insertEvents(db, [{ id: "e1", at: NOW - DAY, actor: { type: "user", id: "act_alice_p1" } }]);
 }
 
 const PEOPLE_AFTER = {
   hosts: { "alice.test": null, "bob.test": "bob", "nobody.test": null },
-  credentials: { "c-alice": "erased", "c-bob": "bob" },
+  credentials: { "c-alice": "erased", "c-bob": "bob", "k-alice": "erased", "k-bob": "bob" },
   actors: ["act_bob"],
 };
 
@@ -63,7 +72,7 @@ async function runFor(fx: Fixture, days: number): Promise<void> {
 
 /** A restore puts the whole database back to what `before` made of it. */
 async function restore(fx: Fixture, before: (db: SqlClient) => Promise<void>): Promise<void> {
-  for (const table of ["events", "event_actors", "event_exports", "event_tasks", "site_hosts", "compat_credentials", "webhook_deliveries"]) {
+  for (const table of ["events", "event_actors", "event_exports", "event_tasks", "site_hosts", "compat_credentials", "compat_access_keys", "webhook_deliveries"]) {
     await fx.db.execute(`DELETE FROM ${table}`);
   }
   await before(fx.db);
@@ -73,7 +82,7 @@ describe("erasing a person", () => {
   test("removes the link to them and nothing else, and again changes nothing", async () => {
     await seedPeople(f.db);
     const deps = { store: f.deps.erasures, list: null };
-    expect(await erase(deps, { userId: ALICE }, NOW)).toEqual({ changed: 4, complete: true });
+    expect(await erase(deps, { userId: ALICE }, NOW)).toEqual({ changed: 5, complete: true });
     expect(await creators(f.db)).toEqual(PEOPLE_AFTER);
     expect(await liveIds(f.db)).toEqual(["e1"]);
     expect(await erase(deps, { userId: ALICE }, NOW)).toEqual({ changed: 0, complete: true });
@@ -248,6 +257,6 @@ test("the schema has no other column that names who made a site host or a creden
       WHERE m.type = 'table' AND (c.name LIKE '%created_by%' OR c.name LIKE '%user_id%' OR c.name LIKE '%owner%') ORDER BY 1, 2`,
   );
   expect(rows.map((row) => `${row.tbl}.${row.col}`)).toEqual([
-    "compat_credentials.created_by", "event_actors.user_id", "members.user_id", "projects.owner_id", "site_hosts.created_by",
+    "compat_access_keys.created_by", "compat_credentials.created_by", "event_actors.user_id", "members.user_id", "projects.owner_id", "site_hosts.created_by",
   ]);
 });
