@@ -159,6 +159,19 @@ func TestOutageLosesNoMoreFilesThanUnlimitedRetries(t *testing.T) {
 	archive := buildArchive(t, "zip", entryNames(entries))
 	uploads := func(key string) bool { return strings.Contains(key, "/files/") }
 	wholeStore := func(string) bool { return true }
+	// Outside the outage, one file in a hundred fails its first upload, and one in
+	// a thousand its second too. The faults belong to files, not to the count of
+	// all uploads: that count depends on the order of the uploads, and could hit
+	// one file on each of its attempts, which loses it without any outage.
+	faults := map[string]int{}
+	for i, name := range entryNames(entries) {
+		switch {
+		case i%1000 == 0:
+			faults["assets/A/files/"+name] = 2
+		case i%100 == 0:
+			faults["assets/A/files/"+name] = 1
+		}
+	}
 
 	for _, tc := range []struct {
 		name     string
@@ -182,7 +195,7 @@ func TestOutageLosesNoMoreFilesThanUnlimitedRetries(t *testing.T) {
 					outageStart := time.Now().Add(10 * time.Second)
 					outageEnd := outageStart.Add(tc.length)
 					var mu sync.Mutex
-					uploaded := 0
+					attempts := map[string]int{}
 					storage.onAccess = func(key string) error {
 						// A chunk is written under the progress mutex, and virtual time
 						// stands still while a goroutine waits for a mutex.
@@ -192,12 +205,9 @@ func TestOutageLosesNoMoreFilesThanUnlimitedRetries(t *testing.T) {
 						if now := time.Now(); tc.affected(key) && now.After(outageStart) && now.Before(outageEnd) {
 							return errInjected
 						}
-						if !uploads(key) {
-							return nil
-						}
 						mu.Lock()
 						defer mu.Unlock()
-						if uploaded++; uploaded%100 == 0 {
+						if attempts[key]++; attempts[key] <= faults[key] {
 							return errInjected
 						}
 						return nil

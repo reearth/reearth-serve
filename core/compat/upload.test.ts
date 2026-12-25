@@ -4,7 +4,7 @@ import { fixture } from "../../adapters/memory/fixture";
 import { MemoryProjectStore } from "../../adapters/memory/site-fixture";
 import { initialHashState } from "./hash";
 import { objectLayer } from "./layer";
-import { applyChunk, resumableUploads, sweepUploads, UPLOAD_TTL_MS, type Chunk, type DeclaredHashes } from "./upload";
+import { applyChunk, MAX_CHUNKS, resumableUploads, sweepUploads, UPLOAD_TTL_MS, type Chunk, type DeclaredHashes } from "./upload";
 import type { BucketName, CredentialId, ObjectKey, PutMeta, UploadId, UploadPhase, UploadSession } from "./model";
 
 const BUCKET = "media";
@@ -29,6 +29,8 @@ describe("applyChunk", () => {
   const committed = { state: "committed", result: {} } as UploadPhase;
   const failed: UploadPhase = { state: "failed", error: { code: "precondition_failed" } };
   const known: UploadPhase = { ...OPEN, total: 150 } as UploadPhase;
+
+  const FULL = { ...OPEN, parts: Array.from({ length: MAX_CHUNKS }, (_, i) => ({ key: `k${i}`, size: 1 })) } as UploadPhase;
 
   test.each<[string, UploadPhase, Chunk, number, ReturnType<typeof applyChunk>]>([
     ["a committed session acks anything", committed, chunk(0, 10, null), 5000, { kind: "ack" }],
@@ -55,6 +57,10 @@ describe("applyChunk", () => {
       { kind: "reject", error: { code: "invalid", message: "The upload's total is 150 bytes, not 200." } }],
     ["a chunk past a total declared earlier is refused", known, chunk(100, 60, null), 0,
       { kind: "reject", error: { code: "invalid", message: "The chunk ends at byte 160, past the total of 150 bytes." } }],
+    ["a full session refuses another chunk, the final one too", FULL, chunk(100, 10, 110), 0,
+      { kind: "reject", error: { code: "invalid", message: "An upload holds at most 900 chunks. Use a larger chunk size." } }],
+    ["a full session acks a chunk it holds", FULL, chunk(50, 50, null), 0, { kind: "ack" }],
+    ["a full session commits", FULL, chunk(null, 0, 100), 0, { kind: "commit" }],
   ])("%s", (_, phase, c, now, want) => {
     expect(applyChunk(session(phase), c, now)).toEqual(want);
   });
@@ -188,14 +194,28 @@ describe("resumable uploads on the memory fixture", () => {
     expect(await uploads.status(id, BUCKET)).toEqual({ ok: true, value: { kind: "incomplete", received: 0 } });
   });
 
+  test("a session with as many chunks as it may hold keeps a small record, and still commits", async () => {
+    const f = await uploadFixture();
+    const id = await begin(f);
+    const { uploads } = f.as("cred-a");
+    for (let i = 0; i < MAX_CHUNKS; i++) {
+      expect((await uploads.append(id, BUCKET, { start: i, size: 1, total: null }, stream(bytesOf(1)), NO_HASH)).ok).toBe(true);
+    }
+    expect(JSON.stringify(await f.compat.findUpload(id as UploadId)).length).toBeLessThan(128 * 1024);
+    expect(await uploads.append(id, BUCKET, { start: MAX_CHUNKS, size: 1, total: null }, stream(bytesOf(1)), NO_HASH))
+      .toMatchObject({ ok: false, error: { code: "invalid" } });
+    expect(await uploads.append(id, BUCKET, { start: null, size: 0, total: MAX_CHUNKS }, null, NO_HASH)).toMatchObject({ ok: true, value: { kind: "committed" } });
+  });
+
   test("only the credential that began a session continues it, and only on its bucket", async () => {
     const f = await uploadFixture();
     const id = await begin(f);
     const other = f.as("cred-b").uploads;
     expect(await other.append(id, BUCKET, { start: 0, size: 3, total: 3 }, stream(bytesOf(3)), NO_HASH))
-      .toEqual({ ok: false, error: { code: "forbidden" } });
-    expect(await other.status(id, BUCKET)).toEqual({ ok: false, error: { code: "forbidden" } });
-    expect(await f.as("cred-a").uploads.status(id, "other-bucket")).toEqual({ ok: false, error: { code: "no_such_upload" } });
+      .toEqual({ ok: false, error: { code: "no_such_upload" } });
+    expect(await other.status(id, BUCKET)).toEqual({ ok: false, error: { code: "no_such_upload" } });
+    expect(await other.cancel(id, BUCKET)).toEqual({ ok: false, error: { code: "no_such_upload" } });
+    expect(await f.as("cred-a").uploads.status(id, "other-bucket")).toEqual({ ok: false, error: { code: "no_such_bucket" } });
     expect(await f.as("cred-a").uploads.status("nope", BUCKET)).toEqual({ ok: false, error: { code: "no_such_upload" } });
     expect(await f.staged()).toEqual([]);
   });
