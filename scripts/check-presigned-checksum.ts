@@ -59,7 +59,8 @@ export async function checkPresignedChecksum(target: Bucket, send: typeof fetch 
     change(headers);
     const status = await statusOf(await send(put.url, { method: "PUT", headers, body }));
     const head = await signed("HEAD", key);
-    if (!head.ok && head.status !== 404) throw new CheckError(`HEAD answered ${head.status}; the key needs read access`);
+    const found = await statusOf(head);
+    if (!head.ok && found !== 404) throw new CheckError(`HEAD answered ${found}; the key needs read access`);
     return { status, stored: head.ok, checksum: head.headers.get("x-amz-checksum-sha256") };
   };
   /** The same bytes, so that only the condition can refuse the second write. */

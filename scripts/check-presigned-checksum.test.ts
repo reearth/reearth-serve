@@ -53,15 +53,15 @@ test("a bucket that refuses a correct upload gives no answer rather than a good 
   await expect(checkPresignedChecksum(BUCKET, bucket({ bodies: true, headers: true, reports: true, once: true }, true).send)).rejects.toThrow("answered with 403");
 });
 
-test("a temporary failure gives no answer rather than a bad one, at every upload", async () => {
-  for (let failing = 1; failing <= 6; failing++) {
+test.each([["PUT", 6], ["HEAD", 4]])("a temporary failure of any %s gives no answer rather than a bad one", async (method, count) => {
+  for (let failing = 1; failing <= count; failing++) {
     const { objects, send } = bucket({ bodies: true, headers: true, reports: true, once: true });
-    let puts = 0;
+    let seen = 0;
     const flaky: typeof fetch = async (input, init) => {
       const request = new Request(input, init);
-      return request.method === "PUT" && ++puts === failing ? new Response(null, { status: 503 }) : send(request);
+      return request.method === method && ++seen === failing ? new Response(null, { status: 503 }) : send(request);
     };
-    await expect(checkPresignedChecksum(BUCKET, flaky), `PUT ${failing}`).rejects.toThrow("answered 503");
+    await expect(checkPresignedChecksum(BUCKET, flaky), `${method} ${failing}`).rejects.toThrow("answered 503");
     expect(objects.size).toBe(0);
   }
 });

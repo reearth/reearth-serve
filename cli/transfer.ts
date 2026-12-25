@@ -277,8 +277,8 @@ async function uploadPartWithRetry(url: string, data: Uint8Array, retries = 2): 
 
 const PUT_RETRY_DELAYS_MS = [1000, 5000];
 
-/** After a 5xx nobody knows whether the bytes were stored; 409 and 429 refuse them. */
-const mayRetryPut = (status: number) => status >= 500 || status === 409 || status === 429;
+/** After a 5xx nobody knows whether the bytes were stored; 409 and 429 refuse them. A 501 says that the store cannot do it. */
+const mayRetryPut = (status: number) => (status >= 500 && status !== 501) || status === 409 || status === 429;
 
 /**
  * The URL is signed to create only. A 412 after a lost answer or a 5xx is taken
