@@ -9,6 +9,7 @@ import type {
   Binding, BindingKind, BucketName, CompatBucket, CompatCredential, CredentialId, ObjectAccess,
   ExactHashes, FolderKey, ObjectInfo, ObjectKey, UploadId, UploadPhase, UploadSession,
 } from "./model";
+import type { AccessKeyStore } from "./access-key";
 
 export type BindingKey = ObjectKey | FolderKey;
 
@@ -67,6 +68,9 @@ export type CompatPublish = {
 };
 
 export interface CompatStore {
+  /** Access key pairs of the S3 front end. `deleteBucket` revokes them and `deleteProject` deletes them. */
+  readonly accessKeys: AccessKeyStore;
+
   findBucket(name: BucketName): Promise<CompatBucket | null>;
   listBuckets(projectId: string): Promise<CompatBucket[]>;
   /**

@@ -8,6 +8,7 @@ import {
 } from "../../core/compat/repository";
 import { ProjectGone } from "../../core/asset/repository";
 import { isServiceRole } from "../../core/auth/types";
+import { MemoryAccessKeyStore } from "./compat-s3";
 
 export type VersionsOf = (assetId: string) => { id: string; version: number }[];
 
@@ -23,6 +24,8 @@ export class MemoryCompatStore implements CompatStore {
   readonly generations = new Map<string, number>();
   readonly credentials = new Map<string, CompatCredential>();
   readonly uploads = new Map<string, UploadSession>();
+
+  readonly accessKeys = new MemoryAccessKeyStore((bucket) => this.buckets.get(bucket)?.projectId);
 
   constructor(
     private readonly versionsOf: VersionsOf = () => [],
@@ -55,6 +58,7 @@ export class MemoryCompatStore implements CompatStore {
     for (const c of this.credentials.values()) {
       if (c.bucket === name && c.revokedAt === null) this.credentials.set(c.id, { ...c, revokedAt });
     }
+    this.accessKeys.revokeBucket(name, revokedAt);
     for (const u of this.uploads.values()) if (u.bucket === name) this.uploads.delete(u.id);
     this.buckets.delete(name);
     this.generations.delete(name);
@@ -64,6 +68,7 @@ export class MemoryCompatStore implements CompatStore {
     const names = new Set([...this.buckets.values()].filter((b) => b.projectId === projectId).map((b) => b.name));
     for (const [id, row] of this.bindings) if (names.has(row.bucket)) this.bindings.delete(id);
     for (const [id, u] of this.uploads) if (names.has(u.bucket)) this.uploads.delete(id);
+    this.accessKeys.deleteProject(projectId);
     for (const [id, c] of this.credentials) if (c.projectId === projectId) this.credentials.delete(id);
     for (const name of names) {
       this.buckets.delete(name);
