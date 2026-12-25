@@ -25,10 +25,3 @@ export function exporterConfig(env: Omit<ExporterEnv, "DB" | "STAGING" | "WAREHO
   if (!URL.canParse(CATALOG_URI) || new URL(CATALOG_URI).protocol !== "https:") throw new Error("CATALOG_URI must be an https URL");
   return { retention: parseEventRetention(env, MIN_LIVE_DAYS_ON_D1), catalog: { CATALOG_URI, CATALOG_WAREHOUSE, CATALOG_TOKEN } };
 }
-
-const MIN_SECRET_LENGTH = 32;
-
-/** Null when the secret is missing or too short to be one: then no request is let in. */
-export function operatorSecret(env: Pick<ExporterEnv, "OPERATOR_SECRET">): string | null {
-  return env.OPERATOR_SECRET && env.OPERATOR_SECRET.length >= MIN_SECRET_LENGTH ? env.OPERATOR_SECRET : null;
-}

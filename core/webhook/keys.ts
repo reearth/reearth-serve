@@ -9,6 +9,7 @@ const KEY_BYTES = 32;
 const MAX_KEYS = 2;
 const SHAPE = 'expected {"active":"<kid>","keys":{"<kid>":"<base64 of 32 bytes>"}}';
 
+/** The errors name no key ID and no key: they are logged. */
 export function parseWebhookSecretKeys(raw: string): WebhookKeyRing {
   let parsed: unknown;
   try {
@@ -21,22 +22,22 @@ export function parseWebhookSecretKeys(raw: string): WebhookKeyRing {
   if (typeof active !== "string" || typeof keys !== "object" || keys === null || Array.isArray(keys)) throw keysError(SHAPE);
   const entries = Object.entries(keys);
   if (entries.length > MAX_KEYS) throw keysError(`lists ${entries.length} keys; at most ${MAX_KEYS} are allowed`);
-  const ring = entries.map(([kid, key]) => webhookKey(kid, key));
+  const ring = entries.map(([kid, key], i) => webhookKey(kid, key, `key ${i + 1} of ${entries.length}`));
   const activeKey = ring.find((key) => key.kid === active);
-  if (!activeKey) throw keysError(`active key ${active} is not listed`);
+  if (!activeKey) throw keysError("the active key is not listed");
   return { active: activeKey, inactive: ring.find((key) => key !== activeKey) ?? null };
 }
 
-function webhookKey(kid: string, encoded: unknown): WebhookKey {
+function webhookKey(kid: string, encoded: unknown, which: string): WebhookKey {
   if (kid === "") throw keysError("a key id is empty");
-  if (typeof encoded !== "string") throw keysError(`key ${kid} is not a base64 string`);
+  if (typeof encoded !== "string") throw keysError(`${which} is not a base64 string`);
   let binary: string;
   try {
     binary = atob(encoded);
   } catch {
-    throw keysError(`key ${kid} is not valid base64`);
+    throw keysError(`${which} is not valid base64`);
   }
-  if (binary.length !== KEY_BYTES) throw keysError(`key ${kid} is ${binary.length} bytes, not ${KEY_BYTES}`);
+  if (binary.length !== KEY_BYTES) throw keysError(`${which} is ${binary.length} bytes, not ${KEY_BYTES}`);
   return { kid: kid as WebhookKeyId, key: Uint8Array.from(binary, (char) => char.charCodeAt(0)) };
 }
 
