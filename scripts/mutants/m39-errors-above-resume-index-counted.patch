@@ -4,7 +4,7 @@ kills: ^TestResumeCountsAnErrorAboveTheResumeIndexOnce$
 diff --git a/container/archive-extractor/progress.go b/container/archive-extractor/progress.go
 --- a/container/archive-extractor/progress.go
 +++ b/container/archive-extractor/progress.go
-@@ -125,7 +125,8 @@
+@@ -124,8 +124,9 @@
  func (p *runProgress) failed(ctx context.Context, e EntryError) error {
  	p.mu.Lock()
  	p.cp.keepError(e)
@@ -14,3 +14,4 @@ diff --git a/container/archive-extractor/progress.go b/container/archive-extract
  	p.w.manifest.AddFailed(ctx, e.Path, &p.chunkIndex)
  	cp, due := p.takeCheckpoint(ctx, false)
  	p.mu.Unlock()
+ 	if !due {
