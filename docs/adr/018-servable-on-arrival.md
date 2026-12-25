@@ -91,8 +91,8 @@ is accepted now:
    waits for its extraction. Until that finishes, its file list is empty and
    an entry answers `404` unless the extractor has already written it. If the
    extraction fails, it stays that way. The uploaded archive itself can still
-   be downloaded. A zip that cannot be read in place, such as a damaged one,
-   follows the same rule. In a zip, an entry that is encrypted, or compressed with a
+   be downloaded. An entry of a zip that cannot be read in place, such
+   as a damaged one, answers `404` until the extraction finishes. In a zip, an entry that is encrypted, or compressed with a
    method other than store and deflate, answers `501`.
 2. **After extraction finishes, only extracted files are served**, unless
    `SERVE_MISSED_ENTRIES_FROM_ORIGINAL` is on. A file
