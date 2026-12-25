@@ -400,6 +400,7 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
     cacheControl: cacheControlFor({ pinned: immutable, contentType: sentMediaType(located.mediaType) }, policy),
     siteHost: rules.siteDisposition,
     storedEncoding: "omit",
+    farRange: "whole",
   });
 
   // `_headers` rules go on first, so everything the handler sets below — and
@@ -492,10 +493,10 @@ fileRoutes.get("/:id/:path{.+}",
       "For a single-file asset `path` is its filename; for an archive it is the entry path inside the archive and may contain `/`. A zip entry is served from the original as soon as the upload completes, before extraction.",
       "`_thumbs/{size}.webp` (or `?thumb={size}` on any path) serves a generated WebP thumbnail.",
       "",
-      "Gzip-stored files are sent as-is with `Content-Encoding: gzip` when the request has `Accept-Encoding: gzip` and no `Range`; otherwise they are decompressed on the fly.",
+      "Gzip-stored files are sent as-is with `Content-Encoding: gzip` when the request has `Accept-Encoding: gzip` and no `Range`; otherwise they are decompressed on the fly. A `Range` that starts more than 64 MiB in, or whose `If-Range` does not hold, counts as none here.",
       "",
       "Conditional requests: every file carries an `ETag`, and an `If-None-Match` that matches it answers `304` with no body. `If-Modified-Since` is ignored: no `Last-Modified` is sent.",
-      "`Range` takes one `bytes` range, `bytes=<first>-`, `bytes=<first>-<last>` or the suffix `bytes=-<n>`. A first byte at or past the end answers `416`; a malformed or inverted range, another unit or several ranges are ignored and the full file is returned with `200`, as is any range on a gzip-stored file whose original size is unknown. With `If-Range`, the range is honored only when its value is the file's current strong `ETag`; otherwise, and for every date and every gzip-stored file, the full file is returned with `200`.",
+      "`Range` takes one `bytes` range, `bytes=<first>-`, `bytes=<first>-<last>` or the suffix `bytes=-<n>`. A first byte at or past the end answers `416`; a malformed or inverted range, another unit or several ranges are ignored and the full file is returned with `200`, as is any range on a gzip-stored file whose original size is unknown, and a range that starts more than 64 MiB into a gzip-stored file, because gzip decodes only from its start. With `If-Range`, the range is honored only when its value is the file's current strong `ETag`; otherwise, and for every date and every gzip-stored file, the full file is returned with `200`.",
       "",
       "Here, on the shared origin, only types a browser shows without running script are `inline`; HTML, SVG, XML, JavaScript, PDF and every other type download as an `attachment` with `Content-Security-Policy: sandbox`. A hosted site renders on its site host only.",
       "",
@@ -512,7 +513,7 @@ fileRoutes.get("/:id/:path{.+}",
       { name: "path", in: "path", required: true, schema: { type: "string" }, description: "Filename, or a path inside an extracted archive (may contain `/`, sent raw or escaped as `%2F`). Decoded once; a `.` or `..` segment, a backslash, NUL, or a `%2F` left after decoding answers 400" },
       { name: "thumb", in: "query", required: false, schema: { type: "string", enum: [...THUMBNAIL_SIZES] }, description: "Serve the WebP thumbnail of this size instead of the file. Any other value → 400" },
       { name: "Range", in: "header", required: false, schema: { type: "string", pattern: "^bytes=(\\d+-\\d*|-\\d+)$" }, description: "Single byte range, `bytes=<start>-`, `bytes=<start>-<end>` or `bytes=-<n>` for the last n bytes. Multi-range forms are ignored" },
-      { name: "Accept-Encoding", in: "header", required: false, schema: { type: "string" }, description: "If it contains `gzip`, gzip-stored files are passed through compressed (non-Range requests only)" },
+      { name: "Accept-Encoding", in: "header", required: false, schema: { type: "string" }, description: "If it accepts `gzip`, gzip-stored files are passed through compressed when there is no `Range`" },
       { name: "If-None-Match", in: "header", required: false, schema: { type: "string" }, description: "One or more entity tags, or `*`. Compared weakly against the `ETag`; a match answers `304`" },
     ],
     responses: {
@@ -619,13 +620,21 @@ interface ReadConditions {
   ifNoneMatch: string | undefined;
 }
 
+/** `q=0` refuses a coding (RFC 9110 §12.4.2). */
+function acceptsGzip(acceptEncoding: string): boolean {
+  return acceptEncoding.toLowerCase().split(",").some((item) => {
+    const [coding, ...params] = item.split(";").map((part) => part.trim());
+    return (coding === "gzip" || coding === "x-gzip") && !params.some((param) => /^q=0(\.0*)?$/.test(param));
+  });
+}
+
 function conditionsOf(request: Request): ReadConditions {
   const rangeHeader = request.headers.get("Range") ?? undefined;
   return {
     range: parseRange(rangeHeader),
     rangeHeader,
     ifRange: request.headers.get("If-Range") ?? undefined,
-    clientAcceptsGzip: (request.headers.get("Accept-Encoding") ?? "").includes("gzip"),
+    clientAcceptsGzip: acceptsGzip(request.headers.get("Accept-Encoding") ?? ""),
     ifNoneMatch: request.headers.get("If-None-Match") ?? undefined,
   };
 }
@@ -635,6 +644,8 @@ interface ServeOptions extends ReadConditions {
   siteHost: boolean;
   quotedEtag?: string;
   storedEncoding: "label" | "omit";
+  /** What a range past `MAX_DECODED_BEFORE_RANGE` gets: its part, or the whole file. */
+  farRange: "part" | "whole";
 }
 
 const SERVICE_GRANT: ServiceGrant = { proof: "service" };
@@ -642,6 +653,7 @@ const SERVICE_GRANT: ServiceGrant = { proof: "service" };
 export interface DeliveryTarget {
   object: OpenObject;
   quotedEtag: string;
+  farRange: ServeOptions["farRange"];
 }
 
 /**
@@ -659,7 +671,7 @@ async function locateSentAs(object: OpenObject, quotedEtag: string, { range, ifR
   return object.locate({ range: null, ifRange: undefined });
 }
 
-export async function deliverObject(request: Request, { object, quotedEtag }: DeliveryTarget): Promise<Response | null> {
+export async function deliverObject(request: Request, { object, quotedEtag, farRange }: DeliveryTarget): Promise<Response | null> {
   const conditions = conditionsOf(request);
   const located = await locateSentAs(object, quotedEtag, conditions);
   if (!located) return null;
@@ -673,6 +685,7 @@ export async function deliverObject(request: Request, { object, quotedEtag }: De
     siteHost: false,
     quotedEtag,
     storedEncoding: "label",
+    farRange,
   });
   if (res.status === 404) return null;
   res.headers.set("X-Content-Type-Options", "nosniff");
@@ -687,13 +700,25 @@ function undecodableResponse(): Response {
   });
 }
 
+/** The most that is decoded only to be skipped, for a reader who needs no credentials. */
+export const MAX_DECODED_BEFORE_RANGE = 64 * 1024 * 1024;
+
+/** Gzip decodes only from its start, so a range costs everything before it. RFC 9110 §14.2 lets a server ignore any range. */
+function startsTooFarIn(range: RangeRequest | null, { originalSize }: Located): boolean {
+  if (originalSize === "unknown") return false;
+  const part = resolveRange(range, originalSize);
+  return part.kind === "part" && part.offset > MAX_DECODED_BEFORE_RANGE;
+}
+
 async function sendLocated(located: Located, opts: ServeOptions): Promise<Response> {
   const { file, rangeRead, mediaType, contentEncoding, displayName, originalSize } = located;
   const { clientAcceptsGzip } = opts;
   const isGzipStored = contentEncoding === "gzip";
   // A part of a gzip-stored file is cut from its decoded bytes, whose ETag is weak.
   const rangeEtag = isGzipStored ? undefined : opts.quotedEtag ?? representationEtag(file.etag, { transformed: false });
-  const { range, rangeHeader } = ifRangeHolds(opts.ifRange, rangeEtag) ? opts : { range: null, rangeHeader: undefined };
+  const isTooFar = isGzipStored && opts.farRange === "whole" && startsTooFarIn(opts.range, located);
+  const honorsRange = ifRangeHolds(opts.ifRange, rangeEtag) && !isTooFar;
+  const { range, rangeHeader } = honorsRange ? opts : { range: null, rangeHeader: undefined };
   // Pass the stored gzip bytes through untouched when the client can take
   // them and asked for the whole file; every other path decodes.
   const passthrough = isGzipStored && clientAcceptsGzip && !rangeHeader;
