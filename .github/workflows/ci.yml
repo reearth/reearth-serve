@@ -71,6 +71,35 @@ jobs:
       - run: npm ci
       - run: npm run test:e2e:node
 
+  e2e-workers:
+    name: E2E / Workers runtime
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Keep this job secretless: it runs PR-controlled code and Dockerfiles.
+    # The dev server builds the container images, but no test starts one: that
+    # needs credentials for an object store. Those tests are skipped.
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@v2.22.3
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      # The GCS compatibility suite drives the Go storage client (e2e/compat-gcs).
+      - uses: actions/setup-go@v5.6.0
+        with:
+          go-version-file: e2e/compat-gcs/go.mod
+          cache-dependency-path: e2e/compat-gcs/go.sum
+      - run: npm ci
+      - run: npm run test:e2e:dev -- --testTimeout=60000
+
   e2e-directory:
     name: E2E / external directory
     runs-on: ubuntu-latest
@@ -253,7 +282,7 @@ jobs:
   # above so the ruleset can require "CI" instead of tracking job names.
   ci:
     name: CI
-    needs: [check, build, e2e-node, e2e-directory, s3-storage, e2e-accounts, container-archive-extractor, container-thumbnail, migrations]
+    needs: [check, build, e2e-node, e2e-workers, e2e-directory, s3-storage, e2e-accounts, container-archive-extractor, container-thumbnail, migrations]
     if: always()
     runs-on: ubuntu-latest
     permissions: {}

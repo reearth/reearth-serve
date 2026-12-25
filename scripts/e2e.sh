@@ -62,10 +62,10 @@ WRANGLER_BACKUP="${WRANGLER_CONFIG}.bak.$$"
 cp "${WRANGLER_CONFIG}" "${WRANGLER_BACKUP}"
 
 # Inject OIDC vars into wrangler.toml vars section
-sed -i '' "/^BASE_URL = /a\\
+sed "/^BASE_URL = /a\\
 OIDC_ISSUER_URL = \"${OIDC_ISSUER}\"\\
 OIDC_AUDIENCE = \"e2e-audience\"
-" "${WRANGLER_CONFIG}"
+" "${WRANGLER_BACKUP}" > "${WRANGLER_CONFIG}"
 
 # Anonymous uploads and the internal-API secret are fail-closed wrangler
 # secrets in production (see core/app.ts). Supply them for the local dev
@@ -100,9 +100,10 @@ echo "Starting dev server on port ${PORT}..."
 SERVE_DEV_ALLOWED_HOSTS=".serve-e2e.test" npm run dev -- --port "$PORT" &
 DEV_PID=$!
 
-# Wait for the server to be ready
+# The dev server builds the container images before it listens, which takes
+# minutes without a Docker cache.
 echo "Waiting for server at ${ENDPOINT}..."
-for i in $(seq 1 30); do
+for i in $(seq 1 600); do
   if curl -sf "${ENDPOINT}/api/v1/health" > /dev/null 2>&1; then
     echo "Server is ready."
     break
@@ -115,7 +116,7 @@ for i in $(seq 1 30); do
 done
 
 if ! curl -sf "${ENDPOINT}/api/v1/health" > /dev/null 2>&1; then
-  echo "Server did not become ready within 30 seconds."
+  echo "Server did not become ready within 10 minutes."
   exit 1
 fi
 
