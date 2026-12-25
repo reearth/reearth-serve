@@ -172,6 +172,7 @@ Extracted archive entries and derived slots keep their per-version prefix.
 Their hashes are recorded in the extraction manifest and slot metadata
 (ADR-015 §3), and content-addressing them individually is a follow-up. The
 small-file count makes a blob-per-entry layout a different cost question.
+See "Hashes of extracted entries" below for what the manifest records.
 
 ### 4. Deduplication is invisible to the uploader, and scoped to the workspace
 
@@ -588,7 +589,9 @@ before; there is no `blobs/` layer yet.
 - Reads: `/files` sends `X-Content-SHA256` (CORS-exposed) only when the body
   is the upload's own stored bytes (whole, ranged, or gzip passed through),
   the row is `verified`, and the object was not replaced since completion (§5);
-  never for extracted entries, decompressed bodies, thumbnails or `404.html`. Asset and version JSON carry `sha256` and `integrity`.
+  never for extracted entries (see "Hashes of extracted entries"), decompressed
+  bodies, thumbnails or `404.html`. Asset and version JSON carry `sha256` and
+  `integrity`.
 
 **P1b — the verification job (done).** Every presigned upload the store did
 not vouch for is now hashed once by Serve.
@@ -844,6 +847,47 @@ ledger has a confirmed one. Code: `cli/transfer.ts` (uploads), `cli/hash.ts`
   reading the local file. Otherwise it falls back to the listing's MD5 `hash`,
   then to size. Local hashes are streamed.
 
+**Hashes of extracted entries (done).** The extractor hashes each entry's
+upload as the storage client reads it, so no entry is read twice or held in
+memory. The manifest line gains `sha256` and `integrity: "verified"`, the names
+an original uses, and the file listing passes them on.
+
+- The hash names the stored bytes, after gzip when the entry is stored
+  gzipped. `hash` stays the MD5 of the entry's own bytes. `verified` has its §1
+  meaning: Serve computed the hash over the bytes it stored. The archive
+  declares nothing to compare with.
+- No hash is better than a wrong one. When a path was stored more than once
+  with different bytes, or one upload of it failed and another succeeded, in
+  either order, the manifest lists the path without `sha256` and `integrity`.
+  A failed upload may still have been written, and last. This happens when a tar
+  repeats a name, and when a resumed run stores other bytes than the run before
+  it. Of the zip entries that end up under one path, only the last is stored,
+  and it keeps its hash. A path stored again with the same bytes keeps its hash
+  too.
+- One case is not covered. A tar repeats a name, the run stops after it stored
+  the later entry and before it noted that, and the client replaces the
+  archive through a URL that is still valid. If the new archive has the name
+  once, the next run may list the hash of bytes that were replaced.
+- When lines for a path disagree, the last stored one gives the size and MD5.
+  The final manifest is then built in a second pass, and the first pass stores
+  nothing, so a listing never shows a hash that is taken back later.
+- Both formats stay readable. Manifests and checkpoint chunks from before this
+  change have no such fields and list as they did. Readers of the old format
+  ignore the new fields. An archive extracted earlier gets hashes only when it
+  is extracted again; the backfill covers originals only.
+- The manifest stays bounded by the existing entry cap: a listed entry grows by
+  about 100 bytes. A failed upload adds one line to the job's temporary chunks,
+  never to the manifest, and none when its path is longer than the 1,024 bytes
+  a key can have.
+- `/files` does not send `X-Content-SHA256` for an extracted entry. The hash is
+  known only when the upload ends, too late for the object's own metadata, so
+  it lives in the manifest. Finding it there would cost an extra store read of
+  a file that grows with the archive, on each request. The listing has it.
+- A zip entry served or listed in place has no SHA-256, because Serve has not
+  hashed its bytes. The listing shows the archive's CRC-32 as `crc32:` in
+  `hash`. That finds accidental damage only: whoever makes the archive chooses
+  both the bytes and the CRC-32, so it is no protection against tampering.
+
 **Open issues.**
 
 - R2's store-side check on a presigned single `PUT` is still unconfirmed
@@ -953,8 +997,8 @@ ledger has a confirmed one. Code: `cli/transfer.ts` (uploads), `cli/hash.ts`
 - Files over 1 GiB are uploaded by the CLI without gzip: compressing them
   would take another full pass to learn the size before the parts are cut.
 - `file sync` cannot use the SHA-256 of a gzip-stored file (it names the
-  compressed bytes, and the download is decompressed), and extracted archive
-  entries carry only the extractor's MD5. Both fall back to MD5 or size.
+  compressed bytes, and the download is decompressed), nor compare an entry
+  whose manifest line has none. Both fall back to MD5 or size.
 - A blob's object metadata (`Content-Type`, `Content-Encoding`) is whatever its
   first writer sent. `/files` does not read it, but readers that go through
   the S3 API (the extractor and the verifier) get it with the bytes.

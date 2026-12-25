@@ -8,10 +8,10 @@ kills: ^TestDeletedAssetStopsARunOfFailures$/^tar$/^skipped$
 diff --git a/container/archive-extractor/progress.go b/container/archive-extractor/progress.go
 --- a/container/archive-extractor/progress.go
 +++ b/container/archive-extractor/progress.go
-@@ -125,12 +125,8 @@
- 	p.mu.Lock()
+@@ -127,12 +127,8 @@
  	p.cp.keepError(e)
  	p.settle(e.Index, outcome{errors: 1})
+ 	p.w.manifest.AddFailed(ctx, e.Path, &p.chunkIndex)
 -	cp, due := p.takeCheckpoint(ctx, false)
  	p.mu.Unlock()
 -	if !due {

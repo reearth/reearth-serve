@@ -474,11 +474,12 @@ export const fileEntrySchema = component("FileEntry", z.object({
   contentEncoding: z.string().optional(),
   hash: z.string().optional().describe("`md5:<hex>` for a single file or an extracted entry. `crc32:<8 hex>` for a zip entry listed in place from the central directory, before or without extraction."),
   /**
-   * SHA-256 of the stored bytes and its `integrity` (ADR-017), on the entry of
-   * a non-archive asset only; absent for rows stored before ADR-017 that the
-   * backfill has not reached, and for extracted archive entries. When
-   * `contentEncoding` is set the hash is of the encoded bytes, not of what a
-   * decompressing client ends up with.
+   * SHA-256 of the stored bytes and its `integrity` (ADR-017), for a single
+   * file and for an extracted entry. Absent for rows stored before ADR-017 that
+   * the backfill has not reached, for archives extracted before entries were
+   * hashed, for an entry whose stored bytes are in doubt, and for a zip entry
+   * listed in place. When `contentEncoding` is set the hash is of the encoded
+   * bytes, not of what a decompressing client ends up with.
    */
   sha256: z.string().optional(),
   integrity: integritySchema.optional(),
