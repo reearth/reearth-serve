@@ -321,6 +321,7 @@ original archive (eukarya-inc/compliance#258 REL-09). The contract is now:
 - A version job's status mirrors onto its version row (`pending` →
   `extracting` → `ready`/`failed`, plus `fileCount` and `extractedSize`),
   never onto the asset. The asset row only gets its demo expiry extended.
+  An expiry that a member set on a project's asset is never moved.
   Exhausting the retry budget fails the version, not the asset.
 
 ### Proposed amendment (2026-12-24): the original upload is version 0
