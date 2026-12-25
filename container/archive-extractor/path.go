@@ -69,7 +69,7 @@ func (d *RootPrefixDetector) Result(archiveFilename string) string {
 	}
 
 	baseName := archiveFilename
-	for _, ext := range []string{".tar.gz", ".tar.bz2", ".tgz", ".zip", ".tar"} {
+	for _, ext := range []string{".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tgz", ".txz", ".tzst", ".zip", ".7z", ".tar"} {
 		if strings.HasSuffix(strings.ToLower(baseName), ext) {
 			baseName = baseName[:len(baseName)-len(ext)]
 			break

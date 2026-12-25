@@ -89,7 +89,11 @@ describe("OpenAPI document", () => {
     const { paths, components } = await loadSpec();
     const sharedKeys = new Set(Object.values(components.parameters ?? {}).map((p) => `${p.in} ${p.name}`));
     // Deliberately different from the shared parameter of the same name.
-    const ownDefinition = new Set(["GET /files/{id}/{path} path id"]); // asset *or version* ID
+    const ownDefinition = new Set([
+      "GET /files/{id}/{path} path id", // asset *or version* ID
+      "GET /api/v1/projects/{id}/events query limit", // up to 200
+      "GET /api/v1/projects/{id}/events query cursor", // also takes "latest"
+    ]);
     const seen = new Map<string, string[]>();
     const drifted: string[] = [];
     for (const [path, ops] of Object.entries(paths)) {
@@ -225,8 +229,8 @@ describe("OpenAPI document", () => {
     type Media = { examples?: Record<string, { value: unknown }> };
     const { paths } = await loadSpec() as unknown as { paths: Record<string, Record<string, { requestBody?: { content: Record<string, Media> }; responses: Record<string, { content?: Record<string, Media> }> }>> };
     const create = paths["/api/v1/assets/uploads"].post;
-    expect(Object.keys(create.requestBody?.content["application/json"].examples ?? {})).toEqual(["single", "declared", "stated", "multipart"]);
-    expect(Object.keys(create.responses["201"].content?.["application/json"].examples ?? {})).toEqual(["single", "declared", "multipart"]);
+    expect(Object.keys(create.requestBody?.content["application/json"].examples ?? {})).toEqual(["single", "stated", "multipart"]);
+    expect(Object.keys(create.responses["201"].content?.["application/json"].examples ?? {})).toEqual(["gzip", "single", "multipart"]);
     expect(paths["/api/v1/assets/uploads/{id}/complete"].post.requestBody?.content["application/json"].examples).toHaveProperty("multipart");
     const ndjson = paths["/api/v1/assets/{id}/files"].get.responses["200"].content?.["application/x-ndjson"].examples ?? {};
     expect(typeof ndjson.archive?.value).toBe("string");
@@ -235,7 +239,7 @@ describe("OpenAPI document", () => {
   test("publishes the error codes and the stated upload encoding", async () => {
     const spec = await loadSpec() as unknown as { components: { schemas: Record<string, { properties?: Record<string, unknown>; enum?: string[] }> } };
     expect(spec.components.schemas.Error.properties).toHaveProperty("code");
-    expect(spec.components.schemas.ErrorCode.enum).toEqual(["checksum_mismatch", "upload_under_verification", "blob_unavailable"]);
+    expect(spec.components.schemas.ErrorCode.enum).toEqual(["checksum_mismatch", "upload_under_verification", "verification_stopped", "blob_unavailable"]);
     expect(spec.components.schemas.CreateUploadSessionRequest.properties).toHaveProperty("contentEncoding");
     expect(spec.components.schemas.UploadEncoding.enum).toEqual(["gzip", "identity"]);
     expect(spec.components.schemas.FileEntry.properties).toHaveProperty("sha256");
@@ -268,6 +272,22 @@ describe("OpenAPI document", () => {
     expect(paths["/files/{id}/{path}"].get.responses["503"]).not.toEqual({ $ref: "#/components/responses/TenancyUnavailable" });
   });
 
+  test("every operation with a JSON body declares 413, and the uploads of a file keep their own", async () => {
+    const { paths } = await loadSpec();
+    const shared = { $ref: "#/components/responses/BodyTooLarge" };
+    const json = Object.values(paths).flatMap((item) => Object.values(item))
+      .filter((op) => "application/json" in ((op as { requestBody?: { content?: object } }).requestBody?.content ?? {}));
+    expect(json.length).toBeGreaterThan(10);
+    // These can also exceed a storage quota, and say so.
+    const own = json.filter((op) => op.responses["413"] !== undefined && (op.responses["413"] as { $ref?: string }).$ref === undefined);
+    expect(own).toEqual([
+      paths["/api/v1/assets/uploads"].post, paths["/api/v1/assets/uploads/{id}/complete"].post, paths["/api/v1/assets/{id}/uploads"].post,
+    ]);
+    for (const op of own) expect(op.responses["413"]).toMatchObject({ description: expect.stringMatching(/^The request body is too large, or .*quota/) });
+    for (const op of json) if (!own.includes(op)) expect(op.responses["413"]).toEqual(shared);
+    expect(paths["/api/v1/assets"].post.responses["413"]).not.toEqual(shared);
+  });
+
   test("documents file delivery as anonymous, or a delivery token or bearer for a restricted asset", async () => {
     const spec = await loadSpec();
     const op = spec.paths["/files/{id}/{path}"]?.get;
@@ -276,6 +296,6 @@ describe("OpenAPI document", () => {
     expect(paramsOf(spec, op).map((p) => `${p.in}:${p.name}`)).toEqual(
       expect.arrayContaining(["path:id", "path:path", "query:thumb", "header:Range", "header:Accept-Encoding", "header:If-None-Match"]),
     );
-    expect(Object.keys(op.responses).sort()).toEqual(["200", "206", "301", "304", "400", "401", "403", "404", "416", "429", "501", "502", "503"]);
+    expect(Object.keys(op.responses).sort()).toEqual(["200", "206", "301", "304", "400", "401", "403", "404", "412", "416", "429", "501", "502", "503"]);
   });
 });

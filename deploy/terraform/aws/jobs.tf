@@ -7,9 +7,9 @@ resource "aws_ecs_cluster" "jobs" {
 
 locals {
   job_sizes = {
-    extractor = var.extractor
-    # libvips decodes the whole image.
-    thumbnail = { cpu = 1024, memory = 4096 }
+    extractor = merge(var.extractor, { tmp = 64 })
+    # libvips decodes the whole image, and keeps the pixels of a large one in /tmp.
+    thumbnail = { cpu = 1024, memory = 4096, tmp = 2048 }
   }
 }
 
@@ -27,7 +27,7 @@ resource "aws_ecs_task_definition" "job" {
     name  = "job"
     image = "${aws_ecr_repository.images[each.key].repository_url}@${each.value}"
     linuxParameters = merge(local.hardened.linuxParameters, {
-      tmpfs = [{ containerPath = "/tmp", size = 64, mountOptions = ["noexec", "nosuid", "nodev"] }]
+      tmpfs = [{ containerPath = "/tmp", size = local.job_sizes[each.key].tmp, mountOptions = ["noexec", "nosuid", "nodev"] }]
     })
     logConfiguration = {
       logDriver = "awslogs"

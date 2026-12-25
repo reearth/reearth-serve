@@ -13,12 +13,18 @@ type ExtractionLimits struct {
 	MaxEntries    int   // entries listed, directories included
 	MaxTotalBytes int64 // sum of what each entry may write
 	MaxRatio      int64 // bytes written per archive byte
+
+	// MaxDecoderMemory caps the dictionaries of the decoders open at one time.
+	// The other tables of an LZMA decoder, up to 6 MiB for each of the at most
+	// eight coders of a 7z folder, come on top.
+	MaxDecoderMemory int64
 }
 
 const (
 	envMaxArchiveEntries   = "MAX_ARCHIVE_ENTRIES"
 	envMaxExtractedBytes   = "MAX_EXTRACTED_BYTES"
 	envMaxCompressionRatio = "MAX_COMPRESSION_RATIO"
+	envMaxDecoderMemory    = "MAX_DECODER_MEMORY_BYTES"
 )
 
 // The basis for these values is in ADR-010, follow-up 2026-12-24.
@@ -26,6 +32,8 @@ var defaultExtractionLimits = ExtractionLimits{
 	MaxEntries:    1_000_000,
 	MaxTotalBytes: 4 << 40,
 	MaxRatio:      100,
+
+	MaxDecoderMemory: 3 << 29,
 }
 
 // ratioFloorBytes is the byte cap MaxRatio never lowers below, so a small
@@ -38,6 +46,15 @@ const tarOverheadPerEntry = 4 << 10
 
 var errArchiveLimit = errors.New("archive exceeds extraction limits")
 
+// errArchiveUnsupported marks an archive that uses a feature this extractor
+// does not implement.
+var errArchiveUnsupported = errors.New("archive is not supported")
+
+func errDecoderMemory(limit int64) error {
+	return fmt.Errorf("%w: the archive needs more than %d bytes of decoder memory (%s)",
+		errArchiveLimit, limit, envMaxDecoderMemory)
+}
+
 func (l ExtractionLimits) withDefaults() ExtractionLimits {
 	if l.MaxEntries <= 0 {
 		l.MaxEntries = defaultExtractionLimits.MaxEntries
@@ -47,6 +64,9 @@ func (l ExtractionLimits) withDefaults() ExtractionLimits {
 	}
 	if l.MaxRatio <= 0 {
 		l.MaxRatio = defaultExtractionLimits.MaxRatio
+	}
+	if l.MaxDecoderMemory <= 0 {
+		l.MaxDecoderMemory = defaultExtractionLimits.MaxDecoderMemory
 	}
 	return l
 }

@@ -225,7 +225,7 @@ settings that every Node server has. These matter when you host Serve yourself:
 | `CONTAINER_MAX_RUNNING` | `4` | Extractions at once, and as many jobs for thumbnails |
 | `CONTAINER_THUMBNAIL_TIMEOUT_SECONDS` | `300` | When a thumbnail job is stopped |
 | `CONTAINER_EXTRACTOR_MEMORY_MB` | `1024` with Docker | Memory of an extraction. The cloud modules set it |
-| `THUMBNAIL_MAX_MEGAPIXELS` | `16` | Images up to this size get thumbnails inside the server, 30 at most. Larger ones go to a job. `0` sends all of them |
+| `THUMBNAIL_MAX_MEGAPIXELS` | `16` | Images up to this size get thumbnails inside the server, 30 at most. Larger ones, GIFs and WebP other than plain lossy go to a job, or get none without a launcher. `0` sends all of them |
 | `EXTRACTION_STUCK_THRESHOLD_SECONDS` | `1800` with a launcher | How long a job may be silent before it starts again |
 | `TRUSTED_PROXY_HOPS` | `0` | How many proxies append to `X-Forwarded-For`. Serve counts from the end, so a client cannot forge its address |
 | `TRUST_PROXY` | `false` | `true` only when the proxy replaces `X-Forwarded-For` and `CF-Connecting-IP`. Not together with `TRUSTED_PROXY_HOPS` |

@@ -179,6 +179,8 @@ npx tsx scripts/perf/run-anon.ts --buckets XL,XXL --limit 1 --poll-timeout 7200 
 
 ## How upload streaming works
 
+For a single PUT the script fetches the whole source zip first, because the upload session needs its SHA-256. `transferMs` is then the upload alone.
+
 For multipart uploads the script does **not** download the source zip to disk or memory. For each part `i`:
 
 ```

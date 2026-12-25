@@ -10,6 +10,9 @@ export const MOCK_OIDC = process.env.E2E_MOCK_OIDC ?? "http://localhost:18999";
  */
 export const INTERNAL_API_SECRET = process.env.E2E_INTERNAL_API_SECRET ?? "";
 
+/** The secret of `POST /api/internal/events/erasures` alone. */
+export const EVENT_ERASURE_SECRET = process.env.E2E_EVENT_ERASURE_SECRET ?? "";
+
 /** Headers authorizing a call to `/api/internal/*`. */
 export function internalHeaders(extra: Record<string, string> = {}): Record<string, string> {
   return { Authorization: `Bearer ${INTERNAL_API_SECRET}`, ...extra };

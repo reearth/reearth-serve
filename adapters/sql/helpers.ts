@@ -73,6 +73,11 @@ export function modelToRow(
   return result;
 }
 
+/** node:sqlite returns a BLOB as a Uint8Array, D1 as an array of numbers. */
+export function toBytes(value: unknown): Uint8Array<ArrayBuffer> {
+  return value instanceof Uint8Array ? new Uint8Array(value) : Uint8Array.from(value as number[]);
+}
+
 /** Encode a keyset cursor from created_at + id */
 export function encodeCursor(createdAt: number, id: string): string {
   return btoa(`${createdAt}:${id}`);

@@ -33,7 +33,7 @@ describe("compat buckets", () => {
     const res = await api(p.admin, "POST", `/projects/${p.id}/compat/buckets`, { name: p.bucket, mount });
     expect(res.status).toBe(201);
     expect(await res.json()).toEqual({
-      bucket: { name: p.bucket, projectId: p.id, mount, createdAt: expect.any(Number), defaultObjectAccess: "restricted" },
+      bucket: { name: p.bucket, projectId: p.id, mount, createdAt: expect.any(Number), defaultObjectAccess: "restricted", upstream: null },
     });
 
     const patch = (token: string, body: unknown) => api(token, "PATCH", `/projects/${p.id}/compat/buckets/${p.bucket}`, body);
@@ -96,7 +96,7 @@ describe.runIf(COMPAT_HOST)("compat credentials", () => {
     expect(JSON.parse(body)).toEqual({
       credentials: [{
         id: keyFile.private_key_id, projectId: p.id, bucket: p.bucket, role: "editor",
-        clientEmail: keyFile.client_email, label: "cms", createdBy: expect.any(String),
+        protocol: "gcs", clientEmail: keyFile.client_email, label: "cms", createdBy: expect.any(String),
         createdAt: expect.any(Number), revokedAt: null,
       }],
     });

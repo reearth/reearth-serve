@@ -1,0 +1,14 @@
+Only the streams of one 7z folder are capped.
+kills: ^TestSevenZipStreamsOfAllFoldersCountTogether$
+diff --git a/container/archive-extractor/sevenzip_header.go b/container/archive-extractor/sevenzip_header.go
+--- a/container/archive-extractor/sevenzip_header.go
++++ b/container/archive-extractor/sevenzip_header.go
+@@ -677,7 +677,7 @@
+ 		folders[i].firstStream = total
+ 		total += folders[i].streams
+ 		listedSizes += max(folders[i].streams-1, 0)
+-		if total > p.limits.MaxEntries {
++		if folders[i].streams > p.limits.MaxEntries {
+ 			return nil, fmt.Errorf("%w: more than %d entries (%s)", errArchiveLimit, p.limits.MaxEntries, envMaxArchiveEntries)
+ 		}
+ 	}

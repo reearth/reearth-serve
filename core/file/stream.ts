@@ -73,8 +73,8 @@ export function sliceStream(
         if (sent >= actualLength) {
           controller.close();
           reader.cancel();
-          return;
         }
+        return;
       }
     },
     cancel() {
@@ -148,6 +148,48 @@ if (import.meta.vitest) {
     else expect(await read).toBe(text);
   });
 
+  test("withLengthOnceEnded holds the last chunk until its source has ended without an error", async () => {
+    let source!: ReadableStreamDefaultController<Uint8Array>;
+    const reader = withLengthOnceEnded(new ReadableStream<Uint8Array>({ start: (c) => void (source = c) }), 6).getReader();
+    source.enqueue(new Uint8Array(3));
+    expect((await reader.read()).value?.length).toBe(3);
+    source.enqueue(new Uint8Array(3));
+    const last = reader.read();
+    await new Promise((r) => setTimeout(r, 5));
+    source.error(new Error("wrong checksum"));
+    await expect(last).rejects.toThrow("wrong checksum");
+  });
+
+  test("withLengthOnceEnded fails when data goes on after the declared length", async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        for (const byte of [1, 2, 3]) c.enqueue(new Uint8Array(2).fill(byte));
+        c.close();
+      },
+    });
+    const reader = withLengthOnceEnded(body, 4).getReader();
+    expect((await reader.read()).value).toEqual(new Uint8Array([1, 1]));
+    await expect(reader.read()).rejects.toThrow("longer than its declared 4 bytes");
+  });
+
+  test("withLengthOnceEnded gives a body that ends with an empty chunk whole", async () => {
+    const body = new ReadableStream<Uint8Array>({ start(c) { for (const n of [2, 2, 0]) c.enqueue(new Uint8Array(n)); c.close(); } });
+    expect((await new Response(withLengthOnceEnded(body, 4)).arrayBuffer()).byteLength).toBe(4);
+  });
+
+  test("sliceStream takes no more of its source than its reader has asked for", async () => {
+    let given = 0;
+    const input = new ReadableStream<Uint8Array>(
+      { pull(c) { given++; c.enqueue(new Uint8Array(10)); } },
+      { highWaterMark: 0 },
+    );
+    const reader = sliceStream(input, 25, 10_000).getReader();
+    expect((await reader.read()).value?.length).toBe(5);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(given).toBeLessThanOrEqual(4);
+    await reader.cancel();
+  });
+
   test("sliceStream works with multiple chunks", async () => {
     const input = new ReadableStream<Uint8Array>({
       start(c) {
@@ -185,6 +227,32 @@ type FixedLengthStreamClass = new (length: number) => TransformStream<Uint8Array
 export function withLength(body: ReadableStream<Uint8Array>, length: number): ReadableStream<Uint8Array> {
   const Fixed = (globalThis as { FixedLengthStream?: FixedLengthStreamClass }).FixedLengthStream;
   return body.pipeThrough(Fixed ? new Fixed(length) : exactLength(length));
+}
+
+/**
+ * `withLength` for a body whose last bytes are known to be right only once it
+ * ends, as gzip's checksum comes after the data. A client has a complete
+ * response at `length` bytes, so an error after them would go unseen.
+ */
+export function withLengthOnceEnded(body: ReadableStream<Uint8Array>, length: number): ReadableStream<Uint8Array> {
+  return withLength(body.pipeThrough(holdingLast(length)), length);
+}
+
+function holdingLast(length: number): TransformStream<Uint8Array, Uint8Array> {
+  let left = length;
+  let last: Uint8Array | undefined;
+  return new TransformStream({
+    transform(chunk, controller) {
+      if (chunk.byteLength === 0) return;
+      if (last) throw new Error(`the body is longer than its declared ${length} bytes`);
+      left -= chunk.byteLength;
+      if (left === 0) last = chunk;
+      else controller.enqueue(chunk);
+    },
+    flush(controller) {
+      if (last) controller.enqueue(last);
+    },
+  });
 }
 
 function exactLength(length: number): TransformStream<Uint8Array, Uint8Array> {

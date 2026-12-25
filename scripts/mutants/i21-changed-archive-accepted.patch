@@ -1,0 +1,14 @@
+Reads of two versions of the archive are combined.
+kills: ^TestNoIndexWhenTheArchiveChanges$
+diff --git a/container/archive-extractor/index_source.go b/container/archive-extractor/index_source.go
+--- a/container/archive-extractor/index_source.go
++++ b/container/archive-extractor/index_source.go
+@@ -60,7 +60,7 @@ func (p *pinnedArchive) check(body io.ReadCloser) (io.ReadCloser, error) {
+ 		err = errNoETag
+ 	case p.seen == nil:
+ 		p.seen = &info
+-	case *p.seen != info:
++	case false:
+ 		err = errSourceChanged
+ 	}
+ 	if err != nil {

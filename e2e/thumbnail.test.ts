@@ -1,37 +1,6 @@
 import { describe, test, expect, beforeAll } from "vitest";
 import { BASE, uploadFile } from "./helpers";
-
-// 100×100 solid-red JPEG, generated offline via `sips -s format jpeg`. Kept
-// inline so the test has no runtime image-encoding dependency.
-//
-// JPEG (not PNG) is used because jSquash's PNG codec does not reliably
-// load in wrangler dev's Vite environment — the same code paths work in
-// production. The end-to-end pipeline (queue → generator → R2 → delivery)
-// is exercised regardless of which format the source uses.
-function tinyImage(): { bytes: Uint8Array; filename: string; contentType: string } {
-  const b64 =
-    "/9j/4AAQSkZJRgABAQAASABIAAD/4QBMRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6AB" +
-    "AAMAAAABAAEAAKACAAQAAAABAAAAZKADAAQAAAABAAAAZAAAAAD/wAARCABkAGQDASIAAhEBAxEB/8QA" +
-    "HwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIh" +
-    "MUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVW" +
-    "V1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXG" +
-    "x8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQF" +
-    "BgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAV" +
-    "YnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOE" +
-    "hYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq" +
-    "8vP09fb3+Pn6/9sAQwACAgICAgIDAgIDBQMDAwUGBQUFBQYIBgYGBgYICggICAgICAoKCgoKCgoKDAwM" +
-    "DAwMDg4ODg4PDw8PDw8PDw8P/9sAQwECAgIEBAQHBAQHEAsJCxAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ" +
-    "EBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ/90ABAAH/9oADAMBAAIRAxEAPwD4vooor+Uz/fwKKKKACiii" +
-    "gAooooAKKKKACiiigAooooA//9D4vooor+Uz/fwKKKKACiiigAooooAKKKKACiiigAooooA//9H4vooo" +
-    "r+Uz/fwKKKKACiiigAooooAKKKKACiiigAooooA//9L4vooor+Uz/fwKKKKACiiigAooooAKKKKACiii" +
-    "gAooooA//9P4vooor+Uz/fwKKKKACiiigAooooAKKKKACiiigAooooA//9T4vooor+Uz/fwKKKKACiii" +
-    "gAooooAKKKKACiiigAooooA//9X4vooor+Uz/fwKKKKACiiigAooooAKKKKACiiigAooooA//9k=";
-  return {
-    bytes: Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)),
-    filename: "tiny.jpg",
-    contentType: "image/jpeg",
-  };
-}
+import { tinyImage } from "./tiny-image";
 
 // WebP signature: bytes 0-3 "RIFF", bytes 8-11 "WEBP".
 function isWebp(bytes: Uint8Array): boolean {
@@ -71,6 +40,7 @@ describe.skipIf(!thumbnailsAvailable)("Thumbnail generation and delivery", () =>
   let assetId: string;
 
   let sourceFilename: string;
+  let sessionId: string;
 
   beforeAll(async () => {
     const res = await fetch(`${BASE}/api/v1/health`);
@@ -81,6 +51,7 @@ describe.skipIf(!thumbnailsAvailable)("Thumbnail generation and delivery", () =>
     expect(upload.status).toBe(201);
     assetId = upload.body.asset.id;
     sourceFilename = src.filename;
+    sessionId = upload.sessionId!;
   });
 
   test("path form: /files/:id/_thumbs/xs.webp returns generated WebP", async () => {
@@ -121,11 +92,47 @@ describe.skipIf(!thumbnailsAvailable)("Thumbnail generation and delivery", () =>
     expect(res.headers.get("Cache-Control")).toContain("max-age=30");
   });
 
-  test("thumbnail response has immutable cache headers", async () => {
-    const res = await fetch(`${BASE}/files/${assetId}/_thumbs/xs.webp`);
-    expect(res.status).toBe(200);
-    const cc = res.headers.get("Cache-Control") ?? "";
-    expect(cc).toContain("immutable");
-    expect(cc).toContain("max-age=31536000");
+  test("an asset URL revalidates and a version URL is immutable", async () => {
+    const byAsset = await fetch(`${BASE}/files/${assetId}/_thumbs/xs.webp`);
+    expect(byAsset.headers.get("Cache-Control")).toBe("public, max-age=0, must-revalidate");
+    const etag = byAsset.headers.get("ETag")!;
+    expect(etag).toBeTruthy();
+    const same = await fetch(`${BASE}/files/${assetId}/_thumbs/xs.webp`, { headers: { "If-None-Match": etag } });
+    expect(same.status).toBe(304);
+
+    const src = tinyImage();
+    const res = await fetch(`${BASE}/api/v1/assets/${assetId}`, {
+      method: "POST",
+      headers: { "Content-Type": src.contentType, "X-Filename": src.filename, "X-Session-Id": sessionId },
+      body: src.bytes as BodyInit,
+    });
+    const { version } = await res.json() as { version: { id: string } };
+    const pinned = await pollThumbnail(`${BASE}/files/${version.id}/_thumbs/xs.webp`);
+    expect(pinned.headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");
   });
+});
+
+test("thumbnails can be requested again by the uploader only", async () => {
+  const src = tinyImage();
+  const upload = await uploadFile(src.bytes, src.filename, src.contentType);
+  const url = `${BASE}/api/v1/assets/${upload.body.asset.id}`;
+  const session = { "X-Session-Id": upload.sessionId! };
+  expect((await fetch(`${url}/thumbnails`, { method: "POST" })).status).toBe(404);
+
+  const res = await fetch(`${url}/thumbnails`, { method: "POST", headers: session });
+  if (!thumbnailsAvailable) {
+    expect(res.status).toBe(501);
+    return;
+  }
+  expect(res.status).toBe(202);
+  const { requestedAt } = await res.json() as { requestedAt: number };
+  const again = await fetch(`${url}/thumbnails`, { method: "POST", headers: session });
+  expect(again.status).toBe(429);
+  expect(Number(again.headers.get("Retry-After"))).toBeGreaterThan(0);
+
+  await expect.poll(async () => {
+    const body = await (await fetch(url, { headers: session })).json() as { asset: { thumbnails?: { generatedAt: number; sizes: string[] } } };
+    const { generatedAt = 0, sizes } = body.asset.thumbnails ?? {};
+    return generatedAt >= requestedAt && sizes;
+  }, { timeout: 30_000, interval: 500 }).toEqual(["xs"]);
 });

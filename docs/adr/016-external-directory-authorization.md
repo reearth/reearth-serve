@@ -47,7 +47,7 @@ Two problems shape the design. First, `core/auth/roles.ts` has no `project:uploa
 | `project` | `create_asset`, `update_asset`, `delete_asset`, `extract_asset`, `retry_job`, `manage_hosts` | editor |
 | `project` | `manage_webhooks`, `manage_compat` | admin |
 
-This table replaces the role and permission table of ADR-002. Project delete stays owner-only, as there. `workspace:update` is dropped, because no route uses it. `manage_webhooks` has no route yet. It is in the table so that webhook management needs no policy change later. `canManageRole` moves into the same file unchanged.
+This table replaces the role and permission table of ADR-002. Project delete stays owner-only, as there. `workspace:update` is dropped, because no route uses it. `manage_webhooks` is for the webhook routes of a project and for reading its events ([ADR-007](007-webhooks-and-event-log.md)). `canManageRole` moves into the same file unchanged.
 
 Any new action goes in through one procedure, the policy action change.
 
@@ -63,7 +63,7 @@ Any new action goes in through one procedure, the policy action change.
 - `CerbosAuthorizer` sends kind `workspace` or `project`, the workspace or project id as the resource id, `roles: [role]` and `attr: { workspaceId }`.
 - `VerifiedCaller` is `user`, and will also be `service` once decision 11 is built. Both hold a `BearerCredential`, which keeps the token in a `#private` field and prints `[redacted]` from `toJSON`, `toString` and `util.inspect`. Handlers never see the token.
 - `AuthUser` gains `id`, the directory key. It is `sub` in the local directory and the directory's user id with an external directory. `GET /me` still returns `sub`.
-- `TenantScope` is `{ workspaces, members, authorizer, admin }`, bound to one caller. Read ports and write ports are separate, and `admin: null` means another system owns membership. `members.listByUser(userId)` becomes `members.listForCaller()` with no row cap.
+- `TenantScope` is `{ workspaces, members, authorizer, admin }`, bound to one caller, with an optional `onDecision` that receives each decision for the log ([Decision latency](#decision-latency)). Read ports and write ports are separate, and `admin: null` means another system owns membership. `members.listByUser(userId)` becomes `members.listForCaller()` with no row cap.
 - `ListScope` is `session`, `project`, `workspace` or `visible`. `visible` carries the caller's workspace ids and owner id, so unscoped lists keep the caller's ownerless projects without a `members` join. SQL binds the ids as one JSON parameter through `json_each(?)`, so D1's 100-parameter limit never applies.
 - `ProjectStore.list` takes a `workspace` or `created` scope, where `created` carries `ownerId` and `memberOf`, and SQL binds `memberOf` through `json_each(?)` as it does for `visible`.
 
@@ -75,7 +75,7 @@ A public file read makes no directory call, and neither does a read that a deliv
 
 ### 2. One decision path
 
-`core/auth/access.ts` is the only caller of `Authorizer.check`. `authorizeWorkspace`, `authorizeProject`, `authorizeAsset` and `authorizeJob` return `ok`, `not_found` or `forbidden`, and replace the inline `members.find` plus `check` chains in the handlers. `deniedResponse` maps the decision to a status. `not_found` is always 404. `forbidden` is 403 on `POST /api/v1/projects` with a `workspaceId`, `DELETE /api/v1/workspaces/:id`, and the three member writes (`POST /api/v1/workspaces/:workspaceId/members`, and `PATCH` and `DELETE` on `/api/v1/workspaces/:workspaceId/members/:userId`), as today, because those routes pass `forbiddenAs: 403`. A route that names no `forbiddenAs` gets 404, so a caller who cannot act learns nothing about existence. Those routes are workspace and member reads, `GET` and `DELETE /api/v1/projects/:id`, asset, job and upload routes, and restricted `/files` reads. The ownerless-project shortcut and the anonymous session match stay as they are.
+`core/auth/access.ts` is the only caller of `Authorizer.check`. `authorizeWorkspace`, `authorizeProject`, `authorizeAsset` and `authorizeJob` return `ok`, `not_found` or `forbidden`, and replace the inline `members.find` plus `check` chains in the handlers. `deniedResponse` maps the decision to a status. `not_found` is always 404. `forbidden` is 403 on `POST /api/v1/projects` with a `workspaceId`, `DELETE /api/v1/workspaces/:id`, and the three member writes (`POST /api/v1/workspaces/:workspaceId/members`, and `PATCH` and `DELETE` on `/api/v1/workspaces/:workspaceId/members/:userId`), as today, because those routes pass `forbiddenAs: 403`. The routes that manage buckets and credentials of the storage-compatible API ([ADR-019](019-storage-compatibility-layer.md)) do the same, and so do the webhook and event routes of a project. A route that names no `forbiddenAs` gets 404, so a caller who cannot act learns nothing about existence. Those routes are workspace and member reads, `GET` and `DELETE /api/v1/projects/:id`, asset, job and upload routes, and restricted `/files` reads. The ownerless-project shortcut and the anonymous session match stay as they are.
 
 A list scoped by project checks the item action, so `GET /api/v1/assets?projectId=` checks `read_asset` and `GET /api/v1/jobs?projectId=` checks `read_job`, and listing an asset needs the same action as reading it. Trunk checked project `read` there. The `workspaceId` branches of the project, asset and job lists check `workspace:read`. Those branches and the unscoped asset and job lists are decided at workspace granularity, by `workspace:read` or the SQL visibility join, never per project. A policy that narrows one project does not hide that project's rows from those lists. The unscoped project list is also decided by membership, so a policy that denies one project does not hide its name from `GET /api/v1/projects`.
 
@@ -85,13 +85,13 @@ A list scoped by project checks the item action, so `GET /api/v1/assets?projectI
 
 ### 4. The permission check carries `resource_id`
 
-`DirectoryAuthorizer` calls `POST /api/permissions/check` with `service: "serve"`, the kind, the action, the workspace alias and, on project checks only, `resource_id` set to the project id. The contract requires a directory to ignore request fields it does not know. A directory without per-project roles drops `resource_id`, and one that adds them can apply them with no Serve release. The field name is one constant, `RESOURCE_ID_FIELD`.
+`DirectoryAuthorizer` calls `POST /api/permissions/check` with `service: "serve"`, the kind, the action, the workspace alias and, on project checks only, `resource_id` set to the project id. The contract requires a directory to ignore request fields it does not know. A directory without per-project roles drops `resource_id`, and one that adds them can apply them with no Serve release. One exception: with `BLOB_STORAGE_ENABLED` on, a role that lets someone upload to one project without reading the whole workspace must wait until Serve closes the timing gap in [ADR-017 §4](./017-content-addressed-blobs-and-integrity.md). The field name is one constant, `RESOURCE_ID_FIELD`.
 
 ### 5. No cross-request cache of aliases, memberships or decisions
 
-Aliases are mutable and reusable, so a cached alias could send a check to another tenant. A removal in the directory takes effect on the next request. Membership comes from one unpaginated `GET /api/workspaces?user_id=<self>`, fetched on first use and memoized for the request. The adapter drops a workspace whose `members` does not include the caller or where the caller's own role does not map, such as `limited`, drops a workspace whose `deleted_at` is set, and drops members that are not users. It refuses an answer that lists one workspace or one user twice, because the role would be ambiguous. Only the mapping from `sub` to directory user id is cached, under a key that also holds the issuer and the directory origin, in memory (at most 10,000 entries per isolate) and then KV, for one hour from the fetch. Both entries carry that expiry, so a KV hit cannot extend it. A miss is never cached. Concurrent lookups for one `sub` in an isolate share one `GET /api/users/me`. A KV read failure is a miss, and a KV write failure is logged and ignored. A 401 from the membership read or the check drops the cached mapping from memory and KV.
+Aliases are mutable and reusable, so a cached alias could send a check to another tenant. A removal in the directory takes effect on the next request. Membership comes from one unpaginated `GET /api/workspaces?user_id=<self>`, memoized for the request. For a `GET` or `HEAD` it starts as soon as the caller's directory user id is known, beside the request's own database reads. An answer that does not need it neither waits for it nor depends on its result. A request with another method reads it when a decision first needs it, after its body has arrived. A client that sends its body slowly could otherwise be decided on an old membership, or on an alias that names another workspace by then. The adapter drops a workspace whose `members` does not include the caller or where the caller's own role does not map, such as `limited`, drops a workspace whose `deleted_at` is set, and drops members that are not users. It refuses an answer that lists one workspace or one user twice, because the role would be ambiguous. Only the mapping from `sub` to directory user id is cached, under a key that also holds the issuer and the directory origin, in memory (at most 10,000 entries per isolate) and then KV, for one hour from the fetch. Both entries carry that expiry, so a KV hit cannot extend it. A miss is never cached. Concurrent lookups for one `sub` in an isolate share one `GET /api/users/me`. A KV read failure is a miss, and a KV write failure is logged and ignored. A 401 from the membership read or the check drops the cached mapping from memory and KV.
 
-A project-scoped request makes two directory calls, the membership read and the check. A restricted `/files` read with an OIDC bearer makes the same two. `GET /me` and unscoped lists make one. A public file read, a delivery-token read, an anonymous request and a service caller make none.
+A project-scoped request makes two directory calls, the membership read and the check. A restricted `/files` read with an OIDC bearer makes the same two. So does a request that is decided in one workspace: the workspace itself, its members, and a list narrowed with `workspaceId`. Every other `GET` under `/api/v1` with an OIDC bearer makes one, the membership read, also when it ends without a decision, such as a read of an asset that does not exist. The health check and the API documentation make none. A public file read, a delivery-token read, an anonymous request and a service caller make none.
 
 ### 6. An external directory is read-only in Serve
 
@@ -125,7 +125,7 @@ The adapter lives only in `adapters/external-directory/`, and `adapters/tenancy.
 
 ### 9. Boundaries are enforced by a test
 
-`scripts/boundaries.test.ts` runs in the unit project and fails `npm run check` in six cases. It sits outside `core/`, so rule 3 never matches the test's own patterns.
+`scripts/boundaries.test.ts` runs in the unit project and fails `npm run check` in seven cases. It sits outside `core/`, so rule 3 never matches the test's own patterns.
 
 1. A non-test file under `core/` or `shared/` imports from `adapters/` or `runtime/`. Files named `*.test.ts` are exempt from this rule only, because they test ports against `adapters/memory/`.
 2. A file outside `adapters/external-directory/` imports past its `index.ts`.
@@ -133,6 +133,7 @@ The adapter lives only in `adapters/external-directory/`, and `adapters/tenancy.
 4. A file other than `core/auth/access.ts` calls `Authorizer.check`, directly or through an alias of the authorizer.
 5. A file outside `adapters/` calls `reveal()` on a credential. `core/auth/types.ts`, which defines `BearerCredential`, is exempt.
 6. A file outside `adapters/external-directory/` and `e2e/` that is not a test statically imports or re-exports from `adapters/external-directory/`. Type-only imports are exempt.
+7. A file outside `core/archive/` imports past its `index.ts`.
 
 ### 10. Serve publishes the policy and the contract test
 
@@ -193,11 +194,11 @@ Serve calls the directory only while it handles a request with a verified token,
 
 **Negative**
 
-- A project-scoped request with an external directory makes two sequential round trips. A directory that limits lookups per user must leave room for one membership read per request.
+- A project-scoped request with an external directory makes two sequential round trips. For a `GET` the first one overlaps the reads of the asset and the project. A directory that limits lookups per user must leave room for one membership read per request.
 - Workspace and member writes answer 405 with an external directory.
 - The floor can be stricter than the directory. A platform-wide role grants nothing outside the caller's workspaces and nothing above the member's own role. A member with a role outside the contract is treated as a non-member.
 - Each directory mirrors `POLICY` by hand, and Serve's CI does not fail when one falls behind, except for the one directory described under Implementation reconciliation.
-- With an external directory a service caller is authorized by Serve, not by the directory. A key keeps working after the person who issued it leaves the workspace, until it is revoked. While the workspace is deactivated, only an operator can revoke it, in the database.
+- With an external directory a service caller is authorized by Serve, not by the directory. A key keeps working after the person who issued it leaves the workspace, until it is revoked. While the workspace is deactivated, only an operator can revoke it, with `npm run keys:revoke` on the database (see [the directory guide](../external-directory/README.md#deactivating-a-workspace)). Serve does not refuse such a key by itself: a request with a key carries no user token, and Serve has no other way to ask the directory about a workspace.
 - A project in a deactivated workspace answers 404 to every route, delete included, until the workspace is restored.
 
 **Default-mode behaviour changes**
@@ -207,7 +208,7 @@ Serve calls the directory only while it handles a request with a verified token,
 - A creator demoted to editor gets 404 on the delete. Trunk answered 204.
 - A creator removed from the workspace gets 404 on `GET /api/v1/projects/:id`. Trunk answered 200.
 - An unscoped `GET /api/v1/projects` lists the caller's created projects minus those in a workspace the caller no longer belongs to; trunk listed by `owner_id` alone, so a removed creator still saw the project's name and `workspaceId` while `GET /api/v1/projects/:id` answered 404.
-- Deleting a workspace that still has projects answers `409 {"error":"Workspace still has projects"}`. Delete its projects first. A project whose workspace is gone has no member who can pass the authorizer, so it could never be deleted.
+- Deleting a workspace that still has projects answers `409 {"error":"Workspace still has projects"}`. Delete its projects first. The check and the deletes of the workspace and its members are one atomic write, and a project is created only while its workspace exists, checked in the same statement as its row. With an external directory Serve has no workspace rows, so project create relies on the directory's answer alone. A project whose workspace is gone has no member who can pass the authorizer, so it could never be deleted.
 - The ownerless-project shortcut does not change, and the workspace owner still deletes workspace projects. Workspace read, member list and project read go through the authorizer with the same results for all four roles.
 - `GET /me` and unscoped lists see every membership. Trunk capped `listByUser` at 200. Unscoped lists include the caller's ownerless projects, which per-item access already allowed.
 - A Cerbos timeout or non-2xx answers 503 instead of 500.
@@ -219,8 +220,36 @@ Serve calls the directory only while it handles a request with a verified token,
 
 ## Follow-ups
 
-- Measure the two-call latency from Cloudflare Workers before adding any cache.
+- Measure the two-call latency from Cloudflare Workers before adding any cache. The log and the steps are in [Decision latency](#decision-latency).
 - Decide how a restricted key issued by a directory would reach Serve, if one is ever needed. Serve accepts only tokens from its OIDC issuer today.
+
+## Decision latency
+
+`AUTHORIZATION_SLOW_LOG_MS` makes the cost of decisions visible to an operator, on Cloudflare and on Node. When it is set, Serve writes one log line for each workspace or project decision that takes at least that many milliseconds. `0` logs every one of them. Unset logs none, and a value that is not a whole number is a config error.
+
+```
+{"event":"authorization_decision","kind":"project","action":"read","outcome":"allowed","ms":5}
+```
+
+`ms` covers the wait for the membership read and the check. For a `GET` the read started earlier (decision 5), so `ms` holds only what was left of it, and is less than the time the two calls took. `outcome` is `allowed`, `not_found`, `forbidden` or `error`. The line names no caller, workspace or project. The time is not in a response header, because it would tell a caller whether a refusal came from the membership read or from the check. Three things are not in `ms`: the lookup of the directory user id (cached for an hour, decision 5), the read of the project row, and the membership read of unscoped lists, which decide nothing per item. Two kinds of decision are not logged, because they make no directory call: those for storage-compatible credentials, and those on a project that has no workspace or does not exist.
+
+Measured on 2026-12-25, before the membership read of a `GET` started early, with sequential `GET /api/v1/projects/:id` requests by a workspace owner. Serve ran on Node 26 with in-memory SQLite, against `e2e/mock-directory.ts` on the same machine (Apple M3 Pro):
+
+| Directory | Decisions | Median decision | Median request |
+|---|---|---|---|
+| Local (SQLite) | 300 | under 1 ms | 5 ms |
+| Mock directory | 300 | 4 ms | 7 ms |
+| Mock directory, 25 ms added to each call | 150 | 65 ms | 73 ms |
+
+The numbers show that a decision costs the two sequential round trips and little else. They say nothing about a real network or directory. The machine was busy with other work, so the slowest requests are not reported.
+
+To measure on Workers, an operator:
+
+1. sets `AUTHORIZATION_SLOW_LOG_MS` to `0` on a deployment that uses an external directory and has normal traffic;
+2. collects the `authorization_decision` lines from Workers Logs for a day, and takes the median and the 95th percentile of `ms` for `outcome` `allowed`;
+3. sets it to a limit above that 95th percentile, so that only slow decisions stay in the log.
+
+A Worker's clock moves only when it waits for I/O. `ms` there is the time spent waiting for the directory.
 
 ## Implementation reconciliation
 

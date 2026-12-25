@@ -1,10 +1,19 @@
 import { Worker } from "node:worker_threads";
-import { TookTooLong } from "../../../adapters/container/launcher";
-import type { GeneratedThumbnail } from "../../../core/thumbnail/generator";
+import type { GeneratedThumbnail, InlineGenerator } from "../../../core/thumbnail/consumer";
+import type { InlineFormat } from "../../../core/thumbnail/plan";
+import { PermanentThumbnailFailure, ThumbnailTimeout, type InlineLimits } from "../../../core/thumbnail/port";
 
-export type ImageTask = { source: ArrayBuffer; contentType: string; maxPixels: number };
+export type ImageTask = { source: ArrayBuffer; format: InlineFormat; maxPixels: number };
 /** `failure` is about the image, so another attempt would end the same way. */
 export type TaskResult = { thumbnails: GeneratedThumbnail[] } | { failure: string };
+
+/** The encoded image is held in memory, next to its pixels. */
+const MAX_SOURCE_BYTES = 64 * 1024 * 1024;
+
+/** 0 leaves every image to a container. */
+export function inlineLimits(maxMegapixels: number): InlineLimits | null {
+  return maxMegapixels === 0 ? null : { maxBytes: MAX_SOURCE_BYTES, maxPixels: maxMegapixels * 1_000_000 };
+}
 
 /** Many times what the largest allowed image takes on a free processor. */
 const TIMEOUT_MS = 120_000;
@@ -21,23 +30,27 @@ const HEAP_MIB = 128;
 export class ThumbnailThread {
   readonly #entry: URL;
   readonly #timeoutMs: number;
+  readonly #maxPixels: number;
   /** One image at a time, because each may need hundreds of megabytes. */
   #last: Promise<unknown> = Promise.resolve();
 
-  constructor({ entry = new URL("./worker.mjs", import.meta.url), timeoutMs = TIMEOUT_MS }: { entry?: URL; timeoutMs?: number } = {}) {
+  constructor({ maxPixels, entry = new URL("./worker.mjs", import.meta.url), timeoutMs = TIMEOUT_MS }: { maxPixels: number; entry?: URL; timeoutMs?: number }) {
     this.#entry = entry;
     this.#timeoutMs = timeoutMs;
+    this.#maxPixels = maxPixels;
   }
 
   /**
-   * Takes over `source`, which is empty afterwards. Rejects when time runs out,
-   * because a busy machine may be the reason.
+   * Takes over `source`, which is empty afterwards. Running out of time is not
+   * a permanent failure, because a busy machine may be the reason.
    */
-  generate(task: ImageTask): Promise<TaskResult> {
-    const result = this.#last.then(() => this.#run(task));
-    this.#last = result.catch(() => {});
-    return result;
-  }
+  readonly generate: InlineGenerator = async (source, format) => {
+    const running = this.#last.then(() => this.#run({ source, format, maxPixels: this.#maxPixels }));
+    this.#last = running.catch(() => {});
+    const result = await running;
+    if ("failure" in result) throw new PermanentThumbnailFailure(result.failure);
+    return result.thumbnails;
+  };
 
   async #run(task: ImageTask): Promise<TaskResult> {
     const worker = new Worker(this.#entry, {
@@ -51,7 +64,7 @@ export class ThumbnailThread {
     let timer: NodeJS.Timeout | undefined;
     try {
       return await new Promise<TaskResult>((resolve, reject) => {
-        timer = setTimeout(() => reject(new TookTooLong(`no thumbnails after ${this.#timeoutMs / 1000} seconds`)), this.#timeoutMs);
+        timer = setTimeout(() => reject(new ThumbnailTimeout(`no thumbnails after ${this.#timeoutMs / 1000} seconds`)), this.#timeoutMs);
         worker.once("message", resolve);
         worker.once("error", (e: Error & { code?: string }) => {
           if (e.code === "ERR_WORKER_OUT_OF_MEMORY") resolve({ failure: "out of memory" });

@@ -2,7 +2,7 @@
 // (`adapters/memory/sqlite-node.ts`) instead of a hand-written D1 mock. The SQL is
 // the same string the Worker sends to D1, so a syntax or column mistake fails
 // here rather than in production (ADR-012 §3).
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { createSqliteClient } from "../memory/sqlite-node";
 import type { SqlClient } from "../../core/sql/port";
 import {
@@ -51,6 +51,13 @@ describe("SqlWorkspaceStore", () => {
     expect(await store.find("nope")).toBeNull();
     await store.delete("ws1");
     expect(await store.find("ws1")).toBeNull();
+  });
+
+  test("findMany reads the ones that exist, each once", async () => {
+    const store = new SqlWorkspaceStore(db());
+    for (const id of ["ws1", "ws2", "ws3"]) await store.save({ id, name: id, createdAt: 100, updatedAt: 100 });
+    expect((await store.findMany(["ws3", "nope", "ws1", "ws3"])).map((ws) => ws.id).sort()).toEqual(["ws1", "ws3"]);
+    expect(await store.findMany([])).toEqual([]);
   });
 });
 
@@ -243,6 +250,17 @@ describe("workspace list scope", () => {
   });
 });
 
+test("the columns of version 0 are no fields of the asset", async () => {
+  const sql = db();
+  const store = new SqlMetadataStore(sql);
+  await store.save(asset({ id: "a1" }), 3600);
+  await sql.execute("UPDATE assets SET original_version_id = 'v0', original_user_meta = '{}', version_mark = 2");
+  const internal = ["originalVersionId", "originalUserMeta", "originalDeletedAt", "versionMark"];
+  const found = await store.find("a1");
+  expect(found).not.toBeNull();
+  for (const name of internal) expect(found).not.toHaveProperty(name);
+});
+
 describe("SqlVersionStore", () => {
   test("save assigns increasing version numbers per asset", async () => {
     const store = new SqlVersionStore(db());
@@ -271,6 +289,60 @@ describe("SqlVersionStore", () => {
     expect((await store.findByAssetAndNumber("a2", 1))?.id).toBe("other");
     expect(await store.findByAssetAndNumber("a1", 3)).toBeNull();
     expect(await store.findByAssetAndNumber("a1", 0)).toBeNull();
+  });
+
+  describe("an asset with the version it serves", () => {
+    const stores = async (activeVersionId?: string) => {
+      const sql = db();
+      const assets = new SqlMetadataStore(sql);
+      const versions = new SqlVersionStore(sql);
+      const base = { version: 0, filename: "f", contentType: "text/plain", size: 1, createdAt: 1 };
+      await assets.save(asset({ id: "a1", activeVersionId }), 3600);
+      await assets.save(asset({ id: "empty" }), 3600);
+      for (const id of ["v1", "v2", "v3"]) await versions.save({ ...base, id, assetId: "a1" });
+      await versions.save({ ...base, id: "orphan", assetId: "gone" });
+      return { sql, assets, versions };
+    };
+
+    test.each([
+      ["its active version", "v2", "v2"],
+      ["its latest without an active version", undefined, "v3"],
+      ["its latest when the active version is gone", "deleted", "v3"],
+    ])("is %s", async (_, active, served) => {
+      const { assets, versions } = await stores(active);
+      const expected = { asset: await assets.find("a1"), version: await versions.find(served) };
+      expect(expected.version).not.toBeNull();
+      expect(await versions.findServed("a1")).toEqual(expected);
+      expect(await versions.findCurrent("a1")).toEqual({ ...expected, count: 3 });
+    });
+
+    test("is found by the ID of a version too, with that version, whichever is active", async () => {
+      const { assets, versions } = await stores("v2");
+      expect(await versions.findServed("v1")).toEqual({ asset: await assets.find("a1"), version: await versions.find("v1") });
+      expect(await versions.findCurrent("v1")).toBeNull();
+    });
+
+    test("may have no version", async () => {
+      const { assets, versions } = await stores();
+      const empty = { asset: await assets.find("empty"), version: null };
+      expect(await versions.findServed("empty")).toEqual(empty);
+      expect(await versions.findCurrent("empty")).toEqual({ ...empty, count: 0 });
+    });
+
+    test.each(["unknown", "orphan", "gone"])("is null without the asset: %s", async (id) => {
+      const { versions } = await stores();
+      expect(await versions.findServed(id)).toBeNull();
+      expect(await versions.findCurrent(id)).toBeNull();
+    });
+
+    test("comes from one transaction, so no write falls between the asset and the version", async () => {
+      const { sql, versions } = await stores();
+      const execute = vi.spyOn(sql, "execute");
+      const batch = vi.spyOn(sql, "batch");
+      await versions.findServed("a1");
+      await versions.findCurrent("a1");
+      expect([execute.mock.calls.length, batch.mock.calls.length]).toEqual([0, 2]);
+    });
   });
 
   test("findByAssetId, update, delete and deleteByAssetId", async () => {
@@ -328,6 +400,59 @@ describe("SqlJobStore", () => {
     expect(ids).toEqual(["failed", "progressed", "stuck-running"]);
   });
 
+  test("listRetriable picks by status, age, retries and progress, for each type, and no finished job", async () => {
+    const store = new SqlJobStore(db());
+    const now = Date.now();
+    const expected: string[] = [];
+    for (const type of ["archive-extraction", "integrity-verification", "integrity-backfill"] as const) {
+      for (const status of ["pending", "running", "failed", "completed"] as const) {
+        for (const stuck of [true, false]) {
+          for (const retryCount of [0, 3, 4]) {
+            for (const progressed of [true, false]) {
+              const id = [type, status, stuck, retryCount, progressed].join();
+              await store.save(job({ id, type, status, retryCount, updatedAt: stuck ? now - 10_000 : now + 10_000, fileCount: progressed ? 2 : 1, retryFileCount: 1 }));
+              if (status === "failed" ? retryCount <= 3 || progressed : status !== "completed" && stuck) expected.push(id);
+            }
+          }
+        }
+      }
+    }
+    const picked = (await store.listRetriable(5_000, 3, 1000)).map((j) => j.id);
+    expect(picked.sort()).toEqual(expected.sort());
+  });
+
+  test("a tried job goes behind the others, unless it changed since it was read", async () => {
+    const store = new SqlJobStore(db());
+    const old = Date.now() - 100_000;
+    for (const [i, id] of ["a", "b", "c", "d"].entries()) await store.save(job({ id, status: "failed", retryCount: 0, updatedAt: old + i, fileCount: 7, error: "e" }));
+    const read = await store.listRetriable(5_000, 3, 3);
+    expect(read.map((j) => j.id)).toEqual(["a", "b", "c"]);
+    await store.save({ ...read[1], status: "completed", updatedAt: old + 50 });
+    await store.save({ ...read[2], error: "reported", updatedAt: old + 60 });
+
+    await store.markTried(read, old + 1000);
+    expect((await store.listRetriable(5_000, 3)).map((j) => j.id)).toEqual(["d", "c", "a"]);
+    expect(await store.find("a")).toEqual(read[0]);
+    expect(await store.find("b")).toMatchObject({ status: "completed", updatedAt: old + 50 });
+    expect(await store.find("c")).toMatchObject({ error: "reported", updatedAt: old + 60 });
+  });
+
+  test("a job whose meta cannot be read does not keep the others from being listed and tried", async () => {
+    const sql = db();
+    const store = new SqlJobStore(sql);
+    for (const id of ["a", "b", "c"]) await store.save(job({ id, status: "failed", retryCount: 0 }));
+    await sql.execute("UPDATE jobs SET meta = '{oops' WHERE id = 'b'");
+    await store.markTried((await store.listRetriable(5_000, 3)).slice(0, 2), Date.now() + 1000);
+    expect((await store.listRetriable(5_000, 3)).map((j) => j.id).sort()).toEqual(["a", "b", "c"]);
+  });
+
+  test("a stuck job that was tried is due again at once, not after the threshold", async () => {
+    const store = new SqlJobStore(db());
+    await store.save(job({ id: "stuck", status: "running", retryCount: 0, updatedAt: Date.now() - 10_000 }));
+    await store.markTried(await store.listRetriable(5_000, 3), Date.now());
+    expect((await store.listRetriable(5_000, 3)).map((j) => j.id)).toEqual(["stuck"]);
+  });
+
   test("listStuckAssets joins completed jobs against unfinished assets", async () => {
     const sql = db();
     const jobs = new SqlJobStore(sql);
@@ -347,13 +472,28 @@ describe("SqlCleanupPendingStore", () => {
     await store.add("assets/a1/");
     await store.add("assets/a2/");
     expect((await store.list(10)).map((p) => p.prefix).sort()).toEqual(["assets/a1/", "assets/a2/"]);
-    await store.remove("assets/a1/");
+    await store.remove("assets/a1/", Date.now());
     expect((await store.list(10)).map((p) => p.prefix)).toEqual(["assets/a2/"]);
+  });
+
+  test("remove keeps an entry that was queued again since", async () => {
+    vi.useFakeTimers({ now: 1_000 });
+    try {
+      const store = new SqlCleanupPendingStore(db());
+      await store.add("assets/a1/");
+      const [{ createdAt }] = await store.list(10);
+      vi.setSystemTime(2_000);
+      await store.add("assets/a1/");
+      await store.remove("assets/a1/", createdAt);
+      expect(await store.list(10)).toEqual([{ prefix: "assets/a1/", createdAt: 2_000 }]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
 describe("SqlStorageUsageStore", () => {
-  test("increment accumulates, decrement floors at zero, recalculate overwrites", async () => {
+  test("increment accumulates, decrement floors at zero", async () => {
     const store = new SqlStorageUsageStore(db());
     expect(await store.get("project:p1")).toBeNull();
 
@@ -366,9 +506,6 @@ describe("SqlStorageUsageStore", () => {
 
     await store.decrement("project:p1", 99_999, 2);
     expect(await store.get("project:p1")).toMatchObject({ totalSize: 0, assetCount: 0 });
-
-    await store.recalculate("project:p1", 42, 3);
-    expect(await store.get("project:p1")).toMatchObject({ totalSize: 42, assetCount: 3 });
   });
 });
 

@@ -1,0 +1,15 @@
+A run completes although the store refused its last uploads.
+kills: ^TestFilesRefusedAtTheEndOfARunAreStoredByTheNext$/^zip_after_0_files$
+kills: ^TestFilesRefusedAtTheEndOfARunAreStoredByTheNext$/^tar_after_3_files$
+diff --git a/container/archive-extractor/progress.go b/container/archive-extractor/progress.go
+--- a/container/archive-extractor/progress.go
++++ b/container/archive-extractor/progress.go
+@@ -207,7 +207,7 @@
+ func (p *runProgress) heldBackAtTheEnd() error {
+ 	p.mu.Lock()
+ 	defer p.mu.Unlock()
+-	if len(p.heldBack) == 0 {
++	if len(p.heldBack) >= 0 {
+ 		return nil
+ 	}
+ 	return fmt.Errorf("%w: %d at the end of this run; %s; the first: %s", errUploadsRefused, p.refusedCount, nextRun, p.heldBack[0].Error)

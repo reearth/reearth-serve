@@ -1,6 +1,8 @@
 /** Delivery token claims, encoding, asset paths and the key ring (ADR-014 §4). */
 
-export type KeyId = string & { readonly __brand: "KeyId" };
+import { parseKeyRing, type KeyId, type KeyRing, type RingKey } from "../auth/key-ring";
+
+export type { KeyId };
 export type AssetPath = string & { readonly __brand: "AssetPath" };
 export type UnixSeconds = number & { readonly __brand: "UnixSeconds" };
 
@@ -26,15 +28,13 @@ export interface DeliveryTokenCodec {
   verify(token: string, now: UnixSeconds): Promise<VerifyResult>;
 }
 
-export type DeliveryKey = { kid: KeyId; secret: Uint8Array<ArrayBuffer> };
+export type DeliveryKey = RingKey;
 
-export type DeliveryKeyRing = { active: DeliveryKey; inactive: DeliveryKey | null };
+export type DeliveryKeyRing = KeyRing;
 
 const MAC_LABEL = "serve-delivery-v1";
 export const EXPIRY_LEEWAY_SECONDS = 30;
 export const MAX_TOKEN_LIFETIME_SECONDS = 7 * 24 * 60 * 60;
-const MIN_SECRET_BYTES = 32;
-const MAX_KEYS = 2;
 
 export function toUnixSeconds(epochMs: number): UnixSeconds {
   return Math.floor(epochMs / 1000) as UnixSeconds;
@@ -118,44 +118,5 @@ const utf8 = new TextEncoder();
 const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
 
 export function parseDeliveryTokenKeys(raw: string): DeliveryKeyRing {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    throw keysError("not valid JSON");
-  }
-  if (typeof parsed !== "object" || parsed === null) throw keysError(SHAPE);
-  const { active, keys } = parsed as Record<string, unknown>;
-  if (typeof active !== "string" || typeof keys !== "object" || keys === null || Array.isArray(keys)) {
-    throw keysError(SHAPE);
-  }
-  const entries = Object.entries(keys);
-  if (entries.length > MAX_KEYS) {
-    throw keysError(`lists ${entries.length} keys; at most ${MAX_KEYS} are allowed`);
-  }
-  const ring = entries.map(([kid, secret]) => deliveryKey(kid, secret));
-  const activeKey = ring.find((key) => key.kid === active);
-  if (!activeKey) throw keysError(`active key ${active} is not listed`);
-  return { active: activeKey, inactive: ring.find((key) => key !== activeKey) ?? null };
-}
-
-const SHAPE = 'expected {"active":"<kid>","keys":{"<kid>":"<base64 secret>"}}';
-
-function deliveryKey(kid: string, secret: unknown): DeliveryKey {
-  if (kid === "") throw keysError("a key id is empty");
-  if (typeof secret !== "string") throw keysError(`key ${kid} is not a base64 string`);
-  let binary: string;
-  try {
-    binary = atob(secret);
-  } catch {
-    throw keysError(`key ${kid} is not valid base64`);
-  }
-  if (binary.length < MIN_SECRET_BYTES) {
-    throw keysError(`key ${kid} is shorter than ${MIN_SECRET_BYTES} bytes`);
-  }
-  return { kid: kid as KeyId, secret: Uint8Array.from(binary, (char) => char.charCodeAt(0)) };
-}
-
-function keysError(detail: string): Error {
-  return new Error(`DELIVERY_TOKEN_KEYS: ${detail}`);
+  return parseKeyRing("DELIVERY_TOKEN_KEYS", raw);
 }

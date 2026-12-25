@@ -13,9 +13,9 @@ import type { FileStorage } from "../../core/asset/repository";
  *
  * `archiveExtractorAvailable` is false, which is the signal the extraction
  * consumer already understands — it backs the messages off by five minutes
- * instead of burning their retry budget, and logs why. Large-image thumbnails
- * (the ones that would go to libvips) throw, so the message retries and
- * eventually dead-letters rather than silently producing nothing.
+ * instead of burning their retry budget, and logs why. An image that would go
+ * to libvips is refused before it gets here, because
+ * `Deps.thumbnails.generators.container` is false.
  *
  * Hash verification (ADR-017 §2) needs no container, so it still runs.
  */
@@ -32,7 +32,7 @@ export class UnavailableContainerLauncher implements ContainerLauncher {
     );
   }
 
-  async generateThumbnails(params: ThumbnailGeneratorParams): Promise<void> {
+  async generateThumbnails(params: ThumbnailGeneratorParams): Promise<never> {
     throw new Error(
       `no container launcher configured; cannot thumbnail ${params.sourceKey} (asset ${params.assetId})`,
     );
