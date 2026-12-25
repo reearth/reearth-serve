@@ -91,11 +91,12 @@ export async function completeUploadSession(
   const reserved = session.reserved === true;
   // After a failure: what another completion wrote, null when no retry can succeed, or the error again.
   const recover = async (e: unknown, derived: string[] = []) => {
+    // Whether the ledger still lets this upload become an asset. Read before the
+    // row: one write uses up the reservation and adds the row, and may land between the reads.
+    const claimable = (await blobRefs.find(key))?.state === (reserved ? "uploading" : undefined);
     const faster = await alreadyCompleted();
     if (faster) return faster;
-    // Whether the ledger still lets this upload become an asset.
-    const claimable = async () => (await blobRefs.find(key))?.state === (reserved ? "uploading" : undefined);
-    if (!(e instanceof ProjectGone) && (await claimable())) throw e;
+    if (!(e instanceof ProjectGone) && claimable) throw e;
     // No retry can succeed. The project is gone, or the key is and there is no
     // asset: the sweep took its reservation, or another completion used it and
     // its asset has been deleted since. The object may be there all the same.

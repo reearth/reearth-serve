@@ -11,6 +11,7 @@ import { SqlAtomicWrites } from "../../adapters/sql/writes";
 import type { SqlClient } from "../../core/sql/port";
 import { MIN_CHUNK_BYTES } from "../../core/compat/gcs/app";
 import type { BucketName } from "../../core/compat/model";
+import { QuotaExceeded } from "../../core/usage/quota";
 import { SubrequestBudget } from "../../core/cleanup/usecase";
 import { BLOB_GRACE_MS } from "../../core/blob/model";
 import { sweepBlobs } from "../../core/blob/usecase";
@@ -329,6 +330,19 @@ describe("a presigned zip whose directory is large enough for an index", () => {
     const [key] = (await stored()).filter((k) => k.endsWith("/p.zip"));
     await runtime.deps.blobRefs.giveUp([key], key.split("/").at(-2)!, Date.now());
     expect((await complete()).status).toBe(404);
+  });
+
+  test.each(["an asset", "a version"])("%s that another request completes while a refusal is settled is the answer", async (target) => {
+    const complete = await begin(target);
+    const { storageUsage, blobRefs } = runtime.deps;
+    vi.spyOn(storageUsage, "admit").mockRejectedValueOnce(new QuotaExceeded("project"));
+    const find = blobRefs.find.bind(blobRefs);
+    vi.spyOn(blobRefs, "find").mockImplementationOnce(async (key) => {
+      const before = await find(key);
+      expect((await complete()).status).toBe(201);
+      return before;
+    });
+    expect((await complete()).status).toBe(201);
   });
 
   test.each(["an asset", "a version"])("%s that another request completed first is the answer, although it took the last room", async (target) => {
