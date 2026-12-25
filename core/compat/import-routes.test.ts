@@ -30,8 +30,13 @@ describe("a bucket's upstream", () => {
     expect(await call("PATCH", "/media", { upstream: null })).toMatchObject({ status: 200, body: { bucket: { upstream: null } } });
     expect(await call("PATCH", "/media", { upstream: "mine" })).toMatchObject({ status: 200, body: { bucket: { upstream: "mine", defaultObjectAccess: "restricted" } } });
     expect(await call("PATCH", "/media", {})).toMatchObject({ status: 400 });
+    expect(await call("PATCH", "/media", { defaultObjectAccess: "public" })).toMatchObject({ status: 200 });
     const lines = log.mock.calls.map(([line]) => String(line)).filter((line) => line.includes("compat_bucket_upstream"));
-    expect(lines.map((line) => JSON.parse(line) as object)).toMatchObject([{ from: null, to: "mine" }, { from: "mine", to: null }, { from: null, to: "mine" }]);
+    expect(lines.map((line) => JSON.parse(line) as object)).toEqual([[null, "mine"], ["mine", null], [null, "mine"]].map(([from, to]) => (
+      { event: "compat_bucket_upstream", bucket: "media", projectId: PROJECT_ID, from, to }
+    )));
+    const access = log.mock.calls.map(([line]) => String(line)).filter((line) => line.includes("compat_bucket_default_access"));
+    expect(access.map((line) => Object.keys(JSON.parse(line) as object))).toEqual([["event", "bucket", "projectId", "from", "to"], ["event", "bucket", "projectId", "from", "to"]]);
     log.mockRestore();
   });
 
