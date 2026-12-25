@@ -193,8 +193,10 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   }
 
   // Completion is final. A report that arrives after it comes from a run that
-  // was superseded, and would take a finished asset out of `ready`.
+  // was superseded, and would take a finished asset out of `ready`. That run
+  // still wrote files, which are nobody's once the asset or version is deleted.
   if (job.status === "completed" && body.status !== "completed") {
+    await queueLeftovers(c, job);
     return c.json({ ok: true });
   }
 
@@ -252,10 +254,8 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   // `reconcileStuckAssets`. So a failed read or batch falls back to writing
   // the job alone instead of losing the status.
   const ttl = c.get("ttlSeconds");
-  let mirrorReadFailed = false;
   const readFailed = (e: unknown) => {
     console.warn(`job ${job.id}: mirror read failed, saving job only:`, e);
-    mirrorReadFailed = true;
     return null;
   };
   const asset = await c.get("metadata").find(job.assetId).catch(readFailed);
@@ -316,15 +316,23 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   // The asset (or version) was deleted while the extractor was running — by
   // its owner, by expiry, or because hash verification rejected the upload.
   // The delete cleared the prefix, but the extractor kept writing until its
-  // next existence check, and wrote its log on the way out. Its final report
-  // comes after all of that, so queueing the prefix now catches every key.
-  const terminal = body.status === "completed" || body.status === "failed";
-  if (terminal && !mirrorReadFailed && !mirror) {
-    await c.get("pendingCleanup").add(extractionPrefix(job));
+  // next existence check. Its final report comes after its last file, so
+  // queueing the prefix now catches them all.
+  // The row is read again: a delete after the first read has queued the prefix
+  // itself, but may have emptied it before the last key was written. When this
+  // read fails the answer is an error, and the extractor reports again.
+  if (body.status === "completed" || body.status === "failed") {
+    await queueLeftovers(c, job);
   }
 
   return c.json({ ok: true });
 });
+
+/** Queues what an extraction wrote if its asset or version is gone. */
+async function queueLeftovers(c: Context<AppEnv>, job: { assetId: string; versionId?: string }): Promise<void> {
+  const row = job.versionId ? await c.get("versions").find(job.versionId) : await c.get("metadata").find(job.assetId);
+  if (!row) await c.get("pendingCleanup").add(extractionPrefix(job));
+}
 
 /** The prefix an extraction job writes under (container/archive-extractor keyRoot). */
 function extractionPrefix(job: { assetId: string; versionId?: string }): string {

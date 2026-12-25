@@ -295,7 +295,7 @@ function xmlObjectOf(path: string | null): { bucket: string; key: ObjectKey } | 
 }
 
 function isAclName(name: string): boolean {
-  return /^(acl|predefinedacl|x-(goog|amz)-(acl|grant-.*))$/i.test(name);
+  return /^(acl|(destination)?predefinedacl|x-(goog|amz)-(acl|grant-.*))$/i.test(name);
 }
 
 /**

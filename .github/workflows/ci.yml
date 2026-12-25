@@ -10,6 +10,14 @@ on:
 permissions:
   contents: read
 
+# A newer run of a pull request cancels the older one. A push that moves both
+# the head and the base branch of a pull request starts two runs of one commit.
+# Any other run, such as a deploy on main, gets a group of its own from its
+# unique run id, so no other CI run cancels it or replaces it while it waits.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   check:
     name: Type Check & Unit Tests
@@ -286,7 +294,10 @@ jobs:
   ci:
     name: CI
     needs: [check, build, e2e-node, e2e-workers, e2e-directory, s3-storage, e2e-accounts, container-archive-extractor, container-thumbnail, migrations]
-    if: always()
+    # Runs when a job above failed too: GitHub counts a skipped check as passed.
+    # After a cancel it reports "cancelled", which does not pass. With always()
+    # it would still run, and the newer run would wait for it.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions: {}
     steps:

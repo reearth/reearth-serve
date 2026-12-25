@@ -36,6 +36,12 @@ export const DEMO_BLOB_SCOPE_PREFIX = "_demo_";
 const DEMO_SESSION_ID = /^[0-9a-f]{1,64}$/;
 
 /**
+ * Workspace IDs that can be a scope: one safe path segment that no other kind
+ * of scope can equal. An external directory chooses its own IDs.
+ */
+const WORKSPACE_SCOPE = /^(?!p_|_demo_|\.\.?$)[\w.-]{1,128}$/;
+
+/**
  * How long the cleanup cron keeps an object nothing references any more: a
  * blob at zero references, a reservation no upload completed, the classic
  * object an adopted row no longer uses.
@@ -51,20 +57,20 @@ export const BLOB_GRACE_MS = 24 * 60 * 60 * 1000;
  * The deduplication scope of an upload (ADR-017 §3): the workspace of the
  * asset's project; `p_{projectId}` for a project with no workspace (the
  * column is nullable); `_demo_{sessionId}` for a demo upload, which has no
- * project. Null when a demo upload has no usable session ID: such an upload
- * stays out of the blob layer and is stored at its classic key.
+ * project. Null when a demo upload has no usable session ID, or the workspace
+ * ID is not a `WORKSPACE_SCOPE`: such an upload stays out of the blob layer and
+ * is stored at its classic key.
  *
- * The one place the rule lives. Workspace and project IDs are generated hex
- * strings and session IDs are hex, so `p_…` and `_demo_…` cannot collide with
- * a workspace ID or with each other, and every scope is a single path segment
- * of safe characters.
+ * The one place the rule lives. Project IDs are generated hex strings and
+ * session IDs are hex, so no two kinds of scope can be equal, and every scope
+ * is a single path segment of safe characters.
  */
 export function blobScope(
   project: { id: string; workspaceId?: string | null } | null,
   sessionId?: string | null,
 ): string | null {
   if (!project) return sessionId && DEMO_SESSION_ID.test(sessionId) ? `${DEMO_BLOB_SCOPE_PREFIX}${sessionId}` : null;
-  if (project.workspaceId) return project.workspaceId;
+  if (project.workspaceId) return WORKSPACE_SCOPE.test(project.workspaceId) ? project.workspaceId : null;
   return `p_${project.id}`;
 }
 
@@ -170,6 +176,15 @@ if (import.meta.vitest) {
       expect(blobScope({ id: "p1" })).toBe("p_p1");
       expect(blobScope({ id: "p1", workspaceId: null })).toBe("p_p1");
       expect(blobScope({ id: "p1", workspaceId: "" })).toBe("p_p1");
+    });
+    test.each([
+      ["a slash", "w1/x"], ["the prefix of a project's scope", "p_p1"], ["the prefix of a session's scope", "_demo_0123456789abcdef"],
+      ["only dots", ".."], ["one dot", "."], ["a space", "w 1"], ["a control character", "w1\n"],
+    ])("is null for a workspace ID with %s, so the upload is not shared", (_, workspaceId) => {
+      expect(blobScope({ id: "p1", workspaceId })).toBeNull();
+    });
+    test.each(["w1", "0123456789abcdef", "01JFZX9Q4T8V2M6N", "7f3c1a52-1b2e-4c55-9a7d-0a1b2c3d4e5f", "team_a.b", "_a1", "-a1", "V1StGXR8_Z5jdHi6B-myT"])("takes the workspace ID %s", (workspaceId) => {
+      expect(blobScope({ id: "p1", workspaceId })).toBe(workspaceId);
     });
     test("is _demo_{sessionId} without a project: one scope per anonymous session", () => {
       expect(blobScope(null, "0123456789abcdef")).toBe("_demo_0123456789abcdef");
