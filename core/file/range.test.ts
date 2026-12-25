@@ -99,6 +99,25 @@ describe("If-Range on /files (RFC 9110 §13.1.5)", () => {
     expect([res.status, await res.text()]).toEqual([200, "a new version"]);
   });
 
+  test("a file replaced between the two reads of a range is asked for again, not mixed", async () => {
+    const { get, storage } = await index();
+    const read = storage.get.bind(storage);
+    storage.get = async (key, range) => {
+      if (!range && key.endsWith("/index.html")) {
+        const first = await read(key);
+        await seedEntry(storage, "index.html", "a new version", "text/html");
+        storage.get = read;
+        return first;
+      }
+      return read(key, range);
+    };
+    const res = await get({ Range: "bytes=0-4" });
+    expect([res.status, res.headers.get("Retry-After"), res.headers.get("Cache-Control"), res.headers.get("ETag")]).toEqual([503, "1", "no-store", null]);
+    expect(await res.json()).toEqual({ error: expect.any(String) });
+    const again = await get({ Range: "bytes=0-4" });
+    expect([again.status, await again.text()]).toEqual([206, "a new"]);
+  });
+
   test("If-None-Match is answered before it, and without a Range it changes nothing", async () => {
     const { get, etag } = await index();
     expect((await get({ Range: "bytes=0-4", "If-Range": '"0000"', "If-None-Match": etag })).status).toBe(304);

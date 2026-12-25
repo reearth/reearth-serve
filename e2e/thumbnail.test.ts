@@ -113,11 +113,11 @@ describe.skipIf(!thumbnailsAvailable)("Thumbnail generation and delivery", () =>
     expect(res.headers.get("Cache-Control")).toContain("max-age=30");
   });
 
-  test("thumbnail response has immutable cache headers", async () => {
+  test("a thumbnail at the asset's URL is revalidated, and answers 304 while it is unchanged", async () => {
     const res = await fetch(`${BASE}/files/${assetId}/_thumbs/xs.webp`);
     expect(res.status).toBe(200);
-    const cc = res.headers.get("Cache-Control") ?? "";
-    expect(cc).toContain("immutable");
-    expect(cc).toContain("max-age=31536000");
+    expect(res.headers.get("Cache-Control")).toBe("public, max-age=0, must-revalidate");
+    const again = await fetch(`${BASE}/files/${assetId}/_thumbs/xs.webp`, { headers: { "If-None-Match": res.headers.get("ETag")! } });
+    expect(again.status).toBe(304);
   });
 });

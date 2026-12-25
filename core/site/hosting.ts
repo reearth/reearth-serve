@@ -214,7 +214,7 @@ export type HostingPlacement =
  *
  * It answers *where* the rules go rather than writing them, so the asset-row
  * case can ride the same atomic write as the status mirror (ADR-012 §3) and
- * the version case can follow it immediately. Anything that goes wrong here is
+ * a version its own row in it. Anything that goes wrong here is
  * logged and swallowed: a site whose `_redirects` could not be read is a site
  * without redirects, not a failed extraction.
  */
