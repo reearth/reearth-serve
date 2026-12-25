@@ -179,7 +179,7 @@ test.each(["zip", "tar.xz"] as const)("a %s none of whose files can be stored en
   makeArchive(format, smallTree, file);
   const failed = await extract(file, format, SMALL_SECONDS, stand.without(() => true));
   expectFailed(failed);
-  expect(failed.reason).toContain("no file could be extracted");
+  expect(failed.reason).toContain("the storage refuses uploads: 20 in a row");
   await expectExtracted(await extract(file, format, SMALL_SECONDS), small);
 });
 
