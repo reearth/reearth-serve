@@ -154,32 +154,11 @@ describe("version extraction jobs", () => {
     expect(saved).toMatchObject([{ status: "ready", hosting: { redirects: [expect.anything()] } }]);
   });
 
-  test.each(["the version cannot be read", "the rows cannot be written"])("a version keeps its site rules when %s", async (failure) => {
-    const rules = "/a /b 301";
-    await runtime.deps.storage.put(`assets/${assetId}/v/${versionId}/files/_redirects`, new Response(rules).body!, "text/plain", rules.length);
-    const lost = failure.startsWith("the version")
-      ? vi.spyOn(runtime.deps.versions, "find")
-      : vi.spyOn(runtime.deps.writes, "saveJob");
-    lost.mockRejectedValueOnce(new Error("database unavailable"));
-    expect((await postStatus(versionJobId, { status: "completed", fileCount: 1 })).status).toBe(200);
-    expect(await runtime.deps.versions.find(versionId)).toMatchObject({ hosting: { redirects: [expect.anything()] } });
-  });
-
-  test("a version's completion is not saved while its site rules cannot be", async () => {
-    const rules = "/a /b 301";
-    await runtime.deps.storage.put(`assets/${assetId}/v/${versionId}/files/_redirects`, new Response(rules).body!, "text/plain", rules.length);
-    vi.spyOn(runtime.deps.writes, "saveJob").mockRejectedValueOnce(new Error("database unavailable"));
-    vi.spyOn(runtime.deps.versions, "update").mockRejectedValueOnce(new Error("database unavailable"));
-    expect((await postStatus(versionJobId, { status: "completed", fileCount: 1 })).status).toBe(500);
-    expect((await runtime.deps.jobs.find(versionJobId))!.status).not.toBe("completed");
-  });
-
   test("the cron restores an asset's site rules with its status", async () => {
     const rules = "/a /b 301";
     await postStatus(assetId, { status: "running" });
     await runtime.deps.storage.put(`assets/${assetId}/files/_redirects`, new Response(rules).body!, "text/plain", rules.length);
-    vi.spyOn(runtime.deps.writes, "saveJob").mockRejectedValueOnce(new Error("database unavailable"));
-    await postStatus(assetId, { status: "completed", fileCount: 1 });
+    await runtime.deps.jobs.save({ ...(await runtime.deps.jobs.find(assetId))!, status: "completed", fileCount: 1 });
     await handleScheduled(runtime.deps);
     expect(await runtime.deps.metadata.find(assetId)).toMatchObject({ status: "ready", hosting: { redirects: [expect.anything()] } });
   });

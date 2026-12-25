@@ -194,8 +194,7 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   }
 
   // Completion is final. A report that arrives after it repeats the one that
-  // completed the job, or comes from a run that was superseded. So the job is
-  // saved last: what fails before that is done again with the next report.
+  // completed the job, or comes from a run that was superseded.
   if (job.status === "completed") {
     return c.json({ ok: true });
   }
@@ -249,13 +248,15 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   // §3), because a job marked completed while its asset still says
   // "extracting" is exactly the drift the cleanup cron has to reconcile.
   //
-  // The job row is the one that must land: the container drops its checkpoint
-  // once "completed" is acknowledged, while a stale asset mirror is healed by
-  // `reconcileStuckAssets`. So a failed read or batch falls back to writing
-  // the job alone instead of losing the status.
+  // A completion is saved whole or not at all. The container drops its
+  // checkpoint once "completed" is acknowledged and nothing reports it again,
+  // so when a read or the batch fails the answer is an error: the container
+  // sends the report again, and the cron runs the job again after that. For any
+  // other status a failed read or batch falls back to writing the job alone.
   const ttl = c.get("ttlSeconds");
   let mirrorReadFailed = false;
   const readFailed = (e: unknown) => {
+    if (body.status === "completed") throw e;
     console.warn(`job ${job.id}: mirror read failed, saving job only:`, e);
     mirrorReadFailed = true;
     return null;
@@ -293,7 +294,7 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   // exist once extraction has written them, so this is the moment to read and
   // parse them. They join the atomic write below: a row that is `ready` without
   // its rules would be served, and cached, without them.
-  const hosting = body.status === "completed" && (mirror || mirrorReadFailed)
+  const hosting = body.status === "completed" && mirror
     ? await hostingOnExtractionComplete(c.get("storage"), job)
     : null;
   if (hosting && mirror) mirror.hosting = hosting;
@@ -315,21 +316,14 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   }
 
   const writes = c.get("writes");
-  // The extractor sends no report again once its completion is saved, and the
-  // cron repairs only an asset. So a version whose row is not written with the
-  // job gets its rules before the job is saved.
-  const keepVersionRules = async () => {
-    if (hosting && job.versionId) await c.get("versions").update(job.versionId, { hosting });
-  };
-  if (mirrorReadFailed && !version) await keepVersionRules();
   if (!asset && !version) {
     await writes.saveJob({ job });
   } else {
     try {
       await writes.saveJob({ job: permanent ? { ...job, ...outOfRetries(job) } : job, asset: asset ?? undefined, version: version ?? undefined });
     } catch (e) {
+      if (body.status === "completed") throw e;
       console.warn(`job ${job.id}: job+mirror write failed, saving job only:`, e);
-      await keepVersionRules();
       await writes.saveJob({ job });
     }
   }

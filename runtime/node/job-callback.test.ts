@@ -100,4 +100,36 @@ describe("a completed job", () => {
     await report({ status: "completed" });
     expect((await pendingCleanup.list(10)).map((p) => p.prefix)).toEqual([`assets/${assetId}/`]);
   });
+
+  test.each([
+    ["the asset cannot be read", "metadata", "find"],
+    ["the version cannot be read", "versions", "find"],
+    ["the rows cannot be written", "writes", "saveJob"],
+  ] as const)("is saved whole or not at all when %s", async (_, store, method) => {
+    const { deps } = runtime;
+    const versionId = "aaaabbbbccccdddd";
+    await deps.versions.save({
+      id: versionId, assetId, version: 1, filename: "b.zip", contentType: "application/zip", size: 7,
+      createdAt: Date.now(), type: "archive", archiveFormat: "zip", status: "extracting",
+    });
+    await deps.jobs.save({ ...(await job()), id: "jobofversion0001", versionId });
+    const rules = "/a /b 301";
+    await deps.storage.put(`assets/${assetId}/v/${versionId}/files/_redirects`, new Response(rules).body!, "text/plain", rules.length);
+    vi.spyOn(deps[store] as unknown as Record<string, () => Promise<unknown>>, method).mockRejectedValueOnce(new Error("database unavailable"));
+
+    expect((await post({ status: "completed", fileCount: 1 }, "jobofversion0001")).status).toBe(500);
+    expect((await deps.jobs.find("jobofversion0001"))!.status).not.toBe("completed");
+    expect((await post({ status: "completed", fileCount: 1 }, "jobofversion0001")).status).toBe(200);
+    expect(await deps.versions.find(versionId)).toMatchObject({ status: "ready", fileCount: 1, hosting: { redirects: [expect.anything()] } });
+    expect((await deps.jobs.find("jobofversion0001"))!.status).toBe("completed");
+  });
+
+  test("still queues the cleanup of a deleted asset when that asset could not be read at first", async () => {
+    const { metadata, pendingCleanup } = runtime.deps;
+    await metadata.delete(assetId);
+    vi.spyOn(metadata, "find").mockRejectedValueOnce(new Error("database unavailable"));
+    expect((await post({ status: "completed" })).status).toBe(500);
+    await report({ status: "completed" });
+    expect((await pendingCleanup.list(10)).map((p) => p.prefix)).toEqual([`assets/${assetId}/`]);
+  });
 });
