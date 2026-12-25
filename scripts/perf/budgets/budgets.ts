@@ -13,8 +13,8 @@ export interface Budget {
   headOnly?: true;
 }
 
-/** Calls to an external directory, for every type. */
-export const DIRECTORY_CALLS = 1;
+/** Calls to an external directory, for every type: the caller's memberships, then the decision, which needs an answer of the first. */
+export const DIRECTORY_CALLS = 2;
 
 export const BUDGETS = {
   "health": { db: 0, store: 0, kvReads: 0, kvWrites: 0, cpuMs: 2 },

@@ -87,6 +87,7 @@ const controls: Record<string, (request: Request, env: Env, url: URL) => Promise
     const statements = await request.json<SqlStatement[]>();
     return (await env.DB.batch(statements.map((s) => env.DB.prepare(s.sql).bind(...(s.args ?? []))))).map((r) => r.results);
   },
+  async stored(_request, env, url) { return (await env.STORAGE.list({ prefix: url.searchParams.get("prefix")! })).objects.length; },
   async put(request, env, url) {
     const { readable, writable } = new FixedLengthStream(Number(request.headers.get("Content-Length")));
     const sent = request.body!.pipeTo(writable);

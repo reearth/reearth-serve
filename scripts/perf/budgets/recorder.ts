@@ -31,7 +31,7 @@ const STUCK_MS = 10_000;
 
 interface Log { clock: number; operations: Operation[]; closed: boolean }
 
-const current = new AsyncLocalStorage<Log>();
+const current = new AsyncLocalStorage<Log | "not counted">();
 let last: Log | undefined;
 const late: string[] = [];
 
@@ -39,6 +39,11 @@ const late: string[] = [];
 export function recorded<T>(work: () => T): T {
   last = { clock: 0, operations: [], closed: false };
   return current.run(last, work);
+}
+
+/** Runs what the harness asks for itself. */
+export function notCounted<T>(work: () => T): T {
+  return current.run("not counted", work);
 }
 
 /** The operations of the last request, once none has run for a moment. */
@@ -65,8 +70,10 @@ export async function record<T>(
   work: () => Promise<T>,
   inspect?: (value: T, op: Operation) => void,
 ): Promise<T> {
-  const log = current.getStore();
-  if (!log) return work();
+  // A response body that is read slowly is produced outside its request's context. One request runs at a time,
+  // so such an operation belongs to the last one.
+  const log = current.getStore() ?? last;
+  if (!log || log === "not counted") return work();
   if (log.closed) late.push(`${op.kind} ${op.name} ${op.target}`);
   const entry: Operation = { ...op, start: ++log.clock, end: Infinity };
   log.operations.push(entry);

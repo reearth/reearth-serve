@@ -49,6 +49,8 @@ export interface Server {
   sql(...statements: { sql: string; args?: Value[] }[]): Promise<Row[][]>;
   /** Stores an object directly. A number stores that many zero bytes. */
   put(key: string, content: Uint8Array | number, contentType?: string, contentEncoding?: string): Promise<void>;
+  /** How many objects the store holds under a prefix. */
+  stored(prefix: string): Promise<number>;
   token(sub: string): Promise<string>;
   /** The workspaces of the external directory, when the runtime uses one. */
   directory?: Directory;
@@ -119,6 +121,11 @@ export async function startServer(runtime: Runtime, { inspect = false, withDirec
         ? await request(agent, storePort, { method: "PUT", path: `/bucket/${target}`, headers, body: virtual ? "" : content, host: "store" })
         : await request(agent, port, { method: "POST", path: `/__perf/put?key=${encodeURIComponent(objectKey)}`, headers, body: virtual ? undefined : content, host: `localhost:${port}` }, HELD_REPLY, virtual ? content : 0);
       if (reply.status !== 200) throw new Error(`put ${objectKey}: ${reply.status} ${reply.body.toString().slice(0, 300)}`);
+    },
+    async stored(prefix) {
+      if (runtime === "workers") return control<number>("stored", { query: `prefix=${encodeURIComponent(prefix)}` });
+      const listed = await request(agent, storePort, { path: `/bucket?list-type=2&prefix=${encodeURIComponent(prefix)}`, host: "store" });
+      return listed.body.toString().split("<Contents>").length - 1;
     },
     token: (sub) => issuer.token(sub),
     directory: directory?.workspaces,

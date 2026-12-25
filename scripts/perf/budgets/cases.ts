@@ -31,6 +31,7 @@ export function casesOf(server: Server, w: World): Case[] {
   const file = (id: string, rest: string, headers: Record<string, string> = {}): Ask => ({ path: `/files/${id}/${rest}`, headers });
   const api = (path: string, headers: Record<string, string> = w.alice): Ask => ({ path: `/api/v1${path}`, headers });
   const bytes = (n: number) => (reply: Reply) => reply.bytes === n;
+  const holds = (text: string) => (reply: Reply) => reply.body.toString().includes(text);
   const entries = (n: number) => (reply: Reply) => reply.lines === n;
   const listed = (key: string, n: number) => (reply: Reply) => (JSON.parse(reply.body.toString()) as Record<string, unknown[]>)[key].length === n;
   const etag = async (ask: Ask): Promise<Ask> => {
@@ -80,13 +81,13 @@ export function casesOf(server: Server, w: World): Case[] {
     { name: "API asset, no caller", type: "refused", ask: api(`/assets/${w.file1k}`, {}), status: 404 },
     { name: "API bad token", type: "refused", ask: api(`/assets/${w.file1k}`, { Authorization: "Bearer x.y.z" }), status: 401 },
 
-    { name: "GET asset", type: "api-one", ask: api(`/assets/${w.file1k}`), status: 200 },
-    { name: "GET asset, new process", type: "api-one", ask: api(`/assets/${w.file1k}`), cold: "process", status: 200 },
-    { name: "GET asset with versions", type: "api-one", ask: api(`/assets/${w.versioned}`), status: 200 },
-    { name: "GET project", type: "api-one", ask: api(`/projects/${w.files}`), status: 200 },
-    { name: "GET workspace", type: "api-one", ask: api(`/workspaces/${w.workspace}`), status: 200 },
+    { name: "GET asset", type: "api-one", ask: api(`/assets/${w.file1k}`), status: 200, check: holds(w.file1k) },
+    { name: "GET asset, new process", type: "api-one", ask: api(`/assets/${w.file1k}`), cold: "process", status: 200, check: holds(w.file1k) },
+    { name: "GET asset with versions", type: "api-one", ask: api(`/assets/${w.versioned}`), status: 200, check: holds('"versionCount":') },
+    { name: "GET project", type: "api-one", ask: api(`/projects/${w.files}`), status: 200, check: holds(w.files) },
+    { name: "GET workspace", type: "api-one", ask: api(`/workspaces/${w.workspace}`), status: 200, check: holds(w.workspace) },
     { name: "GET me, 30 workspaces", type: "api-one", small: "GET me", ask: api("/me", w.bob), status: 200, check: listed("workspaces", 30) },
-    { name: "GET me", type: "api-one", ask: api("/me"), status: 200 },
+    { name: "GET me", type: "api-one", ask: api("/me"), status: 200, check: holds('"sub":"alice"') },
 
     { name: "list assets, project of 10", type: "api-list", ask: api(`/assets?limit=100&projectId=${w.small}`), status: 200, check: listed("assets", 10) },
     { name: "list assets, project of many", type: "api-list", small: "list assets, project of 10", ask: api(`/assets?limit=100&projectId=${w.big}`), status: 200, check: listed("assets", 100) },
@@ -96,9 +97,9 @@ export function casesOf(server: Server, w: World): Case[] {
     { name: "list assets, visible from 30 workspaces", type: "api-list", small: "list assets, all visible", ask: api("/assets?limit=100", w.bob), status: 200, check: listed("assets", 30) },
     { name: "list projects, 30 workspaces", type: "api-list", small: "list projects", ask: api("/projects", w.bob), status: 200, check: listed("projects", 30) },
     { name: "list projects", type: "api-list", ask: api("/projects"), status: 200, check: listed("projects", 3) },
-    { name: "list jobs", type: "api-list", ask: api(`/jobs?projectId=${w.files}`), status: 200 },
-    { name: "list versions of an asset", type: "api-list", ask: api(`/assets/${w.versioned}/versions`), status: 200 },
-    { name: "list versions, 200", type: "api-list", small: "list versions of an asset", ask: api(`/assets/${w.manyVersions}/versions`), status: 200 },
+    { name: "list jobs", type: "api-list", ask: api(`/jobs?projectId=${w.files}`), status: 200, check: holds('"jobs":[{') },
+    { name: "list versions of an asset", type: "api-list", ask: api(`/assets/${w.versioned}/versions`), status: 200, check: holds('"versions":[{') },
+    { name: "list versions, 200", type: "api-list", small: "list versions of an asset", ask: api(`/assets/${w.manyVersions}/versions?limit=100`), status: 200, check: listed("versions", 100) },
 
     { name: "file list, extracted 100", type: "file-list", ask: api(`/assets/${w.extracted.small.id}/files`), status: 200, check: entries(100) },
     { name: "file list, extracted many", type: "file-list", small: "file list, extracted 100", ask: api(`/assets/${w.extracted.large.id}/files`), status: 200, check: entries(w.extracted.large.entries) },
@@ -110,6 +111,7 @@ export function casesOf(server: Server, w: World): Case[] {
   const project = { ...w.alice, "X-Project-Id": w.files };
   const send = (name: string, body: Uint8Array, headers: Record<string, string>): Ask => ({ method: "POST", path: "/api/v1/assets", headers: { "X-Filename": name, "Content-Type": "application/octet-stream", ...headers }, body });
   let salt = 0;
+  let doomed = "";
   const fresh = (n: number) => {
     const body = new Uint8Array(n);
     new DataView(body.buffer).setUint32(0, ++salt);
@@ -134,14 +136,14 @@ export function casesOf(server: Server, w: World): Case[] {
   const change = (id: string, body: unknown): Ask => ({ method: "PATCH", path: `/api/v1/assets/${id}`, headers: { ...w.alice, ...JSON_TYPE }, body: JSON.stringify(body) });
 
   cases.push(
-    { name: "upload 1 KiB, project", type: "upload", prepare: async () => send("u.bin", fresh(1024), project), status: 201 },
-    { name: "upload 1 MiB, project", type: "upload", prepare: async () => send("u.bin", fresh(MIB), project), status: 201 },
-    { name: "upload 64 MiB, project", type: "upload", heavy: true, prepare: async () => send("u.bin", fresh(64 * MIB), project), status: 201 },
-    { name: "upload 1 KiB, declared hash", type: "upload", prepare: async () => { const b = fresh(1024); return send("u.bin", b, { ...project, "X-Content-SHA256": sha256(b) }); }, status: 201 },
-    { name: "upload 1 KiB, new session", type: "upload-new-session", prepare: async () => send("u.bin", fresh(1024), {}), status: 201 },
-    { name: "upload 1 KiB, known session", type: "upload", prepare: async () => send("u.bin", fresh(1024), { "X-Session-Id": w.session }), status: 201 },
-    { name: "upload new version", type: "upload", prepare: async () => ({ ...send("v.bin", fresh(1024), w.alice), path: `/api/v1/assets/${w.versioned}` }), status: 201 },
-    { name: "upload new version, after 200", type: "upload", small: "upload new version", prepare: async () => ({ ...send("v.bin", fresh(1024), w.alice), path: `/api/v1/assets/${w.manyVersions}` }), status: 201 },
+    { name: "upload 1 KiB, project", type: "upload", prepare: async () => send("u.bin", fresh(1024), project), status: 201, check: holds('"id":"') },
+    { name: "upload 1 MiB, project", type: "upload", prepare: async () => send("u.bin", fresh(MIB), project), status: 201, check: holds('"id":"') },
+    { name: "upload 64 MiB, project", type: "upload", heavy: true, prepare: async () => send("u.bin", fresh(64 * MIB), project), status: 201, check: holds('"id":"') },
+    { name: "upload 1 KiB, declared hash", type: "upload", prepare: async () => { const b = fresh(1024); return send("u.bin", b, { ...project, "X-Content-SHA256": sha256(b) }); }, status: 201, check: holds('"id":"') },
+    { name: "upload 1 KiB, new session", type: "upload-new-session", prepare: async () => send("u.bin", fresh(1024), {}), status: 201, check: holds('"id":"') },
+    { name: "upload 1 KiB, known session", type: "upload", prepare: async () => send("u.bin", fresh(1024), { "X-Session-Id": w.session }), status: 201, check: holds('"id":"') },
+    { name: "upload new version", type: "upload", prepare: async () => ({ ...send("v.bin", fresh(1024), w.alice), path: `/api/v1/assets/${w.versioned}` }), status: 201, check: holds('"id":"') },
+    { name: "upload new version, after 200", type: "upload", small: "upload new version", prepare: async () => ({ ...send("v.bin", fresh(1024), w.alice), path: `/api/v1/assets/${w.manyVersions}` }), status: 201, check: holds('"id":"') },
 
     { name: "start direct upload, new session", type: "upload-start-new-session", ask: { ...start(), headers: JSON_TYPE }, status: 201 },
     { name: "start direct upload", type: "upload-start", ask: start(), status: 201 },
@@ -152,10 +154,12 @@ export function casesOf(server: Server, w: World): Case[] {
     { name: "complete direct upload, declared hash", type: "upload-complete", prepare: () => started(1024, { sha256: sha256(new Uint8Array(1024)) }), status: 201 },
     { name: "complete direct upload, 3 parts", type: "upload-complete", prepare: () => started(1024, { partCount: 3 }), status: 201 },
 
-    { name: "PATCH description", type: "change", prepare: async () => change(await w.spare(), { description: "x" }), status: 200 },
-    { name: "PATCH access", type: "change", prepare: async () => change(await w.spare(), { access: "restricted" }), status: 200 },
+    { name: "PATCH description", type: "change", prepare: async () => change(await w.spare(), { description: "x" }), status: 200, check: holds('"description":"x"') },
+    { name: "PATCH access", type: "change", prepare: async () => change(await w.spare(), { access: "restricted" }), status: 200, check: holds('"access":"restricted"') },
     { name: "DELETE asset", type: "change", prepare: async () => ({ method: "DELETE", path: `/api/v1/assets/${await w.spare()}`, headers: w.alice }), status: 204 },
-    { name: "DELETE archive with 40 files", type: "change", small: "DELETE asset", prepare: async () => ({ method: "DELETE", path: `/api/v1/assets/${await w.spareArchive()}`, headers: w.alice }), status: 204 },
+    { name: "DELETE archive with 40 files", type: "change", small: "DELETE asset", status: 204,
+      prepare: async () => { doomed = await w.spareArchive(); return { method: "DELETE", path: `/api/v1/assets/${doomed}`, headers: w.alice }; },
+      after: async () => (await server.stored(`assets/${doomed}/`)) === 0 },
     { name: "scheduled run, nothing expired", type: "scheduled", ask: { method: "POST", path: "/internal/cron", headers: { Authorization: "Bearer budgets-internal" } }, status: 200 },
     {
       name: "scheduled run, 1,000 expired", type: "scheduled", status: 200,

@@ -2,7 +2,7 @@
  * Runs one request of every type and prints what it asked for against its budget.
  *
  *   npm run perf:budgets -- [--runtime node|workers] [--directory] [--small] [--entries N] [--only TEXT] [--timings N] [--memory] [--json FILE]
- *   npm run perf:budgets -- [--runtime node|workers] [--directory] --check|--update
+ *   npm run perf:budgets -- [--runtime node|workers] [--directory] --check|--update [--accept-over]
  */
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -16,7 +16,7 @@ import { buildWorld } from "./world";
 const { values } = parseArgs({
   options: {
     runtime: { type: "string", default: "node" }, small: { type: "boolean", default: false }, entries: { type: "string" }, only: { type: "string" },
-    directory: { type: "boolean", default: false }, update: { type: "boolean", default: false },
+    directory: { type: "boolean", default: false }, update: { type: "boolean", default: false }, "accept-over": { type: "boolean", default: false },
     timings: { type: "string", default: "0" }, memory: { type: "boolean", default: false }, json: { type: "string" }, check: { type: "boolean", default: false },
   },
 });
@@ -39,7 +39,11 @@ if (values.runtime !== "node" && values.runtime !== "workers") throw new Error(`
 const runtime: Runtime = values.runtime;
 /** Compares with the recorded counts, or writes them. Both need the same fixtures and every case. */
 const recording = values.check || values.update;
-if (recording && (values.only || values.entries)) throw new Error("--check and --update run every case");
+if (values.check && values.update) throw new Error("--check compares the recorded counts and --update replaces them");
+if (recording && (values.only || values.entries || values.memory)) throw new Error("--check and --update run every case, without the heavy ones");
+if (recording && runtime === "node" && values.directory) throw new Error("the counts with a directory are recorded on Workers");
+
+const OVER = "; OVER ";
 
 /** The types that ask an external directory about their caller. */
 const SIGNED_IN = new Set<RequestType>(["file-restricted", "refused", "api-one", "api-list", "file-list", "upload", "upload-start", "upload-complete", "change"]);
@@ -121,6 +125,14 @@ function report(results: Result[]): void {
   console.table(rows);
 }
 
+/** How far each count is over its budget, by the text that names it. */
+function excess(line = ""): Map<string, number> {
+  return new Map((line.split(OVER)[1]?.split(", ") ?? []).map((text) => {
+    const [, key = text, count = "0"] = /^(\S+) (\d+) > /.exec(text) ?? [];
+    return [key, Number(count)];
+  }));
+}
+
 /** Fails on any difference from the recorded counts, so a change in them shows in the diff. `--update` records them. */
 async function compare(results: Result[]): Promise<void> {
   const file = path.join(import.meta.dirname, "counts", `${runtime}${values.directory ? "-directory" : ""}.json`);
@@ -128,15 +140,21 @@ async function compare(results: Result[]): Promise<void> {
   const now = Object.fromEntries(results.map((r) => {
     const { db, dbTrips, store, kvReads, kvWrites, queue, directory, fetch } = r.counts;
     const over = overOf(r, results);
-    return [r.name, `db ${db} in ${dbTrips}, store ${store}, kv ${kvReads} + ${kvWrites}, queue ${queue}, directory ${directory}, fetch ${fetch}${over && `; OVER ${over}`}`];
+    return [r.name, `db ${db} in ${dbTrips}, store ${store}, kv ${kvReads} + ${kvWrites}, queue ${queue}, directory ${directory}, fetch ${fetch}${over && `${OVER}${over}`}`];
   }));
   const differences = [...new Set([...Object.keys(before), ...Object.keys(now)])]
     .filter((name) => before[name] !== now[name])
     .map((name) => `${name}\n  recorded: ${before[name] ?? "nothing"}\n  now:      ${now[name] ?? "nothing"}`);
   if (differences.length === 0) return;
   console.error(differences.join("\n"));
-  if (values.update) await writeFile(file, `${JSON.stringify(now, null, 2)}\n`);
-  else {
+  if (values.update) {
+    const worse = Object.keys(now).filter((name) => {
+      const allowed = excess(before[name]);
+      return [...excess(now[name])].some(([key, count]) => count > (allowed.get(key) ?? -1));
+    });
+    if (worse.length > 0 && !values["accept-over"]) throw new Error(`further over budget, so not recorded without --accept-over: ${worse.join("; ")}`);
+    await writeFile(file, `${JSON.stringify(now, null, 2)}\n`);
+  } else {
     console.error("\nIf the change is meant, record it with npm run perf:budgets:update.");
     process.exitCode = 1;
   }

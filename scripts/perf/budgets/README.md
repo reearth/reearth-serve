@@ -10,7 +10,7 @@ npm run perf:budgets:check   # both runtimes, and Workers with an external direc
 npm run perf:budgets:update  # records the counts
 ```
 
-The check compares counts only. It never compares times, so a busy machine cannot fail it. `counts/` holds the recorded counts of every request, and the check fails on any difference from them, for better or worse. Record a change that you mean, so that it shows in the diff of your pull request. A line with `OVER` is over its budget. A change must not add one.
+The check compares counts and never times. Only a machine that stalls for seconds can fail it, through the limits on one request. `counts/` holds the recorded counts of every request, and the check fails on any difference from them, for better or worse. Record a change that you mean, so that it shows in the diff of your pull request. A line with `OVER` is over its budget. `perf:budgets:update` refuses to add one or to make one worse. When a written reason allows it, run `perf:budgets` with `--update --accept-over`.
 
 A request that writes has a budget for calls to the database, because one batch is one wait however many rows it touches. Two rules keep that honest. The recorded counts also hold the statements. And a case that names a `small` one must not ask for more statements than that one, so the statements do not grow with files, versions or the length of a list.
 

@@ -10,7 +10,7 @@ import type { SqlClient, SqlStatement } from "../../../core/sql/port";
 import { buildNodeRuntime } from "../../../runtime/node/deps";
 import { createNodeHandler } from "../../../runtime/node/index";
 import { withBodyRead } from "../../../runtime/node/request-body";
-import { kindOfFetch, missed, record, recorded, taken, type Kind } from "./recorder";
+import { kindOfFetch, missed, notCounted, record, recorded, taken, type Kind } from "./recorder";
 
 let sql: SqlClient | undefined;
 const asStatement = ({ sql, args }: SqlStatement) => ({ sql, args: JSON.stringify(args ?? [], (_, v: unknown) => (typeof v === "bigint" ? String(v) : v)) });
@@ -97,7 +97,7 @@ const controls: Record<string, (request: Request, url: URL) => Promise<unknown>>
     handler = freshHandler();
     if (url.searchParams.has("process")) resetJWKSCache();
   },
-  async sql(request) { return (await sql!.batch(await request.json() as SqlStatement[])).map((r) => r.rows); },
+  async sql(request) { const statements = await request.json() as SqlStatement[]; return (await notCounted(() => sql!.batch(statements))).map((r) => r.rows); },
   async profile(_, url) {
     if (url.searchParams.has("start")) {
       profiler = new Session();
