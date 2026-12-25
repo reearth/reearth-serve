@@ -33,7 +33,13 @@ func (w *ExtractionWorker) reportingBody(ctx context.Context, body io.ReadCloser
 	if err != nil {
 		return nil, err
 	}
-	return reportingBody{ReadCloser: body, ctx: ctx, w: w}, nil
+	return w.reporting(ctx, body), nil
+}
+
+// reporting is for a zip's entries too, which are read past reportingStorage:
+// their extractor needs a storage that can also read at any offset.
+func (w *ExtractionWorker) reporting(ctx context.Context, body io.ReadCloser) io.ReadCloser {
+	return reportingBody{ReadCloser: body, ctx: ctx, w: w}
 }
 
 func (b reportingBody) Read(p []byte) (int, error) {

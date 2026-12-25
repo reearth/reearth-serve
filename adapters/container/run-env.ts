@@ -1,6 +1,6 @@
 import { extractionGrant, thumbnailGrant, type RunGrant, type RunGrantCodec } from "../../core/container/grant";
 import type { ArchiveExtractorParams, ThumbnailGeneratorParams } from "../../core/container/port";
-import { GATEWAY_BUCKET, GATEWAY_PATH } from "../object-gateway/gateway";
+import { GATEWAY_BUCKET, GATEWAY_PATH } from "../object-gateway/address";
 
 export type RunEnvironment = Record<string, string>;
 
