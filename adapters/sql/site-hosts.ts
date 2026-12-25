@@ -7,16 +7,19 @@
  * transport is D1 or `node:sqlite` depending on who constructs it.
  */
 import { CERTIFICATE_RELEASED, type SiteHost, type SiteHostPatch, type SiteHostStore } from "../../core/site/repository";
+import { SYSTEM_ACTOR } from "../../core/event/model";
 import type { SqlClient, SqlValue } from "../../core/sql/port";
 import type { Row } from "../../core/sql/port";
 import { queryAll, queryFirst } from "./helpers";
+import { EventRecorder } from "./events";
+import { siteHostChanged, siteHostClaimed, siteHostPreviewsChanged, siteHostTaken } from "./event-drafts";
 
 export const SITE_HOST_COLUMNS =
   "hostname, asset_id, project_id, kind, verified_at, disabled_at, previews, released_at, " +
   "created_at, created_by, verification_token, certificate_status";
 
 export class SqlSiteHostStore implements SiteHostStore {
-  constructor(private db: SqlClient) {}
+  constructor(private db: SqlClient, private events = EventRecorder.off(db)) {}
 
   async find(hostname: string): Promise<SiteHost | null> {
     const row = await queryFirst(this.db, `SELECT ${SITE_HOST_COLUMNS} FROM site_hosts WHERE hostname = ?1`, [hostname]);
@@ -47,17 +50,17 @@ export class SqlSiteHostStore implements SiteHostStore {
     // caller that loses the race is told the name is taken. The EXISTS makes
     // the asset check and the insert one statement, so it serialises with
     // the delete batch that releases the asset's names.
-    const result = await this.db.execute(
-      `INSERT OR IGNORE INTO site_hosts (${SITE_HOST_COLUMNS})
+    const [result] = await this.events.batch([...(host.assetId ? [siteHostClaimed(host.hostname, host.assetId, host.kind)] : []), {
+      sql: `INSERT OR IGNORE INTO site_hosts (${SITE_HOST_COLUMNS})
          SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12
          WHERE EXISTS (SELECT 1 FROM assets WHERE id = ?2)`,
-      [
+      args: [
         host.hostname, host.assetId, host.projectId, host.kind,
         host.verifiedAt, host.disabledAt, host.previews ? 1 : 0,
         host.releasedAt, host.createdAt, host.createdBy,
         host.verificationToken, host.certificateStatus,
       ] as SqlValue[],
-    );
+    }]);
     return result.rowsAffected > 0;
   }
 
@@ -83,28 +86,35 @@ export class SqlSiteHostStore implements SiteHostStore {
     }
     if (sets.length === 0) return true;
 
-    const result = await this.db.execute(
-      `UPDATE site_hosts SET ${sets.join(", ")} WHERE hostname = ?1 AND asset_id = ?2 AND released_at IS NULL`,
-      binds,
-    );
+    // `released_at IS NULL`: a name that was released between the caller's read
+    // and this write must stay released rather than come back enabled.
+    const [result] = await this.events.batch([
+      ...(patch.disabledAt !== undefined
+        ? [siteHostChanged(patch.disabledAt === null ? "site_host.enabled" : "site_host.disabled", hostname, assetId)] : []),
+      ...(patch.previews !== undefined ? [siteHostPreviewsChanged(hostname, assetId, patch.previews)] : []),
+      ...(patch.verifiedAt ? [siteHostChanged("site_host.verified", hostname, assetId)] : []),
+      { sql: `UPDATE site_hosts SET ${sets.join(", ")} WHERE hostname = ?1 AND asset_id = ?2 AND released_at IS NULL`, args: binds },
+    ]);
     return result.rowsAffected > 0;
   }
 
   async remove(seen: SiteHost): Promise<void> {
-    await this.db.execute(
-      `DELETE FROM site_hosts
+    // A live name removed here went to another project (ADR-013 B5). The system
+    // is the actor, so the log does not tell this project who claimed it.
+    await this.events.as(SYSTEM_ACTOR).batch([siteHostTaken(seen), {
+      sql: `DELETE FROM site_hosts
          WHERE hostname = ?1 AND asset_id IS ?2 AND project_id = ?3 AND created_at = ?4
            AND verified_at IS ?5 AND released_at IS ?6`,
-      [seen.hostname, seen.assetId, seen.projectId, seen.createdAt, seen.verifiedAt, seen.releasedAt],
-    );
+      args: [seen.hostname, seen.assetId, seen.projectId, seen.createdAt, seen.verifiedAt, seen.releasedAt],
+    }]);
   }
 
   async release(hostname: string, assetId: string, releasedAt: number): Promise<boolean> {
-    const result = await this.db.execute(
-      `UPDATE site_hosts SET released_at = ?3, asset_id = NULL
+    const [result] = await this.events.batch([siteHostChanged("site_host.released", hostname, assetId), {
+      sql: `UPDATE site_hosts SET released_at = ?3, asset_id = NULL
          WHERE hostname = ?1 AND asset_id = ?2 AND released_at IS NULL`,
-      [hostname, assetId, releasedAt],
-    );
+      args: [hostname, assetId, releasedAt],
+    }]);
     return result.rowsAffected > 0;
   }
 

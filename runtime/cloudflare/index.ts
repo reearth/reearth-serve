@@ -4,6 +4,8 @@ import { buildDeps } from "../../adapters/cloudflare/cloudflare-deps";
 import { isSiteHost } from "../../core/site/middleware";
 import { classifyCompatHost } from "../../core/compat/hosts";
 import { handleScheduled } from "../../core/cleanup/handler";
+import { handleEventSchedule } from "../../core/event/scheduled";
+import { deliverDue, type DeliveryBudget } from "../../core/webhook/deliver";
 import { handleQueue } from "../../core/extraction/handler";
 import { handleThumbnailQueue } from "../../core/thumbnail/handler";
 import { toQueueMessages } from "../../adapters/cloudflare/queues";
@@ -21,6 +23,15 @@ declare module "react-router" {
 }
 
 const archives = createArchiveCache();
+
+/** The second trigger in wrangler.toml. Its own invocation, so events and cleanup do not share a subrequest budget. */
+const EVENTS_CRON = "5-55/10 * * * *";
+/**
+ * Six connections may be open at once. With receivers that all take 15 seconds,
+ * 200 attempts last 10 of the 15 minutes an invocation has. At about 8
+ * subrequests each they stay far below the 10,000 of a paid plan.
+ */
+const WEBHOOK_BUDGET: DeliveryBudget = { attempts: 200, concurrency: 5 };
 
 const requestHandler = createRequestHandler(
   () => import("virtual:react-router/server-build"),
@@ -67,8 +78,10 @@ export default {
     });
   },
 
-  async scheduled(_event, env, _ctx) {
-    await handleScheduled(buildDeps(env, archives));
+  async scheduled({ cron }, env, _ctx) {
+    const deps = buildDeps(env, archives);
+    if (cron === EVENTS_CRON) await handleEventSchedule(deps, WEBHOOK_BUDGET);
+    else await handleScheduled(deps);
   },
 
   async queue(batch: MessageBatch, env: Env, _ctx: ExecutionContext) {
@@ -78,6 +91,10 @@ export default {
         toQueueMessages(batch as MessageBatch<import("../../core/thumbnail/queue").ThumbnailMessage>),
         deps,
       );
+      return;
+    }
+    if (batch.queue === "reearth-serve-webhooks") {
+      if (deps.webhooks) await deliverDue(deps.webhooks, WEBHOOK_BUDGET);
       return;
     }
     // Default: extraction queue (covers the original single-queue deployment

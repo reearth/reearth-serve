@@ -1,4 +1,5 @@
 import { handleScheduled } from "../../core/cleanup/handler";
+import { handleEventSchedule } from "../../core/event/scheduled";
 import { handleQueue } from "../../core/extraction/handler";
 import type { ThumbnailMessage } from "../../core/thumbnail/queue";
 import type { QueueMessage } from "../../core/queue/port";
@@ -29,6 +30,7 @@ export async function runCron(runtime: NodeRuntime): Promise<CronResult> {
   const { deps, extractionQueue, thumbnailQueue, kv } = runtime;
   const skipped: string[] = [];
 
+  await handleEventSchedule(deps, null);
   await handleScheduled(deps);
 
   const extraction = await drain(extractionQueue, (messages) => handleQueue(messages, deps));

@@ -177,6 +177,7 @@ describe.each([["sql", sqlDeps], ["memory", memoryDeps]] as const)("project dele
     await f.deps.storage.put(`assets/${uploadId}/p.zip`, new Blob([zip as BlobPart]).stream(), "application/zip", zip.byteLength);
     const createAsset = f.deps.writes.createAsset.bind(f.deps.writes);
     let stored: string[] = [];
+    f.deps.recordAs = () => f.deps;
     f.deps.writes.createAsset = async (input) => {
       stored = await f.newKeys();
       expect((await f.deleteProject()).status).toBe(204);

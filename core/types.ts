@@ -25,6 +25,10 @@ import type { ArchiveCache } from "./archive";
 import type { CompatStore } from "./compat/repository";
 import type { MountedEntry } from "./compat/mounts";
 import type { Authorizer } from "./auth/authorizer";
+import type { EventLog } from "./event/log";
+import type { Actor } from "./event/model";
+import type { RecordingStores } from "./event/recording";
+import type { WebhookDeps } from "./webhook/deliver";
 
 /**
  * Dependencies that route handlers read off the request context.
@@ -129,6 +133,9 @@ export type ContextDeps = {
    * on a read counts as absent.
    */
   deliveryTokens: DeliveryTokenCodec | null;
+  eventLog: EventLog;
+  /** Null until `WEBHOOK_SECRET_KEYS` is set. */
+  webhooks: WebhookDeps | null;
   /** Buckets, bindings and credentials of the storage compatibility layer (ADR-019). */
   compat: CompatStore;
   compatApiHost: string | undefined;
@@ -171,6 +178,8 @@ export type Deps = ContextDeps & {
    * be open at once (ADR-017 P4).
    */
   backfillSettings: BackfillSettings;
+  /** The recording stores for a known caller. The ones above record the system as the actor. */
+  recordAs(actor: Actor): RecordingStores;
 };
 
 export type DeliveryHost = "apex" | "site" | "objects";
