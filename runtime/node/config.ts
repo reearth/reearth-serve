@@ -15,6 +15,7 @@ import { checkSiteIsolation } from "../../core/site/isolation";
 import { anonymousUploadEnabled } from "../../core/auth/anonymous-upload";
 import { DEFAULT_BACKFILL_BATCH_SIZE } from "../../core/integrity/backfill";
 import { parseEventRetention, type EventRetention } from "../../core/event/settings";
+import { parseOriginalVersions, type OriginalVersionsMode } from "../../core/asset/original-versions";
 
 export type ContainerLauncherKind = "none";
 
@@ -85,6 +86,8 @@ export type NodeConfig = {
   backfill: { enabled: boolean; batchSize: number };
   archiveSettings: ArchiveSettings;
   eventRetention: EventRetention;
+  /** `ORIGINAL_VERSIONS`: whether first uploads get a version 0 (ADR-005). Off by default. */
+  originalVersions: OriginalVersionsMode;
   deliveryTokenKeys: DeliveryKeyRing | null;
   compatApiHost: string | undefined;
   compatObjectsHost: string | undefined;
@@ -133,6 +136,7 @@ export function loadConfig(env: Env): NodeConfig {
       batchSize: intOr(env.INTEGRITY_BACKFILL_BATCH_SIZE, DEFAULT_BACKFILL_BATCH_SIZE),
     },
     eventRetention: parseEventRetention(env),
+    originalVersions: parseOriginalVersions(env.ORIGINAL_VERSIONS),
     deliveryTokenKeys: env.DELIVERY_TOKEN_KEYS ? parseDeliveryTokenKeys(env.DELIVERY_TOKEN_KEYS) : null,
     compatApiHost: compatHosts.api,
     compatObjectsHost: compatHosts.objects,

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Run the integration suites of the S3 adapter and of the Node runtime on it
-# against a throwaway S3-compatible server in Docker. Extra arguments go to vitest.
+# Run a command against a throwaway S3-compatible server in Docker. It finds the
+# server and its credentials in S3_TEST_*.
 set -euo pipefail
 
 IMAGE="versity/versitygw@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158"
@@ -44,4 +44,4 @@ S3_TEST_ENDPOINT="$ENDPOINT" \
 S3_TEST_ACCESS_KEY_ID="$ROOT_ACCESS_KEY" \
 S3_TEST_SECRET_ACCESS_KEY="$ROOT_SECRET_KEY" \
 S3_TEST_REGION="us-east-1" \
-  npx vitest run --project s3 "$@"
+  "$@"

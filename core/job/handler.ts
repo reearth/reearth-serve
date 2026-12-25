@@ -13,6 +13,7 @@ import {
   applyVerificationResult, VERIFICATION_JOB_TYPE, verificationMessageForJob, type VerificationDeps,
 } from "../integrity/verification";
 import { applyBackfillResult, BACKFILL_JOB_TYPE, backfillMessageForJob } from "../integrity/backfill";
+import { applyVersionVerificationResult, versionVerificationMessageForJob } from "../asset/version-verification";
 import { isSha256Hex } from "../asset/integrity";
 import type { Context } from "hono";
 import { jsonError, jsonResponse } from "../openapi";
@@ -93,7 +94,7 @@ jobRoutes.post("/:id/retry",
     summary: "Retry a stalled job",
     responses: {
       200: jsonResponse("Job restarted", jobSchema),
-      400: jsonError("Job already completed, or nothing left to verify"),
+      400: jsonError("Job already completed, or nothing left to run"),
       404: jsonError("Job not found"),
     },
   }),
@@ -111,7 +112,9 @@ jobRoutes.post("/:id/retry",
     if (job.type === VERIFICATION_JOB_TYPE) {
       // A rejected upload is gone and a verified one is settled: either way
       // there is nothing to run again.
-      const message = await verificationMessageForJob(job, c.get("metadata"));
+      const message = job.versionId
+        ? await versionVerificationMessageForJob(job, c.get("versions"))
+        : await verificationMessageForJob(job, c.get("metadata"));
       if (!message) return c.json({ error: "Nothing left to verify" }, 400);
       job.status = "pending";
       job.retryCount = 0;
@@ -134,17 +137,13 @@ jobRoutes.post("/:id/retry",
       return c.json(job);
     }
 
+    const message = await extractionMessageForJob(job, c.get("metadata"), c.get("versions"));
+    if (!message) return c.json({ error: "Nothing left to extract" }, 400);
     job.status = "pending";
     job.retryCount = 0;
     job.updatedAt = Date.now();
     await jobs.save(job);
-
-    const extractionQueue = c.get("extractionQueue");
-    if (extractionQueue) {
-      const message = await extractionMessageForJob(job, c.get("metadata"), c.get("versions"));
-      if (message) await extractionQueue.send(message);
-    }
-
+    await c.get("extractionQueue")?.send(message);
     return c.json(job);
   },
 );
@@ -165,6 +164,8 @@ jobInternalRoutes.post("/:id/status", async (c) => {
     status: "running" | "completed" | "failed";
     totalFiles?: number;
     fileCount?: number;
+    /** Files that a completed extraction could not store. */
+    failedFiles?: number;
     extractedSize?: number;
     error?: string;
     /** The archive itself is refused, so the cron must not run it again. */
@@ -188,14 +189,16 @@ jobInternalRoutes.post("/:id/status", async (c) => {
     const deps = verificationDeps(c);
     const outcome = job.type === BACKFILL_JOB_TYPE
       ? await applyBackfillResult({ ...deps, versions: c.get("versions"), integrityBackfills: c.get("integrityBackfills") }, job, report)
-      : await applyVerificationResult(deps, job, report);
+      : job.versionId
+        ? await applyVersionVerificationResult({ ...deps, versions: c.get("versions") }, job, report)
+        : await applyVerificationResult(deps, job, report);
     return c.json({ ok: true, outcome });
   }
 
-  // Completion is final. A report that arrives after it comes from a run that
-  // was superseded, and would take a finished asset out of `ready`. That run
-  // still wrote files, which are nobody's once the asset or version is deleted.
-  if (job.status === "completed" && body.status !== "completed") {
+  // Completion is final. A report that arrives after it repeats the one that
+  // completed the job, or comes from a run that was superseded. That run still
+  // wrote files, which are nobody's once the asset or version is deleted.
+  if (job.status === "completed") {
     await queueLeftovers(c, job);
     return c.json({ ok: true });
   }
@@ -228,6 +231,7 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   if (body.status === "completed") {
     job.fileCount ??= 0;
     job.extractedSize ??= 0;
+    job.failedFiles = body.failedFiles;
   }
 
   // Demo-mode assets expire `ttlSeconds` after upload, but extraction of a
@@ -249,16 +253,23 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   // §3), because a job marked completed while its asset still says
   // "extracting" is exactly the drift the cleanup cron has to reconcile.
   //
-  // The job row is the one that must land: the container drops its checkpoint
-  // once "completed" is acknowledged, while a stale asset mirror is healed by
-  // `reconcileStuckAssets`. So a failed read or batch falls back to writing
-  // the job alone instead of losing the status.
+  // A completion is saved whole or not at all. The container drops its
+  // checkpoint once "completed" is acknowledged and nothing reports it again,
+  // so when a read or the batch fails the answer is an error: the container
+  // sends the report again, and the cron runs the job again after that, while
+  // there is still something to extract. For any other status a failed read or
+  // batch falls back to writing the job alone.
   const ttl = c.get("ttlSeconds");
   const readFailed = (e: unknown) => {
+    if (body.status === "completed") throw e;
     console.warn(`job ${job.id}: mirror read failed, saving job only:`, e);
     return null;
   };
-  const asset = await c.get("metadata").find(job.assetId).catch(readFailed);
+  const row = await c.get("metadata").find(job.assetId).catch(readFailed);
+  // The asset's own job extracts version 0. Once that is deleted there is no
+  // row to mirror onto, and the asset belongs to its later versions (ADR-005).
+  const originalDeleted = !job.versionId && row?.originalDeleted === true;
+  const asset = originalDeleted ? null : row;
   const version = job.versionId
     ? await c.get("versions").find(job.versionId).catch(readFailed)
     : null;
@@ -285,13 +296,12 @@ jobInternalRoutes.post("/:id/status", async (c) => {
 
   // `_headers` / `_redirects` (ADR-013 C3). The archive's control files only
   // exist once extraction has written them, so this is the moment to read and
-  // parse them. The asset-row case joins the atomic write below; the version
-  // case follows it, since `saveJob` carries a job and an asset and nothing
-  // else.
-  const placement = body.status === "completed"
-    ? await hostingOnExtractionComplete(c.get("storage"), job, asset)
+  // parse them. They join the atomic write below: a row that is `ready` without
+  // its rules would be served, and cached, without them.
+  const hosting = body.status === "completed" && mirror
+    ? await hostingOnExtractionComplete(c.get("storage"), job)
     : null;
-  if (placement?.on === "asset" && asset) asset.hosting = placement.hosting;
+  if (hosting && mirror) mirror.hosting = hosting;
 
   // Only together with its row: the cron's next run is what repairs a row that
   // was not read or not saved.
@@ -304,16 +314,13 @@ jobInternalRoutes.post("/:id/status", async (c) => {
     try {
       await writes.saveJob({ job: permanent ? { ...job, ...outOfRetries(job) } : job, asset: asset ?? undefined, version: version ?? undefined });
     } catch (e) {
+      if (body.status === "completed") throw e;
       console.warn(`job ${job.id}: job+mirror write failed, saving job only:`, e);
       await writes.saveJob({ job });
     }
   }
 
-  if (placement?.on === "version") {
-    await c.get("versions").update(placement.versionId, { hosting: placement.hosting });
-  }
-
-  // The asset (or version) was deleted while the extractor was running — by
+  // The asset (or version) was deleted while the extractor was running: by
   // its owner, by expiry, or because hash verification rejected the upload.
   // The delete cleared the prefix, but the extractor kept writing until its
   // next existence check. Its final report comes after its last file, so
@@ -321,7 +328,8 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   // The row is read again: a delete after the first read has queued the prefix
   // itself, but may have emptied it before the last key was written. When this
   // read fails the answer is an error, and the extractor reports again.
-  if (body.status === "completed" || body.status === "failed") {
+  // The reports before it queue the prefix too, for a run that dies without one.
+  if (body.status !== "running" || !mirror) {
     await queueLeftovers(c, job);
   }
 
@@ -331,7 +339,10 @@ jobInternalRoutes.post("/:id/status", async (c) => {
 /** Queues what an extraction wrote if its asset or version is gone. */
 async function queueLeftovers(c: Context<AppEnv>, job: { assetId: string; versionId?: string }): Promise<void> {
   const row = job.versionId ? await c.get("versions").find(job.versionId) : await c.get("metadata").find(job.assetId);
-  if (!row) await c.get("pendingCleanup").add(extractionPrefix(job));
+  // The prefix of version 0 also holds the later versions, so only its own parts (ADR-005).
+  const originalDeleted = row && "originalDeleted" in row && row.originalDeleted === true;
+  const parts = !row ? [""] : originalDeleted ? ["files/", "_archive/", "_thumbs/"] : [];
+  for (const part of parts) await c.get("pendingCleanup").add(`${extractionPrefix(job)}${part}`);
 }
 
 /** The prefix an extraction job writes under (container/archive-extractor keyRoot). */

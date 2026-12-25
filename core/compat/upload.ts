@@ -18,6 +18,12 @@ export const UPLOAD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export const SWEEP_SESSIONS_PER_TICK = 50;
 
+/**
+ * A commit reads each chunk with one storage request, and a Worker invocation
+ * has at most 1,000. It also bounds the session's record, which names each chunk.
+ */
+export const MAX_CHUNKS = 900;
+
 const STAGING_DELETE_BUDGET = 20;
 
 export type Chunk = { start: number | null; size: number; total: number | null };
@@ -63,6 +69,7 @@ export function applyChunk(session: UploadSession, chunk: Chunk, now: number): C
   if (chunk.start !== phase.received) {
     return invalid(`The chunk starts at byte ${chunk.start}, but the upload holds ${phase.received} bytes.`);
   }
+  if (phase.parts.length >= MAX_CHUNKS) return invalid(`An upload holds at most ${MAX_CHUNKS} chunks. Use a larger chunk size.`);
   return { kind: "stage", final: end === total, total };
 }
 
@@ -157,11 +164,11 @@ export function resumableUploads(
   const { compat, storage } = deps;
 
   async function sessionFor(id: string, bucket: string, action: ProjectAction): Promise<Result<UploadSession>> {
-    const session = await compat.findUpload(id as UploadId);
-    if (!session || session.bucket !== bucket) return fail({ code: "no_such_upload" });
-    if (session.credentialId !== service.id) return fail({ code: "forbidden" });
     const auth = await authorizeBucket(deps, service, bucket, action);
-    return auth.ok ? { ok: true, value: session } : auth;
+    if (!auth.ok) return auth;
+    const session = await compat.findUpload(id as UploadId);
+    if (session?.bucket !== bucket || session.credentialId !== service.id) return fail({ code: "no_such_upload" });
+    return { ok: true, value: session };
   }
 
   async function settled(id: UploadId): Promise<Result<UploadStatus>> {

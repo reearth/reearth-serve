@@ -324,9 +324,8 @@ export const assetMetadataSchema = component("Asset", z.object({
   spa: z.boolean().optional(),
   /**
    * `_headers` / `_redirects` for an archive that has no version row
-   * (ADR-013 C3). A first upload creates only the asset — versions start at the
-   * second — so the rules of a one-version site have nowhere else to live. When
-   * a version does carry them, the version's win.
+   * (ADR-013 C3). A first upload has no row but the asset's, so its rules live here. When
+   * a later version carries rules, the version's win.
    */
   hosting: siteHostingSchema.optional(),
   container: containerSchema.optional(),
@@ -361,6 +360,12 @@ export const siteHostSchema = component("SiteHost", z.object({
   kind: siteHostKindSchema,
   /** Whether `v{n}--` / `latest--` hosts resolve (ADR-013 B4). */
   previews: z.boolean(),
+  /**
+   * Whether those hosts may show the first upload, version 0 (ADR-005). False
+   * where previews were turned on before version 0 existed; turning them on
+   * again sets it.
+   */
+  previewsOriginal: z.boolean().optional(),
   /**
    * When the TXT check passed (ADR-013 B5). Always null on `subdomain` rows —
    * there is nothing to verify about a name under our own suffix — and null on
@@ -462,6 +467,7 @@ export const jobSchema = component("Job", z.object({
   error: z.string().optional(),
   totalFiles: z.number().optional(),
   fileCount: z.number().optional(),
+  failedFiles: z.number().optional().describe("Files of the archive that a completed extraction could not store. Absent when it stored all of them. A job that completed before this was recorded has only the `error`."),
   extractedSize: z.number().optional(),
   retryCount: z.number().optional(),
   // Progress markers captured at the last re-enqueue. The cleanup cron resets
@@ -506,7 +512,7 @@ export const MAX_CONTENT_TYPE_LENGTH = 256;
 export const createUploadSessionBodySchema = component("CreateUploadSessionRequest", z.object({
   filename: filenameSchema,
   contentType: z.string().max(MAX_CONTENT_TYPE_LENGTH).optional(),
-  size: z.number(),
+  size: z.number().int().nonnegative(),
   partCount: z.number().int().positive().max(MAX_UPLOAD_PARTS).optional(),
   /**
    * Declared SHA-256 of the bytes that will be uploaded, hex (ADR-017 §1) —
@@ -538,6 +544,7 @@ export const completeUploadBodySchema = component("CompleteUploadSessionRequest"
 export const updateJobStatusBodySchema = z.object({
   status: z.enum(["running", "completed", "failed"]),
   fileCount: z.number().optional(),
+  failedFiles: z.number().optional(),
   extractedSize: z.number().optional(),
   error: z.string().optional(),
   /** `integrity-verification` jobs: the SHA-256 the verifier computed, sent with `completed`. */

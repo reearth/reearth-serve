@@ -5,6 +5,7 @@ export { deleteAsset } from "./usecase/delete";
 export { createUploadSession } from "./usecase/create-upload-session";
 export { completeUploadSession } from "./usecase/complete-upload-session";
 export { uploadVersion } from "./usecase/upload-version";
+export { abandonVersionUpload, completeVersionUpload, isVersionUploadSession, type VersionUploadSession } from "./usecase/complete-version-upload";
 export { listVersions } from "./usecase/list-versions";
 export { getVersion } from "./usecase/get-version";
 export { deleteVersion } from "./usecase/delete-version";

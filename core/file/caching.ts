@@ -4,7 +4,8 @@
  * Two kinds of URL reach the same bytes:
  *
  * - `/files/{versionId}/…` is pinned. A version is immutable, so the response
- *   can be cached for a year and never revalidated.
+ *   can be cached for a year and never revalidated. Version 0 counts as pinned
+ *   only once its upload URL has expired (ADR-005).
  * - `/files/{assetId}/…` follows the asset's active version. Every file at
  *   such a URL is revalidated on every use (`max-age=0, must-revalidate`, the
  *   same default Netlify applies to a whole deploy): switching the active
@@ -48,16 +49,6 @@ export function cacheControlFor(
       ? ENTRY_CACHE_CONTROL
       : DEFAULT_CACHE_CONTROL;
   return applyPolicy(base, policy, at.pinned);
-}
-
-/**
- * Thumbnails never change for a version, so they take the pinned lifetime at
- * any URL. Under a token an asset-ID URL revalidates like an entry document,
- * which no token's remaining life can undercut.
- */
-export function thumbnailCacheControl(pinned: boolean, policy: CachePolicy): string {
-  const base = pinned || policy.maxAgeCap === null ? PINNED_CACHE_CONTROL : ENTRY_CACHE_CONTROL;
-  return applyPolicy(base, policy, pinned);
 }
 
 function applyPolicy(base: string, policy: CachePolicy, pinned: boolean): string {
@@ -153,9 +144,6 @@ if (import.meta.vitest) {
     const token = { private: true, maxAgeCap: 600 };
     expect(cacheControlFor({ pinned: true, contentType: "text/html" }, token)).toBe("private, max-age=600, immutable");
     expect(cacheControlFor({ pinned: false, contentType: "text/html" }, token)).toBe("private, max-age=0, must-revalidate");
-    expect(thumbnailCacheControl(true, token)).toBe("private, max-age=600, immutable");
-    expect(thumbnailCacheControl(false, token)).toBe("private, max-age=0, must-revalidate");
-    expect(thumbnailCacheControl(false, { private: true, maxAgeCap: null })).toBe("private, max-age=31536000, immutable");
   });
 
   test("representationEtag quotes bare tags and weakens transformed ones", () => {

@@ -246,7 +246,8 @@ export async function updateSiteHost(deps: SiteHostDeps, params: UpdateParams): 
     host: {
       ...existing,
       disabledAt: patch.disabledAt !== undefined ? patch.disabledAt : existing.disabledAt,
-      previews: patch.previews !== undefined ? patch.previews : existing.previews,
+      previews: patch.previews ?? existing.previews,
+      previewsOriginal: patch.previews ?? existing.previewsOriginal,
     },
   };
 }

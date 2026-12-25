@@ -2,23 +2,81 @@ import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../../types";
+import type { Context } from "hono";
 import type { UploadPart } from "../model";
-import { toUploadResponse } from "../response";
-import { completeUploadSession } from "../usecase";
-import { accessCtx, authorizeProject } from "../../auth/access";
-import { usageScopes } from "./shared";
+import { toUploadResponse, toVersionResponse } from "../response";
+import { isOriginal } from "../usecase/shared";
+import { versionUploadResult } from "../usecase/version-row";
+import {
+  abandonVersionUpload, completeUploadSession, completeVersionUpload, getAssetMetadata, isVersionUploadSession, type VersionUploadSession,
+} from "../usecase";
+import { accessCtx, authorizeAsset, authorizeProject } from "../../auth/access";
+import { denyAnonymousUpload, uploadScope, usageScopes } from "./shared";
 import { assetUploadResultExamples, completeUploadExamples } from "../../openapi-examples";
-import { completeUploadBodySchema, uploadResultResponseSchema, idParamSchema } from "../../../shared/openapi";
+import { completeUploadBodySchema, completedUploadResponseSchema, idParamSchema } from "../../../shared/openapi";
 import { jsonError, jsonResponse, schemaRef } from "../../openapi";
+import { waitingOrStopped } from "../../integrity/verification";
 import { uploadErrorResponse } from "./errors";
 
+const NOTHING_TO_COMPLETE = { error: "Upload session not found or file not yet uploaded" };
+
+const INVALID_PARTS = { error: "The body must be JSON with `parts`, each with a `partNumber` and an `etag`" };
+
+/** For multipart uploads the client sends the parts with their ETags. Read only once the caller may complete the session. */
+async function completionParts(c: Context<AppEnv>): Promise<{ ok: true; parts?: UploadPart[] } | { ok: false }> {
+  if (!(c.req.header("Content-Type") ?? "").includes("application/json")) return { ok: true };
+  const body = completeUploadBodySchema.safeParse(await c.req.json().catch(() => undefined));
+  return body.success ? { ok: true, parts: body.data.parts ?? undefined } : { ok: false };
+}
+
+/** Permission is decided again on the asset as it is now: it may have been moved, deleted or closed to the caller since the session began. */
+async function completeVersion(c: Context<AppEnv>, session: VersionUploadSession): Promise<Response> {
+  if (denyAnonymousUpload(c)) return c.json(NOTHING_TO_COMPLETE, 404);
+  const deps = {
+    sessions: c.get("uploadSessions"), metadata: c.get("metadata"), versions: c.get("versions"), writes: c.get("writes"),
+    storage: c.get("storage"), presignedUrls: c.get("presignedUrls"), baseUrl: c.get("baseUrl"), siteHostSuffix: c.get("siteHostSuffix"),
+    extractionQueue: c.get("extractionQueue"), thumbnailQueue: c.get("thumbnailQueue"), verificationQueue: c.get("verificationQueue"),
+    archives: c.get("archives"), archiveSettings: c.get("archiveSettings"), blobRefs: c.get("blobRefs"), blobStorage: c.get("blobStorageEnabled"),
+  };
+  const asset = await getAssetMetadata(deps.metadata, session.assetId);
+  if (!asset) {
+    await abandonVersionUpload(deps, session);
+    return c.json(NOTHING_TO_COMPLETE, 404);
+  }
+  const access = await authorizeAsset(accessCtx(c), asset, "create_asset");
+  if (!access.ok) return c.json(NOTHING_TO_COMPLETE, 404);
+
+  const body = await completionParts(c);
+  if (!body.ok) return c.json(INVALID_PARTS, 400);
+  const result = await completeVersionUpload(deps, session, asset, {
+    parts: body.parts,
+    usageScopes: await usageScopes(c, asset.projectId),
+    blobScope: await uploadScope(c, asset.projectId, asset.sessionId, session.sha256),
+  });
+  if (!result) return c.json(NOTHING_TO_COMPLETE, 404);
+  return c.json({ ...result, version: toVersionResponse(result.version) }, 201);
+}
+
+/**
+ * A completion ends its session, so a client that lost the answer asks again
+ * for one that is gone. The upload ID is the version's ID: a caller who could
+ * have completed the session gets the version, everyone else the same 404.
+ */
+async function completedVersion(c: Context<AppEnv>, uploadId: string): Promise<Response> {
+  if (denyAnonymousUpload(c)) return c.json(NOTHING_TO_COMPLETE, 404);
+  const version = await c.get("versions").find(uploadId);
+  const asset = version && !isOriginal(version) && await getAssetMetadata(c.get("metadata"), version.assetId);
+  if (!asset || !(await authorizeAsset(accessCtx(c), asset, "create_asset")).ok) return c.json(NOTHING_TO_COMPLETE, 404);
+  const result = versionUploadResult(version, c.get("baseUrl"), c.get("siteHostSuffix"));
+  return c.json({ ...result, version: toVersionResponse(result.version) }, 201);
+}
 
 export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
   app.post("/uploads/:id/complete",
     describeRoute({
       tags: ["Assets"],
       summary: "Complete upload session",
-      description: "Confirm upload and create asset. For multipart uploads, send parts with ETags in JSON body.",
+      description: "Confirm the upload and create the asset, or the version when the session came from `POST /api/v1/assets/{id}/uploads`. For multipart uploads, send parts with ETags in JSON body. Completing a version's session again returns the same version.",
       requestBody: {
         required: false,
         description: "Only read when Content-Type is application/json. Required for multipart sessions.",
@@ -27,9 +85,10 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
         content: { "application/json": { schema: schemaRef(completeUploadBodySchema), examples: completeUploadExamples } },
       },
       responses: {
-        201: jsonResponse("Upload completed", uploadResultResponseSchema, assetUploadResultExamples),
+        201: jsonResponse("Upload completed", completedUploadResponseSchema, assetUploadResultExamples),
         400: jsonError("The body is not valid, or the uploaded content is labelled gzip but is not gzip data. Such an upload is discarded"),
-        404: jsonError("Upload session not found"),
+        404: jsonError("Upload session not found, or the caller may not complete it"),
+        409: jsonError("Version session: the asset's first upload is still being verified (`code: upload_under_verification`; complete again later), or that verification has stopped (`code: verification_stopped`)"),
         422: jsonError("The uploaded bytes do not match the declared SHA-256, or there are more of them than the declared size; nothing was stored"),
       },
     }),
@@ -48,26 +107,28 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
     // membership check; revisiting here closes the window where access could
     // have been revoked before completion.
     const session = await sessions.find(id);
-    if (!session) {
-      return c.json({ error: "Upload session not found or file not yet uploaded" }, 404);
-    }
-    if (session.projectId) {
+    if (!session) return completedVersion(c, id);
+    if (session.projectId && !isVersionUploadSession(session)) {
       const access = await authorizeProject(accessCtx(c), session.projectId, "create_asset");
       if (!access.ok) {
-        return c.json({ error: "Upload session not found or file not yet uploaded" }, 404);
+        return c.json(NOTHING_TO_COMPLETE, 404);
       }
     }
 
-    // For multipart uploads, client sends parts with ETags
-    let parts: UploadPart[] | undefined;
-    const contentType = c.req.header("Content-Type") || "";
-    if (contentType.includes("application/json")) {
-      const body = completeUploadBodySchema.safeParse(await c.req.json().catch(() => undefined));
-      if (!body.success) {
-        return c.json({ error: "The body must be JSON with `parts`, each with a `partNumber` and an `etag`" }, 400);
+    if (isVersionUploadSession(session)) {
+      try {
+        return await completeVersion(c, session);
+      } catch (error) {
+        const e = await waitingOrStopped(c.get("jobs"), error);
+        const known = uploadErrorResponse(e);
+        if (known) return c.json(known.body, known.status);
+        throw e;
       }
-      parts = body.data.parts ?? undefined;
     }
+
+    const body = await completionParts(c);
+    if (!body.ok) return c.json(INVALID_PARTS, 400);
+    const { parts } = body;
 
     const sessionId = c.get("sessionId");
     const extractionQueue = c.get("extractionQueue");
@@ -83,7 +144,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
       throw e;
     }
     if (!result) {
-      return c.json({ error: "Upload session not found or file not yet uploaded" }, 404);
+      return c.json(NOTHING_TO_COMPLETE, 404);
     }
 
     return c.json(toUploadResponse(result), 201);

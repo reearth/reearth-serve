@@ -67,6 +67,10 @@ EXTRACTION_STUCK_THRESHOLD_SECONDS = "1800"
 # caps how many backfill runs are open at once (default 2).
 # INTEGRITY_BACKFILL_ENABLED = "true"
 # INTEGRITY_BACKFILL_BATCH_SIZE = "2"
+# The first upload of every asset as its version 0 (ADR-005). "on" gives new
+# assets one and has the cron add it to the others; "undo" has the cron take it
+# back. Set either only once no older release is serving.
+# ORIGINAL_VERSIONS = "off"
 # Per-asset site hosts (ADR-013 B1): every request whose Host is
 # "{assetId|versionId}.sites.example.net" is served as /files/{id}/… and
 # nothing else is reachable on that hostname. Commented out on purpose:

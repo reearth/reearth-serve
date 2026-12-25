@@ -83,6 +83,7 @@ beforeEach(async () => {
     extractionStuckThresholdMs: 30 * 60 * 1000,
     limits: { subrequestBudget: 1000 },
     backfillSettings: { enabled: true, batchSize: 2 },
+    originalVersions: { mode: "off", store: {} as never },
   } as unknown as Deps;
 });
 

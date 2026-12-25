@@ -190,8 +190,8 @@ func TestSevenZipBytesBetweenCodersAreCapped(t *testing.T) {
 		{coders: []szCoder{szDeflate(), short}, files: []szFile{{name: "b", data: "ab"}}},
 	}}.bytes(t)
 	_, err := extractSevenZip(t, archive, ExtractionConfig{Limits: ExtractionLimits{MaxTotalBytes: 2 << 20}})
-	if err != nil {
-		t.Errorf("at the cap: %v", err)
+	if !errors.Is(err, errNothingStored) || !strings.Contains(err.Error(), "crc32 mismatch") {
+		t.Errorf("at the cap: %v, want the files to be read and refused for their data", err)
 	}
 	_, err = extractSevenZip(t, archive, ExtractionConfig{Limits: ExtractionLimits{MaxTotalBytes: 2<<20 - 1}})
 	if !errors.Is(err, errArchiveLimit) || !strings.Contains(err.Error(), envMaxExtractedBytes) {

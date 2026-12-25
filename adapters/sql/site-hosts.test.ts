@@ -36,6 +36,7 @@ function host(over: Partial<SiteHost> = {}): SiteHost {
     verifiedAt: null,
     disabledAt: null,
     previews: false,
+    previewsOriginal: false,
     releasedAt: null,
     createdAt: 1000,
     createdBy: "u1",
@@ -69,14 +70,14 @@ describe("SqlSiteHostStore", () => {
 
     // previews alone leaves disabled_at where it was, and the other way round.
     await s.update(hostname, "3f9a1c2b4d5e6f70", { previews: true });
-    expect(await s.find(hostname)).toEqual(host({ disabledAt: 4000, previews: true }));
+    expect(await s.find(hostname)).toEqual(host({ disabledAt: 4000, previews: true, previewsOriginal: true }));
 
     await s.update(hostname, "3f9a1c2b4d5e6f70", { disabledAt: null });
-    expect(await s.find(hostname)).toEqual(host({ disabledAt: null, previews: true }));
+    expect(await s.find(hostname)).toEqual(host({ disabledAt: null, previews: true, previewsOriginal: true }));
 
     // An empty patch issues no statement at all.
     await s.update(hostname, "3f9a1c2b4d5e6f70", {});
-    expect(await s.find(hostname)).toEqual(host({ previews: true }));
+    expect(await s.find(hostname)).toEqual(host({ previews: true, previewsOriginal: true }));
   });
 
   test("the B5 verification columns round-trip and patch independently", async () => {

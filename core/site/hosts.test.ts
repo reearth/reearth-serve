@@ -337,13 +337,13 @@ describe("PATCH /assets/:id/hosts/:hostname", () => {
 
     const res = await patch(app, auth, { previews: true });
     expect(res.status).toBe(200);
-    expect((await res.json() as { host: SiteHost }).host.previews).toBe(true);
+    expect((await res.json() as { host: SiteHost }).host).toMatchObject({ previews: true, previewsOriginal: true });
     expect(siteHosts.hosts.get(`flood-map${SUFFIX}`)?.previews).toBe(true);
 
     // Both switches in one request, each independent of the other.
     const both = await patch(app, auth, { disabled: true, previews: false });
     expect((await both.json() as { host: SiteHost }).host).toMatchObject({
-      previews: false, disabledAt: expect.any(Number),
+      previews: false, previewsOriginal: false, disabledAt: expect.any(Number),
     });
   });
 
@@ -419,7 +419,7 @@ describe("preview hosts (ADR-013 B4)", () => {
     f.versions.versions.set(v2, {
       id: v2, assetId: ASSET_ID, version: 2, filename: "site.zip",
       contentType: "application/zip", size: 3, createdAt: 10,
-      type: "archive", status: "ready",
+      type: "archive", status: "ready", fileCount: 1,
     });
     const html = "<!doctype html><title>v2</title>";
     await f.storage.put(

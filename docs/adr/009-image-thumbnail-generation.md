@@ -37,18 +37,13 @@ what is built. Anything marked "Not built" is still open.
 It does not commit us to the marker, the web UI, metrics, AVIF or HEIC. Each
 can be dropped or decided later.
 
-**One choice to make while accepting.** This ADR first gave an asset-ID URL a
-five-minute lifetime for thumbnails. The code does not do that: it sends
-`immutable` for a year, except under a delivery token, and ADR-013 A2 records
-that as the rule. After an overwrite
-or a change of active version, a browser that has the old thumbnail keeps it.
-Files at the same kind of URL are revalidated on each use. The options are to
-keep the long cache and ask callers to pin the version ID, or to revalidate at
-asset-ID URLs and keep `immutable` at version-ID URLs. **Recommended:**
-revalidate, and add an `ETag` so that an unchanged thumbnail answers `304`.
-Other files work this way. Thumbnails have no `ETag` today, so without one each
-use would download the image again. The thumbnail row in ADR-013 A2 changes
-with it.
+**Cache lifetime.** This ADR first gave an asset-ID URL a five-minute lifetime
+for thumbnails. A thumbnail now follows the rule of any other file (ADR-013
+A2): an asset-ID URL is revalidated on each use, so an overwrite or a change of
+active version shows at once, and a version-ID URL is `immutable`. Thumbnails
+have an `ETag`, so an unchanged one answers `304`. Before 2026-12-25 both forms
+were `immutable` for a year. A browser that kept a thumbnail from an asset-ID
+URL then keeps it until that year ends or its cache is cleared.
 
 ## Context
 
@@ -206,7 +201,7 @@ GET /files/:assetId/_thumbs/:size.webp
 GET /files/:versionId/_thumbs/:size.webp
 ```
 
-`:size` is `xs`, `sm`, `md` or `lg`. The first form follows the active version, the second pins one version, as for any file. The route in `core/file/handler.ts` applies the asset's access mode (ADR-014) before it reads the thumbnail. A thumbnail response is a whole small file: it carries no `ETag` and does not answer `Range`.
+`:size` is `xs`, `sm`, `md` or `lg`. The first form follows the active version, the second pins one version, as for any file. The route in `core/file/handler.ts` applies the asset's access mode (ADR-014) before it reads the thumbnail. A thumbnail response is a whole small file: it carries an `ETag`, answers `If-None-Match` with `304`, and does not answer `Range`.
 
 #### 5b. Query-parameter override on the original asset URL
 
@@ -225,7 +220,7 @@ Behavior:
 
 #### Cache headers
 
-`Cache-Control: public, max-age=31536000, immutable` at both URL forms (`thumbnailCacheControl` in `core/file/caching.ts`). A protected asset gets `private` in place of `public`. Under a delivery token, an asset-ID URL revalidates and the lifetime never exceeds the token's. The long cache at asset-ID URLs is the choice raised at the top of this ADR.
+`Cache-Control: public, max-age=0, must-revalidate` at an asset-ID URL and `public, max-age=31536000, immutable` at a version-ID URL (`cacheControlFor` in `core/file/caching.ts`), as for any file. A protected asset gets `private` in place of `public`. Under a delivery token the lifetime never exceeds the token's.
 
 #### Fallback policy
 

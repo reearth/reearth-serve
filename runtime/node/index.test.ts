@@ -154,3 +154,10 @@ describe("the startup line about files", () => {
     expect(describeFileStorage(loadConfig({ ...bucket, ...sqlite }))).toBe("bucket files at https://s3.test");
   });
 });
+
+test.each([["on", 1], ["off", 0], [undefined, 0]])("ORIGINAL_VERSIONS=%s gives a new asset %i versions", async (setting, count) => {
+  const { deps } = buildNodeRuntime({ ORIGINAL_VERSIONS: setting });
+  await deps.writes.createAsset({ asset: { id: ASSET_ID, filename: "a.txt", contentType: "text/plain", size: 1, createdAt: 1, expiresAt: 0 } });
+  expect(await deps.versions.count(ASSET_ID)).toBe(count);
+  expect(deps.originalVersions.mode).toBe(setting ?? "off");
+});

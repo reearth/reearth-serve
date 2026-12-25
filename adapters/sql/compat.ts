@@ -10,7 +10,9 @@ import {
 } from "../../core/compat/repository";
 import { ProjectGone } from "../../core/asset/repository";
 import type { Row, SqlClient, SqlStatement, SqlValue } from "../../core/sql/port";
+import type { SqlGuard } from "./blob-refs";
 import { queryAll, queryFirst } from "./helpers";
+import { VERSION_ROWS } from "./original-versions";
 import { isServiceRole } from "../../core/auth/types";
 
 const BUCKET_COLUMNS = "name, project_id, mount_rule, created_at, default_object_access";
@@ -304,6 +306,31 @@ export class SqlCompatStore implements CompatStore {
  * fills it with `assetId`, so every statement of the publish sees one answer.
  */
 export function compatHolds(publish: CompatPublish, firstParam: number): { sql: string; args: SqlValue[] } {
+  const held = sessionAndKeyHeld(publish, firstParam);
+  if (publish.hold.replaces === undefined) return held;
+  const current = replacing(publish.hold.assetId, publish.hold.replaces, publish.record.objectRef)(firstParam + held.args.length);
+  return { sql: `${held.sql} AND ${current.sql}`, args: [...held.args, ...current.args] };
+}
+
+/** The layer knows a version 0 by its asset's id, in records and ETags. */
+const KNOWN_AS = "CASE version WHEN 0 THEN asset_id ELSE id END";
+
+/**
+ * Holds while the asset serves `replaces`, and still once `versionId` is
+ * written over it, so every statement of one batch sees one answer.
+ */
+export function replacing(assetId: string, replaces: string, versionId: string): SqlGuard {
+  return (first) => ({
+    sql: `(EXISTS (SELECT 1 FROM asset_versions WHERE id = ?${first + 2}) OR EXISTS (
+        SELECT 1 FROM assets AS a WHERE a.id = ?${first} AND ?${first + 1} = COALESCE(
+          (SELECT ${KNOWN_AS} FROM ${VERSION_ROWS} WHERE id = a.active_version_id),
+          (SELECT ${KNOWN_AS} FROM ${VERSION_ROWS} WHERE asset_id = a.id ORDER BY version DESC LIMIT 1),
+          a.id)))`,
+    args: [assetId, replaces, versionId],
+  });
+}
+
+function sessionAndKeyHeld(publish: CompatPublish, firstParam: number): { sql: string; args: SqlValue[] } {
   const [id, revision, bucket, key, token, assetId] = [0, 1, 2, 3, 4, 5].map((i) => `?${firstParam + i}`);
   const binding = publish.hold.kind === "lease"
     ? `lease_token = ${token} AND asset_id = ${assetId}`
