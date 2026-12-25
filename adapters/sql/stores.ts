@@ -19,6 +19,7 @@ import type { Workspace } from "../../core/workspace/model";
 import { WorkspaceGone, type DeleteWorkspaceResult, type WorkspaceAdmin, type WorkspaceStore } from "../../core/workspace/repository";
 import type { Member } from "../../core/member/model";
 import type { MemberAdmin, MemberStore } from "../../core/member/repository";
+import { MAX_RETRIES } from "../../core/job/retry-budget";
 import type { SqlClient, SqlValue } from "../../core/sql/port";
 import { compatDeleteByProject } from "./compat";
 import { rowToModel, modelToRow, encodeCursor, decodeCursor, queryAll, queryFirst } from "./helpers";
@@ -33,7 +34,7 @@ import {
 // in the ADR-005 sense, which is exactly what this column is for, so it needs
 // no migration and no new column.
 const ASSET_META_KEYS = ["contentEncoding", "originalSize", "archiveFormat", "fileCount", "extractedSize", "jobId", "hosting", "container"];
-const VERSION_META_KEYS = ["contentEncoding", "originalSize", "archiveFormat", "fileCount", "extractedSize", "jobId", "hosting", "container"];
+const VERSION_META_KEYS = ["contentEncoding", "originalSize", "archiveFormat", "fileCount", "extractedSize", "jobId", "hosting", "container", "storeEtag"];
 const JOB_META_KEYS = [
   "completedAt",
   "startedAt",
@@ -593,6 +594,11 @@ function parseAssetRow(row: Record<string, unknown>): AssetMetadata {
   delete model.passwordHash;
   delete model.passwordSalt;
   delete model.passwordVersion;
+  // Version 0 has its own ID, metadata and deletion mark (ADR-005); none of them is a field of the asset.
+  delete model.originalVersionId;
+  delete model.originalUserMeta;
+  delete model.originalDeletedAt;
+  delete model.versionMark;
   // NULL is the default, and the default is public. Any other unknown value,
   // a mode a newer deployment wrote or a typo, fails closed: read as
   // `password`, it is challenged, and with no hash on the row it answers 503.
@@ -706,12 +712,14 @@ export class SqlVersionStore implements VersionStore {
     let bindIdx = 2;
     let cursorCondition = "";
 
+    // The cursor's number is the version's, the order of the list. Uploads
+    // finish in any order, so `created_at` can disagree with it.
     if (options?.cursor) {
       const decoded = decodeCursor(options.cursor);
       if (decoded) {
-        cursorCondition = ` AND (created_at < ?${bindIdx} OR (created_at = ?${bindIdx} AND id < ?${bindIdx + 1}))`;
-        binds.push(decoded.createdAt, decoded.id);
-        bindIdx += 2;
+        cursorCondition = ` AND version < ?${bindIdx}`;
+        binds.push(decoded.createdAt);
+        bindIdx += 1;
       }
     }
 
@@ -722,7 +730,7 @@ export class SqlVersionStore implements VersionStore {
     const hasMore = rows.length > limit;
     const items = rows.slice(0, limit).map((r) => parseVersionRow(r));
     const cursor = hasMore && items.length > 0
-      ? encodeCursor(items[items.length - 1].createdAt, items[items.length - 1].id)
+      ? encodeCursor(items[items.length - 1].version, items[items.length - 1].id)
       : undefined;
 
     return { items, cursor };
@@ -777,6 +785,21 @@ export class SqlVersionStore implements VersionStore {
 
   async delete(id: string): Promise<void> {
     await this.events.batch([versionDeleted(id), { sql: "DELETE FROM asset_versions WHERE id = ?1", args: [id] }]);
+  }
+
+  async listUnverified(before: number, maxJobs: number, limit: number): Promise<AssetVersion[]> {
+    const rows = await queryAll(
+      this.db,
+      `SELECT v.* FROM asset_versions AS v
+        WHERE v.integrity = 'pending' AND v.created_at < ?1
+          AND NOT EXISTS (SELECT 1 FROM jobs AS j
+                           WHERE j.version_id = v.id AND j.type = 'integrity-verification'
+                             AND (j.status IN ('pending', 'running') OR (j.status = 'failed' AND j.retry_count <= ?2)))
+          AND (SELECT COUNT(*) FROM jobs AS j WHERE j.version_id = v.id AND j.type = 'integrity-verification') < ?3
+        ORDER BY v.created_at LIMIT ?4`,
+      [before, MAX_RETRIES, maxJobs, limit],
+    );
+    return rows.map(parseVersionRow);
   }
 
   async deleteByAssetId(assetId: string): Promise<{ totalSize: number; count: number }> {

@@ -13,6 +13,7 @@ import {
   applyVerificationResult, VERIFICATION_JOB_TYPE, verificationMessageForJob, type VerificationDeps,
 } from "../integrity/verification";
 import { applyBackfillResult, BACKFILL_JOB_TYPE, backfillMessageForJob } from "../integrity/backfill";
+import { applyVersionVerificationResult, versionVerificationMessageForJob } from "../asset/version-verification";
 import { isSha256Hex } from "../asset/integrity";
 import type { Context } from "hono";
 import { jsonError, jsonResponse } from "../openapi";
@@ -111,7 +112,9 @@ jobRoutes.post("/:id/retry",
     if (job.type === VERIFICATION_JOB_TYPE) {
       // A rejected upload is gone and a verified one is settled: either way
       // there is nothing to run again.
-      const message = await verificationMessageForJob(job, c.get("metadata"));
+      const message = job.versionId
+        ? await versionVerificationMessageForJob(job, c.get("versions"))
+        : await verificationMessageForJob(job, c.get("metadata"));
       if (!message) return c.json({ error: "Nothing left to verify" }, 400);
       job.status = "pending";
       job.retryCount = 0;
@@ -190,7 +193,9 @@ jobInternalRoutes.post("/:id/status", async (c) => {
     const deps = verificationDeps(c);
     const outcome = job.type === BACKFILL_JOB_TYPE
       ? await applyBackfillResult({ ...deps, versions: c.get("versions"), integrityBackfills: c.get("integrityBackfills") }, job, report)
-      : await applyVerificationResult(deps, job, report);
+      : job.versionId
+        ? await applyVersionVerificationResult({ ...deps, versions: c.get("versions") }, job, report)
+        : await applyVerificationResult(deps, job, report);
     return c.json({ ok: true, outcome });
   }
 

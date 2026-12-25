@@ -133,6 +133,12 @@ export interface VersionStore {
   findByAssetAndNumber(assetId: string, version: number): Promise<AssetVersion | null>;
   update(id: string, patch: Partial<Pick<AssetVersion, 'status' | 'userMeta'>>): Promise<void>;
   delete(id: string): Promise<void>;
+  /**
+   * Versions stored before `before` whose hash is still `pending` and that no
+   * open verification job covers, at most `limit`. One that has had
+   * `maxJobs` jobs is given up on.
+   */
+  listUnverified?(before: number, maxJobs: number, limit: number): Promise<AssetVersion[]>;
   deleteByAssetId(assetId: string): Promise<{ totalSize: number; count: number }>;
   count(assetId: string): Promise<number>;
 }
@@ -198,8 +204,8 @@ export interface AtomicWrites {
    */
   createAsset(input: { asset: AssetMetadata; job?: Job; verificationJob?: Job; usageScopes?: string[]; original?: OriginalSource; publish?: CompatPublish }): Promise<Published>;
   /**
-   * A new version, its optional extraction job, storage-usage increments, and
-   * its claim on its bytes. Fails without writing anything when the asset is
+   * A new version, its optional extraction job, its optional hash
+   * verification job, storage-usage increments, and its claim on its bytes. Fails without writing anything when the asset is
    * gone, or when `original` no longer holds.
    * Returns the version with the number the store assigned (see `VersionStore.save`).
    * With `publish`, also that publish, and the generation it issued.
@@ -210,7 +216,7 @@ export interface AtomicWrites {
    * id when it has none. Otherwise it throws `NotCurrent`. The same write
    * clears the active version, so the new version is what the asset serves.
    */
-  createVersion(input: { version: AssetVersion; job?: Job; usageScopes?: string[]; publish?: CompatPublish; original?: OriginalSource; replaces?: string }): Promise<AssetVersion & Published>;
+  createVersion(input: { version: AssetVersion; job?: Job; verificationJob?: Job; usageScopes?: string[]; publish?: CompatPublish; original?: OriginalSource; replaces?: string }): Promise<AssetVersion & Published>;
   /**
    * Removes one version row, releases its blob reference (a blob at zero
    * starts its grace period; the object is never deleted here), retires its
@@ -229,13 +235,14 @@ export interface AtomicWrites {
   saveJob(input: { job: Job; asset?: AssetMetadata; version?: AssetVersion }): Promise<void>;
   /**
    * The verdict of the integrity job (ADR-017 §2): the job row, and
-   * `verified` with the computed hash on the asset while it is still
-   * `pending`. A deleted or already settled asset is left as it is.
+   * `verified` with the computed hash on the asset, or on its version
+   * `versionId`, while that row is still `pending`. A deleted or already
+   * settled row is left as it is.
    *
    * `adopt` switches the asset to a blob in the same write (ADR-017 §4): the
-   * scope holds the bytes just confirmed. See `BlobAdoption`.
+   * scope holds the bytes just confirmed. See `BlobAdoption`. Assets only.
    */
-  saveVerified(input: { job: Job; assetId: string; sha256: string; adopt?: BlobAdoption }): Promise<void>;
+  saveVerified(input: { job: Job; assetId: string; versionId?: string; sha256: string; adopt?: BlobAdoption }): Promise<void>;
   /**
    * Removes the asset row and all its version rows, decrements each usage
    * scope by the asset's size plus its versions' sizes, and records
