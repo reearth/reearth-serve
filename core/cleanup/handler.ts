@@ -192,7 +192,7 @@ async function retriggerPendingJobs(deps: Deps, queues: RetryQueues): Promise<vo
       const version = job.versionId ? await versions.find(job.versionId) : null;
       await failMirror(deps, updatedJob, { asset, version }, "max retries exceeded");
       // Job and its mirror in one atomic write (ADR-012 §3).
-      await writes.saveJob({ job: updatedJob, ...(job.versionId ? { version: version ?? undefined } : { asset: asset ?? undefined }) });
+      await writes.saveJob({ job: updatedJob, ...(job.versionId ? { version: version ?? undefined } : { asset: asset ?? undefined }), seen: job });
       continue;
     }
 
@@ -220,7 +220,8 @@ async function retriggerPendingJobs(deps: Deps, queues: RetryQueues): Promise<vo
       updatedAt: Date.now(),
     };
     try {
-      await jobs.save(updatedJob);
+      // A run that finished meanwhile stays finished.
+      if (!(await writes.saveJob({ job: updatedJob, seen: job }))) continue;
     } catch (e) {
       console.error(`Failed to persist retry count for job ${job.id} (job already enqueued):`, e);
       continue;

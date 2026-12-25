@@ -49,6 +49,7 @@ function memoryWrites(assets: Map<string, AssetMetadata>, jobs: MemoryJobStore):
     async saveJob({ job, asset }) {
       await jobs.save(job);
       if (asset && assets.has(asset.id)) assets.set(asset.id, asset);
+      return true;
     },
     async deleteAsset() { return { releasedSiteHosts: [] }; },
     async deleteVersion() { return true; },

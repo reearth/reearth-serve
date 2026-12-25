@@ -17,7 +17,8 @@ import { isSha256Hex } from "../asset/integrity";
 import type { Context } from "hono";
 import { jsonError, jsonResponse } from "../openapi";
 import { classify, failMirror } from "./failure-class";
-import { readStatusReport } from "./report";
+import type { Job } from "./model";
+import { readStatusReport, type StatusReport } from "./report";
 import { outOfRetries } from "./retry-budget";
 
 // --- Public API routes (mounted at /api/v1/jobs) ---
@@ -156,14 +157,29 @@ export const jobInternalRoutes = new Hono<AppEnv>();
 // POST /api/internal/jobs/:id/status — Container → Worker: update job status
 jobInternalRoutes.post("/:id/status", async (c) => {
   const jobs = c.get("jobs");
-  const job = await jobs.find(c.req.param("id"));
-  if (!job) {
-    return c.json({ error: "Job not found" }, 404);
-  }
+  const id = c.req.param("id");
+  let job = await jobs.find(id);
+  if (!job) return c.json({ error: "Job not found" }, 404);
 
   const report = await readStatusReport(c.req.raw.body);
   if (!report) return c.json({ error: "Invalid status report" }, 400);
+
+  for (let tries = 0; tries < MAX_TRIES; tries++) {
+    const answer = await applyReport(c, job, report);
+    if (answer) return answer;
+    job = await jobs.find(id);
+    if (!job) return c.json({ error: "Job not found" }, 404);
+  }
+  return c.json({ error: "The job keeps changing" }, 503);
+});
+
+/** How often a report is judged again because the job changed meanwhile. */
+const MAX_TRIES = 3;
+
+/** Null when the job changed after it was read, and nothing was written. */
+async function applyReport(c: Context<AppEnv>, job: Job, report: StatusReport): Promise<Response | null> {
   let body = report;
+  const seen = { status: job.status, updatedAt: job.updatedAt };
 
   // Hash verification (ADR-017 §2) and the hash backfill (P4) run the same
   // container mode: it reports the hash it computed, and what it means —
@@ -288,23 +304,19 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   // was not read or not saved.
   const permanent = body.status === "failed" && body.permanent === true && mirror !== null;
 
-  // The end may have been reported while this request was handled.
-  if (body.status === "running") {
-    const now = await jobs.find(job.id);
-    if (now?.status === "completed" || now?.status === "failed") return c.json({ error: `The job has already ${now.status}` }, 409);
-  }
-
   const writes = c.get("writes");
+  let saved: boolean;
   if (!asset && !version) {
-    await writes.saveJob({ job });
+    saved = await writes.saveJob({ job, seen });
   } else {
     try {
-      await writes.saveJob({ job: permanent ? { ...job, ...outOfRetries(job) } : job, asset: asset ?? undefined, version: version ?? undefined });
+      saved = await writes.saveJob({ job: permanent ? { ...job, ...outOfRetries(job) } : job, asset: asset ?? undefined, version: version ?? undefined, seen });
     } catch (e) {
       console.warn(`job ${job.id}: job+mirror write failed, saving job only:`, e);
-      await writes.saveJob({ job });
+      saved = await writes.saveJob({ job, seen });
     }
   }
+  if (!saved) return null;
 
   if (placement?.on === "version") {
     await c.get("versions").update(placement.versionId, { hosting: placement.hosting });
@@ -321,7 +333,7 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   }
 
   return c.json({ ok: true });
-});
+}
 
 /** The prefix an extraction job writes under (container/archive-extractor keyRoot). */
 function extractionPrefix(job: { assetId: string; versionId?: string }): string {

@@ -1,6 +1,6 @@
 import { HoldLost, type AtomicWrites, type BlobAttach, type Published } from "../../core/asset/repository";
 import type { CompatPublish } from "../../core/compat/repository";
-import type { SqlClient, SqlResult, SqlStatement } from "../../core/sql/port";
+import type { SqlClient, SqlResult, SqlStatement, SqlValue } from "../../core/sql/port";
 import {
   ASSET_UPSERT_SQL, assetCreateArgs,
   ASSET_EXTRACTION_UPDATE_SQL, assetExtractionUpdateArgs,
@@ -62,7 +62,7 @@ export class SqlAtomicWrites implements AtomicWrites {
     const blobs = blob ? blobStatements(blob, publish) : [];
     if (!publish) return { results: await this.db.batch([...rows, ...blobs]), generation: null };
     const published = compatPublish(publish);
-    const statements = [...rows.map((s) => guarded(s, publish)), ...blobs];
+    const statements = [...rows.map((s) => guarded(s, (first) => compatHolds(publish, first))), ...blobs];
     const results = await this.db.batch([...statements, ...published.statements]);
     const issued = results[statements.length + published.generationAt].rows[0]?.last_generation;
     if (issued === undefined) throw new HoldLost();
@@ -103,11 +103,28 @@ export class SqlAtomicWrites implements AtomicWrites {
     return results[results.length - 1].rowsAffected > 0;
   }
 
-  async saveJob({ job, asset, version }: Parameters<AtomicWrites["saveJob"]>[0]): Promise<void> {
-    const statements: SqlStatement[] = [{ sql: JOB_UPSERT_SQL, args: jobUpsertArgs(job) }];
-    if (asset) statements.push({ sql: ASSET_EXTRACTION_UPDATE_SQL, args: assetExtractionUpdateArgs(asset) });
-    if (version) statements.push({ sql: VERSION_EXTRACTION_UPDATE_SQL, args: versionExtractionUpdateArgs(version) });
-    await this.db.batch(statements);
+  async saveJob({ job, asset, version, seen }: Parameters<AtomicWrites["saveJob"]>[0]): Promise<boolean> {
+    const mirrors: SqlStatement[] = [];
+    if (asset) mirrors.push({ sql: ASSET_EXTRACTION_UPDATE_SQL, args: assetExtractionUpdateArgs(asset) });
+    if (version) mirrors.push({ sql: VERSION_EXTRACTION_UPDATE_SQL, args: versionExtractionUpdateArgs(version) });
+    const row: SqlStatement = { sql: JOB_UPSERT_SQL, args: jobUpsertArgs(job) };
+    if (!seen) {
+      await this.db.batch([row, ...mirrors]);
+      return true;
+    }
+    const holds = (first: number) => ({
+      sql: `EXISTS (SELECT 1 FROM jobs WHERE id = ?${first} AND status = ?${first + 1} AND updated_at = ?${first + 2})`,
+      args: [job.id, seen.status, seen.updatedAt],
+    });
+    // The job goes last, because writing it ends the state the others ask for.
+    const results = await this.db.batch([
+      ...mirrors.map(({ sql, args = [] }) => {
+        const guard = holds(args.length + 1);
+        return { sql: `${sql} AND ${guard.sql}`, args: [...args, ...guard.args] };
+      }),
+      guarded(row, holds),
+    ]);
+    return results[results.length - 1].rowsAffected > 0;
   }
 
   async saveVerified({ job, assetId, sha256, adopt }: Parameters<AtomicWrites["saveVerified"]>[0]): Promise<void> {
@@ -120,7 +137,8 @@ export class SqlAtomicWrites implements AtomicWrites {
   }
 }
 
-function guarded({ sql, args = [] }: SqlStatement, publish: CompatPublish): SqlStatement {
+/** An insert that happens only while the condition holds. `condition` gets the number of its first parameter. */
+function guarded({ sql, args = [] }: SqlStatement, condition: (first: number) => { sql: string; args: SqlValue[] }): SqlStatement {
   const open = sql.indexOf("VALUES (");
   if (open < 0) throw new Error(`cannot guard a statement without VALUES: ${sql}`);
   let close = open + "VALUES ".length;
@@ -128,7 +146,7 @@ function guarded({ sql, args = [] }: SqlStatement, publish: CompatPublish): SqlS
     if (sql[close] === "(") depth++;
     else if (sql[close] === ")" && --depth === 0) break;
   }
-  const holds = compatHolds(publish, args.length + 1);
+  const holds = condition(args.length + 1);
   return {
     sql: `${sql.slice(0, open)}SELECT ${sql.slice(open + "VALUES (".length, close)} WHERE ${holds.sql}${sql.slice(close + 1)}`,
     args: [...args, ...holds.args],
