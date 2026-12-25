@@ -61,7 +61,7 @@ export async function generateThumbnails(
 }
 
 // The caller has bounded the size, so a source that the decoder refuses is
-// refused every time. A decoder that does not start says nothing about it.
+// taken as broken. A decoder that does not start says nothing about it.
 async function decode(buffer: ArrayBuffer, format: InlineFormat): Promise<ImageData> {
   const failed = (reason: string) => new PermanentThumbnailFailure(`the ${format.toUpperCase()} source cannot be decoded: ${reason}`);
   const decoder = await DECODERS[format]();
