@@ -349,6 +349,13 @@ otherwise have the sweep delete an object in use.
   deleting its object goes back to `retired`, since the late write may have
   landed after that delete. A failed store write is treated in the same way:
   the object may land after its reservation was swept.
+- **A zip whose row is never written** may have left a container index next to
+  the original. Nothing records it when it is written, so it follows the key of
+  the zip: giving the key up retires the index too, and the sweep that takes an
+  open reservation (the client never completed the session again, or the process
+  died) records the index in the same batch, for a later round or run to delete.
+  Only these two do so. A zip whose row moved to a blob is `retired` as well,
+  and that row still reads its index.
 - **A session whose hash turns out wrong, or whose object is labelled gzip and
   is not**, is given up in the same way, and
   the sweep deletes the object. A multipart upload is not finished once its
@@ -457,6 +464,9 @@ It does not know the ledger, however:
   for an object without a record and deletes it a day after it was written.
   Reads then use the zip's own directory, which gives the same answers more
   slowly. Nothing builds the index again.
+- The same slower reads are left when it completes a session that this release
+  was refusing at the same moment: the sweep keeps the zip that the new row
+  uses, and deletes the index that was given up with it.
 - A completion by one release that overlaps a completion and a deletion by
   the other can write the row again after its bytes are gone. Two
   overlapping completions can count usage twice. Two instances of the
@@ -995,10 +1005,6 @@ an original uses, and the file listing passes them on.
   whose tag is the MD5 of the bytes (R2, the in-memory store, S3 without KMS)
   each upload would have had the same tag anyway. On one that gives every
   object its own tag, equal tags show inside a scope that the bytes are shared.
-- A zip with a large directory gets its container index before its row. If the
-  row is never written and nothing gives the keys up (a session the client
-  never completes again, a process that dies), the sweep deletes the original
-  and the index stays without a record.
 - An unfinished multipart upload is not aborted. The bucket needs a lifecycle
   rule that removes incomplete multipart uploads. R2 has one by default, after
   seven days; other stores need it added.

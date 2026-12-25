@@ -6,8 +6,11 @@
  * The statements that ride inside `SqlAtomicWrites` live here too, so every
  * statement that touches `blob_refs` is in one file.
  */
+import { NO_ARCHIVE_SETTINGS } from "../../core/asset/archive-settings";
+import { detectArchiveFormat } from "../../core/asset/model";
 import type { BlobAdoption, OriginalSource } from "../../core/asset/repository";
-import { BLOB_GRACE_MS, type BlobRefKey, type ClassicKey, type Retirement } from "../../core/blob/model";
+import { containerIndexKey } from "../../core/asset/usecase/shared";
+import { BLOB_GRACE_MS, BLOB_PREFIX, type BlobRefKey, type ClassicKey, type Retirement } from "../../core/blob/model";
 import type { BlobRef, BlobRefStore, BlobState, Sweepable } from "../../core/blob/repository";
 import type { Row, SqlClient, SqlStatement, SqlValue } from "../../core/sql/port";
 import { queryAll, queryFirst } from "./helpers";
@@ -256,8 +259,14 @@ const SWEEP_KEYS = "SELECT json_extract(value, '$.key') FROM json_each(?1)";
 function sweepKeys(keys: string[]): string {
   return JSON.stringify(keys.map((key) => {
     const [, asset = "", , version = ""] = key.split("/");
-    return { key, asset, version };
+    return { key, asset, version, index: unclaimedIndexKey(key) };
   }));
+}
+
+/** The index an upload may have written for the classic zip at `key`, before the row that would use both. */
+function unclaimedIndexKey(key: string): string | undefined {
+  if (key.startsWith(BLOB_PREFIX) || detectArchiveFormat(key, NO_ARCHIVE_SETTINGS) !== "zip") return undefined;
+  return containerIndexKey(key.slice(0, key.lastIndexOf("/")));
 }
 
 // ---------------------------------------------------------------------------
@@ -308,17 +317,31 @@ export class SqlBlobRefStore implements BlobRefStore {
   }
 
   async giveUp(keys: string[], rowId: string, now: number): Promise<void> {
-    await this.db.batch(keys.map((key) => retire({ key, since: now }, now, noRow(rowId))));
+    const objects = keys.flatMap((key) => [key, unclaimedIndexKey(key)]).filter((key) => key !== undefined);
+    await this.db.batch(objects.map((key) => retire({ key, since: now }, now, noRow(rowId))));
   }
 
   /**
    * The count alone decides by design (it moves with the rows). The lookups
    * are there because this step cannot be undone: a count that is wrong, or a
    * row the ledger was not told of, must cost storage, never a row its bytes.
+   *
+   * No row ever used the key of a reservation that is still open, so none uses
+   * the index that a failed completion may have left with it. That gets a
+   * record of its own, for the next sweep.
    */
   async markDeleting(keys: string[], zeroBefore: number, now: number): Promise<string[]> {
     if (keys.length === 0) return [];
-    const [taken] = await this.db.batch([
+    const [, taken] = await this.db.batch([
+      {
+        sql: `INSERT INTO blob_refs (key, ref_count, state, zero_since, created_at, updated_at)
+                SELECT json_extract(k.value, '$.index'), 0, 'retired', r.zero_since, ?3, ?3
+                  FROM json_each(?1) k JOIN blob_refs r ON r.key = json_extract(k.value, '$.key')
+                 WHERE json_extract(k.value, '$.index') IS NOT NULL
+                   AND r.ref_count = 0 AND r.state = 'uploading' AND r.zero_since <= ?2 AND r.key NOT IN (${USED_AS_CLASSIC})
+              ON CONFLICT(key) DO NOTHING`,
+        args: [sweepKeys(keys), zeroBefore, now],
+      },
       {
         sql: `UPDATE blob_refs SET state = 'deleting', updated_at = ?3
                 WHERE key IN (${SWEEP_KEYS}) AND ref_count = 0 AND state <> 'deleting' AND zero_since <= ?2
