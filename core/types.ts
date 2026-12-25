@@ -194,7 +194,10 @@ export type AppEnv = {
     directory: Tenancy;
     user: AuthUser | null;
     tenancy: TenantScope;
+    /** The caller's anonymous session. Null without one, and always null for a signed-in caller. */
     sessionId: string | null;
+    /** The session that owns what this request uploads: the caller's, or a new one. Null for a signed-in caller. */
+    startSession: () => Promise<string | null>;
     deliveryHost: DeliveryHost;
     /**
      * Verifies an OIDC bearer for a `restricted` file read (ADR-014 §5). Null

@@ -86,7 +86,7 @@ Two kinds of URL reach the same bytes and get different policies
 | `/files/{versionId}/…` (pinned) | `public, max-age=31536000, immutable` | A version never changes. Two cases revalidate instead: the exception in ADR-005, Version Resolution, and an archive entry read in place before extraction finishes (ADR-018), whose content type and `ETag` may differ from the extracted file's. |
 | `/files/{assetId}/…`, `text/html` or `application/xhtml+xml` | `public, max-age=0, must-revalidate` | HTML is the entry point; a redeploy must show on the next load. |
 | `/files/{assetId}/…`, anything else | `public, max-age=0, must-revalidate` | Switching the active version is a blue/green cut-over only if every file moves with the HTML. A one-hour lifetime (the first draft of this row) let a non-hashed `app.js` keep running against the new `index.html`; Netlify's default for a whole deploy is exactly this revalidate-always policy. The cost is a conditional request per file per use, answered with `304` on the ETag. |
-| Thumbnails | unchanged (`immutable`, 1 year) | Derived, keyed by version. |
+| Thumbnails | as any file at the same URL | Derived from the version the URL names. At an asset-ID URL an overwrite changes them. |
 
 The previous blanket `immutable` was simply wrong for asset-ID URLs —
 `immutable` tells browsers to skip revalidation even on reload — and is
@@ -1158,10 +1158,8 @@ the handler; bounded in size and rule count. Rules cannot set
   — and that first upload is precisely the `upload ./dist` path C3 exists
   for. So the hook writes to the version when the job names one and to the
   asset otherwise. `hostingFor(asset, version)` reads the version's rules,
-  and the asset's only under the exception in ADR-005, Version Resolution. The asset-row case
-  rides the same atomic write as the status mirror; the version case is a
-  second statement immediately after, since `saveJob` carries a job and an
-  asset and nothing else.
+  and the asset's only under the exception in ADR-005, Version Resolution. Both ride the
+  atomic write of the job and the status.
 - **Order in the handler.** After `resolveAccess` — a protected site's
   redirect map must not be probeable without the password — then: the two
   control files answer `404`; forced (`!`) redirects; the A1 lookup; plain

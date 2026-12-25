@@ -96,7 +96,10 @@ describe("a job-status mirror write after the asset was deleted", () => {
       await runtime.deps.jobs.save({ id: assetId, assetId, type: "archive-extraction", status: "running", createdAt: 1, updatedAt: 1 });
       vi.spyOn(runtime.deps.metadata, "find").mockRejectedValueOnce(new Error("database is locked"));
       vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.spyOn(console, "error").mockImplementation(() => {});
 
+      // A completion is saved whole or not at all, so the extractor sends it again.
+      if (status === "completed") expect((await postStatus(assetId, { status })).status).toBe(500);
       expect((await postStatus(assetId, { status })).status).toBe(200);
       expect(await queued()).toEqual([`assets/${assetId}/`]);
       vi.restoreAllMocks();
@@ -132,7 +135,7 @@ describe("a job-status mirror write after the asset was deleted", () => {
     });
   });
 
-  test.each(["running", "failed"])("a %s report of a superseded run queues what it wrote after the delete", async (status) => {
+  test.each(["running", "completed", "failed"])("a %s report of a superseded run queues what it wrote after the delete", async (status) => {
     const { jobs, pendingCleanup } = runtime.deps;
     const job = (await jobs.find(assetId))!;
     await jobs.save({ ...job, status: "completed" });
