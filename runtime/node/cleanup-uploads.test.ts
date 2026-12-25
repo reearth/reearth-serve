@@ -59,8 +59,10 @@ async function api(method: string, path: string, body?: string) {
   if (res.headers.get("X-Session-Id")) session = { "X-Session-Id": res.headers.get("X-Session-Id")! };
   return res;
 }
+const sha256Hex = async (text: string) =>
+  [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, "0")).join("");
 async function presigned(): Promise<string> {
-  const res = await api("POST", "/assets/uploads", JSON.stringify({ filename: "p.bin", size: 3 }));
+  const res = await api("POST", "/assets/uploads", JSON.stringify({ filename: "p.bin", size: 3, sha256: await sha256Hex("abc") }));
   expect(res.status).toBe(201);
   const { uploadId } = await res.json() as { uploadId: string };
   await runtime.deps.storage.put(`assets/${uploadId}/p.bin`, new Blob(["abc"]).stream(), "application/octet-stream", 3);
