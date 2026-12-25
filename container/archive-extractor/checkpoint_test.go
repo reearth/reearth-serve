@@ -173,7 +173,7 @@ func TestStalledManifestWriteIsNotRepeatedAtOnce(t *testing.T) {
 		return nil
 	}
 
-	if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); !errors.Is(err, errInjected) {
+	if err := clock.use(withoutStop(NewExtractionWorker(storage, cfg))).Run(context.Background()); !errors.Is(err, errInjected) {
 		t.Fatalf("Run error = %v, want the injected failure", err)
 	}
 	const atCheckpoint, atEnd = 1, 1
@@ -199,7 +199,7 @@ func TestStatusIsUpdatedWhileEntriesFail(t *testing.T) {
 				clock.advance(perUpload)
 				return errInjected
 			}
-			if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); !errors.Is(err, errNothingStored) {
+			if err := clock.use(withoutStop(NewExtractionWorker(storage, cfg))).Run(context.Background()); !errors.Is(err, errNothingStored) {
 				t.Fatalf("Run error = %v, want that nothing was stored", err)
 			}
 			const beforeExtraction = 2

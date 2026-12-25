@@ -3,12 +3,12 @@ kills: ^TestLogLinesCutLongPaths$/^a.zip$
 diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
 --- a/container/archive-extractor/worker.go
 +++ b/container/archive-extractor/worker.go
-@@ -305,7 +305,7 @@
+@@ -318,7 +318,7 @@
  				return // the next run extracts the entry again
  			}
  			if err != nil {
 -				log.Printf("error extracting %q: %v", cutText(e.NormalizedPath), w.errorText(err))
 +				log.Printf("error extracting %q: %v", e.NormalizedPath, w.errorText(err))
- 				err = progress.failed(ctx, EntryError{Index: e.Index, Path: e.NormalizedPath, Error: w.withoutArchiveKey(err.Error())})
- 			} else {
- 				err = progress.stored(ctx, e, hashes)
+ 				err = progress.failed(ctx, EntryError{Index: e.Index, Path: e.NormalizedPath, Error: w.withoutArchiveKey(err.Error())}, err)
+ 				if errors.Is(err, errUploadsRefused) {
+ 					retries.stop(err)

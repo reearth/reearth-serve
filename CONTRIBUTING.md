@@ -188,6 +188,17 @@ Deployment is triggered on push to `main`, once the `CI` job passes, which needs
 1. D1 migrations are applied (`--remote`)
 2. Code is built and deployed to Cloudflare Workers
 
+Before both steps, `scripts/deploy-order.ts` compares the commit with the one production runs. Each deploy stores its commit in the Worker variable `DEPLOYED_COMMIT`.
+
+| Production runs | The deploy job |
+|---|---|
+| A newer commit of `main` | Changes nothing and says so in the summary of the run |
+| The same commit or an older one | Deploys |
+| No recorded commit, or one that is not on `main` | Deploys with a warning, and so records its commit |
+| Cannot be read, or `main` cannot be fetched | Changes nothing and fails. Run the job again |
+
+A run uses the scripts of its own commit, so do not rerun a run on `main` from before this check: it still deploys its old commit. To return to an older version, revert on `main`: the revert is the newest commit. `npm run deploy` by hand records its commit too, without any uncommitted changes, but is not checked.
+
 ### GitHub Secrets
 
 | Secret | Description |

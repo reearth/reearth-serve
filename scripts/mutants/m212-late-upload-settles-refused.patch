@@ -1,0 +1,16 @@
+An upload that ends while the run is stopping makes the files before it count as lost.
+kills: ^TestUploadStoredWhileStoppingLosesNothing$
+diff --git a/container/archive-extractor/progress.go b/container/archive-extractor/progress.go
+--- a/container/archive-extractor/progress.go
++++ b/container/archive-extractor/progress.go
+@@ -122,9 +122,7 @@
+ 	}
+ 
+ 	p.mu.Lock()
+-	if !p.stopping() {
+-		p.settleHeldBack(ctx)
+-	}
++	p.settleHeldBack(ctx)
+ 	p.storedCount++
+ 	p.settle(e.Index, outcome{files: 1, bytes: e.Size})
+ 	if err := p.w.manifest.Add(ctx, fe, &p.chunkIndex); err != nil {

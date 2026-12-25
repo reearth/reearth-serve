@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"hash"
 	"io"
 	"log"
+	"sync/atomic"
 )
 
 // integrityVerified is what the Worker's ledger calls a hash that was computed
@@ -24,13 +26,17 @@ type entryHashes struct {
 
 // storedReader hashes an upload's body as the storage client reads it.
 type storedReader struct {
-	r io.Reader
-	h hash.Hash
-	n int64
+	r      io.Reader
+	length int64 // what the client is told, negative when not known
+	h      hash.Hash
+	n      int64
+	// broken is set when r fails or does not have the length that the client was
+	// told, so that the store is not to blame.
+	broken atomic.Bool
 }
 
-func newStoredReader(body io.Reader) *storedReader {
-	return &storedReader{r: body, h: sha256.New()}
+func newStoredReader(body io.Reader, length int64) *storedReader {
+	return &storedReader{r: body, length: length, h: sha256.New()}
 }
 
 // The HTTP transport may still poll for EOF when an upload has returned, so a
@@ -41,13 +47,30 @@ func (s *storedReader) Read(p []byte) (int, error) {
 		_, _ = s.h.Write(p[:n])
 		s.n += int64(n)
 	}
+	wrongLength := s.length >= 0 && (s.n > s.length || err == io.EOF && s.n < s.length)
+	if err != nil && err != io.EOF || wrongLength {
+		s.broken.Store(true)
+	}
 	return n, err
 }
 
+// refusedError is an upload that the store may accept later: its data could be
+// read, and its key is not too long.
+type refusedError struct{ err error }
+
+func (e *refusedError) Error() string { return "upload: " + e.err.Error() }
+func (e *refusedError) Unwrap() error { return e.err }
+
+func (s *storedReader) uploadError(key string, err error) error {
+	if s.broken.Load() || len(key) > maxKeyBytes {
+		return fmt.Errorf("upload: %w", err)
+	}
+	return &refusedError{err}
+}
+
 // sum is empty when the client did not read exactly the length it was given.
-// A negative length means that it was not known.
-func (s *storedReader) sum(contentLength int64) string {
-	if contentLength >= 0 && s.n != contentLength {
+func (s *storedReader) sum() string {
+	if s.length >= 0 && s.n != s.length {
 		return ""
 	}
 	return hex.EncodeToString(s.h.Sum(nil))
