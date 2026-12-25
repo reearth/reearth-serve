@@ -571,7 +571,9 @@ token:
    `project.manage_compat` action goes through ADR-016's procedure for
    a policy action (`POLICY`, the Cerbos example,
    `docs/external-directory/policy.json`, and the README table). Rotation is issue a new credential,
-   deploy it, then revoke the old one.
+   deploy it, then revoke the old one. An operator can also revoke the
+   keys of a whole workspace in the database, with `npm run keys:revoke`,
+   for example when an external directory has deactivated it.
 
 **Signed URLs and rewritten hosts.** A V4 signature covers the `host`
 header and the path. With the endpoint option of §5, the Go client signs

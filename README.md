@@ -275,7 +275,7 @@ Prepare the bucket as follows:
 | `DELETE` | `/api/v1/projects/:id/compat/buckets/:bucket` | Delete an empty bucket and revoke its credentials (409 while it maps a key) |
 | `GET` | `/api/v1/projects/:id/compat/credentials` | List credentials, revoked ones included; never the private key |
 | `POST` | `/api/v1/projects/:id/compat/credentials` | Issue a key file for one bucket (`{ bucket, role, label? }`, role `viewer` or `editor`); shown once |
-| `DELETE` | `/api/v1/projects/:id/compat/credentials/:credentialId` | Revoke a credential |
+| `DELETE` | `/api/v1/projects/:id/compat/credentials/:credentialId` | Revoke a credential. When its workspace is deactivated in an external directory, an operator revokes it with [`npm run keys:revoke`](./docs/external-directory/README.md#deactivating-a-workspace) |
 | `POST` | `/api/v1/workspaces` | Create workspace |
 | `GET` | `/api/v1/workspaces/:id` | Get workspace |
 | `DELETE` | `/api/v1/workspaces/:id` | Delete workspace |
