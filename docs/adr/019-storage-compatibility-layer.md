@@ -75,6 +75,15 @@ Node runtime.
 **GCS comes first.** CMS is the application that has to move, and it
 has no S3 driver. S3 follows, with the same object layer.
 
+The S3 API answers on a host of its own, `COMPAT_S3_HOST`, and is off while
+it is unset. It takes path-style URLs only; `{bucket}.{host}` answers
+`NotImplemented`. The host may not equal, contain or sit under the other
+compatibility hosts or cover the `BASE_URL` host. `COMPAT_S3_HOST` and
+`COMPAT_SECRET_KEYS` (§4) come together or not at all, and
+`COMPAT_S3_REGION` (default `us-east-1`) only with them; any other
+combination refuses to start. On Cloudflare, where each setting takes effect
+on its own, change the two in one `wrangler secret bulk`.
+
 ### 2. Buckets and keys
 
 A **compat bucket** is a name that belongs to one project. Its objects
@@ -223,7 +232,7 @@ deletes. A `.zip` whose directory cannot be read has no entries.
 | Metadata | `objects.get` | `HeadObject` | Version row; generation as below |
 | List | `objects.list` (`prefix`, `delimiter=/`, `pageToken`, `startOffset`, `endOffset`) | `ListObjectsV2` | Range scan on `(bucket, key)`, merged with each mounted folder's entry table (see below) |
 | Delete | `objects.delete` | `DeleteObject`, `DeleteObjects` | See below |
-| Copy | `objects.copy`, `rewrite` | `CopyObject` | Metadata-only when the source has a blob key (ADR-017 §3) |
+| Copy | `objects.copy`, `rewrite` | `CopyObject`, `UploadPartCopy` | One use case: open the source, write the target (see below) |
 | Visibility | `predefinedAcl`, object `acl`, `x-goog-acl`; ACL `allUsers:READER` set / delete | `x-amz-acl: public-read` / private | ADR-014 `public` / `restricted`, stamped on the asset when it is created (see below) |
 | Custom metadata | `metadata` | `x-amz-meta-*` | Version `userMeta` |
 
@@ -301,8 +310,9 @@ object stored as gzip, and so does the layer, but an entry is not such
 an object: its `Range` counts uncompressed bytes. On the public objects
 host, and through a signed URL, a `Range` that starts more than 64 MiB into
 a deflated entry is answered with `200` and the whole entry (ADR-000); a
-service that sends its own token gets the part it asked for. Over the storage
-APIs the strong ETag of an entry names its decoded bytes, whole or in part. Its gzip form goes out under the weak one,
+service that sends its own token, or signs its S3 request with headers, gets
+the part it asked for. Over the storage APIs the strong ETag of an entry names
+its decoded bytes, whole or in part. Its gzip form goes out under the weak one,
 so no client joins parts of the two. For an object stored as gzip it is the
 other way round, and on the public objects host it is so for both, as under
 `/files`. A read whose `If-Match` does not name the strong tag of what it would
@@ -527,6 +537,100 @@ that never committed, each recorded owner's prefixes are queued for
 cleanup too. None of them can hold the published object, because every
 owner writes under ids of its own.
 
+**A write leaves its events.** Every change of an asset through the layer is
+recorded in the event log (ADR-007) in the same batch as the change, with the
+credential or access key as its actor.
+
+**A copy is a read and a write.** `CopyObject` opens the source, streams its bytes
+through the storage port into an ordinary write, and so takes the same
+lease, claims, hashes and publish as any other write. It has bytes of its own,
+so it outlives its source. Letting it reference the source's blob (ADR-017)
+instead is a later change.
+
+- Both ends are in the credential's bucket. A name of any other bucket gets
+  the answer a bucket that does not exist gets.
+- The source's type, encoding and metadata are kept unless the request
+  replaces them: `x-amz-metadata-directive: REPLACE`.
+- A copy takes the bucket's default access, but is `restricted` when its
+  source is not `public`, unless the request names an ACL. A copy that names
+  none cannot land on a public object from a source that is not public; it
+  answers 400.
+- A copy onto itself is held to the generation it read, so bytes written in
+  between are never replaced by older ones, and it keeps its access. S3
+  refuses one that changes nothing.
+
+**S3 multipart uploads.** Parts arrive in any order, in parallel, and may be
+sent again, so each part is a row of its own, `compat_upload_parts`, and
+its bytes a staged object of its own. A part is stored only while its upload
+is open, and the last one sent for a number wins. `CompleteMultipartUpload`
+seals the upload to the parts it lists in one compare-and-set, checks each
+listed ETag, and then uses the commit engine of the resumable uploads above:
+one owner, one atomic publish, takeover of a silent owner, and the recorded
+result for a repeated request. The preconditions and checksum of a
+`Complete` are stored when it seals, so a takeover applies them too. A
+precondition or checksum that fails at the commit ends the upload, as it
+does for a resumable session.
+
+- Only the credential that created an upload may use it. A GCS session id
+  is not an S3 upload id, nor the reverse.
+- Abort, an upload's expiry after 7 days and the deletion of its bucket
+  remove the part rows and queue the staged bytes for cleanup.
+- An upload has at most 900 parts, numbered 1 to 10,000, so that a commit
+  fits one Worker invocation. S3's 5 MiB minimum part size is not enforced.
+- On Cloudflare a `Complete`, a copy and each copied part
+  take at most 2 GiB, since one request reads and hashes all of it. A larger
+  one is refused with `EntityTooLarge` before it is read, and
+  the upload stays open. A GCS resumable session hashes as its chunks arrive
+  and has no such limit. The number assumes a request's default 30 seconds of
+  processor time and was not measured on a Worker. Node has no limit.
+- An upload to a mounted archive's entry is refused when it begins, as a
+  resumable session is.
+- An object with a part copied from a source that is not `public` is
+  `restricted` unless the upload named an ACL. What counts is the source's
+  access when the part was copied, not when the upload completes.
+
+**What an S3 ETag is.** It is the hex MD5 whenever Serve knows the MD5 of the
+exact bytes, a completed multipart upload included, since the commit reads
+every byte. Otherwise it is an opaque value containing `-`, which tools do
+not compare with an MD5. Put, Head, Get, List and Complete answer the same
+one.
+
+**S3 checksums are checked or refused.** `Content-MD5` and the five
+`x-amz-checksum-*` algorithms (CRC32, CRC32C, CRC64NVME, SHA-1, SHA-256), in
+a header or a trailer, are compared before the object becomes visible. A
+request that names two of them, or one Serve does not know, is refused.
+
+**What the S3 API answers.** `GetObject`, `HeadObject`, `PutObject`,
+`DeleteObject`, `DeleteObjects`, `ListObjectsV2`, `HeadBucket`,
+`GetBucketLocation`, `CopyObject` and the multipart operations (create,
+upload part, copy part, list parts, complete, abort). Each accepts a fixed set
+of query parameters and `x-amz-*` headers. Anything else answers
+`NotImplemented` in S3's XML, so a setting Serve would not honour, such as
+encryption, tagging, a grant, a version id, an expected owner or a storage
+class other than `STANDARD`, is never dropped silently.
+
+- A `GetObject` sends the stored bytes and never transcodes them. Types a
+  browser could run get an attachment disposition and a sandboxing policy.
+  `response-content-type`, `-disposition`, `-language`, `-cache-control` and
+  `-expires` apply; `response-content-encoding` is refused.
+- `GetObjectTagging` is one of the refused operations. The AWS CLI calls it
+  before it copies an object over 8 MB from one key to another, unless told
+  `--copy-props metadata-directive`.
+- `Cache-Control`, `Content-Disposition`, `Content-Language` and `Expires`
+  sent with a write are accepted and not stored.
+- `x-amz-acl` takes `public-read`, and `private`, `bucket-owner-read` and
+  `bucket-owner-full-control` as `restricted`, with the rules above. An ACL in
+  Cloud Storage's form (`x-goog-acl`, `x-goog-grant-*`) is refused.
+- A list page holds at most 200 keys and says when it is truncated.
+- `DeleteObjects` takes 1000 keys. On Cloudflare it deletes the first 50, the
+  number that fits one invocation, and answers `SlowDown` for each other key,
+  which a client may send again.
+- `If-Match`, `If-Range` and `x-amz-copy-source-if-match` hold only for a
+  strong tag. A tag marked weak (`W/"..."`) matches in `If-None-Match` alone.
+- A held key answers `503 SlowDown`, which SDKs retry.
+- Request XML is read by a small parser with no DTD, no entity beyond the
+  five predefined ones, and a bound on size and depth.
+
 Operations outside this table (bucket policies, lifecycle, object lock,
 customer-supplied encryption, tagging, compose) answer the protocol's
 own "not implemented" error.
@@ -552,7 +656,9 @@ credential stops working at once, cached tokens included.
 
 An upload that must be read before it can be stored (`uploadType=multipart`
 and the metadata that starts a resumable one) is read only after the
-credential, the bucket and the role are checked. The token request is
+credential, the bucket and the role are checked. The keys of an S3
+`DeleteObjects` and the parts of a `CompleteMultipartUpload` wait for the same
+checks. The token request is
 read before its caller is known, so it holds at most 64 KiB.
 
 A bearer token is also capped by its OAuth scope, as Google caps it.
@@ -573,11 +679,41 @@ is looser than Google's, which asks for `full_control` or
 change any writing one. A V4 signed URL carries no scope; its signature fixes the method
 and path.
 
-**S3.** Access key pairs for SigV4, header and query forms. SigV4 is a
-shared-secret scheme, so the secret is stored encrypted, not hashed.
-`aws-chunked` bodies with trailing checksums
-(`STREAMING-UNSIGNED-PAYLOAD-TRAILER`), which current AWS SDKs send by
-default, are decoded.
+**S3.** Access key pairs for SigV4, header and query forms, issued by
+`POST .../compat/credentials` with `protocol: "s3"`. SigV4 is a
+shared-secret scheme, so the secret is stored encrypted, not hashed: 256
+random bits under AES-256-GCM, in `compat_access_keys`, with the access key
+id, project, bucket and role as associated data, so a row edited to name
+another bucket or role no longer opens. The key ring is `COMPAT_SECRET_KEYS`,
+shaped like `DELIVERY_TOKEN_KEYS`: one active key and at most one other. To
+rotate, add the new key as active, wait until the scheduled cleanup has
+sealed every secret again under it (50 per run; it logs how many), then
+remove the old one. A secret that no longer opens is logged and passed over,
+so it never holds up the others.
+
+A request is verified like this:
+
+- Against the configured host and region, never the received ones. `host` and
+  every `x-amz-*` header present must be signed.
+- One form of authentication per request, each parameter given once. SigV2
+  and SigV4a are refused.
+- A header-signed request is good for 15 minutes either side of its date. A
+  presigned one starts at most 15 minutes after the server's clock and ends
+  after its `X-Amz-Expires`, 1 second to 7 days.
+- The path is decoded once and escaped S3's way, whatever the client's own
+  escaping.
+- The body matches what was signed: its hash, or every chunk and trailer
+  signature of an `aws-chunked` one. `UNSIGNED-PAYLOAD` and
+  `STREAMING-UNSIGNED-PAYLOAD-TRAILER`, which current SDKs send over TLS, are
+  accepted and rely on the checksum. `x-amz-decoded-content-length` must match,
+  a chunk header is bounded, and nothing is visible before the last check.
+- On a presigned URL an `x-amz-*` header it does not sign, `x-amz-acl` above
+  all, is refused.
+- An unknown key, a revoked key and a wrong signature get the same
+  `SignatureDoesNotMatch`, after the same work.
+
+A single `PutObject` may be 5 GiB on Node; on Cloudflare the edge refuses a
+request body over 100 MB.
 
 **Both** credentials become a service principal: principal
 `service:<credentialId>` with a role, decided by the existing `POLICY`
@@ -662,9 +798,11 @@ the host of `SITE_HOST_SUFFIX` or a parent of it, because it would answer
 for the site hosts.
 
 For S3 applications, the SDK's `endpoint` and path-style options are
-enough. The SDK's multipart threshold and part size are set below the
-Worker's 100 MB request body limit; a single `PutObject` above it is
-refused with `EntityTooLarge`.
+enough, with the endpoint, region, access key id and secret that the
+credential route answers. The SDKs' default part sizes are below the Worker's
+100 MB request body limit; a threshold or part size raised above it does not
+work on Cloudflare. A larger object needs parts of at least a 900th of its
+size (§3).
 
 ### 6. Public delivery host
 
@@ -879,9 +1017,14 @@ Copying them multiplies object count and GCS egress for no gain.
   implemented" until an application needs them.
 - **Credential lifecycle.** Managed through the existing REST API under
   `/api/v1/projects/{id}/compat/`. Revocation is immediate (§4).
-  Rotation is issue, deploy, revoke. SigV4 pairs follow the same routes.
-- **S3 front end** starts after the GCS front end serves CMS on a
-  deployed environment, on the same object layer.
+  Rotation is issue, deploy, revoke. SigV4 pairs follow the same routes,
+  and each issue and revocation is logged with ids only.
+- **S3 front end** runs on the same object layer as the GCS one (§3, §4).
+  A request it would not honour in full answers `NotImplemented`.
+- **S3 secrets** are encrypted, not hashed, under an operator key ring kept
+  outside the database, and bound to their key's bucket and role (§4).
+- **Copies** move bytes and do not share a blob yet (§3), stay in one
+  bucket, and are never more visible than their source by default.
 
 ## Open Questions
 

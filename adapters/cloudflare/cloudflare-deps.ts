@@ -35,6 +35,7 @@ import { NoopProvisioner, type CustomHostnameProvisioner } from "../../core/site
 import { apexHost } from "../../core/site/middleware";
 import { parseCredentialedOrigins } from "../../core/file/cors";
 import { parseCompatHosts } from "../../core/compat/hosts";
+import { parseS3Settings } from "../../core/compat/s3/settings";
 import { parseSignedPathPrefix } from "../../core/compat/gcs/signed-url";
 import { checkSiteIsolation, PUBLIC_SUFFIX_OVERRIDE_NOTICE } from "../../core/site/isolation";
 import { anonymousUploadEnabled } from "../../core/auth/anonymous-upload";
@@ -55,6 +56,9 @@ const DEFAULT_STUCK_THRESHOLD_MS = 24 * 60 * 60 * 1000; // 24 hours
 // Workers scheduled invocations cap around 1000 subrequests per run; the cron
 // spends ~70% of that on the cleanup loop and leaves the rest for retriggers.
 const CLEANUP_SUBREQUEST_BUDGET = 700;
+
+/** Keys one S3 DeleteObjects may delete: each costs about 14 of an invocation's ~1000 subrequests. */
+const S3_DELETES_PER_REQUEST = 50;
 
 /**
  * A request has 30 seconds of processor time by default. MD5, CRC32C and a
@@ -78,7 +82,8 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
   const objectStore = r2Credentials(env);
   const tenancyConfig = parseTenancyConfig(env);
   const archiveSettings = parseArchiveSettings(env);
-  const compatHosts = parseCompatHosts({ api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST }, { baseUrl: env.BASE_URL, siteHostSuffix: env.SITE_HOST_SUFFIX });
+  const compatHosts = parseCompatHosts({ api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST, s3: env.COMPAT_S3_HOST }, { baseUrl: env.BASE_URL, siteHostSuffix: env.SITE_HOST_SUFFIX });
+  const compatS3 = parseS3Settings(compatHosts.s3, { region: env.COMPAT_S3_REGION, secretKeys: env.COMPAT_SECRET_KEYS });
   // One KeyValue per invocation, shared by every store that only needs
   // "JSON blob under a key with a TTL" (ADR-012 §2).
   const kv = new CloudflareKeyValue(env.KV);
@@ -108,7 +113,7 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
       sql, events: recorder, siteHosts: stores.siteHosts,
       hosts: {
         baseUrl: env.BASE_URL, siteHostSuffix: env.SITE_HOST_SUFFIX, siteFallbackOrigin: env.SITE_FALLBACK_ORIGIN,
-        compatApiHost: compatHosts.api, compatObjectsHost: compatHosts.objects,
+        compatApiHost: compatHosts.api, compatObjectsHost: compatHosts.objects, compatS3,
       },
       transport: (allowed) => new CloudflareWebhookTransport(new DohAddressResolver(env.SITE_DNS_RESOLVER_URL || undefined), allowed),
       // Without the queue only the schedule sends, a bounded number each time.
@@ -156,6 +161,7 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     archives,
     compat: new SqlCompatStore(sql),
     compatApiHost: compatHosts.api,
+    compatS3: compatS3 && { ...compatS3, deletesPerRequest: S3_DELETES_PER_REQUEST },
     compatObjectsHost: compatHosts.objects,
     compatSignedPathPrefix: parseSignedPathPrefix(env.COMPAT_SIGNED_PATH_PREFIX),
 

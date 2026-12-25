@@ -24,7 +24,7 @@ export type AuthenticatedRequest = {
   query: QueryPair[];
   /** A header, or the signed query parameter a presigner moved it to. */
   header(name: string): string | null;
-  /** Every `x-amz-*` name `header` answers. */
+  /** Every `x-amz-*` name `header` answers, and a header that sets an ACL in Cloud Storage's form, which no operation reads. */
   amzHeaders: string[];
   /** `x-amz-content-sha256` as signed. */
   payload: string;
@@ -38,6 +38,7 @@ const MAX_EXPIRES_SECONDS = 7 * 24 * 3600;
 const MAX_SIGNED_HEADERS = 100;
 const MAX_QUERY_PAIRS = 200;
 const UNSIGNED_PAYLOAD = "UNSIGNED-PAYLOAD";
+const GCS_ACL = /^x-goog-(acl|grant-.*)$/;
 
 const PARAMS = {
   algorithm: "X-Amz-Algorithm", credential: "X-Amz-Credential", date: "X-Amz-Date", expires: "X-Amz-Expires",
@@ -155,7 +156,7 @@ export async function authenticate(request: Request, config: S3AuthConfig): Prom
     return refuse(presigned ? "AccessDenied" : "RequestTimeTooSkewed", presigned ? "Request has expired." : undefined);
   }
 
-  const received = [...headers.keys()].map((name) => name.toLowerCase()).filter((name) => name.startsWith("x-amz-"));
+  const received = [...headers.keys()].map((name) => name.toLowerCase()).filter((name) => name.startsWith("x-amz-") || GCS_ACL.test(name));
   const unsigned = received.find((name) => !claim.signedHeaders.includes(name));
   if (unsigned) return refuse("AccessDenied", `There were headers present in the request which were not signed: ${unsigned}.`);
   const hoisted = new Map([...amzQuery].filter(([name]) => !PARAM_NAMES.has(name)));

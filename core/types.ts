@@ -26,6 +26,7 @@ import type { ArchiveCache } from "./archive";
 import type { ArchiveSettings } from "./asset/archive-settings";
 import type { CompatStore } from "./compat/repository";
 import type { MountedEntry } from "./compat/mounts";
+import type { CompatS3Config } from "./compat/s3/app";
 import type { Authorizer } from "./auth/authorizer";
 import type { EventLog } from "./event/log";
 import type { Actor } from "./event/model";
@@ -142,6 +143,8 @@ export type ContextDeps = {
   /** Buckets, bindings and credentials of the storage compatibility layer (ADR-019). */
   compat: CompatStore;
   compatApiHost: string | undefined;
+  /** The S3 API of the compatibility layer. Null when `COMPAT_S3_HOST` is unset. */
+  compatS3: CompatS3Config | null;
 };
 
 /**

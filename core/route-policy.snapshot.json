@@ -98,5 +98,9 @@
     "PUT /*": "compat-credential",
     "PUT /storage/v1/b/:bucket/o/:object/acl/:entity": "compat-credential",
     "PUT /upload/storage/v1/b/:bucket/o": "compat-credential"
+  },
+  "s3": {
+    "ALL /*": "compat-access-key",
+    "OPTIONS /*": "public"
   }
 }

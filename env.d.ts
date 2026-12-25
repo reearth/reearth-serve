@@ -100,6 +100,12 @@ interface Env {
   // credentials cannot be issued.
   COMPAT_GCS_HOST?: string;
   COMPAT_OBJECTS_HOST?: string;
+  // Host the S3-compatible API answers on (ADR-019), a bare host[:port], and the key ring its
+  // access key secrets are sealed under, shaped like DELIVERY_TOKEN_KEYS. Both or neither.
+  COMPAT_S3_HOST?: string;
+  COMPAT_SECRET_KEYS?: string;
+  // Region S3 requests are signed for. Default: us-east-1
+  COMPAT_S3_REGION?: string;
   // Path CMS's toPublicUrl prepends to a signed URL (ADR-019 §4), stripped before verifying.
   COMPAT_SIGNED_PATH_PREFIX?: string;
   // Cloudflare Containers

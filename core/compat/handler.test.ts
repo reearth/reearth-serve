@@ -1,8 +1,10 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { PROJECT_ID, siteFixture } from "../../adapters/memory/site-fixture";
 import { MemoryCompatStore } from "../../adapters/memory/compat";
 import type { Role } from "../../shared/api";
 import type { BucketName, CompatBucket } from "./model";
+import type { CompatS3Config } from "./s3/app";
+import { parseS3Settings } from "./s3/settings";
 
 class DeletesAfterRead extends MemoryCompatStore {
   armed = false;
@@ -16,8 +18,8 @@ class DeletesAfterRead extends MemoryCompatStore {
   }
 }
 
-async function compatApp(role: Role, compat = new MemoryCompatStore()) {
-  const f = await siteFixture({ role, deps: { compat, compatApiHost: "storage.example.test" } });
+async function compatApp(role: Role, compat = new MemoryCompatStore(), compatS3: CompatS3Config | null = null) {
+  const f = await siteFixture({ role, deps: { compat, compatApiHost: "storage.example.test", compatS3 } });
   const call = (method: string, path: string, body?: unknown) =>
     f.app.request(`/api/v1/projects/${PROJECT_ID}${path}`, {
       method,
@@ -26,6 +28,59 @@ async function compatApp(role: Role, compat = new MemoryCompatStore()) {
     });
   return { ...f, compat, call };
 }
+
+describe("S3 access keys", () => {
+  const compatS3 = parseS3Settings("s3.example.test", {
+    region: "eu-test-1", secretKeys: JSON.stringify({ active: "a", keys: { a: btoa("x".repeat(32)) } }),
+  })!;
+  type Issued = { accessKeyId: string; secretAccessKey: string };
+
+  test("one is issued with its secret once, then listed and revoked beside the key files, and logged without the secret", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const { call, compat } = await compatApp("admin", new MemoryCompatStore(), { ...compatS3, deletesPerRequest: 1000 });
+    await call("POST", "/compat/buckets", { name: "media" });
+    const res = await call("POST", "/compat/credentials", { bucket: "media", role: "viewer", protocol: "s3", label: "backup" });
+    expect(res.status).toBe(201);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    const issued = await res.json() as Issued;
+    expect(issued).toEqual({
+      accessKeyId: expect.any(String), secretAccessKey: expect.any(String),
+      endpoint: expect.stringMatching(/:\/\/s3\.example\.test$/), region: "eu-test-1", bucket: "media",
+    });
+    expect((await call("POST", "/compat/credentials", { bucket: "media", role: "editor" })).status).toBe(201);
+
+    const listed = await (await call("GET", "/compat/credentials")).text();
+    expect(listed).not.toContain(issued.secretAccessKey);
+    const { credentials } = JSON.parse(listed) as { credentials: { id: string; protocol: string; clientEmail: string | null }[] };
+    expect(credentials.map((c) => c.protocol).sort()).toEqual(["gcs", "s3"]);
+    expect(credentials.find((c) => c.protocol === "s3")).toMatchObject({ id: issued.accessKeyId, clientEmail: null, label: "backup", role: "viewer", revokedAt: null });
+
+    expect((await call("DELETE", `/compat/credentials/${issued.accessKeyId}`)).status).toBe(204);
+    expect((await compat.accessKeys.list(PROJECT_ID))[0].revokedAt).toEqual(expect.any(Number));
+    expect((await call("DELETE", "/compat/credentials/SERVEAAAAAAAAAAAAAAA")).status).toBe(404);
+
+    const lines = log.mock.calls.map(([line]) => String(line));
+    expect(lines.join("\n")).not.toContain(issued.secretAccessKey);
+    const events = lines.filter((l) => l.includes("compat_credential_")).map((l) => JSON.parse(l) as { event: string; id: string; protocol: string });
+    expect(events.map((e) => [e.event, e.protocol])).toEqual([
+      ["compat_credential_issued", "s3"], ["compat_credential_issued", "gcs"], ["compat_credential_revoked", "s3"],
+    ]);
+    expect(events[0]).toMatchObject({ id: issued.accessKeyId, projectId: PROJECT_ID, bucket: "media", role: "viewer", by: expect.any(String) });
+    log.mockRestore();
+  });
+
+  test("one is refused where the S3 API is off, for an unknown protocol, for a role above editor and to an editor", async () => {
+    const off = await compatApp("admin");
+    await off.call("POST", "/compat/buckets", { name: "media" });
+    const body = { bucket: "media", role: "viewer", protocol: "s3" };
+    expect((await off.call("POST", "/compat/credentials", body)).status).toBe(503);
+    expect((await off.call("POST", "/compat/credentials", { ...body, protocol: "azure" })).status).toBe(400);
+    expect((await off.call("POST", "/compat/credentials", { ...body, role: "admin" })).status).toBe(400);
+    const editor = await compatApp("editor", off.compat, { ...compatS3, deletesPerRequest: 1000 });
+    expect((await editor.call("POST", "/compat/credentials", body)).status).toBe(403);
+    expect(await off.compat.accessKeys.list(PROJECT_ID)).toEqual([]);
+  });
+});
 
 describe("compat management routes", () => {
   test.each(["storage", "upload", "download", "batch"])("a new bucket named %s, an API path prefix, is refused", async (name) => {

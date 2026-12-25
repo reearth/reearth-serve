@@ -49,12 +49,13 @@ export type OwnHostsConfig = {
   siteFallbackOrigin: string | undefined;
   compatApiHost: string | undefined;
   compatObjectsHost: string | undefined;
+  compatS3: { host: string } | null;
 };
 
 /** Whether a host name is served by this deployment, going by its configuration alone. */
 export function ownHosts(config: OwnHostsConfig): (hostname: string) => boolean {
   const exact = [new URL(config.baseUrl).hostname, config.siteFallbackOrigin].flatMap(bareName);
-  const withSubdomains = [config.siteHostSuffix, config.compatApiHost, config.compatObjectsHost].flatMap(bareName);
+  const withSubdomains = [config.siteHostSuffix, config.compatApiHost, config.compatObjectsHost, config.compatS3?.host].flatMap(bareName);
   return (hostname) => exact.includes(hostname) || withSubdomains.some((parent) => isUnder(hostname, parent));
 }
 

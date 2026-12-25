@@ -726,7 +726,7 @@ accounting do not change.
   losing it restarts the listing.
 - A single-request upload through the compatible APIs (ADR-019)
   reserves its classic key in the ledger like any other upload without a declared
-  hash. The commit of a resumable upload writes classic keys
+  hash. The commit of a resumable or multipart upload writes classic keys
   under its own generation hold and takes no part in the ledger. When its row write
   fails it looks the row up, removes its bytes if it is not there, and keeps
   them if the lookup fails. Every upload names its check, the ledger or such a
@@ -1010,7 +1010,7 @@ an original uses, and the file listing passes them on.
 - Adoption keeps two copies of the bytes, the blob and the retired classic
   object, until a day after the upload's last URL could have expired: at most
   two days of double storage.
-- The commit of a resumable upload (ADR-019) whose row write reports an error decides
+- The commit of a resumable or multipart upload (ADR-019) whose row write reports an error decides
   by reading the row back whether to keep its bytes. A write that arrives after
   that check leaves a row without bytes, and a failed delete there leaves bytes
   without a row. A row write that is executed again after its version was

@@ -96,7 +96,7 @@ describe.runIf(COMPAT_HOST)("compat credentials", () => {
     expect(JSON.parse(body)).toEqual({
       credentials: [{
         id: keyFile.private_key_id, projectId: p.id, bucket: p.bucket, role: "editor",
-        clientEmail: keyFile.client_email, label: "cms", createdBy: expect.any(String),
+        protocol: "gcs", clientEmail: keyFile.client_email, label: "cms", createdBy: expect.any(String),
         createdAt: expect.any(Number), revokedAt: null,
       }],
     });
