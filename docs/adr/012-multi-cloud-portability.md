@@ -140,6 +140,8 @@ needed do not justify an SDK in the server.
 
 For the first point, also try a key that leaves the prefix with `../`, plain and as `%2e%2e%2f`. The documentation does not say how R2 reads such a key. It must refuse it or keep it as a literal name.
 
+Also verify the hash of an object over 32 MiB, because the Worker hashes smaller ones itself.
+
 The first run also shows how R2 answers for an object that does not exist, because it looks for a checkpoint. The extractor needs a 404. The documentation does not say whether a credential that cannot list gets a 403 instead.
 
 A gateway in the Worker, as Serve has off Cloudflare (§6), would end access with the job and could count bytes. But every extracted byte would pass through the Worker, so it is not built.
