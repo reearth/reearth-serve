@@ -103,7 +103,7 @@ export async function locateMain(storage: FileStorage, layout: Layout): Promise<
     mediaType: readStoredType(layout.contentType),
     contentEncoding: layout.contentEncoding,
     displayName: layout.filename,
-    originalSize: declaredSize(layout.originalSize),
+    originalSize: declaredSize(layout.originalSize, file.size),
     sha256: layout.integrity === "verified" && !replaced ? layout.sha256 : undefined,
     rangeRead: async (range) => {
       const part = await storage.get(key, range);
@@ -112,9 +112,12 @@ export async function locateMain(storage: FileStorage, layout: Layout): Promise<
   };
 }
 
-/** The uploader declares this size, so it may be anything. */
-function declaredSize(size: number | undefined): OriginalSize {
-  return size !== undefined && Number.isSafeInteger(size) && size > 0 ? size : "unknown";
+/** Deflate, which gzip uses, cannot make data smaller than this. */
+const MAX_GZIP_RATIO = 1032;
+
+/** The uploader declares this size, so it may be anything. One that `stored` bytes of gzip cannot decode to is not used. */
+function declaredSize(size: number | undefined, stored: number): OriginalSize {
+  return size !== undefined && Number.isSafeInteger(size) && size > 0 && size <= stored * MAX_GZIP_RATIO ? size : "unknown";
 }
 
 async function locateExtracted(storage: FileStorage, layout: Layout, entryPath: string): Promise<Located | null> {
@@ -126,7 +129,7 @@ async function locateExtracted(storage: FileStorage, layout: Layout, entryPath: 
     mediaType: readStoredType(file.contentType),
     contentEncoding: file.contentEncoding,
     displayName: displayName(entryPath),
-    originalSize: declaredSize(file.originalSize),
+    originalSize: declaredSize(file.originalSize, file.size),
     rangeRead: (range) => storage.get(key, range),
   };
 }
