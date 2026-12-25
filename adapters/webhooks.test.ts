@@ -37,6 +37,7 @@ test.each<[string, WebhookEnv, string[]]>([
   ["WEBHOOK_SECRET_KEYS", { WEBHOOK_SECRET_KEYS: JSON.stringify({ active: "absent-key", keys: JSON.parse(KEYS).keys }) }, ["absent-key", "k1"]],
   ["WEBHOOK_SECRET_KEYS", { WEBHOOK_SECRET_KEYS: JSON.stringify({ active: "k1", keys: { k1: "***" } }) }, ["***", "k1"]],
   ["WEBHOOK_ALLOWED_INTERNAL_HOSTS", { WEBHOOK_SECRET_KEYS: KEYS, WEBHOOK_ALLOWED_INTERNAL_HOSTS: "a.example.com,receiver.internal" }, ["receiver.internal", "a.example.com"]],
+  ["WEBHOOK_ALLOWED_INTERNAL_HOSTS", { WEBHOOK_SECRET_KEYS: KEYS, WEBHOOK_ALLOWED_INTERNAL_HOSTS: { host: "x" } as never }, ["object"]],
 ])("a bad %s leaves webhooks off and logs one error without the value: %j", (setting, env, values) => {
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
   try {

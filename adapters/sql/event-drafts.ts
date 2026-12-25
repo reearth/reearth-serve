@@ -146,12 +146,15 @@ export function siteHostPreviewsChanged(hostname: string, assetId: string, previ
   };
 }
 
-/** Before the delete, under its conditions. Nothing for a name that was already released. */
-export function siteHostTaken(seen: { hostname: string; assetId: string | null; projectId: string; createdAt: number; verifiedAt: number | null }): EventDraft {
+/** Before the delete, under the same conditions. Nothing for a name that was already released. */
+export function siteHostTaken(
+  seen: { hostname: string; assetId: string | null; projectId: string; createdAt: number; verifiedAt: number | null; releasedAt: number | null },
+): EventDraft {
   return {
     ...host, type: "site_host.released", data: `json_object(${HOST_REF})`,
-    from: `${FROM_HOST} AND h.created_at = ?3 AND h.verified_at IS ?4 AND h.project_id = ?5`,
-    args: [seen.hostname, seen.assetId, seen.createdAt, seen.verifiedAt, seen.projectId],
+    from: `FROM site_hosts h WHERE h.hostname = ?1 AND h.asset_id IS ?2 AND h.project_id = ?3 AND h.created_at = ?4
+             AND h.verified_at IS ?5 AND h.released_at IS ?6 AND h.released_at IS NULL`,
+    args: [seen.hostname, seen.assetId, seen.projectId, seen.createdAt, seen.verifiedAt, seen.releasedAt],
   };
 }
 
