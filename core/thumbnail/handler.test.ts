@@ -8,7 +8,7 @@ import { applyVerificationResult, newVerificationJob } from "../integrity/verifi
 import type { AssetMetadata } from "../asset/model";
 import { blobScope } from "../blob/model";
 import { retryDelaySeconds } from "../extraction/backoff";
-import { GIF, INLINE_ONLY, keys, message, png, put, SESSION, sha256, WITH_CONTAINER, world } from "../../runtime/node/thumbnail-fixture";
+import { GIF, INLINE_ONLY, keys, message, jpegWithScans, png, put, SESSION, sha256, WITH_CONTAINER, world } from "../../runtime/node/thumbnail-fixture";
 
 // A bundler turns these imports into compiled modules; here Node compiles them.
 const wasm = vi.hoisted(() => async (path: string) => {
@@ -99,6 +99,7 @@ describe("permanent failures are acknowledged with one log line", () => {
     ["a GIF where no container exists", GIF, "image/gif", "GIF"],
     ["an undecodable source", png(10, 10).slice(0, 45), "image/png", "cannot be decoded"],
     ["a file that is no image", new Uint8Array(100), "image/png", "cannot be read"],
+    ["a JPEG with too many scans", jpegWithScans(101), "image/jpeg", "100 scans"],
     ["a header over the pixel limit", png(1, 1, { width: 3000, height: 3000 }), "image/png", "pixels"],
   ])("%s", async (_, bytes, type, reason) => {
     const { deps } = world();
@@ -109,6 +110,14 @@ describe("permanent failures are acknowledged with one log line", () => {
     expect(console.error).not.toHaveBeenCalled();
     expect(await keys(deps, `assets/${asset.id}/_thumbs/`)).toEqual([]);
     expect((await deps.metadata.find(asset.id))!.thumbnails).toBeUndefined();
+  });
+
+  test.each([["readable", jpegWithScans(101)], ["unreadable", jpegWithScans(101, [0xff, 0x01])]])("a JPEG with too many scans and a %s header does not reach the container either", async (_, bytes) => {
+    const calls: unknown[] = [];
+    const deps = withContainer(world(WITH_CONTAINER).deps, async (params) => { calls.push(params); return { sizes: [] }; });
+    const { msg } = await firstUpload(deps, bytes, "image/jpeg");
+    await handleThumbnailQueue([msg], deps);
+    expect([msg.outcome, calls]).toEqual(["ack", []]);
   });
 
   test("a source object that is gone", async () => {

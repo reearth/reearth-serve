@@ -7,7 +7,7 @@ import { purgeRequestLimits } from "../limits/usecase";
 import { handleScheduled } from "../cleanup/handler";
 import { OWNER_HOURLY_CAP, regenerateThumbnails, VERSION_COOLDOWN_MS } from "./regenerate";
 import { ISOLATE_INLINE_LIMITS, type ThumbnailGenerators } from "./port";
-import { GIF, INLINE_ONLY, png, put, sha256, WITH_CONTAINER, world } from "../../runtime/node/thumbnail-fixture";
+import { GIF, INLINE_ONLY, jpegWithScans, png, put, sha256, WITH_CONTAINER, world } from "../../runtime/node/thumbnail-fixture";
 
 // Uploads are checked against the clock of the database, which stays real.
 const NOW = Date.now();
@@ -123,6 +123,7 @@ describe("a request that cannot work says so, and is not counted", () => {
     ["an archive with an image type", 422, INLINE_ONLY, png(5, 5), { name: "a.zip" }],
     ["a gzip-stored image", 422, INLINE_ONLY, new Uint8Array(gzipSync(png(5, 5))), { headers: { "Content-Encoding": "gzip" } }],
     ["more pixels than any generator takes", 422, WITH_CONTAINER, png(1, 1, { width: 65535, height: 65535 }), {}],
+    ["a JPEG with too many scans", 422, WITH_CONTAINER, jpegWithScans(101), { type: "image/jpeg", name: "a.jpg" }],
     ["a GIF without a container", 501, INLINE_ONLY, GIF, { type: "image/gif", name: "a.gif" }],
     ["too many pixels without a container", 501, INLINE_ONLY, png(1, 1, { width: 4000, height: 4000 }), {}],
     ["bytes that are no image", 501, INLINE_ONLY, new Uint8Array(50), {}],
@@ -142,10 +143,17 @@ describe("a request that cannot work says so, and is not counted", () => {
     expect((await post(`${id}/thumbnails`)).status).toBe(501);
   });
 
+  test("a source that cannot be read is an error, and the next request works", async () => {
+    const { id, post, deps } = await setup();
+    vi.spyOn(deps.storage, "get").mockRejectedValueOnce(new Error("storage is down"));
+    expect((await post(`${id}/thumbnails`)).status).toBe(500);
+    expect((await post(`${id}/thumbnails`)).status).toBe(202);
+  });
+
   test("a source that is gone: 409", async () => {
     const { id, post, deps } = await setup();
     await deps.storage.delete(`assets/${id}/a.png`);
-    expect((await post(`${id}/thumbnails`)).status).toBe(409);
+    for (let i = 0; i < 2; i++) expect((await post(`${id}/thumbnails`)).status).toBe(409);
   });
 });
 
@@ -178,6 +186,15 @@ describe("limits", () => {
     expect([late.status, late.headers.get("Retry-After")]).toEqual([429, "1"]);
     vi.setSystemTime(NOW + VERSION_COOLDOWN_MS);
     expect((await post(`${id}/thumbnails`)).status).toBe(202);
+  });
+
+  test("a request over a limit reads nothing from storage", async () => {
+    const { id, post, deps } = await setup();
+    const get = vi.spyOn(deps.storage, "get");
+    expect((await post(`${id}/thumbnails`)).status).toBe(202);
+    expect(get).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 3; i++) expect((await post(`${id}/thumbnails`)).status).toBe(429);
+    expect(get).toHaveBeenCalledTimes(1);
   });
 
   test("the same version cannot be asked for by both routes", async () => {

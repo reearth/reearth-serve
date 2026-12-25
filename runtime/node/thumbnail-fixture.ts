@@ -62,3 +62,9 @@ export function message(body: ThumbnailMessage): Settled {
 export async function keys(deps: Pick<Deps, "storage">, prefix: string): Promise<string[]> {
   return (await deps.storage.list(prefix)).keys;
 }
+
+/** A 16 x 16 progressive JPEG with empty scans; `before` goes in front of its frame. */
+export function jpegWithScans(scans: number, before: number[] = []): Uint8Array<ArrayBuffer> {
+  const frame = [0xff, 0xc2, 0, 11, 8, 0, 16, 0, 16, 1, 1, 0x11, 0];
+  return new Uint8Array([0xff, 0xd8, ...before, ...frame, ...Array(scans).fill([0xff, 0xda, 0, 2]).flat(), 0xff, 0xd9]);
+}

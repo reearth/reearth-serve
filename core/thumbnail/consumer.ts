@@ -4,8 +4,7 @@ import { legacyThumbKey, versionThumbKey } from "../asset/usecase/shared";
 import type { AssetMetadata, AssetVersion } from "../asset/model";
 import { originalKey } from "../blob/model";
 import { retryDelaySeconds } from "../extraction/backoff";
-import { imageHeader } from "./header";
-import { planThumbnails, type InlineFormat, type Plan } from "./plan";
+import { planByBytes, planThumbnails, type InlineFormat, type Plan } from "./plan";
 import { PermanentThumbnailFailure, type ThumbnailTarget } from "./port";
 import type { ThumbnailMessage } from "./queue";
 import { THUMBNAIL_CONTENT_TYPE, THUMBNAIL_SIZES, thumbnailFilename, type ThumbnailSize } from "./sizes";
@@ -127,7 +126,7 @@ async function decide(
   }
 
   const bytes = await new Response(object.body).arrayBuffer();
-  const plan = planThumbnails(stored, generators, imageHeader(bytes));
+  const plan = planByBytes(stored, generators, bytes);
   return plan.engine === "inline" ? { plan, source: { bytes, format: plan.format } } : { plan };
 }
 

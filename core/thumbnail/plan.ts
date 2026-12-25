@@ -1,6 +1,7 @@
 import type { AssetMetadata, AssetVersion } from "../asset/model";
-import type { ImageHeader } from "./header";
+import { imageHeader, type ImageHeader } from "./header";
 import type { ThumbnailGenerators } from "./port";
+import { hasTooManyScans, MAX_JPEG_SCANS } from "./scans";
 import { isThumbnailableContentType } from "./sizes";
 
 export type ThumbnailSource = Pick<AssetMetadata | AssetVersion, "type" | "contentType" | "contentEncoding" | "size">;
@@ -56,6 +57,20 @@ export function planThumbnails(
   if (beyond) return container ? { engine: "container" } : unavailable(`This server cannot generate thumbnails for ${beyond}`);
   if (!header || header.format === "gif") return { engine: "undecided" };
   return { engine: "inline", format: header.format };
+}
+
+/**
+ * Decides from the first bytes of a source. A JPEG with too many scans is
+ * refused whatever its header says: the container would refuse it as well, but
+ * only after it has started.
+ */
+export function planByBytes(source: ThumbnailSource, generators: ThumbnailGenerators, start: ArrayBuffer): Plan {
+  if (hasTooManyScans(start)) return unsupported(`A JPEG with more than ${MAX_JPEG_SCANS} scans gets no thumbnails`);
+  const header = imageHeader(start);
+  // A header that is not in the first bytes of a larger file may still follow.
+  return header || source.size <= start.byteLength
+    ? planThumbnails(source, generators, header)
+    : planThumbnails(source, generators);
 }
 
 function beyondInline(

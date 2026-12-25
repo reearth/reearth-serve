@@ -172,6 +172,8 @@ The cost is that most photos use the container, which is slower to start and is 
 
 **The limits hold for a file that lies.** The size is that of the stored object, not of the row, because a presigned upload URL can replace the object after the row is written. The header reader takes the dimensions from the same place as the decoder, and treats a file in which a decoder could find others as unreadable. The container reads at most 256 MiB, accepts only bytes that start as one of the four formats (libvips would also open a PDF or an SVG), and checks the dimensions before it decodes pixels. 256 MiB fits its 4 GiB even while the read buffer doubles, and 16383 × 16383 is the largest canvas WebP allows.
 
+**A JPEG has at most 100 scans**, in the Worker as in the container, because a decoder goes over the whole image once per scan. Encoders write about ten. The Worker counts them before it chooses an engine (`core/thumbnail/scans.ts`), so such a file starts no container. For the other formats the limits on bytes and pixels also bound the time: the worst PNG found, 3 MiB that unpack to 3 GiB, took 2 seconds, and the worst lossy WebP 0.1.
+
 **A runtime says what it can generate with** (`Deps.thumbnails.generators`): the in-process limits, or none, and whether it has a container. An image that needs a missing generator gets no thumbnails. Before, a runtime without the container tried every image under 20 MiB in process, which could exhaust the isolate's memory.
 
 **Failures.** A failure that would repeat is acknowledged with one log line and not retried: bytes that do not decode, a source that is gone, an image over the limits, or a GIF with no container. The container reports one as `422` with `permanent: true`. A source is also gone when its signed URL answers `404`. Anything else is retried after a delay that doubles from one minute, so that the attempts outlast a container start or rollout, and ends in the dead-letter queue.
@@ -290,9 +292,9 @@ Both need the `update_asset` permission, and an anonymous upload its session, as
 | `501` | No queue, or no generator here for this image, such as a GIF without the container |
 | `503` | The queue did not accept the request |
 
-The route reads the first 256 KiB of the source, so a request that cannot succeed is refused at once. The same check runs again in the consumer.
+The route counts the request against the limits below and then reads the first 256 KiB of the source, so a request over a limit reads nothing, and one that cannot succeed is refused at once. The same check runs again in the consumer.
 
-**Limits.** One request per version in five minutes, and 60 in each window of an hour for each project, or for each session when anonymous. A window opens with the first request after the last one closed, so the end of one and the start of the next can hold up to twice as many. Both routes count against the same version. A count is one atomic upsert in the `request_limits` table (`adapters/sql/request-limits.ts`), so concurrent requests cannot pass together, and the cleanup cron removes rows whose window is over. Only a request that starts work is counted: `409`, `422`, `429` and `501` are not, and when the queue refuses, the count is given back so that the caller can try again at once.
+**Limits.** One request per version in five minutes, and 60 in each window of an hour for each project, or for each session when anonymous. A window opens with the first request after the last one closed, so the end of one and the start of the next can hold up to twice as many. Both routes count against the same version. A count is one atomic upsert in the `request_limits` table (`adapters/sql/request-limits.ts`), so concurrent requests cannot pass together, and the cleanup cron removes rows whose window is over. Only a request that starts work stays counted: for `409`, `422` and `501`, and when the source cannot be read or the queue refuses, the count is given back so that the caller can try again at once.
 
 The limits stop repetition from being cheaper than uploading. They do not bound uploads, which start the same work.
 

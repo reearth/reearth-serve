@@ -4,9 +4,8 @@ import { originalKey } from "../blob/model";
 import type { LimitRule } from "../limits/port";
 import { takeAll } from "../limits/usecase";
 import type { ContextDeps } from "../types";
-import { imageHeader } from "./header";
-import { planThumbnails, type Refusal } from "./plan";
-import type { ThumbnailTarget } from "./port";
+import { planByBytes, planThumbnails, type Refusal } from "./plan";
+import type { ThumbnailGenerators, ThumbnailTarget } from "./port";
 
 /** Enough for one generation to finish, so repeated requests rarely overlap, and short enough to try again by hand. */
 export const VERSION_COOLDOWN_MS = 5 * 60 * 1000;
@@ -44,16 +43,8 @@ export async function regenerateThumbnails(
   if (byRow.engine === null) return refused(byRow);
   if (!queue) return { ok: false, status: 501, error: "Thumbnail generation is not available on this server" };
 
-  const sourceKey = originalKey(row);
-  const head = await storage.get(sourceKey, { offset: 0, length: HEADER_BYTES });
-  if (!head) return { ok: false, status: 409, error: "The source file is missing from storage" };
-  const header = imageHeader(await new Response(head.body).arrayBuffer());
-  // A header not found in the first bytes of a larger file may still follow.
-  const stored = { ...row, size: head.size };
-  const byHeader = header || head.size <= HEADER_BYTES ? planThumbnails(stored, generators, header) : planThumbnails(stored, generators);
-  if (byHeader.engine === null) return refused(byHeader);
-
   const target: ThumbnailTarget = { assetId: asset.id, ...(version && !isOriginal(version) && { versionId: version.id }) };
+  // Before the source is read, so that a request over a limit costs no read.
   const taken = await takeAll(requestLimits, limitRules(asset, target), now);
   if (!taken.ok) {
     return {
@@ -61,17 +52,40 @@ export async function regenerateThumbnails(
       error: "Too many thumbnail requests; wait for Retry-After",
     };
   }
+  // Nothing was started, so the caller may try again at once. If this fails
+  // too, the request stays counted.
+  const giveBack = () => taken.refund().catch((e: unknown) => console.error("Failed to refund a thumbnail request:", e));
+
+  const sourceKey = originalKey(row);
+  try {
+    const refusal = await checkSource(storage, sourceKey, row, generators);
+    if (refusal) {
+      await giveBack();
+      return refusal;
+    }
+  } catch (e) {
+    await giveBack();
+    throw e;
+  }
 
   try {
     await queue.send({ ...target, sourceKey, contentType: row.contentType, size: row.size });
   } catch (e) {
     console.error(`Failed to enqueue thumbnail regeneration for ${row.id}:`, e);
-    // Nothing was started, so the caller may try again at once. If this fails
-    // too, the request stays counted.
-    await taken.refund().catch((err: unknown) => console.error("Failed to refund a thumbnail request:", err));
+    await giveBack();
     return { ok: false, status: 503, error: "The thumbnail queue did not accept the request; try again" };
   }
   return { ok: true, target, requestedAt: now };
+}
+
+/** Why the stored source cannot get thumbnails, or null when it may. */
+async function checkSource(
+  storage: RegenerateDeps["storage"], key: string, row: AssetMetadata | AssetVersion, generators: ThumbnailGenerators,
+): Promise<RegenerateResult | null> {
+  const head = await storage.get(key, { offset: 0, length: HEADER_BYTES });
+  if (!head) return { ok: false, status: 409, error: "The source file is missing from storage" };
+  const plan = planByBytes({ ...row, size: head.size }, generators, await new Response(head.body).arrayBuffer());
+  return plan.engine === null ? refused(plan) : null;
 }
 
 function refused(plan: Refusal): RegenerateResult {
