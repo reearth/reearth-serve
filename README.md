@@ -134,7 +134,8 @@ SSR on Node is out of scope, and any other path returns 404 saying so.
 | `PORT` | `8788` | Listen port |
 | `BASE_URL` | `http://localhost:$PORT` | Public base URL used in generated file links |
 | `SQLITE_PATH` | `:memory:` | SQLite database file; in-memory by default. A file survives restarts: each boot applies only pending migrations and refuses to start if an applied one was edited (ADR-020). A file created before the ledger is refused; recreate it |
-| `INTERNAL_API_SECRET` | (unset) | Shared secret for `/api/internal/*` and `POST /internal/cron`; unset ⇒ both refuse every request |
+| `INTERNAL_API_SECRET` | (unset) | Shared secret for `/api/internal/*`, except the erasure route, and for `POST /internal/cron`; unset ⇒ both refuse every request |
+| `EVENT_ERASURE_SECRET` | (unset) | Secret of `POST /api/internal/events/erasures` alone (ADR-007 §3): 32 characters or more, and not the value of `INTERNAL_API_SECRET`. Unset, too short or the same ⇒ that route answers 503 |
 | `SIGNING_SECRET` | (unset) | HMAC key for the password cookie of protected sites (ADR-013 B7); unset ⇒ protected assets answer 503 and protecting one is refused |
 | `CREDENTIALED_ORIGINS` | (unset) | Comma-separated exact origins, besides Serve's own, whose pages may read a protected file with the visitor's cookie; an entry with a path, a wildcard or `null` fails at startup |
 | `DELIVERY_TOKEN_KEYS` | (unset) | Delivery token key ring, `{"active":"<kid>","keys":{"<kid>":"<base64 secret>"}}`: at most two keys of 32 bytes or more. Unset ⇒ delivery tokens are off; an invalid value fails at startup |
@@ -293,8 +294,11 @@ The OpenAPI document also covers file delivery (`/files/{id}/{path}`, marked `se
 |--------|------|-------------|
 | `POST` | `/api/internal/jobs/:id/status` | Container → Worker job status update |
 | `GET` | `/api/internal/assets/:id/exists` | Container → Worker asset existence check |
+| `POST` | `/api/internal/events/erasures` | Operator request to erase a person (`{"userId"}`) or a project (`{"projectId"}`) from the event log |
 
-These endpoints require `Authorization: Bearer $INTERNAL_API_SECRET` — set it via `wrangler secret put INTERNAL_API_SECRET` in production. Without the secret configured the Worker rejects every internal-API request and the extraction container will not be launched.
+The first two endpoints require `Authorization: Bearer $INTERNAL_API_SECRET` — set it via `wrangler secret put INTERNAL_API_SECRET` in production. Without the secret configured the Worker rejects those requests and the extraction container will not be launched.
+
+The erasure endpoint takes `Authorization: Bearer $EVENT_ERASURE_SECRET` and no other credential. Set it to a value of its own, 32 characters or more, via `wrangler secret put EVENT_ERASURE_SECRET`. Until then it answers 503. See [ADR-007](./docs/adr/007-webhooks-and-event-log.md), section 3.
 
 ### GCS compatibility API (ADR-019)
 

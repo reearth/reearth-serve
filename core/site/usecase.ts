@@ -156,8 +156,6 @@ export async function claimSiteHost(deps: SiteHostDeps, params: ClaimParams): Pr
   // the name before it existed); drop it so the site is live immediately.
   await dropCache(deps.cache, [hostname]);
 
-  // ADR-007: emit site_host.claimed here — there is no event store in core yet.
-
   return { ok: true, host };
 }
 
@@ -243,9 +241,6 @@ export async function updateSiteHost(deps: SiteHostDeps, params: UpdateParams): 
   // to reach the cache or the site would take up to a minute to go down.
   await dropCache(deps.cache, [hostname]);
 
-  // ADR-007: emit site_host.disabled / .enabled / .previews_changed here —
-  // there is no event store in core yet.
-
   return {
     ok: true,
     host: {
@@ -290,8 +285,6 @@ export async function releaseSiteHost(
   if (existing.kind === "custom" && existing.verifiedAt !== null) {
     await deprovision(deps, hostname);
   }
-
-  // ADR-007: emit site_host.released here — there is no event store in core yet.
 
   return { ok: true };
 }
@@ -384,8 +377,6 @@ export async function verifySiteHost(deps: SiteHostDeps, params: VerifyParams): 
     await deprovision(deps, hostname);
     return { ok: false, status: 404, error: "Host not found" };
   }
-
-  // ADR-007: emit site_host.verified here — there is no event store in core yet.
 
   return { ok: true, host: { ...existing, verifiedAt, certificateStatus } };
 }
@@ -485,7 +476,6 @@ export async function settleReleasedSiteHosts(deps: SiteHostDeps, released: Site
   for (const host of released) {
     if (host.kind === "custom" && host.verifiedAt !== null) await deprovision(deps, host.hostname);
   }
-  // ADR-007: emit site_host.released here — there is no event store in core yet.
 }
 
 /**

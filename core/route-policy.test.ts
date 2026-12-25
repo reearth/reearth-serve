@@ -36,6 +36,7 @@ type ClassRule = { callers: Partial<Record<Caller, Expectation>>; viewer: boolea
 const CLASSES = {
   public: null,
   "internal-secret": null,
+  "erasure-secret": null,
   session: { callers: { anonymous: "scoped", "other tenant": "scoped" }, viewer: false },
   "signed-in": { callers: { anonymous: "refused", "other tenant": "scoped" }, viewer: false },
   "asset-role": { callers: { anonymous: "refused", "other tenant": "refused" }, viewer: true },
@@ -77,10 +78,17 @@ function runtimeDeps(): Deps {
     SIGNING_SECRET,
     COMPAT_GCS_HOST: GCS_HOST,
     INTERNAL_API_SECRET: INTERNAL_SECRET,
+    WEBHOOK_SECRET_KEYS: JSON.stringify({ active: "k1", keys: { k1: Buffer.alloc(32, 9).toString("base64") } }),
     DELIVERY_TOKEN_KEYS: JSON.stringify({ active: "k1", keys: { k1: Buffer.alloc(32, 7).toString("base64") } }),
   });
   return {
     ...deps,
+    // No DNS lookup and no delivery: the probes are about who may call.
+    webhooks: deps.webhooks && {
+      ...deps.webhooks,
+      transport: { checkAddress: async () => null, send: async () => ({ status: 204, retryAfter: null }) },
+      wake: { send: async () => {} },
+    },
     auth: { issuer: ISSUER, jwks: (async () => TOKEN_SECRET) as unknown as JWTVerifyGetKey },
     dns: new MemoryDnsResolver(),
     siteHostSuffix: SITE_SUFFIX,
@@ -197,6 +205,10 @@ async function world() {
   }, 201)).private_key_id as string;
   await as(owner, { method: "POST", path: `/api/v1/workspaces/${workspace}/members`, body: { userId: "member", role: "viewer" } }, 201);
   await as(owner, { method: "POST", path: `/api/v1/workspaces/${workspace}/members`, body: { userId: "viewer", role: "viewer" } }, 201);
+  // It listens to an event that no probe causes, so nothing is ever sent to it.
+  const webhook = (await as(owner, {
+    method: "POST", path: `/api/v1/projects/${project}/webhooks`, body: { url: "https://hooks.example.com/serve", events: ["site_host.verified"] },
+  }, 201)).webhook.id as string;
   const archiveToken = (await as(owner, { method: "POST", path: `/api/v1/assets/${archive}/signed-urls`, body: {} }, 200)).token as string;
   const uploadSession = (await as(owner, {
     method: "POST", path: "/api/v1/assets/uploads", body: { filename: "up.txt", size: 5, contentType: "text/plain" },
@@ -215,7 +227,7 @@ async function world() {
   return {
     credentials,
     apps: { api: app, site: siteApp(deps) as unknown as Hono<never>, gcs: app } satisfies Record<Surface, Hono<never>>,
-    ids: { workspace, project, archive, file, version, job, host, bucket, credential, uploadSession, member: "member" },
+    ids: { workspace, project, archive, file, version, job, host, bucket, credential, uploadSession, webhook, member: "member" },
   };
 }
 
@@ -274,6 +286,7 @@ const PROBES: Record<Surface, Record<string, Probe>> = {
     "POST /api/v1/projects": req("POST", () => "/api/v1/projects", (i) => ({ name: "Q", workspaceId: i.workspace })),
     "GET /api/v1/projects/:id": get((i) => `/api/v1/projects/${i.project}`),
     "DELETE /api/v1/projects/:id": { ...req("DELETE", (i) => `/api/v1/projects/${i.project}`), owner: answers(409) },
+    "GET /api/v1/projects/:id/events": { ...get((i) => `/api/v1/projects/${i.project}/events`), viewer: "refused" },
     "GET /api/v1/projects/:id/hosts": get((i) => `/api/v1/projects/${i.project}/hosts`),
     "GET /api/v1/projects/:id/compat/buckets": get((i) => `/api/v1/projects/${i.project}/compat/buckets`),
     "POST /api/v1/projects/:id/compat/buckets": req("POST", (i) => `/api/v1/projects/${i.project}/compat/buckets`, () => ({ name: "second-bucket" })),
@@ -282,6 +295,15 @@ const PROBES: Record<Surface, Record<string, Probe>> = {
     "GET /api/v1/projects/:id/compat/credentials": { ...get((i) => `/api/v1/projects/${i.project}/compat/credentials`), viewer: "refused" },
     "POST /api/v1/projects/:id/compat/credentials": req("POST", (i) => `/api/v1/projects/${i.project}/compat/credentials`, (i) => ({ bucket: i.bucket, role: "viewer" })),
     "DELETE /api/v1/projects/:id/compat/credentials/:credentialId": req("DELETE", (i) => `/api/v1/projects/${i.project}/compat/credentials/${i.credential}`),
+    "GET /api/v1/projects/:id/webhooks": { ...get((i) => `/api/v1/projects/${i.project}/webhooks`), viewer: "refused" },
+    "POST /api/v1/projects/:id/webhooks": req("POST", (i) => `/api/v1/projects/${i.project}/webhooks`, () => ({ url: "https://hooks.example.com/second", events: ["site_host.verified"] })),
+    "GET /api/v1/projects/:id/webhooks/:webhookId": { ...get((i) => `/api/v1/projects/${i.project}/webhooks/${i.webhook}`), viewer: "refused" },
+    "PATCH /api/v1/projects/:id/webhooks/:webhookId": req("PATCH", (i) => `/api/v1/projects/${i.project}/webhooks/${i.webhook}`, () => ({ description: "changed" })),
+    "DELETE /api/v1/projects/:id/webhooks/:webhookId": req("DELETE", (i) => `/api/v1/projects/${i.project}/webhooks/${i.webhook}`),
+    "POST /api/v1/projects/:id/webhooks/:webhookId/rotate-secret": req("POST", (i) => `/api/v1/projects/${i.project}/webhooks/${i.webhook}/rotate-secret`),
+    "POST /api/v1/projects/:id/webhooks/:webhookId/test": req("POST", (i) => `/api/v1/projects/${i.project}/webhooks/${i.webhook}/test`, () => ({ type: "asset.created" })),
+    "GET /api/v1/projects/:id/webhooks/:webhookId/deliveries": { ...get((i) => `/api/v1/projects/${i.project}/webhooks/${i.webhook}/deliveries`), viewer: "refused" },
+    "POST /api/v1/projects/:id/webhooks/:webhookId/replay": req("POST", (i) => `/api/v1/projects/${i.project}/webhooks/${i.webhook}/replay`, () => ({ filter: { status: "failed" } })),
     "GET /api/v1/workspaces/:id": get((i) => `/api/v1/workspaces/${i.workspace}`),
     "DELETE /api/v1/workspaces/:id": { ...req("DELETE", (i) => `/api/v1/workspaces/${i.workspace}`), owner: answers(409) },
     "GET /api/v1/workspaces/:id/members": get((i) => `/api/v1/workspaces/${i.workspace}/members`),

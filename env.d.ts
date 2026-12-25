@@ -49,6 +49,15 @@ interface Env {
   // the batch size caps how many backfill jobs are open at once (default 2).
   INTEGRITY_BACKFILL_ENABLED?: string;
   INTEGRITY_BACKFILL_BATCH_SIZE?: string;
+  // The bearer token of POST /api/internal/events/erasures (ADR-007 §9). A
+  // secret of 32 characters or more; unset, the route answers 503.
+  EVENT_ERASURE_SECRET?: string;
+  // Event log and webhooks (ADR-007 §9). WEBHOOK_SECRET_KEYS is a secret; unset or unusable, webhooks are off.
+  WEBHOOK_SECRET_KEYS?: string;
+  WEBHOOK_ALLOWED_INTERNAL_HOSTS?: string;
+  WEBHOOK_QUEUE?: Queue;
+  EVENT_LIVE_DAYS?: string;
+  EVENT_ARCHIVE_DAYS?: string;
   // Anonymous (demo-mode) upload: "true" to allow uploads without a token.
   // Unset ⇒ off. On a BASE_URL that is not loopback it also needs
   // ANONYMOUS_UPLOAD_IN_PRODUCTION="true", or everything but the UI pages

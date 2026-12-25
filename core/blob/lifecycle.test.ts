@@ -174,6 +174,7 @@ class World {
       metadata: new SqlMetadataStore(db),
       versions: new SqlVersionStore(db),
       writes: new SqlAtomicWrites(db),
+      recordAs() { return this; },
       jobs: new SqlJobStore(db),
       projects: new SqlProjectStore(db),
       pendingCleanup: new SqlCleanupPendingStore(db),
