@@ -192,6 +192,9 @@ describe.each([
       expect(await s.bind(media, folder, token, "a1")).toBe(true);
       expect(await s.bind(media, folder, token, "a2")).toBe(false);
       expect(await s.findBinding(media, folder)).toEqual({ kind: "folder", bucket: media, key: folder, assetId: "a1" });
+      await claimed(s, key, 1000);
+      expect(await s.findBindings(media, [key, folder])).toEqual([{ kind: "folder", bucket: media, key: folder, assetId: "a1" }]);
+      expect(await s.findBindings("other" as BucketName, [folder])).toEqual([]);
     });
 
     test("a bound key is reported as bound, never taken over however old", async () => {
@@ -209,7 +212,14 @@ describe.each([
       await s.bind(media, key, token, "a1");
       await s.releaseClaim(media, key, token);
       expect(await s.findBinding(media, key)).not.toBeNull();
-      await s.deleteBinding(media, key);
+    });
+
+    test("a binding is deleted only while it names the asset the caller found", async () => {
+      const s = await make();
+      await s.bind(media, key, await claimed(s, key, 1000), "a1");
+      await s.deleteBinding(media, key, "a0");
+      expect(await s.findBinding(media, key)).toMatchObject({ assetId: "a1" });
+      await s.deleteBinding(media, key, "a1");
       expect(await s.findBinding(media, key)).toBeNull();
     });
 

@@ -149,6 +149,7 @@ export type CompatError =
   | { code: "forbidden" }
   | { code: "precondition_failed" }
   | { code: "busy" }
+  | { code: "conflict"; message: string }
   | { code: "invalid"; message: string }
   | { code: "too_large" }
   | { code: "not_implemented"; what: string };
