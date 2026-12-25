@@ -129,6 +129,31 @@ describe("reference counts in the row writes", () => {
     expect(zero?.zeroSince).toBeGreaterThan(0);
   });
 
+  test("the work of deleting an asset grows in line with its versions", async () => {
+    const f = await fixture();
+    const cpu = async (work: () => Promise<unknown>) => {
+      const before = process.cpuUsage();
+      await work();
+      const { user, system } = process.cpuUsage(before);
+      return user + system;
+    };
+    const versions = 5000;
+    await f.writes.createAsset({ asset: asset("a1") });
+    const numbers = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)";
+    const writing = await cpu(async () => {
+      await f.sql.execute(`INSERT INTO asset_versions (id, asset_id, version, filename, content_type, size, created_at, blob_key)
+        ${numbers} SELECT 'v' || i, 'a1', i, 'f', 't', 1, 1, 'blobs/w1/' || i FROM n`, [versions]);
+      await f.sql.execute(`INSERT INTO blob_refs (key, ref_count, state, created_at, updated_at)
+        ${numbers} SELECT 'blobs/w1/' || i, 1, 'ready', 1, 1 FROM n`, [versions]);
+    });
+    const deleting = await cpu(() => remove(f, "a1"));
+
+    const { rows } = await f.sql.execute("SELECT COUNT(*) AS released FROM blob_refs WHERE key LIKE 'blobs/%' AND ref_count = 0 AND zero_since > 0");
+    expect(rows[0].released).toBe(versions);
+    // About 2 when each version is visited once, over 200 when each blob is counted over every version.
+    expect(deleting / writing).toBeLessThan(10);
+  }, 60_000);
+
   test("deleting an asset releases its own reference and every version's, counted from the rows", async () => {
     const f = await fixture();
     const other = ref("two", "cd".repeat(32));

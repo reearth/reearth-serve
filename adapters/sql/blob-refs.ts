@@ -153,15 +153,17 @@ const ASSET_BLOB_KEYS =
  * Release every reference an asset's rows hold, before those rows are
  * deleted in the same batch. Computed from the rows themselves rather than
  * from a list the caller read earlier, so a version created in between is
- * counted too. A blob that reaches zero starts its grace period.
+ * counted too. They are counted once for all blobs, not once per blob: an asset
+ * can have thousands of versions, and the database waits for this batch.
+ * A blob that reaches zero starts its grace period.
  */
 export function blobReleaseForAssetStatements(assetId: string, now: number): SqlStatement[] {
   return [
     {
       sql: `UPDATE blob_refs
-               SET ref_count = MAX(0, ref_count - (SELECT COUNT(*) FROM (${ASSET_BLOB_KEYS}) k WHERE k.blob_key = blob_refs.key)),
-                   updated_at = ?2
-             WHERE key IN (${ASSET_BLOB_KEYS})`,
+               SET ref_count = MAX(0, ref_count - held.uses), updated_at = ?2
+              FROM (SELECT blob_key, COUNT(*) AS uses FROM (${ASSET_BLOB_KEYS}) GROUP BY blob_key) held
+             WHERE key = held.blob_key`,
       args: [assetId, now],
     },
     {

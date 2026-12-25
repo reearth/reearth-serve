@@ -213,7 +213,7 @@ Prepare the bucket as follows:
 - Grant the access key `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` and
   `s3:AbortMultipartUpload` on the objects under `assets/*`, `blobs/*` and
   `compat-staging/*`, and `s3:ListBucket` on the bucket. Serve writes nowhere
-  else. It uses `compat-staging/*` only for resumable uploads through the
+  else. The cleanup cron lists `blobs/` even while `BLOB_STORAGE_ENABLED` is off. It uses `compat-staging/*` only for resumable uploads through the
   GCS-compatible API (`COMPAT_GCS_HOST`). Without `s3:ListBucket`, S3 answers 403
   instead of 404 for a missing file, and Serve reports an error.
 - Add a lifecycle rule that aborts incomplete multipart uploads after 2 days or

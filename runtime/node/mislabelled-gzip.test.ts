@@ -176,6 +176,36 @@ describe("completing a presigned upload", () => {
     expect(await (await read(id)).text()).toBe(TEXT);
   });
 
+  test("a second completion with better bytes is kept when it ends before the first gives the key up", async () => {
+    const id = await begin(PLAIN, "gzip");
+    const { storage, blobRefs } = runtime.deps;
+    const key = storageKey(id, "data.json");
+    const giveUp = blobRefs.giveUp.bind(blobRefs);
+    vi.spyOn(blobRefs, "giveUp").mockImplementationOnce(async (...args) => {
+      await storage.put(key, chunked(GZIP, 1 << 20), "application/json", GZIP.length, { contentEncoding: "gzip" });
+      expect((await complete(id)).status).toBe(201);
+      return giveUp(...args);
+    });
+    expect((await complete(id)).status).toBe(201);
+    expect(await keptKeys()).toEqual([key]);
+    expect(await (await read(id)).text()).toBe(TEXT);
+  });
+
+  test("a second completion with better bytes gets no row once the first has given the key up", async () => {
+    const id = await begin(PLAIN, "gzip");
+    const { storage, uploadSessions } = runtime.deps;
+    const drop = uploadSessions.delete.bind(uploadSessions);
+    // The session is still readable while its delete is under way.
+    vi.spyOn(uploadSessions, "delete").mockImplementationOnce(async (session) => {
+      await storage.put(storageKey(id, "data.json"), chunked(GZIP, 1 << 20), "application/json", GZIP.length, { contentEncoding: "gzip" });
+      expect((await complete(id)).status).toBe(404);
+      return drop(session);
+    });
+    expect((await complete(id)).status).toBe(400);
+    expect((await call("GET", `/api/v1/assets/${id}`)).status).toBe(404);
+    expect(await keptKeys()).toEqual([]);
+  });
+
   test.each([["gzip data labelled gzip", GZIP, "gzip"], ["plain data without the label", PLAIN, undefined]] as const)(
     "creates the asset for %s", async (_, bytes, label) => {
       const id = await begin(bytes, label);

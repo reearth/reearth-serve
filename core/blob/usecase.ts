@@ -178,7 +178,14 @@ export async function sweepBlobs(
   // cursor read + list + ledger lookup + cursor write
   if (!budget.canAfford(4)) return { ...result, budgetExhausted: true };
   const cursor = (await deps.cache.get(ORPHAN_CURSOR_KEY)) ?? undefined;
-  const page = await deps.storage.list(BLOB_PREFIX, { limit: ORPHAN_PAGE_SIZE, cursor });
+  const page = await deps.storage.list(BLOB_PREFIX, { limit: ORPHAN_PAGE_SIZE, cursor }).catch((e: unknown) => {
+    console.error(`blobs: could not list ${BLOB_PREFIX}; objects without a record stay until a later run can:`, e);
+    return null;
+  });
+  if (!page) {
+    budget.charge(2);
+    return result;
+  }
   const known = await deps.blobRefs.known(page.keys);
   budget.charge(3);
 

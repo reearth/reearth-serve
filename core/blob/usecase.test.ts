@@ -350,7 +350,19 @@ describe("deletes that arrive late (ADR-017 §5)", () => {
   });
 });
 
+const REFUSED = { key: `blobs/w1/${"c".repeat(64)}/refused`, scope: "w1", sha256: "c".repeat(64) };
+
 describe("sweepBlobs: orphan reconciliation", () => {
+  test("a store that refuses the listing does not fail the sweep, which still deletes what is due", async () => {
+    await refs.reserve(REFUSED, 1);
+    await storage.put(REFUSED.key, new Blob(["x"]).stream(), "text/plain", 1);
+    vi.spyOn(storage, "list").mockRejectedValue(new Error("AccessDenied"));
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await sweep()).toEqual({ swept: [REFUSED.key], orphans: [], budgetExhausted: false });
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("could not list blobs/"), expect.any(Error));
+    error.mockRestore();
+  });
+
   test("deletes an object with no row once it is older than the grace period, and nothing else", async () => {
     const oldOrphan = newBlobRef("w1", sha(11)).key;
     const freshOrphan = newBlobRef("w1", sha(12)).key;
