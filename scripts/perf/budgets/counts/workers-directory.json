@@ -29,7 +29,7 @@
   "file list, extracted 100": "db 3 in 2, store 1, kv 0 + 0, queue 0, directory 2, fetch 0",
   "file list, extracted many": "db 3 in 2, store 1, kv 0 + 0, queue 0, directory 2, fetch 0",
   "file list, zip of 100, cold": "db 3 in 2, store 2, kv 0 + 0, queue 0, directory 2, fetch 0",
-  "file list, zip of many, cold": "db 3 in 2, store 82, kv 0 + 0, queue 0, directory 2, fetch 0",
+  "file list, zip of many, cold": "db 3 in 2, store 9, kv 0 + 0, queue 0, directory 2, fetch 0",
   "file list, zip of many, no index, cold": "db 3 in 2, store 3, kv 0 + 0, queue 0, directory 2, fetch 0",
   "upload 1 KiB, project": "db 10 in 3, store 1, kv 0 + 0, queue 0, directory 2, fetch 0",
   "upload 1 MiB, project": "db 10 in 3, store 1, kv 0 + 0, queue 0, directory 2, fetch 0",
@@ -41,8 +41,8 @@
   "start direct upload, 100 parts": "db 2 in 2, store 1, kv 0 + 1, queue 0, directory 2, fetch 0",
   "complete direct upload": "db 11 in 3, store 1, kv 1 + 1, queue 1, directory 2, fetch 0; OVER kvWrites 1 > 0",
   "complete direct upload, 3 parts": "db 11 in 3, store 3, kv 1 + 1, queue 1, directory 2, fetch 0; OVER kvWrites 1 > 0",
-  "PATCH description": "db 10 in 6, store 0, kv 0 + 0, queue 0, directory 2, fetch 0",
-  "PATCH access": "db 10 in 6, store 0, kv 0 + 0, queue 0, directory 2, fetch 0",
+  "PATCH description": "db 8 in 4, store 0, kv 0 + 0, queue 0, directory 2, fetch 0",
+  "PATCH access": "db 8 in 4, store 0, kv 0 + 0, queue 0, directory 2, fetch 0",
   "DELETE asset": "db 21 in 4, store 2, kv 0 + 0, queue 0, directory 2, fetch 0; OVER store 2 > 0",
   "DELETE archive with 40 files": "db 21 in 4, store 2, kv 0 + 0, queue 0, directory 2, fetch 0; OVER store 2 > 0"
 }

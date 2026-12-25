@@ -93,7 +93,7 @@ function segmentLookup(storage: FileStorage, key: string, objectSize: number, he
     load: async (p) => {
       const segments = readSegmentPage(await part(`segment page ${p}`, pages[p].offset, pages[p].length), pages[p], header, objectSize);
       if (!segments) throw new IndexUnusable(`index ${key} segment page ${p} fails its CRC-32 or its structure checks`, "damaged");
-      return segments;
+      return [segments];
     },
     bytesOf: () => 1,
     maxBytes: SEGMENT_PAGES_HELD,
@@ -101,12 +101,12 @@ function segmentLookup(storage: FileStorage, key: string, objectSize: number, he
   return {
     async at(logical) {
       const p = lastAtMost(pages, logical);
-      const segments = await page(p);
+      const [segments] = await page(p);
       const i = lastAtMost(segments, logical);
       return { segment: segments[i], index: p * PAGE_SEGMENTS + i };
     },
     async *from(index) {
-      for (let i = index; i < header.segmentCount; i++) yield (await page(Math.floor(i / PAGE_SEGMENTS)))[i % PAGE_SEGMENTS];
+      for (let i = index; i < header.segmentCount; i++) yield (await page(Math.floor(i / PAGE_SEGMENTS)))[0][i % PAGE_SEGMENTS];
     },
     async window(segment) {
       if (!segment.window) return new Uint8Array(0);
