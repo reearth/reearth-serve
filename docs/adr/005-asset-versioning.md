@@ -307,7 +307,7 @@ Queries over versions read one relation (`VERSION_ROWS`, `adapters/sql/original-
 8. **Status callbacks, retries and extraction of the original write the asset's row, as before.** There is no second row to keep in step.
 9. **`v0--{name}` and `latest--{name}` show version 0 only after a new opt-in.** A site whose owner turned previews on before this did not agree to publish the original. Turning previews on, with a release that reads `ORIGINAL_VERSIONS`, sets `previews_original`, also while `ORIGINAL_VERSIONS` is `off`. The API shows it as `previewsOriginal`. `v01` stays 404.
 10. **A deleted version's number is not given out again**, so `v{n}--{name}` never names two contents. This holds from the first release that reads `ORIGINAL_VERSIONS` on, whatever the setting, as long as no older release adds versions. Having migration 0017 is not enough. An older release gives out the number after the highest one that still exists.
-11. **Version 0's own URL is cached as immutable from 24 hours after the upload.** The presigned URL of a first upload may have been signed without a hash. Until it expires, whoever holds it can replace the bytes. Its thumbnails do not wait: as for any first upload, they are immutable unless its declared hash is still being checked.
+11. **Version 0's own URL is cached as immutable from 24 hours after the upload.** The presigned URL of a first upload may have been signed without a hash. Until it expires, whoever holds it can replace the bytes. Its thumbnails wait too, because they follow the rule of the file they show.
 
 With the setting on, an asset that has a version 0 shows a `versionCount` of at least 1, a `currentVersion`, and one more entry in its version list.
 
@@ -345,6 +345,7 @@ An older release on a changed database serves every asset as it did. It does not
 - It may include the new columns in an asset's API response. They hold no secret.
 - It lets the last later version be deleted where version 0 is gone. The asset then has nothing to serve.
 - When it rewrites an asset's row, the new columns are reset. The cron gives a new version 0 ID later, but not to a row whose original was deleted. On such a row it can bring back the size and the blob key if it saves the asset from a copy it read before the delete. The asset's delete then subtracts that size and releases that blob a second time.
+- A row it rewrote after the original was deleted no longer tells the ledger's sweep that the original is gone. Bytes sent late to that upload URL then stay until the asset is deleted.
 - It can give out the number of a deleted version again (rule 10).
 - It can record a version's hash as the original's, if a verification job of a version is open (see [Presigned Upload](#presigned-upload-overwrite)).
 
