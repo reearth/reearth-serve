@@ -63,6 +63,11 @@ test("asset writes", async () => {
     ["asset.status_changed", { from: "pending", to: "ready" }], ["asset.status_changed", { from: "ready", to: "failed" }],
   ]);
 
+  // The asset's own job is version 0's: without that version its status stays.
+  await db.execute("UPDATE assets SET original_deleted_at = 1");
+  await stores.writes.saveJob({ job, asset: asset({ status: "ready" }) });
+  expect(await events()).toEqual([]);
+
   await stores.writes.deleteAsset({ asset: asset() });
   await stores.writes.deleteAsset({ asset: asset() });
   expect(await events()).toEqual([["asset.deleted", {}]]);

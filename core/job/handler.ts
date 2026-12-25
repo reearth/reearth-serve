@@ -260,7 +260,11 @@ jobInternalRoutes.post("/:id/status", async (c) => {
     mirrorReadFailed = true;
     return null;
   };
-  const asset = await c.get("metadata").find(job.assetId).catch(readFailed);
+  const row = await c.get("metadata").find(job.assetId).catch(readFailed);
+  // The asset's own job extracts version 0. Once that is deleted there is no
+  // row to mirror onto, and the asset belongs to its later versions (ADR-005).
+  const originalDeleted = !job.versionId && row?.originalDeleted === true;
+  const asset = originalDeleted ? null : row;
   const version = job.versionId
     ? await c.get("versions").find(job.versionId).catch(readFailed)
     : null;
@@ -305,11 +309,9 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   // comes after all of that, so queueing the prefix then catches every key. The
   // reports before it queue the prefix too, for a run that dies without one.
   if (!mirrorReadFailed && !mirror) {
-    await c.get("pendingCleanup").add(extractionPrefix(job));
-  }
-  // The same for version 0, whose prefix also holds the later versions (ADR-005).
-  if (!job.versionId && asset?.originalDeleted) {
-    for (const own of ["files/", "_archive/"]) await c.get("pendingCleanup").add(`${extractionPrefix(job)}${own}`);
+    // The prefix of version 0 also holds the later versions, so only its own parts.
+    const own = originalDeleted ? ["files/", "_archive/", "_thumbs/"] : [""];
+    for (const part of own) await c.get("pendingCleanup").add(`${extractionPrefix(job)}${part}`);
   }
 
   const writes = c.get("writes");

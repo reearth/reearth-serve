@@ -77,11 +77,11 @@ async function deleteOriginal(
 ): Promise<AssetVersion | null> {
   const root = assetRoot(version.assetId);
   // Also when the original is a blob: the object it had before may still wait
-  // for the ledger's sweep, which spares the key of a row that has no blob.
+  // for the ledger's sweep.
   const file = storageKey(version.assetId, version.filename);
   // Cleanup deletes by prefix. For a file named `v` that prefix would take in
   // every later version, so its one object is only deleted here; if that
-  // fails it goes with the asset.
+  // fails the ledger's sweep removes it.
   const byPrefix = !`${assetPrefix(version.assetId)}v/`.startsWith(file);
   const cleanup = [`${root}/files/`, `${root}/_archive/`, `${root}/_thumbs/`, ...(byPrefix ? [file] : [])];
 

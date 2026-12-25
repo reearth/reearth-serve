@@ -412,6 +412,42 @@ describe("deleting the original", () => {
     expect(await keys()).toEqual([`assets/${A}/v/${V1}/f.txt`]);
   });
 
+  /** What the ledger removes once the URL that uploaded the asset has expired and the grace period has passed. */
+  const sweepAfterGrace = async () => {
+    vi.useFakeTimers({ now: Date.now() + 3 * 86_400_000, toFake: ["Date"] });
+    try {
+      await handleScheduled(deps);
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+
+  test("bytes sent to its upload URL after that are removed, and those of a later version stay", async () => {
+    await seedAsset({ createdAt: Date.now() });
+    await seedVersion(V1);
+    await run("on");
+    expect(await remove((await originalOf()).id)).toBe(204);
+    await put(`assets/${A}/f.txt`, "late");
+    // Not while the URL can still write them again.
+    await handleScheduled(deps);
+    expect(await keys()).toContain(`assets/${A}/f.txt`);
+    await sweepAfterGrace();
+    expect(await keys()).toEqual([`assets/${A}/v/${V1}/f.txt`]);
+    expect(await (await get(`/files/${A}/f.txt`)).text()).toBe("later");
+  });
+
+  test("the object of a file named v goes even when its delete fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await seedAsset({ filename: "v" });
+    await seedVersion(V1);
+    await run("on");
+    vi.spyOn(storage, "delete").mockRejectedValueOnce(new Error("down"));
+    expect(await remove((await originalOf()).id)).toBe(204);
+    expect(await keys()).toContain(`assets/${A}/v`);
+    await sweepAfterGrace();
+    expect(await keys()).toEqual([`assets/${A}/v/${V1}/f.txt`]);
+  });
+
   test("a blob it shares is released once, however often the delete is repeated", async () => {
     const sha = createHash("sha256").update("first").digest("hex");
     const blob = { key: `blobs/w1/${sha}`, scope: "w1", sha256: sha };
@@ -531,16 +567,35 @@ describe("after the original was deleted", () => {
     expect(await originalOf()).toBeNull();
   });
 
-  test("an extractor still running then leaves nothing: its last report queues the original's own prefixes", async () => {
-    await deleteOriginal(zip);
-    await deps.jobs.save({ id: A, assetId: A, type: "archive-extraction", status: "failed", retryCount: 99, createdAt: 1, updatedAt: 1 });
-    await put(`assets/${A}/files/index.html`, "late");
-    const res = await app.request(`/api/internal/jobs/${A}/status`, {
-      method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer test-only" }, body: JSON.stringify({ status: "completed", fileCount: 1 }),
-    });
-    expect(res.status).toBe(200);
+  const lateJob = { id: A, assetId: A, type: "archive-extraction", status: "failed", retryCount: 99, createdAt: 1, updatedAt: 1 } as const;
+  const report = (body: object) => app.request(`/api/internal/jobs/${A}/status`, {
+    method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer test-only" }, body: JSON.stringify(body),
+  });
+
+  test.each([
+    { status: "running", fileCount: 1 },
+    { status: "completed", fileCount: 7, extractedSize: 70 },
+    { status: "failed", error: "late", permanent: true },
+  ])("an extractor still running then changes nothing on the asset and leaves no file: $status", async (body) => {
+    await deleteOriginal({ ...zip, expiresAt: Date.now() + 1000 });
+    await deps.jobs.save({ ...lateJob });
+    for (const key of ["files/index.html", "files/_redirects", "_archive/_manifest.jsonl", "_thumbs/sm.webp"]) await put(`assets/${A}/${key}`, "/a /b 301");
+    const before = await rows();
+    expect((await report(body)).status).toBe(200);
+    expect(await rows()).toEqual(before);
+    expect((await deps.jobs.find(A))?.status).toBe(body.status);
     await handleScheduled(deps);
     expect(await keys()).toEqual([`assets/${A}/v/${V1}/f.txt`]);
+  });
+
+  test("a report that read the asset before the delete changes nothing on it after", async () => {
+    const asset = await deleteOriginal(zip);
+    const before = await rows();
+    await deps.writes.saveJob({ job: { ...lateJob, status: "completed" }, asset: { ...asset, status: "ready", fileCount: 7 } });
+    await deps.metadata.updateExtraction({ ...asset, status: "ready", fileCount: 7 });
+    expect(await rows()).toEqual(before);
+    await sql.execute("UPDATE assets SET status = 'extracting'");
+    expect(await deps.jobs.listStuckAssets!(10)).toEqual([]);
   });
 
   test("a message to extract it starts nothing", async () => {
@@ -568,10 +623,12 @@ describe("after the original was deleted", () => {
 test("the original's own URL is cached for good only once the URL that uploaded it has expired", async () => {
   await seedAsset({ createdAt: Date.now() });
   await run("on");
-  const url = `/files/${(await originalOf()).id}/f.txt`;
-  expect((await get(url)).headers.get("Cache-Control")).not.toContain("immutable");
+  await put(`assets/${A}/_thumbs/${thumbnailFilename("sm")}`, "thumb");
+  const file = `/files/${(await originalOf()).id}/f.txt`;
+  const cached = () => Promise.all([file, `${file}?thumb=sm`].map(async (url) => (await get(url)).headers.get("Cache-Control")));
+  expect(await cached()).toEqual(Array(2).fill("public, max-age=0, must-revalidate"));
   await sql.execute("UPDATE assets SET created_at = created_at - 86400001");
-  expect((await get(url)).headers.get("Cache-Control")).toContain("immutable");
+  expect(await cached()).toEqual(Array(2).fill("public, max-age=31536000, immutable"));
 });
 
 test("a number an older release freed is not given out again", async () => {

@@ -334,6 +334,7 @@ export class SqlJobStore implements JobStore {
            AND j.type = 'archive-extraction'
            AND j.version_id IS NULL
            AND a.status IN ('pending', 'extracting')
+           AND a.original_deleted_at IS NULL
          ORDER BY j.updated_at ASC
          LIMIT ?1`,
       [limit],
@@ -685,12 +686,13 @@ export function assignedVersion(rows: Record<string, unknown>[]): number {
  * An UPDATE, never an upsert: a mirror read before a delete and written after
  * it must leave the asset deleted. Naming only these columns also keeps an
  * edit to the asset's other fields that landed after the mirror's read. The
- * expiry only ever moves later, and only on a demo asset that has one.
+ * expiry only ever moves later, and only on a demo asset that has one. The job
+ * is version 0's, so an asset that lost it stays as it is.
  */
 export const ASSET_EXTRACTION_UPDATE_SQL =
   `UPDATE assets SET status = ?2, meta = ?3,
      expires_at = CASE WHEN project_id IS NULL AND expires_at > 0 THEN MAX(expires_at, ?4) ELSE expires_at END
-     WHERE id = ?1`;
+     WHERE id = ?1 AND original_deleted_at IS NULL`;
 
 export function assetExtractionUpdateArgs(asset: AssetMetadata): SqlValue[] {
   const row = modelToRow(asset as unknown as Record<string, unknown>, ASSET_META_KEYS);

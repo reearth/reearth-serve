@@ -8,6 +8,8 @@ import type { OriginalVersionStore } from "../../core/asset/original-versions";
 import { LastVersionError, OriginalInUseError } from "../../core/asset/repository";
 import { generateId } from "../../core/asset/usecase/shared";
 import type { SqlClient, SqlStatement } from "../../core/sql/port";
+import { classicRetirement } from "../../core/blob/model";
+import { classicRetireForOriginalStatement } from "./blob-refs";
 import { EVENT_CONTENT_TYPES } from "./event-content-types";
 import { EventRecorder, type EventDraft } from "./events";
 import { queryAll, queryFirst } from "./helpers";
@@ -165,6 +167,9 @@ export function deleteOriginalSteps(
       sql: `INSERT OR REPLACE INTO cleanup_pending (prefix, created_at) SELECT ?3, ?4 ${ORIGINAL}`,
       args: [...ids, prefix, now],
     })),
+    // The URL that uploaded it can still write its key until it expires. The key
+    // of a file named `v` is in no cleanup prefix, so this record is what removes it.
+    classicRetireForOriginalStatement(version.id, classicRetirement({ ...version, id: version.assetId }, now), now),
     // Verified without a hash is what `ORIGINAL_GONE` looks for, and keeps the hash backfill away.
     {
       sql: `UPDATE assets

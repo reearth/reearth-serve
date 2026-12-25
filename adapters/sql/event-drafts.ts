@@ -52,11 +52,11 @@ export function assetDeleted(id: string): EventDraft {
   return { ...asset, type: "asset.deleted", data: "json_object('assetId', a.id)", from: FROM_ASSET, args: [id] };
 }
 
-/** Before the update. */
+/** Before the update, which an asset whose version 0 was deleted does not take. */
 export function assetStatusChanged(id: string, to: string | null): EventDraft {
   return {
     ...asset, type: "asset.status_changed",
-    data: "json_object('assetId', a.id, 'from', a.status, 'to', ?2)", from: `${FROM_ASSET} AND a.status IS NOT ?2`, args: [id, to],
+    data: "json_object('assetId', a.id, 'from', a.status, 'to', ?2)", from: `${FROM_ASSET} AND a.status IS NOT ?2 AND a.original_deleted_at IS NULL`, args: [id, to],
   };
 }
 

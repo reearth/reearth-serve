@@ -335,9 +335,9 @@ otherwise have the sweep delete an object in use.
   its versions are retired the same way, except those of versions older than
   two days: a write that began before the URL expired has had a day to end.
   Deleting a version from 1 on at a classic key retires it too, with the same
-  start of the grace period. Version 0 (ADR-005) leaves no record, because the
-  sweep spares the key of an asset row that has no blob. Bytes a client puts
-  there after version 0 was deleted are not served, and go with the asset.
+  start of the grace period, and so does deleting version 0 (ADR-005). The
+  sweep spares the key of an asset row that has no blob, except when version 0
+  of that asset was deleted.
 - **A failed row write** does not delete anything, because the write may have
   been applied or may still arrive. The upload gives its keys up instead: the
   ledger refuses while the row exists, and once the keys are given up the row

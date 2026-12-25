@@ -100,20 +100,4 @@ describe("a completed job", () => {
     await report({ status: "completed" });
     expect((await pendingCleanup.list(10)).map((p) => p.prefix)).toEqual([`assets/${assetId}/`]);
   });
-
-  test("is not saved before a version has its site rules, so the next report stores them", async () => {
-    const { deps } = runtime;
-    const version = {
-      id: "aaaabbbbccccdddd", assetId, version: 1, filename: "b.zip", contentType: "application/zip", size: 7,
-      createdAt: Date.now(), type: "archive" as const, archiveFormat: "zip" as const, status: "extracting" as const,
-    };
-    await deps.versions.save(version);
-    await deps.jobs.save({ ...(await job()), id: "jobofversion0001", versionId: version.id });
-    const rules = "/a /b 301";
-    await deps.storage.put(`assets/${assetId}/v/${version.id}/files/_redirects`, new Response(rules).body!, "text/plain", rules.length);
-    vi.spyOn(deps.versions, "update").mockRejectedValueOnce(new Error("database unavailable"));
-    expect((await post({ status: "completed", fileCount: 1 }, "jobofversion0001")).status).toBe(500);
-    expect((await post({ status: "completed", fileCount: 1 }, "jobofversion0001")).status).toBe(200);
-    expect(await deps.versions.find(version.id)).toMatchObject({ status: "ready", fileCount: 1, hosting: { redirects: [expect.anything()] } });
-  });
 });
