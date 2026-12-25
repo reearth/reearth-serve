@@ -105,7 +105,7 @@ Workers' 128 MiB memory limit handles small images comfortably; a 30 MB DSLR JPE
 
 ### Event trigger
 
-ADR-007 (webhooks and event log) is proposed and not built. Rather than block on that, thumbnail generation is enqueued directly from the upload code paths (`upload.ts`, `upload-version.ts`, `complete-upload-session.ts`), mirroring how archive extraction is enqueued. When ADR-007 lands, the trigger can migrate to event subscription without changing the generation pipeline itself.
+ADR-007 (webhooks and event log) was not built when this was decided. Rather than block on that, thumbnail generation is enqueued directly from the upload code paths (`upload.ts`, `upload-version.ts`, `complete-upload-session.ts`), mirroring how archive extraction is enqueued. The event log and webhooks exist now, and the trigger has not changed. Nothing inside Serve can subscribe to events, because ADR-007 leaves out queues for system consumers. Events would also miss some images: assets without a project write no events but do get thumbnails.
 
 ## Decision
 
@@ -356,6 +356,6 @@ JPEG source to keep dev verification reliable. PNG decoding is covered by
 - [ADR-004](./004-storage-usage-tracking.md) — Storage usage accounting
 - [ADR-005](./005-asset-versioning.md) — Asset versioning
 - [ADR-006](./006-derived-asset-and-asset-edge.md) — Derived assets (consciously not used here; see §1)
-- [ADR-007](./007-webhooks-and-event-log.md) — Event log (future trigger migration)
+- [ADR-007](./007-webhooks-and-event-log.md) — Event log (not the trigger, see [Event trigger](#event-trigger))
 - [ADR-017](./017-content-addressed-blobs-and-integrity.md): where an original is stored, and upload verification
 - [ADR-008](./008-extractor-capacity.md) — Container capacity sizing
