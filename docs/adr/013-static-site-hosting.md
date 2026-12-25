@@ -1162,10 +1162,8 @@ the handler; bounded in size and rule count. Rules cannot set
   no version row, also where it has a version 0 ID (ADR-005), and that first upload is precisely the `upload ./dist` path C3 exists
   for. So the hook writes to the version when the job names one and to the
   asset otherwise. `hostingFor(asset, version)` reads the version's rules,
-  and the asset's only under the exception in ADR-005, Version Resolution. The asset-row case
-  rides the same atomic write as the status mirror; the version case is a
-  second statement immediately after, since `saveJob` carries a job and an
-  asset and nothing else.
+  and the asset's only under the exception in ADR-005, Version Resolution. Both ride the
+  atomic write of the job and the status.
 - **Order in the handler.** After `resolveAccess` — a protected site's
   redirect map must not be probeable without the password — then: the two
   control files answer `404`; forced (`!`) redirects; the A1 lookup; plain
