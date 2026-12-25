@@ -40,6 +40,8 @@ import { WebCryptoDeliveryTokenCodec } from "../../adapters/webcrypto/delivery-t
 import { UnavailableContainerLauncher } from "./container";
 import { loadConfig, type Env, type NodeConfig } from "./config";
 import { createArchiveCache } from "../../core/archive";
+import { upstreamsOf } from "../../core/compat/upstream-client";
+import { rawFetch } from "./raw-fetch";
 
 const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
 const STUCK_THRESHOLD_MS = 24 * 60 * 60 * 1000;
@@ -50,6 +52,8 @@ const STUCK_THRESHOLD_MS = 24 * 60 * 60 * 1000;
 const CLEANUP_SUBREQUEST_BUDGET = 100_000;
 
 const WEBHOOK_BUDGET: DeliveryBudget = { attempts: 1000, concurrency: 20 };
+/** The in-process store holds an imported object in memory. */
+const MAX_IMPORT_BYTES = 1024 * 1024 * 1024;
 
 export type NodeRuntime = {
   config: NodeConfig;
@@ -142,6 +146,7 @@ export function buildNodeRuntime(env: Env = process.env): NodeRuntime {
     compat: new SqlCompatStore(sql),
     compatApiHost: config.compatApiHost,
     compatS3: config.compatS3 && { ...config.compatS3, deletesPerRequest: MAX_DELETES },
+    compatUpstreams: config.compatUpstreams && upstreamsOf(config.compatUpstreams, rawFetch, MAX_IMPORT_BYTES),
     compatObjectsHost: config.compatObjectsHost,
     compatSignedPathPrefix: config.compatSignedPathPrefix,
     serviceAuthorizer: serviceAuthorizer(config.tenancy),

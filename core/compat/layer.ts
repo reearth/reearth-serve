@@ -25,6 +25,8 @@ import { generateId } from "../asset/usecase/shared";
 import { assetLayouts } from "../asset/layout";
 import { locateMain, type Asked, type Lookup } from "../file/locate";
 import { storedMediaType } from "../file/media-type";
+import { askUpstream, askUpstreamPublicly, type UpstreamHit } from "./fallback";
+import { buried } from "./tombstones";
 import { newLeaseToken, type BindingKey, type CompatPublish, type LeaseToken, type RecordRef, type VersionRecord } from "./repository";
 import {
   parseBucketName,
@@ -36,7 +38,7 @@ export type ObjectLayerDeps = Pick<
   Deps,
   | "compat" | "projects" | "serviceAuthorizer" | "metadata" | "versions" | "writes" | "storage" | "ttlSeconds"
   | "baseUrl" | "extractionQueue" | "thumbnailQueue" | "pendingCleanup" | "siteHosts" | "cache" | "siteHostSuffix"
-  | "dns" | "customHostnames" | "siteFallbackOrigin" | "archives" | "archiveSettings" | "blobRefs" | "recordAs" | "limits"
+  | "dns" | "customHostnames" | "siteFallbackOrigin" | "archives" | "archiveSettings" | "blobRefs" | "recordAs" | "compatUpstreams" | "limits"
 >;
 
 export type ListPage = { objects: ObjectInfo[]; prefixes: string[]; nextPageToken: string | null };
@@ -69,7 +71,8 @@ export interface ObjectLayer {
   put(bucket: string, key: ObjectKey, meta: PutMeta, body: SizedBody, commit?: UploadCommit): Promise<Result<ObjectInfo>>;
   admitsOverwrite(bucket: string, key: ObjectKey, meta: PutMeta): Promise<Result<void>>;
   delete(bucket: string, key: ObjectKey): Promise<Result<void>>;
-  grant(bucket: string, key: ObjectKey): Promise<Result<ObjectGrant>>;
+  /** `stored` is false for an object that only the bucket's upstream has. */
+  grant(bucket: string, key: ObjectKey): Promise<Result<ObjectGrant & { stored: boolean }>>;
   changeGrant(bucket: string, key: ObjectKey, authorizedRequest: () => Promise<Result<GrantRequest>>): Promise<Result<ObjectGrant>>;
   /** Change the object's metadata, never its bytes, access or generation. */
   editMetadata(bucket: string, key: ObjectKey, authorizedRequest: () => Promise<Result<EditRequest>>): Promise<Result<ObjectInfo>>;
@@ -112,6 +115,12 @@ const ENTRY_HAS_NO_METADATA: CompatError = {
   code: "conflict", message: "The object is an entry of a mounted archive and has no metadata of its own.",
 };
 
+const NOT_IMPORTED: CompatError = {
+  code: "conflict", message: "The object is still in the bucket's upstream and is not being imported, so it cannot be changed here.",
+};
+
+type Described = { kind: "stored"; bucket: CompatBucket; r: Resolved; info: ObjectInfo } | ({ kind: "upstream" } & UpstreamHit);
+
 /** Whether one request can hash `size` bytes within its processor time. */
 export function hashable({ limits }: Pick<ObjectLayerDeps, "limits">, size: number): boolean {
   return limits.hashedBytesPerRequest === undefined || size <= limits.hashedBytesPerRequest;
@@ -147,10 +156,19 @@ const NO_ASSET_ID = "no-such-asset";
 export interface ObjectReader {
   /** A key that names no object locates an asset ID that does not exist, so a miss does a refusal's reads. */
   locate(bucket: BucketName, key: ObjectKey): Promise<UnauthorizedLookup>;
+  /** What the bucket's upstream shows anyone under a key that was a miss here. */
+  locateUpstream(bucket: BucketName, key: ObjectKey): Promise<Result<UpstreamHit | null>>;
 }
 
-export function objectReader(deps: BindingDeps & Pick<ObjectLayerDeps, "storage" | "archives">): ObjectReader {
+export function objectReader(
+  deps: BindingDeps & Pick<ObjectLayerDeps, "storage" | "archives" | "compatUpstreams">, now: () => number = Date.now,
+): ObjectReader {
   return {
+    async locateUpstream(name, key) {
+      const bucket = await deps.compat.findBucket(name);
+      return bucket ? askUpstreamPublicly(deps, bucket, key, now()) : { ok: true, value: null };
+    },
+
     async locate(name, key) {
       const bucket = await deps.compat.findBucket(name);
       const { exact, inFolder } = await bindingsAt(deps, { name, mount: bucket?.mount ?? null }, key);
@@ -430,20 +448,42 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
     return { ...service, revokedAt: credential ? credential.revokedAt : now() };
   }
 
-  async function described(raw: string, key: ObjectKey, action: ProjectAction, as = service): Promise<Result<{ r: Resolved; info: ObjectInfo }>> {
+  async function described(raw: string, key: ObjectKey, action: ProjectAction, as = service): Promise<Result<Described>> {
     const auth = await authorized(raw, action, as);
     if (!auth.ok) return auth;
-    const found = await resolve(auth.value.bucket, key);
+    const { bucket } = auth.value;
+    const found = await resolve(bucket, key);
+    if (found.ok && found.value) {
+      const info = await describe(bucket, found.value);
+      return info ? { ok: true, value: { kind: "stored", bucket, r: found.value, info } } : fail({ code: "no_such_key" });
+    }
+    const hit = await askUpstream(deps, bucket, key, now());
+    if (!hit.ok) return hit;
+    if (hit.value) return { ok: true, value: { kind: "upstream", ...hit.value } };
+    return found.ok ? fail({ code: "no_such_key" }) : found;
+  }
+
+  /** `described` for a change. What only the upstream has can be changed once it is imported, for which it is queued. */
+  async function changeable(raw: string, key: ObjectKey, as = service): Promise<Result<Extract<Described, { kind: "stored" }>>> {
+    const found = await described(raw, key, "update_asset", as);
     if (!found.ok) return found;
-    const r = found.value;
-    const info = r && await describe(auth.value.bucket, r);
-    if (!r || !info) return fail({ code: "no_such_key" });
-    return { ok: true, value: { r, info } };
+    if (found.value.kind === "stored") return { ok: true, value: found.value };
+    return fail(await found.value.arriving() ? { code: "busy" } : NOT_IMPORTED);
+  }
+
+  /** The generation a write onto `key`, which names nothing here, is conditioned on: 0 unless the upstream shows it. */
+  async function upstreamGeneration(bucket: CompatBucket, key: ObjectKey): Promise<Result<number>> {
+    const hit = await askUpstream(deps, bucket, key, now());
+    return hit.ok ? { ok: true, value: hit.value?.info.generation ?? 0 } : hit;
   }
 
   async function open(raw: string, key: ObjectKey): Promise<Result<OpenObject>> {
     const found = await described(raw, key, "read_asset");
     if (!found.ok) return found;
+    if (found.value.kind === "upstream") {
+      const { info, locate } = found.value;
+      return { ok: true, value: { info, locate } as Omit<OpenObject, typeof openedByTheLayer> as OpenObject };
+    }
     const { r, info } = found.value;
     const locate = r.kind === "entry"
       ? (asked: Asked) => locateEntry(deps, r.archive, r.entry.path, asked)
@@ -484,7 +524,11 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
         if (live?.kind === "entry") return fail(ENTRY_IS_READ_ONLY);
         if (commit?.overwritingAssetId && live?.asset.id !== commit.overwritingAssetId) return fail({ code: "precondition_failed" });
         if (live) return overwrite(raw, bucket, live, scopes, meta, body, commit);
-        if (meta.ifGenerationMatch !== null && meta.ifGenerationMatch !== 0) return fail({ code: "precondition_failed" });
+        if (meta.ifGenerationMatch !== null) {
+          const current = await upstreamGeneration(bucket, key);
+          if (!current.ok) return current;
+          if (meta.ifGenerationMatch !== current.value) return fail({ code: "precondition_failed" });
+        }
         const at = now();
         const claim = await claimNewKey(deps, bucket, key, { now: at, staleBefore: at - HOLD_STALE_MS });
         switch (claim.kind) {
@@ -511,12 +555,23 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
       const auth = await authorized(raw, "delete_asset");
       if (!auth.ok) return auth;
       const { bucket, project } = auth.value;
-      const target = await deletable(bucket, key);
+      const bury = async () => {
+        if (bucket.upstream !== null) await compat.tombstones.add(bucket.name, buried(bucket.mount, key), now());
+      };
+      let target = await deletable(bucket, key);
+      if (!target) {
+        // An import cannot bind the key after this, and one that bound it just before is found now.
+        await bury();
+        target = bucket.upstream === null ? null : await deletable(bucket, key);
+      }
       if (!target) return { ok: true, value: undefined };
-      return leased(bucket, target.key, async () => {
+      const { key: row } = target;
+      return leased(bucket, row, async () => {
         const held = await deletable(bucket, key);
+        if (held && held.key !== row) return fail({ code: "busy" });
+        // Before the object goes, so that a delete cut short leaves the upstream's hidden.
+        await bury();
         if (!held) return { ok: true, value: undefined };
-        if (held.key !== target.key) return fail({ code: "busy" });
         if (held.asset) await removeAsset(held.asset, scopesOf(project));
         else await compat.deleteBinding(bucket.name, held.key, held.assetId);
         return { ok: true, value: undefined };
@@ -526,16 +581,19 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
     async grant(raw, key) {
       const found = await described(raw, key, "read_asset");
       if (!found.ok) return found;
-      return { ok: true, value: { info: found.value.info, public: accessModeOf(found.value.r.asset) === "public" } };
+      const { value } = found;
+      return value.kind === "upstream"
+        ? { ok: true, value: { info: value.info, public: value.public, stored: false } }
+        : { ok: true, value: { info: value.info, public: accessModeOf(value.r.asset) === "public", stored: true } };
     },
 
     async changeGrant(raw, key, authorizedRequest) {
-      const before = await described(raw, key, "update_asset");
+      const before = await changeable(raw, key);
       if (!before.ok) return before;
       const asked = await authorizedRequest();
       if (!asked.ok) return asked;
       // The body can arrive long after the first check, so nothing read before it decides.
-      const found = await described(raw, key, "update_asset", await currentService());
+      const found = await changeable(raw, key, await currentService());
       if (!found.ok) return found;
       const { r, info } = found.value;
       const seen = before.value.r.asset;
@@ -551,7 +609,7 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
     },
 
     async editMetadata(raw, key, authorizedRequest) {
-      const found = await described(raw, key, "update_asset");
+      const found = await changeable(raw, key);
       if (!found.ok) return found;
       const asked = await authorizedRequest();
       if (!asked.ok) return asked;

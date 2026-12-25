@@ -1,4 +1,4 @@
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import { describeRoute, validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../types";
 import { accessCtx, authorizeProject, deniedResponse } from "../auth/access";
@@ -23,6 +23,17 @@ function logDefaultAccess(
   bucket: BucketName, projectId: string, from: ObjectAccess | null, to: ObjectAccess, userId: string,
 ): void {
   console.log(JSON.stringify({ event: "compat_bucket_default_access", bucket, projectId, from, to, by: userId }));
+}
+
+function logUpstream(bucket: BucketName, projectId: string, from: string | null, to: string | null, userId: string): void {
+  console.log(JSON.stringify({ event: "compat_bucket_upstream", bucket, projectId, from, to, by: userId }));
+}
+
+/** One answer for a profile that does not exist and for another project's, so a name cannot be probed. */
+const UNKNOWN_UPSTREAM = "Unknown upstream";
+
+function mayName(c: Context<AppEnv>, upstream: string | null, projectId: string): boolean {
+  return upstream === null || Boolean(c.get("compatUpstreams")?.find(upstream, projectId));
 }
 
 type CredentialChange = { id: CredentialId; projectId: string; protocol: CompatProtocol; by: string };
@@ -93,8 +104,9 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
       if (!name) return c.json({ error: "Invalid bucket name" }, 400);
       const bucket = {
         name, projectId: access.value.id, mount: body.mount ?? null, createdAt: Date.now(),
-        defaultObjectAccess: body.defaultObjectAccess ?? "restricted", upstream: null,
+        defaultObjectAccess: body.defaultObjectAccess ?? "restricted", upstream: body.upstream ?? null,
       };
+      if (!mayName(c, bucket.upstream, access.value.id)) return c.json({ error: UNKNOWN_UPSTREAM }, 400);
       try {
         if (!await c.get("compat").insertBucket(bucket)) return c.json({ error: "Bucket name is taken" }, 409);
       } catch (e) {
@@ -102,6 +114,7 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
         throw e;
       }
       logDefaultAccess(name, access.value.id, null, bucket.defaultObjectAccess, c.get("user")!.id);
+      if (bucket.upstream !== null) logUpstream(name, access.value.id, null, bucket.upstream, c.get("user")!.id);
       return c.json({ bucket }, 201);
     },
   );
@@ -109,10 +122,11 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
   app.patch("/:id/compat/buckets/:bucket",
     describeRoute({
       tags: ["Projects"],
-      summary: "Change a compat bucket's default access",
+      summary: "Change a compat bucket's default access or upstream",
       description:
-        "Sets the access a new object gets when its write names no ACL. It applies to objects created after the change; " +
-        "existing objects keep their access. Admin or above.",
+        "`defaultObjectAccess` is the access a new object gets when its write names no ACL. It applies to objects created after the change; " +
+        "existing objects keep their access. `upstream` names the store that is read for a key the bucket has nothing under, or null to stop. " +
+        "Deletes are remembered only while an upstream is set, so one that was cleared and set again shows what was deleted in between. Admin or above.",
       responses: {
         200: jsonResponse("Bucket updated", compatBucketResponseSchema),
         400: jsonError("Bad request"),
@@ -131,10 +145,13 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
       if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found", forbiddenAs: 403 });
 
       const name = parseBucketName(bucket);
-      const { defaultObjectAccess } = c.req.valid("json");
-      const updated = name ? await c.get("compat").updateBucket(access.value.id, name, { defaultObjectAccess }) : null;
+      const { defaultObjectAccess, upstream } = c.req.valid("json");
+      if (!mayName(c, upstream ?? null, access.value.id)) return c.json({ error: UNKNOWN_UPSTREAM }, 400);
+      const updated = name ? await c.get("compat").updateBucket(access.value.id, name, { defaultObjectAccess, upstream }) : null;
       if (!name || !updated) return c.json({ error: "Bucket not found" }, 404);
-      logDefaultAccess(name, access.value.id, updated.previous.defaultObjectAccess, updated.bucket.defaultObjectAccess, user.id);
+      const { previous } = updated;
+      if (defaultObjectAccess !== undefined) logDefaultAccess(name, access.value.id, previous.defaultObjectAccess, defaultObjectAccess, user.id);
+      if (upstream !== undefined) logUpstream(name, access.value.id, previous.upstream, upstream, user.id);
       return c.json({ bucket: updated.bucket });
     },
   );

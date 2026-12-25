@@ -26,19 +26,22 @@ export const compatBucketSchema = component("CompatBucket", z.object({
   mount: compatMountRuleSchema.nullable(),
   createdAt: z.number(),
   defaultObjectAccess: compatObjectAccessSchema,
-  upstream: z.string().nullable().describe("The store read for a key this bucket has nothing under. Null: there is none."),
+  upstream: z.string().nullable().describe("The operator's upstream profile that is read for a key this bucket has nothing under."),
 }));
 
+const upstreamNameSchema = z.string().min(1).max(63).describe("An upstream profile the operator set up for this project (`COMPAT_UPSTREAMS`).");
 
 export const createCompatBucketBodySchema = component("CreateCompatBucketRequest", z.object({
   name: z.string().describe("GCS bucket name rules: 3 to 63 lowercase letters, digits, '-', '_' and '.'. Unique across the server."),
   mount: compatMountRuleSchema.optional(),
   defaultObjectAccess: compatObjectAccessSchema.optional().describe("Defaults to `restricted`."),
+  upstream: upstreamNameSchema.nullable().optional(),
 }));
 
 export const updateCompatBucketBodySchema = component("UpdateCompatBucketRequest", z.object({
-  defaultObjectAccess: compatObjectAccessSchema,
-}));
+  defaultObjectAccess: compatObjectAccessSchema.optional(),
+  upstream: upstreamNameSchema.nullable().optional().describe("An upstream profile of this project, or null to stop reading one."),
+}).refine((body) => body.defaultObjectAccess !== undefined || body.upstream !== undefined, { message: "Name a field to change" }));
 
 export const compatBucketResponseSchema = component("CompatBucketResponse", z.object({ bucket: compatBucketSchema }));
 export const compatBucketListSchema = component("CompatBucketList", z.object({ buckets: z.array(compatBucketSchema) }));

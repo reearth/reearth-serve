@@ -32,6 +32,7 @@ export function docOnlyDeps(): Deps {
       siteHostSuffix: undefined,
       compatApiHost: undefined,
       compatS3: null,
+      compatUpstreams: null,
       compatObjectsHost: undefined,
       compatSignedPathPrefix: null,
       webhooks: null,

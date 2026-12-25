@@ -175,7 +175,7 @@ export type CompatError =
   | { code: "too_large" }
   | { code: "bad_digest" }
   | { code: "invalid_part" }
-  /** The store that holds the object could not answer. Retryable. */
+  /** The bucket's upstream could not answer. Retryable. */
   | { code: "upstream_unavailable" }
   | { code: "not_implemented"; what: string };
 

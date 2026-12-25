@@ -5,6 +5,7 @@ import { startDecompressing } from "../asset/compression";
 import { extractionCompleted, type AssetMetadata } from "../asset/model";
 import type { FileStorage } from "../asset/repository";
 import { isSettled } from "../asset/usecase/resolve-version";
+import type { UpstreamHit } from "../compat/fallback";
 import type { OpenObject } from "../compat/layer";
 import { missingObjectResponse } from "./missing-object";
 import { isOriginal, legacyThumbKey, versionThumbKey } from "../asset/usecase/shared";
@@ -712,6 +713,26 @@ export async function deliverObject(request: Request, { object, quotedEtag, farR
     farRange,
   });
   if (res.status === 404) return null;
+  res.headers.set("X-Content-Type-Options", "nosniff");
+  return bodyless(request, res);
+}
+
+/** An object of a bucket's upstream that anyone may read, under the rules of a public `/files` response. */
+export async function deliverUpstream(request: Request, { locate }: UpstreamHit): Promise<Response> {
+  const conditions = conditionsOf(request);
+  const located = await locate(conditions);
+  const policy = deliveryPolicy({ proof: "none" }, toUnixSeconds(Date.now()));
+  const res = !located ? missingObjectResponse()
+    : isRefused(located) ? Response.json({ error: located.error }, { status: located.refused, headers: { "Cache-Control": "no-store" } })
+    : await sendLocated(located, {
+      ...conditions,
+      cacheControl: cacheControlFor({ pinned: false, contentType: sentMediaType(located.mediaType) }, policy),
+      siteHost: false,
+      storedEncoding: "omit",
+      farRange: "whole",
+    });
+  addVary(res.headers, ...policy.vary);
+  applyCors(res.headers, { proof: policy.proof, origin: request.headers.get("Origin"), trustedOrigins: [] });
   res.headers.set("X-Content-Type-Options", "nosniff");
   return bodyless(request, res);
 }

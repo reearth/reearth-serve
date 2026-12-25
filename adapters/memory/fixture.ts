@@ -576,6 +576,7 @@ export async function fixture(overrides?: Partial<Deps>) {
     compat,
     compatApiHost: undefined,
     compatS3: null,
+    compatUpstreams: null,
     sessions: new MemorySessionStore(),
     sessionTtlSeconds: 60,
     internalApiSecret: undefined,

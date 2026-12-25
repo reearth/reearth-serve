@@ -94,6 +94,8 @@ compat_buckets(name PRIMARY KEY, project_id, mount_rule, upstream, last_generati
 compat_bindings(bucket, key, binding, asset_id, PRIMARY KEY (bucket, key))
 ```
 
+`upstream` is the name of a profile the operator configured (§7), or empty.
+
 A binding row names either one exact key (`binding = 'object'`) or one
 mounted folder (`binding = 'folder'`, key ending in `/`). Its
 `asset_id` is empty while a writer holds the key (below).
@@ -557,7 +559,8 @@ owner writes under ids of its own.
 
 **A write leaves its events.** Every change of an asset through the layer is
 recorded in the event log (ADR-007) in the same batch as the change, with the
-credential or access key as its actor.
+credential or access key as its actor. Hiding a key that only the upstream holds
+(§7) changes no asset and leaves none.
 
 **A copy is a read and a write.** `objects.copy`, `objects.rewrite` and
 `CopyObject` share one use case. It opens the source, streams its bytes
@@ -576,8 +579,9 @@ instead is a later change behind the same use case.
   none cannot land on a public object from a source that is not public; it
   answers 400.
 - A copy onto itself is held to the generation it read, so bytes written in
-  between are never replaced by older ones, and it keeps its access. S3
-  refuses one that changes nothing.
+  between are never replaced by older ones, and it keeps its access. One of
+  an object that only the upstream has (§7) stores it for the first time, so
+  it follows the rule above. S3 refuses one that changes nothing.
 - `rewrite` finishes in one call (`done: true`), so a `rewriteToken` answers
   `501`. Source and target generations and `destinationPredefinedAcl` are
   honoured; the other preconditions, keys and storage classes answer `501`,
@@ -876,12 +880,76 @@ They copy keys one to one into an R2 bucket and create no ledger rows,
 so the result is invisible to Serve. They filter by a single prefix, so
 they would also copy every extracted entry.
 
-**Upstream fallback.** A bucket may name an upstream (bucket and
-credentials). A key that does not resolve, or an entry whose archive has
-not been imported yet, is read from the upstream and returned. A miss on
-the original triggers the import step for that asset. The application
-can therefore switch first and let the data follow. The fallback is
-removed per bucket once the import reports no remaining assets.
+**Upstreams belong to the operator.** `COMPAT_UPSTREAMS` holds named
+profiles: endpoint, region, bucket, key pair, and the one project that may use
+the profile. It is a secret setting, so no credential of another store enters
+the database. A project admin only names a profile on a bucket, or clears it.
+Another project's profile is refused exactly as one that does not exist. A
+malformed or partial setting refuses to start and the message shows no value.
+Unset, the whole feature is off.
+
+An admin can therefore not make Serve send requests to a host of their choice.
+The client signs with SigV4, which Google Cloud Storage accepts too with an
+interoperability key. It reaches one fixed host over `https` (plain `http` only
+on loopback) and follows no redirect. A key that a URL would resolve to
+something else, such as one with a `..` segment, never leaves Serve. The answer
+has 15 seconds to begin and may pause for 30. Give the key pair read and list
+rights only: without the right to list, S3 answers `403` for an object that is
+missing, and Serve cannot tell that from an outage.
+
+**Upstream fallback.** A key that names nothing in Serve is asked of the
+bucket's upstream. An object found there looks the same through the GCS API,
+the S3 API and, for a public bucket, the objects host: metadata, `HEAD`,
+ranges, conditions and copy source. A caller needs the rights it would need for
+an object in Serve. The object's identity is stable: its generation comes from
+its time and ETag, and changes once it is imported.
+
+- Of the upstream's headers only the size, type, encoding, time, ETag, hashes
+  and custom metadata are used. Hashes are reported when the upstream declares
+  both, and never computed from a partial view.
+- An upstream that refuses, redirects, times out or answers nonsense gives
+  `503`, never `404`, and its own words go neither to the caller nor to a log.
+  So does a bucket whose profile the operator removed.
+- The objects host asks the upstream only for a bucket whose
+  `defaultObjectAccess` is `public`, and delivers the object with the
+  disposition, sandbox and `nosniff` rules of `/files`. It asks for every miss
+  in such a bucket, so neither the answer nor the upstream request tells a
+  private or a deleted object from a missing one. The number of database reads
+  does depend on what Serve holds in a mounted folder, so response times might
+  tell. An object that Serve holds as restricted never falls back.
+- **Point a public bucket only at a store that is public as a whole.** Serve
+  does not read the upstream's own access rules. Every object there becomes
+  readable by its key, also one that was private in the old store.
+- Every miss in such a bucket costs one `HEAD` at the upstream, paid by its
+  operator, and nothing remembers a miss. Put a rate limit in front of the
+  objects host when that matters.
+- The content of an archive (`.zip` or `.7z`, in that case) that Serve holds
+  comes from that archive, whether it was the first file in its folder or not.
+  Its content is what lies under its name without the extension, and the key of
+  just that name. Any other file hides only itself, and so does an archive that
+  is not directly in a mounted folder, where no rule says which keys are its
+  content. There is one exception: while the archive is the very copy that was
+  imported, the upstream still answers for files Serve cannot read out of it,
+  such as those of a 7z (§8). They are as open as the archive.
+- **Listings show only what Serve has.** Merging another store's listing would
+  make a page's cost and order depend on that store. An application that finds
+  its objects by listing should switch after the import.
+- An ACL or metadata change on an object that is only upstream answers `503`
+  and queues its import, so that a retry finds an object to change. Once that
+  import has failed or was skipped the answer is `409`, as it is for a file
+  extracted from an archive, which is never imported by itself.
+
+**Deletes hold.** A delete in a bucket with an upstream leaves a tombstone, so
+the upstream's copy does not come back. It is written before the binding goes
+and under the same lease, so a delete that answers `503` has hidden nothing,
+unless an import bound the key at that very moment, and also in the same batch
+as every other way to delete the asset, the REST API and expiry among them. A
+process that dies in between leaves the key hidden, not revived. Deleting an
+archive also hides the files the old service had extracted beside it. A
+tombstone is never cleared while the bucket exists: the upstream is asked only
+about a key that names nothing, so a later write shows, and deleting that write
+hides the key again. Tombstones are recorded only while an upstream is set. One
+that is cleared and set again therefore shows what was deleted in between.
 
 **Archive jobs.** Once Serve serves entries, CMS's own decompression
 job must not run, and CMS still needs `archiveExtractionStatus` to
@@ -991,6 +1059,8 @@ Copying them multiplies object count and GCS egress for no gain.
   asset), the price of keeping the storage ports unchanged on both
   runtimes.
 - Archive completion needs a CMS-side change (§7).
+- While a bucket has an upstream, reads of missing keys depend on another
+  store's availability, and an upstream object has no entry in listings.
 - 7z entries are not servable on arrival (§8).
 - Stored absolute URLs on hosts the application does not own remain the
   application's problem.
@@ -1049,6 +1119,8 @@ Copying them multiplies object count and GCS egress for no gain.
   outside the database, and bound to their key's bucket and role (§4).
 - **Copies** move bytes and do not share a blob yet (§3), stay in one
   bucket, and are never more visible than their source by default.
+- **Upstreams** are operator settings bound to one project, not database rows
+  (§7). Listings do not merge them, and deletes are remembered against them.
 
 ## Open Questions
 

@@ -37,6 +37,9 @@ import { parseCredentialedOrigins } from "../../core/file/cors";
 import { parseCompatHosts } from "../../core/compat/hosts";
 import { parseS3Settings } from "../../core/compat/s3/settings";
 import { parseSignedPathPrefix } from "../../core/compat/gcs/signed-url";
+import { parseUpstreams } from "../../core/compat/upstream";
+import { upstreamsOf } from "../../core/compat/upstream-client";
+import { rawFetch } from "./raw-fetch";
 import { checkSiteIsolation, PUBLIC_SUFFIX_OVERRIDE_NOTICE } from "../../core/site/isolation";
 import { anonymousUploadEnabled } from "../../core/auth/anonymous-upload";
 import { WebCryptoDeliveryTokenCodec } from "../webcrypto/delivery-token";
@@ -66,6 +69,9 @@ const S3_DELETES_PER_REQUEST = 50;
  */
 const HASHED_BYTES_PER_REQUEST = 2 * 1024 * 1024 * 1024;
 
+/** An import's MD5 and CRC32C run on the CPU time of one scheduled invocation. */
+const MAX_IMPORT_BYTES = 1024 * 1024 * 1024;
+
 /**
  * Cloudflare composition root: the one place that turns Workers bindings into
  * the provider-independent `Deps` the app and the queue/cron handlers run on
@@ -84,6 +90,7 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
   const archiveSettings = parseArchiveSettings(env);
   const compatHosts = parseCompatHosts({ api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST, s3: env.COMPAT_S3_HOST }, { baseUrl: env.BASE_URL, siteHostSuffix: env.SITE_HOST_SUFFIX });
   const compatS3 = parseS3Settings(compatHosts.s3, { region: env.COMPAT_S3_REGION, secretKeys: env.COMPAT_SECRET_KEYS });
+  const upstreams = parseUpstreams(env.COMPAT_UPSTREAMS);
   // One KeyValue per invocation, shared by every store that only needs
   // "JSON blob under a key with a TTL" (ADR-012 §2).
   const kv = new CloudflareKeyValue(env.KV);
@@ -162,6 +169,7 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     compat: new SqlCompatStore(sql),
     compatApiHost: compatHosts.api,
     compatS3: compatS3 && { ...compatS3, deletesPerRequest: S3_DELETES_PER_REQUEST },
+    compatUpstreams: upstreams && upstreamsOf(upstreams, rawFetch, MAX_IMPORT_BYTES),
     compatObjectsHost: compatHosts.objects,
     compatSignedPathPrefix: parseSignedPathPrefix(env.COMPAT_SIGNED_PATH_PREFIX),
 
