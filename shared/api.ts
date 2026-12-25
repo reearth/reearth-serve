@@ -517,9 +517,9 @@ export const createUploadSessionBodySchema = component("CreateUploadSessionReque
   /**
    * Declared SHA-256 of the bytes that will be uploaded, hex (ADR-017 §1) —
    * of the stored bytes, i.e. after gzip when the session answers
-   * `contentEncoding: gzip`. On a single-PUT session it is signed into the URL
-   * as `x-amz-checksum-sha256`, which the client must send (see the response's
-   * `headers`).
+   * `contentEncoding: gzip`. A single-PUT session requires it and signs it into
+   * the URL as `x-amz-checksum-sha256`, which the client must send (see the
+   * response's `headers`).
    */
   sha256: z.string().regex(/^[0-9a-fA-F]{64}$/, "sha256 must be 64 hex characters").optional(),
   /**

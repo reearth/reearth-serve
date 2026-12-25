@@ -91,7 +91,7 @@ describe("an anonymous upload", () => {
   });
 
   test("sent directly to the store is completed only by the session that started it", async () => {
-    const created = await call("POST", "/api/v1/assets/uploads", undefined, JSON.stringify({ filename: "f.txt", contentType: "text/plain", size: BODY.length, contentEncoding: "identity" }), { "Content-Type": "application/json" });
+    const created = await call("POST", "/api/v1/assets/uploads", undefined, JSON.stringify({ filename: "f.txt", contentType: "text/plain", size: BODY.length, contentEncoding: "identity", sha256: createHash("sha256").update(BODY).digest("hex") }), { "Content-Type": "application/json" });
     expect(created.status).toBe(201);
     const owner = created.headers.get("X-Session-Id")!;
     expect(owner).toMatch(SESSION);
@@ -121,7 +121,7 @@ describe("the session of an upload", () => {
     vi.mocked(runtime.deps.sessions.save).mockRejectedValue(new Error("the store is down"));
     const put = vi.spyOn(runtime.deps.storage, "put");
     const direct = await call("POST", "/api/v1/assets", undefined, BODY, FILE);
-    const presigned = await call("POST", "/api/v1/assets/uploads", undefined, JSON.stringify({ filename: "f.txt", size: 1, contentType: "text/plain" }), { "Content-Type": "application/json" });
+    const presigned = await call("POST", "/api/v1/assets/uploads", undefined, JSON.stringify({ filename: "f.txt", size: 1, contentType: "text/plain", sha256: "a".repeat(64) }), { "Content-Type": "application/json" });
     expect([direct.status, presigned.status]).toEqual([500, 500]);
     expect([direct, presigned].map((res) => res.headers.get("X-Session-Id"))).toEqual([null, null]);
     expect(put).not.toHaveBeenCalled();
@@ -147,6 +147,7 @@ describe("no session is written", () => {
     ["the caller's account", "GET", "/api/v1/me"],
     ["an upload without its headers", "POST", "/api/v1/assets"],
     ["a direct upload with a bad body", "POST", "/api/v1/assets/uploads", "{}", JSON_BODY],
+    ["a direct upload without its hash", "POST", "/api/v1/assets/uploads", JSON.stringify({ filename: "f.txt", size: 1, contentType: "text/plain" }), JSON_BODY],
     ["a completion of an unknown upload", "POST", "/api/v1/assets/uploads/0000000000000000/complete"],
     ["a new version of an unknown asset", "POST", "/api/v1/assets/0000000000000000", BODY, FILE],
     ["an extraction of an unknown asset", "POST", "/api/v1/assets/0000000000000000/extract"],

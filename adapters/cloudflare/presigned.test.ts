@@ -41,6 +41,12 @@ describe("R2PresignedUrlGenerator checksum (ADR-017 §2)", () => {
     expect(put.headers).toEqual({ "x-amz-checksum-sha256": "LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ=" });
   });
 
+  test("the condition of a URL that may only create is signed and returned for the client", async () => {
+    const put = await generator.generatePutUrl("assets/abc/a.txt", "text/plain", 60, { createOnly: true });
+    expect(new URL(put.url).searchParams.get("X-Amz-SignedHeaders")).toBe("host;if-none-match");
+    expect(put.headers).toEqual({ "If-None-Match": "*" });
+  });
+
   test("without a declared sha256 no checksum header is signed or returned", async () => {
     const put = await generator.generatePutUrl("assets/abc/a.txt", "text/plain", 60);
     expect(new URL(put.url).searchParams.get("X-Amz-SignedHeaders")).toBe("host");

@@ -1,9 +1,13 @@
 import { Hono } from "hono";
 import { describe, expect, test, vi } from "vitest";
+import { ASSET_ID, protect } from "../adapters/memory/fixture";
+import { siteFixture, SUFFIX } from "../adapters/memory/site-fixture";
 import { MemoryFileStorage } from "../adapters/memory/storage";
+import { exporterApp } from "../runtime/event-exporter/app";
 import { buildNodeRuntime } from "../runtime/node/deps";
+import { RATE_LIMIT_PER_IP } from "./access/ratelimit";
 import { createApp } from "./app";
-import { bodyNeedsUser, limitedBody, MAX_BODY_BYTES, takesFile } from "./body-limit";
+import { bodyNeedsUser, limitedBody, MAX_BODY_BYTES, MAX_FORM_BYTES, takesFile } from "./body-limit";
 import type { AppEnv, Deps } from "./types";
 
 const CHUNK = 64 * 1024;
@@ -126,4 +130,78 @@ describe("the API", () => {
     expect(stranger.seen.bytes).toBe(0);
     expect((await post(path.includes("events") ? ERASURE_SECRET : SECRET).answer).status).toBe(413);
   });
+});
+
+describe.each([
+  ["the apex", "https://example.test", `/files/${ASSET_ID}/_serve/auth`],
+  ["a site host", `https://${ASSET_ID}${SUFFIX}`, "/_serve/auth"],
+])("the password form on %s", (_, origin, path) => {
+  const PASSWORD = "\u20ac".repeat(128);
+  const FORM = { "Content-Type": "application/x-www-form-urlencoded", Host: new URL(origin).host };
+
+  async function form() {
+    const { app, metadata } = await siteFixture();
+    await protect(metadata, ASSET_ID, PASSWORD);
+    return (body: BodyInit, headers: Record<string, string> = {}) => app.request(origin + path, sending("POST", body, { ...FORM, ...headers }));
+  }
+  const encoded = (next: string, extra = "") => `${new URLSearchParams({ next, password: PASSWORD })}${extra}`;
+
+  test.each<[string, Record<string, string>, number]>([
+    ["no Content-Length", {}, 2 * CHUNK],
+    ["a Content-Length that is too small", { "Content-Length": "10" }, 2 * CHUNK],
+    ["a Content-Length over the limit", { "Content-Length": String(MAX_FORM_BYTES + 1) }, 0],
+  ])("over the limit with %s is refused and not read to its end", async (_name, headers, bytes) => {
+    const { stream, seen } = lazyBody(100 * MAX_FORM_BYTES);
+    const res = await (await form())(stream, headers);
+    expect([res.status, await res.text()]).toEqual([413, "Payload too large"]);
+    expect(Object.fromEntries(res.headers)).toMatchObject({ "cache-control": "no-store", "x-robots-tag": "noindex", "content-type": "text/plain; charset=utf-8" });
+    expect(seen.bytes).toBe(bytes);
+  });
+
+  test("takes the longest address and password, and refuses one byte over the limit", async () => {
+    const post = await form();
+    const next = `/docs/?q=${"/".repeat(16 * 1024 - 9)}`;
+    const longest = await post(encoded(next));
+    expect([longest.status, longest.headers.get("Location")]).toEqual([303, next]);
+    const pad = (size: number) => encoded("/", "&x=".padEnd(size - encoded("/").length, "a"));
+    expect((await post(pad(MAX_FORM_BYTES))).status).toBe(303);
+    expect((await post(pad(MAX_FORM_BYTES + 1))).status).toBe(413);
+  });
+
+  test("a form over the limit is not an attempt, with a right or a wrong password", async () => {
+    const post = await form();
+    const over = "&x=".padEnd(MAX_FORM_BYTES, "a");
+    for (let i = 0; i <= RATE_LIMIT_PER_IP; i++) expect((await post(`password=wrong${over}`)).status).toBe(413);
+    const right = await post(encoded("/", over));
+    expect([right.status, right.headers.get("Set-Cookie")]).toEqual([413, null]);
+    expect((await post(encoded("/"))).status).toBe(303);
+  });
+
+  test("takes a multipart form", async () => {
+    const data = new FormData();
+    data.set("password", PASSWORD);
+    const multipart = new Response(data);
+    const res = await (await form())(await multipart.arrayBuffer(), { "Content-Type": multipart.headers.get("Content-Type")! });
+    expect(res.status).toBe(303);
+  });
+});
+
+test("a password form that breaks off is a wrong attempt", async () => {
+  const { app, metadata } = await siteFixture();
+  await protect(metadata, ASSET_ID, "correct-horse-battery");
+  const stream = new ReadableStream<Uint8Array>({ pull(c) { c.error(new Error("aborted")); } });
+  const res = await app.request(`/files/${ASSET_ID}/_serve/auth`, sending("POST", stream, { "Content-Type": "application/x-www-form-urlencoded" }));
+  expect([res.status, await res.text()]).toEqual([401, expect.stringContaining("Wrong password")]);
+});
+
+test("the event exporter checks its secret first, then the size", async () => {
+  const app = exporterApp(SECRET, () => { throw new Error("not reached"); });
+  const post = (secret: string) => {
+    const { stream, seen } = lazyBody(MAX_BODY_BYTES + 1);
+    return { seen, answer: app.request("/erasures", sending("POST", stream, { Authorization: `Bearer ${secret}` })) };
+  };
+  const stranger = post("wrong");
+  expect((await stranger.answer).status).toBe(401);
+  expect(stranger.seen.bytes).toBe(0);
+  expect((await post(SECRET).answer).status).toBe(413);
 });
