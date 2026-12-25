@@ -304,7 +304,10 @@ Basin Catalog has no setting that expires rows. The job deletes them.
 
 **Asking for an erasure.** An operator sends `{"userId": "…"}` or
 `{"projectId": "…"}` to `POST /api/internal/events/erasures`, with
-`EVENT_ERASURE_SECRET` as the bearer token. The route takes no other credential, and
+`EVENT_ERASURE_SECRET` as the bearer token. `userId` is the user's ID in the
+external directory (ADR-016), or without one the subject of their token. Site hosts
+claimed by an older release with an external directory hold the subject instead, so
+there send a second request with the subject. The route takes no other credential, and
 answers 503 while that secret is not set, is shorter than 32 characters, or is the
 same as `INTERNAL_API_SECRET`. Where an exporter works on the database, the route
 answers 409 and the request goes to the exporter's own `POST /erasures`, which also
