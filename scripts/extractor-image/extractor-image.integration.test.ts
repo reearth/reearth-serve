@@ -1,0 +1,161 @@
+import { createHash } from "node:crypto";
+import { appendFileSync, createReadStream, mkdtempSync, rmSync, statSync, truncateSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { Readable } from "node:stream";
+import { createGunzip } from "node:zlib";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
+import { createArchiveCache, openArchive, toArchivePath, type ArchiveSource } from "../../core/archive";
+import { FORMATS, checkWithItsProgram, makeArchive, makeLargeTree, makeTree, makeWithDictionary, type Format, type Tree } from "./archives";
+import { startStand } from "./image";
+
+// Its base class needs the Workers runtime.
+vi.mock("@cloudflare/containers", () => ({ Container: class {} }));
+
+const GIB = 1024 ** 3;
+const SMALL_SECONDS = 120;
+const LARGE_SECONDS = 15 * 60;
+/** "on" runs with the settings that ask for an index, as far as the checked out release has them. */
+const indexed = process.env.ARCHIVE_SETTINGS === "on";
+const settings: Record<string, string> = indexed ? { SERVE_ALL_ARCHIVES_ON_ARRIVAL: "true", SERVE_MISSED_ENTRIES_FROM_ORIGINAL: "true", ACCEPT_MORE_ARCHIVE_FORMATS: "true" } : {};
+const REPACKED: Format[] = ["tar.bz2", "tar.xz", "tar.zst", "7z"];
+
+const dir = mkdtempSync(path.join(tmpdir(), "extractor-image-"));
+const smallTree = path.join(dir, "small");
+let stand: Awaited<ReturnType<typeof startStand>>;
+let small: Tree;
+
+const report = (line: string) => {
+  process.stdout.write(`${line}\n`);
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n`);
+};
+
+beforeAll(async () => {
+  small = makeTree(smallTree);
+  stand = await startStand(settings);
+  report(`\nInstance: ${stand.limits.cpus} vCPU, ${stand.limits.memoryMiB} MiB. Settings: ${indexed ? "on" : "off"}.\n`);
+  report("| Archive | Size | Ended as | Files | Index | Repacked copy | Seconds | Peak MiB, with page cache | Peak MiB, process | Reason |\n|---|---|---|---|---|---|---|---|---|---|");
+}, 600_000);
+
+afterAll(async () => {
+  await stand?.stop();
+  rmSync(dir, { recursive: true, force: true });
+}, 60_000);
+
+async function extract(file: string, format: Format, seconds: number) {
+  const filename = path.basename(file);
+  const assetId = `t${filename.replace(/[^a-z0-9]/g, "")}`;
+  const key = `assets/${assetId}/${filename}`;
+  const size = statSync(file).size;
+  await stand.storage.put(key, Readable.toWeb(createReadStream(file)) as ReadableStream<Uint8Array>, "application/octet-stream", size);
+  const run = await stand.extract({ jobId: `job-${assetId}`, assetId, archiveKey: key, archiveFilename: filename, archiveFormat: format as "zip" }, seconds);
+  const last = run.calls.at(-1)?.body;
+  const container = run.calls.filter((c) => c.body.container).at(-1)?.body.container;
+  const reason = last?.error?.split("\n")[0] ?? "";
+  report(`| ${filename} | ${size} | ${last?.status ?? "no status call"} | ${last?.fileCount ?? ""} | ${container ? "yes" : "no"} | ${container?.pack ? "yes" : "no"} | ${run.seconds.toFixed(1)} | ${run.peakMiB} | ${run.peakProcessMiB} | ${reason.replaceAll("|", "\\|")} |`);
+  const told = `\n${run.log.slice(-3000)}`;
+  expect(run.outOfMemory, `killed for memory${told}`).toBe(false);
+  expect(run.calls.length, `no status call arrived${told}`).toBeGreaterThan(0);
+  expect(run.calls.filter((c) => !c.authorized || c.jobId !== `job-${assetId}`)).toEqual([]);
+  expect(run.unknownRequests).toEqual([]);
+  expect(run.peakMiB, "the memory of the container was not measured").toBeGreaterThan(0);
+  return { run, last: last!, container, reason, key, size, root: `assets/${assetId}`, filename };
+}
+
+type Extracted = Awaited<ReturnType<typeof extract>>;
+
+async function hashOf(body: ReadableStream<Uint8Array>, encoding: string | undefined): Promise<string> {
+  const bytes = Readable.fromWeb(body as never);
+  const hash = createHash("sha256");
+  for await (const chunk of encoding === "gzip" ? bytes.pipe(createGunzip()) : bytes) hash.update(chunk as Uint8Array);
+  return hash.digest("hex");
+}
+
+async function expectExtracted({ run, last, root }: Extracted, tree: Tree) {
+  expect(last, run.log.slice(-3000)).toMatchObject({ status: "completed", fileCount: tree.size });
+  expect(run.exitCode).toBe(0);
+  const manifest = await stand.storage.get(`${root}/_archive/_manifest.jsonl`);
+  const lines = (await new Response(manifest!.body).text()).trimEnd().split("\n").map((line) => (JSON.parse(line) as { path: string }).path);
+  expect(lines.sort()).toEqual([...tree.keys()].sort());
+  for (const [name, want] of tree) {
+    const file = await stand.storage.get(`${root}/files/${name}`);
+    expect(file, `${name} is not stored`).not.toBeNull();
+    expect([name, await hashOf(file!.body, file!.contentEncoding)]).toEqual([name, want]);
+  }
+}
+
+/** What the extractor wrote is read with the code that serves it. */
+async function openInPlace({ container, key, size, filename, root }: Extracted, format: Format) {
+  expect(container).toMatchObject({ index: `${root}/_archive/container.v2`, format });
+  expect(container!.pack).toBe(REPACKED.includes(format) ? `${root}/_archive/pack.v1` : undefined);
+  const source = { key, size, filename, format, index: container!.index, pack: container!.pack } as ArchiveSource;
+  const opened = await openArchive({ storage: stand.storage, archives: createArchiveCache() }, source);
+  if (!opened.ok) throw new Error(`the index was refused: ${opened.reason}`);
+  return opened.reader;
+}
+
+const listed = async (reader: Awaited<ReturnType<typeof openInPlace>>) => (await reader.list({ limit: 10_000 })).entries.map((e) => e.path as string).sort();
+
+describe.each(FORMATS)("%s", (format) => {
+  test("is extracted, and what is stored is what was archived", { timeout: 300_000 }, async () => {
+    const file = path.join(dir, `sample.${format}`);
+    makeArchive(format, smallTree, file);
+    const extracted = await extract(file, format, SMALL_SECONDS);
+    await expectExtracted(extracted, small);
+    if (!indexed || format === "zip") {
+      expect(extracted.container).toBeUndefined();
+      expect(await stand.storage.head(`${extracted.root}/_archive/container.v2`)).toBeNull();
+      return;
+    }
+    const reader = await openInPlace(extracted, format);
+    expect(await listed(reader)).toEqual([...small.keys()].sort());
+    for (const [name, want] of small) {
+      const read = await reader.open(toArchivePath(name)!);
+      if (!read.ok) throw new Error(`${name}: ${read.reason}`);
+      expect([name, await hashOf(read.file.body, read.file.contentEncoding)]).toEqual([name, want]);
+    }
+  });
+});
+
+function expectFailed({ run, last, reason }: Extracted) {
+  expect(last.status, run.log.slice(-3000)).toBe("failed");
+  expect(run.exitCode).toBe(1);
+  expect(reason).not.toBe("");
+}
+
+test.each(["zip", "tar.xz", "7z"] as const)("a %s that was cut off ends as failed", { timeout: 300_000 }, async (format) => {
+  const file = path.join(dir, `cut.${format}`);
+  makeArchive(format, smallTree, file);
+  truncateSync(file, Math.floor(statSync(file).size / 2));
+  expectFailed(await extract(file, format, SMALL_SECONDS));
+});
+
+test.each(["tar.xz", "7z"] as const)("a %s that needs more decoder memory than allowed is refused before it takes it", { timeout: 300_000 }, async (format) => {
+  const file = path.join(dir, `dictionary-2g.${format}`);
+  makeWithDictionary(format, "2 GiB", smallTree, file);
+  const extracted = await extract(file, format, SMALL_SECONDS);
+  expectFailed(extracted);
+  expect(extracted.last.permanent).toBe(true);
+  expect(extracted.reason).toContain("MAX_DECODER_MEMORY_BYTES");
+  expect(extracted.run.peakProcessMiB).toBeLessThan(512);
+});
+
+// More data than the dictionary holds, so that all of it is really used.
+describe("the largest dictionary allowed", () => {
+  const largeTree = path.join(dir, "large");
+  let large: Tree;
+  beforeAll(() => { large = makeLargeTree(largeTree, 1.75 * GIB); }, 300_000);
+
+  test.each(["tar.xz", "7z"] as const)("a %s is extracted within the memory of the instance", { timeout: 2 * LARGE_SECONDS * 1000 }, async (format) => {
+    const file = path.join(dir, `dictionary-1-5g.${format}`);
+    makeWithDictionary(format, "1.5 GiB", largeTree, file);
+    checkWithItsProgram(format, file);
+    const extracted = await extract(file, format, LARGE_SECONDS);
+    rmSync(file);
+    await expectExtracted(extracted, large);
+    expect(extracted.run.health).toBe(200);
+    if (indexed) expect(await listed(await openInPlace(extracted, format))).toEqual([...large.keys()]);
+    await Promise.all([`files/a/large.bin`, "_archive/pack.v1"].map((name) => stand.storage.delete(`${extracted.root}/${name}`)));
+    await stand.storage.delete(extracted.key);
+  });
+});

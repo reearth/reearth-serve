@@ -20,6 +20,7 @@
     "test:e2e:dev": "bash scripts/e2e.sh",
     "test:e2e:node": "bash scripts/e2e-node.sh",
     "test:s3": "bash scripts/test-s3.sh",
+    "test:extractor-image": "vitest run --config scripts/extractor-image/vitest.config.ts",
     "test:e2e:accounts": "bash scripts/e2e-accounts.sh",
     "test:e2e:directory": "bash scripts/e2e-directory.sh",
     "test:directory": "vitest run --project directory --no-file-parallelism",

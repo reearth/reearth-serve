@@ -1,0 +1,174 @@
+/** Runs the deployed extractor image as the Worker does, next to an S3 server and a server for its status calls. */
+import { execFile, execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
+import { unstable_readConfig } from "wrangler";
+import { buildDeps } from "../../adapters/cloudflare/cloudflare-deps";
+import { S3Client } from "../../adapters/s3/client";
+import { parseS3Config } from "../../adapters/s3/config";
+import { S3FileStorage } from "../../adapters/s3/storage";
+import { createArchiveCache } from "../../core/archive";
+import type { ArchiveExtractorParams } from "../../core/container/port";
+
+const ROOT = path.resolve(import.meta.dirname, "../..");
+const HOST = "host.docker.internal";
+/** What Cloudflare gives an instance: https://developers.cloudflare.com/containers/platform-details/limits/ */
+const INSTANCES: Record<string, { cpus: number; memoryMiB: number }> = {
+  "standard-4": { cpus: 4, memoryMiB: 12 * 1024 },
+};
+
+const execute = promisify(execFile);
+const docker = async (...args: string[]) => (await execute("docker", args, { maxBuffer: 64 << 20 })).stdout.trim();
+
+export interface StatusCall {
+  jobId: string;
+  authorized: boolean;
+  body: {
+    status: string; fileCount?: number; totalFiles?: number; error?: string; permanent?: boolean;
+    container?: { index: string; pack?: string; entryCount: number; rootPrefix: string; format: string };
+  };
+}
+
+export interface Run {
+  exitCode: number;
+  outOfMemory: boolean;
+  seconds: number;
+  /** The most the container held, its page cache included, and the most without it. */
+  peakMiB: number;
+  peakProcessMiB: number;
+  calls: StatusCall[];
+  /** Requests that are neither a status call nor a check for the asset. */
+  unknownRequests: string[];
+  health?: number;
+  log: string;
+}
+
+export async function startStand(settings: Record<string, string>) {
+  const config = unstable_readConfig({ config: path.join(ROOT, "wrangler.toml") });
+  const container = config.containers?.find((c) => c.class_name === "ArchiveExtractorContainer");
+  const type = container && "instance_type" in container ? container.instance_type : undefined;
+  const limits = typeof type === "string" ? INSTANCES[type] : undefined;
+  if (!container || !limits) throw new Error(`wrangler.toml gives the extractor the instance type ${JSON.stringify(type)}, which this test does not know`);
+
+  const name = `extractor-image-${randomBytes(4).toString("hex")}`;
+  const [image, network, s3] = [`${name}:test`, name, `${name}-s3`];
+  const secret = randomBytes(20).toString("hex");
+  const keys = { id: randomBytes(10).toString("hex"), secret: randomBytes(20).toString("hex") };
+  const calls: StatusCall[] = [];
+  const unknownRequests: string[] = [];
+
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      const authorized = req.headers.authorization === `Bearer ${secret}`;
+      const status = /^\/api\/internal\/jobs\/([^/]+)\/status$/.exec(req.url ?? "");
+      if (req.method === "POST" && status) calls.push({ jobId: status[1], authorized, body: JSON.parse(Buffer.concat(chunks).toString()) });
+      else if (req.method !== "GET" || !/^\/api\/internal\/assets\/[^/]+\/exists$/.test(req.url ?? "")) unknownRequests.push(`${req.method} ${req.url}`);
+      res.writeHead(authorized ? 200 : 401, { "Content-Type": "application/json" }).end("{}");
+    });
+  });
+  // The container reaches it through the bridge of its network, not through loopback.
+  await new Promise<void>((resolve) => server.listen(0, "0.0.0.0", resolve));
+
+  const stop = async () => {
+    server.close();
+    server.closeAllConnections();
+    const left = await docker("ps", "-aq", "--filter", `network=${network}`).catch(() => "");
+    if (left) await docker("rm", "--force", "--volumes", ...left.split("\n"));
+    await docker("network", "rm", network).catch(() => {});
+    await docker("image", "rm", "--force", image).catch(() => {});
+  };
+
+  try {
+    const dockerfile = path.resolve(ROOT, container.image!);
+    execFileSync("docker", ["build", "--quiet", "--tag", image, "--file", dockerfile, path.resolve(ROOT, container.image_build_context ?? path.dirname(dockerfile))], { stdio: ["ignore", "ignore", "inherit"] });
+    await docker("network", "create", network);
+    await docker("run", "--detach", "--name", s3, "--network", network, "--publish", "127.0.0.1::7070", "--volume", "/data", "--volume", "/meta",
+      "--env", `ROOT_ACCESS_KEY=${keys.id}`, "--env", `ROOT_SECRET_KEY=${keys.secret}`,
+      s3Image(), "--port", ":7070", "--region", "auto", "posix", "--sidecar", "/meta", "/data");
+    const endpoint = `http://${(await docker("port", s3, "7070/tcp")).split("\n")[0]}`;
+    await answers(endpoint, 30);
+
+    // Everything the container is given comes out of the Worker's own code.
+    let given: Record<string, string> = {};
+    const deps = buildDeps({
+      ...config.vars, DB: {}, KV: {}, STORAGE: {}, ...settings,
+      BASE_URL: `http://${HOST}:${(server.address() as AddressInfo).port}`, INTERNAL_API_SECRET: secret,
+      R2_S3_ENDPOINT: `http://${s3}:7070`, R2_ACCESS_KEY_ID: keys.id, R2_SECRET_ACCESS_KEY: keys.secret,
+      ARCHIVE_EXTRACTOR: {
+        idFromName: (id: string) => id,
+        get: () => ({ startExtraction: async (vars: Record<string, string>) => { given = vars; return "started"; } }),
+      },
+    } as unknown as Parameters<typeof buildDeps>[0], createArchiveCache());
+
+    const client = new S3Client(parseS3Config({
+      OBJECT_STORE_ENDPOINT: endpoint, OBJECT_STORE_ACCESS_KEY_ID: keys.id, OBJECT_STORE_SECRET_ACCESS_KEY: keys.secret,
+      OBJECT_STORE_REGION: "auto", OBJECT_STORE_BUCKET: String(config.vars.R2_BUCKET_NAME ?? "reearth-serve"),
+    })!);
+    await client.sendForHeaders({ operation: "CreateBucket", method: "PUT", path: "bucket" });
+
+    const extract = async (params: ArchiveExtractorParams, limitSeconds: number): Promise<Run> => {
+      await deps.containers.launchArchiveExtractor(params);
+      const [firstCall, firstUnknown, started] = [calls.length, unknownRequests.length, Date.now()];
+      const id = await docker("run", "--detach", "--network", network, "--add-host", `${HOST}:host-gateway`, "--publish", "127.0.0.1::8080",
+        "--cpus", String(limits.cpus), "--memory", `${limits.memoryMiB}m`, "--memory-swap", `${limits.memoryMiB}m`,
+        ...Object.entries(given).flatMap(([key, value]) => ["--env", `${key}=${value}`]), image);
+      const health = docker("port", id, "8080/tcp").then((at) => fetch(`http://${at.split("\n")[0]}/health`)).then((r) => r.status, () => undefined);
+      let ended = false;
+      const exit = docker("wait", id).finally(() => { ended = true; });
+      const memory = { peak: 0, process: 0 };
+      while (!ended && Date.now() - started < limitSeconds * 1000) {
+        measure(id, memory);
+        await Promise.race([exit, sleep(100)]);
+      }
+      const seconds = (Date.now() - started) / 1000;
+      if (!ended) await docker("kill", id);
+      const exitCode = Number(await exit);
+      const outOfMemory = (await docker("inspect", "--format", "{{.State.OOMKilled}}", id)) === "true";
+      const { stdout, stderr } = await execute("docker", ["logs", id], { maxBuffer: 64 << 20 });
+      const log = stdout + stderr;
+      await docker("rm", "--volumes", id);
+      if (seconds >= limitSeconds) throw new Error(`the extractor did not end within ${limitSeconds} seconds:\n${log.slice(-3000)}`);
+      return {
+        exitCode, outOfMemory, seconds, peakMiB: Math.round(memory.peak / 2 ** 20), peakProcessMiB: Math.round(memory.process / 2 ** 20),
+        calls: calls.slice(firstCall), unknownRequests: unknownRequests.slice(firstUnknown), health: await health, log,
+      };
+    };
+    return { storage: new S3FileStorage(client), limits, extract, stop };
+  } catch (e) {
+    await stop();
+    throw e;
+  }
+}
+
+function measure(id: string, memory: { peak: number; process: number }): void {
+  const dir = `/sys/fs/cgroup/system.slice/docker-${id}.scope`;
+  if (!existsSync(`${dir}/memory.peak`)) return;
+  try {
+    memory.peak = Math.max(memory.peak, Number(readFileSync(`${dir}/memory.peak`, "utf8")));
+    memory.process = Math.max(memory.process, Number(/^anon (\d+)$/m.exec(readFileSync(`${dir}/memory.stat`, "utf8"))![1]));
+  } catch {
+    // The container ended between the two reads.
+  }
+}
+
+/** The server that `npm run test:s3` uses, so that its digest is pinned in one place. */
+function s3Image(): string {
+  const image = /^IMAGE="([^"]+@sha256:[0-9a-f]{64})"$/m.exec(readFileSync(path.join(ROOT, "scripts/test-s3.sh"), "utf8"));
+  if (!image) throw new Error("scripts/test-s3.sh does not pin its S3 server by digest");
+  return image[1];
+}
+
+async function answers(url: string, seconds: number): Promise<void> {
+  for (const deadline = Date.now() + seconds * 1000; ; await sleep(250)) {
+    // Any answer will do: an unsigned request is refused.
+    if (await fetch(url).then(() => true, () => false)) return;
+    if (Date.now() > deadline) throw new Error(`no answer from ${url} within ${seconds} seconds`);
+  }
+}
