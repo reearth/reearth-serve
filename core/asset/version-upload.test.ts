@@ -15,7 +15,7 @@ import { SqlBlobRefStore } from "../../adapters/sql/blob-refs";
 import { EventRecorder } from "../../adapters/sql/events";
 import { recordingStores } from "../../adapters/sql/recording-stores";
 import { SqlCleanupPendingStore, SqlJobStore, SqlProjectStore, SqlStorageUsageStore } from "../../adapters/sql/stores";
-import { sweepBlobs } from "../blob/usecase";
+import { blobScopeFor, sweepBlobs } from "../blob/usecase";
 import { SubrequestBudget } from "../cleanup/usecase";
 import { thumbnailFilename } from "../thumbnail/sizes";
 import { handleQueue } from "../extraction/handler";
@@ -26,6 +26,7 @@ import type { SqlClient } from "../sql/port";
 import type { Deps } from "../types";
 import type { PresignedUrlGenerator } from "./repository";
 import type { AssetMetadata } from "./model";
+import { completeVersionUpload, isVersionUploadSession } from "./usecase";
 
 const sha256 = (data: Uint8Array | string) => createHash("sha256").update(data).digest("hex");
 const text = (s: string) => new TextEncoder().encode(s);
@@ -572,6 +573,27 @@ test("the second copy of the same bytes is shared: its own object goes, both ver
   expect(await served(id, "b.bin")).toBe("declared bytes");
   await removeVersion(id);
   expect(await swept(b!.blobKey!)).toBe(true);
+});
+
+test.each([
+  ["on", true, /^blobs\//],
+  ["off", false, undefined],
+] as const)("with blob storage %s, a completion that is given a blob scope", async (_, blobStorage, key) => {
+  await deps.sessions.save({ id: SESSION, createdAt: 1 } as never, 3600);
+  expect((await app.request(`/api/v1/assets/${ASSET}`, {
+    method: "POST", body: DATA as BodyInit,
+    headers: { ...anonymous, "X-Filename": "a.bin", "Content-Length": String(DATA.byteLength), "X-Content-SHA256": sha256(DATA) },
+  })).status).toBe(201);
+  const id = await upload("b.bin", DATA);
+  const session = (await deps.uploadSessions.find(id))!;
+  if (!isVersionUploadSession(session)) throw new Error("not a version's session");
+  const done = await completeVersionUpload(
+    { ...deps, sessions: deps.uploadSessions, baseUrl: "https://x", blobStorage }, session, (await deps.metadata.find(ASSET))!,
+    { usageScopes: ["anonymous"], blobScope: await blobScopeFor(deps.projects, null, SESSION) },
+  );
+  expect(done?.version.integrity).toBe("verified");
+  if (key) expect((await deps.versions.find(id))?.blobKey).toMatch(key);
+  else expect((await deps.versions.find(id))?.blobKey).toBeUndefined();
 });
 
 test("a version that shares a blob keeps the entity tag its own upload got", async () => {
