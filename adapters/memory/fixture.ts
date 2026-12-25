@@ -527,7 +527,7 @@ export async function fixture(overrides?: Partial<Deps>) {
         compat.dropAsset(asset);
         return { releasedSiteHosts: siteHosts.releaseByAsset(asset.id, releasedAt ?? Date.now()) };
       },
-      async editUserMeta({ target: { assetId, versionId }, edit }) {
+      async editUserMeta({ target: { assetId, versionId }, edit, notice, now }) {
         const rows: Map<string, { userMeta?: Record<string, unknown>; originalDeleted?: boolean }> = versionId === null ? metadata.assets : versions.versions;
         const id = versionId ?? assetId;
         const row = rows.get(id);
@@ -536,6 +536,7 @@ export async function fixture(overrides?: Partial<Deps>) {
           Object.entries({ ...(edit.mode === "merge" && row.userMeta), ...edit.values }).filter(([, value]) => value !== null),
         );
         rows.set(id, { ...row, userMeta });
+        if (notice) compat.notices.record(notice, now);
         return userMeta;
       },
     },
@@ -577,6 +578,7 @@ export async function fixture(overrides?: Partial<Deps>) {
     compatApiHost: undefined,
     compatS3: null,
     compatUpstreams: null,
+    compatNotice: null,
     sessions: new MemorySessionStore(),
     sessionTtlSeconds: 60,
     internalApiSecret: undefined,

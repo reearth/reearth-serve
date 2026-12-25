@@ -11,6 +11,7 @@ import { aclRoutes } from "./acl-routes";
 import { xGoogAclOf, combineAcl, isAclName, predefinedAclOf, resourceAclOf, unreadAcl, type AclParse } from "./acl";
 import { copyRoutes } from "./copy-routes";
 import { metadataRoutes } from "./metadata-routes";
+import { JWKS_PATH, publicKeySet } from "../notice-config";
 import { exchangeAssertion, gcsAuth, type GcsEnv, type TokenError } from "./auth";
 import { boundaryOf, MULTIPART_MAX_BYTES, parseRelated, readCapped } from "./multipart";
 import { objectPathOf, USER_META_PREFIX, WRITE_HEADERS } from "./signed-url";
@@ -131,6 +132,9 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
     c.header("Cache-Control", "no-store");
     return result.ok ? c.json(result.value) : c.json(result.value, result.status);
   });
+
+  const { compatNotice } = deps;
+  if (compatNotice) app.get(JWKS_PATH, (c) => c.json(publicKeySet(compatNotice), 200, { "Cache-Control": "public, max-age=300" }));
 
   app.use("*", browserCors(deps.credentialedOrigins, EXPOSED_HEADERS));
   app.options("*", (c) => c.body(null, 204));

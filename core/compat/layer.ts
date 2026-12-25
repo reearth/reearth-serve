@@ -27,6 +27,7 @@ import { locateMain, type Asked, type Lookup } from "../file/locate";
 import { storedMediaType } from "../file/media-type";
 import { askUpstream, askUpstreamPublicly, type UpstreamHit } from "./fallback";
 import type { ImportAttempt, ImportCheck } from "./import-store";
+import { owedNotice } from "./notice";
 import { buried, hiding } from "./tombstones";
 import { newLeaseToken, type BindingKey, type CompatPublish, type LeaseToken, type RecordRef, type VersionRecord } from "./repository";
 import {
@@ -39,7 +40,7 @@ export type ObjectLayerDeps = Pick<
   Deps,
   | "compat" | "projects" | "serviceAuthorizer" | "metadata" | "versions" | "writes" | "storage" | "ttlSeconds"
   | "baseUrl" | "extractionQueue" | "thumbnailQueue" | "pendingCleanup" | "siteHosts" | "cache" | "siteHostSuffix"
-  | "dns" | "customHostnames" | "siteFallbackOrigin" | "archives" | "archiveSettings" | "blobRefs" | "recordAs" | "compatUpstreams" | "limits"
+  | "dns" | "customHostnames" | "siteFallbackOrigin" | "archives" | "archiveSettings" | "blobRefs" | "recordAs" | "compatUpstreams" | "compatNotice" | "limits"
 >;
 
 export type ListPage = { objects: ObjectInfo[]; prefixes: string[]; nextPageToken: string | null };
@@ -233,6 +234,7 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
     const { asset } = live;
     const checked = lengthCheckedBody(body);
     const versionId = held?.versionId ?? generateId();
+    await recordOwed(bucket, key, { assetId: asset.id, versionId }, meta.userMeta);
     let result: UploadVersionResult | null;
     try {
       result = await uploadVersion(deps.metadata, deps.writes, deps.storage, asset.id, fileOf(key, meta, body, checked.stream), deps.baseUrl, {
@@ -279,6 +281,7 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
     if (beat) body = { ...body, stream: beat.stream };
     const checked = lengthCheckedBody(body);
     const id = commit?.assetId ?? step?.attempt.assetId ?? generateId();
+    if (!step) await recordOwed(bucket, key, { assetId: id, versionId: null }, meta.userMeta);
     try {
       const { asset, generation } = await uploadAsset(deps.writes, deps.storage, fileOf(key, meta, body, checked.stream), deps.ttlSeconds, deps.baseUrl, {
         projectId: bucket.projectId,
@@ -402,6 +405,14 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
       result: unissued(infoOf(bucket, key, asset, version, { generation: 0, hashes: commit.hashes })),
       reclaim: commit.leftovers(),
     };
+  }
+
+  /** Recorded before the write, so a crash cannot lose it. One whose version never appears is dropped when it comes due. */
+  async function recordOwed(
+    bucket: CompatBucket, key: ObjectKey, version: { assetId: string; versionId: string | null }, userMeta: Record<string, string>,
+  ): Promise<void> {
+    const owed = owedNotice(deps.compatNotice, bucket, key, version, userMeta);
+    if (owed) await compat.notices.add(owed, now());
   }
 
   function takeLease(bucket: CompatBucket, key: BindingKey, token: LeaseToken): Promise<boolean> {
@@ -639,12 +650,13 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
       if (!found.ok) return found;
       const asked = await authorizedRequest();
       if (!asked.ok) return asked;
-      const { r, info } = found.value;
+      const { bucket, r, info } = found.value;
       if (r.kind === "entry") return fail(ENTRY_HAS_NO_METADATA);
       const edit = asked.value.edit(info);
       if (!edit.ok) return edit;
       const target = { assetId: r.asset.id, versionId: r.version?.id ?? null };
-      const userMeta = await deps.writes.editUserMeta({ target, edit: edit.value });
+      const owed = owedNotice(deps.compatNotice, bucket, key, target, edited(info.userMeta, edit.value));
+      const userMeta = await deps.writes.editUserMeta({ target, edit: edit.value, notice: owed, now: now() });
       return userMeta ? { ok: true, value: { ...info, userMeta: stringMeta(userMeta) } } : fail({ code: "busy" });
     },
 
