@@ -1,4 +1,5 @@
-import { deflateRawSync } from "node:zlib";
+import { randomBytes } from "node:crypto";
+import { deflateRawSync, gzipSync } from "node:zlib";
 import { describe, expect, test, vi } from "vitest";
 import { inflate, Undecodable, type InflateOptions } from "./inflate";
 
@@ -32,6 +33,30 @@ describe("inflate", () => {
     const read = decoded(pieces(block), { format: "deflate-raw", toEnd: false, stallMs: 40 }, 6);
     await expect(read).rejects.toThrow(/less than expected/);
   });
+
+  test.each([
+    [100_000, "gives what was decoded before it fails"],
+    [1_000, "fails at once when nothing has left yet"],
+  ])("with damage after %d bytes, %s", async (size) => {
+    const data = randomBytes(size);
+    const wrongEnd = gzipSync(data);
+    wrongEnd[wrongEnd.byteLength - 1] ^= 1;
+    const chunks: Uint8Array[] = [];
+    const read = async () => {
+      for await (const chunk of inflate(pieces(wrongEnd.subarray(0, -8), wrongEnd.subarray(-8)), { format: "gzip", toEnd: true })) chunks.push(chunk);
+    };
+    await expect(read()).rejects.toThrow(Undecodable);
+    expect(Buffer.concat(chunks).equals(size > 64 * 1024 ? data : Buffer.alloc(0))).toBe(true);
+  });
+
+  test("gives all that input cut at a block decodes to without waiting for more", async () => {
+    const block = Buffer.from([0, 5, 0, 0xfa, 0xff, ...Buffer.from("hello")]);
+    const chunks = inflate(pieces(block, block), { format: "deflate-raw", toEnd: false, stallMs: 20_000 });
+    let read = "";
+    while (read.length < 10) read += Buffer.from((await chunks.next()).value!).toString();
+    expect(read).toBe("hellohello");
+    await chunks.return(undefined);
+  }, 5_000);
 
   test("a failed read is reported as it is", async () => {
     const failing = async function* () {
@@ -81,6 +106,27 @@ describe("inflate", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  test("gathers the output of input at hand into large chunks, and holds back none for input that is not", async () => {
+    const data = randomBytes(300_000);
+    const compressed = deflateRawSync(data);
+    const sizes = async (input: AsyncGenerator<Uint8Array>) => {
+      const chunks: Uint8Array[] = [];
+      for await (const chunk of inflate(input, { format: "deflate-raw", toEnd: true })) chunks.push(chunk);
+      expect(Buffer.concat(chunks).equals(data)).toBe(true);
+      return chunks.map((c) => c.byteLength);
+    };
+    const atHand = await sizes(pieces(compressed));
+    expect(atHand.length).toBeLessThanOrEqual(300_000 / (64 * 1024) + 2);
+
+    const slow = async function* () {
+      for (let at = 0; at < compressed.byteLength; at += 20_000) {
+        yield compressed.subarray(at, at + 20_000);
+        await new Promise((r) => setTimeout(r, 5));
+      }
+    };
+    expect(Math.max(...(await sizes(slow())))).toBeLessThan(64 * 1024);
   });
 
   test("feeds the decoder at the pace of its caller", async () => {
