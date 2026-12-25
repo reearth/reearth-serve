@@ -21,18 +21,29 @@ import type { JobQueue } from "../queue/port";
 import { failMirror, reportsStatus } from "../job/failure-class";
 import { resealAccessKeys } from "../compat/access-key";
 import { sweepUploads } from "../compat/upload";
-import { runImports } from "../compat/import";
-import { sendNotices } from "../compat/notice";
+import { IMPORT_COST, runImports } from "../compat/import";
+import { NOTICE_COST, sendNotices } from "../compat/notice";
 import { purgeRequestLimits } from "../limits/usecase";
 import { MAX_RETRIES, outOfRetries } from "../job/retry-budget";
 
-// Above SWEEP_SESSIONS_PER_TICK, whose sessions each queue a prefix, so that
-// the queue of the deletes still moves while there are uploads to sweep.
-const MAX_PREFIXES_PER_TICK = 100;
+// As many small ones as the budget pays for, so more than the prefixes that the
+// upload sweep can queue in one run.
+const MAX_PREFIXES_PER_TICK = 200;
 
 // Cap per-tick re-enqueue work so a backlog of failed jobs cannot blow the
 // Workers subrequest budget and break the recovery loop itself.
 const MAX_RETRIABLE_PER_TICK = 50;
+
+// The part of a run's budget that each step may count on, however much the
+// steps before it have to do. Whatever a step leaves goes to the next ones.
+const QUEUE_SHARE = 45;
+const RECOUNT_SHARE = 15;
+
+// Expiry and the upload sweep both add to the queue. With this many prefixes in
+// it, expiry gets a small share before the queue, and what the queue leaves
+// after it. Not none: prefixes that the store refuses stay in the queue.
+const LONG_QUEUE = 50;
+const EXPIRY_SHARE_BESIDE_LONG_QUEUE = 45;
 
 export async function handleScheduled(deps: Deps): Promise<void> {
   const { metadata, storage, jobs, versions, pendingCleanup: pending } = deps;
@@ -42,10 +53,12 @@ export async function handleScheduled(deps: Deps): Promise<void> {
   // there is to spend is a provider limit, so it comes from `deps.limits`
   // (Cloudflare: ~70% of the ~1000-subrequest scheduled cap, leaving room for
   // the retrigger path below).
-  // The sweep of stored originals keeps a share: expiry adds to its work, and
-  // would otherwise leave it nothing to do that work with.
+  // Every step keeps back the shares of those after it: a steady flow of
+  // expired assets would otherwise use up every run, and the others would never
+  // get a turn. Those who asked for a delete, an import or a notice wait for it.
+  const afterRecount = NOTICE_COST + IMPORT_COST;
+  const afterSweep = RECOUNT_SHARE + afterRecount;
   const budget = new SubrequestBudget(deps.limits.subrequestBudget);
-  budget.hold(SWEEP_RESERVE);
 
   // One step that fails must not keep the ones after it from running. The run
   // still fails at its end, so that the platform reports it.
@@ -60,18 +73,25 @@ export async function handleScheduled(deps: Deps): Promise<void> {
     }
   };
 
-  const result = await step("deleting expired assets", () => cleanupExpiredAssets(metadata, storage, jobs, deps, {
-    maxAssets: 100,
-    budget,
-  }));
+  const waiting = await step("reading the queue", () => pending.list(LONG_QUEUE));
+  budget.charge();
+  const longQueue = waiting?.length === LONG_QUEUE;
+  budget.hold(longQueue
+    ? budget.cap - budget.spent - EXPIRY_SHARE_BESIDE_LONG_QUEUE
+    : QUEUE_SHARE + SWEEP_RESERVE + afterSweep);
 
-  failures.push(...(result?.failures ?? []));
-  if (result && (result.deletedAssets.length > 0 || result.budgetExhausted)) {
-    const suffix = result.budgetExhausted ? " (budget exhausted — resuming next tick)" : "";
-    console.log(
-      `Cleanup: deleted ${result.deletedAssets.length} expired assets, ${result.deletedJobs.length} jobs${suffix}`,
-    );
-  }
+  const expire = async () => {
+    const result = await step("deleting expired assets", () => cleanupExpiredAssets(metadata, storage, jobs, deps, {
+      maxAssets: 100,
+      budget,
+    }));
+    failures.push(...(result?.failures ?? []));
+    if (result && (result.deletedAssets.length > 0 || result.budgetExhausted)) {
+      const suffix = result.budgetExhausted ? " (budget exhausted — resuming next tick)" : "";
+      console.log(`Cleanup: deleted ${result.deletedAssets.length} expired assets${suffix}`);
+    }
+  };
+  await expire();
 
   const swept = await step("sweeping uploads", () => sweepUploads(deps, Date.now()));
   if (swept && swept.sessions + swept.claims + swept.leases > 0) {
@@ -87,16 +107,18 @@ export async function handleScheduled(deps: Deps): Promise<void> {
   }
 
   // Drain R2 prefixes that earlier DELETE requests couldn't finish inline.
+  budget.hold(SWEEP_RESERVE + afterSweep);
   const drainResult = await step("emptying queued prefixes", () => drainPendingCleanups(storage, pending, budget, { maxPrefixes: MAX_PREFIXES_PER_TICK }));
   failures.push(...(drainResult?.failures ?? []));
   if (drainResult && (drainResult.drainedPrefixes.length > 0 || drainResult.budgetExhausted)) {
     const suffix = drainResult.budgetExhausted ? " (budget exhausted — resuming next tick)" : "";
     console.log(`Cleanup: drained ${drainResult.drainedPrefixes.length} pending prefixes${suffix}`);
   }
+  if (longQueue) await expire();
 
   // Stored originals (ADR-017 §5): objects past their grace period with no
   // reference, and one page of orphan reconciliation.
-  budget.release();
+  budget.hold(afterSweep);
   const blobs = await step("sweeping stored originals", () => sweepBlobs({ blobRefs: deps.blobRefs, storage, cache: deps.cache }, budget));
   if (blobs && (blobs.swept.length + blobs.orphans.length > 0 || blobs.budgetExhausted)) {
     const suffix = blobs.budgetExhausted ? " (budget exhausted — resuming next tick)" : "";
@@ -135,6 +157,7 @@ export async function handleScheduled(deps: Deps): Promise<void> {
     console.log(`Cleanup: purged ${purged.length} released site hosts past their cooldown`);
   }
 
+  budget.hold(afterRecount);
   await step("recounting storage usage", () => reconcileUsage(deps.usageLedger, budget));
 
   // Self-heal: the job row and the asset row are written together now, but
@@ -160,12 +183,14 @@ export async function handleScheduled(deps: Deps): Promise<void> {
 
   await step("purging request limits", () => purgeRequestLimits(deps.requestLimits));
 
+  budget.hold(IMPORT_COST);
   const notices = await step("sending archive notices", () => sendNotices(deps, budget));
   if (notices && notices.sent + notices.dropped + notices.failed > 0) {
     console.log(`Compat: ${notices.sent} archive notices sent, ${notices.dropped} dropped, ${notices.failed} given up`);
   }
 
   // Last, because one import may read for minutes.
+  budget.release();
   const imports = await step("importing upstream objects", () => runImports(deps, budget));
   if (imports && imports.done + imports.skipped + imports.failed + imports.retried + imports.interrupted > 0) {
     console.log(`Compat: ${imports.done} upstream objects imported, ${imports.skipped} skipped, ${imports.failed} failed, ${imports.retried + imports.interrupted} to retry`);

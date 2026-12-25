@@ -2,8 +2,8 @@
 // (ADR-000), through the real routes, cron and SQLite stores.
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createApp } from "../../core/app";
-import { SWEEP_RESERVE } from "../../core/blob/usecase";
 import { handleScheduled } from "../../core/cleanup/handler";
+import { cleanupExpiredAssets, SubrequestBudget } from "../../core/cleanup/usecase";
 import { initialHashState } from "../../core/compat/hash";
 import type { BucketName, CredentialId, ObjectKey, UploadId, UploadPhase } from "../../core/compat/model";
 import { runCron } from "./cron";
@@ -311,10 +311,10 @@ test("a report for an unknown job queues a prefix only when its ID can be an ass
 test("expired assets that cannot be deleted use up the budget of a run", async () => {
   for (let i = 0; i < 20; i++) await upload(`a${i}.bin`);
   later(2 * HOUR);
-  runtime.deps.limits = { subrequestBudget: SWEEP_RESERVE + 40 };
-  const remove = vi.spyOn(runtime.deps.writes, "deleteAsset").mockRejectedValue(new Error("database is down"));
-  await expect(tick()).rejects.toThrow(AggregateError);
-  // 1 for the page, then 3 for each. The last starts with at least 8 left.
+  const { deps } = runtime;
+  const remove = vi.spyOn(deps.writes, "deleteAsset").mockRejectedValue(new Error("database is down"));
+  await cleanupExpiredAssets(deps.metadata, deps.storage, deps.jobs, deps, { budget: new SubrequestBudget(40) });
+  // 1 for the page, then 3 for each. The last starts with at least 7 left.
   expect(remove).toHaveBeenCalledTimes(11);
 });
 

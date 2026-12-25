@@ -3,11 +3,10 @@ import { AssetStillNeeded, type AtomicWrites, type FileStorage, type MetadataSto
 import { assetPrefix, usageScopesFor } from "../asset/usecase/shared";
 import type { JobStore } from "../job/repository";
 import type { ProjectStore } from "../project/repository";
-import type { CleanupPendingStore } from "./repository";
+import type { CleanupPendingStore, PendingCleanup } from "./repository";
 
 export interface CleanupResult {
   deletedAssets: string[];
-  deletedJobs: string[];
   /** True if we bailed mid-run because the subrequest budget ran low. */
   budgetExhausted: boolean;
   /** What went wrong with single assets. Each is logged, and a later run goes on with what is left. */
@@ -38,9 +37,15 @@ export class SubrequestBudget {
 }
 
 // The D1 subrequests one asset takes besides the lookups and its objects:
-// projects.find + the writes.deleteAsset batch + jobs.find + jobs.delete +
+// projects.find + the writes.deleteAsset batch + jobs.delete +
 // pendingCleanup.remove.
-const PER_ASSET_TAIL_BUDGET = 5;
+const PER_ASSET_TAIL_BUDGET = 4;
+
+/**
+ * What the objects of one prefix may take while others wait: at 1,000 objects
+ * for two calls, up to 10,000 of them.
+ */
+const CALLS_PER_PREFIX = 20;
 
 /** The rule of the `listExpired` query; an `expiresAt` of 0 never expires. */
 function isExpired({ expiresAt }: Pick<AssetMetadata, "expiresAt">, now: number): boolean {
@@ -69,7 +74,6 @@ export async function cleanupExpiredAssets(
   // concurrent retriggerPendingJobs path in the scheduled handler.
   const budget = options?.budget ?? new SubrequestBudget(700);
   const deletedAssets: string[] = [];
-  const deletedJobs: string[] = [];
   const failures: unknown[] = [];
   let budgetExhausted = false;
 
@@ -106,19 +110,14 @@ export async function cleanupExpiredAssets(
         await writes.deleteAsset({ asset, usageScopes, cleanupPrefix: prefix, queuedAt, ifExpiredAt: queuedAt });
         deletedAssets.push(asset.id);
 
-        const job = await jobs.find(asset.id);
+        await jobs.delete(asset.id);
         budget.charge();
-        if (job) {
-          await jobs.delete(asset.id);
-          budget.charge();
-          deletedJobs.push(asset.id);
-        }
 
-        // Out of budget here, the drain goes on with the queued prefix.
-        const r2Result = await deleteAllR2Objects(storage, prefix, budget);
+        // The drain goes on with a prefix that is not empty by then.
+        const r2Result = await deleteAllR2Objects(storage, prefix, budget, CALLS_PER_PREFIX);
         if (!r2Result.done) {
           budgetExhausted = true;
-          break;
+          continue;
         }
         await pendingCleanup.remove(prefix, queuedAt);
         budget.charge();
@@ -133,13 +132,17 @@ export async function cleanupExpiredAssets(
     }
   }
 
-  return { deletedAssets, deletedJobs, budgetExhausted, failures };
+  return { deletedAssets, budgetExhausted, failures };
 }
 
 /**
  * Drain the `cleanup_pending` table — R2 prefixes that DELETE handlers
  * couldn't finish inline (e.g. archive assets with huge extracted trees).
  * Runs under the same subrequest budget as the main cleanup loop.
+ *
+ * Every prefix gets a few calls first, so that a very large one does not hold
+ * up those behind it. What is left of the budget goes to the large ones, and
+ * one that is still not empty moves to the back of the queue.
  */
 export async function drainPendingCleanups(
   storage: FileStorage,
@@ -155,51 +158,66 @@ export async function drainPendingCleanups(
   const entries = await pending.list(maxPrefixes);
   budget.charge();
 
-  for (const entry of entries) {
-    // Reserve budget for one list cycle + the follow-up pending.remove.
-    if (!budget.canAfford(3)) {
-      return { drainedPrefixes, budgetExhausted: true, failures };
-    }
-    let r2Result: { done: boolean };
+  /** False when objects are left that more calls could delete. */
+  const empty = async ({ prefix, createdAt }: PendingCleanup, maxCalls: number): Promise<boolean> => {
     try {
-      r2Result = await deleteAllR2Objects(storage, entry.prefix, budget);
+      if (!(await deleteAllR2Objects(storage, prefix, budget, maxCalls)).done) return false;
     } catch (e) {
       // To the back of the queue, so that a prefix the store refuses does not
       // hold up the others.
-      console.error(`Cleanup: could not empty ${entry.prefix}, and a later run tries it again:`, e);
+      console.error(`Cleanup: could not empty ${prefix}, and a later run tries it again:`, e);
       failures.push(e);
-      await pending.add(entry.prefix);
+      await pending.add(prefix);
       budget.charge(2);
-      continue;
+      return true;
     }
-    if (!r2Result.done) {
-      return { drainedPrefixes, budgetExhausted: true, failures };
-    }
-    await pending.remove(entry.prefix, entry.createdAt);
+    await pending.remove(prefix, createdAt);
     budget.charge();
-    drainedPrefixes.push(entry.prefix);
+    drainedPrefixes.push(prefix);
+    return true;
+  };
+
+  const large: PendingCleanup[] = [];
+  let budgetExhausted = false;
+  for (const entry of entries) {
+    // One list cycle and the removal of the entry, and as many moves to the
+    // back as there are large ones. No prefix may use up the calls for those.
+    if (!budget.canAfford(3 + large.length)) {
+      budgetExhausted = true;
+      break;
+    }
+    if (!await empty(entry, Math.min(CALLS_PER_PREFIX, budget.remaining - large.length - 1))) large.push(entry);
+  }
+  for (const [i, entry] of large.entries()) {
+    if (await empty(entry, budget.remaining - (large.length - i))) continue;
+    budgetExhausted = true;
+    await pending.add(entry.prefix);
+    budget.charge();
   }
 
-  return { drainedPrefixes, budgetExhausted: false, failures };
+  return { drainedPrefixes, budgetExhausted, failures };
 }
 
 /**
  * Delete all R2 objects under a prefix, respecting the subrequest budget.
  *
  * Uses batch delete (up to 1000 keys per call) when supported. Returns
- * `done: false` as soon as the remaining budget cannot fund another full
- * list+deleteMany cycle; the prefix then stays in
+ * `done: false` as soon as the remaining budget, or what `maxCalls` leaves of
+ * it, cannot fund another full list+deleteMany cycle; the prefix then stays in
  * `cleanup_pending` and is picked up again on the next cron tick.
  */
 export async function deleteAllR2Objects(
   storage: FileStorage,
   prefix: string,
   budget: SubrequestBudget,
+  maxCalls = Infinity,
 ): Promise<{ done: boolean }> {
+  const end = budget.spent + maxCalls;
+  const affords = (n: number) => budget.canAfford(n) && budget.spent + n <= end;
   let cursor: string | undefined;
 
   do {
-    if (!budget.canAfford(2)) return { done: false };
+    if (!affords(2)) return { done: false };
 
     const batch = await storage.list(prefix, { limit: 1000, cursor });
     budget.charge();
@@ -211,7 +229,7 @@ export async function deleteAllR2Objects(
       } else {
         // Per-key delete is pathological for big prefixes; only proceed if
         // we have budget for all of them, otherwise yield to the next tick.
-        if (!budget.canAfford(batch.keys.length)) return { done: false };
+        if (!affords(batch.keys.length)) return { done: false };
         for (const key of batch.keys) {
           await storage.delete(key);
           budget.charge();
@@ -306,7 +324,7 @@ if (import.meta.vitest) {
     const result = await cleanupExpiredAssets(md, st, jb, rows);
 
     expect(result.deletedAssets).toEqual(["expired-id"]);
-    expect(result.deletedJobs).toEqual(["expired-id"]);
+    expect(jb.delete).toHaveBeenCalledWith("expired-id");
     expect(rows.writes.deleteAsset).toHaveBeenCalledWith(expect.objectContaining({ asset: expiredAsset, usageScopes: ["anonymous"] }));
     expect(st.delete).toHaveBeenCalledWith("assets/expired-id/file.zip");
     expect(st.delete).toHaveBeenCalledWith("assets/expired-id/files/data.json");
