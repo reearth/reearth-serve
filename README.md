@@ -318,6 +318,15 @@ The OpenAPI document also covers file delivery (`/files/{id}/{path}`, marked `se
 
 The first two endpoints require `Authorization: Bearer $INTERNAL_API_SECRET` — set it via `wrangler secret put INTERNAL_API_SECRET` in production, with at least 32 random characters. A container sends a signed grant for its own job instead. Without the secret, or with a shorter one, Serve starts no extraction containers. Without it, the Worker also rejects those requests.
 
+**After upgrading from a version whose containers got the secret itself.** Older containers held `INTERNAL_API_SECRET` while they read uploaded archives. Containers now get a grant that is signed with it. Replace the secret once:
+
+1. Check that the current secret has at least 32 characters.
+2. Deploy the new version.
+3. Wait until the containers that started before the deploy have ended.
+4. Set a new secret with `wrangler secret put INTERNAL_API_SECRET`, and give it to everything else that calls these endpoints.
+
+Do step 4 while no extraction runs. A running container cannot report with a grant from the old secret, and its job then starts again.
+
 The erasure endpoint takes `Authorization: Bearer $EVENT_ERASURE_SECRET` and no other credential. Set it to a value of its own, 32 characters or more, via `wrangler secret put EVENT_ERASURE_SECRET`. Until then it answers 503. See [ADR-007](./docs/adr/007-webhooks-and-event-log.md), section 3.
 
 ### GCS compatibility API (ADR-019)
