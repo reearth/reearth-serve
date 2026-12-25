@@ -94,7 +94,7 @@ async function memoryDeps(): Promise<Deps> {
 }
 
 async function sqlDeps(): Promise<Deps> {
-  const { deps } = buildNodeRuntime({ SIGNING_SECRET: "x" });
+  const { deps } = buildNodeRuntime({ SIGNING_SECRET: "x".repeat(32) });
   deps.recordAs = () => deps;
   await deps.projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
   await deps.compat.insertBucket({ name: BUCKET as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
