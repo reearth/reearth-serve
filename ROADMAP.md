@@ -38,14 +38,14 @@ Re:Earth's spatial data delivery is split into two independent systems with a cl
 
 ### Re:Earth Serve — Asset Lifecycle & Delivery
 
-Serve is the **storage, versioning, and delivery** layer. It manages assets, their versions and access control, and serves files directly to end users. Webhooks and an event log are planned (Phase 5).
+Serve is the **storage, versioning, and delivery** layer. It manages assets, their versions and access control, and serves files directly to end users. It keeps an event log for each project and sends webhooks (Phase 5).
 
 **Serve owns:**
 - Asset CRUD, versioning, and file storage (R2)
 - Access control (authentication, authorization, project/workspace scoping)
-- Webhook subscriptions, event log, and event delivery (planned, Phase 5)
+- Event log, webhook subscriptions, and webhook delivery (Phase 5)
 - Archive extraction (zip/tar → files within the same asset version)
-- Storage usage tracking
+- Storage usage per project and workspace, recounted at most once a day, with optional quotas ([ADR-004](./docs/adr/004-storage-usage-tracking.md))
 - File serving (`/files/:id/:filename`) with version resolution
 
 Whether Serve also owns a dependency graph between assets is undecided: [ADR-006](./docs/adr/006-derived-asset-and-asset-edge.md) proposes one and [ADR-015](./docs/adr/015-engine-boundary-and-built-in-derivations.md) proposes leaving it to applications. Neither is built.
@@ -73,7 +73,7 @@ untiled is the **transformation and tile serving** engine. It is meant to subscr
 - External tile service proxy & cache
 - Terrain tile composition (geoid–ellipsoid height)
 
-**Integration pattern (planned, as ADR-006 and ADR-007 describe it; nothing in Serve emits events or accepts a status change yet, and ADR-015 would replace steps 2 to 6 with a slot registration and change the event in step 8):**
+**Integration pattern (planned, as ADR-006 and ADR-007 describe it).** Serve does step 1 today: it records `asset.created` for a new asset and `asset.version.created` for a new version, and sends them to the project's webhooks when webhooks are on. It does not accept the status changes of steps 2 to 6, and `asset.version.ready` in step 8 is not an event type. ADR-015 would replace steps 2 to 6 with a slot registration and change the event in step 8.
 1. User uploads source data to serve → serve emits `asset.version.created` webhook
 2. untiled receives webhook → picks up transformation job via serve's status API
 3. untiled transitions status: `dirty → pending` (optimistic lock)
@@ -91,7 +91,7 @@ untiled is the **transformation and tile serving** engine. It is meant to subscr
 │    │                                             │
 │    ├── Asset Edges (DAG)          (undecided)    │
 │    ├── Status State Machine       (undecided)    │
-│    ├── Webhooks & Event Log       (planned)      │
+│    ├── Webhooks & Event Log                      │
 │    ├── Access Control                            │
 │    └── File Serving (/files/:id/:filename)       │
 │                                                  │
@@ -126,8 +126,8 @@ untiled is the **transformation and tile serving** engine. It is meant to subscr
 - **Object Storage**: Cloudflare R2 (egress-free)
 - **Metadata Store**: Cloudflare D1 (SQLite)
 - **Session/Cache Store**: Cloudflare KV
-- **Queues**: Cloudflare Queues (archive extraction, thumbnails; webhook delivery is planned)
-- **Containers**: Cloudflare Containers (archive extraction in Go, thumbnails of larger images with libvips)
+- **Queues**: Cloudflare Queues (archive extraction, thumbnails, and webhook delivery where its queue is set up)
+- **Containers**: Cloudflare Containers (archive extraction in Go, thumbnails with libvips for larger images, GIFs, and lossless, transparent or animated WebP)
 - **Framework**: Hono (lightweight HTTP framework for Workers)
 - **Other platforms**: the same core also runs on Node.js with SQLite and an S3-compatible bucket, for local use and self-hosting trials. A container launcher is still missing there ([ADR-012](./docs/adr/012-multi-cloud-portability.md))
 
@@ -199,7 +199,7 @@ Upload a `.zip` archive; the server extracts it and serves the contents as a dir
 
 Municipal and enterprise users increasingly generate frontend apps with AI but have no Netlify / Cloudflare Pages to put them on. Serve already extracts and serves archives; this phase closes the gap to "upload a zip, get a working site". Design: [ADR-013](./docs/adr/013-static-site-hosting.md) (Parts A–C implemented).
 
-**One caveat on the tick:** member sign-in on a site host (B7) is still open. OIDC bearer tokens work on the API host, but a browser has no sign-in flow and no cookie for a site host yet (ADR-014, Follow-ups). Everything else in Parts A, B and C is built, except B6's event-log entries, which wait on the event store in Phase 5 (ADR-007).
+**One caveat on the tick:** member sign-in on a site host (B7) is still open. OIDC bearer tokens work on the API host, but a browser has no sign-in flow and no cookie for a site host yet (ADR-014, Follow-ups). Everything else in Parts A, B and C is built.
 
 **Part A — delivery semantics** ✅
 
@@ -215,7 +215,7 @@ Municipal and enterprise users increasingly generate frontend apps with AI but h
 - [x] B3 Publish state — enabled / disabled / released. Disable answers `503` with a "temporarily unavailable" page (`no-store`, `noindex`, `Retry-After: 3600`) and keeps the name held; release answers `410` for 30 days against takeover, is purged by the cleanup cron, and asset deletion releases rather than cascades. `PATCH …/hosts/:hostname` and `asset host disable|enable <id> <name>|--all`; a released name cannot be patched (409)
 - [x] B4 Preview hosts — `v<n>--<name>` (resolves to the version ID: pinned, immutable) and `latest--<name>` (newest version, but revalidating because the host moves), both `noindex`; per-name `previews` flag, **off by default**, toggled with `PATCH …/hosts/:hostname {previews}` / `asset host update <id> <name> --previews on|off`
 - [x] B5 Custom domains — the `custom` kind of `site_hosts`. Registration returns the `TXT _reearth-serve-verify.<host>` record plus the CNAME target; the hostname answers `404` until `POST …/hosts/:hostname/verify` finds the record over DNS-over-HTTPS, which then starts certificate issuance and makes it resolve. No previews (`PATCH {previews: true}` is a `400`); authorization, quota and disable are shared with B2–B3, and so is the 30-day release cooldown once the domain is verified. Only a verified claim holds a domain. Releasing a verified domain deprovisions its certificate. `asset host add --custom|verify|show`. **Ops:** Cloudflare for SaaS must be enabled on the zone and `CF_API_TOKEN` + `CF_ZONE_ID` set (both or neither) for certificates to be issued at all, with `SITE_FALLBACK_ORIGIN` set to the zone's fallback origin so customers CNAME somewhere stable; without them the no-op provisioner treats a verified hostname as live and the operator terminates TLS — which is what the Node runtime always does. Migration `0005_site_hosts_verification.sql` must be applied
-- [ ] B6 Hosts API and CLI — resolution order (ID → `--` → `site_hosts`, with a 60 s KV cache in front) ✅, `GET`/`POST /api/v1/assets/:id/hosts`, `DELETE …/hosts/:hostname`, `GET /api/v1/projects/:id/hosts` ✅, `asset host add|list|show|remove|verify|disable|enable|update` ✅, `PATCH …/hosts/:hostname` ✅, `GET`/`POST …/hosts/:hostname[/verify]` ✅, the `--` preview branch ✅. Pending: event-log entries (ADR-007 has no event store yet — the five emit points are marked in `core/site/usecase.ts`)
+- [x] B6 Hosts API and CLI — resolution order (ID → `--` → `site_hosts`, with a 60 s KV cache in front) ✅, `GET`/`POST /api/v1/assets/:id/hosts`, `DELETE …/hosts/:hostname`, `GET /api/v1/projects/:id/hosts` ✅, `asset host add|list|show|remove|verify|disable|enable|update` ✅, `PATCH …/hosts/:hostname` ✅, `GET`/`POST …/hosts/:hostname[/verify]` ✅, the `--` preview branch ✅. Claim, verify, disable, enable, preview changes and release are events in the log (ADR-007) ✅
 - [ ] B7 Viewer authentication — `password` ✅, `members` pending. **Sites only:** `access: "password"` on the asset (the flat field ADR-014 §1 makes canonical), settable on *archive* assets in a project — demo assets are always public, and a plain dataset uses `restricted` instead (Phase 1.6). Enforced by `resolveAccess` in the file handler before any storage I/O, on every URL form at once (`/files/:id/…`, ID and named hosts, `v<n>--`/`latest--`, custom domains, thumbnails, `Range`, `HEAD`): branded password page + `HttpOnly` signed cookie for browsers, `Authorization: Basic` for tools, PBKDF2-SHA256 at 100k iterations (the workerd cap), 10 failures per IP per 15 minutes, `private` caching with `Vary: Cookie, Authorization`, credentialed CORS. `PATCH /api/v1/assets/:id {access, password}` and `asset protect <id> --password|--off`. **Ops:** migration `0006_asset_access.sql` must be applied and `SIGNING_SECRET` set — unset, protecting is refused and a protected asset answers `503`. `members` mode waits on browser sign-in for site hosts
 
 **Part C — site behaviour & tooling**
@@ -296,18 +296,18 @@ Introduce asset subtypes (uploaded, derived, composite, external) and a dependen
 
 ### Phase 5 — Webhooks & Event Log
 
-Webhook subscriptions per project, durable event log for auditability, and scalable delivery via Cloudflare Queues. Nothing here is built. ADR-007 lists what to settle first, and its recommendations would change several items below (Standard Webhooks signatures, no fan-out queue).
+A durable event log per project, and webhooks that are told about its events. The event log is always on. Webhooks are built and off: their routes answer `501` until the operator sets a usable `WEBHOOK_SECRET_KEYS`. The export to a warehouse is built, but no deploy script deploys it and it has not run on Cloudflare yet.
 
-- [ ] **Event log**: all state changes persisted to D1 with actor attribution, kept there for 30 days
-- [ ] **Event warehouse**: events older than 30 days exported to Basin Catalog, kept for 5 years, then deleted. Without a warehouse they stay in the database for the whole period
-- [ ] **Webhook subscriptions**: per-project CRUD for HTTP endpoints with event type filters
-- [ ] **Signed delivery**: HMAC-SHA256 signatures on every webhook payload
-- [ ] **Scalable delivery**: two-queue architecture (fan-out + delivery) with auto-scaling consumers
-- [ ] **Retry & DLQ**: exponential backoff, dead letter queue, automatic endpoint disabling
-- [ ] **Delivery log**: every delivery attempt recorded and queryable
-- [ ] **CLI: listen**: forward webhook events to local development server (Stripe CLI-inspired)
-- [ ] **CLI: trigger**: send synthetic test events
-- [ ] **CLI: replay**: re-deliver past events (individual or failed batch)
+- [x] **Event log**: changes to a project's assets, versions, site hosts and webhooks, written in the same batch as the change, with actor attribution. ADR-007 lists what is not recorded yet
+- [ ] **Event warehouse**: events older than 30 days exported to Basin Catalog, kept for 5 years, then deleted. The exporter is a separate Worker (`runtime/event-exporter/`). Still open: the checks on Cloudflare that ADR-007 lists. Without the exporter, events stay in the database for the whole period
+- [x] **Webhook subscriptions**: per-project CRUD for HTTP endpoints with event type filters
+- [x] **Signed delivery**: HMAC-SHA256 signatures on every webhook payload, as Standard Webhooks defines them
+- [x] **Delivery**: the database holds what is owed. On Cloudflare one optional queue wakes the sender; without it, the scheduled run makes at most 200 attempts every ten minutes. On Node the process wakes itself
+- [x] **Retry**: five attempts with growing delays, and automatic disabling of an endpoint that keeps failing or answers `410`. There is no dead letter queue: a failed delivery stays in the log and can be replayed
+- [x] **Delivery log**: one entry per delivery, with its attempts and last result, queryable for 30 days
+- [x] **CLI: listen**: forward events to a local development server (Stripe CLI-inspired)
+- [x] **CLI: trigger**: send synthetic test events
+- [x] **CLI: replay**: send past events again (by ID, or the ones that failed)
 
 **ADR**: [007 — Webhooks and Event Log](./docs/adr/007-webhooks-and-event-log.md)
 
@@ -403,7 +403,7 @@ Upload 3D model and city model data; untiled converts them into streamable 3D Ti
 2. **Cloudflare first, portable core**: the main deployment uses R2, KV, D1, Queues, Workers, Containers and Cron Triggers. The core reaches each of them through a port, so another platform can supply its own (ADR-012).
 3. **Versioned assets**: uploading new content creates a new Version; the asset ID and URL remain stable. Active version is configurable.
 4. **Lineage**: a derived result should name its sources. How far Serve goes beyond recording that is undecided (ADR-006 or ADR-015).
-5. **Separation of concerns**: serve manages storage, versioning, and delivery. untiled manages transformation and tile rendering. They communicate via REST APIs, and webhooks once Phase 5 is built.
+5. **Separation of concerns**: serve manages storage, versioning, and delivery. untiled manages transformation and tile rendering. They are meant to communicate via REST APIs and webhooks.
 6. **Re:Earth ecosystem integration**: designed as the delivery layer between Flow (processing) and Visualizer (display).
 
 ---
@@ -418,7 +418,7 @@ Upload 3D model and city model data; untiled converts them into streamable 3D Ti
 
 ## Domain Model
 
-The target model. `AssetEdge`, `WebhookEndpoint`, `WebhookDelivery`, `Event` and the asset `type` are not built.
+The target model. `AssetEdge` and the asset `type` are not built.
 
 ```mermaid
 classDiagram
@@ -455,16 +455,16 @@ classDiagram
 | **Version** | A point-in-time snapshot of an Asset's content. Each Version is immutable — uploading new content creates a new Version rather than overwriting. The Asset has a configurable "active" Version that is served by default (latest if unset). |
 | **File** | An individual file belonging to a Version. A single-file upload produces one File. A zip upload produces many Files (the extracted contents). Files are addressable by path within their Version. |
 | **Asset Edge** | Planned (ADR-006), undecided. A directed dependency between two Assets, forming a DAG. Used to track transformation lineage (DerivedAsset → source) and composition (CompositeAsset → multiple sources). Carries `user_meta` for caller-defined semantics. |
-| **Event** | Planned (ADR-007). A durable record of a state change (asset created, version uploaded, status changed, etc.). Kept in the live database for 30 days, then in an analytics warehouse for 5 years. Includes actor attribution for auditability. |
-| **Webhook Endpoint** | Planned (ADR-007). A registered HTTP URL that receives event notifications. Scoped to a Project, filtered by event types, signed with HMAC-SHA256. |
-| **Webhook Delivery** | Planned (ADR-007). A record of a single delivery attempt of an Event to a Webhook Endpoint. Tracks HTTP status, response, duration, and retry count. |
+| **Event** | A durable record of a state change (asset created, version uploaded, status changed, etc.). Kept for 30 days plus 5 years by default: in the live database, or, where the exporter runs, in an analytics warehouse after the first 30 days. Includes actor attribution for auditability (ADR-007). |
+| **Webhook Endpoint** | A registered HTTP URL that receives event notifications. Scoped to a Project, filtered by event types, signed with HMAC-SHA256 (ADR-007). |
+| **Webhook Delivery** | A record of the delivery of an Event to a Webhook Endpoint, over all its attempts. Tracks the number of attempts, and the HTTP status, error and duration of the last one, never the response body (ADR-007). |
 | **Job** | Tracks the status of an asynchronous background operation (e.g., zip extraction). Automatically created when a triggering event occurs. Associated with an Asset and/or Version. |
 
 ---
 
 ## CLI Design
 
-This is a design sketch, not a reference. The commands that exist are in the [README](./README.md). Not built: `asset create` from a URL or with `--type`, `asset list --type`, `job wait`, `file cat`, `login --token`, `--quiet`, and the edge, webhook and event commands. File commands are `file ls`, `file cp`, `file sync` and `file thumb`, with `<asset-id>:<path>` in place of `serve://` paths.
+This is a design sketch, not a reference. The commands that exist are in the [README](./README.md). Not built: `asset create` from a URL or with `--type`, `asset list --type`, `job wait`, `file cat`, `login --token`, `--quiet`, and the edge commands. File commands are `file ls`, `file cp`, `file sync` and `file thumb`, with `<asset-id>:<path>` in place of `serve://` paths.
 
 > **CLI binary name is TBD.** `reearth-serve` is too long for frequent use; `serve` conflicts with an existing npm package. Needs a short, memorable name. Candidates welcome.
 
@@ -540,19 +540,20 @@ This is a design sketch, not a reference. The commands that exist are in the [RE
 |---------|-------------|
 | `<cli> webhook create` | Create a webhook endpoint (`--url`, `--events`) |
 | `<cli> webhook list` | List webhook endpoints |
-| `<cli> webhook update <id>` | Update webhook (`--url`, `--events`, `--enable`, `--disable`) |
+| `<cli> webhook update <id>` | Update webhook (`--url`, `--events`, `--description`) |
+| `<cli> webhook enable <id>` / `disable <id>` | Turn a webhook on or off |
 | `<cli> webhook delete <id>` | Delete a webhook endpoint |
 | `<cli> webhook rotate-secret <id>` | Rotate the signing secret |
 | `<cli> webhook listen` | Forward events to local endpoint (`--forward-to`, `--events`) |
 | `<cli> webhook trigger <type>` | Send a synthetic test event |
-| `<cli> webhook replay <event-id>` | Re-deliver a past event (`--to <webhook-id>`, `--failed`) |
+| `<cli> webhook replay <event-id>...` | Re-deliver past events to a webhook (`--to <webhook-id>`), or the ones that failed (`--failed` in place of the IDs) |
 | `<cli> webhook deliveries <id>` | View delivery log (`--status failed`) |
 
 #### Event Commands
 
 | Command | Description |
 |---------|-------------|
-| `<cli> event list` | List events (`--type`, `--asset-id`, `--after`, `--before`) |
+| `<cli> event list` | List events (`--type`, `--asset`, `--after`, `--before`) |
 
 #### Project Commands
 
