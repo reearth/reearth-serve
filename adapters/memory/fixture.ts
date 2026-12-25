@@ -508,7 +508,7 @@ export async function fixture(overrides?: Partial<Deps>) {
         return { generation: done?.generation ?? null };
       },
       async createVersion({ version, publish, replaces }) {
-        if (replaces !== undefined && replaces !== servedBy(version.assetId)) throw new NotCurrent();
+        if (replaces != null && replaces !== servedBy(version.assetId)) throw new NotCurrent();
         const done = publish ? published(publish) : null;
         if (!metadata.assets.has(version.assetId)) throw new AssetGone();
         const parent = (publish || replaces !== undefined) && metadata.assets.get(version.assetId);

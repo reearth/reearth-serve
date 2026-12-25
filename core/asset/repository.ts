@@ -250,8 +250,9 @@ export interface AtomicWrites {
    * serves: the id of its active or else newest version, or the asset's own
    * id when that is version 0 or there is none. Otherwise it throws `NotCurrent`. The same write
    * clears the active version, so the new version is what the asset serves.
+   * `replaces: null` clears it too, whatever the asset serves by then.
    */
-  createVersion(input: { version: AssetVersion; job?: Job; verificationJob?: Job; usageScopes?: string[]; publish?: CompatPublish; original?: OriginalSource; replaces?: string }): Promise<AssetVersion & Published>;
+  createVersion(input: { version: AssetVersion; job?: Job; verificationJob?: Job; usageScopes?: string[]; publish?: CompatPublish; original?: OriginalSource; replaces?: string | null }): Promise<AssetVersion & Published>;
   /**
    * Removes one version row, releases its blob reference (a blob at zero
    * starts its grace period; the object is never deleted here), retires its
@@ -322,8 +323,9 @@ export interface AtomicWrites {
    * Change the user metadata of an asset, or of its later version `versionId`,
    * and record the archive notice the object then owes (ADR-019 section 7).
    * Returns the metadata as it became, or null when the row is gone. Without
-   * `versionId` the caller means the asset's first version, so null too, with
-   * nothing changed, once that version was deleted.
+   * `versionId` the caller means the asset's first version: the metadata is
+   * its version 0's own, or the asset's when it has no version 0. Null too,
+   * with nothing changed, once that version was deleted.
    */
   editUserMeta(input: {
     target: { assetId: string; versionId: string | null }; edit: MetadataEdit; notice: NewNotice | null; now: number;

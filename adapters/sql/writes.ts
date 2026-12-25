@@ -15,7 +15,8 @@ import {
   CLEANUP_PENDING_ADD_SQL,
 } from "./stores";
 import {
-  assignOriginalStatement, deleteGuards, deleteOriginalSteps, deleteRefusal, originalsCreated, raiseVersionMarkStatement,
+  assignOriginalStatement, deleteGuards, deleteOriginalSteps, deleteRefusal, originalsCreated, originalUserMetaEdited,
+  raiseVersionMarkStatement,
 } from "./original-versions";
 import { parseSiteHost, SITE_HOSTS_RELEASE_BY_ASSET_SQL } from "./site-hosts";
 import { compatDeleteByAsset, compatHolds, compatPublish, replacing } from "./compat";
@@ -85,7 +86,7 @@ export class SqlAtomicWrites implements AtomicWrites {
     statements.push({ sql: VERSION_INSERT_SQL, args: versionInsertArgs(version) });
     statements.push(...usageStatements(usageScopes, version.size, 0));
     // A publish holds a lease on the asset's binding, which is deleted with the asset.
-    const parent = replaces === undefined ? rowExists("assets", version.assetId) : replacing(version.assetId, replaces, version.id);
+    const parent = replaces == null ? rowExists("assets", version.assetId) : replacing(version.assetId, replaces, version.id);
     const { results, generation } = await this.batchPublishing(
       statements, [versionCreated(version.id, version.contentType)],
       {
@@ -93,7 +94,7 @@ export class SqlAtomicWrites implements AtomicWrites {
         last: replaces === undefined ? [] : activeVersionCleared(version),
       },
     );
-    if (results[versionIndex].rows.length === 0) throw replaces === undefined ? new AssetGone() : new NotCurrent();
+    if (results[versionIndex].rows.length === 0) throw replaces == null ? new AssetGone() : new NotCurrent();
     return { ...version, version: assignedVersion(results[versionIndex].rows), generation };
   }
 
@@ -108,9 +109,14 @@ export class SqlAtomicWrites implements AtomicWrites {
     const owed = (written: SqlGuard) => (notice ? [guarded(insertNotice(notice, now), written)] : []);
     const [edited] = await this.events.batch(versionId === null
       ? [
-        assetUpdated(assetId, change("a"), "a.original_deleted_at IS NULL"),
+        assetUpdated(assetId, change("a"), "a.original_version_id IS NULL AND a.original_deleted_at IS NULL"),
+        originalUserMetaEdited(assetId, values, into),
         {
-          sql: `UPDATE assets SET user_meta = ${into("user_meta", "?2")} WHERE id = ?1 AND original_deleted_at IS NULL RETURNING user_meta`,
+          sql: `UPDATE assets
+                   SET user_meta = CASE WHEN original_version_id IS NULL THEN ${into("user_meta", "?2")} ELSE user_meta END,
+                       original_user_meta = CASE WHEN original_version_id IS NULL THEN NULL ELSE ${into("original_user_meta", "?2")} END
+                 WHERE id = ?1 AND original_deleted_at IS NULL
+             RETURNING CASE WHEN original_version_id IS NULL THEN user_meta ELSE original_user_meta END AS user_meta`,
           args: [assetId, values],
         },
         ...owed((first) => ({ sql: `EXISTS (SELECT 1 FROM assets WHERE id = ?${first} AND original_deleted_at IS NULL)`, args: [assetId] })),
@@ -258,7 +264,7 @@ function onlyIf(event: EventDraft, condition: SqlGuard): EventDraft {
   return { ...event, from: `${event.from} AND ${sql}`, args: [...event.args, ...args] };
 }
 
-/** An overwrite that names what it replaces is served as soon as it is stored. Does nothing without the version's row. */
+/** An overwrite with `replaces` is served as soon as it is stored. Does nothing without the version's row. */
 function activeVersionCleared({ id, assetId }: { id: string; assetId: string }): (SqlStatement | EventDraft)[] {
   return [
     onlyIf(activeVersionChanged(assetId, null), rowExists("asset_versions", id)),
