@@ -1,5 +1,6 @@
 import type { ProjectStore } from "../../project/repository";
 import type { BlobContext } from "../../blob/usecase";
+import { projectUsageScope, workspaceUsageScope } from "../../usage/scope";
 import { HoldLost, type FileStorage, type Publishing } from "../repository";
 
 export function generateId(): string {
@@ -79,7 +80,7 @@ export async function usageScopesFor(
  */
 export function usageScopes(project: { id: string; workspaceId?: string | null } | null): string[] {
   if (!project) return [ANONYMOUS_USAGE_SCOPE];
-  return [`project:${project.id}`, ...(project.workspaceId ? [`workspace:${project.workspaceId}`] : [])];
+  return [projectUsageScope(project.id), ...(project.workspaceId ? [workspaceUsageScope(project.workspaceId)] : [])];
 }
 
 export type Written = { applied(): Promise<boolean> };
