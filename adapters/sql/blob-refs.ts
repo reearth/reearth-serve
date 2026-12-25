@@ -8,9 +8,9 @@
  */
 import type { BlobAdoption, OriginalSource } from "../../core/asset/repository";
 import { BLOB_GRACE_MS, type BlobRefKey, type ClassicKey, type Retirement } from "../../core/blob/model";
-import type { BlobRef, BlobRefStore, BlobState, ReservedRoom, Sweepable } from "../../core/blob/repository";
+import type { BlobRef, BlobRefStore, BlobState, Sweepable } from "../../core/blob/repository";
 import type { Row, SqlClient, SqlStatement, SqlValue } from "../../core/sql/port";
-import { NO_QUOTAS, type StorageQuotas } from "../../core/usage/quota";
+import { NO_QUOTAS, type ReservedRoom, type StorageQuotas } from "../../core/usage/quota";
 import { queryAll, queryFirst } from "./helpers";
 import { UploadHolds } from "./upload-holds";
 

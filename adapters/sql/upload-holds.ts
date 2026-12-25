@@ -7,9 +7,8 @@
  * in `compat_uploads` or `blob_refs` says. So the write that ends an upload,
  * whichever it is, ends its hold, and a row left behind blocks nothing.
  */
-import type { ReservedRoom } from "../../core/blob/repository";
 import type { SqlClient, SqlResult, SqlStatement } from "../../core/sql/port";
-import { limitedScopes, QuotaExceeded, type LimitedScope, type StorageQuotas } from "../../core/usage/quota";
+import { limitedScopes, QuotaExceeded, type LimitedScope, type ReservedRoom, type StorageQuotas } from "../../core/usage/quota";
 import { queryAll, queryFirst } from "./helpers";
 
 /** Its first condition is that of the index, word for word: SQLite refuses the statement otherwise. By itself it would read the phase, which can be large. */

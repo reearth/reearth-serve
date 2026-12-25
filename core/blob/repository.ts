@@ -1,4 +1,5 @@
 import type { BlobRefKey, ClassicKey } from "./model";
+import type { ReservedRoom } from "../usage/quota";
 
 /**
  * - `uploading`: a reservation. One upload may write the object, and only that
@@ -26,15 +27,6 @@ export interface BlobRef {
   zeroSince?: number;
   createdAt: number;
   updatedAt: number;
-}
-
-/** What an upload that has not begun may store. */
-export interface ReservedRoom {
-  usageScopes: string[];
-  /** The most it may store. */
-  bytes: number;
-  /** Whether it stores exactly that. One that may store less only needs some room, and takes no more than is left. */
-  exact: boolean;
 }
 
 /** An object the sweep has to delete. */
