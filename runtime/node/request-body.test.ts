@@ -46,9 +46,10 @@ async function readOnlyKey(runtime: NodeRuntime, port: number): Promise<Record<s
     apiOrigin: `http://${STORAGE_HOST}:${port}`, now: Date.now(),
   });
   await compat.insertCredential(credential);
+  const now = Math.floor(Date.now() / 1000);
   const token = await new SignJWT({}).setProtectedHeader({ alg: "RS256", kid: keyFile.private_key_id })
     .setIssuer(keyFile.client_email).setSubject(keyFile.client_email).setAudience(new URL(keyFile.token_uri).origin)
-    .setIssuedAt().setExpirationTime("1h").sign(await importPKCS8(keyFile.private_key, "RS256"));
+    .setIssuedAt(now).setExpirationTime(now + 3600).sign(await importPKCS8(keyFile.private_key, "RS256"));
   return { Host: `${STORAGE_HOST}:${port}`, Authorization: `Bearer ${token}`, "Content-Type": "text/plain" };
 }
 
