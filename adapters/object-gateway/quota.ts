@@ -27,14 +27,15 @@ function extractionLimits(archiveSize: number): Limits {
   return { bytes: 2 * extracted + BOOKKEEPING_BYTES, writes: EXTRACTION_WRITES };
 }
 
-type Usage = { grant: RunGrant; limits?: Promise<Limits>; bytes: number; writes: number };
+type Usage = { lastGrant: RunGrant; limits?: Promise<Limits>; bytes: number; writes: number };
 
 /**
- * How much each run may store, so that a container that was taken over cannot
- * fill the bucket.
+ * How much the containers of a job, or one thumbnail run, may store, so that a
+ * container that was taken over cannot fill the bucket.
  *
- * The counts are in memory: several servers count on their own, and a restart
- * begins again. A run lives for a day, so that still bounds it.
+ * The runs of a job share one limit until the grant of the last one has ended,
+ * because Serve starts a job again when its run fails. The counts are in
+ * memory: several servers count on their own, and a restart begins again.
  */
 export class RunQuotas {
   readonly #sizeOf: (key: string) => Promise<number>;
@@ -60,7 +61,7 @@ export class RunQuotas {
       throw e;
     }
     if (usage.writes + 1 > limits.writes || usage.bytes + bytes > limits.bytes) {
-      throw new Refusal(403, "QuotaExceeded", "the run has stored as much as it may");
+      throw new Refusal(403, "QuotaExceeded", "the job has stored as much as it may");
     }
     usage.writes += 1;
     usage.bytes += bytes;
@@ -68,13 +69,14 @@ export class RunQuotas {
   }
 
   #usageOf(grant: RunGrant): Usage {
-    const id = JSON.stringify(grant);
+    const id = JSON.stringify(grant.kind === "thumbnail" ? grant : [grant.kind, grant.jobId]);
     let usage = this.#usage.get(id);
-    if (!usage) {
-      for (const [other, { grant }] of this.#usage) if (hasEnded(grant, this.#now())) this.#usage.delete(other);
-      usage = { grant, bytes: 0, writes: 0 };
+    if (!usage || hasEnded(usage.lastGrant, this.#now())) {
+      for (const [other, { lastGrant }] of this.#usage) if (hasEnded(lastGrant, this.#now())) this.#usage.delete(other);
+      usage = { lastGrant: grant, bytes: 0, writes: 0 };
       this.#usage.set(id, usage);
     }
+    if (grant.expiresAt > usage.lastGrant.expiresAt) usage.lastGrant = grant;
     return usage;
   }
 

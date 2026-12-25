@@ -375,13 +375,30 @@ describe("how much one run may store", () => {
     await expect(put(5)).rejects.toMatchObject({ status: 403, code: "QuotaExceeded" });
   });
 
-  test("what a failed upload had reserved is free again, and each run has its own share", async () => {
+  test("what a failed upload had reserved is free again", async () => {
     const quotas = new RunQuotas(async () => 0, () => now);
     const release = await quotas.reserve(grant, 18 * GIB);
     await expect(quotas.reserve(grant, 1)).rejects.toThrow();
-    await quotas.reserve({ ...grant, expiresAt: grant.expiresAt + 1 }, 18 * GIB);
     release();
     await quotas.reserve(grant, 18 * GIB);
+  });
+
+  test("the runs of one job share a limit, until the grant of the last one has ended", async () => {
+    const quotas = new RunQuotas(async () => 0, () => now);
+    const later = { ...grant, expiresAt: grant.expiresAt + 3600 };
+    await quotas.reserve(grant, 18 * GIB);
+    await expect(quotas.reserve(later, 1)).rejects.toMatchObject({ code: "QuotaExceeded" });
+    now = grant.expiresAt * 1000;
+    await quotas.reserve({ ...later, jobId: "another" }, 18 * GIB);
+    await expect(quotas.reserve(later, 1)).rejects.toMatchObject({ code: "QuotaExceeded" });
+    now = later.expiresAt * 1000;
+    await quotas.reserve({ ...later, expiresAt: later.expiresAt + 3600 }, 18 * GIB);
+  });
+
+  test("each thumbnail run has its own share", async () => {
+    const quotas = new RunQuotas(async () => 0, () => now);
+    await quotas.reserve(thumbnail, 64 * MIB);
+    await quotas.reserve({ ...thumbnail, expiresAt: thumbnail.expiresAt + 1 }, 64 * MIB);
   });
 
   test("an upload that the store refuses gives its share back", async () => {
