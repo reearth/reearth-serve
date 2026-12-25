@@ -12,7 +12,8 @@ function isWebp(bytes: Uint8Array): boolean {
 }
 
 /** On Node a scheduler, not a queue service, starts the work. */
-async function runCron(): Promise<void> {
+async function startQueuedWork(): Promise<void> {
+  if (process.env.E2E_NODE_RUNTIME !== "true") return;
   const res = await fetch(`${BASE}/internal/cron`, {
     method: "POST",
     headers: { Authorization: `Bearer ${process.env.E2E_INTERNAL_API_SECRET}` },
@@ -24,7 +25,7 @@ async function pollThumbnail(url: string, timeoutMs = 30000): Promise<Response> 
   const start = Date.now();
   let lastStatus = 0;
   while (Date.now() - start < timeoutMs) {
-    if (process.env.E2E_NODE_RUNTIME === "true") await runCron();
+    await startQueuedWork();
     const res = await fetch(url);
     if (res.status === 200) return res;
     lastStatus = res.status;
@@ -131,6 +132,7 @@ test("thumbnails can be requested again by the uploader only", async () => {
   expect(Number(again.headers.get("Retry-After"))).toBeGreaterThan(0);
 
   await expect.poll(async () => {
+    await startQueuedWork();
     const body = await (await fetch(url, { headers: session })).json() as { asset: { thumbnails?: { generatedAt: number; sizes: string[] } } };
     const { generatedAt = 0, sizes } = body.asset.thumbnails ?? {};
     return generatedAt >= requestedAt && sizes;
