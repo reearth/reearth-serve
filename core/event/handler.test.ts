@@ -180,7 +180,7 @@ describe("the internal erasure route", () => {
 
   test("the secret has 32 characters or more and is not the internal API's", () => {
     const other = "the-secret-of-the-internal-api-00";
-    expect(parseErasureSecret({ EVENT_ERASURE_SECRET: SECRET })).toBe(SECRET);
+    for (const value of [SECRET, `${SECRET}\n`]) expect(parseErasureSecret({ EVENT_ERASURE_SECRET: value })).toBe(SECRET);
     expect(parseErasureSecret({ EVENT_ERASURE_SECRET: SECRET, INTERNAL_API_SECRET: other })).toBe(SECRET);
     for (const env of [{}, { INTERNAL_API_SECRET: other }, { EVENT_ERASURE_SECRET: "" }, { EVENT_ERASURE_SECRET: "x".repeat(31) },
       { EVENT_ERASURE_SECRET: other, INTERNAL_API_SECRET: other }, { EVENT_ERASURE_SECRET: other, INTERNAL_API_SECRET: ` ${other}\n` },

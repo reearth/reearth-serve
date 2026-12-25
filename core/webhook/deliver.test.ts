@@ -7,6 +7,7 @@ import { createSqliteClient } from "../../adapters/memory/sqlite-node";
 import { deliverDue } from "./deliver";
 import { DELIVERY_LEASE_MS, MAX_IN_FLIGHT_PER_ENDPOINT, RETRY_DELAYS_MS } from "./model";
 import { secretBox, USER, webhookWorld, type Sent, type WebhookWorld, webhookHousekeeping } from "../../adapters/memory/webhook-fixture";
+import { webhookUpkeep } from "./housekeeping";
 
 // Simulations and real servers: they need longer than the default on a busy machine.
 vi.setConfig({ testTimeout: 60_000 });
@@ -311,6 +312,7 @@ describe("disabling", () => {
     expect(event).toMatchObject({ actor_type: "system", actor_id: null });
     expect(JSON.parse(String(event.data))).toEqual({ endpointId: (await endpoints())[0].id, reason: "gone" });
     expect((await deliveries()).filter((d) => d.error === "http_status")).toMatchObject([{ state: "dead", http_status: 410 }]);
+    await webhookUpkeep(w.deps.store);
     expect((await w.rows("SELECT DISTINCT d.state FROM webhook_deliveries d JOIN webhook_endpoints w ON w.id = d.endpoint_id WHERE w.enabled = 0"))).toEqual([{ state: "dead" }]);
 
     await deliverDue(w.deps, BUDGET);

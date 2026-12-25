@@ -13,6 +13,9 @@ import { DELIVERY_LEASE_MS, MAX_ATTEMPTS, MAX_IN_FLIGHT_PER_ENDPOINT, MAX_IN_FLI
  *
  * Slow endpoints get fewer places, in their project and in this claim (`slowLimit`),
  * so no number of them takes every place.
+ * A delivery that ended with a disabling is not taken. It is due no earlier than it
+ * was made, so the first of the two conditions on `ended_before` steps over a long
+ * backlog of them in the index.
  * `place` is the turn of a delivery among those of its project and speed, so neither
  * the slow nor the quick endpoints of a project use up the turn of the others.
  */
@@ -44,6 +47,7 @@ export function claimStatements(now: number, limit: number, slowLimit: number, l
                    JOIN webhook_deliveries d ON d.id IN (
                      SELECT p.id FROM webhook_deliveries p
                       WHERE p.endpoint_id = w.id AND p.state = 'pending' AND p.next_attempt_at <= ?2
+                        AND p.next_attempt_at > COALESCE(w.ended_before, -1) AND p.created_at > COALESCE(w.ended_before, -1)
                       ORDER BY p.next_attempt_at, p.id LIMIT ${MAX_IN_FLIGHT_PER_ENDPOINT})
                    LEFT JOIN busy q ON q.project_id = w.project_id AND q.slow = 0
                    LEFT JOIN busy s ON s.project_id = w.project_id AND s.slow = 1
@@ -80,14 +84,18 @@ export function claimStatements(now: number, limit: number, slowLimit: number, l
 
 const DELAY_AFTER_ATTEMPT = `CASE attempts ${RETRY_DELAYS_MS.map((ms, i) => `WHEN ${i + 1} THEN ${ms}`).join(" ")} ELSE 0 END`;
 
+/** Whether a delivery may still be sent: its endpoint is there and enabled, and was not disabled since the delivery was made. */
+export const stillWanted = (delivery = "webhook_deliveries") =>
+  `EXISTS (SELECT 1 FROM webhook_endpoints w
+            WHERE w.id = ${delivery}.endpoint_id AND w.enabled = 1 AND ${delivery}.created_at > COALESCE(w.ended_before, -1))`;
+
 /** The attempt was counted when it was claimed. Nobody knows whether the receiver got it. */
 export function releaseExpiredStatement(now: number): SqlStatement {
   const over = `attempts >= ${MAX_ATTEMPTS}`;
-  const disabled = "NOT EXISTS (SELECT 1 FROM webhook_endpoints w WHERE w.id = endpoint_id AND w.enabled = 1)";
   return {
     sql: `UPDATE webhook_deliveries
-             SET state = CASE WHEN ${over} OR ${disabled} THEN 'dead' ELSE 'pending' END,
-                 error = CASE WHEN ${disabled} THEN 'endpoint_disabled' ELSE 'lease_expired' END,
+             SET state = CASE WHEN ${over} OR NOT ${stillWanted()} THEN 'dead' ELSE 'pending' END,
+                 error = CASE WHEN ${stillWanted()} THEN 'lease_expired' ELSE 'endpoint_disabled' END,
                  next_attempt_at = ?1 + ${DELAY_AFTER_ATTEMPT},
                  http_status = NULL, duration_ms = NULL, lease_token = NULL, lease_until = NULL, updated_at = ?1
            WHERE state = 'sending' AND lease_until <= ?1

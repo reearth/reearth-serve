@@ -3,10 +3,11 @@ import type { WebhookDeps } from "./deliver";
 import type { WebhookStore } from "./repository";
 
 const BATCH = 500;
-const MAX_BATCHES = 10;
+/** 50,000 rows in one run, so the log of a very busy webhook is gone within hours. */
+const MAX_BATCHES = 100;
 const RESEAL_BATCH = 50;
 
-export type WebhookUpkeepStore = Pick<WebhookStore, "failOwedBefore" | "deleteFinishedBefore" | "deleteOfMissingProjects" | "forgetPreviousSecrets">;
+export type WebhookUpkeepStore = Pick<WebhookStore, "failOwedBefore" | "deleteFinishedBefore" | "endOwedToDisabled" | "deleteOrphans" | "forgetPreviousSecrets">;
 
 /**
  * Ends and deletes what is past its time, a bounded amount in each run. It runs
@@ -15,10 +16,12 @@ export type WebhookUpkeepStore = Pick<WebhookStore, "failOwedBefore" | "deleteFi
  */
 export async function webhookUpkeep(store: WebhookUpkeepStore): Promise<{ expired: number; deleted: number }> {
   const now = Date.now();
-  const expired = await inBatches(() => store.failOwedBefore(now - DELIVERY_MAX_AGE_MS, BATCH, now));
+  const expired =
+    await inBatches(() => store.endOwedToDisabled(BATCH, now)) +
+    await inBatches(() => store.failOwedBefore(now - DELIVERY_MAX_AGE_MS, BATCH, now));
   const deleted =
     await inBatches(() => store.deleteFinishedBefore(now - DELIVERY_RETENTION_MS, BATCH)) +
-    await inBatches(() => store.deleteOfMissingProjects(BATCH));
+    await inBatches(() => store.deleteOrphans(BATCH));
   await store.forgetPreviousSecrets(now);
   return { expired, deleted };
 }
@@ -52,6 +55,8 @@ async function inBatches(run: () => Promise<number>): Promise<number> {
     const count = await run();
     total += count;
     if (count < BATCH) break;
+    // On Node each batch holds the only thread, so others get their turn in between.
+    await new Promise((resolve) => setTimeout(resolve, 0));
   }
   return total;
 }

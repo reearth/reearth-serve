@@ -50,6 +50,10 @@ export const webhookDeliverySchema = component("WebhookDelivery", z.object({
   httpStatus: z.number().nullable(),
   error: deliveryErrorSchema.nullable().describe("Why the last attempt failed. The response body is never kept."),
   durationMs: z.number().nullable(),
+  leftOut: z.number().describe(
+    "0 for a delivery. Else, with the error `project_limit`, how many deliveries were never made between `createdAt` and " +
+    "`updatedAt`, because the project was owed too many. `eventId` is the first of their events; the event log has the others.",
+  ),
   createdAt: z.number(),
   updatedAt: z.number(),
 }));
