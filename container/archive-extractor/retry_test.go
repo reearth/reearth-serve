@@ -564,8 +564,8 @@ func TestDeletedAssetStopsARunOfFailures(t *testing.T) {
 				clock.advance(20 * time.Second)
 				return clock.now()
 			}
-			if err := w.Run(context.Background()); err == nil {
-				t.Error("Run succeeded although the asset was deleted")
+			if err := w.Run(context.Background()); !errors.Is(err, errAssetExpired) {
+				t.Errorf("Run error = %v, want errAssetExpired", err)
 			}
 		})
 	}
