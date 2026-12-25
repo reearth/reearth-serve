@@ -341,7 +341,7 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 		if errors.Is(cause, errUploadsRefused) {
 			return cause
 		}
-		return fmt.Errorf("%w: %d retries used, the next run continues from the checkpoint; stopped on: %s", errRetryLimitReached, w.retryLimit, w.errorText(cause))
+		return fmt.Errorf("%w: %d retries used, the next run starts by itself and continues from here; stopped on: %s", errRetryLimitReached, w.retryLimit, w.errorText(cause))
 	}
 	if err != nil {
 		return fmt.Errorf("failed to stream entry list: %w", err)
@@ -350,7 +350,15 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 		return err
 	}
 
-	progress.settleRest(ctx)
+	if errVal := extractErr.Load(); errVal != nil {
+		return errVal.(error)
+	}
+	if err := progress.heldBackAtTheEnd(); err != nil {
+		if saveErr := progress.stopAtRetryLimit(ctx); saveErr != nil {
+			return saveErr
+		}
+		return err
+	}
 	if err := w.manifest.FlushChunk(ctx, &progress.chunkIndex); err != nil {
 		return fmt.Errorf("failed to flush final manifest chunk: %w", err)
 	}
@@ -359,10 +367,6 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 	cp.ManifestChunksWritten = progress.chunkIndex
 	if err := w.checkpoint.Save(ctx, cp); err != nil {
 		return fmt.Errorf("failed to save checkpoint: %w", err)
-	}
-
-	if errVal := extractErr.Load(); errVal != nil {
-		return errVal.(error)
 	}
 
 	log.Printf("phase B: extracted %d files, %d errors", cp.ProcessedCount, cp.ErrorCount)
@@ -440,6 +444,9 @@ func (w *ExtractionWorker) phaseBSequential(ctx context.Context, cp *JobCheckpoi
 	if err == nil {
 		err = settleFailed()
 	}
+	if err == nil {
+		err = progress.heldBackAtTheEnd()
+	}
 	if errors.Is(err, errUploadsRefused) {
 		if saveErr := progress.stopAtRetryLimit(ctx); saveErr != nil {
 			return saveErr
@@ -448,7 +455,6 @@ func (w *ExtractionWorker) phaseBSequential(ctx context.Context, cp *JobCheckpoi
 	if err != nil {
 		return err
 	}
-	progress.settleRest(ctx)
 
 	if err := w.manifest.FlushChunk(ctx, &progress.chunkIndex); err != nil {
 		return fmt.Errorf("failed to flush final manifest chunk: %w", err)

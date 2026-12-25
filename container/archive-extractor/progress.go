@@ -174,7 +174,7 @@ func (p *runProgress) failed(ctx context.Context, e EntryError, cause error) err
 		}
 	}
 	if stopping {
-		return fmt.Errorf("%w: %d in a row, the next run continues from the checkpoint; stopped on: %s", errUploadsRefused, p.refusedLimit, p.w.errorText(cause))
+		return fmt.Errorf("%w: %d in a row, the next run starts by itself and continues from here; stopped on: %s", errUploadsRefused, p.refusedLimit, p.w.errorText(cause))
 	}
 	return nil
 }
@@ -202,11 +202,15 @@ func (p *runProgress) settleHeldBack(ctx context.Context) {
 	p.heldBack, p.refusedCount = nil, 0
 }
 
-// settleRest records what is still held back once every entry had its turn.
-func (p *runProgress) settleRest(ctx context.Context) {
+// heldBackAtTheEnd is errUploadsRefused when every entry had its turn and some
+// are still held back, so that the next run stores them.
+func (p *runProgress) heldBackAtTheEnd() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.settleHeldBack(ctx)
+	if len(p.heldBack) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: the last %d of this run failed, the next run starts by itself and continues from here; the first: %s", errUploadsRefused, p.refusedCount, p.heldBack[0].Error)
 }
 
 // stopAtRetryLimit saves the progress of a run that stops at the retry limit or
