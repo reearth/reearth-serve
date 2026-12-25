@@ -1,0 +1,14 @@
+The index build decompresses a tar stream of any size.
+kills: ^TestIndexStepKeepsTheExtractionLimits$
+diff --git a/container/archive-extractor/index_build.go b/container/archive-extractor/index_build.go
+--- a/container/archive-extractor/index_build.go
++++ b/container/archive-extractor/index_build.go
+@@ -293,7 +293,7 @@
+ 	stream := &offsetReader{r: b.watched(body)}
+ 	if b.format == formatTarGz {
+ 		gz := newGzipStream(stream.r, &gzipSegments{table: b.segments})
+-		stream.r = b.w.cfg.Limits.capTarStream(gz, size)
++		stream.r = gz
+ 	}
+ 	ext := NewTarExtractor(openedArchive{source, stream}, source.key, uncompressed, b.w.cfg.Limits)
+ 	err := b.addEntries(ext, func(e ArchiveEntry, copyData func(io.Writer) (int64, error)) (int64, error) {

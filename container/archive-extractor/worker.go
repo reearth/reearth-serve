@@ -39,6 +39,7 @@ type ExtractionConfig struct {
 	MaxConcurrency    int    // max parallel uploads (default: 48)
 	CheckpointEvery   int    // checkpoint interval in entries (default: 100)
 	Limits            ExtractionLimits
+	ArchiveIndex      bool // write a container index before extracting
 }
 
 // keyRoot is the prefix a run reads and writes under: the version's for a
@@ -70,6 +71,7 @@ type ExtractionWorker struct {
 	sleep func(ctx context.Context, d time.Duration) error
 
 	retryLimit int
+	lastStatus *atomic.Int64 // when the last status update was sent, in Unix milliseconds
 }
 
 // NewExtractionWorker creates a new ExtractionWorker.
@@ -91,6 +93,7 @@ func NewExtractionWorker(storage ObjectStorage, cfg ExtractionConfig) *Extractio
 		now:        time.Now,
 		sleep:      sleepContext,
 		retryLimit: extractRetryLimit,
+		lastStatus: &atomic.Int64{},
 	}
 }
 
@@ -123,6 +126,8 @@ func (w *ExtractionWorker) Run(ctx context.Context) error {
 
 	// Report running status (totalFiles will be set after phaseA)
 	_ = w.updateJobStatus(ctx, "running", 0, 0)
+
+	w.ensureContainerIndex(ctx, cp)
 
 	if cp.Phase == "entries_listing" || cp.Phase == "" {
 		if err := w.phaseA(ctx, cp); err != nil {
@@ -721,21 +726,22 @@ func (w *ExtractionWorker) streamEntryList(ctx context.Context, yield func(entry
 }
 
 func (w *ExtractionWorker) createExtractor(ctx context.Context) (ArchiveExtractor, error) {
+	storage := reportingStorage{ObjectStorage: w.storage, w: w}
 	switch w.cfg.ArchiveFormat {
 	case "zip":
 		return NewZipExtractor(ctx, w.storage, w.cfg.ArchiveKey, w.cfg.ArchiveFilename)
 	case "7z":
-		return NewSevenZipExtractor(ctx, w.storage, w.cfg.ArchiveKey, w.cfg.Limits)
+		return NewSevenZipExtractor(ctx, storage, w.cfg.ArchiveKey, w.cfg.Limits)
 	case "tar":
-		return NewTarExtractor(w.storage, w.cfg.ArchiveKey, uncompressed, w.cfg.Limits), nil
+		return NewTarExtractor(storage, w.cfg.ArchiveKey, uncompressed, w.cfg.Limits), nil
 	case "tar.gz", "tgz":
-		return NewTarExtractor(w.storage, w.cfg.ArchiveKey, gzipCompression, w.cfg.Limits), nil
+		return NewTarExtractor(storage, w.cfg.ArchiveKey, gzipCompression, w.cfg.Limits), nil
 	case "tar.bz2":
-		return NewTarExtractor(w.storage, w.cfg.ArchiveKey, bzip2Compression, w.cfg.Limits), nil
+		return NewTarExtractor(storage, w.cfg.ArchiveKey, bzip2Compression, w.cfg.Limits), nil
 	case "tar.xz":
-		return NewTarExtractor(w.storage, w.cfg.ArchiveKey, xzCompression, w.cfg.Limits), nil
+		return NewTarExtractor(storage, w.cfg.ArchiveKey, xzCompression, w.cfg.Limits), nil
 	case "tar.zst":
-		return NewTarExtractor(w.storage, w.cfg.ArchiveKey, zstdCompression, w.cfg.Limits), nil
+		return NewTarExtractor(storage, w.cfg.ArchiveKey, zstdCompression, w.cfg.Limits), nil
 	default:
 		return nil, fmt.Errorf("unsupported archive format: %s", w.cfg.ArchiveFormat)
 	}
@@ -805,6 +811,8 @@ type jobStatusPayload struct {
 	ExtractedSize int64  `json:"extractedSize,omitempty"`
 	Error         string `json:"error,omitempty"`
 	Permanent     bool   `json:"permanent,omitempty"`
+
+	Container *containerReport `json:"container,omitempty"`
 }
 
 type jobStatusOption func(*jobStatusPayload)
@@ -863,6 +871,7 @@ func (w *ExtractionWorker) updateJobStatus(ctx context.Context, status string, f
 	p.Error = w.withoutArchiveKey(p.Error)
 
 	payload, _ := json.Marshal(p)
+	w.lastStatus.Store(w.now().UnixMilli())
 
 	endpoint := strings.TrimRight(w.cfg.WorkerAPIURL, "/") + fmt.Sprintf("/api/internal/jobs/%s/status", w.cfg.jobID())
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
