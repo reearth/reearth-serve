@@ -281,8 +281,9 @@ const PUT_RETRY_DELAYS_MS = [1000, 5000];
 const mayRetryPut = (status: number) => status >= 500 || status === 409 || status === 429;
 
 /**
- * The URL is signed to create only, so a 412 after a lost answer or a 5xx means
- * that the bytes arrived. Otherwise it means that somebody else used the URL.
+ * The URL is signed to create only. A 412 after a lost answer or a 5xx is taken
+ * as "the bytes arrived"; the completion checks them where it knows their hash.
+ * Any other 412 means that somebody else used the URL.
  */
 async function putWithRetry(url: string, headers: Record<string, string>, data: Uint8Array, deps: TransferDeps): Promise<void> {
   let mayBeStored = false;

@@ -66,7 +66,7 @@ The version row gains `sha256` (hex) and `integrity`:
 | `failed` | Declared hash did not match; the version is unreadable and is deleted |
 
 Clients **may declare** the hash on upload (`X-Content-SHA256`, or a field
-of the upload session). The CLI always does — the file is local, and a pass
+of the upload session), and must for a presigned upload in one part (§2). The CLI always does — the file is local, and a pass
 over a few hundred MB is cheaper than the upload. When no hash is declared,
 Serve computes and records one; the version is still `verified`, just not
 against a client claim.
@@ -593,8 +593,10 @@ before; there is no `blobs/` layer yet.
   hash takes no other bytes, and one that evaluates the condition takes no
   second write. The key belongs to one session, so the first write is always
   allowed. A client that lost the answer to its `PUT` sends it again. If it
-  then gets 412, the bytes arrived, and it goes on to the completion; the CLI
-  does. Thumbnail URLs carry neither
+  then gets 412, an object is already there, and it goes on to the completion;
+  the CLI does. Where the store checks the hash, that object is the client's
+  file. Where it does not, the completion compares the hashes, if the store
+  reports one or storage by hash is on. Thumbnail URLs carry neither
   header, because a thumbnail may be made again. A server without presigned
   uploads answers 501 before it asks for the hash, because older clients that
   send none then upload directly. R2 checks the hash (see Open issues), but not
