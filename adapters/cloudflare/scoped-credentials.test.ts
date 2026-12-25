@@ -81,7 +81,7 @@ test("a verification reads one object", async () => {
 describe("nothing is signed for", () => {
   const scope = { actions: ["GetObject"], paths: { objectPaths: ["k"] }, issuedAt: 1, expiresAt: 2 };
   test.each([
-    `http://${ACCOUNT}.r2.cloudflarestorage.com`, "https://s3.example.com", "https://acct.r2.cloudflarestorage.com",
+    `http://${ACCOUNT}.r2.cloudflarestorage.com`, "no URL", "https://s3.example.com", "https://acct.r2.cloudflarestorage.com",
     `https://${ACCOUNT}.r2.cloudflarestorage.com.example.com`, `https://${ACCOUNT}.r2.cloudflarestorage.com:8443`,
   ])("%s", async (endpoint) => {
     await expect(temporaryCredentials({ ...parent, endpoint }, scope)).rejects.toThrow("R2_S3_ENDPOINT");

@@ -53,7 +53,7 @@ export async function temporaryCredentials(
   parent: ObjectStoreCredentials,
   { actions, paths, issuedAt, expiresAt }: Scope,
 ): Promise<{ accessKeyId: string; secretAccessKey: string; sessionToken: string }> {
-  const { protocol, host } = new URL(parent.endpoint);
+  const { protocol, host } = URL.canParse(parent.endpoint) ? new URL(parent.endpoint) : { protocol: "", host: "" };
   const account = R2_HOST.exec(host)?.[1];
   if (!account || protocol !== "https:") {
     throw new Error("R2_SCOPED_CREDENTIALS needs R2_S3_ENDPOINT to be https://<account ID>.r2.cloudflarestorage.com");
