@@ -107,6 +107,19 @@ describe("the source tree", () => {
   test.each(RULES)("keeps rule %s", (rule) => {
     expect(violations(tree).filter((v) => v.rule === rule)).toEqual([]);
   });
+
+  test("keeps the S3 client, which needs Node's HTTP modules, out of the Worker", () => {
+    const files = new Map(tree.map((file) => [file.path, file]));
+    const reached = new Set(["runtime/cloudflare/index.ts"]);
+    for (const path of reached) {
+      for (const target of importsOf(files.get(path)!, STATIC_IMPORT_SPECIFIER)) {
+        const found = [`${target}.ts`, `${target}.tsx`, `${target}/index.ts`].find((candidate) => files.has(candidate));
+        if (found) reached.add(found);
+      }
+    }
+    expect(reached).toContain("adapters/container/run-env.ts");
+    expect(reached).not.toContain("adapters/s3/transport.ts");
+  });
 });
 
 describe("each rule reports a planted file", () => {
