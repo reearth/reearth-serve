@@ -1,16 +1,16 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { createSqliteClient } from "./memory/sqlite-node";
 import { FakeTransport } from "./memory/webhook-fixture";
 import { EventRecorder } from "./sql/events";
 import { SqlSiteHostStore } from "./sql/site-hosts";
-import { buildWebhooks, type WebhookEnv } from "./webhooks";
+import { buildWebhooks, parseWebhookSettings, type WebhookEnv } from "./webhooks";
 
 const KEYS = JSON.stringify({ active: "k1", keys: { k1: Buffer.alloc(32, 1).toString("base64") } });
 
 function build(env: WebhookEnv) {
   const sql = createSqliteClient();
   const allowed: string[][] = [];
-  const deps = buildWebhooks(env, {
+  const deps = buildWebhooks(parseWebhookSettings(env), {
     sql, events: new EventRecorder(sql, { webhooks: true }), siteHosts: new SqlSiteHostStore(sql),
     hosts: { baseUrl: "https://serve.example.com", siteHostSuffix: undefined, siteFallbackOrigin: undefined, compatApiHost: undefined, compatObjectsHost: undefined },
     transport: (hosts) => {
@@ -22,12 +22,33 @@ function build(env: WebhookEnv) {
   return { sql, deps, allowed };
 }
 
-test("webhooks are off without keys, and a malformed setting is an error", () => {
+test("webhooks are off without keys, and on with them", () => {
   expect(build({}).deps).toBeNull();
   expect(build({ WEBHOOK_SECRET_KEYS: "" }).deps).toBeNull();
-  expect(() => build({ WEBHOOK_SECRET_KEYS: "{}" })).toThrow("WEBHOOK_SECRET_KEYS");
-  expect(() => build({ WEBHOOK_SECRET_KEYS: KEYS, WEBHOOK_ALLOWED_INTERNAL_HOSTS: "10.0.0.1" })).toThrow("WEBHOOK_ALLOWED_INTERNAL_HOSTS");
   expect(build({ WEBHOOK_SECRET_KEYS: KEYS, WEBHOOK_ALLOWED_INTERNAL_HOSTS: "a.example.com" }).allowed).toEqual([["a.example.com"]]);
+});
+
+const SHORT = Buffer.alloc(31, 1).toString("base64");
+
+test.each<[string, WebhookEnv, string[]]>([
+  ["WEBHOOK_SECRET_KEYS", { WEBHOOK_SECRET_KEYS: "not-json-value" }, ["not-json-value"]],
+  ["WEBHOOK_SECRET_KEYS", { WEBHOOK_SECRET_KEYS: '{"active":"only-active"}' }, ["only-active"]],
+  ["WEBHOOK_SECRET_KEYS", { WEBHOOK_SECRET_KEYS: JSON.stringify({ active: "named-key", keys: { "named-key": SHORT } }) }, ["named-key", SHORT]],
+  ["WEBHOOK_SECRET_KEYS", { WEBHOOK_SECRET_KEYS: JSON.stringify({ active: "absent-key", keys: JSON.parse(KEYS).keys }) }, ["absent-key", "k1"]],
+  ["WEBHOOK_SECRET_KEYS", { WEBHOOK_SECRET_KEYS: JSON.stringify({ active: "k1", keys: { k1: "***" } }) }, ["***", "k1"]],
+  ["WEBHOOK_ALLOWED_INTERNAL_HOSTS", { WEBHOOK_SECRET_KEYS: KEYS, WEBHOOK_ALLOWED_INTERNAL_HOSTS: "a.example.com,receiver.internal" }, ["receiver.internal", "a.example.com"]],
+])("a bad %s leaves webhooks off and logs one error without the value: %j", (setting, env, values) => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    expect(build(env).deps).toBeNull();
+    expect(build(env).deps).toBeNull();
+    expect(log).toHaveBeenCalledTimes(1);
+    const line = log.mock.calls[0].join(" ");
+    expect(line).toContain(setting);
+    for (const value of values) expect(line).not.toContain(value);
+  } finally {
+    log.mockRestore();
+  }
 });
 
 test("a verified custom domain of any project is refused; an unverified or released claim is not", async () => {
