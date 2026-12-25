@@ -283,6 +283,8 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ CONTAINER_LAUNCHR: "docker" })).toThrow("CONTAINER_LAUNCHR");
     // Azure Container Apps and Distrobox set these in every container.
     expect(loadConfig({ CONTAINER_APP_NAME: "serve", CONTAINER_ID: "box" }).containerLauncher).toBe("none");
+    const ofKubernetes = { CONTAINER_REGISTRY_SERVICE_HOST: "10.0.0.1", CONTAINER_REGISTRY_SERVICE_PORT_HTTP: "80", CONTAINER_REGISTRY_PORT: "tcp://10.0.0.1:80", CONTAINER_REGISTRY_PORT_80_TCP_ADDR: "10.0.0.1" };
+    expect(loadConfig(ofKubernetes).containerLauncher).toBe("none");
   });
 
   test("a launcher that has only BASE_URL to call back to needs one that is not localhost", () => {

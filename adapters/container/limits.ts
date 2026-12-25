@@ -7,8 +7,11 @@ const KNOWN = [
   "CONTAINER_EXTRACTOR_IMAGE", "CONTAINER_EXTRACTOR_MEMORY_MB", "CONTAINER_EXTRACTOR_CPUS",
   "CONTAINER_THUMBNAIL_IMAGE", "CONTAINER_THUMBNAIL_MEMORY_MB", "CONTAINER_THUMBNAIL_CPUS", "CONTAINER_THUMBNAIL_TIMEOUT_SECONDS",
 ];
-/** Set by Azure Container Apps and by Distrobox in every container. */
-const OF_THE_PLATFORM = /^CONTAINER_(APP_.*|ID)$/;
+/**
+ * Set by Azure Container Apps, by Distrobox, and by Kubernetes for a service
+ * whose name starts with "container".
+ */
+const OF_THE_PLATFORM = /^CONTAINER_(APP_.*|ID|(.*_)?(SERVICE_HOST|SERVICE_PORT(_.*)?|PORT(_\d+_.*)?))$/;
 
 /** A misspelled limit would quietly mean its default. */
 export function refuseUnknownContainerSettings(env: Env): void {
