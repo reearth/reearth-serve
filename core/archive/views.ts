@@ -256,6 +256,7 @@ export function indexedView(
         // Copied, or one page still held would hold the bytes of all of them.
         const bytes = end === p + 1 ? read!.bytes : read!.bytes.slice(page.offset - offset, endOf(page));
         const table = readPage(bytes, page, fields.dataEnd);
+        // A bad page past the first is refused when its turn comes.
         if (!table || !accepts(table)) break;
         tables.push(table);
       }
