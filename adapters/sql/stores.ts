@@ -747,7 +747,7 @@ export class SqlVersionStore implements VersionStore {
     return parseVersionRow(row);
   }
 
-  async update(id: string, patch: Partial<Pick<AssetVersion, 'status' | 'userMeta' | 'hosting'>>): Promise<void> {
+  async update(id: string, patch: Partial<Pick<AssetVersion, 'status' | 'userMeta'>>): Promise<void> {
     const sets: string[] = [];
     const binds: SqlValue[] = [];
     let idx = 1;
@@ -759,22 +759,6 @@ export class SqlVersionStore implements VersionStore {
     if (patch.userMeta !== undefined) {
       sets.push(`user_meta = ?${idx++}`);
       binds.push(patch.userMeta ? JSON.stringify(patch.userMeta) : null);
-    }
-    if (patch.hosting !== undefined) {
-      // `meta` holds several system fields at once, so the column is read,
-      // merged and written back rather than overwritten — a plain SET would
-      // drop `contentEncoding`, `fileCount` and the rest. Two statements on a
-      // path that runs once per extraction; `json_set` would save one but ties
-      // the store to SQLite's JSON1 build in both runtimes.
-      const row = await queryFirst(this.db, "SELECT meta FROM asset_versions WHERE id = ?1", [id]);
-      if (!row) return;
-      let meta: Record<string, unknown> = {};
-      if (typeof row.meta === "string") {
-        try { meta = JSON.parse(row.meta) as Record<string, unknown>; } catch { meta = {}; }
-      }
-      meta.hosting = patch.hosting;
-      sets.push(`meta = ?${idx++}`);
-      binds.push(JSON.stringify(meta));
     }
 
     if (sets.length === 0) return;
