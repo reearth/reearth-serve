@@ -597,9 +597,8 @@ before; there is no `blobs/` layer yet.
   does. Thumbnail URLs carry neither
   header, because a thumbnail may be made again. A server without presigned
   uploads answers 501 before it asks for the hash, because older clients that
-  send none then upload directly. R2's S3 API reference does not list the `x-amz-checksum-*`
-  headers under `PutObject`, though its checksum table names SHA-256, so
-  store-side verification there is not confirmed. Completion therefore
+  send none then upload directly. R2 checks the hash (see Open issues), but not
+  every store does. Completion therefore
   trusts only what the store itself reports: when `head` returns a SHA-256
   for the object (R2 `checksums.sha256`), the row is `verified` (a
   different hash from the declared one is answered with 422 and the object is

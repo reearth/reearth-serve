@@ -46,8 +46,8 @@ export class R2PresignedUrlGenerator implements PresignedUrlGenerator {
    * `X-Amz-SignedHeaders`, so the client must send it verbatim — omitting or
    * altering it fails the signature. `createOnly` binds `If-None-Match: *` the
    * same way. The headers are returned for the session response to hand on.
-   * Whether R2 checks the body against the checksum, and the condition on a
-   * presigned URL, is not confirmed (ADR-017, Open issues).
+   * R2 checks the body against the checksum. Whether it checks the condition on
+   * a presigned URL is not confirmed (ADR-017, Open issues).
    */
   async generatePutUrl(key: string, contentType: string, expiresInSeconds: number, options?: PresignedPutOptions): Promise<PresignedPut> {
     const url = this.objectUrl(key);
