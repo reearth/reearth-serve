@@ -200,7 +200,6 @@ func generate(ctx context.Context, req generateRequest) error {
 
 		out, _, err := img.ExportWebp(&vips.WebpExportParams{
 			Quality:         spec.Quality,
-			StripMetadata:   true,
 			ReductionEffort: 4,
 		})
 		if err != nil {
@@ -270,6 +269,8 @@ func decode(buf []byte) (*vips.ImageRef, error) {
 	}
 	// Drops what the source says about itself, but not the orientation, which a
 	// viewer needs, or the colour profile, which the conversion of CMYK needs.
+	// Done here because newer versions of libvips drop the orientation as well
+	// when they are told to strip on export.
 	if err := img.RemoveMetadata(); err != nil {
 		img.Close()
 		return nil, fmt.Errorf("decode source: %w", err)
