@@ -13,7 +13,7 @@ import { isIP } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { serve, type HttpBindings, type ServerType } from "@hono/node-server";
 import { createApp } from "../../core/app";
-import { GATEWAY_PATH } from "../../adapters/object-gateway/gateway";
+import { GATEWAY_PATH } from "../../adapters/object-gateway/address";
 import { apexHost, isSiteHost } from "../../core/site/middleware";
 import { classifyCompatHost } from "../../core/compat/hosts";
 import { PUBLIC_SUFFIX_OVERRIDE_NOTICE } from "../../core/site/isolation";
