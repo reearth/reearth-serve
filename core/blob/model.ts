@@ -88,6 +88,29 @@ export function newBlobRef(scope: string, sha256: string): BlobRefKey {
   return { key: `${BLOB_PREFIX}${scope}/${sha256}/${crypto.randomUUID().replaceAll("-", "")}`, scope, sha256 };
 }
 
+const BLOB_INDEXES = [".container.v1", ".container-stripped.v1"] as const;
+
+/**
+ * Where the container index of the zip at `blobKey` is stored (ADR-018 §8). It
+ * is made from the bytes and one thing more: whether their single root folder
+ * is left out of the paths, which a row's filename decides. So a blob has at
+ * most two, shared by its rows. No row owns one; they go with the blob.
+ */
+export function blobIndexKey(blobKey: string, rootPrefix: string): string {
+  return blobKey + BLOB_INDEXES[rootPrefix === "" ? 0 : 1];
+}
+
+/** `blobKey` and every other object that lives and dies with it. */
+export function blobObjects(blobKey: string): string[] {
+  return blobKey.startsWith(BLOB_PREFIX) ? [blobKey, ...BLOB_INDEXES.map((suffix) => blobKey + suffix)] : [blobKey];
+}
+
+/** The blob an object under `blobs/` belongs to: itself, or the zip it indexes. */
+export function blobOfObject(key: string): string {
+  const suffix = BLOB_INDEXES.find((s) => key.endsWith(s));
+  return suffix ? key.slice(0, -suffix.length) : key;
+}
+
 /** An object to delete once nobody can be reading it, or writing it, any more. */
 export interface Retirement {
   key: string;

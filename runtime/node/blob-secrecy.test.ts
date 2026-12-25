@@ -41,7 +41,7 @@ function normaliser() {
 }
 
 /** What the uploader sees and causes, line by line, given what somebody else has stored. */
-async function observe(elsewhere: "the same bytes" | "other bytes", blobStorage: "true" | "false"): Promise<string[]> {
+async function observe(elsewhere: "the same bytes" | "other bytes", blobStorage: "true" | "false", holder: "somebody else" | "the uploader" = "somebody else"): Promise<string[]> {
   const runtime = buildNodeRuntime({ ANONYMOUS_UPLOAD_ENABLED: "true", BLOB_STORAGE_ENABLED: blobStorage });
   const { deps } = runtime;
   const storage = deps.storage as MemoryFileStorage;
@@ -75,8 +75,7 @@ async function observe(elsewhere: "the same bytes" | "other bytes", blobStorage:
     expect((await upload("/api/v1/assets", elsewhere === "the same bytes" ? body : unlike(body), name)).status).toBe(201);
   }
   await runCron(runtime);
-  // From here on it is somebody else.
-  sessionId = "";
+  if (holder === "somebody else") sessionId = "";
   expect((await upload("/api/v1/assets", bytes("first"), "first.txt")).status).toBe(201);
 
   const log: string[] = [];
@@ -142,4 +141,23 @@ describe.each(["true", "false"] as const)("BLOB_STORAGE_ENABLED=%s", (blobStorag
     expect(held.filter((line) => line.startsWith("store put"))).not.toHaveLength(0);
     expect(held.join("\n")).toContain([...TAGS][0]);
   });
+});
+
+// Inside one scope the bytes are shared, so the calls differ: a held body is
+// read and not written. The answers must not (ADR-017 §4).
+test("no answer tells an uploader that the scope held the bytes already", async () => {
+  const answers = async (elsewhere: "the same bytes" | "other bytes") => {
+    const lines = (await observe(elsewhere, "true", "the uploader")).filter((line) => !/^(store|ledger) /.test(line));
+    // The calls left out had IDs too, so number again by first appearance.
+    const order = new Map<string, string>();
+    return lines.map((line) => line.replace(/<id \d+>/g, (id) => {
+      if (!order.has(id)) order.set(id, `<${order.size}>`);
+      return order.get(id)!;
+    }));
+  };
+  const held = await answers("the same bytes");
+  expect(held).toEqual(await answers("other bytes"));
+  expect(held.join("\n")).toContain('"index":"container.v1"');
+  // Numbered IDs would hide a key that two rows share.
+  expect(held.join("\n")).not.toContain("blobs/");
 });

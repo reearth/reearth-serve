@@ -471,14 +471,20 @@ computing the checksum there. The index is keyed by the blob's SHA-256
 (ADR-017 §3), so every version in a workspace that points at the same
 blob shares one index.
 
-Until ADR-017 lands, the index is stored next to the original
-(`assets/{id}[/v/{vid}]/_archive/container.v1`) and its key is recorded in
-the asset or version row's system metadata. Readers take the key from the
-row and never derive it, so moving to blob keys changes only the writer,
-and a row whose index was never moved reads from the central directory.
-This is a deliberate interim deviation from keying by the blob's SHA-256:
-until then, versions that point at identical bytes each build their own
-index instead of sharing one.
+The index of a blob is stored beside it, as `{blob key}.container.v1`, or
+`.container-stripped.v1` where the paths leave out a single root folder. That
+depends on the filename of the row, so a blob has at most two indexes. Every
+upload writes the index again, with the same bytes: skipping it would show in
+the calls of the upload that the workspace held the file. It is deleted
+together with the blob, and a failed upload does not give it up, because
+other rows may read it.
+
+An original at its own key has its index next to it
+(`assets/{id}[/v/{vid}]/_archive/container.v1`). So does a presigned upload
+that is moved to a blob afterwards: its index stays, because it describes the
+same bytes. The key is recorded in the asset or version row's system metadata.
+Readers take it from the row and never derive it, and a row whose index is
+missing reads from the central directory.
 
 ## Alternatives Considered
 
