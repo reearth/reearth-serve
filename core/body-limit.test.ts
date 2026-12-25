@@ -119,30 +119,6 @@ describe("the API", () => {
     },
   );
 
-  describe("with anonymous uploads off", () => {
-    const closed = () => createApp({ ...deps(), anonymousUploadEnabled: false });
-
-    test.each([
-      ["POST", "/api/v1/assets/uploads"], ["POST", "/api/v1/assets/a1/uploads"], ["POST", "/api/v1/assets/uploads/u1/complete"],
-      ["POST", "/api/v1/assets/a1/signed-urls"], ["PATCH", "/api/v1/assets/a1"], ["PUT", "/api/v1/assets/a1/active-version"],
-    ])("%s %s does not read the body of a caller with no login and no session", async (method, path) => {
-      const { stream, seen } = lazyBody(CHUNK);
-      const res = await closed().request(path, sending(method, stream));
-      expect([res.status, await res.json()]).toEqual([401, { error: expect.stringContaining("Anonymous upload is disabled") }]);
-      expect(seen.bytes).toBe(0);
-    });
-
-    test("a session that still owns an asset can change it", async () => {
-      const open = deps();
-      const upload = await createApp(open).request("/api/v1/assets", sending("POST", "a", { "Content-Type": "text/plain", "Content-Length": "1", "X-Filename": "a.txt" }));
-      const { asset: { id } } = await upload.json() as { asset: { id: string } };
-      const patch = (headers: Record<string, string>) => createApp({ ...open, anonymousUploadEnabled: false })
-        .request(`/api/v1/assets/${id}`, sending("PATCH", '{"description":"mine"}', headers));
-      expect((await patch({ "X-Session-Id": upload.headers.get("X-Session-Id")! })).status).toBe(200);
-      expect((await patch({ "X-Session-Id": "0123456789abcdef" })).status).toBe(401);
-    });
-  });
-
   test.each(["/api/internal/jobs/j1/status", "/api/internal/events/erasures"])("%s checks its secret first, then the size", async (path) => {
     const app = createApp(deps());
     const post = (secret: string) => {

@@ -290,7 +290,7 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   if (body.status === "failed") {
     await failMirror({ storage: c.get("storage"), archives: c.get("archives"), archiveSettings: c.get("archiveSettings") }, job, { asset, version }, body.error ?? "reported by the extractor");
   }
-  if (asset && body.status !== "failed") {
+  if (asset && mirror && body.status !== "failed") {
     extendDemoExpiry(asset, ttl);
   }
 

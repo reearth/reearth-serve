@@ -1,5 +1,5 @@
 import type { FileStorage } from "../asset/repository";
-import { encodeIndex, pagesFit } from "./index-format";
+import { encodeIndex, indexFits } from "./index-format";
 import { directoryTable, holdDirectory, MAX_DIRECTORY, MEMORY_TABLE_LIMIT, surveyDirectory, type ArchiveSource } from "./reader";
 import { tableBytes } from "./table";
 import { locateDirectory, type DirectoryRefusal } from "./zip/directory";
@@ -48,7 +48,7 @@ export async function buildContainerIndex(
 
   const read = await directoryTable(storage, source, directory, surveyed);
   if (!read.ok) return read;
-  if (!pagesFit(read.table)) return { ok: true, skipped: "too-large", directory: span, rootPrefix };
+  if (!indexFits(read.table, rootPrefix)) return { ok: true, skipped: "too-large", directory: span, rootPrefix };
   const bytes = encodeIndex({ ...read, directory, sourceSize: source.size });
   if (!bytes) throw new Error(`container index for ${source.key}: the etag or root prefix does not fit the index header`);
   const index = typeof target === "string" ? target : target(rootPrefix);
