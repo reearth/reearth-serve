@@ -17,6 +17,7 @@ import {
 } from "./model";
 import { issueAccessKey, type AccessKey } from "./access-key";
 import { issueCredential } from "./credential";
+import { BUCKET_QUOTA, BucketQuotaReached } from "./repository";
 import { s3Origin } from "./s3/app";
 import { registerImportRoutes } from "./import-routes";
 
@@ -83,10 +84,10 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
       description:
         "Creates a bucket name that the storage compatibility API (ADR-019) maps onto this project's assets. " +
         "Names are unique across the server and follow GCS naming; `storage`, `upload`, `download` and `batch` are refused, because the API's own paths start with them. `mount` maps every key under a folder to one archive asset. " +
-        "`defaultObjectAccess` is the access a new object gets when its write names no ACL; it is `restricted` unless set to `public`. Admin or above.",
+        "`defaultObjectAccess` is the access a new object gets when its write names no ACL; it is `restricted` unless set to `public`. A project holds at most 20 buckets. Admin or above.",
       responses: {
         201: jsonResponse("Bucket created", compatBucketResponseSchema),
-        400: jsonError("Bad request"),
+        400: jsonError("Bad request, or the project has reached its limit of buckets"),
         401: jsonError("Authentication required"),
         403: jsonError("Forbidden"),
         404: jsonError("Project not found"),
@@ -112,6 +113,7 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
         if (!await c.get("compat").insertBucket(bucket)) return c.json({ error: "Bucket name is taken" }, 409);
       } catch (e) {
         if (e instanceof ProjectGone) return c.json({ error: "Project not found" }, 404);
+        if (e instanceof BucketQuotaReached) return c.json({ error: `Project has reached its limit of ${BUCKET_QUOTA} buckets` }, 400);
         throw e;
       }
       logDefaultAccess(name, access.value.id, null, bucket.defaultObjectAccess, c.get("user")!.id);

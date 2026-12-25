@@ -87,7 +87,10 @@ on its own, change the two in one `wrangler secret bulk`.
 ### 2. Buckets and keys
 
 A **compat bucket** is a name that belongs to one project. Its objects
-are that project's assets; there is no second store.
+are that project's assets; there is no second store. A project holds at most 20
+buckets, since names are shared by every project of a server. The insert itself
+checks the limit, so requests at once cannot pass it. One over it answers `400`.
+A project that already holds more keeps them.
 
 ```sql
 compat_buckets(name PRIMARY KEY, project_id, mount_rule, upstream, last_generation)
