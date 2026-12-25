@@ -101,6 +101,6 @@ test.each([["0", 501, 0], [undefined, 202, 1]])("with THUMBNAIL_MAX_MEGAPIXELS=%
   expect(await runtime.thumbnailQueue.depth()).toBe(before + queued);
 });
 
-test.each(["-1", "31", "2.5", "many"])("THUMBNAIL_MAX_MEGAPIXELS=%s is refused", (value) => {
+test.each(["-1", "25", "2.5", "many"])("THUMBNAIL_MAX_MEGAPIXELS=%s is refused", (value) => {
   expect(() => buildNodeRuntime({ THUMBNAIL_MAX_MEGAPIXELS: value })).toThrow(/THUMBNAIL_MAX_MEGAPIXELS/);
 });

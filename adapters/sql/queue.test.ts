@@ -56,6 +56,15 @@ describe("SqlJobQueue", () => {
     expect(second[0].body).toEqual({ id: "a" });
   });
 
+  test("only the last messages it gave up on are kept in memory", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { queue } = fixture({ maxAttempts: 1 });
+    for (let i = 0; i < 120; i++) await queue.send({ id: String(i) });
+    for (const message of await queue.receive(200)) message.retry();
+    expect(queue.dead).toHaveLength(100);
+    expect(queue.dead.at(-1)).toEqual({ id: "119" });
+  });
+
   test("a message that exhausts maxAttempts is dead-lettered, not requeued", async () => {
     const { queue } = fixture({ maxAttempts: 2 });
     await queue.send({ id: "a" });

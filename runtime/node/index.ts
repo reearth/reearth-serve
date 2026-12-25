@@ -25,7 +25,7 @@ import { PLAIN_NODE, type Platform } from "./platform";
 import { checkSettings } from "./settings";
 import { OpenBodies } from "./open-bodies";
 import { SmallBodies } from "./small-bodies";
-import type { NodeConfig } from "./config";
+import type { NodeConfig, Side } from "./config";
 import { withBodyRead } from "./request-body";
 
 /**
@@ -46,12 +46,6 @@ function pinClientIp(request: Request, env: HttpBindings | undefined, hops: numb
   else request.headers.delete("X-Forwarded-For");
 }
 
-/**
- * What one port answers. With `INTERNAL_PORT`, the paths for containers and the
- * cron answer there and nowhere else, whatever host a request names.
- */
-export type Side = "public" | "internal" | "both";
-
 /** The app decodes a path like this before it looks for a route, so a decision about a route has to as well. */
 function decoded(pathname: string): string {
   return pathname.replace(/(?:%[0-9a-f]{2})+/gi, (escapes) => {
@@ -67,11 +61,10 @@ const isInternalPath = (path: string) => path.startsWith("/internal/") || path.s
 
 export function createNodeHandler(
   runtime: NodeRuntime,
-  side: Side = "both",
+  side: Side = runtime.config.side,
 ): (request: Request, env?: HttpBindings) => Promise<Response> {
   const { storage, archives } = runtime.deps;
   const baseHost = apexHost(runtime.config.baseUrl);
-  const callbackHost = apexHost(runtime.config.containerCallbackUrl);
   const smallBodies = new SmallBodies();
   const app = createApp({ ...runtime.deps, storage: OpenBodies.recordedBy(storage), archives: { ...archives, storage } });
 
@@ -91,23 +84,13 @@ export function createNodeHandler(
     if (!throughProxy || !runtime.config.trustProxy) pinClientIp(request, env, throughProxy ? runtime.config.trustedProxyHops : 0);
     const url = new URL(request.url);
     const path = decoded(url.pathname);
-    const throughCallback = side === "both" && callbackHost !== null && request.headers.get("Host")?.toLowerCase() === callbackHost;
 
     if (side === "internal") {
+      // As received, because a URL has its dot segments resolved.
       const target = env?.incoming.url ?? `${url.pathname}${url.search}`;
       if (runtime.objectGateway && target.startsWith(`${GATEWAY_PATH}/`)) return runtime.objectGateway.handle(request, target);
       if (!isInternalPath(path)) return json({ error: "Not found" }, 404);
       if (baseHost) request.headers.set("Host", baseHost);
-    } else if (throughCallback) {
-      // As received, because a URL has its dot segments resolved.
-      const target = env?.incoming.url ?? `${url.pathname}${url.search}`;
-      if (runtime.objectGateway && target.startsWith(`${GATEWAY_PATH}/`)) return runtime.objectGateway.handle(request, target);
-      if (callbackHost !== baseHost) {
-        const internal = url.pathname === "/internal/cron" || url.pathname.startsWith("/api/internal/");
-        if (!internal) return json({ error: "Not found" }, 404);
-        // To the app, any host but its own is a site.
-        if (baseHost) request.headers.set("Host", baseHost);
-      }
     }
 
     // Load balancers and Docker probe by address, which the app would take for a site.
@@ -127,8 +110,7 @@ export function createNodeHandler(
     const host = request.headers.get("Host") ?? url.host;
     const compat = classifyCompatHost(host, { api: runtime.deps.compatApiHost, objects: runtime.deps.compatObjectsHost, s3: runtime.deps.compatS3?.host });
     const site = isSiteHost(host, { baseUrl: runtime.deps.baseUrl, suffix: runtime.deps.siteHostSuffix });
-    const hasOwnAddress = side === "public" || (side === "both" && callbackHost !== baseHost && !throughCallback);
-    if (hasOwnAddress && !compat && !site && isInternalPath(path)) return json({ error: "Not found" }, 404);
+    if (side === "public" && !compat && !site && isInternalPath(path)) return json({ error: "Not found" }, 404);
 
     // Files stream through. The compatibility layer limits the bodies it holds, but for this one.
     const streams = compat ? path !== "/token" : !site && takesFile(request.method, path);
@@ -240,7 +222,7 @@ function answersOf(handler: ReturnType<typeof createNodeHandler>, refused: Block
  */
 export function listen(runtime: NodeRuntime, onListen: () => void, jobs: BlockList | null = null): ServerType[] {
   const { port, internalPort, loopbackOnly, http2 } = runtime.config;
-  const fetch = answersOf(createNodeHandler(runtime, internalPort === null ? "both" : "public"), jobs);
+  const fetch = answersOf(createNodeHandler(runtime), jobs);
   const internal = internalPort === null ? [] : [serve({
     fetch: answersOf(createNodeHandler(runtime, "internal")),
     port: internalPort,

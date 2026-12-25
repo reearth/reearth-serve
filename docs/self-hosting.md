@@ -223,20 +223,21 @@ settings that every Node server has. These matter when you host Serve yourself:
 | `DATABASE_ALLOW_HTTP` | `false` | `true` allows `http://` to another machine. Use it only inside a private network |
 | `CONTAINER_LAUNCHER` | `none` | `docker`, or `ecs` and `cloud-run` in those clouds. With `none`, archives are not extracted |
 | `INTERNAL_PORT` | unset | A second port that answers only the cron and containers. The public port then refuses their paths. Required by `docker` and `ecs` |
-| `CONTAINER_CALLBACK_URL` | `BASE_URL` | Where jobs and the cron reach that port |
+| `SERVE_SIDE` | unset | `public` or `internal`: what a server with one port answers. Required by `cloud-run`, where the module starts one service for each |
+| `CONTAINER_CALLBACK_URL` | `BASE_URL` | Where jobs and the cron reach that port. With `SITE_HOST_SUFFIX`, another host than that of `BASE_URL` needs `INTERNAL_PORT` or `SERVE_SIDE` |
 | `CONTAINER_MAX_RUNNING` | `4` | Extractions at once, and as many jobs for thumbnails |
 | `CONTAINER_THUMBNAIL_TIMEOUT_SECONDS` | `300` | When a thumbnail job is stopped |
 | `CONTAINER_EXTRACTOR_MEMORY_MB` | `1024` with Docker | Memory of an extraction. The cloud modules set it |
 | `CONTAINER_THUMBNAIL_MEMORY_MB` | `4096` with Docker | Most memory of a thumbnail job, half of it for pixels in `/tmp`. With less, the largest images get no thumbnails |
-| `THUMBNAIL_MAX_MEGAPIXELS` | `16` | Images up to this size get thumbnails inside the server, 30 at most. Larger ones, GIFs and WebP other than plain lossy go to a job, or get none without a launcher. `0` sends all of them |
+| `THUMBNAIL_MAX_MEGAPIXELS` | `16` | Images up to this size get thumbnails inside the server, 24 at most. Larger ones, GIFs and WebP other than plain lossy go to a job, or get none without a launcher. `0` sends all of them |
 | `EXTRACTION_STUCK_THRESHOLD_SECONDS` | `1800` with a launcher | How long a job may be silent before it starts again |
 | `TRUSTED_PROXY_HOPS` | `0` | How many proxies append to `X-Forwarded-For`. Serve counts from the end, so a client cannot forge its address |
 | `TRUST_PROXY` | `false` | `true` only when the proxy replaces `X-Forwarded-For` and `CF-Connecting-IP`. Not together with `TRUSTED_PROXY_HOPS` |
 | `STOP_TIMEOUT_SECONDS` | `9` | How long requests may go on after SIGTERM. Keep it below what the platform waits. The AWS module sets 55 |
 | `HTTP2` | `false` | `true` speaks only HTTP/2 without TLS, for Cloud Run |
 
-A thumbnail of a 16-megapixel photo can take the server to about 700 MB of memory.
-It makes one at a time. An image that takes longer than two minutes twice gets none.
+Making thumbnails of one image can take the server to about 1 GB of memory at 16
+megapixels, and to 1.2 GB at 24. It makes one at a time. An image that takes longer than two minutes twice gets none.
 
 Apart from files, Serve reads at most 2 MiB of a request, and it has to arrive within
 30 seconds.
@@ -287,11 +288,11 @@ empty.
   the internet. They reach only Serve's internal port, and on AWS also the AWS
   services that start them. Docker cannot limit ports, so there Serve refuses
   connections from the jobs' network on its public port.
-- A report about a job is checked, and the end of a job is final until Serve starts
-  it again. A container that stays after its job ended is stopped by the cron.
+- A report about a job is checked, and the end that a run reports is final for that
+  run. What all runs of a job may store is limited. A container that stays after its job ended is stopped by the cron.
 - DNS lookups from jobs are not filtered on AWS and Google Cloud.
-- Traffic between the server, the database and the jobs is not encrypted by Serve
-  on Docker and AWS. It stays in a private network. Use `database_url` with an
+- Serve does not encrypt traffic between the server, the database and the jobs, on
+  Docker, AWS or Google Cloud. It stays in a private network. Use `database_url` with an
   `https://` database if you need more.
 - Presigned URLs on AWS stop working when the server's temporary keys end, which
   can be a few hours, even if they were made for longer.

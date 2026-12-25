@@ -21,6 +21,7 @@ export type ContainerSummary = z.infer<typeof summarySchema>;
 const networkSchema = z.object({
   Name: z.string(),
   Internal: z.boolean(),
+  EnableIPv6: z.boolean().optional(),
   Options: z.record(z.string(), z.string()).nullish(),
   IPAM: z.object({ Config: z.array(z.object({ Subnet: z.string() })).nullish() }).nullish(),
 });

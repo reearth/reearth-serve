@@ -6,6 +6,7 @@ import type { SqlClient, SqlStatement } from "../../core/sql/port";
  * which the cron queues a silent job again.
  */
 const LEASE_SECONDS = 25 * 60;
+const MAX_DEAD = 100;
 
 /**
  * `JobQueue` backed by a SQL outbox table (ADR-012 §4).
@@ -28,7 +29,7 @@ const LEASE_SECONDS = 25 * 60;
  * Requires `adapters/sql/migrations/0001_create_queue_and_kv.sql`.
  */
 export class SqlJobQueue<T> implements JobQueue<T> {
-  /** Bodies that ran out of attempts (Cloudflare would DLQ these). */
+  /** The last bodies that ran out of attempts (Cloudflare would DLQ these). */
   readonly dead: T[] = [];
 
   private readonly maxAttempts: number;
@@ -140,6 +141,7 @@ export class SqlJobQueue<T> implements JobQueue<T> {
 
   private bury(body: T, attempts: number): void {
     this.dead.push(body);
+    if (this.dead.length > MAX_DEAD) this.dead.shift();
     console.error(`Queue ${this.queue}: gave up after ${attempts} attempts on ${JSON.stringify(idsOf(body))}`);
   }
 }

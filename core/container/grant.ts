@@ -2,12 +2,16 @@ import { z } from "zod";
 import { bytesToBase64Url, decodeCanonicalBase64Url } from "../access/token";
 import { assetRoot, versionRoot } from "../asset/usecase/shared";
 import type { Job, JobType } from "../job/model";
+import { THUMBNAIL_SIZES, thumbnailFilename } from "../thumbnail/sizes";
 import type { ArchiveExtractorParams, IntegrityVerifierParams, ThumbnailGeneratorParams } from "./port";
 
 /** Launchers stop a job's container after 24 hours. The hour on top covers a slow start and that check. */
 const JOB_SECONDS = 25 * 60 * 60;
 /** Longer than any time limit a launcher gives a thumbnail run. */
 export const THUMBNAIL_GRANT_SECONDS = 30 * 60;
+
+/** A container that was taken over can test guesses of the secret against its own grant. */
+export const MIN_GRANT_SECRET_LENGTH = 32;
 
 /** An ID becomes part of a key prefix and of a callback path, so it holds no separator. */
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
@@ -42,6 +46,17 @@ export function thumbnailGrant(params: ThumbnailGeneratorParams, nowMs: number):
   return { kind: "thumbnail", assetId, versionId, sourceKey, expiresAt: Math.floor(nowMs / 1000) + THUMBNAIL_GRANT_SECONDS };
 }
 
+const LIFETIME_SECONDS: Record<RunGrant["kind"], number> = {
+  extract: JOB_SECONDS,
+  verify: JOB_SECONDS,
+  thumbnail: THUMBNAIL_GRANT_SECONDS,
+};
+
+/** When the grant was made, in Unix seconds. A later run of the same job has a later start. */
+export function startOf(grant: RunGrant): number {
+  return grant.expiresAt - LIFETIME_SECONDS[grant.kind];
+}
+
 export type ObjectAction = "read" | "write" | "delete";
 
 /** The only rule for which objects a run may touch. `key` must hold no dot segment. */
@@ -55,7 +70,7 @@ export function grantAllows(grant: RunGrant, action: ObjectAction, key: string):
     case "verify":
       return false;
     case "thumbnail":
-      return action === "write" && inside("_thumbs");
+      return action === "write" && THUMBNAIL_SIZES.some((size) => key === `${root}/_thumbs/${thumbnailFilename(size)}`);
   }
 }
 
@@ -80,22 +95,22 @@ export function grantCoversJob(grant: RunGrant, job: Job): boolean {
 }
 
 /**
- * Whether `token` is a grant, signed with `secret`, that covers this callback:
+ * The grant in `token` when it is signed with `secret` and covers this callback:
  * the status of its own job, or, for an extraction, whether its asset exists.
  */
-export async function isGrantedCallback(
+export async function grantForCallback(
   { secret, jobs }: { secret: string; jobs: { find(id: string): Promise<Job | null> } },
   token: string,
   method: string,
   path: string,
-): Promise<boolean> {
+): Promise<RunGrant | null> {
   const grant = await new RunGrantCodec(secret).verifyBearer(token, Date.now());
-  if (!grant || grant.kind === "thumbnail") return false;
-  if (method === "GET") return grant.kind === "extract" && path === `/api/internal/assets/${grant.assetId}/exists`;
-  if (method !== "POST" || path !== `/api/internal/jobs/${grant.jobId}/status`) return false;
+  if (!grant || grant.kind === "thumbnail") return null;
+  if (method === "GET") return grant.kind === "extract" && path === `/api/internal/assets/${grant.assetId}/exists` ? grant : null;
+  if (method !== "POST" || path !== `/api/internal/jobs/${grant.jobId}/status`) return null;
   const job = await jobs.find(grant.jobId);
   // The route says that the job is gone.
-  return !job || grantCoversJob(grant, job);
+  return !job || grantCoversJob(grant, job) ? grant : null;
 }
 
 export type S3KeyPair = { accessKeyId: string; secretAccessKey: string };

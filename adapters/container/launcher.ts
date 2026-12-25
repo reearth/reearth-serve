@@ -24,7 +24,7 @@ export type LauncherParts = {
 /** The parsed settings of a launcher, waiting for the rest of the server. */
 export type LauncherSetup = {
   kind: string;
-  /** The platform gives a server one port only, and keeps containers away from its public side itself. */
+  /** The platform gives a server one port only, so `SERVE_SIDE` takes the place of `INTERNAL_PORT`. */
   onePort?: true;
   create(parts: LauncherParts): RunLauncher;
 };

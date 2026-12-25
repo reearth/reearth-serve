@@ -1,5 +1,5 @@
 import type { MetadataStore, VersionStore } from "../../core/asset/repository";
-import { grantCoversJob, type RunGrant } from "../../core/container/grant";
+import { grantCoversJob, startOf, type RunGrant } from "../../core/container/grant";
 import type { Job } from "../../core/job/model";
 import type { JobStore } from "../../core/job/repository";
 
@@ -23,6 +23,17 @@ function endOf(job: Job): EndsAt {
   return (job.completedAt ?? job.updatedAt) + FINISHED_GRACE_MS;
 }
 
+/**
+ * Unix milliseconds. An end that the run itself reported holds for it also
+ * after Serve has started the job again, and a later run replaces it at once.
+ */
+function endOfRun(job: Job, startedAt: number): EndsAt {
+  const last = job.lastRun;
+  if (last && startedAt < last.startedAt) return UNKNOWN;
+  if (last?.endedAt !== undefined && startedAt === last.startedAt) return last.endedAt + FINISHED_GRACE_MS;
+  return endOf(job);
+}
+
 /** Over means that nothing is left to do for a container of the job. */
 export type JobPhase = "pending" | "running" | "over";
 
@@ -42,7 +53,7 @@ export class RunLookup {
   }
 
   async isActive(grant: RunGrant, nowMs: number): Promise<boolean> {
-    const id = JSON.stringify([grant.kind, grant.assetId, grant.versionId, grant.kind !== "thumbnail" && grant.jobId]);
+    const id = JSON.stringify(grant);
     let known = this.#cache.get(id);
     if (!known || nowMs >= known.staleAt) {
       if (this.#cache.size >= MAX_CACHED) this.#cache.clear();
@@ -61,6 +72,6 @@ export class RunLookup {
     }
     const job = await jobs.find(grant.jobId);
     if (!job || !grantCoversJob(grant, job) || (job.versionId ?? undefined) !== grant.versionId) return UNKNOWN;
-    return endOf(job);
+    return endOfRun(job, startOf(grant));
   }
 }

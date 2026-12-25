@@ -42,7 +42,7 @@ resource "google_compute_region_network_endpoint_group" "server" {
   name                  = "${var.name}-server"
   region                = var.region
   network_endpoint_type = "SERVERLESS"
-  cloud_run { service = google_cloud_run_v2_service.server[0].name }
+  cloud_run { service = google_cloud_run_v2_service.server["internal"].name }
 }
 
 resource "google_compute_region_backend_service" "internal" {
@@ -58,8 +58,7 @@ resource "google_compute_region_backend_service" "internal" {
   }
 }
 
-# Serve answers only internal paths on this host. A job that names another host
-# gets no further than here.
+# A job that names another host gets no further than here.
 resource "google_compute_region_url_map" "internal" {
   count  = var.server_digest == null ? 0 : 1
   name   = "${var.name}-internal"

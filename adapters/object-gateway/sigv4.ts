@@ -144,7 +144,11 @@ export function decodeStrictly(text: string): string {
 }
 
 /** `chunks`, whose last one is held back until the whole body is known to match `expected`. */
-export async function* verifiedBody(chunks: AsyncIterable<Uint8Array>, expected: PayloadHash): AsyncGenerator<Uint8Array> {
+export async function* verifiedBody(
+  chunks: AsyncIterable<Uint8Array>,
+  expected: PayloadHash,
+  beforeLast?: () => Promise<void>,
+): AsyncGenerator<Uint8Array> {
   const hash = createHash("sha256");
   let held: Uint8Array | undefined;
   for await (const chunk of chunks) {
@@ -155,6 +159,7 @@ export async function* verifiedBody(chunks: AsyncIterable<Uint8Array>, expected:
   if (expected !== null && hash.digest("hex") !== expected) {
     throw new Refusal(400, "XAmzContentSHA256Mismatch", "the body does not match its signed SHA-256");
   }
+  await beforeLast?.();
   if (held) yield held;
 }
 

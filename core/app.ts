@@ -17,7 +17,7 @@ import { composeSiteHostResolver } from "./site/resolver";
 import { bindsCaller, tenancyErrorResponse, tenancyMiddleware, TENANCY_RETRY_AFTER_SECONDS } from "./tenancy/middleware";
 import type { AppEnv, DeliveryHost, Deps } from "./types";
 import type { BearerVerifier } from "./access/restricted";
-import { isGrantedCallback } from "./container/grant";
+import { grantForCallback } from "./container/grant";
 import { buildSpec, jsonError, jsonResponse } from "./openapi";
 import { compatHostMiddleware, type CompatHost } from "./compat/hosts";
 import { compatApiOrigin } from "./compat/handler";
@@ -153,7 +153,8 @@ export function createApp(deps: Deps) {
   app.route("/api/internal/events", eventInternalRoutes);
 
   // Internal API (no versioning, no compatibility guarantee).
-  // Requires shared secret — these routes mutate job/asset state from the
+  // Requires the shared secret, or the grant that a container run gets for its
+  // own job. These routes mutate job/asset state from the
   // extraction container, so they must never be reachable from public callers.
   // Asset IDs are embedded in public file URLs, so without auth an attacker
   // who sees a permalink could mark the victim's job failed or "complete"
@@ -417,8 +418,11 @@ function internalApiAuth(expected: string | undefined, jobs: Deps["jobs"]): Midd
     }
     const header = c.req.header("Authorization") ?? "";
     const m = header.match(/^Bearer\s+(.+)$/);
-    if (!m || !(timingSafeEqual(m[1], expected) || (await isGrantedCallback({ secret: expected, jobs }, m[1], c.req.method, c.req.path)))) {
-      return c.json({ error: "Unauthorized" }, 401);
+    if (!m) return c.json({ error: "Unauthorized" }, 401);
+    if (!timingSafeEqual(m[1], expected)) {
+      const grant = await grantForCallback({ secret: expected, jobs }, m[1], c.req.method, c.req.path);
+      if (!grant) return c.json({ error: "Unauthorized" }, 401);
+      c.set("runGrant", grant);
     }
     await next();
   };

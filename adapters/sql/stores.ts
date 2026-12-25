@@ -53,6 +53,7 @@ const JOB_META_KEYS = [
   "restarts",
   "retryExtractedSize",
   "failureClass",
+  "lastRun",
 ];
 
 // Cap unbounded list results so a runaway workspace/project doesn't ship the

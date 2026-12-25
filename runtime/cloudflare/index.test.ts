@@ -49,7 +49,7 @@ describe("the cleanup trigger", () => {
   };
 
   test.each([["short", "s".repeat(31)], ["missing", undefined]])("says that a %s internal secret is too short, and no more", async (_, secret) => {
-    expect(await run(secret)).toEqual(["INTERNAL_API_SECRET is shorter than 32 characters"]);
+    expect(await run(secret)).toEqual(["INTERNAL_API_SECRET is shorter than 32 characters, so no extraction starts"]);
   });
 
   test("says nothing about one that is long enough", async () => {

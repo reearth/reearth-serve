@@ -57,6 +57,8 @@ describe("LibsqlClient when the server fails", () => {
     ["hangs up", hangUp],
     ["hangs up halfway through the answer", hangUpHalfway],
     ["answers 502", json({}, 502)],
+    ["answers 408", json({}, 408)],
+    ["answers 499", json({}, 499)],
     ["is busy", sqlError("SQLITE_BUSY")],
     ["is over its limit", json({}, 429)],
   ])("a read is repeated when the server %s", async (_name, failure) => {
@@ -69,6 +71,8 @@ describe("LibsqlClient when the server fails", () => {
     ["hangs up", hangUp],
     ["hangs up halfway through the answer", hangUpHalfway],
     ["answers 502", json({}, 502)],
+    ["answers 408", json({}, 408)],
+    ["answers 499", json({}, 499)],
     ["answers something else", notHrana],
     ["does not answer in time", silence],
   ])("a write is sent once and reported as unknown when the server %s", async (_name, failure) => {

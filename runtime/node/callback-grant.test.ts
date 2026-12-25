@@ -119,15 +119,12 @@ describe("a report that a container made up", () => {
     expect((await runtime.deps.jobs.find("job1"))?.error).toBe("a".repeat(4096));
   });
 
-  test("cannot reopen a job, or move its end", async () => {
-    for (const end of ["failed", "completed"]) {
-      expect(await request("POST", path, await bearer(), { status: end })).toBe(200);
-      const { status, completedAt } = (await runtime.deps.jobs.find("job1"))!;
-      expect(await request("POST", path, await bearer(), { status: "running" })).toBe(409);
-      expect(await request("POST", path, await bearer(), { status: end })).toBe(200);
-      expect(await runtime.deps.jobs.find("job1")).toMatchObject({ status, completedAt });
-    }
-    expect(await request("POST", path, await bearer(), { status: "failed" })).toBe(409);
+  test.each(["failed", "completed"])("cannot reopen a job that %s, or move its end", async (end) => {
+    expect(await request("POST", path, await bearer(), { status: end })).toBe(200);
+    const { status, completedAt } = (await runtime.deps.jobs.find("job1"))!;
+    expect(await request("POST", path, await bearer(), { status: "running" })).toBe(409);
+    expect(await request("POST", path, await bearer(), { status: end })).toBe(200);
+    expect(await runtime.deps.jobs.find("job1")).toMatchObject({ status, completedAt });
   });
 
   test("runs the last steps of a completed job again when they failed", async () => {
@@ -151,11 +148,72 @@ describe("a report that a container made up", () => {
     expect(await request("POST", path, await bearer(), { status: "running" })).toBe(409);
     expect(await runtime.deps.jobs.find("job1")).toMatchObject({ status: "completed" });
   });
+});
 
-  test("is welcome again once Serve has started the job again", async () => {
-    await request("POST", path, await bearer(), { status: "failed" });
-    const job = (await runtime.deps.jobs.find("job1"))!;
-    await runtime.deps.jobs.save({ ...job, status: "pending" });
-    expect(await request("POST", path, await bearer(), { status: "running" })).toBe(200);
+describe("the end that a run reports", () => {
+  const path = "/api/internal/jobs/job1/status";
+  const first = () => bearer();
+  const second = () => bearer({ expiresAt: expiresAt + 60 });
+  const report = async (token: Promise<string>, status: string, more: object = {}) => request("POST", path, await token, { status, ...more });
+  const job = async () => (await runtime.deps.jobs.find("job1"))!;
+  const change = async (fields: object) => runtime.deps.jobs.save({ ...(await job()), ...fields });
+
+  test("is final for that run", async () => {
+    expect(await report(first(), "failed", { error: "why" })).toBe(200);
+    expect(await report(first(), "completed", { fileCount: 1 })).toBe(409);
+    expect(await report(first(), "failed", { error: "another reason", permanent: true })).toBe(200);
+    expect(await job()).toMatchObject({ status: "failed", error: "why" });
+    expect((await job()).retryCount).toBeFalsy();
+  });
+
+  test("stays final when Serve starts the job again", async () => {
+    await report(first(), "failed");
+    await change({ status: "pending" });
+    for (const status of ["running", "completed", "failed"]) expect(await report(first(), status), status).toBe(409);
+    expect((await job()).status).toBe("pending");
+    expect(await report(second(), "running")).toBe(200);
+    expect(await report(first(), "completed")).toBe(409);
+    expect(await report(second(), "completed", { fileCount: 3 })).toBe(200);
+    expect(await job()).toMatchObject({ status: "completed", fileCount: 3 });
+  });
+
+  test("is not taken from a run that a later one has replaced", async () => {
+    expect(await report(second(), "running")).toBe(200);
+    for (const status of ["running", "completed", "failed"]) expect(await report(first(), status), status).toBe(409);
+    expect(await job()).toMatchObject({ status: "running" });
+  });
+
+  test("still counts when Serve had given up on a silent run", async () => {
+    await report(first(), "running");
+    await change({ status: "failed", completedAt: Date.now(), error: "no progress", retryCount: 6 });
+    expect(await report(first(), "running")).toBe(409);
+    expect(await report(first(), "completed", { fileCount: 3 })).toBe(200);
+    expect(await job()).toMatchObject({ status: "completed", fileCount: 3 });
+  });
+
+  test("keeps a job closed for a later run too, until Serve has started it again", async () => {
+    await report(first(), "failed", { error: "disk full" });
+    expect(await report(second(), "running")).toBe(409);
+    expect(await job()).toMatchObject({ status: "failed", error: "disk full" });
+    await change({ status: "pending" });
+    expect(await report(second(), "running")).toBe(200);
+  });
+
+  test("is final for a silent run that reports a failure after Serve had given up", async () => {
+    await report(first(), "running");
+    await change({ status: "failed", completedAt: Date.now(), error: "no progress", retryCount: 6 });
+    expect(await report(first(), "failed", { error: "disk full" })).toBe(200);
+    expect((await job()).error).toBe("no progress");
+    expect(await report(first(), "completed")).toBe(409);
+  });
+
+  test("is final for a verification too", async () => {
+    await runtime.deps.metadata.save({ id: "a1", filename: "data.zip", contentType: "application/zip", size: 1, createdAt: 1, expiresAt: 0, integrity: "pending" }, 0);
+    await runtime.deps.jobs.save({ id: "check1", assetId: "a1", type: "integrity-verification", status: "running", createdAt: 1, updatedAt: 1 });
+    const token = await new RunGrantCodec(SECRET).bearer({ ...grant, kind: "verify", jobId: "check1" });
+    const check = (body: object) => request("POST", "/api/internal/jobs/check1/status", token, body);
+    expect(await check({ status: "failed" })).toBe(200);
+    expect(await check({ status: "completed", sha256: "a".repeat(64) })).toBe(409);
+    expect((await runtime.deps.metadata.find("a1"))?.integrity).toBe("pending");
   });
 });

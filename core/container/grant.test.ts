@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { JobType } from "../job/model";
-import { grantAllows, isGrantedCallback, RunGrantCodec, type ObjectAction, type RunGrant } from "./grant";
+import { grantAllows, grantForCallback, RunGrantCodec, type ObjectAction, type RunGrant } from "./grant";
 
 const NOW = 1_800_000_000_000;
 const expiresAt = NOW / 1000 + 60;
@@ -51,7 +51,7 @@ describe("callbacks", () => {
     const found = job && { id: "j1", assetId: "a1", type: "archive-extraction" as const, status: "running" as const, createdAt: NOW, updatedAt: NOW, ...job };
     const jobs = { find: async (id: string) => (found?.id === id ? found : null) };
     const token = await codec.bearer({ ...grant, expiresAt: Math.floor(Date.now() / 1000) + 60 });
-    return isGrantedCallback({ secret: "shared-secret", jobs }, token, method, path);
+    return (await grantForCallback({ secret: "shared-secret", jobs }, token, method, path)) !== null;
   }
 
   test("an extraction reports on its job and asks about its asset", async () => {

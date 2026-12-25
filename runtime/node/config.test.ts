@@ -25,7 +25,16 @@ describe("loadConfig", () => {
 
   test("containers call back at BASE_URL unless CONTAINER_CALLBACK_URL names another origin", () => {
     expect(loadConfig({ BASE_URL: "https://serve.test" }).containerCallbackUrl).toBe("https://serve.test");
-    expect(loadConfig({ CONTAINER_CALLBACK_URL: "http://serve:8788/" }).containerCallbackUrl).toBe("http://serve:8788");
+    expect(loadConfig({ INTERNAL_PORT: "8789", CONTAINER_CALLBACK_URL: "http://serve:8789/" }).containerCallbackUrl).toBe("http://serve:8789");
+  });
+
+  test("with site hosts, CONTAINER_CALLBACK_URL with another host needs a side that answers it", () => {
+    const withoutSites = { BASE_URL: "https://serve.test", CONTAINER_CALLBACK_URL: "http://serve:8788" };
+    expect(loadConfig(withoutSites).containerCallbackUrl).toBe("http://serve:8788");
+    const env = { ...withoutSites, SITE_HOST_SUFFIX: ".sites.example.net", SITE_REGISTRABLE_DOMAIN: "example.net" };
+    expect(() => loadConfig(env)).toThrow("CONTAINER_CALLBACK_URL with another host than BASE_URL needs INTERNAL_PORT or SERVE_SIDE");
+    expect(loadConfig({ ...env, SERVE_SIDE: "internal" }).side).toBe("internal");
+    expect(loadConfig({ ...env, CONTAINER_CALLBACK_URL: "http://localhost:8788" }).side).toBe("both");
   });
 
   test.each(["serve:8788", "ftp://serve", "http://serve/path", "http://user:hunter2@serve", "http://serve?x=1"])(
@@ -276,6 +285,15 @@ describe("loadConfig", () => {
     ["a server that listens on loopback only", { ANONYMOUS_UPLOAD_ENABLED: "true" }, "loopback"],
   ])("a launcher with %s refuses to start", (_, settings, message) => {
     expect(() => loadConfig({ ...LAUNCHER, ...settings })).toThrow(message);
+  });
+
+  test("a misspelled container setting refuses to start, with a launcher or without", () => {
+    expect(() => loadConfig({ ...LAUNCHER, CONTAINER_MAX_RUNING: "8" })).toThrow("unknown container setting: CONTAINER_MAX_RUNING");
+    expect(() => loadConfig({ CONTAINER_LAUNCHR: "docker" })).toThrow("CONTAINER_LAUNCHR");
+    // Azure Container Apps and Distrobox set these in every container.
+    expect(loadConfig({ CONTAINER_APP_NAME: "serve", CONTAINER_ID: "box" }).containerLauncher).toBe("none");
+    const ofKubernetes = { CONTAINER_REGISTRY_SERVICE_HOST: "10.0.0.1", CONTAINER_REGISTRY_SERVICE_PORT_HTTP: "80", CONTAINER_REGISTRY_PORT: "tcp://10.0.0.1:80", CONTAINER_REGISTRY_PORT_80_TCP_ADDR: "10.0.0.1" };
+    expect(loadConfig(ofKubernetes).containerLauncher).toBe("none");
   });
 
   test("a launcher that has only BASE_URL to call back to needs one that is not localhost", () => {

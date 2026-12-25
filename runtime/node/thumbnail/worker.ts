@@ -1,5 +1,6 @@
 import { parentPort, workerData } from "node:worker_threads";
 import type { ImageTask, TaskResult } from "./generator";
+import { requireAllowedSize } from "./image-size";
 
 const { source, format, maxPixels } = workerData as ImageTask;
 
@@ -10,8 +11,7 @@ class PlainImageData {
   readonly height: number;
 
   constructor(data: Uint8ClampedArray, width: number, height: number) {
-    // Every decoder ends here, so a header that lied about the size does not matter.
-    if (width * height > maxPixels) throw new Error(`the image has more pixels than its header says or than allowed: ${width} x ${height}`);
+    requireAllowedSize(width, height, maxPixels);
     this.data = data;
     this.width = width;
     this.height = height;

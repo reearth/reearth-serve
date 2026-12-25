@@ -6,6 +6,7 @@ import { parseDeliveryTokenKeys, type DeliveryKeyRing } from "../../core/access/
  * it can be unit-tested without opening a database or a socket.
  */
 import type { LauncherSetup } from "../../adapters/container/launcher";
+import { refuseUnknownContainerSettings } from "../../adapters/container/limits";
 import { parseLibsqlConfig, type LibsqlConfig } from "../../adapters/libsql/config";
 import { parseS3Config, parseS3Location, type S3ClientConfig } from "../../adapters/s3/config";
 import { parseTenancyConfig, type TenancyConfig } from "../../adapters/tenancy";
@@ -18,7 +19,8 @@ import { compatApiOrigin } from "../../core/compat/handler";
 import { parseNoticeConfig, type NoticeConfig } from "../../core/compat/notice-config";
 import { parseUpstreams, type UpstreamProfile } from "../../core/compat/upstream";
 import { checkSiteIsolation } from "../../core/site/isolation";
-import { isApexHost, normalizeSiteHostSuffix, siteHostLabel } from "../../core/site/middleware";
+import { isApexHost, isSiteHost, normalizeSiteHostSuffix, siteHostLabel } from "../../core/site/middleware";
+import { MIN_GRANT_SECRET_LENGTH } from "../../core/container/grant";
 import { parseStorageQuotas, type StorageQuotas } from "../../core/usage/quota";
 import { anonymousUploadEnabled } from "../../core/auth/anonymous-upload";
 import { DEFAULT_BACKFILL_BATCH_SIZE } from "../../core/integrity/backfill";
@@ -28,6 +30,9 @@ import { PLAIN_NODE, type Platform } from "./platform";
 
 /** What starts containers for archives and large images. */
 export type ContainerLauncherConfig = "none" | LauncherSetup;
+
+/** What one port answers: clients, or containers and the cron, or everyone. */
+export type Side = "public" | "internal" | "both";
 
 export type NodeConfig = {
   port: number;
@@ -55,8 +60,13 @@ export type NodeConfig = {
    * unset it defaults to localhost on a public host too.
    */
   loopbackOnly: boolean;
-  /** `INTERNAL_PORT`: a port of its own for containers and the cron. Null answers them on `port`. */
+  /** `INTERNAL_PORT`: a port of its own for containers and the cron. */
   internalPort: number | null;
+  /**
+   * What `port` answers. `SERVE_SIDE` sets it where a server gets one port only,
+   * as on Cloud Run: two servers then run, one for each side.
+   */
+  side: Side;
   /**
    * `HTTP2=true`: speak HTTP/2 without TLS, and nothing else, for a proxy such
    * as Cloud Run's, which limits the size of files over HTTP/1.
@@ -112,8 +122,7 @@ export type NodeConfig = {
   originalVersions: OriginalVersionsMode;
   /**
    * `CONTAINER_CALLBACK_URL`: where containers reach this server, often a name
-   * on a private network. It defaults to `BASE_URL`. On its host, when that is
-   * another one, only the internal endpoints answer.
+   * on a private network. It defaults to `BASE_URL`.
    */
   containerCallbackUrl: string;
   /**
@@ -142,17 +151,17 @@ const DEFAULT_ASSET_TTL_SECONDS = 3600;
 const DEFAULT_STOP_TIMEOUT_SECONDS = 9;
 /** The extractor reports every two minutes. Without a launcher, sooner retries would only use up a job's few. */
 const DEFAULT_STUCK_THRESHOLD_SECONDS = { withLauncher: 30 * 60, without: 24 * 60 * 60 };
-const MIN_LAUNCHER_SECRET_LENGTH = 32;
-/** A photo of a phone. Decoding one that large takes about half a gigabyte for a few seconds. */
+/** A photo of a phone. Measured: the hungriest one takes the process to 940 MiB for a few seconds. */
 const DEFAULT_THUMBNAIL_MEGAPIXELS = 16;
-/** Beyond this, the codecs reach their own memory limit. */
-const MAX_THUMBNAIL_MEGAPIXELS = 30;
+/** Measured: 1.2 GiB. The server has 2 GiB in Compose and in the cloud modules, and 30 megapixels take 1.5 of them. */
+const MAX_THUMBNAIL_MEGAPIXELS = 24;
 
 export type Env = Record<string, string | undefined>;
 
 /** Each setting that can be wrong on its own. `loadConfig` stops at the first mistake. */
 export const settingParsers = (platform: Platform): ((env: Env) => unknown)[] => [
   checkSwitches,
+  refuseUnknownContainerSettings,
   checkSiteIsolation,
   (env) => containerLauncher(env, platform),
   (env) => objectStoreConfig(env, platform),
@@ -165,6 +174,7 @@ export const settingParsers = (platform: Platform): ((env: Env) => unknown)[] =>
   proxyHops,
   (env) => portOf(env, "PORT"),
   (env) => portOf(env, "INTERNAL_PORT"),
+  serveSide,
   (env) => positive(env, "ASSET_TTL_SECONDS", 1),
   (env) => positive(env, "EXTRACTION_STUCK_THRESHOLD_SECONDS", 1),
   (env) => positive(env, "INTEGRITY_BACKFILL_BATCH_SIZE", 1),
@@ -181,9 +191,11 @@ export const settingParsers = (platform: Platform): ((env: Env) => unknown)[] =>
 
 export function loadConfig(env: Env, platform: Platform = PLAIN_NODE): NodeConfig {
   checkSwitches(env);
+  refuseUnknownContainerSettings(env);
   const port = portOf(env, "PORT") ?? DEFAULT_PORT;
   const internalPort = portOf(env, "INTERNAL_PORT");
   if (internalPort === port) throw new Error("INTERNAL_PORT must not be PORT");
+  const ownSide = serveSide(env);
   const isolation = checkSiteIsolation(env);
   const baseUrl = baseUrlOf(env);
   const compatHosts = compatHostsOf(env);
@@ -193,6 +205,10 @@ export function loadConfig(env: Env, platform: Platform = PLAIN_NODE): NodeConfi
   const containerCallbackUrl = env.CONTAINER_CALLBACK_URL
     ? callbackUrl(env.CONTAINER_CALLBACK_URL, { compatHosts, siteHostSuffix: env.SITE_HOST_SUFFIX })
     : baseUrl;
+  // With site hosts, any other host is a site's, so the cron would get 404 there.
+  if (ownSide === null && internalPort === null && isSiteHost(new URL(containerCallbackUrl).host, { baseUrl, suffix: env.SITE_HOST_SUFFIX })) {
+    throw new Error("CONTAINER_CALLBACK_URL with another host than BASE_URL needs INTERNAL_PORT or SERVE_SIDE");
+  }
   const objectStore = objectStoreConfig(env, platform);
   const loopbackOnly = anonymousUpload && env.ANONYMOUS_UPLOAD_IN_PRODUCTION !== "true";
   if (env.HTTP2 === "true" && loopbackOnly) throw new Error("HTTP2=true is for a server behind a proxy, and this one listens on loopback only");
@@ -200,11 +216,15 @@ export function loadConfig(env: Env, platform: Platform = PLAIN_NODE): NodeConfi
     if (internalPort === null && !launcher.onePort) {
       throw new Error("a container launcher needs INTERNAL_PORT: containers read untrusted files and must not reach the public port");
     }
+    if (internalPort === null && ownSide === null) {
+      throw new Error(`CONTAINER_LAUNCHER=${launcher.kind} needs SERVE_SIDE: one server for clients, and one for containers and the cron`);
+    }
     requireLauncherSettings({ objectStore, loopbackOnly, containerCallbackUrl, internalApiSecret: env.INTERNAL_API_SECRET });
   }
   return {
     port,
     internalPort,
+    side: ownSide ?? (internalPort === null ? "both" : "public"),
     baseUrl,
     // ":memory:" is the default on purpose: an unconfigured run is a scratch
     // run, and a stray SQLite file in the working directory is worse than
@@ -304,9 +324,8 @@ function requireLauncherSettings(settings: {
 }): void {
   const required = "a container launcher needs";
   if (!settings.objectStore) throw new Error(`${required} OBJECT_STORE_*: containers read and write files there`);
-  if ((settings.internalApiSecret ?? "").length < MIN_LAUNCHER_SECRET_LENGTH) {
-    // A container that was taken over can test guesses against its own grant.
-    throw new Error(`${required} INTERNAL_API_SECRET with at least ${MIN_LAUNCHER_SECRET_LENGTH} random characters`);
+  if ((settings.internalApiSecret ?? "").length < MIN_GRANT_SECRET_LENGTH) {
+    throw new Error(`${required} INTERNAL_API_SECRET with at least ${MIN_GRANT_SECRET_LENGTH} random characters`);
   }
   if (isApexHost(new URL(settings.containerCallbackUrl).host, "", undefined)) {
     throw new Error(`${required} CONTAINER_CALLBACK_URL, an address of this server that containers can reach; localhost is the container itself`);
@@ -344,6 +363,14 @@ function portOf(env: Env, name: string): number | null {
   if (!value) return null;
   if (!/^\d{1,5}$/.test(value) || Number(value) < 1 || Number(value) > 65_535) throw new Error(`${name} must be a port from 1 to 65535`);
   return Number(value);
+}
+
+function serveSide(env: Env): "public" | "internal" | null {
+  const value = env.SERVE_SIDE;
+  if (!value) return null;
+  if (value !== "public" && value !== "internal") throw new Error('SERVE_SIDE must be "public" or "internal"');
+  if (env.INTERNAL_PORT) throw new Error("set only one of SERVE_SIDE and INTERNAL_PORT");
+  return value;
 }
 
 /** Read by comparing with "true", so anything else would quietly mean no. */

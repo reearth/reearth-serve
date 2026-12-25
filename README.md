@@ -270,7 +270,9 @@ A request body that is not a file holds at most 2 MiB (2,097,152 bytes); a large
 | `POST` | `/api/v1/assets/uploads` | Create presigned upload session (`sha256` required unless multipart) |
 | `POST` | `/api/v1/assets/:id/uploads` | Create presigned upload session for a new version of an asset (`sha256` required unless multipart) |
 | `POST` | `/api/v1/assets/uploads/:id/complete` | Complete upload session: answers with the new asset, or with the new version. Answers `422` and has the cleanup cron delete the file when it is larger than the declared `size` |
-| `POST` | `/api/v1/assets/:id/extract` | Start archive extraction |
+| `POST` | `/api/v1/assets/:id/extract` | Start archive extraction. `409` when its job changed meanwhile |
+| `POST` | `/api/v1/assets/:id/thumbnails` | Generate the asset's thumbnails again: of the current version, or of the asset when it has no versions. `202` when queued, `501` when this server cannot generate them |
+| `POST` | `/api/v1/assets/:id/versions/:versionId/thumbnails` | Generate one version's thumbnails again |
 | `POST` | `/api/v1/assets/:id/signed-urls` | Mint a delivery token for a restricted asset (`{ prefix?, versionId?, expiresIn? }`) |
 | `GET` | `/api/v1/assets/:id/hosts` | List the asset's site hosts (named subdomains and custom domains) |
 | `GET` | `/api/v1/assets/:id/hosts/:hostname` | Get one host, with the DNS still to publish while a custom domain is unverified |
@@ -280,11 +282,11 @@ A request body that is not a file holds at most 2 MiB (2,097,152 bytes); a large
 | `DELETE` | `/api/v1/assets/:id/hosts/:hostname` | Release a name (410 and held for 30 days; a custom domain that was never verified is free at once and answers 404) |
 | `GET` | `/api/v1/jobs` | List jobs (`?limit=&cursor=`) |
 | `GET` | `/api/v1/jobs/:id` | Get extraction job status |
-| `POST` | `/api/v1/jobs/:id/retry` | Retry a failed job. `400` when it is completed or nothing is left to run |
+| `POST` | `/api/v1/jobs/:id/retry` | Retry a failed job. `400` when it is completed or nothing is left to run, `409` when it changed meanwhile |
 | `GET` | `/api/v1/me` | Get current user info + every workspace the user belongs to |
 | `GET` | `/api/v1/projects` | List projects (`?workspaceId=` filter) |
 | `POST` | `/api/v1/projects` | Create project |
-| `GET` | `/api/v1/projects/:id` | Get project |
+| `GET` | `/api/v1/projects/:id` | Get project, with its `storageUsage` (`null` while nothing has been counted) |
 | `DELETE` | `/api/v1/projects/:id` | Delete project (409 while it still has an asset) |
 | `GET` | `/api/v1/projects/:id/hosts` | List every site host in the project |
 | `GET` | `/api/v1/projects/:id/compat/buckets` | List the project's storage compatibility buckets (ADR-019) |
@@ -295,7 +297,7 @@ A request body that is not a file holds at most 2 MiB (2,097,152 bytes); a large
 | `POST` | `/api/v1/projects/:id/compat/credentials` | Issue a key file for one bucket (`{ bucket, role, label? }`, role `viewer` or `editor`); shown once |
 | `DELETE` | `/api/v1/projects/:id/compat/credentials/:credentialId` | Revoke a credential. When its workspace is deactivated in an external directory, an operator revokes it with [`npm run keys:revoke`](./docs/external-directory/README.md#deactivating-a-workspace) |
 | `POST` | `/api/v1/workspaces` | Create workspace |
-| `GET` | `/api/v1/workspaces/:id` | Get workspace |
+| `GET` | `/api/v1/workspaces/:id` | Get workspace, with its `storageUsage` (`null` while nothing has been counted) |
 | `DELETE` | `/api/v1/workspaces/:id` | Delete workspace |
 | `GET` | `/api/v1/workspaces/:id/members` | List workspace members |
 | `POST` | `/api/v1/workspaces/:id/members` | Add member |
@@ -314,7 +316,7 @@ The OpenAPI document also covers file delivery (`/files/{id}/{path}`, marked `se
 | `GET` | `/api/internal/assets/:id/exists` | Container → Worker asset existence check |
 | `POST` | `/api/internal/events/erasures` | Operator request to erase a person (`{"userId"}`) or a project (`{"projectId"}`) from the event log |
 
-The first two endpoints require `Authorization: Bearer $INTERNAL_API_SECRET` — set it via `wrangler secret put INTERNAL_API_SECRET` in production. Use at least 32 random characters: a later release will require it, and until then the cleanup trigger logs a line when it is shorter. Without the secret configured the Worker rejects those requests and the extraction container will not be launched.
+The first two endpoints require `Authorization: Bearer $INTERNAL_API_SECRET` — set it via `wrangler secret put INTERNAL_API_SECRET` in production, with at least 32 random characters. A container sends a signed grant for its own job instead. Without the secret, or with a shorter one, Serve starts no extraction containers. Without it, the Worker also rejects those requests.
 
 **After upgrading from a version whose containers got the secret itself.** Older containers held `INTERNAL_API_SECRET` while they read uploaded archives. Containers now get a grant that is signed with it. Replace the secret once:
 

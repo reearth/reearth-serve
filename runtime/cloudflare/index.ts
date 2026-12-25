@@ -6,6 +6,7 @@ import { classifyCompatHost } from "../../core/compat/hosts";
 import { handleScheduled } from "../../core/cleanup/handler";
 import { handleEventSchedule } from "../../core/event/scheduled";
 import { deliverDue, type DeliveryBudget } from "../../core/webhook/deliver";
+import { MIN_GRANT_SECRET_LENGTH } from "../../core/container/grant";
 import { handleQueue } from "../../core/extraction/handler";
 import { handleThumbnailQueue } from "../../core/thumbnail/handler";
 import { toQueueMessages } from "../../adapters/cloudflare/queues";
@@ -32,9 +33,6 @@ const EVENTS_CRON = "5-55/10 * * * *";
  * subrequests each they stay far below the 10,000 of a paid plan.
  */
 const WEBHOOK_BUDGET: DeliveryBudget = { attempts: 200, concurrency: 5 };
-
-/** Container runs will need this much of the secret, so an operator has to know before. */
-const MIN_INTERNAL_SECRET_LENGTH = 32;
 
 const requestHandler = createRequestHandler(
   () => import("virtual:react-router/server-build"),
@@ -84,8 +82,8 @@ export default {
   async scheduled({ cron }, env, _ctx) {
     const deps = buildDeps(env, archives);
     if (cron === EVENTS_CRON) return handleEventSchedule(deps, WEBHOOK_BUDGET);
-    if ((env.INTERNAL_API_SECRET ?? "").length < MIN_INTERNAL_SECRET_LENGTH) {
-      console.warn(`INTERNAL_API_SECRET is shorter than ${MIN_INTERNAL_SECRET_LENGTH} characters`);
+    if ((env.INTERNAL_API_SECRET ?? "").length < MIN_GRANT_SECRET_LENGTH) {
+      console.warn(`INTERNAL_API_SECRET is shorter than ${MIN_GRANT_SECRET_LENGTH} characters, so no extraction starts`);
     }
     await handleScheduled(deps);
   },

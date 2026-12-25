@@ -33,8 +33,8 @@ run "nothing_is_reachable_by_default" {
   variables { server_digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000" }
 
   assert {
-    condition     = google_cloud_run_v2_service.server[0].ingress == "INGRESS_TRAFFIC_INTERNAL_ONLY"
-    error_message = "The service must be internal."
+    condition     = alltrue([for server in google_cloud_run_v2_service.server : server.ingress == "INGRESS_TRAFFIC_INTERNAL_ONLY"])
+    error_message = "The services must be internal."
   }
 
   assert {
@@ -86,6 +86,31 @@ run "jobs_reach_only_the_server" {
   assert {
     condition     = one(google_compute_region_url_map.internal[0].host_rule).hosts == toset(["serve.private"]) && google_dns_record_set.internal.rrdatas == tolist(["10.88.0.5"])
     error_message = "The load balancer must know the host that jobs and the cron use."
+  }
+}
+
+run "a_public_service_does_not_answer_containers" {
+  command = plan
+
+  variables {
+    server_digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    ingress       = "all"
+    settings      = { SERVE_SIDE = "both" }
+  }
+
+  assert {
+    condition = { for side, server in google_cloud_run_v2_service.server : side => [
+      server.ingress, one([for env in server.template[0].containers[0].env : env.value if env.name == "SERVE_SIDE"]),
+      ] } == {
+      public   = ["INGRESS_TRAFFIC_ALL", "public"]
+      internal = ["INGRESS_TRAFFIC_INTERNAL_ONLY", "internal"]
+    }
+    error_message = "Only the public side may be open, and each service must know its side."
+  }
+
+  assert {
+    condition     = google_compute_region_network_endpoint_group.server[0].cloud_run[0].service == "serve-internal"
+    error_message = "Jobs and the cron must reach the internal side."
   }
 }
 

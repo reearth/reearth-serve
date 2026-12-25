@@ -24,6 +24,7 @@ export interface RunService {
   start(kind: RunKind, subject: string, env: RunEnvironment): Promise<string>;
   /** Null while the run goes on. */
   exitStatus(id: string): Promise<number | null>;
+  /** Also succeeds when the run has ended already. */
   stop(id: string): Promise<void>;
 }
 
@@ -95,10 +96,15 @@ export class CloudContainerLauncher implements RunLauncher {
       const runs = await service.active(kind);
       if (kind === "extract") this.#watch.keepOnly(runs.map(({ id }) => id));
       for (const run of runs) {
-        const tooOld = this.#now() - run.createdAt > limit;
-        if (!tooOld && !(kind === "extract" && this.#watch.shouldStop(run, await phaseOf(run.subject), this.#now()))) continue;
-        console.log(`Stopping run ${run.id}: ${tooOld ? `it is older than ${limit / 1000} seconds` : "its job is over, or has heard nothing from it"}`);
-        await service.stop(run.id);
+        try {
+          const tooOld = this.#now() - run.createdAt > limit;
+          if (!tooOld && !(kind === "extract" && this.#watch.shouldStop(run, await phaseOf(run.subject), this.#now()))) continue;
+          console.log(`Stopping run ${run.id}: ${tooOld ? `it is older than ${limit / 1000} seconds` : "its job is over, or has heard nothing from it"}`);
+          await service.stop(run.id);
+        } catch (e) {
+          // The next sweep tries again.
+          console.error(`Could not stop run ${run.id}:`, e);
+        }
       }
     }
   }
