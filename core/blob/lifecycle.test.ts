@@ -32,7 +32,7 @@ import { SqlBlobRefStore } from "../../adapters/sql/blob-refs";
 import { SqlCompatStore } from "../../adapters/sql/compat";
 import { SqlAtomicWrites } from "../../adapters/sql/writes";
 import {
-  SqlCleanupPendingStore, SqlJobStore, SqlMetadataStore, SqlProjectStore, SqlVersionStore,
+  SqlCleanupPendingStore, SqlJobStore, SqlMetadataStore, SqlProjectStore, SqlStorageUsageStore, SqlVersionStore,
 } from "../../adapters/sql/stores";
 import type { FileStorage, PresignedUrlGenerator } from "../asset/repository";
 import { deleteAsset } from "../asset/usecase/delete";
@@ -182,6 +182,7 @@ class World {
       limits: { subrequestBudget: 700 },
       blobRefs: new SqlBlobRefStore(db),
       compat: new SqlCompatStore(db),
+      storageUsage: new SqlStorageUsageStore(db),
       storage, cache,
       uploadSessions: new KeyValueUploadSessionStore(cache),
       serviceAuthorizer: { check: async () => true },
@@ -558,7 +559,9 @@ const session: Action = (w) => {
     if (multipart) w.parts.set(key, data);
     else await w.clientPut(key, data);
     const complete = async () => {
-      await completeUploadSession(w.deps.uploadSessions, w.deps.writes, w.deps.metadata, w.deps.storage, w.presigned, id, TTL_SECONDS, BASE,
+      const session = await w.deps.uploadSessions.find(id);
+      if (!session) return;
+      await completeUploadSession(w.deps.uploadSessions, w.deps.writes, w.deps.metadata, w.deps.storage, w.presigned, session, TTL_SECONDS, BASE,
         multipart ? [{ partNumber: 1, etag: "e" }] : undefined, {
           projectId: "p1", usageScopes: ["project:p1", "workspace:w1"], blobRefs: w.deps.blobRefs, blobStorage: w.blobStorage,
           verificationQueue: { send: async (m) => { w.queue.push(m); } },
@@ -628,7 +631,7 @@ const removeVersion: Action = async (w, sql) => {
     const version = await w.deps.versions.find(id);
     const asset = version && await w.deps.metadata.find(version.assetId);
     if (!asset) return;
-    await deleteVersion(w.deps.versions, w.deps.metadata, w.deps.writes, asset.id, id, {
+    await deleteVersion(w.deps.versions, w.deps.writes, asset.id, id, {
       storage: w.deps.storage, pendingCleanup: w.deps.pendingCleanup, usageScopes: await usageScopesFor(w.deps.projects, asset.projectId),
     });
   });
@@ -684,9 +687,9 @@ const extend: Action = async (w, sql) => {
 };
 
 async function cron(w: World): Promise<void> {
-  const { metadata, storage, jobs, versions, pendingCleanup, blobRefs, cache } = w.deps;
+  const { metadata, storage, jobs, pendingCleanup, blobRefs, cache } = w.deps;
   const budget = new SubrequestBudget(700);
-  await cleanupExpiredAssets(metadata, storage, jobs, w.deps, { versions, budget });
+  await cleanupExpiredAssets(metadata, storage, jobs, w.deps, { budget });
   await sweepUploads(w.deps, Date.now());
   await drainPendingCleanups(storage, pendingCleanup, budget);
   await sweepBlobs({ blobRefs, storage, cache }, budget);

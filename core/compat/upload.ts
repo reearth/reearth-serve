@@ -1,9 +1,9 @@
 import type { Deps } from "../types";
 import type { ProjectAction } from "../auth/permissions";
 import type { ServicePrincipal } from "../auth/types";
-import { commitEngine, stagingPrefix, type Held } from "./commit";
+import { commitEngine, ownedAt, stagingPrefix, type Held } from "./commit";
 import { createHasher, hashingStream, initialHashState, type HashState } from "./hash";
-import { authorizeBucket, HOLD_STALE_MS, lengthChecked, type ObjectLayer, type ObjectLayerDeps } from "./layer";
+import { authorizeBucket, HOLD_STALE_MS, largestHashed, largestStored, lengthChecked, scopesOf, type ObjectLayer, type ObjectLayerDeps } from "./layer";
 import type {
   CompatError, CredentialId, ExactHashes, ObjectInfo, ObjectKey, PutMeta, Result, StagedPart, UploadId, UploadPhase, UploadSession,
 } from "./model";
@@ -34,10 +34,13 @@ export type CancelResult = { kind: "cancelled" } | Extract<UploadStatus, { kind:
 
 export type DeclaredHashes = { crc32c: number | null; md5: Uint8Array | null };
 
+/** The bytes a chunk may hold, since one request hashes it, and an upload, since one write stores it. */
+export type SizeLimits = { chunk: number; upload: number };
+
 type Open = Extract<UploadPhase, { state: "open" }>;
 const invalid = (message: string): ChunkDecision => ({ kind: "reject", error: { code: "invalid", message } });
 
-export function applyChunk(session: UploadSession, chunk: Chunk, now: number): ChunkDecision {
+export function applyChunk(session: UploadSession, chunk: Chunk, now: number, largest: SizeLimits): ChunkDecision {
   const { phase } = session;
   if (phase.state === "committed") return { kind: "ack" };
   if (phase.state === "failed") return { kind: "reject", error: phase.error };
@@ -47,6 +50,7 @@ export function applyChunk(session: UploadSession, chunk: Chunk, now: number): C
     return invalid(`The upload's total is ${phase.total} bytes, not ${chunk.total}.`);
   }
   const total = chunk.total ?? phase.total;
+  if ((total ?? 0) > largest.upload) return { kind: "reject", error: { code: "too_large" } };
   if (chunk.start === null) return finalizing(phase.received, total);
   const end = chunk.start + chunk.size;
   if (total !== null && end > total) return invalid(`The chunk ends at byte ${end}, past the total of ${total} bytes.`);
@@ -54,6 +58,7 @@ export function applyChunk(session: UploadSession, chunk: Chunk, now: number): C
   if (chunk.start !== phase.received) {
     return invalid(`The chunk starts at byte ${chunk.start}, but the upload holds ${phase.received} bytes.`);
   }
+  if (chunk.size > largest.chunk || end > largest.upload) return { kind: "reject", error: { code: "too_large" } };
   if (phase.parts.length >= MAX_CHUNKS) return invalid(`An upload holds at most ${MAX_CHUNKS} chunks. Use a larger chunk size.`);
   return { kind: "stage", final: end === total, total };
 }
@@ -92,12 +97,12 @@ export function resumableUploads(
   const { compat, storage } = deps;
   const engine = commitEngine(deps, layer, now);
 
-  async function sessionFor(id: string, bucket: string, action: ProjectAction): Promise<Result<UploadSession>> {
+  async function sessionFor(id: string, bucket: string, action: ProjectAction): Promise<Result<{ session: UploadSession; scopes: string[] }>> {
     const auth = await authorizeBucket(deps, service, bucket, action);
     if (!auth.ok) return auth;
     const session = await compat.findUpload(id as UploadId);
     if (session?.protocol !== "gcs" || session.bucket !== bucket || session.credentialId !== service.id) return fail({ code: "no_such_upload" });
-    return { ok: true, value: session };
+    return { ok: true, value: { session, scopes: scopesOf(auth.value.project) } };
   }
 
   async function settled(id: UploadId): Promise<Result<UploadStatus>> {
@@ -136,6 +141,8 @@ export function resumableUploads(
     try {
       await storage.put(key, hashed.stream, "application/octet-stream", size);
     } catch (e) {
+      // The object may be there all the same, as when the store's answer was lost.
+      await engine.dropStaged(key);
       if (counted.lengthMismatched()) return fail({ code: "invalid", message: "The chunk does not match its Content-Range." });
       throw e;
     }
@@ -147,16 +154,29 @@ export function resumableUploads(
       ? await sealed(session.id, received, hashState, parts)
       : { state: "open", received, total: decision.total, hashState, parts };
     if (mismatch || !(await compat.updateUpload(session.id, session.revision, next))) {
-      await storage.delete(key);
+      await engine.dropStaged(key);
       return mismatch ? fail({ code: "invalid", message: mismatch }) : settled(session.id);
     }
     if (next.state === "committing") return finish(engine.commit({ ...session, revision: session.revision + 1 }, next), session.id);
     return { ok: true, value: { kind: "incomplete", received } };
   }
 
-  async function seal(session: UploadSession, open: Open, declared: DeclaredHashes): Promise<Result<UploadStatus>> {
+  /** Checks the quota. An answer when another request moved the session, and with it the counter, first. */
+  async function admitted({ id, revision }: UploadSession, scopes: string[], size: number): Promise<Result<UploadStatus> | null> {
+    try {
+      await deps.storageUsage.admit(scopes, size);
+      return null;
+    } catch (e) {
+      if ((await compat.findUpload(id))?.revision === revision) throw e;
+      return settled(id);
+    }
+  }
+
+  async function seal(session: UploadSession, scopes: string[], open: Open, declared: DeclaredHashes): Promise<Result<UploadStatus>> {
     const mismatch = declaredMismatch(declared, createHasher(open.hashState).digest());
     if (mismatch) return fail({ code: "invalid", message: mismatch });
+    const moved = await admitted(session, scopes, open.received);
+    if (moved) return moved;
     const next = await sealed(session.id, open.received, open.hashState, open.parts);
     if (!(await compat.updateUpload(session.id, session.revision, next))) return settled(session.id);
     return finish(engine.commit({ ...session, revision: session.revision + 1 }, next), session.id);
@@ -170,6 +190,7 @@ export function resumableUploads(
         const admitted = await layer.admitsOverwrite(raw, key, meta);
         if (!admitted.ok) return admitted;
       }
+      await deps.storageUsage.admit(scopesOf(auth.value.project), 1);
       const session: UploadSession = {
         id: crypto.randomUUID().replaceAll("-", "") as UploadId,
         protocol: "gcs",
@@ -190,18 +211,32 @@ export function resumableUploads(
         await body?.cancel();
         return found;
       }
-      const session = found.value;
+      const { session, scopes } = found.value;
       const { phase } = session;
-      const decision = applyChunk(session, chunk, now());
+      const decision = applyChunk(session, chunk, now(), { chunk: largestHashed(deps), upload: largestStored(deps) });
       if (decision.kind === "stage" && phase.state === "open" && chunk.start !== null) {
+        let moved: Result<UploadStatus> | null;
+        try {
+          moved = await admitted(session, scopes, chunk.start + chunk.size);
+        } catch (e) {
+          await body?.cancel();
+          throw e;
+        }
+        if (moved) {
+          await body?.cancel();
+          return moved;
+        }
         return stage(session, phase, chunk.start, chunk.size, body, decision, declared);
       }
       await body?.cancel();
       switch (decision.kind) {
         case "reject": return fail(decision.error);
         case "commit":
-          if (phase.state === "open") return seal(session, phase, declared);
-          if (phase.state === "committing") return finish(engine.takeOver(session, phase), session.id);
+          if (phase.state === "open") return seal(session, scopes, phase, declared);
+          if (phase.state === "committing") {
+            if (ownedAt(phase, now())) return fail({ code: "busy" });
+            return await admitted(session, scopes, phase.size) ?? finish(engine.takeOver(session, phase), session.id);
+          }
           return answer(session);
         default: return answer(session);
       }
@@ -209,15 +244,16 @@ export function resumableUploads(
 
     async status(id, bucket) {
       const found = await sessionFor(id, bucket, "read_asset");
-      return found.ok ? answer(found.value) : found;
+      return found.ok ? answer(found.value.session) : found;
     },
 
     async cancel(id, bucket) {
       const found = await sessionFor(id, bucket, "create_asset");
       if (!found.ok) return found;
-      const { phase } = found.value;
+      const { session } = found.value;
+      const { phase } = session;
       if (phase.state === "committed") return { ok: true, value: { kind: "committed", info: phase.result } };
-      if (!(await engine.abandon(found.value))) return fail({ code: "busy" });
+      if (!(await engine.abandon(session))) return fail({ code: "busy" });
       return { ok: true, value: { kind: "cancelled" } };
     },
   };

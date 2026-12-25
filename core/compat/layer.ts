@@ -9,7 +9,6 @@ import { NotGzipError } from "../asset/compression";
 import { uploadAsset } from "../asset/usecase/upload";
 import { uploadVersion, type UploadVersionResult } from "../asset/usecase/upload-version";
 import { deleteAsset } from "../asset/usecase/delete";
-import { updateAsset } from "../asset/usecase/update-asset";
 import { setAssetAccess } from "../asset/usecase/set-access";
 import { accessModeOf } from "../access/resolve";
 import { decideGrant, type GrantRequest } from "./acl";
@@ -40,7 +39,7 @@ export type ObjectLayerDeps = Pick<
   Deps,
   | "compat" | "projects" | "serviceAuthorizer" | "metadata" | "versions" | "writes" | "storage" | "ttlSeconds"
   | "baseUrl" | "extractionQueue" | "thumbnailQueue" | "pendingCleanup" | "siteHosts" | "cache" | "siteHostSuffix"
-  | "dns" | "customHostnames" | "siteFallbackOrigin" | "archives" | "archiveSettings" | "blobRefs" | "recordAs" | "compatUpstreams" | "compatNotice" | "limits"
+  | "dns" | "customHostnames" | "siteFallbackOrigin" | "archives" | "archiveSettings" | "blobRefs" | "recordAs" | "compatUpstreams" | "compatNotice" | "limits" | "storageUsage"
 >;
 
 export type ListPage = { objects: ObjectInfo[]; prefixes: string[]; nextPageToken: string | null };
@@ -140,9 +139,22 @@ const KEY_IS_TAKEN: CompatError = { code: "conflict", message: "The key already 
 
 type Described = { kind: "stored"; bucket: CompatBucket; r: Resolved; info: ObjectInfo } | ({ kind: "upstream" } & UpstreamHit);
 
+/** The largest object S3 and Cloud Storage hold. */
+const LARGEST_OBJECT_BYTES = 5 * 1024 ** 4;
+
+/** The largest object one write can store. */
+export function largestStored({ limits }: Pick<ObjectLayerDeps, "limits">): number {
+  return Math.min(LARGEST_OBJECT_BYTES, limits.storedBytesPerRequest ?? Infinity);
+}
+
+/** The largest object one request can both hash and store. */
+export function largestHashed(deps: Pick<ObjectLayerDeps, "limits">): number {
+  return Math.min(largestStored(deps), deps.limits.hashedBytesPerRequest ?? Infinity);
+}
+
 /** Whether one request can hash `size` bytes within its processor time. */
-export function hashable({ limits }: Pick<ObjectLayerDeps, "limits">, size: number): boolean {
-  return limits.hashedBytesPerRequest === undefined || size <= limits.hashedBytesPerRequest;
+export function hashable(deps: Pick<ObjectLayerDeps, "limits">, size: number): boolean {
+  return size <= largestHashed(deps);
 }
 
 export async function authorizeBucket(
@@ -290,7 +302,7 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
         versionId,
         ...(held
           ? { publish: held.publish }
-          : { replaces: replacedBy(meta, live), blob: atOwnKey }),
+          : { replaces: replacedBy(meta, live) ?? null, blob: atOwnKey }),
       });
     } catch (e) {
       if (e instanceof NotCurrent) return fail({ code: "precondition_failed" });
@@ -303,16 +315,8 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
     if (!result) return fail({ code: (await compat.findBucket(bucket.name)) ? "busy" : "no_such_bucket" });
     const hashes = await checked.digest();
     if (result.generation !== undefined) return { ok: true, value: infoOf(bucket, key, asset, result.version, { generation: result.generation, hashes }) };
-    return activate(bucket, key, asset, result.version, hashes, replacedBy(meta, live) !== undefined);
-  }
-
-  async function activate(
-    bucket: CompatBucket, key: ObjectKey, asset: AssetMetadata, version: AssetVersion, hashes: ExactHashes, cleared: boolean,
-  ): Promise<Result<ObjectInfo>> {
-    // A write that names what it replaces has cleared the active version itself.
-    if (asset.activeVersionId && !cleared) await updateAsset(deps.metadata, deps.versions, asset.id, { activeVersionId: null });
-    const stored = await recordWrite(bucket, { objectRef: version.id, assetId: asset.id }, hashes);
-    return { ok: true, value: infoOf(bucket, key, asset, version, stored) };
+    const stored = await recordWrite(bucket, { objectRef: result.version.id, assetId: asset.id }, hashes);
+    return { ok: true, value: infoOf(bucket, key, asset, result.version, stored) };
   }
 
   async function writeAsset(
@@ -600,6 +604,7 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
       const { bucket, project } = auth.value;
       if (!commit && !hashable(deps, body.size)) return fail({ code: "too_large" });
       const scopes = scopesOf(project);
+      if (!commit) await deps.storageUsage.admit(scopes, body.size);
       for (let attempt = 0; attempt < CLAIM_ATTEMPTS; attempt++) {
         const found = await resolve(bucket, key);
         if (!found.ok) return found;

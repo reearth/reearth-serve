@@ -11,6 +11,7 @@ import {
 import { ProjectGone } from "../../core/asset/repository";
 import type { Row, SqlClient, SqlStatement, SqlValue } from "../../core/sql/port";
 import type { SqlGuard } from "./blob-refs";
+import { CLEANUP_REQUEUE } from "./cleanup";
 import { queryAll, queryFirst, toBytes } from "./helpers";
 import { SqlAccessKeyStore, SqlUploadPartStore } from "./compat-s3";
 import { VERSION_ROWS } from "./original-versions";
@@ -300,12 +301,21 @@ export class SqlCompatStore implements CompatStore {
     return row ? parseUpload(row) : null;
   }
 
-  async updateUpload(id: UploadId, revision: number, phase: UploadPhase): Promise<boolean> {
-    const result = await this.db.execute(
-      "UPDATE compat_uploads SET phase = ?3, revision = ?2 + 1 WHERE id = ?1 AND revision = ?2",
-      [id, revision, encodePhase(phase)],
-    );
-    return result.rowsAffected > 0;
+  async updateUpload(id: UploadId, revision: number, phase: UploadPhase, reclaim: string[] = []): Promise<boolean> {
+    const update = {
+      sql: "UPDATE compat_uploads SET phase = ?3, revision = ?2 + 1 WHERE id = ?1 AND revision = ?2",
+      args: [id, revision, encodePhase(phase)],
+    };
+    if (reclaim.length === 0) return (await this.db.execute(update.sql, update.args)).rowsAffected > 0;
+    const results = await this.db.batch([
+      {
+        sql: `INSERT INTO cleanup_pending (prefix, created_at) SELECT value, ?4 FROM json_each(?3)
+          WHERE EXISTS (SELECT 1 FROM compat_uploads WHERE id = ?1 AND revision = ?2) ${CLEANUP_REQUEUE}`,
+        args: [id, revision, JSON.stringify(reclaim), Date.now()],
+      },
+      update,
+    ]);
+    return results[1].rowsAffected > 0;
   }
 
   async sweepUploads(now: number, ownedSince: number, limit: number): Promise<number> {
@@ -317,17 +327,9 @@ export class SqlCompatStore implements CompatStore {
     return results[results.length - 1].rowsAffected;
   }
 
-  async deleteUpload(id: UploadId, revision?: number): Promise<boolean> {
-    const [deleted] = await this.db.batch([
-      revision === undefined
-        ? { sql: "DELETE FROM compat_uploads WHERE id = ?1", args: [id] }
-        : { sql: "DELETE FROM compat_uploads WHERE id = ?1 AND revision = ?2", args: [id, revision] },
-      {
-        sql: "DELETE FROM compat_upload_parts WHERE upload_id = ?1 AND NOT EXISTS (SELECT 1 FROM compat_uploads WHERE id = ?1)",
-        args: [id],
-      },
-    ]);
-    return deleted.rowsAffected > 0;
+  async deleteUpload(id: UploadId, revision: number): Promise<boolean> {
+    const results = await this.db.batch(dropUploads("compat_uploads.id = ?1 AND compat_uploads.revision = ?2", [id, revision], Date.now()));
+    return results[results.length - 1].rowsAffected > 0;
   }
 
   async sweepStaleHolds(staleBefore: number): Promise<{ claims: number; leases: number }> {
@@ -349,7 +351,7 @@ export class SqlCompatStore implements CompatStore {
 function dropUploads(where: string, args: SqlValue[], at: number): SqlStatement[] {
   const queuedAt = `?${args.length + 1}`;
   const queue = (prefix: string, from: string, and = ""): SqlStatement => ({
-    sql: `INSERT OR REPLACE INTO cleanup_pending (prefix, created_at) SELECT ${prefix}, ${queuedAt} FROM ${from} WHERE ${where}${and}`,
+    sql: `INSERT INTO cleanup_pending (prefix, created_at) SELECT ${prefix}, ${queuedAt} FROM ${from} WHERE ${where}${and} ${CLEANUP_REQUEUE}`,
     args: [...args, at],
   });
   const owners = "compat_uploads, json_each(compat_uploads.phase, '$.owners') AS o";
@@ -416,9 +418,9 @@ function sessionAndKeyHeld(publish: CompatPublish, firstParam: number): { sql: s
  */
 export function compatPublish(publish: CompatPublish): { statements: SqlStatement[]; generationAt: number } {
   const { hold, record, upload } = publish;
-  const at = (sql: string, args: SqlValue[], returning = ""): SqlStatement => {
+  const at = (sql: string, args: SqlValue[], end = ""): SqlStatement => {
     const holds = compatHolds(publish, args.length + 1);
-    return { sql: `${sql} AND ${holds.sql}${returning}`, args: [...args, ...holds.args] };
+    return { sql: `${sql} AND ${holds.sql}${end}`, args: [...args, ...holds.args] };
   };
   const high = "(SELECT last_generation FROM compat_buckets WHERE name = ?1)";
   const live = hold.kind === "lease"
@@ -435,8 +437,10 @@ export function compatPublish(publish: CompatPublish): { statements: SqlStatemen
       recordOlder,
       { ...raise, sql: `${raise.sql} RETURNING last_generation` },
       at("UPDATE compat_hashes SET md5 = ?2, crc32c = ?3 WHERE object_ref = ?1", [record.objectRef, record.hashes.md5, record.hashes.crc32c]),
-      ...publish.reclaim.map((prefix) =>
-        at("INSERT OR REPLACE INTO cleanup_pending (prefix, created_at) SELECT ?1, ?2 WHERE 1", [prefix, Date.now()])),
+      at(
+        "INSERT INTO cleanup_pending (prefix, created_at) SELECT value, ?2 FROM json_each(?1) WHERE 1",
+        [JSON.stringify(publish.reclaim), Date.now()], ` ${CLEANUP_REQUEUE}`,
+      ),
       at(
         `UPDATE compat_uploads SET phase = json_set(?2, '$.result.generation', ${high}), revision = revision + 1
            WHERE id = ?3`,

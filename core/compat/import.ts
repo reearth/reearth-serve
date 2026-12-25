@@ -1,4 +1,5 @@
 import type { Deps } from "../types";
+import { QuotaExceeded } from "../usage/quota";
 import type { ServicePrincipal } from "../auth/types";
 import { deleteAsset } from "../asset/usecase/delete";
 import { assetPrefix, generateId } from "../asset/usecase/shared";
@@ -139,7 +140,22 @@ async function runStep(deps: ImportDeps, attempt: ImportAttempt, maxBytes: numbe
   if (!head.ok) return { state: "retry", error: upstreamError(head) };
   if (!head.value) return { state: "failed", error: "missing" };
   if (head.value.size > maxBytes) return { state: "failed", error: "too_large" };
+  if (!await hasRoom(deps, bucket, head.value.size)) return NO_ROOM;
   return copy(deps, bucket, bucket.upstream, upstream, attempt, head.value, access, since, now);
+}
+
+const NO_ROOM: Outcome = { state: "retry", error: "storage_quota" };
+
+async function hasRoom({ projects, storageUsage }: ImportDeps, { projectId }: CompatBucket, size: number): Promise<boolean> {
+  const project = await projects.find(projectId);
+  if (!project) return true;
+  try {
+    await storageUsage.admit(scopesOf(project), size);
+    return true;
+  } catch (e) {
+    if (e instanceof QuotaExceeded) return false;
+    throw e;
+  }
 }
 
 async function copy(
@@ -169,6 +185,7 @@ async function copy(
   } catch (e) {
     await body.stream.cancel().catch(() => undefined);
     if (refusal() !== null) return { state: "retry", error: "bad_digest" };
+    if (e instanceof QuotaExceeded) return NO_ROOM;
     if (ended()) throw e;
     // Nothing is bound before its last byte, so this one was not.
     console.error(`compat: the copy into ${bucket.name} was cut short:`, e);

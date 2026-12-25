@@ -27,6 +27,11 @@ import { DohAddressResolver } from "../doh/addresses";
 import { CloudflareWebhookTransport } from "./webhook-transport";
 import { parseOriginalVersions } from "../../core/asset/original-versions";
 import { SqlOriginalVersionStore } from "../sql/original-versions";
+import { SqlRequestLimits } from "../sql/request-limits";
+import { SqlThumbnailRows } from "../sql/thumbnails";
+import { ISOLATE_INLINE_LIMITS } from "../../core/thumbnail/port";
+import { SqlUsageLedger } from "../sql/usage";
+import { parseStorageQuotas } from "../../core/usage/quota";
 import { SqlCompatStore } from "../sql/compat";
 import { SqlBlobRefStore } from "../sql/blob-refs";
 import { DohDnsResolver } from "../doh/dns";
@@ -71,6 +76,9 @@ const S3_DELETES_PER_REQUEST = 50;
  */
 const HASHED_BYTES_PER_REQUEST = 2 * 1024 * 1024 * 1024;
 
+/** R2 takes at most 5 MiB less than 5 GiB in one put, which is how a finished upload is written. */
+const STORED_BYTES_PER_REQUEST = (5 * 1024 - 5) * 1024 * 1024;
+
 /** An import's MD5 and CRC32C run on the CPU time of one scheduled invocation. */
 const MAX_IMPORT_BYTES = 1024 * 1024 * 1024;
 
@@ -90,6 +98,7 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
   const objectStore = r2Credentials(env);
   const tenancyConfig = parseTenancyConfig(env);
   const archiveSettings = parseArchiveSettings(env);
+  const quotas = parseStorageQuotas(env);
   const compatHosts = parseCompatHosts({ api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST, s3: env.COMPAT_S3_HOST }, { baseUrl: env.BASE_URL, siteHostSuffix: env.SITE_HOST_SUFFIX });
   const compatS3 = parseS3Settings(compatHosts.s3, { region: env.COMPAT_S3_REGION, secretKeys: env.COMPAT_SECRET_KEYS });
   const upstreams = parseUpstreams(env.COMPAT_UPSTREAMS);
@@ -106,6 +115,15 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
 
   const blobStorageEnabled = env.BLOB_STORAGE_ENABLED === "true";
   const storage = new R2FileStorage(env.STORAGE);
+  const containers = new CloudflareContainerLauncher({
+    archiveExtractor: env.ARCHIVE_EXTRACTOR ?? null,
+    thumbnailGenerator: env.THUMBNAIL_GENERATOR ?? null,
+    baseUrl: env.BASE_URL,
+    objectStore,
+    internalApiSecret: env.INTERNAL_API_SECRET ?? null,
+    storage,
+    archiveIndex: needsArchiveIndex(archiveSettings),
+  });
   const webhookQueue = env.WEBHOOK_QUEUE ? new CloudflareJobQueue<WebhookWake>(env.WEBHOOK_QUEUE) : null;
   const webhookSettings = parseWebhookSettings(env);
   const recorder = new EventRecorder(sql, {
@@ -113,7 +131,7 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     wake: async () => { await webhookQueue?.send({ kind: "webhook-wake" }); },
   });
   const originalVersions = parseOriginalVersions(env.ORIGINAL_VERSIONS);
-  const stores = recordingStores(sql, recorder, { assignOriginals: originalVersions === "on" });
+  const stores = recordingStores(sql, recorder, { assignOriginals: originalVersions === "on", quotas });
 
   return {
     ...stores,
@@ -140,7 +158,12 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     backfillQueue: containerJobs,
     integrityBackfills: new SqlIntegrityBackfillStore(sql),
     thumbnailQueue: env.THUMBNAIL_QUEUE ? new CloudflareJobQueue(env.THUMBNAIL_QUEUE) : null,
-    storageUsage: new SqlStorageUsageStore(sql),
+    thumbnails: {
+      generators: { inline: ISOLATE_INLINE_LIMITS, container: containers.thumbnailGeneratorAvailable },
+      rows: new SqlThumbnailRows(sql),
+    },
+    requestLimits: new SqlRequestLimits(sql),
+    storageUsage: new SqlStorageUsageStore(sql, quotas),
     pendingCleanup: new SqlCleanupPendingStore(sql),
     blobRefs: new SqlBlobRefStore(sql),
     // Both flags are wrangler secrets, not [vars], so a deploy never resets
@@ -189,18 +212,14 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     },
     tenancy: buildTenancy(tenancyConfig, { sql, kv }),
     serviceAuthorizer: serviceAuthorizer(tenancyConfig),
-    containers: new CloudflareContainerLauncher({
-      archiveExtractor: env.ARCHIVE_EXTRACTOR ?? null,
-      thumbnailGenerator: env.THUMBNAIL_GENERATOR ?? null,
-      baseUrl: env.BASE_URL,
-      objectStore,
-      internalApiSecret: env.INTERNAL_API_SECRET ?? null,
-      storage,
-      archiveIndex: needsArchiveIndex(archiveSettings),
-    }),
+    containers,
     extractionStuckThresholdMs:
       parseInt(env.EXTRACTION_STUCK_THRESHOLD_SECONDS || "", 10) * 1000 || DEFAULT_STUCK_THRESHOLD_MS,
-    limits: { subrequestBudget: CLEANUP_SUBREQUEST_BUDGET, hashedBytesPerRequest: HASHED_BYTES_PER_REQUEST },
+    limits: {
+      subrequestBudget: CLEANUP_SUBREQUEST_BUDGET,
+      hashedBytesPerRequest: HASHED_BYTES_PER_REQUEST,
+      storedBytesPerRequest: STORED_BYTES_PER_REQUEST,
+    },
     archiveSettings,
     // Hashing rows stored before ADR-017 (P4). Off unless "true": each run
     // reads a whole object in the extractor container, so turning it on is an
@@ -211,6 +230,7 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
       batchSize: parseInt(env.INTEGRITY_BACKFILL_BATCH_SIZE || "", 10) || DEFAULT_BACKFILL_BATCH_SIZE,
     },
     originalVersions: { mode: originalVersions, store: new SqlOriginalVersionStore(sql, recorder) },
+    usageLedger: new SqlUsageLedger(sql),
     deliveryTokens: codecForIsolate(env.DELIVERY_TOKEN_KEYS),
   };
 }

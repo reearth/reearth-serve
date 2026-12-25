@@ -11,6 +11,8 @@ import { SqlAtomicWrites } from "../../adapters/sql/writes";
 import {
   SqlCleanupPendingStore, SqlJobStore, SqlMetadataStore, SqlProjectStore, SqlStorageUsageStore, SqlVersionStore,
 } from "../../adapters/sql/stores";
+import { SqlRequestLimits } from "../../adapters/sql/request-limits";
+import { SqlUsageLedger } from "../../adapters/sql/usage";
 import { SqlSiteHostStore } from "../../adapters/sql/site-hosts";
 import { SqlBlobRefStore } from "../../adapters/sql/blob-refs";
 import { NoopProvisioner } from "../site/provisioner";
@@ -72,6 +74,8 @@ beforeEach(async () => {
     storageUsage: usage,
     projects,
     siteHosts: new SqlSiteHostStore(sql),
+    requestLimits: new SqlRequestLimits(sql),
+    usageLedger: new SqlUsageLedger(sql),
     cache: new MemoryKeyValue(),
     customHostnames: new NoopProvisioner("serve.example.test"),
     siteHostSuffix: undefined,

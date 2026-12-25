@@ -196,6 +196,21 @@ describe.each(STORES)("an overwrite that names the generation it replaces (%s)",
     expect(await c.live()).toEqual(done);
   });
 
+  test("without a condition it is the live one over an older version pinned while its body arrived", async () => {
+    const deps = await mk();
+    const c = await client(deps, swept);
+    const old = await c.rest("old");
+    await c.rest("newer");
+    const late = slow("late");
+    const pending = c.layer.put(BUCKET, KEY, meta(null), late.body);
+    await late.asked;
+    await updateAsset(deps.metadata, deps.versions, c.assetId, { activeVersionId: old.id });
+    late.release();
+    const done = written(await pending);
+    expect(await c.live()).toEqual(done);
+    expect((await deps.metadata.find(c.assetId))?.activeVersionId ?? null).toBeNull();
+  });
+
   test("a resumable commit publishes nothing over a version that came in while it copied, and its next try is 412", async () => {
     const deps = await mk();
     const c = await client(deps, swept);
@@ -229,4 +244,22 @@ test("an overwrite of a pinned version 0 names the asset, and applies", async ()
   expect(await c.live()).toEqual(c.first);
   const done = written(await c.put("third", c.first.generation));
   expect(await c.live()).toEqual(done);
+});
+
+test("the metadata of a version 0 is the same over both APIs", async () => {
+  const deps = await sqlDeps("on");
+  const c = await client(deps);
+  const edit = async (values: Record<string, string | null>) => written(await c.layer.editMetadata(BUCKET, KEY, async () => (
+    { ok: true, value: { edit: () => ({ ok: true, value: { mode: "merge", values } }) } }
+  )));
+  const original = async () => (await deps.versions.findByAssetAndNumber(c.assetId, 0))!;
+  expect((await edit({ a: "compat" })).userMeta).toEqual({ a: "compat" });
+  expect((await original()).userMeta).toEqual({ a: "compat" });
+  await deps.versions.update((await original()).id, { userMeta: { b: "rest" } });
+  expect((await c.live()).userMeta).toEqual({ b: "rest" });
+  const { objects } = await c.layer.list(BUCKET, { prefix: "", delimiter: null, startOffset: null, endOffset: null, pageToken: null, maxResults: 10 })
+    .then((page) => { if (!page.ok) throw new Error(page.error.code); return page.value; });
+  expect(objects.map((o) => o.userMeta)).toEqual([{ b: "rest" }]);
+  expect((await edit({ c: "both" })).userMeta).toEqual({ b: "rest", c: "both" });
+  expect((await original()).userMeta).toEqual({ b: "rest", c: "both" });
 });

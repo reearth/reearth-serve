@@ -8,7 +8,7 @@ import { LastVersionError, OriginalInUseError } from "../repository";
 import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
 import { versionParamSchema } from "../../../shared/openapi";
 import { jsonError } from "../../openapi";
-import { usageScopes } from "./shared";
+import { usageScopes } from "../usecase/shared";
 
 export function registerDeleteVersionRoute(app: Hono<AppEnv>) {
   app.delete("/:id/versions/:versionId",
@@ -37,10 +37,9 @@ export function registerDeleteVersionRoute(app: Hono<AppEnv>) {
       // The usage counters move in the same write as the row (ADR-004,
       // ADR-012 §3), by the version's own size whether or not its bytes are a
       // blob other rows share (ADR-017 §4).
-      const scopes = await usageScopes(c, asset.projectId);
       let deleted: AssetVersion | null;
       try {
-        deleted = await deleteVersion(versions, metadata, c.get("writes"), id, versionId, { storage, pendingCleanup, usageScopes: scopes });
+        deleted = await deleteVersion(versions, c.get("writes"), id, versionId, { storage, pendingCleanup, usageScopes: usageScopes(access.project) });
       } catch (e) {
         if (e instanceof LastVersionError) return c.json({ error: "This is the asset's last version; delete the asset instead" }, 409);
         if (e instanceof OriginalInUseError) return c.json({ error: "The archive is still being extracted" }, 409);

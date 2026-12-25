@@ -3,6 +3,21 @@ import { allOf, chunksOf, inflate } from "../archive";
 
 const MIN_SIZE = 1024; // 1KB
 
+// A client that asks for gzip compresses the whole file before it sends it.
+// Above this it streams the file from disk as it is, so the object must not be
+// labelled gzip.
+const MAX_COMPRESSED_UPLOAD_BYTES = 1024 ** 3;
+
+/**
+ * Whether the client gzips a file it uploads with a session. A stated encoding
+ * describes the bytes its declared hash names, like a direct upload's
+ * `Content-Encoding`. Without one the server decides and tells the client.
+ */
+export function gzippedByClient({ filename, size, contentEncoding }: { filename: string; size: number; contentEncoding?: string }): boolean {
+  if (contentEncoding !== undefined) return contentEncoding === "gzip";
+  return size <= MAX_COMPRESSED_UPLOAD_BYTES && shouldCompress(filename, size);
+}
+
 export function shouldCompress(filename: string, size: number): boolean {
   if (size < MIN_SIZE) return false;
   return isCompressiblePath(filename);

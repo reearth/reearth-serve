@@ -2,6 +2,7 @@ import { describe, expect, test, vi } from "vitest";
 import { BUCKET, bodyOf, deflated, k, meta, mountFixture, seeded, shuffled, stored, written, zipOf, type MountFixture } from "../../adapters/memory/mount-fixture";
 import { writeZip } from "../../adapters/memory/zip";
 import { updateAsset } from "../asset/usecase/update-asset";
+import { uploadVersion } from "../asset/usecase/upload-version";
 import { deleteVersion } from "../asset/usecase/delete-version";
 import type { RangeRequest } from "../file/stream";
 import { entryTableKey } from "./mount-archive";
@@ -453,8 +454,39 @@ describe("an entry", () => {
     expect(await listed(f, `${F}a/`)).toEqual([`${F}a/2.txt`]);
     await updateAsset(f.metadata, f.versions, asset.id, { activeVersionId: null });
     expect(await listed(f, `${F}a/`)).toEqual([`${F}a/3.txt`]);
-    await deleteVersion(f.versions, f.metadata, f.deps.writes, asset.id, versions[1].id);
+    await deleteVersion(f.versions, f.deps.writes, asset.id, versions[1].id);
     expect(await listed(f, `${F}a/`)).toEqual([`${F}a/2.txt`]);
+  });
+});
+
+describe("a version uploaded over the REST API under another filename", () => {
+  async function replaced(first: [string, string | Uint8Array], name: string, content: string | Uint8Array) {
+    const f = await mountFixture();
+    await f.put(`${F}${first[0]}`, first[1]);
+    const { stream, size } = bodyOf(content);
+    await uploadVersion(f.metadata, f.deps.writes, f.storage, f.assets()[0].id, { name, type: "application/octet-stream", body: stream, size }, "http://x",
+      { written: { applied: async () => false } });
+    return f;
+  }
+
+  test("keeps the object's key and adds none, whatever its own name is", async () => {
+    const f = await replaced(["a.zip", zipOf("a/1.txt")], "data.txt", "plain");
+    expect(await listed(f)).toEqual([`${F}a.zip`]);
+    expect(await read(f, `${F}a.zip`)).toBe("plain");
+    expect(await read(f, `${F}a/1.txt`)).toBe("no_such_key");
+    expect(await read(f, `${F}data.txt`)).toBe("no_such_key");
+  });
+
+  test("mounts the entries of an archive only under a key that ends in .zip", async () => {
+    const zip = zipOf("a/2.txt");
+    const under = await replaced(["a.zip", zipOf("a/1.txt")], "other.zip", zip);
+    expect(await listed(under)).toEqual([`${F}a.zip`, `${F}a/2.txt`]);
+    expect(await read(under, `${F}a/2.txt`)).toBe("body of a/2.txt");
+    const plain = await replaced(["a.txt", "text"], "other.zip", zip);
+    expect(await listed(plain)).toEqual([`${F}a.txt`]);
+    expect(await read(plain, `${F}a/2.txt`)).toBe("no_such_key");
+    expect(await plain.editor.delete(BUCKET, k(`${F}a.txt`))).toEqual(DONE);
+    expect(await listed(plain)).toEqual([]);
   });
 });
 

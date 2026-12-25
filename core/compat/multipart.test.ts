@@ -121,8 +121,10 @@ describe("multipart uploads", () => {
     await s.write("large", "123456");
     limits.hashedBytesPerRequest = 5;
     const target = await s.begin();
+    limits.hashedBytesPerRequest = undefined;
     const one = await s.multi.putPart(target, 1, partBody("aaaa"));
     const two = await s.multi.putPart(target, 2, partBody("bb"));
+    limits.hashedBytesPerRequest = 5;
     if (!one.ok || !two.ok) throw new Error("not stored");
     const listed = [{ partNumber: 1, md5: md5("aaaa"), checksum: null }, { partNumber: 2, md5: md5("bb"), checksum: null }];
     const complete = (parts: typeof listed) => s.multi.complete(target, { parts, size: null, checksum: null, condition: async () => ({ ok: true, value: null }) });

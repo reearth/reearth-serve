@@ -10,6 +10,7 @@ import { generateId } from "../../core/asset/usecase/shared";
 import type { SqlClient, SqlStatement } from "../../core/sql/port";
 import { classicRetirement } from "../../core/blob/model";
 import { classicRetireForOriginalStatement } from "./blob-refs";
+import { CLEANUP_REQUEUE, type PendingPrefix } from "./cleanup";
 import { EVENT_CONTENT_TYPES } from "./event-content-types";
 import { EventRecorder, type EventDraft } from "./events";
 import { queryAll, queryFirst } from "./helpers";
@@ -68,6 +69,16 @@ function originalsRemoved(versionIds: string[]): EventDraft[] {
   ];
 }
 
+/** Before the edit. `edited` is version 0's metadata as it becomes, made of `values`. */
+export function originalUserMetaEdited(assetId: string, values: string, edited: (column: string, param: string) => string): EventDraft {
+  return {
+    ...asset, type: "asset.version.updated", data: `json_object(${ORIGINAL_REF}, 'fields', json_array('userMeta'))`,
+    from: `FROM assets a WHERE a.id = ?1 AND a.original_version_id IS NOT NULL AND a.original_deleted_at IS NULL
+             AND COALESCE(a.original_user_meta, '{}') IS NOT ${edited("a.original_user_meta", "?2")}`,
+    args: [assetId, values],
+  };
+}
+
 /** Set version 0's metadata. Does nothing for an ID that is not a version 0. */
 export function originalUserMetaSteps(versionId: string, userMeta: string | null): (SqlStatement | EventDraft)[] {
   return [
@@ -94,7 +105,7 @@ const SETTLED = "(integrity IS NOT 'pending' OR sha256 IS NULL)";
 
 // An older release rewrites a row without the columns it does not know, so
 // `original_deleted_at` can be gone. No other row is verified without a hash.
-const ORIGINAL_GONE = "(a.original_deleted_at IS NOT NULL OR (a.integrity IS 'verified' AND a.sha256 IS NULL))";
+export const ORIGINAL_GONE = "(a.original_deleted_at IS NOT NULL OR (a.integrity IS 'verified' AND a.sha256 IS NULL))";
 
 const LAST_LATER_VERSION =
   `SELECT 1 FROM assets AS a JOIN asset_versions AS v ON v.asset_id = a.id
@@ -150,7 +161,7 @@ export function raiseVersionMarkStatement(assetId: string): SqlStatement {
  * reference and the cleanup are each settled once, whatever is repeated.
  */
 export function deleteOriginalSteps(
-  version: AssetVersion, usageScopes: string[], cleanup: string[], now: number,
+  version: AssetVersion, usageScopes: string[], cleanup: PendingPrefix[], now: number,
 ): (SqlStatement | EventDraft)[] {
   const ids = [version.assetId, version.id];
   const blob = `(SELECT blob_key ${ORIGINAL})`;
@@ -163,9 +174,9 @@ export function deleteOriginalSteps(
     })),
     { sql: `UPDATE blob_refs SET ref_count = MAX(0, ref_count - 1), updated_at = ?3 WHERE key = ${blob}`, args: [...ids, now] },
     { sql: `UPDATE blob_refs SET zero_since = ?3 WHERE ref_count = 0 AND zero_since IS NULL AND key = ${blob}`, args: [...ids, now] },
-    ...cleanup.map((prefix): SqlStatement => ({
-      sql: `INSERT OR REPLACE INTO cleanup_pending (prefix, created_at) SELECT ?3, ?4 ${ORIGINAL}`,
-      args: [...ids, prefix, now],
+    ...cleanup.map(({ prefix, queuedAt }): SqlStatement => ({
+      sql: `INSERT INTO cleanup_pending (prefix, created_at) SELECT ?3, ?4 ${ORIGINAL} ${CLEANUP_REQUEUE}`,
+      args: [...ids, prefix, queuedAt],
     })),
     // The URL that uploaded it can still write its key until it expires. The key
     // of a file named `v` is in no cleanup prefix, so this record is what removes it.

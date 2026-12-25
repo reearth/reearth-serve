@@ -153,7 +153,7 @@ describe("a new-key owner keeps its claim while it copies", () => {
   });
 });
 
-describe("a session leaves only after its staged chunks are queued for cleanup", () => {
+describe("a session leaves in the write that queues its staged chunks for cleanup", () => {
   const BLIP = new Error("d1 blip");
 
   test("(sql) R4: a sweep that fails has dropped nothing, and queues the chunks on the next tick", async () => {
@@ -173,17 +173,15 @@ describe("a session leaves only after its staged chunks are queued for cleanup",
     expect(await deps.pendingCleanup.list(100)).toContainEqual(expect.objectContaining({ prefix: stagingPrefix(id) }));
   });
 
-  test("(sql) R4: a cancel whose cleanup fails leaves a gone session the sweep cleans up", async () => {
+  test("(sql) R4: a cancel that cannot delete the chunks has queued them", async () => {
     const deps = await sqlDeps();
     const c = client(deps);
     const id = await begin(c, "y.bin");
     await c.uploads.append(id, BUCKET, { start: 0, size: 10, total: null }, stream(fill(10, "y")), NO_HASH);
     vi.spyOn(deps.storage, "list").mockRejectedValueOnce(BLIP);
-    vi.spyOn(deps.pendingCleanup, "add").mockRejectedValueOnce(BLIP);
     vi.spyOn(console, "error").mockImplementation(() => {});
-    await expect(c.uploads.cancel(id, BUCKET)).rejects.toThrow(BLIP);
+    expect(await c.uploads.cancel(id, BUCKET)).toEqual({ ok: true, value: { kind: "cancelled" } });
     expect(await c.uploads.status(id, BUCKET)).toEqual({ ok: false, error: { code: "no_such_upload" } });
-    expect(await sweepUploads(deps, c.clock.now + UPLOAD_TTL_MS + 1)).toMatchObject({ sessions: 1 });
     expect(await deps.pendingCleanup.list(100)).toContainEqual(expect.objectContaining({ prefix: stagingPrefix(id) }));
   });
 });

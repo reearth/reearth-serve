@@ -240,7 +240,7 @@ describe("a cancel during an in-flight chunk", () => {
 });
 
 describe("a cancelled session", () => {
-  test.each(STORES)("(%s) P2: stays gone after its removal failed once, and the next cancel removes it", async (_, mk) => {
+  test.each(STORES)("(%s) P2: is open while its removal failed, and gone once a cancel removed it", async (_, mk) => {
     const deps = await mk();
     const c = client(deps);
     const id = await begin(c, "g.bin");
@@ -248,11 +248,12 @@ describe("a cancelled session", () => {
     vi.spyOn(deps.compat, "deleteUpload").mockRejectedValueOnce(new Error("blip"));
     await expect(c.uploads.cancel(id, BUCKET)).rejects.toThrow("blip");
 
+    expect(await c.uploads.status(id, BUCKET)).toEqual({ ok: true, value: { kind: "incomplete", received: 10 } });
+    expect(await c.uploads.cancel(id, BUCKET)).toEqual({ ok: true, value: { kind: "cancelled" } });
     const gone = { ok: false, error: { code: "no_such_upload" } };
     expect(await c.uploads.status(id, BUCKET)).toEqual(gone);
     expect(await c.uploads.append(id, BUCKET, { start: 10, size: 10, total: 20 }, stream(fill(10, "b")), NO_HASH)).toEqual(gone);
     expect(await c.uploads.append(id, BUCKET, { start: null, size: 0, total: 10 }, null, NO_HASH)).toEqual(gone);
-    expect(await c.uploads.cancel(id, BUCKET)).toEqual({ ok: true, value: { kind: "cancelled" } });
     expect(await c.uploads.cancel(id, BUCKET)).toEqual(gone);
     expect(await content(deps, c, "g.bin")).toBeNull();
     expect(await staged(deps)).toEqual([]);

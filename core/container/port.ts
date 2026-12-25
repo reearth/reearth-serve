@@ -8,6 +8,7 @@
  * launcher exists and how to ask it for work.
  */
 import type { ArchiveFormat } from "../asset/model";
+import type { ThumbnailSize } from "../thumbnail/sizes";
 
 export interface ContainerLauncher {
   /**
@@ -19,11 +20,15 @@ export interface ContainerLauncher {
   launchArchiveExtractor(params: ArchiveExtractorParams): Promise<void>;
   /**
    * Whether the out-of-process thumbnail generator exists. Without it, images
-   * the Worker would otherwise hand off are still thumbnailed in-process.
+   * beyond the in-process limits, and every GIF, get no thumbnails.
    */
   readonly thumbnailGeneratorAvailable: boolean;
-  /** Runs the out-of-process thumbnail generator. Throws if it is unavailable. */
-  generateThumbnails(params: ThumbnailGeneratorParams): Promise<void>;
+  /**
+   * Runs the out-of-process thumbnail generator and reports the sizes it wrote.
+   * Throws if it is unavailable, and `PermanentThumbnailFailure` for a source
+   * that would fail again.
+   */
+  generateThumbnails(params: ThumbnailGeneratorParams): Promise<{ sizes: ThumbnailSize[] }>;
   /**
    * Whether `verifyIntegrity` can run. False has the same meaning as for the
    * extractor: deploy-time configuration is missing, so back off.

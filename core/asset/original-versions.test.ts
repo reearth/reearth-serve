@@ -14,6 +14,7 @@ import { SqlSiteHostStore } from "../../adapters/sql/site-hosts";
 import {
   SqlCleanupPendingStore, SqlJobStore, SqlMetadataStore, SqlProjectStore, SqlStorageUsageStore, SqlVersionStore,
 } from "../../adapters/sql/stores";
+import { SqlUsageLedger } from "../../adapters/sql/usage";
 import { SqlAtomicWrites } from "../../adapters/sql/writes";
 import { handleScheduled } from "../cleanup/handler";
 import { SubrequestBudget } from "../cleanup/usecase";
@@ -44,7 +45,7 @@ beforeEach(async () => {
   ({ app, deps } = await fixture({
     metadata: new SqlMetadataStore(sql), versions: new SqlVersionStore(sql), writes: new SqlAtomicWrites(sql),
     jobs: new SqlJobStore(sql), projects: new SqlProjectStore(sql), storage, blobRefs: new SqlBlobRefStore(sql),
-    storageUsage: new SqlStorageUsageStore(sql), pendingCleanup: new SqlCleanupPendingStore(sql),
+    storageUsage: new SqlStorageUsageStore(sql), usageLedger: new SqlUsageLedger(sql), pendingCleanup: new SqlCleanupPendingStore(sql),
     siteHosts: new SqlSiteHostStore(sql), cache: new MemoryKeyValue(), siteHostSuffix: ".site.test",
     anonymousUploadEnabled: true, internalApiSecret: "test-only", uploadSessions: new KeyValueUploadSessionStore(new MemoryKeyValue()),
   }));
@@ -233,7 +234,7 @@ describe("the cron", () => {
     await deps.jobs.save({ id: "j", assetId: A, type: "archive-extraction", status: "pending", createdAt: 1, updatedAt: 1 });
     deps.extractionQueue = { send: async () => {} } as never;
     deps.originalVersions = { mode: "on", store: { assign: () => Promise.reject(new Error("D1 timeout")) } as never };
-    await handleScheduled(deps);
+    await expect(handleScheduled(deps)).rejects.toThrow("D1 timeout");
     expect(error).toHaveBeenCalled();
     expect(await deps.jobs.find("j")).toMatchObject({ status: "failed" });
     expect((await deps.jobs.find("j"))!.updatedAt).toBeGreaterThanOrEqual(now);

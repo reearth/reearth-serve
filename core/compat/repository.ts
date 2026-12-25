@@ -171,16 +171,22 @@ export interface CompatStore {
    */
   createUpload(session: UploadSession, now: number): Promise<boolean>;
   findUpload(id: UploadId): Promise<UploadSession | null>;
-  /** Set the phase and bump the revision, only from `revision`. False when another request moved the session first, or it is gone. */
-  updateUpload(id: UploadId, revision: number, phase: UploadPhase): Promise<boolean>;
+  /**
+   * Set the phase and bump the revision, only from `revision`, and queue the `reclaim` prefixes for cleanup in the
+   * same write. False when another request moved the session first, or it is gone.
+   */
+  updateUpload(id: UploadId, revision: number, phase: UploadPhase, reclaim?: string[]): Promise<boolean>;
   /**
    * Remove at most `limit` sessions that expired before `now`, oldest first,
    * and in the same step queue what they staged. One whose commit has had an
    * owner since `ownedSince` stays. Returns how many went.
    */
   sweepUploads(now: number, ownedSince: number, limit: number): Promise<number>;
-  /** Remove the session and its parts, only from `revision` when given. False when it moved first or is gone. */
-  deleteUpload(id: UploadId, revision?: number): Promise<boolean>;
+  /**
+   * Remove the session and its parts, only from `revision`, and queue for cleanup in the same write what it staged and
+   * what an owner that never published may have streamed. False when it moved first or is gone.
+   */
+  deleteUpload(id: UploadId, revision: number): Promise<boolean>;
   /** Drop claims that never named an asset and clear leases, each held since before `staleBefore`. */
   sweepStaleHolds(staleBefore: number): Promise<{ claims: number; leases: number }>;
 }

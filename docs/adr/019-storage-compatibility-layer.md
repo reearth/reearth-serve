@@ -187,6 +187,19 @@ that key against the application. Such an entry is left out, and so is every
 entry of an archive named only by its extension (`.zip`), which has no folder
 of its own.
 
+**A key keeps its name.** A folder's original is found under the filename its
+asset was created with, and that name also decides whether entries are mounted.
+A version uploaded through the REST API can have another filename. The key then
+serves the new version's bytes, and the version's own name is no key. Using the
+served version's name instead was considered and rejected: an upload or a pin
+through the other API would then take away the key an application has stored and
+let another appear, which may already name an object. An exact binding keeps its
+key in the same way. Two consequences follow. A version under a `.zip` key that
+is no readable zip has no entries, as above. A zip uploaded as a version of an
+object whose key does not end in `.zip` is served whole, without entries. An
+overwrite through this API takes its filename from the key, so there the two
+names never differ.
+
 One key beside the archive stays in reach: its own name without the
 extension. `report.pdf.zip` with the single file `report.pdf` unpacks to
 `report.pdf` at the source, and is served so here. A write to that key is
@@ -398,10 +411,14 @@ as 1 and answers `501` to a condition on it. A field Serve cannot change
 (`contentType`, `cacheControl`, `acl`, and the rest) answers `501` when it asks
 for something other than what the object has, so nothing is dropped in silence.
 The content type is among them: it decides how a browser treats the object, and
-it was fixed when the version was written. An asset's first version has two
-copies of its metadata (ADR-005): this edit changes the asset's and not the
-version's own, and an edit of the version through the REST API changes only
-the version's own. Metadata is at most 8 KiB, with 32
+it was fixed when the version was written. An object's metadata is that of the
+version it serves. An asset's first version has metadata of its own once it is
+a version 0 (ADR-005), and this API and the REST API's version routes then read
+and write that one copy. The asset's own `userMeta` is another field, which an
+edit here leaves alone. Without a version 0 the asset's is the only copy.
+`ORIGINAL_VERSIONS=undo` drops the metadata of version 0, so also what was
+edited here since: the object then has the asset's own again.
+Metadata is at most 8 KiB, with 32
 bytes added for each name so that the headers of a read stay below what clients
 accept, and a name, a value or a content encoding that no header could carry is refused. The
 same check holds for every write, copy and start of an upload, in both
@@ -453,7 +470,8 @@ nothing when every record was already stored, so a `head`, `list` or
 generation is always above that of every older version recorded with it
 or before it, a newer live version is always above every generation
 observed before it. A write through the layer also makes its version the
-live one, clearing a pin set over the REST API, so `objects.get` answers
+live one. It clears a pin set over the REST API in the write that adds the
+version, so also one set while the body arrived, and `objects.get` answers
 the generation the write returned until another version becomes live. A
 REST pin to an older version answers that version's stored generation.
 
@@ -480,10 +498,9 @@ folder, and only then lets go of its own key, so two writers of one key
 never end up with one asset on the folder and another on the key. A
 write of another key re-checks the folder while it holds its own claim.
 A commit publishes only while it still holds its session revision and, on an overwrite, the lease on a binding that
-still names the asset it writes. A cancelled session is marked gone
-before its staged chunks are queued for cleanup, so a failed cleanup is
-retried by the sweep, which drops a session and queues its chunks in one
-batch.
+still names the asset it writes. A swept or cancelled session is
+removed in the write that queues what it stored for cleanup, so a failure
+in between cannot lose the only record of those objects.
 
 **Resumable uploads are staged, then committed once.** The Go client
 uploads anything at or above its 16 MiB chunk size as a resumable
@@ -503,8 +520,27 @@ and an upload holds at most 900 chunks; any other chunk is refused with
 `400`. A commit reads each chunk with one storage request, and a Worker
 invocation has at most 1,000. The limit also keeps the list of chunks in
 the session's row near 110 KB, far below what D1 stores in one row. The
-largest object is 900 times the client's chunk size: 14 GiB at the Go
-client's 16 MiB.
+largest object is 900 times the client's chunk size, 14 GiB at the Go
+client's 16 MiB, where the storage takes that much.
+
+An unfinished upload holds no more than its completion can store. A chunk that
+goes past that size, or a declared total above it, is refused with `413` before
+it is read, and the upload stays open with what it held. Requests that arrive
+together are each checked against what is stored by then, so they can stage
+more while they run. The write that records them keeps only what fits, and the
+rest is deleted at once.
+
+| | Cloudflare | Node |
+|---|---|---|
+| A resumable upload in all | 4.995 GiB, the most R2 takes in one put, which is how the commit writes | 5 TiB, the largest object of Cloud Storage and S3 |
+| One of its chunks | 2 GiB, which one request can hash (see **S3 multipart uploads** below) | as the upload |
+| The parts of an S3 upload in all | 2 GiB, which `Complete` can hash | 5 TiB |
+
+Cloudflare's own limit on a request body does not replace these. It depends on
+the zone's plan: 100 MB on Free and Pro, 200 MB on Business and up to 5 GB on
+Enterprise ([Workers limits](https://developers.cloudflare.com/workers/platform/limits/)).
+On the first three no chunk or part comes near 2 GiB, but 900 of them pass both
+totals: 900 times 100 MB is 90 GB. On Enterprise one body can pass 2 GiB.
 
 A session belongs to the credential that began it. The bucket and the
 role are checked first; then a session of another credential answers the
@@ -642,9 +678,12 @@ does for a resumable session.
 - On Cloudflare a `Complete`, a copy over either protocol and each copied part
   take at most 2 GiB, since one request reads and hashes all of it. A larger
   one is refused with `EntityTooLarge` (`413` over GCS) before it is read, and
-  the upload stays open. A GCS resumable session hashes as its chunks arrive
-  and has no such limit. The number assumes a request's default 30 seconds of
-  processor time and was not measured on a Worker. Node has no limit.
+  the upload stays open. So is a part that would take the upload's parts past
+  2 GiB in all, counting a part that replaces another once. Parts sent at once
+  are counted again by the write that stores them. A GCS resumable session
+  hashes as its chunks arrive, so for it the number bounds one chunk. The
+  number assumes a request's default 30 seconds of
+  processor time and was not measured on a Worker. Node has no such limit.
 - An upload to a mounted archive's entry is refused when it begins, as a
   resumable session is.
 - An object with a part copied from a source that is not `public` is
@@ -852,7 +891,7 @@ alike. A URL that signs any other `x-goog-*` header is refused with
 UTF-8 bytes, as the Go signer orders them, and a signed URL with more
 than 64 query parameters is refused before any credential lookup. A URL
 of an unknown or revoked credential gets the answer of a wrong signature,
-`SignatureDoesNotMatch`. Both
+`SignatureDoesNotMatch`, after the same work. Both
 runtimes resolve `.` and `..` path segments before Serve reads the path,
 so such keys verify only when their slashes are sent as `%2F`. A
 virtual-hosted-style URL answers `501`; the Go client signs path style

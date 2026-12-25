@@ -4,6 +4,7 @@ import type { JobQueue } from "../queue/port";
 export interface ThumbnailMessage {
   assetId: string;
   versionId?: string;
+  /** Where the source was when this was queued. It can move to a blob meanwhile, so the consumer asks the row again. */
   sourceKey: string;
   contentType: string;
   size: number;

@@ -1,7 +1,7 @@
 import type { AccessKey, AccessKeyStore, SealedSecret } from "../../core/compat/access-key";
 import type { KeyId } from "../../core/auth/key-ring";
 import type { BucketName, CredentialId, UploadId } from "../../core/compat/model";
-import type { PartWrite, Sealed, UploadPart, UploadPartStore } from "../../core/compat/parts";
+import type { PartLimits, PartWrite, Sealed, UploadPart, UploadPartStore } from "../../core/compat/parts";
 import type { Row, SqlClient } from "../../core/sql/port";
 import { isServiceRole } from "../../core/auth/types";
 import { queryAll, queryFirst, toBytes } from "./helpers";
@@ -67,26 +67,40 @@ const SESSION_OPEN = "json_extract(phase, '$.state') = 'open'";
 export class SqlUploadPartStore implements UploadPartStore {
   constructor(private db: SqlClient, private encodePhase: (phase: Sealed) => string) {}
 
-  async put(id: UploadId, part: UploadPart, now: number, maxParts: number): Promise<PartWrite> {
+  async put(id: UploadId, part: UploadPart, now: number, atMost: PartLimits): Promise<PartWrite> {
     const [before, stored, session] = await this.db.batch([
       { sql: "SELECT staged_key FROM compat_upload_parts WHERE upload_id = ?1 AND part_number = ?2", args: [id, part.partNumber] },
       {
         sql: `INSERT INTO compat_upload_parts (${PART_COLUMNS}) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
                 WHERE EXISTS (SELECT 1 FROM compat_uploads WHERE id = ?1 AND protocol = 's3' AND expires_at > ?9 AND ${SESSION_OPEN})
-                  AND (SELECT COUNT(*) FROM compat_upload_parts WHERE upload_id = ?1 AND part_number <> ?2) < ?10
+                  AND (SELECT COUNT(*) < ?10 AND COALESCE(SUM(size), 0) + ?4 <= ?11
+                         FROM compat_upload_parts WHERE upload_id = ?1 AND part_number <> ?2)
               ON CONFLICT (upload_id, part_number) DO UPDATE SET
                 staged_key = excluded.staged_key, size = excluded.size, md5 = excluded.md5, checksum = excluded.checksum,
                 restricted_source = excluded.restricted_source, uploaded_at = excluded.uploaded_at
               RETURNING part_number`,
         args: [
           id, part.partNumber, part.stagedKey, part.size, part.md5, part.checksum && JSON.stringify(part.checksum),
-          part.restrictedSource ? 1 : 0, part.uploadedAt, now, maxParts,
+          part.restrictedSource ? 1 : 0, part.uploadedAt, now, atMost.parts, atMost.bytes,
         ],
       },
-      { sql: `SELECT 1 FROM compat_uploads WHERE id = ?1 AND expires_at > ?2 AND ${SESSION_OPEN}`, args: [id, now] },
+      {
+        sql: `SELECT (SELECT COUNT(*) FROM compat_upload_parts WHERE upload_id = ?1 AND part_number <> ?3) AS others
+                FROM compat_uploads WHERE id = ?1 AND protocol = 's3' AND expires_at > ?2 AND ${SESSION_OPEN}`,
+        args: [id, now, part.partNumber],
+      },
     ]);
     if (stored.rows.length > 0) return { kind: "stored", replaced: (before.rows[0]?.staged_key as string | undefined) ?? null };
-    return { kind: session.rows.length > 0 ? "full" : "closed" };
+    const [open] = session.rows;
+    if (!open) return { kind: "closed" };
+    return { kind: Number(open.others) >= atMost.parts ? "full" : "too_large" };
+  }
+
+  async bytesBeside(id: UploadId, partNumber: number): Promise<number> {
+    const row = await queryFirst(
+      this.db, "SELECT COALESCE(SUM(size), 0) AS bytes FROM compat_upload_parts WHERE upload_id = ?1 AND part_number <> ?2", [id, partNumber],
+    );
+    return Number(row?.bytes ?? 0);
   }
 
   async list(id: UploadId, after: number, limit: number): Promise<UploadPart[]> {

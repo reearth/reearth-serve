@@ -74,7 +74,8 @@ export class MemoryMetadataStore implements MetadataStore {
     if (!current) return;
     const { status, expiresAt, contentEncoding, originalSize, archiveFormat, fileCount, extractedSize, jobId, hosting, container } = asset;
     this.assets.set(asset.id, {
-      ...current, status, expiresAt, contentEncoding, originalSize, archiveFormat, fileCount, extractedSize, jobId, hosting, container,
+      ...current, status, contentEncoding, originalSize, archiveFormat, fileCount, extractedSize, jobId, hosting, container,
+      expiresAt: !current.projectId && current.expiresAt > 0 ? Math.max(current.expiresAt, expiresAt) : current.expiresAt,
     });
   }
   async find(id: string): Promise<AssetMetadata | null> {
@@ -508,7 +509,7 @@ export async function fixture(overrides?: Partial<Deps>) {
         return { generation: done?.generation ?? null };
       },
       async createVersion({ version, publish, replaces }) {
-        if (replaces !== undefined && replaces !== servedBy(version.assetId)) throw new NotCurrent();
+        if (replaces != null && replaces !== servedBy(version.assetId)) throw new NotCurrent();
         const done = publish ? published(publish) : null;
         if (!metadata.assets.has(version.assetId)) throw new AssetGone();
         const parent = (publish || replaces !== undefined) && metadata.assets.get(version.assetId);
@@ -521,7 +522,11 @@ export async function fixture(overrides?: Partial<Deps>) {
       },
       saveJob: () => { throw new Error('fake dependency "writes.saveJob" was called unexpectedly'); },
       saveVerified: () => { throw new Error('fake dependency "writes.saveVerified" was called unexpectedly'); },
-      deleteVersion: async ({ version }) => versions.versions.delete(version.id),
+      async deleteVersion({ version }) {
+        const parent = metadata.assets.get(version.assetId);
+        if (parent?.activeVersionId === version.id) metadata.assets.set(parent.id, { ...parent, activeVersionId: undefined });
+        return versions.versions.delete(version.id);
+      },
       async deleteAsset({ asset, releasedAt }) {
         metadata.assets.delete(asset.id);
         for (const [id, v] of versions.versions) if (v.assetId === asset.id) versions.versions.delete(id);
@@ -553,7 +558,9 @@ export async function fixture(overrides?: Partial<Deps>) {
     verificationQueue: null,
     backfillQueue: null,
     integrityBackfills: unused("integrityBackfills"),
-    storageUsage: unused("storageUsage"),
+    thumbnails: { generators: { inline: null, container: false }, rows: unused("thumbnails.rows") },
+    requestLimits: Object.setPrototypeOf({ async purge() { return 0; } } satisfies Partial<Deps["requestLimits"]>, unused("requestLimits")),
+    storageUsage: { admit: async () => {} } as unknown as Deps["storageUsage"],
     pendingCleanup: { add: async () => {}, list: async () => [], remove: async () => {} },
     blobRefs: Object.setPrototypeOf({
       async reserve() {},
@@ -589,6 +596,7 @@ export async function fixture(overrides?: Partial<Deps>) {
     limits: { subrequestBudget: 700 },
     backfillSettings: { enabled: false, batchSize: 0 },
     originalVersions: { mode: "off", store: unused("originalVersions") },
+    usageLedger: unused("usageLedger"),
     deliveryTokens: null,
     compatObjectsHost: undefined,
     compatSignedPathPrefix: null,

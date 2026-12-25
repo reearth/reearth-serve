@@ -8,6 +8,7 @@ import type { Tenancy, TenantScope } from "./tenancy/port";
 import type { SessionStore } from "./session/repository";
 import type { ContainerLauncher } from "./container/port";
 import type { StorageUsageStore } from "./asset/repository";
+import type { UsageLedger } from "./usage/reconcile";
 import type { CleanupPendingStore } from "./cleanup/repository";
 import type { BlobRefStore } from "./blob/repository";
 import type { JobQueue } from "./queue/port";
@@ -17,6 +18,8 @@ import type { DnsResolver } from "./site/dns";
 import type { CustomHostnameProvisioner } from "./site/provisioner";
 import type { ExtractionMessage } from "./extraction/handler";
 import type { ThumbnailMessage } from "./thumbnail/queue";
+import type { ThumbnailGenerators, ThumbnailRows } from "./thumbnail/port";
+import type { RequestLimits } from "./limits/port";
 import type { BearerVerifier } from "./access/restricted";
 import type { VerificationMessage } from "./integrity/verification";
 import type { BackfillMessage, BackfillSettings } from "./integrity/backfill";
@@ -69,6 +72,8 @@ export type ContextDeps = {
   backfillQueue: JobQueue<BackfillMessage> | null;
   /** Selection and the conditional write of the backfill (ADR-017 P4). */
   integrityBackfills: IntegrityBackfillStore;
+  thumbnails: { generators: ThumbnailGenerators; rows: ThumbnailRows };
+  requestLimits: RequestLimits;
   storageUsage: StorageUsageStore;
   pendingCleanup: CleanupPendingStore;
   /** The ledger of stored originals (ADR-017 §3, §5): reservations, references and the sweep. */
@@ -163,6 +168,8 @@ export type Limits = {
   subrequestBudget: number;
   /** Bytes one request may hash, where its processor time is limited. */
   hashedBytesPerRequest?: number;
+  /** Bytes one write to the storage may hold, where it takes no larger object in one request. */
+  storedBytesPerRequest?: number;
 };
 
 /**
@@ -181,6 +188,7 @@ export type Deps = ContextDeps & {
   /** How long an extraction job may sit untouched before the cron retriggers it. */
   extractionStuckThresholdMs: number;
   limits: Limits;
+  usageLedger: UsageLedger;
   compatObjectsHost: string | undefined;
   compatSignedPathPrefix: string | null;
   /** Null when `COMPAT_ARCHIVE_NOTICE` is unset. */

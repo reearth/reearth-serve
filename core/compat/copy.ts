@@ -82,7 +82,10 @@ export async function copyObject(layer: ObjectLayer, request: CopyRequest): Prom
     contentType, contentEncoding, userMeta,
     ifGenerationMatch: onItself ? info.generation : request.ifGenerationMatch,
     access: request.access ?? (readable || (onItself && stored) ? null : "restricted"),
-  }, body);
+  }, body).catch(async (e: unknown) => {
+    await body.stream.cancel().catch(() => undefined);
+    throw e;
+  });
   if (copied.ok) return { ok: true, value: { source: info, copy: copied.value } };
   const raced = onItself && request.ifGenerationMatch === null && copied.error.code === "precondition_failed";
   return discard(raced ? { code: "busy" } : copied.error);

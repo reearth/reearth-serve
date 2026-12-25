@@ -27,6 +27,7 @@ import { s3Error, s3ErrorResponse } from "./compat/s3/errors";
 import { objectReader } from "./compat/layer";
 import type { MountedEntry } from "./compat/mounts";
 import { objectsHost } from "./compat/objects-host";
+import { QuotaExceeded } from "./usage/quota";
 import { healthExamples } from "./openapi-examples";
 import { healthResponseSchema } from "../shared/openapi";
 
@@ -46,6 +47,7 @@ export function createApp(deps: Deps) {
   app.onError((err, c) => {
     const tenancyError = tenancyErrorResponse(err, c);
     if (tenancyError) return tenancyError;
+    if (err instanceof QuotaExceeded) return c.json({ error: err.message }, 413);
     if ("getResponse" in err) {
       const res = err.getResponse();
       return c.newResponse(res.body, res);
@@ -316,6 +318,8 @@ function injectDeps(
     c.set("verificationQueue", deps.verificationQueue);
     c.set("backfillQueue", deps.backfillQueue);
     c.set("integrityBackfills", deps.integrityBackfills);
+    c.set("thumbnails", deps.thumbnails);
+    c.set("requestLimits", deps.requestLimits);
     c.set("writes", recording.writes);
     c.set("storageUsage", deps.storageUsage);
     c.set("pendingCleanup", deps.pendingCleanup);

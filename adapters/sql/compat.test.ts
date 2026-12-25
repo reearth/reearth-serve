@@ -396,11 +396,11 @@ describe.each([
       expect(await s.findUpload("up1" as UploadId)).toEqual(upload({ revision: 1, phase: { state: "committed", result } }));
     });
 
-    test("delete removes a session, from its revision when given", async () => {
+    test("delete removes a session, only from its revision", async () => {
       const s = await make();
       await s.createUpload(upload({ id: "early" as UploadId }), 0);
       await s.createUpload(upload({ id: "late" as UploadId }), 0);
-      expect(await s.deleteUpload("early" as UploadId)).toBe(true);
+      expect(await s.deleteUpload("early" as UploadId, 0)).toBe(true);
       expect(await s.deleteUpload("late" as UploadId, 3)).toBe(false);
       expect(await s.deleteUpload("late" as UploadId, 0)).toBe(true);
       expect([await s.findUpload("early" as UploadId), await s.findUpload("late" as UploadId)]).toEqual([null, null]);
@@ -439,14 +439,14 @@ describe.each([
       expect(await begin("s3", { protocol: "s3" })).toBe(false);
       expect(await begin("other", { credentialId: "another" as CredentialId })).toBe(true);
       expect(await begin("after they expired", {}, 3000)).toBe(true);
-      expect(await s.deleteUpload("after they expired" as UploadId)).toBe(true);
+      expect(await s.deleteUpload("after they expired" as UploadId, 0)).toBe(true);
 
       const [first, second] = made.flatMap((ok, i) => ok ? [`u${i}` as UploadId] : []);
       expect(await s.updateUpload(first, 0, { state: "committing", size: 0, hashState: null, parts: [], owners: [], overwritingAssetId: null, owner: null })).toBe(true);
       expect(await begin("while one commits")).toBe(false);
       expect(await s.updateUpload(first, 1, { state: "failed", error: { code: "invalid_part" } })).toBe(true);
       expect([await begin("one failed"), await begin("no more")]).toEqual([true, false]);
-      expect(await s.deleteUpload(second)).toBe(true);
+      expect(await s.deleteUpload(second, 0)).toBe(true);
       expect([await begin("one cancelled"), await begin("still no more")]).toEqual([true, false]);
     }, 60_000);
   });

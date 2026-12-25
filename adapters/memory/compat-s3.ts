@@ -1,7 +1,7 @@
 import type { AccessKey, AccessKeyStore, SealedSecret } from "../../core/compat/access-key";
 import type { KeyId } from "../../core/auth/key-ring";
 import type { CredentialId, UploadId, UploadSession } from "../../core/compat/model";
-import type { PartWrite, Sealed, UploadPart, UploadPartStore } from "../../core/compat/parts";
+import type { PartLimits, PartWrite, Sealed, UploadPart, UploadPartStore } from "../../core/compat/parts";
 
 export class MemoryAccessKeyStore implements AccessKeyStore {
   readonly keys = new Map<string, AccessKey>();
@@ -51,15 +51,22 @@ export class MemoryUploadPartStore implements UploadPartStore {
 
   constructor(private readonly uploads: Map<string, UploadSession>) {}
 
-  async put(id: UploadId, part: UploadPart, now: number, maxParts: number): Promise<PartWrite> {
+  async put(id: UploadId, part: UploadPart, now: number, atMost: PartLimits): Promise<PartWrite> {
     const session = this.uploads.get(id);
     if (session?.protocol !== "s3" || session.phase.state !== "open" || session.expiresAt <= now) return { kind: "closed" };
     const parts = this.parts.get(id) ?? new Map<number, UploadPart>();
     const before = parts.get(part.partNumber);
-    if (!before && parts.size >= maxParts) return { kind: "full" };
+    if (!before && parts.size >= atMost.parts) return { kind: "full" };
+    if (part.size + this.beside(id, part.partNumber) > atMost.bytes) return { kind: "too_large" };
     parts.set(part.partNumber, { ...part });
     this.parts.set(id, parts);
     return { kind: "stored", replaced: before?.stagedKey ?? null };
+  }
+  async bytesBeside(id: UploadId, partNumber: number): Promise<number> {
+    return this.beside(id, partNumber);
+  }
+  private beside(id: UploadId, partNumber: number): number {
+    return [...(this.parts.get(id)?.values() ?? [])].reduce((sum, p) => sum + (p.partNumber === partNumber ? 0 : p.size), 0);
   }
   async list(id: UploadId, after: number, limit: number): Promise<UploadPart[]> {
     return [...(this.parts.get(id)?.values() ?? [])]
