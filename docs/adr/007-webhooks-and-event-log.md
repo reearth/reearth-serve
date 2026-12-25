@@ -300,9 +300,12 @@ Basin Catalog has no setting that expires rows. The job deletes them.
   erasure: until then the API Worker may not know that there is a warehouse.
 
 **Asking for an erasure.** An operator sends `{"userId": "…"}` or
-`{"projectId": "…"}` to `POST /api/internal/events/erasures`, behind the internal
-secret. Where an exporter works on the database, that route answers 409 and the
-request goes to the exporter's own `POST /erasures`, which also writes the list. When
+`{"projectId": "…"}` to `POST /api/internal/events/erasures`, with
+`EVENT_ERASURE_SECRET` as the bearer token. The route takes no other credential, and
+answers 503 while that secret is not set, is shorter than 32 characters, or is the
+same as `INTERNAL_API_SECRET`. Where an exporter works on the database, the route
+answers 409 and the request goes to the exporter's own `POST /erasures`, which also
+writes the list. When
 the answer has `"complete": false`, send the request again. Without an exporter, send
 it once more after a minute in any case: a write that was under way during the first
 one can add an event to it.
@@ -577,10 +580,17 @@ session, unless `REEARTH_SERVE_WEBHOOK_SECRET` holds one.
 |---|---|---|
 | `WEBHOOK_SECRET_KEYS` | unset | Secret. `{"active":"<kid>","keys":{"<kid>":"<base64 of 32 bytes>"}}`, at most two keys. Unset, webhooks are off |
 | `WEBHOOK_ALLOWED_INTERNAL_HOSTS` | none | Host names, separated by commas (§6) |
+| `EVENT_ERASURE_SECRET` | unset | Secret, 32 characters or more, for erasure requests (§3). Unset, that route answers 503 |
 | `EVENT_LIVE_DAYS` | 30 | At least 30 on D1, 7 elsewhere |
 | `EVENT_ARCHIVE_DAYS` | 1825 | At least 30 |
 
-A value that cannot be taken at its word stops the process, because a wrong one
+A webhook setting that cannot be used leaves webhooks off, as if it were not set, and
+logs an error that names the setting and the reason but never the value. Files are
+delivered as before. While webhooks are off, changes are recorded but no delivery is
+written for them, so look for `Webhooks are off` in the log after a change to these
+settings, and replay what was missed.
+
+A period that cannot be taken at its word stops the process, because a wrong one
 deletes the log early. On Cloudflare, set the two periods in `wrangler.toml` only. A
 deploy drops a value set in the dashboard, and the default may be shorter. The two periods must be the same on the API Worker and the
 exporter, whose other settings are described in `runtime/event-exporter/wrangler.toml`.
@@ -593,7 +603,18 @@ Webhooks:
    block in `wrangler.toml` and deploy. A deploy fails while the queue is bound but
    does not exist, which is why the block is commented out. Without the queue,
    only the schedule sends, slowly (§5).
-2. Set the secret `WEBHOOK_SECRET_KEYS`.
+2. Set the secret `WEBHOOK_SECRET_KEYS`. Then check that
+   `GET /api/v1/projects/:id/webhooks` answers 200. A 501 means that webhooks are
+   off, and the log says why.
+
+Erasure:
+
+1. Make a random value of 32 characters or more, for example with
+   `openssl rand -base64 32`, and keep it with the operator's own credentials. Do not
+   reuse `INTERNAL_API_SECRET`.
+2. Set it on the API Worker with `wrangler secret put EVENT_ERASURE_SECRET`, or as an
+   environment variable on Node. Until then erasure requests answer 503.
+   With an exporter, requests go to the exporter instead, with its `OPERATOR_SECRET`.
 
 The second cron trigger in `wrangler.toml` runs the deliveries and the deletion of
 old events. It needs no setup.
