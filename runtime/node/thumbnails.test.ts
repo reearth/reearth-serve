@@ -85,6 +85,6 @@ test("an image that runs out of time is tried once more, then given up", async (
   expect(await outcomeOf(2)).toEqual(["ack"]);
 });
 
-test.each(["-1", "31", "2.5", "many"])("THUMBNAIL_MAX_MEGAPIXELS=%s is refused", (value) => {
+test.each(["-1", "25", "2.5", "many"])("THUMBNAIL_MAX_MEGAPIXELS=%s is refused", (value) => {
   expect(() => buildNodeRuntime({ THUMBNAIL_MAX_MEGAPIXELS: value })).toThrow(/THUMBNAIL_MAX_MEGAPIXELS/);
 });

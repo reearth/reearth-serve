@@ -226,15 +226,15 @@ settings that every Node server has. These matter when you host Serve yourself:
 | `CONTAINER_MAX_RUNNING` | `4` | Extractions at once, and as many jobs for thumbnails |
 | `CONTAINER_THUMBNAIL_TIMEOUT_SECONDS` | `300` | When a thumbnail job is stopped |
 | `CONTAINER_EXTRACTOR_MEMORY_MB` | `1024` with Docker | Memory of an extraction. The cloud modules set it |
-| `THUMBNAIL_MAX_MEGAPIXELS` | `16` | Images up to this size get thumbnails inside the server, 30 at most. Larger ones go to a job. `0` sends all of them |
+| `THUMBNAIL_MAX_MEGAPIXELS` | `16` | Images up to this size get thumbnails inside the server, 24 at most. Larger ones go to a job. `0` sends all of them |
 | `EXTRACTION_STUCK_THRESHOLD_SECONDS` | `1800` with a launcher | How long a job may be silent before it starts again |
 | `TRUSTED_PROXY_HOPS` | `0` | How many proxies append to `X-Forwarded-For`. Serve counts from the end, so a client cannot forge its address |
 | `TRUST_PROXY` | `false` | `true` only when the proxy replaces `X-Forwarded-For` and `CF-Connecting-IP`. Not together with `TRUSTED_PROXY_HOPS` |
 | `STOP_TIMEOUT_SECONDS` | `9` | How long requests may go on after SIGTERM. Keep it below what the platform waits. The AWS module sets 55 |
 | `HTTP2` | `false` | `true` speaks only HTTP/2 without TLS, for Cloud Run |
 
-A thumbnail of a 16-megapixel photo can take the server to about 700 MB of memory.
-It makes one at a time. An image that takes longer than two minutes twice gets none.
+Making thumbnails of one image can take the server to about 1 GB of memory at 16
+megapixels, and to 1.2 GB at 24. It makes one at a time. An image that takes longer than two minutes twice gets none.
 
 Apart from files, Serve reads at most 2 MiB of a request, and it has to arrive within
 30 seconds.

@@ -132,10 +132,10 @@ const DEFAULT_ASSET_TTL_SECONDS = 3600;
 const DEFAULT_STOP_TIMEOUT_SECONDS = 9;
 /** The extractor reports every two minutes. Without a launcher, sooner retries would only use up a job's few. */
 const DEFAULT_STUCK_THRESHOLD_SECONDS = { withLauncher: 30 * 60, without: 24 * 60 * 60 };
-/** A photo of a phone. Decoding one that large takes about half a gigabyte for a few seconds. */
+/** A photo of a phone. Measured: the hungriest one takes the process to 940 MiB for a few seconds. */
 const DEFAULT_THUMBNAIL_MEGAPIXELS = 16;
-/** Beyond this, the codecs reach their own memory limit. */
-const MAX_THUMBNAIL_MEGAPIXELS = 30;
+/** Measured: 1.2 GiB. The server has 2 GiB in Compose and in the cloud modules, and 30 megapixels take 1.5 of them. */
+const MAX_THUMBNAIL_MEGAPIXELS = 24;
 
 export type Env = Record<string, string | undefined>;
 
