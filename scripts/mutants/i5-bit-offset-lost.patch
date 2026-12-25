@@ -1,0 +1,14 @@
+A segment is recorded as if it started on a byte boundary.
+kills: ^TestIndexMatchesSharedFixtures$
+diff --git a/container/archive-extractor/index_segments.go b/container/archive-extractor/index_segments.go
+--- a/container/archive-extractor/index_segments.go
++++ b/container/archive-extractor/index_segments.go
+@@ -19,7 +19,7 @@ func (g *gzipSegments) start(bitOffset int64, window []byte) {
+ 	g.current = segment{
+ 		logical: g.logical,
+ 		data:    bitOffset / 8,
+-		bit:     uint8(bitOffset % 8),
++		bit:     uint8(bitOffset % 1),
+ 		window:  append(g.current.window[:0], window...),
+ 	}
+ }

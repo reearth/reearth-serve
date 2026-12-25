@@ -1,0 +1,30 @@
+{
+  "archive": "special.tar.gz",
+  "entries": [
+    {
+      "path": "dir/target.txt",
+      "size": 6,
+      "crc32": "466f2ffc"
+    },
+    {
+      "path": "fifo",
+      "size": 0,
+      "crc32": "00000000"
+    },
+    {
+      "path": "hardlink.txt",
+      "size": 0,
+      "crc32": "00000000"
+    },
+    {
+      "path": "pax_global_header",
+      "size": 0,
+      "crc32": "00000000"
+    },
+    {
+      "path": "symlink.txt",
+      "size": 0,
+      "crc32": "00000000"
+    }
+  ]
+}

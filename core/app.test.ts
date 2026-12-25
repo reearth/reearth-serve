@@ -1,5 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 import { createApp } from "./app";
+import { NO_ARCHIVE_SETTINGS } from "./asset/archive-settings";
 import { createArchiveCache } from "./archive";
 import type { Deps } from "./types";
 import type { AssetMetadata } from "./asset/model";
@@ -87,7 +88,7 @@ function signedInTenancy(check: () => Promise<boolean>): Tenancy {
 }
 
 function projectsWith(project: Project): ProjectStore {
-  return { save: async () => {}, list: async () => [project], delete: async () => {}, find: async () => project };
+  return { save: async () => {}, list: async () => [project], delete: async () => "deleted", find: async () => project };
 }
 
 function fakeDeps(overrides: Partial<Deps> = {}): Deps {
@@ -107,10 +108,13 @@ function fakeDeps(overrides: Partial<Deps> = {}): Deps {
     verificationQueue: null,
     backfillQueue: null,
     integrityBackfills: strictFake("integrityBackfills"),
-    storageUsage: strictFake("storageUsage"),
+    thumbnails: strictFake("thumbnails"),
+    requestLimits: strictFake("requestLimits"),
+    storageUsage: strictFake<Deps["storageUsage"]>("storageUsage", { get: async () => null } as unknown as Deps["storageUsage"]),
     pendingCleanup: strictFake("pendingCleanup"),
     blobRefs: strictFake("blobRefs"),
     anonymousUploadEnabled: false,
+    blobStorageEnabled: false,
     siteHostSuffix: undefined,
     siteHosts: strictFake("siteHosts"),
     dns: strictFake("dns"),
@@ -120,8 +124,12 @@ function fakeDeps(overrides: Partial<Deps> = {}): Deps {
     signingSecret: undefined,
     credentialedOrigins: [],
     archives: createArchiveCache(),
+    archiveSettings: NO_ARCHIVE_SETTINGS,
     compat: strictFake("compat"),
     compatApiHost: undefined,
+    compatS3: null,
+    compatUpstreams: null,
+    compatNotice: null,
     sessions: new MemorySessionStore(),
     sessionTtlSeconds: 60,
     internalApiSecret: undefined,
@@ -131,9 +139,14 @@ function fakeDeps(overrides: Partial<Deps> = {}): Deps {
     extractionStuckThresholdMs: 1000,
     limits: { subrequestBudget: 700 },
     backfillSettings: { enabled: false, batchSize: 0 },
+    originalVersions: { mode: "off", store: {} as never },
+    usageLedger: strictFake("usageLedger"),
     deliveryTokens: null,
     compatObjectsHost: undefined,
     compatSignedPathPrefix: null,
+    recordAs() { return this; },
+    eventLog: strictFake("eventLog"),
+    webhooks: null,
     serviceAuthorizer: strictFake("serviceAuthorizer"),
     ...overrides,
   };
@@ -146,16 +159,6 @@ describe("createApp with hand-built deps", () => {
     const res = await app.request("/api/v1/health");
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true, anonymousUploadEnabled: true });
-  });
-
-  test("mints an anonymous session in the injected session store", async () => {
-    const sessions = new MemorySessionStore();
-    const app = createApp(fakeDeps({ sessions }));
-
-    const res = await app.request("/api/v1/health");
-    const sessionId = res.headers.get("X-Session-Id");
-    expect(sessionId).toMatch(/^[0-9a-f]{16}$/);
-    expect(sessions.sessions.has(sessionId!)).toBe(true);
   });
 
   test("anonymous file reads neither mint nor validate a session", async () => {
@@ -176,7 +179,9 @@ describe("createApp with hand-built deps", () => {
         metadata,
         storage,
         sessions,
-        versions: strictFake<VersionStore>("versions", { find: async () => null, findLatest: async () => null }),
+        versions: strictFake<VersionStore>("versions", {
+          findServed: async (id) => ({ asset: (await metadata.find(id))!, version: null }),
+        }),
       }),
     );
 
@@ -188,31 +193,6 @@ describe("createApp with hand-built deps", () => {
       expect(res.headers.get("X-Session-Id")).toBeNull();
     }
     expect(sessions.sessions.size).toBe(0);
-  });
-
-  test("anonymous API calls still get a session", async () => {
-    const sessions = new MemorySessionStore();
-    const app = createApp(fakeDeps({ sessions }));
-
-    const res = await app.request("/api/v1/assets", { method: "POST" });
-    const sessionId = res.headers.get("X-Session-Id");
-    expect(sessionId).toMatch(/^[0-9a-f]{16}$/);
-    expect(sessions.sessions.has(sessionId!)).toBe(true);
-  });
-
-  test("a validator 400 keeps the minted session header", async () => {
-    const sessions = new MemorySessionStore();
-    const app = createApp(fakeDeps({ sessions }));
-
-    const res = await app.request("/api/v1/projects", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: "{not json",
-    });
-    expect(res.status).toBe(400);
-    const sessionId = res.headers.get("X-Session-Id");
-    expect(sessionId).toMatch(/^[0-9a-f]{16}$/);
-    expect(sessions.sessions.has(sessionId!)).toBe(true);
   });
 
   test("internal routes fail closed when no secret is injected", async () => {

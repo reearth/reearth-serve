@@ -31,12 +31,15 @@ test("every mistake is reported at once, without the values", () => {
     CONTAINER_LAUNCHER: "podman",
     DELIVERY_TOKEN_KEYS: "hunter2",
     THUMBNAIL_MAX_MEGAPIXELS: "many",
+    STORAGE_QUOTA_PROJECT_BYTES: "1 GB",
+    EVENT_LIVE_DAYS: "1",
+    COMPAT_UPSTREAMS: "hunter2",
   });
   const all = errors.join("\n");
-  for (const name of ["OBJECT_STORE_BUCKET", "DATABASE_URL", "CONTAINER_LAUNCHER", "DELIVERY_TOKEN_KEYS", "THUMBNAIL_MAX_MEGAPIXELS"]) {
+  for (const name of ["OBJECT_STORE_BUCKET", "DATABASE_URL", "CONTAINER_LAUNCHER", "DELIVERY_TOKEN_KEYS", "THUMBNAIL_MAX_MEGAPIXELS", "STORAGE_QUOTA_PROJECT_BYTES", "EVENT_LIVE_DAYS", "COMPAT_UPSTREAMS"]) {
     expect(all).toContain(name);
   }
-  expect(errors).toHaveLength(5);
+  expect(errors).toHaveLength(8);
   expect(all).not.toMatch(/hunter2|secret-key-value|podman/);
 });
 

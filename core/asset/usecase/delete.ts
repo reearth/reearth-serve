@@ -34,10 +34,12 @@ export async function deleteAsset(
   // answering 410, which closes the subdomain-takeover window a cascading
   // delete would reopen.
   const prefix = `assets/${asset.id}/`;
+  const queuedAt = Date.now();
   const { releasedSiteHosts } = await writes.deleteAsset({
     asset,
     usageScopes: options?.usageScopes,
     cleanupPrefix: prefix,
+    queuedAt,
     releasedAt: options?.now,
   });
   if (options?.siteHosts) await settleReleasedSiteHosts(options.siteHosts, releasedSiteHosts);
@@ -45,7 +47,7 @@ export async function deleteAsset(
   try {
     const budget = options?.budget ?? new SubrequestBudget(INLINE_DELETE_BUDGET);
     const r2Result = await deleteAllR2Objects(storage, prefix, budget);
-    if (r2Result.done) await options?.pendingCleanup?.remove(prefix);
+    if (r2Result.done) await options?.pendingCleanup?.remove(prefix, queuedAt);
   } catch (e) {
     console.warn(`deleteAsset: inline R2 cleanup of ${prefix} failed; left to cron:`, e);
   }
@@ -65,6 +67,7 @@ if (import.meta.vitest) {
       deleteVersion: vi.fn(),
       saveJob: vi.fn(),
       saveVerified: vi.fn(),
+      editUserMeta: vi.fn(),
       deleteAsset: vi.fn(async () => ({ releasedSiteHosts: [] as SiteHost[] })),
     } satisfies AtomicWrites;
   }
@@ -101,10 +104,10 @@ if (import.meta.vitest) {
     await deleteAsset(writes, st, asset, { usageScopes: ["project:p1"], pendingCleanup: pending });
 
     expect(writes.deleteAsset).toHaveBeenCalledWith({
-      asset, usageScopes: ["project:p1"], cleanupPrefix: "assets/a1/", releasedAt: undefined,
+      asset, usageScopes: ["project:p1"], cleanupPrefix: "assets/a1/", queuedAt: expect.any(Number), releasedAt: undefined,
     });
     expect(st.deleteMany).toHaveBeenCalledWith(["assets/a1/f.zip", "assets/a1/files/a.txt"]);
-    expect(pending.remove).toHaveBeenCalledWith("assets/a1/");
+    expect(pending.remove).toHaveBeenCalledWith("assets/a1/", expect.any(Number));
   });
 
   test("deleteAsset leaves the prefix queued when the R2 budget runs out", async () => {

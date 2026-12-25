@@ -1,6 +1,7 @@
 import type { Command } from "commander";
 import { PATHS } from "../shared/paths";
-import { apiGet, apiPost, apiDelete, output } from "./helpers";
+import type { StorageUsage } from "../shared/api";
+import { ApiError, apiGet, apiPost, apiDelete, formatStorageUsage, output } from "./helpers";
 import { loadConfig, saveConfig } from "./config";
 
 interface Project {
@@ -9,6 +10,7 @@ interface Project {
   ownerId: string;
   createdAt: number;
   updatedAt: number;
+  storageUsage?: StorageUsage | null;
 }
 
 export function formatProject(p: Project): string {
@@ -19,6 +21,7 @@ export function formatProject(p: Project): string {
     `Created: ${new Date(p.createdAt).toISOString()}`,
     `Updated: ${new Date(p.updatedAt).toISOString()}`,
   ];
+  if (p.storageUsage !== undefined) lines.push(`Storage: ${formatStorageUsage(p.storageUsage)}`);
   return lines.join("\n");
 }
 
@@ -71,9 +74,18 @@ export function registerProjectCommands(
     .command("create")
     .description("Create a new project")
     .argument("<name>", "Project name")
-    .action(async (name: string) => {
+    .option("--workspace <id>", "Workspace to create it in (defaults to the current workspace)")
+    .action(async (name: string, cmdOpts: { workspace?: string }) => {
       const opts = program.opts<{ endpoint: string; json: boolean }>();
-      const data = await apiPost<{ project: Project }>(opts.endpoint, PATHS.projects, { name });
+      const workspaceId = cmdOpts.workspace || loadConfig().defaultWorkspace;
+      // Only a server with an external directory refuses a project without a workspace.
+      const data = await apiPost<{ project: Project }>(opts.endpoint, PATHS.projects, { name, workspaceId })
+        .catch((e: unknown) => {
+          if (e instanceof ApiError && e.status === 400 && e.reason === "workspaceId is required") {
+            throw new Error("This server needs a workspace for a new project. Pass --workspace <id> or run: reearth-serve workspace use <id>");
+          }
+          throw e;
+        });
       if (opts.json) {
         output(data, true);
       } else {

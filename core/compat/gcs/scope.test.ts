@@ -17,7 +17,7 @@ async function editorKey() {
   const projects = new MemoryProjectStore();
   await projects.save({ id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "u1", workspaceId: "ws1" });
   const f = await fixture({ projects, compatApiHost: API_HOST, compatObjectsHost: "objects.example.test" });
-  await f.compat.insertBucket({ name: "media" as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
+  await f.compat.insertBucket({ name: "media" as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted", upstream: null });
   const { credential, keyFile } = await issueCredential({
     projectId: "p1", bucket: "media" as BucketName, role: "editor", label: null, createdBy: "u1", apiOrigin: API, now: Date.now(),
   });
@@ -28,11 +28,12 @@ async function editorKey() {
 type Setup = Awaited<ReturnType<typeof editorKey>>;
 
 async function signed(keyFile: KeyFile, scope: string, aud?: string): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
   const jwt = new SignJWT({ scope })
     .setProtectedHeader({ alg: "RS256", kid: keyFile.private_key_id, typ: "JWT" })
     .setIssuer(keyFile.client_email)
-    .setIssuedAt()
-    .setExpirationTime("1h");
+    .setIssuedAt(now)
+    .setExpirationTime(now + 3600);
   if (aud) jwt.setAudience(aud);
   return jwt.sign(await importPKCS8(keyFile.private_key, "RS256"));
 }
@@ -148,7 +149,7 @@ describe("a resumable upload begun with a write-scoped token", () => {
 
   test("takes no chunk from a read-only token, and the writer's bytes are what get stored", async () => {
     const id = await begun("chunks.txt");
-    expect((await chunk(read, id, "bytes 0-3/*", "EVIL")).status).toBe(403);
+    expect((await chunk(read, id, "bytes 0-262143/*", "E".repeat(262144))).status).toBe(403);
     expect((await chunk(read, id, "bytes 0-3/4", "EVIL")).status).toBe(403);
     expect((await chunk(write, id, "bytes 0-3/4", "good")).status).toBe(200);
     const res = await onApi(s, "/media/chunks.txt", { headers: { Authorization: `Bearer ${read}` } });

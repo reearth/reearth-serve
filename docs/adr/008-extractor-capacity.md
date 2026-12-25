@@ -4,6 +4,14 @@
 - **Date:** 2026-05-13
 - **Deciders:** @rot1024
 
+## State of the code (2026-12-25)
+
+`MaxConcurrency` 48, `multipartPartSize` 10 MiB, `CheckpointEvery` 100 and `max_instances` 20 are unchanged. The instance type is `standard-4` (4 vCPU, 12 GiB, 20 GB of disk). Three statements below no longer hold:
+
+- A status update also goes out every 2 minutes, not only every 100 entries. A silent gap therefore means a dead container after minutes, and `EXTRACTION_STUCK_THRESHOLD_SECONDS` is 1800 on Cloudflare.
+- The adaptive option exists for part of the traffic: an entry whose stored size is known goes out as one PUT, below 4 GiB. Multipart upload remains for entries of unknown size.
+- The Worker does not forward `MAX_CONCURRENCY`. Changing it means a new image or launcher change.
+
 ## Context
 
 The archive-extractor container (see [ADR-001](./001-archive-extraction.md)) runs Phase B with up to `MaxConcurrency` goroutines, each performing a multipart upload of one extracted entry. Each goroutine holds a working buffer up to `multipartPartSize` (10 MiB) while a part is in flight.
@@ -115,8 +123,8 @@ Extractor runs are short (seconds to minutes), so absolute cost per extraction i
 
 - **Job `fileCount` stalls** while `status=extracting` — primary OOM symptom. Container logs in CF Dashboard should show `Container started` followed by silence.
 - **`retryCount` rising on extraction jobs** — extraction is failing and being retried; check container logs.
-- **`status=extracting` jobs older than the configured stuck-threshold** — `worker/cleanup` reconciles these (see [cleanup ADR work](../../worker/cleanup/)).
-- **`updateJobStatus` POST gaps > 60s mid-extraction** — Phase B not making progress; suspect deadlock or upstream R2 issue.
+- **`status=extracting` jobs older than the configured stuck-threshold**: the cleanup cron (`core/cleanup/`) reconciles these.
+- **`updateJobStatus` POST gaps well over 2 minutes mid-extraction**: a report is due every 2 minutes, but goes out only when an entry finishes. A longer gap is one very large entry, or Phase B not making progress; then suspect a deadlock or an upstream R2 issue.
 
 ## Consequences
 

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"slices"
 	"sync"
@@ -25,6 +26,23 @@ type runProgress struct {
 	lastStatusAt time.Time
 	storedCount  int             // files stored by this run
 	settled      map[int]outcome // settled indexes above cp.LastProcessedIndex
+
+	// heldBack holds the failed entries since the store refused an upload, until
+	// it takes one again. They do not count as lost before that, so a run that
+	// stops leaves them to the next one. A limit of 0 holds none back.
+	heldBack     []heldEntry
+	refusedCount int // those that were refused by the store
+	refusedLimit int
+}
+
+// maxHeldBack bounds the entries held back when most fail for other reasons.
+// At the bound all of them count as lost, and the count of refusals starts over.
+const maxHeldBack = 1000
+
+// heldEntry has its texts cut, so it notes whether a store accepts the path.
+type heldEntry struct {
+	EntryError
+	pathTooLong bool
 }
 
 // outcome is what a settled entry adds to the checkpoint's counts. It is zero
@@ -41,8 +59,13 @@ func newRunProgress(w *ExtractionWorker, cp *JobCheckpoint, inOrder bool) *runPr
 	cp.Errors = slices.DeleteFunc(cp.Errors, func(e EntryError) bool {
 		return e.Index > cp.LastProcessedIndex
 	})
+	refusedLimit := w.refusedLimit
+	if cp.RetryLimitStops >= maxRetryLimitStops {
+		refusedLimit = 0
+	}
 	return &runProgress{
 		w:            w,
+		refusedLimit: refusedLimit,
 		inOrder:      inOrder,
 		cp:           cp,
 		chunkIndex:   cp.ManifestChunksWritten,
@@ -93,18 +116,22 @@ func (p *runProgress) directory(idx int) {
 
 // stored records an uploaded entry. The error is errAssetExpired when the run
 // must stop.
-func (p *runProgress) stored(ctx context.Context, e ArchiveEntry, hash string) error {
+func (p *runProgress) stored(ctx context.Context, e ArchiveEntry, hashes entryHashes) error {
 	fe := FileEntry{
 		Path:        e.NormalizedPath,
 		Size:        e.Size,
 		ContentType: DetectContentType(e.NormalizedPath),
-		Hash:        hash,
+		Hash:        hashes.md5,
 	}
+	fe.setSHA256(hashes.sha256)
 	if ShouldCompress(e.NormalizedPath, e.Size) {
 		fe.ContentEncoding = "gzip"
 	}
 
 	p.mu.Lock()
+	if !p.stopping() {
+		p.settleHeldBack(ctx)
+	}
 	p.storedCount++
 	p.settle(e.Index, outcome{files: 1, bytes: e.Size})
 	if err := p.w.manifest.Add(ctx, fe, &p.chunkIndex); err != nil {
@@ -120,20 +147,74 @@ func (p *runProgress) stored(ctx context.Context, e ArchiveEntry, hash string) e
 
 // failed records a failed or skipped entry. It never counts toward
 // CheckpointEvery: a checkpoint holds the kept errors, so one per N failures
-// would write the same list again and again.
-func (p *runProgress) failed(ctx context.Context, e EntryError) error {
+// would write the same list again and again. The error is errUploadsRefused when
+// the run must stop because the store refuses one upload after the other.
+func (p *runProgress) failed(ctx context.Context, e EntryError, cause error) error {
+	var refused *refusedError
+	byStore := errors.As(cause, &refused) && p.refusedLimit > 0
 	p.mu.Lock()
-	p.cp.keepError(e)
-	p.settle(e.Index, outcome{errors: 1})
+	switch {
+	case byStore || len(p.heldBack) > 0:
+		p.heldBack = append(p.heldBack, heldEntry{e.cut(), len(e.Path) > maxKeyBytes})
+		if byStore {
+			p.refusedCount++
+		}
+		if !p.stopping() && len(p.heldBack) >= maxHeldBack {
+			p.settleHeldBack(ctx)
+		}
+	default:
+		p.settleFailed(ctx, e, false)
+	}
+	stopping := p.stopping()
 	cp, due := p.takeCheckpoint(ctx, false)
 	p.mu.Unlock()
-	if !due {
-		return nil
+	if due {
+		if err := p.publish(ctx, cp); err != nil {
+			return err
+		}
 	}
-	return p.publish(ctx, cp)
+	if stopping {
+		return fmt.Errorf("%w: %d in a row; %s; stopped on: %s", errUploadsRefused, p.refusedLimit, nextRun, p.w.errorText(cause))
+	}
+	return nil
 }
 
-// stopAtRetryLimit saves the progress of a run that stops at the retry limit.
+// settleFailed records an entry as lost. The caller holds mu.
+func (p *runProgress) settleFailed(ctx context.Context, e EntryError, pathTooLong bool) {
+	p.cp.keepError(e)
+	p.settle(e.Index, outcome{errors: 1})
+	if !pathTooLong {
+		p.w.manifest.AddFailed(ctx, e.Path, &p.chunkIndex)
+	}
+}
+
+// stopping is whether the store refused so many uploads in a row that the run
+// ends. The caller holds mu.
+func (p *runProgress) stopping() bool {
+	return p.refusedLimit > 0 && p.refusedCount >= p.refusedLimit
+}
+
+// settleHeldBack records the entries held back as lost. The caller holds mu.
+func (p *runProgress) settleHeldBack(ctx context.Context) {
+	for _, e := range p.heldBack {
+		p.settleFailed(ctx, e.EntryError, e.pathTooLong)
+	}
+	p.heldBack, p.refusedCount = nil, 0
+}
+
+// heldBackAtTheEnd is errUploadsRefused when every entry had its turn and some
+// are still held back, so that the next run stores them.
+func (p *runProgress) heldBackAtTheEnd() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.heldBack) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: %d at the end of this run; %s; the first: %s", errUploadsRefused, p.refusedCount, nextRun, p.heldBack[0].Error)
+}
+
+// stopAtRetryLimit saves the progress of a run that stops at the retry limit or
+// because the store refuses uploads.
 func (p *runProgress) stopAtRetryLimit(ctx context.Context) error {
 	p.mu.Lock()
 	p.cp.RetryLimitStops++

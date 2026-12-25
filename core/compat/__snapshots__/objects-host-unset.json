@@ -11,8 +11,7 @@
    "content-security-policy": "sandbox",
    "content-type": "text/html; charset=utf-8",
    "etag": "\"bfb0365601eb971399cc005028aa5ffa\"",
-   "x-content-type-options": "nosniff",
-   "x-from-rules": "yes"
+   "x-content-type-options": "nosniff"
   },
   "body": "34 03cc7f4f9eb09298"
  },
@@ -28,8 +27,7 @@
    "content-security-policy": "sandbox",
    "content-type": "text/html; charset=utf-8",
    "etag": "\"bfb0365601eb971399cc005028aa5ffa\"",
-   "x-content-type-options": "nosniff",
-   "x-from-rules": "yes"
+   "x-content-type-options": "nosniff"
   },
   "body": "34 03cc7f4f9eb09298"
  },
@@ -46,8 +44,7 @@
    "content-security-policy": "sandbox",
    "content-type": "text/html; charset=utf-8",
    "etag": "\"bfb0365601eb971399cc005028aa5ffa\"",
-   "x-content-type-options": "nosniff",
-   "x-from-rules": "yes"
+   "x-content-type-options": "nosniff"
   },
   "body": "4 496018bf78b59cd9"
  },
@@ -91,8 +88,7 @@
    "content-length": "46",
    "content-security-policy": "sandbox",
    "content-type": "text/html; charset=utf-8",
-   "x-content-type-options": "nosniff",
-   "x-from-rules": "yes"
+   "x-content-type-options": "nosniff"
   },
   "body": "46 60ba5aca09e3960e"
  },
@@ -106,8 +102,7 @@
    "content-length": "46",
    "content-security-policy": "sandbox",
    "content-type": "text/html; charset=utf-8",
-   "x-content-type-options": "nosniff",
-   "x-from-rules": "yes"
+   "x-content-type-options": "nosniff"
   },
   "body": "46 60ba5aca09e3960e"
  },
@@ -121,8 +116,7 @@
    "content-length": "46",
    "content-security-policy": "sandbox",
    "content-type": "text/html; charset=utf-8",
-   "x-content-type-options": "nosniff",
-   "x-from-rules": "yes"
+   "x-content-type-options": "nosniff"
   },
   "body": "46 60ba5aca09e3960e"
  },
@@ -231,8 +225,7 @@
    "content-type": "text/javascript",
    "etag": "W/\"c7872702958d7df13f2bb560bda04484\"",
    "vary": "Accept-Encoding",
-   "x-content-type-options": "nosniff",
-   "x-from-rules": "yes"
+   "x-content-type-options": "nosniff"
   },
   "body": "64 085aded0640919ef"
  },
@@ -249,8 +242,7 @@
    "content-type": "text/javascript",
    "etag": "\"c7872702958d7df13f2bb560bda04484\"",
    "vary": "Accept-Encoding",
-   "x-content-type-options": "nosniff",
-   "x-from-rules": "yes"
+   "x-content-type-options": "nosniff"
   },
   "body": "76 1b8d29a9e9982308"
  },
@@ -266,8 +258,7 @@
    "content-type": "text/javascript",
    "etag": "W/\"c7872702958d7df13f2bb560bda04484\"",
    "vary": "Accept-Encoding",
-   "x-content-type-options": "nosniff",
-   "x-from-rules": "yes"
+   "x-content-type-options": "nosniff"
   },
   "body": "64 085aded0640919ef"
  },
@@ -283,8 +274,7 @@
    "content-security-policy": "sandbox",
    "content-type": "text/html; charset=utf-8",
    "etag": "\"bfb0365601eb971399cc005028aa5ffa\"",
-   "x-content-type-options": "nosniff",
-   "x-from-rules": "yes"
+   "x-content-type-options": "nosniff"
   },
   "body": "0 e3b0c44298fc1c14"
  },
@@ -300,8 +290,7 @@
    "content-security-policy": "sandbox",
    "content-type": "text/html; charset=utf-8",
    "etag": "\"bfb0365601eb971399cc005028aa5ffa\"",
-   "x-content-type-options": "nosniff",
-   "x-from-rules": "yes"
+   "x-content-type-options": "nosniff"
   },
   "body": "0 e3b0c44298fc1c14"
  },
@@ -318,8 +307,7 @@
    "content-security-policy": "sandbox",
    "content-type": "text/html; charset=utf-8",
    "etag": "\"bfb0365601eb971399cc005028aa5ffa\"",
-   "x-content-type-options": "nosniff",
-   "x-from-rules": "yes"
+   "x-content-type-options": "nosniff"
   },
   "body": "0 e3b0c44298fc1c14"
  },
@@ -490,168 +478,147 @@
  "public apex GET / anonymous": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "13 7d04f7431bbfa41a"
  },
  "public apex GET / gzip": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "13 7d04f7431bbfa41a"
  },
  "public apex GET / range": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "13 7d04f7431bbfa41a"
  },
  "public apex GET /docs anonymous": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "13 7d04f7431bbfa41a"
  },
  "public apex GET /docs gzip": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "13 7d04f7431bbfa41a"
  },
  "public apex GET /docs range": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "13 7d04f7431bbfa41a"
  },
  "public apex GET /nope anonymous": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "13 7d04f7431bbfa41a"
  },
  "public apex GET /nope gzip": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "13 7d04f7431bbfa41a"
  },
  "public apex GET /nope range": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "13 7d04f7431bbfa41a"
  },
  "public apex GET /old anonymous": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "13 7d04f7431bbfa41a"
  },
  "public apex GET /old gzip": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "13 7d04f7431bbfa41a"
  },
  "public apex GET /old range": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "13 7d04f7431bbfa41a"
  },
  "public apex GET /assets/app.js anonymous": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "13 7d04f7431bbfa41a"
  },
  "public apex GET /assets/app.js gzip": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "13 7d04f7431bbfa41a"
  },
  "public apex GET /assets/app.js range": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "13 7d04f7431bbfa41a"
  },
  "public apex HEAD /index.html anonymous": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "0 e3b0c44298fc1c14"
  },
  "public apex HEAD /index.html gzip": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "0 e3b0c44298fc1c14"
  },
  "public apex HEAD /index.html range": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "0 e3b0c44298fc1c14"
  },
  "public apex OPTIONS /index.html anonymous": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "13 7d04f7431bbfa41a"
  },
  "public apex OPTIONS /index.html gzip": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "13 7d04f7431bbfa41a"
  },
  "public apex OPTIONS /index.html range": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "13 7d04f7431bbfa41a"
  },
@@ -2419,8 +2386,7 @@
    "content-type": "text/html; charset=utf-8",
    "etag": "\"bfb0365601eb971399cc005028aa5ffa\"",
    "vary": "Cookie, Authorization, Origin",
-   "x-content-type-options": "nosniff",
-   "x-from-rules": "yes"
+   "x-content-type-options": "nosniff"
   },
   "body": "34 03cc7f4f9eb09298"
  },
@@ -2474,8 +2440,7 @@
    "content-security-policy": "sandbox",
    "content-type": "text/html; charset=utf-8",
    "vary": "Cookie, Authorization, Origin",
-   "x-content-type-options": "nosniff",
-   "x-from-rules": "yes"
+   "x-content-type-options": "nosniff"
   },
   "body": "46 60ba5aca09e3960e"
  },
@@ -2581,8 +2546,7 @@
    "content-type": "text/javascript",
    "etag": "W/\"c7872702958d7df13f2bb560bda04484\"",
    "vary": "Accept-Encoding, Cookie, Authorization, Origin",
-   "x-content-type-options": "nosniff",
-   "x-from-rules": "yes"
+   "x-content-type-options": "nosniff"
   },
   "body": "64 085aded0640919ef"
  },
@@ -2613,8 +2577,7 @@
    "content-type": "text/html; charset=utf-8",
    "etag": "\"bfb0365601eb971399cc005028aa5ffa\"",
    "vary": "Cookie, Authorization, Origin",
-   "x-content-type-options": "nosniff",
-   "x-from-rules": "yes"
+   "x-content-type-options": "nosniff"
   },
   "body": "0 e3b0c44298fc1c14"
  },
@@ -2729,8 +2692,7 @@
  "password apex GET / anonymous": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "13 7d04f7431bbfa41a"
  },
@@ -2744,8 +2706,7 @@
  "password apex GET /docs anonymous": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "13 7d04f7431bbfa41a"
  },
@@ -2759,8 +2720,7 @@
  "password apex GET /nope anonymous": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "13 7d04f7431bbfa41a"
  },
@@ -2774,8 +2734,7 @@
  "password apex GET /old anonymous": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "13 7d04f7431bbfa41a"
  },
@@ -2789,8 +2748,7 @@
  "password apex GET /assets/app.js anonymous": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "13 7d04f7431bbfa41a"
  },
@@ -2804,8 +2762,7 @@
  "password apex HEAD /index.html anonymous": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "0 e3b0c44298fc1c14"
  },
@@ -2819,8 +2776,7 @@
  "password apex OPTIONS /index.html anonymous": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "13 7d04f7431bbfa41a"
  },
@@ -4171,56 +4127,49 @@
  "restricted apex GET / anonymous": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "13 7d04f7431bbfa41a"
  },
  "restricted apex GET /docs anonymous": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "13 7d04f7431bbfa41a"
  },
  "restricted apex GET /nope anonymous": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "13 7d04f7431bbfa41a"
  },
  "restricted apex GET /old anonymous": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "13 7d04f7431bbfa41a"
  },
  "restricted apex GET /assets/app.js anonymous": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "13 7d04f7431bbfa41a"
  },
  "restricted apex HEAD /index.html anonymous": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "0 e3b0c44298fc1c14"
  },
  "restricted apex OPTIONS /index.html anonymous": {
   "status": 404,
   "headers": {
-   "content-type": "text/plain; charset=UTF-8",
-   "x-session-id": "<session>"
+   "content-type": "text/plain; charset=UTF-8"
   },
   "body": "13 7d04f7431bbfa41a"
  },

@@ -3,6 +3,7 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { createApp } from "../../core/app";
 import { handleScheduled } from "../../core/cleanup/handler";
+import { drainPendingCleanups, SubrequestBudget } from "../../core/cleanup/usecase";
 import type { ExtractionMessage } from "../../core/extraction/handler";
 import { writeZip } from "../../adapters/memory/zip";
 import { runCron } from "./cron";
@@ -90,7 +91,7 @@ describe("version extraction jobs", () => {
       archiveExtractorAvailable: true, thumbnailGeneratorAvailable: false, integrityVerifierAvailable: false,
       launchArchiveExtractor: async ({ jobId }) => void launched.push(jobId),
       verifyIntegrity: async () => ({ started: true }),
-      generateThumbnails: async () => {},
+      generateThumbnails: async () => ({ sizes: [] }),
     };
     await runtime.extractionQueue.send(versionMessage() as ExtractionMessage);
     await runCron(runtime);
@@ -140,6 +141,87 @@ describe("version extraction jobs", () => {
     expect(asset.fileCount).toBeUndefined();
   });
 
+  test("a version's report keeps what the asset's own report wrote while it was handled", async () => {
+    const { deps } = runtime;
+    const asset = (await deps.metadata.find(assetId))!;
+    const hosting = { headers: [], redirects: [], warnings: ["kept"] };
+    const find = deps.versions.find.bind(deps.versions);
+    vi.spyOn(deps.versions, "find").mockImplementationOnce(async (id) => {
+      const job = (await deps.jobs.find(assetId))!;
+      await deps.writes.saveJob({ job: { ...job, status: "completed" }, asset: { ...asset, status: "ready", fileCount: 1, hosting } });
+      return find(id);
+    });
+    await postStatus(versionJobId, { status: "running" });
+    const after = (await deps.metadata.find(assetId))!;
+    expect(after).toMatchObject({ status: "ready", fileCount: 1, hosting });
+    expect(after.expiresAt).toBeGreaterThan(asset.expiresAt);
+  });
+
+  test("a version is never ready without its site rules", async () => {
+    await post(`/api/v1/assets/${assetId}`, "tar", {
+      "Content-Type": "application/x-tar", "Content-Length": "3", "X-Filename": "site.tar", "X-Session-Id": sessionId,
+    });
+    const [{ jobId, versionId: id }] = await drainQueue();
+    const rules = "/a /b 301";
+    await runtime.deps.storage.put(`assets/${assetId}/v/${id}/files/_redirects`, new Response(rules).body!, "text/plain", rules.length);
+    const saved: unknown[] = [];
+    const saveJob = runtime.deps.writes.saveJob.bind(runtime.deps.writes);
+    vi.spyOn(runtime.deps.writes, "saveJob").mockImplementation(async (input) => {
+      const written = await saveJob(input);
+      saved.push(await runtime.deps.versions.find(id!));
+      return written;
+    });
+    await postStatus(jobId, { status: "completed", fileCount: 1 });
+    expect(saved).toMatchObject([{ status: "ready", hosting: { redirects: [expect.anything()] } }]);
+  });
+
+  test("the cron restores an asset's site rules with its status", async () => {
+    const rules = "/a /b 301";
+    await postStatus(assetId, { status: "running" });
+    await runtime.deps.storage.put(`assets/${assetId}/files/_redirects`, new Response(rules).body!, "text/plain", rules.length);
+    await runtime.deps.jobs.save({ ...(await runtime.deps.jobs.find(assetId))!, status: "completed", fileCount: 1 });
+    await handleScheduled(runtime.deps);
+    expect(await runtime.deps.metadata.find(assetId)).toMatchObject({ status: "ready", hosting: { redirects: [expect.anything()] } });
+  });
+
+  test("what an extractor writes for a deleted version goes, though it never sends a last report", async () => {
+    await postStatus(versionJobId, { status: "running" });
+    await runtime.deps.writes.deleteVersion({ version: (await runtime.deps.versions.find(versionId))! });
+    const late = `assets/${assetId}/v/${versionId}/files/late.txt`;
+    await seedFile(late);
+    await postStatus(versionJobId, { status: "running" });
+    await handleScheduled(runtime.deps);
+    expect(await runtime.deps.storage.head(late)).toBeNull();
+  });
+
+  test("cleanup keeps a prefix that is queued again while it is being emptied", async () => {
+    const { deps } = runtime;
+    await deps.writes.deleteVersion({ version: (await deps.versions.find(versionId))! });
+    const prefix = `assets/${assetId}/v/${versionId}/`;
+    await deps.pendingCleanup.add(prefix);
+    const [{ createdAt }] = await deps.pendingCleanup.list(1);
+    const late = `${prefix}files/late.txt`;
+    const list = deps.storage.list.bind(deps.storage);
+    vi.useFakeTimers({ now: createdAt + 1_000, toFake: ["Date"] });
+    try {
+      const listed = vi.spyOn(deps.storage, "list").mockImplementation(async (...args) => {
+        const page = await list(...args);
+        if (args[0] === prefix) {
+          listed.mockRestore();
+          await seedFile(late);
+          await postStatus(versionJobId, { status: "running" });
+        }
+        return page;
+      });
+      await drainPendingCleanups(deps.storage, deps.pendingCleanup, new SubrequestBudget(500));
+      expect(await deps.storage.head(late)).not.toBeNull();
+      await drainPendingCleanups(deps.storage, deps.pendingCleanup, new SubrequestBudget(500));
+      expect(await deps.storage.head(late)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("a version serves only its own files, through a lost status write and a repeated callback", async () => {
     await uploadVersion(readableZip());
     await seedFile(`assets/${assetId}/files/first-only.txt`);
@@ -161,8 +243,9 @@ describe("version extraction jobs", () => {
   test("retrying the job of a zip version extracted under the asset's prefix serves only its own files throughout", async () => {
     await uploadVersion(readableZip());
     const version = (await runtime.deps.versions.find(versionId))!;
-    vi.spyOn(runtime.deps.versions, "find").mockResolvedValue({ ...version, createdAt: Date.UTC(2026, 10, 7) });
-    vi.spyOn(runtime.deps.versions, "findLatest").mockImplementation(() => runtime.deps.versions.find(versionId));
+    const old = { ...version, createdAt: Date.UTC(2026, 10, 7) };
+    vi.spyOn(runtime.deps.versions, "find").mockResolvedValue(old);
+    vi.spyOn(runtime.deps.versions, "findServed").mockImplementation(async (id) => ({ asset: (await runtime.deps.metadata.find(id))!, version: old }));
     await seedFile(`assets/${assetId}/files/kept.txt`);
     await seedFile(`assets/${assetId}/files/first-only.txt`);
     const job = (await runtime.deps.jobs.find(versionJobId))!;

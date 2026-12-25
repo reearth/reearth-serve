@@ -69,7 +69,7 @@ async function verificationJobOf(assetId: string) {
 }
 
 beforeEach(async () => {
-  runtime = buildNodeRuntime({ ANONYMOUS_UPLOAD_ENABLED: "true", INTERNAL_API_SECRET: SECRET });
+  runtime = buildNodeRuntime({ ANONYMOUS_UPLOAD_ENABLED: "true", BLOB_STORAGE_ENABLED: "true", INTERNAL_API_SECRET: SECRET });
   runtime.deps.presignedUrls = fakePresigned(runtime.deps.storage as MemoryFileStorage);
   app = createApp(runtime.deps);
   sessionId = "";

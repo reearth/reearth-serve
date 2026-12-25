@@ -21,7 +21,7 @@ bytes live in process memory and are lost.
 | Node runtime with `POST /internal/cron` (§5, step 7) | Built for `/api/*` and `/files/*`. The UI is not served |
 | S3 storage and presigned URLs off Cloudflare (§2) | Built for Node, for any S3-compatible store set in `OBJECT_STORE_*`. Unset, files stay in memory and presigned uploads are off. An incomplete configuration stops startup |
 | Container launcher off Cloudflare (§2) | Not built. No archive extraction on Node. Thumbnails do not run there either, small ones included |
-| Dropping the old `R2_*` container variables (§5, step 2) | Not done. Both sets are still sent |
+| Dropping the old `R2_*` container variables (§5, step 2) | Not done. The extractor still gets both sets. The thumbnail container gets neither on Cloudflare |
 | AWS and GCP adapters, Terraform (§5, step 8) | Not built |
 
 ### What accepting this ADR commits us to
@@ -34,7 +34,6 @@ bytes live in process memory and are lost.
 3. **Hrana over HTTP is the off-Cloudflare database**, with self-hosted sqld
    first. One primary instance, run by the operator.
 4. **Multi-row writes are one atomic `batch()`.** No interactive transactions.
-   Version delete and the expiry cleanup do not follow this yet and have to.
 5. **Off Cloudflare, queues are a table drained by a cron call.** Managed
    queues come later, behind the same port.
 6. **The Node runtime stays working.** Its e2e suite runs in CI on every
@@ -44,9 +43,10 @@ It does not commit us to a date, to AWS or GCP deployments, to Terraform (out
 of scope below), or to serving the UI from Node. Suggested order for what is
 left: a container launcher, then the Hrana client.
 
-**One gap to accept or close.** CI does not run the e2e suite against the
-Cloudflare runtime. It runs unit tests, the build and the Node suite, and the
-Cloudflare suite is run by hand (`npm run test:e2e:dev`).
+**One gap to accept or close.** CI runs the e2e suite on the Node runtime and on
+the local Cloudflare runtime (`npm run test:e2e:dev`). Neither run has
+credentials for an object store, so presigned uploads and extraction in a real
+container are not tested there. Site hosts are tested on the Node runtime only.
 
 ## Context
 
@@ -100,6 +100,17 @@ table at the top.
 | `CustomHostnameProvisioner` (new) | Cloudflare for SaaS custom hostnames | ACM / a Let's Encrypt companion, or `NoopProvisioner` where the operator terminates TLS | Certificates for customers' own domains — the most platform-specific thing in ADR-013 (B5) |
 | `Limits` (new) | `SubrequestBudget` = 1000 | effectively unbounded | Cloudflare-only constraint becomes configuration |
 | HTTP runtime | Workers | Hono on Node (Cloud Run / ECS / Lambda) | API and files only. The UI is not served on Node |
+
+**Container credentials.** Both containers accept `OBJECT_STORE_*` keys. On Cloudflare:
+
+- The thumbnail container gets no key. It touches one source and four known outputs, so the Worker signs a URL for each (ADR-009 §4).
+- The archive extractor gets a key for the whole bucket. It writes `files/<entry path>`, and it learns the entry paths only by reading the archive. It also reads, writes and deletes its checkpoint, entry list and manifest chunks, and uses multipart uploads. Presigned URLs cannot name those objects in advance.
+- Hash verification (ADR-017 §2) runs in the extractor's image and gets the same key, although it only reads one object.
+
+Two ways could narrow the extractor's key. Neither is built.
+
+1. [R2 temporary credentials](https://developers.cloudflare.com/r2/api/s3/temporary-credentials/), limited to the run's prefix and the archive's key. They can come from the Cloudflare API, which needs an API token in the Worker, or the Worker can sign them itself with the R2 key it already has. The extractor would have to accept a session token, and the lifetime would have to cover the longest run, which is 24 hours. This is the smaller change.
+2. A gateway in the Worker that checks the prefix and forwards each object call to the R2 binding. The container would then hold no store key at all, but every extracted byte would pass through the Worker.
 
 ### 3. `SqlClient`: SQLite dialect, Hrana on the wire
 
@@ -199,7 +210,7 @@ Run the SQL server on `localhost` next to each Serve instance (the usual sidecar
 - Provider code is confined to `adapters/<cloud>/` and `runtime/<cloud>/`; `core/` compiles without `@cloudflare/workers-types`.
 - The e2e suite runs against `runtime/node` + `adapters/memory/` with no cloud credentials, in CI on every change. Presigned upload, container and thumbnail tests are skipped there. A separate CI job runs the S3 adapter, and the Node runtime on it, against an S3-compatible server.
 - SQL stays a single dialect. The off-Cloudflare database backend can change (any Hrana server) without a Serve release.
-- Asset create, version create, job status and asset delete are atomic on every runtime, including D1 (`AtomicWrites`, `adapters/sql/writes.ts`). Version delete and the expiry cleanup still run as separate statements.
+- Asset create, version create, job status, asset delete and version delete are atomic on every runtime, including D1 (`AtomicWrites`, `adapters/sql/writes.ts`). The expiry cleanup deletes an asset through the same write.
 
 **Negative**
 
