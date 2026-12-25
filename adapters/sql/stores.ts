@@ -38,6 +38,7 @@ const JOB_META_KEYS = [
   "retryFileCount",
   "retryExtractedSize",
   "failureClass",
+  "lastRun",
 ];
 
 // Cap unbounded list results so a runaway workspace/project doesn't ship the

@@ -333,6 +333,28 @@ describe("time", () => {
   });
 });
 
+describe("a run whose job Serve started again", () => {
+  const start = Math.floor(NOW / 1000) + 3600 - 25 * 3600;
+  const later = { ...grant, expiresAt: grant.expiresAt + 60 };
+  const put = (as: RunGrant, to: ObjectGateway) => call({ method: "PUT", target: file("a"), body: "x" }, { as, to });
+
+  test("cannot write once the later run has reported", async () => {
+    job = { ...job!, lastRun: { startedAt: start + 60 } };
+    const to = gateway();
+    expect((await put(later, to)).status).toBe(200);
+    store.requests.length = 0;
+    await expectRefused(await put(grant, to), 403, "AccessDenied");
+  });
+
+  test("cannot write after the grace of the end that it reported", async () => {
+    job = { ...job!, status: "pending", lastRun: { startedAt: start, endedAt: NOW - 2 * 60_000 } };
+    const to = gateway();
+    expect((await put(later, to)).status).toBe(200);
+    store.requests.length = 0;
+    await expectRefused(await put(grant, to), 403, "AccessDenied");
+  });
+});
+
 test("a failure of the store is reported without its details", async () => {
   const logged = vi.spyOn(console, "error").mockImplementation(() => {});
   store = await fakeStore((_, res) => res.writeHead(403).end(errorXml("AccessDenied")));

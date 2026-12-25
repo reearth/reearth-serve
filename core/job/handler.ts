@@ -15,10 +15,12 @@ import {
 import { applyBackfillResult, BACKFILL_JOB_TYPE, backfillMessageForJob } from "../integrity/backfill";
 import { isSha256Hex } from "../asset/integrity";
 import type { Context } from "hono";
+import { startOf } from "../container/grant";
 import { jsonError, jsonResponse } from "../openapi";
 import { classify, failMirror } from "./failure-class";
 import type { Job } from "./model";
 import { readStatusReport, type StatusReport } from "./report";
+import { judgeReport, lastRunAfter } from "./last-run";
 import { outOfRetries } from "./retry-budget";
 
 // --- Public API routes (mounted at /api/v1/jobs) ---
@@ -181,6 +183,13 @@ async function applyReport(c: Context<AppEnv>, job: Job, report: StatusReport): 
   let body = report;
   const seen = { status: job.status, updatedAt: job.updatedAt };
 
+  const grant = c.get("runGrant");
+  const startedAt = grant ? startOf(grant) : null;
+  const verdict = judgeReport(job, body.status, startedAt);
+  if (verdict === "refuse") return c.json({ error: "The job, or this run of it, has already ended" }, 409);
+  const again = verdict === "repeat";
+  if (!again) job.lastRun = lastRunAfter(job, body.status, startedAt, Date.now());
+
   // Hash verification (ADR-017 §2) and the hash backfill (P4) run the same
   // container mode: it reports the hash it computed, and what it means —
   // compared with a declared hash, or recorded as is — is decided here.
@@ -200,14 +209,8 @@ async function applyReport(c: Context<AppEnv>, job: Job, report: StatusReport): 
     return c.json({ ok: true, outcome });
   }
 
-  // An end is final until Serve starts the job again. Otherwise a container
-  // could reopen its job, and with it its access to the files, at any time.
-  const again = body.status !== "running" && job.status === body.status;
-  if ((job.status === "completed" && !again) || (job.status === "failed" && body.status === "running")) {
-    return c.json({ error: `The job has already ${job.status}` }, 409);
-  }
-  // Its last steps may have failed the first time, so they run again. The numbers stay.
-  if (again && body.status === "completed") body = { status: "completed", error: job.error };
+  // The numbers stay, and so does the reason.
+  if (again) body = { status: body.status, error: job.error };
 
   job.status = body.status;
   job.updatedAt = Date.now();

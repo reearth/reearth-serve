@@ -42,6 +42,17 @@ export function thumbnailGrant(params: ThumbnailGeneratorParams, nowMs: number):
   return { kind: "thumbnail", assetId, versionId, sourceKey, expiresAt: Math.floor(nowMs / 1000) + THUMBNAIL_GRANT_SECONDS };
 }
 
+const LIFETIME_SECONDS: Record<RunGrant["kind"], number> = {
+  extract: JOB_SECONDS,
+  verify: JOB_SECONDS,
+  thumbnail: THUMBNAIL_GRANT_SECONDS,
+};
+
+/** When the grant was made, in Unix seconds. A later run of the same job has a later start. */
+export function startOf(grant: RunGrant): number {
+  return grant.expiresAt - LIFETIME_SECONDS[grant.kind];
+}
+
 export type ObjectAction = "read" | "write" | "delete";
 
 /** The only rule for which objects a run may touch. `key` must hold no dot segment. */
@@ -80,22 +91,22 @@ export function grantCoversJob(grant: RunGrant, job: Job): boolean {
 }
 
 /**
- * Whether `token` is a grant, signed with `secret`, that covers this callback:
+ * The grant in `token` when it is signed with `secret` and covers this callback:
  * the status of its own job, or, for an extraction, whether its asset exists.
  */
-export async function isGrantedCallback(
+export async function grantForCallback(
   { secret, jobs }: { secret: string; jobs: { find(id: string): Promise<Job | null> } },
   token: string,
   method: string,
   path: string,
-): Promise<boolean> {
+): Promise<RunGrant | null> {
   const grant = await new RunGrantCodec(secret).verifyBearer(token, Date.now());
-  if (!grant || grant.kind === "thumbnail") return false;
-  if (method === "GET") return grant.kind === "extract" && path === `/api/internal/assets/${grant.assetId}/exists`;
-  if (method !== "POST" || path !== `/api/internal/jobs/${grant.jobId}/status`) return false;
+  if (!grant || grant.kind === "thumbnail") return null;
+  if (method === "GET") return grant.kind === "extract" && path === `/api/internal/assets/${grant.assetId}/exists` ? grant : null;
+  if (method !== "POST" || path !== `/api/internal/jobs/${grant.jobId}/status`) return null;
   const job = await jobs.find(grant.jobId);
   // The route says that the job is gone.
-  return !job || grantCoversJob(grant, job);
+  return !job || grantCoversJob(grant, job) ? grant : null;
 }
 
 export type S3KeyPair = { accessKeyId: string; secretAccessKey: string };

@@ -15,7 +15,7 @@ import { composeSiteHostResolver } from "./site/resolver";
 import { bindsCaller, tenancyErrorResponse, tenancyMiddleware, TENANCY_RETRY_AFTER_SECONDS } from "./tenancy/middleware";
 import type { AppEnv, DeliveryHost, Deps } from "./types";
 import type { BearerVerifier } from "./access/restricted";
-import { isGrantedCallback } from "./container/grant";
+import { grantForCallback } from "./container/grant";
 import { buildSpec, jsonError, jsonResponse } from "./openapi";
 import { compatHostMiddleware, type CompatHost } from "./compat/hosts";
 import { compatApiOrigin } from "./compat/handler";
@@ -363,8 +363,11 @@ function internalApiAuth(expected: string | undefined, jobs: Deps["jobs"]): Midd
     }
     const header = c.req.header("Authorization") ?? "";
     const m = header.match(/^Bearer\s+(.+)$/);
-    if (!m || !(timingSafeEqual(m[1], expected) || (await isGrantedCallback({ secret: expected, jobs }, m[1], c.req.method, c.req.path)))) {
-      return c.json({ error: "Unauthorized" }, 401);
+    if (!m) return c.json({ error: "Unauthorized" }, 401);
+    if (!timingSafeEqual(m[1], expected)) {
+      const grant = await grantForCallback({ secret: expected, jobs }, m[1], c.req.method, c.req.path);
+      if (!grant) return c.json({ error: "Unauthorized" }, 401);
+      c.set("runGrant", grant);
     }
     await next();
   };
