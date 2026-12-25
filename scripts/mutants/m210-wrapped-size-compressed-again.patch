@@ -1,0 +1,14 @@
+An entry that is compressed again keeps its wrapped size.
+kills: ^TestEntrySizeWrappedAt4GiBIsCompressedAgain$
+diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
+--- a/container/archive-extractor/worker.go
++++ b/container/archive-extractor/worker.go
+@@ -546,7 +546,7 @@
+ 				hashes, handled, err := w.transmuxUpload(ctx, rde, entry, overage)
+ 				if errors.As(err, &again) {
+ 					log.Printf("compressing %q again: its data has tiny blocks or is followed by something else", cutText(entry.NormalizedPath))
+-					entry.Size = again.size
++					_ = again.size
+ 				} else if handled {
+ 					return hashes, err
+ 				}
