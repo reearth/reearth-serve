@@ -1,0 +1,14 @@
+The manifest has the size from the directory of the archive.
+kills: ^TestSizeInTheManifestIsTheOneStored$
+diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
+--- a/container/archive-extractor/worker.go
++++ b/container/archive-extractor/worker.go
+@@ -321,7 +321,7 @@
+ 					return
+ 				}
+ 			} else {
+-				if hashes.size != nil {
++				if hashes.size != nil && ctx.Err() != nil {
+ 					e.Size = *hashes.size
+ 				}
+ 				err = progress.stored(ctx, e, hashes)
