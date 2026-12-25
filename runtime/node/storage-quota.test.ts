@@ -8,6 +8,7 @@ import { handleScheduled } from "../../core/cleanup/handler";
 import { accessToken, API_HOST, bearer, keyFor, multipart, onApi, type Fixture } from "../../adapters/memory/gcs-fixture";
 import { SqlAtomicWrites } from "../../adapters/sql/writes";
 import type { SqlClient } from "../../core/sql/port";
+import { MIN_CHUNK_BYTES } from "../../core/compat/gcs/app";
 import type { BucketName } from "../../core/compat/model";
 import { SubrequestBudget } from "../../core/cleanup/usecase";
 import { BLOB_GRACE_MS } from "../../core/blob/model";
@@ -71,8 +72,10 @@ const upload = (size: number, { path = "/assets", project = "p1", headers = {} a
     ...owner, "Content-Type": "application/octet-stream", "Content-Length": String(size), "X-Filename": "f.bin",
     ...(path === "/assets" && { "X-Project-Id": project }), ...headers,
   });
-const openSession = (body: object) =>
-  call("POST", "/assets/uploads", JSON.stringify(body), { ...owner, "Content-Type": "application/json", "X-Project-Id": "p1" });
+const zeros = (size: number) => createHash("sha256").update(new Uint8Array(size)).digest("hex");
+/** `size` zero bytes, unless the body says otherwise. */
+const openSession = (body: { filename: string; size: unknown; sha256?: string }) =>
+  call("POST", "/assets/uploads", JSON.stringify({ sha256: zeros(typeof body.size === "number" && body.size > 0 && body.size < 1000 ? Math.floor(body.size) : 0), ...body }), { ...owner, "Content-Type": "application/json", "X-Project-Id": "p1" });
 const arrive = (id: string, size: number) =>
   runtime.deps.storage.put(`assets/${id}/p.bin`, new Blob([new Uint8Array(size)]).stream(), "application/octet-stream", size);
 
@@ -312,17 +315,19 @@ test("the workspace quota adds up its projects", async () => {
   expect(JSON.stringify(hidden.body)).not.toContain("storageUsage");
 });
 
-describe("the storage-compatible API against a project quota of 100 bytes", () => {
+// Every chunk of a resumable upload but the last has a minimum size, so the numbers here count units.
+const UNIT = MIN_CHUNK_BYTES / 16;
+describe("the storage-compatible API against a project quota of 100 units", () => {
   let gcs: Fixture;
   let auth: Record<string, string>;
   const object = (name: string, size: number) =>
     onApi(gcs, `/upload/storage/v1/b/media/o?uploadType=multipart&name=${name}`, {
-      method: "POST", ...withAuth(multipart({ name }, "a".repeat(size))),
+      method: "POST", ...withAuth(multipart({ name }, "a".repeat(size * UNIT))),
     });
   const withAuth = (init: { headers: Record<string, string>; body: string }) => ({ ...init, headers: { ...init.headers, ...auth } });
 
   beforeEach(async () => {
-    await start({ STORAGE_QUOTA_PROJECT_BYTES: "100" });
+    await start({ STORAGE_QUOTA_PROJECT_BYTES: String(100 * UNIT) });
     await runtime.deps.projects.save({ id: "p1", name: "P", createdAt: 1, updatedAt: 1, ownerId: "u1", workspaceId: "ws1" });
     await runtime.deps.compat.insertBucket({ name: "media" as BucketName, projectId: "p1", mount: null, upstream: null, createdAt: 1, defaultObjectAccess: "restricted" });
     gcs = { app, compat: runtime.deps.compat } as unknown as Fixture;
@@ -338,7 +343,7 @@ describe("the storage-compatible API against a project quota of 100 bytes", () =
       expect(await res.json()).toMatchObject({ error: { code: 413, message: "Storage quota exceeded for this project." } });
     }
     expect(await stored()).toEqual(before);
-    expect(await usage()).toEqual([60, 1]);
+    expect(await usage()).toEqual([60 * UNIT, 1]);
     expect((await object("b.txt", 40)).status).toBe(200);
   });
 
@@ -346,14 +351,20 @@ describe("the storage-compatible API against a project quota of 100 bytes", () =
     onApi(gcs, `/upload/storage/v1/b/media/o?uploadType=resumable&name=${name}`, { method: "POST", headers: auth });
   const resumable = async (name: string) => {
     const session = new URL((await begin(name)).headers.get("Location")!);
-    return (range: string, body = "") => onApi(gcs, session.pathname + session.search, {
-      method: "PUT", ...(body && { body }), headers: { ...auth, "Content-Length": String(body.length), "Content-Range": `bytes ${range}` },
-    });
+    return (range: string) => {
+      const [, first, last, total] = /^(?:\*|(\d+)-(\d+))\/(.*)$/.exec(range)!;
+      const [start, end] = [Number(first ?? 0) * UNIT, last === undefined ? 0 : (Number(last) + 1) * UNIT];
+      const body = "b".repeat(end - start);
+      const sent = `${body ? `${start}-${end - 1}` : "*"}/${total === "*" ? total : Number(total) * UNIT}`;
+      return onApi(gcs, session.pathname + session.search, {
+        method: "PUT", ...(body && { body }), headers: { ...auth, "Content-Length": String(body.length), "Content-Range": `bytes ${sent}` },
+      });
+    };
   };
 
   test("a resumable upload whose room went away is refused at its commit, and commits on retry once there is room", async () => {
     const put = await resumable("r.bin");
-    expect((await put("0-69/*", "b".repeat(70))).status).toBe(308);
+    expect((await put("0-69/*")).status).toBe(308);
     expect((await object("a.txt", 60)).status).toBe(200);
     const store = vi.spyOn(runtime.deps.storage, "put");
     expect((await put("*/70")).status).toBe(413);
@@ -362,33 +373,33 @@ describe("the storage-compatible API against a project quota of 100 bytes", () =
     vi.spyOn(runtime.deps.storageUsage, "admit").mockResolvedValueOnce();
     for (let i = 0; i < 3; i++) expect((await put("*/70")).status).toBe(413);
     expect(store).toHaveBeenCalledTimes(1);
-    expect(await usage()).toEqual([60, 1]);
+    expect(await usage()).toEqual([60 * UNIT, 1]);
     expect((await onApi(gcs, "/storage/v1/b/media/o/a.txt", { method: "DELETE", headers: auth })).status).toBe(204);
     expect((await put("*/70")).status).toBe(200);
-    expect(await usage()).toEqual([70, 1]);
+    expect(await usage()).toEqual([70 * UNIT, 1]);
   });
 
   test.each([
-    ["a request without bytes", "*/70", ""],
-    ["the last chunk, sent again,", "50-69/70", "b".repeat(20)],
-  ])("%s gets the object when another request finished the upload first", async (_, range, body) => {
+    ["a request without bytes", "*/70"],
+    ["the last chunk, sent again,", "50-69/70"],
+  ])("%s gets the object when another request finished the upload first", async (_, range) => {
     const put = await resumable("r.bin");
-    expect((await put("0-49/*", "b".repeat(50))).status).toBe(308);
-    if (!body) expect((await put("50-69/*", "b".repeat(20))).status).toBe(308);
+    expect((await put("0-49/*")).status).toBe(308);
+    if (range.startsWith("*")) expect((await put("50-69/*")).status).toBe(308);
     const { compat } = runtime.deps;
     const find = compat.findUpload.bind(compat);
     vi.spyOn(compat, "findUpload").mockImplementationOnce(async (id) => {
       const session = await find(id);
-      expect((await put(range, body)).status).toBe(200);
+      expect((await put(range)).status).toBe(200);
       return session;
     });
-    expect((await put(range, body)).status).toBe(200);
-    expect(await usage()).toEqual([70, 1]);
+    expect((await put(range)).status).toBe(200);
+    expect(await usage()).toEqual([70 * UNIT, 1]);
   });
 
   test("a request that finishes an upload is asked to wait while another one is at it", async () => {
     const put = await resumable("r.bin");
-    expect((await put("0-69/*", "b".repeat(70))).status).toBe(308);
+    expect((await put("0-69/*")).status).toBe(308);
     const store = runtime.deps.storage.put.bind(runtime.deps.storage);
     let second = 0;
     vi.spyOn(runtime.deps.storage, "put").mockImplementationOnce(async (...args) => {
@@ -404,15 +415,15 @@ describe("the storage-compatible API against a project quota of 100 bytes", () =
   test("a chunk that no longer fits is refused before it is staged, and accepted once there is room", async () => {
     expect((await object("a.txt", 40)).status).toBe(200);
     const put = await resumable("r.bin");
-    expect((await put("0-49/*", "b".repeat(50))).status).toBe(308);
+    expect((await put("0-49/*")).status).toBe(308);
     const staged = await stored("compat-staging/");
-    const refused = await put("50-60/61", "b".repeat(11));
+    const refused = await put("50-60/61");
     expect(refused.status).toBe(413);
     expect(await refused.text()).toContain("Storage quota exceeded for this project");
     expect(await stored("compat-staging/")).toEqual(staged);
     expect((await onApi(gcs, "/storage/v1/b/media/o/a.txt", { method: "DELETE", headers: auth })).status).toBe(204);
-    expect((await put("50-60/61", "b".repeat(11))).status).toBe(200);
-    expect(await usage()).toEqual([61, 1]);
+    expect((await put("50-60/61")).status).toBe(200);
+    expect(await usage()).toEqual([61 * UNIT, 1]);
   });
 
   test("a full project gets no resumable upload", async () => {
