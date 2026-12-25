@@ -65,7 +65,8 @@ export class CloudRunRuns implements RunService {
   async exitStatus(id: string): Promise<number | null> {
     const { completionTime, succeededCount } = executionSchema.parse(await this.#call("reading an execution", "GET", id));
     if (!completionTime) return null;
-    // The API counts results and does not tell the status itself.
+    // An execution counts results and does not tell the status itself, so an
+    // image the container refuses is tried again like after any other failure.
     return succeededCount ? 0 : 1;
   }
 

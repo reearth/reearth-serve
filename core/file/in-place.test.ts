@@ -69,6 +69,67 @@ describe("serving a zip entry in place, before extraction", () => {
     expect(await gunzip(res)).toBe(DEFLATED);
   });
 
+  describe("a deflate entry with blocks that hold no data", () => {
+    const MIB = 1024 * 1024;
+    const emptyBlocks = (bytes: number) => Buffer.alloc(bytes - (bytes % 5), Buffer.from([0, 0, 0, 0xff, 0xff]));
+    const data = new Uint8Array(8 * MIB).map((_, i) => (i * i) >> 7);
+    const entry = (compressed: Buffer): SyntheticEntry => ({ name: "d.txt", data, method: 8, compressed: new Uint8Array(compressed) });
+    const falseSize = entry(Buffer.concat([emptyBlocks(16 * MIB), deflateRawSync(text("far less than the entry says"))]));
+    const wasteFirst = entry(Buffer.concat([emptyBlocks(8 * MIB), deflateRawSync(data)]));
+
+    /** How much of what storage gives is read, the directory of the zip included. */
+    function countReads(storage: Awaited<ReturnType<typeof arrived>>["storage"]) {
+      const read = { bytes: 0 };
+      const get = storage.get.bind(storage);
+      vi.spyOn(storage, "get").mockImplementation(async (...args) => {
+        const file = await get(...args);
+        if (!file) return file;
+        const bytes = new Uint8Array(await new Response(file.body).arrayBuffer());
+        let at = 0;
+        const body = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (at >= bytes.byteLength) return controller.close();
+            const piece = bytes.slice(at, at + 64 * 1024);
+            at += piece.byteLength;
+            read.bytes += piece.byteLength;
+            controller.enqueue(piece);
+          },
+        }, { highWaterMark: 0 });
+        return { ...file, body };
+      });
+      return read;
+    }
+
+    test.each([["whose size is false", falseSize], ["that come before all of its data", wasteFirst]])("%s is damaged to every read that decodes it, after a small part of it", async (_, damaged) => {
+      const f = await arrived([damaged]);
+      const read = countReads(f.storage);
+      const requests = [
+        () => f.get("d.txt"),
+        () => f.get("d.txt", { Range: "bytes=0-0" }),
+        () => f.app.request(`/files/${ASSET_ID}/d.txt`, { method: "HEAD" }),
+      ];
+      for (const request of requests) {
+        read.bytes = 0;
+        expect((await request()).status).toBe(502);
+        expect(read.bytes).toBeGreaterThan(MIB);
+        expect(read.bytes).toBeLessThan(4 * MIB);
+      }
+    });
+
+    test("that come later end the response before its length", async () => {
+      const block = (part: Uint8Array) => Buffer.concat([Buffer.from([0, part.length & 0xff, part.length >> 8, ~part.length & 0xff, (~part.length >> 8) & 0xff]), part]);
+      const start = [block(data.subarray(0, 60_000)), block(data.subarray(60_000, 120_000))];
+      const f = await arrived([entry(Buffer.concat([...start, emptyBlocks(8 * MIB), deflateRawSync(data.subarray(120_000))]))]);
+      const first = await f.get("d.txt", { Range: "bytes=0-9" });
+      expect(first.status).toBe(206);
+      expect(new Uint8Array(await first.arrayBuffer())).toEqual(data.slice(0, 10));
+      const whole = await f.get("d.txt");
+      expect(whole.status).toBe(200);
+      expect(whole.headers.get("Content-Length")).toBe(String(data.byteLength));
+      await expect(whole.arrayBuffer()).rejects.toThrow();
+    });
+  });
+
   test("a deflate entry is decoded for a client without gzip, with the entry's size", async () => {
     const f = await arrived();
     const res = await f.get("dir/a.geojson");
@@ -115,6 +176,25 @@ describe("serving a zip entry in place, before extraction", () => {
     const res = await f.get("tile.bin", { "If-None-Match": etag });
     expect(res.status).toBe(304);
     expect(await res.text()).toBe("");
+  });
+
+  test("a version URL is revalidated while the entry is read in place, and immutable once it is extracted", async () => {
+    const f = await arrived([{ name: "clip.mov", data: STORED }]);
+    // Recent enough that the version cannot share the asset's own prefix.
+    const createdAt = Date.UTC(2026, 11, 1);
+    f.versions.versions.set(VERSION_ID, { ...f.versions.versions.get(VERSION_ID)!, createdAt });
+    const pinned = (path = "clip.mov") => f.app.request(`/files/${VERSION_ID}/${path}`);
+    const early = await pinned();
+    expect(early.status).toBe(200);
+    expect(early.headers.get("Cache-Control")).toBe("public, max-age=0, must-revalidate");
+    expect((await pinned(ZIP)).headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");
+
+    await f.storage.put(`assets/${ASSET_ID}/v/${VERSION_ID}/files/clip.mov`, new Blob([STORED]).stream(), "video/quicktime", STORED.byteLength);
+    const version = f.versions.versions.get(VERSION_ID)!;
+    f.versions.versions.set(VERSION_ID, { ...version, status: "ready", fileCount: 1 });
+    const extracted = await pinned();
+    expect(extracted.headers.get("Content-Type")).toBe("video/quicktime");
+    expect(extracted.headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");
   });
 
   test("an encrypted entry and an unsupported method answer 501", async () => {
@@ -164,22 +244,22 @@ describe("serving a zip entry in place, before extraction", () => {
   test("_headers and _redirects apply from the original and are never served", async () => {
     const f = await arrived([
       ...SITE,
-      { name: "_headers", data: text("/index.html\n  X-From-Zip: yes\n") },
+      { name: "_headers", data: text("/index.html\n  X-Frame-Options: DENY\n") },
       { name: "_redirects", data: text("/old /index.html 301\n") },
     ]);
-    expect((await f.get("index.html")).headers.get("X-From-Zip")).toBe("yes");
+    expect((await f.get("index.html")).headers.get("X-Frame-Options")).toBe("DENY");
     expect((await f.get("old")).status).toBe(301);
     expect((await f.get("_headers")).status).toBe(404);
   });
 
   test("_headers still apply on the first request after the original is rewritten", async () => {
-    const headers = { name: "_headers", data: text("/index.html\n  X-From-Zip: yes\n") };
+    const headers = { name: "_headers", data: text("/index.html\n  X-Frame-Options: DENY\n") };
     const f = await arrived([{ name: "index.html", data: text("one") }, headers]);
-    expect((await f.get("index.html")).headers.get("X-From-Zip")).toBe("yes");
+    expect((await f.get("index.html")).headers.get("X-Frame-Options")).toBe("DENY");
     await f.replace(writeZip([{ name: "index.html", data: text("two") }, headers]));
     const res = await f.get("index.html");
     expect(await res.text()).toBe("two");
-    expect(res.headers.get("X-From-Zip")).toBe("yes");
+    expect(res.headers.get("X-Frame-Options")).toBe("DENY");
   });
 
   test("a protected asset is challenged before the original is read", async () => {
@@ -215,12 +295,12 @@ describe("a zip uploaded over an earlier upload", () => {
 
 describe("a zip uploaded with extraction skipped", () => {
   test("is read in place, rules included, without probing an extracted tree first", async () => {
-    const f = await arrived([...SITE, { name: "_headers", data: text("/index.html\n  X-From-Zip: yes\n") }], undefined);
+    const f = await arrived([...SITE, { name: "_headers", data: text("/index.html\n  X-Frame-Options: DENY\n") }], undefined);
     await f.get("index.html");
     const get = vi.spyOn(f.storage, "get");
     const res = await f.get("index.html");
-    expect(res.headers.get("X-From-Zip")).toBe("yes");
-    expect(get.mock.calls.map(([key]) => key)).toEqual([ORIGINAL, ORIGINAL]);
+    expect(res.headers.get("X-Frame-Options")).toBe("DENY");
+    expect(get.mock.calls.map(([key]) => key)).toEqual([ORIGINAL]);
   });
 });
 
@@ -285,10 +365,14 @@ describe("an entry whose central directory claims do not fit the original", () =
 });
 
 test("a deflate entry that decodes past its recorded size fails instead of sending more than its Content-Length", async () => {
-  const f = await arrivedBytes(writeZip([{ ...deflated("a.txt", "abc ".repeat(40)), data: text("abc a") }]));
-  const res = await f.get("a.txt");
-  expect(res.headers.get("Content-Length")).toBe("5");
-  await expect(res.text()).rejects.toThrow();
+  const get = async (decoded: string) => {
+    const f = await arrivedBytes(writeZip([{ ...deflated("a.txt", decoded), data: text("abc a") }]));
+    return f.get("a.txt");
+  };
+  expect((await get("abc ".repeat(40))).status).toBe(502);
+  const long = await get("abc ".repeat(40_000));
+  expect(long.headers.get("Content-Length")).toBe("5");
+  await expect(long.text()).rejects.toThrow();
 });
 
 describe("a Range an in-place entry cannot satisfy", () => {
@@ -333,6 +417,37 @@ describe("a Range an in-place entry cannot satisfy", () => {
     for (const tag of [etag, "*"]) {
       expect((await f.get(path, { Range: past, "If-None-Match": tag })).status).toBe(304);
     }
+  });
+
+  test("on a stored entry, If-Range gets the range with the current ETag only", async () => {
+    const f = await arrived([...SITE, { name: "empty.bin", data: new Uint8Array() }, { ...deflated("empty.json", ""), data: new Uint8Array() }]);
+    const etag = (await f.get("tile.bin")).headers.get("ETag")!;
+    const part = await f.get("tile.bin", { Range: "bytes=1000-1999", "If-Range": etag });
+    expect([part.status, part.headers.get("Content-Range")]).toEqual([206, "bytes 1000-1999/4000"]);
+    expect(new Uint8Array(await part.arrayBuffer())).toEqual(STORED.subarray(1000, 2000));
+    expect((await f.get("tile.bin", { Range: "bytes=4000-", "If-Range": etag })).status).toBe(416);
+    for (const ifRange of ['"0000"', `W/${etag}`, new Date().toUTCString()]) {
+      for (const range of ["bytes=1000-1999", "bytes=4000-"]) {
+        const whole = await f.get("tile.bin", { Range: range, "If-Range": ifRange });
+        expect([whole.status, whole.headers.get("Content-Range"), whole.headers.get("Content-Length")]).toEqual([200, null, "4000"]);
+        expect(new Uint8Array(await whole.arrayBuffer())).toEqual(STORED);
+      }
+    }
+    for (const path of ["empty.bin", "empty.json"]) {
+      const empty = (await f.get(path)).headers.get("ETag")!;
+      expect((await f.get(path, { Range: "bytes=0-", "If-Range": empty })).status).toBe(416);
+      expect((await f.get(path, { Range: "bytes=0-", "If-Range": '"0000"' })).status).toBe(200);
+    }
+  });
+
+  // Decoded bytes have only a weak ETag, which `If-Range` cannot use (RFC 9110 §13.1.5).
+  test.each(["bytes=0-9", "bytes=999999-"])("on a deflate entry, %s with If-Range is answered whole", async (range) => {
+    const f = await arrived();
+    const headers = { Range: range, "If-Range": '"any"' };
+    const decoded = await f.get("dir/a.geojson", headers);
+    expect([decoded.status, await decoded.text()]).toEqual([200, DEFLATED]);
+    const stored = await f.get("dir/a.geojson", { ...headers, "Accept-Encoding": "gzip" });
+    expect([stored.status, await gunzip(stored)]).toEqual([200, DEFLATED]);
   });
 
   test("a Range on a path the SPA fallback answers is 206 of the index, as it is once extracted", async () => {

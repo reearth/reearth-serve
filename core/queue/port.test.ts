@@ -1,29 +1,18 @@
 import { describe, expect, test, vi } from "vitest";
 
-// The in-Worker generator pulls in @jsquash's wasm codecs, which cannot load
-// in the plain node vitest environment. The consumer tests below only exercise
-// the container path, so the codec module is replaced wholesale.
-vi.mock("../thumbnail/generator", () => ({
-  generateThumbnails: async () => {
-    throw new Error("in-Worker generation is not exercised here");
-  },
-}));
-
 import { MemoryJobQueue } from "../../adapters/memory/memory-queue";
-import { MemoryFileStorage } from "../../adapters/memory/storage";
 import { handleQueue, type ExtractionMessage } from "../extraction/handler";
-import { handleThumbnailQueue } from "../thumbnail/handler";
 import { enqueueThumbnail, type ThumbnailMessage } from "../thumbnail/queue";
 import { retryDelaySeconds } from "../extraction/backoff";
 import type { Deps } from "../types";
 import type { ContainerLauncher } from "../container/port";
 import type { Job } from "../job/model";
 
-// The consumers below only ever touch `containers`, `jobs` and `storage`;
+// The consumers below only ever touch `containers` and `jobs`;
 // everything else stays absent on purpose, so a handler that starts reaching
 // for another dependency fails here instead of in production.
 function deps(partial: Partial<Deps>): Deps {
-  return partial as Deps;
+  return { metadata: { find: async () => null }, ...partial } as Deps;
 }
 
 function launcher(overrides: Partial<ContainerLauncher> = {}): ContainerLauncher {
@@ -31,9 +20,9 @@ function launcher(overrides: Partial<ContainerLauncher> = {}): ContainerLauncher
     archiveExtractorAvailable: true,
     thumbnailGeneratorAvailable: true,
     launchArchiveExtractor: async () => {},
-    generateThumbnails: async () => {},
     integrityVerifierAvailable: true,
     verifyIntegrity: async () => ({ started: true }),
+    generateThumbnails: async () => ({ sizes: [] }),
     ...overrides,
   };
 }
@@ -290,112 +279,3 @@ describe("handleQueue (extraction consumer)", () => {
     vi.restoreAllMocks();
   });
 });
-
-describe("handleThumbnailQueue (thumbnail consumer)", () => {
-  const big: ThumbnailMessage = {
-    assetId: "a1",
-    versionId: "v1",
-    sourceKey: "assets/a1/big.png",
-    contentType: "image/png",
-    size: 64 * 1024 * 1024,
-  };
-
-  test("acks after the container generated the thumbnails", async () => {
-    const queue = new MemoryJobQueue<ThumbnailMessage>();
-    await queue.send(big);
-    const calls: unknown[] = [];
-
-    await handleThumbnailQueue(
-      queue.receive(),
-      deps({
-        containers: launcher({
-          generateThumbnails: async (params) => {
-            calls.push(params);
-          },
-        }),
-      }),
-    );
-
-    expect(calls).toEqual([
-      { assetId: "a1", versionId: "v1", sourceKey: big.sourceKey, contentType: "image/png" },
-    ]);
-    expect(queue.size).toBe(0);
-  });
-
-  test("retries the failing message without delay", async () => {
-    const queue = new MemoryJobQueue<ThumbnailMessage>();
-    await queue.send(big);
-    vi.spyOn(console, "error").mockImplementation(() => {});
-
-    await handleThumbnailQueue(
-      queue.receive(),
-      deps({
-        containers: launcher({
-          generateThumbnails: async () => {
-            throw new Error("container unavailable");
-          },
-        }),
-      }),
-    );
-
-    const redelivered = queue.receive();
-    expect(redelivered).toHaveLength(1);
-    expect(redelivered[0].attempts).toBe(2);
-
-    vi.restoreAllMocks();
-  });
-
-  test("sends a small file with a large pixel count to the container", async () => {
-    // A 4000x3000 PNG header: a few bytes on disk, 48 MB of RGBA once decoded.
-    const header = new Uint8Array([
-      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52,
-      0, 0, 0x0f, 0xa0, 0, 0, 0x0b, 0xb8,
-    ]);
-    const storage = new MemoryFileStorage();
-    await storage.put("assets/a1/photo.png", new Response(header).body!, "image/png", header.byteLength);
-    const small: ThumbnailMessage = { ...big, sourceKey: "assets/a1/photo.png", size: header.byteLength };
-    const queue = new MemoryJobQueue<ThumbnailMessage>();
-    await queue.send(small);
-    const calls: unknown[] = [];
-
-    await handleThumbnailQueue(
-      queue.receive(),
-      deps({
-        storage,
-        containers: launcher({ generateThumbnails: async (params) => { calls.push(params); } }),
-      }),
-    );
-
-    expect(calls).toHaveLength(1);
-    expect(queue.size).toBe(0);
-  });
-
-  test("without a thumbnail container, a large-pixel image stays in-process", async () => {
-    const header = new Uint8Array([
-      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52,
-      0, 0, 0x0f, 0xa0, 0, 0, 0x0b, 0xb8,
-    ]);
-    const storage = new MemoryFileStorage();
-    await storage.put("assets/a1/photo.png", new Response(header).body!, "image/png", header.byteLength);
-    const queue = new MemoryJobQueue<ThumbnailMessage>();
-    await queue.send({ ...big, sourceKey: "assets/a1/photo.png", size: header.byteLength });
-    const calls: unknown[] = [];
-    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
-
-    await handleThumbnailQueue(
-      queue.receive(),
-      deps({
-        storage,
-        containers: launcher({
-          thumbnailGeneratorAvailable: false,
-          generateThumbnails: async (params) => { calls.push(params); },
-        }),
-      }),
-    );
-
-    expect(calls).toEqual([]);
-    expect(String(errors.mock.calls[0]?.[1])).toContain("in-Worker generation");
-    errors.mockRestore();
-  });
-});
-

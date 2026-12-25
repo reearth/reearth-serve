@@ -1,20 +1,25 @@
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import { describeRoute, validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../types";
 import { accessCtx, authorizeProject, deniedResponse } from "../auth/access";
+import { ProjectGone } from "../asset/repository";
 import { jsonError, jsonResponse } from "../openapi";
 import { idParamSchema } from "../../shared/openapi";
 import type { z } from "zod";
 import {
   compatBucketListSchema, compatBucketParamSchema, compatBucketResponseSchema, compatCredentialListSchema,
-  compatCredentialParamSchema, compatCredentialSchema, compatKeyFileSchema, createCompatBucketBodySchema,
-  issueCompatCredentialBodySchema, updateCompatBucketBodySchema,
+  compatCredentialParamSchema, compatCredentialSchema, createCompatBucketBodySchema,
+  issueCompatCredentialBodySchema, issuedCompatCredentialSchema, updateCompatBucketBodySchema,
 } from "../../shared/compat";
 import { isServiceRole } from "../auth/types";
 import {
-  parseBucketName, parseNewBucketName, type BucketName, type CompatCredential, type CredentialId, type ObjectAccess,
+  parseBucketName, parseNewBucketName, type BucketName, type CompatCredential, type CompatProtocol, type CredentialId, type ObjectAccess,
 } from "./model";
+import { issueAccessKey, type AccessKey } from "./access-key";
 import { issueCredential } from "./credential";
+import { BUCKET_QUOTA, BucketQuotaReached } from "./repository";
+import { s3Origin } from "./s3/app";
+import { registerImportRoutes } from "./import-routes";
 
 function logDefaultAccess(
   bucket: BucketName, projectId: string, from: ObjectAccess | null, to: ObjectAccess, userId: string,
@@ -22,9 +27,27 @@ function logDefaultAccess(
   console.log(JSON.stringify({ event: "compat_bucket_default_access", bucket, projectId, from, to, by: userId }));
 }
 
-function toCredentialDto(c: CompatCredential): z.infer<typeof compatCredentialSchema> {
+function logUpstream(bucket: BucketName, projectId: string, from: string | null, to: string | null, userId: string): void {
+  console.log(JSON.stringify({ event: "compat_bucket_upstream", bucket, projectId, from, to, by: userId }));
+}
+
+/** One answer for a profile that does not exist and for another project's, so a name cannot be probed. */
+const UNKNOWN_UPSTREAM = "Unknown upstream";
+
+function mayName(c: Context<AppEnv>, upstream: string | null, projectId: string): boolean {
+  return upstream === null || Boolean(c.get("compatUpstreams")?.find(upstream, projectId));
+}
+
+type CredentialChange = { id: CredentialId; projectId: string; protocol: CompatProtocol; by: string };
+
+function logCredential(event: "compat_credential_issued" | "compat_credential_revoked", change: CredentialChange & { bucket?: BucketName; role?: string }): void {
+  console.log(JSON.stringify({ event, ...change }));
+}
+
+function toCredentialDto(c: CompatCredential | AccessKey): z.infer<typeof compatCredentialSchema> {
+  const shown = "clientEmail" in c ? { protocol: "gcs" as const, clientEmail: c.clientEmail } : { protocol: "s3" as const, clientEmail: null };
   return {
-    id: c.id, projectId: c.projectId, bucket: c.bucket, role: c.role, clientEmail: c.clientEmail,
+    id: c.id, projectId: c.projectId, bucket: c.bucket, role: c.role, ...shown,
     label: c.label, createdBy: c.createdBy, createdAt: c.createdAt, revokedAt: c.revokedAt,
   };
 }
@@ -61,10 +84,10 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
       description:
         "Creates a bucket name that the storage compatibility API (ADR-019) maps onto this project's assets. " +
         "Names are unique across the server and follow GCS naming; `storage`, `upload`, `download` and `batch` are refused, because the API's own paths start with them. `mount` maps every key under a folder to one archive asset. " +
-        "`defaultObjectAccess` is the access a new object gets when its write names no ACL; it is `restricted` unless set to `public`. Admin or above.",
+        "`defaultObjectAccess` is the access a new object gets when its write names no ACL; it is `restricted` unless set to `public`. A project holds at most 20 buckets. Admin or above.",
       responses: {
         201: jsonResponse("Bucket created", compatBucketResponseSchema),
-        400: jsonError("Bad request"),
+        400: jsonError("Bad request, or the project has reached its limit of buckets"),
         401: jsonError("Authentication required"),
         403: jsonError("Forbidden"),
         404: jsonError("Project not found"),
@@ -83,10 +106,18 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
       if (!name) return c.json({ error: "Invalid bucket name" }, 400);
       const bucket = {
         name, projectId: access.value.id, mount: body.mount ?? null, createdAt: Date.now(),
-        defaultObjectAccess: body.defaultObjectAccess ?? "restricted",
+        defaultObjectAccess: body.defaultObjectAccess ?? "restricted", upstream: body.upstream ?? null,
       };
-      if (!await c.get("compat").insertBucket(bucket)) return c.json({ error: "Bucket name is taken" }, 409);
+      if (!mayName(c, bucket.upstream, access.value.id)) return c.json({ error: UNKNOWN_UPSTREAM }, 400);
+      try {
+        if (!await c.get("compat").insertBucket(bucket)) return c.json({ error: "Bucket name is taken" }, 409);
+      } catch (e) {
+        if (e instanceof ProjectGone) return c.json({ error: "Project not found" }, 404);
+        if (e instanceof BucketQuotaReached) return c.json({ error: `Project has reached its limit of ${BUCKET_QUOTA} buckets` }, 400);
+        throw e;
+      }
       logDefaultAccess(name, access.value.id, null, bucket.defaultObjectAccess, c.get("user")!.id);
+      if (bucket.upstream !== null) logUpstream(name, access.value.id, null, bucket.upstream, c.get("user")!.id);
       return c.json({ bucket }, 201);
     },
   );
@@ -94,10 +125,11 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
   app.patch("/:id/compat/buckets/:bucket",
     describeRoute({
       tags: ["Projects"],
-      summary: "Change a compat bucket's default access",
+      summary: "Change a compat bucket's default access or upstream",
       description:
-        "Sets the access a new object gets when its write names no ACL. It applies to objects created after the change; " +
-        "existing objects keep their access. Admin or above.",
+        "`defaultObjectAccess` is the access a new object gets when its write names no ACL. It applies to objects created after the change; " +
+        "existing objects keep their access. `upstream` names the store that is read for a key the bucket has nothing under, or null to stop. " +
+        "Deletes are remembered only while an upstream is set, so one that was cleared and set again shows what was deleted in between. Admin or above.",
       responses: {
         200: jsonResponse("Bucket updated", compatBucketResponseSchema),
         400: jsonError("Bad request"),
@@ -116,10 +148,13 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
       if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found", forbiddenAs: 403 });
 
       const name = parseBucketName(bucket);
-      const { defaultObjectAccess } = c.req.valid("json");
-      const updated = name ? await c.get("compat").updateBucket(access.value.id, name, { defaultObjectAccess }) : null;
+      const { defaultObjectAccess, upstream } = c.req.valid("json");
+      if (!mayName(c, upstream ?? null, access.value.id)) return c.json({ error: UNKNOWN_UPSTREAM }, 400);
+      const updated = name ? await c.get("compat").updateBucket(access.value.id, name, { defaultObjectAccess, upstream }) : null;
       if (!name || !updated) return c.json({ error: "Bucket not found" }, 404);
-      logDefaultAccess(name, access.value.id, updated.previous, updated.bucket.defaultObjectAccess, user.id);
+      const { previous } = updated;
+      if (defaultObjectAccess !== undefined) logDefaultAccess(name, access.value.id, previous.defaultObjectAccess, defaultObjectAccess, user.id);
+      if (upstream !== undefined) logUpstream(name, access.value.id, previous.upstream, upstream, user.id);
       return c.json({ bucket: updated.bucket });
     },
   );
@@ -154,11 +189,13 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
     },
   );
 
+  registerImportRoutes(app);
+
   app.get("/:id/compat/credentials",
     describeRoute({
       tags: ["Projects"],
       summary: "List compat credentials of a project",
-      description: "Revoked credentials stay listed with `revokedAt` set. No private key is ever returned again. Admin or above.",
+      description: "Revoked credentials stay listed with `revokedAt` set. No private key or secret is ever returned again. Admin or above.",
       responses: {
         200: jsonResponse("Credentials in the project", compatCredentialListSchema),
         401: jsonError("Authentication required"),
@@ -171,8 +208,12 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
       if (!c.get("user")) return c.json({ error: "Authentication required" }, 401);
       const access = await authorizeProject(accessCtx(c),c.req.valid("param").id, "manage_compat");
       if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found", forbiddenAs: 403 });
-      const credentials = await c.get("compat").listCredentials(access.value.id);
-      return c.json({ credentials: credentials.map(toCredentialDto) });
+      const compat = c.get("compat");
+      const [credentials, accessKeys] = await Promise.all([
+        compat.listCredentials(access.value.id), compat.accessKeys.list(access.value.id),
+      ]);
+      const all = [...credentials, ...accessKeys].sort((a, b) => a.createdAt - b.createdAt);
+      return c.json({ credentials: all.map(toCredentialDto) });
     },
   );
 
@@ -181,15 +222,16 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
       tags: ["Projects"],
       summary: "Issue a compat credential",
       description:
-        "Generates an RSA-2048 key pair and answers with a Google service-account key file for one bucket of this " +
-        "project. The private key is in this response only. Admin or above.",
+        "Issues a credential for one bucket of this project. With `protocol` `gcs`, the default, it generates an RSA-2048 " +
+        "key pair and answers with a Google service-account key file; with `s3` it answers with an access key id and " +
+        "secret. The private key or the secret is in this response only. Admin or above.",
       responses: {
-        201: jsonResponse("Key file", compatKeyFileSchema),
+        201: jsonResponse("Key file, or access key", issuedCompatCredentialSchema),
         400: jsonError("Bad request"),
         401: jsonError("Authentication required"),
         403: jsonError("Forbidden"),
         404: jsonError("Project not found, or the bucket is not in it"),
-        503: jsonError("COMPAT_GCS_HOST is not configured"),
+        503: jsonError("The host of the chosen protocol is not configured"),
       },
     }),
     zValidator("param", idParamSchema),
@@ -206,19 +248,29 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
       const name = parseBucketName(body.bucket);
       const bucket = name ? await c.get("compat").findBucket(name) : null;
       if (!bucket || bucket.projectId !== access.value.id) return c.json({ error: "Bucket not found" }, 404);
+      const binding = {
+        projectId: bucket.projectId, bucket: bucket.name, role: body.role, label: body.label || null, createdBy: user.id, now: Date.now(),
+      };
+      const issued = { projectId: bucket.projectId, by: user.id, bucket: bucket.name, role: body.role };
+
+      if (body.protocol === "s3") {
+        const s3 = c.get("compatS3");
+        if (!s3) return c.json({ error: "The S3 API is not configured" }, 503);
+        const { key, secretAccessKey } = await issueAccessKey(binding, s3.secrets);
+        if (!await c.get("compat").accessKeys.insert(key)) return c.json({ error: "Bucket not found" }, 404);
+        logCredential("compat_credential_issued", { ...issued, id: key.id, protocol: "s3" });
+        const endpoint = s3Origin(s3.host, c.get("baseUrl"));
+        c.header("Cache-Control", "no-store");
+        return c.json({ accessKeyId: key.id, secretAccessKey, endpoint, region: s3.region, bucket: bucket.name }, 201);
+      }
+
       const apiOrigin = compatApiOrigin(c.get("compatApiHost"), c.get("baseUrl"));
       if (!apiOrigin) return c.json({ error: "Storage compatibility API is not configured" }, 503);
 
-      const { credential, keyFile } = await issueCredential({
-        projectId: bucket.projectId,
-        bucket: bucket.name,
-        role: body.role,
-        label: body.label || null,
-        createdBy: user.id,
-        apiOrigin,
-        now: Date.now(),
-      });
+      const { credential, keyFile } = await issueCredential({ ...binding, apiOrigin });
       if (!await c.get("compat").insertCredential(credential)) return c.json({ error: "Bucket not found" }, 404);
+      logCredential("compat_credential_issued", { ...issued, id: credential.id, protocol: "gcs" });
+      c.header("Cache-Control", "no-store");
       return c.json(keyFile, 201);
     },
   );
@@ -237,12 +289,20 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
     }),
     zValidator("param", compatCredentialParamSchema),
     async (c) => {
-      if (!c.get("user")) return c.json({ error: "Authentication required" }, 401);
+      const user = c.get("user");
+      if (!user) return c.json({ error: "Authentication required" }, 401);
       const { id, credentialId } = c.req.valid("param");
       const access = await authorizeProject(accessCtx(c),id, "manage_compat");
       if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found", forbiddenAs: 403 });
-      const revoked = await c.get("compat").revokeCredential(access.value.id, credentialId as CredentialId, Date.now());
-      return revoked ? c.body(null, 204) : c.json({ error: "Credential not found" }, 404);
+      const compat = c.get("compat");
+      const projectId = access.value.id;
+      const credential = credentialId as CredentialId;
+      const now = Date.now();
+      const protocol = await compat.revokeCredential(projectId, credential, now) ? "gcs"
+        : await compat.accessKeys.revoke(projectId, credential, now) ? "s3" : null;
+      if (!protocol) return c.json({ error: "Credential not found" }, 404);
+      logCredential("compat_credential_revoked", { id: credential, projectId, protocol, by: user.id });
+      return c.body(null, 204);
     },
   );
 }

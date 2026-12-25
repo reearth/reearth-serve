@@ -129,7 +129,7 @@ untiled is the **transformation and tile serving** engine. It is meant to subscr
 - **Queues**: Cloudflare Queues (archive extraction, thumbnails; webhook delivery is planned)
 - **Containers**: Cloudflare Containers (archive extraction in Go, thumbnails of larger images with libvips)
 - **Framework**: Hono (lightweight HTTP framework for Workers)
-- **Other platforms**: the same core also runs on Node.js with SQLite and an S3-compatible bucket, for local use and self-hosting trials. A container launcher is still missing there ([ADR-012](./docs/adr/012-multi-cloud-portability.md))
+- **Other platforms**: the same core also runs on Node.js with SQLite and an S3-compatible bucket, on one machine with Docker, on AWS or on Google Cloud, as a preview ([self-hosting guide](./docs/self-hosting.md), [ADR-012](./docs/adr/012-multi-cloud-portability.md))
 
 ### Why Cloudflare?
 
@@ -177,7 +177,7 @@ TTL:   3600s (auto-expire)
 | `POST` | `/api/v1/assets` | Upload a file (raw body streaming) |
 | `GET` | `/api/v1/assets/:id` | Get asset metadata |
 | `DELETE` | `/api/v1/assets/:id` | Delete an asset |
-| `POST` | `/api/v1/assets/uploads` | Create presigned upload session |
+| `POST` | `/api/v1/assets/uploads` | Create presigned upload session (`sha256` required unless multipart) |
 | `POST` | `/api/v1/assets/uploads/:id/complete` | Complete upload session |
 | `GET` | `/files/:id/:filename` | Download file (CORS `*`, Range support) |
 | `GET` | `/api/v1/health` | Health check |
@@ -214,7 +214,7 @@ Municipal and enterprise users increasingly generate frontend apps with AI but h
 - [x] B2 Named sites — `https://<name>.sites.example.net/` via a `site_hosts` table: DNS-label validation, no `--`, not ID-shaped, reserved list, editor-only, project assets only (archives only), per-project quota of 20.
 - [x] B3 Publish state — enabled / disabled / released. Disable answers `503` with a "temporarily unavailable" page (`no-store`, `noindex`, `Retry-After: 3600`) and keeps the name held; release answers `410` for 30 days against takeover, is purged by the cleanup cron, and asset deletion releases rather than cascades. `PATCH …/hosts/:hostname` and `asset host disable|enable <id> <name>|--all`; a released name cannot be patched (409)
 - [x] B4 Preview hosts — `v<n>--<name>` (resolves to the version ID: pinned, immutable) and `latest--<name>` (newest version, but revalidating because the host moves), both `noindex`; per-name `previews` flag, **off by default**, toggled with `PATCH …/hosts/:hostname {previews}` / `asset host update <id> <name> --previews on|off`
-- [x] B5 Custom domains — the `custom` kind of `site_hosts`. Registration issues a token and returns the `TXT _reearth-serve-verify.<host>` record plus the CNAME target; the hostname answers `404` until `POST …/hosts/:hostname/verify` finds the record over DNS-over-HTTPS, which then starts certificate issuance and makes it resolve. No previews (`PATCH {previews: true}` is a `400`); authorization, quota, disable and the 30-day release cooldown are shared with B2–B3, and releasing a verified domain deprovisions its certificate. `asset host add --custom|verify|show`. **Ops:** Cloudflare for SaaS must be enabled on the zone and `CF_API_TOKEN` + `CF_ZONE_ID` set (both or neither) for certificates to be issued at all, with `SITE_FALLBACK_ORIGIN` set to the zone's fallback origin so customers CNAME somewhere stable; without them the no-op provisioner treats a verified hostname as live and the operator terminates TLS — which is what the Node runtime always does. Migration `0005_site_hosts_verification.sql` must be applied
+- [x] B5 Custom domains — the `custom` kind of `site_hosts`. Registration returns the `TXT _reearth-serve-verify.<host>` record plus the CNAME target; the hostname answers `404` until `POST …/hosts/:hostname/verify` finds the record over DNS-over-HTTPS, which then starts certificate issuance and makes it resolve. No previews (`PATCH {previews: true}` is a `400`); authorization, quota and disable are shared with B2–B3, and so is the 30-day release cooldown once the domain is verified. Only a verified claim holds a domain. Releasing a verified domain deprovisions its certificate. `asset host add --custom|verify|show`. **Ops:** Cloudflare for SaaS must be enabled on the zone and `CF_API_TOKEN` + `CF_ZONE_ID` set (both or neither) for certificates to be issued at all, with `SITE_FALLBACK_ORIGIN` set to the zone's fallback origin so customers CNAME somewhere stable; without them the no-op provisioner treats a verified hostname as live and the operator terminates TLS — which is what the Node runtime always does. Migration `0005_site_hosts_verification.sql` must be applied
 - [ ] B6 Hosts API and CLI — resolution order (ID → `--` → `site_hosts`, with a 60 s KV cache in front) ✅, `GET`/`POST /api/v1/assets/:id/hosts`, `DELETE …/hosts/:hostname`, `GET /api/v1/projects/:id/hosts` ✅, `asset host add|list|show|remove|verify|disable|enable|update` ✅, `PATCH …/hosts/:hostname` ✅, `GET`/`POST …/hosts/:hostname[/verify]` ✅, the `--` preview branch ✅. Pending: event-log entries (ADR-007 has no event store yet — the five emit points are marked in `core/site/usecase.ts`)
 - [ ] B7 Viewer authentication — `password` ✅, `members` pending. **Sites only:** `access: "password"` on the asset (the flat field ADR-014 §1 makes canonical), settable on *archive* assets in a project — demo assets are always public, and a plain dataset uses `restricted` instead (Phase 1.6). Enforced by `resolveAccess` in the file handler before any storage I/O, on every URL form at once (`/files/:id/…`, ID and named hosts, `v<n>--`/`latest--`, custom domains, thumbnails, `Range`, `HEAD`): branded password page + `HttpOnly` signed cookie for browsers, `Authorization: Basic` for tools, PBKDF2-SHA256 at 100k iterations (the workerd cap), 10 failures per IP per 15 minutes, `private` caching with `Vary: Cookie, Authorization`, credentialed CORS. `PATCH /api/v1/assets/:id {access, password}` and `asset protect <id> --password|--off`. **Ops:** migration `0006_asset_access.sql` must be applied and `SIGNING_SECRET` set — unset, protecting is refused and a protected asset answers `503`. `members` mode waits on browser sign-in for site hosts
 
@@ -222,7 +222,7 @@ Municipal and enterprise users increasingly generate frontend apps with AI but h
 
 - [x] C1 SPA fallback — `spa` on the asset (a flat 0/1 column, like `access`, not a key in caller-owned `userMeta`): an extensionless miss inside an extracted archive serves the root `index.html` at `200` with the moving HTML cache policy, on every URL form. Withheld from file-shaped paths (`\.[a-z0-9]{1,8}$`) so a missing tile or chunk still 404s, and it runs only after the access check and the directory-redirect probe. Independently, a root `404.html` answers any remaining miss with status `404`, `no-store` and no `ETag`. Archive assets in a project only. `PATCH /api/v1/assets/:id {spa}` and `asset update <id> --spa on|off`. **Ops:** migration `0007_asset_spa.sql` must be applied
 - [x] C2 CLI directory upload — `upload ./dist [--site] [--name <slug>] [--password]` zips, uploads, configures and claims in one step. A dependency-free **stored** zip writer (`cli/zip.ts`): forward-slash paths, `.DS_Store` / `Thumbs.db` / `.git` / `node_modules` skipped at any depth, symbolic links skipped with a warning, reproducible output, ZIP64 refused with a "zip it yourself" message past 4 GiB or 65 535 files. Uploaded as `<dirname>.zip` through the existing presigned/direct path, so it is an ordinary archive asset. The three flags are project-only and a demo upload gets a note rather than a server error
-- [x] C3 `_headers` / `_redirects` — Netlify-style control files at the archive root, read and parsed by the **Worker** when extraction completes and stored on the version (or, for a one-version asset, the asset) as system `meta.hosting`. `_headers`: path blocks with indented `Name: value` lines, exact / `:placeholder` / trailing-`*` patterns, and a denylist (`Cache-Control`, `ETag`, `Vary`, `Content-Type`, `Set-Cookie`, `Access-Control-*`, …) so the handler's own headers always win. `_redirects`: `from to [status]` with `301/302/307/308/200`, `:splat`, first-match-wins, and `!` for Netlify's forced (non-shadowing) form; **targets must be paths inside the same site**. Caps: 64 KB per file, 100 header rules × 20 headers, 2 KB per value, 500 redirect rules, 256 KB of stored JSON — past any of them the file is ignored and a warning is recorded, visible in `GET /api/v1/assets/:id/versions/:vid` and in `asset version show`. No migration: `meta` already exists on both rows
+- [x] C3 `_headers` / `_redirects` — Netlify-style control files at the archive root, read and parsed by the **Worker** when a zip is uploaded and when an extraction completes, and stored on the version (or, for a one-version asset, the asset) as system `meta.hosting`. `_headers`: path blocks with indented `Name: value` lines, exact / `:placeholder` / trailing-`*` patterns, and two lists that keep the handler's own headers in charge: a site host refuses the names delivery owns and those whose effect outlives the response (`Cache-Control`, `ETag`, `Vary`, `Content-Type`, `Set-Cookie`, `Strict-Transport-Security`, `Access-Control-*`, …), and the shared apex applies only seven names. `_redirects`: `from to [status]` with `301/302/307/308/200`, `:splat`, first-match-wins, and `!` for Netlify's forced (non-shadowing) form; **targets must be paths inside the same site**. Caps: 64 KB per file, 100 header rules × 20 headers, 2 KB per value, 500 redirect rules, 256 KB of stored JSON — past any of them the file is ignored (both files, for the last) and a warning is recorded. A redirect target over 2,048 characters costs only its line. Warnings are visible in `GET /api/v1/assets/:id/versions/:vid` and in `asset version show`. No migration: `meta` already exists on both rows
 
 ---
 
@@ -257,7 +257,7 @@ Introduce user identity, project scoping, and persistent assets.
 
 Full version management — upload new content as a new Version, rollback to previous Versions, set an active version. File URLs remain stable across version updates.
 
-- [x] **Version entity**: files belong to Versions, not directly to Assets (ADR-005), except the original upload (see below)
+- [x] **Version entity**: files belong to Versions, not directly to Assets (ADR-005), except the original upload, whose facts stay on the asset (see below)
 - [x] **Overwrite upload**: `POST /api/v1/assets/:id` creates a new version under an existing asset
 - [x] **Active version**: per-asset configurable; defaults to latest
 - [x] **Version resolution**: `/files/:id/:filename` resolves asset ID → active/latest version → file
@@ -266,8 +266,8 @@ Full version management — upload new content as a new Version, rollback to pre
 - [x] **MetadataStore update method**: `update(id, patch)` pattern for mutable asset fields
 - [x] **Version CRUD API**: list, get, update, delete versions; set active version
 - [x] **CLI version commands**: `asset upload`, `asset update`, `asset versions`, `asset version list/show/update/delete`, `asset set-version`
-- [ ] **Presigned upload for overwrite**: presigned sessions scoped to existing assets
-- [ ] **Version number of the original upload**: an asset that was never overwritten has no version row, so its first upload has no number. The proposed amendment in ADR-005 makes it version 0 and replaces the earlier plan to migrate it to version 1
+- [x] **Presigned upload for overwrite**: presigned sessions scoped to existing assets (`POST /api/v1/assets/:id/uploads`)
+- [x] **Version number of the original upload**: it is version 0, an ID on the asset's row. Off until `ORIGINAL_VERSIONS=on`. This replaces the earlier plan to migrate it to version 1
 
 **ADR**: [005 — Asset Versioning](./docs/adr/005-asset-versioning.md)
 
@@ -296,10 +296,10 @@ Introduce asset subtypes (uploaded, derived, composite, external) and a dependen
 
 ### Phase 5 — Webhooks & Event Log
 
-Webhook subscriptions per project, durable event log for auditability, and scalable delivery via Cloudflare Queues. Nothing here is built. ADR-007 lists what to settle first, and its recommendations would change several items below (no archive in the first version, Standard Webhooks signatures).
+Webhook subscriptions per project, durable event log for auditability, and scalable delivery via Cloudflare Queues. Nothing here is built. ADR-007 lists what to settle first, and its recommendations would change several items below (Standard Webhooks signatures, no fan-out queue).
 
-- [ ] **Event log**: all state changes persisted to D1 with actor attribution (30-day hot retention)
-- [ ] **Cold archival**: expired events archived to R2 as Parquet files (incremental, hourly cron)
+- [ ] **Event log**: all state changes persisted to D1 with actor attribution, kept there for 30 days
+- [ ] **Event warehouse**: events older than 30 days exported to Basin Catalog, kept for 5 years, then deleted. Without a warehouse they stay in the database for the whole period
 - [ ] **Webhook subscriptions**: per-project CRUD for HTTP endpoints with event type filters
 - [ ] **Signed delivery**: HMAC-SHA256 signatures on every webhook payload
 - [ ] **Scalable delivery**: two-queue architecture (fan-out + delivery) with auto-scaling consumers
@@ -455,7 +455,7 @@ classDiagram
 | **Version** | A point-in-time snapshot of an Asset's content. Each Version is immutable — uploading new content creates a new Version rather than overwriting. The Asset has a configurable "active" Version that is served by default (latest if unset). |
 | **File** | An individual file belonging to a Version. A single-file upload produces one File. A zip upload produces many Files (the extracted contents). Files are addressable by path within their Version. |
 | **Asset Edge** | Planned (ADR-006), undecided. A directed dependency between two Assets, forming a DAG. Used to track transformation lineage (DerivedAsset → source) and composition (CompositeAsset → multiple sources). Carries `user_meta` for caller-defined semantics. |
-| **Event** | Planned (ADR-007). A durable record of a state change (asset created, version uploaded, status changed, etc.). Stored in D1 (30-day hot) and archived to R2 as Parquet (cold). Includes actor attribution for auditability. |
+| **Event** | Planned (ADR-007). A durable record of a state change (asset created, version uploaded, status changed, etc.). Kept in the live database for 30 days, then in an analytics warehouse for 5 years. Includes actor attribution for auditability. |
 | **Webhook Endpoint** | Planned (ADR-007). A registered HTTP URL that receives event notifications. Scoped to a Project, filtered by event types, signed with HMAC-SHA256. |
 | **Webhook Delivery** | Planned (ADR-007). A record of a single delivery attempt of an Event to a Webhook Endpoint. Tracks HTTP status, response, duration, and retry count. |
 | **Job** | Tracks the status of an asynchronous background operation (e.g., zip extraction). Automatically created when a triggering event occurs. Associated with an Asset and/or Version. |

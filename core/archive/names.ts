@@ -1,6 +1,6 @@
 const UTF8_FLAG = 0x0800;
 const CP437_HIGH = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ ";
-const ROOT_EXTENSIONS = [".tar.gz", ".tar.bz2", ".tgz", ".zip", ".tar"];
+const ROOT_EXTENSIONS = [".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tgz", ".txz", ".tzst", ".zip", ".7z", ".tar"];
 
 const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
 const strictShiftJis = new TextDecoder("shift_jis", { fatal: true });

@@ -13,7 +13,7 @@ export type Verdict = "accept" | "repeat" | "refuse";
  *
  * An end that a run reports is final for that run, also when Serve starts the
  * job again, and a run that a later one has replaced has no say any more.
- * When Serve gave up on a silent run, that run may still report its end.
+ * When Serve gave up on a silent run, that run may still complete the job.
  */
 export function judgeReport(job: Job, status: StatusReport["status"], startedAt: number | null): Verdict {
   const last = job.lastRun;
@@ -23,15 +23,13 @@ export function judgeReport(job: Job, status: StatusReport["status"], startedAt:
     if (last.endedAt !== undefined) return repeated ? "repeat" : "refuse";
   }
   if (job.status === "completed") return repeated ? "repeat" : "refuse";
-  if (job.status !== "failed") return "accept";
-  if (startedAt === null && repeated) return "repeat";
-  // Serve queues a failed job before it saves it as pending, so the new run can be first.
-  const isNewRun = startedAt !== null && last !== undefined && startedAt > last.startedAt;
-  return status === "running" && !isNewRun ? "refuse" : "accept";
+  if (job.status !== "failed" || status === "completed") return "accept";
+  return repeated ? "repeat" : "refuse";
 }
 
-/** The job's last run after an accepted report. */
+/** The job's last run after a report that was not refused. */
 export function lastRunAfter(job: Job, status: StatusReport["status"], startedAt: number | null, nowMs: number): Job["lastRun"] {
   if (startedAt === null) return job.lastRun;
+  if (startedAt === job.lastRun?.startedAt && job.lastRun.endedAt !== undefined) return job.lastRun;
   return status === "running" ? { startedAt } : { startedAt, endedAt: nowMs };
 }

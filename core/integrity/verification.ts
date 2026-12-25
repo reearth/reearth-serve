@@ -12,31 +12,33 @@
  *   computed hash recorded;
  * - the declared hash differs → the upload is deleted (rows, bytes, extracted
  *   output, usage counters) and the job is closed `failed`. The mismatch is
- *   final: it is not retried. Bytes in the blob layer are deleted only while
- *   no other row references them.
+ *   final: it is not retried.
  * - the object could not be read → the job fails transiently and the cleanup
  *   cron re-runs it within the usual retry budget. The row stays `pending`.
  *
- * Only first uploads arrive through upload sessions, so the job always
- * settles an asset row; a version is uploaded through the Worker and verified
- * in line (P1a). While a declared first upload is pending, the asset takes no
- * new versions (`UploadUnderVerificationError`), so a rejected first upload
- * never has versions to take down with it.
+ * This job settles an asset row, the first upload. A version uploaded through
+ * a session has a job of its own, which settles only that version
+ * (`core/asset/version-verification.ts`, ADR-005); one sent through the
+ * service is verified in line. While a declared first upload is pending, the
+ * asset takes no new versions (`UploadUnderVerificationError`), so a rejected
+ * first upload never has versions to take down with it. That still holds when
+ * the job has run out of retries, because anyone may retry it
+ * (`VerificationStoppedError`).
  *
  * Where the hash is computed is the `ContainerLauncher`'s business: the
  * archive-extractor image in `MODE=verify` on Cloudflare (it reports through
  * `POST /api/internal/jobs/:id/status`), in process on Node.
  */
 import type { AssetMetadata } from "../asset/model";
-import { ChecksumMismatchError, isSha256Hex } from "../asset/integrity";
+import { ChecksumMismatchError, isSha256Hex, UploadUnderVerificationError, VerificationStoppedError } from "../asset/integrity";
 import { deleteAsset } from "../asset/usecase/delete";
 import { generateId, usageScopesFor } from "../asset/usecase/shared";
 import { originalKey } from "../blob/model";
-import { discardRejectedBlob } from "../blob/usecase";
 import { findAdoptionForAsset, writeWithAdoption } from "../blob/adoption";
 import type { MetadataStore } from "../asset/repository";
 import { retryDelaySeconds } from "../extraction/backoff";
 import type { Job } from "../job/model";
+import type { JobStore } from "../job/repository";
 import { failureClassOf } from "../job/failure-class";
 import { MAX_RETRIES, outOfRetries } from "../job/retry-budget";
 import { touchPendingJob } from "../job/usecase";
@@ -84,7 +86,7 @@ export type VerificationOutcome =
 export type VerificationDeps = Pick<
   ContextDeps,
   "jobs" | "metadata" | "writes" | "storage" | "pendingCleanup" | "projects" | "siteHosts" | "cache" | "customHostnames" | "siteHostSuffix"
-  | "blobRefs"
+  | "blobRefs" | "blobStorageEnabled"
 >;
 
 /** The job a pending first upload gets, linked by asset (its `jobId` stays the extraction's). */
@@ -116,6 +118,13 @@ export async function verificationMessageForJob(job: Job, metadata: MetadataStor
 /** A job the cron will not pick up again: completed, or failed past its budget. */
 export function isClosed(job: Pick<Job, "status" | "retryCount">): boolean {
   return job.status === "completed" || (job.status === "failed" && (job.retryCount ?? 0) > MAX_RETRIES);
+}
+
+/** `error`, or, when it says to wait for a verification that nothing will run again, the error that says so. */
+export async function waitingOrStopped(jobs: Pick<JobStore, "findForAsset">, error: unknown): Promise<unknown> {
+  if (!(error instanceof UploadUnderVerificationError)) return error;
+  const job = await jobs.findForAsset(error.assetId, VERIFICATION_JOB_TYPE);
+  return job?.status === "failed" && isClosed(job) ? new VerificationStoppedError(job.id) : error;
 }
 
 /** `job`, closed `failed` so no retry path picks it up again. */
@@ -163,18 +172,21 @@ export async function applyVerificationResult(
     // classic object is retired (ADR-017 §4, core/blob/adoption.ts). The job,
     // the row's `integrity` and everything a client can list are the same
     // either way. An undeclared upload is never adopted.
-    const adoption = asset.sha256 ? await findAdoptionForAsset(deps, asset, computed, now) : null;
+    //
+    // Nor is one whose object was replaced after completion: the recorded tag,
+    // and a container index built then, belong to the bytes of that time. A
+    // store that checks the signed hash leaves no room for that.
+    const declared = Boolean(asset.sha256) && deps.blobStorageEnabled;
+    const stored = declared ? await deps.storage.head(originalKey(asset)) : null;
+    const unchanged = stored?.etag !== undefined && stored.etag === asset.storeEtag;
+    const found = declared ? await findAdoptionForAsset(deps, asset, computed, now) : null;
+    const adoption = unchanged ? found : null;
     await writeWithAdoption(deps.blobRefs, adoption, (adopt) => deps.writes.saveVerified({
       job: { ...job, status: "completed", updatedAt: now, completedAt: now, startedAt: job.startedAt ?? now },
       assetId: asset.id,
       sha256: computed,
       ...(adopt && { adopt }),
     }));
-    // A claimed blob becomes reusable once its bytes are confirmed (only rows
-    // from before the post-review change have one: sessions no longer claim).
-    // Outside the row's write, and harmless if lost: a blob stuck `verifying`
-    // is only never reused, and new uploads of it go to their classic key.
-    if (asset.blobKey) await deps.blobRefs.markVerified(asset.blobKey, now);
     return "verified";
   }
 
@@ -208,15 +220,6 @@ async function rejectUpload(deps: VerificationDeps, job: Job, asset: AssetMetada
     siteHosts: { hosts: deps.siteHosts, cache: deps.cache, suffix: deps.siteHostSuffix, provisioner: deps.customHostnames },
     now,
   });
-
-  // A pending upload is a blob only if a session claimed the key before the
-  // post-review change; today every session uploads to its classic key, which
-  // the delete above removed with the asset's prefix. For such a blob the
-  // delete released the asset's reference, and the object goes only if
-  // nothing else references the key (ADR-017 §3).
-  if (asset.blobKey && !(await discardRejectedBlob(deps.blobRefs, deps.storage, asset.blobKey, now))) {
-    console.warn(`integrity: kept blob ${asset.blobKey} of rejected asset ${asset.id}: other rows still reference it`);
-  }
 
   // The archive's extraction job, if any, must not be relaunched into a prefix
   // that no longer exists. A running extractor stops at its next existence

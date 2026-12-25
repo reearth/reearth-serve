@@ -2,10 +2,10 @@ Extraction starts without checking who owns the asset.
 kills: core/route-policy.test.ts POST /api/v1/assets/:id/extract -- other tenant reached POST /api/v1/assets/:id/extract:
 
 diff --git a/core/asset/handler/extract.ts b/core/asset/handler/extract.ts
-index 445dacf..a5dfc3f 100644
+index e8554954..14317a2f 100644
 --- a/core/asset/handler/extract.ts
 +++ b/core/asset/handler/extract.ts
-@@ -30,9 +30,8 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
+@@ -33,9 +33,8 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
        const extractionQueue = c.get("extractionQueue");
        const { id } = c.req.valid("param");
  
@@ -15,5 +15,5 @@ index 445dacf..a5dfc3f 100644
 +    const asset = await getAssetMetadata(metadata, id);
 +    if (!asset) return c.json({ error: "Asset not found" }, 404);
  
-     if (asset.type !== "archive" || !asset.archiveFormat) {
-       return c.json({ error: "Asset is not an archive" }, 400);
+     if (asset.originalDeleted) return c.json({ error: "The asset's first upload was deleted" }, 400);
+ 

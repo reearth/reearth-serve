@@ -20,6 +20,12 @@ describe("locator", () => {
   test("an empty locator has no candidates", () => {
     expect([...createLocatorBuilder(0).build().candidates("a")]).toEqual([]);
   });
+
+  test("counts the records that share a hash with a later one, and knows the longest path", () => {
+    const builder = createLocatorBuilder(5, 1);
+    for (const [i, path] of ["a", "b", "a", "long", "a"].entries()) builder.add(path, i);
+    expect(builder.build()).toMatchObject({ shadowed: 2, longestPath: 4 });
+  });
 });
 
 test("a lookup whose hash names many other records gives up on them and reads the directory once", async () => {
@@ -41,7 +47,7 @@ test("a lookup whose hash names many other records gives up on them and reads th
     return get(key, range);
   };
   const directory = { ...located.directory, bytesFromTail: null };
-  const view = scanView(storage, "a.zip", directory, survey.result().rules, 40, { bytes: 0, candidates: () => offsets.slice(1) }, () => {});
+  const view = scanView(storage, "a.zip", directory, survey.result().rules, 40, { bytes: 0, shadowed: 39, longestPath: 3, candidates: () => offsets.slice(1) }, () => {});
 
   expect(await view.find("f0")).toMatchObject({ path: "f0", size: 0 });
   expect(reads).toBe(9);

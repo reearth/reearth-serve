@@ -57,6 +57,16 @@ describe("keys no object can have", () => {
 });
 
 describe("reading", () => {
+  test.each([["5000", 5000], [undefined, undefined], ["", undefined], ["-1", undefined], ["1e3", undefined], ["9".repeat(20), undefined]])(
+    "an original size stored as %j reads as %s", async (stored, size) => {
+      const store = await fakeStore((_, res) => {
+        res.writeHead(200, { "Content-Length": 1, ...(stored !== undefined && { "x-amz-meta-original-size": stored }) }).end("x");
+      });
+      const file = await new S3FileStorage(store.client).get("k");
+      expect(file!.originalSize).toBe(size);
+      await file!.body.cancel();
+    });
+
   test("a response cut short fails the stream", async () => {
     const store = await fakeStore((_, res) => {
       res.writeHead(200, { "Content-Length": "100" });
@@ -225,12 +235,36 @@ describe("retries and timeouts", () => {
       (req, res) => {
         if (req.url?.includes("list-type")) res.write("<ListBucketResult>");
       },
-      { responseMs: 50 },
+      { readMs: 50, responseMs: 50 },
     );
     const storage = new S3FileStorage(store.client);
     await expect(storage.get("a")).rejects.toMatchObject({ code: "ResponseTimeout" });
     await expect(storage.put("a", streamOf(bytes("x")), "text/plain", 1)).rejects.toMatchObject({ code: "ResponseTimeout" });
     await expect(storage.list("a")).rejects.toMatchObject({ code: "ResponseTimeout" });
+  });
+
+  test("a read that is never answered lets go of its connection long before a write would", async () => {
+    const store = await fakeStore((req) => void req.resume(), { readMs: 50, responseMs: 60_000 });
+    const storage = new S3FileStorage(store.client);
+    await expect(storage.head("a")).rejects.toMatchObject({ code: "ResponseTimeout" });
+    await expect(storage.get("a")).rejects.toMatchObject({ code: "ResponseTimeout" });
+    await vi.waitFor(async () => expect(await store.openConnections()).toBe(0));
+  });
+
+  test("a read that gets an error without its end is given up as soon", async () => {
+    const store = await fakeStore((_, res) => void res.writeHead(403).write("<Error>"), { readMs: 50, responseMs: 60_000 });
+    await expect(new S3FileStorage(store.client).get("a")).rejects.toMatchObject({ status: 403 });
+  });
+
+  test("a listing may take longer to answer than a read", async () => {
+    const xml = "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>";
+    const store = await fakeStore((_, res) => void setTimeout(() => res.end(xml), 200), { readMs: 50 });
+    expect((await new S3FileStorage(store.client).list("a")).keys).toEqual([]);
+  });
+
+  test("a write may take longer to answer than a read", async () => {
+    const store = await fakeStore((req, res) => void req.resume().on("end", () => setTimeout(() => res.end(), 200)), { readMs: 50 });
+    await new S3FileStorage(store.client).put("a", streamOf(bytes("x")), "text/plain", 1);
   });
 
   test("a server that accepts the connection but not TLS times out", async () => {
@@ -511,7 +545,7 @@ describe("what a failure reveals", () => {
   });
 });
 
-test("by default a store gets 10 s to connect and 120 s to act, and an unread body 5 s", async () => {
+test("by default a store gets 10 s to connect, 30 s to answer a read and 120 s to act otherwise, and an unread body 5 s", async () => {
   const { client } = await fakeStore((_, res) => void res.end());
-  expect(client.timeouts).toEqual({ connectMs: 10_000, responseMs: 120_000, idleMs: 5_000 });
+  expect(client.timeouts).toEqual({ connectMs: 10_000, readMs: 30_000, responseMs: 120_000, idleMs: 5_000 });
 });

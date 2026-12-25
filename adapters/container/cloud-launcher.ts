@@ -1,9 +1,12 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { ArchiveExtractorParams, IntegrityVerifierOutcome, IntegrityVerifierParams, ThumbnailGeneratorParams } from "../../core/container/port";
+import { ThumbnailTimeout } from "../../core/thumbnail/port";
+import type { ThumbnailSize } from "../../core/thumbnail/sizes";
 import { hashInProcess } from "./integrity";
-import { TookTooLong, type LauncherParts, type RunLauncher } from "./launcher";
+import type { LauncherParts, RunLauncher } from "./launcher";
 import { requireReported, RunWatch } from "./run-watch";
 import type { RunEnvironment } from "./run-env";
+import { thumbnailResult } from "./thumbnails";
 
 const EXTRACTION_LIMIT_MS = 24 * 60 * 60 * 1000;
 const POLL_MS = 3000;
@@ -61,8 +64,8 @@ export class CloudContainerLauncher implements RunLauncher {
     await this.#start("extract", params.jobId, env);
   }
 
-  async generateThumbnails(params: ThumbnailGeneratorParams): Promise<void> {
-    const { environments, service, thumbnailTimeoutSeconds, pollMs = POLL_MS } = this.#options;
+  async generateThumbnails(params: ThumbnailGeneratorParams): Promise<{ sizes: ThumbnailSize[] }> {
+    const { environments, service, storage, thumbnailTimeoutSeconds, pollMs = POLL_MS } = this.#options;
     if (thumbnailTimeoutSeconds === null) throw new Error("no container for thumbnails is configured");
     const env = await environments.thumbnail(params);
     const id = await this.#start("thumbnail", [params.assetId, params.versionId].filter(Boolean).join("/"), env);
@@ -73,11 +76,11 @@ export class CloudContainerLauncher implements RunLauncher {
     while ((status = await service.exitStatus(id)) === null) {
       if (this.#now() >= deadline) {
         await service.stop(id);
-        throw new TookTooLong(`the thumbnail run ${id} was not done after ${thumbnailTimeoutSeconds} seconds`);
+        throw new ThumbnailTimeout(`the thumbnail run ${id} was not done after ${thumbnailTimeoutSeconds} seconds`);
       }
       await sleep(pollMs);
     }
-    if (status !== 0) throw new Error(`the thumbnail run ${id} ended with status ${status}`);
+    return thumbnailResult(storage, params, { status, reason: status === 0 ? "" : `see the log of run ${id}` });
   }
 
   async verifyIntegrity(params: IntegrityVerifierParams): Promise<IntegrityVerifierOutcome> {

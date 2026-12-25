@@ -6,20 +6,22 @@
 
 ## State of the code (2026-12-24)
 
-Generation and delivery are built and running. The sections below describe
-what is built. Anything marked "Not built" is still open.
+Generation, delivery, repair and the marker are built. The sections below
+describe what is built. Anything marked "Not built" is outside this decision.
 
 | Part | State |
 |---|---|
 | Storage layout, four sizes, WebP (§1, §2) | Built |
+| Marker: the sizes that exist, on the version or first upload (§3) | Built |
 | Queue, in-process path and container path (§4) | Built |
+| GIF and animated WebP (§2, §4) | Built in the container. Without one they get no thumbnails |
 | Delivery by path and by `?thumb=`, 404 when missing (§5) | Built, and in the CLI as `file thumb` |
-| Small GIF sources (§2) | Gap: a GIF within the in-process limits fails, because that path has no GIF decoder |
-| `hasThumbnails` marker (§3) | Not built |
-| Regeneration endpoint (§7) | Not built, so a failed generation is not repaired |
-| Thumbnails in storage usage (§6) | Not built |
-| Thumbnails on the Node runtime | Not built. The WebP codecs need a bundler |
+| Revalidation at asset-ID URLs, `ETag` and `304` (§5) | Built |
+| Regeneration, with limits (§7) | Built, and in the CLI as `file thumb --regenerate` |
+| Thumbnails on the Node runtime | Not built. The WebP codecs need a bundler. A regeneration request answers `501` |
 | Web UI, metrics, AVIF, HEIC (phases 5 to 7) | Not built |
+
+Nothing this ADR decides is left to build, so it is ready to accept.
 
 ### What accepting this ADR commits us to
 
@@ -30,25 +32,14 @@ what is built. Anything marked "Not built" is still open.
 3. A missing thumbnail is a 404. The original is never sent in its place.
 4. Two generators, one in the Worker and one in a container with libvips, kept
    in step.
-5. Counting thumbnails in the workspace's storage usage (§6).
-6. Fixing the GIF gap and building the regeneration endpoint (§7). Until it
-   exists, there is no repair for a failed or outdated thumbnail.
+5. Storage usage counts uploaded bytes only. Thumbnails are not in it (§6).
+6. A failed or outdated thumbnail is repaired by asking for it again (§7). That
+   starts work on demand, so it is limited per version and per project.
+7. A thumbnail at an asset-ID URL is revalidated on every use, like any other
+   file there (§5).
 
-It does not commit us to the marker, the web UI, metrics, AVIF or HEIC. Each
-can be dropped or decided later.
-
-**One choice to make while accepting.** This ADR first gave an asset-ID URL a
-five-minute lifetime for thumbnails. The code does not do that: it sends
-`immutable` for a year, except under a delivery token, and ADR-013 A2 records
-that as the rule. After an overwrite
-or a change of active version, a browser that has the old thumbnail keeps it.
-Files at the same kind of URL are revalidated on each use. The options are to
-keep the long cache and ask callers to pin the version ID, or to revalidate at
-asset-ID URLs and keep `immutable` at version-ID URLs. **Recommended:**
-revalidate, and add an `ETag` so that an unchanged thumbnail answers `304`.
-Other files work this way. Thumbnails have no `ETag` today, so without one each
-use would download the image again. The thumbnail row in ADR-013 A2 changes
-with it.
+It does not commit us to the web UI, metrics, AVIF or HEIC. Each can be
+dropped or decided later.
 
 ## Context
 
@@ -129,7 +120,7 @@ assets/{parentId}/v/{versionId}/_thumbs/md.webp   (512 px)
 assets/{parentId}/v/{versionId}/_thumbs/lg.webp   (1280 px)
 ```
 
-A first upload has no version row (ADR-005), so its thumbnails are under `assets/{parentId}/_thumbs/`. The key helpers are `versionThumbKey` and `legacyThumbKey` in `core/asset/usecase/shared.ts`.
+The original upload is stored under the asset's own prefix, whether or not it has a version 0 ID (ADR-005), so its thumbnails are under `assets/{parentId}/_thumbs/`. Its queue messages and its limits (§7) name the asset and no version. The key helpers are `versionThumbKey` and `legacyThumbKey` in `core/asset/usecase/shared.ts`.
 
 No `AssetType` enum change. No new asset records. No ID reservation. Delivery finds out whether a thumbnail exists by reading the object.
 
@@ -146,36 +137,74 @@ Four fixed sizes, long-edge basis, aspect ratio preserved, never upscaled. A siz
 
 WebP only in the initial release. Quality target: 80 (Cesium-billboard sizes `xs`/`sm`) and 85 (`md`/`lg`).
 
-Source formats: JPEG, PNG, WebP, and GIF (first frame only, and today only for a GIF large enough to go to the container, see §4). The uploaded file's content type decides. Images inside an archive get no thumbnails. Other formats (HEIC, AVIF as input, RAW, TIFF) are not enqueued, so they produce no thumbnails and no log entry. The client falls back to the parent file or a placeholder. AVIF *output* and HEIC *input* are deferred to a later phase.
+Source formats: JPEG, PNG, WebP, and GIF. An animated GIF or WebP gives its first frame, and only the container can read one (§4). The uploaded file's content type decides whether thumbnails are made, and the bytes decide how they are decoded. An archive gets no thumbnails, and neither do the images inside it or an image stored with a `Content-Encoding`. Other formats (HEIC, AVIF as input, RAW, TIFF) are not enqueued, so they produce no thumbnails and no log entry. The client falls back to the parent file or a placeholder. AVIF *output* and HEIC *input* are deferred to a later phase.
 
 ### 3. Marker on version metadata
 
-**Not built.** The proposal is a `thumbnails: { generatedAt, sizes }` field on the version record, set when generation succeeds, so that a client holding the metadata can skip a request that would be a 404. It belongs in the system-owned `meta`, not in `userMeta`: a caller replaces `userMeta` as a whole (ADR-005) and would erase it.
+A successful generation writes `thumbnails: { generatedAt, sizes }`, so that a client holding the metadata can skip a request that would be a 404. `sizes` lists what was written, smallest first: a small source has fewer than four. Asset and version responses show the field. Without it, thumbnails were never generated, failed, or predate the marker; regenerating (§7) fills it in.
+
+It is in the system-owned `meta` of the version row, or of the asset row for the original upload, where version 0 shows it too, and not in `userMeta`: a caller replaces `userMeta` as a whole (ADR-005) and would erase it. A caller cannot set it.
+
+The write (`adapters/sql/thumbnails.ts`) sets this one key in SQL and leaves the rest of `meta` as it is, and it never creates a row. It runs last. If it finds no row, the version or asset was deleted during the generation, and the thumbnails just written are removed again (§6).
 
 ### 4. Generation pipeline
 
-Queue `reearth-serve-thumbnail` (producer and consumer in `wrangler.toml`), three retries, then a dead-letter queue.
+Queue `reearth-serve-thumbnail` (producer and consumer in `wrangler.toml`), ten retries, then a dead-letter queue.
 
-Enqueue trigger: the uploads in `core/asset/usecase/{upload,upload-version,complete-upload-session}.ts` when `contentType` is `image/jpeg`, `image/png`, `image/webp` or `image/gif`. Enqueueing is best effort: a queue error is logged and the upload succeeds.
+Enqueue trigger: the uploads in `core/asset/usecase/{upload,upload-version,complete-upload-session}.ts` when `contentType` is `image/jpeg`, `image/png`, `image/webp` or `image/gif`. Enqueueing is best effort: a queue error is logged and the upload succeeds. Regeneration (§7) is the other producer.
 
-Consumer dispatch logic:
+Consumer dispatch logic (`core/thumbnail/plan.ts`):
 
 ```
-size ≤ 20 MiB and width × height ≤ 6 MP  → Worker in-process (jSquash)
-otherwise                                → Cloudflare Container (Go + libvips)
+GIF, or WebP that is not plain lossy         → Cloudflare Container (Go + libvips)
+size ≤ 4 MiB and width × height ≤ 1024²      → Worker in-process (jSquash)
+size ≤ 256 MiB and width × height ≤ 16383²   → Cloudflare Container
+otherwise                                    → no thumbnails
 ```
 
-Decode memory follows pixel count, not file size. RGBA costs 4 bytes per pixel and the Worker pipeline holds about three copies at peak (decoder WASM heap, JS `ImageData`, resize WASM heap). The original rule assumed a 20 MiB file decodes to under 120 MiB; in practice a 4 MB, 12 MP phone JPEG peaks near 150 MiB and exceeds the 128 MiB isolate limit. The consumer therefore reads the dimensions from the image header (`core/thumbnail/dimensions.ts`) and sends anything over 6 MP, or with an unreadable header, to the container. Both thresholds are constants in `core/thumbnail/handler.ts`. The pixel limit applies only when `ContainerLauncher.thumbnailGeneratorAvailable` is true; a runtime without the container (Node, or a Worker missing the binding or R2 credentials) keeps every image under 20 MiB in-process rather than failing it.
+**What the Worker decodes is set by memory.** An isolate has 128 MiB, and the API runs in the same one. WASM memory never shrinks, so each codec keeps the size of the largest image it has seen. With every codec kept loaded, random pixels took 100 to 128 MiB at 1400 × 748 (about 1 MP), 136 to 164 MiB at 2 MP and about 300 MiB at 6 MP, for the codecs, the pixels and the source together. That is too much even at 1 MP. The Worker therefore does two things: it takes at most 1024² pixels and 4 MiB, and it starts a decoder for each image and drops it afterwards. With both, about 75 MiB stay in the resizer and the encoder, and an image adds up to 25 MiB while it is decoded. A decoder that fails does not free its memory, so dropping it also keeps broken files from adding up.
+
+The size of a WebP bounds the decoder's memory only when it is plain lossy (`VP8 `). A lossless one can declare tables much larger than its pixels, and an extended one (`VP8X`) can contain a lossless frame, a lossless alpha plane or an animation. Those go to the container, and so does an image whose dimensions cannot be read (`core/thumbnail/header.ts`).
+
+The cost is that most photos use the container, which is slower to start and is billed. Raising the limit means measuring again (`core/thumbnail/memory.test.ts`).
+
+**The source is found through the row.** The original can be a blob outside the asset's prefix (ADR-017 §3), and it can move there while a message waits. The consumer therefore takes the key from the row when it handles the message, not from the message. Thumbnails stay under the asset's prefix, so two assets that share a blob each have their own.
+
+**The limits hold for a file that lies.** The size is that of the stored object, not of the row, because a presigned upload URL can replace the object after the row is written. The header reader takes the dimensions from the same place as the decoder, and treats a file in which a decoder could find others as unreadable. The container reads at most 256 MiB, accepts only bytes that start as one of the four formats (libvips would also open a PDF or an SVG), and checks the dimensions before it decodes pixels. 256 MiB fits its 4 GiB even while the read buffer doubles, and 16383 × 16383 is the largest canvas WebP allows.
+
+**A JPEG has at most 100 scans**, in the Worker as in the container, because a decoder goes over the whole image once per scan. Encoders write about ten. The Worker counts them in a file of up to 4 MiB before it chooses an engine (`core/thumbnail/scans.ts`), so such a file starts no container. A larger file goes to the container unread, and the container refuses it. For the other formats the limits on bytes and pixels also bound the time: the worst PNG found, 3 MiB that unpack to 3 GiB, took 2 seconds, and the worst lossy WebP 0.1.
+
+**A runtime says what it can generate with** (`Deps.thumbnails.generators`): the in-process limits, or none, and whether it has a container. An image that needs a missing generator gets no thumbnails. Before, a runtime without the container tried every image under 20 MiB in process, which could exhaust the isolate's memory.
+
+**Failures.** A failure that would repeat is acknowledged with one log line and not retried: bytes that do not decode, a source that is gone, an image over the limits, or a GIF with no container. The container reports one as `422` with `permanent: true`. A source is also gone when its signed URL answers `404`. A decoder that does not start says nothing about the image, so that is retried. Running out of memory or disk while an image is decoded looks like a broken image, and is not retried. The limits on bytes and pixels keep that rare, and a regeneration tries again. Anything else is retried too, after a delay that doubles from one minute, up to 20 minutes, and ends in the dead-letter queue after ten retries. The attempts cover about two hours, which outlasts a container start, a rollout, or a time without a free instance. An image on which the container dies, or never answers, gets three runs in a row. The Durable Object counts them, and the remaining retries start no container. The message still ends in the dead-letter queue, because a broken release looks the same and the message can then be sent again. The count is forgotten three hours after the last run, and after any result or error that the container reports, so a failed start or an object store error keeps all its retries. Two runs of one image at the same time share a container, so when it dies both can be counted. All messages for one image share the count: a regeneration in those three hours is accepted, but it can end in the dead-letter queue without a run.
 
 **Worker path** (`core/thumbnail/`):
 - Packages: `@jsquash/jpeg`, `@jsquash/png`, `@jsquash/webp`, `@jsquash/resize`.
 - Decode once, then resize from the largest size down, each step from the previous result, encode each to WebP and write it under `_thumbs/`.
-- No GIF decoder. A GIF of at most 20 MiB and 6 MP is sent to this path, fails, and ends in the dead-letter queue. It needs to go to the container instead.
+- No GIF decoder, so every GIF goes to the container.
 
 **Container path** (`container/thumbnail/`):
 - Go and libvips through `govips`. libvips streams JPEG/PNG decode with bounded memory.
 - Follows `archive-extractor`'s shape: Dockerfile and a `[[containers]]` binding in `wrangler.toml`, on `standard-1` with at most 20 instances.
-- The queue consumer calls the container through a Durable Object and waits for the answer. The container reads the source and writes the thumbnails itself.
+- The queue consumer calls the container through a Durable Object and waits for the answer. The container reads the source, writes the thumbnails itself, and answers with the sizes it wrote.
+- **Credentials.** On Cloudflare the container holds no object store key. The Worker signs one GET URL for the source and one PUT URL for each of the four sizes, valid for 15 minutes, the longest a queue consumer may run, and sends them in the request. The container never logs or returns them. A request with some of the URLs missing answers 400. A request with none makes the container use its `OBJECT_STORE_*` settings, which is how it runs off Cloudflare (ADR-012). It then builds the keys itself, so it answers 400 to an asset or version ID that is not one plain path segment, and to a source key that is not under `assets/` or `blobs/` or holds an empty or dot segment.
+- **Accepted formats.** The first bytes must be those of a JPEG, PNG, WebP or GIF. The declared type is not used. The format read from the bytes names the libvips loader, so libvips does not search for one. `VIPS_BLOCK_UNTRUSTED=1` in the image also makes libvips refuse the loaders it marks as unsafe for untrusted input.
+- **Limits.** The source is at most 256 MiB and 16383 × 16383 pixels, the largest canvas WebP allows. Pixels are checked from the header, before any are decoded. Only the first frame of an animation is decoded, so the frame count does not multiply the pixels. In local runs with 4 GiB, the memory of `standard-1`, images of that size used up to 3.2 GiB, file cache included. A JPEG has at most 100 scans, because each one makes the decoder go over the whole image again. Encoders write about ten.
+- **Instances.** An instance serves one asset or version and is stopped as soon as it has answered every open request for it, so images of different tenants never share one. An idle instance would count towards the limit of 20. When they stayed up for two idle minutes, 100 large images at once used up the free instances and the retries of some of them. The queue runs at most 10 consumers, so at most 10 instances work at a time and the others are left for those still stopping. The rest of a burst waits in the queue, which uses no retries.
+- **One pass per size.** Each size is made from the pixels of the one before it. libvips does not compute an image until it is written, so the container first copies a resized image into memory. Without that, every smaller size repeated the work of all the larger ones.
+- **Time.** A run may take 10 minutes, which leaves some of the consumer's 15 for the start of the container. Reading the source may take 3 of them. A read or a write that is cut off answers 500, and an image that takes too long answers 422. A libvips call cannot be stopped, so one that still goes on 10 seconds later ends the process as well. The same happens when the caller is gone. The next request starts the instance again. The Worker does not stop a container as idle while it waits for a run.
+- **Metadata.** A thumbnail keeps the orientation tag of its source, and no other EXIF, no XMP and no colour profile.
+- **Answers.** 422 with `{"ok":false,"permanent":true,"error":"…"}` means that trying again would not help: the source is gone, is over a limit, is in another format, cannot be decoded, or takes too long. The consumer does not retry it. Every other failure answers 500. The consumer retries it as described above.
+- The image runs as uid 65532.
+
+**During a rollout** the Worker and the container image change at different times. Either order gives the right thumbnails or an error that is retried:
+
+| Worker | Container | Result |
+|---|---|---|
+| Signs URLs | Older image, started with keys in its environment | It ignores the URLs and uses its keys. Correct thumbnails |
+| Signs URLs | Older image, started without keys | Answers 500 because no object store is configured. Retried. The retries span two hours, and a container rollout takes one to two minutes. An image that answers errors in plain text gets three runs instead |
+| Older, sends keys and no URLs | New image, started with those keys | It uses the keys. Correct thumbnails |
+| Older, sends keys and no URLs | New image that is already running without keys | Answers 500 because no object store is configured. Retried without a delay, so a job can use up its attempts and go to the dead-letter queue. This needs a rollback of the Worker within minutes |
 
 ### 5. Delivery
 
@@ -188,7 +217,7 @@ GET /files/:assetId/_thumbs/:size.webp
 GET /files/:versionId/_thumbs/:size.webp
 ```
 
-`:size` is `xs`, `sm`, `md` or `lg`. The first form follows the active version, the second pins one version, as for any file. The route in `core/file/handler.ts` applies the asset's access mode (ADR-014) before it reads the thumbnail. A thumbnail response is a whole small file: it carries no `ETag` and does not answer `Range`.
+`:size` is `xs`, `sm`, `md` or `lg`. The first form follows the active version, the second pins one version, as for any file. The route in `core/file/handler.ts` applies the asset's access mode (ADR-014) before it reads the thumbnail. A thumbnail response is a whole small file: it carries an `ETag`, answers `If-None-Match` with `304`, and does not answer `Range`.
 
 #### 5b. Query-parameter override on the original asset URL
 
@@ -207,7 +236,19 @@ Behavior:
 
 #### Cache headers
 
-`Cache-Control: public, max-age=31536000, immutable` at both URL forms (`thumbnailCacheControl` in `core/file/caching.ts`). A protected asset gets `private` in place of `public`. Under a delivery token, an asset-ID URL revalidates and the lifetime never exceeds the token's. The long cache at asset-ID URLs is the choice raised at the top of this ADR.
+A thumbnail follows the rule of every other file (`cacheControlFor` in `core/file/caching.ts`, ADR-013 A2):
+
+| URL | `Cache-Control` |
+|---|---|
+| Asset ID | `public, max-age=0, must-revalidate` |
+| Version ID | `public, max-age=31536000, immutable` |
+| Version ID, while the upload's declared hash is still being checked (ADR-005) | `public, max-age=0, must-revalidate` |
+
+A protected asset gets `private` in place of `public`, and under a delivery token the lifetime never exceeds the token's. `If-None-Match` with the current `ETag` answers `304` at both URLs. The access check comes first, so a caller who may not read the asset gets a refusal and not a `304`.
+
+This ADR first gave asset-ID URLs five minutes, and the code then sent `immutable` for a year. Either one leaves the old thumbnail in a browser after an overwrite or a change of active version. Revalidation costs a round trip per use and no image bytes.
+
+**A version-ID URL after a regeneration.** The URL stays `immutable`, so a browser that has the thumbnail keeps its copy for up to a year although `generatedAt` has moved. That copy is not wrong: a version's source never changes, so a new thumbnail differs only when the generator does, for example in quality. The case that matters is a thumbnail that was missing, and that `404` is kept for only 30 seconds. A client that must have the new bytes at a pinned URL adds `v=<generatedAt>` to the query. The server ignores it and caches treat it as another URL.
 
 #### Fallback policy
 
@@ -216,22 +257,47 @@ When a thumbnail does not exist (generation pending, in flight, source format un
 Rationale for strict 404 over silent fallback to the original:
 - A caller asking for a 64 px thumbnail does not want a 30 MB original served as the response — that defeats the point.
 - The 404 is cacheable for 30 seconds, so retries during generation don't hammer the origin.
-- The marker of §3, once built, would let clients avoid the round trip when they have the metadata.
+- The marker of §3 lets a client that has the metadata avoid the round trip.
 
 ### 6. Lifecycle
 
 - **Parent version created** → enqueue generation for matching content types.
 - **Parent version deleted** → `_thumbs/` prefix is deleted with the rest of the version's R2 prefix (existing behavior, no change needed).
 - **Parent asset deleted** → entire asset prefix removed, including thumbnails.
-- **Storage usage** (ADR-004) accrues thumbnails to the same workspace as the parent. **Not built:** today only the uploaded file is counted.
+- **Version 0 deleted** → its `_thumbs/` prefix is queued for deletion with its other files, and the marker is no longer shown.
+- **Parent deleted while its thumbnails are pending or being made** → nothing is left behind. The consumer looks for the row before it generates, and the marker write looks again afterwards. If the row is gone, or the original upload was deleted from a row that stays, all four keys are deleted. When the container's call failed, it may still be writing, so the message is retried and the keys are deleted once more.
+- **Upload not verified yet** (ADR-017 §2) → it is servable, so it gets thumbnails too. If its hash turns out wrong, the asset is deleted, and its thumbnails go with it by the two rules above.
+- **Storage usage** (ADR-004) does not count thumbnails. `totalSize` is the sum of uploaded bytes, and extracted archive entries are left out of it for the same reason: the service makes these files, so their number, format and size are its choice and can change when a generator does. Usage that moved when nobody uploaded anything could not be explained to its owner, and every generation, regeneration and delete would have to adjust the counter exactly. The bytes left out are a few percent of the source.
 
 ### 7. Regeneration
 
-**Not built.** `POST /api/v1/assets/:id/versions/:vid/thumbnails` generates the thumbnails of one version again, idempotently. It starts work on demand, so it needs the `update_asset` permission. A first upload has no version ID to put in this URL until the ADR-005 amendment on version 0 is built. Useful when:
+```
+POST /api/v1/assets/:id/thumbnails
+POST /api/v1/assets/:id/versions/:versionId/thumbnails
+```
+
+The first form takes the active version, or the original upload of an asset without versions. The second form takes a version 0 ID as well. Both generate all sizes again over the existing keys, so a repeat is harmless. Useful when:
 
 - Source format support is added (HEIC, AVIF input).
 - A new size is introduced and needs backfill.
 - A generation previously failed.
+
+Both need the `update_asset` permission, and an anonymous upload its session, as for any update. A caller without it gets `404`. On a server with anonymous uploads turned off, an anonymous caller gets `401`, as for an upload.
+
+| Answer | When |
+|---|---|
+| `202` with `requestedAt` | Queued. It is done when `thumbnails.generatedAt` is at least `requestedAt` |
+| `409` | The source file is missing from storage |
+| `422` | This file never gets thumbnails: its type, an archive, over the limits |
+| `429` with `Retry-After` | Over a limit |
+| `501` | No queue, or no generator here for this image, such as a GIF without the container |
+| `503` | The queue did not accept the request |
+
+The route counts the request against the limits below and then reads the first 256 KiB of the source, so a request over a limit reads nothing, and one that cannot succeed is refused at once. The same check runs again in the consumer.
+
+**Limits.** One request per version in five minutes, and 60 in each window of an hour for each project, or for each session when anonymous. A window opens with the first request after the last one closed, so the end of one and the start of the next can hold up to twice as many. Both routes count against the same version. A count is one atomic upsert in the `request_limits` table (`adapters/sql/request-limits.ts`), so concurrent requests cannot pass together, and the cleanup cron removes rows whose window is over. Only a request that starts work stays counted: for `409`, `422` and `501`, and when the source cannot be read or the queue refuses, the count is given back so that the caller can try again at once.
+
+The limits stop repetition from being cheaper than uploading. They do not bound uploads, which start the same work.
 
 A bulk regeneration mode (across all versions / all image assets) is deferred until concrete need.
 
@@ -248,10 +314,12 @@ A bulk regeneration mode (across all versions / all image assets) is deferred un
 
 ### Negative
 
-- Four sizes are baked in. Adding a fifth requires backfill via the regeneration endpoint.
+- Four sizes are baked in. Adding a fifth requires backfill via the regeneration endpoint, one version at a time.
+- Every use of a thumbnail at an asset-ID URL costs a request. A grid that shows many can pin version IDs.
+- Without the container, only JPEG, PNG and plain lossy WebP up to 1024² pixels and 4 MiB get thumbnails.
 - Thumbnails cannot be independently versioned or accessed across versions — acceptable for this use case.
 - AVIF / HEIC deferral means clients without WebP support (rare in 2026) get no thumbnail.
-- Container cold start (a few seconds) hits the first large-image upload after idle. Acceptable because generation is async.
+- Every image that uses the container pays its cold start (a few seconds). Acceptable because generation is async.
 
 ## Implementation Plan
 
@@ -259,10 +327,11 @@ A bulk regeneration mode (across all versions / all image assets) is deferred un
 |---|---|---|
 | 1 | Key helpers. Delivery by path and by `?thumb=` in `core/file/handler.ts`, and the 404 | Built |
 | 2 | `reearth-serve-thumbnail` queue, with a producer in the three upload paths | Built |
-| 3 | In-process generator (`core/thumbnail/`) with jSquash, all four sizes | Built, except GIF and the marker |
-| 4 | Container generator (`container/thumbnail/`) with libvips, for sources over 20 MiB or 6 MP | Built |
+| 3 | In-process generator (`core/thumbnail/`) with jSquash, all four sizes | Built |
+| 4 | Container generator (`container/thumbnail/`) with libvips, for GIF and for what the Worker does not decode (§4) | Built |
 | 5 | Web UI: thumbnails in the asset list and detail, with fallback | Not built |
-| 6 | Regeneration endpoint. Metrics: success rate, generation latency, size distribution | Not built |
+| 6a | Regeneration endpoint with limits, the marker, revalidation at asset-ID URLs | Built |
+| 6b | Metrics: success rate, generation latency, size distribution | Not built |
 | 7 | AVIF output, HEIC input. Re-evaluate sizes against real corpus | Not built |
 
 ## Notes on local development
@@ -278,8 +347,8 @@ In `wrangler dev`, JPEG/WebP source decode currently works end-to-end but
 the PNG codec throws inside the WASM runtime on first decode. The same
 code path works in production builds; the dev breakage appears to be
 specific to Vite's WASM handling for that one codec. The E2E test uses a
-JPEG source to keep dev verification reliable, so no automated test covers
-PNG decoding.
+JPEG source to keep dev verification reliable. PNG decoding is covered by
+`core/thumbnail/handler.test.ts`, which runs the real codecs under Node.
 
 ## Related ADRs
 
@@ -288,4 +357,5 @@ PNG decoding.
 - [ADR-005](./005-asset-versioning.md) — Asset versioning
 - [ADR-006](./006-derived-asset-and-asset-edge.md) — Derived assets (consciously not used here; see §1)
 - [ADR-007](./007-webhooks-and-event-log.md) — Event log (future trigger migration)
+- [ADR-017](./017-content-addressed-blobs-and-integrity.md): where an original is stored, and upload verification
 - [ADR-008](./008-extractor-capacity.md) — Container capacity sizing

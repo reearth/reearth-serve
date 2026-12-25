@@ -1,0 +1,118 @@
+import { describe, expect, test, vi } from "vitest";
+import { ASSET_ID, fixture, protect, VERSION_ID } from "../../adapters/memory/fixture";
+import { siteFixture } from "../../adapters/memory/site-fixture";
+import { writeZip } from "../../adapters/memory/zip";
+import { NO_ARCHIVE_SETTINGS, type ArchiveSettings } from "../asset/archive-settings";
+
+const ROOT = `assets/${ASSET_ID}/v/${VERSION_ID}`;
+const ORIGINAL = `${ROOT}/site.zip`;
+const text = (s: string) => new TextEncoder().encode(s);
+const ON: ArchiveSettings = { ...NO_ARCHIVE_SETTINGS, missedFromOriginal: true };
+
+/** A finished extraction that stored only `stored`. */
+async function extracted(archiveSettings: ArchiveSettings, stored: string[] = ["index.html"]) {
+  const zip = writeZip([
+    { name: "index.html", data: text("home, original") },
+    { name: "tiles/0.bin", data: text("missed tile") },
+    { name: "docs/index.html", data: text("missed docs") },
+    { name: "secret.txt", data: text("x"), flags: 1 },
+  ]);
+  const f = await siteFixture({ deps: { archiveSettings } });
+  const version = f.versions.versions.get(VERSION_ID)!;
+  f.versions.versions.set(VERSION_ID, {
+    ...version, filename: "site.zip", size: zip.byteLength, archiveFormat: "zip", status: "ready", fileCount: stored.length,
+  });
+  const put = (key: string, bytes: Uint8Array, type: string) =>
+    f.storage.put(key, new Blob([bytes as BlobPart]).stream(), type, bytes.byteLength);
+  await f.storage.deleteMany((await f.storage.list(`${ROOT}/`)).keys);
+  await put(ORIGINAL, zip, "application/zip");
+  let manifest = "";
+  for (const path of stored) {
+    await put(`${ROOT}/files/${path}`, text(`${path}, extracted`), "text/plain");
+    manifest += `${JSON.stringify({ path, size: 1, contentType: "text/plain", hash: "md5:00" })}\n`;
+  }
+  await put(`${ROOT}/_archive/_manifest.jsonl`, text(manifest), "application/x-ndjson");
+  const get = (path: string, headers?: Record<string, string>) => f.app.request(`/files/${ASSET_ID}/${path}`, { headers });
+  const list = async (query = "") => {
+    const res = await f.app.request(`/api/v1/assets/${ASSET_ID}/files${query}`, { headers: f.auth });
+    return { body: await res.text(), manifest };
+  };
+  return { ...f, get, list };
+}
+
+const paths = (body: string) => body.split("\n").filter(Boolean).map((line) => (JSON.parse(line) as { path: string }).path);
+
+describe("an entry that a finished extraction left out", () => {
+  test("is missing while the setting is off, and the original is not read", async () => {
+    const f = await extracted(NO_ARCHIVE_SETTINGS);
+    const get = vi.spyOn(f.storage, "get");
+    expect((await f.get("tiles/0.bin")).status).toBe(404);
+    expect(get.mock.calls.filter(([key]) => key === ORIGINAL)).toEqual([]);
+    const { body, manifest } = await f.list();
+    expect(body).toBe(manifest);
+  });
+
+  test("is read from the original while the setting is on", async () => {
+    const f = await extracted(ON);
+    const res = await f.get("tiles/0.bin");
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("missed tile");
+    const part = await f.get("tiles/0.bin", { Range: "bytes=0-5" });
+    expect(part.status).toBe(206);
+    expect(await part.text()).toBe("missed");
+  });
+
+  test("never answers for a file that was extracted", async () => {
+    const f = await extracted(ON);
+    expect(await (await f.get("index.html")).text()).toBe("index.html, extracted");
+  });
+
+  test("makes its folder answer like an extracted one", async () => {
+    const f = await extracted(ON);
+    expect(await (await f.get("docs/")).text()).toBe("missed docs");
+    const res = await f.get("docs");
+    expect(res.status).toBe(301);
+    expect(res.headers.get("Location")).toBe(`/files/${ASSET_ID}/docs/`);
+  });
+
+  test("stays missing when the original does not hold it either, or cannot be opened", async () => {
+    const f = await extracted(ON);
+    expect((await f.get("nothing.bin")).status).toBe(404);
+    const gone = await extracted(ON);
+    await gone.storage.delete(ORIGINAL);
+    expect((await gone.get("tiles/0.bin")).status).toBe(404);
+    expect((await gone.get("index.html")).status).toBe(200);
+  });
+
+  test("is listed after the extracted files, once, and by prefix", async () => {
+    const f = await extracted(ON, ["index.html", "secret.txt"]);
+    const { body, manifest } = await f.list();
+    expect(body.startsWith(manifest)).toBe(true);
+    expect(paths(body)).toEqual(["index.html", "secret.txt", "docs/index.html", "tiles/0.bin"]);
+    expect(paths((await f.list("?prefix=tiles/")).body)).toEqual(["tiles/0.bin"]);
+    expect(paths((await f.list("?prefix=ind")).body)).toEqual(["index.html"]);
+  });
+});
+
+describe("the access check comes before the original is read", () => {
+  test("for a password", async () => {
+    const f = await fixture({ archiveSettings: ON });
+    const version = f.versions.versions.get(VERSION_ID)!;
+    f.versions.versions.set(VERSION_ID, { ...version, archiveFormat: "zip", status: "ready", fileCount: 1 });
+    await protect(f.metadata, ASSET_ID, "hunter2");
+    const get = vi.spyOn(f.storage, "get");
+    expect((await f.app.request(`/files/${ASSET_ID}/tiles/0.bin`)).status).toBe(401);
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  test("for a member-only asset and for a listing", async () => {
+    const f = await extracted(ON);
+    f.metadata.assets.set(ASSET_ID, { ...f.metadata.assets.get(ASSET_ID)!, access: "restricted" });
+    const get = vi.spyOn(f.storage, "get");
+    const file = await f.get("tiles/0.bin");
+    expect([401, 403, 404]).toContain(file.status);
+    const listing = await f.app.request(`/api/v1/assets/${ASSET_ID}/files`);
+    expect([401, 403, 404]).toContain(listing.status);
+    expect(get).not.toHaveBeenCalled();
+  });
+});

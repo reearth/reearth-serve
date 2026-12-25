@@ -108,6 +108,22 @@ describe("other writers that read a job before it completed", () => {
     expect((await runtime.deps.jobs.find("check"))?.status).toBe("completed");
   });
 
+  test.each(["running", "failed"])("a verification of a version that completed is not set back by a %s report", async (status) => {
+    const now = Date.now();
+    await runtime.deps.versions.save({ id: "v2", assetId: "a1", version: 2, filename: "b.bin", contentType: "x/y", size: 1, createdAt: now, integrity: "pending" });
+    await runtime.deps.jobs.save({ id: "check", assetId: "a1", versionId: "v2", type: "integrity-verification", status: "running", createdAt: now, updatedAt: now });
+    const find = runtime.deps.versions.find.bind(runtime.deps.versions);
+    vi.spyOn(runtime.deps.versions, "find").mockImplementationOnce(async (id) => {
+      const version = await find(id);
+      await completeRow("check");
+      return version;
+    });
+    await app.fetch(new Request("http://localhost/api/internal/jobs/check/status", {
+      method: "POST", body: JSON.stringify({ status, error: "late" }), headers: { "Content-Type": "application/json", Authorization: `Bearer ${SECRET}` },
+    }));
+    expect((await runtime.deps.jobs.find("check"))?.status).toBe("completed");
+  });
+
   test.each(["/jobs/a1/retry", "/assets/a1/extract"])("POST %s does not start a job again that completed meanwhile", async (path) => {
     const now = Date.now();
     const asset = (await runtime.deps.metadata.find("a1"))!;
@@ -118,5 +134,37 @@ describe("other writers that read a job before it completed", () => {
     completeAfterFind("a1");
     expect((await post(path)).status).toBe(409);
     expect((await runtime.deps.jobs.find("a1"))?.status).toBe("completed");
+  });
+});
+
+describe("the cron starts a job again", () => {
+  const tick = async () => {
+    runtime.deps.extractionStuckThresholdMs = -1000;
+    await handleScheduled(runtime.deps);
+  };
+  const retries = async () => (await runtime.deps.jobs.find("a1"))?.retryCount ?? 0;
+
+  test.each(["failed", "running"])("and counts it when the job reports %s while the message is sent", async (status) => {
+    let starts = 0;
+    runtime.deps.extractionQueue = { send: async () => { starts++; await report({ status, error: "stopped" }); } };
+    for (let i = 0; i < 20; i++) await tick();
+    expect(starts).toBe(5);
+    expect((await state())[0]).toBe("failed");
+  });
+
+  test("only when the count can be saved", async () => {
+    const send = vi.fn(async () => {});
+    runtime.deps.extractionQueue = { send };
+    vi.spyOn(runtime.deps.jobs, "replace").mockRejectedValue(new Error("database"));
+    await tick().catch(() => {});
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  test("and does not count a message that could not be sent", async () => {
+    const before = await runtime.deps.jobs.find("a1");
+    runtime.deps.extractionQueue = { send: async () => { throw new Error("queue"); } };
+    await tick();
+    expect(await retries()).toBe(0);
+    expect(await runtime.deps.jobs.find("a1")).toEqual(before);
   });
 });

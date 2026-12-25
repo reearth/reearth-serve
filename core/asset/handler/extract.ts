@@ -41,6 +41,8 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
     if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
     const asset = access.value;
 
+    if (asset.originalDeleted) return c.json({ error: "The asset's first upload was deleted" }, 400);
+
     if (asset.type !== "archive" || !asset.archiveFormat) {
       return c.json({ error: "Asset is not an archive" }, 400);
     }

@@ -191,10 +191,20 @@ describe("the end that a run reports", () => {
     expect(await job()).toMatchObject({ status: "completed", fileCount: 3 });
   });
 
-  test("does not stop a later run that reports before its start was saved", async () => {
-    await report(first(), "failed");
+  test("keeps a job closed for a later run too, until Serve has started it again", async () => {
+    await report(first(), "failed", { error: "disk full" });
+    expect(await report(second(), "running")).toBe(409);
+    expect(await job()).toMatchObject({ status: "failed", error: "disk full" });
+    await change({ status: "pending" });
     expect(await report(second(), "running")).toBe(200);
-    expect((await job()).status).toBe("running");
+  });
+
+  test("is final for a silent run that reports a failure after Serve had given up", async () => {
+    await report(first(), "running");
+    await change({ status: "failed", completedAt: Date.now(), error: "no progress", retryCount: 6 });
+    expect(await report(first(), "failed", { error: "disk full" })).toBe(200);
+    expect((await job()).error).toBe("no progress");
+    expect(await report(first(), "completed")).toBe(409);
   });
 
   test("is final for a verification too", async () => {

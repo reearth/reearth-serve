@@ -14,9 +14,14 @@ import (
 // phase A.
 var ErrObjectNotFound = errors.New("object not found")
 
+// errRangeNotServed is returned when the object has no bytes at the offset, or
+// the store answers with other bytes than the ones asked for.
+var errRangeNotServed = errors.New("range not served")
+
 // PutOptions holds optional parameters for PutObject.
 type PutOptions struct {
 	ContentEncoding string
+	OriginalSize    int64 // decoded size of an encoded object; 0 stores none
 }
 
 // ObjectStorage abstracts object storage operations (R2, in-memory mock, etc.)

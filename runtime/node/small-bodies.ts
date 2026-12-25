@@ -49,6 +49,8 @@ export class SmallBodies {
         if (this.#arriving > maxArrivingBytes) return refuse({ status: 503, refusal: "Too many requests are arriving at once" });
         chunks.push(value);
       }
+    } catch {
+      return { status: 400, refusal: "The request body ended early" };
     } finally {
       clearTimeout(timer);
       this.#arriving -= length;

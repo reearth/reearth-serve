@@ -19,10 +19,10 @@ Cloud yet.
 | `JobQueue` on Cloudflare Queues and on a SQL table (§4) | Built |
 | `KeyValue`, `Limits`, DNS and custom-hostname ports (§2) | Built |
 | Node runtime with `POST /internal/cron` (§5, step 7) | Built for `/api/*` and `/files/*`. The UI is not served |
-| S3 storage and presigned URLs off Cloudflare (§2) | Built, for any S3-compatible store |
+| S3 storage and presigned URLs off Cloudflare (§2) | Built, for any S3-compatible store set in `OBJECT_STORE_*`. Unset, files stay in memory and presigned uploads are off. An incomplete configuration stops startup |
 | Container launcher off Cloudflare (§2, §6) | Built for Docker, ECS and Cloud Run. The Docker one is tested with real containers, the other two against the documented shapes of the clouds' APIs |
 | Thumbnails on Node (§7) | Built. Small images in the server, large ones in a container |
-| `R2_*` container variables (§5, step 2) | Gone. Containers get `OBJECT_STORE_*` only |
+| `R2_*` container variables (§5, step 2) | Gone. Containers get `OBJECT_STORE_*` only, and the thumbnail container on Cloudflare gets signed URLs instead |
 | AWS and Google Cloud composition roots and Terraform (§5, step 8) | Built. They pass validation, a security scan and plans against a mock provider. Nobody has applied them yet |
 
 ### What accepting this ADR commits us to
@@ -43,9 +43,10 @@ Cloud yet.
 It does not commit us to serving the UI from Node, or to operating a deployment
 on AWS or Google Cloud ourselves.
 
-**One gap to accept or close.** CI does not run the e2e suite against the
-Cloudflare runtime. It runs unit tests, the build and the Node suite, and the
-Cloudflare suite is run by hand (`npm run test:e2e:dev`).
+**One gap to accept or close.** CI runs the e2e suite on the Node runtime and on
+the local Cloudflare runtime (`npm run test:e2e:dev`). Neither run has
+credentials for an object store, so presigned uploads and extraction in a real
+container are not tested there. Site hosts are tested on the Node runtime only.
 
 ## Context
 
@@ -110,6 +111,17 @@ needed do not justify an SDK in the server.
 | `CustomHostnameProvisioner` (new) | Cloudflare for SaaS custom hostnames | `NoopProvisioner`: the operator terminates TLS | Certificates for customers' own domains, the most platform-specific thing in ADR-013 (B5) |
 | `Limits` (new) | `SubrequestBudget` = 1000 | effectively unbounded | Cloudflare-only constraint becomes configuration |
 | HTTP runtime | Workers | Hono on Node (Cloud Run / ECS / Docker) | API and files only. The UI is not served on Node |
+
+**Container credentials.** Both containers accept `OBJECT_STORE_*` keys. On Cloudflare:
+
+- The thumbnail container gets no key. It touches one source and four known outputs, so the Worker signs a URL for each (ADR-009 §4).
+- The archive extractor gets a key for the whole bucket. It writes `files/<entry path>`, and it learns the entry paths only by reading the archive. It also reads, writes and deletes its checkpoint, entry list and manifest chunks, and uses multipart uploads. Presigned URLs cannot name those objects in advance.
+- Hash verification (ADR-017 §2) runs in the extractor's image and gets the same key, although it only reads one object.
+
+Two ways could narrow the extractor's key on Cloudflare. Neither is built there.
+
+1. [R2 temporary credentials](https://developers.cloudflare.com/r2/api/s3/temporary-credentials/), limited to the run's prefix and the archive's key. They can come from the Cloudflare API, which needs an API token in the Worker, or the Worker can sign them itself with the R2 key it already has. The extractor would have to accept a session token, and the lifetime would have to cover the longest run, which is 24 hours. This is the smaller change.
+2. A gateway in the Worker that checks the prefix and forwards each object call to the R2 binding. The container would then hold no store key at all, but every extracted byte would pass through the Worker. Off Cloudflare, Serve does this (§6).
 
 ### 3. `SqlClient`: SQLite dialect, Hrana on the wire
 
@@ -232,8 +244,14 @@ whether it is tried, but a header can lie. So each codec's memory is limited to 
 an image of the largest allowed size takes, and the decoded size is checked again.
 It ends with the image, so an image that breaks a codec cannot affect the next or
 the server. One image is handled at a time, so slow images of one uploader delay the others.
-An image that runs out of time twice is given up. Larger ones go to a container when
-there is a launcher, and otherwise get no thumbnail, which the log says.
+An image that runs out of time twice is given up. Larger ones, GIFs, and WebP other
+than plain lossy go to a container when there is a launcher, by the same rules as on
+Cloudflare (ADR-009). Without one they get no thumbnail, which the log says.
+
+A launcher sees only how a container ended, so the container ends with status 65 for
+an image that it would refuse again, and Serve does not start it for that image any
+more. Serve then looks which sizes were stored. Cloud Run does not tell the status,
+so there such an image is tried as often as any other failure.
 
 ### 8. The cron and the schedulers of the clouds
 
@@ -303,7 +321,7 @@ Run the SQL server on `localhost` next to each Serve instance (the usual sidecar
 - Provider code is confined to `adapters/<cloud>/` and `runtime/<cloud>/`; `core/` compiles without `@cloudflare/workers-types`.
 - The e2e suite runs against `runtime/node` + `adapters/memory/` with no cloud credentials, in CI on every change. Presigned upload and container tests are skipped there. A separate CI job runs the S3 adapter, and the Node runtime on it, against an S3-compatible server. `npm run test:libsql` and `npm run test:docker` do the same with sqld and with real containers.
 - SQL stays a single dialect. The off-Cloudflare database backend can change (any Hrana server) without a Serve release.
-- Asset create, version create, job status and asset delete are atomic on every runtime, including D1 (`AtomicWrites`, `adapters/sql/writes.ts`). Version delete and the expiry cleanup still run as separate statements.
+- Asset create, version create, job status, asset delete and version delete are atomic on every runtime, including D1 (`AtomicWrites`, `adapters/sql/writes.ts`). The expiry cleanup deletes an asset through the same write.
 
 **Negative**
 
@@ -314,7 +332,7 @@ Run the SQL server on `localhost` next to each Serve instance (the usual sidecar
 
 **Neutral**
 
-- Cloudflare remains the primary deployment. Its e2e suite is run by hand, and CI runs the Node suite. AWS/GCP adapters need their own periodic e2e runs against real infrastructure.
+- Cloudflare remains the primary deployment. CI runs the e2e suite on both runtimes. AWS/GCP adapters need their own periodic e2e runs against real infrastructure.
 - Terraform per cloud is new operational surface. The modules create a complete deployment with nothing reachable from outside by default, and never handle a secret's value.
 - sqld needs a disk with file locks, so in both clouds it runs on a machine of its own, not on the container service. That machine is a single point of failure. A restart takes Serve down for its duration.
 - Presigned URLs made with the keys of an AWS role end with those keys, also when their own time is longer.

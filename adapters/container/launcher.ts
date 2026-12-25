@@ -14,14 +14,9 @@ export interface RunLauncher extends ContainerLauncher {
   addressesOfJobs(): Promise<BlockList | null>;
 }
 
-/** Trying again helps only when the machine was busy, and holds up everyone else meanwhile. */
-export class TookTooLong extends Error {
-  readonly name = "TookTooLong";
-}
-
 export type LauncherParts = {
   environments: RunEnvironments;
-  /** Read by hash verification, which starts no container. */
+  /** Read by hash verification, which starts no container, and to see which thumbnails a run wrote. */
   storage: FileStorage;
   phaseOf(jobId: string): Promise<JobPhase>;
 };

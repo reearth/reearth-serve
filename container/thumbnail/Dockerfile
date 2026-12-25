@@ -1,7 +1,7 @@
 # libvips needs runtime + headers, and govips needs cgo, so we cannot use a
 # scratch base. Use Debian slim to share the same libvips between build and
 # runtime stages.
-FROM golang:1.25-bookworm@sha256:3b4a11519ad929d1e1d261a12cff056f0c85b735253d7d861346b9c6f8b36437 AS builder
+FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS builder
 
 # libvips development headers for cgo build.
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -22,6 +22,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /thumbnail /thumbnail
+# A second layer behind the format check in source/: libvips refuses the
+# loaders it marks as unsafe for untrusted input, SVG and PDF among them.
+ENV VIPS_BLOCK_UNTRUSTED=1
 USER 65532:65532
 EXPOSE 8080
 ENTRYPOINT ["/thumbnail"]

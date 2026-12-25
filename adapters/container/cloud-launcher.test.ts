@@ -1,5 +1,6 @@
 import { beforeEach, expect, test, vi } from "vitest";
 import { RunGrantCodec } from "../../core/container/grant";
+import { PermanentThumbnailFailure } from "../../core/thumbnail/port";
 import type { JobPhase } from "../object-gateway/runs";
 import { MemoryFileStorage } from "../memory/storage";
 import { CloudContainerLauncher, type ActiveRun, type CloudLauncherOptions, type RunKind, type RunService } from "./cloud-launcher";
@@ -38,15 +39,17 @@ class FakeCloud implements RunService {
 }
 
 let cloud: FakeCloud;
+let storage: MemoryFileStorage;
 beforeEach(() => {
   cloud = new FakeCloud();
+  storage = new MemoryFileStorage();
   vi.spyOn(console, "log").mockImplementation(() => {});
 });
 
 function launcher(options: Partial<CloudLauncherOptions> = {}): CloudContainerLauncher {
-  const environments = new RunEnvironments({ grants: new RunGrantCodec("x".repeat(32)), callbackUrl: "http://serve:8788" });
+  const environments = new RunEnvironments({ grants: new RunGrantCodec("x".repeat(32)), callbackUrl: "http://serve:8788", archiveIndex: false });
   return new CloudContainerLauncher({
-    service: cloud, environments, storage: new MemoryFileStorage(), phaseOf: async () => "running",
+    service: cloud, environments, storage, phaseOf: async () => "running",
     extractorMemoryMiB: 2048, maxRunning: 2, thumbnailTimeoutSeconds: 10, now: () => cloud.now, pollMs: 0, ...options,
   });
 }
@@ -67,12 +70,17 @@ test("no more runs start than are allowed at once", async () => {
 
 test("a thumbnail run is waited for, and its failure is reported", async () => {
   cloud.statuses = [null, null, 0];
-  await launcher().generateThumbnails(image);
+  await storage.put("assets/a1/v/v1/_thumbs/xs.webp", new Blob(["x"]).stream(), "image/webp", 1);
+  expect(await launcher().generateThumbnails(image)).toEqual({ sizes: ["xs"] });
   expect([...cloud.runs.values()][0]).toMatchObject({ kind: "thumbnail", subject: "a1/v1" });
 
   cloud.runs.clear();
   cloud.statuses = [null, 1];
-  await expect(launcher().generateThumbnails(image)).rejects.toThrow("ended with status 1");
+  await expect(launcher().generateThumbnails(image)).rejects.toThrow("ended with status 1: see the log of run run-1");
+
+  cloud.runs.clear();
+  cloud.statuses = [65];
+  await expect(launcher().generateThumbnails(image)).rejects.toThrow(PermanentThumbnailFailure);
 });
 
 test("a thumbnail run that does not end is stopped", async () => {
@@ -112,8 +120,9 @@ test("extractions leave the places for thumbnails free", async () => {
   const cloudLauncher = launcher();
   await cloudLauncher.launchArchiveExtractor(archive("j1"));
   await cloudLauncher.launchArchiveExtractor(archive("j2"));
+  await storage.put("assets/a1/v/v1/_thumbs/xs.webp", new Blob(["x"]).stream(), "image/webp", 1);
   cloud.statuses = [0];
-  await cloudLauncher.generateThumbnails(image);
+  expect(await cloudLauncher.generateThumbnails(image)).toEqual({ sizes: ["xs"] });
 });
 
 test("the sweep stops the run of a job that is over", async () => {

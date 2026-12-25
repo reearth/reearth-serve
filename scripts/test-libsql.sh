@@ -51,8 +51,9 @@ if [ "${1:-}" = "--" ]; then
   shift
   DATABASE_URL="$ENDPOINT" DATABASE_AUTH_TOKEN="$AUTH_TOKEN" "$@"
 else
-  # Leaves out the one test that compares two databases open at once.
-  ONE_DATABASE='^(?!.*matches what MetadataStore\.save writes for the same asset)'
+  # Leaves out the test that compares two databases open at once, and those that
+  # set the clock of the local SQLite engine.
+  ON_SQLD='^(?!.*(matches what MetadataStore\.save writes for the same asset|that reaches the database (too late|again after the sweep)))'
   LIBSQL_TEST_URL="$ENDPOINT" LIBSQL_TEST_AUTH_TOKEN="$AUTH_TOKEN" \
-    npx vitest run --project libsql --testNamePattern "$ONE_DATABASE" "$@"
+    npx vitest run --project libsql --testNamePattern "$ON_SQLD" "$@"
 fi

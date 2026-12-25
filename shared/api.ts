@@ -51,7 +51,7 @@ export function enumComponent<T extends z.ZodEnum>(ref: string, schema: T): T {
 
 export const assetTypeSchema = enumComponent("AssetType", z.enum(["file", "archive"]));
 export const assetStatusSchema = enumComponent("AssetStatus", z.enum(["pending", "ready", "extracting", "failed"]));
-export const archiveFormatSchema = enumComponent("ArchiveFormat", z.enum(["zip", "tar", "tar.gz", "tar.bz2"]));
+export const archiveFormatSchema = enumComponent("ArchiveFormat", z.enum(["zip", "tar", "tar.gz", "tar.bz2", "tar.xz", "tar.zst", "7z"]));
 export const failureClassSchema = enumComponent("FailureClass", z.enum(["missing-feature", "slower-reads", "rejected-version"]));
 /**
  * How an asset's files are guarded (ADR-013 B7, ADR-014 §1).
@@ -110,11 +110,14 @@ export const uploadEncodingSchema = enumComponent("UploadEncoding", z.enum(["gzi
  *
  * - `checksum_mismatch` (422) — the declared SHA-256 does not match the bytes;
  *   nothing was stored. An empty body with a declared hash other than the
- *   hash of zero bytes always gets this: there is no hash-only upload.
+ *   hash of zero bytes gets this too: there is no hash-only upload. Labelled
+ *   gzip, an empty body answers 400 without a code instead.
  * - `upload_under_verification` (409) — a new version while the asset's
  *   declared first upload is still `integrity: pending`. Retry once the
  *   asset's `integrity` is `verified`; if the asset is gone, the first upload
  *   was rejected.
+ * - `verification_stopped` (409): the same, but the verification has run out
+ *   of retries. Retry the job that `error` names; waiting does not help.
  * - `blob_unavailable` (409) — a direct upload could not be stored because of
  *   a concurrent change on the server; nothing was stored. Retry at once.
  *
@@ -123,7 +126,7 @@ export const uploadEncodingSchema = enumComponent("UploadEncoding", z.enum(["gzi
  * `blob_claimed` code that P5 briefly defined is gone; it was never released.
  */
 export const errorCodeSchema = enumComponent("ErrorCode", z.enum([
-  "checksum_mismatch", "upload_under_verification", "blob_unavailable",
+  "checksum_mismatch", "upload_under_verification", "verification_stopped", "blob_unavailable",
 ]));
 
 // --- Role ---
@@ -180,6 +183,14 @@ export const createProjectBodySchema = component("CreateProjectRequest", z.objec
   workspaceId: z.string().optional(),
 }));
 
+// --- Storage usage (ADR-004) ---
+
+export const storageUsageSchema = component("StorageUsage", z.object({
+  totalSize: z.number().describe("Bytes of the uploaded files, every version included. Extracted files and thumbnails are not counted."),
+  assetCount: z.number(),
+  updatedAt: z.number(),
+}));
+
 // --- Site hosting rules (ADR-013 C3) ---
 
 /**
@@ -202,7 +213,7 @@ export const siteRedirectRuleSchema = z.object({
 
 /**
  * The parsed contents of an archive's `_headers` and `_redirects`, stored as
- * system metadata on the version the extraction produced (ADR-013 C3).
+ * system metadata on the version, or on the asset of a first upload (ADR-013 C3).
  *
  * System metadata, never `userMeta`: a caller that PATCHed its own metadata
  * would otherwise silently delete the site's routing. `warnings` is why a rule
@@ -220,11 +231,29 @@ const directorySpanSchema = z.object({ offset: z.number(), size: z.number() });
  * `skipped` says why no index was built: the central directory fits the 1 MiB
  * tail read (`small`), or it is above the build threshold (`too-large`). An
  * absent `container` means finalisation did not run or failed.
+ *
+ * Any other archive format has `format`, once the extractor has indexed it:
+ * how its entries are read, which for `pack` is from a repacked copy.
  */
 export const containerSchema = component("Container", z.union([
   z.object({ index: z.string(), directory: directorySpanSchema, rootPrefix: z.string() }),
+  z.object({
+    index: z.string(),
+    format: z.enum(["tar", "tar.gz", "pack"]),
+    pack: z.string().optional(),
+    entryCount: z.number(),
+    rootPrefix: z.string(),
+  }),
   z.object({ skipped: z.enum(["small", "too-large"]), directory: directorySpanSchema, rootPrefix: z.string() }),
 ]));
+
+export const thumbnailSizeSchema = enumComponent("ThumbnailSize", z.enum(["xs", "sm", "md", "lg"]));
+
+/** The WebP thumbnails that exist. Absent until they are first generated; read-only. */
+export const thumbnailsSchema = component("Thumbnails", z.object({
+  generatedAt: z.number(),
+  sizes: z.array(thumbnailSizeSchema),
+}));
 
 // --- Asset ---
 
@@ -253,12 +282,14 @@ export const assetVersionSchema = component("AssetVersion", z.object({
   integrity: integritySchema.optional(),
   userMeta: z.record(z.string(), z.unknown()).optional(),
   /**
-   * `_headers` / `_redirects` as parsed at extraction time (ADR-013 C3).
+   * `_headers` / `_redirects`, parsed when a zip is uploaded and when an
+   * extraction completes (ADR-013 C3).
    * Read-only system metadata — it lives in the version's `meta` column, which
    * is exactly what ADR-005's system/user split reserves for fields serve owns.
    */
   hosting: siteHostingSchema.optional(),
   container: containerSchema.optional(),
+  thumbnails: thumbnailsSchema.optional(),
 }));
 
 export const assetMetadataSchema = component("Asset", z.object({
@@ -310,12 +341,12 @@ export const assetMetadataSchema = component("Asset", z.object({
   spa: z.boolean().optional(),
   /**
    * `_headers` / `_redirects` for an archive that has no version row
-   * (ADR-013 C3). A first upload creates only the asset — versions start at the
-   * second — so the rules of a one-version site have nowhere else to live. When
-   * a version does carry them, the version's win.
+   * (ADR-013 C3). A first upload has no row but the asset's, so its rules live here. When
+   * a later version carries rules, the version's win.
    */
   hosting: siteHostingSchema.optional(),
   container: containerSchema.optional(),
+  thumbnails: thumbnailsSchema.optional(),
 }));
 
 export const assetUploadResultSchema = component("AssetUploadResponse", z.object({
@@ -347,6 +378,12 @@ export const siteHostSchema = component("SiteHost", z.object({
   kind: siteHostKindSchema,
   /** Whether `v{n}--` / `latest--` hosts resolve (ADR-013 B4). */
   previews: z.boolean(),
+  /**
+   * Whether those hosts may show the first upload, version 0 (ADR-005). False
+   * where previews were turned on before version 0 existed; turning them on
+   * again sets it.
+   */
+  previewsOriginal: z.boolean().optional(),
   /**
    * When the TXT check passed (ADR-013 B5). Always null on `subdomain` rows —
    * there is nothing to verify about a name under our own suffix — and null on
@@ -429,7 +466,7 @@ export const multipartUploadResultSchema = component("MultipartUploadSession", z
 }));
 
 export const uploadPartSchema = component("UploadPart", z.object({
-  partNumber: z.number(),
+  partNumber: z.number().int().min(1).max(10_000),
   etag: z.string(),
 }));
 
@@ -448,6 +485,7 @@ export const jobSchema = component("Job", z.object({
   error: z.string().optional(),
   totalFiles: z.number().optional(),
   fileCount: z.number().optional(),
+  failedFiles: z.number().optional().describe("Files of the archive that a completed extraction could not store. Absent when it stored all of them. A job that completed before this was recorded has only the `error`."),
   extractedSize: z.number().optional(),
   retryCount: z.number().optional(),
   // Progress markers captured at the last re-enqueue. The cleanup cron resets
@@ -460,6 +498,7 @@ export const jobSchema = component("Job", z.object({
   // Unix milliseconds when it reported its own end. No end when it still runs
   // or when Serve gave up on it.
   lastRun: z.object({ startedAt: z.number(), endedAt: z.number().optional() }).optional(),
+  restarts: z.number().optional().describe("How often the server has started the job over. It stops at 100. A retry by hand counts from 0 again."),
   sessionId: z.string().optional(),
   projectId: z.string().optional(),
   versionId: z.string().optional(),
@@ -474,11 +513,12 @@ export const fileEntrySchema = component("FileEntry", z.object({
   contentEncoding: z.string().optional(),
   hash: z.string().optional().describe("`md5:<hex>` for a single file or an extracted entry. `crc32:<8 hex>` for a zip entry listed in place from the central directory, before or without extraction."),
   /**
-   * SHA-256 of the stored bytes and its `integrity` (ADR-017), on the entry of
-   * a non-archive asset only; absent for rows stored before ADR-017 that the
-   * backfill has not reached, and for extracted archive entries. When
-   * `contentEncoding` is set the hash is of the encoded bytes, not of what a
-   * decompressing client ends up with.
+   * SHA-256 of the stored bytes and its `integrity` (ADR-017), for a single
+   * file and for an extracted entry. Absent for rows stored before ADR-017 that
+   * the backfill has not reached, for archives extracted before entries were
+   * hashed, for an entry whose stored bytes are in doubt, and for a zip entry
+   * listed in place. When `contentEncoding` is set the hash is of the encoded
+   * bytes, not of what a decompressing client ends up with.
    */
   sha256: z.string().optional(),
   integrity: integritySchema.optional(),
@@ -495,14 +535,14 @@ export const MAX_CONTENT_TYPE_LENGTH = 256;
 export const createUploadSessionBodySchema = component("CreateUploadSessionRequest", z.object({
   filename: filenameSchema,
   contentType: z.string().max(MAX_CONTENT_TYPE_LENGTH).optional(),
-  size: z.number(),
+  size: z.number().int().nonnegative(),
   partCount: z.number().int().positive().max(MAX_UPLOAD_PARTS).optional(),
   /**
    * Declared SHA-256 of the bytes that will be uploaded, hex (ADR-017 §1) —
    * of the stored bytes, i.e. after gzip when the session answers
-   * `contentEncoding: gzip`. On a single-PUT session it is signed into the URL
-   * as `x-amz-checksum-sha256`, which the client must send (see the response's
-   * `headers`).
+   * `contentEncoding: gzip`. A single-PUT session requires it and signs it into
+   * the URL as `x-amz-checksum-sha256`, which the client must send (see the
+   * response's `headers`).
    */
   sha256: z.string().regex(/^[0-9a-fA-F]{64}$/, "sha256 must be 64 hex characters").optional(),
   /**
@@ -521,12 +561,13 @@ export const createUploadSessionBodySchema = component("CreateUploadSessionReque
 }));
 
 export const completeUploadBodySchema = component("CompleteUploadSessionRequest", z.object({
-  parts: z.array(uploadPartSchema).optional(),
+  parts: z.array(uploadPartSchema).nullish(),
 }));
 
 export const updateJobStatusBodySchema = z.object({
   status: z.enum(["running", "completed", "failed"]),
   fileCount: z.number().optional(),
+  failedFiles: z.number().optional(),
   extractedSize: z.number().optional(),
   error: z.string().optional(),
   /** `integrity-verification` jobs: the SHA-256 the verifier computed, sent with `completed`. */
@@ -619,6 +660,7 @@ export type Member = z.infer<typeof memberSchema>;
 export type AddMemberBody = z.infer<typeof addMemberBodySchema>;
 export type UpdateMemberBody = z.infer<typeof updateMemberBodySchema>;
 export type Project = z.infer<typeof projectSchema>;
+export type StorageUsage = z.infer<typeof storageUsageSchema>;
 export type CreateProjectBody = z.infer<typeof createProjectBodySchema>;
 export type AssetAccess = z.infer<typeof assetAccessSchema>;
 export type CreateSignedUrlBody = z.input<typeof createSignedUrlBodySchema>;

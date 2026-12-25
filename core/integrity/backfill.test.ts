@@ -11,6 +11,8 @@ import { SqlAtomicWrites } from "../../adapters/sql/writes";
 import {
   SqlCleanupPendingStore, SqlJobStore, SqlMetadataStore, SqlProjectStore, SqlStorageUsageStore, SqlVersionStore,
 } from "../../adapters/sql/stores";
+import { SqlRequestLimits } from "../../adapters/sql/request-limits";
+import { SqlUsageLedger } from "../../adapters/sql/usage";
 import { SqlSiteHostStore } from "../../adapters/sql/site-hosts";
 import { SqlBlobRefStore } from "../../adapters/sql/blob-refs";
 import { SqlIntegrityBackfillStore } from "../../adapters/sql/integrity-backfill";
@@ -72,6 +74,8 @@ beforeEach(async () => {
     storageUsage: new SqlStorageUsageStore(sql),
     projects,
     siteHosts: new SqlSiteHostStore(sql),
+    requestLimits: new SqlRequestLimits(sql),
+    usageLedger: new SqlUsageLedger(sql),
     cache: new MemoryKeyValue(),
     customHostnames: new NoopProvisioner("serve.example.test"),
     siteHostSuffix: undefined,
@@ -83,6 +87,7 @@ beforeEach(async () => {
     extractionStuckThresholdMs: 30 * 60 * 1000,
     limits: { subrequestBudget: 1000 },
     backfillSettings: { enabled: true, batchSize: 2 },
+    originalVersions: { mode: "off", store: {} as never },
   } as unknown as Deps;
 });
 
@@ -250,6 +255,7 @@ describe("applyBackfillResult", () => {
     const closed = await deps.jobs.find(job.id);
     expect(closed).toMatchObject({ status: "failed", retryCount: MAX_RETRIES + 1 });
     expect(closed?.error).toContain("missing");
+    expect(closed?.error).not.toContain("assets/");
     const row = await deps.metadata.find("a1");
     expect(row?.sha256).toBeUndefined();
     expect(row?.integrity).toBeUndefined();

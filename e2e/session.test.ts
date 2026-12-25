@@ -6,28 +6,24 @@ function generateSessionId(): string {
   return Array.from({ length: 16 }, () => Math.floor(Math.random() * 16).toString(16)).join("");
 }
 
-/**
- * Ask the server for a session. Since 100b9e9 the middleware only honors
- * X-Session-Id values it issued itself, so tests that need an owning session
- * must take one from the response header rather than inventing one.
- */
+/** The server issues a session with the first anonymous upload, and accepts no ID it did not issue. */
 async function newSession(): Promise<string> {
-  const res = await fetch(`${BASE}/api/v1/assets`);
-  if (!res.ok) throw new Error(`Session mint failed: ${res.status}`);
-  const id = res.headers.get("X-Session-Id");
+  const { status, headers } = await uploadWithSession(null, "first.txt", "first");
+  if (status !== 201) throw new Error(`Upload failed: ${status}`);
+  const id = headers.get("X-Session-Id");
   if (!id) throw new Error("Server did not issue a session ID");
   return id;
 }
 
 // Helper: upload a file with a specific session
-async function uploadWithSession(sessionId: string, filename: string, content: string) {
+async function uploadWithSession(sessionId: string | null, filename: string, content: string) {
   const res = await fetch(`${BASE}/api/v1/assets`, {
     method: "POST",
     headers: {
       "Content-Type": "text/plain",
       "Content-Length": String(new TextEncoder().encode(content).byteLength),
       "X-Filename": filename,
-      "X-Session-Id": sessionId,
+      ...(sessionId && { "X-Session-Id": sessionId }),
     },
     body: content,
   });
@@ -41,32 +37,32 @@ describe("Session-based authorization", () => {
   });
 
   describe("Session ID management", () => {
-    test("No X-Session-Id → server generates one and returns in header", async () => {
+    test("A read without X-Session-Id starts no session", async () => {
       const res = await fetch(`${BASE}/api/v1/assets`);
       expect(res.status).toBe(200);
-      const sessionId = res.headers.get("X-Session-Id");
-      expect(sessionId).toMatch(/^[0-9a-f]{16}$/);
-    });
-
-    test("Server-issued X-Session-Id → reused as-is", async () => {
-      const sessionId = await newSession();
-      const res = await fetch(`${BASE}/api/v1/assets`, {
-        headers: { "X-Session-Id": sessionId },
-      });
-      expect(res.status).toBe(200);
-      // Nothing minted: the server keeps the session it already issued.
+      expect(await res.json()).toEqual({ assets: [] });
       expect(res.headers.get("X-Session-Id")).toBeNull();
     });
 
-    test("Well-formed but unknown X-Session-Id → not adopted, fresh one minted", async () => {
+    test("An upload without X-Session-Id starts one and returns it", async () => {
+      const { status, headers } = await uploadWithSession(null, "a.txt", "a");
+      expect(status).toBe(201);
+      expect(headers.get("X-Session-Id")).toMatch(/^[0-9a-f]{16}$/);
+    });
+
+    test("An issued X-Session-Id is reused", async () => {
+      const sessionId = await newSession();
+      const { status, headers } = await uploadWithSession(sessionId, "b.txt", "b");
+      expect(status).toBe(201);
+      expect(headers.get("X-Session-Id")).toBeNull();
+    });
+
+    test("An X-Session-Id the server never issued is not adopted", async () => {
       const claimed = generateSessionId();
-      const res = await fetch(`${BASE}/api/v1/assets`, {
-        headers: { "X-Session-Id": claimed },
-      });
-      expect(res.status).toBe(200);
-      const issued = res.headers.get("X-Session-Id");
-      expect(issued).toMatch(/^[0-9a-f]{16}$/);
-      expect(issued).not.toBe(claimed);
+      const { status, headers } = await uploadWithSession(claimed, "c.txt", "c");
+      expect(status).toBe(201);
+      expect(headers.get("X-Session-Id")).toMatch(/^[0-9a-f]{16}$/);
+      expect(headers.get("X-Session-Id")).not.toBe(claimed);
     });
 
     test("Invalid X-Session-Id format → 401", async () => {
