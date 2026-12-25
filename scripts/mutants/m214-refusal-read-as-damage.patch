@@ -1,0 +1,14 @@
+A refused upload of compressed zip data counts as damage of the archive.
+kills: ^TestRefusedUploadOfCompressedZipDataIsNotLost$
+diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
+--- a/container/archive-extractor/worker.go
++++ b/container/archive-extractor/worker.go
+@@ -680,7 +680,7 @@
+ 	putErr := w.storage.PutObject(ctx, r2Key, body, size, DetectContentType(entry.NormalizedPath), &PutOptions{ContentEncoding: "gzip", OriginalSize: entry.Size})
+ 	if putErr != nil {
+ 		// The store may still read the body, which fails once pw is closed.
+-		putErr = body.uploadError(r2Key, putErr)
++		putErr = fmt.Errorf("upload: %w", putErr)
+ 	}
+ 	_ = pw.CloseWithError(putErr) // nil → clean EOF for the decoder
+ 	res := <-hashCh

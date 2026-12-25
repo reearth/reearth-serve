@@ -1,11 +1,10 @@
 A stop at the retry limit is not counted in the checkpoint.
 kills: ^TestArchiveOfBadEntriesCompletesWithItsOneGoodFileAfterTheFourthRun$
 diff --git a/container/archive-extractor/progress.go b/container/archive-extractor/progress.go
-index 8742e2b..b977550 100644
 --- a/container/archive-extractor/progress.go
 +++ b/container/archive-extractor/progress.go
-@@ -134,7 +134,6 @@ func (p *runProgress) failed(ctx context.Context, e EntryError) error {
- // stopAtRetryLimit saves the progress of a run that stops at the retry limit.
+@@ -204,7 +204,6 @@
+ // because the store refuses uploads.
  func (p *runProgress) stopAtRetryLimit(ctx context.Context) error {
  	p.mu.Lock()
 -	p.cp.RetryLimitStops++

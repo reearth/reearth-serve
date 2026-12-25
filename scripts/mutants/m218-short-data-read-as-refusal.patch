@@ -1,0 +1,14 @@
+Archive data that ends too early counts as a refused upload.
+kills: ^TestOnlyTheStoreRefusesAnUpload$
+diff --git a/container/archive-extractor/entry_hash.go b/container/archive-extractor/entry_hash.go
+--- a/container/archive-extractor/entry_hash.go
++++ b/container/archive-extractor/entry_hash.go
+@@ -47,7 +47,7 @@
+ 		_, _ = s.h.Write(p[:n])
+ 		s.n += int64(n)
+ 	}
+-	wrongLength := s.length >= 0 && (s.n > s.length || err == io.EOF && s.n < s.length)
++	wrongLength := s.length >= 0 && (s.n > s.length || err == io.EOF && s.n < 0)
+ 	if err != nil && err != io.EOF || wrongLength {
+ 		s.broken.Store(true)
+ 	}
