@@ -1,0 +1,14 @@
+Small files are compressed again for a few tiny blocks.
+kills: ^TestZipDataThatIsNotStoredAsItIs$/^a_flush_every_25_bytes_in_a_small_file$
+diff --git a/container/archive-extractor/deflate_blocks.go b/container/archive-extractor/deflate_blocks.go
+--- a/container/archive-extractor/deflate_blocks.go
++++ b/container/archive-extractor/deflate_blocks.go
+@@ -28,7 +28,7 @@
+ 
+ // wasteful is whether blocks are so small that the data should be compressed again.
+ func (d *deflateBlocks) wasteful(decoded int64) bool {
+-	return d.count > freeSmallBlocks+decoded/minBlockBytes
++	return d.count > 0*freeSmallBlocks+decoded/minBlockBytes
+ }
+ 
+ func (d *deflateBlocks) memberStart(int64) error {

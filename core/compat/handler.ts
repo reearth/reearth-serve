@@ -22,13 +22,13 @@ import { s3Origin } from "./s3/app";
 import { registerImportRoutes } from "./import-routes";
 
 function logDefaultAccess(
-  bucket: BucketName, projectId: string, from: ObjectAccess | null, to: ObjectAccess, userId: string,
+  bucket: BucketName, projectId: string, from: ObjectAccess | null, to: ObjectAccess,
 ): void {
-  console.log(JSON.stringify({ event: "compat_bucket_default_access", bucket, projectId, from, to, by: userId }));
+  console.log(JSON.stringify({ event: "compat_bucket_default_access", bucket, projectId, from, to }));
 }
 
-function logUpstream(bucket: BucketName, projectId: string, from: string | null, to: string | null, userId: string): void {
-  console.log(JSON.stringify({ event: "compat_bucket_upstream", bucket, projectId, from, to, by: userId }));
+function logUpstream(bucket: BucketName, projectId: string, from: string | null, to: string | null): void {
+  console.log(JSON.stringify({ event: "compat_bucket_upstream", bucket, projectId, from, to }));
 }
 
 /** One answer for a profile that does not exist and for another project's, so a name cannot be probed. */
@@ -38,7 +38,7 @@ function mayName(c: Context<AppEnv>, upstream: string | null, projectId: string)
   return upstream === null || Boolean(c.get("compatUpstreams")?.find(upstream, projectId));
 }
 
-type CredentialChange = { id: CredentialId; projectId: string; protocol: CompatProtocol; by: string };
+type CredentialChange = { id: CredentialId; projectId: string; protocol: CompatProtocol };
 
 function logCredential(event: "compat_credential_issued" | "compat_credential_revoked", change: CredentialChange & { bucket?: BucketName; role?: string }): void {
   console.log(JSON.stringify({ event, ...change }));
@@ -116,8 +116,8 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
         if (e instanceof BucketQuotaReached) return c.json({ error: `Project has reached its limit of ${BUCKET_QUOTA} buckets` }, 400);
         throw e;
       }
-      logDefaultAccess(name, access.value.id, null, bucket.defaultObjectAccess, c.get("user")!.id);
-      if (bucket.upstream !== null) logUpstream(name, access.value.id, null, bucket.upstream, c.get("user")!.id);
+      logDefaultAccess(name, access.value.id, null, bucket.defaultObjectAccess);
+      if (bucket.upstream !== null) logUpstream(name, access.value.id, null, bucket.upstream);
       return c.json({ bucket }, 201);
     },
   );
@@ -153,8 +153,8 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
       const updated = name ? await c.get("compat").updateBucket(access.value.id, name, { defaultObjectAccess, upstream }) : null;
       if (!name || !updated) return c.json({ error: "Bucket not found" }, 404);
       const { previous } = updated;
-      if (defaultObjectAccess !== undefined) logDefaultAccess(name, access.value.id, previous.defaultObjectAccess, defaultObjectAccess, user.id);
-      if (upstream !== undefined) logUpstream(name, access.value.id, previous.upstream, upstream, user.id);
+      if (defaultObjectAccess !== undefined) logDefaultAccess(name, access.value.id, previous.defaultObjectAccess, defaultObjectAccess);
+      if (upstream !== undefined) logUpstream(name, access.value.id, previous.upstream, upstream);
       return c.json({ bucket: updated.bucket });
     },
   );
@@ -251,7 +251,7 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
       const binding = {
         projectId: bucket.projectId, bucket: bucket.name, role: body.role, label: body.label || null, createdBy: user.id, now: Date.now(),
       };
-      const issued = { projectId: bucket.projectId, by: user.id, bucket: bucket.name, role: body.role };
+      const issued = { projectId: bucket.projectId, bucket: bucket.name, role: body.role };
 
       if (body.protocol === "s3") {
         const s3 = c.get("compatS3");
@@ -301,7 +301,7 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
       const protocol = await compat.revokeCredential(projectId, credential, now) ? "gcs"
         : await compat.accessKeys.revoke(projectId, credential, now) ? "s3" : null;
       if (!protocol) return c.json({ error: "Credential not found" }, 404);
-      logCredential("compat_credential_revoked", { id: credential, projectId, protocol, by: user.id });
+      logCredential("compat_credential_revoked", { id: credential, projectId, protocol });
       return c.body(null, 204);
     },
   );

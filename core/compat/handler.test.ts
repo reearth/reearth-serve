@@ -65,7 +65,11 @@ describe("S3 access keys", () => {
     expect(events.map((e) => [e.event, e.protocol])).toEqual([
       ["compat_credential_issued", "s3"], ["compat_credential_issued", "gcs"], ["compat_credential_revoked", "s3"],
     ]);
-    expect(events[0]).toMatchObject({ id: issued.accessKeyId, projectId: PROJECT_ID, bucket: "media", role: "viewer", by: expect.any(String) });
+    expect(events[0]).toMatchObject({ id: issued.accessKeyId, projectId: PROJECT_ID, bucket: "media", role: "viewer" });
+    const [{ createdBy }] = await compat.accessKeys.list(PROJECT_ID);
+    expect(createdBy).toBeTruthy();
+    expect(lines.map((l) => (JSON.parse(l) as { event: string }).event)).toContain("compat_bucket_default_access");
+    expect(lines.join("\n")).not.toContain(createdBy);
     log.mockRestore();
   });
 
