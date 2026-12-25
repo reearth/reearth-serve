@@ -176,9 +176,13 @@ would allow random access (bz2 blocks, split xz, seekable zstd, a non-solid 7z)
 is repacked all the same. It is readable when the repacking ends, not at the
 moment the upload ends.
 
-A tar or tar.gz moves to L3 in three cases: a tar with a sparse file that has
-holes, a tar.gz with a DEFLATE block that decodes to more than 32 MiB, and a
-tar.gz that needs more than 8,388,608 access points.
+A tar or tar.gz moves to L3 in four cases: a tar with a sparse file that has
+holes, a tar.gz with a DEFLATE block that decodes to more than 32 MiB, a tar.gz
+that needs more than 8,388,608 access points, and a tar.gz that costs far more to
+decode than it holds, such as one made of tiny gzip members or empty DEFLATE
+blocks. The last one is decided for every stretch of the file: its compressed
+bytes, plus 16 KiB for each access point, may be at most 8 MiB more than twice
+what it decodes to.
 
 **tar.gz is L2.** The deciding quantity is the decompressor's window.
 DEFLATE's dictionary is 32 KiB, so an access point costs 32 KiB of saved
@@ -200,7 +204,8 @@ access point, then the original bytes. The gzip bytes are never rewritten.
 
 **Before the index exists** the Worker reads a tar or tar.gz in one bounded
 pass: at most 100,000 entries, and 128 MiB of tar, or 32 MiB of gzip that
-decodes to at most 64 MiB. A larger one is not listed until its index is written. The scan refuses the whole archive
+decodes to at most 64 MiB and is at most 8 MiB larger than twice what it
+decodes to. An archive past these limits is not listed until its index is written. The scan refuses the whole archive
 when a header could be read in more than one way (for example a sparse file or
 a malformed extended header), so that it never names an entry differently from
 the extractor. The index then decides.
