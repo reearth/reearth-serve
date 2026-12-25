@@ -89,7 +89,7 @@ func TestCompletionWithLostFilesReportsTheTotal(t *testing.T) {
 		}
 		return nil
 	}
-	if err := (&fakeClock{}).use(NewExtractionWorker(storage, cfg)).Run(context.Background()); err != nil {
+	if err := (&fakeClock{}).use(withoutStop(NewExtractionWorker(storage, cfg))).Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	last := srv.last()
