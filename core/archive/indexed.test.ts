@@ -217,7 +217,7 @@ describe("a listing reads the pages of an index together", () => {
   };
 
   test("one read when they are small, and none for the pages past the prefix", async () => {
-    const names = many(0, 30);
+    const names = many(0, 16);
     const whole = await opened(names);
     expect(await every(whole.reader)).toEqual([...names].sort());
     expect(whole.indexReads()).toBe(1);
@@ -228,14 +228,30 @@ describe("a listing reads the pages of an index together", () => {
     expect(part.reads[0].length).toBeLessThan(whole.reads[0].length! * 0.6);
   });
 
-  test("at most 512 KiB in one read, and each page once", async () => {
+  test("at most 256 KiB in one read, and each page once", async () => {
     const names = many(300);
     const h = await opened(names);
     expect(await every(h.reader)).toEqual([...names].sort());
-    expect(Math.max(...h.reads.map((r) => r.length!))).toBeLessThanOrEqual(512 * 1024);
+    expect(Math.max(...h.reads.map((r) => r.length!))).toBeLessThanOrEqual(256 * 1024);
     const inOrder = [...h.reads].sort((a, b) => a.offset! - b.offset!);
     for (let i = 1; i < inOrder.length; i++) expect(inOrder[i].offset).toBe(inOrder[i - 1].offset! + inOrder[i - 1].length!);
-    expect(h.indexReads()).toBeLessThanOrEqual(10);
+    expect(h.indexReads()).toBeLessThanOrEqual(20);
+  });
+
+  test("listings under way together do not make each other read a page again", async () => {
+    const folders = Array.from({ length: 24 }, (_, i) => `${String(i).padStart(2, "0")}/`);
+    const h = await opened(folders.flatMap((folder) => Array.from({ length: 6 * 256 }, (_, i) => `${folder}${String(i).padStart(4, "0")}${"n".repeat(300)}`)));
+    const read = async (listings: () => Promise<unknown>) => {
+      h.reads.length = 0;
+      await listings();
+      return h.reads.reduce((sum, r) => sum + r.length!, 0);
+    };
+    const list = (prefix: string) => h.reader.list({ prefix, limit: 6 * 256 });
+    const together = await read(() => Promise.all(folders.map(list)));
+    const inTurn = await read(async () => { for (const folder of folders) await list(folder); });
+    const page = inTurn / (folders.length * 6);
+    // A page on the border of two folders is read for each, unless it is still held.
+    expect(together - inTurn).toBeLessThan((folders.length + 2) * page);
   });
 
   test("a listing with a delimiter reads one page at a time", async () => {
