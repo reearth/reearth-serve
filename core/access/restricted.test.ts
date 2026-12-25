@@ -212,7 +212,7 @@ describe("a verified caller", () => {
     expect((await app.request(`/files/${ASSET_ID}/_thumbs/md.webp`)).status).toBe(401);
     const thumb = await app.request(`/files/${ASSET_ID}/_thumbs/md.webp`, { headers: auth });
     expect(thumb.status).toBe(200);
-    expect(thumb.headers.get("Cache-Control")).toBe("private, max-age=31536000, immutable");
+    expect(thumb.headers.get("Cache-Control")).toBe("private, max-age=0, must-revalidate");
     const missing = await app.request(`/files/${ASSET_ID}/_thumbs/sm.webp`, { headers: auth });
     expect(missing.status).toBe(404);
     expect(missing.headers.get("Cache-Control")).toBe("no-store");

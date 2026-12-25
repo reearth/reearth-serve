@@ -193,9 +193,10 @@ jobInternalRoutes.post("/:id/status", async (c) => {
     return c.json({ ok: true, outcome });
   }
 
-  // Completion is final. A report that arrives after it comes from a run that
-  // was superseded, and would take a finished asset out of `ready`.
-  if (job.status === "completed" && body.status !== "completed") {
+  // Completion is final. A report that arrives after it repeats the one that
+  // completed the job, or comes from a run that was superseded. So the job is
+  // saved last: what fails before that is done again with the next report.
+  if (job.status === "completed") {
     return c.json({ ok: true });
   }
 
@@ -297,6 +298,20 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   // was not read or not saved.
   const permanent = body.status === "failed" && body.permanent === true && mirror !== null;
 
+  // The asset (or version) was deleted while the extractor was running: by
+  // its owner, by expiry, or because hash verification rejected the upload.
+  // The delete cleared the prefix, but the extractor kept writing until its
+  // next existence check, and wrote its log on the way out. Its final report
+  // comes after all of that, so queueing the prefix then catches every key. The
+  // reports before it queue the prefix too, for a run that dies without one.
+  if (!mirrorReadFailed && !mirror) {
+    await c.get("pendingCleanup").add(extractionPrefix(job));
+  }
+  // The same for version 0, whose prefix also holds the later versions (ADR-005).
+  if (!job.versionId && asset?.originalDeleted) {
+    for (const own of ["files/", "_archive/"]) await c.get("pendingCleanup").add(`${extractionPrefix(job)}${own}`);
+  }
+
   const writes = c.get("writes");
   // The extractor sends no report again once its completion is saved, and the
   // cron repairs only an asset. So a version whose row is not written with the
@@ -315,20 +330,6 @@ jobInternalRoutes.post("/:id/status", async (c) => {
       await keepVersionRules();
       await writes.saveJob({ job });
     }
-  }
-
-  // The asset (or version) was deleted while the extractor was running — by
-  // its owner, by expiry, or because hash verification rejected the upload.
-  // The delete cleared the prefix, but the extractor kept writing until its
-  // next existence check, and wrote its log on the way out. Its final report
-  // comes after all of that, so queueing the prefix then catches every key. The
-  // reports before it queue the prefix too, for a run that dies without one.
-  if (!mirrorReadFailed && !mirror) {
-    await c.get("pendingCleanup").add(extractionPrefix(job));
-  }
-  // The same for version 0, whose prefix also holds the later versions (ADR-005).
-  if (!job.versionId && asset?.originalDeleted) {
-    for (const own of ["files/", "_archive/"]) await c.get("pendingCleanup").add(`${extractionPrefix(job)}${own}`);
   }
 
   return c.json({ ok: true });

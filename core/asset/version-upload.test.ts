@@ -381,13 +381,13 @@ describe("the declared hash", () => {
     // A mismatch would delete these bytes, so no cache may keep them for good.
     expect(await cached()).not.toContain("immutable");
     await put(`assets/${ASSET}/v/${id}/_thumbs/${thumbnailFilename("sm")}`, text("thumb"));
-    const thumb = async (of: string) => (await app.request(`/files/${of}/d.bin?thumb=sm`, { headers: anonymous })).headers.get("Cache-Control");
-    for (const of of [id, ASSET]) expect(await thumb(of)).toContain("must-revalidate");
+    const thumb = async () => (await app.request(`/files/${id}/d.bin?thumb=sm`, { headers: anonymous })).headers.get("Cache-Control");
+    expect(await thumb()).toContain("must-revalidate");
     withHash(sha256(DATA));
     await drain();
     expect(await deps.versions.find(id)).toMatchObject({ integrity: "verified", sha256: sha256(DATA) });
     expect(await cached()).toContain("immutable");
-    expect(await thumb(id)).toContain("immutable");
+    expect(await thumb()).toContain("immutable");
     expect((await deps.metadata.find(ASSET))?.integrity).toBeUndefined();
   });
 
@@ -416,11 +416,7 @@ describe("the declared hash", () => {
     expect(refused.status).toBe(409);
     expect(await refused.json()).toMatchObject({ code: "upload_under_verification" });
     expect((await finish(id)).status).toBe(409);
-    await put(`assets/${ASSET}/_thumbs/${thumbnailFilename("sm")}`, text("thumb"));
-    const thumb = async () => (await app.request(`/files/${ASSET}/first.txt?thumb=sm`, { headers: anonymous })).headers.get("Cache-Control");
-    expect(await thumb()).toContain("must-revalidate");
     await sql.execute("UPDATE assets SET integrity = 'verified' WHERE id = ?1", [ASSET]);
-    expect(await thumb()).toContain("immutable");
     expect((await finish(id)).status).toBe(201);
   });
 });

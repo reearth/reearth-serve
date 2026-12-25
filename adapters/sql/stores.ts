@@ -99,6 +99,11 @@ export class SqlWorkspaceStore implements WorkspaceStore, WorkspaceAdmin {
     return row ? rowToModel<Workspace>(row) : null;
   }
 
+  async findMany(ids: string[]): Promise<Workspace[]> {
+    const rows = await queryAll(this.db, "SELECT * FROM workspaces WHERE id IN (SELECT value FROM json_each(?1))", [JSON.stringify(ids)]);
+    return rows.map((r) => rowToModel<Workspace>(r));
+  }
+
   async delete(id: string): Promise<DeleteWorkspaceResult> {
     const hasProjects = "EXISTS (SELECT 1 FROM projects WHERE workspace_id = ?1)";
     const [, , left] = await this.db.batch([

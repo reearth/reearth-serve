@@ -5,11 +5,11 @@ import { startDecompressing } from "../asset/compression";
 import { extractionCompleted, type AssetMetadata } from "../asset/model";
 import type { FileStorage } from "../asset/repository";
 import { resolveAssetVersion } from "../asset/usecase";
-import { isSettled, mayBeRejected } from "../asset/usecase/resolve-version";
+import { isSettled } from "../asset/usecase/resolve-version";
 import type { OpenObject } from "../compat/layer";
 import { missingObjectResponse } from "./missing-object";
 import { isOriginal, legacyThumbKey, versionThumbKey } from "../asset/usecase/shared";
-import { cacheControlFor, etagMatches, ifRangeHolds, representationEtag, thumbnailCacheControl, type CachePolicy } from "./caching";
+import { cacheControlFor, etagMatches, ifRangeHolds, representationEtag, type CachePolicy } from "./caching";
 import { addVary, applyCors, preflightResponse, type CorsPolicy } from "./cors";
 import { contentHeaders } from "./disposition";
 import { sentMediaType } from "./media-type";
@@ -294,7 +294,7 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   const pinned = version !== null && id === version.id && preview !== "latest";
 
   if (thumb) {
-    return decorate(await serveThumbnail(storage, asset, version, thumb, pinned, policy, mayBeRejected(version ?? asset)));
+    return decorate(await serveThumbnail(storage, asset, version, thumb, cacheControlFor({ pinned: pinned && isSettled(version), contentType: THUMBNAIL_CONTENT_TYPE }, policy), conditionsOf(c.req.raw).ifNoneMatch));
   }
 
   const src = fileSource({ storage, archives: c.get("archives"), archiveSettings: c.get("archiveSettings") }, asset, version);
@@ -476,10 +476,10 @@ const fileHeaders = {
   "Content-Encoding": stringHeader("`gzip` when a gzip-stored file is passed through to a client that accepts gzip"),
   "Content-Disposition": stringHeader("`inline; filename=\"<name>\"` on a site host, and on the apex for an inline type (images, text/plain, text/csv, JSON, GeoJSON, glTF, vector tiles, octet-stream, MP4/WebM, MP3/Ogg); `attachment; filename=\"<name>\"` for every other type. Not sent on thumbnails"),
   "Content-Security-Policy": stringHeader("`sandbox` on every `attachment` response"),
-  ETag: stringHeader("The stored object's tag; weak (`W/`) when a gzip-stored file is decompressed. Not sent on thumbnails"),
+  ETag: stringHeader("The stored object's tag; weak (`W/`) when a gzip-stored file is decompressed"),
   "X-Content-SHA256": stringHeader("SHA-256 (lowercase hex) of the stored object, as verified (ADR-017). Sent only when the response carries the uploaded object's own bytes (whole, as a `Range` slice of them, or gzip passed through) and their hash is verified; not sent while an upload is `pending`, once its bytes were replaced through its upload URL, or for extracted archive entries, decompressed bodies, thumbnails or a `404.html` page. Exposed to cross-origin scripts"),
   "Accept-Ranges": stringHeader("`bytes`. Not sent on gzip pass-through responses or thumbnails"),
-  "Cache-Control": stringHeader("`public, max-age=31536000, immutable` at a version-ID URL and for thumbnails; `public, max-age=0, must-revalidate` at an asset-ID URL, at a version-ID URL and for thumbnails while the upload's declared hash is still being checked, for files at the URL of version 0 until 24 hours after the upload, and at a version-ID URL for the files of an archive until an extraction has completed, and for the archive itself too where the version was uploaded before 2026-11-08. A password or restricted asset gets `private` in place of `public`. A delivery token caps `max-age` at its remaining life and keeps `immutable` only at a version-ID URL"),
+  "Cache-Control": stringHeader("`public, max-age=31536000, immutable` at a version-ID URL; `public, max-age=0, must-revalidate` at an asset-ID URL, at a version-ID URL while the upload's declared hash is still being checked, at the URLs of version 0 until 24 hours after the upload, and at a version-ID URL for the files of an archive until an extraction has completed, and for the archive itself too where the version was uploaded before 2026-11-08. A password or restricted asset gets `private` in place of `public`. A delivery token caps `max-age` at its remaining life and keeps `immutable` only at a version-ID URL"),
   "Cross-Origin-Resource-Policy": stringHeader("`same-origin` on a cookie-authorized read"),
   "Referrer-Policy": stringHeader("`no-referrer` on a read authorized by a delivery token"),
 };
@@ -579,8 +579,8 @@ fileRoutes.get("/:id/:path{.+}",
       501: jsonError("The zip entry is encrypted, or compressed with a method other than store and deflate"),
       502: jsonError("The zip entry's bytes do not match its central directory: a contradicting local header, or sizes and offsets that do not fit the file"),
       503: {
-        ...jsonError("The asset is password-protected but the deployment has no `SIGNING_SECRET`, or its protection is misconfigured; or the authorization service is unavailable for a restricted read"),
-        headers: { ...nosniff, ...corsHeaders, "Retry-After": stringHeader("`5`, when the authorization service is unavailable") },
+        ...jsonError("The asset is password-protected but the deployment has no `SIGNING_SECRET`, or its protection is misconfigured; or the authorization service is unavailable for a restricted read; or the file was replaced while a range of it was read"),
+        headers: { ...nosniff, ...corsHeaders, "Retry-After": stringHeader("`5`, when the authorization service is unavailable; `1`, when the file was replaced") },
       },
     },
   }),
@@ -592,35 +592,33 @@ async function serveThumbnail(
   asset: { id: string },
   version: { id: string; version: number } | null,
   size: ThumbnailSize,
-  pinned: boolean,
-  policy: CachePolicy,
-  unsettled: boolean,
+  cacheControl: string,
+  ifNoneMatch: string | undefined,
 ): Promise<Response> {
   const filename = thumbnailFilename(size);
   const key = version && !isOriginal(version)
     ? versionThumbKey(asset.id, version.id, filename)
     : legacyThumbKey(asset.id, filename);
   const file = await storage.get(key, undefined);
-  // A thumbnail is derived from the asset, so it follows the asset's mode
-  // (ADR-014 §1): protected assets get `private` here too.
-  const scope = policy.private ? "private" : "public";
   if (!file) {
+    // A thumbnail is derived from the asset, so it follows the asset's mode
+    // (ADR-014 §1): protected assets get `private` here too.
+    const scope = cacheControl.split(",")[0];
     return new Response(JSON.stringify({ error: "Thumbnail not available" }), {
       status: 404,
       headers: { "Content-Type": "application/json", "Cache-Control": `${scope}, max-age=30` },
     });
   }
 
-  return new Response(file.body, {
-    status: 200,
-    headers: {
-      "Content-Type": THUMBNAIL_CONTENT_TYPE,
-      "Content-Length": String(file.size),
-      "Cache-Control": unsettled
-        ? cacheControlFor({ pinned: false, contentType: THUMBNAIL_CONTENT_TYPE }, policy)
-        : thumbnailCacheControl(pinned, policy),
-    },
-  });
+  const headers = new Headers({ "Content-Type": THUMBNAIL_CONTENT_TYPE, "Cache-Control": cacheControl });
+  const etag = representationEtag(file.etag, { transformed: false });
+  if (etag) headers.set("ETag", etag);
+  if (etag && etagMatches(ifNoneMatch, etag)) {
+    await file.body.cancel().catch(() => {});
+    return new Response(null, { status: 304, headers });
+  }
+  headers.set("Content-Length", String(file.size));
+  return new Response(file.body, { status: 200, headers });
 }
 
 interface ReadConditions {
@@ -721,6 +719,13 @@ function startsTooFarIn(range: RangeRequest | null, { originalSize }: Located): 
   return part.kind === "part" && part.offset > MAX_DECODED_BEFORE_RANGE;
 }
 
+function changedWhileReadResponse(): Response {
+  return new Response(JSON.stringify({ error: "The file changed while it was read. Ask again" }), {
+    status: 503,
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "Retry-After": "1" },
+  });
+}
+
 async function sendLocated(located: Located, opts: ServeOptions): Promise<Response> {
   const { file, rangeRead, mediaType, contentEncoding, displayName, originalSize } = located;
   const { clientAcceptsGzip } = opts;
@@ -782,9 +787,13 @@ async function sendLocated(located: Located, opts: ServeOptions): Promise<Respon
             headers: { "Content-Type": "application/json" },
           });
         }
+        // The object was replaced between the two reads. Its size, type and tag
+        // are those of the first one, so none of them may go out with this body.
+        if (reread.etag !== file.etag) {
+          await reread.body.cancel().catch(() => {});
+          return changedWhileReadResponse();
+        }
         rangedFile = reread;
-        // The object was replaced between the two reads.
-        if (reread.etag !== file.etag) delete headers[CONTENT_SHA256_HEADER];
       }
       if (rangedFile.range) {
         const { offset, length, totalSize } = rangedFile.range;
