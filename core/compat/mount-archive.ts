@@ -95,8 +95,9 @@ async function storedTable({ storage }: MountDeps, { tableKey }: MountedArchive,
 async function store(deps: MountDeps, archive: MountedArchive, bytes: Uint8Array): Promise<void> {
   try {
     await deps.storage.put(archive.tableKey, inSlices(bytes), "application/octet-stream", bytes.byteLength);
-    const row = archive.versionId ? await deps.versions.find(archive.versionId) : await deps.metadata.find(archive.assetId);
-    if (!row) await deps.storage.delete(archive.tableKey);
+    const asset = archive.versionId ? null : await deps.metadata.find(archive.assetId);
+    const exists = archive.versionId ? await deps.versions.find(archive.versionId) !== null : asset !== null && !asset.originalDeleted;
+    if (!exists) await deps.storage.delete(archive.tableKey);
   } catch (e) {
     console.warn(`compat: entry table ${archive.tableKey} was not stored:`, e);
   }

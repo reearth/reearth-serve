@@ -81,6 +81,9 @@ An event is a fact about a change that was committed.
   one needs a new version.
 - **No event for derived-asset edges or dirty marks.** ADR-015 replaces ADR-006,
   which described them.
+- **An original upload that has a version 0** (ADR-005) leaves the version events
+  with `version` 0. Its status is the asset's, so a change of it is only
+  `asset.status_changed`.
 - **Deleting an asset is one event.** Its versions go with it, without an
   `asset.version.deleted` for each.
 - **Not recorded yet:** the checksum and integrity result that Serve adds to a stored

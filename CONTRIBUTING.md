@@ -30,6 +30,7 @@ with only the first, every API request answers 500.
 | `npm run test:e2e:dev` | Start the Cloudflare dev server + run E2E tests + shut down |
 | `npm run test:e2e:node` | Same suite against the Node runtime, no cloud credentials |
 | `npm run test:s3` | S3 storage adapter, and the Node runtime on it, against an S3-compatible server in Docker |
+| `npm run test:e2e:s3` | E2E tests of presigned uploads against the Node runtime on the same S3-compatible server |
 | `npm run test:e2e:accounts` | E2E suite for the optional external directory adapter ([`adapters/external-directory/README.md`](./adapters/external-directory/README.md)) |
 | `npm run test:e2e:directory` | Node runtime against a mock external directory, plus the contract suite and its planted faults. Needs Node only |
 | `npm run test:directory-contract` | Contract suite against the directory in `E2E_DIRECTORY_FIXTURE` ([`docs/external-directory/README.md`](./docs/external-directory/README.md)) |
@@ -72,7 +73,8 @@ E2E_ENDPOINT=http://localhost:5173 npm run test:e2e
 `E2E_PRESIGNED=false`, `E2E_CONTAINER=false` and `E2E_THUMBNAILS=false`, since
 that runtime has none of those three features by default. To run it on an
 S3-compatible store, export `OBJECT_STORE_*` for an existing bucket and
-`E2E_PRESIGNED=true`. The script also sets `SIGNING_SECRET`,
+`E2E_PRESIGNED=true`; `npm run test:e2e:s3` does that for the presigned upload
+tests. The script also sets `SIGNING_SECRET`,
 without which the password-protection suite (`e2e/access.test.ts`) would be
 exercising the missing-secret path rather than the feature. Everything else
 runs unchanged.
@@ -185,6 +187,17 @@ CI runs on push/PR to `main`:
 Deployment is triggered on push to `main`, once the `CI` job passes, which needs every other check to succeed, via `scripts/deploy.sh`:
 1. D1 migrations are applied (`--remote`)
 2. Code is built and deployed to Cloudflare Workers
+
+Before both steps, `scripts/deploy-order.ts` compares the commit with the one production runs. Each deploy stores its commit in the Worker variable `DEPLOYED_COMMIT`.
+
+| Production runs | The deploy job |
+|---|---|
+| A newer commit of `main` | Changes nothing and says so in the summary of the run |
+| The same commit or an older one | Deploys |
+| No recorded commit, or one that is not on `main` | Deploys with a warning, and so records its commit |
+| Cannot be read, or `main` cannot be fetched | Changes nothing and fails. Run the job again |
+
+A run uses the scripts of its own commit, so do not rerun a run on `main` from before this check: it still deploys its old commit. To return to an older version, revert on `main`: the revert is the newest commit. `npm run deploy` by hand records its commit too, without any uncommitted changes, but is not checked.
 
 ### GitHub Secrets
 

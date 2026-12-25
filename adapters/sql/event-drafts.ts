@@ -52,11 +52,11 @@ export function assetDeleted(id: string): EventDraft {
   return { ...asset, type: "asset.deleted", data: "json_object('assetId', a.id)", from: FROM_ASSET, args: [id] };
 }
 
-/** Before the update. */
+/** Before the update, which an asset whose version 0 was deleted does not take. */
 export function assetStatusChanged(id: string, to: string | null): EventDraft {
   return {
     ...asset, type: "asset.status_changed",
-    data: "json_object('assetId', a.id, 'from', a.status, 'to', ?2)", from: `${FROM_ASSET} AND a.status IS NOT ?2`, args: [id, to],
+    data: "json_object('assetId', a.id, 'from', a.status, 'to', ?2)", from: `${FROM_ASSET} AND a.status IS NOT ?2 AND a.original_deleted_at IS NULL`, args: [id, to],
   };
 }
 
@@ -137,12 +137,12 @@ export function siteHostChanged(type: HostChange, hostname: string, assetId: str
   return { ...host, type, data: `json_object(${HOST_REF})`, from: `${FROM_HOST} AND ${HOST_CHANGES[type]}`, args: [hostname, assetId] };
 }
 
-/** Before the update. */
+/** Before the update. Setting previews again on a host from before version 0 adds the original to them, which is a change too. */
 export function siteHostPreviewsChanged(hostname: string, assetId: string, previews: boolean): EventDraft {
   return {
     ...host, type: "site_host.previews_changed",
     data: `json_object(${HOST_REF}, 'previews', json(CASE ?3 WHEN 1 THEN 'true' ELSE 'false' END))`,
-    from: `${FROM_HOST} AND h.previews <> ?3`, args: [hostname, assetId, previews ? 1 : 0],
+    from: `${FROM_HOST} AND (h.previews <> ?3 OR h.previews_original <> ?3)`, args: [hostname, assetId, previews ? 1 : 0],
   };
 }
 

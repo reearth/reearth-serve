@@ -63,6 +63,7 @@ export const siteHostVerificationFailedSchema = component("SiteHostVerificationF
 export const versionUploadResultResponseSchema = component("VersionUploadResponse", z.object({
   version: assetVersionSchema,
   url: z.string(),
+  siteUrl: z.string().optional(),
 }));
 
 export const healthResponseSchema = component("HealthResponse", z.object({
@@ -71,6 +72,12 @@ export const healthResponseSchema = component("HealthResponse", z.object({
 }));
 
 export const uploadResultResponseSchema = assetUploadResultSchema;
+
+/** A session ends in an asset, or in a version when it was created for one. */
+export const completedUploadResponseSchema = component("CompletedUploadResponse", z.union([
+  assetUploadResultSchema,
+  versionUploadResultResponseSchema,
+]));
 
 // Upload session can return either presigned or multipart
 export const uploadSessionResponseSchema = component("UploadSessionResponse", z.union([

@@ -247,8 +247,8 @@ function makeCertificate(dir: string, host: string): void {
 
 /** The server that `npm run test:s3` uses, so that its digest is pinned in one place. */
 function s3Image(): string {
-  const image = /^IMAGE="([^"]+@sha256:[0-9a-f]{64})"$/m.exec(readFileSync(path.join(ROOT, "scripts/test-s3.sh"), "utf8"));
-  if (!image) throw new Error("scripts/test-s3.sh does not pin its S3 server by digest");
+  const image = /^IMAGE="([^"]+@sha256:[0-9a-f]{64})"$/m.exec(readFileSync(path.join(ROOT, "scripts/with-s3-server.sh"), "utf8"));
+  if (!image) throw new Error("scripts/with-s3-server.sh does not pin its S3 server by digest");
   return image[1];
 }
 

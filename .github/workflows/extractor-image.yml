@@ -16,7 +16,7 @@ on:
       - "core/asset/archive-settings.ts"
       - "core/container/**"
       - "scripts/extractor-image/**"
-      - "scripts/test-s3.sh"
+      - "scripts/with-s3-server.sh"
       - "wrangler.toml"
 
 permissions:

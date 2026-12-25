@@ -4,7 +4,8 @@
  * Two kinds of URL reach the same bytes:
  *
  * - `/files/{versionId}/…` is pinned. A version is immutable, so the response
- *   can be cached for a year and never revalidated.
+ *   can be cached for a year and never revalidated. Version 0 counts as pinned
+ *   only once its upload URL has expired (ADR-005).
  * - `/files/{assetId}/…` follows the asset's active version. Every file at
  *   such a URL is revalidated on every use (`max-age=0, must-revalidate`, the
  *   same default Netlify applies to a whole deploy): switching the active

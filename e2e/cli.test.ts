@@ -103,6 +103,15 @@ describe("CLI", () => {
     expect(version.size).toBe(bytes.byteLength);
   });
 
+  test.each(["", "--direct "])("CLI asset upload %sadds a version whose URL serves the new bytes", async (flag) => {
+    const { asset } = JSON.parse(cli(`--json upload "${tmpFile}"`));
+    const next = join(tmpDir, "next.txt");
+    writeFileSync(next, `next content ${flag}`);
+    const { version, url } = JSON.parse(cli(`--json asset upload ${flag}${asset.id} "${next}"`));
+    expect(version).toMatchObject({ assetId: asset.id, version: 1, filename: "next.txt" });
+    expect(await (await fetchRetrying(rewriteUrl(url))).text()).toBe(`next content ${flag}`);
+  });
+
   test("CLI asset create works same as upload", async () => {
     const out = cli(`asset create "${tmpFile}"`);
     expect(out).toContain("/files/");

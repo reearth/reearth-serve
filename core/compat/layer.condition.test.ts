@@ -25,8 +25,8 @@ async function memoryDeps(): Promise<Deps> {
   return f.deps;
 }
 
-async function sqlDeps(): Promise<Deps> {
-  const { deps } = buildNodeRuntime({ SIGNING_SECRET: "x" });
+async function sqlDeps(ORIGINAL_VERSIONS?: string): Promise<Deps> {
+  const { deps } = buildNodeRuntime({ SIGNING_SECRET: "x", ORIGINAL_VERSIONS });
   deps.recordAs = () => deps;
   await deps.projects.save(project);
   await deps.compat.insertBucket(bucket);
@@ -85,7 +85,9 @@ async function client(deps: Deps) {
 
 afterEach(() => { vi.restoreAllMocks(); });
 
-describe.each([["memory", memoryDeps], ["sql", sqlDeps]] as const)("an overwrite that names the generation it replaces (%s)", (_, mk) => {
+const STORES = [["memory", memoryDeps], ["sql", () => sqlDeps()], ["sql, with a version 0", () => sqlDeps("on")]] as const;
+
+describe.each(STORES)("an overwrite that names the generation it replaces (%s)", (_, mk) => {
   async function started() {
     const deps = await mk();
     const c = await client(deps);
@@ -206,4 +208,15 @@ describe.each([["memory", memoryDeps], ["sql", sqlDeps]] as const)("an overwrite
     expect((await c.live()).etag).toBe(version!.id);
     expect(await c.added()).toEqual([1, 1]);
   });
+});
+
+test("an overwrite of a pinned version 0 names the asset, and applies", async () => {
+  const deps = await sqlDeps("on");
+  const c = await client(deps);
+  const original = (await deps.versions.findByAssetAndNumber(c.assetId, 0))!;
+  await c.put("second");
+  await updateAsset(deps.metadata, deps.versions, c.assetId, { activeVersionId: original.id });
+  expect(await c.live()).toEqual(c.first);
+  const done = written(await c.put("third", c.first.generation));
+  expect(await c.live()).toEqual(done);
 });

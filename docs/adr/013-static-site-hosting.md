@@ -83,7 +83,7 @@ Two kinds of URL reach the same bytes and get different policies
 
 | URL | `Cache-Control` | Why |
 |-----|-----------------|-----|
-| `/files/{versionId}/…` (pinned) | `public, max-age=31536000, immutable` | A version never changes. Two cases revalidate instead: the exception in ADR-005, Version Resolution, and an archive entry read in place before extraction finishes (ADR-018), whose content type and `ETag` may differ from the extracted file's. |
+| `/files/{versionId}/…` (pinned) | `public, max-age=31536000, immutable` | A version never changes. Four cases revalidate instead: the exception in ADR-005, Version Resolution; a version whose declared hash is still being checked (ADR-005); version 0 until 24 hours after the upload (ADR-005, rule 11); and any file of an archive except the original, until its extraction is complete: files and the site's rules are still to come, and an entry read in place (ADR-018) may differ from the extracted file in its content type and `ETag`. |
 | `/files/{assetId}/…`, `text/html` or `application/xhtml+xml` | `public, max-age=0, must-revalidate` | HTML is the entry point; a redeploy must show on the next load. |
 | `/files/{assetId}/…`, anything else | `public, max-age=0, must-revalidate` | Switching the active version is a blue/green cut-over only if every file moves with the HTML. A one-hour lifetime (the first draft of this row) let a non-hashed `app.js` keep running against the new `index.html`; Netlify's default for a whole deploy is exactly this revalidate-always policy. The cost is a conditional request per file per use, answered with `304` on the ETag. |
 | Thumbnails | as any file at the same URL | Derived from the version the URL names. At an asset-ID URL an overwrite changes them. |
@@ -331,6 +331,7 @@ are the same table, so one resolver serves both.
 | `verified_at` | null for `subdomain` (nothing to verify); the TXT check for `custom` (B5) |
 | `disabled_at` | non-null ⇒ the name is held but not serving (B3) |
 | `previews` | boolean; whether `v{n}--` / `latest--` hosts resolve (B4). Default `false`. |
+| `previews_original` | boolean; whether those hosts may show version 0 (ADR-005). Set with `previews`, and `false` on rows from before it. |
 | `released_at` | set instead of deleting; starts the cooldown (B3) |
 | `created_at`, `created_by` | audit |
 
@@ -486,7 +487,8 @@ latest--kawasaki-flood-map.sites.example.net    newest version, ignoring the act
   name; the left side is `v{n}` (the asset's per-version number, ADR-005)
   or `latest`. Anything else on the left is `404`. Names cannot contain
   `--` (B2), so the split is unambiguous.
-- **Cache.** `v{n}--` hosts are pinned (A2: immutable, one year).
+- **Cache.** `v{n}--` hosts are pinned (A2: immutable, one year). `v0--` is
+  pinned from 24 hours after the upload (ADR-005, rule 11).
   `latest--` and the bare name follow the asset (revalidating).
 - **`X-Robots-Tag: noindex`** on every preview response. The production
   name and its previews serve the same pages; only one URL should be
@@ -522,10 +524,13 @@ latest--kawasaki-flood-map.sites.example.net    newest version, ignoring the act
   version-ID host's `pinned && siteHost` rule did not: the condition is now
   `siteHost && (pinned || preview)`.
 - **The left side is checked before any I/O.** `v{n}` is
-  `^v([1-9][0-9]*)$` — `v0` is not a version (ADR-005 numbers from 1) and
-  `v01` would be a second hostname for the same page — and anything that is
-  neither that nor `latest` is `404` without touching the table, so a
-  made-up left side cannot probe it.
+  `^v(0|[1-9][0-9]*)$`. `v01` would be a second hostname for the same page.
+  Anything that is neither that nor `latest` is `404` without touching the
+  table, so a made-up left side cannot probe it.
+- **`v0` is the original upload** (ADR-005), where the asset has a version 0.
+  A name whose previews were turned on before version 0 existed does not show
+  it, on `v0--` or on `latest--`, until they are turned on again
+  (`previews_original`).
 - **A name and its previews share one row, one cache entry and one state.**
   The cached resolution carries `previews`, so `v3--name` costs no read the
   bare name has not already paid for, and the `PATCH` that toggles the flag
@@ -1154,8 +1159,7 @@ the handler; bounded in size and rule count. Rules cannot set
   every other system-meta field (`fileCount`, `jobId`, `contentEncoding`)
   already surfaces; the storage location is exactly what the ADR named.
 - **Deviation: the asset row is a second home.** A *first* upload creates
-  no version row — versions start at the second (`POST /api/v1/assets/:id`)
-  — and that first upload is precisely the `upload ./dist` path C3 exists
+  no version row, also where it has a version 0 ID (ADR-005), and that first upload is precisely the `upload ./dist` path C3 exists
   for. So the hook writes to the version when the job names one and to the
   asset otherwise. `hostingFor(asset, version)` reads the version's rules,
   and the asset's only under the exception in ADR-005, Version Resolution. Both ride the

@@ -158,6 +158,7 @@ SSR on Node is out of scope, and any other path returns 404 saying so.
 | `BLOB_STORAGE_ENABLED` | (unset) | `"true"` to store uploads by hash, once per workspace (ADR-017 §7). Turn it on only when every instance runs a release that reads this storage: from then on you can only go back to such a release, even after turning it off |
 | `INTEGRITY_BACKFILL_ENABLED` | (unset) | Needs `BLOB_STORAGE_ENABLED`. `"true"` to have the cron hash assets and versions stored before hashes were recorded (ADR-017 P4); hashing runs in process on this runtime |
 | `INTEGRITY_BACKFILL_BATCH_SIZE` | `2` | How many backfill jobs may be open at once |
+| `ORIGINAL_VERSIONS` | `off` | `on` makes the original upload of every asset its version 0, so it can be listed and made active again after an overwrite. The cron adds it to existing assets, with one event for each. `undo` takes it back. Set either only when no older release is serving ([ADR-005](./docs/adr/005-asset-versioning.md#rollout-and-rollback)). On Cloudflare it is a `[vars]` entry in `wrangler.toml` |
 
 Cloudflare drives the cron trigger and the queue consumers for you; on Node the
 operator does. One tick — cleanup, both queue drains, and the `kv` expiry sweep —
@@ -202,8 +203,9 @@ Startup fails if any of these is set and a required one is missing, or if an
 `OBJECT_STORE_*` name is unknown. It does not contact the store, so a wrong key,
 region or bucket name shows up at the first upload.
 
-With a bucket configured, `POST /api/v1/assets/uploads` returns presigned URLs,
-and clients upload straight to the store. Without one, it answers 501.
+With a bucket configured, `POST /api/v1/assets/uploads` and
+`POST /api/v1/assets/:id/uploads` (a new version) return presigned URLs, and
+clients upload straight to the store. Without one, they answer 501.
 
 Prepare the bucket as follows:
 
@@ -251,7 +253,8 @@ Prepare the bucket as follows:
 | `GET` | `/api/v1/assets/:id/files` | List files of the active version (NDJSON stream, `?prefix=` filter; a single-file asset's entry carries its `sha256` and `integrity`). A zip is listed from its own central directory as soon as the upload completes |
 | `DELETE` | `/api/v1/assets/:id` | Delete asset and all versions |
 | `POST` | `/api/v1/assets/uploads` | Create presigned upload session |
-| `POST` | `/api/v1/assets/uploads/:id/complete` | Complete upload session. Answers `422` and has the cleanup cron delete the file when it is larger than the declared `size` |
+| `POST` | `/api/v1/assets/:id/uploads` | Create presigned upload session for a new version of an asset (`sha256` required unless multipart) |
+| `POST` | `/api/v1/assets/uploads/:id/complete` | Complete upload session: answers with the new asset, or with the new version. Answers `422` and has the cleanup cron delete the file when it is larger than the declared `size` |
 | `POST` | `/api/v1/assets/:id/extract` | Start archive extraction |
 | `POST` | `/api/v1/assets/:id/signed-urls` | Mint a delivery token for a restricted asset (`{ prefix?, versionId?, expiresIn? }`) |
 | `GET` | `/api/v1/assets/:id/hosts` | List the asset's site hosts (named subdomains and custom domains) |
@@ -262,7 +265,7 @@ Prepare the bucket as follows:
 | `DELETE` | `/api/v1/assets/:id/hosts/:hostname` | Release a name (410 and held for 30 days; a custom domain that was never verified is free at once and answers 404) |
 | `GET` | `/api/v1/jobs` | List jobs (`?limit=&cursor=`) |
 | `GET` | `/api/v1/jobs/:id` | Get extraction job status |
-| `POST` | `/api/v1/jobs/:id/retry` | Retry a failed extraction job |
+| `POST` | `/api/v1/jobs/:id/retry` | Retry a failed job. `400` when it is completed or nothing is left to run |
 | `GET` | `/api/v1/me` | Get current user info + every workspace the user belongs to |
 | `GET` | `/api/v1/projects` | List projects (`?workspaceId=` filter) |
 | `POST` | `/api/v1/projects` | Create project |
@@ -351,7 +354,7 @@ When a response carries an upload's own stored bytes (the single file, or an arc
 
 File delivery never reads or mints an anonymous session. `/files` responses carry no `X-Session-Id`, and the request's `X-Session-Id` header is ignored.
 
-Assets support **versioning** — uploading to an existing asset (`POST /api/v1/assets/:id`) creates a new version while keeping the asset ID and URL stable. Each asset can have an explicit active version; if unset, the latest version is served. File URLs (`/files/:id/:filename`) resolve the active/latest version automatically. Version IDs can also be used directly in file URLs. Demo mode assets (no project) auto-expire after 1 hour. Project assets are permanent. See [ADR-005](./docs/adr/005-asset-versioning.md).
+Assets support **versioning** — uploading to an existing asset (`POST /api/v1/assets/:id`, or a presigned session from `POST /api/v1/assets/:id/uploads`) creates a new version while keeping the asset ID and URL stable. Each asset can have an explicit active version; if unset, the latest version is served. File URLs (`/files/:id/:filename`) resolve the active/latest version automatically. Version IDs can also be used directly in file URLs. Demo mode assets (no project) auto-expire after 1 hour. Project assets are permanent. See [ADR-005](./docs/adr/005-asset-versioning.md).
 
 **Listing a zip on arrival.** `GET /api/v1/assets/:id/files` lists the active version. When that version has been extracted, the listing is the extraction manifest, unchanged, with `md5:` hashes and, for files extracted since Serve records it, the `sha256` of the stored bytes where it is known. Until then, and for a zip that is never extracted, Serve reads the zip's central directory in place and lists every file entry with its uncompressed size and a `crc32:<8 hex>` hash, the CRC-32 the zip records. The listing and the extractor name entries by one rule, so every listed path is the path the extracted file is served at: separators normalized, a lone root folder named after the archive stripped, paths that escape the root dropped, and the last of duplicate names kept. A zip that the extractor refuses because of a cap still lists, and its files are served in place, unless its central directory is over 128 MiB. Names without the UTF-8 flag are read as UTF-8 when they are valid UTF-8, then from the Info-ZIP Unicode Path field, then as Shift_JIS when every remaining name of the archive is valid Shift_JIS, and as CP437 otherwise. A name counts as Shift_JIS only when it avoids the bytes that decoders read differently (0x80, the user-defined area, and 0x1A, 0x1C and 0x7F). The shared fixtures in `scripts/fixtures/zip/data/` hold both sides to the same answers. The end record is found the way Go's `archive/zip` finds it, and a zip whose entry count disagrees with its central directory lists as empty. Without a container index (below), a cold listing reads the last MiB of the zip, plus the central directory when it lies before that. The parsed directory then stays in memory per isolate, so a repeat listing reads nothing. With an index, a repeat listing reads again the parts that no longer fit in memory. When the parsed entries would take more than 32 MiB, Serve keeps only where each entry's record is: a lookup then costs one small read, and a listing reads the directory once (more often only when very many names in it repeat) and gives the entries in roughly the directory's order. The order of a listing is not part of the API. A zip whose central directory is over 128 MiB is not read in place and lists as empty until it is extracted. A file that is not a zip, or a truncated one, lists as empty and the server logs why. `reearth-serve file sync` compares a `crc32:` hash together with the size, by computing CRC-32 locally. `file sync` and `file cp -r` skip an entry that `/files` cannot serve yet (404) or cannot decode (501), report how many, and finish with the rest. See [ADR-018](./docs/adr/018-servable-on-arrival.md).
 
@@ -459,7 +462,7 @@ reearth-serve asset host remove <assetId> kawasaki-flood-map
 
 Names are 3–63 characters of `[a-z0-9-]` with no leading or trailing hyphen and no `--` anywhere (`--` is reserved for preview hosts), are not ID-shaped, and are not on the reserved list (`www`, `api`, `admin`, `latest`, `v<n>`, … — also blocked as hyphen-delimited parts, so `api-v2` is out). Claiming requires **editor or above** on the asset's **project**: demo-mode assets cannot hold a name, and only archives can, since a single file has no site. Twenty active names per project; one asset may have several names. A name has three states: **enabled** (it serves the site), **disabled** (`asset host disable` — the host answers `503` with a "This site is temporarily unavailable" page, `Retry-After: 3600`, and the name stays held, so taking a site down no longer means deleting the asset), and **released**. Removing a name **releases** it rather than deleting it — for 30 days the host answers `410` with a plain "This site has moved or been removed" page and nobody can claim it, which closes the subdomain-takeover path where a stale link starts serving someone else's content. Deleting an asset releases its names the same way. ID hosts and `/files/:id/` are unaffected by any of this. See [ADR-013 B2–B3](./docs/adr/013-static-site-hosting.md).
 
-**Preview hosts.** A name can also serve its own version history, under `--` (a wildcard certificate covers one label, so `v3.name.serve…` would need a second one): `v3--kawasaki-flood-map.sites.example.net` is version 3, pinned and immutable, and `latest--kawasaki-flood-map.sites.example.net` is the newest version whatever the active one is — the same bytes as the production name but never cached as immutable, because it moves on the next upload. Every preview response is `X-Robots-Tag: noindex`, so only the production name is indexed. Version numbers are sequential and therefore guessable, so previews are **off by default** and are turned on per name (`asset host update <id> <name> --previews on`); the ID-form hosts (`<versionId>.sites.example.net`) stay available for review either way. `v0`, `v01` and anything else on the left of the `--` are `404`; a disabled name's previews are `503` and a released name's `410`, like the name itself. See [ADR-013 B4](./docs/adr/013-static-site-hosting.md).
+**Preview hosts.** A name can also serve its own version history, under `--` (a wildcard certificate covers one label, so `v3.name.serve…` would need a second one): `v3--kawasaki-flood-map.sites.example.net` is version 3, pinned and immutable, and `latest--kawasaki-flood-map.sites.example.net` is the newest version whatever the active one is — the same bytes as the production name but never cached as immutable, because it moves on the next upload. Every preview response is `X-Robots-Tag: noindex`, so only the production name is indexed. Version numbers are sequential and therefore guessable, so previews are **off by default** and are turned on per name (`asset host update <id> <name> --previews on`); the ID-form hosts (`<versionId>.sites.example.net`) stay available for review either way. `v0` is the original upload, where the asset has a version 0 (see `ORIGINAL_VERSIONS`) and previews were turned on since that exists. `v01` and anything else on the left of the `--` are `404`; a disabled name's previews are `503` and a released name's `410`, like the name itself. See [ADR-013 B4](./docs/adr/013-static-site-hosting.md).
 
 **Custom domains.** A site can also be served from a hostname the customer owns
 (`https://map.city.example.jp/`), as the `custom` kind of the same table. Three
@@ -503,7 +506,7 @@ not available**: `v<n>--` has no meaning on a domain the customer owns, so
 `PATCH {previews: true}` is a `400` — use the subdomain form for review. See
 [ADR-013 B5](./docs/adr/013-static-site-hosting.md).
 
-**Caching.** Every file response carries an `ETag`; `If-None-Match` answers `304`. Asset-ID URLs follow the active version, so every file and thumbnail at them is `max-age=0, must-revalidate` — switching the active version is a blue/green cut-over that every file honours on its next request, and rolling back is switching again. Version-ID URLs (`/files/:versionId/...`) are immutable and cached for a year; use them where a long-lived cache matters (a tileset pulled by a viewer). An archive entry that is read in place is the exception: its version-ID URL is `max-age=0, must-revalidate` too until an extraction completes, because the extracted copy has its own `ETag`. It stays so when the extraction failed or was skipped. The uploaded archive itself is immutable from the start, except in the versions uploaded before 2026-11-08 that [ADR-005](./docs/adr/005-asset-versioning.md) describes. Gzip-stored files send `Vary: Accept-Encoding`.
+**Caching.** Every file response carries an `ETag`; `If-None-Match` answers `304`. Asset-ID URLs follow the active version, so every file and thumbnail at them is `max-age=0, must-revalidate` — switching the active version is a blue/green cut-over that every file honours on its next request, and rolling back is switching again. Version-ID URLs (`/files/:versionId/...`) are immutable and cached for a year; use them where a long-lived cache matters (a tileset pulled by a viewer). The URLs of version 0, thumbnails included, are immutable only from 24 hours after the upload. While an upload's declared hash is still being checked, its files and thumbnails at the version-ID URL are `max-age=0, must-revalidate`. The files of an archive are another exception: their version-ID URLs are `max-age=0, must-revalidate` too until an extraction completes, because files and the site's rules are still to come, and an extracted copy has another `ETag` than an entry read in place. It stays so when the extraction failed or was skipped. The uploaded archive itself does not wait for the extraction, except in the versions uploaded before 2026-11-08 that [ADR-005](./docs/adr/005-asset-versioning.md) describes. Gzip-stored files send `Vary: Accept-Encoding`.
 
 Uploaded JPEG/PNG/WebP/GIF images get four WebP thumbnails generated automatically: `xs` (64 px), `sm` (128 px), `md` (512 px), `lg` (1280 px). `xs` is sized to fit comfortably inside Cesium's billboard TextureAtlas on mobile. Generation is asynchronous via a queue and serves static from R2 thereafter — see [ADR-009](./docs/adr/009-image-thumbnail-generation.md).
 
@@ -572,7 +575,8 @@ npm run cli -- asset sign <id> [prefix] --expires 24h [--version-id <vid>]  # mi
 npm run cli -- asset protect <id> --off         # public again
 
 # Versioning
-npm run cli -- asset upload <id> ./updated-data.geojson   # upload new version
+npm run cli -- asset upload <id> ./updated-data.geojson   # upload new version (presigned where the server offers it)
+npm run cli -- asset upload <id> ./data.geojson --direct  # in one request through the server
 npm run cli -- asset upload <id> ./data.zip --wait 0      # fail at once if the first upload is still being verified
 npm run cli -- asset versions <id>                        # list versions
 npm run cli -- asset version list <id>                    # alias for above

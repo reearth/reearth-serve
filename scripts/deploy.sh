@@ -78,6 +78,20 @@ resolve_account_id() {
 resolve_account_id
 export CLOUDFLARE_ACCOUNT_ID
 
+# Before the migrations: a commit older than the deployed one changes nothing.
+# A deploy by hand is the operator's own choice and is not checked.
+cd "${PROJECT_DIR}"
+if [ "${CI:-}" = "true" ]; then
+  DECISION=$(npx tsx scripts/deploy-order.ts)
+  case "${DECISION}" in
+    deploy) ;;
+    skip) exit 0 ;;
+    *) echo "Error: unexpected answer from scripts/deploy-order.ts"; exit 1 ;;
+  esac
+fi
+# Empty outside a git repository: the next run then finds no record.
+DEPLOYED_COMMIT=$(git rev-parse HEAD || true)
+
 # Backup and inject values into wrangler.toml
 WRANGLER_BACKUP="${WRANGLER_CONFIG}.bak.$$"
 cp "${WRANGLER_CONFIG}" "${WRANGLER_BACKUP}"
@@ -113,7 +127,8 @@ npm run build --prefix "${PROJECT_DIR}"
 echo "Deploying..."
 DEPLOY_OUTPUT=$(CLOUDFLARE_ACCOUNT_ID="${CLOUDFLARE_ACCOUNT_ID}" \
   CLOUDFLARE_API_TOKEN="${CLOUDFLARE_API_TOKEN:-}" \
-  npx wrangler deploy --containers-rollout immediate 2>&1) || {
+  npx wrangler deploy --containers-rollout immediate \
+  --var "DEPLOYED_COMMIT:${DEPLOYED_COMMIT}" 2>&1) || {
   echo "$DEPLOY_OUTPUT"
   echo "❌ wrangler deploy failed"
   exit 1
