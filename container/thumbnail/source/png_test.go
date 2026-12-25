@@ -15,7 +15,7 @@ func chunk(kind, data string) string {
 }
 
 func TestReadLeavesOutTheTextOfAPNG(t *testing.T) {
-	header, exif, pixels, end := chunk("IHDR", "size"), chunk("eXIf", "orientation"), chunk("IDAT", "pixels zTXt"), chunk("IEND", "")
+	header, exif, pixels, end := chunk("IHDR", "size"), chunk("iCCP", "profile")+chunk("eXIf", "orientation"), chunk("IDAT", "pixels zTXt"), chunk("IEND", "")
 	text := chunk("zTXt", "k\x00\x00deflated") + chunk("tEXt", "k\x00v") + chunk("iTXt", "k\x00\x01\x00\x00\x00deflated")
 	image := pngMagic + header + exif + pixels + end
 
