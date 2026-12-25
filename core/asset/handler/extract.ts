@@ -66,6 +66,8 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
       updatedAt: now,
       ...(sessionId && { sessionId }),
       ...(asset.projectId && { projectId: asset.projectId }),
+      // The row is the same one, so a run that has ended stays ended.
+      ...(existingJob?.lastRun && { lastRun: existingJob.lastRun }),
     };
     // Update asset status
     asset.status = "pending";

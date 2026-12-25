@@ -214,6 +214,14 @@ describe("POST /api/v1/assets/:id/extract", () => {
     expect(await job(id)).toMatchObject({ status: "pending", failureClass: "slower-reads" });
   });
 
+  test("keeps the end that the last run reported", async () => {
+    const id = await uploadAsset("a.zip");
+    const lastRun = { startedAt: 1, endedAt: 2 };
+    await runtime.deps.jobs.save({ ...(await runtime.deps.jobs.find(id))!, status: "failed", lastRun });
+    expect((await extract(id)).status).toBe(201);
+    expect((await runtime.deps.jobs.find(id))?.lastRun).toEqual(lastRun);
+  });
+
   test("refuses a zip whose extraction completed", async () => {
     const id = await uploadAsset("a.zip");
     await report(id, { status: "completed", fileCount: 1, extractedSize: 8 });
