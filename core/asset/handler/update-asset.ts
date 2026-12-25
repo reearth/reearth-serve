@@ -67,7 +67,7 @@ export function registerUpdateAssetRoute(app: Hono<AppEnv>) {
         return c.json({ error: "Asset not found or invalid activeVersionId" }, 404);
       }
 
-      const enriched = await enrichAssetWithVersion(metadata, versions, id);
+      const enriched = await enrichAssetWithVersion(versions, id);
       return c.json({ asset: toAssetResponse(enriched ?? updated) });
     },
   );
