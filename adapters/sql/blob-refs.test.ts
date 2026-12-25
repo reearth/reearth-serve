@@ -214,7 +214,7 @@ describe("where a new row may take its bytes from (ADR-017 §5)", () => {
     await store(f, "a1");
     const original = await shared(f);
     await f.writes.createAsset({ asset: asset("a2", REF.key), original });
-    expect((await f.sql.execute("SELECT key FROM blob_refs")).rows).toEqual([{ key: REF.key }]);
+    expect((await f.sql.execute("SELECT key, state FROM blob_refs WHERE key <> ?1", [REF.key])).rows).toMatchObject([{ state: "retired" }]);
     await expect(f.writes.createAsset({ asset: asset("a3", REF.key), original })).rejects.toThrow();
     expect(await f.refs.find(REF.key)).toMatchObject({ refCount: 2 });
   });
@@ -424,6 +424,20 @@ describe("SqlBlobRefStore", () => {
     await expect(f.writes.createVersion({ version: version("v1", "a1"), original: { kind: "classic", key: classic.key } })).rejects.toThrow();
     expect(await f.versions.find("v1")).toBeNull();
     expect(await f.refs.find(classic.key)).toMatchObject({ state: "retired" });
+  });
+
+  test("a deleted duplicate does not come back when its upload's writes are executed again", async () => {
+    const f = await fixture();
+    await store(f, "a1");
+    const original = await shared(f);
+    if (original.kind !== "shared") throw new Error(original.kind);
+    await f.writes.createAsset({ asset: asset("a2", REF.key), original });
+    await remove(f, "a2");
+
+    await expect(f.refs.reserve(ref(original.reservation.split("/").at(-1)!), Date.now())).rejects.toThrow();
+    await expect(f.writes.createAsset({ asset: asset("a2", REF.key), original })).rejects.toThrow();
+    expect(await f.assets.find("a2")).toBeNull();
+    expect(await f.refs.find(REF.key)).toMatchObject({ refCount: 1 });
   });
 
   test("a reservation that reaches the database too late is an error for its upload", async () => {

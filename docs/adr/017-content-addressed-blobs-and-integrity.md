@@ -224,7 +224,7 @@ shows it to the uploader**. The time an upload takes can (see below).
   the superseded object is deleted later by the cleanup cron, not inline.
 - **Every upload writes the ledger once before its bytes** (§5), whether or
   not the scope holds them. A direct upload always reserves a key and then
-  looks the content up; when it shares a blob, the row write drops the
+  looks the content up; when it shares a blob, the row write retires the
   reservation. A session reserves its own key and looks nothing up.
 
 Why inside a workspace too. Everyone in a workspace can read its assets
@@ -290,8 +290,8 @@ uses. Five rules hold at every moment:
             blob row written          no references for a day
  uploading ──────────────────▶ ready ─────────────────────────▶ deleting ──▶ (no record)
      │                                                              ▲
-     ├── classic row written, or key not needed ──▶ (no record)     │
-     ├── given up, or adopted ──▶ retired ──────────────────────────┤
+     ├── classic row written ──▶ (no record)                        │
+     ├── given up, shared or adopted ──▶ retired ───────────────────┤
      └── never finished ────────────────────────────────────────────┘
 ```
 
@@ -430,6 +430,10 @@ It does not know the ledger, however:
   the other can write the row again after its bytes are gone. Two
   overlapping completions can count usage twice. Two instances of the
   previous release have the same races between them.
+
+If every upload and every new session answers 500 and the log says that the
+reservation came too late, the database's clock is more than an hour ahead of
+the server's (§5). Correct the clock; nothing was stored.
 
 **To turn it on**, set `BLOB_STORAGE_ENABLED` to `"true"` once every
 instance runs this release and no rollback to an earlier one is planned.
