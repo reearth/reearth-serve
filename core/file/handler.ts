@@ -292,7 +292,7 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   const pinned = version !== null && id === version.id && preview !== "latest";
 
   if (thumb) {
-    return decorate(await serveThumbnail(storage, asset, version, thumb, cacheControlFor({ pinned: pinned && isSettled(version), contentType: THUMBNAIL_CONTENT_TYPE }, policy), conditionsOf(c.req.raw).ifNoneMatch));
+    return decorate(await serveThumbnail(storage, asset, version, thumb, cacheControlFor({ pinned: pinned && isSettled(version), contentType: THUMBNAIL_CONTENT_TYPE }, policy), conditionsOf(c.req.raw)));
   }
 
   const src = fileSource({ storage, archives: c.get("archives"), archiveSettings: c.get("archiveSettings") }, asset, version);
@@ -590,13 +590,18 @@ fileRoutes.get("/:id/:path{.+}",
   serveRoute,
 );
 
+async function preconditionFailed(file: { body: ReadableStream }): Promise<Response> {
+  await file.body.cancel().catch(() => {});
+  return new Response(null, { status: 412, headers: { "Cache-Control": "no-store" } });
+}
+
 async function serveThumbnail(
   storage: FileStorage,
   asset: { id: string },
   version: { id: string; version: number } | null,
   size: ThumbnailSize,
   cacheControl: string,
-  ifNoneMatch: string | undefined,
+  { ifMatch, ifNoneMatch }: Pick<ReadConditions, "ifMatch" | "ifNoneMatch">,
 ): Promise<Response> {
   const filename = thumbnailFilename(size);
   const key = version && !isOriginal(version)
@@ -616,6 +621,7 @@ async function serveThumbnail(
   const headers = new Headers({ "Content-Type": THUMBNAIL_CONTENT_TYPE, "Cache-Control": cacheControl });
   const etag = representationEtag(file.etag, { transformed: false });
   if (etag) headers.set("ETag", etag);
+  if (!ifMatchHolds(ifMatch, etag)) return preconditionFailed(file);
   if (etag && etagMatches(ifNoneMatch, etag)) {
     await file.body.cancel().catch(() => {});
     return new Response(null, { status: 304, headers });
@@ -772,10 +778,7 @@ async function sendLocated(located: Located, opts: ServeOptions): Promise<Respon
   // The body differs by Accept-Encoding whenever gzip is on disk.
   if (isGzipStored) common["Vary"] = "Accept-Encoding";
 
-  if (!ifMatchHolds(opts.ifMatch, etag)) {
-    await file.body.cancel().catch(() => {});
-    return new Response(null, { status: 412, headers: { "Cache-Control": "no-store" } });
-  }
+  if (!ifMatchHolds(opts.ifMatch, etag)) return preconditionFailed(file);
   if (etag && etagMatches(opts.ifNoneMatch, etag)) {
     await file.body.cancel().catch(() => {});
     return new Response(null, { status: 304, headers: common });
