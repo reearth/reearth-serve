@@ -241,6 +241,29 @@ describe.each([["SqlCompatStore", sql], ["MemoryCompatStore", memory]])("%s", (_
       expect(await queued()).toEqual(["assets/a1/", "assets/live/v/v1/", "compat-staging/up1/", "compat-staging/up2/"]);
     });
 
+    test("a session that ends queues what it left, from its own revision only", async () => {
+      const { store, queued } = await withBucket(make());
+      const owners = Array.from({ length: 300 }, (_, i) => ({ assetId: `a${i}`, versionId: `v${i}` }));
+      await store.createUpload(session({ phase: sealed({ owners, overwritingAssetId: "live" }) }), NOW);
+      expect(await store.deleteUpload(id, 1)).toBe(false);
+      expect(await queued()).toEqual([]);
+      expect(await store.deleteUpload(id, 0)).toBe(true);
+      expect(await queued()).toEqual([
+        "compat-staging/up1/", ...owners.flatMap((o) => [`assets/${o.assetId}/`, `assets/live/v/${o.versionId}/`]),
+      ].sort());
+    });
+
+    test("a phase and the prefixes it gives up are written together, or not at all", async () => {
+      const { store, queued } = await withBucket(make());
+      await store.createUpload(session(), NOW);
+      const failed = { state: "failed", error: { code: "bad_digest" } } as const;
+      expect(await store.updateUpload(id, 1, failed, ["assets/x/"])).toBe(false);
+      expect(await queued()).toEqual([]);
+      expect(await store.updateUpload(id, 0, failed, ["assets/x/", "assets/y/"])).toBe(true);
+      expect(await queued()).toEqual(["assets/x/", "assets/y/"]);
+      expect(await store.findUpload(id)).toMatchObject({ revision: 1, phase: failed });
+    });
+
     test("a bucket that stays keeps its uploads and queues nothing", async () => {
       const { store, queued } = await withBucket(make());
       await store.createUpload(session(), 0);

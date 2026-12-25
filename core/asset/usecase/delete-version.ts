@@ -34,26 +34,26 @@ export async function deleteVersion(
   // The version's prefix is queued for cleanup in the same write, so a failure
   // below cannot leave its files behind.
   const prefix = versionPrefix(assetId, versionId);
-  if (!(await writes.deleteVersion({ version, usageScopes: options?.usageScopes, cleanupPrefixes: [prefix], rejected: options?.rejected }))) return null;
+  const queuedAt = Date.now();
+  if (!(await writes.deleteVersion({ version, usageScopes: options?.usageScopes, cleanupPrefixes: [prefix], queuedAt, rejected: options?.rejected }))) return null;
 
   // Wipe the version's R2 prefix (archive body + any extracted files). A
   // blob is outside it.
   // Missing the storage binding means we're in a legacy test path — skip.
   if (options?.storage) {
-    await deletePrefixes([prefix], options.storage, options);
+    await deletePrefixes([prefix], queuedAt, options.storage, options);
   }
 
   return version;
 }
 
 /** The write recorded these prefixes, so whatever goes wrong here the cron does. */
-async function deletePrefixes(prefixes: string[], storage: FileStorage, options: DeleteVersionOptions): Promise<void> {
+async function deletePrefixes(prefixes: string[], queuedAt: number, storage: FileStorage, options: DeleteVersionOptions): Promise<void> {
   const budget = options.budget ?? new SubrequestBudget(INLINE_DELETE_BUDGET);
-  const queuedBy = Date.now();
   for (const prefix of prefixes) {
     try {
       const { done } = await deleteAllR2Objects(storage, prefix, budget);
-      if (done) await options.pendingCleanup?.remove(prefix, queuedBy);
+      if (done) await options.pendingCleanup?.remove(prefix, queuedAt);
     } catch (e) {
       console.warn(`deleteVersion: inline cleanup of ${prefix} failed; left to cron:`, e);
     }
@@ -78,12 +78,13 @@ async function deleteOriginal(
   const byPrefix = !`${assetPrefix(version.assetId)}v/`.startsWith(file);
   const cleanup = [`${root}/files/`, `${root}/_archive/`, `${root}/_thumbs/`, ...(byPrefix ? [file] : [])];
 
-  if (!(await writes.deleteVersion({ version, usageScopes: options?.usageScopes, cleanupPrefixes: cleanup }))) return null;
+  const queuedAt = Date.now();
+  if (!(await writes.deleteVersion({ version, usageScopes: options?.usageScopes, cleanupPrefixes: cleanup, queuedAt }))) return null;
   if (!options?.storage) return version;
 
   if (!byPrefix) {
     await options.storage.delete(file).catch((e: unknown) => console.error(`Failed to delete ${file}:`, e));
   }
-  await deletePrefixes(cleanup, options.storage, options);
+  await deletePrefixes(cleanup, queuedAt, options.storage, options);
   return version;
 }

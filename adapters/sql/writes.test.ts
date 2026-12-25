@@ -201,6 +201,15 @@ describe("SqlAtomicWrites with a compat publish", () => {
     return { f, compat, publish, write };
   }
 
+  test("a publish that queues a prefix again gives it a later time, so an earlier delete does not take it out", async () => {
+    const { f, publish, write } = await leased();
+    await f.pending.add("assets/earlier/");
+    const [{ createdAt }] = await f.pending.list(1);
+    await write(publish(3, "lease-1", ["assets/earlier/"]));
+    await f.pending.remove("assets/earlier/", createdAt);
+    expect(await f.pending.list(10)).toMatchObject([{ prefix: "assets/earlier/" }]);
+  });
+
   test.each([
     ["the session moved on", 2, "lease-1"],
     ["the lease was taken over", 3, "lease-2"],

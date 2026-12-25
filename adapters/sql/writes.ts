@@ -1,4 +1,4 @@
-import { AssetGone, HoldLost, NotCurrent, ProjectGone, type AtomicWrites, type OriginalSource, type Published } from "../../core/asset/repository";
+import { AssetGone, AssetStillNeeded, HoldLost, NotCurrent, ProjectGone, type AtomicWrites, type OriginalSource, type Published } from "../../core/asset/repository";
 import { MAX_UPLOAD_EXPIRY_SECONDS } from "../../core/asset/usecase/create-upload-session";
 import type { AssetVersion } from "../../core/asset/model";
 import { generateId } from "../../core/asset/usecase/shared";
@@ -14,11 +14,13 @@ import {
   USAGE_DECREMENT_FOR_ASSET_SQL,
   CLEANUP_PENDING_ADD_SQL,
 } from "./stores";
+import { IN_EXTRACTION, type PendingPrefix } from "./cleanup";
 import {
   assignOriginalStatement, deleteGuards, deleteOriginalSteps, deleteRefusal, originalsCreated, originalUserMetaEdited,
   raiseVersionMarkStatement,
 } from "./original-versions";
 import { parseSiteHost, SITE_HOSTS_RELEASE_BY_ASSET_SQL } from "./site-hosts";
+import { queryFirst } from "./helpers";
 import { batchWithinQuota, type CountedWrite } from "./usage";
 import { NO_QUOTAS, type StorageQuotas } from "../../core/usage/quota";
 import { compatDeleteByAsset, compatHolds, compatPublish, replacing } from "./compat";
@@ -34,9 +36,9 @@ import {
   versionDeleted, versionStatusChanged, versionUpdated,
 } from "./event-drafts";
 
-// Fails the batch (`filename` is NOT NULL) for an asset that has not expired.
-const REQUIRE_EXPIRED_SQL =
-  "UPDATE assets SET filename = NULL WHERE id = ?1 AND NOT (expires_at > 0 AND expires_at < ?2)";
+const STILL_NEEDED = `id = ?1 AND (NOT (expires_at > 0 AND expires_at < ?2) OR ${IN_EXTRACTION})`;
+// Fails the batch (`filename` is NOT NULL) for an asset that is `STILL_NEEDED`.
+const REQUIRE_EXPIRED_SQL = `UPDATE assets SET filename = NULL WHERE ${STILL_NEEDED}`;
 
 // The version's bytes, guarded like the asset's: once the row is gone a
 // repeated delete changes nothing. A version never counted as an asset.
@@ -163,7 +165,7 @@ export class SqlAtomicWrites implements AtomicWrites {
     return { results, generation: Number(issued) };
   }
 
-  async deleteAsset({ asset, usageScopes, cleanupPrefix, releasedAt, ifExpiredAt }: Parameters<AtomicWrites["deleteAsset"]>[0]) {
+  async deleteAsset({ asset, usageScopes, cleanupPrefix, queuedAt, releasedAt, ifExpiredAt }: Parameters<AtomicWrites["deleteAsset"]>[0]) {
     const now = Date.now();
     const statements: SqlStatement[] = ifExpiredAt === undefined ? [] : [{ sql: REQUIRE_EXPIRED_SQL, args: [asset.id, ifExpiredAt] }];
     statements.push(...(usageScopes ?? []).map((scope) => ({
@@ -183,17 +185,21 @@ export class SqlAtomicWrites implements AtomicWrites {
       { sql: "DELETE FROM asset_versions WHERE asset_id = ?1", args: [asset.id] },
       { sql: "DELETE FROM assets WHERE id = ?1", args: [asset.id] },
     );
-    if (cleanupPrefix) statements.push({ sql: CLEANUP_PENDING_ADD_SQL, args: [cleanupPrefix, now] });
-    const results = await this.events.batch([siteHostsReleasedWithAsset(asset.id), assetDeleted(asset.id), ...statements]);
+    if (cleanupPrefix) statements.push({ sql: CLEANUP_PENDING_ADD_SQL, args: [cleanupPrefix, queuedAt ?? now] });
+    const results = await this.events.batch([siteHostsReleasedWithAsset(asset.id), assetDeleted(asset.id), ...statements]).catch(async (e: unknown) => {
+      const needed = ifExpiredAt !== undefined
+        && await queryFirst(this.db, `SELECT 1 FROM assets WHERE ${STILL_NEEDED}`, [asset.id, ifExpiredAt]).catch(() => null);
+      throw needed ? new AssetStillNeeded() : e;
+    });
     return { releasedSiteHosts: results[releaseIndex].rows.map(parseSiteHost) };
   }
 
-  async deleteVersion({ version, usageScopes = [], cleanupPrefixes = [], rejected }: Parameters<AtomicWrites["deleteVersion"]>[0]): Promise<boolean> {
+  async deleteVersion({ version, usageScopes = [], cleanupPrefixes = [], queuedAt, rejected }: Parameters<AtomicWrites["deleteVersion"]>[0]): Promise<boolean> {
     const now = Date.now();
     const remove = version.version === 0 ? deleteOriginalSteps : deleteLaterSteps;
     try {
       const results = await this.events.batch([
-        ...(rejected ? [] : deleteGuards(version)), ...remove(version, usageScopes, cleanupPrefixes, now),
+        ...(rejected ? [] : deleteGuards(version)), ...remove(version, usageScopes, cleanupPrefixes.map((prefix) => ({ prefix, queuedAt: queuedAt ?? now })), now),
       ]);
       return results[results.length - 1].rowsAffected > 0;
     } catch (e) {
@@ -237,7 +243,7 @@ export class SqlAtomicWrites implements AtomicWrites {
 }
 
 /** Delete a version from 1. The last statement is the one that removes its row. */
-function deleteLaterSteps(version: AssetVersion, usageScopes: string[], cleanupPrefixes: string[], now: number): (SqlStatement | EventDraft)[] {
+function deleteLaterSteps(version: AssetVersion, usageScopes: string[], cleanup: PendingPrefix[], now: number): (SqlStatement | EventDraft)[] {
   return [
     versionDeleted(version.id),
     ...usageScopes.map((scope) => ({
@@ -250,7 +256,7 @@ function deleteLaterSteps(version: AssetVersion, usageScopes: string[], cleanupP
       // A session's URL can still write the key until it expires.
       since: Math.max(now, version.createdAt + MAX_UPLOAD_EXPIRY_SECONDS * 1000),
     }, now),
-    ...cleanupPrefixes.map((prefix) => ({ sql: CLEANUP_PENDING_ADD_SQL, args: [prefix, now] })),
+    ...cleanup.map(({ prefix, queuedAt }) => ({ sql: CLEANUP_PENDING_ADD_SQL, args: [prefix, queuedAt] })),
     raiseVersionMarkStatement(version.assetId),
     deletedVersionCleared(version),
     { sql: "UPDATE assets SET active_version_id = NULL WHERE id = ?1 AND active_version_id = ?2", args: [version.assetId, version.id] },

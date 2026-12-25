@@ -31,7 +31,8 @@ export async function runCron(runtime: NodeRuntime): Promise<CronResult> {
   const skipped: string[] = [];
 
   await handleEventSchedule(deps, null);
-  await handleScheduled(deps);
+  // The queues are drained even when a cleanup step failed, which the caller is told at the end.
+  const cleanup = await handleScheduled(deps).then(() => null, (error: unknown) => ({ error }));
 
   const extraction = await drain(extractionQueue, (messages) => handleQueue(messages, deps));
 
@@ -44,6 +45,7 @@ export async function runCron(runtime: NodeRuntime): Promise<CronResult> {
   }
 
   const kvSwept = await kv.sweepExpired();
+  if (cleanup) throw cleanup.error;
 
   return { extraction, thumbnail, kvSwept, ...(skipped.length > 0 && { skipped }) };
 }

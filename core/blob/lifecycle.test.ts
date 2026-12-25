@@ -687,9 +687,9 @@ const extend: Action = async (w, sql) => {
 };
 
 async function cron(w: World): Promise<void> {
-  const { metadata, storage, jobs, versions, pendingCleanup, blobRefs, cache } = w.deps;
+  const { metadata, storage, jobs, pendingCleanup, blobRefs, cache } = w.deps;
   const budget = new SubrequestBudget(700);
-  await cleanupExpiredAssets(metadata, storage, jobs, w.deps, { versions, budget });
+  await cleanupExpiredAssets(metadata, storage, jobs, w.deps, { budget });
   await sweepUploads(w.deps, Date.now());
   await drainPendingCleanups(storage, pendingCleanup, budget);
   await sweepBlobs({ blobRefs, storage, cache }, budget);

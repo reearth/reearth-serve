@@ -23,9 +23,10 @@ import { MAX_RETRIES } from "../../core/job/retry-budget";
 import { NO_QUOTAS, type StorageQuotas } from "../../core/usage/quota";
 import { workspaceUsageScope } from "../../core/usage/scope";
 import { admitUsage } from "./usage";
-import type { Row, SqlClient, SqlValue } from "../../core/sql/port";
+import type { Row, SqlClient, SqlResult, SqlValue } from "../../core/sql/port";
 import { compatDeleteByProject } from "./compat";
 import { storageKey } from "../../core/asset/usecase/shared";
+import { CLEANUP_REQUEUE, EXPIRED } from "./cleanup";
 import { originalUserMetaSteps, VERSION_ROWS } from "./original-versions";
 import { rowToModel, modelToRow, encodeCursor, decodeCursor, queryAll, queryFirst } from "./helpers";
 import { EventRecorder } from "./events";
@@ -243,6 +244,12 @@ export function jobUpsertArgs(job: Job): SqlValue[] {
   ] as SqlValue[];
 }
 
+/** `triedAt` is only for the order of `listRetriable`, and the API answers a job as it is read. */
+function rowToJob(row: Record<string, unknown>): Job {
+  const { triedAt: _, ...job } = rowToModel<Job & { triedAt?: number }>(row, JOB_META_KEYS);
+  return job;
+}
+
 export class SqlJobStore implements JobStore {
   constructor(private db: SqlClient) {}
 
@@ -252,12 +259,12 @@ export class SqlJobStore implements JobStore {
 
   async find(id: string): Promise<Job | null> {
     const row = await queryFirst(this.db, "SELECT * FROM jobs WHERE id = ?1", [id]);
-    return row ? rowToModel<Job>(row, JOB_META_KEYS) : null;
+    return row ? rowToJob(row) : null;
   }
 
   async findForAsset(assetId: string, type: JobType): Promise<Job | null> {
     const row = await queryFirst(this.db, "SELECT * FROM jobs WHERE asset_id = ?1 AND type = ?2 ORDER BY created_at DESC LIMIT 1", [assetId, type]);
-    return row ? rowToModel<Job>(row, JOB_META_KEYS) : null;
+    return row ? rowToJob(row) : null;
   }
 
   async delete(id: string): Promise<void> {
@@ -284,7 +291,7 @@ export class SqlJobStore implements JobStore {
 
     const rows = await queryAll(this.db, sql, binds);
     const hasMore = rows.length > limit;
-    const items = rows.slice(0, limit).map((r) => rowToModel<Job>(r, JOB_META_KEYS));
+    const items = rows.slice(0, limit).map(rowToJob);
     const cursor = hasMore && items.length > 0
       ? encodeCursor(items[items.length - 1].createdAt, items[items.length - 1].id)
       : undefined;
@@ -301,6 +308,10 @@ export class SqlJobStore implements JobStore {
     // markers captured at its last re-enqueue — the handler resets the budget
     // for those (a death after progress is not the same failure repeating).
     //
+    // A job that was given up and then reports once more is `running` again
+    // with no budget left. It is admitted so that the handler closes it: until
+    // then it would keep an expired asset alive.
+    //
     // `pending` is gated by the stuck threshold like `running`: a pending job
     // whose launch keeps failing on container capacity is actively retried by
     // the queue with backoff, and each failed attempt touches updated_at
@@ -308,22 +319,40 @@ export class SqlJobStore implements JobStore {
     // duplicate that work and burn the cron's retry budget while the queue is
     // still on it. `failed` stays immediate — the container reported a real
     // failure and there is no queue message in flight anymore.
+    //
+    // The list of statuses only repeats what the conditions after it say. With
+    // it `idx_jobs_type_status` leaves out the finished jobs, nearly all of them.
+    //
+    // The jobs of one batch were tried at the same time. Between them chance
+    // decides, so one that ends the run each time does not always come first.
     const rows = await queryAll(
       this.db,
       `SELECT * FROM jobs
          WHERE type IN ('archive-extraction', 'integrity-verification', 'integrity-backfill')
-           AND (retry_count <= ?1
+           AND status IN ('pending', 'running', 'failed')
+           AND (retry_count <= ?1 OR status <> 'failed'
                 OR COALESCE(json_extract(meta, '$.fileCount'), 0) >
                    COALESCE(json_extract(meta, '$.retryFileCount'), 0)
                 OR COALESCE(json_extract(meta, '$.extractedSize'), 0) >
                    COALESCE(json_extract(meta, '$.retryExtractedSize'), 0))
            AND (status = 'failed'
                 OR (status IN ('pending', 'running') AND updated_at < ?2))
-         ORDER BY updated_at ASC
+         ORDER BY MAX(updated_at, COALESCE(CASE WHEN json_valid(meta) THEN json_extract(meta, '$.triedAt') END, 0)) ASC, random()
          LIMIT ?3`,
       [maxRetries, stuckBefore, limit],
     );
-    return rows.map((r) => rowToModel<Job>(r, JOB_META_KEYS));
+    return rows.map(rowToJob);
+  }
+
+  async markTried(jobs: Pick<Job, "id" | "updatedAt">[], at: number): Promise<void> {
+    // Apart from `updated_at`, which would put a stuck job off by the whole
+    // threshold. A later save drops the key, and moves `updated_at` instead.
+    await this.db.execute(
+      `UPDATE jobs SET meta = json_set(CASE WHEN json_valid(meta) THEN meta ELSE '{}' END, '$.triedAt', ?2)
+         WHERE id IN (SELECT json_extract(value, '$.id') FROM json_each(?1))
+           AND EXISTS (SELECT 1 FROM json_each(?1) WHERE json_extract(value, '$.id') = jobs.id AND json_extract(value, '$.updatedAt') = jobs.updated_at)`,
+      [JSON.stringify(jobs.map(({ id, updatedAt }) => ({ id, updatedAt }))), at],
+    );
   }
 
   async listStuckAssets(limit: number): Promise<Job[]> {
@@ -344,7 +373,7 @@ export class SqlJobStore implements JobStore {
          LIMIT ?1`,
       [limit],
     );
-    return rows.map((r) => rowToModel<Job>(r, JOB_META_KEYS));
+    return rows.map(rowToJob);
   }
 }
 
@@ -585,10 +614,11 @@ export class SqlMetadataStore implements MetadataStore {
     return { items, cursor };
   }
 
+  /** Without the assets an extraction still needs: they would fill the page and hold up the others. */
   async listExpired(now: number, limit: number): Promise<AssetMetadata[]> {
     const rows = await queryAll(
       this.db,
-      "SELECT * FROM assets WHERE expires_at > 0 AND expires_at < ?1 LIMIT ?2",
+      `SELECT * FROM assets WHERE ${EXPIRED} LIMIT ?2`,
       [now, limit],
     );
     return rows.map((r) => parseAssetRow(r));
@@ -911,11 +941,11 @@ function parseVersionRow(row: Record<string, unknown>): AssetVersion {
 // SqlCleanupPendingStore (SCA-02)
 // ---------------------------------------------------------------------------
 
-import type { CleanupPendingStore, PendingCleanup } from "../../core/cleanup/repository";
+import type { CleanupPendingStore, PendingCleanup, Waiting } from "../../core/cleanup/repository";
 
 /** Shared with the batch writer's asset delete. */
 export const CLEANUP_PENDING_ADD_SQL =
-  "INSERT OR REPLACE INTO cleanup_pending (prefix, created_at) VALUES (?1, ?2)";
+  `INSERT INTO cleanup_pending (prefix, created_at) VALUES (?1, ?2) ${CLEANUP_REQUEUE}`;
 
 export class SqlCleanupPendingStore implements CleanupPendingStore {
   constructor(private db: SqlClient) {}
@@ -935,6 +965,15 @@ export class SqlCleanupPendingStore implements CleanupPendingStore {
 
   async remove(prefix: string, queuedBy: number): Promise<void> {
     await this.db.execute("DELETE FROM cleanup_pending WHERE prefix = ?1 AND created_at <= ?2", [prefix, queuedBy]);
+  }
+
+  async backlog(now: number): Promise<{ expired: Waiting; queued: Waiting }> {
+    const [expired, queued] = await this.db.batch([
+      { sql: `SELECT COUNT(*) AS count, MIN(expires_at) AS since FROM assets WHERE ${EXPIRED}`, args: [now] },
+      { sql: "SELECT COUNT(*) AS count, MIN(created_at) AS since FROM cleanup_pending" },
+    ]);
+    const waiting = ({ rows: [row] }: SqlResult): Waiting => ({ count: row.count as number, since: (row.since as number | null) ?? now });
+    return { expired: waiting(expired), queued: waiting(queued) };
   }
 }
 

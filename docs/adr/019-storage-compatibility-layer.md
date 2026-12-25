@@ -498,10 +498,9 @@ folder, and only then lets go of its own key, so two writers of one key
 never end up with one asset on the folder and another on the key. A
 write of another key re-checks the folder while it holds its own claim.
 A commit publishes only while it still holds its session revision and, on an overwrite, the lease on a binding that
-still names the asset it writes. A cancelled session is marked gone
-before its staged chunks are queued for cleanup, so a failed cleanup is
-retried by the sweep, which drops a session and queues its chunks in one
-batch.
+still names the asset it writes. A swept or cancelled session is
+removed in the write that queues what it stored for cleanup, so a failure
+in between cannot lose the only record of those objects.
 
 **Resumable uploads are staged, then committed once.** The Go client
 uploads anything at or above its 16 MiB chunk size as a resumable
