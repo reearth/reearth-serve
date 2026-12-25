@@ -116,9 +116,15 @@ test("a new version labelled gzip is refused when its body is not, and the curre
 
 async function begin(bytes: Uint8Array, contentEncoding: string | undefined, { partCount, sha256 }: { partCount?: number; sha256?: string } = {}) {
   const res = await call("POST", "/api/v1/assets/uploads", { "Content-Type": "application/json" },
-    JSON.stringify({ filename: "data.json", contentType: "application/json", size: PLAIN.length, ...(partCount && { partCount }), ...(sha256 && { sha256 }) }));
+    JSON.stringify({ filename: "data.json", contentType: "application/json", size: PLAIN.length, ...(partCount && { partCount }), sha256: sha256 ?? "0".repeat(64) }));
   expect(res.status).toBe(201);
   const { uploadId } = await res.json() as { uploadId: string };
+  if (!sha256) {
+    // Older releases could start a session without a hash.
+    const { uploadSessions } = runtime.deps;
+    const { sha256: _, blobScope: __, ...undeclared } = (await uploadSessions.find(uploadId))!;
+    await uploadSessions.save(undeclared, 3600);
+  }
   const put = async () => {
     await runtime.deps.storage.put(
       storageKey(uploadId, "data.json"), chunked(bytes, 1 << 20), "application/json", bytes.length,

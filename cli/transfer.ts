@@ -275,6 +275,34 @@ async function uploadPartWithRetry(url: string, data: Uint8Array, retries = 2): 
   throw new Error("Unreachable");
 }
 
+const PUT_RETRY_DELAYS_MS = [1000, 5000];
+
+/** After a 5xx nobody knows whether the bytes were stored; 409 and 429 refuse them. A 501 says that the store cannot do it. */
+const mayRetryPut = (status: number) => (status >= 500 && status !== 501) || status === 409 || status === 429;
+
+/**
+ * The URL is signed to create only. A 412 after a lost answer or a 5xx is taken
+ * as "the bytes arrived"; the completion checks them where it knows their hash.
+ * Any other 412 means that somebody else used the URL.
+ */
+async function putWithRetry(url: string, headers: Record<string, string>, data: Uint8Array, deps: TransferDeps): Promise<void> {
+  let mayBeStored = false;
+  for (let attempt = 0; ; attempt++) {
+    const last = attempt === PUT_RETRY_DELAYS_MS.length;
+    const res = await fetch(url, { method: "PUT", headers, body: data as BodyInit }).catch((e: unknown) => {
+      if (last) throw e;
+      return null;
+    });
+    if (res?.ok || (res?.status === 412 && mayBeStored)) return;
+    if (res && (last || !mayRetryPut(res.status))) {
+      throw new Error(`Direct upload to storage failed (${res.status}): ${await res.text()}\nTo send the file through the server instead, use --direct.`);
+    }
+    if (!res || res.status >= 500) mayBeStored = true;
+    await res?.body?.cancel().catch(() => {});
+    await deps.sleep(PUT_RETRY_DELAYS_MS[attempt]);
+  }
+}
+
 /** `owner` is the anonymous session that started the upload. Another command may have signed in since, or saved another session. */
 async function complete<T>(endpoint: string, uploadId: string, owner: string | undefined, parts?: { partNumber: number; etag: string }[]): Promise<T> {
   const res = await fetch(`${endpoint}${PATHS.completeUpload(uploadId)}`, {
@@ -292,7 +320,7 @@ async function complete<T>(endpoint: string, uploadId: string, owner: string | u
  * upload the parts, complete.
  * `null` when the server has no presigned uploads (501) or no such route.
  */
-async function runSession<T>(endpoint: string, path: string, u: SessionUpload): Promise<T | null> {
+async function runSession<T>(endpoint: string, path: string, u: SessionUpload, deps: TransferDeps): Promise<T | null> {
   const { source } = u;
   const isMultipart = source.size > MULTIPART_THRESHOLD;
   const partCount = isMultipart ? Math.ceil(source.size / PART_SIZE) : undefined;
@@ -347,15 +375,7 @@ async function runSession<T>(endpoint: string, path: string, u: SessionUpload): 
     return complete(endpoint, session.uploadId, owner, etags);
   }
 
-  const putRes = await fetch(session.url, {
-    method: "PUT",
-    headers: session.headers,
-    body: await source.read(0, source.size) as BodyInit,
-  });
-  if (!putRes.ok) {
-    const body = await putRes.text();
-    throw new Error(`Direct upload to storage failed (${putRes.status}): ${body}`);
-  }
+  await putWithRetry(session.url, session.headers, await source.read(0, source.size), deps);
   return complete(endpoint, session.uploadId, owner);
 }
 
@@ -366,7 +386,7 @@ async function runSession<T>(endpoint: string, path: string, u: SessionUpload): 
 async function sessionWithRetry<T>(endpoint: string, path: string, u: SessionUpload, deps: TransferDeps): Promise<T | null> {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await runSession<T>(endpoint, path, u);
+      return await runSession<T>(endpoint, path, u, deps);
     } catch (e) {
       if (hasCode(e, "blob_unavailable") && attempt < BLOB_UNAVAILABLE_RETRIES) {
         deps.log("The server could not store the upload because of a concurrent change; starting a new upload session.");

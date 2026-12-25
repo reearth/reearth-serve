@@ -773,10 +773,23 @@ describe("a session adds its version once", () => {
     expect(await swept(key)).toBe(true);
   });
 
-  test("a single PUT needs a declared hash, a multipart upload does not", async () => {
-    expect((await start({ filename: "x.txt", size: 1 })).status).toBe(400);
-    expect((await start({ filename: "x.txt", size: 1, partCount: 1 })).status).toBe(400);
-    expect((await start({ filename: "x.txt", size: 8, partCount: 2 })).status).toBe(201);
+  test.each(["/api/v1/assets/uploads", `/api/v1/assets/${ASSET}/uploads`])("a single PUT needs a declared hash, a multipart upload does not: %s", async (path) => {
+    await deps.sessions.save({ id: SESSION, createdAt: 1 } as never, 3600);
+    const begin = (body: Record<string, unknown>) => app.request(path, {
+      method: "POST", headers: { ...anonymous, "Content-Type": "application/json" }, body: JSON.stringify({ filename: "x.txt", ...body }),
+    });
+    for (const body of [{ size: 1 }, { size: 1, partCount: 1 }]) {
+      const refused = await begin(body);
+      expect(refused.status).toBe(400);
+      expect(await refused.json()).toEqual({ error: expect.stringContaining("sha256 is required") });
+    }
+    const signed = vi.spyOn(presigned, "generatePutUrl");
+    expect((await begin({ size: 1, sha256: "0".repeat(64) })).status).toBe(201);
+    expect(signed.mock.calls[0][3]).toEqual({ sha256: "0".repeat(64), createOnly: true });
+    expect((await begin({ size: 8, partCount: 2 })).status).toBe(201);
+    // An older client that sends no hash uploads directly when it gets a 501.
+    deps.presignedUrls = null;
+    expect((await begin({ size: 1 })).status).toBe(501);
   });
 
   test("a size that is not a whole number of bytes is refused", async () => {
