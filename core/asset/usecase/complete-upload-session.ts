@@ -1,7 +1,7 @@
 import type { AssetMetadata, AssetUploadResult, UploadPart, UploadSession } from "../model";
 import { detectArchiveFormat } from "../model";
 import { NO_ARCHIVE_SETTINGS, type ArchiveSettings } from "../archive-settings";
-import { ProjectGone, type AtomicWrites, type BlobAdoption, type FileStorage, type MetadataStore, type OriginalSource, type PresignedUrlGenerator, type UploadSessionStore } from "../repository";
+import { ProjectGone, type AtomicWrites, type BlobAdoption, type FileStorage, type MetadataStore, type OriginalSource, type PresignedUrlGenerator, type StorageUsageStore, type UploadSessionStore } from "../repository";
 import type { Job } from "../../job/model";
 import { assetRoot, storageKey } from "./shared";
 import { finaliseArchive, writtenKeys } from "./finalise-archive";
@@ -39,6 +39,7 @@ export async function completeUploadSession(
     blobRefs: BlobRefStore;
     /** `BLOB_STORAGE_ENABLED`. Off: no adoption, and no hash that a job would have to confirm. */
     blobStorage?: boolean;
+    storageUsage?: Pick<StorageUsageStore, "admit">;
   },
 ): Promise<(AssetUploadResult & { asset: AssetMetadata }) | null> {
   const { id } = session;
@@ -82,6 +83,15 @@ export async function completeUploadSession(
     // completion by a release that does not consult the ledger.
     await endRefusedSession(sessions, session, refusal);
     throw refusal;
+  }
+
+  // Before the index of a zip is written, which nothing would remove if the client gave up after a refusal.
+  try {
+    await options.storageUsage?.admit(options.usageScopes ?? [], head.size);
+  } catch (e) {
+    const faster = await alreadyCompleted();
+    if (faster) return faster;
+    throw e;
   }
 
   const finalised = await finaliseArchive(

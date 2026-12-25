@@ -6,6 +6,7 @@ import { SignJWT, type JWTVerifyGetKey } from "jose";
 import { createApp } from "../../core/app";
 import { handleScheduled } from "../../core/cleanup/handler";
 import { accessToken, API_HOST, bearer, keyFor, multipart, onApi, type Fixture } from "../../adapters/memory/gcs-fixture";
+import { writeZip } from "../../adapters/memory/zip";
 import { SqlAtomicWrites } from "../../adapters/sql/writes";
 import type { SqlClient } from "../../core/sql/port";
 import { MIN_CHUNK_BYTES } from "../../core/compat/gcs/app";
@@ -280,6 +281,7 @@ describe("uploads of bytes the project already holds, against a quota of 100 byt
     const key = `assets/${uploadId}/p.zip`;
     await runtime.deps.storage.put(key, new Blob([new Uint8Array(60)]).stream(), "application/zip", 60);
 
+    skipEarlyCheck();
     expect(await call("POST", `/assets/uploads/${uploadId}/complete`)).toMatchObject(REFUSED);
     expect(await references(60)).toBe(1);
     expect(await runtime.deps.blobRefs.find(key)).toMatchObject({ state: "uploading" });
@@ -292,6 +294,45 @@ describe("uploads of bytes the project already holds, against a quota of 100 byt
     expect(await references(60)).toBe(2);
     expect(await runtime.deps.blobRefs.find(key)).toMatchObject({ state: "retired" });
     expect(await usage()).toEqual([130, 3]);
+  });
+});
+
+describe("a presigned zip whose directory is large enough for an index", () => {
+  const zip = writeZip(Array.from({ length: 1024 }, (_, i) => ({ name: `f${i}`, data: new Uint8Array(0), commentPadding: 1024 })));
+  const body = { filename: "p.zip", size: zip.length, sha256: createHash("sha256").update(zip).digest("hex") };
+  const indexes = async () => (await stored()).filter((key) => key.endsWith("/_archive/container.v1"));
+  async function begin(target: string) {
+    await start({ STORAGE_QUOTA_PROJECT_BYTES: String(zip.length + 10) });
+    const first = target === "a version" ? (await upload(5)).body.asset.id : null;
+    const { uploadId } = (await (first
+      ? call("POST", `/assets/${first}/uploads`, JSON.stringify(body), { ...owner, "Content-Type": "application/json" })
+      : openSession(body))).body;
+    const key = first ? `assets/${first}/v/${uploadId}/p.zip` : `assets/${uploadId}/p.zip`;
+    await runtime.deps.storage.put(key, new Blob([zip as BlobPart]).stream(), "application/zip", zip.length);
+    return () => call("POST", `/assets/uploads/${uploadId}/complete`);
+  }
+
+  test.each(["an asset", "a version"])("%s refused by the quota writes no index, and completes once there is room", async (target) => {
+    const complete = await begin(target);
+    const other = await upload(20);
+    expect(other.status).toBe(201);
+    expect(await complete()).toMatchObject(REFUSED);
+    expect(await indexes()).toEqual([]);
+    expect((await call("DELETE", `/assets/${other.body.asset.id}`)).status).toBe(204);
+    expect((await complete()).status).toBe(201);
+    expect(await indexes()).toHaveLength(1);
+  });
+
+  test.each(["an asset", "a version"])("%s that another request completed first is the answer, although it took the last room", async (target) => {
+    const complete = await begin(target);
+    const { storageUsage } = runtime.deps;
+    const admit = storageUsage.admit.bind(storageUsage);
+    vi.spyOn(storageUsage, "admit").mockImplementationOnce(async (...args) => {
+      expect((await complete()).status).toBe(201);
+      return admit(...args);
+    });
+    expect((await complete()).status).toBe(201);
+    expect(await indexes()).toHaveLength(1);
   });
 });
 
