@@ -71,7 +71,6 @@ export function registerUploadRoute(app: Hono<AppEnv>) {
     const { project } = projectResult;
     const sessionId = await c.get("startSession")();
 
-
     try {
       const result = await uploadAsset(
         writes,

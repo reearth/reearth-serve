@@ -2,7 +2,7 @@ Completing an upload skips the project check on its session.
 kills: core/route-policy.test.ts POST /api/v1/assets/uploads/:id/complete -- anonymous reached POST /api/v1/assets/uploads/:id/complete:
 
 diff --git a/core/asset/handler/complete-upload-session.ts b/core/asset/handler/complete-upload-session.ts
-index 12a50ad3..fda621a9 100644
+index d84f4376..6723ca54 100644
 --- a/core/asset/handler/complete-upload-session.ts
 +++ b/core/asset/handler/complete-upload-session.ts
 @@ -123,8 +123,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {

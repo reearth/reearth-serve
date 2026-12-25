@@ -103,10 +103,6 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
     const baseUrl = c.get("baseUrl");
     const { id } = c.req.valid("param");
 
-    // Re-verify that the completer still has access to the project the session
-    // was created for. createUploadSession stamped the projectId after a
-    // membership check; revisiting here closes the window where access could
-    // have been revoked before completion.
     const session = await sessions.find(id);
     if (!session) return completedVersion(c, id);
     if (isVersionUploadSession(session)) {
@@ -120,6 +116,10 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
       }
     }
 
+    // Re-verify that the completer still has access to the project the session
+    // was created for. createUploadSession stamped the projectId after a
+    // membership check; revisiting here closes the window where access could
+    // have been revoked before completion.
     let project: Project | null = null;
     if (session.projectId) {
       const access = await authorizeProject(accessCtx(c), session.projectId, "create_asset");
