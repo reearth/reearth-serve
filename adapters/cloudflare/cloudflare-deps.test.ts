@@ -28,6 +28,13 @@ describe("buildDeps", () => {
     expect(() => buildDeps({ ...env, [setting]: { get() {} } } as unknown as Env, archives)).toThrow(`${setting} must be a string`);
   });
 
+  test("a SIGNING_SECRET under 32 characters is not used", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const secretOf = (SIGNING_SECRET: string) => buildDeps({ ...env, SIGNING_SECRET }, archives).signingSecret;
+    expect([secretOf("s".repeat(31)), secretOf("s".repeat(32))]).toEqual([undefined, "s".repeat(32)]);
+    vi.restoreAllMocks();
+  });
+
   test("R2_SCOPED_CREDENTIALS reaches the launcher as set", () => {
     for (const R2_SCOPED_CREDENTIALS of ["true", "false", "yes", undefined]) {
       expect(buildDeps({ ...env, R2_SCOPED_CREDENTIALS }, archives).containers).toMatchObject({ config: { scopedCredentials: R2_SCOPED_CREDENTIALS } });

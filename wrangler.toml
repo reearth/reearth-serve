@@ -117,8 +117,8 @@ EXTRACTION_STUCK_THRESHOLD_SECONDS = "1800"
 
 # Password-protected sites (ADR-013 B7) need one more secret, the HMAC key the
 # viewer's auth cookie is signed with. Delivery tokens (ADR-014 §4) use their
-# own key ring, so it signs cookies only:
-#   wrangler secret put SIGNING_SECRET   # 32+ random bytes, e.g. `openssl rand -base64 32`
+# own key ring, so it signs cookies and GCS access tokens (ADR-019) only:
+#   wrangler secret put SIGNING_SECRET   # 32 random characters or more, e.g. `openssl rand -base64 32`
 # A secret, not a var: it is a key, it must not sit in version control, and it
 # survives deploys. Until it is set, protecting an asset is refused (503) and an
 # already-protected asset answers 503 rather than serving its bytes — fail

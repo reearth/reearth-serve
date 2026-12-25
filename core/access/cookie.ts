@@ -61,8 +61,11 @@ function toHex(bytes: Uint8Array): string {
   return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-async function sign(secret: string, claims: string): Promise<string> {
-  const payload = `${MAC_LABEL}${SEPARATOR}${claims}`;
+const sign = (secret: string, claims: string) => macHex(secret, MAC_LABEL, claims);
+
+/** HMAC-SHA256 in hex. The label keeps the uses of one secret apart. */
+export async function macHex(secret: string, label: string, text: string): Promise<string> {
+  const payload = `${label}${SEPARATOR}${text}`;
   const key = await crypto.subtle.importKey(
     "raw",
     new TextEncoder().encode(secret),

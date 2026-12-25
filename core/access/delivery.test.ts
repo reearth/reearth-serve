@@ -7,7 +7,7 @@
  * Everything runs against the in-memory adapters from `core/testing/`, so the
  * routing, the zod validation, the authorization and the stores all take part.
  */
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import {
   ASSET_ID, fixture, INDEX_HTML, protect, SINGLE_FILE_ID, TEST_ITERATIONS, VERSION_ID,
 } from "../../adapters/memory/fixture";
@@ -16,6 +16,9 @@ import { setAssetAccess } from "../asset/usecase";
 import { APEX_COOKIE, SITE_COOKIE } from "./cookie";
 import { RATE_LIMIT_PER_IP } from "./ratelimit";
 import { MemoryKeyValue } from "../../adapters/memory/memory-kv";
+import { createSqliteClient } from "../../adapters/memory/sqlite-node";
+import { SqlRequestLimits } from "../../adapters/sql/request-limits";
+import type { LimitGrant, LimitRule } from "../limits/port";
 
 const PASSWORD = "correct-horse-battery";
 const BROWSER = { Accept: "text/html,application/xhtml+xml" };
@@ -182,42 +185,46 @@ describe("Authorization: Basic", () => {
 });
 
 describe("the password memo (ADR-013 B7)", () => {
-  /** A KeyValue that counts the calls the limiter makes. */
-  class CountingKeyValue extends MemoryKeyValue {
+  class CountingLimits extends SqlRequestLimits {
     calls = 0;
-    override async get(key: string) { this.calls++; return super.get(key); }
-    override async put(key: string, value: string, o?: { ttlSeconds?: number }) { this.calls++; return super.put(key, value, o); }
-    override async delete(key: string) { this.calls++; return super.delete(key); }
+    constructor() { super(createSqliteClient()); }
+    override async take(rule: LimitRule, now: number) { this.calls++; return super.take(rule, now); }
+    override async refund(grant: LimitGrant) { this.calls++; return super.refund(grant); }
   }
+  const from = { "CF-Connecting-IP": "203.0.113.30" };
+  /** One for the client and one for the asset, each counted and given back. */
+  const CALLS_OF_ONE_CHECK = 4;
 
-  test("a verified password skips the limiter's KV reads and deletes, for Basic and the form alike", async () => {
+  test("only a check writes: not a verified password, for Basic and the form alike, and not a cookie", async () => {
     const memoPassword = "memo-only-password";
-    const cache = new CountingKeyValue();
-    const { app, metadata } = await siteFixture({ deps: { cache } });
+    const requestLimits = new CountingLimits();
+    const { app, metadata } = await siteFixture({ deps: { requestLimits } });
     await protect(metadata, ASSET_ID, memoPassword);
 
-    const posted = await submit(app, `/files/${ASSET_ID}/_serve/auth`, { password: memoPassword, next: "/" });
+    const posted = await submit(app, `/files/${ASSET_ID}/_serve/auth`, { password: memoPassword, next: "/" }, from);
     expect(posted.status).toBe(303);
-    expect(cache.calls).toBe(2);
+    expect(requestLimits.calls).toBe(CALLS_OF_ONE_CHECK);
 
-    cache.calls = 0;
+    requestLimits.calls = 0;
     for (let i = 0; i < 3; i++) {
-      const res = await app.request(`/files/${ASSET_ID}`, { headers: basic(memoPassword) });
+      const res = await app.request(`/files/${ASSET_ID}`, { headers: { ...basic(memoPassword), ...from } });
       expect(res.status).toBe(200);
     }
-    expect(cache.calls).toBe(0);
+    const cookie = await app.request(`/files/${ASSET_ID}`, { headers: { Cookie: cookieFrom(posted) } });
+    expect(cookie.status).toBe(200);
+    expect(requestLimits.calls).toBe(0);
   });
 
   test("a password change misses the memo", async () => {
-    const cache = new CountingKeyValue();
-    const { app, metadata } = await siteFixture({ deps: { cache } });
+    const requestLimits = new CountingLimits();
+    const { app, metadata } = await siteFixture({ deps: { requestLimits } });
     await protect(metadata, ASSET_ID, "memo-version-password");
-    expect((await app.request(`/files/${ASSET_ID}`, { headers: basic("memo-version-password") })).status).toBe(200);
+    expect((await app.request(`/files/${ASSET_ID}`, { headers: { ...basic("memo-version-password"), ...from } })).status).toBe(200);
     // Same password, new password_version: verified again from scratch.
     await protect(metadata, ASSET_ID, "memo-version-password");
-    cache.calls = 0;
-    expect((await app.request(`/files/${ASSET_ID}`, { headers: basic("memo-version-password") })).status).toBe(200);
-    expect(cache.calls).toBe(2);
+    requestLimits.calls = 0;
+    expect((await app.request(`/files/${ASSET_ID}`, { headers: { ...basic("memo-version-password"), ...from } })).status).toBe(200);
+    expect(requestLimits.calls).toBe(CALLS_OF_ONE_CHECK);
   });
 });
 
@@ -305,6 +312,24 @@ describe("the password form", () => {
     expect(res.headers.get("Retry-After")).not.toBeNull();
   });
 
+  test("503 and no cookie when the attempt cannot be counted, while a cookie still works", async () => {
+    const { app, metadata, deps } = await siteFixture();
+    await protect(metadata, ASSET_ID, "limiter-down-password");
+    const form = () => submit(app, `/files/${ASSET_ID}/_serve/auth`, { password: "limiter-down-password" });
+    const cookie = cookieFrom(await form());
+    await protect(metadata, SINGLE_FILE_ID, "limiter-down-password-2");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(deps.requestLimits, "take").mockRejectedValue(new Error("database is locked"));
+    const posted = await submit(app, `/files/${SINGLE_FILE_ID}/_serve/auth`, { password: "limiter-down-password-2" });
+    const sent = await app.request(`/files/${SINGLE_FILE_ID}`, { headers: basic("limiter-down-password-2") });
+    for (const res of [posted, sent]) {
+      expect([res.status, res.headers.get("Set-Cookie"), res.headers.get("Cache-Control")]).toEqual([503, null, "no-store"]);
+      expect(Number(res.headers.get("Retry-After"))).toBeGreaterThan(0);
+    }
+    expect((await app.request(`/files/${ASSET_ID}`, { headers: { Cookie: cookie } })).status).toBe(200);
+    log.mockRestore();
+  });
+
   test("there is no auth endpoint on a public asset", async () => {
     const { app } = await siteFixture();
     const res = await submit(app, `/files/${ASSET_ID}/_serve/auth`, { password: PASSWORD });
@@ -324,6 +349,50 @@ describe("the password form", () => {
     // The POST route wins: the file is only ever reachable on GET.
     expect(res.status).toBe(303);
     expect(metadata.protectionCalls).toBeGreaterThan(0);
+  });
+});
+
+describe("guessing over HTTP", () => {
+  /** Refuses what Workers KV refuses. */
+  class StrictKeyValue extends MemoryKeyValue {
+    override async put(key: string, value: string, options?: { ttlSeconds?: number }) {
+      if ((options?.ttlSeconds ?? 60) < 60) throw new Error("expiration_ttl must be at least 60");
+      return super.put(key, value, options);
+    }
+  }
+
+  async function guesses(count: number, address: (i: number) => string, together = false) {
+    const { app, metadata } = await siteFixture({ deps: { cache: new StrictKeyValue() } });
+    await protect(metadata, ASSET_ID, PASSWORD);
+    const one = async (i: number) =>
+      (await app.request(`/files/${ASSET_ID}`, { headers: { ...basic(`guess-${i}`), "CF-Connecting-IP": address(i) } })).status;
+    const statuses: number[] = [];
+    if (together) return { statuses: await Promise.all(Array.from({ length: count }, (_, i) => one(i))), one };
+    for (let i = 0; i < count; i++) statuses.push(await one(i));
+    return { statuses, one };
+  }
+  const checked = (statuses: number[]) => statuses.filter((status) => status !== 429).length;
+
+  test("from the addresses of one IPv6 /64", async () => {
+    const { statuses } = await guesses(40, (i) => `2001:db8:1:2::${(i + 1).toString(16)}`);
+    expect(checked(statuses)).toBe(RATE_LIMIT_PER_IP);
+  });
+
+  test("with 500 requests at once", async () => {
+    const { statuses } = await guesses(500, () => "203.0.113.20", true);
+    expect(checked(statuses)).toBe(RATE_LIMIT_PER_IP);
+  });
+
+  test("in the last minute of a window", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 1_800_000_000_000 });
+    try {
+      const { statuses, one } = await guesses(1, () => "203.0.113.21");
+      vi.setSystemTime(Date.now() + 15 * 60_000 - 30_000);
+      for (let i = 1; i < 40; i++) statuses.push(await one(i));
+      expect(checked(statuses)).toBe(RATE_LIMIT_PER_IP);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
