@@ -404,7 +404,7 @@ These limits remain:
   failed job does not extend it.
 - A job shows `failed` between a stop and the next run, up to about 10 minutes, and
   then `running` again. Its text says that the
-  next run starts by itself. An asset that cannot be served before its extraction
+  next run starts by itself unless the job is out of retries. An asset that cannot be served before its extraction
   shows `failed` for that time too. If the
   last files are refused for good, the job completes with their count only after
   the three stops, about 30 minutes later. In a zip that includes a single such
