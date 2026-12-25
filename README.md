@@ -103,6 +103,7 @@ Point the CLI at a deployment with `REEARTH_SERVE_ENDPOINT=https://api.example.c
 | `app/` | React Router frontend |
 | `cli/` | CLI client (Commander.js) |
 | `container/archive-extractor/` | Archive extraction container (Go) — ZIP/tar/tar.gz → R2 |
+| `container/thumbnail/` | Thumbnail container (Go, libvips) for the images that the Worker does not decode itself. It gets signed URLs for one image and its thumbnails, and no object store key |
 | `e2e/` | E2E tests |
 | `docs/adr/` | Architecture Decision Records |
 
@@ -110,7 +111,7 @@ Point the CLI at a deployment with `REEARTH_SERVE_ENDPOINT=https://api.example.c
 
 | Store | Backend | Entities | Rationale |
 |-------|---------|----------|-----------|
-| D1 | SQLite | Assets, Jobs, Projects, Workspaces, Members, Storage Usage | Strong consistency, atomic operations, relational queries |
+| D1 | SQLite | Assets, Jobs, Projects, Workspaces, Members, Storage Usage, Events, Webhooks | Strong consistency, atomic operations, relational queries |
 | KV | Key-Value | Sessions, Upload Sessions | TTL auto-expiration for ephemeral data |
 | R2 | Object Storage | File content | Zero egress cost, Range request support |
 
@@ -158,16 +159,18 @@ SSR on Node is out of scope, and any other path returns 404 saying so.
 | `COMPAT_SIGNED_PATH_PREFIX` | (unset) | Path an application puts in front of a V4 signed URL's path after signing, such as `/uploads`. A signed request is checked against its path as received, then with the prefix removed (ADR-019 §4). Must start with `/`; anything else fails at startup |
 | `COMPAT_OBJECTS_HOST` | (unset) | Read-only public objects host of ADR-019 §6, e.g. `objects.example.com` (with `{bucket}.objects.example.com`); a bare `host[:port]` like `COMPAT_GCS_HOST`. Serves `GET` and `HEAD` of an object's key to anonymous visitors through `/files` (see [Public objects host](#public-objects-host)); every other method, `OPTIONS` included, answers 405. It may not equal, sit under or sit over the `BASE_URL` host, `COMPAT_GCS_HOST` or the `SITE_HOST_SUFFIX` base; startup fails if it does. Unset ⇒ off |
 | `CERBOS_ENDPOINT` | (unset) | Cerbos PDP base URL (http or https); unset ⇒ the built-in policy table decides (see [Authorization](#authorization)). Any other value fails at startup |
+| `AUTHORIZATION_SLOW_LOG_MS` | (unset) | Logs each decision on a workspace, or on a project in one, that takes at least this many milliseconds (ADR-016). Decisions for storage compatibility credentials are not logged. The line names no caller, workspace or project. `0` logs every decision; unset ⇒ none. Any value but a whole number fails at startup. On Cloudflare it is a `[vars]` entry in `wrangler.toml`; a wrong value there does not stop the deploy, and API and file requests then answer 500 |
 | `OBJECT_STORE_*` | (unset) | S3-compatible bucket for uploaded files (see [File storage](#file-storage)); unset ⇒ files stay in memory and are lost on restart |
 | `CONTAINER_LAUNCHER` | `none` | What runs archive extraction and the thumbnails of large images: `docker` here, `ecs` or `cloud-run` in the images for those clouds. With `none`, archives are not extracted. See the [self-hosting guide](./docs/self-hosting.md#settings) |
 | `BLOB_STORAGE_ENABLED` | (unset) | `"true"` to store uploads by hash, once per workspace (ADR-017 §7). Turn it on only when every instance runs a release that reads this storage: from then on you can only go back to such a release, even after turning it off |
 | `INTEGRITY_BACKFILL_ENABLED` | (unset) | Needs `BLOB_STORAGE_ENABLED`. `"true"` to have the cron hash assets and versions stored before hashes were recorded (ADR-017 P4); hashing runs in process on this runtime |
 | `INTEGRITY_BACKFILL_BATCH_SIZE` | `2` | How many backfill jobs may be open at once |
 | `ORIGINAL_VERSIONS` | `off` | `on` makes the original upload of every asset its version 0, so it can be listed and made active again after an overwrite. The cron adds it to existing assets, with one event for each. `undo` takes it back. Set either only when no older release is serving ([ADR-005](./docs/adr/005-asset-versioning.md#rollout-and-rollback)). On Cloudflare it is a `[vars]` entry in `wrangler.toml` |
+| `STORAGE_QUOTA_PROJECT_BYTES` / `STORAGE_QUOTA_WORKSPACE_BYTES` / `STORAGE_QUOTA_ANONYMOUS_BYTES` | (unset) | Most bytes that each project, each workspace, and all anonymous uploads together may hold (see [Storage usage and quotas](#storage-usage-and-quotas)). A whole number of bytes from 1 to 2^53 - 1; unset ⇒ no limit. Any other value fails at startup. On Cloudflare they are `[vars]` entries in `wrangler.toml`; a wrong value there does not stop the deploy, and API and file requests then answer 500 |
 
 Cloudflare drives the cron trigger and the queue consumers for you; on Node the
-operator does. One tick — cleanup, both queue drains, and the `kv` expiry sweep —
-runs on demand:
+operator does. One tick (event expiry and webhook upkeep, cleanup, both queue drains, and the
+`kv` expiry sweep) runs on demand:
 
 ```bash
 curl -X POST -H "Authorization: Bearer $INTERNAL_API_SECRET" \
@@ -518,9 +521,25 @@ not available**: `v<n>--` has no meaning on a domain the customer owns, so
 `PATCH {previews: true}` is a `400` — use the subdomain form for review. See
 [ADR-013 B5](./docs/adr/013-static-site-hosting.md).
 
-**Caching.** Every file response carries an `ETag`; `If-None-Match` answers `304`. Asset-ID URLs follow the active version, so every file and thumbnail at them is `max-age=0, must-revalidate` — switching the active version is a blue/green cut-over that every file honours on its next request, and rolling back is switching again. Version-ID URLs (`/files/:versionId/...`) are immutable and cached for a year; use them where a long-lived cache matters (a tileset pulled by a viewer). The URLs of version 0, thumbnails included, are immutable only from 24 hours after the upload. While an upload's declared hash is still being checked, its files and thumbnails at the version-ID URL are `max-age=0, must-revalidate`. The files of an archive are another exception: their version-ID URLs are `max-age=0, must-revalidate` too until an extraction completes, because files and the site's rules are still to come, and an extracted copy has another `ETag` than an entry read in place. It stays so when the extraction failed or was skipped. The uploaded archive itself does not wait for the extraction, except in the versions uploaded before 2026-11-08 that [ADR-005](./docs/adr/005-asset-versioning.md) describes. Gzip-stored files send `Vary: Accept-Encoding`.
+**Caching.** Every file response carries an `ETag`; `If-None-Match` answers `304`. Asset-ID URLs follow the active version, so every file and thumbnail at them is `max-age=0, must-revalidate` — switching the active version is a blue/green cut-over that every file honours on its next request, and rolling back is switching again. Version-ID URLs (`/files/:versionId/...`) are immutable and cached for a year; use them where a long-lived cache matters (a tileset pulled by a viewer). The URLs of version 0, thumbnails included, are immutable only from 24 hours after the upload. While an upload's declared hash is still being checked, its files and thumbnails at the version-ID URL are `max-age=0, must-revalidate`. The files of an archive are another exception: their version-ID URLs are `max-age=0, must-revalidate` too until an extraction completes, because files and the site's rules are still to come, and an extracted copy has another `ETag` than an entry read in place. It stays so when the extraction failed or was skipped. The uploaded archive itself does not wait for the extraction, except in the versions uploaded before 2026-11-08 that [ADR-005](./docs/adr/005-asset-versioning.md) describes. Gzip-stored files send `Vary: Accept-Encoding`. Thumbnails that are generated again keep their URLs, so a browser that cached one at a version-ID URL can show the old copy for up to a year.
 
-Uploaded JPEG/PNG/WebP/GIF images get four WebP thumbnails generated automatically: `xs` (64 px), `sm` (128 px), `md` (512 px), `lg` (1280 px). `xs` is sized to fit comfortably inside Cesium's billboard TextureAtlas on mobile. Generation is asynchronous via a queue and serves static from R2 thereafter — see [ADR-009](./docs/adr/009-image-thumbnail-generation.md).
+Uploaded JPEG/PNG/WebP/GIF images get up to four WebP thumbnails generated automatically: `xs` (64 px), `sm` (128 px), `md` (512 px), `lg` (1280 px). `xs` is sized to fit comfortably inside Cesium's billboard TextureAtlas on mobile. Generation is asynchronous via a queue and serves static from R2 thereafter — see [ADR-009](./docs/adr/009-image-thumbnail-generation.md).
+
+Once an image has thumbnails, the asset or version in the API has `thumbnails: { generatedAt, sizes }`. `sizes` lists the ones that exist: a small image has fewer than four.
+
+To generate thumbnails again, for example when they are missing, send `POST /api/v1/assets/:id/thumbnails` for the active version (the latest when none is set), or `POST /api/v1/assets/:id/versions/:versionId/thumbnails` for a given one. Both need permission to update the asset. They answer `202` with `requestedAt`. The work is done when `thumbnails.generatedAt` is at least that value on the version that was asked for. For the active version, that is `currentVersion.thumbnails` in the asset response, or `thumbnails` on the asset itself when it has no versions. One version is accepted once in five minutes, and one project (or one session, for assets without a project) 60 times in each window of an hour. Beyond that the answer is `429` with `Retry-After`. A file that never gets thumbnails answers `422`, a source file that is gone `409`, and a server that cannot make thumbnails for this image `501`. After a `503`, try again.
+
+## Storage usage and quotas
+
+`GET /api/v1/projects/:id` and `GET /api/v1/workspaces/:id` include `storageUsage`:
+
+```json
+{ "totalSize": 1234567, "assetCount": 5, "updatedAt": 1710000000000 }
+```
+
+`totalSize` is the bytes of the uploaded files, every version included. Extracted files and thumbnails are not counted, and a file that is stored once by hash counts for each asset and version that has it. So the bucket can hold more or less than this. The field is `null` while nothing has been counted. The lists of projects and workspaces do not have it. Scheduled runs recount all counters, a part in each run, at most once a day.
+
+An operator can limit projects, workspaces and anonymous uploads with the three `STORAGE_QUOTA_*` settings [above](#running-on-node-api-only). All are off by default. An upload that does not fit answers `413` with `{"error":"Storage quota exceeded for this project"}` (or `this workspace`, or `anonymous uploads`). The GCS-compatible API answers its own `413`, and the S3-compatible API `403` with the code `QuotaExceeded`. What is stored already can still be read and deleted. See [ADR-004](./docs/adr/004-storage-usage-tracking.md).
 
 ## Authorization
 
@@ -545,7 +564,7 @@ One policy table, `POLICY` in `core/auth/permissions.ts`, gives each action on a
 | `project` | `manage_webhooks` |  |  | ✓ | ✓ |
 | `project` | `manage_compat` |  |  | ✓ | ✓ |
 
-A denied caller gets 404 on asset, job, upload and project routes, so the answer does not confirm that the target exists. Project create, workspace delete, the member routes and the storage compatibility routes that change state answer 403 to a member who lacks the role. Nobody can grant, change or remove a role above their own. Deleting a workspace that still has projects answers 409. Delete its projects first. No route uses `manage_webhooks` yet.
+A denied caller gets 404 on asset, job, upload and project routes, so the answer does not confirm that the target exists. Project create, workspace delete, the member routes, the event log, the webhook routes and the storage compatibility routes that change state answer 403 to a member who lacks the role. Nobody can grant, change or remove a role above their own. Deleting a workspace that still has projects answers 409. Delete its projects first. The event log and the webhook routes need `manage_webhooks`.
 
 Set `CERBOS_ENDPOINT` to send each decision to your own Cerbos PDP. Serve sends resource kind `workspace` or `project`, the workspace or project id as the resource id, `attr.workspaceId`, and the caller's workspace role as its one principal role. Serve refuses a role below the table's minimum without asking Cerbos, so a policy can deny more than the table but never allow more. A policy that denies one project does not hide that project's rows from the workspace-scoped or unscoped lists. [`docs/examples/cerbos/`](./docs/examples/cerbos/) holds policies that mirror the table, and `npm run check` fails if they drift from it. To run them:
 
@@ -608,6 +627,8 @@ npm run cli -- file sync <id> ./local           # SHA-256 / MD5 / size diff sync
 npm run cli -- file sync --delete <id> ./local  # sync + remove extra local files
 npm run cli -- file thumb <id> --size xs        # download xs thumbnail (default md)
 npm run cli -- file thumb <id> --size md --url  # print URL without downloading
+npm run cli -- file thumb <id> --regenerate     # generate all sizes again, for the active version
+npm run cli -- file thumb <id> --regenerate --version-id <vid>   # for this version
 npm run cli -- file cp -r <id>:. ./out --password   # protected asset: prompts, then sends Basic
 REEARTH_SERVE_SITE_PASSWORD=… npm run cli -- file sync <id> ./local   # same, non-interactive
 # Without a password, `file cp` and `file sync` send your login token, which opens a restricted asset
@@ -621,20 +642,30 @@ npm run cli -- job retry <id>
 npm run cli -- project list
 npm run cli -- project create <name>             # in the default workspace, when one is set
 npm run cli -- project create <name> --workspace <id>
-npm run cli -- project show <id>
+npm run cli -- project show <id>                 # with its storage usage
 npm run cli -- project delete <id>               # refused while the project still has an asset
 npm run cli -- project use <id>                 # set default project
 
 # Workspace management
 npm run cli -- workspace list
 npm run cli -- workspace create <name>
-npm run cli -- workspace show <id>
+npm run cli -- workspace show <id>              # with its storage usage
 npm run cli -- workspace delete <id>
 npm run cli -- workspace use <id>               # set default workspace
 npm run cli -- workspace member list
 npm run cli -- workspace member add <userId> --role editor
 npm run cli -- workspace member update <userId> --role admin
 npm run cli -- workspace member remove <userId>
+
+# Event log and webhooks, of the default project or --project <id>
+# Without WEBHOOK_SECRET_KEYS on the server, all but `event list` and `webhook listen` answer 501
+npm run cli -- event list --type "asset.version.*"
+npm run cli -- webhook create --url https://hooks.example.com/serve --events "asset.*"   # prints the signing secret once
+npm run cli -- webhook list                     # also get, update, enable, disable, delete, rotate-secret
+npm run cli -- webhook deliveries <webhookId> --status failed
+npm run cli -- webhook listen --forward-to http://localhost:3000/hook         # forward new events to this machine
+npm run cli -- webhook trigger asset.version.created --to <webhookId>         # send a made-up event
+npm run cli -- webhook replay --failed --to <webhookId>                       # send failed events again, at most 100 a call
 
 # Authentication
 npm run cli -- login --issuer <url> --client-id <id> --audience <value>
