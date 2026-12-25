@@ -3,6 +3,11 @@ import type { ListOptions, ListResult } from "../asset/repository";
 
 export interface JobStore {
   save(job: Job): Promise<void>;
+  /**
+   * Writes `next` only while the job is as it was `seen`. False when it has
+   * another state by now, or is gone, and nothing was written.
+   */
+  replace(seen: Pick<Job, "status" | "updatedAt">, next: Job): Promise<boolean>;
   find(id: string): Promise<Job | null>;
   /** The newest job of `type` for an asset. */
   findForAsset(assetId: string, type: JobType): Promise<Job | null>;

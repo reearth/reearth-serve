@@ -10,6 +10,9 @@ import { denyAnonymousUpload } from "./shared";
 import { jobResponseSchema, idParamSchema } from "../../../shared/openapi";
 import { jsonError, jsonResponse } from "../../openapi";
 import { failureClassOf } from "../../job/failure-class";
+import type { Job } from "../../job/model";
+
+const isOpen = ({ status }: Job) => status === "pending" || status === "running";
 
 export function registerExtractRoute(app: Hono<AppEnv>) {
   app.post("/:id/extract",
@@ -21,6 +24,7 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
         201: jsonResponse("Extraction job created", jobResponseSchema),
         400: jsonError("Bad request"),
         404: jsonError("Asset not found"),
+        409: jsonError("The extraction job changed meanwhile"),
       },
     }),
     zValidator("param", idParamSchema),
@@ -48,21 +52,17 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
     }
 
     // If a job already exists and is pending/running, return it
-    if (asset.jobId) {
-      const existingJob = await jobs.find(asset.jobId);
-      if (existingJob && (existingJob.status === "pending" || existingJob.status === "running")) {
-        return c.json({ job: existingJob });
-      }
-    }
+    const existingJob = await jobs.find(id);
+    if (existingJob && isOpen(existingJob)) return c.json({ job: existingJob });
 
     // Create new extraction job
     const now = Date.now();
     const sessionId = c.get("sessionId");
-    const job = {
+    const job: Job = {
       id,
       assetId: id,
-      type: "archive-extraction" as const,
-      status: "pending" as const,
+      type: "archive-extraction",
+      status: "pending",
       failureClass: failureClassOf("archive-extraction", asset.archiveFormat),
       createdAt: now,
       updatedAt: now,
@@ -73,7 +73,10 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
     asset.status = "pending";
     asset.jobId = id;
     // Job row and its asset mirror in one atomic write (ADR-012 §3).
-    await c.get("writes").saveJob({ job, asset });
+    if (!(await c.get("writes").saveJob({ job, asset, seen: existingJob ?? undefined }))) {
+      const current = await jobs.find(id);
+      return current && isOpen(current) ? c.json({ job: current }) : c.json({ error: "The job changed meanwhile" }, 409);
+    }
 
     // Enqueue
     if (extractionQueue) {

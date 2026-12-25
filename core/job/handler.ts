@@ -89,6 +89,8 @@ jobRoutes.get("/:id",
   },
 );
 
+const JOB_CHANGED = "The job changed meanwhile";
+
 jobRoutes.post("/:id/retry",
   describeRoute({
     tags: ["Jobs"],
@@ -97,6 +99,7 @@ jobRoutes.post("/:id/retry",
       200: jsonResponse("Job restarted", jobSchema),
       400: jsonError("Job already completed, or nothing left to run"),
       404: jsonError("Job not found"),
+      409: jsonError("The job changed meanwhile"),
     },
   }),
   zValidator("param", idParamSchema),
@@ -109,6 +112,7 @@ jobRoutes.post("/:id/retry",
     if (job.status === "completed") {
       return c.json({ error: "Job already completed" }, 400);
     }
+    const restarted: Job = { ...job, status: "pending", retryCount: 0, updatedAt: Date.now() };
 
     if (job.type === VERIFICATION_JOB_TYPE) {
       // A rejected upload is gone and a verified one is settled: either way
@@ -117,12 +121,9 @@ jobRoutes.post("/:id/retry",
         ? await versionVerificationMessageForJob(job, c.get("versions"))
         : await verificationMessageForJob(job, c.get("metadata"));
       if (!message) return c.json({ error: "Nothing left to verify" }, 400);
-      job.status = "pending";
-      job.retryCount = 0;
-      job.updatedAt = Date.now();
-      await jobs.save(job);
+      if (!(await jobs.replace(job, restarted))) return c.json({ error: JOB_CHANGED }, 409);
       await c.get("verificationQueue")?.send(message);
-      return c.json(job);
+      return c.json(restarted);
     }
 
     if (job.type === BACKFILL_JOB_TYPE) {
@@ -130,22 +131,16 @@ jobRoutes.post("/:id/retry",
       // closed because the object was missing can be re-armed here.
       const message = await backfillMessageForJob(job, c.get("metadata"), c.get("versions"));
       if (!message) return c.json({ error: "Nothing left to verify" }, 400);
-      job.status = "pending";
-      job.retryCount = 0;
-      job.updatedAt = Date.now();
-      await jobs.save(job);
+      if (!(await jobs.replace(job, restarted))) return c.json({ error: JOB_CHANGED }, 409);
       await c.get("backfillQueue")?.send(message);
-      return c.json(job);
+      return c.json(restarted);
     }
 
     const message = await extractionMessageForJob(job, c.get("metadata"), c.get("versions"));
     if (!message) return c.json({ error: "Nothing left to extract" }, 400);
-    job.status = "pending";
-    job.retryCount = 0;
-    job.updatedAt = Date.now();
-    await jobs.save(job);
+    if (!(await jobs.replace(job, restarted))) return c.json({ error: JOB_CHANGED }, 409);
     await c.get("extractionQueue")?.send(message);
-    return c.json(job);
+    return c.json(restarted);
   },
 );
 
@@ -209,7 +204,7 @@ async function applyReport(c: Context<AppEnv>, job: Job, body: StatusReport): Pr
       : job.versionId
         ? await applyVersionVerificationResult({ ...deps, versions: c.get("versions") }, job, report)
         : await applyVerificationResult(deps, job, report);
-    return c.json({ ok: true, outcome });
+    return outcome === "changed" ? null : c.json({ ok: true, outcome });
   }
 
   // Completion is final. A report that arrives after it repeats the one that

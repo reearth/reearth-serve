@@ -61,6 +61,7 @@ interface Arrival {
 class OneJob implements JobStore {
   constructor(public job: Job) {}
   async save(job: Job): Promise<void> { this.job = { ...job }; }
+  async replace(_seen: unknown, next: Job) { await this.save(next); return true; }
   async find(id: string): Promise<Job | null> { return this.job.id === id ? { ...this.job } : null; }
   async findForAsset(): Promise<Job | null> { return { ...this.job }; }
   async list(): Promise<{ items: Job[] }> { return { items: [this.job] }; }

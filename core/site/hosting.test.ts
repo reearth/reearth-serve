@@ -34,6 +34,7 @@ const REDIRECTS_TEXT = [
 class MemoryJobStore implements JobStore {
   readonly jobs = new Map<string, Job>();
   async save(job: Job): Promise<void> { this.jobs.set(job.id, { ...job }); }
+  async replace(_seen: unknown, next: Job): Promise<boolean> { await this.save(next); return true; }
   async find(id: string): Promise<Job | null> { return this.jobs.get(id) ?? null; }
   async findForAsset(): Promise<Job | null> { return null; }
   async list(): Promise<{ items: Job[]; cursor?: string }> { return { items: [...this.jobs.values()] }; }

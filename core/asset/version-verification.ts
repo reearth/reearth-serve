@@ -60,19 +60,19 @@ export async function applyVersionVerificationResult(
   const version = await pendingVersion(deps.versions, job);
   if (!version) {
     const gone = !job.versionId || !(await deps.versions.find(job.versionId));
-    await deps.jobs.save(gone
+    await deps.jobs.replace(job, gone
       ? closedAsFailed(job, "version no longer exists", now)
       : { ...job, status: "completed", updatedAt: now, completedAt: now });
     return "settled";
   }
   if (report.status === "running") {
-    await deps.jobs.save({ ...job, status: "running", updatedAt: now, startedAt: job.startedAt ?? now });
-    return "running";
+    const running: Job = { ...job, status: "running", updatedAt: now, startedAt: job.startedAt ?? now };
+    return (await deps.jobs.replace(job, running)) ? "running" : "changed";
   }
   if (report.status === "failed" || !isSha256Hex(report.sha256)) {
     const error = report.status === "failed" ? report.error : `verifier reported a malformed SHA-256: ${report.sha256}`;
-    await deps.jobs.save({ ...job, status: "failed", error, updatedAt: now, completedAt: now });
-    return "retry";
+    const failed: Job = { ...job, status: "failed", error, updatedAt: now, completedAt: now };
+    return (await deps.jobs.replace(job, failed)) ? "retry" : "changed";
   }
 
   const computed = report.sha256.toLowerCase();
@@ -100,8 +100,9 @@ async function rejectVersion(
   });
   const extraction = version.jobId ? await deps.jobs.find(version.jobId) : null;
   if (extraction && extraction.status !== "completed") {
-    await deps.jobs.save(closedAsFailed(extraction, "upload rejected: SHA-256 mismatch", now));
+    await deps.jobs.replace(extraction, closedAsFailed(extraction, "upload rejected: SHA-256 mismatch", now));
   }
+  // Over any other state: the version is gone, whatever another run reported.
   await deps.jobs.save(closedAsFailed(job, new ChecksumMismatchError(declared, computed).message, now));
   console.warn(`integrity: version ${version.id} rejected, declared ${declared} but stored bytes hash to ${computed}`);
 }

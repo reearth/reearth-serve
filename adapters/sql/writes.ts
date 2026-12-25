@@ -8,7 +8,7 @@ import type { SqlClient, SqlResult, SqlStatement } from "../../core/sql/port";
 import {
   ASSET_INSERT_SQL, assetCreateArgs,
   ASSET_EXPIRY_EXTEND_SQL, ASSET_EXTRACTION_UPDATE_SQL, assetExtractionUpdateArgs,
-  JOB_UPSERT_SQL, jobUpsertArgs,
+  JOB_UPSERT_SQL, jobReplace, jobUpsertArgs,
   VERSION_INSERT_SQL, versionInsertArgs, assignedVersion,
   VERSION_EXTRACTION_UPDATE_SQL, versionExtractionUpdateArgs,
   USAGE_INCREMENT_SQL, usageIncrementArgs,
@@ -170,16 +170,15 @@ export class SqlAtomicWrites implements AtomicWrites {
       mirrors.push(versionStatusChanged(version.id, version.status ?? null));
       mirrors.push({ sql: VERSION_EXTRACTION_UPDATE_SQL, args: versionExtractionUpdateArgs(version) });
     }
-    const row: SqlStatement = { sql: JOB_UPSERT_SQL, args: jobUpsertArgs(job) };
     if (!seen) {
-      await this.events.batch([row, ...mirrors]);
+      await this.events.batch([{ sql: JOB_UPSERT_SQL, args: jobUpsertArgs(job) }, ...mirrors]);
       return true;
     }
     const unchanged = jobIsAsSeen(job.id, seen);
     // The job goes last, because writing it ends the state the others ask for.
     const results = await this.events.batch([
       ...mirrors.map((step) => ("sql" in step ? updateOnlyIf(step, unchanged) : onlyIf(step, unchanged))),
-      guarded(row, unchanged),
+      jobReplace(seen, job),
     ]);
     return results[results.length - 1].rowsAffected > 0;
   }
