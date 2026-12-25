@@ -1,12 +1,19 @@
 import { cleanupExpiredAssets, drainPendingCleanups, SubrequestBudget } from "./usecase";
+import { SWEEP_RESERVE, sweepBlobs } from "../blob/usecase";
 import { purgeReleasedSiteHosts, releaseOutstandingCertificates } from "../site/usecase";
 import type { Job } from "../job/model";
 import type { JobStore } from "../job/repository";
-import type { MetadataStore } from "../asset/repository";
+import type { MetadataStore, VersionStore } from "../asset/repository";
 import type { Deps } from "../types";
 import { extractionMessageForJob, type ExtractionMessage } from "../extraction/handler";
+import {
+  closedAsFailed, VERIFICATION_JOB_TYPE, verificationMessageForJob, type VerificationMessage,
+} from "../integrity/verification";
+import {
+  BACKFILL_JOB_TYPE, backfillMessageForJob, enqueueIntegrityBackfill, type BackfillMessage,
+} from "../integrity/backfill";
 import type { JobQueue } from "../queue/port";
-import { failMirror } from "../job/failure-class";
+import { failMirror, reportsStatus } from "../job/failure-class";
 import { sweepUploads } from "../compat/upload";
 import { MAX_RETRIES, outOfRetries } from "../job/retry-budget";
 
@@ -22,7 +29,10 @@ export async function handleScheduled(deps: Deps): Promise<void> {
   // there is to spend is a provider limit, so it comes from `deps.limits`
   // (Cloudflare: ~70% of the ~1000-subrequest scheduled cap, leaving room for
   // the retrigger path below).
+  // The sweep of stored originals keeps a share: expiry adds to its work, and
+  // would otherwise leave it nothing to do that work with.
   const budget = new SubrequestBudget(deps.limits.subrequestBudget);
+  budget.hold(SWEEP_RESERVE);
 
   const result = await cleanupExpiredAssets(metadata, storage, jobs, deps, {
     maxAssets: 100,
@@ -47,6 +57,27 @@ export async function handleScheduled(deps: Deps): Promise<void> {
   if (drainResult.drainedPrefixes.length > 0 || drainResult.budgetExhausted) {
     const suffix = drainResult.budgetExhausted ? " (budget exhausted — resuming next tick)" : "";
     console.log(`Cleanup: drained ${drainResult.drainedPrefixes.length} pending prefixes${suffix}`);
+  }
+
+  // Stored originals (ADR-017 §5): objects past their grace period with no
+  // reference, and one page of orphan reconciliation.
+  budget.release();
+  const blobs = await sweepBlobs({ blobRefs: deps.blobRefs, storage, cache: deps.cache }, budget);
+  if (blobs.swept.length + blobs.orphans.length > 0 || blobs.budgetExhausted) {
+    const suffix = blobs.budgetExhausted ? " (budget exhausted — resuming next tick)" : "";
+    console.log(
+      `Cleanup: blobs: ${blobs.swept.length} unreferenced and ${blobs.orphans.length} orphaned objects deleted${suffix}`,
+    );
+  }
+
+  // SHA-256 backfill of rows stored before ADR-017 (P4). Lowest priority of
+  // the budgeted steps, so it gets what the cleanup and the blob sweeps left.
+  // A few jobs at a time: each run is a whole-object read in the extractor
+  // container, competing with extraction and verification for instances.
+  const backfill = await enqueueIntegrityBackfill(deps, budget, deps.backfillSettings);
+  if (backfill.enqueued.length > 0 || backfill.budgetExhausted) {
+    const suffix = backfill.budgetExhausted ? " (budget exhausted — resuming next tick)" : "";
+    console.log(`Cleanup: integrity backfill — ${backfill.enqueued.length} jobs enqueued${suffix}`);
   }
 
   // Released site names whose 30-day cooldown has run out (ADR-013 B3). One
@@ -74,9 +105,13 @@ export async function handleScheduled(deps: Deps): Promise<void> {
   // drift never resolves on its own.
   await reconcileStuckAssets(metadata, jobs);
 
-  // Re-trigger pending/failed/stuck extraction jobs via queue
+  // Re-trigger pending/failed/stuck extraction and verification jobs via queue
   if (deps.extractionQueue) {
-    await retriggerPendingJobs(deps, deps.extractionQueue);
+    await retriggerPendingJobs(deps, {
+      extraction: deps.extractionQueue,
+      verification: deps.verificationQueue,
+      backfill: deps.backfillQueue,
+    });
   }
 }
 
@@ -124,7 +159,13 @@ function retriesExceededError(lastError?: string): string {
   return lastError.startsWith(message) ? lastError : `${message}; last reported error: ${lastError}`;
 }
 
-async function retriggerPendingJobs(deps: Deps, queue: JobQueue<ExtractionMessage>): Promise<void> {
+type RetryQueues = {
+  extraction: JobQueue<ExtractionMessage>;
+  verification: JobQueue<VerificationMessage> | null;
+  backfill: JobQueue<BackfillMessage> | null;
+};
+
+async function retriggerPendingJobs(deps: Deps, queues: RetryQueues): Promise<void> {
   const { metadata, versions, jobs, writes, extractionStuckThresholdMs: stuckThresholdMs } = deps;
   if (!jobs.listRetriable) return;
   const retriableJobs = await jobs.listRetriable(stuckThresholdMs, MAX_RETRIES, MAX_RETRIABLE_PER_TICK);
@@ -143,6 +184,13 @@ async function retriggerPendingJobs(deps: Deps, queue: JobQueue<ExtractionMessag
         updatedAt: Date.now(),
         completedAt: Date.now(),
       };
+      if (!reportsStatus(job)) {
+        // Out of retries means the object could not be read, not that it is
+        // wrong: the row stays as it was, and the closed job says so.
+        await jobs.save(updatedJob);
+        console.log(`Marked ${job.type} job ${job.id} (asset ${job.assetId}) as permanently failed: max retries exceeded`);
+        continue;
+      }
       const asset = await metadata.find(job.assetId);
       const version = job.versionId ? await versions.find(job.versionId) : null;
       await failMirror(deps, updatedJob, { asset, version }, "max retries exceeded");
@@ -151,18 +199,17 @@ async function retriggerPendingJobs(deps: Deps, queue: JobQueue<ExtractionMessag
       continue;
     }
 
-    const message = await extractionMessageForJob(job, metadata, versions);
-    if (!message) continue;
-
-    // Send to queue FIRST. If it fails, the job stays pending with the same
-    // retry_count and the next cron tick will try again — without burning a
-    // retry on a transient queue/network failure.
-    try {
-      await queue.send(message);
-    } catch (e) {
-      console.error(`Failed to enqueue extraction for job ${job.id} (retry budget preserved):`, e);
+    const sent = await resend(job, metadata, versions, queues);
+    if (sent === "nothing") {
+      // The asset or version is gone (or, for verification and backfill,
+      // already settled):
+      // close the job instead of finding it again every tick, where it would
+      // take one of the MAX_RETRIABLE_PER_TICK slots forever.
+      await jobs.save(closedAsFailed(job, "nothing left to run: the asset or version is gone, or already settled", Date.now()));
+      console.log(`Closed job ${job.id} (asset ${job.assetId}): nothing left to run`);
       continue;
     }
+    if (sent === "unsent") continue;
 
     // Only after successful enqueue, persist the incremented retry count
     // (reset to zero first if the job progressed) and capture the progress
@@ -181,7 +228,41 @@ async function retriggerPendingJobs(deps: Deps, queue: JobQueue<ExtractionMessag
       console.error(`Failed to persist retry count for job ${job.id} (job already enqueued):`, e);
       continue;
     }
-    console.log(`Re-enqueued extraction for job ${job.id} (retry ${updatedJob.retryCount}/${MAX_RETRIES})`);
+    console.log(`Re-enqueued ${job.type} for job ${job.id} (retry ${updatedJob.retryCount}/${MAX_RETRIES})`);
+  }
+}
+
+/**
+ * Send the message that re-runs `job`. Sent FIRST, before the retry count is
+ * persisted: if it fails, the job stays as it was and the next tick tries
+ * again without burning a retry on a transient queue failure.
+ */
+async function resend(
+  job: Job,
+  metadata: MetadataStore,
+  versions: VersionStore,
+  queues: RetryQueues,
+): Promise<"sent" | "unsent" | "nothing"> {
+  try {
+    if (job.type === VERIFICATION_JOB_TYPE) {
+      if (!queues.verification) return "unsent";
+      const message = await verificationMessageForJob(job, metadata);
+      if (!message) return "nothing";
+      await queues.verification.send(message);
+    } else if (job.type === BACKFILL_JOB_TYPE) {
+      if (!queues.backfill) return "unsent";
+      const message = await backfillMessageForJob(job, metadata, versions);
+      if (!message) return "nothing";
+      await queues.backfill.send(message);
+    } else {
+      const message = await extractionMessageForJob(job, metadata, versions);
+      if (!message) return "nothing";
+      await queues.extraction.send(message);
+    }
+    return "sent";
+  } catch (e) {
+    console.error(`Failed to enqueue ${job.type} for job ${job.id} (retry budget preserved):`, e);
+    return "unsent";
   }
 }
 

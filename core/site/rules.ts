@@ -63,7 +63,9 @@ export const REDIRECT_STATUSES = [200, 301, 302, 307, 308] as const;
  * `ETag` / `Last-Modified` / `Vary`, and the body framing headers describe
  * bytes the handler produced. `content-type` is on the list because the
  * extractor already assigned it from the entry's name (A4) and a rule that
- * disagreed would make the same bytes mean two things.
+ * disagreed would make the same bytes mean two things. `x-content-sha256` is
+ * the hash Serve recorded (ADR-017 §2): on a file it has none for, a rule's
+ * would pass for one.
  *
  * The second group is security-relevant: CORS is decided per asset by B7
  * (`*` for public assets, an echoed `Origin` with credentials for protected
@@ -101,6 +103,7 @@ const DENIED_HEADERS = new Set([
   "www-authenticate",
   "content-disposition",
   "x-content-type-options",
+  "x-content-sha256",
 
   "refresh",
   "location",

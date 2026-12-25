@@ -1,0 +1,355 @@
+/**
+ * The ledger of stored originals over the `SqlClient` port (ADR-017 §3, §5;
+ * migration 0013).
+ *
+ * `SqlBlobRefStore` holds the transitions that happen outside a row write.
+ * The statements that ride inside `SqlAtomicWrites` live here too, so every
+ * statement that touches `blob_refs` is in one file.
+ */
+import type { BlobAdoption, OriginalSource } from "../../core/asset/repository";
+import type { BlobRefKey, ClassicKey, Retirement } from "../../core/blob/model";
+import type { BlobRef, BlobRefStore, BlobState, Sweepable } from "../../core/blob/repository";
+import type { Row, SqlClient, SqlStatement, SqlValue } from "../../core/sql/port";
+import { queryAll, queryFirst } from "./helpers";
+
+// ---------------------------------------------------------------------------
+// Statements used by SqlAtomicWrites
+// ---------------------------------------------------------------------------
+
+/**
+ * An extra condition for a statement, built for the parameter number its
+ * arguments start at. When it does not hold, the statement does nothing and
+ * the batch goes on.
+ */
+export type SqlGuard = (firstParam: number) => { sql: string; args: SqlValue[] };
+
+const ALWAYS: SqlGuard = () => ({ sql: "TRUE", args: [] });
+
+/** There is no asset or version `id`. */
+function noRow(id: string): SqlGuard {
+  return (first) => ({
+    sql: `NOT EXISTS (SELECT 1 FROM assets WHERE id = ?${first}) AND NOT EXISTS (SELECT 1 FROM asset_versions WHERE id = ?${first})`,
+    args: [id],
+  });
+}
+
+/**
+ * Fail the batch unless `key` is in `state` and, if that is `ready`, still
+ * shared (`stopReuse` takes its hash). D1 has no interactive
+ * transaction and SQLite's `RAISE()` works only inside triggers, so the
+ * failure is a row whose NULL `state` the NOT NULL constraint refuses.
+ */
+function requireState(key: string, state: BlobState, now: number, guard: SqlGuard): SqlStatement {
+  const g = guard(4);
+  return {
+    sql: `INSERT INTO blob_refs (key, ref_count, state, created_at, updated_at)
+            SELECT ?1, 0, NULL, ?3, ?3
+             WHERE NOT EXISTS (SELECT 1 FROM blob_refs WHERE key = ?1 AND state = ?2 AND (state <> 'ready' OR sha256 IS NOT NULL)) AND ${g.sql}`,
+    args: [key, state, now, ...g.args],
+  };
+}
+
+/** One more row references `ref.key`: from this upload's reservation, or from a `ready` blob. */
+function attach(ref: BlobRefKey, from: "uploading" | "ready", now: number, guard: SqlGuard): SqlStatement[] {
+  const g = guard(3);
+  return [
+    requireState(ref.key, from, now, guard),
+    {
+      sql: `UPDATE blob_refs SET ref_count = ref_count + 1, state = 'ready', zero_since = NULL, updated_at = ?2
+             WHERE key = ?1 AND ${g.sql}`,
+      args: [ref.key, now, ...g.args],
+    },
+  ];
+}
+
+/** End a reservation whose key the ledger need not remember. */
+function useUp(key: string, now: number, guard: SqlGuard): SqlStatement[] {
+  const g = guard(2);
+  return [
+    requireState(key, "uploading", now, guard),
+    { sql: `DELETE FROM blob_refs WHERE key = ?1 AND ${g.sql}`, args: [key, ...g.args] },
+  ];
+}
+
+/**
+ * Record an object no row uses for deletion after its grace period. A
+ * reservation for the key ends here. A sweep that is deleting the object may be
+ * done with it before a late write lands, so its row starts over; one that is
+ * `retired` already stays as it is.
+ */
+function retire({ key, since }: Retirement, now: number, guard: SqlGuard): SqlStatement {
+  const g = guard(4);
+  return {
+    sql: `INSERT INTO blob_refs (key, ref_count, state, zero_since, created_at, updated_at)
+            SELECT ?1, 0, 'retired', ?2, ?3, ?3 WHERE ${g.sql}
+          ON CONFLICT(key) DO UPDATE SET
+            state = 'retired', zero_since = MAX(zero_since, excluded.zero_since), updated_at = excluded.updated_at
+          WHERE state IN ('uploading', 'deleting')`,
+    args: [key, since, now, ...g.args],
+  };
+}
+
+/**
+ * The statements that entitle a new row to its bytes (`OriginalSource`), in
+ * the batch that inserts it.
+ */
+export function originalStatements(original: OriginalSource, now: number, guard: SqlGuard = ALWAYS): SqlStatement[] {
+  switch (original.kind) {
+    case "classic":
+      return useUp(original.key, now, guard);
+    case "written":
+      return attach(original.ref, "uploading", now, guard);
+    case "shared":
+      return [
+        ...attach(original.ref, "ready", now, guard),
+        ...useUp(original.reservation, now, guard),
+      ];
+    case "adopted":
+      return [
+        ...(original.reserved ? [requireState(original.retire.key, "uploading", now, guard)] : []),
+        ...attach(original.ref, "ready", now, guard),
+        retire(original.retire, now, guard),
+      ];
+  }
+}
+
+/**
+ * Switch an existing asset row from its classic object to a blob with the
+ * same bytes, in the batch that settles its verification. Every step is
+ * guarded by one condition, evaluated before the last step changes it: the
+ * asset still exists, has no `blob_key`, and its hash is the blob's. A row
+ * that was deleted, or adopted already, makes them all do nothing.
+ */
+export function blobAdoptStatements(assetId: string, { ref, retire: classic }: BlobAdoption, now: number): SqlStatement[] {
+  const stillClassic: SqlGuard = (first) => ({
+    sql: `EXISTS (SELECT 1 FROM assets WHERE id = ?${first} AND blob_key IS NULL AND sha256 = ?${first + 1})`,
+    args: [assetId, ref.sha256],
+  });
+  return [
+    ...attach(ref, "ready", now, stillClassic),
+    retire(classic, now, stillClassic),
+    {
+      sql: "UPDATE assets SET blob_key = ?1 WHERE id = ?2 AND blob_key IS NULL AND sha256 = ?3",
+      args: [ref.key, assetId, ref.sha256],
+    },
+  ];
+}
+
+/** Retire the classic original of a row that still uses it, before the row is deleted in the same batch. */
+export function classicRetireStatement(table: "assets" | "asset_versions", rowId: string, classic: Retirement, now: number): SqlStatement {
+  return retire(classic, now, (first) => ({
+    sql: `EXISTS (SELECT 1 FROM ${table} WHERE id = ?${first} AND blob_key IS NULL)`,
+    args: [rowId],
+  }));
+}
+
+// The keys an asset's rows hold: its own and every version's.
+const ASSET_BLOB_KEYS =
+  `SELECT blob_key FROM assets WHERE id = ?1 AND blob_key IS NOT NULL
+   UNION ALL
+   SELECT blob_key FROM asset_versions WHERE asset_id = ?1 AND blob_key IS NOT NULL`;
+
+/**
+ * Release every reference an asset's rows hold, before those rows are
+ * deleted in the same batch. Computed from the rows themselves rather than
+ * from a list the caller read earlier, so a version created in between is
+ * counted too. They are counted once for all blobs, not once per blob: an asset
+ * can have thousands of versions, and the database waits for this batch.
+ * A blob that reaches zero starts its grace period.
+ */
+export function blobReleaseForAssetStatements(assetId: string, now: number): SqlStatement[] {
+  return [
+    {
+      sql: `UPDATE blob_refs
+               SET ref_count = MAX(0, ref_count - held.uses), updated_at = ?2
+              FROM (SELECT blob_key, COUNT(*) AS uses FROM (${ASSET_BLOB_KEYS}) GROUP BY blob_key) held
+             WHERE key = held.blob_key`,
+      args: [assetId, now],
+    },
+    {
+      sql: `UPDATE blob_refs SET zero_since = ?2
+             WHERE ref_count = 0 AND zero_since IS NULL AND key IN (${ASSET_BLOB_KEYS})`,
+      args: [assetId, now],
+    },
+  ];
+}
+
+/** Release the reference one version row holds, before it is deleted in the same batch. */
+export function blobReleaseForVersionStatements(versionId: string, now: number): SqlStatement[] {
+  const key = "(SELECT blob_key FROM asset_versions WHERE id = ?1)";
+  return [
+    {
+      sql: `UPDATE blob_refs SET ref_count = MAX(0, ref_count - 1), updated_at = ?2 WHERE key = ${key}`,
+      args: [versionId, now],
+    },
+    {
+      sql: `UPDATE blob_refs SET zero_since = ?2 WHERE ref_count = 0 AND zero_since IS NULL AND key = ${key}`,
+      args: [versionId, now],
+    },
+  ];
+}
+
+/**
+ * Which of the keys in ?1 (`sweepKeys`) an asset or version row uses as its
+ * classic original: the rule of `originalKey` (core/blob/model.ts) for a row
+ * with no `blob_key`. A release that does not know the ledger writes such rows
+ * without telling it.
+ */
+const USED_AS_CLASSIC =
+  `SELECT 'assets/' || a.id || '/' || a.filename FROM json_each(?1) k JOIN assets a ON a.id = json_extract(k.value, '$.asset')
+     WHERE COALESCE(a.blob_key, '') = ''
+   UNION ALL
+   SELECT 'assets/' || v.asset_id || '/v/' || v.id || '/' || v.filename
+     FROM json_each(?1) k JOIN asset_versions v ON v.id = json_extract(k.value, '$.version')
+     WHERE COALESCE(v.blob_key, '') = ''`;
+
+// How many rows name the blob of the `blob_refs` row at hand.
+const ROWS_NAMING =
+  `((SELECT COUNT(*) FROM assets WHERE blob_key = blob_refs.key) + (SELECT COUNT(*) FROM asset_versions WHERE blob_key = blob_refs.key))`;
+
+const SWEEP_KEYS = "SELECT json_extract(value, '$.key') FROM json_each(?1)";
+
+/** One JSON parameter, so D1's 100-parameter cap never limits a page. */
+function sweepKeys(keys: string[]): string {
+  return JSON.stringify(keys.map((key) => {
+    const [, asset = "", , version = ""] = key.split("/");
+    return { key, asset, version };
+  }));
+}
+
+// ---------------------------------------------------------------------------
+// SqlBlobRefStore
+// ---------------------------------------------------------------------------
+
+/**
+ * How late a reservation may reach the database. One that lands after the sweep
+ * dropped its key would bring the key back without its object, and the row write
+ * would accept it. The sweep comes a day after a reservation at the earliest;
+ * the hours in between cover clocks that differ and an upload that waited
+ * before it reserved.
+ */
+const RESERVATION_LATENESS_MS = 60 * 60 * 1000;
+
+const SWEEP_STATES = ["deleting", "ready", "retired", "uploading"] as const satisfies readonly BlobState[];
+
+export class SqlBlobRefStore implements BlobRefStore {
+  constructor(private db: SqlClient) {}
+
+  async find(key: string): Promise<BlobRef | null> {
+    const row = await queryFirst(this.db, "SELECT * FROM blob_refs WHERE key = ?1", [key]);
+    return row ? parseBlobRef(row) : null;
+  }
+
+  async findReusable(scope: string, sha256: string): Promise<BlobRefKey | null> {
+    const row = await queryFirst(
+      this.db,
+      "SELECT key FROM blob_refs WHERE scope = ?1 AND sha256 = ?2 AND state = 'ready' AND ref_count > 0 LIMIT 1",
+      [scope, sha256],
+    );
+    return row ? { key: row.key as string, scope, sha256 } : null;
+  }
+
+  async stopReuse(key: string, now: number): Promise<void> {
+    await this.db.execute("UPDATE blob_refs SET sha256 = NULL, updated_at = ?2 WHERE key = ?1 AND state = 'ready'", [key, now]);
+  }
+
+  async reserve(object: BlobRefKey | ClassicKey, since: number): Promise<void> {
+    const unused = "rowId" in object ? noRow(object.rowId)(7) : ALWAYS(7);
+    const now = Date.now();
+    const result = await this.db.execute(
+      `INSERT INTO blob_refs (key, scope, sha256, ref_count, state, zero_since, created_at, updated_at)
+         SELECT ?1, ?2, ?3, 0, 'uploading', ?4, ?5, ?5 WHERE unixepoch() * 1000 < ?6 AND ${unused.sql}`,
+      ["scope" in object ? [object.key, object.scope, object.sha256] : [object.key, null, null], since, now, now + RESERVATION_LATENESS_MS, unused.args].flat(),
+    );
+    if (result.rowsAffected === 0) throw new Error(`${object.key} already has a row, or the reservation came too late: more than an hour, by the database's clock`);
+  }
+
+  async giveUp(keys: string[], rowId: string, now: number): Promise<void> {
+    await this.db.batch(keys.map((key) => retire({ key, since: now }, now, noRow(rowId))));
+  }
+
+  /**
+   * The count alone decides by design (it moves with the rows). The lookups
+   * are there because this step cannot be undone: a count that is wrong, or a
+   * row the ledger was not told of, must cost storage, never a row its bytes.
+   */
+  async markDeleting(keys: string[], zeroBefore: number, now: number): Promise<string[]> {
+    if (keys.length === 0) return [];
+    const [taken] = await this.db.batch([
+      {
+        sql: `UPDATE blob_refs SET state = 'deleting', updated_at = ?3
+                WHERE key IN (${SWEEP_KEYS}) AND ref_count = 0 AND state <> 'deleting' AND zero_since <= ?2
+                  AND NOT EXISTS (SELECT 1 FROM assets WHERE blob_key = blob_refs.key)
+                  AND NOT EXISTS (SELECT 1 FROM asset_versions WHERE blob_key = blob_refs.key)
+                  AND key NOT IN (${USED_AS_CLASSIC})
+              RETURNING key`,
+        args: [sweepKeys(keys), zeroBefore, now],
+      },
+      {
+        sql: `DELETE FROM blob_refs
+                WHERE key IN (${SWEEP_KEYS}) AND state IN ('uploading', 'retired') AND zero_since <= ?2
+                  AND key IN (${USED_AS_CLASSIC})`,
+        args: [sweepKeys(keys), zeroBefore],
+      },
+      {
+        sql: `UPDATE blob_refs SET ref_count = ${ROWS_NAMING}, state = 'ready', zero_since = NULL, updated_at = ?3
+                WHERE key IN (${SWEEP_KEYS}) AND ref_count = 0 AND state <> 'deleting' AND zero_since <= ?2 AND ${ROWS_NAMING} > 0`,
+        args: [sweepKeys(keys), zeroBefore, now],
+      },
+    ]);
+    return taken.rows.map((r) => r.key as string);
+  }
+
+  async finishDeleting(gone: string[], refused: string[], now: number): Promise<void> {
+    if (gone.length + refused.length === 0) return;
+    await this.db.batch([
+      {
+        sql: "DELETE FROM blob_refs WHERE key IN (SELECT value FROM json_each(?1)) AND state = 'deleting'",
+        args: [JSON.stringify(gone)],
+      },
+      {
+        sql: "UPDATE blob_refs SET zero_since = ?2, updated_at = ?2 WHERE key IN (SELECT value FROM json_each(?1)) AND state = 'deleting'",
+        args: [JSON.stringify(refused), now],
+      },
+    ]);
+  }
+
+  async listSweepable(zeroBefore: number, perState: number): Promise<Sweepable[]> {
+    const rows = await queryAll(
+      this.db,
+      SWEEP_STATES.map((state) =>
+        `SELECT * FROM (SELECT key, state FROM blob_refs
+            WHERE ref_count = 0 AND state = '${state}'${state === "deleting" ? "" : " AND zero_since <= ?1"}
+            ORDER BY zero_since LIMIT ?2)`).join(" UNION ALL "),
+      [zeroBefore, perState],
+    );
+    return rows.map((r) => ({ key: r.key as string, state: r.state as BlobState }));
+  }
+
+  async known(keys: string[]): Promise<Set<string>> {
+    if (keys.length === 0) return new Set();
+    // One JSON parameter, so D1's 100-parameter cap never limits a page.
+    const rows = await queryAll(
+      this.db,
+      `WITH k AS (SELECT value AS key FROM json_each(?1))
+       SELECT key FROM k WHERE EXISTS (SELECT 1 FROM blob_refs WHERE key = k.key)
+                            OR EXISTS (SELECT 1 FROM assets WHERE blob_key = k.key)
+                            OR EXISTS (SELECT 1 FROM asset_versions WHERE blob_key = k.key)`,
+      [JSON.stringify(keys)] as SqlValue[],
+    );
+    return new Set(rows.map((r) => r.key as string));
+  }
+}
+
+function parseBlobRef(row: Row): BlobRef {
+  return {
+    key: row.key as string,
+    ...(row.scope != null && { scope: row.scope as string }),
+    ...(row.sha256 != null && { sha256: row.sha256 as string }),
+    refCount: Number(row.ref_count ?? 0),
+    state: row.state as BlobState,
+    ...(row.zero_since != null && { zeroSince: Number(row.zero_since) }),
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+  };
+}

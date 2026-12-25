@@ -17,6 +17,7 @@ function counting(inner: FileStorage, options: { etags?: boolean } = {}) {
   const heads: string[] = [];
   const storage: FileStorage = {
     put: (...a) => inner.put(...a),
+    digest: (b, n) => inner.digest(b, n),
     head: async (k) => {
       heads.push(k);
       const head = await inner.head(k);
@@ -60,7 +61,7 @@ async function harness(bytes: Uint8Array, filename = "a.zip", options: { etags?:
     return opened.reader;
   };
   const indexReads = () => reads.filter((r) => r.key === source.index).length;
-  const distrusted = () => archives.distrusted(`${source.key}#${source.size}`);
+  const distrusted = () => archives.distrusted(`${source.key}#${source.size}#${source.filename}#${source.index}`);
   return { memory, storage, reads, heads, source, archives, open, indexReads, distrusted };
 }
 
@@ -295,6 +296,18 @@ test("a listing whose index fails part way goes on from the central directory, w
   expect(listed).toEqual(names);
 });
 
+test("rows that share an archive each read by their own index", async () => {
+  const h = await harness(writeZip([{ name: "a.txt", data: new Uint8Array(1) }]));
+  const other = { ...h.source, index: `${h.source.index}2` };
+  await h.memory.put(other.index, (await h.memory.get(h.source.index!))!.body as ReadableStream<Uint8Array>, "application/octet-stream", (await h.memory.head(h.source.index!))!.size);
+  await h.open();
+  await h.memory.delete(h.source.index!);
+  const opened = await openArchive({ storage: h.storage, archives: h.archives }, other);
+  if (!opened.ok) throw new Error(opened.reason);
+  expect((await opened.reader.list({})).entries.map((e) => e.path)).toEqual(["a.txt"]);
+  expect(h.distrusted()).toBe(false);
+});
+
 test("an index with a page too large to hold is not used", async () => {
   const names = Array.from({ length: 100 }, (_, i) => ({ name: `${"n".repeat(30_000)}${i}`, data: new Uint8Array(1) }));
   const h = await harness(writeZip(names));
@@ -342,7 +355,7 @@ describe("a page that storage fails to deliver", () => {
     expect((await reader.stat(path))?.path).toBe(path);
     h.storage.get = get;
     h.reads.length = 0;
-    const cacheKey = `${h.source.key}#${h.source.size}`;
+    const cacheKey = `${h.source.key}#${h.source.size}#${h.source.filename}#${h.source.index}`;
     /** Looks an entry up without a view in memory, and says how often that read the index. */
     const coldLookup = async () => {
       h.archives.evict(cacheKey);

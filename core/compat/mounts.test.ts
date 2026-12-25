@@ -417,6 +417,28 @@ describe("an entry", () => {
     expect(await read(f, `${F}a.zip`)).toBe("not a zip");
   });
 
+  test("reads the same, under the same tag, once the original is stored by its hash", async () => {
+    const f = await mountFixture();
+    await f.put(`${F}a.zip`, zipOf("a/x.txt", "a/y.txt"));
+    const tagOf = async () => {
+      const opened = await f.viewer.open(BUCKET, k(`${F}a/x.txt`));
+      const located = opened.ok ? await opened.value.locate(null) : null;
+      return located && "file" in located ? located.file.etag : null;
+    };
+    const [names, text, tag] = [await listed(f), await read(f, `${F}a/x.txt`), await tagOf()];
+    const [asset] = f.assets();
+    const [from, blobKey] = [`${rootOf(f)}/a.zip`, "blobs/ws1/hash/1"];
+    const original = (await f.storage.get(from))!;
+    await f.storage.put(blobKey, original.body as ReadableStream<Uint8Array>, "application/zip", original.size);
+    await f.storage.delete(from);
+    f.metadata.assets.set(asset.id, { ...asset, blobKey, storeEtag: original.etag });
+    expect([await listed(f), await read(f, `${F}a/x.txt`), await tagOf()]).toEqual([names, text, tag]);
+    expect(text).toBe("body of a/x.txt");
+    expect(tag).not.toBeNull();
+    f.metadata.assets.set(asset.id, { ...asset, blobKey, storeEtag: '"another-tag"' });
+    expect(await tagOf()).toContain("another-tag");
+  });
+
   test("follows a version pinned over the REST API, and the last one left when a version is deleted", async () => {
     const f = await mountFixture();
     await f.put(`${F}a.zip`, zipOf("a/1.txt"));
@@ -428,7 +450,7 @@ describe("an entry", () => {
     expect(await listed(f, `${F}a/`)).toEqual([`${F}a/2.txt`]);
     await updateAsset(f.metadata, f.versions, asset.id, { activeVersionId: null });
     expect(await listed(f, `${F}a/`)).toEqual([`${F}a/3.txt`]);
-    await deleteVersion(f.versions, f.metadata, asset.id, versions[1].id);
+    await deleteVersion(f.versions, f.metadata, f.deps.writes, asset.id, versions[1].id);
     expect(await listed(f, `${F}a/`)).toEqual([`${F}a/2.txt`]);
   });
 });

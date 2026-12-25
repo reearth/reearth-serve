@@ -21,6 +21,7 @@ function gated(inner: FileStorage) {
   let gate: { opened: Promise<void>; started: () => void; edit: Edit } | null = null;
   const storage: FileStorage = {
     put: (...args) => inner.put(...args),
+    digest: (...args) => inner.digest(...args),
     head: (key) => inner.head(key),
     delete: (key) => inner.delete(key),
     list: (...args) => inner.list(...args),

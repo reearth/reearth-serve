@@ -1,5 +1,5 @@
 import { openArchive, readAll, type ArchiveCache, type ArchiveSource, type Built, type OpenResult } from "../archive";
-import { assetLayouts, mainKey } from "../asset/layout";
+import { assetLayouts } from "../asset/layout";
 import type { AssetMetadata, AssetVersion } from "../asset/model";
 import type { Deps } from "../types";
 import { splitObjectName } from "./entry-names";
@@ -29,7 +29,7 @@ export function mountedArchive(folder: FolderKey, strip: StripRule, asset: Asset
   if (splitObjectName(asset.filename).extension !== ".zip") return null;
   const [layout] = assetLayouts(asset, version);
   return {
-    source: { key: mainKey(layout), size: layout.size, filename: layout.filename },
+    source: { key: layout.originalKey, size: layout.size, filename: layout.filename, ...(layout.etag && { etag: layout.etag }) },
     rule: { folder, objectName: asset.filename, strip },
     tableKey: entryTableKey(layout.root),
     assetId: asset.id,

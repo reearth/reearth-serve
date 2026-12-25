@@ -1,4 +1,4 @@
-h1:g0Ec4+otJmSfdRoxNjxAa26xZxFcya5JZzLIBDSpqN8=
+h1:SpjkMtZ8/xSflujBlEacW3xOXfhdZ0TPfQ8xWv7h848=
 0001_create_initial_tables.sql h1:p6iCNMN4ea/PgUSrI+zj/mOPjDJ7EKRQtJfPlSKoBNg=
 0002_add_asset_versions.sql h1:6GmzJOxu3yikrtH76hl6jkXmJtedLiCv//UcO/0xr/4=
 0003_add_cleanup_pending.sql h1:4B9Z1S9FNMjj92hxvj1oh0AvakHenHTHCDkn4RxjFd0=
@@ -10,3 +10,6 @@ h1:g0Ec4+otJmSfdRoxNjxAa26xZxFcya5JZzLIBDSpqN8=
 0009_compat_generation.sql h1:40tGTtZ/VXNMsv6j5oVx/YjBu/bsO6/d7VwKJS0J0Ao=
 0010_compat_holds.sql h1:OtmPkdMc0y6BZfWbkY9j0h7D1zyZBHRSVDIlNrsnpWA=
 0011_compat_bucket_access.sql h1:hqifJ0QjJWoNd0kTu1s7INsE8Dprc0UMc/AZt4+2ROY=
+0012_content_sha256.sql h1:+a+uMj+3XwEUSZN9/0RRizfk4/IXSxXBYDsWILgmqLg=
+0013_blob_layer.sql h1:hLulCnUGmKQWWG9/XadKqGem+g94NBk+1Ogez6bqugA=
+0014_integrity_backfill.sql h1:JPnBQ477Ux0PVlBroL0xtCsBrlCmXYS8SyIyhqpseDk=
