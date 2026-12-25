@@ -199,12 +199,12 @@ func TestStatusIsUpdatedWhileEntriesFail(t *testing.T) {
 				clock.advance(perUpload)
 				return errInjected
 			}
-			if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); err != nil {
-				t.Fatalf("Run: %v", err)
+			if err := clock.use(NewExtractionWorker(storage, cfg)).Run(context.Background()); !errors.Is(err, errNothingStored) {
+				t.Fatalf("Run error = %v, want that nothing was stored", err)
 			}
-			const beforeExtraction, completed = 2, 1
+			const beforeExtraction = 2
 			want := int(entries * perUpload / (statusUpdateInterval + perUpload))
-			if got := len(srv.statuses()) - beforeExtraction - completed; got < want {
+			if got := len(srv.statuses()) - beforeExtraction; got < want {
 				t.Errorf("%d status updates while entries failed, want at least %d", got, want)
 			}
 		})

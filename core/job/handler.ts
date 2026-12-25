@@ -165,6 +165,8 @@ jobInternalRoutes.post("/:id/status", async (c) => {
     status: "running" | "completed" | "failed";
     totalFiles?: number;
     fileCount?: number;
+    /** Files that a completed extraction could not store. */
+    failedFiles?: number;
     extractedSize?: number;
     error?: string;
     /** The archive itself is refused, so the cron must not run it again. */
@@ -193,8 +195,10 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   }
 
   // Completion is final. A report that arrives after it repeats the one that
-  // completed the job, or comes from a run that was superseded.
+  // completed the job, or comes from a run that was superseded. That run still
+  // wrote files, which are nobody's once the asset or version is deleted.
   if (job.status === "completed") {
+    await queueLeftovers(c, job);
     return c.json({ ok: true });
   }
 
@@ -226,6 +230,7 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   if (body.status === "completed") {
     job.fileCount ??= 0;
     job.extractedSize ??= 0;
+    job.failedFiles = body.failedFiles;
   }
 
   // Demo-mode assets expire `ttlSeconds` after upload, but extraction of a
@@ -254,11 +259,9 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   // there is still something to extract. For any other status a failed read or
   // batch falls back to writing the job alone.
   const ttl = c.get("ttlSeconds");
-  let mirrorReadFailed = false;
   const readFailed = (e: unknown) => {
     if (body.status === "completed") throw e;
     console.warn(`job ${job.id}: mirror read failed, saving job only:`, e);
-    mirrorReadFailed = true;
     return null;
   };
   const asset = await c.get("metadata").find(job.assetId).catch(readFailed);
@@ -300,16 +303,6 @@ jobInternalRoutes.post("/:id/status", async (c) => {
   // was not read or not saved.
   const permanent = body.status === "failed" && body.permanent === true && mirror !== null;
 
-  // The asset (or version) was deleted while the extractor was running: by
-  // its owner, by expiry, or because hash verification rejected the upload.
-  // The delete cleared the prefix, but the extractor kept writing until its
-  // next existence check, and wrote its log on the way out. Its final report
-  // comes after all of that, so queueing the prefix now catches every key.
-  const terminal = body.status === "completed" || body.status === "failed";
-  if (terminal && !mirrorReadFailed && !mirror) {
-    await c.get("pendingCleanup").add(extractionPrefix(job));
-  }
-
   const writes = c.get("writes");
   if (!asset && !version) {
     await writes.saveJob({ job });
@@ -323,8 +316,26 @@ jobInternalRoutes.post("/:id/status", async (c) => {
     }
   }
 
+  // The asset (or version) was deleted while the extractor was running: by
+  // its owner, by expiry, or because hash verification rejected the upload.
+  // The delete cleared the prefix, but the extractor kept writing until its
+  // next existence check. Its final report comes after its last file, so
+  // queueing the prefix now catches them all.
+  // The row is read again: a delete after the first read has queued the prefix
+  // itself, but may have emptied it before the last key was written. When this
+  // read fails the answer is an error, and the extractor reports again.
+  if (body.status === "completed" || body.status === "failed") {
+    await queueLeftovers(c, job);
+  }
+
   return c.json({ ok: true });
 });
+
+/** Queues what an extraction wrote if its asset or version is gone. */
+async function queueLeftovers(c: Context<AppEnv>, job: { assetId: string; versionId?: string }): Promise<void> {
+  const row = job.versionId ? await c.get("versions").find(job.versionId) : await c.get("metadata").find(job.assetId);
+  if (!row) await c.get("pendingCleanup").add(extractionPrefix(job));
+}
 
 /** The prefix an extraction job writes under (container/archive-extractor keyRoot). */
 function extractionPrefix(job: { assetId: string; versionId?: string }): string {

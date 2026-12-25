@@ -1,6 +1,7 @@
 // What a status report from the extractor may change on a job and its asset.
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { createApp } from "../../core/app";
+import type { Job } from "../../shared/api";
 import { buildNodeRuntime, type NodeRuntime } from "./deps";
 
 const SECRET = "test-secret";
@@ -9,6 +10,7 @@ const MINUTE = 60_000;
 let runtime: NodeRuntime;
 let app: ReturnType<typeof createApp>;
 let assetId: string;
+let sessionId: string;
 
 function post(body: object, jobId = assetId): Promise<Response> {
   return Promise.resolve(app.fetch(new Request(`http://localhost/api/internal/jobs/${jobId}/status`, {
@@ -39,6 +41,7 @@ beforeEach(async () => {
     headers: { "Content-Type": "application/zip", "Content-Length": "7", "X-Filename": "a.zip" },
   }));
   expect(res.status).toBe(201);
+  sessionId = res.headers.get("X-Session-Id")!;
   assetId = ((await res.json()) as { asset: { id: string } }).asset.id;
 });
 
@@ -92,7 +95,7 @@ describe("a completed job", () => {
     expect([await job(), await asset()]).toEqual(before);
   });
 
-  test("is not saved before the files left by a deleted asset are queued for cleanup, so the next report queues them", async () => {
+  test("is answered with an error when the files left by a deleted asset cannot be queued for cleanup, and the next report queues them", async () => {
     const { metadata, pendingCleanup } = runtime.deps;
     await metadata.delete(assetId);
     vi.spyOn(pendingCleanup, "add").mockRejectedValueOnce(new Error("database unavailable"));
@@ -131,5 +134,44 @@ describe("a completed job", () => {
     expect((await post({ status: "completed" })).status).toBe(500);
     await report({ status: "completed" });
     expect((await pendingCleanup.list(10)).map((p) => p.prefix)).toEqual([`assets/${assetId}/`]);
+  });
+});
+
+describe("a client that reads the job", () => {
+  const read = async (path: string) => {
+    const res = await app.fetch(new Request(`http://localhost/api/v1/jobs${path}`, { headers: { "X-Session-Id": sessionId } }));
+    expect(res.status).toBe(200);
+    return res.json();
+  };
+  const seen = async () => {
+    const one = await read(`/${assetId}`) as Job;
+    expect((await read("") as { jobs: Job[] }).jobs).toEqual([one]);
+    return one;
+  };
+
+  test("sees how many files a completed extraction could not store", async () => {
+    await report({ status: "completed", totalFiles: 5, fileCount: 3, failedFiles: 2, error: "2 of 5 entries failed to extract; first: a.txt: upload: 503" });
+    expect(await seen()).toMatchObject({ status: "completed", failedFiles: 2, error: expect.stringContaining("a.txt") });
+  });
+
+  test("sees no failed files when all were stored", async () => {
+    await report({ status: "completed", totalFiles: 5, fileCount: 5 });
+    expect(await seen()).not.toHaveProperty("failedFiles");
+  });
+
+  test("sees the number of the last report when a run is repeated", async () => {
+    await report({ status: "completed", totalFiles: 5, fileCount: 3, failedFiles: 2, error: "2 of 5 entries failed to extract; first: a.txt: upload: 503" });
+    await runtime.deps.jobs.save({ ...(await job()), status: "pending" });
+    await report({ status: "completed", totalFiles: 5, fileCount: 5 });
+    expect(await seen()).not.toHaveProperty("failedFiles");
+  });
+
+  test("sees a failed job when no file was stored, and the next run can still complete it", async () => {
+    await report({ status: "running", totalFiles: 5 });
+    await report({ status: "failed", error: "no file could be extracted; the first of 5: a.txt: upload: 503" });
+    expect(await seen()).toMatchObject({ status: "failed", error: expect.stringContaining("no file could be extracted") });
+    await report({ status: "completed", totalFiles: 5, fileCount: 5 });
+    expect(await seen()).toMatchObject({ status: "completed", fileCount: 5 });
+    expect(await seen()).not.toHaveProperty("error");
   });
 });

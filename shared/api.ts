@@ -462,6 +462,7 @@ export const jobSchema = component("Job", z.object({
   error: z.string().optional(),
   totalFiles: z.number().optional(),
   fileCount: z.number().optional(),
+  failedFiles: z.number().optional().describe("Files of the archive that a completed extraction could not store. Absent when it stored all of them. A job that completed before this was recorded has only the `error`."),
   extractedSize: z.number().optional(),
   retryCount: z.number().optional(),
   // Progress markers captured at the last re-enqueue. The cleanup cron resets
@@ -538,6 +539,7 @@ export const completeUploadBodySchema = component("CompleteUploadSessionRequest"
 export const updateJobStatusBodySchema = z.object({
   status: z.enum(["running", "completed", "failed"]),
   fileCount: z.number().optional(),
+  failedFiles: z.number().optional(),
   extractedSize: z.number().optional(),
   error: z.string().optional(),
   /** `integrity-verification` jobs: the SHA-256 the verifier computed, sent with `completed`. */

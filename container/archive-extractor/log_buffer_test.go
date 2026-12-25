@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -18,8 +19,8 @@ func longestLogLine(t *testing.T, storage ObjectStorage, filename string, archiv
 	log.SetOutput(&buf)
 	defer log.SetOutput(os.Stderr)
 	synctest.Test(t, func(t *testing.T) {
-		if err := runArchive(t, storage, "a", filename, archive, ExtractionConfig{}); err != nil {
-			t.Error(err)
+		if err := runArchive(t, storage, "a", filename, archive, ExtractionConfig{}); !errors.Is(err, errNothingStored) {
+			t.Errorf("Run error = %v, want that nothing was stored", err)
 		}
 	})
 	longest := 0
