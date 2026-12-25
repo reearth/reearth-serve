@@ -32,7 +32,7 @@ const report = (line: string) => {
 
 beforeAll(async () => {
   small = makeTree(smallTree);
-  stand = await startStand(settings);
+  stand = await startStand(settings, dir);
   report(`\nInstance: ${stand.limits.cpus} vCPU, ${stand.limits.memoryMiB} MiB. Settings: ${indexed ? "on" : "off"}.\n`);
   report("| Archive | Size | Ended as | Files | Index | Repacked copy | Seconds | Peak MiB, with page cache | Peak MiB, process | Reason |\n|---|---|---|---|---|---|---|---|---|---|");
 }, 600_000);
@@ -130,23 +130,26 @@ test.each(["zip", "tar.xz", "7z"] as const)("a %s that was cut off ends as faile
   expectFailed(await extract(file, format, SMALL_SECONDS));
 });
 
-test.each(["tar.xz", "7z"] as const)("a %s that needs more decoder memory than allowed is refused before it takes it", { timeout: 300_000 }, async (format) => {
-  const file = path.join(dir, `dictionary-2g.${format}`);
-  makeWithDictionary(format, "2 GiB", smallTree, file);
-  const extracted = await extract(file, format, SMALL_SECONDS);
-  expectFailed(extracted);
-  expect(extracted.last.permanent).toBe(true);
-  expect(extracted.reason).toContain("MAX_DECODER_MEMORY_BYTES");
-  expect(extracted.run.peakProcessMiB).toBeLessThan(512);
-});
-
-// More data than the dictionary holds, so that all of it is really used.
-describe("the largest dictionary allowed", () => {
+// More data than the largest dictionary allowed holds, so that a decoder uses all of it. A 7z states
+// the size of its data, and no decoder needs a dictionary larger than that.
+describe("1.75 GiB of data", () => {
   const largeTree = path.join(dir, "large");
   let large: Tree;
   beforeAll(() => { large = makeLargeTree(largeTree, 1.75 * GIB); }, 300_000);
 
-  test.each(["tar.xz", "7z"] as const)("a %s is extracted within the memory of the instance", { timeout: 2 * LARGE_SECONDS * 1000 }, async (format) => {
+  test.each(["tar.xz", "7z"] as const)("a %s that needs more decoder memory than allowed is refused before it takes it", { timeout: 600_000 }, async (format) => {
+    const file = path.join(dir, `dictionary-2g.${format}`);
+    makeWithDictionary(format, "2 GiB", largeTree, file);
+    const extracted = await extract(file, format, SMALL_SECONDS);
+    rmSync(file);
+    expectFailed(extracted);
+    expect(extracted.last.permanent).toBe(true);
+    expect(extracted.reason).toContain("MAX_DECODER_MEMORY_BYTES");
+    expect(extracted.run.peakProcessMiB).toBeLessThan(512);
+    await stand.storage.delete(extracted.key);
+  });
+
+  test.each(["tar.xz", "7z"] as const)("a %s with the largest dictionary allowed is extracted within the memory of the instance", { timeout: 2 * LARGE_SECONDS * 1000 }, async (format) => {
     const file = path.join(dir, `dictionary-1-5g.${format}`);
     makeWithDictionary(format, "1.5 GiB", largeTree, file);
     checkWithItsProgram(format, file);

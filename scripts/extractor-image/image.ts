@@ -1,11 +1,12 @@
 /** Runs the deployed extractor image as the Worker does, next to an S3 server and a server for its status calls. */
 import { execFile, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import tls from "node:tls";
 import { promisify } from "node:util";
 import { unstable_readConfig } from "wrangler";
 import { buildDeps } from "../../adapters/cloudflare/cloudflare-deps";
@@ -50,7 +51,8 @@ export interface Run {
   log: string;
 }
 
-export async function startStand(settings: Record<string, string>) {
+/** `dir` receives the certificate of the S3 server. */
+export async function startStand(settings: Record<string, string>, dir: string) {
   const config = unstable_readConfig({ config: path.join(ROOT, "wrangler.toml") });
   const container = config.containers?.find((c) => c.class_name === "ArchiveExtractorContainer");
   const type = container && "instance_type" in container ? container.instance_type : undefined;
@@ -61,6 +63,8 @@ export async function startStand(settings: Record<string, string>) {
   const [image, network, s3] = [`${name}:test`, name, `${name}-s3`];
   const secret = randomBytes(20).toString("hex");
   const keys = { id: randomBytes(10).toString("hex"), secret: randomBytes(20).toString("hex") };
+  const certificates = path.join(dir, "certificates");
+  makeCertificate(certificates, s3);
   const calls: StatusCall[] = [];
   const unknownRequests: string[] = [];
 
@@ -91,10 +95,10 @@ export async function startStand(settings: Record<string, string>) {
     const dockerfile = path.resolve(ROOT, container.image!);
     execFileSync("docker", ["build", "--quiet", "--tag", image, "--file", dockerfile, path.resolve(ROOT, container.image_build_context ?? path.dirname(dockerfile))], { stdio: ["ignore", "ignore", "inherit"] });
     await docker("network", "create", network);
-    await docker("run", "--detach", "--name", s3, "--network", network, "--publish", "127.0.0.1::7070", "--volume", "/data", "--volume", "/meta",
+    await docker("run", "--detach", "--name", s3, "--network", network, "--publish", "127.0.0.1::7070", "--volume", "/data", "--volume", "/meta", "--volume", `${certificates}:/tls:ro`,
       "--env", `ROOT_ACCESS_KEY=${keys.id}`, "--env", `ROOT_SECRET_KEY=${keys.secret}`,
-      s3Image(), "--port", ":7070", "--region", REGION, "posix", "--sidecar", "/meta", "/data");
-    const endpoint = `http://${(await docker("port", s3, "7070/tcp")).split("\n")[0]}`;
+      s3Image(), "--port", ":7070", "--region", REGION, "--cert", "/tls/cert.pem", "--key", "/tls/key.pem", "posix", "--sidecar", "/meta", "/data");
+    const endpoint = `https://${(await docker("port", s3, "7070/tcp")).split("\n")[0]}`;
     await answers(endpoint, 30);
 
     // Everything the container is given comes out of the Worker's own code.
@@ -102,7 +106,7 @@ export async function startStand(settings: Record<string, string>) {
     const deps = buildDeps({
       ...config.vars, DB: {}, KV: {}, STORAGE: {}, ...settings,
       BASE_URL: `http://${HOST}:${(server.address() as AddressInfo).port}`, INTERNAL_API_SECRET: secret,
-      R2_S3_ENDPOINT: `http://${s3}:7070`, R2_ACCESS_KEY_ID: keys.id, R2_SECRET_ACCESS_KEY: keys.secret,
+      R2_S3_ENDPOINT: `https://${s3}:7070`, R2_ACCESS_KEY_ID: keys.id, R2_SECRET_ACCESS_KEY: keys.secret,
       ARCHIVE_EXTRACTOR: {
         idFromName: (id: string) => id,
         get: () => ({ startExtraction: async (vars: Record<string, string>) => { given = vars; return "started"; } }),
@@ -121,6 +125,7 @@ export async function startStand(settings: Record<string, string>) {
       await deps.containers.launchArchiveExtractor(params);
       const [firstCall, firstUnknown, started] = [calls.length, unknownRequests.length, Date.now()];
       const id = await docker("run", "--detach", "--network", network, "--add-host", `${HOST}:host-gateway`, "--publish", "127.0.0.1::8080",
+        "--volume", `${certificates}/cert.pem:/etc/ssl/certs/ca-certificates.crt:ro`,
         "--cpus", String(limits.cpus), "--memory", `${limits.memoryMiB}m`, "--memory-swap", `${limits.memoryMiB}m`,
         ...Object.entries(given).flatMap(([key, value]) => ["--env", `${key}=${value}`]), image);
       const health = docker("port", id, "8080/tcp").then((at) => fetch(`http://${at.split("\n")[0]}/health`)).then((r) => r.status, () => undefined);
@@ -160,6 +165,14 @@ function measure(id: string, memory: { peak: number; process: number }): void {
   } catch {
     // The container ended between the two reads.
   }
+}
+
+/** Object storage is reached over TLS, because the extractor's client signs an upload in another way without it. */
+function makeCertificate(dir: string, host: string): void {
+  mkdirSync(dir);
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=extractor-image-test",
+    "-addext", `subjectAltName=DNS:${host},IP:127.0.0.1`, "-keyout", path.join(dir, "key.pem"), "-out", path.join(dir, "cert.pem")], { stdio: "ignore" });
+  tls.setDefaultCACertificates([...tls.getCACertificates("default"), readFileSync(path.join(dir, "cert.pem"), "utf8")]);
 }
 
 /** The server that `npm run test:s3` uses, so that its digest is pinned in one place. */
