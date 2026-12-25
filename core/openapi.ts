@@ -86,7 +86,7 @@ export const originalSizeHeaderParam: ParameterSpec = {
   in: "header",
   required: false,
   schema: { type: "integer" },
-  description: "Original uncompressed size (when Content-Encoding: gzip)",
+  description: "Original uncompressed size (when Content-Encoding: gzip). Without it, or when gzip cannot hold that much in the uploaded bytes, a Range request for the file is answered with the whole file",
 };
 
 export const skipExtractionHeaderParam: ParameterSpec = {
