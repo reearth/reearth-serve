@@ -31,6 +31,9 @@ var errRetryLimitReached = errors.New("retry limit reached")
 // stops count toward maxRetryLimitStops.
 const refusedInARow = 20
 
+// nextRun is what the error of a stopped run says about how the job goes on.
+const nextRun = "unless the job is out of retries, the next run starts by itself and continues from the last checkpoint"
+
 var errUploadsRefused = errors.New("the storage refuses uploads")
 
 // retryBudget holds the retries that all workers of a run share.

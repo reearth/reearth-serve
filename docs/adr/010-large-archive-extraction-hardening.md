@@ -356,7 +356,8 @@ When the store refuses an upload although its data could be read in full and its
 key is short enough for any store, the entry is not recorded as failed at once. It is
 held back until another upload succeeds. After 20 refused uploads with none
 stored in between, the run saves its checkpoint in front of the first of them
-and stops, as it does at the retry limit. The next run of the cron starts there.
+and stops, as it does at the retry limit. It also stops when entries are still
+held back at its end, as in a small archive. The next run of the cron starts there.
 Such a stop counts as one of the three. After those, entries are recorded as
 failed at once, so an archive whose uploads are refused for good still ends with
 its count.
@@ -381,9 +382,10 @@ since the last good checkpoint.
 
 These limits remain:
 
-- Fewer than 20 refused uploads in a row are still lost, and so is what is held
-  back when the last entry has had its turn. An archive with about 50 or more bad
-  entries for each refused one reaches 1,000 before 20, and does not stop.
+- Fewer than 20 refused uploads in a row are still lost when another upload
+  succeeds after them. An archive with about 50 or more bad
+  entries for each refused one reaches 1,000 before 20. It then stops only if
+  its last uploads are refused.
 - The three stops count for the whole job and are not reset by progress, so that
   the number of runs stays bounded. They cover an outage of uploads of about 30
   minutes. The run after them records failures without delay and can lose more
@@ -395,11 +397,18 @@ These limits remain:
   files past its checkpoint before it stops. If the store refuses them when a
   later run stores them again, they can count as lost, although they are there and in
   the manifest.
-- If the whole store fails for more than about an hour, the cron can use up its
-  retries. The job then ends as failed. A manual retry continues from the last
+- If the store refuses every write for more than about 50 minutes, the cron can use
+  up its retries. So it can if uploads fail that long from the first files on,
+  before the reported count grows. The job then ends as failed, although some files
+  may be stored. A manual retry continues from the last
   checkpoint, unless the asset has an expiry that passed in the meantime: a
   failed job does not extend it.
 - A job shows `failed` between a stop and the next run, up to about 10 minutes, and
-  then `running` again.
+  then `running` again. Its text says that the
+  next run starts by itself unless the job is out of retries. An asset that cannot be served before its extraction
+  shows `failed` for that time too. If the
+  last files are refused for good, the job completes with their count only after
+  the three stops, about 30 minutes later. In a zip, one such file anywhere is
+  enough if the other uploads end within its retries, about 6 seconds.
 - A slow entry near the start holds back the reported count, because the count
   covers only the entries before the first unfinished one.

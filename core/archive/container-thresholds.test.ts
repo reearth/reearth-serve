@@ -6,9 +6,9 @@ import { buildContainerIndex, type ArchiveSource } from "./index";
 const TARGET = "r/_archive/container.v1";
 const CD_RECORD = 46;
 
-async function outcome(zip: Uint8Array) {
+async function outcome(zip: Uint8Array, filename = "a.zip") {
   const storage = new MemoryFileStorage();
-  const source: ArchiveSource = { key: "r/a.zip", size: zip.byteLength, filename: "a.zip" };
+  const source: ArchiveSource = { key: "r/a.zip", size: zip.byteLength, filename };
   await storage.put(source.key, new Blob([zip as BlobPart]).stream(), "application/zip", zip.byteLength);
   const built = await buildContainerIndex(storage, source, TARGET);
   if (!built.ok) throw new Error(built.reason);
@@ -48,5 +48,24 @@ describe("container index thresholds", () => {
     const fits = 1024 * 1024 - 22;
     expect(await outcome(directoryOf(1024, -22)).then((o) => [o.result, o.directorySize, o.bytes])).toEqual(["small", fits, null]);
     expect(await outcome(directoryOf(1024, -21)).then((o) => [o.result, o.directorySize])).toEqual(["index", fits + 1]);
+  }, 120_000);
+
+  test("a fence of 16 MiB is indexed and one byte more is too large", async () => {
+    // One entry of every page has a long name, and sorts first in its page.
+    const pages = 257;
+    const ROOT = "ル/";
+    const HEADER = 128;
+    const FENCE_RECORD = 20;
+    const heap = 16 * 1024 * 1024 - HEADER - Buffer.byteLength(ROOT) - pages * FENCE_RECORD;
+    const zip = (extra: number) => writeZip(Array.from({ length: pages * 256 }, (_, i) => {
+      const page = String(Math.floor(i / 256)).padStart(3, "0");
+      if (i % 256 > 0) return { name: `${ROOT}${page}b${i % 256}`, data: new Uint8Array(0) };
+      const length = Math.floor(heap / pages) + (page === "000" ? (heap % pages) + extra : 0);
+      return { name: ROOT + `${page}a`.padEnd(length, "x"), data: new Uint8Array(0) };
+    }));
+    const atLimit = await outcome(zip(0), "ル.zip");
+    expect(atLimit.result).toBe("index");
+    expect(new DataView(atLimit.bytes!.buffer).getFloat64(64, true)).toBe(16 * 1024 * 1024);
+    expect((await outcome(zip(1), "ル.zip")).result).toBe("too-large");
   }, 120_000);
 });
