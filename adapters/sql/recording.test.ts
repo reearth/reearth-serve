@@ -1,5 +1,6 @@
 import { beforeEach, expect, test } from "vitest";
 import type { AssetMetadata, AssetVersion } from "../../core/asset/model";
+import type { BucketName, ObjectKey } from "../../core/compat/model";
 import type { CompatPublish } from "../../core/compat/repository";
 import { createSqliteClient } from "../memory/sqlite-node";
 import type { SqlClient } from "../../core/sql/port";
@@ -64,4 +65,50 @@ test("a batch that fails on its last statement leaves neither change nor event",
   await expect(broken.writes.deleteAsset({ asset: asset() })).rejects.toThrow();
   expect((await events()).map((row) => row.type)).toEqual(["asset.created"]);
   expect(await stores.metadata.find("a1")).not.toBeNull();
+});
+
+test("a metadata edit merges, deletes with null and replaces, and leaves an event only when it changes something", async () => {
+  await stores.writes.createAsset({ asset: asset({ userMeta: { a: "1", b: "2" } }) });
+  const { writes } = stores.recordAs({ type: "service", id: "cred1" });
+  const target = { assetId: "a1", versionId: null };
+  const edited = async (mode: "merge" | "replace", values: Record<string, string>) => {
+    const before = (await events()).length;
+    const userMeta = await writes.editUserMeta({ target, edit: { mode, values } });
+    return [userMeta, (await events()).slice(before)];
+  };
+  const changed = [{ type: "asset.updated", data: JSON.stringify({ assetId: "a1", fields: ["userMeta"] }) }];
+  expect(await edited("merge", { b: null as unknown as string, c: "3" })).toEqual([{ a: "1", c: "3" }, changed]);
+  expect(await edited("merge", { c: "3" })).toEqual([{ a: "1", c: "3" }, []]);
+  expect(await edited("replace", { d: "4" })).toEqual([{ d: "4" }, changed]);
+  expect(await edited("replace", { d: "4" })).toEqual([{ d: "4" }, []]);
+  expect((await db.execute("SELECT DISTINCT actor_type, actor_id FROM events WHERE type = 'asset.updated'")).rows).toEqual([{ actor_type: "service", actor_id: "cred1" }]);
+
+  expect(await writes.editUserMeta({ target: { assetId: "gone", versionId: null }, edit: { mode: "merge", values: { a: "1" } } })).toBeNull();
+});
+
+test("a metadata edit that comes after the delete of version 0 changes nothing", async () => {
+  await recordingStores(db, new EventRecorder(db, { webhooks: false }), { assignOriginals: true }).writes.createAsset({ asset: asset({ userMeta: { a: "1" } }) });
+  await stores.writes.createVersion({
+    version: { id: "v1", assetId: "a1", version: 0, filename: "f", contentType: "text/plain", size: 1, createdAt: 1 } as AssetVersion,
+  });
+  const target = { assetId: "a1", versionId: null };
+  expect(await stores.writes.editUserMeta({ target, edit: { mode: "merge", values: { b: "2" } } })).toEqual({ a: "1", b: "2" });
+  await stores.writes.deleteVersion({ version: (await stores.versions.findByAssetAndNumber("a1", 0))! });
+  const row = async () => [(await db.execute("SELECT * FROM assets")).rows, await events()];
+  const before = await row();
+  for (const mode of ["merge", "replace"] as const) {
+    expect(await stores.writes.editUserMeta({ target, edit: { mode, values: { c: "3" } } })).toBeNull();
+  }
+  expect(await row()).toEqual(before);
+});
+
+test("a metadata edit of a later version changes that version alone", async () => {
+  await stores.writes.createAsset({ asset: asset({ userMeta: { a: "1" } }) });
+  const version = { id: "v1", assetId: "a1", version: 0, filename: "f", contentType: "text/plain", size: 1, createdAt: 1 } as AssetVersion;
+  await stores.writes.createVersion({ version });
+  const before = (await events()).length;
+  const edit = { mode: "merge" as const, values: { b: "2" } };
+  expect(await stores.writes.editUserMeta({ target: { assetId: "a1", versionId: "v1" }, edit })).toEqual({ b: "2" });
+  expect((await stores.metadata.find("a1"))?.userMeta).toEqual({ a: "1" });
+  expect((await events()).slice(before)).toMatchObject([{ type: "asset.version.updated" }]);
 });

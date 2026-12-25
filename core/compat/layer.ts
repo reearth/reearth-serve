@@ -28,7 +28,7 @@ import { storedMediaType } from "../file/media-type";
 import { newLeaseToken, type BindingKey, type CompatPublish, type LeaseToken, type RecordRef, type VersionRecord } from "./repository";
 import {
   parseBucketName,
-  type BucketName, type CommitIds, type CompatBucket, type CompatError, type CredentialId, type ExactHashes, type ObjectInfo, type ObjectKey,
+  type BucketName, type CommitIds, type CompatBucket, type CompatError, type CredentialId, type ExactHashes, type MetadataEdit, type ObjectInfo, type ObjectKey,
   type PutMeta, type Result, type SizedBody,
 } from "./model";
 
@@ -71,7 +71,14 @@ export interface ObjectLayer {
   delete(bucket: string, key: ObjectKey): Promise<Result<void>>;
   grant(bucket: string, key: ObjectKey): Promise<Result<ObjectGrant>>;
   changeGrant(bucket: string, key: ObjectKey, authorizedRequest: () => Promise<Result<GrantRequest>>): Promise<Result<ObjectGrant>>;
+  /** Change the object's metadata, never its bytes, access or generation. */
+  editMetadata(bucket: string, key: ObjectKey, authorizedRequest: () => Promise<Result<EditRequest>>): Promise<Result<ObjectInfo>>;
 }
+
+export type EditRequest = {
+  /** What the metadata becomes, or how it is refused, given the object it applies to. */
+  edit(current: ObjectInfo): Result<MetadataEdit>;
+};
 
 export const HOLD_STALE_MS = 10 * 60 * 1000;
 
@@ -99,6 +106,10 @@ const ACCESS_CONTRADICTED: CompatError = {
 
 const ENTRY_HAS_NO_ACL: CompatError = {
   code: "conflict", message: "The object is an entry of a mounted archive and has the archive's access. Change the archive's ACL instead.",
+};
+
+const ENTRY_HAS_NO_METADATA: CompatError = {
+  code: "conflict", message: "The object is an entry of a mounted archive and has no metadata of its own.",
 };
 
 /** Whether one request can hash `size` bytes within its processor time. */
@@ -538,6 +549,20 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
       if (!set.ok) throw new Error(`setting ${r.asset.id} ${decision.access}: ${set.error}`);
       return { ok: true, value: { info, public: decision.access === "public" } };
     },
+
+    async editMetadata(raw, key, authorizedRequest) {
+      const found = await described(raw, key, "update_asset");
+      if (!found.ok) return found;
+      const asked = await authorizedRequest();
+      if (!asked.ok) return asked;
+      const { r, info } = found.value;
+      if (r.kind === "entry") return fail(ENTRY_HAS_NO_METADATA);
+      const edit = asked.value.edit(info);
+      if (!edit.ok) return edit;
+      const target = { assetId: r.asset.id, versionId: r.version?.id ?? null };
+      const userMeta = await deps.writes.editUserMeta({ target, edit: edit.value });
+      return userMeta ? { ok: true, value: { ...info, userMeta: stringMeta(userMeta) } } : fail({ code: "busy" });
+    },
   };
 }
 
@@ -608,6 +633,11 @@ function stringMeta(meta: Record<string, unknown> | undefined): Record<string, s
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(meta ?? {})) out[k] = typeof v === "string" ? v : JSON.stringify(v);
   return out;
+}
+
+export function edited(meta: Record<string, string>, edit: MetadataEdit): Record<string, string> {
+  if (edit.mode === "replace") return edit.values;
+  return Object.fromEntries(Object.entries({ ...meta, ...edit.values }).filter((entry): entry is [string, string] => entry[1] !== null));
 }
 
 function resolvedInfo(bucket: CompatBucket, r: Resolved, record: VersionRecord): ObjectInfo {

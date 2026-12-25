@@ -229,7 +229,7 @@ deletes. A `.zip` whose directory cannot be read has no entries.
 |-----------|-----|----|-------|
 | Write | `uploadType=media/multipart/resumable` | `PutObject`, multipart upload | New asset, or new version of the asset the key resolves to (ADR-005) |
 | Read | XML path `/{bucket}/{object}`, JSON `alt=media`; `Range`; `Accept-Encoding: gzip` | `GetObject`, `HeadObject` | Existing `/files` delivery, including gzip passthrough, after the front end authorizes `read_asset` for its service principal |
-| Metadata | `objects.get` | `HeadObject` | Version row; generation as below |
+| Metadata | `objects.get`; `objects.patch` and `objects.update` for custom metadata | `HeadObject` | Version row; generation as below |
 | List | `objects.list` (`prefix`, `delimiter=/`, `pageToken`, `startOffset`, `endOffset`) | `ListObjectsV2` | Range scan on `(bucket, key)`, merged with each mounted folder's entry table (see below) |
 | Delete | `objects.delete` | `DeleteObject`, `DeleteObjects` | See below |
 | Copy | `objects.copy`, `rewrite` | `CopyObject`, `UploadPartCopy` | One use case: open the source, write the target (see below) |
@@ -259,7 +259,9 @@ the request that starts a JSON upload, `predefinedAcl` on an XML `PUT`), a
 misspelt `predefinedacl`, `destinationPredefinedAcl`, which belongs to a
 copy, `x-amz-acl`, the `x-amz-grant-*` headers, and any ACL on a chunk of a
 resumable upload. So does a name for an ACL other than
-`acl` in the metadata of a JSON upload. A V4 signature
+`acl` in the metadata of a JSON upload. A copy, which reads only
+`destinationPredefinedAcl`, and a metadata edit, which reads none, refuse
+the same forms. A V4 signature
 covers the method, path, query and signed headers, not the body. On a
 signed `PUT`, `x-goog-acl` therefore counts only when the URL signs it, and
 on a signed JSON upload an `acl` in the body answers 400 while a signed
@@ -375,6 +377,22 @@ revocation. Delivery reads the mode
 on every request (ADR-014 §5), so `/files` and the public delivery host
 (§6) follow the change at once, apart from copies of a version URL
 that caches already hold.
+
+**A metadata update changes custom metadata and nothing else.**
+`objects.patch` merges the names it is given and drops one set to `null`;
+`objects.update` replaces them all. Both need `update_asset`. The bytes, the
+generation, the hashes, the access mode and the times stay as they are. Two
+edits at once both land, since the merge is one conditional write. `generation`
+and `ifGenerationMatch` are honoured. Serve keeps no metageneration, reports it
+as 1 and answers `501` to a condition on it. A field Serve cannot change
+(`contentType`, `cacheControl`, `acl`, and the rest) answers `501` when it asks
+for something other than what the object has, so nothing is dropped in silence.
+The content type is among them: it decides how a browser treats the object, and
+it was fixed when the version was written. An asset's first version has two
+copies of its metadata (ADR-005): this edit changes the asset's and not the
+version's own, and an edit of the version through the REST API changes only
+the version's own. Metadata is at most 8 KiB. An entry
+of an archive answers `409`, as its ACL does, and a signed URL `501`.
 
 **Hashes are either right or absent.** The Go GCS reader checks CRC32C
 against `x-goog-hash` after a full read, and some S3 tools compare a
@@ -541,16 +559,18 @@ owner writes under ids of its own.
 recorded in the event log (ADR-007) in the same batch as the change, with the
 credential or access key as its actor.
 
-**A copy is a read and a write.** `CopyObject` opens the source, streams its bytes
+**A copy is a read and a write.** `objects.copy`, `objects.rewrite` and
+`CopyObject` share one use case. It opens the source, streams its bytes
 through the storage port into an ordinary write, and so takes the same
 lease, claims, hashes and publish as any other write. It has bytes of its own,
 so it outlives its source. Letting it reference the source's blob (ADR-017)
-instead is a later change.
+instead is a later change behind the same use case.
 
 - Both ends are in the credential's bucket. A name of any other bucket gets
   the answer a bucket that does not exist gets.
 - The source's type, encoding and metadata are kept unless the request
-  replaces them: `x-amz-metadata-directive: REPLACE`.
+  replaces them: `x-amz-metadata-directive: REPLACE`, or a GCS body that
+  names a type, an encoding or metadata.
 - A copy takes the bucket's default access, but is `restricted` when its
   source is not `public`, unless the request names an ACL. A copy that names
   none cannot land on a public object from a source that is not public; it
@@ -558,6 +578,10 @@ instead is a later change.
 - A copy onto itself is held to the generation it read, so bytes written in
   between are never replaced by older ones, and it keeps its access. S3
   refuses one that changes nothing.
+- `rewrite` finishes in one call (`done: true`), so a `rewriteToken` answers
+  `501`. Source and target generations and `destinationPredefinedAcl` are
+  honoured; the other preconditions, keys and storage classes answer `501`,
+  and so does a signed URL.
 
 **S3 multipart uploads.** Parts arrive in any order, in parallel, and may be
 sent again, so each part is a row of its own, `compat_upload_parts`, and
@@ -577,9 +601,9 @@ does for a resumable session.
   remove the part rows and queue the staged bytes for cleanup.
 - An upload has at most 900 parts, numbered 1 to 10,000, so that a commit
   fits one Worker invocation. S3's 5 MiB minimum part size is not enforced.
-- On Cloudflare a `Complete`, a copy and each copied part
+- On Cloudflare a `Complete`, a copy over either protocol and each copied part
   take at most 2 GiB, since one request reads and hashes all of it. A larger
-  one is refused with `EntityTooLarge` before it is read, and
+  one is refused with `EntityTooLarge` (`413` over GCS) before it is read, and
   the upload stays open. A GCS resumable session hashes as its chunks arrive
   and has no such limit. The number assumes a request's default 30 seconds of
   processor time and was not measured on a Worker. Node has no limit.
@@ -657,8 +681,8 @@ credential stops working at once, cached tokens included.
 An upload that must be read before it can be stored (`uploadType=multipart`
 and the metadata that starts a resumable one) is read only after the
 credential, the bucket and the role are checked. The keys of an S3
-`DeleteObjects` and the parts of a `CompleteMultipartUpload` wait for the same
-checks. The token request is
+`DeleteObjects`, the parts of a `CompleteMultipartUpload` and the metadata of
+a copy wait for the same checks. The token request is
 read before its caller is known, so it holds at most 64 KiB.
 
 A bearer token is also capped by its OAuth scope, as Google caps it.
