@@ -10,6 +10,7 @@
 // Presigned sessions use a stand-in generator. A single PUT is simulated by writing the client's bytes at the URL's key; a
 // multipart upload's completion writes `uploaded` at its key.
 import { createHash } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { createApp } from "../../core/app";
 import type { PresignedUrlGenerator } from "../../core/asset/repository";
@@ -98,6 +99,31 @@ beforeEach(async () => {
   const seed = await upload("/api/v1/assets", bytes("seed"), "seed.txt");
   expect(seed.status).toBe(201);
   sessionId = seed.headers.get("X-Session-Id")!;
+});
+
+test("a gzip upload stored by its hash answers a Range by its original size, and sends the hash only with the stored bytes", async () => {
+  const text = "decoded line\n".repeat(1000);
+  const gzip = new Uint8Array(gzipSync(text));
+  const headers = { "X-Content-SHA256": sha256(gzip), "Content-Encoding": "gzip", "X-Original-Size": String(text.length) };
+  const paths: string[] = [];
+  for (const name of ["a.txt", "b.txt"]) {
+    const res = await upload("/api/v1/assets", gzip, name, headers);
+    expect(res.status).toBe(201);
+    paths.push(new URL(((await res.json()) as UploadJson).url).pathname);
+  }
+  await blobKeyOf(gzip);
+  for (const path of paths) {
+    const stored = await call("GET", path, undefined, { "Accept-Encoding": "gzip" });
+    expect([stored.status, stored.headers.get("X-Content-SHA256")]).toEqual([200, sha256(gzip)]);
+    expect(new Uint8Array(await stored.arrayBuffer())).toEqual(gzip);
+
+    const part = await call("GET", path, undefined, { "Accept-Encoding": "gzip", Range: "bytes=-13" });
+    expect([part.status, part.headers.get("Content-Range")]).toEqual([206, `bytes ${text.length - 13}-${text.length - 1}/${text.length}`]);
+    expect([await part.text(), part.headers.get("X-Content-SHA256")]).toEqual(["decoded line\n", null]);
+
+    const whole = await call("GET", path, undefined, { "Accept-Encoding": "gzip", Range: "bytes=0-1", "If-Range": stored.headers.get("ETag")! });
+    expect([whole.status, whole.headers.get("X-Content-SHA256")]).toEqual([200, sha256(gzip)]);
+  }
 });
 
 describe("direct uploads of bytes already stored", () => {
