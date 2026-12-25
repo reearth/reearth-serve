@@ -8,6 +8,7 @@ import type { AppEnv } from "../types";
 import { deliverDue } from "./deliver";
 import { registerProjectWebhookRoutes } from "./handler";
 import type { LookupError } from "./transport";
+import { webhookUpkeep } from "./housekeeping";
 
 const START = Date.UTC(2026, 11, 24);
 const MINUTE = 60_000;
@@ -183,6 +184,7 @@ test("deleting a webhook deletes its deliveries and no others", async () => {
   const other = await create();
   await w.addEvents("p1", 3);
   await call("DELETE", `p1/webhooks/${webhook.id}`);
+  await webhookUpkeep(w.deps.store);
   const rows = await w.rows("SELECT DISTINCT endpoint_id FROM webhook_deliveries");
   expect(rows).toEqual([{ endpoint_id: other.webhook.id }]);
 });

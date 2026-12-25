@@ -152,7 +152,8 @@ describe.runIf(COMPAT_HOST)("GCS API visibility", () => {
       status = (await (await api(issued.admin, "GET", `/assets/${zip}`)).json() as { asset: { status?: string } }).asset.status;
     }
     expect(await anonymous(zip, "a.zip")).toBe(401);
-  });
+    // A local Worker does not start the extractor, so the wait above takes its whole 10 s.
+  }, 30_000);
 
   test("a bucket made public by its admin makes later writes public, keeps earlier ones, and an explicit private ACL still wins", async () => {
     const issued = await issuedKeyFile();

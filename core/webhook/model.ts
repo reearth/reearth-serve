@@ -28,7 +28,7 @@ export type DeliveryState = "pending" | "sending" | "succeeded" | "dead";
  */
 export const DELIVERY_ERRORS = [
   "http_status", "redirect", "timeout", "dns", "refused_address", "refused_url",
-  "connection", "tls", "lease_expired", "expired", "endpoint_disabled", "event_missing", "secret_unavailable",
+  "connection", "tls", "lease_expired", "expired", "endpoint_disabled", "event_missing", "secret_unavailable", "project_limit",
 ] as const;
 export type DeliveryError = (typeof DELIVERY_ERRORS)[number];
 
@@ -49,6 +49,8 @@ export type WebhookDelivery = {
   httpStatus: number | null;
   error: DeliveryError | null;
   durationMs: number | null;
+  /** How many deliveries were never made, on a row with `project_limit` that stands for them. Else 0. */
+  leftOut: number;
   createdAt: number;
   updatedAt: number;
 };
@@ -65,6 +67,12 @@ export const REQUEST_TIMEOUT_MS = 15_000;
 export const DELIVERY_LEASE_MS = 60_000;
 export const DELIVERY_RETENTION_MS = 30 * 24 * 60 * 60_000;
 export const ENDPOINTS_PER_PROJECT = 20;
+/**
+ * Deliveries a project may be owed. Above it an event is recorded without its
+ * deliveries, and one row for each endpoint and hour counts them.
+ */
+export const MAX_OPEN_DELIVERIES_PER_PROJECT = 10_000;
+export const LEFT_OUT_PERIOD_MS = 60 * 60_000;
 /** So an endpoint that never answers holds only a few of a sender's slots. */
 export const MAX_IN_FLIGHT_PER_ENDPOINT = 2;
 /** The same for a project, which may have `ENDPOINTS_PER_PROJECT` of them. Below the concurrency of every sender. */
