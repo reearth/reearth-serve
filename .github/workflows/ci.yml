@@ -217,6 +217,8 @@ jobs:
       - name: Lint
         uses: golangci/golangci-lint-action@v7.0.1
         with:
+          # Exact, or the action downloads a list of versions first in each run.
+          version: v2.16.0
           working-directory: container/archive-extractor
       - name: Test
         run: go test -v -race -count=1 ./...
@@ -257,6 +259,7 @@ jobs:
       - name: Lint
         uses: golangci/golangci-lint-action@v7.0.1
         with:
+          version: v2.16.0
           working-directory: container/thumbnail
       - name: Test
         run: go test -v -race -count=1 ./...
