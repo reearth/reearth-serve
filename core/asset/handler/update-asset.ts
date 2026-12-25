@@ -45,8 +45,7 @@ export function registerUpdateAssetRoute(app: Hono<AppEnv>) {
 
       const body = c.req.valid("json");
 
-      // Every check comes before the first write, which is that of the access
-      // mode: a refused PATCH changes nothing.
+      // Every check comes before the first write, which is that of the access mode.
       if (body.spa !== undefined) {
         const check = checkSpaChange(existing, body.spa);
         if (!check.ok) return c.json({ error: check.error }, check.status);

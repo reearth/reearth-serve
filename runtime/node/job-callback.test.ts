@@ -74,6 +74,11 @@ describe("the expiry of an asset", () => {
       expect(await reportOnVersion(status, true)).toBeGreaterThan(0);
     });
 
+    test("moves on a running report whose version cannot be read", async () => {
+      vi.spyOn(runtime.deps.versions, "find").mockRejectedValueOnce(new Error("database unavailable"));
+      expect(await reportOnVersion("running", true)).toBeGreaterThan(0);
+    });
+
     test.each(["running", "completed", "failed"])("stays on a %s report for a version that was deleted", async (status) => {
       expect(await reportOnVersion(status, false)).toBe(0);
     });

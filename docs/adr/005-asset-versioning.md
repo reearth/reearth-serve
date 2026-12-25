@@ -177,7 +177,7 @@ PATCH /api/v1/assets/:id
 }
 ```
 
-Updates mutable asset fields. Supported fields: `description`, `userMeta`, `activeVersionId`, `expiresAt`. Returns the updated asset. A request that is refused changes nothing: every field is checked before the first write.
+Updates mutable asset fields. Supported fields: `description`, `userMeta`, `activeVersionId`, `expiresAt`. Returns the updated asset. Every field is checked before the first write, so an invalid one leaves the asset as it was.
 
 #### Version Management
 
