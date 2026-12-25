@@ -12,21 +12,20 @@
 
 ## State of the code (2026-12-25)
 
-On `main`, a zip is listed and its entries are served from the original as
-soon as the upload completes, unless its central directory is over 128 MiB
-(§1). An archive of any other format is listed only
-after its extraction finishes, and an entry of it can be read only once the
-extractor has written it.
+| Part | State |
+|---|---|
+| List and serve a zip in place until its extraction finishes (§1, §3) | Built, always on |
+| Container index of a zip, built at finalisation (§6) | Built, always on |
+| Failure class on each job (§6) | Built, always on |
+| Extraction of tar.bz2 | Built, always on. The format was accepted before, and its extraction always failed |
+| Extraction of 7z, tar.xz and tar.zst | Built, off. `ACCEPT_MORE_ARCHIVE_FORMATS` |
+| Every other format listed and served before its extraction finishes (§2) | Built, off. `SERVE_ALL_ARCHIVES_ON_ARRIVAL` |
+| An entry that extraction missed, read from the original (§1, limit 2) | Built, off. `SERVE_MISSED_ENTRIES_FROM_ORIGINAL` |
+| Index, access points and repacking for formats other than zip (§2, §5) | Built. Runs when either of the two settings above is on |
+| SHA-256 of an entry that is not extracted (§3), notification that an extraction finally failed, apart from the `failed` status that webhooks report (§6), overviews and other sidecars (§7) | Not built |
 
-| Part | Pull request | State |
-|---|---|---|
-| List a zip in place | #56 | Merged |
-| Serve zip entries in place | #57 | Merged |
-| Container index at finalisation (§6) | #62 | Merged |
-| Failure class on each job (§6) | #63 | Merged |
-| Caps on what one archive may expand to | #100 | Merged |
-| No automatic rerun after a cap is hit | #101 | Merged |
-| In-place reads of tar, tar.gz and every other format, repacking, access-point tables, entry hashes, notification of a final failure | None | Not built |
+A setting is on only when its value is exactly `true`. [Settings](#settings)
+says what each one costs and what it needs from the runtime.
 
 ## Context
 
@@ -87,13 +86,17 @@ this ADR, however useful the feature.
 The promises and the invariant are the direction. Two limits apply to what
 is accepted now:
 
-1. **Only zip is served before extraction.** An archive in any other format
+1. **Only zip is served before extraction**, unless
+   `SERVE_ALL_ARCHIVES_ON_ARRIVAL` is on. An archive in any other format
    waits for its extraction. Until that finishes, its file list is empty and
    an entry answers `404` unless the extractor has already written it. If the
    extraction fails, it stays that way. The uploaded archive itself can still
-   be downloaded. In a zip, an entry that is encrypted, or compressed with a
-   method other than store and deflate, answers `501`.
-2. **After extraction finishes, only extracted files are served.** A file
+   be downloaded. An entry of a zip that cannot be read in place, such
+   as a damaged one, answers `404` until the extraction finishes. In a zip, an
+   entry that is encrypted, or compressed with a method other than store and
+   deflate, answers `501`.
+2. **After extraction finishes, only extracted files are served**, unless
+   `SERVE_MISSED_ENTRIES_FROM_ORIGINAL` is on. A file
    that extraction missed answers "not found" (`404`), even though the zip
    still contains it. There is no fallback to the zip. An extraction can
    finish with some entries failed, and the job's error then gives their
@@ -103,12 +106,49 @@ is accepted now:
 The second limit is an exception to the invariant: once extraction has
 finished, its output decides whether an entry can be served.
 
+#### Settings
+
+Both limits hold exactly as written while the settings are off, which is the
+default. Each of the first two settings lifts one limit and leaves the other in
+place. The third adds formats.
+
+| Setting | What changes when it is `true` |
+|---|---|
+| `SERVE_ALL_ARCHIVES_ON_ARRIVAL` | Lifts limit 1. An archive of any accepted format is listed and served from its original until its extraction finishes, as soon as it can be read (§2). Until it can be, an entry that the extractor has already written is served. A failed extraction leaves it served that way |
+| `SERVE_MISSED_ENTRIES_FROM_ORIGINAL` | Lifts limit 2. After extraction, an entry with no extracted file is looked up in the original, and the listing adds the entries that the manifest lacks. Extracted files still answer first |
+| `ACCEPT_MORE_ARCHIVE_FORMATS` | `.7z`, `.tar.xz`, `.txz`, `.tar.zst` and `.tzst` uploads are archives. When it is off they are single files, as before |
+
+An entry read from the original passes the same access checks as an extracted
+file, because the checks run before Serve decides where the bytes come from.
+
+Costs of the first two settings:
+
+- The extractor reads an archive that is not a zip once more, before it
+  extracts it, to write the index. A tar or tar.gz that turns out to need
+  repacking is read twice more.
+- The index of a tar.gz holds a window of up to 32 KiB for each 4 MiB of its
+  contents, before compression: at most about 0.8%.
+- An archive that has to be repacked keeps a second copy of its contents,
+  compressed as gzip, for as long as its original is kept.
+- With limit 2 lifted, a path that does not exist costs a lookup in the
+  original before it answers `404`.
+
+An archive stored before a setting was turned on has no index. It is served
+from the original only when it is small enough to scan (§2). Nothing builds
+indexes for existing archives.
+
+The Node runtime has no extractor, so nothing is indexed or repacked there.
+With the first setting on, it lists and serves a small tar or tar.gz by
+scanning it. An archive in a format that needs repacking has no file list
+there and its entries answer `404`; the archive itself can be downloaded.
+
 **A zip over an extraction limit stays available.** The extractor refuses an
 archive that has too many entries or would expand too far (#100). Its
 extraction does not finish, so a refused zip keeps being served in place. Two
 cases are not covered: a zip whose central directory is over 128 MiB cannot
-be read in place, and an archive in another format has no in-place path.
-Those are marked `failed`, and the uploaded archive can still be downloaded.
+be read in place, and an archive in another format has no in-place path while
+limit 1 holds. Those are marked `failed`, and the uploaded archive can still be
+downloaded.
 
 ADR-015 §3 already states the narrow form of this ("the original is always
 servable"). This ADR extends it from the original file to the entries
@@ -123,17 +163,30 @@ faster when the jobs finish.
 
 Serve does not avoid formats. The goal is that every accepted format can be
 read entry by entry without extraction, and that formats differ only in how
-fast. Today that covers zip alone (§1, limit 1). The rest of this section is
-the design for the other formats, and none of it is built.
+fast. By default that covers zip alone (§1, limit 1). The rest of this section
+applies to the other formats once a setting lifts that limit.
 
 | Level | State | Formats | Derived artifacts needed |
 |-------|-------|---------|--------------------------|
-| L1 | Random access as is | zip, uncompressed tar, non-solid 7z, seekable zstd | Container index only |
-| L2 | Random access once an index is added | tar.gz, tar.bz2, block-split xz / zstd | Container index + access-point table |
-| L3 | Sequential read only | solid 7z, single-block xz | Repacking |
+| L1 | Random access as is | zip, uncompressed tar | Container index only |
+| L2 | Random access once an index is added | tar.gz | Container index + access-point table |
+| L3 | Read after repacking | tar.bz2, tar.xz, tar.zst, 7z | Repacking |
 
-The level of an upload is measured from its headers, not assumed from its
-extension.
+**The Worker decodes only DEFLATE.** The platform has a decoder for it and none
+for bzip2, LZMA or zstd. Shipping those to the Worker would add decoders that
+run on untrusted input inside 128 MB of memory. So a format whose compression
+would allow random access (bz2 blocks, split xz, seekable zstd, a non-solid 7z)
+is repacked all the same. It is readable when the repacking ends, not at the
+moment the upload ends.
+
+A tar or tar.gz moves to L3 in four cases: a tar with a sparse file that has
+holes, a tar.gz with a DEFLATE block that decodes to more than 32 MiB, a tar.gz
+that needs more than 8,388,608 access points or 4 GiB of saved windows, and a tar.gz that costs far more to
+decode than it holds, such as one made of tiny gzip members or empty DEFLATE
+blocks. The last one is decided for every stretch of the file: its compressed
+bytes, plus 2 KiB for each access point, may be at most 4 MiB more than twice
+what it decodes to. For the same reason an access point follows as soon as the
+data since the last one is 1 MiB more than it decodes to.
 
 **tar.gz is L2.** The deciding quantity is the decompressor's window.
 DEFLATE's dictionary is 32 KiB, so an access point costs 32 KiB of saved
@@ -148,18 +201,52 @@ tar itself is a sequence of 512-byte header blocks, so one pass yields a
 therefore needs two indexes: the tar entry table and the gzip access-point
 table.
 
-- **bz2** is simpler: its 900 KB blocks are already independent, so the
-  index records block boundaries (at bit granularity) and nothing else.
-- **xz / zstd** are L2 when split into blocks or frames and L3 otherwise.
-  The headers say which.
+An access point is a DEFLATE block boundary, and it can fall inside a byte. To
+start there, the Worker gives the platform's decoder a stored block that holds
+the saved window, then empty blocks that bring the bit position to that of the
+access point, then the original bytes. The gzip bytes are never rewritten.
+
+**Before the index exists** the Worker reads a tar or tar.gz in one bounded
+pass: at most 100,000 entries, and 128 MiB of tar, or 16 MiB of gzip that
+decodes to at most 64 MiB. That gzip may at no point have taken up more than
+twice what it has decoded to, plus 2 MiB. An archive past these limits is not
+listed until its index is written. The scan refuses the whole archive when a header could be read
+in more than one way (for example a sparse file or a malformed extended header),
+so that it never names an entry differently from the extractor. The index then
+decides.
+
+Until then, every read of one tar.gz entry decodes the file from its start. A tar has no such cost.
+
+A read that decodes holds back its last chunk until the length and the CRC-32 of
+the entry match, as for a zip entry. A range is not checked, because it does not
+cover the whole entry. `If-Range` works as it does for an extracted file.
+
+**The index is written first.** The extraction job writes it before it extracts
+the first file, so a large archive becomes readable after one pass. The
+archive gets no index, and stays under limit 1, when an entry name is not valid
+UTF-8, when the original changes while it is read, when bytes follow the last
+gzip member, when its names or access points are more than an index may hold, or
+when its pack would be larger than one upload allows (about 97 GiB).
 
 **L3 becomes L1 by repacking.** A solid 7z stores each folder as one LZMA2
 stream; reaching the N-th file of a folder means decompressing files
-1..N−1, and the window is too large for zran-style access points. A
-repacking job converts it into an L1 form. All three levels therefore fall
+1..N−1, and the window is too large for zran-style access points. The
+extraction job writes its files back to back into one repacked object (§5),
+with an index over it. All three levels therefore fall
 under "faster with time". The one thing a solid archive does well, reading
 front to back once, is exactly the pass that repacking and index building
 need.
+
+**What 7z extraction refuses.** An archive that uses encryption, BCJ2, PPMd,
+a filter for a processor other than x86, or Deflate64, that is split into volumes, or that is
+self-extracting, fails its extraction and says why. An archive whose decoders
+would need more than `MAX_DECODER_MEMORY_BYTES` (1.5 GiB by default) for their
+dictionaries is refused before that memory is allocated.
+
+**What tar.zst and tar.bz2 extraction refuses.** The zstd decoder keeps room
+for two windows, so a tar.zst may have a window of at most half of
+`MAX_DECODER_MEMORY_BYTES`. A tar.zst or tar.bz2 with bytes after its last
+frame or stream, zero padding included, is reported as damaged.
 
 ### 3. zip is read in place
 
@@ -187,7 +274,10 @@ sent no `Range`, decoded otherwise.
 
 A zip read this way holds every file of its version. A path it lacks is a
 404, and its own `_headers` and `_redirects` apply; nothing stored for an
-earlier upload of the asset is consulted.
+earlier upload of the asset is consulted. The rules of a zip are parsed at
+upload finalisation. Those of any other archive are read from it in place, and
+each running server keeps the parsed rules of the archives it served last,
+because a tar.gz without an index is decoded from its start to reach them.
 
 Three pitfalls:
 
@@ -219,7 +309,9 @@ extracted has none. The listing can report `crc32:<hex>`, which a client
 computes locally as cheaply as MD5, but CRC-32 detects accidental change
 and is not a content address. A per-entry SHA-256 needs a full decode,
 which makes it a size-proportional optimisation job (§6): the listing
-shows it once it exists and never waits for it.
+would show it once it exists and never wait for it. That job is not built.
+Extraction records a SHA-256 for each file it stores, in every format
+(ADR-017).
 
 ### 4. Two indexes, two owners
 
@@ -299,7 +391,8 @@ and decode" and "store expanded and pass through" disappears.
 
 The repacker also starts a segment at every entry that is at least one
 interval long, so such an entry is a run of whole segments and its
-response carries no bytes of its neighbours. Smaller entries share
+response carries no bytes of its neighbours. It goes out as gzip, without
+decoding. Smaller entries share
 segments; reading one decodes at most one interval in the Worker and
 returns the slice, which costs a few milliseconds of CPU and streams. The
 rules for gzip-stored objects in `core/file/handler.ts` still apply: the
@@ -356,12 +449,16 @@ its retries. Derivations are put on it rather than taken off it.
 | | Required | Optimisation |
 |---|---|---|
 | **Size-independent** | Thumbnails | Container index |
-| **Size-proportional** | Extraction of tar and tar.gz, until they are read in place | Extraction of zip, repacking, access-point tables, content indexes |
+| **Size-proportional** | Extraction of the other formats, while limit 1 holds | Extraction of an archive that can be read in place, repacking, access-point tables, content indexes |
 
 An empty bottom-left cell is the measure of a healthy design. Without this
 ADR, all archive extraction sits in that cell. This ADR moves zip extraction
-to the bottom-right. Extraction of the other formats stays where it is until
-they can be read in place.
+to the bottom-right. Extraction of the other formats follows it when
+`SERVE_ALL_ARCHIVES_ON_ARRIVAL` is on, once the archive can be read in place.
+
+Indexing and repacking are a step of the extraction job, not jobs of their
+own. A failure in that step does not stop the extraction, and the archive then
+has no index.
 
 **Failure handling is a separate attribute.** The columns say whether a
 feature is missing until the job finishes. They do not say what a failure
@@ -374,12 +471,14 @@ Each job therefore carries a failure class:
 
 | Failure class | Jobs | A failure means | Handling |
 |---------------|------|-----------------|----------|
-| Missing feature | Thumbnails, extraction of tar and tar.gz | A feature is absent | Retry; notify on final failure |
-| Slower reads | Extraction of a zip that can be read in place, container index, repacking, access-point tables, entry hashes | Reads cost more | Retry; do not notify |
+| Missing feature | Thumbnails, extraction of an archive that cannot be read in place | A feature is absent | Retry; notify on final failure |
+| Slower reads | Extraction of an archive that can be read in place, container index, repacking, access-point tables, entry hashes | Reads cost more | Retry; do not notify |
 | Rejected version | Hash verification (ADR-017 §2) | The version is deleted and never becomes active | Retry transient read errors only; a mismatch is final; notify the uploader |
 
 Alerting on every failure with the same weight buries the ones that
-matter. One attribute on the job, its failure class, is enough.
+matter. One attribute on the job, its failure class, is enough. Webhooks
+(ADR-007) report every change of status, `failed` included. Nothing notifies by
+failure class yet, or only when a failure is final.
 
 **Indexing in the upload stream is rejected.** Reading the bytes as they
 pass through the upload was considered and rejected because:
@@ -424,7 +523,10 @@ that allows random access, add a sidecar; if not, convert.**
 | Stripped GeoTIFF | Conversion | Strips cannot be read partially across the width |
 | CityGML | Sidecar | An external attribute index |
 | GeoJSON | Conversion | Not partially readable by structure; JSONL + mokuji makes it so |
-| Solid 7z | Conversion | Repacking |
+| 7z | Conversion | Repacking |
+
+The table is a criterion, not a list of work this ADR commits to. Serve builds
+the zip and 7z rows. The others are for the feature that first needs them.
 
 This is more precise than "derived artifacts are cloud-optimised by
 default", and it leaves the original untouched wherever it can, in line
@@ -469,7 +571,7 @@ size or the checksum. Under this classification the conflict disappears,
 and building the index in finalisation (§6) is justified the same way as
 computing the checksum there. The index is keyed by the blob's SHA-256
 (ADR-017 §3), so every version in a workspace that points at the same
-blob shares one index.
+blob shares one index. This holds for zip.
 
 The index of a blob is stored beside it, as `{blob key}.container.v1`, or
 `.container-stripped.v1` where the paths leave out a single root folder. That
@@ -486,21 +588,27 @@ same bytes. The key is recorded in the asset or version row's system metadata.
 Readers take it from the row and never derive it, and a row whose index is
 missing reads from the central directory.
 
+Only the extractor can write the index of any other format, and it works for
+one row. That index (`container.v2`) and the repacked object (`pack.v1`) are
+therefore the exception: they are stored under the root of the row whose
+extraction wrote them, next to its extracted files, and are deleted with that
+row. Two rows that share a blob each have their own.
+
 ## Alternatives Considered
 
 ### Support only the formats that are fast
 
 Accept zip and refuse the rest, or accept only L1. Rejected: it pushes
 repacking onto every uploader, and it is unnecessary once every format is
-readable and the levels grade only speed. Until then the other accepted
-formats are still taken, and are served after extraction (§1, limit 1).
+readable and the levels grade only speed. While limit 1 holds, the other
+accepted formats are still taken, and are served after extraction.
 
 ### Keep extraction as a precondition
 
 Keep today's model and make extraction faster. Rejected: ADR-011 already
 removed recompression and the wait is still about an hour at PLATEAU
 scale. The cost is not the speed of the job but the fact that the asset
-waits for it. Formats other than zip keep this model for now (§1, limit 1).
+waits for it. Formats other than zip keep this model while limit 1 holds.
 
 ### Indexing in the upload stream
 
@@ -530,37 +638,38 @@ repacked objects and would keep the index out of finalisation.
   fails, a zip that can be read in place stays available and its reads are
   slower, so the recovery machinery of ADR-010 stops guarding availability
   for such zips.
-- Once the other formats are read in place, every container format can be
-  accepted, and unsupported formats become slow formats.
+- With the settings on, every accepted format is read in place, and 7z,
+  tar.xz and tar.zst become slow formats instead of opaque files.
 - A zip needs no storage beyond the original to be served, and its deflate
   entries are delivered without decoding.
 - Alerts are limited to failures that remove a feature.
 
 ### Negative
 
-- A tar or tar.gz still depends on its extraction, and a failed extraction
-  leaves it unlisted and its missing entries unreadable (§1, limit 1).
-- A file that zip extraction missed can be read before the extraction
-  finishes and answers `404` afterwards (§1, limit 2).
+- By default a tar or tar.gz still depends on its extraction, and a failed
+  extraction leaves it unlisted and its missing entries unreadable (§1,
+  limit 1).
+- By default a file that zip extraction missed can be read before the
+  extraction finishes and answers `404` afterwards (§1, limit 2).
 - Serve gains format-specific read paths in the Worker (zip central
-  directory, tar entry tables, gzip access points, bz2 block boundaries,
-  full-flush segments) where before it served only whole objects.
+  directory, tar headers and entry tables, gzip access points, full-flush
+  segments) where before it served only whole objects.
+- A repacked archive is stored twice, once as uploaded and once repacked, and
+  its extracted files are a third copy.
 - Every gzip body Serve emits, and every object it passes through as
   gzip, must be a single member. An object stored as concatenated members
   must be decoded in the Worker with a decoder that continues past the
   first member, because `DecompressionStream` does not (Measurement 1).
 - Reads of an archive that has no index yet cost more requests and more
   CPU than reads of extracted objects. The cost falls as jobs complete,
-  but it is a real cost during that window. If L3 archives are read before
-  repacking, each read is a full sequential decode up to the entry.
+  but it is a real cost during that window. An L3 archive cannot be read until
+  it is repacked.
 - The listing API and static site hosting (ADR-013) must work from the
   original when no index exists: the central directory for a zip, and a
-  sequential scan for formats that have no directory, once they are read in
-  place. For a zip both do. For the other formats both read
-  `_manifest.jsonl` or extracted objects.
-- ADR-001, ADR-011 and ADR-015 §4 describe extraction as the way an
-  archive becomes servable. That stays true for formats other than zip.
-  The asset states in ADR-001 cover zip. The rest still needs amending.
+  bounded sequential scan for a tar or tar.gz.
+- ADR-015 §4 describes extraction as the way an archive becomes servable.
+  That is no longer true for zip, and for the other formats it depends on
+  limit 1. ADR-001 and ADR-011 say so.
 - An archive that is not extracted has no per-entry MD5 (§3). `file sync`
   has to accept `crc32:` hashes, or wait for an entry-hash job, or fall
   back to comparing sizes.
