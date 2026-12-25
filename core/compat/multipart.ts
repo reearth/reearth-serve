@@ -3,7 +3,7 @@ import { base64Of, createHasher, fromBase64, hexOf, initialHashState } from "./h
 import { digesterOf, type Checksum } from "./checksum";
 import { commitEngine, stagingPrefix } from "./commit";
 import { openSource, type Admission, type ObjectName, type SourceRange } from "./copy";
-import { authorizeBucket, hashable, largestHashed, type ObjectLayer, type ObjectLayerDeps } from "./layer";
+import { authorizeBucket, hashable, largestHashed, scopesOf, type ObjectLayer, type ObjectLayerDeps } from "./layer";
 import type {
   CompatError, CredentialId, ExactHashes, ObjectInfo, ObjectKey, PutMeta, Result, UploadId, UploadSession,
 } from "./model";
@@ -97,18 +97,18 @@ export function multipartUploads(
   const engine = commitEngine(deps, layer, now);
 
   /** Another credential's upload, or a session of the other protocol, is one that does not exist. */
-  async function sessionFor({ bucket, key, uploadId }: UploadTarget): Promise<Result<UploadSession>> {
+  async function sessionFor({ bucket, key, uploadId }: UploadTarget): Promise<Result<{ session: UploadSession; scopes: string[] }>> {
     const auth = await authorizeBucket(deps, service, bucket, "create_asset");
     if (!auth.ok) return auth;
     const session = await compat.findUpload(uploadId as UploadId);
     const own = session?.protocol === "s3" && session.credentialId === service.id && session.bucket === bucket && session.key === key;
-    return own ? { ok: true, value: session } : fail(GONE);
+    return own ? { ok: true, value: { session, scopes: scopesOf(auth.value.project) } } : fail(GONE);
   }
 
-  async function openSession(target: UploadTarget): Promise<Result<UploadSession>> {
+  async function openSession(target: UploadTarget): ReturnType<typeof sessionFor> {
     const found = await sessionFor(target);
     if (!found.ok) return found;
-    const { phase, expiresAt } = found.value;
+    const { phase, expiresAt } = found.value.session;
     return phase.state === "open" && now() < expiresAt ? found : fail(GONE);
   }
 
@@ -117,7 +117,14 @@ export function multipartUploads(
     return hashable(deps, size) && hashable(deps, size + await compat.parts.bytesBeside(id, partNumber));
   }
 
-  async function store(id: UploadId, partNumber: number, body: PartBody): Promise<Result<UploadPart>> {
+  async function store({ session: { id }, scopes }: { session: UploadSession; scopes: string[] }, partNumber: number, body: PartBody): Promise<Result<UploadPart>> {
+    // One part at a time: the commit decides about the whole, and only it counts the bytes.
+    try {
+      await deps.storageUsage.admit(scopes, body.size);
+    } catch (e) {
+      await body.stream.cancel().catch(() => undefined);
+      throw e;
+    }
     const stagedKey = `${stagingPrefix(id)}${String(partNumber).padStart(5, "0")}-${crypto.randomUUID()}`;
     await storage.put(stagedKey, body.stream, "application/octet-stream", body.size);
     const part: UploadPart = {
@@ -156,6 +163,7 @@ export function multipartUploads(
         const admitted = await layer.admitsOverwrite(raw, key, meta);
         if (!admitted.ok) return admitted;
       }
+      await deps.storageUsage.admit(scopesOf(auth.value.project), 1);
       const id = crypto.randomUUID().replaceAll("-", "") as UploadId;
       const created = await compat.createUpload({
         id, protocol: "s3", bucket: auth.value.bucket.name, key, credentialId: service.id as CredentialId, meta,
@@ -167,7 +175,7 @@ export function multipartUploads(
 
     async putPart(target, partNumber, body) {
       const found = await openSession(target);
-      if (found.ok && await fits(found.value.id, partNumber, body.size)) return store(found.value.id, partNumber, body);
+      if (found.ok && await fits(found.value.session.id, partNumber, body.size)) return store(found.value, partNumber, body);
       await body.stream.cancel().catch(() => undefined);
       return found.ok ? fail({ code: "too_large" }) : found;
     },
@@ -178,7 +186,7 @@ export function multipartUploads(
       const opened = await openSource(layer, source, admits, range);
       if (!opened.ok) return opened;
       const { body: { stream, size }, public: readable } = opened.value;
-      if (!await fits(found.value.id, partNumber, size)) {
+      if (!await fits(found.value.session.id, partNumber, size)) {
         await stream.cancel().catch(() => undefined);
         return fail({ code: "too_large" });
       }
@@ -191,7 +199,7 @@ export function multipartUploads(
         },
         finish: () => (seen === size ? null : "short"),
       });
-      return store(found.value.id, partNumber, {
+      return store(found.value, partNumber, {
         stream: whole.stream, size, hashes: hashesOnceRead(hasher), checksum: () => null, restrictedSource: !readable,
       });
     },
@@ -199,14 +207,14 @@ export function multipartUploads(
     async listParts(target, after, limit) {
       const found = await openSession(target);
       if (!found.ok) return found;
-      const parts = await compat.parts.list(found.value.id, after, limit + 1);
+      const parts = await compat.parts.list(found.value.session.id, after, limit + 1);
       return { ok: true, value: { parts: parts.slice(0, limit), more: parts.length > limit } };
     },
 
     async complete(target, completion) {
       const found = await sessionFor(target);
       if (!found.ok) return found;
-      const session = found.value;
+      const { session } = found.value;
       const { id, phase, meta, revision } = session;
       if (phase.state === "committing") return await engine.takeOver(session, phase) ?? outcomeOf(id);
       if (phase.state !== "open") return outcomeOf(id);
@@ -237,9 +245,10 @@ export function multipartUploads(
     async abort(target) {
       const found = await sessionFor(target);
       if (!found.ok) return found;
-      const { state } = found.value.phase;
+      const { session } = found.value;
+      const { state } = session.phase;
       if (state === "committed") return fail(GONE);
-      return await engine.abandon(found.value) ? { ok: true, value: undefined } : fail({ code: "busy" });
+      return await engine.abandon(session) ? { ok: true, value: undefined } : fail({ code: "busy" });
     },
   };
 }

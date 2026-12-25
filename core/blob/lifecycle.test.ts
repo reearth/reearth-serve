@@ -32,7 +32,7 @@ import { SqlBlobRefStore } from "../../adapters/sql/blob-refs";
 import { SqlCompatStore } from "../../adapters/sql/compat";
 import { SqlAtomicWrites } from "../../adapters/sql/writes";
 import {
-  SqlCleanupPendingStore, SqlJobStore, SqlMetadataStore, SqlProjectStore, SqlVersionStore,
+  SqlCleanupPendingStore, SqlJobStore, SqlMetadataStore, SqlProjectStore, SqlStorageUsageStore, SqlVersionStore,
 } from "../../adapters/sql/stores";
 import type { FileStorage, PresignedUrlGenerator } from "../asset/repository";
 import { deleteAsset } from "../asset/usecase/delete";
@@ -182,6 +182,7 @@ class World {
       limits: { subrequestBudget: 700 },
       blobRefs: new SqlBlobRefStore(db),
       compat: new SqlCompatStore(db),
+      storageUsage: new SqlStorageUsageStore(db),
       storage, cache,
       uploadSessions: new KeyValueUploadSessionStore(cache),
       serviceAuthorizer: { check: async () => true },

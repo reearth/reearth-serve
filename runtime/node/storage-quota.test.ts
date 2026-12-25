@@ -9,6 +9,9 @@ import { accessToken, API_HOST, bearer, keyFor, multipart, onApi, type Fixture }
 import { SqlAtomicWrites } from "../../adapters/sql/writes";
 import type { SqlClient } from "../../core/sql/port";
 import type { BucketName } from "../../core/compat/model";
+import { SubrequestBudget } from "../../core/cleanup/usecase";
+import { BLOB_GRACE_MS } from "../../core/blob/model";
+import { sweepBlobs } from "../../core/blob/usecase";
 import { buildNodeRuntime, type NodeRuntime } from "./deps";
 
 // The runtime keeps its database client private; one test needs writes without a quota.
@@ -90,6 +93,9 @@ function meetInStorage(count: number): void {
     return result;
   });
 }
+/** Runs the sweep as it will run once refused bytes have waited out their grace period. */
+const sweepLater = () =>
+  sweepBlobs(runtime.deps, new SubrequestBudget(1000), Date.now() + BLOB_GRACE_MS + 60_000);
 const REFUSED = { status: 413, body: { error: "Storage quota exceeded for this project" } };
 
 describe("uploads against a project quota of 100 bytes", () => {
@@ -103,15 +109,16 @@ describe("uploads against a project quota of 100 bytes", () => {
     expect(await usage()).toEqual([100, 1]);
   });
 
-  test("of parallel uploads only those that fit are kept, and the refused bytes are deleted", async () => {
+  test("of parallel uploads only those that fit are kept, and the sweep deletes the refused bytes", async () => {
     meetInStorage(8);
     const results = await Promise.all(Array.from({ length: 8 }, () => upload(40)));
     expect(results.map((r) => r.status).sort()).toEqual([201, 201, 413, 413, 413, 413, 413, 413]);
     expect(await usage()).toEqual([80, 2]);
+    await sweepLater();
     expect(await stored()).toHaveLength(2);
   });
 
-  test("a new version counts too, alone and in parallel, and leaves no bytes when refused", async () => {
+  test("a new version counts too, alone and in parallel, and the sweep deletes the refused bytes", async () => {
     const { body } = await upload(40);
     const path = `/assets/${body.asset.id}`;
     expect(await upload(61, { path })).toMatchObject(REFUSED);
@@ -119,6 +126,7 @@ describe("uploads against a project quota of 100 bytes", () => {
     const results = await Promise.all(Array.from({ length: 5 }, () => upload(25, { path })));
     expect(results.map((r) => r.status).sort()).toEqual([201, 201, 413, 413, 413]);
     expect(await usage()).toEqual([90, 1]);
+    await sweepLater();
     expect(await stored()).toHaveLength(3);
   });
 
@@ -126,6 +134,14 @@ describe("uploads against a project quota of 100 bytes", () => {
     expect(await openSession({ filename: "p.bin", size: 101 })).toMatchObject(REFUSED);
     expect(await openSession({ filename: "p.zip", size: Number.MAX_SAFE_INTEGER })).toMatchObject(REFUSED);
     expect((await openSession({ filename: "p.bin", size: 100 })).status).toBe(201);
+  });
+
+  test("a declared version that cannot fit gets no session, and one that fits does", async () => {
+    const { body } = await upload(60);
+    const open = (size: number) => call("POST", `/assets/${body.asset.id}/uploads`, JSON.stringify({ filename: "p.bin", size, sha256: "0".repeat(64) }),
+      { ...owner, "Content-Type": "application/json" });
+    expect(await open(41)).toMatchObject(REFUSED);
+    expect((await open(40)).status).toBe(201);
   });
 
   test("a file the client compresses gets a session while there is any room, and none once there is not", async () => {
@@ -208,7 +224,7 @@ describe("uploads of bytes the project already holds, against a quota of 100 byt
   const references = async (size: number) =>
     (await database.client!.execute("SELECT ref_count FROM blob_refs WHERE sha256 = ?1", [sha256(size)])).rows[0]?.ref_count;
 
-  beforeEach(() => start({ STORAGE_QUOTA_PROJECT_BYTES: "100" }));
+  beforeEach(() => start({ STORAGE_QUOTA_PROJECT_BYTES: "100", BLOB_STORAGE_ENABLED: "true" }));
 
   test("each copy counts in full", async () => {
     await declared(40);
@@ -250,11 +266,12 @@ describe("uploads of bytes the project already holds, against a quota of 100 byt
 
     expect(await call("POST", `/assets/uploads/${uploadId}/complete`)).toMatchObject(REFUSED);
     expect(await references(60)).toBe(1);
-    expect(await runtime.deps.blobRefs.find(key)).toBeNull();
+    expect(await runtime.deps.blobRefs.find(key)).toMatchObject({ state: "uploading" });
     expect(await runtime.deps.storage.head(key)).not.toBeNull();
     expect(await usage()).toEqual([70, 2]);
 
     runtime.deps.writes = new SqlAtomicWrites(database.client!);
+    runtime.deps.recordAs = () => runtime.deps;
     expect((await call("POST", `/assets/uploads/${uploadId}/complete`)).status).toBe(201);
     expect(await references(60)).toBe(2);
     expect(await runtime.deps.blobRefs.find(key)).toMatchObject({ state: "retired" });

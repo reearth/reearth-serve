@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import type { Deps } from "../../types";
+import { QuotaExceeded } from "../../usage/quota";
 import type { SecretBox } from "../access-key";
 import { browserCors } from "../cors";
 import { authorizeBucket, objectLayer, type ObjectLayerDeps } from "../layer";
@@ -112,6 +113,7 @@ export function s3App(deps: S3Deps, config: CompatS3Config, baseUrl: string) {
   }
 
   app.onError((err, c) => {
+    if (err instanceof QuotaExceeded) return s3ErrorResponse(s3Error("QuotaExceeded", `${err.message}.`), c.req.raw.method);
     console.error(err);
     return s3ErrorResponse(s3Error("InternalError"), c.req.raw.method);
   });

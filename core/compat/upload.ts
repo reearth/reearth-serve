@@ -1,10 +1,9 @@
 import type { Deps } from "../types";
-import { usageScopesFor } from "../asset/usecase/shared";
 import type { ProjectAction } from "../auth/permissions";
 import type { ServicePrincipal } from "../auth/types";
 import { commitEngine, stagingPrefix, type Held } from "./commit";
 import { createHasher, hashingStream, initialHashState, type HashState } from "./hash";
-import { authorizeBucket, HOLD_STALE_MS, largestHashed, largestStored, lengthChecked, type ObjectLayer, type ObjectLayerDeps } from "./layer";
+import { authorizeBucket, HOLD_STALE_MS, largestHashed, largestStored, lengthChecked, scopesOf, type ObjectLayer, type ObjectLayerDeps } from "./layer";
 import type {
   CompatError, CredentialId, ExactHashes, ObjectInfo, ObjectKey, PutMeta, Result, StagedPart, UploadId, UploadPhase, UploadSession,
 } from "./model";
@@ -98,17 +97,12 @@ export function resumableUploads(
   const { compat, storage } = deps;
   const engine = commitEngine(deps, layer, now);
 
-  async function sessionFor(id: string, bucket: string, action: ProjectAction): Promise<Result<{ session: UploadSession; projectId: string }>> {
+  async function sessionFor(id: string, bucket: string, action: ProjectAction): Promise<Result<{ session: UploadSession; scopes: string[] }>> {
     const auth = await authorizeBucket(deps, service, bucket, action);
     if (!auth.ok) return auth;
     const session = await compat.findUpload(id as UploadId);
     if (session?.protocol !== "gcs" || session.bucket !== bucket || session.credentialId !== service.id) return fail({ code: "no_such_upload" });
-    return { ok: true, value: { session, projectId: auth.value.project.id } };
-  }
-
-  /** Refuses bytes the project has no room for before they are staged. The commit decides again, and only it counts them. */
-  async function admit(projectId: string, size: number): Promise<void> {
-    await deps.storageUsage.admit(await usageScopesFor(deps.projects, projectId), size);
+    return { ok: true, value: { session, scopes: scopesOf(auth.value.project) } };
   }
 
   async function settled(id: UploadId): Promise<Result<UploadStatus>> {
@@ -181,7 +175,7 @@ export function resumableUploads(
         const admitted = await layer.admitsOverwrite(raw, key, meta);
         if (!admitted.ok) return admitted;
       }
-      await admit(auth.value.project.id, 1);
+      await deps.storageUsage.admit(scopesOf(auth.value.project), 1);
       const session: UploadSession = {
         id: crypto.randomUUID().replaceAll("-", "") as UploadId,
         protocol: "gcs",
@@ -202,12 +196,12 @@ export function resumableUploads(
         await body?.cancel();
         return found;
       }
-      const { session, projectId } = found.value;
+      const { session, scopes } = found.value;
       const { phase } = session;
       const decision = applyChunk(session, chunk, now(), { chunk: largestHashed(deps), upload: largestStored(deps) });
       if (decision.kind === "stage" && phase.state === "open" && chunk.start !== null) {
         try {
-          await admit(projectId, chunk.start + chunk.size);
+          await deps.storageUsage.admit(scopes, chunk.start + chunk.size);
         } catch (e) {
           await body?.cancel();
           throw e;

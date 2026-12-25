@@ -27,7 +27,7 @@ beforeEach(() => {
 const asset = (id: string, size: number, projectId?: string): AssetMetadata =>
   ({ id, filename: "f.bin", contentType: "application/octet-stream", size, createdAt: 1, expiresAt: 0, ...(projectId && { projectId }) });
 const version = (id: string, assetId: string, size: number): AssetVersion =>
-  ({ id, assetId, version: 0, filename: "f.bin", contentType: "application/octet-stream", size, createdAt: 1 });
+  ({ id, assetId, version: 1, filename: "f.bin", contentType: "application/octet-stream", size, createdAt: 1 });
 
 const writesWith = (quotas: Partial<StorageQuotas> = {}) => new SqlAtomicWrites(sql, undefined, { quotas: { ...NO_QUOTAS, ...quotas } });
 const project = (id: string, workspaceId?: string) =>
@@ -43,6 +43,7 @@ const count = async (table: string) => Number((await sql.execute(`SELECT COUNT(*
 
 describe("quotas inside the write", () => {
   test("a create that ends exactly at the quota is kept, and one byte more rolls back every row", async () => {
+    await project("p1", "w1");
     const writes = writesWith({ project: 100 });
     await writes.createAsset({ asset: asset("a1", 100, "p1"), usageScopes: ["project:p1", "workspace:w1"] });
 
@@ -56,6 +57,7 @@ describe("quotas inside the write", () => {
   });
 
   test("a new version counts against the quota of its asset's scopes", async () => {
+    await project("p1", "w1");
     const writes = writesWith({ workspace: 100 });
     await writes.createAsset({ asset: asset("a1", 60, "p1"), usageScopes: ["project:p1", "workspace:w1"] });
     await expect(writes.createVersion({ version: version("v1", "a1", 41), usageScopes: ["project:p1", "workspace:w1"] }))
@@ -205,6 +207,18 @@ describe("reconciliation", () => {
     expect(await counters()).toEqual({ "workspace:w9": [0, 0] });
   });
 
+  test("agrees with the counter after an asset's own upload is deleted as version 0", async () => {
+    const writes = new SqlAtomicWrites(sql, undefined, { assignOriginals: true });
+    await writes.createAsset({ asset: asset("a1", 10), usageScopes: ["anonymous"] });
+    await writes.createVersion({ version: version("v1", "a1", 5), usageScopes: ["anonymous"] });
+    const { rows: [{ id }] } = await sql.execute("SELECT original_version_id AS id FROM assets");
+    expect(await writes.deleteVersion({ version: { ...version(String(id), "a1", 10), version: 0 }, usageScopes: ["anonymous"] })).toBe(true);
+    expect(await counters()).toEqual({ anonymous: [5, 1] });
+    await setCounter("anonymous", 99, 9);
+    await tick(DAY);
+    expect(await counters()).toEqual({ anonymous: [5, 1] });
+  });
+
   test("a counter that was right keeps its updatedAt", async () => {
     await rowsWithoutCounters();
     await setCounter("project:p1", 15, 1);
@@ -276,8 +290,10 @@ describe("reconciliation", () => {
 
   test("the log gives totals and the assets of deleted projects, and names nothing", async () => {
     await rowsWithoutCounters();
+    await project("secret-gone-project");
     await writesWith().createAsset({ asset: asset("a4", 40, "secret-gone-project") });
     await writesWith().createVersion({ version: version("v4", "a4", 2) });
+    await sql.execute("DELETE FROM projects WHERE id = 'secret-gone-project'");
     await setCounter("project:p2", 107, 1);
     const lines: string[] = [];
     vi.mocked(console.log).mockImplementation((line: string) => { lines.push(line); });

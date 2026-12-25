@@ -604,6 +604,7 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
       const { bucket, project } = auth.value;
       if (!commit && !hashable(deps, body.size)) return fail({ code: "too_large" });
       const scopes = scopesOf(project);
+      if (!commit) await deps.storageUsage.admit(scopes, body.size);
       for (let attempt = 0; attempt < CLAIM_ATTEMPTS; attempt++) {
         const found = await resolve(bucket, key);
         if (!found.ok) return found;
