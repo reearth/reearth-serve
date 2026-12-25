@@ -247,7 +247,10 @@ grace periods and deletion never cross workspaces, and deleting one
 workspace's assets never touches another's bytes.
 `runtime/node/blob-secrecy.test.ts` runs one script twice, once while another
 scope holds the same bytes and once while it holds other ones, and requires
-equal responses, jobs, and calls to the store and the ledger.
+equal responses, jobs, and calls to the store and the ledger. A second run
+inside one scope requires equal responses only, since the calls differ there.
+For the same reason the API names the format of a container index and not its
+key.
 
 Bytes held only in another workspace are written again for this one, and
 cross-tenant storage saving is given up. Cross-tenant bandwidth saving was
@@ -440,6 +443,10 @@ It does not know the ledger, however:
   is never completed, when a version arrives for an asset that was just
   deleted, and when a client uses a URL that is still valid after it deleted
   the asset. The ledger has no record of these.
+- After blob storage was on, its cleanup takes the container index of a blob
+  for an object without a record and deletes it a day after it was written.
+  Reads then use the zip's own directory, which gives the same answers more
+  slowly. Nothing builds the index again.
 - A completion by one release that overlaps a completion and a deletion by
   the other can write the row again after its bytes are gone. Two
   overlapping completions can count usage twice. Two instances of the

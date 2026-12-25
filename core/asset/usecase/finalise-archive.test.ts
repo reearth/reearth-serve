@@ -1,4 +1,7 @@
+import { createHash } from "node:crypto";
+import { MemoryKeyValue } from "../../../adapters/memory/memory-kv";
 import { createSqliteClient } from "../../../adapters/memory/sqlite-node";
+import { SqlAtomicWrites } from "../../../adapters/sql/writes";
 import { SqlBlobRefStore } from "../../../adapters/sql/blob-refs";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { MemoryFileStorage } from "../../../adapters/memory/storage";
@@ -6,7 +9,10 @@ import { writeZip, type SyntheticEntry } from "../../../adapters/memory/zip";
 import type { FileStorage } from "../repository";
 import type { AtomicWrites, MetadataStore, PresignedUrlGenerator, UploadSessionStore } from "../repository";
 import { createArchiveCache, openArchive, toArchivePath } from "../../archive";
+import { BLOB_GRACE_MS, blobIndexKey, newBlobRef } from "../../blob/model";
 import type { BlobRefStore } from "../../blob/repository";
+import { sweepBlobs } from "../../blob/usecase";
+import { SubrequestBudget } from "../../cleanup/usecase";
 import { archiveSource, assetLayouts } from "../layout";
 import type { AssetMetadata } from "../model";
 import { completeUploadSession } from "./complete-upload-session";
@@ -127,6 +133,10 @@ describe("finaliseArchive", { timeout: 60_000 }, () => {
   });
 });
 
+const failing = {
+  createAsset: async () => { throw new Error("D1 down"); },
+} as unknown as AtomicWrites;
+
 describe("upload paths", { timeout: 60_000 }, () => {
   const failingWrites: AtomicWrites = {
     createAsset: async () => { throw new Error("D1 down"); },
@@ -193,6 +203,78 @@ describe("upload paths", { timeout: 60_000 }, () => {
     const second = zipBody();
     await expect(uploadVersion(metadata, failingWrites, empty, "a1", { name: FILENAME, type: "application/zip", ...second }, "https://x", { written: notApplied })).rejects.toThrow("D1 down");
     expect((await empty.list("assets/")).keys).toEqual([]);
+  });
+});
+
+describe("the index of a zip stored by hash", { timeout: 60_000 }, () => {
+  async function world() {
+    const sql = createSqliteClient();
+    const storage = new MemoryFileStorage();
+    const refs = new SqlBlobRefStore(sql);
+    const writes = new SqlAtomicWrites(sql);
+    const upload = async (id: string, name: string, bytes: Uint8Array, via: AtomicWrites = writes) =>
+      (await uploadAsset(via, storage, {
+        name, type: "application/zip", body: new Blob([bytes as BlobPart]).stream(), size: bytes.byteLength,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+      }, 60, "https://x", { id, access: "unset", blob: { refs, scope: "w1" } })).asset;
+    const sweep = () => sweepBlobs({ blobRefs: refs, storage, cache: new MemoryKeyValue() }, new SubrequestBudget(1000), Date.now() + 3 * BLOB_GRACE_MS);
+    const readable = async (asset: AssetMetadata, path: string) => {
+      const get = vi.spyOn(storage, "get");
+      const opened = await openArchive({ storage, archives: createArchiveCache() }, archiveSource(assetLayouts(asset, null)[0])!);
+      if (!opened.ok) throw new Error(opened.reason);
+      const read = await opened.reader.open(toArchivePath(path)!);
+      if (!read.ok) throw new Error(read.reason);
+      const answer = { text: await new Response(read.file.body).text(), viaIndex: get.mock.calls.some(([key]) => key === (asset.container as { index: string }).index) };
+      get.mockRestore();
+      return answer;
+    };
+    return { storage, refs, writes, upload, sweep, readable };
+  }
+  const inFolder = () => writeZip(manyEntries().map((e) => ({ ...e, name: `site/${e.name}` })));
+  const leaf = `tiles/00004321/${"n".repeat(64)}.json`;
+
+  test("is shared by its rows, made for each way the paths are cut, and deleted with it", async () => {
+    const { storage, writes, upload, sweep, readable } = await world();
+    const zip = inFolder();
+    const [a, b, other] = [await upload("a1", "site.zip", zip), await upload("a2", "site.zip", zip), await upload("a3", "other.zip", zip)];
+    expect(new Set([a, b, other].map((x) => x.blobKey)).size).toBe(1);
+    expect(b.container).toEqual(a.container);
+    expect(other.container).not.toEqual(a.container);
+    expect((await storage.list("")).keys).toHaveLength(3);
+    expect(await readable(b, leaf)).toEqual({ text: '{"i":4321}', viaIndex: true });
+    expect(await readable(other, `site/${leaf}`)).toEqual({ text: '{"i":4321}', viaIndex: true });
+
+    await writes.deleteAsset({ asset: a });
+    await sweep();
+    expect(await readable(b, leaf)).toEqual({ text: '{"i":4321}', viaIndex: true });
+    await writes.deleteAsset({ asset: b });
+    await writes.deleteAsset({ asset: other });
+    await sweep();
+    expect((await storage.list("")).keys).toEqual([]);
+  });
+
+  test("stays when an upload that would have shared the blob fails, and goes when the blob's own upload does", async () => {
+    const { storage, upload, sweep, readable } = await world();
+    const zip = inFolder();
+    const kept = await upload("a1", "site.zip", zip);
+    await expect(upload("a2", "site.zip", zip, failing)).rejects.toThrow("D1 down");
+    await sweep();
+    expect(await readable(kept, leaf)).toEqual({ text: '{"i":4321}', viaIndex: true });
+
+    await expect(upload("a3", "site.zip", writeZip(manyEntries(9_999)), failing)).rejects.toThrow("D1 down");
+    expect((await storage.list("")).keys).toHaveLength(4);
+    await sweep();
+    expect((await storage.list("")).keys).toHaveLength(2);
+  });
+
+  test("goes by the record of its blob when the objects are compared with the ledger", async () => {
+    const { storage, refs, upload, sweep } = await world();
+    const { blobKey } = await upload("a1", "site.zip", inFolder());
+    const lost = blobIndexKey(newBlobRef("w1", "ab".repeat(32)).key, "");
+    await storage.put(lost, new Blob(["x"]).stream(), "application/octet-stream", 1);
+    expect((await sweep()).orphans).toEqual([lost]);
+    expect((await storage.list("")).keys.sort()).toEqual([blobKey, blobIndexKey(blobKey!, "site/")].sort());
+    expect(await refs.find(blobKey!)).toMatchObject({ state: "ready" });
   });
 });
 
@@ -274,4 +356,27 @@ describe("readers fall back to the central directory", { timeout: 60_000 }, () =
     vi.spyOn(console, "warn").mockImplementation(() => {});
     expect(await readEntry(storage, asset, entry)).toBe('{"i":4321}');
   });
+});
+
+test("finalising an archive whose blob is known already makes the same store calls", async () => {
+  const storage = new MemoryFileStorage();
+  const zip = writeZip(manyEntries());
+  const key = "blobs/w1/hash/random";
+  await storage.put(key, new Blob([new Uint8Array(zip)]).stream(), "application/zip", zip.byteLength);
+  const calls: string[] = [];
+  for (const method of ["head", "get", "put"] as const) {
+    const real = storage[method].bind(storage) as (...args: unknown[]) => unknown;
+    (storage as unknown as Record<string, unknown>)[method] = (...args: unknown[]) => { calls.push(`${method} ${String(args[0])}`); return real(...args); };
+  }
+  const archives = createArchiveCache();
+  const finalise = async () => {
+    calls.length = 0;
+    await finaliseArchive({ storage, archives }, { root: ROOT, key, filename: FILENAME, size: zip.byteLength, archiveFormat: "zip" });
+    return [...calls];
+  };
+  const first = await finalise();
+  const index = calls.find((call) => call.startsWith("put "))!.slice(4);
+  // A reader has the archive in the cache.
+  expect((await openArchive({ storage, archives }, { key, size: zip.byteLength, filename: FILENAME, index })).ok).toBe(true);
+  expect(await finalise()).toEqual(first);
 });

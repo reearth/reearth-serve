@@ -18,7 +18,7 @@ import type { KeyValue } from "../kv/port";
 import type { SubrequestBudget } from "../cleanup/usecase";
 import type { ProjectStore } from "../project/repository";
 import type { BlobRefStore } from "./repository";
-import { BLOB_GRACE_MS, BLOB_PREFIX, blobScope, newBlobRef, type ClassicKey } from "./model";
+import { BLOB_GRACE_MS, BLOB_PREFIX, blobObjects, blobOfObject, blobScope, newBlobRef, type ClassicKey } from "./model";
 
 /** What a direct upload needs to place its bytes. */
 export interface BlobContext {
@@ -161,7 +161,8 @@ export interface BlobSweepResult {
  *    have no row. A key is recorded before it is written and never recorded
  *    twice, so such an object can never be used: its write landed after the
  *    sweep had dropped its row. Its age is checked only to stay clear of a
- *    ledger read that lags behind. The page cursor is kept in `cache` between
+ *    ledger read that lags behind. The index of a zip goes by the record of its
+ *    blob. The page cursor is kept in `cache` between
  *    ticks; losing it restarts the listing, nothing more.
  *
  * Any number of passes may overlap. A second delete of a key removes nothing,
@@ -188,11 +189,11 @@ export async function sweepBlobs(
     budget.charge(2);
     return result;
   }
-  const known = await deps.blobRefs.known(page.keys);
+  const known = await deps.blobRefs.known([...new Set(page.keys.map(blobOfObject))]);
   budget.charge(3);
 
   for (const key of page.keys) {
-    if (known.has(key)) continue;
+    if (known.has(blobOfObject(key))) continue;
     // head + delete, keeping one for the cursor write
     if (!budget.canAfford(3)) {
       // Resume at this page next time rather than skipping what is left of it.
@@ -245,13 +246,13 @@ async function sweepDue(
   return true;
 }
 
-/** Delete `keys` and return those that are gone. One the store refuses does not hold up the others. */
+/** Delete `keys`, with the indexes of those that are blobs, and return those that are gone. One the store refuses does not hold up the others. */
 async function deleteObjects(storage: FileStorage, keys: string[], budget: SubrequestBudget): Promise<string[]> {
   if (keys.length === 0) return [];
   if (storage.deleteMany) {
     budget.charge();
     try {
-      await storage.deleteMany(keys);
+      await storage.deleteMany(keys.flatMap(blobObjects));
       return keys;
     } catch (e) {
       console.warn(`blobs: deleting ${keys.length} objects together failed; trying them one by one:`, e);
@@ -259,11 +260,12 @@ async function deleteObjects(storage: FileStorage, keys: string[], budget: Subre
   }
   const gone: string[] = [];
   for (const key of keys) {
-    // one for this delete, one for the caller's removal of the records
-    if (!budget.canAfford(2)) break;
-    budget.charge();
+    const objects = blobObjects(key);
+    // these deletes, and one for the caller's removal of the records
+    if (!budget.canAfford(objects.length + 1)) break;
+    budget.charge(objects.length);
     try {
-      await storage.delete(key);
+      for (const object of objects) await storage.delete(object);
       gone.push(key);
     } catch (e) {
       console.error(`blobs: could not delete ${key}; the next sweep tries again:`, e);
