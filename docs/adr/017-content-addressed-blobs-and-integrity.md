@@ -464,6 +464,9 @@ It does not know the ledger, however:
   for an object without a record and deletes it a day after it was written.
   Reads then use the zip's own directory, which gives the same answers more
   slowly. Nothing builds the index again.
+- The same slower reads are left when it completes a session that this release
+  was refusing at the same moment: the sweep keeps the zip that the new row
+  uses, and deletes the index that was given up with it.
 - A completion by one release that overlaps a completion and a deletion by
   the other can write the row again after its bytes are gone. Two
   overlapping completions can count usage twice. Two instances of the
