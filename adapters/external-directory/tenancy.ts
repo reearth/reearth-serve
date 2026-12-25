@@ -17,10 +17,12 @@ const ANONYMOUS_SCOPE: TenantScope = {
 export class DirectoryTenancy implements Tenancy {
   constructor(private readonly deps: { client: DirectoryClient; kv: KeyValue; realm: IdentityRealm; memory?: IdentityMemory }) {}
 
-  async enter(caller: VerifiedCaller | null): Promise<{ user: AuthUser | null; scope: TenantScope }> {
+  async enter(caller: VerifiedCaller | null, options?: { readAhead: boolean }): Promise<{ user: AuthUser | null; scope: TenantScope }> {
     if (!caller) return { user: null, scope: ANONYMOUS_SCOPE };
     const id = await resolveDirectoryUserId(caller, this.deps);
     const session = new DirectorySession(this.deps.client, caller.credential, id, () => forgetDirectoryUserId(caller.sub, this.deps));
+    // Whoever asks for the snapshot gets its error. A request that never asks has no use for it.
+    if (options?.readAhead) session.snapshot().catch(() => {});
     return {
       user: { id, sub: caller.sub, email: caller.email, name: caller.name },
       scope: {
@@ -40,7 +42,7 @@ if (import.meta.vitest) {
   const { BearerCredential } = await import("../../core/auth/types");
   const { DirectoryClient } = await import("./client");
   const { identityMemory } = await import("./identity");
-  const { UnknownAccountError } = await import("../../core/tenancy/port");
+  const { TenancyUnavailableError, UnknownAccountError } = await import("../../core/tenancy/port");
   const { enterCaller, tenancyMiddleware } = await import("../../core/tenancy/middleware");
   const { accessCtx, authorizeAsset, authorizeProject } = await import("../../core/auth/access");
   type AppEnv = import("../../core/types").AppEnv;
@@ -71,7 +73,9 @@ if (import.meta.vitest) {
     const fetchImpl: typeof fetch = async (input, init) => {
       const call = `${init?.method ?? "GET"} ${new URL(String(input)).pathname}`;
       calls.push(call);
-      return answers[call] === 401 ? new Response(null, { status: 401 }) : Response.json(answers[call]);
+      const answer = answers[call];
+      if (answer === "hang") return new Promise<Response>(() => {});
+      return typeof answer === "number" ? new Response(null, { status: answer }) : Response.json(answer);
     };
     return { calls, answers, client: new DirectoryClient("http://directory.test", fetchImpl) };
   }
@@ -86,6 +90,10 @@ if (import.meta.vitest) {
     });
     app.use("*", tenancyMiddleware(tenancy));
     app.post("/api/v1/assets", async (c) => c.json(await authorizeProject(accessCtx(c), "p1", "create_asset")));
+    app.post("/api/v1/slow-body", async (c) => {
+      await c.req.text();
+      return c.json(await authorizeProject(accessCtx(c), "p1", "create_asset"));
+    });
     app.get("/api/v1/me", async (c) => {
       const { members, workspaces } = c.get("tenancy");
       const mine = await members.listForCaller();
@@ -108,14 +116,14 @@ if (import.meta.vitest) {
   }
 
   describe("DirectoryTenancy call budget", () => {
-    test("warm identity cache: a project route makes 2 calls, /me 1, a session asset read and health 0", async () => {
+    test("warm identity cache: a project route makes 2 calls, /me and a session asset read 1, health 0", async () => {
       const { calls, client } = fakeDirectory();
       const app = serve(new DirectoryTenancy({ client, kv: new MemoryKeyValue(), realm, memory: identityMemory() }));
       await app.request("/api/v1/health");
       await callsFor(app, calls, "/api/v1/me");
       expect(await callsFor(app, calls, "/api/v1/assets", "POST")).toEqual(["GET /api/workspaces", "POST /api/permissions/check"]);
       expect(await callsFor(app, calls, "/api/v1/me")).toEqual(["GET /api/workspaces"]);
-      expect(await callsFor(app, calls, "/api/v1/assets/session-asset")).toEqual([]);
+      expect(await callsFor(app, calls, "/api/v1/assets/session-asset")).toEqual(["GET /api/workspaces"]);
       expect(await callsFor(app, calls, "/api/v1/health")).toEqual([]);
     });
 
@@ -139,6 +147,57 @@ if (import.meta.vitest) {
       const { user, scope } = await new DirectoryTenancy({ client, kv: new MemoryKeyValue(), realm, memory: identityMemory() }).enter(caller);
       expect(user).toEqual({ id: "acc-will", sub: "idp|will", email: { address: "will@example.test", verified: false }, name: undefined });
       expect(scope.admin).toBeNull();
+    });
+
+    test("the membership read starts before the request asks for it, and only once", async () => {
+      const { calls, client } = fakeDirectory();
+      const { scope } = await new DirectoryTenancy({ client, kv: new MemoryKeyValue(), realm, memory: identityMemory() }).enter(caller, { readAhead: true });
+      expect(calls).toEqual(["GET /api/users/me", "GET /api/workspaces"]);
+      await scope.members.find("ws1", "acc-will");
+      expect(calls).toHaveLength(2);
+    });
+
+    test("a member removed while the body of a request is on its way is refused", async () => {
+      const { answers, client } = fakeDirectory();
+      const app = serve(new DirectoryTenancy({ client, kv: new MemoryKeyValue(), realm, memory: identityMemory() }));
+      let finish = () => {};
+      const body = new ReadableStream<Uint8Array>({ start(controller) { finish = () => controller.close(); } });
+      const pending = app.request("/api/v1/slow-body", { method: "POST", body, duplex: "half" } as RequestInit);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      answers["GET /api/workspaces"] = [];
+      finish();
+      expect(await (await pending).json()).toEqual({ ok: false, reason: "not_found" });
+    });
+
+    test.each([200, 401, 503, "hang"] as const)("a read that needs no membership answers the same when the directory answers %s", async (answer) => {
+      const { calls, answers, client } = fakeDirectory();
+      const app = serve(new DirectoryTenancy({ client, kv: new MemoryKeyValue(), realm, memory: identityMemory() }));
+      await app.request("/api/v1/me");
+      if (answer !== 200) answers["GET /api/workspaces"] = answer;
+      const before = calls.length;
+      const res = await app.request("/api/v1/assets/session-asset");
+      expect([res.status, await res.json()]).toEqual([200, { ok: false, reason: "not_found" }]);
+      expect(calls.slice(before)).toEqual(["GET /api/workspaces"]);
+      await new Promise((resolve) => setTimeout(resolve));
+    });
+
+    test("every request reads the memberships again, so a removed member is refused at once", async () => {
+      const { answers, client } = fakeDirectory();
+      const app = serve(new DirectoryTenancy({ client, kv: new MemoryKeyValue(), realm, memory: identityMemory() }));
+      const upload = async () => (await app.request("/api/v1/assets", { method: "POST" })).json();
+      expect(await upload()).toMatchObject({ ok: true });
+      answers["GET /api/workspaces"] = [];
+      expect(await upload()).toEqual({ ok: false, reason: "not_found" });
+    });
+
+    test("a failed membership read fails only a request that needs it", async () => {
+      const { answers, client } = fakeDirectory();
+      const tenancy = new DirectoryTenancy({ client, kv: new MemoryKeyValue(), realm, memory: identityMemory() });
+      await tenancy.enter(caller);
+      answers["GET /api/workspaces"] = 503;
+      const { scope } = await tenancy.enter(caller, { readAhead: true });
+      await new Promise((resolve) => setTimeout(resolve));
+      await expect(scope.members.find("ws1", "acc-will")).rejects.toBeInstanceOf(TenancyUnavailableError);
     });
 
     test("a deactivated workspace grants nothing and costs no permission check", async () => {

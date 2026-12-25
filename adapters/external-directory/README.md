@@ -45,10 +45,10 @@ Every directory call carries the caller's own token, with a 3 s timeout. Serve r
 | Call | When |
 |---|---|
 | `GET /api/users/me` | The caller's directory user id is not cached |
-| `GET /api/workspaces?user_id=<self>` | The first membership read of a request. Later reads in the same request reuse it |
+| `GET /api/workspaces?user_id=<self>` | The start of a `GET`, or the first membership read of any other request. Later reads in the same request reuse it |
 | `POST /api/permissions/check` | Each decision. The body names service `serve`, the kind, the action, the workspace's current alias and, for a project, `resource_id` |
 
-A project-scoped request costs two calls, `GET /me` and an unscoped list cost one, and a public file read, health and an anonymous request cost none. The mapping from the token's issuer and `sub` to a directory user id is cached per directory origin, in memory (at most 10,000 entries per isolate) and then in KV, for one hour from the fetch. Concurrent lookups for one `sub` in an isolate share one `GET /api/users/me`. A request that joins another request's lookup waits at most the 3 second directory timeout and then answers `503`, since on Workers the request that started the lookup can be cancelled before it settles. A KV read failure counts as a miss and a KV write failure is logged. A `401` is never cached, and a `401` from a later call drops the cached mapping. Memberships, aliases and decisions are never cached, so a removal or an alias change in the directory takes effect on the next request.
+A project-scoped request costs two calls, every other `GET` of the API costs one, and a public file read, health and an anonymous request cost none. The mapping from the token's issuer and `sub` to a directory user id is cached per directory origin, in memory (at most 10,000 entries per isolate) and then in KV, for one hour from the fetch. Concurrent lookups for one `sub` in an isolate share one `GET /api/users/me`. A request that joins another request's lookup waits at most the 3 second directory timeout and then answers `503`, since on Workers the request that started the lookup can be cancelled before it settles. A KV read failure counts as a miss and a KV write failure is logged. A `401` is never cached, and a `401` from a later call drops the cached mapping. Memberships, aliases and decisions are never cached, so a removal or an alias change in the directory takes effect on the next request.
 
 With an external directory:
 
