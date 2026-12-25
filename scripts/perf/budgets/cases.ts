@@ -119,7 +119,7 @@ export function casesOf(server: Server, w: World): Case[] {
   };
   const start = (extra: Record<string, unknown> = {}): Ask => ({
     method: "POST", path: "/api/v1/assets/uploads", headers: { ...project, ...JSON_TYPE },
-    body: JSON.stringify({ filename: "d.bin", size: 1024, contentType: "application/octet-stream", contentEncoding: "identity", ...extra }),
+    body: JSON.stringify({ filename: "d.bin", size: 1024, contentType: "application/octet-stream", contentEncoding: "identity", ...(!extra.partCount && { sha256: sha256(new Uint8Array(1024)) }), ...extra }),
   });
   /** Starts a direct upload and puts its object where the presigned URL would. */
   const started = async (size: number, extra: Record<string, unknown> = {}): Promise<Ask> => {
@@ -147,11 +147,9 @@ export function casesOf(server: Server, w: World): Case[] {
 
     { name: "start direct upload, new session", type: "upload-start-new-session", ask: { ...start(), headers: JSON_TYPE }, status: 201 },
     { name: "start direct upload", type: "upload-start", ask: start(), status: 201 },
-    { name: "start direct upload, declared hash", type: "upload-start", ask: start({ sha256: "0".repeat(64) }), status: 201 },
     { name: "start direct upload, 100 parts", type: "upload-start", ask: start({ size: 1024 * MIB, partCount: 100 }), status: 201 },
 
     { name: "complete direct upload", type: "upload-complete", prepare: () => started(1024), status: 201 },
-    { name: "complete direct upload, declared hash", type: "upload-complete", prepare: () => started(1024, { sha256: sha256(new Uint8Array(1024)) }), status: 201 },
     { name: "complete direct upload, 3 parts", type: "upload-complete", prepare: () => started(1024, { partCount: 3 }), status: 201 },
 
     { name: "PATCH description", type: "change", prepare: async () => change(await w.spare(), { description: "x" }), status: 200, check: holds('"description":"x"') },

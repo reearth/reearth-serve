@@ -177,7 +177,7 @@ TTL:   3600s (auto-expire)
 | `POST` | `/api/v1/assets` | Upload a file (raw body streaming) |
 | `GET` | `/api/v1/assets/:id` | Get asset metadata |
 | `DELETE` | `/api/v1/assets/:id` | Delete an asset |
-| `POST` | `/api/v1/assets/uploads` | Create presigned upload session |
+| `POST` | `/api/v1/assets/uploads` | Create presigned upload session (`sha256` required unless multipart) |
 | `POST` | `/api/v1/assets/uploads/:id/complete` | Complete upload session |
 | `GET` | `/files/:id/:filename` | Download file (CORS `*`, Range support) |
 | `GET` | `/api/v1/health` | Health check |

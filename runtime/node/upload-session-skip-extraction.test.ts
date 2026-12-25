@@ -1,6 +1,7 @@
 // `skipExtraction` on an upload session: the counterpart of the direct
 // upload's `X-Skip-Extraction` header. The request schema used to strip the
 // field, so `--no-extract` had no effect on presigned uploads.
+import { createHash } from "node:crypto";
 import { beforeEach, expect, test, vi } from "vitest";
 import { createApp } from "../../core/app";
 import type { PresignedUrlGenerator } from "../../core/asset/repository";
@@ -43,7 +44,7 @@ async function uploadZip(extra: Record<string, unknown>, complete = true): Promi
     return res;
   };
   const created = await post("/api/v1/assets/uploads", {
-    filename: "data.zip", contentType: "application/zip", size: BODY.length, ...extra,
+    filename: "data.zip", contentType: "application/zip", size: BODY.length, sha256: createHash("sha256").update(BODY).digest("hex"), ...extra,
   });
   expect(created.status).toBe(201);
   const { uploadId } = (await created.json()) as { uploadId: string };

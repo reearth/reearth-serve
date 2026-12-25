@@ -1,5 +1,6 @@
 // Storage usage of anonymous (demo-mode) assets through the real routes, cron
 // and SQLite stores (ADR-004).
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createApp } from "../../core/app";
 import { handleScheduled } from "../../core/cleanup/handler";
@@ -73,7 +74,9 @@ async function uploadVersion(assetId: string, size: number): Promise<string> {
 }
 
 async function presignedUpload(size: number): Promise<string> {
-  const created = await call("POST", "/api/v1/assets/uploads", JSON.stringify({ filename: "p.bin", size }), {
+  const created = await call("POST", "/api/v1/assets/uploads", JSON.stringify({
+    filename: "p.bin", size, sha256: createHash("sha256").update(new Uint8Array(size)).digest("hex"),
+  }), {
     "Content-Type": "application/json",
   });
   expect(created.status).toBe(201);

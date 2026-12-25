@@ -38,7 +38,7 @@
 //   Also prints summary to stderr.
 
 import { appendFileSync, readFileSync } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 
 // --- types matching shared/api.ts ---
@@ -282,11 +282,14 @@ async function runFixture(args: Args, fx: Fixture, rec: PerfRecord): Promise<Per
   const contentType = "application/zip";
 
   try {
-    const isMultipart = fx.size > MULTIPART_THRESHOLD;
+    const isMultipart = fx.size > Math.max(MULTIPART_THRESHOLD, args.partSize);
     const partCount = isMultipart ? Math.ceil(fx.size / args.partSize) : undefined;
     if (partCount && partCount > 10000) {
       throw new Error(`too many parts: ${partCount} (raise --part-size)`);
     }
+
+    const whole = isMultipart ? null : await rangeFetch(fx.url, 0, fx.size - 1);
+    const declared = whole && { sha256: createHash("sha256").update(whole).digest("hex"), contentEncoding: "identity" };
 
     // 1) init upload session
     const initStart = Date.now();
@@ -298,6 +301,7 @@ async function runFixture(args: Args, fx: Fixture, rec: PerfRecord): Promise<Per
         contentType,
         size: fx.size,
         partCount,
+        ...declared,
         ...(args.skipExtraction ? { skipExtraction: true } : {}),
       }),
     });
@@ -324,11 +328,10 @@ async function runFixture(args: Args, fx: Fixture, rec: PerfRecord): Promise<Per
       });
     } else {
       // single PUT
-      const buf = await rangeFetch(fx.url, 0, fx.size - 1);
       const putRes = await fetch(session.url, {
         method: "PUT",
         headers: session.headers,
-        body: buf,
+        body: whole as BodyInit,
       });
       if (!putRes.ok) throw new Error(`single PUT ${putRes.status}: ${await putRes.text()}`);
     }

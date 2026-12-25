@@ -119,7 +119,7 @@ describe("Compression", () => {
     const res = await fetch(`${BASE}/api/v1/assets/uploads`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ filename: "data.json", contentType: "application/json", size: 5000 }),
+      body: JSON.stringify({ filename: "data.json", contentType: "application/json", size: 5000, sha256: "0".repeat(64) }),
     });
 
     // If presigned uploads are not available (no S3 creds), skip
@@ -134,7 +134,7 @@ describe("Compression", () => {
     const res = await fetch(`${BASE}/api/v1/assets/uploads`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ filename: "tiny.json", contentType: "application/json", size: 100 }),
+      body: JSON.stringify({ filename: "tiny.json", contentType: "application/json", size: 100, sha256: "0".repeat(64) }),
     });
 
     if (res.status === 501) return;
@@ -148,7 +148,7 @@ describe("Compression", () => {
     const res = await fetch(`${BASE}/api/v1/assets/uploads`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ filename: "image.png", contentType: "image/png", size: 50000 }),
+      body: JSON.stringify({ filename: "image.png", contentType: "image/png", size: 50000, sha256: "0".repeat(64) }),
     });
 
     if (res.status === 501) return;

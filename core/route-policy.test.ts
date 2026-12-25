@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { describe, expect, test, vi } from "vitest";
 import type { Hono } from "hono";
@@ -211,7 +212,7 @@ async function world() {
   }, 201)).webhook.id as string;
   const archiveToken = (await as(owner, { method: "POST", path: `/api/v1/assets/${archive}/signed-urls`, body: {} }, 200)).token as string;
   const uploadSession = (await as(owner, {
-    method: "POST", path: "/api/v1/assets/uploads", body: { filename: "up.txt", size: 5, contentType: "text/plain" },
+    method: "POST", path: "/api/v1/assets/uploads", body: { filename: "up.txt", size: 5, contentType: "text/plain", sha256: createHash("sha256").update("bytes").digest("hex") },
     headers: { "X-Project-Id": project },
   }, 201)).uploadId as string;
   const bytes = new Blob(["bytes"]).stream();
@@ -257,7 +258,7 @@ const PROBES: Record<Surface, Record<string, Probe>> = {
     "GET /api/v1/assets": get((i) => `/api/v1/assets?projectId=${i.project}`),
     "POST /api/v1/assets": req("POST", () => "/api/v1/assets", () => "bytes",
       (i) => ({ "X-Filename": "x.txt", "Content-Length": "5", "Content-Type": "text/plain", "X-Project-Id": i.project })),
-    "POST /api/v1/assets/uploads": req("POST", () => "/api/v1/assets/uploads", () => ({ filename: "x.txt", size: 5 }), (i) => ({ "X-Project-Id": i.project })),
+    "POST /api/v1/assets/uploads": req("POST", () => "/api/v1/assets/uploads", () => ({ filename: "x.txt", size: 5, sha256: "0".repeat(64) }), (i) => ({ "X-Project-Id": i.project })),
     "POST /api/v1/assets/uploads/:id/complete": req("POST", (i) => `/api/v1/assets/uploads/${i.uploadSession}/complete`),
     "GET /api/v1/assets/:id": get((i) => `/api/v1/assets/${i.file}`),
     "PATCH /api/v1/assets/:id": req("PATCH", (i) => `/api/v1/assets/${i.file}`, () => ({ description: "changed" })),

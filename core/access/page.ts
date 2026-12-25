@@ -151,6 +151,14 @@ export function rateLimitedResponse(retryAfterSeconds: number, html: boolean): R
   });
 }
 
+/** `413` for a form that is larger than any the page sends. */
+export function formTooLargeResponse(): Response {
+  return new Response("Payload too large", {
+    status: 413,
+    headers: { "Content-Type": "text/plain; charset=utf-8", ...noStoreHeaders() },
+  });
+}
+
 /**
  * `503` when the asset is protected but the deployment has no
  * `SIGNING_SECRET`.
