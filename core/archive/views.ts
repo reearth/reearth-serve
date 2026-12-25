@@ -253,7 +253,8 @@ export function indexedView(
       const read = await readObject(storage, key, offset, endOf(pages[end - 1]));
       for (const page of read ? pages.slice(p, end) : []) {
         // Copied, or one page still held would hold the bytes of all of them.
-        const table = readPage(read!.bytes.slice(page.offset - offset, endOf(page)), page, fields.dataEnd);
+        const bytes = end === p + 1 ? read!.bytes : read!.bytes.slice(page.offset - offset, endOf(page));
+        const table = readPage(bytes, page, fields.dataEnd);
         // A bad page past the first is refused when its turn comes.
         if (!table || !accepts(table)) break;
         tables.push(table);
@@ -296,7 +297,11 @@ export function indexedView(
         let run: { from: number; tables: EntryTable[] } = { from: 0, tables: [] };
         return reading(Math.min(count, (last + 1) * pageEntries), async (p) => {
           end ??= Math.min(last, p + Math.ceil(limit / pageEntries));
-          if (!run.tables[p - run.from]) run = { from: p, tables: await page(p, end) };
+          if (!run.tables[p - run.from]) {
+            // Let go before the next is read, not after.
+            run = { from: p, tables: [] };
+            run.tables = await page(p, end);
+          }
           return run.tables[p - run.from];
         });
       },

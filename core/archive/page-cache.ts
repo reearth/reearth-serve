@@ -30,7 +30,7 @@ export function createPageCache<T extends object>({ load, bytesOf, maxBytes }: P
     return [hit];
   };
   const keep = (page: number, read: T) => {
-    if (!loaded.has(page)) held += bytesOf(page);
+    if (!loaded.delete(page)) held += bytesOf(page);
     loaded.set(page, read);
     for (const oldest of loaded.keys()) {
       if (held <= maxBytes || oldest === page) break;
