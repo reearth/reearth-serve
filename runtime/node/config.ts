@@ -256,7 +256,7 @@ export function loadConfig(env: Env, platform: Platform = PLAIN_NODE): NodeConfi
   };
 }
 
-const baseUrlOf = (env: Env) => env.BASE_URL || `http://localhost:${env.PORT || DEFAULT_PORT}`;
+const baseUrlOf = (env: Env) => env.BASE_URL || `http://localhost:${portOf(env, "PORT") ?? DEFAULT_PORT}`;
 
 function compatHostsOf(env: Env): CompatHostConfig {
   return parseCompatHosts({ api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST, s3: env.COMPAT_S3_HOST }, { baseUrl: baseUrlOf(env), siteHostSuffix: env.SITE_HOST_SUFFIX });
