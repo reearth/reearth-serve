@@ -47,31 +47,36 @@ export function makeArchive(format: Format, tree: string, out: string): void {
   run(program, args, tree);
 }
 
-/** One file whose data is a quarter random, so that it neither compresses to nothing nor takes long. */
-export function makeLargeTree(dir: string, bytes: number): Tree {
-  mkdirSync(path.join(dir, "a"), { recursive: true });
-  const hash = createHash("sha256");
-  const file = openSync(path.join(dir, "a/large.bin"), "w");
-  const block = Buffer.alloc(MIB, "the same words again and again, ");
-  for (let written = 0; written < bytes; written += block.byteLength) {
-    for (let at = 0; at < block.byteLength; at += 64 * 1024) randomBytes(16 * 1024).copy(block, at);
-    hash.update(block);
-    writeSync(file, block);
+/** Files whose data is a quarter random, so that it neither compresses to nothing nor takes long. */
+export function makeLargeTree(dir: string, bytes: number, names = ["a/large.bin"]): Tree {
+  const tree: Tree = new Map();
+  for (const name of names) {
+    mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+    const hash = createHash("sha256");
+    const file = openSync(path.join(dir, name), "w");
+    const block = Buffer.alloc(MIB, "the same words again and again, ");
+    for (let written = 0; written < bytes; written += block.byteLength) {
+      for (let at = 0; at < block.byteLength; at += 64 * 1024) randomBytes(16 * 1024).copy(block, at);
+      hash.update(block);
+      writeSync(file, block);
+    }
+    closeSync(file);
+    tree.set(name, hash.digest("hex"));
   }
-  closeSync(file);
-  return new Map([["a/large.bin", hash.digest("hex")]]);
+  return tree;
 }
 
 /** The code for an LZMA2 dictionary size, as the xz and 7z formats store it: sizes are 2 or 3 times a power of two. */
 export const DICTIONARY = { "1.5 GiB": 37, "2 GiB": 38 } as const;
 
 /**
- * An archive in one LZMA2 stream that names the given dictionary size. An
+ * An archive in LZMA2 that names the given dictionary size, a 7z in one block
+ * for each file and a tar.xz in one block. An
  * encoder with such a dictionary needs more memory than the machine that runs
  * this has, so the archive is made with a small one and its header rewritten.
  * A decoder has to provide the size that the header names either way.
  */
-export function makeWithDictionary(format: "tar.xz" | "7z", dictionary: keyof typeof DICTIONARY, tree: string, out: string): void {
+export function makeWithDictionary(format: "tar.xz" | "7z", dictionary: keyof typeof DICTIONARY, tree: string, out: string, blocks = 1): void {
   const code = DICTIONARY[dictionary];
   if (format === "tar.xz") {
     const tar = `${out}.tar`;
@@ -85,14 +90,14 @@ export function makeWithDictionary(format: "tar.xz" | "7z", dictionary: keyof ty
     });
     return;
   }
-  run("7z", ["a", "-bso0", "-bsp0", "-mx=1", "-m0=lzma2", "-mmt=1", "-mhc=off", out, "a"], tree);
+  run("7z", ["a", "-bso0", "-bsp0", "-mx=1", "-m0=lzma2", "-mmt=1", "-mhc=off", "-ms=off", out, "a"], tree);
   patch(out, (bytes) => {
     const [offset, size] = [32 + Number(bytes.readBigUInt64LE(12)), Number(bytes.readBigUInt64LE(20))];
     const header = bytes.subarray(offset, offset + size);
     const coder = Buffer.from([0x21, 0x21, 1]);
-    const at = header.indexOf(coder);
-    if (at < 0 || header.indexOf(coder, at + 1) >= 0) throw new Error("the 7z header does not hold exactly one LZMA2 coder");
-    header[at + coder.byteLength] = code;
+    let found = 0;
+    for (let at = header.indexOf(coder); at >= 0; at = header.indexOf(coder, at + 1), found++) header[at + coder.byteLength] = code;
+    if (found !== blocks) throw new Error(`the 7z header holds ${found} LZMA2 coders, not ${blocks}`);
     bytes.writeUInt32LE(crc32(header), 28);
     bytes.writeUInt32LE(crc32(bytes.subarray(12, 32)), 8);
   });

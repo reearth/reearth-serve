@@ -189,3 +189,15 @@ describe("1.75 GiB of data", () => {
     await stand.storage.delete(extracted.key);
   });
 });
+
+// Each block needs a decoder of its own, with the largest dictionary allowed.
+test("a 7z of three blocks with the largest dictionary allowed is extracted within the memory of the instance", { timeout: 2 * LARGE_SECONDS * 1000 }, async () => {
+  const tree = path.join(dir, "blocks");
+  const files = makeLargeTree(tree, 1.6 * GIB, ["a/1.bin", "a/2.bin", "a/3.bin"]);
+  const file = path.join(dir, "three-blocks-1-5g.7z");
+  makeWithDictionary("7z", "1.5 GiB", tree, file, files.size);
+  checkWithItsProgram("7z", file);
+  const extracted = await extract(file, "7z", LARGE_SECONDS);
+  await expectExtracted(extracted, files);
+  if (indexed) expect(await listed(await openInPlace(extracted, "7z"))).toEqual([...files.keys()]);
+});
