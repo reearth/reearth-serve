@@ -435,6 +435,25 @@ test("anonymous sessions have a limit of their own, so that they cannot use up t
   expect((await open(10)).status).toBe(201);
 });
 
+test("a refused session leaves no multipart upload in the store", async () => {
+  await start({ STORAGE_QUOTA_ANONYMOUS_BYTES: "100" });
+  const abort = vi.spyOn(runtime.deps.presignedUrls!, "abortMultipartUpload");
+  const open = () => call("POST", "/assets/uploads", JSON.stringify({ filename: "p.bin", size: 60, partCount: 2 }), { "Content-Type": "application/json" });
+  expect((await open()).status).toBe(201);
+  expect(abort).not.toHaveBeenCalled();
+  expect((await open()).status).toBe(413);
+  expect(abort).toHaveBeenCalledTimes(1);
+});
+
+test("a session that cannot be saved gives its room back", async () => {
+  await start({ STORAGE_QUOTA_PROJECT_BYTES: "100" });
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.spyOn(runtime.deps.uploadSessions, "save").mockRejectedValueOnce(new Error("down"));
+  // The answer is a server error in plain text.
+  await expect(openSession({ filename: "p.bin", size: 60 })).rejects.toThrow("Internal S");
+  expect((await openSession({ filename: "p.bin", size: 60 })).status).toBe(201);
+});
+
 test("the workspace quota adds up its projects", async () => {
   await start({ STORAGE_QUOTA_WORKSPACE_BYTES: "100" });
   const { workspace } = (await call("POST", "/workspaces", JSON.stringify({ name: "W" }), { ...owner, "Content-Type": "application/json" })).body;

@@ -33,7 +33,7 @@ export function heldBytes(scope: string, except = "NULL"): string {
 /**
  * What a check adds to the counter of `scope`. Anonymous sessions have a limit
  * of their own, as high as the quota: anyone can open one without sending a
- * byte, and could otherwise keep every other visitor from uploading.
+ * byte, so they must not decide whether a direct upload fits.
  */
 export function heldBeside(scope: string, except?: string): string {
   return `CASE WHEN ${scope} = 'anonymous' THEN 0 ELSE ${heldBytes(scope, except)} END`;
@@ -41,11 +41,11 @@ export function heldBeside(scope: string, except?: string): string {
 
 const usedBytes = (scope: string) => `COALESCE((SELECT total_size FROM storage_usage WHERE scope = ${scope}), 0)`;
 
-/** The room that is left in each of the limited scopes ?1. */
+/** The room that is left in each of the limited scopes ?1. The LIMIT keeps SQLite from adding it up again at each use of `room`. */
 const ROOM_LEFT = `
   SELECT scope, bytes - CASE WHEN scope = 'anonymous' THEN MAX(used, held) ELSE used + held END AS room
     FROM (SELECT l.scope, l.bytes, ${usedBytes("l.scope")} AS used, ${heldBytes("l.scope")} AS held
-            FROM (SELECT json_extract(value, '$.scope') AS scope, json_extract(value, '$.limit') AS bytes FROM json_each(?1)) AS l)`;
+            FROM (SELECT json_extract(value, '$.scope') AS scope, json_extract(value, '$.limit') AS bytes FROM json_each(?1)) AS l) LIMIT -1`;
 
 /** The first of `limited` that `size` more bytes would take over its limit. `upload` is the one they belong to. */
 export async function scopeWithoutRoom(db: SqlClient, limited: LimitedScope[], size: number, upload?: string): Promise<LimitedScope | null> {

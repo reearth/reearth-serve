@@ -287,6 +287,19 @@ describe("the room that a presigned session holds", () => {
     expect((await sql.execute("SELECT COUNT(*) AS n FROM blob_refs")).rows[0].n).toBe(1);
   });
 
+  test("a refusal names the scope that has no room", async () => {
+    const { blobs } = stores({ project: 100, workspace: 50 });
+    await expect(blobs.reserve(session("a1"), 1000, reservation(60))).rejects.toMatchObject({ kind: "workspace" });
+  });
+
+  test("a completion that fails for another reason is not refused for the room it holds itself", async () => {
+    const { blobs, writes } = stores({ project: 100 });
+    await blobs.reserve(session("a1"), 1000, reservation(60));
+    vi.spyOn(sql, "batch").mockRejectedValueOnce(new Error("down"));
+    const write = writes.createAsset({ asset: asset("a1", 60), usageScopes: SCOPES, original: { kind: "classic", key: session("a1").key } });
+    await expect(write).rejects.toThrow("down");
+  });
+
   test("a session from before the quota has none, and counts when it is completed", async () => {
     await stores({}).blobs.reserve(session("a1"), 1000, reservation(60));
     const { usage, writes } = stores({ project: 100 });
