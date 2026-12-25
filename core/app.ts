@@ -3,7 +3,7 @@ import { describeRoute } from "hono-openapi";
 import { Scalar } from "@scalar/hono-api-reference";
 import { assetRoutes } from "./asset/handler";
 import { SIGNED_URLS_PATH, signedUrlCors } from "./asset/handler/signed-urls";
-import { fileRoutes } from "./file/handler";
+import { deliverUpstream, fileRoutes } from "./file/handler";
 import { bodyNeedsUser, limitedBody, MAX_BODY_BYTES } from "./body-limit";
 import { jobRoutes, jobInternalRoutes } from "./job/handler";
 import { projectRoutes } from "./project/handler";
@@ -275,7 +275,7 @@ function compatDispatch(
   const apiOrigin = compatApiOrigin(deps.compatApiHost, deps.baseUrl);
   const gcs = apiOrigin ? gcsApp(deps, apiOrigin) : null;
   const s3 = deps.compatS3 ? s3App(deps, deps.compatS3, deps.baseUrl) : null;
-  const objects = objectsHost(objectReader(deps), objectsFetch);
+  const objects = objectsHost(objectReader(deps), objectsFetch, deliverUpstream);
   return (host, req) => {
     switch (host.kind) {
       case "gcs-api":
@@ -338,6 +338,7 @@ function injectDeps(
     c.set("webhooks", deps.webhooks);
     c.set("compatApiHost", deps.compatApiHost);
     c.set("compatS3", deps.compatS3);
+    c.set("compatUpstreams", deps.compatUpstreams);
     c.set("deliveryHost", opts.deliveryHost);
     c.set("bearerVerifier", opts.bearerVerifier);
     await next();

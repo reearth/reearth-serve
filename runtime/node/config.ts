@@ -12,6 +12,7 @@ import { parseCredentialedOrigins } from "../../core/file/cors";
 import { parseCompatHosts } from "../../core/compat/hosts";
 import { parseS3Settings, type S3Settings } from "../../core/compat/s3/settings";
 import { parseSignedPathPrefix } from "../../core/compat/gcs/signed-url";
+import { parseUpstreams, type UpstreamProfile } from "../../core/compat/upstream";
 import { checkSiteIsolation } from "../../core/site/isolation";
 import { anonymousUploadEnabled } from "../../core/auth/anonymous-upload";
 import { DEFAULT_BACKFILL_BATCH_SIZE } from "../../core/integrity/backfill";
@@ -94,6 +95,7 @@ export type NodeConfig = {
   compatObjectsHost: string | undefined;
   compatSignedPathPrefix: string | null;
   compatS3: S3Settings | null;
+  compatUpstreams: ReadonlyMap<string, UpstreamProfile> | null;
 };
 
 const DEFAULT_PORT = 8788;
@@ -144,6 +146,7 @@ export function loadConfig(env: Env): NodeConfig {
     compatObjectsHost: compatHosts.objects,
     compatS3: parseS3Settings(compatHosts.s3, { region: env.COMPAT_S3_REGION, secretKeys: env.COMPAT_SECRET_KEYS }),
     compatSignedPathPrefix: parseSignedPathPrefix(env.COMPAT_SIGNED_PATH_PREFIX),
+    compatUpstreams: parseUpstreams(env.COMPAT_UPSTREAMS),
   };
 }
 

@@ -27,6 +27,7 @@ import type { ArchiveSettings } from "./asset/archive-settings";
 import type { CompatStore } from "./compat/repository";
 import type { MountedEntry } from "./compat/mounts";
 import type { CompatS3Config } from "./compat/s3/app";
+import type { Upstreams } from "./compat/upstream";
 import type { Authorizer } from "./auth/authorizer";
 import type { EventLog } from "./event/log";
 import type { Actor } from "./event/model";
@@ -145,6 +146,8 @@ export type ContextDeps = {
   compatApiHost: string | undefined;
   /** The S3 API of the compatibility layer. Null when `COMPAT_S3_HOST` is unset. */
   compatS3: CompatS3Config | null;
+  /** Read-only stores a compat bucket may fall back to. Null when `COMPAT_UPSTREAMS` is unset. */
+  compatUpstreams: Upstreams | null;
 };
 
 /**

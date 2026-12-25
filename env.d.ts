@@ -108,6 +108,9 @@ interface Env {
   COMPAT_S3_REGION?: string;
   // Path CMS's toPublicUrl prepends to a signed URL (ADR-019 §4), stripped before verifying.
   COMPAT_SIGNED_PATH_PREFIX?: string;
+  // Read-only stores compat buckets may fall back to and import from (ADR-019 section 7), a wrangler secret:
+  // {"<name>":{"endpoint","region","bucket","accessKeyId","secretAccessKey","projectId"}}. Unset ⇒ no bucket has one.
+  COMPAT_UPSTREAMS?: string;
   // Cloudflare Containers
   ARCHIVE_EXTRACTOR?: DurableObjectNamespace;
   THUMBNAIL_GENERATOR?: DurableObjectNamespace;

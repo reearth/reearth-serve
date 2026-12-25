@@ -268,6 +268,17 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ COMPAT_S3_HOST: "s3.example.test", COMPAT_GCS_HOST: "s3.example.test", COMPAT_SECRET_KEYS })).toThrow(/COMPAT_S3_HOST/);
   });
 
+  test("upstreams are off when unset, and a broken setting refuses to start without repeating it", () => {
+    expect(loadConfig({})).toMatchObject({ compatUpstreams: null });
+    const profile = { endpoint: "https://store.example.test", region: "auto", bucket: "old", accessKeyId: "AK", secretAccessKey: "upstream-secret", projectId: "p1" };
+    expect(loadConfig({ COMPAT_UPSTREAMS: JSON.stringify({ old: profile }) }).compatUpstreams?.has("old")).toBe(true);
+    for (const broken of [{ ...profile, endpoint: "http://store.example.test" }, { ...profile, projectId: undefined }, { ...profile, extra: 1 }]) {
+      const start = () => loadConfig({ COMPAT_UPSTREAMS: JSON.stringify({ old: broken }) });
+      expect(start).toThrow(/COMPAT_UPSTREAMS/);
+      expect(start).not.toThrow(/upstream-secret/);
+    }
+  });
+
   test("DELIVERY_TOKEN_KEYS is off when unset and refuses a short key at startup", () => {
     expect(loadConfig({}).deliveryTokenKeys).toBeNull();
     expect(() =>
