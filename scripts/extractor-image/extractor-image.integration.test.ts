@@ -183,11 +183,18 @@ test.each(["zip", "tar.xz"] as const)("a %s none of whose files can be stored en
   await expectExtracted(await extract(file, format, SMALL_SECONDS), small);
 });
 
-test("a zip one of whose files cannot be stored completes and says so", { timeout: 300_000 }, async () => {
+test("a zip one of whose files cannot be stored completes in the fourth run and says so", { timeout: 600_000 }, async () => {
   const file = path.join(dir, "lost-one.zip");
   makeArchive("zip", smallTree, file);
   const [lost] = small.keys();
-  const { last, reason } = await extract(file, "zip", SMALL_SECONDS, stand.without((name) => name === lost));
+  const store = stand.without((name) => name === lost);
+  // The retries of this file end after the other uploads, so it is the last one refused.
+  for (let stops = 0; stops < 3; stops++) {
+    const stopped = await extract(file, "zip", SMALL_SECONDS, store);
+    expectFailed(stopped);
+    expect(stopped.reason).toContain("the storage refuses uploads: 1 at the end of this run");
+  }
+  const { last, reason } = await extract(file, "zip", SMALL_SECONDS, store);
   expect(last).toMatchObject({ status: "completed", totalFiles: small.size, fileCount: small.size - 1, failedFiles: 1 });
   expect(reason).toContain(`1 of ${small.size} entries failed to extract; first: ${lost}`);
 });

@@ -210,7 +210,7 @@ func (p *runProgress) heldBackAtTheEnd() error {
 	if len(p.heldBack) == 0 {
 		return nil
 	}
-	return fmt.Errorf("%w: the last %d of this run failed; %s; the first: %s", errUploadsRefused, p.refusedCount, nextRun, p.heldBack[0].Error)
+	return fmt.Errorf("%w: %d at the end of this run; %s; the first: %s", errUploadsRefused, p.refusedCount, nextRun, p.heldBack[0].Error)
 }
 
 // stopAtRetryLimit saves the progress of a run that stops at the retry limit or
