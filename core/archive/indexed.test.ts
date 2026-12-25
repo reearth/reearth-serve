@@ -240,17 +240,16 @@ describe("a listing reads the pages of an index together", () => {
 
   test("listings under way together do not make each other read a page again", async () => {
     const folders = Array.from({ length: 24 }, (_, i) => `${String(i).padStart(2, "0")}/`);
-    const h = await opened(folders.flatMap((folder) => Array.from({ length: 6 * 256 }, (_, i) => `${folder}${String(i).padStart(4, "0")}${"n".repeat(300)}`)));
-    const read = async (listings: () => Promise<unknown>) => {
-      h.reads.length = 0;
-      await listings();
+    const names = folders.flatMap((folder) => Array.from({ length: 6 * 256 }, (_, i) => `${folder}${String(i).padStart(4, "0")}${"n".repeat(300)}`));
+    const read = async (listings: (list: (prefix: string) => Promise<unknown>) => Promise<unknown>) => {
+      const h = await opened(names);
+      await listings((prefix) => h.reader.list({ prefix, limit: 6 * 256 }));
       return h.reads.reduce((sum, r) => sum + r.length!, 0);
     };
-    const list = (prefix: string) => h.reader.list({ prefix, limit: 6 * 256 });
-    const together = await read(() => Promise.all(folders.map(list)));
-    const inTurn = await read(async () => { for (const folder of folders) await list(folder); });
+    const together = await read((list) => Promise.all(folders.map(list)));
+    const inTurn = await read(async (list) => { for (const folder of folders) await list(folder); });
     const page = inTurn / (folders.length * 6);
-    // A page on the border of two folders is read for each, unless it is still held.
+    // Each list looks for its start in the last page of the folder before, which is still held when they go in turn.
     expect(together - inTurn).toBeLessThan((folders.length + 2) * page);
   });
 
