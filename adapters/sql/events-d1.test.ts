@@ -11,6 +11,7 @@ import { webhookUpkeep } from "../../core/webhook/housekeeping";
 import { D1SqlClient } from "../cloudflare/sql";
 import { buildEventLog } from "../events";
 import { DOMAIN_MIGRATIONS } from "../memory/sqlite-node";
+import { eventReads } from "./event-reads-fixture";
 import { EventRecorder } from "./events";
 import { recordingStores } from "./recording-stores";
 import { SqlWebhookStore } from "./webhooks";
@@ -82,6 +83,8 @@ test("assets from before the event log get events, deliveries are owed with them
   await webhooks.settle(second[0], "https://hooks.example.com/", { result: "failed", error: "http_status", httpStatus: 410, durationMs: 5, retryAt: null, countsAgainstEndpoint: true, gone: true }, now);
   expect(await webhooks.find("p1", "wh_1")).toMatchObject({ enabled: false, disabledReason: "gone" });
   expect((await webhooks.listDeliveries("p1", "wh_1", { limit: 10 })).deliveries.map(({ state }) => state).sort()).toEqual(["dead", "succeeded"]);
+
+  expect(await eventReads(db)).toEqual(["SEARCH", "SEARCH"]);
 
   const log = buildEventLog(db, parseEventRetention({}), null);
   expect(await log.store.lastSeq()).toBe(4);

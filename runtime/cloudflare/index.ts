@@ -33,6 +33,9 @@ const EVENTS_CRON = "5-55/10 * * * *";
  */
 const WEBHOOK_BUDGET: DeliveryBudget = { attempts: 200, concurrency: 5 };
 
+/** Container runs will need this much of the secret, so an operator has to know before. */
+const MIN_INTERNAL_SECRET_LENGTH = 32;
+
 const requestHandler = createRequestHandler(
   () => import("virtual:react-router/server-build"),
   import.meta.env.MODE,
@@ -80,8 +83,11 @@ export default {
 
   async scheduled({ cron }, env, _ctx) {
     const deps = buildDeps(env, archives);
-    if (cron === EVENTS_CRON) await handleEventSchedule(deps, WEBHOOK_BUDGET);
-    else await handleScheduled(deps);
+    if (cron === EVENTS_CRON) return handleEventSchedule(deps, WEBHOOK_BUDGET);
+    if ((env.INTERNAL_API_SECRET ?? "").length < MIN_INTERNAL_SECRET_LENGTH) {
+      console.warn(`INTERNAL_API_SECRET is shorter than ${MIN_INTERNAL_SECRET_LENGTH} characters`);
+    }
+    await handleScheduled(deps);
   },
 
   async queue(batch: MessageBatch, env: Env, _ctx: ExecutionContext) {

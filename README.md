@@ -307,7 +307,7 @@ The OpenAPI document also covers file delivery (`/files/{id}/{path}`, marked `se
 | `GET` | `/api/internal/assets/:id/exists` | Container → Worker asset existence check |
 | `POST` | `/api/internal/events/erasures` | Operator request to erase a person (`{"userId"}`) or a project (`{"projectId"}`) from the event log |
 
-The first two endpoints require `Authorization: Bearer $INTERNAL_API_SECRET` — set it via `wrangler secret put INTERNAL_API_SECRET` in production. Without the secret configured the Worker rejects those requests and the extraction container will not be launched.
+The first two endpoints require `Authorization: Bearer $INTERNAL_API_SECRET` — set it via `wrangler secret put INTERNAL_API_SECRET` in production. Use at least 32 random characters: a later release will require it, and until then the cleanup trigger logs a line when it is shorter. Without the secret configured the Worker rejects those requests and the extraction container will not be launched.
 
 The erasure endpoint takes `Authorization: Bearer $EVENT_ERASURE_SECRET` and no other credential. Set it to a value of its own, 32 characters or more, via `wrangler secret put EVENT_ERASURE_SECRET`. Until then it answers 503. See [ADR-007](./docs/adr/007-webhooks-and-event-log.md), section 3.
 

@@ -65,14 +65,11 @@ export class EventRecorder {
       } else if (this.options) {
         const idPrefix = newEventIdPrefix(now);
         statements.push(...eventStatements(step, this.actor, idPrefix, now));
-        if (this.options.webhooks) {
-          deliveries.push(statements.push(deliveryStatement(idPrefix, now)) - 1);
-          statements.push(leftOutStatement(idPrefix, now));
-        }
+        if (this.options.webhooks) deliveries.push(statements.push(deliveryStatement(idPrefix, now)) - 1);
       }
     }
     const results = await this.db.batch(statements);
-    if (deliveries.some((index) => results[index].rowsAffected > 0)) await this.wake();
+    if (deliveries.some((index) => results[index].rows.some((row) => row.state === "pending"))) await this.wake();
     return plain.map((index) => results[index]);
   }
 
@@ -137,35 +134,31 @@ export const ENDPOINT_WANTS_EVENT_SQL =
             WHERE f.value = '*' OR f.value = e.type
                OR (substr(f.value, -2) = '.*' AND substr(e.type, 1, length(f.value) - 1) = substr(f.value, 1, length(f.value) - 1)))`;
 
-/** The limit is looked at once for each event, so a project can go over it by the deliveries of a few events. */
+/**
+ * One pending delivery for each endpoint that wants an event. The limit is looked at
+ * once for each event, so a project can go over it by the deliveries of a few events.
+ * Above it one `dead` row for each endpoint and period counts what was left out.
+ * The `+` keeps SQLite from reading the whole table in the order of `seq`.
+ */
 function deliveryStatement(idPrefix: string, now: number): SqlStatement {
   return {
     sql: `INSERT INTO webhook_deliveries
-            (id, endpoint_id, project_id, event_id, event_type, kind, replay, state, attempts, next_attempt_at, created_at, updated_at)
+            (id, endpoint_id, project_id, event_id, event_type, kind, replay, state, attempts, next_attempt_at, error, left_out, created_at, updated_at)
           WITH full AS MATERIALIZED (
             SELECT t.project_id FROM (SELECT DISTINCT project_id FROM events WHERE id >= ?1 AND id < ?2) t
              WHERE EXISTS (SELECT 1 FROM webhook_deliveries o WHERE o.project_id = t.project_id AND o.state = 'pending'
                             LIMIT 1 OFFSET ${MAX_OPEN_DELIVERIES_PER_PROJECT - 1})
+          ), wanted AS (
+            SELECT e.seq, e.id AS event_id, e.type, e.project_id, w.id AS endpoint_id, e.project_id IN (SELECT project_id FROM full) AS left_out
+              FROM events e JOIN webhook_endpoints w ON w.project_id = e.project_id AND w.enabled = 1
+             WHERE e.id >= ?1 AND e.id < ?2 AND ${ENDPOINT_WANTS_EVENT_SQL}
           )
-          SELECT 'whd_' || lower(hex(randomblob(16))), w.id, e.project_id, e.id, e.type, 'event', 0, 'pending', 0, ?3, ?3, ?3
-            FROM events e JOIN webhook_endpoints w ON w.project_id = e.project_id AND w.enabled = 1
-           WHERE e.id >= ?1 AND e.id < ?2 AND ${ENDPOINT_WANTS_EVENT_SQL}
-             AND e.project_id NOT IN (SELECT project_id FROM full)`,
-    args: [idPrefix, `${idPrefix}g`, now],
-  };
-}
-
-/** After the deliveries: whatever is wanted and has none was left out. */
-function leftOutStatement(idPrefix: string, now: number): SqlStatement {
-  return {
-    sql: `INSERT INTO webhook_deliveries
-            (id, endpoint_id, project_id, event_id, event_type, kind, replay, state, attempts, next_attempt_at, error, left_out, created_at, updated_at)
-          SELECT 'whd_left_out_' || w.id || '_' || CAST(?4 AS INTEGER), w.id, e.project_id, e.id, e.type, 'event', 0, 'dead', 0, ?3, 'project_limit', 1, ?3, ?3
-            FROM events e JOIN webhook_endpoints w ON w.project_id = e.project_id AND w.enabled = 1
-           WHERE e.id >= ?1 AND e.id < ?2 AND ${ENDPOINT_WANTS_EVENT_SQL}
-             AND NOT EXISTS (SELECT 1 FROM webhook_deliveries d WHERE d.event_id = e.id AND d.endpoint_id = w.id)
-           ORDER BY e.seq
-          ON CONFLICT (id) DO UPDATE SET left_out = left_out + 1, updated_at = excluded.updated_at`,
+          SELECT CASE WHEN left_out THEN 'whd_left_out_' || endpoint_id || '_' || CAST(?4 AS INTEGER) ELSE 'whd_' || lower(hex(randomblob(16))) END,
+                 endpoint_id, project_id, event_id, type, 'event', 0, CASE WHEN left_out THEN 'dead' ELSE 'pending' END, 0, ?3,
+                 CASE WHEN left_out THEN 'project_limit' END, left_out, ?3, ?3
+            FROM wanted WHERE 1 = 1 ORDER BY +seq
+          ON CONFLICT (id) DO UPDATE SET left_out = left_out + 1, updated_at = excluded.updated_at
+          RETURNING state`,
     args: [idPrefix, `${idPrefix}g`, now, Math.floor(now / LEFT_OUT_PERIOD_MS)],
   };
 }
