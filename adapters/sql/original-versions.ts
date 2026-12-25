@@ -68,6 +68,16 @@ function originalsRemoved(versionIds: string[]): EventDraft[] {
   ];
 }
 
+/** Before the edit. `edited` is version 0's metadata as it becomes, made of `values`. */
+export function originalUserMetaEdited(assetId: string, values: string, edited: (column: string, param: string) => string): EventDraft {
+  return {
+    ...asset, type: "asset.version.updated", data: `json_object(${ORIGINAL_REF}, 'fields', json_array('userMeta'))`,
+    from: `FROM assets a WHERE a.id = ?1 AND a.original_version_id IS NOT NULL AND a.original_deleted_at IS NULL
+             AND COALESCE(a.original_user_meta, '{}') IS NOT ${edited("a.original_user_meta", "?2")}`,
+    args: [assetId, values],
+  };
+}
+
 /** Set version 0's metadata. Does nothing for an ID that is not a version 0. */
 export function originalUserMetaSteps(versionId: string, userMeta: string | null): (SqlStatement | EventDraft)[] {
   return [

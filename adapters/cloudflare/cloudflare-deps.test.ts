@@ -80,6 +80,10 @@ describe("buildDeps", () => {
     expect(() => buildDeps({ ...env, COMPAT_OBJECTS_HOST: `objects.${new URL(env.BASE_URL).hostname}` }, archives)).toThrow(/COMPAT_OBJECTS_HOST/);
   });
 
+  test("a request hashes at most 2 GiB, and one write stores at most what R2 takes in one put", () => {
+    expect(buildDeps(env, archives).limits).toMatchObject({ hashedBytesPerRequest: 2 * 1024 ** 3, storedBytesPerRequest: 5 * 1024 ** 3 - 5 * 1024 ** 2 });
+  });
+
   test.each([["on", true], ["off", false], [undefined, false]])("ORIGINAL_VERSIONS=%s: a new asset is given a version 0: %s", async (setting, given) => {
     const batch = vi.fn(async (statements: { sql: string }[]) => statements.map(() => ({ results: [], meta: { changes: 1 } })));
     const DB = { batch, prepare: (sql: string) => ({ bind: () => ({ sql }) }) };

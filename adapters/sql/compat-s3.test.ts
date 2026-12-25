@@ -20,6 +20,7 @@ import { SqlProjectStore } from "./stores";
 const media = "media" as BucketName;
 const id = "up1" as UploadId;
 const NOW = 1000;
+const atMost = (parts: number) => ({ parts, bytes: 1000 });
 
 function accessKey(over: Partial<AccessKey> = {}): AccessKey {
   return {
@@ -155,9 +156,9 @@ describe.each([["SqlCompatStore", sql], ["MemoryCompatStore", memory]])("%s", (_
       const { store } = await withBucket(make());
       await store.createUpload(session(), 0);
       const checksum = { algorithm: "crc32", value: "y/Q5Jg==" } as const;
-      expect(await store.parts.put(id, part(3), NOW, 10)).toEqual({ kind: "stored", replaced: null });
-      expect(await store.parts.put(id, part(1, { checksum, restrictedSource: true }), NOW, 10)).toEqual({ kind: "stored", replaced: null });
-      expect(await store.parts.put(id, part(3, { stagedKey: "again", size: 7 }), NOW, 10))
+      expect(await store.parts.put(id, part(3), NOW, atMost(10))).toEqual({ kind: "stored", replaced: null });
+      expect(await store.parts.put(id, part(1, { checksum, restrictedSource: true }), NOW, atMost(10))).toEqual({ kind: "stored", replaced: null });
+      expect(await store.parts.put(id, part(3, { stagedKey: "again", size: 7 }), NOW, atMost(10)))
         .toEqual({ kind: "stored", replaced: "compat-staging/up1/3" });
       expect(await store.parts.list(id, 0, 10))
         .toEqual([part(1, { checksum, restrictedSource: true }), part(3, { stagedKey: "again", size: 7 })]);
@@ -169,27 +170,41 @@ describe.each([["SqlCompatStore", sql], ["MemoryCompatStore", memory]])("%s", (_
     test("a full upload refuses a new part number and still takes one it holds", async () => {
       const { store } = await withBucket(make());
       await store.createUpload(session(), 0);
-      await store.parts.put(id, part(1), NOW, 1);
-      expect(await store.parts.put(id, part(2), NOW, 1)).toEqual({ kind: "full" });
-      expect(await store.parts.put(id, part(1, { stagedKey: "again" }), NOW, 1)).toMatchObject({ kind: "stored" });
+      await store.parts.put(id, part(1), NOW, atMost(1));
+      expect(await store.parts.put(id, part(2), NOW, atMost(1))).toEqual({ kind: "full" });
+      expect(await store.parts.put(id, part(1, { stagedKey: "again" }), NOW, atMost(1))).toMatchObject({ kind: "stored" });
+    });
+
+    test("a part that takes the upload past its bytes is refused, and one sent again counts once", async () => {
+      const { store } = await withBucket(make());
+      await store.createUpload(session(), 0);
+      const put = (n: number, size: number, at = "") => store.parts.put(id, part(n, { size, stagedKey: `${n}${at}` }), NOW, { parts: 2, bytes: 10 });
+      expect(await store.parts.bytesBeside(id, 1)).toBe(0);
+      expect((await put(1, 6)).kind).toBe("stored");
+      expect(await put(2, 5)).toEqual({ kind: "too_large" });
+      expect((await put(2, 4)).kind).toBe("stored");
+      expect(await put(3, 1)).toEqual({ kind: "full" });
+      expect(await put(1, 7, "again")).toEqual({ kind: "too_large" });
+      expect(await put(1, 5, "again")).toEqual({ kind: "stored", replaced: "1" });
+      expect([await store.parts.bytesBeside(id, 1), await store.parts.bytesBeside(id, 2), await store.parts.bytesBeside(id, 9)]).toEqual([4, 5, 9]);
     });
 
     test("no part is stored for a session that is missing, expired, sealed, or of the other protocol", async () => {
       const { store } = await withBucket(make());
-      expect(await store.parts.put(id, part(1), NOW, 10)).toEqual({ kind: "closed" });
+      expect(await store.parts.put(id, part(1), NOW, atMost(10))).toEqual({ kind: "closed" });
       await store.createUpload(session(), 0);
       await store.createUpload(session({ id: "gcs" as UploadId, protocol: "gcs" }), 0);
-      expect(await store.parts.put(id, part(1), 5000, 10)).toEqual({ kind: "closed" });
-      expect((await store.parts.put("gcs" as UploadId, part(1), NOW, 10)).kind).not.toBe("stored");
+      expect(await store.parts.put(id, part(1), 5000, atMost(10))).toEqual({ kind: "closed" });
+      expect((await store.parts.put("gcs" as UploadId, part(1), NOW, atMost(10))).kind).not.toBe("stored");
       await store.updateUpload(id, 0, sealed());
-      expect(await store.parts.put(id, part(1), NOW, 10)).toEqual({ kind: "closed" });
+      expect(await store.parts.put(id, part(1), NOW, atMost(10))).toEqual({ kind: "closed" });
       expect(await store.parts.list(id, 0, 10)).toEqual([]);
     });
 
     test("sealing needs every named part still stored, drops the others, and happens once", async () => {
       const { store } = await withBucket(make());
       await store.createUpload(session(), 0);
-      for (const n of [1, 2, 3]) await store.parts.put(id, part(n), NOW, 10);
+      for (const n of [1, 2, 3]) await store.parts.put(id, part(n), NOW, atMost(10));
       const keys = [part(1).stagedKey, part(3).stagedKey];
       expect(await store.parts.seal(id, 0, sealed(), [...keys, "replaced"])).toBe(false);
       expect(await store.parts.seal(id, 4, sealed(), keys)).toBe(false);
@@ -204,7 +219,7 @@ describe.each([["SqlCompatStore", sql], ["MemoryCompatStore", memory]])("%s", (_
     test("go with their session", async () => {
       const { store } = await withBucket(make());
       await store.createUpload(session(), 0);
-      await store.parts.put(id, part(1), NOW, 10);
+      await store.parts.put(id, part(1), NOW, atMost(10));
       expect(await store.deleteUpload(id, 7)).toBe(false);
       expect((await store.parts.list(id, 0, 10)).length).toBe(1);
       expect(await store.deleteUpload(id, 0)).toBe(true);
@@ -219,7 +234,7 @@ describe.each([["SqlCompatStore", sql], ["MemoryCompatStore", memory]])("%s", (_
       const { store, queued } = made;
       await store.createUpload(session(), 0);
       await store.createUpload(session({ id: "up2" as UploadId, revision: 1, phase: sealed({ overwritingAssetId: "live" }) }), 0);
-      await store.parts.put(id, part(1), NOW, 10);
+      await store.parts.put(id, part(1), NOW, atMost(10));
       await remove(made);
       expect(await store.parts.list(id, 0, 10)).toEqual([]);
       expect(await store.findUpload(id)).toBeNull();

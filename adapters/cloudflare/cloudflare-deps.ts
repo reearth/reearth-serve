@@ -71,6 +71,9 @@ const S3_DELETES_PER_REQUEST = 50;
  */
 const HASHED_BYTES_PER_REQUEST = 2 * 1024 * 1024 * 1024;
 
+/** R2 takes at most 5 MiB less than 5 GiB in one put, which is how a finished upload is written. */
+const STORED_BYTES_PER_REQUEST = (5 * 1024 - 5) * 1024 * 1024;
+
 /** An import's MD5 and CRC32C run on the CPU time of one scheduled invocation. */
 const MAX_IMPORT_BYTES = 1024 * 1024 * 1024;
 
@@ -200,7 +203,11 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     }),
     extractionStuckThresholdMs:
       parseInt(env.EXTRACTION_STUCK_THRESHOLD_SECONDS || "", 10) * 1000 || DEFAULT_STUCK_THRESHOLD_MS,
-    limits: { subrequestBudget: CLEANUP_SUBREQUEST_BUDGET, hashedBytesPerRequest: HASHED_BYTES_PER_REQUEST },
+    limits: {
+      subrequestBudget: CLEANUP_SUBREQUEST_BUDGET,
+      hashedBytesPerRequest: HASHED_BYTES_PER_REQUEST,
+      storedBytesPerRequest: STORED_BYTES_PER_REQUEST,
+    },
     archiveSettings,
     // Hashing rows stored before ADR-017 (P4). Off unless "true": each run
     // reads a whole object in the extractor container, so turning it on is an

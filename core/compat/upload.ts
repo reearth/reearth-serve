@@ -3,7 +3,7 @@ import type { ProjectAction } from "../auth/permissions";
 import type { ServicePrincipal } from "../auth/types";
 import { commitEngine, stagingPrefix, type Held } from "./commit";
 import { createHasher, hashingStream, initialHashState, type HashState } from "./hash";
-import { authorizeBucket, HOLD_STALE_MS, lengthChecked, type ObjectLayer, type ObjectLayerDeps } from "./layer";
+import { authorizeBucket, HOLD_STALE_MS, largestHashed, largestStored, lengthChecked, type ObjectLayer, type ObjectLayerDeps } from "./layer";
 import type {
   CompatError, CredentialId, ExactHashes, ObjectInfo, ObjectKey, PutMeta, Result, StagedPart, UploadId, UploadPhase, UploadSession,
 } from "./model";
@@ -34,10 +34,13 @@ export type CancelResult = { kind: "cancelled" } | Extract<UploadStatus, { kind:
 
 export type DeclaredHashes = { crc32c: number | null; md5: Uint8Array | null };
 
+/** The bytes a chunk may hold, since one request hashes it, and an upload, since one write stores it. */
+export type SizeLimits = { chunk: number; upload: number };
+
 type Open = Extract<UploadPhase, { state: "open" }>;
 const invalid = (message: string): ChunkDecision => ({ kind: "reject", error: { code: "invalid", message } });
 
-export function applyChunk(session: UploadSession, chunk: Chunk, now: number): ChunkDecision {
+export function applyChunk(session: UploadSession, chunk: Chunk, now: number, largest: SizeLimits): ChunkDecision {
   const { phase } = session;
   if (phase.state === "committed") return { kind: "ack" };
   if (phase.state === "failed") return { kind: "reject", error: phase.error };
@@ -47,6 +50,7 @@ export function applyChunk(session: UploadSession, chunk: Chunk, now: number): C
     return invalid(`The upload's total is ${phase.total} bytes, not ${chunk.total}.`);
   }
   const total = chunk.total ?? phase.total;
+  if ((total ?? 0) > largest.upload) return { kind: "reject", error: { code: "too_large" } };
   if (chunk.start === null) return finalizing(phase.received, total);
   const end = chunk.start + chunk.size;
   if (total !== null && end > total) return invalid(`The chunk ends at byte ${end}, past the total of ${total} bytes.`);
@@ -54,6 +58,7 @@ export function applyChunk(session: UploadSession, chunk: Chunk, now: number): C
   if (chunk.start !== phase.received) {
     return invalid(`The chunk starts at byte ${chunk.start}, but the upload holds ${phase.received} bytes.`);
   }
+  if (chunk.size > largest.chunk || end > largest.upload) return { kind: "reject", error: { code: "too_large" } };
   if (phase.parts.length >= MAX_CHUNKS) return invalid(`An upload holds at most ${MAX_CHUNKS} chunks. Use a larger chunk size.`);
   return { kind: "stage", final: end === total, total };
 }
@@ -192,7 +197,7 @@ export function resumableUploads(
       }
       const session = found.value;
       const { phase } = session;
-      const decision = applyChunk(session, chunk, now());
+      const decision = applyChunk(session, chunk, now(), { chunk: largestHashed(deps), upload: largestStored(deps) });
       if (decision.kind === "stage" && phase.state === "open" && chunk.start !== null) {
         return stage(session, phase, chunk.start, chunk.size, body, decision, declared);
       }

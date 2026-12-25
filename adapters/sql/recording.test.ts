@@ -89,6 +89,26 @@ test("a metadata edit merges, deletes with null and replaces, records its notice
   expect(await writes.editUserMeta({ target: { assetId: "gone", versionId: null }, edit: { mode: "merge", values: { a: "1" } }, notice: null, now: 5 })).toBeNull();
 });
 
+test("a metadata edit of the original is one of its version 0 once it has one, and leaves the asset's own metadata alone", async () => {
+  await recordingStores(db, new EventRecorder(db, { webhooks: false }), { assignOriginals: true }).writes.createAsset({ asset: asset({ userMeta: { a: "1" } }) });
+  const original = async () => (await stores.versions.findByAssetAndNumber("a1", 0))!;
+  const { id } = await original();
+  await stores.versions.update(id, { userMeta: { a: "rest" } });
+  const target = { assetId: "a1", versionId: null };
+  const changes = async (mode: "merge" | "replace", values: Record<string, string>) => {
+    const before = (await events()).length;
+    const userMeta = await stores.writes.editUserMeta({ target, edit: { mode, values }, notice: null, now: 5 });
+    expect((await original()).userMeta).toEqual(userMeta);
+    return [userMeta, (await events()).slice(before)];
+  };
+  const changed = [{ type: "asset.version.updated", data: JSON.stringify({ assetId: "a1", versionId: id, version: 0, fields: ["userMeta"] }) }];
+  expect(await changes("merge", { b: "2" })).toEqual([{ a: "rest", b: "2" }, changed]);
+  expect(await changes("merge", { b: "2" })).toEqual([{ a: "rest", b: "2" }, []]);
+  expect(await changes("replace", { c: "3" })).toEqual([{ c: "3" }, changed]);
+  expect(await changes("replace", { c: "3" })).toEqual([{ c: "3" }, []]);
+  expect((await stores.metadata.find("a1"))?.userMeta).toEqual({ a: "1" });
+});
+
 test("a metadata edit that comes after the delete of version 0 changes nothing", async () => {
   await recordingStores(db, new EventRecorder(db, { webhooks: false }), { assignOriginals: true }).writes.createAsset({ asset: asset({ userMeta: { a: "1" } }) });
   await stores.writes.createVersion({
