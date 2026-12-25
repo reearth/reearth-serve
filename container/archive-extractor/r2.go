@@ -174,7 +174,15 @@ func (r *R2Client) GetObjectRange(ctx context.Context, key string, offset, lengt
 		Range:  &rangeHeader,
 	})
 	if err != nil {
+		if httpErr := (*smithyhttp.ResponseError)(nil); errors.As(err, &httpErr) && httpErr.HTTPStatusCode() == http.StatusRequestedRangeNotSatisfiable {
+			err = errors.Join(errRangeNotServed, err)
+		}
 		return nil, fmt.Errorf("failed to get object range %s [%d-%d]: %w", key, offset, offset+length-1, err)
+	}
+	// A store that ignores the range sends the object from its beginning.
+	if offset > 0 && !strings.HasPrefix(aws.ToString(out.ContentRange), fmt.Sprintf("bytes %d-", offset)) {
+		_ = out.Body.Close()
+		return nil, fmt.Errorf("object range %s [%d-%d]: %w", key, offset, offset+length-1, errRangeNotServed)
 	}
 	return newObjectBody(out), nil
 }
@@ -188,7 +196,10 @@ type objectBody struct {
 func (b objectBody) objectInfo() objectInfo { return b.info }
 
 func newObjectBody(out *s3.GetObjectOutput) objectBody {
-	info := objectInfo{size: aws.ToInt64(out.ContentLength), etag: aws.ToString(out.ETag)}
+	info := objectInfo{size: -1, etag: aws.ToString(out.ETag)}
+	if out.ContentLength != nil {
+		info.size = *out.ContentLength
+	}
 	// A ranged read reports "bytes first-last/size".
 	if _, size, ok := strings.Cut(aws.ToString(out.ContentRange), "/"); ok {
 		info.size = -1

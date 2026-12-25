@@ -99,7 +99,7 @@ The same image has a second mode, `MODE=verify`, that hashes one stored object f
 
 - Backslash separators are converted to forward slashes
 - Root folder auto-stripping: if all entries share a single root folder matching the archive name (with or without extension), that prefix is removed
-- Entries whose normalized path leaves the extraction root (a leading `..` segment, a path that is still absolute after the leading `/` is trimmed, or an empty name) are skipped and reported as entry errors on the completed job
+- Entries whose normalized path leaves the extraction root (a leading `..` segment, a path that is still absolute after the leading `/` is trimmed, or an empty name) are skipped and reported as entry errors on the completed job. A job whose entries are all skipped fails (ADR-010)
 
 ```
 data.zip containing data/tileset.json → tileset.json
@@ -253,7 +253,7 @@ For gzip-compressed files, the container uses S3 multipart upload (10MB parts) t
 
 ### Container logs
 
-The Go binary writes logs to `assets/{assetId}/_archive/_log.txt` in R2 via `log.SetOutput(io.MultiWriter(os.Stderr, logBuf))`. Logs are flushed on both success and failure. A log over 2 MiB keeps only its first and last 1 MiB (ADR-010). Retrieve with:
+The Go binary writes logs to `assets/{assetId}/_archive/_log.txt` in R2 via `log.SetOutput(io.MultiWriter(os.Stderr, logBuf))`. The log is stored before the final report, for completed and for failed runs, so it ends there. The report is what makes the Worker remove the files of an asset that was deleted meanwhile, and nothing stored after it would be removed. A log that cannot be written does not change how the run ends. A log over 2 MiB keeps only its first and last 1 MiB (ADR-010). Retrieve with:
 
 ```bash
 npx wrangler r2 object get reearth-serve/assets/{assetId}/_archive/_log.txt --pipe

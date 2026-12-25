@@ -33,6 +33,31 @@ describe("a copy", () => {
   });
 });
 
+describe("a caller who may not write the bucket", () => {
+  test.each([
+    ["multipart", "multipart/related; boundary=b", "viewer", "media", 403],
+    ["multipart", "multipart/related; boundary=b", "editor", "other", 404],
+    ["resumable", "application/json", "viewer", "media", 403],
+    ["resumable", "application/json", "editor", "other", 404],
+  ] as const)(
+    "is refused before the body of a %s upload is read (%s, %s of %s)", async (uploadType, contentType, role, bucket, status) => {
+      const f = await compatFixture();
+      const headers = bearer(await accessToken(f, await keyFor(f, role, bucket)));
+      let read = 0;
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          read++;
+          controller.enqueue(new Uint8Array(1024));
+          if (read === 64) controller.close();
+        },
+      }, { highWaterMark: 0 });
+      const res = await onApi(f, `${UPLOADS}?uploadType=${uploadType}&name=a.txt`, {
+        method: "POST", headers: { ...headers, "Content-Type": contentType }, body, duplex: "half",
+      } as RequestInit);
+      expect([res.status, read]).toEqual([status, 0]);
+    });
+});
+
 describe("the name of an object on a signed JSON upload", () => {
   const related = "multipart/related; boundary=b";
   const multipart = `--b\r\nContent-Type: application/json\r\n\r\n{"name":"body.txt"}\r\n--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--`;

@@ -358,8 +358,8 @@ application. The mode and the credential are read again once the call's
 body has arrived, so a slow body cannot carry a permission past its
 revocation. Delivery reads the mode
 on every request (ADR-014 §5), so `/files` and the public delivery host
-(§6) follow the change at once, apart from copies of a version URL or a
-thumbnail that caches already hold.
+(§6) follow the change at once, apart from copies of a version URL
+that caches already hold.
 
 **Hashes are either right or absent.** The Go GCS reader checks CRC32C
 against `x-goog-hash` after a full read, and some S3 tools compare a
@@ -417,8 +417,15 @@ key first takes a lease on its binding row in one conditional update,
 and checks `ifGenerationMatch` only while it holds the lease. A second
 writer, or a delete during a write, gets a retryable `503`, so two
 writers with the same precondition cannot both succeed and a write never
-completes onto a deleted asset. A writer renews its claim or lease while
-it copies, and only while it still holds it. One that went silent for a
+completes onto a deleted asset. The body can arrive long after that
+check, and a version from the REST API takes no lease, so an overwrite
+with `ifGenerationMatch` names the version it replaces, and the write
+that stores the new one applies only while the asset still serves that
+version. That write also clears the active version, so the new one is
+served at once. Otherwise it stores nothing and answers `412`. When that happens
+while a resumable commit copies, the commit answers `503`, and `412` when
+it is tried again. A writer renews its claim or lease while it copies, and
+only while it still holds it. One that went silent for a
 fixed age is taken over, its old holder can never renew it again, and a
 sweep removes old claims. The original of a mounted folder is held by its
 folder's row. A first write there claims its own key first, then the
@@ -442,6 +449,18 @@ chunk request carries `X-GUploader-No-308: yes`, so an incomplete chunk
 answers `200` with `X-Http-Status-Code-Override: 308` and
 `Range: bytes=0-N`. A bare `308` fails the client; other clients that do
 not send the header get a real `308`.
+
+Every chunk but the last holds at least 256 KiB, as Cloud Storage asks,
+and an upload holds at most 900 chunks; any other chunk is refused with
+`400`. A commit reads each chunk with one storage request, and a Worker
+invocation has at most 1,000. The limit also keeps the list of chunks in
+the session's row near 110 KB, far below what D1 stores in one row. The
+largest object is 900 times the client's chunk size: 14 GiB at the Go
+client's 16 MiB.
+
+A session belongs to the credential that began it. The bucket and the
+role are checked first; then a session of another credential answers the
+same `404` as one that does not exist.
 
 Every change to a session is a compare-and-set on its revision. Each
 chunk request stages its bytes through the existing `FileStorage.put`
@@ -526,6 +545,11 @@ The access token carries the credential id and what its OAuth scope
 allows. Serve reloads the credential on every request, so a revoked
 credential stops working at once, cached tokens included.
 
+An upload that must be read before it can be stored (`uploadType=multipart`
+and the metadata that starts a resumable one) is read only after the
+credential, the bucket and the role are checked. The token request is
+read before its caller is known, so it holds at most 64 KiB.
+
 A bearer token is also capped by its OAuth scope, as Google caps it.
 `devstorage.read_only` and `cloud-platform.read-only` narrow the
 credential's role to `viewer` for that token, so a read-only token from
@@ -599,7 +623,9 @@ and `x-goog-meta-*` from the request, for a bearer and a signed URL
 alike. A URL that signs any other `x-goog-*` header is refused with
 `501` rather than verified and ignored. Query keys are ordered by their
 UTF-8 bytes, as the Go signer orders them, and a signed URL with more
-than 64 query parameters is refused before any credential lookup. Both
+than 64 query parameters is refused before any credential lookup. A URL
+of an unknown or revoked credential gets the answer of a wrong signature,
+`SignatureDoesNotMatch`. Both
 runtimes resolve `.` and `..` path segments before Serve reads the path,
 so such keys verify only when their slashes are sent as `%2F`. A
 virtual-hosted-style URL answers `501`; the Go client signs path style
@@ -626,7 +652,9 @@ for signed URLs, so it has no advantage left.
 The endpoint is a host of its own (`COMPAT_GCS_HOST`). The XML read path
 `/{bucket}/{key}` has no distinctive prefix, so the API host is
 recognised before Serve's site hosts in the app and in both runtime
-gates, by one host classifier.
+gates, by one host classifier. The server refuses to start when the API host is
+the host of `SITE_HOST_SUFFIX` or a parent of it, because it would answer
+for the site hosts.
 
 For S3 applications, the SDK's `endpoint` and path-style options are
 enough. The SDK's multipart threshold and part size are set below the

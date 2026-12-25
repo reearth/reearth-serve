@@ -42,11 +42,15 @@ export function parseCompatHosts(
   if (cfg.api && cfg.objects && hostname(cfg.api) === hostname(cfg.objects)) {
     throw new Error(`COMPAT_GCS_HOST "${cfg.api}" is the same host as COMPAT_OBJECTS_HOST "${cfg.objects}"`);
   }
+  const siteHost = siteHostSuffix?.trim() ? hostname(siteHostSuffix.trim().replace(/^\./, "")) : null;
+  if (cfg.api && siteHost && `.${siteHost}`.endsWith(`.${hostname(cfg.api)}`)) {
+    throw new Error(`COMPAT_GCS_HOST "${cfg.api}" covers the SITE_HOST_SUFFIX host "${siteHost}"`);
+  }
   if (cfg.objects) {
     checkObjectsHost(cfg.objects, [
       { name: apex, setting: "BASE_URL" },
       ...(cfg.api ? [{ name: cfg.api, setting: "COMPAT_GCS_HOST" }] : []),
-      ...(siteHostSuffix?.trim() ? [{ name: siteHostSuffix.trim().replace(/^\./, ""), setting: "SITE_HOST_SUFFIX" }] : []),
+      ...(siteHost ? [{ name: siteHost, setting: "SITE_HOST_SUFFIX" }] : []),
     ]);
   }
   return cfg;
@@ -134,6 +138,13 @@ if (import.meta.vitest) {
     ["http://localhost:8788", "storage.localhost:8788", ".localhost:8788", "objects.localhost:8788", "under the BASE_URL host"],
   ])("BASE_URL %s, COMPAT_GCS_HOST %s and SITE_HOST_SUFFIX %s refuse COMPAT_OBJECTS_HOST %s (%s)", (baseUrl, api, siteHostSuffix, objects) => {
     expect(() => parseCompatHosts({ api, objects }, { baseUrl, siteHostSuffix })).toThrow("COMPAT_OBJECTS_HOST");
+  });
+
+  test.each([".sites.example.com", ".a.sites.example.com"])("COMPAT_GCS_HOST sites.example.com would answer for the site hosts of %s, and is refused", (siteHostSuffix) => {
+    const site = { baseUrl: "https://serve.example.com", siteHostSuffix };
+    expect(() => parseCompatHosts({ api: "sites.example.com", objects: undefined }, site)).toThrow("SITE_HOST_SUFFIX");
+    expect(() => parseCompatHosts({ api: "xsites.example.com", objects: undefined }, site)).not.toThrow();
+    expect(() => parseCompatHosts({ api: `storage${siteHostSuffix}`, objects: undefined }, site)).not.toThrow();
   });
 
   test("distinct compat hosts beside the apex parse", () => {

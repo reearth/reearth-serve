@@ -135,11 +135,10 @@ async function sendDirect<T>(endpoint: string, path: string, p: Payload): Promis
   return res.json() as Promise<T>;
 }
 
-/** `POST /api/v1/assets`, retried on `blob_unavailable`. */
-export async function uploadDirect(endpoint: string, p: Payload, deps: TransferDeps = defaultDeps): Promise<AssetUploadResult> {
+async function sendDirectWithRetry<T>(endpoint: string, path: string, p: Payload, deps: TransferDeps): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await sendDirect<AssetUploadResult>(endpoint, PATHS.assets, p);
+      return await sendDirect<T>(endpoint, path, p);
     } catch (e) {
       if (hasCode(e, "blob_unavailable") && attempt < BLOB_UNAVAILABLE_RETRIES) {
         deps.log("The server could not store the upload because of a concurrent change; uploading again.");
@@ -150,41 +149,53 @@ export async function uploadDirect(endpoint: string, p: Payload, deps: TransferD
   }
 }
 
+/** `POST /api/v1/assets`, retried on `blob_unavailable`. */
+export function uploadDirect(endpoint: string, p: Payload, deps: TransferDeps = defaultDeps): Promise<AssetUploadResult> {
+  return sendDirectWithRetry(endpoint, PATHS.assets, p, deps);
+}
+
+/** What both ways of adding a version answer. */
+export interface VersionUploaded { version: AssetVersion; url: string; siteUrl?: string }
+
 /**
- * `POST /api/v1/assets/{id}`: a new version.
+ * Add a version with `send`, waiting for the asset's first upload if need be.
  *
- * While the asset's first upload is still being verified against its declared
- * hash (a large presigned upload, minutes per hundred GiB), the server refuses
- * new versions with `upload_under_verification`. The CLI then waits — polling
- * the asset, not re-sending the body — for up to `waitMs`, and uploads once
- * the asset is `verified`. When the wait ends it uploads once more all the
- * same: the asset does not show a verification that has stopped, the answer
- * does. A 0 wait fails at once.
+ * While that upload is still being verified against its declared hash (a
+ * large presigned upload, minutes per hundred GiB), the server refuses new
+ * versions with `upload_under_verification`. The CLI then polls the asset,
+ * without sending the body again, for up to `waitMs`, and calls `send` once
+ * more when the asset is settled. When the wait ends it calls `send` once more
+ * all the same: the asset does not show a verification that has stopped, the
+ * answer does. A 0 wait fails at once.
  */
-export async function uploadVersionDirect(
-  endpoint: string,
-  assetId: string,
-  p: Payload,
-  waitMs: number,
-  deps: TransferDeps = defaultDeps,
-): Promise<{ version: AssetVersion; url: string; siteUrl?: string }> {
+async function onceVerified<T>(
+  endpoint: string, assetId: string, waitMs: number, deps: TransferDeps, send: () => Promise<T>,
+): Promise<T> {
   const deadline = deps.now() + waitMs;
-  let unavailableRetries = 0;
   for (;;) {
     try {
-      return await sendDirect(endpoint, PATHS.assetUpload(assetId), p);
+      return await send();
     } catch (e) {
-      if (hasCode(e, "blob_unavailable") && unavailableRetries++ < BLOB_UNAVAILABLE_RETRIES) {
-        deps.log("The server could not store the upload because of a concurrent change; uploading again.");
-        continue;
-      }
-      if (hasCode(e, "upload_under_verification")) {
-        await waitForVerification(endpoint, assetId, deadline, waitMs, deps);
-        continue;
-      }
-      throw e;
+      if (!hasCode(e, "upload_under_verification")) throw e;
+      await waitForVerification(endpoint, assetId, deadline, waitMs, deps);
     }
   }
+}
+
+/** `POST /api/v1/assets/{id}`: a new version through the server. */
+export async function uploadVersionDirect(
+  endpoint: string, assetId: string, p: Payload, waitMs: number, deps: TransferDeps = defaultDeps,
+): Promise<VersionUploaded> {
+  return onceVerified(endpoint, assetId, waitMs, deps, () =>
+    sendDirectWithRetry<VersionUploaded>(endpoint, PATHS.assetUpload(assetId), p, deps));
+}
+
+/** `POST /api/v1/assets/{id}/uploads`: a new version through a session. `null` when the server has no presigned uploads (501). */
+export async function uploadVersionViaSession(
+  endpoint: string, assetId: string, u: SessionUpload, waitMs: number, deps: TransferDeps = defaultDeps,
+): Promise<VersionUploaded | null> {
+  return onceVerified(endpoint, assetId, waitMs, deps, () =>
+    sessionWithRetry<VersionUploaded>(endpoint, PATHS.assetVersionUploads(assetId), u, deps));
 }
 
 async function waitForVerification(
@@ -265,7 +276,7 @@ async function uploadPartWithRetry(url: string, data: Uint8Array, retries = 2): 
 }
 
 /** `owner` is the anonymous session that started the upload. Another command may have signed in since, or saved another session. */
-async function complete(endpoint: string, uploadId: string, owner: string | undefined, parts?: { partNumber: number; etag: string }[]): Promise<AssetUploadResult> {
+async function complete<T>(endpoint: string, uploadId: string, owner: string | undefined, parts?: { partNumber: number; etag: string }[]): Promise<T> {
   const res = await fetch(`${endpoint}${PATHS.completeUpload(uploadId)}`, {
     method: "POST",
     headers: { ...(parts && { "Content-Type": "application/json" }), ...(owner ? { "X-Session-Id": owner } : await commonHeaders()) },
@@ -273,21 +284,21 @@ async function complete(endpoint: string, uploadId: string, owner: string | unde
   });
   adoptSessionId(res);
   if (!res.ok) throw await failure(res, "Upload completion");
-  return res.json() as Promise<AssetUploadResult>;
+  return res.json() as Promise<T>;
 }
 
 /**
- * One session: create it with the declared hash and the stated encoding,
+ * One session: create it at `path` with the declared hash and the stated encoding,
  * upload the parts, complete.
- * `null` when the server has no presigned uploads (501).
+ * `null` when the server has no presigned uploads (501) or no such route.
  */
-async function runSession(endpoint: string, u: SessionUpload): Promise<AssetUploadResult | null> {
+async function runSession<T>(endpoint: string, path: string, u: SessionUpload): Promise<T | null> {
   const { source } = u;
   const isMultipart = source.size > MULTIPART_THRESHOLD;
   const partCount = isMultipart ? Math.ceil(source.size / PART_SIZE) : undefined;
 
   const caller = await commonHeaders();
-  const initRes = await fetch(`${endpoint}${PATHS.uploads}`, {
+  const initRes = await fetch(`${endpoint}${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...caller },
     body: JSON.stringify({
@@ -300,6 +311,8 @@ async function runSession(endpoint: string, u: SessionUpload): Promise<AssetUplo
   adoptSessionId(initRes);
   const owner = caller.Authorization ? undefined : initRes.headers.get("X-Session-Id") ?? caller["X-Session-Id"];
   if (initRes.status === 501) return null;
+  // A server without this route answers 404 too, but not with this API's error body.
+  if (initRes.status === 404 && !(initRes.headers.get("Content-Type") ?? "").includes("application/json")) return null;
   if (!initRes.ok) throw await failure(initRes, "Upload session creation");
 
   const session = await initRes.json() as PresignedUploadResult | MultipartUploadResult;
@@ -316,6 +329,9 @@ async function runSession(endpoint: string, u: SessionUpload): Promise<AssetUplo
   if ("parts" in session) {
     const etags: { partNumber: number; etag: string }[] = [];
     const parts = session.parts.filter((part) => (part.partNumber - 1) * PART_SIZE < source.size);
+    if (parts.length !== Math.ceil(source.size / PART_SIZE)) {
+      throw new Error(`The server gave ${parts.length} part URLs, too few for the file`);
+    }
     const showProgress = parts.length > 1;
     for (let i = 0; i < parts.length; i += MAX_CONCURRENCY) {
       const batch = parts.slice(i, i + MAX_CONCURRENCY);
@@ -344,18 +360,13 @@ async function runSession(endpoint: string, u: SessionUpload): Promise<AssetUplo
 }
 
 /**
- * A presigned upload. `null` when the server has no presigned uploads (501).
  * A `blob_unavailable` (which current servers never send for a session) is
  * retried with a new session, since the old one is spent.
  */
-export async function uploadViaSession(
-  endpoint: string,
-  u: SessionUpload,
-  deps: TransferDeps = defaultDeps,
-): Promise<AssetUploadResult | null> {
+async function sessionWithRetry<T>(endpoint: string, path: string, u: SessionUpload, deps: TransferDeps): Promise<T | null> {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await runSession(endpoint, u);
+      return await runSession<T>(endpoint, path, u);
     } catch (e) {
       if (hasCode(e, "blob_unavailable") && attempt < BLOB_UNAVAILABLE_RETRIES) {
         deps.log("The server could not store the upload because of a concurrent change; starting a new upload session.");
@@ -366,38 +377,42 @@ export async function uploadViaSession(
   }
 }
 
+/** `POST /api/v1/assets/uploads`: a new asset through a session. `null` when the server has no presigned uploads (501). */
+export function uploadViaSession(
+  endpoint: string, u: SessionUpload, deps: TransferDeps = defaultDeps,
+): Promise<AssetUploadResult | null> {
+  return sessionWithRetry(endpoint, PATHS.uploads, u, deps);
+}
+
 /**
- * A file too large to read into memory, as a multipart session streamed from
+ * `send` a file too large to read into memory, as a session streamed from
  * disk. It is hashed first, in its own streaming pass with progress, and sent
  * as is (`identity`): gzipping it would take another pass to learn the size,
  * and the parts must be cut from the bytes the hash names.
  */
-export async function uploadLargeFile(
-  endpoint: string,
-  filePath: string,
-  fileName: string,
-  contentType: string,
-  fileSize: number,
-  skipExtraction: boolean | undefined,
-  deps: TransferDeps = defaultDeps,
-): Promise<AssetUploadResult | null> {
-  const progress = progressLine("hashing", fileSize, formatBytes);
-  const sha256 = await sha256File(filePath, progress.update);
+export async function withLargeFile<T>(
+  file: { path: string; name: string; contentType: string; size: number; skipExtraction?: boolean },
+  send: (u: SessionUpload) => Promise<T>,
+): Promise<T> {
+  const progress = progressLine("hashing", file.size, formatBytes);
+  const sha256 = await sha256File(file.path, progress.update);
   progress.done();
 
-  const fh = await open(filePath, "r");
+  const fh = await open(file.path, "r");
   try {
     const source: ByteSource = {
-      size: fileSize,
+      size: file.size,
       async read(start, length) {
         const chunk = Buffer.alloc(length);
-        await fh.read(chunk, 0, length, start);
+        const { bytesRead } = await fh.read(chunk, 0, length, start);
+        if (bytesRead !== length) throw new Error(`${file.path} changed while it was being uploaded`);
         return chunk;
       },
     };
-    return await uploadViaSession(endpoint, {
-      fileName, contentType, originalSize: fileSize, encoding: "identity", sha256, skipExtraction, source,
-    }, deps);
+    return await send({
+      fileName: file.name, contentType: file.contentType, originalSize: file.size, encoding: "identity", sha256,
+      skipExtraction: file.skipExtraction, source,
+    });
   } finally {
     await fh.close();
   }

@@ -26,12 +26,13 @@ function containerResponse(container: ContainerMeta | undefined): { container?: 
 }
 
 export function toVersionResponse(version: AssetVersion): ApiAssetVersion {
-  const { blobKey: _blobKey, ...rest } = version;
+  const { blobKey: _blobKey, storeEtag: _storeEtag, ...rest } = version;
   return { ...rest, contentType: storedMediaType(version.contentType), ...containerResponse(version.container) };
 }
 
 export function toAssetResponse(asset: AssetMetadata): ApiAssetMetadata {
-  const { blobKey: _blobKey, storeEtag: _storeEtag, currentVersion, ...rest } = asset;
+  const { blobKey: _blobKey, storeEtag: _storeEtag, originalDeleted, currentVersion, ...rest } = asset;
+  if (originalDeleted) delete rest.integrity;
   return {
     ...rest,
     contentType: storedMediaType(asset.contentType),
@@ -68,9 +69,9 @@ if (import.meta.vitest) {
     expect(toVersionResponse({ ...version, container: { ...tar, index: "assets/a1/_archive/container.v2" } }).container).toEqual({ ...tar, index: "container.v2" });
   });
 
-  test("responses drop blobKey from the asset and its current version", () => {
+  test("responses drop the ledger fields from the asset and its current version", () => {
     const version: AssetVersion = {
-      id: "v1", assetId: "a1", version: 2, filename: "f", contentType: "t", size: 1, createdAt: 1, blobKey: "blobs/w1/x",
+      id: "v1", assetId: "a1", version: 2, filename: "f", contentType: "t", size: 1, createdAt: 1, blobKey: "blobs/w1/x", storeEtag: '"t"',
     };
     const asset: AssetMetadata = {
       id: "a1", filename: "f", contentType: "t", size: 1, createdAt: 1, expiresAt: 0, blobKey: "blobs/w1/y",
@@ -79,6 +80,7 @@ if (import.meta.vitest) {
     const shown = toAssetResponse(asset);
     expect(shown).not.toHaveProperty("blobKey");
     expect(shown.currentVersion).not.toHaveProperty("blobKey");
+    expect(shown.currentVersion).not.toHaveProperty("storeEtag");
     expect(shown.currentVersion?.id).toBe("v1");
     expect(toVersionResponse(version)).not.toHaveProperty("blobKey");
     expect(toUploadResponse({ asset, url: "u" })).toEqual({ asset: shown, url: "u" });

@@ -1,7 +1,7 @@
 import { Command } from "commander";
 import { PATHS } from "../shared/paths";
 import type { AssetMetadata, AssetVersion, CreateSignedUrlBody, Job, SignedUrl } from "../shared/api";
-import { apiGet, apiPost, apiPatch, apiPut, apiDelete, output, formatAsset, formatJob, formatVersion, formatBytes, freshCredentials, parseDuration, parseOnOff, printError, promptPasswordTwice } from "./helpers";
+import { apiGet, apiPost, apiPatch, apiPut, apiDelete, output, formatAsset, formatJob, formatVersion, formatBytes, lostFiles, freshCredentials, parseDuration, parseOnOff, printError, promptPasswordTwice } from "./helpers";
 import { doUpload, doUploadVersion } from "./upload";
 import { registerFileCommands } from "./file";
 import { registerHostCommands } from "./host";
@@ -148,13 +148,14 @@ asset
   .description("Upload a new version to an existing asset")
   .argument("<id>", "Asset ID")
   .argument("<file>", "File to upload")
+  .option("--direct", "Force direct upload (skip presigned URL)")
   .option("--no-extract", "Skip automatic archive extraction")
   .option(
     "--wait <minutes>",
     "While the asset's first upload is still being verified, wait this long before giving up (0: fail at once)",
     "30",
   )
-  .action(async (id: string, file: string, cmdOpts: { extract?: boolean; wait: string }) => {
+  .action(async (id: string, file: string, cmdOpts: { direct?: boolean; extract?: boolean; wait: string }) => {
     const opts = program.opts<{ endpoint: string; json: boolean }>();
     const waitMinutes = Number(cmdOpts.wait);
     if (!Number.isFinite(waitMinutes) || waitMinutes < 0) {
@@ -162,7 +163,8 @@ asset
       process.exit(1);
     }
     await doUploadVersion(id, file, {
-      endpoint: opts.endpoint, json: opts.json, skipExtraction: cmdOpts.extract === false, waitMinutes,
+      endpoint: opts.endpoint, json: opts.json, direct: cmdOpts.direct ?? false,
+      skipExtraction: cmdOpts.extract === false, waitMinutes,
     });
   });
 
@@ -424,7 +426,7 @@ job
       }
       for (const j of data.jobs) {
         const updated = new Date(j.updatedAt).toISOString().replace("T", " ").slice(0, 19);
-        console.log(`${j.id}  ${j.status.padEnd(10)}  ${j.type}  ${updated}`);
+        console.log(`${j.id}  ${j.status.padEnd(10)}  ${j.type}  ${updated}${lostFiles(j)}`);
       }
       if (data.cursor) {
         console.log(`\nNext page: --cursor ${data.cursor}`);

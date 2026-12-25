@@ -58,8 +58,8 @@
   "upload 1 KiB, declared hash": "db 14 in 7, store 1, kv 0 + 0, queue 0, directory 0, fetch 0",
   "upload 1 KiB, new session": "db 7 in 2, store 1, kv 0 + 1, queue 0, directory 0, fetch 0",
   "upload 1 KiB, known session": "db 7 in 2, store 1, kv 1 + 0, queue 0, directory 0, fetch 0",
-  "upload new version": "db 14 in 7, store 1, kv 0 + 0, queue 0, directory 0, fetch 0",
-  "upload new version, after 200": "db 14 in 7, store 1, kv 0 + 0, queue 0, directory 0, fetch 0",
+  "upload new version": "db 15 in 7, store 1, kv 0 + 0, queue 0, directory 0, fetch 0",
+  "upload new version, after 200": "db 15 in 7, store 1, kv 0 + 0, queue 0, directory 0, fetch 0",
   "start direct upload, new session": "db 1 in 1, store 0, kv 0 + 2, queue 0, directory 0, fetch 0",
   "start direct upload": "db 3 in 3, store 0, kv 0 + 1, queue 0, directory 0, fetch 0",
   "start direct upload, declared hash": "db 4 in 4, store 0, kv 0 + 1, queue 0, directory 0, fetch 0",
@@ -69,8 +69,8 @@
   "complete direct upload, 3 parts": "db 13 in 5, store 3, kv 2 + 1, queue 1, directory 0, fetch 0; OVER kvReads 2 > 1, kvWrites 1 > 0",
   "PATCH description": "db 9 in 5, store 0, kv 0 + 0, queue 0, directory 0, fetch 0",
   "PATCH access": "db 9 in 5, store 0, kv 0 + 0, queue 0, directory 0, fetch 0",
-  "DELETE asset": "db 22 in 6, store 2, kv 0 + 0, queue 0, directory 0, fetch 0; OVER store 2 > 0",
-  "DELETE archive with 40 files": "db 22 in 6, store 2, kv 0 + 0, queue 0, directory 0, fetch 0; OVER store 2 > 0",
-  "scheduled run, nothing expired": "db 11 in 10, store 1, kv 1 + 0, queue 0, directory 0, fetch 0",
-  "scheduled run, 1,000 expired": "db 1911 in 510, store 101, kv 1 + 0, queue 0, directory 0, fetch 0"
+  "DELETE asset": "db 23 in 6, store 2, kv 0 + 0, queue 0, directory 0, fetch 0; OVER store 2 > 0",
+  "DELETE archive with 40 files": "db 23 in 6, store 2, kv 0 + 0, queue 0, directory 0, fetch 0; OVER store 2 > 0",
+  "scheduled run, nothing expired": "db 12 in 11, store 1, kv 1 + 0, queue 0, directory 0, fetch 0",
+  "scheduled run, 1,000 expired": "db 2012 in 511, store 101, kv 1 + 0, queue 0, directory 0, fetch 0"
 }

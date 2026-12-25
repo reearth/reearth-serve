@@ -320,6 +320,26 @@ describe("X-Content-SHA256 (ADR-017 §2)", () => {
     expect(ranged.headers.get("X-Content-SHA256")).toBe(expected);
   });
 
+  test("a thumbnail is checked on each use at the asset's URL, and kept for good at a version's", async () => {
+    const { app, storage } = await fixture();
+    const thumbnail = (bytes: string) =>
+      storage.put(versionThumbKey(ASSET_ID, VERSION_ID, thumbnailFilename("md")), toStream(new TextEncoder().encode(bytes)), "image/webp", bytes.length);
+    await thumbnail("RIFF");
+    for (const path of ["_thumbs/md.webp", "site.zip?thumb=md"]) {
+      const res = await app.request(`/files/${ASSET_ID}/${path}`);
+      expect(res.headers.get("Cache-Control")).toBe("public, max-age=0, must-revalidate");
+      expect((await app.request(`/files/${VERSION_ID}/${path}`)).headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");
+
+      const known = { headers: { "If-None-Match": res.headers.get("ETag")! } };
+      const same = await app.request(`/files/${ASSET_ID}/${path}`, known);
+      expect([same.status, same.headers.get("Cache-Control"), await same.text()]).toEqual([304, "public, max-age=0, must-revalidate", ""]);
+      await thumbnail("RIFF of a new image");
+      const changed = await app.request(`/files/${ASSET_ID}/${path}`, known);
+      expect([changed.status, await changed.text()]).toEqual([200, "RIFF of a new image"]);
+      await thumbnail("RIFF");
+    }
+  });
+
   test("extracted entries, SPA/404 pages and thumbnails carry no hash", async () => {
     const { app, storage } = await fixture();
     await seedNotFoundPage(storage);
@@ -462,7 +482,7 @@ describe("X-Content-SHA256 (ADR-017 §2)", () => {
       expect(await f.hashes()).toEqual(all(sha256Hex(body)));
     });
 
-    test("a Range whose second read finds other bytes sends no hash", async () => {
+    test("a Range whose second read finds other bytes is refused, and sends no hash", async () => {
       const f = await upload({});
       const get = f.storage.get.bind(f.storage);
       vi.spyOn(f.storage, "get").mockImplementation(async (key, range) => {
@@ -470,7 +490,7 @@ describe("X-Content-SHA256 (ADR-017 §2)", () => {
         return get(key, range);
       });
       const res = await f.app.request(`/files/${ID}/site.zip`, { headers: { Range: "bytes=0-1" } });
-      expect(res.status).toBe(206);
+      expect(res.status).toBe(503);
       expect(res.headers.get("X-Content-SHA256")).toBeNull();
     });
   });

@@ -7,7 +7,7 @@
  * statement that touches `blob_refs` is in one file.
  */
 import type { BlobAdoption, OriginalSource } from "../../core/asset/repository";
-import type { BlobRefKey, ClassicKey, Retirement } from "../../core/blob/model";
+import { BLOB_GRACE_MS, type BlobRefKey, type ClassicKey, type Retirement } from "../../core/blob/model";
 import type { BlobRef, BlobRefStore, BlobState, Sweepable } from "../../core/blob/repository";
 import type { Row, SqlClient, SqlStatement, SqlValue } from "../../core/sql/port";
 import { queryAll, queryFirst } from "./helpers";
@@ -82,19 +82,22 @@ function useUp(key: string, now: number, guard: SqlGuard): SqlStatement[] {
 }
 
 /**
- * Record an object no row uses for deletion after its grace period. A
- * reservation for the key ends here. A sweep that is deleting the object may be
- * done with it before a late write lands, so its row starts over; one that is
- * `retired` already stays as it is.
+ * What retiring does to a key the ledger knows. A reservation ends here. A
+ * sweep that is deleting the object may be done with it before a late write
+ * lands, so its row starts over; one that is `retired` already stays as it is.
  */
+const ON_KNOWN_KEY =
+  `ON CONFLICT(key) DO UPDATE SET
+     state = 'retired', zero_since = MAX(zero_since, excluded.zero_since), updated_at = excluded.updated_at
+   WHERE state IN ('uploading', 'deleting')`;
+
+/** Record an object no row uses for deletion after its grace period. */
 function retire({ key, since }: Retirement, now: number, guard: SqlGuard): SqlStatement {
   const g = guard(4);
   return {
     sql: `INSERT INTO blob_refs (key, ref_count, state, zero_since, created_at, updated_at)
             SELECT ?1, 0, 'retired', ?2, ?3, ?3 WHERE ${g.sql}
-          ON CONFLICT(key) DO UPDATE SET
-            state = 'retired', zero_since = MAX(zero_since, excluded.zero_since), updated_at = excluded.updated_at
-          WHERE state IN ('uploading', 'deleting')`,
+          ${ON_KNOWN_KEY}`,
     args: [key, since, now, ...g.args],
   };
 }
@@ -157,6 +160,32 @@ export function classicRetireStatement(table: "assets" | "asset_versions", rowId
   }));
 }
 
+/** The same for version 0, whose row stays. Before the statement that ends version 0. */
+export function classicRetireForOriginalStatement(versionId: string, classic: Retirement, now: number): SqlStatement {
+  return retire(classic, now, (first) => ({
+    sql: `EXISTS (SELECT 1 FROM assets WHERE original_version_id = ?${first} AND original_deleted_at IS NULL AND blob_key IS NULL)`,
+    args: [versionId],
+  }));
+}
+
+/**
+ * Retire the classic originals of an asset's versions that an upload URL may
+ * still write, before the rows are deleted in the same batch. A version is
+ * created when its upload completes, so its URL expires at most `urlLifetime`
+ * after that. A write that started before then may end later, so a version
+ * counts as recent for `BLOB_GRACE_MS` more. Older ones get no record: an
+ * asset can have thousands.
+ */
+export function classicRetireForVersionsStatement(assetId: string, urlLifetime: number, now: number): SqlStatement {
+  return {
+    sql: `INSERT INTO blob_refs (key, ref_count, state, zero_since, created_at, updated_at)
+            SELECT 'assets/' || asset_id || '/v/' || id || '/' || filename, 0, 'retired', MAX(?3, created_at + ?2), ?3, ?3
+              FROM asset_versions WHERE asset_id = ?1 AND blob_key IS NULL AND created_at + ?2 + ?4 > ?3
+          ${ON_KNOWN_KEY}`,
+    args: [assetId, urlLifetime, now, BLOB_GRACE_MS],
+  };
+}
+
 // The keys an asset's rows hold: its own and every version's.
 const ASSET_BLOB_KEYS =
   `SELECT blob_key FROM assets WHERE id = ?1 AND blob_key IS NOT NULL
@@ -206,12 +235,12 @@ export function blobReleaseForVersionStatements(versionId: string, now: number):
 /**
  * Which of the keys in ?1 (`sweepKeys`) an asset or version row uses as its
  * classic original: the rule of `originalKey` (core/blob/model.ts) for a row
- * with no `blob_key`. A release that does not know the ledger writes such rows
+ * with no `blob_key`. An asset whose version 0 was deleted uses none. A release that does not know the ledger writes such rows
  * without telling it.
  */
 const USED_AS_CLASSIC =
   `SELECT 'assets/' || a.id || '/' || a.filename FROM json_each(?1) k JOIN assets a ON a.id = json_extract(k.value, '$.asset')
-     WHERE COALESCE(a.blob_key, '') = ''
+     WHERE COALESCE(a.blob_key, '') = '' AND a.original_deleted_at IS NULL
    UNION ALL
    SELECT 'assets/' || v.asset_id || '/v/' || v.id || '/' || v.filename
      FROM json_each(?1) k JOIN asset_versions v ON v.id = json_extract(k.value, '$.version')

@@ -9,7 +9,8 @@ import (
 	"sync"
 )
 
-// objectInfo identifies the version of an object that a read returned.
+// objectInfo identifies the version of an object that a read returned. The size
+// is -1 when the store did not send it.
 type objectInfo struct {
 	size int64
 	etag string
@@ -19,6 +20,16 @@ type objectInfo struct {
 // version of the object they read.
 type identifiedBody interface {
 	objectInfo() objectInfo
+}
+
+// infoOf returns no etag for a body that does not know what it reads.
+func infoOf(body io.ReadCloser) objectInfo {
+	var info objectInfo
+	if b, ok := body.(identifiedBody); ok {
+		info = b.objectInfo()
+	}
+	info.etag = strings.Trim(strings.TrimPrefix(info.etag, "W/"), `"`)
+	return info
 }
 
 var (
@@ -46,11 +57,7 @@ func (p *pinnedArchive) info() (objectInfo, error) {
 }
 
 func (p *pinnedArchive) check(body io.ReadCloser) (io.ReadCloser, error) {
-	var info objectInfo
-	if b, ok := body.(identifiedBody); ok {
-		info = b.objectInfo()
-	}
-	info.etag = strings.Trim(strings.TrimPrefix(info.etag, "W/"), `"`)
+	info := infoOf(body)
 
 	p.mu.Lock()
 	defer p.mu.Unlock()

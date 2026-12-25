@@ -11,5 +11,9 @@ export interface PendingCleanup {
 export interface CleanupPendingStore {
   add(prefix: string): Promise<void>;
   list(limit: number): Promise<PendingCleanup[]>;
-  remove(prefix: string): Promise<void>;
+  /**
+   * Drop the entry once its prefix is empty. One queued after `queuedBy` stays:
+   * what it is for may have been written after the prefix was listed.
+   */
+  remove(prefix: string, queuedBy: number): Promise<void>;
 }

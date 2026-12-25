@@ -119,7 +119,7 @@ describe("reference counts in the row writes", () => {
     expect((await f.usage.get("project:p1"))?.totalSize).toBe(40);
 
     // A repeated delete is a no-op: no double decrement of either counter.
-    expect(await f.writes.deleteVersion({ version: version("v1", "a1", REF.key), usageScopes: ["project:p1"] })).toBe(false);
+    expect(await f.writes.deleteVersion({ version: { ...version("v1", "a1", REF.key), version: 1 }, usageScopes: ["project:p1"] })).toBe(false);
     expect((await f.refs.find(REF.key))?.refCount).toBe(1);
     expect((await f.usage.get("project:p1"))?.totalSize).toBe(40);
 
@@ -311,6 +311,33 @@ describe("deleting rows with classic originals", () => {
     expect(row!.zeroSince).toBe(createdAt + MAX_UPLOAD_EXPIRY_SECONDS * 1000);
   });
 
+  test("the versions of a deleted asset are retired until their last URL expires, and nobody else's", async () => {
+    const f = await fixture();
+    const lifetime = MAX_UPLOAD_EXPIRY_SECONDS * 1000;
+    const recent = Date.now() - 1000;
+    const add = (id: string, assetId: string, createdAt: number, over: Partial<AssetVersion> = {}, original?: OriginalSource) =>
+      f.writes.createVersion({ version: { ...version(id, assetId), createdAt, ...over }, original });
+    await store(f, "a1");
+    await f.writes.createAsset({ asset: asset("b1") });
+    await add("v1", "a1", recent);
+    await add("v2", "a1", recent - 5000, { filename: "it's 100%.bin" });
+    await add("v3", "a1", recent - lifetime);
+    await add("old", "a1", recent - lifetime - BLOB_GRACE_MS);
+    await add("blob", "a1", recent, { blobKey: REF.key }, await shared(f));
+    await add("w1", "b1", recent);
+
+    const deletedAt = vi.spyOn(Date, "now").mockReturnValue(recent + 1000);
+    await remove(f, "a1");
+    deletedAt.mockRestore();
+    const { rows } = await f.sql.execute("SELECT key, zero_since FROM blob_refs WHERE key LIKE 'assets/%/v/%' ORDER BY key");
+    expect(rows).toEqual([
+      { key: "assets/a1/v/v1/data.bin", zero_since: recent + lifetime },
+      { key: "assets/a1/v/v2/it's 100%.bin", zero_since: recent - 5000 + lifetime },
+      // Its URL has expired; a write that began before may still be under way.
+      { key: "assets/a1/v/v3/data.bin", zero_since: recent + 1000 },
+    ]);
+  });
+
   test("a delete that finds no asset retires nothing", async () => {
     const f = await fixture();
     await remove(f, "a1");
@@ -323,7 +350,7 @@ describe("deleting rows with classic originals", () => {
     const queued = async () => (await f.sql.execute("SELECT prefix FROM cleanup_pending")).rows.map((r) => r.prefix);
     await f.writes.createAsset({ asset: asset("a1") });
     await f.writes.createVersion({ version: version("v1", "a1") });
-    expect(await f.writes.deleteVersion({ version: version("v1", "a1"), cleanupPrefix: prefix })).toBe(true);
+    expect(await f.writes.deleteVersion({ version: { ...version("v1", "a1"), version: 1 }, cleanupPrefixes: [prefix] })).toBe(true);
     expect(await queued()).toEqual([prefix]);
   });
 
@@ -419,7 +446,7 @@ describe("SqlBlobRefStore", () => {
     const classic = { key: "assets/a1/v/v1/data.bin", rowId: "v1" };
     await f.refs.reserve(classic, Date.now());
     await f.writes.createVersion({ version: version("v1", "a1"), original: { kind: "classic", key: classic.key } });
-    expect(await f.writes.deleteVersion({ version: version("v1", "a1") })).toBe(true);
+    expect(await f.writes.deleteVersion({ version: { ...version("v1", "a1"), version: 1 } })).toBe(true);
     await expect(f.refs.reserve(classic, Date.now())).rejects.toThrow();
     await expect(f.writes.createVersion({ version: version("v1", "a1"), original: { kind: "classic", key: classic.key } })).rejects.toThrow();
     expect(await f.versions.find("v1")).toBeNull();
