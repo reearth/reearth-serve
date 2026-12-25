@@ -37,7 +37,8 @@ export function parseDockerLauncherConfig(env: Env): DockerLauncherConfig {
     thumbnail: env.CONTAINER_THUMBNAIL_IMAGE
       ? {
         image: imageName(env, "CONTAINER_THUMBNAIL_IMAGE"),
-        memoryMiB: number(env, "CONTAINER_THUMBNAIL_MEMORY_MB", { fallback: 1024, min: 256, max: 65_536 }),
+        // The largest image Serve accepts needs this much. Half of it is for pixels in `/tmp`.
+        memoryMiB: number(env, "CONTAINER_THUMBNAIL_MEMORY_MB", { fallback: 4096, min: 256, max: 65_536 }),
         cpus: number(env, "CONTAINER_THUMBNAIL_CPUS", { fallback: 1, min: 0.1, max: 64, fraction: true }),
         // Below the life of the run's grant.
         timeoutSeconds: number(env, "CONTAINER_THUMBNAIL_TIMEOUT_SECONDS", { fallback: 300, min: 10, max: THUMBNAIL_GRANT_SECONDS / 2 }),
