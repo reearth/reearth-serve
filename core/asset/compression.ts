@@ -1,5 +1,5 @@
 import { isCompressiblePath } from "@reearth/compressible";
-import { chunksOf, inflate } from "../archive";
+import { allOf, chunksOf, inflate } from "../archive";
 
 const MIN_SIZE = 1024; // 1KB
 
@@ -10,8 +10,8 @@ export function shouldCompress(filename: string, size: number): boolean {
 
 /** Decodes no further ahead than the reader has asked for. The source ends with a reader that leaves, and with data that does not decode. */
 export function decompressStream(stream: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
-  const source = stream.getReader();
-  const chunks = inflate(chunksOf(source), { format: "gzip", toEnd: true });
+  const source = chunksOf(stream);
+  const chunks = inflate(allOf(source), { format: "gzip", toEnd: true });
   return new ReadableStream<Uint8Array>(
     {
       async pull(controller) {
@@ -23,8 +23,11 @@ export function decompressStream(stream: ReadableStream<Uint8Array>): ReadableSt
         else controller.enqueue(value);
       },
       async cancel(reason) {
-        await source.cancel(reason);
-        await chunks.return(undefined);
+        try {
+          await source.cancel(reason);
+        } finally {
+          await chunks.return(undefined);
+        }
       },
     },
     { highWaterMark: 0 },
@@ -95,7 +98,7 @@ export async function bodyMatchingLabel(
 }
 
 if (import.meta.vitest) {
-  const { test, expect } = import.meta.vitest;
+  const { test, expect, vi } = import.meta.vitest;
 
   test("shouldCompress returns true for large JSON", () => {
     expect(shouldCompress("data.json", 2000)).toBe(true);
@@ -187,5 +190,34 @@ if (import.meta.vitest) {
     const open = new ReadableStream<Uint8Array>({ start: (c) => c.enqueue(data), cancel: () => void (canceled = true) });
     await expect(new Response(decompressStream(open)).bytes()).rejects.toThrow();
     expect(canceled).toBe(true);
+  });
+
+  test.each([
+    ["bytes after the end", (b: Uint8Array) => Uint8Array.from([...b, 1, 2, 3])],
+    ["a wrong checksum", (b: Uint8Array) => b.fill(0, b.length - 8, b.length - 4)],
+  ])("startDecompressing gives null for a small file with %s", async (_, spoil) => {
+    expect(await startDecompressing(new Blob([spoil(await gzipped("small ".repeat(500))) as BlobPart]).stream())).toBeNull();
+  });
+
+  test("a reader that leaves ends the decoding even when the source cannot be cancelled", async () => {
+    const aborted: boolean[] = [];
+    const Decoder = DecompressionStream;
+    vi.stubGlobal("DecompressionStream", class {
+      constructor(format: CompressionFormat) {
+        const { readable, writable } = new Decoder(format);
+        const to = writable.getWriter();
+        return { readable, writable: new WritableStream({ write: (c) => to.write(c), close: () => to.close(), abort: (e) => { aborted.push(true); return to.abort(e); } }) };
+      }
+    });
+    try {
+      const data = await gzipped(Array.from({ length: 50_000 }, (_, i) => i * 7919).join());
+      const source = new ReadableStream<Uint8Array>({ start: (c) => c.enqueue(data), cancel: () => Promise.reject(new Error("storage is down")) });
+      const reader = decompressStream(source).getReader();
+      await reader.read();
+      await expect(reader.cancel()).rejects.toThrow("storage is down");
+      await vi.waitFor(() => expect(aborted).toEqual([true]));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 }
