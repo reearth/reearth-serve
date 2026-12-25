@@ -41,6 +41,8 @@ export interface ArchiveSource {
   /** The uploaded filename, which decides whether a lone root folder is stripped. */
   filename: string;
   index?: string;
+  /** The tag the archive is known by, and its index was built under, when the object at `key` is another copy of it. */
+  etag?: string;
 }
 
 export interface ArchiveDeps {
@@ -104,7 +106,8 @@ export interface ArchiveReader {
  * It never reads extracted objects or the manifest.
  */
 export async function openArchive(deps: ArchiveDeps, source: ArchiveSource): Promise<OpenResult> {
-  const cacheKey = `${source.key}#${source.size}`;
+  // Rows that share a blob share its key, but the filename decides the root prefix, and each has its own index.
+  const cacheKey = `${source.key}#${source.size}#${source.filename}#${source.index ?? ""}`;
   const evict = () => deps.archives.evict(cacheKey);
   const trusted = source.index && !deps.archives.distrusted(cacheKey) ? source : { ...source, index: undefined };
   let builtThisRequest = false;
@@ -114,7 +117,7 @@ export async function openArchive(deps: ArchiveDeps, source: ArchiveSource): Pro
   });
   if (!built.ok) return built;
   const archive: ArchiveObject = { storage: deps.storage, key: source.key, dataEnd: built.view.dataEnd, etag: built.view.etag };
-  const reader = readerOver(built.view, archive, { builtThisRequest, evict });
+  const reader = readerOver(built.view, archive, source.etag ?? built.view.etag, { builtThisRequest, evict });
   if (built.view.from !== "index") return { ok: true, reader };
   return {
     ok: true,
@@ -251,7 +254,7 @@ export async function holdDirectory(storage: FileStorage, key: string, directory
   return file && { ...directory, bytesFromTail: await readAll(file.body, directory.size) };
 }
 
-function readerOver(view: TableView, archive: ArchiveObject, cached: { builtThisRequest: boolean; evict: () => void }): ArchiveReader {
+function readerOver(view: TableView, archive: ArchiveObject, archiveEtag: string | undefined, cached: { builtThisRequest: boolean; evict: () => void }): ArchiveReader {
   const stale = (): ArchiveOpenResult => {
     cached.evict();
     return { ok: false, reason: "changed" };
@@ -282,7 +285,7 @@ function readerOver(view: TableView, archive: ArchiveObject, cached: { builtThis
       if (!info.readable) return { ok: false, reason: info.unreadableReason === "encrypted" ? "encrypted" : "unsupported-method" };
       if (!sizesAgree(entry)) return { ok: false, reason: "corrupt" };
       const part = resolveRange(options?.range ?? null, entry.size);
-      const etag = entryEtag(view.etag, entry);
+      const etag = entryEtag(archiveEtag, entry);
       const describe = (body: ReadableStream<Uint8Array>): StoredFile => entry.method === STORED || entry.size === 0
         ? { body, size: entry.size, contentType: info.contentType, etag }
         : {

@@ -44,7 +44,7 @@ function client(deps: Deps) {
   const assetOf = async (key: string) =>
     (await deps.compat.findBinding(BUCKET as BucketName, key as ObjectKey) as { assetId: string }).assetId;
   const restVersion = (assetId: string, text: string, name = "rest.bin") =>
-    uploadVersion(deps.metadata, deps.writes, deps.storage, assetId, { name, type: "text/plain", body: stream(text), size: bytes(text).length }, "http://x");
+    uploadVersion(deps.metadata, deps.writes, deps.storage, assetId, { name, type: "text/plain", body: stream(text), size: bytes(text).length }, "http://x", { written: { applied: async () => false } });
   const content = async (key: string) => {
     const { etag } = await head(key);
     const keys = (await deps.storage.list("assets/")).keys;

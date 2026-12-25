@@ -98,7 +98,7 @@ function stallAfterPut(deps: Deps, match: (key: string) => boolean) {
   const original = deps.storage.put.bind(deps.storage);
   let stalled = "";
   vi.spyOn(deps.storage, "put").mockImplementation((async (key: string, ...rest: unknown[]) => {
-    const out = await (original as (...a: unknown[]) => Promise<void>)(key, ...rest);
+    const out = await (original as (...a: unknown[]) => Promise<unknown>)(key, ...rest);
     if (!stalled && match(key)) {
       stalled = key;
       reached.open();
@@ -282,7 +282,7 @@ describe("generations", () => {
     const owner = c.uploads.append(id, BUCKET, { start: 0, size: 10, total: 10 }, stream(fill(10, "w")), NO_HASH);
     await s.reached;
     await sleep(5);
-    const rest = await uploadVersion(deps.metadata, deps.writes, deps.storage, etag, { name: "o.bin", type: "text/plain", body: stream(fill(4, "r")), size: 4 }, "http://x");
+    const rest = await uploadVersion(deps.metadata, deps.writes, deps.storage, etag, { name: "o.bin", type: "text/plain", body: stream(fill(4, "r")), size: 4 }, "http://x", { written: { applied: async () => false } });
     expect(rest).not.toBeNull();
     const during = await live(c, "o.bin");
     s.release();

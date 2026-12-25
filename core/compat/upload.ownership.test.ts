@@ -158,7 +158,7 @@ describe("a commit owner that lost its hold publishes nothing", () => {
         reached.open();
         await release.opened;
       }
-      return (put as (...a: unknown[]) => Promise<void>)(key, ...rest);
+      return (put as (...a: unknown[]) => Promise<unknown>)(key, ...rest);
     }) as never);
     const slow = c.uploads.append(id, BUCKET, { start: null, size: 0, total: 10 }, null, NO_HASH).catch((e) => String(e));
     await reached.opened;
@@ -183,7 +183,7 @@ describe("a live owner keeps its hold", () => {
     let retry: Result<unknown> | null = null;
     let slowed = false;
     vi.spyOn(deps.storage, "put").mockImplementation((async (key: string, body: ReadableStream<Uint8Array>, ...rest: unknown[]) => {
-      if (slowed || !key.includes("/v/")) return (put as (...a: unknown[]) => Promise<void>)(key, body, ...rest);
+      if (slowed || !key.includes("/v/")) return (put as (...a: unknown[]) => Promise<unknown>)(key, body, ...rest);
       slowed = true;
       const reader = body.getReader();
       const chunks: Uint8Array[] = [];
@@ -192,7 +192,7 @@ describe("a live owner keeps its hold", () => {
         c.clock.now += HOLD_STALE_MS / 2;
       }
       retry = await c.uploads.append(id, BUCKET, { start: null, size: 0, total: 30 }, null, NO_HASH);
-      return (put as (...a: unknown[]) => Promise<void>)(key, new Blob(chunks.map((b) => new Uint8Array(b))).stream(), ...rest);
+      return (put as (...a: unknown[]) => Promise<unknown>)(key, new Blob(chunks.map((b) => new Uint8Array(b))).stream(), ...rest);
     }) as never);
     const slow = await c.uploads.append(id, BUCKET, { start: null, size: 0, total: 30 }, null, NO_HASH);
     expect(retry).toMatchObject({ ok: false, error: { code: "busy" } });

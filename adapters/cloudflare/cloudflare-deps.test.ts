@@ -55,6 +55,14 @@ describe("buildDeps", () => {
       .anonymousUploadEnabled).toBe(true);
   });
 
+  test("blob storage is off unless BLOB_STORAGE_ENABLED is \"true\", and the backfill needs it", () => {
+    const backfill = { ...env, INTEGRITY_BACKFILL_ENABLED: "true" };
+    expect(buildDeps(backfill, archives)).toMatchObject({ blobStorageEnabled: false, backfillSettings: { enabled: false } });
+    expect(buildDeps({ ...backfill, BLOB_STORAGE_ENABLED: "1" }, archives).blobStorageEnabled).toBe(false);
+    expect(buildDeps({ ...backfill, BLOB_STORAGE_ENABLED: "true" }, archives))
+      .toMatchObject({ blobStorageEnabled: true, backfillSettings: { enabled: true } });
+  });
+
   test("an objects host under the site-host suffix, the API host or the BASE_URL host is a config error naming the setting", () => {
     expect(() => buildDeps({ ...env, SITE_HOST_SUFFIX: ".sites.example.net", SITE_REGISTRABLE_DOMAIN: "example.net", COMPAT_OBJECTS_HOST: "o.sites.example.net" }, archives)).toThrow(/COMPAT_OBJECTS_HOST/);
     expect(() => buildDeps({ ...env, COMPAT_GCS_HOST: "storage.example.test", COMPAT_OBJECTS_HOST: "objects.storage.example.test" }, archives)).toThrow(/COMPAT_OBJECTS_HOST/);

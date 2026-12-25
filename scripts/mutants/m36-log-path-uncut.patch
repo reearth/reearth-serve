@@ -7,8 +7,8 @@ diff --git a/container/archive-extractor/worker.go b/container/archive-extractor
  				return // the next run extracts the entry again
  			}
  			if err != nil {
--				log.Printf("error extracting %q: %v", cutText(e.NormalizedPath), cutText(err.Error()))
-+				log.Printf("error extracting %q: %v", e.NormalizedPath, cutText(err.Error()))
- 				err = progress.failed(ctx, EntryError{Index: e.Index, Path: e.NormalizedPath, Error: err.Error()})
+-				log.Printf("error extracting %q: %v", cutText(e.NormalizedPath), w.errorText(err))
++				log.Printf("error extracting %q: %v", e.NormalizedPath, w.errorText(err))
+ 				err = progress.failed(ctx, EntryError{Index: e.Index, Path: e.NormalizedPath, Error: w.withoutArchiveKey(err.Error())})
  			} else {
  				err = progress.stored(ctx, e, fileHash)

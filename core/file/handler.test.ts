@@ -1,9 +1,12 @@
-import { describe, expect, test } from "vitest";
+import { createHash } from "node:crypto";
+import { gzipSync } from "node:zlib";
+import { describe, expect, test, vi } from "vitest";
 import {
   APP_JS, ASSET_ID, DOCS_HTML, fixture, INDEX_HTML, protect, seedEntry, seedNotFoundPage,
   SINGLE_FILE_ID, VERSION_ID,
 } from "../../adapters/memory/fixture";
 import { siteFixture, SUFFIX } from "../../adapters/memory/site-fixture";
+import type { AssetMetadata } from "../asset/model";
 import { versionThumbKey } from "../asset/usecase/shared";
 import { thumbnailFilename } from "../thumbnail/sizes";
 import { DEFAULT_CACHE_CONTROL, ENTRY_CACHE_CONTROL, PINNED_CACHE_CONTROL } from "./caching";
@@ -230,5 +233,144 @@ describe("nosniff and the inline allowlist (ADR-013 A4)", () => {
     expect(res.headers.get("Content-Disposition")).toBe('inline; filename="index.html"');
     expect(res.headers.get("Content-Security-Policy")).toBeNull();
     expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+  });
+});
+
+describe("X-Content-SHA256 (ADR-017 §2)", () => {
+  const sha256Hex = (data: Uint8Array | string) => createHash("sha256").update(data).digest("hex");
+  const toStream = (data: Uint8Array) => new ReadableStream<Uint8Array>({ start(c) { c.enqueue(data); c.close(); } });
+
+  test("the version's original object carries its hash, exposed to CORS", async () => {
+    const { app, versions } = await fixture();
+    const expected = versions.versions.get(VERSION_ID)!.sha256;
+    expect(expected).toBe(sha256Hex("PK\x03"));
+
+    for (const path of [`/files/${ASSET_ID}/site.zip`, `/files/${VERSION_ID}/site.zip`]) {
+      const res = await app.request(path);
+      expect(res.status, path).toBe(200);
+      expect(res.headers.get("X-Content-SHA256"), path).toBe(expected);
+      expect(res.headers.get("Access-Control-Expose-Headers"), path).toContain("X-Content-SHA256");
+    }
+    // A Range response is a slice of the same stored bytes.
+    const ranged = await app.request(`/files/${ASSET_ID}/site.zip`, { headers: { Range: "bytes=0-1" } });
+    expect(ranged.status).toBe(206);
+    expect(ranged.headers.get("X-Content-SHA256")).toBe(expected);
+  });
+
+  test("extracted entries, SPA/404 pages and thumbnails carry no hash", async () => {
+    const { app, storage } = await fixture();
+    await seedNotFoundPage(storage);
+    const thumb = new TextEncoder().encode("RIFF");
+    await storage.put(versionThumbKey(ASSET_ID, VERSION_ID, thumbnailFilename("md")), toStream(thumb), "image/webp", thumb.byteLength);
+
+    const responses = [
+      ["index", await app.request(`/files/${ASSET_ID}/`), 200],
+      ["entry", await app.request(`/files/${ASSET_ID}/assets/app.js`, { headers: { "Accept-Encoding": "gzip" } }), 200],
+      ["404 page", await app.request(`/files/${ASSET_ID}/nope.js`), 404],
+      ["thumbnail", await app.request(`/files/${ASSET_ID}?thumb=md`), 200],
+    ] as const;
+    for (const [name, res, status] of responses) {
+      expect(res.status, name).toBe(status);
+      expect(res.headers.get("X-Content-SHA256"), name).toBeNull();
+      expect(res.headers.get("Access-Control-Expose-Headers"), name).not.toContain("X-Content-SHA256");
+    }
+  });
+
+  test("an asset stored before ADR-017 has no hash to send", async () => {
+    const { app } = await fixture();
+    const res = await app.request(`/files/${SINGLE_FILE_ID}/data.geojson`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("X-Content-SHA256")).toBeNull();
+  });
+
+  test("a single-file asset with no version row uses the asset's hash", async () => {
+    const { app, metadata, geojson } = await fixture();
+    const sha256 = sha256Hex(geojson);
+    metadata.assets.set(SINGLE_FILE_ID, { ...metadata.assets.get(SINGLE_FILE_ID)!, sha256, integrity: "verified" });
+    const res = await app.request(`/files/${SINGLE_FILE_ID}/data.geojson`);
+    expect(res.headers.get("X-Content-SHA256")).toBe(sha256);
+  });
+
+  test("gzip-stored bytes carry the hash when passed through, not when decompressed", async () => {
+    const { app, metadata, storage } = await fixture();
+    const id = "aaaaaaaaaaaaaaaa";
+    const gz = new Uint8Array(gzipSync(APP_JS));
+    const { sha256 } = await storage.put(`assets/${id}/app.js`, toStream(gz), "text/javascript", gz.byteLength, { contentEncoding: "gzip" });
+    metadata.assets.set(id, {
+      id, filename: "app.js", contentType: "text/javascript", size: gz.byteLength, createdAt: 0, expiresAt: 0,
+      contentEncoding: "gzip", sha256, integrity: "verified",
+    });
+
+    const passthrough = await app.request(`/files/${id}/app.js`, { headers: { "Accept-Encoding": "gzip" } });
+    expect(passthrough.headers.get("Content-Encoding")).toBe("gzip");
+    expect(passthrough.headers.get("X-Content-SHA256")).toBe(sha256);
+    expect(sha256).toBe(sha256Hex(gz));
+
+    const decoded = await app.request(`/files/${id}/app.js`, { headers: { "Accept-Encoding": "identity" } });
+    expect(await decoded.text()).toBe(APP_JS);
+    expect(decoded.headers.get("X-Content-SHA256")).toBeNull();
+  });
+
+  describe("an original whose bytes a client can still replace", () => {
+    const ID = "bbbbbbbbbbbbbbbb";
+    const KEY = `assets/${ID}/site.zip`;
+    const body = "PK the bytes of the upload";
+
+    async function upload(row: Partial<AssetMetadata>) {
+      const f = await fixture();
+      await f.storage.put(KEY, toStream(new TextEncoder().encode(body)), "application/zip", body.length);
+      f.metadata.assets.set(ID, {
+        id: ID, filename: "site.zip", contentType: "application/zip", size: body.length, createdAt: 0, expiresAt: 0,
+        type: "archive", archiveFormat: "zip", status: "ready",
+        sha256: sha256Hex(body), integrity: "verified", storeEtag: (await f.storage.head(KEY))!.etag, ...row,
+      });
+      const hashes = async () => Promise.all([{}, { method: "HEAD" }, { headers: { Range: "bytes=0-1" } }].map(async (init) => {
+        const res = await f.app.request(`/files/${ID}/site.zip`, init);
+        expect([200, 206]).toContain(res.status);
+        return res.headers.get("X-Content-SHA256");
+      }));
+      const replace = (key = KEY) => f.storage.put(key, toStream(new TextEncoder().encode("PK other bytes")), "application/zip", 14);
+      return { ...f, hashes, replace };
+    }
+    const all = (value: string | null) => [value, value, value];
+
+    test("a verified hash is sent whole, on HEAD and on a Range", async () => {
+      expect(await (await upload({})).hashes()).toEqual(all(sha256Hex(body)));
+    });
+
+    test("a declared hash nobody has checked is not sent", async () => {
+      expect(await (await upload({ integrity: "pending" })).hashes()).toEqual(all(null));
+    });
+
+    test("the hash is not sent once the bytes are replaced", async () => {
+      const f = await upload({});
+      await f.replace();
+      expect(await f.hashes()).toEqual(all(null));
+    });
+
+    test("a row that records no tag is served with its verified hash", async () => {
+      expect(await (await upload({ storeEtag: undefined })).hashes()).toEqual(all(sha256Hex(body)));
+    });
+
+    test("a row that moved to a blob keeps its own tag and sends the hash", async () => {
+      const blobKey = `blobs/w1/${sha256Hex(body)}/one`;
+      const f = await upload({ blobKey, storeEtag: '"tag-of-a-multipart-upload-2"' });
+      await f.storage.put(blobKey, toStream(new TextEncoder().encode(body)), "application/zip", body.length);
+      await f.storage.delete(KEY);
+      expect(await f.hashes()).toEqual(all(sha256Hex(body)));
+      expect((await f.app.request(`/files/${ID}/site.zip`)).headers.get("ETag")).toContain("tag-of-a-multipart-upload-2");
+    });
+
+    test("a Range whose second read finds other bytes sends no hash", async () => {
+      const f = await upload({});
+      const get = f.storage.get.bind(f.storage);
+      vi.spyOn(f.storage, "get").mockImplementation(async (key, range) => {
+        if (range?.length === 2) await f.replace();
+        return get(key, range);
+      });
+      const res = await f.app.request(`/files/${ID}/site.zip`, { headers: { Range: "bytes=0-1" } });
+      expect(res.status).toBe(206);
+      expect(res.headers.get("X-Content-SHA256")).toBeNull();
+    });
   });
 });
