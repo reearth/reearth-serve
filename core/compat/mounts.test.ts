@@ -231,6 +231,21 @@ describe("racing writers", () => {
     expect(f.bindings()).toEqual([`folder ${F}`]);
   });
 
+  test.each([["before", false], ["after", true]])("a bind that fails %s it is stored leaves no asset without its folder", async (_, stored) => {
+    const f = await mountFixture();
+    const bind = f.compat.bind.bind(f.compat);
+    vi.spyOn(f.compat, "bind").mockImplementationOnce(async (...args) => {
+      if (stored) await bind(...args);
+      throw new Error("the database went away");
+    });
+    await expect(f.editor.put(BUCKET, k(`${F}a.txt`), meta(), bodyOf("one"))).rejects.toThrow("the database went away");
+    expect(f.assets()).toHaveLength(stored ? 1 : 0);
+    expect(f.bindings()).toEqual(stored ? [`folder ${F}`] : []);
+    expect(await read(f, `${F}a.txt`)).toBe(stored ? "one" : "no_such_key");
+    await f.put(`${F}a.txt`, "two");
+    expect(await read(f, `${F}a.txt`)).toBe("two");
+  });
+
   test("a writer that finds the folder's asset gone leaves alone what another writer bound meanwhile", async () => {
     const f = await mountFixture();
     await f.put(`${F}one.txt`, "1");
@@ -519,6 +534,6 @@ describe("the entry table", () => {
 test("a bucket's folders are its own", async () => {
   const f = await mountFixture();
   await f.put(`${F}a.txt`, "x");
-  await f.compat.insertBucket({ name: "other" as BucketName, projectId: "p2", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
+  await f.compat.insertBucket({ name: "other" as BucketName, projectId: "p1", mount: null, createdAt: 0, defaultObjectAccess: "restricted" });
   expect(await f.compat.findBindings("other" as BucketName, [F as FolderKey])).toEqual([]);
 });
