@@ -196,9 +196,9 @@ taken over, and give it nothing that is worth more than its own run:
   run, which the grant holds. Once a later run has reported, an earlier one is refused.
   Only when Serve gave up on a silent run may that run still report its end. A state is
   written only over the state it was decided on, so of two reports at once one is
-  judged again. The one exception is an upload with a wrong hash: it is gone, so its job
-  fails whatever another run reported. An upload that is still open when its run ends is
-  not stored. The cron stops a container that stays
+  judged again. The exception is the verdict on a hash, which is written over any
+  state: it is right, or the upload is gone, whatever another run reported. An upload
+  that is still open when its run ends is not stored. The cron stops a container that stays
   two minutes after its job ended. One that is silent for half an hour gets five more minutes, because a report from it shows that only Serve was away.
 
 The Docker launcher needs the Docker socket, which is control of the machine. The
