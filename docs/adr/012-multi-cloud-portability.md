@@ -1,6 +1,8 @@
 # ADR-012: Multi-Cloud Portability via Ports and Per-Cloud Composition Roots
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-26). It has not run on a real AWS or Google Cloud
+  account yet. Temporary R2 credentials for containers (`R2_SCOPED_CREDENTIALS`) are
+  off by default and not yet tried on R2. Adapters for managed queues are not built
 - **Date:** 2026-09-09
 - **Deciders:** @rot1024
 
@@ -43,7 +45,7 @@ Cloud yet.
 It does not commit us to serving the UI from Node, or to operating a deployment
 on AWS or Google Cloud ourselves.
 
-**One gap to accept or close.** CI runs the e2e suite on the Node runtime and on
+**What these two runs do not test.** CI runs the e2e suite on the Node runtime and on
 the local Cloudflare runtime (`npm run test:e2e:dev`). Neither run has
 credentials for an object store, so presigned uploads and extraction in a real
 container are not tested there. Site hosts are tested on the Node runtime only.

@@ -1,6 +1,9 @@
 # ADR-007: Webhooks and Event Log
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-26). Webhooks are off until `WEBHOOK_SECRET_KEYS`
+  is set, and erasure requests until `EVENT_ERASURE_SECRET` is. The warehouse
+  exporter is built, but not deployed and not yet tried on Cloudflare. Not built: the
+  event `asset.derivation.ready`, and the erasure list (§3) without the exporter
 - **Date:** 2026-03-25, rewritten 2026-12-24
 - **Deciders:** @rot1024
 - **Related:** ADR-005 (versions), ADR-012 (portability), ADR-013 (site hosts),
@@ -349,9 +352,9 @@ The Node runtime has no implementation of it, and neither does a Cloudflare
 deployment that has not set up Basin. There, events stay in the SQL database for
 the whole period, 30 days plus 5 years, and the scheduled cleanup then deletes
 them. The query API covers all of it, erasure runs in SQL only, and nothing else
-in Serve changes. An operator may set a shorter period. The erasure list needs
-durable file storage, which Node does not have yet (ADR-012). Until it does, an
-operator who restores a backup repeats the erasures.
+in Serve changes. An operator may set a shorter period. The erasure list is
+not built without the exporter, so an operator who restores a backup repeats the
+erasures.
 
 On D1 without a warehouse the 10 GB limit applies. At 1 million events a month
 the database is full in about 20 months, so such a deployment needs the

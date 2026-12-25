@@ -1,6 +1,7 @@
 # ADR-009: Image Thumbnail Generation
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-26). The web UI, metrics, AVIF and HEIC (phases 5,
+  6b and 7) are not built and not part of what is accepted
 - **Date:** 2026-05-19
 - **Deciders:** @rot1024
 
@@ -18,10 +19,10 @@ describe what is built. Anything marked "Not built" is outside this decision.
 | Delivery by path and by `?thumb=`, 404 when missing (§5) | Built, and in the CLI as `file thumb` |
 | Revalidation at asset-ID URLs, `ETag` and `304` (§5) | Built |
 | Regeneration, with limits (§7) | Built, and in the CLI as `file thumb --regenerate` |
-| Thumbnails on the Node runtime | Not built. The WebP codecs need a bundler. A regeneration request answers `501` |
+| Thumbnails on the Node runtime | Built. Small images in the server. Larger ones, GIFs, and WebP other than plain lossy in a container when there is a launcher (ADR-012 §7) |
 | Web UI, metrics, AVIF, HEIC (phases 5 to 7) | Not built |
 
-Nothing this ADR decides is left to build, so it is ready to accept.
+Nothing this ADR decides is left to build.
 
 ### What accepting this ADR commits us to
 
