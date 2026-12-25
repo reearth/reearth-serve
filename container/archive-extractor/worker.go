@@ -70,8 +70,9 @@ type ExtractionWorker struct {
 	now   func() time.Time
 	sleep func(ctx context.Context, d time.Duration) error
 
-	retryLimit int
-	lastStatus *atomic.Int64 // when the last status update was sent, in Unix milliseconds
+	retryLimit   int
+	refusedLimit int
+	lastStatus   *atomic.Int64 // when the last status update was sent, in Unix milliseconds
 
 	container *atomic.Pointer[containerReport] // the index of this archive, once there is one
 
@@ -100,6 +101,7 @@ func NewExtractionWorker(storage ObjectStorage, cfg ExtractionConfig) *Extractio
 		lastStatus: &atomic.Int64{},
 		container:  new(atomic.Pointer[containerReport]),
 
+		refusedLimit:     refusedInARow,
 		beforeCompletion: func() {},
 	}
 }
@@ -291,7 +293,7 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 		keyPath, err := EntryKeyPath(entry.Path, rootPrefix)
 		if err != nil {
 			log.Printf("skipping entry %d: %v", entry.Index, w.errorText(err))
-			return progress.failed(ctx, EntryError{Index: entry.Index, Path: entry.Path, Error: w.withoutArchiveKey(err.Error())})
+			return progress.failed(ctx, EntryError{Index: entry.Index, Path: entry.Path, Error: w.withoutArchiveKey(err.Error())}, err)
 		}
 		entry.NormalizedPath = keyPath
 
@@ -315,7 +317,11 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 			}
 			if err != nil {
 				log.Printf("error extracting %q: %v", cutText(e.NormalizedPath), w.errorText(err))
-				err = progress.failed(ctx, EntryError{Index: e.Index, Path: e.NormalizedPath, Error: w.withoutArchiveKey(err.Error())})
+				err = progress.failed(ctx, EntryError{Index: e.Index, Path: e.NormalizedPath, Error: w.withoutArchiveKey(err.Error())}, err)
+				if errors.Is(err, errUploadsRefused) {
+					retries.stop(err)
+					return
+				}
 			} else {
 				err = progress.stored(ctx, e, hashes)
 			}
@@ -332,6 +338,9 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 		if err := progress.stopAtRetryLimit(ctx); err != nil {
 			return err
 		}
+		if errors.Is(cause, errUploadsRefused) {
+			return cause
+		}
 		return fmt.Errorf("%w: %d retries used, the next run continues from the checkpoint; stopped on: %s", errRetryLimitReached, w.retryLimit, w.errorText(cause))
 	}
 	if err != nil {
@@ -341,6 +350,7 @@ func (w *ExtractionWorker) phaseB(ctx context.Context, cp *JobCheckpoint) error 
 		return err
 	}
 
+	progress.settleRest(ctx)
 	if err := w.manifest.FlushChunk(ctx, &progress.chunkIndex); err != nil {
 		return fmt.Errorf("failed to flush final manifest chunk: %w", err)
 	}
@@ -372,13 +382,14 @@ func (w *ExtractionWorker) phaseBSequential(ctx context.Context, cp *JobCheckpoi
 	// entry. When the archive's own connection drops, the run ends here and
 	// the next run extracts the entry again.
 	var failed *EntryError
+	var failedOn error
 	settleFailed := func() error {
 		if failed == nil {
 			return nil
 		}
 		e := *failed
 		failed = nil
-		return progress.failed(ctx, e)
+		return progress.failed(ctx, e, failedOn)
 	}
 
 	// This pass reads the archive's own headers, not the entry list, and the
@@ -410,7 +421,7 @@ func (w *ExtractionWorker) phaseBSequential(ctx context.Context, cp *JobCheckpoi
 		keyPath, err := EntryKeyPath(rawEntry.Path, rootPrefix)
 		if err != nil {
 			log.Printf("skipping entry %d: %v", e.Index, w.errorText(err))
-			return progress.failed(ctx, EntryError{Index: e.Index, Path: rawEntry.Path, Error: w.withoutArchiveKey(err.Error())})
+			return progress.failed(ctx, EntryError{Index: e.Index, Path: rawEntry.Path, Error: w.withoutArchiveKey(err.Error())}, err)
 		}
 		e.NormalizedPath = keyPath
 
@@ -420,17 +431,24 @@ func (w *ExtractionWorker) phaseBSequential(ctx context.Context, cp *JobCheckpoi
 				return ctx.Err()
 			}
 			log.Printf("error extracting %q: %v", cutText(e.NormalizedPath), w.errorText(err))
+			failedOn = err
 			failed = &EntryError{Index: e.Index, Path: e.NormalizedPath, Error: w.withoutArchiveKey(err.Error())}
 			return nil // continue with the next entry
 		}
 		return progress.stored(ctx, e, hashes)
 	})
+	if err == nil {
+		err = settleFailed()
+	}
+	if errors.Is(err, errUploadsRefused) {
+		if saveErr := progress.stopAtRetryLimit(ctx); saveErr != nil {
+			return saveErr
+		}
+	}
 	if err != nil {
 		return err
 	}
-	if err := settleFailed(); err != nil {
-		return err
-	}
+	progress.settleRest(ctx)
 
 	if err := w.manifest.FlushChunk(ctx, &progress.chunkIndex); err != nil {
 		return fmt.Errorf("failed to flush final manifest chunk: %w", err)
@@ -656,10 +674,14 @@ func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExt
 		bytes.NewReader(gzipMemberHeader),
 		io.TeeReader(rc, pw),
 		bytes.NewReader(gzipTrailer(wantCRC, entry.Size)),
-	))
+	), size)
 
 	r2Key := w.cfg.keyRoot() + "/files/" + entry.NormalizedPath
 	putErr := w.storage.PutObject(ctx, r2Key, body, size, DetectContentType(entry.NormalizedPath), &PutOptions{ContentEncoding: "gzip", OriginalSize: entry.Size})
+	if putErr != nil {
+		// The store may still read the body, which fails once pw is closed.
+		putErr = body.uploadError(r2Key, putErr)
+	}
 	_ = pw.CloseWithError(putErr) // nil → clean EOF for the decoder
 	res := <-hashCh
 	// Delivery trusts the size stored with the object, and nothing else can
@@ -673,7 +695,7 @@ func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExt
 		}
 	}
 	if putErr != nil {
-		return entryHashes{}, true, fmt.Errorf("upload: %w", putErr)
+		return entryHashes{}, true, putErr
 	}
 	if res.err != nil {
 		// The object is already committed. File serving resolves by key, not
@@ -691,7 +713,7 @@ func (w *ExtractionWorker) transmuxUpload(ctx context.Context, rde RawDeflateExt
 		entry.Size = res.size
 		return w.transmuxUpload(ctx, rde, entry, overage)
 	}
-	return entryHashes{md5: res.sum, sha256: body.sum(size)}, true, nil
+	return entryHashes{md5: res.sum, sha256: body.sum()}, true, nil
 }
 
 // uploadFromReader uploads a single entry's bytes to storage. Caller owns
@@ -726,12 +748,12 @@ func (w *ExtractionWorker) uploadFromReader(ctx context.Context, entry ArchiveEn
 		}
 	}
 
-	stored := newStoredReader(body)
+	stored := newStoredReader(body, contentLength)
 	if err := w.storage.PutObject(ctx, r2Key, stored, contentLength, contentType, opts); err != nil {
-		return entryHashes{}, fmt.Errorf("upload: %w", err)
+		return entryHashes{}, stored.uploadError(r2Key, err)
 	}
 
-	return entryHashes{md5: fmt.Sprintf("md5:%x", hash.Sum(nil)), sha256: stored.sum(contentLength)}, nil
+	return entryHashes{md5: fmt.Sprintf("md5:%x", hash.Sum(nil)), sha256: stored.sum()}, nil
 }
 
 // streamEntryList reads the JSONL entry list from R2 and yields each entry
