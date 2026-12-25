@@ -5,7 +5,7 @@ import { siteFixture, SUFFIX } from "../adapters/memory/site-fixture";
 import { MemoryFileStorage } from "../adapters/memory/storage";
 import { exporterApp } from "../runtime/event-exporter/app";
 import { buildNodeRuntime } from "../runtime/node/deps";
-import { RATE_LIMIT_PER_IP } from "./access/ratelimit";
+import { ATTEMPTS_PER_CLIENT } from "./access/ratelimit";
 import { createApp } from "./app";
 import { bodyNeedsUser, limitedBody, MAX_BODY_BYTES, MAX_FORM_BYTES, takesFile } from "./body-limit";
 import type { AppEnv, Deps } from "./types";
@@ -171,7 +171,7 @@ describe.each([
   test("a form over the limit is not an attempt, with a right or a wrong password", async () => {
     const post = await form();
     const over = "&x=".padEnd(MAX_FORM_BYTES, "a");
-    for (let i = 0; i <= RATE_LIMIT_PER_IP; i++) expect((await post(`password=wrong${over}`)).status).toBe(413);
+    for (let i = 0; i <= ATTEMPTS_PER_CLIENT; i++) expect((await post(`password=wrong${over}`)).status).toBe(413);
     const right = await post(encoded("/", over));
     expect([right.status, right.headers.get("Set-Cookie")]).toEqual([413, null]);
     expect((await post(encoded("/"))).status).toBe(303);
