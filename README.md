@@ -120,8 +120,10 @@ See [ADR-003](./docs/adr/003-kv-to-d1-migration.md) for the D1 migration rationa
 ### Running on Node (API only)
 
 The same `core/` code also runs on a plain Node process, with no Cloudflare
-services at all (see [ADR-012](./docs/adr/012-multi-cloud-portability.md)). It is
-meant for local runs, CI and porting work — not yet for production.
+services at all (see [ADR-012](./docs/adr/012-multi-cloud-portability.md)). The
+[self-hosting guide](./docs/self-hosting.md) covers one machine with Docker, AWS and
+Google Cloud, and lists the settings that matter there. This is a preview: do not
+keep your only copy of a file on it yet.
 
 ```bash
 npm run start:node   # http://localhost:8788
@@ -159,7 +161,7 @@ SSR on Node is out of scope, and any other path returns 404 saying so.
 | `CERBOS_ENDPOINT` | (unset) | Cerbos PDP base URL (http or https); unset ⇒ the built-in policy table decides (see [Authorization](#authorization)). Any other value fails at startup |
 | `AUTHORIZATION_SLOW_LOG_MS` | (unset) | Logs each decision on a workspace, or on a project in one, that takes at least this many milliseconds (ADR-016). Decisions for storage compatibility credentials are not logged. The line names no caller, workspace or project. `0` logs every decision; unset ⇒ none. Any value but a whole number fails at startup. On Cloudflare it is a `[vars]` entry in `wrangler.toml`; a wrong value there does not stop the deploy, and API and file requests then answer 500 |
 | `OBJECT_STORE_*` | (unset) | S3-compatible bucket for uploaded files (see [File storage](#file-storage)); unset ⇒ files stay in memory and are lost on restart |
-| `CONTAINER_LAUNCHER` | `none` | Only `none` is implemented; any other value fails at startup |
+| `CONTAINER_LAUNCHER` | `none` | What runs archive extraction and the thumbnails of large images: `docker` here, `ecs` or `cloud-run` in the images for those clouds. With `none`, archives are not extracted. See the [self-hosting guide](./docs/self-hosting.md#settings) |
 | `BLOB_STORAGE_ENABLED` | (unset) | `"true"` to store uploads by hash, once per workspace (ADR-017 §7). Turn it on only when every instance runs a release that reads this storage: from then on you can only go back to such a release, even after turning it off |
 | `INTEGRITY_BACKFILL_ENABLED` | (unset) | Needs `BLOB_STORAGE_ENABLED`. `"true"` to have the cron hash assets and versions stored before hashes were recorded (ADR-017 P4); hashing runs in process on this runtime |
 | `INTEGRITY_BACKFILL_BATCH_SIZE` | `2` | How many backfill jobs may be open at once |
@@ -175,9 +177,10 @@ curl -X POST -H "Authorization: Bearer $INTERNAL_API_SECRET" \
   http://localhost:8788/internal/cron
 ```
 
-Not available on this runtime: archive extraction (no container launcher) and
-thumbnail generation (the jSquash wasm codecs need a bundler). A request to
-generate the thumbnails of an image again answers 501.
+`npm run check:node` checks the settings without starting the server. The process
+makes thumbnails of images up to `THUMBNAIL_MAX_MEGAPIXELS` (default `16`) itself.
+Archives, larger images, GIFs, and WebP other than plain lossy need a
+`CONTAINER_LAUNCHER`.
 
 #### File storage
 
@@ -312,6 +315,15 @@ The OpenAPI document also covers file delivery (`/files/{id}/{path}`, marked `se
 | `POST` | `/api/internal/events/erasures` | Operator request to erase a person (`{"userId"}`) or a project (`{"projectId"}`) from the event log |
 
 The first two endpoints require `Authorization: Bearer $INTERNAL_API_SECRET` — set it via `wrangler secret put INTERNAL_API_SECRET` in production. Use at least 32 random characters: a later release will require it, and until then the cleanup trigger logs a line when it is shorter. Without the secret configured the Worker rejects those requests and the extraction container will not be launched.
+
+**After upgrading from a version whose containers got the secret itself.** Older containers held `INTERNAL_API_SECRET` while they read uploaded archives. Containers now get a grant that is signed with it. Replace the secret once:
+
+1. Check that the current secret has at least 32 characters.
+2. Deploy the new version.
+3. Wait until the containers that started before the deploy have ended.
+4. Set a new secret with `wrangler secret put INTERNAL_API_SECRET`, and give it to everything else that calls these endpoints.
+
+Do step 4 while no extraction runs. A running container cannot report with a grant from the old secret, and its job then starts again.
 
 The erasure endpoint takes `Authorization: Bearer $EVENT_ERASURE_SECRET` and no other credential. Set it to a value of its own, 32 characters or more, via `wrangler secret put EVENT_ERASURE_SECRET`. Until then it answers 503. See [ADR-007](./docs/adr/007-webhooks-and-event-log.md), section 3.
 
