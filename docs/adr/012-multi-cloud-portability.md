@@ -203,6 +203,16 @@ guide says to use a machine for Serve alone. On AWS, jobs have a cluster of thei
 own, so the server's right to stop tasks does not reach itself, and it can pass on
 only the role that starts jobs. On Google Cloud, its role is limited to the jobs.
 
+Left as they are, with the reason:
+
+- The S3 gateway endpoint on AWS has no policy. The server may already use only the
+  one bucket, and it has other ways out, so a policy would confine nothing.
+- Access logs of load balancers and buckets are off. They cost money and hold the
+  addresses of clients, so the operator decides.
+- The cron on Google Cloud shares the network tag of the jobs. The tag only limits
+  where they may connect to, which is the same for both, and nothing may connect to
+  either.
+
 Hashing for integrity checks (ADR-017) reads bytes without parsing them, so off
 Cloudflare the server does it itself.
 
