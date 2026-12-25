@@ -185,10 +185,10 @@ CI runs on push/PR to `main`:
 - Migration checks (`npm run db:check`)
 
 Deployment is triggered on push to `main`, once the `CI` job passes, which needs every other check to succeed, via `scripts/deploy.sh`:
-1. D1 migrations are applied (`--remote`)
-2. Code is built and deployed to Cloudflare Workers
+1. `deploy.sh build` builds the code. This step does not get `CLOUDFLARE_API_TOKEN`
+2. `deploy.sh deploy` applies the D1 migrations (`--remote`) and deploys the build to Cloudflare Workers
 
-Before both steps, `scripts/deploy-order.ts` compares the commit with the one production runs. Each deploy stores its commit in the Worker variable `DEPLOYED_COMMIT`.
+Before the migrations, `scripts/deploy-order.ts` compares the commit with the one production runs. Each deploy stores its commit in the Worker variable `DEPLOYED_COMMIT`.
 
 | Production runs | The deploy job |
 |---|---|
