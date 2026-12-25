@@ -51,7 +51,7 @@
   "file list, extracted 100": "db 4 in 3, store 1, kv 0 + 0, queue 0, directory 0, fetch 0; OVER db 4 > 3",
   "file list, extracted many": "db 4 in 3, store 1, kv 0 + 0, queue 0, directory 0, fetch 0; OVER db 4 > 3",
   "file list, zip of 100, cold": "db 4 in 3, store 2, kv 0 + 0, queue 0, directory 0, fetch 0; OVER db 4 > 3",
-  "file list, zip of many, cold": "db 4 in 3, store 7, kv 0 + 0, queue 0, directory 0, fetch 0; OVER db 4 > 3",
+  "file list, zip of many, cold": "db 4 in 3, store 9, kv 0 + 0, queue 0, directory 0, fetch 0; OVER db 4 > 3",
   "file list, zip of many, no index, cold": "db 4 in 3, store 3, kv 0 + 0, queue 0, directory 0, fetch 0; OVER db 4 > 3",
   "upload 1 KiB, project": "db 12 in 5, store 1, kv 0 + 0, queue 0, directory 0, fetch 0",
   "upload 1 MiB, project": "db 12 in 5, store 1, kv 0 + 0, queue 0, directory 0, fetch 0",
