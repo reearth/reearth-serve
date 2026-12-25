@@ -332,6 +332,51 @@ describe("handleThumbnailQueue (thumbnail consumer)", () => {
     vi.restoreAllMocks();
   });
 
+  test("keeps a file of exactly 4 MiB in the Worker", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const size = 4 * 1024 * 1024;
+    const png = new Uint8Array(size);
+    png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 16, 0, 0, 0, 16]);
+    const storage = new MemoryFileStorage();
+    await storage.put("assets/a1/photo.png", new Response(png).body!, "image/png", size);
+    const queue = new MemoryJobQueue<ThumbnailMessage>();
+    await queue.send({ ...big, sourceKey: "assets/a1/photo.png", size });
+    const calls: unknown[] = [];
+
+    await handleThumbnailQueue(
+      queue.receive(),
+      deps({ storage, containers: launcher({ generateThumbnails: async (params) => { calls.push(params); } }) }),
+    );
+
+    expect(errors).toHaveBeenCalledWith(
+      expect.stringContaining("a1"),
+      expect.objectContaining({ message: "in-Worker generation is not exercised here" }),
+    );
+    expect(calls).toHaveLength(0);
+    vi.restoreAllMocks();
+  });
+
+  test.each([
+    ["the upload says so", 4 * 1024 * 1024 + 1],
+    ["only the stored object is that large", 100],
+  ])("sends a file over 4 MiB to the container when %s", async (_, size) => {
+    const png = new Uint8Array(4 * 1024 * 1024 + 1);
+    png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 16, 0, 0, 0, 16]);
+    const storage = new MemoryFileStorage();
+    await storage.put("assets/a1/photo.png", new Response(png).body!, "image/png", png.byteLength);
+    const queue = new MemoryJobQueue<ThumbnailMessage>();
+    await queue.send({ ...big, sourceKey: "assets/a1/photo.png", size });
+    const calls: unknown[] = [];
+
+    await handleThumbnailQueue(
+      queue.receive(),
+      deps({ storage, containers: launcher({ generateThumbnails: async (params) => { calls.push(params); } }) }),
+    );
+
+    expect(calls).toHaveLength(1);
+    expect(queue.size).toBe(0);
+  });
+
   test("sends a small file with a large pixel count to the container", async () => {
     // A 4000x3000 PNG header: a few bytes on disk, 48 MB of RGBA once decoded.
     const header = new Uint8Array([
@@ -355,6 +400,35 @@ describe("handleThumbnailQueue (thumbnail consumer)", () => {
 
     expect(calls).toHaveLength(1);
     expect(queue.size).toBe(0);
+  });
+
+  test.each([true, false])("refuses a JPEG with too many scans for good, with a container or without one: %s", async (thumbnailGeneratorAvailable) => {
+    const scan = [0xff, 0xda, 0x00, 0x02];
+    const jpeg = new Uint8Array([
+      0xff, 0xd8, 0xff, 0xc2, 0x00, 0x0b, 0x08, 0x00, 0x10, 0x00, 0x10, 0x01, 0x01, 0x11, 0x00,
+      ...Array.from({ length: 101 }, () => scan).flat(),
+    ]);
+    const storage = new MemoryFileStorage();
+    await storage.put("assets/a1/photo.jpg", new Response(jpeg).body!, "image/jpeg", jpeg.byteLength);
+    const queue = new MemoryJobQueue<ThumbnailMessage>();
+    await queue.send({ ...big, contentType: "image/jpeg", sourceKey: "assets/a1/photo.jpg", size: jpeg.byteLength });
+    const calls: unknown[] = [];
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    await handleThumbnailQueue(
+      queue.receive(),
+      deps({
+        storage,
+        containers: launcher({ thumbnailGeneratorAvailable, generateThumbnails: async (params) => { calls.push(params); } }),
+      }),
+    );
+
+    expect(warnings).toHaveBeenCalledWith("No thumbnails for a1/v1: the JPEG has more than 100 scans");
+    expect(errors).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+    expect(queue.size).toBe(0);
+    vi.restoreAllMocks();
   });
 
   test("without a thumbnail container, a large-pixel image stays in-process", async () => {

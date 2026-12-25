@@ -82,8 +82,6 @@ func (mw *ManifestWriter) FlushChunk(ctx context.Context, chunkIndex *int) error
 // chunks. The set of seen paths costs about 100 bytes per file (100 MB at the
 // default cap of a million entries), well within the container.
 func (mw *ManifestWriter) writeFinal(ctx context.Context, totalChunks int, merge *manifestMerge) error {
-	finalKey := mw.root + "/_archive/_manifest.jsonl"
-
 	pr, pw := io.Pipe()
 	go func() {
 		for i := range totalChunks {
@@ -122,13 +120,17 @@ func (mw *ManifestWriter) writeFinal(ctx context.Context, totalChunks int, merge
 		_ = pw.CloseWithError(merge.finish())
 	}()
 
-	if err := mw.storage.PutObject(ctx, finalKey, pr, -1, "application/x-ndjson", nil); err != nil {
+	if err := mw.storage.PutObject(ctx, mw.finalKey(), pr, -1, "application/x-ndjson", nil); err != nil {
 		// Drain the pipe so the producer goroutine unblocks before we return.
 		_ = pr.CloseWithError(err)
 		return fmt.Errorf("failed to write final manifest: %w", err)
 	}
 
 	return nil
+}
+
+func (mw *ManifestWriter) finalKey() string {
+	return mw.root + "/_archive/_manifest.jsonl"
 }
 
 // DeleteChunks removes the chunk objects Finalize merged. It is separate so

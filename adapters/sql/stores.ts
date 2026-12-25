@@ -43,6 +43,7 @@ const JOB_META_KEYS = [
   "error",
   "totalFiles",
   "fileCount",
+  "failedFiles",
   "extractedSize",
   "retryFileCount",
   "retryExtractedSize",

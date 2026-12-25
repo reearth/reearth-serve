@@ -166,7 +166,10 @@ bytes that are not confirmed yet, to save one copy in a rare case.
 never shared with a workspace or with another session. One scope for all
 demo uploads would let any anonymous caller probe for another's file by its
 hash. A demo upload without a well-formed session ID has no scope and is
-stored at its classic key. The scope is the unit of deduplication in §4.
+stored at its classic key. So is an upload into a workspace whose ID is not a
+single path segment of letters, digits, `_`, `.` and `-`, or could be mistaken
+for one of the other two kinds; an external directory chooses its own IDs. The
+scope is the unit of deduplication in §4.
 
 Extracted archive entries and derived slots keep their per-version prefix.
 Their hashes are recorded in the extraction manifest and slot metadata
@@ -657,7 +660,9 @@ not vouch for is now hashed once by Serve.
   extraction needs (S3 credentials, the callback secret, long lifetimes), so a
   separate container class would duplicate the image and the lifetime
   handling for nothing. It streams the object over the S3 API, resumes a
-  broken read at the offset it reached (up to five attempts), posts
+  broken read at the offset it reached (up to five attempts), and starts over
+  when the ETag or the size shows that the object was replaced meanwhile, or
+  when the store sends no ETag. It posts
   `running` every two minutes, and reports `completed` with `sha256` or
   `failed` to `POST /api/internal/jobs/:id/status` with
   `INTERNAL_API_SECRET`. Node: `ContainerLauncher.verifyIntegrity` hashes in

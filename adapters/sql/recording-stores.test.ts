@@ -1,5 +1,6 @@
 import { beforeEach, expect, test } from "vitest";
 import type { AssetMetadata, AssetVersion } from "../../core/asset/model";
+import { NotCurrent } from "../../core/asset/repository";
 import type { SiteHost } from "../../core/site/repository";
 import type { SqlClient } from "../../core/sql/port";
 import { createSqliteClient, DOMAIN_MIGRATIONS } from "../memory/sqlite-node";
@@ -52,6 +53,14 @@ test("asset writes", async () => {
   await stores.metadata.update("a1", { activeVersionId: "v9" });
   await stores.metadata.update("a1", { activeVersionId: "v9" });
   expect(await events()).toEqual([["asset.active_version.changed", { from: null, to: "v9" }]]);
+  await stores.writes.createVersion({ version: version({ id: "v1" }) });
+  expect(await events()).toMatchObject([["asset.version.created", {}]]);
+  await stores.metadata.update("a1", { activeVersionId: "v1" });
+  await events();
+  await expect(stores.writes.createVersion({ version: version({ id: "v2" }), replaces: "a1" })).rejects.toThrow(NotCurrent);
+  expect(await events()).toEqual([]);
+  await stores.writes.createVersion({ version: version({ id: "v2" }), replaces: "v1" });
+  expect(await events()).toMatchObject([["asset.version.created", {}], ["asset.active_version.changed", { from: "v1", to: null }]]);
   await stores.metadata.update("gone", { description: "x" });
   expect(await events()).toEqual([]);
 
