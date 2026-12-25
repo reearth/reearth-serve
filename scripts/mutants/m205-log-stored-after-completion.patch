@@ -1,0 +1,14 @@
+The log is stored after the completion is reported.
+kills: ^TestNothingIsStoredAfterTheFinalReport$/^completed$
+diff --git a/container/archive-extractor/worker.go b/container/archive-extractor/worker.go
+--- a/container/archive-extractor/worker.go
++++ b/container/archive-extractor/worker.go
+@@ -481,7 +481,7 @@
+ 		opts = append(opts, withFailedFiles(n), withError(fmt.Sprintf("%d of %d entries failed to extract; first: %s: %s", n, cp.TotalEntries, first.Path, first.Error)))
+ 	}
+ 	log.Printf("phase C: reporting the completion: %d files, %d bytes, %d errors", cp.ProcessedCount, cp.ProcessedBytes, cp.ErrorCount)
+-	w.beforeCompletion()
++	defer w.beforeCompletion()
+ 	if err := w.updateJobStatusWithRetry(ctx, "completed", cp.ProcessedCount, cp.ProcessedBytes, opts...); err != nil {
+ 		// Keep the "reporting" checkpoint: when the cron re-enqueues the
+ 		// still-running job, the next container only retries this callback

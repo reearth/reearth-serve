@@ -74,6 +74,8 @@ type ExtractionWorker struct {
 	lastStatus *atomic.Int64 // when the last status update was sent, in Unix milliseconds
 
 	container *atomic.Pointer[containerReport] // the index of this archive, once there is one
+
+	beforeCompletion func() // stores what has to be there before "completed" is reported
 }
 
 // NewExtractionWorker creates a new ExtractionWorker.
@@ -97,6 +99,8 @@ func NewExtractionWorker(storage ObjectStorage, cfg ExtractionConfig) *Extractio
 		retryLimit: extractRetryLimit,
 		lastStatus: &atomic.Int64{},
 		container:  new(atomic.Pointer[containerReport]),
+
+		beforeCompletion: func() {},
 	}
 }
 
@@ -476,6 +480,8 @@ func (w *ExtractionWorker) phaseC(ctx context.Context, cp *JobCheckpoint) error 
 		first := cp.Errors[0]
 		opts = append(opts, withFailedFiles(n), withError(fmt.Sprintf("%d of %d entries failed to extract; first: %s: %s", n, cp.TotalEntries, first.Path, first.Error)))
 	}
+	log.Printf("phase C: reporting the completion: %d files, %d bytes, %d errors", cp.ProcessedCount, cp.ProcessedBytes, cp.ErrorCount)
+	w.beforeCompletion()
 	if err := w.updateJobStatusWithRetry(ctx, "completed", cp.ProcessedCount, cp.ProcessedBytes, opts...); err != nil {
 		// Keep the "reporting" checkpoint: when the cron re-enqueues the
 		// still-running job, the next container only retries this callback

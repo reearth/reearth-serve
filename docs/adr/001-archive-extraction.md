@@ -253,7 +253,7 @@ For gzip-compressed files, the container uses S3 multipart upload (10MB parts) t
 
 ### Container logs
 
-The Go binary writes logs to `assets/{assetId}/_archive/_log.txt` in R2 via `log.SetOutput(io.MultiWriter(os.Stderr, logBuf))`. Logs are flushed on both success and failure. A log over 2 MiB keeps only its first and last 1 MiB (ADR-010). Retrieve with:
+The Go binary writes logs to `assets/{assetId}/_archive/_log.txt` in R2 via `log.SetOutput(io.MultiWriter(os.Stderr, logBuf))`. The log is stored before the final report, for completed and for failed runs, so it ends there. The report is what makes the Worker remove the files of an asset that was deleted meanwhile, and nothing stored after it would be removed. A log that cannot be written does not change how the run ends. A log over 2 MiB keeps only its first and last 1 MiB (ADR-010). Retrieve with:
 
 ```bash
 npx wrangler r2 object get reearth-serve/assets/{assetId}/_archive/_log.txt --pipe
