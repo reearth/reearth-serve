@@ -1,6 +1,10 @@
 # ADR-019: Storage Compatibility Layer, GCS and S3 APIs over Serve Assets
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-26). The GCS, S3 and objects hosts are built, and each
+  is off until its setting (`COMPAT_GCS_HOST`, `COMPAT_S3_HOST`,
+  `COMPAT_OBJECTS_HOST`) is set. S3 also needs `COMPAT_SECRET_KEYS`. Not built:
+  reading the entries of a mounted 7z (§8), and copies that share a blob (§3). Two
+  checks on real CMS data are [open](#open-questions)
 - **Date:** 2026-11-09 (revised 2026-11-19 with spike results)
 - **Deciders:** @rot1024
 - **Related:** ADR-005 (versions), ADR-007 (webhooks), ADR-012
@@ -73,7 +77,7 @@ Because it calls use cases and not adapters, it runs unchanged on the
 Node runtime.
 
 **GCS comes first.** CMS is the application that has to move, and it
-has no S3 driver. S3 follows, with the same object layer.
+has no S3 driver. S3 came second, with the same object layer.
 
 The S3 API answers on a host of its own, `COMPAT_S3_HOST`, and is off while
 it is unset. It takes path-style URLs only; `{bucket}.{host}` answers
@@ -1235,7 +1239,7 @@ Copying them multiplies object count and GCS egress for no gain.
   readable as soon as their original arrives.
 - The upstream fallback lets the switch happen before the copy ends.
 - `rclone`, `gsutil` and the AWS CLI work against Serve for operators,
-  once the corresponding front end exists.
+  once that API is set up (§1).
 
 ### Negative
 

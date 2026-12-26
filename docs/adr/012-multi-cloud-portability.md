@@ -1,6 +1,8 @@
 # ADR-012: Multi-Cloud Portability via Ports and Per-Cloud Composition Roots
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-26). It has not run on a real AWS or Google Cloud
+  account yet. Temporary R2 credentials for containers (`R2_SCOPED_CREDENTIALS`) are
+  off by default and not yet tried on R2. Adapters for managed queues are not built
 - **Date:** 2026-09-09
 - **Deciders:** @rot1024
 
@@ -43,7 +45,7 @@ Cloud yet.
 It does not commit us to serving the UI from Node, or to operating a deployment
 on AWS or Google Cloud ourselves.
 
-**One gap to accept or close.** CI runs the e2e suite on the Node runtime and on
+**What these two runs do not test.** CI runs the e2e suite on the Node runtime and on
 the local Cloudflare runtime (`npm run test:e2e:dev`). Neither run has
 credentials for an object store, so presigned uploads and extraction in a real
 container are not tested there. Site hosts are tested on the Node runtime only.
@@ -350,7 +352,7 @@ Run the SQL server on `localhost` next to each Serve instance (the usual sidecar
 
 - A directory move (`worker/` → `core/`, `adapters/`, `runtime/`) touches most imports once. It is mechanical but noisy in review.
 - Off Cloudflare, every SQL write is a network round trip to a separate service rather than a binding call. Serve's write rate is low (asset creation, a job heartbeat every two minutes, storage-usage updates), so this is acceptable, but it is why `batch` is mandatory for multi-statement writes.
-- The outbox queue has cron-tick latency (tens of seconds) instead of Queues' near-immediate dispatch. Acceptable for extraction and thumbnails; a managed-queue adapter exists as the escape hatch.
+- The outbox queue has cron-tick latency (tens of seconds) instead of Queues' near-immediate dispatch. Acceptable for extraction and thumbnails; an adapter for a managed queue, which is not built, would be the escape hatch.
 - Zero egress and edge execution are not reproduced. Documentation must state that the AWS/GCP deployment has different cost characteristics.
 
 **Neutral**

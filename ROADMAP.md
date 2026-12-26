@@ -73,7 +73,7 @@ untiled is the **transformation and tile serving** engine. It is meant to subscr
 - External tile service proxy & cache
 - Terrain tile composition (geoid–ellipsoid height)
 
-**Integration pattern (planned, as ADR-006 and ADR-007 describe it).** Serve does step 1 today: it records `asset.created` for a new asset and `asset.version.created` for a new version, and sends them to the project's webhooks when webhooks are on. It does not accept the status changes of steps 2 to 6, and `asset.version.ready` in step 8 is not an event type. ADR-015 would replace steps 2 to 6 with a slot registration and change the event in step 8.
+**Integration pattern (planned, as ADR-006 describes it).** Serve does step 1 today: it records `asset.created` for a new asset and `asset.version.created` for a new version, and sends them to the project's webhooks when webhooks are on. It does not accept the status changes of steps 2 to 6, and `asset.version.ready` in step 8 is not an event type. ADR-015 would replace steps 2 to 6 with a slot registration and change the event in step 8.
 1. User uploads source data to serve → serve emits `asset.version.created` webhook
 2. untiled receives webhook → picks up transformation job via serve's status API
 3. untiled transitions status: `dirty → pending` (optimistic lock)

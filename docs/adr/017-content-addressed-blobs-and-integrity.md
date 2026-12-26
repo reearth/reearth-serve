@@ -1,6 +1,8 @@
 # ADR-017: Content-Addressed Blobs, Upload Integrity, and the Scope of Deduplication
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-26). Storage by hash (`BLOB_STORAGE_ENABLED`) and the
+  backfill of missing hashes (`INTEGRITY_BACKFILL_ENABLED`) are built and off by default.
+  The backfill also needs storage by hash to be on
 - **Date:** 2026-09-16
 - **Deciders:** @rot1024
 - **Related:** ADR-000 (upload paths), ADR-005 (versions), ADR-010 (large
