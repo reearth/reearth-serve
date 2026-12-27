@@ -143,6 +143,7 @@ export class R2PresignedUrlGenerator implements PresignedUrlGenerator {
 
     if (!res.ok) {
       const text = await res.text();
+      if (res.status === 404 && text.includes("NoSuchUpload")) return;
       throw new Error(`AbortMultipartUpload failed (${res.status}): ${text}`);
     }
   }

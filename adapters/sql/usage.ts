@@ -3,19 +3,21 @@ import { limitedScopes, QuotaExceeded, type LimitedScope, type StorageQuotas } f
 import type { UsageCorrection, UsageLedger } from "../../core/usage/reconcile";
 import { parseUsageScope, type UsageScopeKind } from "../../core/usage/scope";
 import { queryAll, queryFirst } from "./helpers";
-import { heldBeside, scopeWithoutRoom } from "./upload-holds";
+import { heldBeside, roomLeft } from "./upload-holds";
 
 // --- Quotas ---
 
 /** The asset or version row a batch inserts, what it adds to `scopes`, and the unfinished upload it ends. */
 export type CountedWrite = { table: "assets" | "asset_versions"; id: string; size: number; scopes: string[] | undefined; upload?: string };
 
-/** Throws `QuotaExceeded` when `size` more bytes, those of `upload` if given, do not fit now. The write checks again. */
-export async function admitUsage(db: SqlClient, quotas: StorageQuotas, scopes: string[], size: number, upload?: string): Promise<void> {
+/** Throws `QuotaExceeded` when `size` more bytes, those of `upload` if given, do not fit now. The write checks again. Returns the room there is, null without a quota. */
+export async function admitUsage(db: SqlClient, quotas: StorageQuotas, scopes: string[], size: number, upload?: string): Promise<number | null> {
   const limited = limitedScopes(quotas, scopes);
-  if (limited.length === 0) return;
-  const full = await scopeWithoutRoom(db, limited, size, upload);
+  if (limited.length === 0) return null;
+  const rooms = await roomLeft(db, limited, upload);
+  const full = rooms.find(({ room }) => size > room);
   if (full) throw new QuotaExceeded(full.kind);
+  return Math.min(...rooms.map(({ room }) => room));
 }
 
 /**
@@ -54,7 +56,7 @@ export async function batchWithinQuota<Step>(
  */
 async function refusedBy(db: SqlClient, limited: LimitedScope[], write: CountedWrite): Promise<LimitedScope | null> {
   if (await queryFirst(db, `SELECT 1 FROM ${write.table} WHERE id = ?1`, [write.id])) return null;
-  return scopeWithoutRoom(db, limited, write.size, write.upload);
+  return (await roomLeft(db, limited, write.upload)).find(({ room }) => write.size > room) ?? null;
 }
 
 // --- Recount ---

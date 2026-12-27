@@ -11,6 +11,11 @@ import type { BlobRefStore } from "../../blob/repository";
 // conservative floor; the cap keeps capability URLs from living for days.
 // R2 itself allows presigned expiry up to 7 days.
 const MIN_UPLOAD_EXPIRY_SECONDS = 3600; // 1 hour
+/**
+ * How much longer than its URLs a session is kept: `endExpiredUploads` needs
+ * the ID of a multipart upload an hour later, and may need a second attempt.
+ */
+const SESSION_KEPT_SECONDS = 2 * 3600;
 /** No URL of a session outlives this. */
 export const MAX_UPLOAD_EXPIRY_SECONDS = 24 * 3600; // 24 hours
 const ASSUMED_UPLOAD_BYTES_PER_SECOND = 2 * 1024 * 1024;
@@ -46,13 +51,15 @@ export async function createUploadSession(
     blobRefs?: BlobRefStore;
     /** The scopes under whose quotas the session holds room until it ends (ADR-004). */
     usageScopes?: string[];
+    /** What is left under those quotas. The upload stores no more, so its URLs live no longer than that much takes. */
+    room?: number | null;
     /** The asset the upload adds a version to. Omitted, completing the session creates an asset. */
     assetId?: string;
   },
 ): Promise<PresignedUploadResult | MultipartUploadResult> {
   const id = generateId();
   const now = Date.now();
-  const urlExpirySeconds = uploadExpirySeconds(params.size);
+  const urlExpirySeconds = uploadExpirySeconds(Math.min(params.size, options?.room ?? params.size));
   const contentType = storedMediaType(params.contentType);
   const compress = gzippedByClient(params);
   const sha256 = params.sha256?.toLowerCase();
@@ -97,7 +104,7 @@ async function startSession(
       await blobRefs?.reserve({ key, rowId: id }, Date.now() + urlExpirySeconds * 1000,
         { usageScopes, bytes: largestStoredSize(params.size, compress), exact: !compress });
       try {
-        await sessions.save(session, urlExpirySeconds);
+        await sessions.save(session, urlExpirySeconds + SESSION_KEPT_SECONDS);
       } catch (e) {
         await blobRefs?.giveUp([key], id, Date.now()).catch((error) => console.error(`Failed to give up the key of upload ${id}, left for the sweep:`, error));
         throw e;

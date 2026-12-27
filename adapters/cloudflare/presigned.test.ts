@@ -76,3 +76,20 @@ describe("R2PresignedUrlGenerator.completeMultipartUpload", () => {
     );
   });
 });
+
+describe("R2PresignedUrlGenerator.abortMultipartUpload", () => {
+  afterEach(() => void vi.unstubAllGlobals());
+
+  const abortAnswered = (status: number, code: string) => {
+    vi.stubGlobal("fetch", async () => new Response(`<Error><Code>${code}</Code></Error>`, { status }));
+    return generator.abortMultipartUpload("assets/abc/a.bin", "u1");
+  };
+
+  test("an upload that the store does not know any more counts as aborted", async () => {
+    await expect(abortAnswered(404, "NoSuchUpload")).resolves.toBeUndefined();
+  });
+
+  test.each([[404, "NoSuchBucket"], [403, "AccessDenied"]])("%i %s is a failure", async (status, code) => {
+    await expect(abortAnswered(status, code)).rejects.toThrow(String(status));
+  });
+});

@@ -84,7 +84,7 @@ describe("the S3 API against a project quota of 100 bytes", () => {
   });
 
   test("writes that pass the early check together cannot pass the limit together", async () => {
-    vi.spyOn(runtime.deps.storageUsage, "admit").mockResolvedValue();
+    vi.spyOn(runtime.deps.storageUsage, "admit").mockResolvedValue(null);
     const results = await Promise.all(Array.from({ length: 5 }, (_, i) => put(`${i}.txt`, 40)));
     expect(results.map((r) => r.status).sort()).toEqual([200, 200, 403, 403, 403]);
     expect(await usage()).toEqual([80, 2]);
@@ -147,7 +147,7 @@ describe("the S3 API against a project quota of 100 bytes", () => {
     expect((await upload.complete(...parts)).outcome).toEqual(REFUSED);
     expect(store).not.toHaveBeenCalled();
     // Refused by the write itself, after its bytes were copied: the next tries copy nothing.
-    vi.spyOn(runtime.deps.storageUsage, "admit").mockResolvedValueOnce();
+    vi.spyOn(runtime.deps.storageUsage, "admit").mockResolvedValueOnce(null);
     for (let i = 0; i < 3; i++) expect((await upload.complete(...parts)).outcome).toEqual(REFUSED);
     expect(store).toHaveBeenCalledTimes(1);
     expect(await usage()).toEqual([40, 0]);
@@ -177,7 +177,7 @@ describe("what unfinished multipart uploads hold of a project quota of 100 bytes
 
   test("parts that pass the early check together cannot pass the limit together", async () => {
     const uploads = await Promise.all(Array.from({ length: 5 }, (_, i) => begin(`${i}.bin`)));
-    vi.spyOn(runtime.deps.storageUsage, "admit").mockResolvedValue();
+    vi.spyOn(runtime.deps.storageUsage, "admit").mockResolvedValue(null);
     const results = await Promise.all(uploads.map((upload) => upload.part(1, "b".repeat(40))));
     expect(results.map((r) => r.status).sort()).toEqual([200, 200, 403, 403, 403]);
     expect(await stored("compat-staging/")).toHaveLength(2);
@@ -192,7 +192,7 @@ describe("what unfinished multipart uploads hold of a project quota of 100 bytes
     expect((await put("b.txt", 11)).outcome).toEqual(REFUSED);
     expect((await s3("PUT", "/media/copy.txt", undefined, { "x-amz-copy-source": "/media/a.txt" })).outcome).toEqual(REFUSED);
     // Also when the early check had still found room.
-    vi.spyOn(runtime.deps.storageUsage, "admit").mockResolvedValueOnce();
+    vi.spyOn(runtime.deps.storageUsage, "admit").mockResolvedValueOnce(null);
     expect((await put("b.txt", 11)).outcome).toEqual(REFUSED);
     expect((await put("b.txt", 10)).status).toBe(200);
 
@@ -291,7 +291,7 @@ describe("an import into a project with a quota of 100 bytes", () => {
 
   test("whose room went away during the copy is tried again and leaves nothing bound", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    vi.spyOn(runtime.deps.storageUsage, "admit").mockResolvedValue();
+    vi.spyOn(runtime.deps.storageUsage, "admit").mockResolvedValue(null);
     expect(await pass()).toMatchObject({ done: 0, retried: 1, interrupted: 0 });
     expect(await runtime.deps.compat.findBinding(media, "big.bin" as ObjectKey)).toBeNull();
     expect(await usage()).toEqual([60, 1]);

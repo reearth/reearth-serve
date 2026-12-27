@@ -4,6 +4,7 @@ import { NO_ARCHIVE_SETTINGS, type ArchiveSettings } from "../archive-settings";
 import { ProjectGone, type AtomicWrites, type BlobAdoption, type FileStorage, type MetadataStore, type OriginalSource, type PresignedUrlGenerator, type StorageUsageStore, type UploadSessionStore } from "../repository";
 import type { Job } from "../../job/model";
 import { assetRoot, storageKey } from "./shared";
+import { endUpload, openUpload } from "./end-upload";
 import { finaliseArchive } from "./finalise-archive";
 import type { ArchiveCache } from "../../archive";
 import { DeclaredSizeExceededError } from "../integrity";
@@ -100,8 +101,7 @@ export async function completeUploadSession(
     // No retry can succeed. The project is gone, or the key is and there is no
     // asset: the sweep took its reservation, or another completion used it and
     // its asset has been deleted since. The object may be there all the same.
-    await blobRefs.giveUp([key], id, Date.now());
-    await sessions.delete(id);
+    await endUpload({ sessions, blobRefs, storage, presignedUrls }, openUpload(session));
     return null;
   };
 

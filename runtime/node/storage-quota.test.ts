@@ -196,7 +196,7 @@ describe("uploads against a project quota of 100 bytes", () => {
     expect(await openSession({ filename: "p.bin", size: 31 })).toMatchObject(REFUSED);
     expect(await upload(31)).toMatchObject(REFUSED);
     // Also when the early check had still found room.
-    vi.spyOn(runtime.deps.storageUsage, "admit").mockResolvedValueOnce();
+    vi.spyOn(runtime.deps.storageUsage, "admit").mockResolvedValueOnce(null);
     expect(await openSession({ filename: "p.bin", size: 31 })).toMatchObject(REFUSED);
 
     await arrive(uploadId, 50);
@@ -209,7 +209,7 @@ describe("uploads against a project quota of 100 bytes", () => {
   });
 
   test("of 50 sessions that start at once only the one that fits is opened", async () => {
-    vi.spyOn(runtime.deps.storageUsage, "admit").mockResolvedValue();
+    vi.spyOn(runtime.deps.storageUsage, "admit").mockResolvedValue(null);
     const opened = await Promise.all(Array.from({ length: 50 }, () => openSession({ filename: "p.bin", size: 60 })));
     expect(opened.filter((r) => r.status === 201)).toHaveLength(1);
     for (const r of opened) if (r.status !== 201) expect(r).toMatchObject(REFUSED);
@@ -297,7 +297,7 @@ describe("uploads of bytes the project already holds, against a quota of 100 byt
   const declared = (size: number, options: Parameters<typeof upload>[1] = {}, fill = 0) =>
     upload(size, { ...options, fill, headers: { "X-Content-SHA256": sha256(size, fill) } });
   /** As if other uploads took the room after the early check. */
-  const skipEarlyCheck = () => vi.spyOn(runtime.deps.storageUsage, "admit").mockResolvedValue();
+  const skipEarlyCheck = () => vi.spyOn(runtime.deps.storageUsage, "admit").mockResolvedValue(null);
   const references = async (size: number) =>
     (await database.client!.execute("SELECT ref_count FROM blob_refs WHERE sha256 = ?1", [sha256(size)])).rows[0]?.ref_count;
 
@@ -428,18 +428,18 @@ test("anonymous sessions have a limit of their own, so that they cannot use up t
   const open = (size: number) => call("POST", "/assets/uploads", JSON.stringify({ filename: "p.bin", size, sha256: zeros(size) }), { "Content-Type": "application/json" });
   const send = (size: number) => call("POST", "/assets", new Uint8Array(size), { "Content-Length": String(size), "X-Filename": "f.bin" });
   const REFUSED_ANONYMOUS = { status: 413, body: { error: "Storage quota exceeded for anonymous uploads" } };
-  expect((await open(90)).status).toBe(201);
-  expect(await open(11)).toMatchObject(REFUSED_ANONYMOUS);
+  for (let i = 0; i < 4; i++) expect((await open(22)).status).toBe(201);
+  expect(await open(13)).toMatchObject(REFUSED_ANONYMOUS);
   expect((await send(60)).status).toBe(201);
   expect(await send(41)).toMatchObject(REFUSED_ANONYMOUS);
-  expect((await open(10)).status).toBe(201);
+  expect((await open(12)).status).toBe(201);
 });
 
 test("a refused session leaves no multipart upload in the store", async () => {
-  await start({ STORAGE_QUOTA_ANONYMOUS_BYTES: "100" });
+  await start({ STORAGE_QUOTA_ANONYMOUS_BYTES: "240" });
   const abort = vi.spyOn(runtime.deps.presignedUrls!, "abortMultipartUpload");
   const open = () => call("POST", "/assets/uploads", JSON.stringify({ filename: "p.bin", size: 60, partCount: 2 }), { "Content-Type": "application/json" });
-  expect((await open()).status).toBe(201);
+  for (let i = 0; i < 4; i++) expect((await open()).status).toBe(201);
   expect(abort).not.toHaveBeenCalled();
   expect((await open()).status).toBe(413);
   expect(abort).toHaveBeenCalledTimes(1);
@@ -522,7 +522,7 @@ describe("the storage-compatible API against a project quota of 100 units", () =
     expect((await object("a.txt", 31)).status).toBe(413);
     // Also when the early check had still found room, and then no bytes are left.
     const before = await stored();
-    vi.spyOn(runtime.deps.storageUsage, "admit").mockResolvedValueOnce();
+    vi.spyOn(runtime.deps.storageUsage, "admit").mockResolvedValueOnce(null);
     expect((await other("0-39/*")).status).toBe(413);
     expect(await stored()).toEqual(before);
     expect((await object("a.txt", 30)).status).toBe(200);
@@ -542,7 +542,7 @@ describe("the storage-compatible API against a project quota of 100 units", () =
     expect((await put("*/70")).status).toBe(413);
     expect(store).not.toHaveBeenCalled();
     // Refused by the write itself, after its bytes were copied: the next tries copy nothing.
-    vi.spyOn(runtime.deps.storageUsage, "admit").mockResolvedValueOnce();
+    vi.spyOn(runtime.deps.storageUsage, "admit").mockResolvedValueOnce(null);
     for (let i = 0; i < 3; i++) expect((await put("*/70")).status).toBe(413);
     expect(store).toHaveBeenCalledTimes(1);
     expect(await usage()).toEqual([60 * UNIT, 0]);

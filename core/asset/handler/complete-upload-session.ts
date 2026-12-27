@@ -9,7 +9,7 @@ import { toUploadResponse, toVersionResponse } from "../response";
 import { isOriginal, usageScopes } from "../usecase/shared";
 import { versionUploadResult } from "../usecase/version-row";
 import {
-  abandonVersionUpload, completeUploadSession, completeVersionUpload, getAssetMetadata, isVersionUploadSession, type VersionUploadSession,
+  completeUploadSession, completeVersionUpload, endUpload, getAssetMetadata, isVersionUploadSession, openUpload, type VersionUploadSession,
 } from "../usecase";
 import { accessCtx, authorizeAsset, authorizeProject } from "../../auth/access";
 import { denyAnonymousUpload, uploadScope } from "./shared";
@@ -42,7 +42,7 @@ async function completeVersion(c: Context<AppEnv>, session: VersionUploadSession
   };
   const asset = await getAssetMetadata(deps.metadata, session.assetId);
   if (!asset) {
-    await abandonVersionUpload(deps, session);
+    await endUpload(deps, openUpload(session));
     return c.json(NOTHING_TO_COMPLETE, 404);
   }
   const access = await authorizeAsset(accessCtx(c), asset, "create_asset");
@@ -125,8 +125,14 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
     let project: Project | null = null;
     if (session.projectId) {
       const access = await authorizeProject(accessCtx(c), session.projectId, "create_asset");
-      if (!access.ok) return c.json(NOTHING_TO_COMPLETE, 404);
+      if (!access.ok) {
+        const gone = !(await c.get("projects").find(session.projectId));
+        if (gone) await endUpload({ sessions, blobRefs: c.get("blobRefs"), storage, presignedUrls }, openUpload(session));
+        return c.json(NOTHING_TO_COMPLETE, 404);
+      }
       project = access.value;
+    } else if (denyAnonymousUpload(c)) {
+      return c.json(NOTHING_TO_COMPLETE, 404);
     }
 
     const body = await completionParts(c);

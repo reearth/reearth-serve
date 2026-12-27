@@ -97,7 +97,7 @@ export async function siteFixture(options: SiteFixtureOptions = {}) {
       async get() { return null; },
       async increment() {},
       async decrement() {},
-      async admit() {},
+      async admit() { return null; },
     },
     auth: {
       issuer: ISSUER,

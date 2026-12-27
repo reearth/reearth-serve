@@ -369,8 +369,10 @@ export interface StorageUsageStore {
    * `scopes`, next to what is stored and what unfinished uploads hold. For all
    * the bytes of an unfinished upload, `upload` is its ID, or the key that its
    * session reserved: what it holds itself is then not counted a second time.
+   *
+   * Returns the room there was before those bytes, or null without a quota.
    */
-  admit(scopes: string[], sizeBytes: number, upload?: string): Promise<void>;
+  admit(scopes: string[], sizeBytes: number, upload?: string): Promise<number | null>;
   /** `assetCount` is the number of assets added or removed: 0 for a version. */
   increment(scope: string, sizeBytes: number, assetCount: number): Promise<void>;
   decrement(scope: string, sizeBytes: number, assetCount: number): Promise<void>;
@@ -460,5 +462,6 @@ export interface PresignedUrlGenerator {
   createMultipartUpload(key: string, contentType: string, options?: { contentEncoding?: string }): Promise<string>;
   generateUploadPartUrl(key: string, uploadId: string, partNumber: number, expiresInSeconds: number): Promise<string>;
   completeMultipartUpload(key: string, uploadId: string, parts: UploadPart[]): Promise<void>;
+  /** Afterwards the store takes no more parts. An upload that is over already is no error. */
   abortMultipartUpload(key: string, uploadId: string): Promise<void>;
 }
