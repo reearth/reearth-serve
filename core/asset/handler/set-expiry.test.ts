@@ -71,6 +71,14 @@ describe("the expiry of an asset without a project", () => {
       expect(f.row(SINGLE_FILE_ID)).toMatchObject({ expiresAt: EXPIRES - 2000, description: "before" });
     });
 
+    test.each([["no later", EXPIRES - 2000], ["sooner", EXPIRES - 3000]])("can be set to %s than what that request set", async (_, expiresAt) => {
+      const f = await assets(EXPIRES);
+      let first = 0;
+      beforeTheWrite(f, async () => { first = (await f.demo({ expiresAt: EXPIRES - 2000 })).status; });
+      expect([(await f.demo({ expiresAt })).status, first]).toEqual([200, 200]);
+      expect(f.row(SINGLE_FILE_ID).expiresAt).toBe(expiresAt);
+    });
+
     test("answers 404 when the asset is gone", async () => {
       const f = await assets(EXPIRES);
       beforeTheWrite(f, () => f.metadata.delete(SINGLE_FILE_ID));

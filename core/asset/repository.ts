@@ -110,6 +110,9 @@ export interface MetadataStore {
    * With `checkExpiry`, the patch is written only while `checkExpiryChange`
    * allows its `expiresAt` for the row as it is at that moment. False when
    * nothing was written for that reason, or because the asset is gone.
+   *
+   * A patch without fields writes nothing and answers true, without looking
+   * whether the asset exists.
    */
   update(
     id: string,

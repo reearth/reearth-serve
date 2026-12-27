@@ -140,6 +140,7 @@ export class MemoryMetadataStore implements MetadataStore {
     },
     options?: { checkExpiry: true },
   ): Promise<boolean> {
+    if (Object.values(patch).every((value) => value === undefined)) return true;
     const asset = this.assets.get(id);
     if (!asset) return false;
     if (options?.checkExpiry && patch.expiresAt !== undefined && !checkExpiryChange(asset, patch.expiresAt).ok) return false;

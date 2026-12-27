@@ -29,11 +29,11 @@ import type { NodeConfig, Side } from "./config";
 import { withBodyRead } from "./request-body";
 
 /**
- * The password limiter keys on `CF-Connecting-IP`, else on the first entry of
- * `X-Forwarded-For`. On Workers the edge overwrites the first header. Here any
- * client could send it, so it is always dropped. `X-Forwarded-For` is replaced
- * by the socket's own address, unless `TRUST_PROXY=true` says that a proxy in
- * front replaces it.
+ * Writes the client's address to `X-Forwarded-For`, whose first entry the
+ * password limiter reads. It is the socket's own address, unless a setting names
+ * the proxies in front. `CF-Connecting-IP` belongs to the edge of Workers, and
+ * this runtime removes it from every request. With `TRUST_PROXY=true` a proxy
+ * has replaced `X-Forwarded-For` already, and this is not called.
  *
  * Most proxies append to `X-Forwarded-For` what they saw and keep what the client
  * sent. With `TRUSTED_PROXY_HOPS`, the entry that the outermost trusted proxy

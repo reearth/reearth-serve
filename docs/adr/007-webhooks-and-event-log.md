@@ -509,7 +509,8 @@ only picks up what a restart left.
   webhook does not hold up others. An event whose delivery is not ended yet waits for
   that before it is exported or deleted. If a webhook is enabled again and the clock of
   the server then goes back, deliveries made in that time end as `endpoint_disabled` too,
-  until the schedule has run.
+  until the schedule has run. Once webhooks are on, do not go back to a release before
+  #132 (`cb5a3175`), because it sends deliveries that were ended.
 - **Limit for each project.** A project can be owed 10,000 deliveries. Above that a
   change is recorded as an event as always, but no delivery is written for it. The
   delivery log of each webhook then has one `failed` entry for each hour, with the

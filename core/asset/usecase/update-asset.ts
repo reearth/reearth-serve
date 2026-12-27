@@ -7,8 +7,10 @@ export async function canActivate(versions: VersionStore, id: string, versionId:
 }
 
 /**
- * Null, with nothing written, when the asset is gone or `activeVersionId` names no version of it.
- * The expiry is checked again in the write, because another request may have moved it since the caller's check.
+ * For an asset that the caller has read. Null, with nothing written, when `activeVersionId` names no
+ * version of it, or when it is gone by the time of the write. A patch without fields has no write to
+ * tell. The expiry is checked again in the write, because another request may have moved it since the
+ * caller's check.
  */
 export async function updateAsset(
   metadata: MetadataStore,

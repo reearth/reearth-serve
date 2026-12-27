@@ -132,6 +132,23 @@ describe.each(stores)("an update of the expiry (%s)", (_, open) => {
     }
   });
 
+  test("with `checkExpiry` stands or falls with the other fields of the patch", async () => {
+    const s = await open();
+    await s.writes.createAsset({ asset: { ...base, projectId: undefined, expiresAt: at } });
+    const update = (expiresAt: number, description: string) =>
+      s.metadata.update(base.id, { activeVersionId: description, expiresAt, description }, { checkExpiry: true });
+    expect(await update(at - 1, "sooner")).toBe(true);
+    expect(await update(at, "later")).toBe(false);
+    expect(await s.metadata.find(base.id)).toMatchObject({ activeVersionId: "sooner", expiresAt: at - 1, description: "sooner" });
+  });
+
+  test("with `checkExpiry` leaves a patch without an expiry alone", async () => {
+    const s = await open();
+    await s.writes.createAsset({ asset: { ...base, projectId: undefined, expiresAt: at } });
+    expect(await s.metadata.update(base.id, { description: "new" }, { checkExpiry: true })).toBe(true);
+    expect(await s.metadata.find(base.id)).toMatchObject({ expiresAt: at, description: "new" });
+  });
+
   test("without it can move later", async () => {
     const s = await open();
     await s.writes.createAsset({ asset: { ...base, projectId: undefined, expiresAt: at } });
@@ -144,4 +161,16 @@ describe.each(stores)("an update of the expiry (%s)", (_, open) => {
     expect(await s.metadata.update(base.id, { expiresAt: at })).toBe(false);
     expect(await s.metadata.update(base.id, { expiresAt: at }, { checkExpiry: true })).toBe(false);
   });
+});
+
+test.each(stores)("an update without fields writes nothing and answers true, whether or not the asset exists (%s)", async (_, open) => {
+  const s = await open();
+  await s.writes.createAsset({ asset: base });
+  const before = await s.metadata.find(base.id);
+  for (const patch of [{}, { description: undefined }]) {
+    expect(await s.metadata.update(base.id, patch)).toBe(true);
+    expect(await s.metadata.update("gone", patch)).toBe(true);
+  }
+  expect(await s.metadata.find(base.id)).toEqual(before);
+  expect(await s.metadata.find("gone")).toBeNull();
 });

@@ -86,9 +86,10 @@ describe("the Node runtime's client IP (ADR-013 B7)", () => {
   describe("with TRUST_PROXY=true", () => {
     test("the first entry of X-Forwarded-For is the client", async () => {
       const handler = await protectedHandler({ TRUST_PROXY: "true" });
-      for (let i = 0; i <= RATE_LIMIT_PER_IP; i++) {
-        expect((await wrongAttempt(handler, i)).status).toBe(401);
-      }
+      const attempt = async (client: string, last: string) => (await wrongAttempt(handler, 0, { "X-Forwarded-For": `${client}, ${last}` })).status;
+      for (let i = 0; i <= RATE_LIMIT_PER_IP; i++) expect(await attempt(`203.0.113.${i}`, "10.0.0.1")).toBe(401);
+      for (let i = 1; i < RATE_LIMIT_PER_IP; i++) expect(await attempt("203.0.113.0", `10.0.1.${i}`)).toBe(401);
+      expect(await attempt("203.0.113.0", "10.0.1.99")).toBe(429);
     });
 
     test("CF-Connecting-IP is dropped, and the log says so once without the address", async () => {
@@ -101,6 +102,12 @@ describe("the Node runtime's client IP (ADR-013 B7)", () => {
       expect(lines).toEqual([expect.stringContaining("TRUSTED_PROXY_HOPS")]);
       expect(lines[0]).not.toContain("198.51.100.");
     });
+  });
+
+  test("the internal port drops CF-Connecting-IP", async () => {
+    const request = new Request("http://localhost:8789/internal/cron", { method: "POST", headers: { "CF-Connecting-IP": "198.51.100.1" } });
+    await createNodeHandler(buildNodeRuntime({ TRUST_PROXY: "true" }), "internal")(request);
+    expect(request.headers.has("CF-Connecting-IP")).toBe(false);
   });
 
   test("nothing is logged about CF-Connecting-IP when the header is absent or no proxy is trusted", async () => {
