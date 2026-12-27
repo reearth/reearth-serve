@@ -75,7 +75,7 @@ const CALLS_PER_UPLOAD = 7;
 /** Calls of a cleanup run that only `endExpiredUploads` may use: the list and five uploads. */
 export const EXPIRED_UPLOADS_RESERVE = 1 + 5 * CALLS_PER_UPLOAD;
 
-/** Ends the uploads that hold room and whose links expired an hour ago. Returns how many it ended. */
+/** Ends the uploads that hold room and whose links expired an hour ago. Returns how many are over now, also when something else ended them meanwhile. */
 export async function endExpiredUploads(deps: EndUploadDeps, budget: SubrequestBudget, now = Date.now()): Promise<number> {
   const due = await deps.blobRefs.listExpiredUploads(now - LINK_GRACE_MS, MAX_UPLOADS_PER_RUN);
   budget.charge();

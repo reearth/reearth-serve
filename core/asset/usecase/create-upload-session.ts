@@ -12,8 +12,8 @@ import type { BlobRefStore } from "../../blob/repository";
 // R2 itself allows presigned expiry up to 7 days.
 const MIN_UPLOAD_EXPIRY_SECONDS = 3600; // 1 hour
 /**
- * How much longer than its URLs a session is kept: until the sweep has taken
- * its key. `endExpiredUploads` needs the ID of a multipart upload until then.
+ * How much longer than its URLs a session is kept: until the sweep is due to
+ * take its key. `endExpiredUploads` needs the ID of a multipart upload until then.
  */
 const SESSION_KEPT_SECONDS = 25 * 3600;
 /** No URL of a session outlives this. */

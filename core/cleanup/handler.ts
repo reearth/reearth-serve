@@ -122,7 +122,7 @@ export async function handleScheduled(deps: Deps): Promise<void> {
 
   budget.hold(SWEEP_RESERVE + afterSweep);
   const ended = await step("ending expired uploads", () => endExpiredUploads({ ...deps, sessions: deps.uploadSessions }, budget));
-  if (ended) console.log(`Cleanup: ended ${ended} uploads whose links have expired`);
+  if (ended) console.log(`Cleanup: ${ended} uploads whose links have expired are over`);
 
   // Stored originals (ADR-017 §5): objects past their grace period with no
   // reference, and one page of orphan reconciliation.
