@@ -1,6 +1,7 @@
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { CALLS_PER_START } from "../container/cloud-launcher";
 import { SecretKey } from "../s3/config";
 import { taskRoleCredentials } from "./credentials";
 import { EcsRuns, type EcsConfig } from "./ecs";
@@ -71,6 +72,13 @@ describe("EcsRuns", () => {
     });
     expect(calls[0].headers.authorization).toMatch(/Credential=AKID\/\d{8}\/eu-west-1\/ecs\/aws4_request/);
     expect(calls[0].headers["x-amz-security-token"]).toBe("token");
+  });
+
+  test("a start with fresh credentials takes no more calls than the launcher plans for", async () => {
+    answers["/v2/credentials/x"] = [200, { AccessKeyId: "AKID", SecretAccessKey: "s", Token: "t", Expiration: new Date(Date.now() + 3_600_000).toISOString() }];
+    answers.RunTask = [200, { tasks: [{ taskArn: TASK, lastStatus: "PROVISIONING" }] }];
+    await new EcsRuns(parseEcsConfig(SETTINGS), taskRoleCredentials({ AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: "/v2/credentials/x" }, origin), origin).start("extract", "j1", {});
+    expect(calls).toHaveLength(CALLS_PER_START);
   });
 
   test("a task that ECS has no room for is a failure that says why", async () => {

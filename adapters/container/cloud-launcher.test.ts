@@ -1,5 +1,6 @@
 import { beforeEach, expect, test, vi } from "vitest";
 import { RunGrantCodec } from "../../core/container/grant";
+import type { SqlClient } from "../../core/sql/port";
 import { PermanentThumbnailFailure } from "../../core/thumbnail/port";
 import type { JobPhase } from "../object-gateway/runs";
 import { createSqliteClient, NODE_MIGRATIONS } from "../memory/sqlite-node";
@@ -50,11 +51,13 @@ class FakeCloud implements RunService {
 
 let cloud: FakeCloud;
 let storage: MemoryFileStorage;
+let db: SqlClient;
 let leases: SqlKeyValue;
 beforeEach(() => {
   cloud = new FakeCloud();
   storage = new MemoryFileStorage();
-  leases = new SqlKeyValue(createSqliteClient(":memory:", [NODE_MIGRATIONS]), { now: () => cloud.now });
+  db = createSqliteClient(":memory:", [NODE_MIGRATIONS]);
+  leases = new SqlKeyValue(db, { now: () => cloud.now });
   vi.spyOn(console, "log").mockImplementation(() => {});
 });
 
@@ -152,36 +155,54 @@ test("a server that counted for too long starts nothing", async () => {
   expect([...cloud.runs.values()].map(({ subject }) => subject)).toEqual(["j1"]);
 });
 
-test.each([61, 121])("a server that learns after %i seconds that it holds the lease starts nothing", async (seconds) => {
+test.each([
+  [24_000, ["j2"]],
+  [24_001, []],
+  [121_000, ["j1"]],
+])("a server that learns after %i ms that it holds the lease leaves these runs: %j", async (ms, runs) => {
   const extend = leases.extendLease.bind(leases);
   vi.spyOn(leases, "extendLease").mockImplementationOnce(async (...lease) => {
     const extended = await extend(...lease);
-    cloud.now += seconds * SECOND;
-    if (seconds > 120) await launcher({ maxRunning: 1 }).launchArchiveExtractor(archive("j1"));
+    cloud.now += ms;
+    if (ms > 120_000) await launcher({ maxRunning: 1 }).launchArchiveExtractor(archive("j1"));
     return extended;
   });
-  await expect(launcher({ maxRunning: 1 }).launchArchiveExtractor(archive("j2"))).rejects.toThrow("no capacity: another server");
-  expect([...cloud.runs.values()].map(({ subject }) => subject)).toEqual(seconds > 120 ? ["j1"] : []);
+  await launcher({ maxRunning: 1, now: () => cloud.now }).launchArchiveExtractor(archive("j2")).catch(() => {});
+  expect([...cloud.runs.values()].map(({ subject }) => subject)).toEqual(runs);
 });
 
-test("the lease outlasts the latest start that is allowed, also for a server whose clock is ahead", async () => {
-  const extend = leases.extendLease.bind(leases);
+test.each([
+  ["credentials are fetched again before the start", { extension: 40, start: 27 + 27, listing: 1 }, "j2"],
+  ["the cloud lists the run a little later", { extension: 60, start: 29.5, listing: 3 }, "j2"],
+  ["each step takes as long as it may", { extension: 24, start: 30 + 30, listing: 6 }, "j1"],
+])("two servers with clocks 30 seconds apart start one run for one place when %s", async (_, seconds, expected) => {
+  const ahead = new SqlKeyValue(db, { now: () => cloud.now + 30 * SECOND - 1 });
+  let ownClock = 0;
+  // It asks for the lease once, because its next look at the clock is after the wait.
+  const second = () => launcher({ maxRunning: 1, leases: ahead, now: () => (ownClock += 11 * SECOND) }).launchArchiveExtractor(archive("j2")).catch(() => {});
+
+  const [extend, start, active] = [leases.extendLease.bind(leases), cloud.start.bind(cloud), cloud.active.bind(cloud)];
   vi.spyOn(leases, "extendLease").mockImplementationOnce(async (...lease) => {
     const extended = await extend(...lease);
-    cloud.now += 60 * SECOND;
+    cloud.now += seconds.extension * SECOND;
     return extended;
   });
-  const start = cloud.start.bind(cloud);
-  let taken: boolean | undefined;
   vi.spyOn(cloud, "start").mockImplementationOnce(async (...run) => {
-    cloud.now += 30 * SECOND;
-    cloud.now += 29 * SECOND;
-    taken = await leases.takeLease("run-start:extract", "a server 29 seconds ahead", 120);
-    cloud.now -= 29 * SECOND;
+    cloud.now += seconds.start * SECOND - 1;
+    await second();
+    cloud.now += 1;
+    cloud.listedAfter = seconds.listing * SECOND;
+    vi.spyOn(cloud, "active").mockImplementationOnce(async (kind) => {
+      cloud.now += cloud.listedAfter - 1;
+      await second();
+      cloud.now += 1;
+      return active(kind);
+    });
     return start(...run);
   });
-  await launcher({ now: () => cloud.now }).launchArchiveExtractor(archive("j1"));
-  expect([cloud.runs.size, taken]).toEqual([1, false]);
+  await launcher({ maxRunning: 1, now: () => cloud.now }).launchArchiveExtractor(archive("j1")).catch(() => {});
+  await second();
+  expect([...cloud.runs.values()].map(({ subject }) => subject)).toEqual([expected]);
 });
 
 test("a launch gives the lease back, whether it starts a run or not", async () => {
