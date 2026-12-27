@@ -989,10 +989,11 @@ every URL form, cookie/Basic proof, `private` caching, credentialed CORS
   step.
 
   The IP is `CF-Connecting-IP`, else the first hop of `X-Forwarded-For`.
-  Unless `TRUST_PROXY=true`, the Node runtime deletes an incoming
-  `CF-Connecting-IP` and sets `X-Forwarded-For` to the socket address before
-  the app runs, so a client that reaches the process directly cannot pick its
-  own bucket. On Workers the edge sets `CF-Connecting-IP`.
+  On Workers the edge sets `CF-Connecting-IP`. The Node runtime always deletes
+  it, and sets `X-Forwarded-For` to the client's address before the app runs:
+  the socket address, or with `TRUSTED_PROXY_HOPS` the entry that the
+  outermost trusted proxy appended. Only with `TRUST_PROXY=true`, which is for
+  a proxy that replaces the header, does it keep `X-Forwarded-For` as it came.
 - **Successful checks are memoized.** 100 000 iterations cost tens of
   milliseconds of CPU, and a tool sending Basic pays them on every tile.
   Each isolate remembers successful checks for 300 seconds, at most 1,000
