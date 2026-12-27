@@ -18,7 +18,7 @@
  *
  * Runtime-agnostic (ADR-012): keys and rules only, no I/O.
  */
-import { MAX_UPLOAD_EXPIRY_SECONDS } from "../asset/usecase/create-upload-session";
+import { SINGLE_UPLOAD_EXPIRY_SECONDS } from "../asset/usecase/create-upload-session";
 import { storageKey, versionStorageKey } from "../asset/usecase/shared";
 
 export const BLOB_PREFIX = "blobs/";
@@ -125,15 +125,18 @@ export interface Retirement {
 }
 
 /**
- * The retirement of a first upload's classic object. A presigned URL can still
- * write that key until it expires, whatever happened to the row, so the grace
- * period starts no earlier than that; `createdAt` is when the session began.
+ * The retirement of a classic object. The presigned URL of a single upload can
+ * still write that key until it expires, whatever happened to the row, so the
+ * grace period starts no earlier than that. Those of an upload in parts cannot,
+ * once the parts are joined. `createdAt` is when the session of an asset began,
+ * or when that of a version was completed.
  */
 export function classicRetirement(asset: { id: string; filename: string; createdAt: number }, now: number): Retirement {
-  return {
-    key: storageKey(asset.id, asset.filename),
-    since: Math.max(now, asset.createdAt + MAX_UPLOAD_EXPIRY_SECONDS * 1000),
-  };
+  return { key: storageKey(asset.id, asset.filename), since: linkOver(asset.createdAt, now) };
+}
+
+export function linkOver(createdAt: number, now: number): number {
+  return Math.max(now, createdAt + SINGLE_UPLOAD_EXPIRY_SECONDS * 1000);
 }
 
 /**

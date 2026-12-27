@@ -19,6 +19,7 @@ import type { SubrequestBudget } from "../cleanup/usecase";
 import type { ProjectStore } from "../project/repository";
 import { QuotaExceeded } from "../usage/quota";
 import type { BlobRefStore } from "./repository";
+import { LINK_GRACE_MS } from "../asset/usecase/create-upload-session";
 import { BLOB_GRACE_MS, BLOB_PREFIX, blobObjects, blobOfObject, blobScope, newBlobRef, type ClassicKey } from "./model";
 
 /** What a direct upload needs to place its bytes. */
@@ -215,6 +216,29 @@ export async function sweepBlobs(
   else if (cursor) await deps.cache.delete(ORPHAN_CURSOR_KEY);
   budget.charge();
   return result;
+}
+
+const MAX_RESENT_PER_RUN = 50;
+/** Calls of a cleanup run that only `deleteResent` may use: the list, a delete of all together, five one by one, and the record. */
+export const RESENT_RESERVE = 8;
+
+/**
+ * Deletes what a client sent again through its link after the asset or version
+ * was deleted. Nobody counts those bytes, so this does not wait for the sweep:
+ * it comes an hour after the link expired, once for each key. The sweep still
+ * takes what a very slow transfer brings in later. Returns how many keys are settled.
+ */
+export async function deleteResent(
+  { blobRefs, storage }: { blobRefs: BlobRefStore; storage: FileStorage }, budget: SubrequestBudget, now = Date.now(),
+): Promise<number> {
+  const due = await blobRefs.listResent(now - LINK_GRACE_MS, MAX_RESENT_PER_RUN);
+  budget.charge();
+  if (due.length === 0 || !budget.canAfford(2)) return 0;
+  const gone = await deleteObjects(storage, due, budget);
+  if (gone.length === 0) return 0;
+  await blobRefs.resentDeleted(gone, now);
+  budget.charge();
+  return gone.length;
 }
 
 /** Delete what is due, a page at a time. False when the budget ran out first. */
