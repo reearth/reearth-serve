@@ -79,7 +79,7 @@ export interface BlobRefStore {
   giveUp(keys: string[], rowId: string, now: number): Promise<void>;
   /**
    * The sessions that still hold room under a quota although their links
-   * expired at `before` or earlier, oldest first. Direct uploads are not among
+   * expired at `before` or earlier, in no order. Direct uploads are not among
    * them: they hold none, and may take longer than that.
    */
   listExpiredUploads(before: number, limit: number): Promise<ExpiredUpload[]>;

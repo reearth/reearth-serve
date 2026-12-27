@@ -29,12 +29,12 @@ function lacksHash(file: CreateUploadSessionBody): boolean {
   return !file.sha256 && (file.partCount ?? 1) === 1;
 }
 
-/** Before any URL is signed. The reservation asks again and holds the room. A file the client gzips is stored smaller than declared, so only a full scope refuses it. Returns what `admit` does. */
+/** Before any URL is signed. The reservation asks again and holds the room. A file the client gzips is stored smaller than declared, so only a full scope refuses it. Returns what `admitSession` does. */
 async function admitDeclared(
   c: Context<AppEnv>, project: Project | null,
   file: Parameters<typeof gzippedByClient>[0],
 ): Promise<number | null> {
-  return c.get("storageUsage").admit(usageScopes(project), gzippedByClient(file) ? 1 : file.size);
+  return c.get("storageUsage").admitSession(usageScopes(project), gzippedByClient(file) ? 1 : file.size);
 }
 
 export function registerCreateUploadSessionRoute(app: Hono<AppEnv>) {

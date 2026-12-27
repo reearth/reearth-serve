@@ -369,10 +369,10 @@ export interface StorageUsageStore {
    * `scopes`, next to what is stored and what unfinished uploads hold. For all
    * the bytes of an unfinished upload, `upload` is its ID, or the key that its
    * session reserved: what it holds itself is then not counted a second time.
-   *
-   * Returns the room there was before those bytes, or null without a quota.
    */
-  admit(scopes: string[], sizeBytes: number, upload?: string): Promise<number | null>;
+  admit(scopes: string[], sizeBytes: number, upload?: string): Promise<void>;
+  /** The same for a presigned session that declares `sizeBytes`. Returns the most that it can hold, null without a quota. */
+  admitSession(scopes: string[], sizeBytes: number): Promise<number | null>;
   /** `assetCount` is the number of assets added or removed: 0 for a version. */
   increment(scope: string, sizeBytes: number, assetCount: number): Promise<void>;
   decrement(scope: string, sizeBytes: number, assetCount: number): Promise<void>;

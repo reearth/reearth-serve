@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { SignJWT, type JWTVerifyGetKey } from "jose";
 import { createApp } from "../../core/app";
 import { handleScheduled } from "../../core/cleanup/handler";
+import { SubrequestBudget } from "../../core/cleanup/usecase";
+import { endExpiredUploads } from "../../core/asset/usecase/end-upload";
 import type { UploadPart } from "../../core/asset/model";
 import { buildNodeRuntime, type NodeRuntime } from "./deps";
 
@@ -157,9 +159,8 @@ describe("an upload that nobody finishes", () => {
     const admit = storageUsage.admit.bind(storageUsage);
     // The last step before the asset is written.
     const cleaned = vi.spyOn(storageUsage, "admit").mockImplementationOnce(async (...args) => {
-      const room = await admit(...args);
+      await admit(...args);
       await handleScheduled(runtime.deps);
-      return room;
     });
     expect((await complete(uploadId)).status).toBe(404);
     expect(cleaned).toHaveBeenCalled();
@@ -172,12 +173,30 @@ describe("an upload that nobody finishes", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const began = Date.now();
     await open(inParts(80));
-    vi.spyOn(runtime.deps.presignedUrls!, "abortMultipartUpload").mockRejectedValueOnce(new Error("503"));
-    await cleanAt(began + 2 * HOUR + MINUTE);
-    await expectRoom(20);
-    await cleanAt(began + 2 * HOUR + 10 * MINUTE);
+    const abort = vi.spyOn(runtime.deps.presignedUrls!, "abortMultipartUpload").mockRejectedValue(new Error("503"));
+    for (const hours of [2, 6, 24]) {
+      await cleanAt(began + hours * HOUR + MINUTE);
+      await expectRoom(20);
+    }
+    expect(abort).toHaveBeenCalledTimes(3);
+    abort.mockRestore();
+    await cleanAt(began + 24 * HOUR + 10 * MINUTE);
     await expectRoom(100);
     expect(inStore.size).toBe(0);
+  });
+
+  test("does not wait for the many before it that the store does not abort", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const began = Date.now();
+    await start({ STORAGE_QUOTA_PROJECT_BYTES: "1000" });
+    for (const id of ["a", "b"]) await runtime.deps.projects.save({ id, name: id, createdAt: 1, updatedAt: 1, ownerId: "u1" });
+    for (let i = 0; i < 50; i++) await open(inParts(1));
+    vi.spyOn(runtime.deps.presignedUrls!, "abortMultipartUpload").mockRejectedValue(new Error("503"));
+    vi.setSystemTime(began + MINUTE);
+    await open(single(1000), "b");
+    // Which ones a run takes is left to chance.
+    for (let run = 0; run < 5; run++) await cleanAt(began + 2 * HOUR + (2 + run) * MINUTE);
+    await expectRoom(1000);
   });
 
   test("does not keep the others from ending when the store fails for it, and leaves no bytes a day later", async () => {
@@ -205,6 +224,23 @@ describe("an upload that nobody finishes", () => {
     await expectRoom(100);
   });
 
+  test.each([[7, 0], [8, 1], [14, 1], [15, 2]])("is ended when a run can still make %i calls: %i of two", async (calls, ended) => {
+    const began = Date.now();
+    for (let i = 0; i < 2; i++) await open(inParts(40));
+    const deps = { ...runtime.deps, sessions: runtime.deps.uploadSessions };
+    expect(await endExpiredUploads(deps, new SubrequestBudget(calls), began + 2 * HOUR + MINUTE)).toBe(ended);
+    expect(inStore.size).toBe(2 - ended);
+  });
+
+  test("is not reported as ended while the store does not abort it", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const began = Date.now();
+    await open(inParts(80));
+    vi.spyOn(runtime.deps.presignedUrls!, "abortMultipartUpload").mockRejectedValue(new Error("503"));
+    const deps = { ...runtime.deps, sessions: runtime.deps.uploadSessions };
+    expect(await endExpiredUploads(deps, new SubrequestBudget(100), began + 2 * HOUR + MINUTE)).toBe(0);
+  });
+
   test("does not end a direct upload that takes hours", async () => {
     const began = Date.now();
     const { blobRefs } = runtime.deps;
@@ -220,6 +256,18 @@ describe("the life of a link", () => {
     await start({ STORAGE_QUOTA_PROJECT_BYTES: String(16 * GIB) });
     await runtime.deps.projects.save({ id: "a", name: "a", createdAt: 1, updatedAt: 1, ownerId: "u1" });
     await open({ filename: "a.json", size: 1024 * GIB, partCount: 2, contentEncoding: "gzip" });
+    expect(lifetimes).toEqual([8192, 8192]);
+  });
+
+  test("of a new version follows the scope with the least room", async () => {
+    const GIB = 1024 ** 3;
+    await start({ STORAGE_QUOTA_PROJECT_BYTES: String(32 * GIB), STORAGE_QUOTA_WORKSPACE_BYTES: String(16 * GIB) });
+    const { workspace } = (await call("POST", "/workspaces", JSON.stringify({ name: "W" }), { ...owner, ...JSON_TYPE })).body;
+    await runtime.deps.projects.save({ id: "a", name: "a", createdAt: 1, updatedAt: 1, ownerId: "u1", workspaceId: workspace.id });
+    const { asset } = (await direct(1, "a")).body;
+    const file = { filename: "a.json", size: 1024 * GIB, partCount: 2, contentEncoding: "gzip" };
+    const { status } = await call("POST", `/assets/${asset.id}/uploads`, JSON.stringify(file), { ...owner, ...JSON_TYPE });
+    expect(status).toBe(201);
     expect(lifetimes).toEqual([8192, 8192]);
   });
 
@@ -246,13 +294,18 @@ describe("an upload whose project or asset is deleted", () => {
   }
 
   describe.each(["project", "asset"] as const)("%s", (target) => {
-    test.each(["arrived", "missing"])("keeps its room while its link can take a file, with the first one %s", async (file) => {
+    test.each([
+      ["arrived", "before"], ["missing", "before"], ["arrived", "after"], ["missing", "after"],
+    ])("keeps its room until an hour after its link, with the file %s and a completion %s the link expired", async (file, at) => {
       const began = Date.now();
       const { uploadId, key, remove } = await orphan(target, single(80));
       await remove();
       if (file === "arrived") await arrive(key, 80);
+      if (at === "after") vi.setSystemTime(began + 90 * MINUTE);
       expect((await complete(uploadId)).status).toBe(404);
       expect((await complete(uploadId)).status).toBe(404);
+      await expectRoom(20);
+      await cleanAt(began + 2 * HOUR - MINUTE);
       await expectRoom(20);
       await cleanAt(began + 2 * HOUR + MINUTE);
       await expectRoom(100);
@@ -291,6 +344,24 @@ describe("anonymous uploads", () => {
     expect((await open(single(100), null)).status).toBe(201);
     expect((await open(single(1), null)).status).toBe(413);
     expect((await direct(400, null)).status).toBe(201);
+  });
+
+  test("a link lives no longer than the room of one session takes", async () => {
+    const GIB = 1024 ** 3;
+    await start({ STORAGE_QUOTA_ANONYMOUS_BYTES: String(100 * GIB) });
+    const compressed = (size: number) => open({ filename: "a.json", size: size * GIB, partCount: 1, contentEncoding: "gzip", sha256: zeros(1) }, null);
+    await compressed(1000);
+    expect(lifetimes).toEqual([25 * 512]);
+    for (const size of [25, 25, 24]) await open({ filename: "a.bin", size: size * GIB, partCount: 2 }, null);
+    lifetimes = [];
+    await compressed(1000);
+    expect(lifetimes).toEqual([3600]);
+  });
+
+  test("the smallest quota has room for one session", async () => {
+    await start({ STORAGE_QUOTA_ANONYMOUS_BYTES: "1" });
+    expect((await open(single(1), null)).status).toBe(201);
+    expect((await open(single(1), null)).status).toBe(413);
   });
 
   test("a session that began before they were turned off is not completed", async () => {

@@ -8,7 +8,7 @@ import type { BlobRefStore } from "../../blob/repository";
 import type { SubrequestBudget } from "../../cleanup/usecase";
 import type { UploadSession } from "../model";
 import type { FileStorage, PresignedUrlGenerator, UploadSessionStore } from "../repository";
-import { storageKey, versionStorageKey } from "./shared";
+import { containerIndexKey, storageKey, versionStorageKey } from "./shared";
 
 export interface EndUploadDeps {
   sessions: UploadSessionStore;
@@ -26,23 +26,34 @@ export function openUpload({ id, assetId, filename, expiresAt, s3UploadId }: Upl
 
 /**
  * Ends an upload that no completion may use any more, unless it has become an
- * asset or a version.
+ * asset or a version. False when the store did not abort its parts. Then
+ * nothing has changed.
  *
- * An upload in parts is over once the store has aborted it, and its bytes and
- * its room go at once. The link of a single upload cannot be called back, and
- * takes a file again after the first one was deleted. So that upload keeps its
- * room and its key until `endExpiredUploads` ends it.
+ * An upload in parts gives its room back at once. The link of a single upload
+ * cannot be withdrawn, so that one keeps its key and its room until
+ * `endExpiredUploads` ends it, or the sweep where there is no quota.
  */
-export async function endUpload(deps: EndUploadDeps, upload: OpenUpload, now = Date.now()): Promise<void> {
-  const { sessions, blobRefs, storage } = deps;
+export async function endUpload(deps: EndUploadDeps, upload: OpenUpload, now = Date.now()): Promise<boolean> {
+  const { sessions, blobRefs } = deps;
   const { id, key, expiresAt, s3UploadId } = upload;
-  // The session stays for the next attempt, which needs the ID of the parts.
-  if (s3UploadId && !(await partsEnded(deps, key, s3UploadId))) return;
-  const over = s3UploadId !== undefined || expiresAt <= now;
-  const state = async () => (await blobRefs.find(key))?.state;
-  if (over || await state() !== "uploading") await blobRefs.giveUp([key], id, Math.max(now, expiresAt));
-  if (over && await state() === "retired") await storage.delete(key);
+  if (s3UploadId) return release(deps, upload, now);
+  const open = (await blobRefs.find(key))?.state === "uploading";
+  // No file can arrive for the index that a failed completion may have written.
+  const unused = open ? containerIndexKey(key.slice(0, key.lastIndexOf("/"))) : key;
+  await blobRefs.giveUp([unused], id, Math.max(now, expiresAt));
   await sessions.delete(id);
+  return true;
+}
+
+/** Closes the upload, and then its room and its bytes go. */
+async function release(deps: EndUploadDeps, { id, key, expiresAt, s3UploadId }: OpenUpload, now: number): Promise<boolean> {
+  const { sessions, blobRefs, storage } = deps;
+  // The session stays for the next attempt, which needs the ID of the parts.
+  if (s3UploadId && !(await partsEnded(deps, key, s3UploadId))) return false;
+  await blobRefs.giveUp([key], id, Math.max(now, expiresAt));
+  if ((await blobRefs.find(key))?.state === "retired") await storage.delete(key);
+  await sessions.delete(id);
+  return true;
 }
 
 /** Whether the store takes no more parts: it aborted the upload, or has joined them already. */
@@ -66,7 +77,7 @@ const CALLS_PER_UPLOAD = 7;
 /** Calls of a cleanup run that only `endExpiredUploads` may use: the list and five uploads. */
 export const EXPIRED_UPLOADS_RESERVE = 1 + 5 * CALLS_PER_UPLOAD;
 
-/** Ends the uploads that hold room and whose links expired an hour ago. Returns how many it went through. */
+/** Ends the uploads that hold room and whose links expired an hour ago. Returns how many it ended. */
 export async function endExpiredUploads(deps: EndUploadDeps, budget: SubrequestBudget, now = Date.now()): Promise<number> {
   const due = await deps.blobRefs.listExpiredUploads(now - LINK_GRACE_MS, MAX_UPLOADS_PER_RUN);
   budget.charge();
@@ -77,8 +88,7 @@ export async function endExpiredUploads(deps: EndUploadDeps, budget: SubrequestB
     try {
       const id = key.split("/").at(-2)!;
       const session = await deps.sessions.find(id);
-      await endUpload(deps, { id, key, expiresAt: expiredAt, s3UploadId: session?.s3UploadId }, now);
-      done++;
+      if (await release(deps, { id, key, expiresAt: expiredAt, s3UploadId: session?.s3UploadId }, now)) done++;
     } catch (e) {
       console.error(`Could not end the upload of ${key}, left for a later run:`, e);
     }

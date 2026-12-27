@@ -41,24 +41,31 @@ export function heldBeside(scope: string, except?: string): string {
 
 const usedBytes = (scope: string) => `COALESCE((SELECT total_size FROM storage_usage WHERE scope = ${scope}), 0)`;
 
-/** One of them holds at most this share of the anonymous quota, so that no single request closes sessions to all others. */
-const ANONYMOUS_SESSION_SHARE = 4;
+/** One of them holds at most this part of the anonymous quota, rounded up, so that several can be open at once. */
+const ANONYMOUS_SESSION_PART = 4;
 
 /** The room that is left for one more session in each of the limited scopes ?1. The LIMIT keeps SQLite from adding it up again at each use of `room`. */
 const ROOM_LEFT = `
-  SELECT scope, CASE WHEN scope = 'anonymous' THEN MIN(bytes - MAX(used, held), bytes / ${ANONYMOUS_SESSION_SHARE}) ELSE bytes - used - held END AS room
+  SELECT scope, CASE WHEN scope = 'anonymous' THEN MIN(bytes - MAX(used, held), (bytes + ${ANONYMOUS_SESSION_PART - 1}) / ${ANONYMOUS_SESSION_PART}) ELSE bytes - used - held END AS room
     FROM (SELECT l.scope, l.bytes, ${usedBytes("l.scope")} AS used, ${heldBytes("l.scope")} AS held
             FROM (SELECT json_extract(value, '$.scope') AS scope, json_extract(value, '$.limit') AS bytes FROM json_each(?1)) AS l) LIMIT -1`;
 
-/** `limited` with the bytes that still fit in each, for `upload` if given. */
-export async function roomLeft(db: SqlClient, limited: LimitedScope[], upload?: string): Promise<(LimitedScope & { room: number })[]> {
+/** The first of `limited` that `size` more bytes would take over its limit. `upload` is the one they belong to. */
+export async function scopeWithoutRoom(db: SqlClient, limited: LimitedScope[], size: number, upload?: string): Promise<LimitedScope | null> {
   const rows = await queryAll(
     db,
     `SELECT value AS scope, ${usedBytes("value")} + ${heldBeside("value", "?2")} AS used FROM json_each(?1)`,
     [JSON.stringify(limited.map((l) => l.scope)), upload ?? null],
   );
   const used = new Map(rows.map((row) => [row.scope, Number(row.used)]));
-  return limited.map((l) => ({ ...l, room: l.limit - (used.get(l.scope) ?? 0) }));
+  return limited.find(({ scope, limit }) => (used.get(scope) ?? 0) + size > limit) ?? null;
+}
+
+/** The bytes that one more session can hold in each of `limited`. */
+export async function sessionRooms(db: SqlClient, limited: LimitedScope[]): Promise<(LimitedScope & { room: number })[]> {
+  const rows = await queryAll(db, ROOM_LEFT, [JSON.stringify(limited)]);
+  const rooms = new Map(rows.map((row) => [row.scope, Number(row.room)]));
+  return limited.map((l) => ({ ...l, room: rooms.get(l.scope)! }));
 }
 
 /** How the errors of SQLite, D1 and libSQL name the column that refused. */
@@ -105,14 +112,18 @@ export class UploadHolds {
     ];
   }
 
-  /** The reserved keys that hold room and whose links expired at `before` or earlier, oldest first. */
+  /**
+   * The reserved keys that hold room and whose links expired at `before` or
+   * earlier. In no order, so that uploads that cannot be ended yet do not keep
+   * the others waiting.
+   */
   async expired(before: number, limit: number): Promise<ExpiredUpload[]> {
     if (Object.values(this.quotas).every((quota) => quota === null)) return [];
     const rows = await queryAll(
       this.db,
       `SELECT key, zero_since FROM blob_refs
          WHERE state = 'uploading' AND ref_count = 0 AND zero_since <= ?1 AND EXISTS (SELECT 1 FROM upload_holds WHERE upload = blob_refs.key)
-         ORDER BY zero_since LIMIT ?2`,
+         ORDER BY RANDOM() LIMIT ?2`,
       [before, limit],
     );
     return rows.map((row) => ({ key: String(row.key), expiredAt: Number(row.zero_since) }));

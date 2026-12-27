@@ -316,7 +316,7 @@ describe("the room that a presigned session holds", () => {
     expect(await room(usage)).toBe(40);
   });
 
-  test("the expired ones are those that hold room, are open, and whose links are over, oldest first", async () => {
+  test("the expired ones are those that hold room, are open, and whose links are over", async () => {
     const { blobs, writes } = stores({ project: 100 });
     for (const [id, expiresAt] of [["late", 2001], ["due", 2000], ["older", 1000], ["done", 900], ["given-up", 800]] as const) {
       await blobs.reserve(session(id), expiresAt, reservation(10));
@@ -324,9 +324,9 @@ describe("the room that a presigned session holds", () => {
     await blobs.reserve(session("no-room"), 500);
     await writes.createAsset({ asset: asset("done", 10), usageScopes: SCOPES, original: { kind: "classic", key: session("done").key } });
     await blobs.giveUp([session("given-up").key], "given-up", 800);
-    const older = { key: "assets/older/f", expiredAt: 1000 };
-    expect(await blobs.listExpiredUploads(2000, 10)).toEqual([older, { key: "assets/due/f", expiredAt: 2000 }]);
-    expect(await blobs.listExpiredUploads(2000, 1)).toEqual([older]);
+    const due = await blobs.listExpiredUploads(2000, 10);
+    expect(due.sort((a, b) => a.expiredAt - b.expiredAt)).toEqual([{ key: "assets/older/f", expiredAt: 1000 }, { key: "assets/due/f", expiredAt: 2000 }]);
+    expect(await blobs.listExpiredUploads(2000, 1)).toHaveLength(1);
   });
 });
 
@@ -340,6 +340,7 @@ test("without a quota no statement is added", async () => {
   const { blobs, compat, usage, writes } = stores({});
   expect(await counted(() => blobs.reserve({ key: "assets/s1/f", rowId: "s1" }, 1000, { usageScopes: SCOPES, bytes: 1, exact: true }))).toBe(1);
   expect(await counted(() => usage.admit(SCOPES, 1))).toBe(0);
+  expect(await counted(() => usage.admitSession(SCOPES, 1))).toBe(0);
   expect(await counted(() => blobs.listExpiredUploads(2000, 10))).toBe(0);
   expect(await counted(() => compat.createUpload(upload("u1"), 0, SCOPES))).toBe(1);
   expect(await counted(() => compat.updateUpload("u1" as UploadId, 0, open(1)))).toBe(1);

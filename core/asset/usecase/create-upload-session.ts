@@ -12,10 +12,10 @@ import type { BlobRefStore } from "../../blob/repository";
 // R2 itself allows presigned expiry up to 7 days.
 const MIN_UPLOAD_EXPIRY_SECONDS = 3600; // 1 hour
 /**
- * How much longer than its URLs a session is kept: `endExpiredUploads` needs
- * the ID of a multipart upload an hour later, and may need a second attempt.
+ * How much longer than its URLs a session is kept: until the sweep has taken
+ * its key. `endExpiredUploads` needs the ID of a multipart upload until then.
  */
-const SESSION_KEPT_SECONDS = 2 * 3600;
+const SESSION_KEPT_SECONDS = 25 * 3600;
 /** No URL of a session outlives this. */
 export const MAX_UPLOAD_EXPIRY_SECONDS = 24 * 3600; // 24 hours
 const ASSUMED_UPLOAD_BYTES_PER_SECOND = 2 * 1024 * 1024;
@@ -51,7 +51,7 @@ export async function createUploadSession(
     blobRefs?: BlobRefStore;
     /** The scopes under whose quotas the session holds room until it ends (ADR-004). */
     usageScopes?: string[];
-    /** What is left under those quotas. The upload stores no more, so its URLs live no longer than that much takes. */
+    /** The most that the session can hold under those quotas. The upload stores no more, so its URLs live no longer than that much takes. */
     room?: number | null;
     /** The asset the upload adds a version to. Omitted, completing the session creates an asset. */
     assetId?: string;

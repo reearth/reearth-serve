@@ -129,10 +129,10 @@ describe("quotas inside the write", () => {
   test("the early check refuses only what cannot fit", async () => {
     await setCounter("project:p1", 90, 1);
     const limited = new SqlStorageUsageStore(sql, { ...NO_QUOTAS, project: 100 });
-    await expect(limited.admit(["project:p1", "workspace:w1"], 10)).resolves.toBe(10);
+    await expect(limited.admit(["project:p1", "workspace:w1"], 10)).resolves.toBeUndefined();
     await expect(limited.admit(["project:p1", "workspace:w1"], 11)).rejects.toMatchObject({ kind: "project" });
     await expect(limited.admit(["project:new"], 101)).rejects.toMatchObject({ kind: "project" });
-    await expect(usage.admit(["project:p1"], Number.MAX_SAFE_INTEGER)).resolves.toBeNull();
+    await expect(usage.admit(["project:p1"], Number.MAX_SAFE_INTEGER)).resolves.toBeUndefined();
   });
 });
 
