@@ -3,7 +3,7 @@ import { limitedScopes, QuotaExceeded, type LimitedScope, type StorageQuotas } f
 import type { UsageCorrection, UsageLedger } from "../../core/usage/reconcile";
 import { parseUsageScope, type UsageScopeKind } from "../../core/usage/scope";
 import { queryAll, queryFirst } from "./helpers";
-import { heldBeside, scopeWithoutRoom } from "./upload-holds";
+import { heldBeside, scopeWithoutRoom, sessionRooms } from "./upload-holds";
 
 // --- Quotas ---
 
@@ -16,6 +16,16 @@ export async function admitUsage(db: SqlClient, quotas: StorageQuotas, scopes: s
   if (limited.length === 0) return;
   const full = await scopeWithoutRoom(db, limited, size, upload);
   if (full) throw new QuotaExceeded(full.kind);
+}
+
+/** The same for a session that declares `size` bytes. Returns the most that it can hold, null without a quota. */
+export async function admitSession(db: SqlClient, quotas: StorageQuotas, scopes: string[], size: number): Promise<number | null> {
+  const limited = limitedScopes(quotas, scopes);
+  if (limited.length === 0) return null;
+  const rooms = await sessionRooms(db, limited);
+  const full = rooms.find(({ room }) => size > room);
+  if (full) throw new QuotaExceeded(full.kind);
+  return Math.min(...rooms.map(({ room }) => room));
 }
 
 /**

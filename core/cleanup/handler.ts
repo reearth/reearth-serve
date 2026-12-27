@@ -1,5 +1,6 @@
 import type { CleanupPendingStore } from "./repository";
 import { cleanupExpiredAssets, drainPendingCleanups, SubrequestBudget } from "./usecase";
+import { endExpiredUploads, EXPIRED_UPLOADS_RESERVE } from "../asset/usecase/end-upload";
 import { SWEEP_RESERVE, sweepBlobs } from "../blob/usecase";
 import { hostingOnExtractionComplete } from "../site/hosting";
 import { purgeReleasedSiteHosts, releaseOutstandingCertificates } from "../site/usecase";
@@ -59,6 +60,7 @@ export async function handleScheduled(deps: Deps): Promise<void> {
   // get a turn. Those who asked for a delete, an import or a notice wait for it.
   const afterRecount = NOTICE_COST + IMPORT_COST;
   const afterSweep = RECOUNT_SHARE + afterRecount;
+  const afterQueue = EXPIRED_UPLOADS_RESERVE + SWEEP_RESERVE + afterSweep;
   const budget = new SubrequestBudget(deps.limits.subrequestBudget);
 
   // One step that fails must not keep the ones after it from running. The run
@@ -79,7 +81,7 @@ export async function handleScheduled(deps: Deps): Promise<void> {
   const longQueue = waiting?.length === LONG_QUEUE;
   budget.hold(longQueue
     ? budget.cap - budget.spent - EXPIRY_SHARE_BESIDE_LONG_QUEUE
-    : QUEUE_SHARE + SWEEP_RESERVE + afterSweep);
+    : QUEUE_SHARE + afterQueue);
 
   const expire = async () => {
     const result = await step("deleting expired assets", () => cleanupExpiredAssets(metadata, storage, jobs, deps, {
@@ -108,7 +110,7 @@ export async function handleScheduled(deps: Deps): Promise<void> {
   }
 
   // Drain R2 prefixes that earlier DELETE requests couldn't finish inline.
-  budget.hold(SWEEP_RESERVE + afterSweep);
+  budget.hold(afterQueue);
   const drainResult = await step("emptying queued prefixes", () => drainPendingCleanups(storage, pending, budget, { maxPrefixes: MAX_PREFIXES_PER_TICK }));
   failures.push(...(drainResult?.failures ?? []));
   if (drainResult && (drainResult.drainedPrefixes.length > 0 || drainResult.budgetExhausted)) {
@@ -117,6 +119,10 @@ export async function handleScheduled(deps: Deps): Promise<void> {
   }
   if (longQueue) await expire();
   await step("counting what still waits", () => logBacklog(pending, budget));
+
+  budget.hold(SWEEP_RESERVE + afterSweep);
+  const ended = await step("ending expired uploads", () => endExpiredUploads({ ...deps, sessions: deps.uploadSessions }, budget));
+  if (ended) console.log(`Cleanup: ${ended} uploads whose links have expired are over`);
 
   // Stored originals (ADR-017 §5): objects past their grace period with no
   // reference, and one page of orphan reconciliation.

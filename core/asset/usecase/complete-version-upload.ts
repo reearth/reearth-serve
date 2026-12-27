@@ -11,6 +11,7 @@ import type { JobQueue } from "../../queue/port";
 import type { ThumbnailMessage } from "../../thumbnail/queue";
 import { DeclaredSizeExceededError, UploadUnderVerificationError } from "../integrity";
 import { newVersionVerificationJob, versionVerificationMessage, type VersionVerificationMessage } from "../version-verification";
+import { endUpload, openUpload } from "./end-upload";
 import { finaliseArchive } from "./finalise-archive";
 import { endRefusedSession, inspectUpload, uploadedObject } from "./session-object";
 import { versionRoot, versionStorageKey } from "./shared";
@@ -87,7 +88,7 @@ export async function completeVersionUpload(
       return answer(written);
     }
     if (!(e instanceof AssetGone) && reserved) throw e;
-    await abandonVersionUpload(deps, session);
+    await endUpload(deps, openUpload(session));
     return null;
   };
 
@@ -168,20 +169,6 @@ export async function completeVersionUpload(
   }
   await sessions.delete(session.id);
   return answer(committed);
-}
-
-/** End a session whose asset or version was deleted before these bytes arrived. The sweep deletes what it uploaded. */
-export async function abandonVersionUpload(
-  deps: Pick<CompleteVersionUploadDeps, "sessions" | "blobRefs" | "presignedUrls">, session: VersionUploadSession,
-): Promise<void> {
-  const key = versionStorageKey(session.assetId, session.id, session.filename);
-  if (session.s3UploadId) {
-    // Fails for an upload that was already completed, whose object is given up below.
-    await deps.presignedUrls?.abortMultipartUpload(key, session.s3UploadId)
-      .catch((e: unknown) => console.warn(`Could not abort the multipart upload of ${key}:`, e));
-  }
-  await deps.blobRefs.giveUp([key], session.id, urlsEnd(session));
-  await deps.sessions.delete(session.id);
 }
 
 /** Until then a URL of the session can write its key again. */
