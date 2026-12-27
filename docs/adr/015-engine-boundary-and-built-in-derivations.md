@@ -15,7 +15,7 @@
 | Archive extraction and image thumbnails (§4) | Built. They came before this ADR and keep their own storage, addresses and rules |
 | Events that tell an application about new work (ADR-007) | Built. An application gets them as webhooks, which an admin of the workspace sets up once the operator has turned webhooks on. The event log is for admins too |
 | Sign-in for programs | ADR-016 decision 11. Off until `SERVICE_CLIENTS` is set. A program is a viewer or an editor, never an admin |
-| Slots (§3) and `derivedFrom` (§3a) | Not built. A separate ADR sets their API and storage before any code. Both need version IDs for first uploads (ADR-005), which are off until `ORIGINAL_VERSIONS=on` |
+| Slots (§3) and `derivedFrom` (§3a) | Not built. [ADR-021](021-derived-slots-and-sources.md) proposes their API and storage. Both need version IDs for first uploads (ADR-005), which are off until `ORIGINAL_VERSIONS=on` |
 | Header metadata and the other candidates (§4) | Not built and not planned. Each needs its own ADR |
 
 **What accepting this ADR commits us to**
@@ -25,7 +25,7 @@
    date and never makes one again. A slot shares the fate of its version: it is
    deleted with it and has the access mode of its asset. An asset with
    `derivedFrom` is independent: a later change to a source does not touch it.
-3. Slots and `derivedFrom` get their own ADR before any code.
+3. Slots and `derivedFrom` are built as ADR-021 decides, once it is accepted.
 
 **What Serve gives up with ADR-006**
 
@@ -201,7 +201,7 @@ another form".
   version of the tool as a claim and does not verify them. It keeps no hash of the
   processor or its settings.
 - **One result per role.** The first result that Serve has saved wins. The same
-  bytes sent again get the same answer, so a retry is safe. Other bytes are
+  result sent again gets the same answer, so a retry is safe. Another one is
   refused with 409. To replace a result, an application deletes it first.
 - **No reservation.** Serve does not know that somebody is working on a slot, so
   two applications can do the same work twice. A later ADR can add a claim that
@@ -339,8 +339,8 @@ and anything else needs its own ADR.
 | Restrict who may read | Access modes and delivery tokens (ADR-014) |
 | Sign in as a program | A client-credentials token of the OIDC provider (ADR-016 decision 11) |
 
-Slots and `derivedFrom` need `ORIGINAL_VERSIONS=on` (ADR-005). Without it a first
-upload has no version ID: it is not in the list of versions, cannot have a slot
+For a first upload, slots and `derivedFrom` need `ORIGINAL_VERSIONS=on` (ADR-005).
+Without it a first upload has no version ID: it is not in the list of versions, cannot have a slot
 and cannot be named as a source. A few old assets never get one. Turning the
 setting on sends one `asset.version.created` for each asset of a project that
 gets one, so an application must decide which of them to convert.
@@ -454,8 +454,6 @@ graph, that is the signal to reconsider it.
 
 ## Follow-ups
 
-- ADR for slots and `derivedFrom`: the API, storage and clean-up, limits, role
-  names, and how the API lists a version's slots and sources.
 - ADR for header metadata extraction and the per-asset STAC Item, when somebody
   needs it.
 - Whether GeoTIFF → COG enters the set or stays in untiled Phase 3, when

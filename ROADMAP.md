@@ -279,7 +279,7 @@ Record where a converted or combined result came from. Serve builds no dependenc
 
 Nothing in this phase is built.
 
-- [ ] **ADR for slots and `derivedFrom`**: API, storage and clean-up, limits, role names
+- [ ] **ADR for slots and `derivedFrom`**: API, storage, clean-up and limits. Proposed in [021](./docs/adr/021-derived-slots-and-sources.md)
 - [ ] **Slots**: a result made from one version belongs to that version, is deleted with it, and has the asset's access mode
 - [ ] **`derivedFrom`**: a result made from several sources is an asset that names them, and starts as `restricted` when a source is not public
 
