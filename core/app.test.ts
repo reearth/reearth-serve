@@ -24,7 +24,9 @@ class MemoryMetadataStore implements MetadataStore {
   async find(id: string): Promise<AssetMetadata | null> {
     return this.assets.get(id) ?? null;
   }
-  async update(): Promise<void> {}
+  async update(): Promise<boolean> {
+    return true;
+  }
   async updateExtraction(asset: AssetMetadata): Promise<void> {
     if (this.assets.has(asset.id)) this.assets.set(asset.id, asset);
   }

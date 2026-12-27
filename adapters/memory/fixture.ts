@@ -29,6 +29,7 @@ import type { MemberStore } from "../../core/member/repository";
 import type { Tenancy, TenantScope } from "../../core/tenancy/port";
 import { createArchiveCache } from "../../core/archive";
 import { NO_ARCHIVE_SETTINGS } from "../../core/asset/archive-settings";
+import { checkExpiryChange } from "../../core/asset/usecase/set-expiry";
 
 /** Archive asset, active version {@link VERSION_ID}. */
 export const ASSET_ID = "3f9a1c2b4d5e6f70";
@@ -137,9 +138,11 @@ export class MemoryMetadataStore implements MetadataStore {
       userMeta?: Record<string, unknown>;
       spa?: boolean;
     },
-  ): Promise<void> {
+    options?: { checkExpiry: true },
+  ): Promise<boolean> {
     const asset = this.assets.get(id);
-    if (!asset) return;
+    if (!asset) return false;
+    if (options?.checkExpiry && patch.expiresAt !== undefined && !checkExpiryChange(asset, patch.expiresAt).ok) return false;
     const next = { ...asset };
     if (patch.activeVersionId !== undefined) next.activeVersionId = patch.activeVersionId ?? undefined;
     if (patch.expiresAt !== undefined) next.expiresAt = patch.expiresAt;
@@ -147,6 +150,7 @@ export class MemoryMetadataStore implements MetadataStore {
     if (patch.userMeta !== undefined) next.userMeta = patch.userMeta;
     if (patch.spa !== undefined) next.spa = patch.spa;
     this.assets.set(id, next);
+    return true;
   }
   async delete(id: string): Promise<void> {
     this.assets.delete(id);

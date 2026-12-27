@@ -5,6 +5,7 @@ import { createSqliteClient } from "./memory/sqlite-node";
 import { SqlAtomicWrites } from "./sql/writes";
 import { SqlMetadataStore, SqlProjectStore, SqlVersionStore } from "./sql/stores";
 import { SqlCompatStore } from "./sql/compat";
+import { checkExpiryChange } from "../core/asset/usecase";
 import type { AssetMetadata, AssetVersion } from "../core/asset/model";
 import type { AtomicWrites, MetadataStore, VersionStore } from "../core/asset/repository";
 import type { CompatPublish, CompatStore } from "../core/compat/repository";
@@ -110,5 +111,37 @@ describe.each(stores)("an asset created restricted is never observable as public
     const s = await open();
     await s.writes.createAsset({ asset: base });
     expect(await accessOf(s) ?? "public").toBe("public");
+  });
+});
+
+describe.each(stores)("an update of the expiry (%s)", (_, open) => {
+  const at = 5000;
+  const cases = [undefined, "p1"].flatMap((projectId) =>
+    [-1, 0, 1, at].flatMap((stored) => [-1, 0, 1, at - 1, at, at + 1].map((expiresAt) => ({ projectId, stored, expiresAt }))));
+
+  test("with `checkExpiry` is written exactly when the rule allows it for the row as it is", async () => {
+    const s = await open();
+    for (const [i, { projectId, stored, expiresAt }] of cases.entries()) {
+      const asset = { ...base, id: `a${i}`, projectId, expiresAt: stored, description: "old" };
+      await s.writes.createAsset({ asset });
+      const allowed = checkExpiryChange(asset, expiresAt).ok;
+      const label = `${stored} to ${expiresAt}, project ${projectId}`;
+      expect(await s.metadata.update(asset.id, { expiresAt, description: "new" }, { checkExpiry: true }), label).toBe(allowed);
+      const { expiresAt: end, description } = (await s.metadata.find(asset.id))!;
+      expect({ end, description }, label).toEqual(allowed ? { end: expiresAt, description: "new" } : { end: stored, description: "old" });
+    }
+  });
+
+  test("without it can move later", async () => {
+    const s = await open();
+    await s.writes.createAsset({ asset: { ...base, projectId: undefined, expiresAt: at } });
+    expect(await s.metadata.update(base.id, { expiresAt: at + 1 })).toBe(true);
+    expect((await s.metadata.find(base.id))!.expiresAt).toBe(at + 1);
+  });
+
+  test("says that an asset is gone", async () => {
+    const s = await open();
+    expect(await s.metadata.update(base.id, { expiresAt: at })).toBe(false);
+    expect(await s.metadata.update(base.id, { expiresAt: at }, { checkExpiry: true })).toBe(false);
   });
 });
