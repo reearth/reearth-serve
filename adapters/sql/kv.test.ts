@@ -57,6 +57,41 @@ describe("SqlKeyValue", () => {
     expect(rows.map((r) => r.key)).toEqual(["forever", "live"]);
   });
 
+  test("a lease has one holder until it is released or over", async () => {
+    const { kv, advance } = fixture();
+    expect(await kv.takeLease("turn", "a", 60)).toBe(true);
+    expect(await kv.takeLease("turn", "b", 60)).toBe(false);
+    expect(await kv.takeLease("other", "a", 60)).toBe(true);
+
+    await kv.releaseLease("turn", "b");
+    expect(await kv.takeLease("turn", "b", 60)).toBe(false);
+    await kv.releaseLease("turn", "a");
+    expect(await kv.takeLease("turn", "b", 60)).toBe(true);
+    expect(await kv.takeLease("other", "b", 60)).toBe(false);
+
+    advance(59);
+    expect(await kv.takeLease("turn", "c", 60)).toBe(false);
+    advance(1);
+    expect(await kv.takeLease("turn", "c", 60)).toBe(true);
+  });
+
+  test("a lease is extended only by whoever has held it all the time", async () => {
+    const { kv, advance } = fixture();
+    await kv.takeLease("turn", "a", 60);
+    await kv.takeLease("other", "a", 60);
+    advance(50);
+    expect(await kv.extendLease("turn", "a", 60)).toBe(true);
+    advance(50);
+    expect(await kv.takeLease("turn", "b", 60)).toBe(false);
+    expect(await kv.takeLease("other", "b", 60)).toBe(true);
+
+    advance(10);
+    expect(await kv.takeLease("turn", "b", 60)).toBe(true);
+    expect(await kv.extendLease("turn", "a", 60)).toBe(false);
+    await kv.releaseLease("turn", "b");
+    expect(await kv.extendLease("turn", "a", 60)).toBe(false);
+  });
+
   test("re-putting an expired key revives it with a fresh TTL", async () => {
     const { kv, advance } = fixture();
     await kv.put("a", "one", { ttlSeconds: 60 });
