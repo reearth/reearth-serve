@@ -43,6 +43,7 @@ if (import.meta.vitest) {
   const { DirectoryClient } = await import("./client");
   const { identityMemory } = await import("./identity");
   const { TenancyUnavailableError, UnknownAccountError } = await import("../../core/tenancy/port");
+  const { SimpleAuthorizer } = await import("../../core/auth/permissions");
   const { withServiceClients } = await import("../../core/tenancy/service-clients");
   const { enterCaller, tenancyMiddleware } = await import("../../core/tenancy/middleware");
   const { accessCtx, authorizeAsset, authorizeProject } = await import("../../core/auth/access");
@@ -89,7 +90,7 @@ if (import.meta.vitest) {
       c.set("sessionId", null);
       await next();
     });
-    app.use("*", tenancyMiddleware(withServiceClients(tenancy)));
+    app.use("*", tenancyMiddleware(withServiceClients(tenancy, new SimpleAuthorizer())));
     app.post("/api/v1/assets", async (c) => c.json(await authorizeProject(accessCtx(c), "p1", "create_asset")));
     app.post("/api/v1/slow-body", async (c) => {
       await c.req.text();

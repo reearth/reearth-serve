@@ -76,7 +76,7 @@ export type ListScope =
   | { kind: "session"; sessionId: string }
   | { kind: "project"; projectId: string }
   | { kind: "workspace"; workspaceId: string }
-  | { kind: "visible"; workspaceIds: readonly string[]; ownerId: string };
+  | { kind: "visible"; workspaceIds: readonly string[]; ownerId: string | null };
 
 export interface ListOptions {
   scope: ListScope;

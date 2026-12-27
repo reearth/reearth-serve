@@ -3,7 +3,7 @@ import { describeRoute } from "hono-openapi";
 import { validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../types";
 import { createProject, listProjects } from "./usecase";
-import { accessCtx, authorizeProject, authorizeWorkspace, deniedResponse } from "../auth/access";
+import { accessCtx, authorizeProject, authorizeWorkspace, deniedResponse, ownerIdOf } from "../auth/access";
 import { WorkspaceGone } from "../workspace/repository";
 import {
   projectResponseSchema, projectDetailResponseSchema, projectListResponseSchema, idParamSchema, projectListQuerySchema, createProjectBodySchema,
@@ -54,7 +54,7 @@ projectRoutes.get("/",
       return c.json({ projects: list });
     }
     const memberOf = (await c.get("tenancy").members.listForCaller()).map((m) => m.workspaceId);
-    const list = await listProjects(projects, { kind: "created", ownerId: user.id, memberOf });
+    const list = await listProjects(projects, { kind: "created", ownerId: ownerIdOf(user), memberOf });
     return c.json({ projects: list });
   },
 );
