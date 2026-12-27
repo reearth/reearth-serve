@@ -8,7 +8,7 @@ import type { BlobRefStore } from "../../blob/repository";
 import type { SubrequestBudget } from "../../cleanup/usecase";
 import type { UploadSession } from "../model";
 import type { FileStorage, PresignedUrlGenerator, UploadSessionStore } from "../repository";
-import { containerIndexKey, storageKey, versionStorageKey } from "./shared";
+import { storageKey, versionStorageKey } from "./shared";
 
 export interface EndUploadDeps {
   sessions: UploadSessionStore;
@@ -37,10 +37,8 @@ export async function endUpload(deps: EndUploadDeps, upload: OpenUpload, now = D
   const { sessions, blobRefs } = deps;
   const { id, key, expiresAt, s3UploadId } = upload;
   if (s3UploadId) return release(deps, upload, now);
-  const open = (await blobRefs.find(key))?.state === "uploading";
-  // No file can arrive for the index that a failed completion may have written.
-  const unused = open ? containerIndexKey(key.slice(0, key.lastIndexOf("/"))) : key;
-  await blobRefs.giveUp([unused], id, Math.max(now, expiresAt));
+  // A sweep that took the key may be done with it before a late file lands.
+  if ((await blobRefs.find(key))?.state !== "uploading") await blobRefs.giveUp([key], id, Math.max(now, expiresAt));
   await sessions.delete(id);
   return true;
 }
