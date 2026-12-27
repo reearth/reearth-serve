@@ -7,7 +7,7 @@
 - **Date:** 2026-03-25, rewritten 2026-12-24
 - **Deciders:** @rot1024
 - **Related:** ADR-005 (versions), ADR-012 (portability), ADR-013 (site hosts),
-  ADR-014 (access control), ADR-015 (derived assets, replaces ADR-006)
+  ADR-014 (access control), ADR-015 (derived assets, proposed to replace ADR-006)
 
 ## Context
 
@@ -32,7 +32,7 @@ can install, as with Slack or GitHub apps, are out of scope.
 | Part | State |
 |---|---|
 | Event log, query API, `event list` | Built, always on |
-| Webhooks, delivery, `webhook` commands | Built. Off, and answering 501, until `WEBHOOK_SECRET_KEYS` is set |
+| Webhooks, delivery, `webhook` commands | Built. Off, and answering 501, until `WEBHOOK_SECRET_KEYS` is set. `webhook listen` and `webhook trigger --forward-to` send from the CLI and work without it |
 | Deletion after the whole period | Built, always on |
 | Erasure in the live database | Built. Off, and answering 503, until `EVENT_ERASURE_SECRET` is set |
 | Export to Basin | Built as a separate Worker that no deploy script deploys. Not yet run on Cloudflare (see "Not yet tested on Cloudflare") |
@@ -83,8 +83,8 @@ An event is a fact about a change that was committed.
   that needs more reads it through the API with its own permission.
 - **Schema version.** Fields may be added within a version. Removing or changing
   one needs a new version.
-- **No event for derived-asset edges or dirty marks.** ADR-015 replaces ADR-006,
-  which described them.
+- **No event for derived-asset edges or dirty marks.** ADR-006
+  describes them and is not built, and ADR-015 proposes to replace it.
 - **An original upload that has a version 0** (ADR-005) leaves the version events
   with `version` 0. Its status is the asset's, so a change of it is only
   `asset.status_changed`.

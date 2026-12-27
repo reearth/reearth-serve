@@ -202,13 +202,13 @@ Upload a `.zip` archive; the server extracts it and serves the contents as a dir
 
 Municipal and enterprise users increasingly generate frontend apps with AI but have no Netlify / Cloudflare Pages to put them on. Serve already extracts and serves archives; this phase closes the gap to "upload a zip, get a working site". Design: [ADR-013](./docs/adr/013-static-site-hosting.md) (Parts A–C implemented).
 
-**One caveat on the tick:** member sign-in on a site host (B7) is still open. OIDC bearer tokens work on the API host, but a browser has no sign-in flow and no cookie for a site host yet (ADR-014, Follow-ups). Everything else in Parts A, B and C is built.
+**One caveat on the tick:** sign-in for the visitors of a site host is left to a later ADR (B7). OIDC bearer tokens work on the API host, but a site host has no OIDC sign-in and no cookie for a member yet (ADR-014, Follow-ups). Everything else in Parts A, B and C is built.
 
 **Part A — delivery semantics** ✅
 
 - [x] Index resolution & directory redirects — `/files/:id/` serves `index.html`; `dir` → 301 `dir/`
 - [x] `HEAD` on file URLs
-- [x] Cache policy — `ETag` / `If-None-Match` → 304; every file at an asset-ID URL revalidates on each use, version-ID URLs are immutable; `Vary: Accept-Encoding`
+- [x] Cache policy — `ETag` / `If-None-Match` → 304; every file at an asset-ID URL revalidates on each use, version-ID URLs are immutable except in the cases of ADR-013 A2; `Vary: Accept-Encoding`
 - [x] Web content types — fonts, source maps, web manifests, media, plain text in the extractor's table, plus `/etc/mime.types` in the (now distroless, non-root) container image for the long tail
 
 **Part B — site hosts**
@@ -216,10 +216,10 @@ Municipal and enterprise users increasingly generate frontend apps with AI but h
 - [x] B1 Per-asset origin — `https://<id>.sites.example.net/` so root-relative paths resolve and hosted pages are origin-isolated from the API and from each other; site hosts serve nothing but files. Enabled by `SITE_HOST_SUFFIX`; the zone-side wildcard DNS record, certificate and Worker route are an ops step, so the variable stays commented out in `wrangler.toml` until they exist
 - [x] B2 Named sites — `https://<name>.sites.example.net/` via a `site_hosts` table: DNS-label validation, no `--`, not ID-shaped, reserved list, editor-only, project assets only (archives only), per-project quota of 20.
 - [x] B3 Publish state — enabled / disabled / released. Disable answers `503` with a "temporarily unavailable" page (`no-store`, `noindex`, `Retry-After: 3600`) and keeps the name held; release answers `410` for 30 days against takeover, is purged by the cleanup cron, and asset deletion releases rather than cascades. `PATCH …/hosts/:hostname` and `asset host disable|enable <id> <name>|--all`; a released name cannot be patched (409)
-- [x] B4 Preview hosts — `v<n>--<name>` (resolves to the version ID: pinned, immutable) and `latest--<name>` (newest version, but revalidating because the host moves), both `noindex`; per-name `previews` flag, **off by default**, toggled with `PATCH …/hosts/:hostname {previews}` / `asset host update <id> <name> --previews on|off`
+- [x] B4 Preview hosts — `v<n>--<name>` (resolves to the version ID: pinned, and immutable except in the cases of ADR-013 A2) and `latest--<name>` (newest version, but revalidating because the host moves), both `noindex`; per-name `previews` flag, **off by default**, toggled with `PATCH …/hosts/:hostname {previews}` / `asset host update <id> <name> --previews on|off`
 - [x] B5 Custom domains — the `custom` kind of `site_hosts`. Registration returns the `TXT _reearth-serve-verify.<host>` record plus the CNAME target; the hostname answers `404` until `POST …/hosts/:hostname/verify` finds the record over DNS-over-HTTPS, which then starts certificate issuance and makes it resolve. No previews (`PATCH {previews: true}` is a `400`); authorization, quota and disable are shared with B2–B3, and so is the 30-day release cooldown once the domain is verified. Only a verified claim holds a domain. Releasing a verified domain deprovisions its certificate. `asset host add --custom|verify|show`. **Ops:** Cloudflare for SaaS must be enabled on the zone and `CF_API_TOKEN` + `CF_ZONE_ID` set (both or neither) for certificates to be issued at all, with `SITE_FALLBACK_ORIGIN` set to the zone's fallback origin so customers CNAME somewhere stable; without them the no-op provisioner treats a verified hostname as live and the operator terminates TLS — which is what the Node runtime always does. Migration `0005_site_hosts_verification.sql` must be applied
 - [x] B6 Hosts API and CLI — resolution order (ID → `--` → `site_hosts`, with a 60 s KV cache in front) ✅, `GET`/`POST /api/v1/assets/:id/hosts`, `DELETE …/hosts/:hostname`, `GET /api/v1/projects/:id/hosts` ✅, `asset host add|list|show|remove|verify|disable|enable|update` ✅, `PATCH …/hosts/:hostname` ✅, `GET`/`POST …/hosts/:hostname[/verify]` ✅, the `--` preview branch ✅. Claim, verify, disable, enable, preview changes and release are events in the log (ADR-007) ✅
-- [ ] B7 Viewer authentication — `password` ✅, `members` pending. **Sites only:** `access: "password"` on the asset (the flat field ADR-014 §1 makes canonical), settable on *archive* assets in a project — demo assets are always public, and a plain dataset uses `restricted` instead (Phase 1.6). Enforced by `resolveAccess` in the file handler before any storage I/O, on every URL form at once (`/files/:id/…`, ID and named hosts, `v<n>--`/`latest--`, custom domains, thumbnails, `Range`, `HEAD`): branded password page + `HttpOnly` signed cookie for browsers, `Authorization: Basic` for tools, PBKDF2-SHA256 at 100k iterations (the workerd cap), 10 failures per IP per 15 minutes, `private` caching with `Vary: Cookie, Authorization`, credentialed CORS. `PATCH /api/v1/assets/:id {access, password}` and `asset protect <id> --password|--off`. **Ops:** migration `0006_asset_access.sql` must be applied and `SIGNING_SECRET` set — unset, protecting is refused and a protected asset answers `503`. `members` mode waits on browser sign-in for site hosts
+- [x] B7 Viewer authentication: `password`. A `members` mode is left to a later ADR, when a site needs sign-in for its visitors. **Sites only:** `access: "password"` on the asset (the flat field ADR-014 §1 makes canonical), settable on *archive* assets in a project — demo assets are always public, and a plain dataset uses `restricted` instead (Phase 1.6). Enforced by `resolveAccess` in the file handler before any storage I/O, on every URL form at once (`/files/:id/…`, ID and named hosts, `v<n>--`/`latest--`, custom domains, thumbnails, `Range`, `HEAD`): branded password page + `HttpOnly` signed cookie for browsers, `Authorization: Basic` for tools, PBKDF2-SHA256 at 100k iterations (the workerd cap), 10 failures per IP per 15 minutes, `private` caching with `Vary: Cookie, Authorization`, credentialed CORS. `PATCH /api/v1/assets/:id {access, password}` and `asset protect <id> --password|--off`. **Ops:** migration `0006_asset_access.sql` must be applied and `SIGNING_SECRET` set — unset, protecting is refused and a protected asset answers `503`.
 
 **Part C — site behaviour & tooling**
 
@@ -231,12 +231,12 @@ Municipal and enterprise users increasingly generate frontend apps with AI but h
 
 ### Phase 1.6 — Asset Access Control & Data Sales
 
-Private datasets, password-protected sites (ADR-013 B7) and partner data marketplaces are one mechanism: an access mode on the asset, a proof on the request, a grant table in between. Serve enforces what was sold; the storefront, catalogue and payments stay with the partner. Design: [ADR-014](./docs/adr/014-asset-access-control.md).
+Private datasets, password-protected sites (ADR-013 B7) and partner data marketplaces are one mechanism: an access mode on the asset and a proof on the request. A later ADR can add grants for people outside the workspace. The storefront, catalogue and payments stay with the partner. Design: [ADR-014](./docs/adr/014-asset-access-control.md).
 
 - [x] `access` mode on project assets (`public` / `password` / `restricted`); `resolveAccess` in the file handler with zero cost for public assets. `public` ✅, `password` ✅ (archives, ADR-013 B7), `restricted` ✅ for an OIDC bearer from a member with `read_asset` on the apex (`PATCH {access: "restricted"}`, `asset protect --restricted`, `file cp`/`file sync` send the login token), and for a delivery token on the apex and site hosts
-- [ ] Grants — `asset_grants` for `user` / `email` / `api_key` principals on an asset or a whole project, with expiry, revocation, `source`/`ref` for the partner's order, events and webhooks
+- [ ] Later ADR, when somebody outside a workspace must read a restricted asset for longer than a delivery token lasts: Grants, `asset_grants` for `user` / `email` / `api_key` principals on an asset or a whole project, with expiry, revocation, `source`/`ref` for the partner's order, events and webhooks
 - [ ] Signed URLs: prefix-scoped HMAC delivery tokens (`?serve_token=` or `X-Serve-Token`) so a viewer loads a whole restricted tileset with one token and CORS stays `*`. Member tokens ✅: `POST /api/v1/assets/:id/signed-urls`, `asset sign`, two-key rotation. Pending: binding a token to a grant, so that revoking the grant revokes the token
-- [ ] API keys — workspace-scoped machine credentials (`rs_live_…`, hashed at rest) for pipelines, partner storefronts and the untiled service account
+- [ ] Later ADR, when a program cannot get a token from the OIDC provider (ADR-016 decision 11): API keys, workspace-scoped machine credentials (`rs_live_…`, hashed at rest) for pipelines, partner storefronts and the untiled service account
 - [ ] Grants/keys/signed-URL API and CLI. `asset protect --restricted` ✅, `asset sign` ✅, `file cp` / `file sync` with a login ✅. Pending: `asset grant`, `workspace api-key`, and `file cp` / `file sync` with a key
 - [ ] Marketplace flow — batch grants, project-level grants, `email` principals matched on verified claims, per-principal transfer metering hook (Phase 6)
 
@@ -467,7 +467,7 @@ classDiagram
 
 ## CLI Design
 
-This is a design sketch, not a reference. The commands that exist are in the [README](./README.md). Not built: `asset create` from a URL or with `--type`, `asset list --type`, `job wait`, `file cat`, `login --token`, `--quiet`, and the edge commands. File commands are `file ls`, `file cp`, `file sync` and `file thumb`, with `<asset-id>:<path>` in place of `serve://` paths.
+This is a design sketch, not a reference. The commands that exist are in `--help`, with examples in the [README](./README.md#cli). Not built: `asset create` from a URL or with `--type`, `asset list --type`, `job wait`, `file cat`, `login --token`, `--quiet`, and the edge commands. There are no `serve://` paths: `file cp` takes `<asset-id>:<path>`.
 
 > **CLI binary name is TBD.** `reearth-serve` is too long for frequent use; `serve` conflicts with an existing npm package. Needs a short, memorable name. Candidates welcome.
 
@@ -486,7 +486,7 @@ This is a design sketch, not a reference. The commands that exist are in the [RE
 
 # Upload without logging in → demo mode (ephemeral, 1-hour TTL, no project)
 <cli> upload myfile.geojson
-# → https://api.example.com/d/abc123/myfile.geojson  (expires in 1 hour)
+# → https://api.example.com/files/abc123/myfile.geojson  (expires in 1 hour)
 ```
 
 - `login` stores credentials locally (`~/.config/reearth-serve/`).
@@ -620,7 +620,7 @@ Operate on asset contents using familiar filesystem-style commands. Asset paths 
 
 # Quiet — print only IDs or URLs (for piping)
 <cli> asset create myfile.tif --quiet
-# → https://api.example.com/p/proj1/a/xyz123/myfile.tif
+# → https://api.example.com/files/xyz123/myfile.tif
 ```
 
 ### Error Messages
