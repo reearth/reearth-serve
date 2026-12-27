@@ -51,6 +51,8 @@ export interface AuthUser {
   sub: string;
   email?: CallerEmail;
   name?: string;
+  /** Set for a program only: its OIDC client id. */
+  clientId?: string;
 }
 
 export const SERVICE_ROLES = ["viewer", "editor"] as const satisfies readonly Role[];

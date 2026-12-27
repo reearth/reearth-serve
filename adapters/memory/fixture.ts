@@ -647,7 +647,7 @@ export function memberTenancy(members: MemberStore): Tenancy {
   };
   return withServiceClients({
     enter: async (caller) => ({ user: caller && { id: caller.sub, sub: caller.sub }, scope }),
-  });
+  }, scope.authorizer);
 }
 
 if (import.meta.vitest) {

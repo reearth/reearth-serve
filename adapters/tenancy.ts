@@ -119,7 +119,7 @@ function httpUrl(value: string): URL | null {
 }
 
 export function buildTenancy(config: TenancyConfig, deps: { sql: SqlClient; kv: KeyValue }): Tenancy {
-  const tenancy = withServiceClients(buildBackend(config, deps));
+  const tenancy = withServiceClients(buildBackend(config, deps), serviceAuthorizer(config));
   return config.slowDecisionMs === undefined ? tenancy : observed(tenancy, logSlowDecisions(config.slowDecisionMs));
 }
 
