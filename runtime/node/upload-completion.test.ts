@@ -91,6 +91,13 @@ describe.each(["true", "false"])("BLOB_STORAGE_ENABLED=%s", (blobStorage) => {
       await expectStillDeleted(id);
     });
 
+    test("completed after it was cancelled", async () => {
+      const id = await uploaded(kind);
+      expect((await call("DELETE", `/api/v1/assets/uploads/${id}`)).status).toBe(204);
+      expect((await complete(id)).status).toBe(404);
+      await expectStillDeleted(id);
+    });
+
     test("completed twice at once, the asset deleted before the slower write", async () => {
       const id = await uploaded(kind);
       const { writes } = runtime.deps;

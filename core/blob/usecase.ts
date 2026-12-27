@@ -243,7 +243,7 @@ async function sweepDue(
     swept.push(...gone);
     for (const key of kept) refused.add(key);
     // Taking the key of an unfinished upload can make the index of its zip due.
-    if (due.length < SWEEP_PER_STATE && !due.some(({ state }) => state === "uploading")) return true;
+    if (due.length < SWEEP_PER_STATE && !due.some(({ state }) => state === "uploading" || state === "cancelled")) return true;
   }
   return true;
 }

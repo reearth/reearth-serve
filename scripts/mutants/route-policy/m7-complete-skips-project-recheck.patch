@@ -1,21 +1,15 @@
-Completing an upload skips the project check on its session.
+Completing or cancelling an upload skips the project check on its session.
 kills: core/route-policy.test.ts POST /api/v1/assets/uploads/:id/complete -- anonymous reached POST /api/v1/assets/uploads/:id/complete:
+kills: core/route-policy.test.ts DELETE /api/v1/assets/uploads/:id -- anonymous reached DELETE /api/v1/assets/uploads/:id:
 
-diff --git a/core/asset/handler/complete-upload-session.ts b/core/asset/handler/complete-upload-session.ts
-index 805030dc..5fc159f0 100644
---- a/core/asset/handler/complete-upload-session.ts
-+++ b/core/asset/handler/complete-upload-session.ts
-@@ -125,12 +125,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
-     let project: Project | null = null;
-     if (session.projectId) {
-       const access = await authorizeProject(accessCtx(c), session.projectId, "create_asset");
--      if (!access.ok) {
--        const gone = !(await c.get("projects").find(session.projectId));
--        if (gone) await endUpload({ sessions, blobRefs: c.get("blobRefs"), storage, presignedUrls }, openUpload(session));
--        return c.json(NOTHING_TO_COMPLETE, 404);
--      }
--      project = access.value;
-+      if (access.ok) project = access.value;
-     } else if (denyAnonymousUpload(c)) {
-       return c.json(NOTHING_TO_COMPLETE, 404);
-     }
+diff --git a/core/asset/handler/upload-access.ts b/core/asset/handler/upload-access.ts
+index 86acd0f9..1e7a6843 100644
+--- a/core/asset/handler/upload-access.ts
++++ b/core/asset/handler/upload-access.ts
+@@ -22,5 +22,3 @@ export async function authorizeAssetUpload(c: Context<AppEnv>, session: UploadSe
+   const access = await authorizeProject(accessCtx(c), session.projectId, "create_asset");
+-  if (access.ok) return { project: access.value };
+-  if (!(await c.get("projects").find(session.projectId))) await end(c, session);
+-  return null;
++  return { project: access.ok ? access.value : null };
+ }

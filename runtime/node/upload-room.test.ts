@@ -8,6 +8,7 @@ import { handleScheduled } from "../../core/cleanup/handler";
 import { SubrequestBudget } from "../../core/cleanup/usecase";
 import { endExpiredUploads } from "../../core/asset/usecase/end-upload";
 import type { UploadPart } from "../../core/asset/model";
+import { writeZip } from "../../adapters/memory/zip";
 import { buildNodeRuntime, type NodeRuntime } from "./deps";
 
 const MINUTE = 60_000;
@@ -42,8 +43,11 @@ async function start(quotas: Record<string, string>) {
   };
   runtime.deps.auth = { issuer: ISSUER, jwks: (async () => SECRET) as unknown as JWTVerifyGetKey };
   app = createApp(runtime.deps);
-  owner = { Authorization: `Bearer ${await new SignJWT({}).setProtectedHeader({ alg: "HS256" }).setIssuer(ISSUER).setSubject("u1").setExpirationTime("100h").sign(SECRET)}` };
+  owner = await signedIn("u1");
 }
+
+const signedIn = async (user: string): Promise<Record<string, string>> =>
+  ({ Authorization: `Bearer ${await new SignJWT({}).setProtectedHeader({ alg: "HS256" }).setIssuer(ISSUER).setSubject(user).setExpirationTime("100h").sign(SECRET)}` });
 
 async function call(method: string, path: string, payload?: BodyInit, headers: Record<string, string> = owner) {
   const res = await app.fetch(new Request(`http://localhost/api/v1${path}`, { method, body: payload, headers }));
@@ -332,6 +336,173 @@ describe("an upload whose project or asset is deleted", () => {
     expect(res.status).toBe(404);
     await expectRoom(20);
     expect(inStore.size).toBe(1);
+  });
+});
+
+describe("cancelling an upload", () => {
+  const cancel = async (id: string, headers = owner) => (await call("DELETE", `/assets/uploads/${id}`, undefined, headers)).status;
+  const part = [{ partNumber: 1, etag: "e" }];
+
+  test("in parts gives the room back at once, and nothing can complete it", async () => {
+    await startWorkspace();
+    const { uploadId } = (await open(inParts(80))).body;
+    expect(await cancel(uploadId)).toBe(204);
+    await expectRoom(100);
+    expect(inStore.size).toBe(0);
+    expect((await complete(uploadId, part)).status).toBe(404);
+    expect(await cancel(uploadId)).toBe(404);
+  });
+
+  test.each(["arrived", "missing"])("of a single file leaves the room taken while its link can take a file, with the first one %s", async (file) => {
+    await startWorkspace();
+    const began = Date.now();
+    const { uploadId } = (await open(single(80))).body;
+    if (file === "arrived") await arrive(`assets/${uploadId}/p.bin`, 80);
+    expect(await cancel(uploadId)).toBe(204);
+    expect((await complete(uploadId)).status).toBe(404);
+    await expectRoom(20);
+    await cleanAt(began + 2 * HOUR + MINUTE);
+    await expectRoom(100);
+    expect(await stored()).toEqual([]);
+  });
+
+  test("of a new version leaves the asset as it is", async () => {
+    await startWorkspace();
+    const { asset } = (await direct(1, "a")).body;
+    const { uploadId } = (await call("POST", `/assets/${asset.id}/uploads`, JSON.stringify(inParts(80)), { ...owner, ...JSON_TYPE })).body;
+    expect(await cancel(uploadId, {})).toBe(404);
+    await expectRoom(19);
+    expect(await cancel(uploadId)).toBe(204);
+    await expectRoom(99);
+    expect((await call("GET", `/assets/${asset.id}`)).status).toBe(200);
+  });
+
+  test("is refused to everyone who may not complete it, as if it did not exist", async () => {
+    await startWorkspace();
+    const { uploadId } = (await open(inParts(80))).body;
+    for (const headers of [{}, await signedIn("u2")]) expect(await cancel(uploadId, headers)).toBe(404);
+    expect(await cancel("0123456789abcdef")).toBe(404);
+    expect(inStore.size).toBe(1);
+    expect((await complete(uploadId, part)).status).toBe(201);
+  });
+
+  test("of an anonymous upload is for the session that started it, while anonymous uploads are on", async () => {
+    await start({});
+    const { uploadId } = (await open(inParts(80), null)).body;
+    const { sessionId } = (await runtime.deps.uploadSessions.find(uploadId))!;
+    const { uploadId: another } = (await open(inParts(1), null)).body;
+    const other = (await runtime.deps.uploadSessions.find(another))!.sessionId!;
+    for (const headers of [{}, owner, { "X-Session-Id": other }]) expect(await cancel(uploadId, headers)).toBe(404);
+    runtime.deps.anonymousUploadEnabled = false;
+    expect(await cancel(uploadId, { "X-Session-Id": sessionId! })).toBe(404);
+    expect(inStore.size).toBe(2);
+    runtime.deps.anonymousUploadEnabled = true;
+    expect(await cancel(uploadId, { "X-Session-Id": sessionId! })).toBe(204);
+    expect(inStore.size).toBe(1);
+  });
+
+  test.each([["one part", single(80), undefined], ["parts", inParts(80), part]])("does not touch an upload in %s that is completed already", async (_, file, parts) => {
+    await startWorkspace();
+    const { uploadId } = (await open(file)).body;
+    const session = (await runtime.deps.uploadSessions.find(uploadId))!;
+    if (!parts) await arrive(`assets/${uploadId}/p.bin`, 80);
+    const { status, body: { asset } } = await complete(uploadId, parts);
+    expect(status).toBe(201);
+    // The store of sessions may show one for a while after it was deleted.
+    await runtime.deps.uploadSessions.save(session, 3600);
+    expect(await cancel(uploadId)).toBe(204);
+    expect((await call("GET", `/assets/${uploadId}`)).status).toBe(200);
+    expect(await stored()).toEqual([`assets/${uploadId}/p.bin`]);
+    await expectRoom(100 - asset.size);
+  });
+
+  test("of a zip stops its completion that is under way, and leaves neither the zip nor its index", async () => {
+    await start({});
+    await runtime.deps.projects.save({ id: "a", name: "a", createdAt: 1, updatedAt: 1, ownerId: "u1" });
+    const began = Date.now();
+    const zip = writeZip(Array.from({ length: 10_000 }, (_, i) => ({ name: `tiles/${i}/${"n".repeat(80)}.json`, data: new Uint8Array(1) })));
+    const { uploadId } = (await open({ filename: "p.zip", size: zip.byteLength, sha256: createHash("sha256").update(zip).digest("hex") })).body;
+    await runtime.deps.storage.put(`assets/${uploadId}/p.zip`, new Blob([zip as BlobPart]).stream(), "application/zip", zip.byteLength);
+    const createAsset = runtime.deps.writes.createAsset.bind(runtime.deps.writes);
+    runtime.deps.recordAs = () => runtime.deps;
+    runtime.deps.writes.createAsset = async (input) => {
+      expect(await stored()).toHaveLength(2);
+      expect(await cancel(uploadId)).toBe(204);
+      return createAsset(input);
+    };
+    expect((await complete(uploadId)).status).toBe(404);
+    expect(await runtime.deps.metadata.find(uploadId)).toBeNull();
+    await cleanAt(began + 26 * HOUR);
+    expect(await stored()).toEqual([]);
+  });
+
+  test.each(["asset", "version"])("of a single file holds for a completion that still finds the session of the %s", async (target) => {
+    await startWorkspace();
+    const began = Date.now();
+    const { asset } = (await direct(1, "a")).body;
+    const { uploadId } = target === "asset" ? (await open(single(80))).body
+      : (await call("POST", `/assets/${asset.id}/uploads`, JSON.stringify(single(80)), { ...owner, ...JSON_TYPE })).body;
+    const key = target === "asset" ? `assets/${uploadId}/p.bin` : `assets/${asset.id}/v/${uploadId}/p.bin`;
+    const session = (await runtime.deps.uploadSessions.find(uploadId))!;
+    for (let i = 0; i < 2; i++) {
+      expect(await cancel(uploadId)).toBe(204);
+      await runtime.deps.uploadSessions.save(session, 3600);
+    }
+    await arrive(key, 80);
+    expect((await complete(uploadId)).status).toBe(404);
+    await expectRoom(19);
+    await cleanAt(began + 2 * HOUR - MINUTE);
+    await expectRoom(19);
+    await cleanAt(began + 2 * HOUR + MINUTE);
+    await expectRoom(99);
+    expect(await stored()).toEqual([`assets/${asset.id}/f.bin`]);
+  });
+
+  test("of a single file without a quota leaves nothing after a day", async () => {
+    await start({});
+    const began = Date.now();
+    const { uploadId } = (await open(single(80), null)).body;
+    const { sessionId } = (await runtime.deps.uploadSessions.find(uploadId))!;
+    await arrive(`assets/${uploadId}/p.bin`, 80);
+    expect(await cancel(uploadId, { "X-Session-Id": sessionId! })).toBe(204);
+    await cleanAt(began + 26 * HOUR);
+    expect(await stored()).toEqual([]);
+    expect(await runtime.deps.blobRefs.find(`assets/${uploadId}/p.bin`)).toBeNull();
+  });
+
+  test("in parts answers a completion that began before it with 404", async () => {
+    await startWorkspace();
+    const { uploadId } = (await open(inParts(80))).body;
+    const { storage } = runtime.deps;
+    const head = storage.head.bind(storage);
+    vi.spyOn(storage, "head").mockImplementationOnce(async (key) => {
+      const found = await head(key);
+      expect(await cancel(uploadId)).toBe(204);
+      return found;
+    });
+    expect((await complete(uploadId, part)).status).toBe(404);
+    await expectRoom(100);
+  });
+
+  test("does not hide a failure of the store while the parts are joined", async () => {
+    await startWorkspace();
+    const { uploadId } = (await open(inParts(80))).body;
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(runtime.deps.presignedUrls!, "completeMultipartUpload").mockRejectedValueOnce(new Error("503"));
+    const res = await app.fetch(new Request(`http://localhost/api/v1/assets/uploads/${uploadId}/complete`, { method: "POST", body: JSON.stringify({ parts: part }), headers: { ...owner, ...JSON_TYPE } }));
+    expect(res.status).toBe(500);
+    expect((await complete(uploadId, part)).status).toBe(201);
+  });
+
+  test("says so when the store does not abort it, and works later", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await startWorkspace();
+    const { uploadId } = (await open(inParts(80))).body;
+    vi.spyOn(runtime.deps.presignedUrls!, "abortMultipartUpload").mockRejectedValueOnce(new Error("503"));
+    expect(await cancel(uploadId)).toBe(503);
+    await expectRoom(20);
+    expect(await cancel(uploadId)).toBe(204);
+    await expectRoom(100);
   });
 });
 

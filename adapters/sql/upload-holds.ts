@@ -16,7 +16,7 @@ import { queryAll, queryFirst } from "./helpers";
 const UNFINISHED = `(
   EXISTS (SELECT 1 FROM compat_uploads INDEXED BY idx_compat_uploads_unfinished
            WHERE id = h.upload AND json_extract(phase, '$.state') IN ('open', 'committing'))
-  OR EXISTS (SELECT 1 FROM blob_refs WHERE key = h.upload AND state = 'uploading'))`;
+  OR EXISTS (SELECT 1 FROM blob_refs WHERE key = h.upload AND state IN ('uploading', 'cancelled')))`;
 
 /** What the upload ?1 has stored: its parts, or the bytes received in order. */
 const STORED = `COALESCE((
@@ -122,7 +122,7 @@ export class UploadHolds {
     const rows = await queryAll(
       this.db,
       `SELECT key, zero_since FROM blob_refs
-         WHERE state = 'uploading' AND ref_count = 0 AND zero_since <= ?1 AND EXISTS (SELECT 1 FROM upload_holds WHERE upload = blob_refs.key)
+         WHERE state IN ('uploading', 'cancelled') AND ref_count = 0 AND zero_since <= ?1 AND EXISTS (SELECT 1 FROM upload_holds WHERE upload = blob_refs.key)
          ORDER BY RANDOM() LIMIT ?2`,
       [before, limit],
     );

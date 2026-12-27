@@ -4,20 +4,20 @@ import { validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../../types";
 import type { Context } from "hono";
 import type { UploadPart } from "../model";
-import type { Project } from "../../project/model";
 import { toUploadResponse, toVersionResponse } from "../response";
 import { isOriginal, usageScopes } from "../usecase/shared";
 import { versionUploadResult } from "../usecase/version-row";
 import {
-  completeUploadSession, completeVersionUpload, endUpload, getAssetMetadata, isVersionUploadSession, openUpload, type VersionUploadSession,
+  completeUploadSession, completeVersionUpload, getAssetMetadata, isVersionUploadSession, type VersionUploadSession,
 } from "../usecase";
-import { accessCtx, authorizeAsset, authorizeProject } from "../../auth/access";
+import { accessCtx, authorizeAsset } from "../../auth/access";
 import { denyAnonymousUpload, uploadScope } from "./shared";
 import { assetUploadResultExamples, completeUploadExamples } from "../../openapi-examples";
 import { completeUploadBodySchema, completedUploadResponseSchema, idParamSchema } from "../../../shared/openapi";
 import { jsonError, jsonResponse, schemaRef } from "../../openapi";
 import { waitingOrStopped } from "../../integrity/verification";
 import { uploadErrorResponse } from "./errors";
+import { authorizeAssetUpload, authorizeVersionUpload } from "./upload-access";
 
 const NOTHING_TO_COMPLETE = { error: "Upload session not found or file not yet uploaded" };
 
@@ -30,9 +30,10 @@ async function completionParts(c: Context<AppEnv>): Promise<{ ok: true; parts?: 
   return body.success ? { ok: true, parts: body.data.parts ?? undefined } : { ok: false };
 }
 
-/** Permission is decided again on the asset as it is now: it may have been moved, deleted or closed to the caller since the session began. */
 async function completeVersion(c: Context<AppEnv>, session: VersionUploadSession): Promise<Response> {
-  if (denyAnonymousUpload(c)) return c.json(NOTHING_TO_COMPLETE, 404);
+  const access = await authorizeVersionUpload(c, session);
+  if (!access) return c.json(NOTHING_TO_COMPLETE, 404);
+  const { asset, project } = access;
   const deps = {
     sessions: c.get("uploadSessions"), metadata: c.get("metadata"), versions: c.get("versions"), writes: c.get("writes"),
     storage: c.get("storage"), presignedUrls: c.get("presignedUrls"), baseUrl: c.get("baseUrl"), siteHostSuffix: c.get("siteHostSuffix"),
@@ -40,20 +41,13 @@ async function completeVersion(c: Context<AppEnv>, session: VersionUploadSession
     archives: c.get("archives"), archiveSettings: c.get("archiveSettings"), blobRefs: c.get("blobRefs"), blobStorage: c.get("blobStorageEnabled"),
     storageUsage: c.get("storageUsage"),
   };
-  const asset = await getAssetMetadata(deps.metadata, session.assetId);
-  if (!asset) {
-    await endUpload(deps, openUpload(session));
-    return c.json(NOTHING_TO_COMPLETE, 404);
-  }
-  const access = await authorizeAsset(accessCtx(c), asset, "create_asset");
-  if (!access.ok) return c.json(NOTHING_TO_COMPLETE, 404);
 
   const body = await completionParts(c);
   if (!body.ok) return c.json(INVALID_PARTS, 400);
   const result = await completeVersionUpload(deps, session, asset, {
     parts: body.parts,
-    usageScopes: usageScopes(access.project),
-    blobScope: uploadScope(c, access.project, asset.sessionId, session.sha256),
+    usageScopes: usageScopes(project),
+    blobScope: uploadScope(c, project, asset.sessionId, session.sha256),
   });
   if (!result) return c.json(NOTHING_TO_COMPLETE, 404);
   return c.json({ ...result, version: toVersionResponse(result.version) }, 201);
@@ -118,22 +112,9 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
       }
     }
 
-    // Re-verify that the completer still has access to the project the session
-    // was created for. createUploadSession stamped the projectId after a
-    // membership check; revisiting here closes the window where access could
-    // have been revoked before completion.
-    let project: Project | null = null;
-    if (session.projectId) {
-      const access = await authorizeProject(accessCtx(c), session.projectId, "create_asset");
-      if (!access.ok) {
-        const gone = !(await c.get("projects").find(session.projectId));
-        if (gone) await endUpload({ sessions, blobRefs: c.get("blobRefs"), storage, presignedUrls }, openUpload(session));
-        return c.json(NOTHING_TO_COMPLETE, 404);
-      }
-      project = access.value;
-    } else if (denyAnonymousUpload(c)) {
-      return c.json(NOTHING_TO_COMPLETE, 404);
-    }
+    const access = await authorizeAssetUpload(c, session);
+    if (!access) return c.json(NOTHING_TO_COMPLETE, 404);
+    const { project } = access;
 
     const body = await completionParts(c);
     if (!body.ok) return c.json(INVALID_PARTS, 400);
