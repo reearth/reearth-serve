@@ -137,6 +137,79 @@ describe("other writers that read a job before it completed", () => {
   });
 });
 
+describe("an extract request for an asset that changes meanwhile", () => {
+  const container = { index: "assets/a1/_archive/container.v1", directory: { offset: 10, size: 20 }, rootPrefix: "" };
+  let sent: unknown[];
+
+  const extract = () => app.fetch(new Request("http://localhost/api/v1/assets/a1/extract", { method: "POST", headers: { "X-Session-Id": SESSION } }));
+
+  /** Runs `other` between the request's first two reads of the asset and its job, whichever comes first. */
+  function betweenReads(other: () => Promise<unknown>) {
+    let reads = 0;
+    const { metadata, jobs } = runtime.deps;
+    for (const store of [metadata, jobs]) {
+      const find = store.find.bind(store) as (id: string) => Promise<unknown>;
+      vi.spyOn(store as { find: typeof find }, "find").mockImplementation(async (id) => {
+        const first = reads++ === 0;
+        const row = await find(id);
+        if (first) await other();
+        return row;
+      });
+    }
+  }
+
+  const deleteBeforeSave = () => {
+    const save = runtime.deps.writes.saveJob.bind(runtime.deps.writes);
+    vi.spyOn(runtime.deps.writes, "saveJob").mockImplementationOnce(async (input) => {
+      await runtime.deps.writes.deleteAsset({ asset: (await runtime.deps.metadata.find("a1"))! });
+      return save(input);
+    });
+  };
+
+  beforeEach(async () => {
+    sent = [];
+    runtime.deps.extractionQueue = { send: async (message) => void sent.push(message) };
+    const now = Date.now();
+    await runtime.deps.sessions.save({ id: SESSION, createdAt: now, expiresAt: now + 60_000 }, 60);
+    await runtime.deps.metadata.save({ ...(await runtime.deps.metadata.find("a1"))!, type: "archive", sessionId: SESSION }, 0);
+  });
+
+  test("leaves an extraction as it is that completed between the two reads", async () => {
+    betweenReads(() => report({ status: "completed", fileCount: 3 }));
+    expect((await extract()).status).toBe(400);
+    expect(await runtime.deps.metadata.find("a1")).toMatchObject({ status: "ready", fileCount: 3 });
+    expect((await runtime.deps.jobs.find("a1"))?.status).toBe("completed");
+    expect(sent).toEqual([]);
+  });
+
+  test("keeps what a failed run recorded between the two reads", async () => {
+    betweenReads(async () => {
+      const job = (await runtime.deps.jobs.find("a1"))!;
+      const asset = (await runtime.deps.metadata.find("a1"))!;
+      await runtime.deps.writes.saveJob({ job: { ...job, status: "failed", updatedAt: job.updatedAt + 1 }, asset: { ...asset, status: "failed", container }, seen: job });
+    });
+    await extract();
+    expect((await runtime.deps.metadata.find("a1"))?.container).toEqual(container);
+  });
+
+  test("starts over when the job is completed and the asset is not", async () => {
+    await runtime.deps.metadata.save({ ...(await runtime.deps.metadata.find("a1"))!, status: "failed" }, 0);
+    await runtime.deps.jobs.save({ ...(await runtime.deps.jobs.find("a1"))!, status: "completed" });
+    expect((await extract()).status).toBe(201);
+    expect(sent).toHaveLength(1);
+  });
+
+  test.each(["first", "repeated"])("does not start the %s extraction of an asset that is deleted before the write", async (which) => {
+    if (which === "first") await runtime.deps.jobs.delete("a1");
+    else await runtime.deps.jobs.save({ ...(await runtime.deps.jobs.find("a1"))!, status: "failed" });
+    const before = await runtime.deps.jobs.find("a1");
+    deleteBeforeSave();
+    expect((await extract()).status).toBe(409);
+    expect(await runtime.deps.jobs.find("a1")).toEqual(before);
+    expect(sent).toEqual([]);
+  });
+});
+
 describe("the cron starts a job again", () => {
   const tick = async () => {
     runtime.deps.extractionStuckThresholdMs = -1000;

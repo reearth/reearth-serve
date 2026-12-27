@@ -253,7 +253,7 @@ const JOB_REPLACE_SQL =
          SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11
          WHERE EXISTS (SELECT 1 FROM jobs WHERE id = ?1 AND status = ?12 AND updated_at = ?13)`;
 
-/** Shared with the batch writer. Affects no row when the job is not as it was `seen`. */
+/** Affects no row when the job is not as it was `seen`. */
 export function jobReplace(seen: Pick<Job, "status" | "updatedAt">, next: Job): { sql: string; args: SqlValue[] } {
   return { sql: JOB_REPLACE_SQL, args: [...jobUpsertArgs(next), seen.status, seen.updatedAt] };
 }
