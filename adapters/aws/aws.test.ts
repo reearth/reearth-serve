@@ -1,6 +1,6 @@
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { SecretKey } from "../s3/config";
 import { taskRoleCredentials } from "./credentials";
 import { EcsRuns, type EcsConfig } from "./ecs";
@@ -122,6 +122,31 @@ describe("EcsRuns", () => {
     await service.start("thumbnail", "a1", {});
     expect(await service.exitStatus(TASK)).toBeNull();
     await expect(service.exitStatus(`${TASK}2`)).rejects.toThrow("no longer knows");
+  });
+
+  test("starting a task forgets those whose first minute is over, and no others", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      answers.DescribeTasks = [200, { tasks: [] }];
+      const service = ecs({ ECS_THUMBNAIL_TASK_DEFINITION: "serve-thumbnail" });
+      const start = async (id: string) => {
+        answers.RunTask = [200, { tasks: [{ taskArn: id, lastStatus: "PROVISIONING" }] }];
+        await service.start("thumbnail", id, {});
+      };
+      const began = Date.now();
+      await start("t1");
+      vi.setSystemTime(began + 30_000);
+      await start("t2");
+      vi.setSystemTime(began + 60_000);
+      await start("t3");
+      expect(await service.exitStatus("t2")).toBeNull();
+
+      // At this time t1 would still count as starting if it were known.
+      vi.setSystemTime(began + 59_000);
+      await expect(service.exitStatus("t1")).rejects.toThrow("no longer knows");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

@@ -3,13 +3,17 @@ import type { ArchiveExtractorParams, IntegrityVerifierOutcome, IntegrityVerifie
 import { ThumbnailTimeout } from "../../core/thumbnail/port";
 import type { ThumbnailSize } from "../../core/thumbnail/sizes";
 import { hashInProcess } from "./integrity";
-import type { LauncherParts, RunLauncher } from "./launcher";
+import type { LauncherParts, Leases, RunLauncher } from "./launcher";
 import { requireReported, RunWatch } from "./run-watch";
 import type { RunEnvironment } from "./run-env";
 import { thumbnailResult } from "./thumbnails";
 
 const EXTRACTION_LIMIT_MS = 24 * 60 * 60 * 1000;
 const POLL_MS = 3000;
+/** Longer than starting a run takes when the cloud answers as late as it may. */
+const START_LEASE_SECONDS = 120;
+const LEASE_WAIT_MS = 10 * 1000;
+const LISTED_WAIT_MS = 6 * 1000;
 
 export type RunKind = "extract" | "thumbnail";
 
@@ -30,6 +34,7 @@ export interface RunService {
 
 export type CloudLauncherOptions = LauncherParts & {
   service: RunService;
+  leases: Leases;
   extractorMemoryMiB: number;
   maxRunning: number;
   /** Null leaves large images without thumbnails. */
@@ -120,16 +125,49 @@ export class CloudContainerLauncher implements RunLauncher {
 
   /** The new run's ID, or null when one for the same subject goes on already. */
   #start(kind: RunKind, subject: string, env: RunEnvironment): Promise<string | null> {
-    const started = this.#starting.then(async () => {
-      const active = await this.#options.service.active(kind);
-      if (active.some((run) => run.subject === subject)) {
-        if (kind === "extract") requireReported(await this.#options.phaseOf(subject));
-        return null;
-      }
-      if (active.length >= this.#options.maxRunning) throw new Error(`no capacity: ${active.length} containers are running`);
-      return this.#options.service.start(kind, subject, env);
-    });
+    const started = this.#starting.then(() => this.#startUnderLease(kind, subject, env));
     this.#starting = started.catch(() => {});
     return started;
+  }
+
+  /** The runs of all servers count together, so only one of them counts and starts at a time. */
+  async #startUnderLease(kind: RunKind, subject: string, env: RunEnvironment): Promise<string | null> {
+    const { leases, service, phaseOf, maxRunning } = this.#options;
+    const key = `run-start:${kind}`;
+    const token = crypto.randomUUID();
+    try {
+      if (!(await this.#waitFor(LEASE_WAIT_MS, () => leases.takeLease(key, token, START_LEASE_SECONDS)))) {
+        throw new Error("no capacity: another server is starting a run");
+      }
+      const active = await service.active(kind);
+      if (active.some((run) => run.subject === subject)) {
+        if (kind === "extract") requireReported(await phaseOf(subject));
+        return null;
+      }
+      if (active.length >= maxRunning) throw new Error(`no capacity: ${active.length} containers are running`);
+      if (!(await leases.extendLease(key, token, START_LEASE_SECONDS))) throw new Error("no capacity: another server may have started a run");
+      try {
+        return await service.start(kind, subject, env);
+      } finally {
+        // The next count has to see the run. A start that failed without an answer may have made one too.
+        await this.#waitFor(LISTED_WAIT_MS, async () => {
+          const runs = await service.active(kind).catch(() => []);
+          return runs.some((run) => run.subject === subject);
+        });
+      }
+    } finally {
+      // Also after a take that failed, because the database may have written it.
+      await leases.releaseLease(key, token).catch((e: unknown) => console.error("Could not release the lease for starting a run; it ends by itself:", e));
+    }
+  }
+
+  /** False when the time is over before the answer is yes. */
+  async #waitFor(limitMs: number, ask: () => Promise<boolean>): Promise<boolean> {
+    const deadline = this.#now() + limitMs;
+    while (!(await ask())) {
+      if (this.#now() >= deadline) return false;
+      await sleep(this.#options.pollMs ?? POLL_MS);
+    }
+    return true;
   }
 }

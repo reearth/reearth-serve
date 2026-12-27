@@ -2,11 +2,14 @@ import { beforeEach, expect, test, vi } from "vitest";
 import { RunGrantCodec } from "../../core/container/grant";
 import { PermanentThumbnailFailure } from "../../core/thumbnail/port";
 import type { JobPhase } from "../object-gateway/runs";
+import { createSqliteClient, NODE_MIGRATIONS } from "../memory/sqlite-node";
 import { MemoryFileStorage } from "../memory/storage";
+import { SqlKeyValue } from "../sql/kv";
 import { CloudContainerLauncher, type ActiveRun, type CloudLauncherOptions, type RunKind, type RunService } from "./cloud-launcher";
 import { RunEnvironments, type RunEnvironment } from "./run-env";
 
-const MINUTE = 60 * 1000;
+const SECOND = 1000;
+const MINUTE = 60 * SECOND;
 const HOUR = 60 * MINUTE;
 const archive = (jobId: string) => ({ jobId, assetId: "a1", archiveKey: "assets/a1/data.zip", archiveFilename: "data.zip", archiveFormat: "zip" as const });
 const image = { assetId: "a1", versionId: "v1", sourceKey: "assets/a1/v/v1/photo.png", contentType: "image/png" };
@@ -19,9 +22,16 @@ class FakeCloud implements RunService {
   now = 0;
   /** As Cloud Run does for a moment. */
   listsStopped = false;
+  /** How long a new run stays out of the list. */
+  listedAfter = 0;
+  /** How long an answer to `active` takes. */
+  listTakes = 0;
 
   async active(kind: RunKind) {
-    return [...this.runs.values()].filter((run) => run.kind === kind);
+    const listed = [...this.runs.values()].filter((run) => run.kind === kind && this.now >= run.createdAt + this.listedAfter);
+    this.now += this.listTakes;
+    await new Promise((resolve) => setTimeout(resolve));
+    return listed;
   }
   async start(kind: RunKind, subject: string, env: RunEnvironment) {
     const id = `run-${this.runs.size + 1}`;
@@ -40,16 +50,18 @@ class FakeCloud implements RunService {
 
 let cloud: FakeCloud;
 let storage: MemoryFileStorage;
+let leases: SqlKeyValue;
 beforeEach(() => {
   cloud = new FakeCloud();
   storage = new MemoryFileStorage();
+  leases = new SqlKeyValue(createSqliteClient(":memory:", [NODE_MIGRATIONS]), { now: () => cloud.now });
   vi.spyOn(console, "log").mockImplementation(() => {});
 });
 
 function launcher(options: Partial<CloudLauncherOptions> = {}): CloudContainerLauncher {
   const environments = new RunEnvironments({ grants: new RunGrantCodec("x".repeat(32)), callbackUrl: "http://serve:8788", archiveIndex: false });
   return new CloudContainerLauncher({
-    service: cloud, environments, storage, phaseOf: async () => "running",
+    service: cloud, environments, storage, leases, phaseOf: async () => "running",
     extractorMemoryMiB: 2048, maxRunning: 2, thumbnailTimeoutSeconds: 10, now: () => cloud.now, pollMs: 0, ...options,
   });
 }
@@ -66,6 +78,85 @@ test("no more runs start than are allowed at once", async () => {
   await cloudLauncher.launchArchiveExtractor(archive("j1"));
   await cloudLauncher.launchArchiveExtractor(archive("j2"));
   await expect(cloudLauncher.launchArchiveExtractor(archive("j3"))).rejects.toThrow("no capacity: 2 containers are running");
+});
+
+const refused = (results: PromiseSettledResult<void>[]) => results.flatMap((result) => (result.status === "rejected" ? [String(result.reason)] : []));
+
+test("servers that share a database do not start more runs together", async () => {
+  await launcher().launchArchiveExtractor(archive("j1"));
+  const results = await Promise.allSettled(["j2", "j3", "j3"].map((id) => launcher().launchArchiveExtractor(archive(id))));
+  expect(cloud.runs.size).toBe(2);
+  expect(refused(results).every((reason) => reason.includes("no capacity"))).toBe(true);
+});
+
+test("a run that the cloud lists late takes its place before another server counts", async () => {
+  cloud.listTakes = SECOND;
+  cloud.listedAfter = 4 * SECOND;
+  await launcher().launchArchiveExtractor(archive("j1"));
+  await launcher().launchArchiveExtractor(archive("j2"));
+  await expect(launcher().launchArchiveExtractor(archive("j3"))).rejects.toThrow("no capacity: 2 containers are running");
+});
+
+test("a start without an answer counts once the cloud lists its run", async () => {
+  cloud.listTakes = SECOND;
+  cloud.listedAfter = 4 * SECOND;
+  const start = cloud.start.bind(cloud);
+  vi.spyOn(cloud, "start").mockImplementationOnce(async (...run) => { await start(...run); throw new Error("no answer"); });
+  await expect(launcher({ maxRunning: 1 }).launchArchiveExtractor(archive("j1"))).rejects.toThrow("no answer");
+  await expect(launcher({ maxRunning: 1 }).launchArchiveExtractor(archive("j2"))).rejects.toThrow("no capacity: 1 containers are running");
+});
+
+test("a launch does not wait long for a list that does not show its run, or fails", async () => {
+  cloud.listTakes = SECOND;
+  cloud.listedAfter = HOUR;
+  await launcher().launchArchiveExtractor(archive("j1"));
+  expect(cloud.now).toBeLessThan(10 * SECOND);
+
+  const active = cloud.active.bind(cloud);
+  vi.spyOn(cloud, "active").mockImplementationOnce(active).mockImplementation(async (kind) => { await active(kind); throw new Error("throttled"); });
+  await launcher().launchArchiveExtractor(archive("j2"));
+  expect(cloud.runs.size).toBe(2);
+  expect(cloud.now).toBeLessThan(20 * SECOND);
+});
+
+test("while another server starts a run of the same kind, a launch waits a moment and is then refused", async () => {
+  const slow = () => (cloud.now += SECOND);
+  await leases.takeLease("run-start:extract", "another server", 120);
+  await expect(launcher({ now: slow }).launchArchiveExtractor(archive("j1"))).rejects.toThrow("no capacity: another server is starting a run");
+  expect(cloud.now).toBeLessThan(20 * SECOND);
+  expect(cloud.runs.size).toBe(0);
+
+  await storage.put("assets/a1/v/v1/_thumbs/xs.webp", new Blob(["x"]).stream(), "image/webp", 1);
+  expect(await launcher().generateThumbnails(image)).toEqual({ sizes: ["xs"] });
+
+  cloud.now = 121 * SECOND;
+  await launcher().launchArchiveExtractor(archive("j1"));
+  expect(cloud.runs.size).toBe(2);
+});
+
+test("a launch goes on once the other server is done", async () => {
+  await leases.takeLease("run-start:extract", "another server", 3);
+  await launcher({ now: () => (cloud.now += SECOND) }).launchArchiveExtractor(archive("j1"));
+  expect(cloud.runs.size).toBe(1);
+});
+
+test("a server that counted for too long starts nothing", async () => {
+  const active = cloud.active.bind(cloud);
+  vi.spyOn(cloud, "active").mockImplementationOnce(async (kind) => {
+    const listed = await active(kind);
+    cloud.now += 121 * SECOND;
+    await launcher().launchArchiveExtractor(archive("j1"));
+    return listed;
+  });
+  await expect(launcher({ maxRunning: 1 }).launchArchiveExtractor(archive("j2"))).rejects.toThrow("no capacity: another server");
+  expect([...cloud.runs.values()].map(({ subject }) => subject)).toEqual(["j1"]);
+});
+
+test("a launch succeeds although the lease cannot be given back", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.spyOn(leases, "releaseLease").mockRejectedValueOnce(new Error("the database is away"));
+  await launcher().launchArchiveExtractor(archive("j1"));
+  expect(cloud.runs.size).toBe(1);
 });
 
 test("a thumbnail run is waited for, and its failure is reported", async () => {
