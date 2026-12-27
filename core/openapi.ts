@@ -130,6 +130,7 @@ const sharedErrorResponses = {
   NotFound: "Not found",
   AssetNotFound: "Asset not found",
   AssetOrHostNotFound: "Asset or host not found",
+  UploadSessionNotFound: "Upload session not found, or the caller may not complete it",
   JobNotFound: "Job not found",
   MemberNotFound: "Member not found",
   ProjectNotFound: "Project not found",

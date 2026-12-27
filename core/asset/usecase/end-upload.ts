@@ -30,7 +30,7 @@ export function openUpload({ id, assetId, filename, expiresAt, s3UploadId }: Upl
  * nothing has changed.
  *
  * An upload in parts gives its room back at once. The link of a single upload
- * cannot be withdrawn, so that one keeps its key and its room until
+ * cannot be withdrawn, so that one is only cancelled, and keeps its room until
  * `endExpiredUploads` ends it, or the sweep where there is no quota.
  */
 export async function endUpload(deps: EndUploadDeps, upload: OpenUpload, now = Date.now()): Promise<boolean> {
@@ -38,7 +38,7 @@ export async function endUpload(deps: EndUploadDeps, upload: OpenUpload, now = D
   const { id, key, expiresAt, s3UploadId } = upload;
   if (s3UploadId) return release(deps, upload, now);
   // A sweep that took the key may be done with it before a late file lands.
-  if ((await blobRefs.find(key))?.state !== "uploading") await blobRefs.giveUp([key], id, Math.max(now, expiresAt));
+  if (!(await blobRefs.cancel(key, now))) await blobRefs.giveUp([key], id, Math.max(now, expiresAt));
   await sessions.delete(id);
   return true;
 }

@@ -5,12 +5,14 @@ import type { ReservedRoom } from "../usage/quota";
  * - `uploading`: a reservation. One upload may write the object, and only that
  *   upload's row may use it.
  * - `ready`: a blob whose bytes are stored and whose hash is confirmed.
+ * - `cancelled`: an upload that no row can come to use, while its link still
+ *   works. It holds its room under a quota like one that is `uploading`.
  * - `retired`: an object no row uses or can come to use, kept for its last
  *   readers and writers.
  * - `deleting`: a sweep is removing the object. Final: the row is dropped once
  *   the object is gone.
  */
-export type BlobState = "uploading" | "ready" | "retired" | "deleting";
+export type BlobState = "uploading" | "cancelled" | "ready" | "retired" | "deleting";
 
 /**
  * A row of the ledger (`blob_refs`, migration 0013). `scope` and `sha256` name
@@ -77,6 +79,8 @@ export interface BlobRefStore {
    * index of a classic zip goes with it, whether or not the caller knows of one.
    */
   giveUp(keys: string[], rowId: string, now: number): Promise<void>;
+  /** `key` goes from `uploading` to `cancelled`. False when it is in neither state. */
+  cancel(key: string, now: number): Promise<boolean>;
   /**
    * The sessions that still hold room under a quota although their links
    * expired at `before` or earlier, in no order. Direct uploads are not among

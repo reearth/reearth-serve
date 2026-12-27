@@ -68,24 +68,7 @@ export async function completeUploadSession(
   if (completed) return completed;
   if (session.oversized) throw new DeclaredSizeExceededError();
 
-  const head = await uploadedObject(storage, presignedUrls, session, key, parts);
-  if (!head) return null;
-
   const { blobRefs } = options;
-  const { integrity, refusal } = await inspectUpload(storage, session, key, head, options.blobStorage === true);
-  if (refusal) {
-    // The bytes are not kept and the session is spent (ADR-017 §2).
-    // Giving the key up first stops any other completion of this session; if
-    // one was faster, the object is its asset's.
-    await blobRefs.giveUp([key], id, Math.max(Date.now(), session.expiresAt));
-    const faster = await alreadyCompleted();
-    if (faster) return faster;
-    // The sweep deletes the object. Deleting it here could hit the row of a
-    // completion by a release that does not consult the ledger.
-    await endRefusedSession(sessions, session, refusal);
-    throw refusal;
-  }
-
   // A session from before reservations existed has nothing to use up. There the
   // insert refuses a second completion, and the record that a delete leaves of
   // the key refuses one after the asset is gone.
@@ -104,6 +87,28 @@ export async function completeUploadSession(
     await endUpload({ sessions, blobRefs, storage, presignedUrls }, openUpload(session));
     return null;
   };
+
+  let head: Awaited<ReturnType<typeof uploadedObject>>;
+  try {
+    head = await uploadedObject(storage, presignedUrls, session, key, parts);
+  } catch (e) {
+    return recover(e);
+  }
+  if (!head) return null;
+
+  const { integrity, refusal } = await inspectUpload(storage, session, key, head, options.blobStorage === true);
+  if (refusal) {
+    // The bytes are not kept and the session is spent (ADR-017 §2).
+    // Giving the key up first stops any other completion of this session; if
+    // one was faster, the object is its asset's.
+    await blobRefs.giveUp([key], id, Math.max(Date.now(), session.expiresAt));
+    const faster = await alreadyCompleted();
+    if (faster) return faster;
+    // The sweep deletes the object. Deleting it here could hit the row of a
+    // completion by a release that does not consult the ledger.
+    await endRefusedSession(sessions, session, refusal);
+    throw refusal;
+  }
 
   // Before the index of a zip is written, which nothing would remove if the client gave up after a refusal.
   try {
