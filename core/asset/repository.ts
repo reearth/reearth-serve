@@ -104,8 +104,21 @@ export interface MetadataStore {
     value: AccessChange,
   ): Promise<void>;
   setAccessIfStill(id: string, from: OpenAccess, to: OpenAccess): Promise<boolean>;
-  /** `spa` is ADR-013 C1's SPA fallback flag; see `core/asset/usecase/set-spa.ts`. */
-  update(id: string, patch: { activeVersionId?: string | null; expiresAt?: number; description?: string; userMeta?: Record<string, unknown>; spa?: boolean }): Promise<void>;
+  /**
+   * `spa` is ADR-013 C1's SPA fallback flag; see `core/asset/usecase/set-spa.ts`.
+   *
+   * With `checkExpiry`, the patch is written only while `checkExpiryChange`
+   * allows its `expiresAt` for the row as it is at that moment. False when
+   * nothing was written for that reason, or because the asset is gone.
+   *
+   * A patch without fields writes nothing and answers true, without looking
+   * whether the asset exists.
+   */
+  update(
+    id: string,
+    patch: { activeVersionId?: string | null; expiresAt?: number; description?: string; userMeta?: Record<string, unknown>; spa?: boolean },
+    options?: { checkExpiry: true },
+  ): Promise<boolean>;
   /**
    * Writes the fields an extraction job mirrors onto the asset (status, job
    * results, expiry) and nothing else. A no-op when the asset is gone: a
