@@ -31,9 +31,9 @@ MD5 with the store's ETag to skip unchanged files — a transfer optimisation,
 not a statement about the ledger, and one that falls back to size
 comparison because a multipart ETag is not an MD5.
 
-Two things now want more than a convention. ADR-015 names derived
-artifacts by *input hash × processor hash*, which needs an input hash to
-exist. And the trust model in ADR-014 — grants, signed URLs, datasets that
+Two things now want more than a convention. ADR-015 records which version a
+derived result was made from, and that says more when the bytes of the version
+are known by their hash. And the trust model in ADR-014 — grants, signed URLs, datasets that
 are sold — makes "the bytes behind this version are the bytes that were
 uploaded, and nobody swapped them" a claim Serve should be able to prove
 rather than assume.
@@ -74,8 +74,8 @@ Serve computes and records one; the version is still `verified`, just not
 against a client claim.
 
 `sha256` is the hash of the **stored bytes** — after the CLI's gzip, if it
-gzipped. It identifies what the store holds and what a `Range` request
-slices; it is what ADR-015's derivations hash as their input. A hash of the
+gzipped. It identifies what the store holds. An application that reads a source (ADR-015) can compare it only with
+the stored bytes, not with a file that Serve decoded on the way. A hash of the
 decompressed representation can be a second column later if a consumer
 needs it; none does today.
 
@@ -108,7 +108,7 @@ Storage gains a blob layer:
 
 ```
 blobs/{scope}/{sha256}/{random}         ← one stored copy of the bytes (scope: see below)
-assets/{assetId}/v/{versionId}/…        ← unchanged for extracted archives, slots, thumbnails
+assets/{assetId}/v/{versionId}/…        ← unchanged for extracted archives, thumbnails
 ```
 
 The key says what the bytes are and is unique to one stored copy. The
@@ -173,9 +173,8 @@ single path segment of letters, digits, `_`, `.` and `-`, or could be mistaken
 for one of the other two kinds; an external directory chooses its own IDs. The
 scope is the unit of deduplication in §4.
 
-Extracted archive entries and derived slots keep their per-version prefix.
-Their hashes are recorded in the extraction manifest and slot metadata
-(ADR-015 §3), and content-addressing them individually is a follow-up. The
+Extracted archive entries keep their per-version prefix.
+Their hashes are recorded in the extraction manifest, and content-addressing them individually is a follow-up. The
 small-file count makes a blob-per-entry layout a different cost question.
 See "Hashes of extracted entries" below for what the manifest records.
 
@@ -273,8 +272,8 @@ duplicate storage cost real.
 
 The order is **record the key, then the bytes, then the hash, then the
 row.** A row is written only after its bytes are in place and either verified
-or explicitly `pending`. There is never a signed reference (a version row, a
-slot entry, a `derivedFrom`) to bytes that are not there.
+or explicitly `pending`. No version row or slot is ever written for bytes that are
+not there. A `derivedFrom` link can outlive its source (ADR-015 §3a).
 
 Deleting is the hard half. An object store has no transaction with the
 ledger, a request can stall between any two calls, a call can take effect
@@ -414,14 +413,10 @@ times (`core/blob/previous-version.testing.ts`, §7).
 
 ### 6. What this gives ADR-015
 
-Derived artifacts are named by *input hash × processor hash*. With §1 the
-input hash exists for every version, and with §3 it is the blob key: a
-derivation's identity is `sha256(input) · processorId · processorVersion`,
-stable across re-uploads of identical bytes and across workspaces (the
-derivation is deterministic by admission; the *storage* of its output is
-still per version, per §3). Slot registration by an application records
-the output's `sha256` the same way, so a slot is as verifiable as an
-upload.
+A result in a slot belongs to one version, and with §1 the bytes of that version
+can have a verified hash. A slot records the `sha256` of its own bytes, and
+Serve checks it on upload, so a slot is as verifiable as an upload. Which input
+a tool really used is the tool's own claim.
 
 ### 7. Rollout
 
@@ -527,8 +522,8 @@ so there is nothing for a challenge to guard.
 
 ### No hashing; keep the convention
 
-Rejected. ADR-015 cannot name derivations without an input hash, and
-ADR-014 makes "these bytes are what was uploaded" a claim worth being able
+Rejected. A result that names its source (ADR-015) says little when the bytes
+of the source could have changed, and ADR-014 makes "these bytes are what was uploaded" a claim worth being able
 to prove. The cost — one hash column, one verification path per upload
 route — is small.
 
@@ -544,7 +539,7 @@ route — is small.
 - Identical bytes inside a workspace are stored once, and the CLI's
   `file sync` gets a real content hash instead of an ETag that may or may
   not be an MD5.
-- ADR-015's derivation keys have their first element.
+- A derived result can point to a version whose bytes are proven (ADR-015).
 - Deduplication cannot be used to probe other tenants, other projects, or
   other anonymous sessions: nothing an uploader sees depends on it.
 
@@ -714,7 +709,8 @@ accounting do not change.
 - Readers resolve the original through `originalKey` (`core/blob/model.ts`):
   `/files`, the file listing, extraction launches and retries, thumbnail
   messages, the verification message's `objectKey`. Extracted entries,
-  thumbnails and slots stay under the asset's prefix. The extractor and the
+  thumbnails stay under the asset's prefix. Slots get a place of their own
+  (ADR-015 §3). The extractor and the
   verifier read the key they are given. `blobKey` is on the domain model but
   not in the API: `core/asset/response.ts` drops it.
 - Row writes (`adapters/sql/blob-refs.ts`, `originalStatements`): the caller of
