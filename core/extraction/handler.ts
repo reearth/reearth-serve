@@ -120,19 +120,21 @@ async function handleExtractionMessages(
 
   for (const message of messages) {
     // Messages enqueued before `jobId` existed belong to the asset's own job.
-    const params = { ...message.body, jobId: message.body.jobId ?? message.body.assetId };
+    const jobId = message.body.jobId ?? message.body.assetId;
     try {
       // A queue may deliver twice, and the first run may have finished since.
-      const job = await deps.jobs.find(params.jobId);
-      if (!job || job.status === "completed" || (!params.versionId && (await deps.metadata.find(params.assetId))?.originalDeleted)) {
+      // The archive may be deleted too; the cron then closes the job.
+      const job = await deps.jobs.find(jobId);
+      const params = job && job.status !== "completed" ? await extractionMessageForJob(job, deps.metadata, deps.versions) : null;
+      if (!params) {
         message.ack();
         continue;
       }
       await deps.containers.launchArchiveExtractor(params);
       message.ack();
     } catch (e) {
-      console.error(`Failed to launch extractor for job ${params.jobId} (attempt ${message.attempts}):`, e);
-      await touchPendingJob(deps.jobs, params.jobId);
+      console.error(`Failed to launch extractor for job ${jobId} (attempt ${message.attempts}):`, e);
+      await touchPendingJob(deps.jobs, jobId);
       message.retry({ delaySeconds: retryDelaySeconds(message.attempts) });
     }
   }

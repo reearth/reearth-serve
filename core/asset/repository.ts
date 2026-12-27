@@ -288,8 +288,14 @@ export interface AtomicWrites {
    * With `seen`, the state the new one was decided on, nothing is written and
    * the answer is false once the job has another state or is gone. Null
    * stands for no job: then the answer is false once there is one.
+   *
+   * `needsOriginal` is for a job that is about to read the asset's first
+   * upload: the answer is also false once the asset or that file is gone.
    */
-  saveJob(input: { job: Job; asset?: AssetMetadata; version?: AssetVersion; seen?: Pick<Job, "status" | "updatedAt"> | null }): Promise<boolean>;
+  saveJob(input: { job: Job; asset?: AssetMetadata; version?: AssetVersion } & (
+    | { seen?: Pick<Job, "status" | "updatedAt"> | null; needsOriginal?: undefined }
+    | { seen: Pick<Job, "status" | "updatedAt"> | null; needsOriginal: true }
+  )): Promise<boolean>;
   /**
    * The verdict of the integrity job (ADR-017 §2): the job row, and
    * `verified` with the computed hash on the asset, or on its version
