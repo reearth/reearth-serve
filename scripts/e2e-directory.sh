@@ -55,6 +55,7 @@ serve() {
     ANONYMOUS_UPLOAD_ENABLED=true \
     OIDC_ISSUER_URL="${E2E_MOCK_OIDC}/" \
     OIDC_AUDIENCE=e2e-audience \
+    SERVICE_CLIENTS='{"e2e-program":{"sub":"e2e-program@clients","workspaces":["w-team"],"role":"editor"}}' \
     EXTERNAL_DIRECTORY_URL="${DIRECTORY}" \
     npm run start:node > "${WORK}/serve.log" 2>&1
 }

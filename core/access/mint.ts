@@ -13,6 +13,9 @@ export function mintPrefix(raw: string): AssetPath | null {
   return toAssetPath(raw.startsWith("/") ? raw.slice(1) : raw);
 }
 
+/** A program can mint again at any time, and its links outlive its entry in `SERVICE_CLIENTS`. */
+const SERVICE_CLIENT_MAX_EXPIRES_IN = 3600;
+
 export interface MintInput {
   asset: AssetMetadata;
   /** Set when the URL's ID was a version ID, which pins the token. */
@@ -21,6 +24,7 @@ export interface MintInput {
   bodyVersion: { id: string; found: AssetVersion | null } | null;
   prefix: AssetPath;
   expiresIn: number;
+  byServiceClient: boolean;
   now: UnixSeconds;
 }
 
@@ -38,6 +42,9 @@ export function planMint(input: MintInput): MintPlan {
   }
   if (bodyVersion && urlVersionId !== null && bodyVersion.id !== urlVersionId) {
     return { ok: false, error: "versionId differs from the version ID in the URL" };
+  }
+  if (input.byServiceClient && input.expiresIn > SERVICE_CLIENT_MAX_EXPIRES_IN) {
+    return { ok: false, error: `a service client's delivery token lasts at most ${SERVICE_CLIENT_MAX_EXPIRES_IN} seconds` };
   }
   return {
     ok: true,
@@ -66,7 +73,7 @@ if (import.meta.vitest) {
   };
   const version = (id: string, assetId = "a1") => ({ id, assetId } as AssetVersion);
   const base: MintInput = {
-    asset, urlVersionId: null, bodyVersion: null, prefix: "" as AssetPath, expiresIn: 3600, now: 1_000 as UnixSeconds,
+    asset, urlVersionId: null, bodyVersion: null, prefix: "" as AssetPath, expiresIn: 3600, byServiceClient: false, now: 1_000 as UnixSeconds,
   };
 
   test("mintPrefix strips one leading slash and refuses what a path may not hold", () => {

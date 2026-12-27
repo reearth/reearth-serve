@@ -10,6 +10,8 @@ import { refuseUnknownContainerSettings } from "../../adapters/container/limits"
 import { parseLibsqlConfig, type LibsqlConfig } from "../../adapters/libsql/config";
 import { parseS3Config, parseS3Location, type S3ClientConfig } from "../../adapters/s3/config";
 import { parseTenancyConfig, type TenancyConfig } from "../../adapters/tenancy";
+import { parseServiceClients } from "../../core/auth/service-clients";
+import type { ServiceClients } from "../../core/auth/types";
 
 import { parseCredentialedOrigins } from "../../core/file/cors";
 import { classifyCompatHost, parseCompatHosts, type CompatHostConfig } from "../../core/compat/hosts";
@@ -84,6 +86,7 @@ export type NodeConfig = {
   oidcIssuerUrl: string | undefined;
   oidcAudience: string | undefined;
   tenancy: TenancyConfig;
+  serviceClients: ServiceClients;
   /**
    * Wildcard suffix per-asset site hosts live under, e.g.
    * `.sites.example.net` or `.localhost:8788` locally (ADR-013 B1). Unset ⇒
@@ -167,6 +170,7 @@ export const settingParsers = (platform: Platform): ((env: Env) => unknown)[] =>
   (env) => objectStoreConfig(env, platform),
   parseLibsqlConfig,
   parseTenancyConfig,
+  parseServiceClients,
   (env) => anonymousUploadEnabled(env, env.BASE_URL || "http://localhost"),
   (env) => parseCredentialedOrigins(env.CREDENTIALED_ORIGINS),
   (env) => env.DELIVERY_TOKEN_KEYS && parseDeliveryTokenKeys(env.DELIVERY_TOKEN_KEYS),
@@ -248,6 +252,7 @@ export function loadConfig(env: Env, platform: Platform = PLAIN_NODE): NodeConfi
     siteDnsResolverUrl: env.SITE_DNS_RESOLVER_URL || undefined,
     siteFallbackOrigin: env.SITE_FALLBACK_ORIGIN || undefined,
     tenancy: parseTenancyConfig(env),
+    serviceClients: parseServiceClients(env),
     objectStore,
     containerLauncher: launcher,
     archiveSettings: parseArchiveSettings(env),

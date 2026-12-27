@@ -153,7 +153,8 @@ remove the old key. The first deploy lets every instance verify the new
 key before any instance signs with it. The cookie secret is separate,
 so tokens rotate without logging out password visitors.
 
-**Lifetime.** `expiresIn` is 60 to 604,800 seconds, 3,600 by default. The
+**Lifetime.** `expiresIn` is 60 to 604,800 seconds, 3,600 by default. A
+program (ADR-016 decision 11) may ask for 3,600 at most, and more is `400`. The
 codec refuses to sign an `exp` more than 7 days ahead; exactly 7 days is
 allowed. `verify` accepts a token while `now - exp <= 30`, to absorb clock
 skew between the isolate that mints and the one that reads.

@@ -205,6 +205,7 @@ export function buildNodeRuntime(env: Env = process.env, database?: SqlClient, p
       issuer: config.oidcIssuerUrl,
       audience: config.oidcAudience,
       jwksCache: kv,
+      serviceClients: config.serviceClients,
     },
     tenancy: buildTenancy(config.tenancy, { sql, kv }),
     containers: launcher ?? new UnavailableContainerLauncher(storage),

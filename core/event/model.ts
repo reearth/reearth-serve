@@ -6,6 +6,8 @@
  * typed: the log outlives what it describes, and part of it cannot be edited.
  */
 
+import type { AuthUser } from "../auth/types";
+
 export const EVENT_SCHEMA_VERSION = 1;
 
 type AssetRef = { assetId: string };
@@ -80,6 +82,11 @@ export type Actor =
   | { type: "user"; userId: string }
   | { type: "service"; id: string }
   | { type: "system" };
+
+/** A program's ID is prefixed, because a compatibility credential is a `service` actor too. */
+export function actorOf(user: AuthUser): Actor {
+  return user.clientId ? { type: "service", id: `client:${user.clientId}` } : { type: "user", userId: user.id };
+}
 
 export const SYSTEM_ACTOR: Actor = { type: "system" };
 

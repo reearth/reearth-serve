@@ -108,6 +108,7 @@ ANONYMOUS_UPLOAD_ENABLED="true" \
 BLOB_STORAGE_ENABLED="${BLOB_STORAGE_ENABLED:-true}" \
 OIDC_ISSUER_URL="${OIDC_ISSUER}" \
 OIDC_AUDIENCE="e2e-audience" \
+SERVICE_CLIENTS='{"e2e-program":{"sub":"e2e-program@clients","workspaces":["e2e-workspace"],"role":"editor"}}' \
 CONTAINER_LAUNCHER="none" \
 SITE_HOST_SUFFIX="${SITE_HOST_SUFFIX}" \
 SITE_REGISTRABLE_DOMAIN="localhost" \
