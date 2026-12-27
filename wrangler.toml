@@ -27,8 +27,6 @@ BASE_URL = "https://serve.reearth.land"
 # drops a value set in the dashboard, and the schedule then deletes the difference.
 EVENT_LIVE_DAYS = "30"
 EVENT_ARCHIVE_DAYS = "1825"
-# Logs the time of each decision on a workspace or project, for a two-day measurement (ADR-016). The line names no caller, workspace or project.
-AUTHORIZATION_SLOW_LOG_MS = "0"
 # ANONYMOUS_UPLOAD_ENABLED is intentionally NOT defined here. It is managed
 # as a wrangler secret so it can be flipped without a redeploy and survives
 # deploys: `wrangler secret put ANONYMOUS_UPLOAD_ENABLED` ("true" enables),
