@@ -36,8 +36,11 @@ export class SqlJobQueue<T> implements JobQueue<T> {
   private readonly leaseMs: number;
   private readonly now: () => number;
   private readonly pending = new Set<SqlStatement>();
-  /** The attempt of each message that a handler of this process works on, by its ID. */
-  private readonly held = new Map<string, number>();
+  /**
+   * The messages that a handler of this process works on, by their ID. `ends`
+   * holds each end of the lease that was sent to the database, answered or not.
+   */
+  private readonly held = new Map<string, { attempts: number; ends: number[] }>();
 
   constructor(
     private readonly db: SqlClient,
@@ -62,6 +65,7 @@ export class SqlJobQueue<T> implements JobQueue<T> {
     // What an earlier flush could not write.
     await this.flush();
     const now = this.now();
+    const until = now + this.leaseMs;
     const [exhausted, claimed] = await this.db.batch([
       {
         // Its last holder never settled it, so it may be what stops the process.
@@ -75,22 +79,28 @@ export class SqlJobQueue<T> implements JobQueue<T> {
                 ORDER BY available_at ASC, rowid ASC
                 LIMIT ?
               ) RETURNING id, body, attempts, rowid AS position`,
-        args: [now + this.leaseMs, this.queue, now, limit],
+        args: [until, this.queue, now, limit],
       },
     ]);
     for (const row of exhausted.rows) this.bury(JSON.parse(String(row.body)) as T, Number(row.attempts));
     // RETURNING promises no order.
     return claimed.rows
       .sort((a, b) => Number(a.position) - Number(b.position))
-      .map((row) => this.toMessage(String(row.id), JSON.parse(String(row.body)) as T, Number(row.attempts)));
+      .map((row) => this.toMessage(String(row.id), JSON.parse(String(row.body)) as T, Number(row.attempts), until));
   }
 
-  /** Starts the lease of every message that is still being handled anew. */
+  /**
+   * Starts the lease of every message that is still being handled anew. It only
+   * replaces an end of that lease, because it may reach the database after the
+   * retry that set the row's time.
+   */
   async renew(): Promise<void> {
     const until = this.now() + this.leaseMs;
-    await this.db.batch([...this.held].map(([id, attempts]) => ({
-      sql: "UPDATE queue_messages SET available_at = ? WHERE id = ? AND attempts = ?", args: [until, id, attempts],
-    })));
+    await this.db.batch([...this.held].map(([id, { attempts, ends }]) => {
+      const args = [until, id, attempts, JSON.stringify(ends)];
+      ends.push(until);
+      return { sql: "UPDATE queue_messages SET available_at = ? WHERE id = ? AND attempts = ? AND available_at IN (SELECT value FROM json_each(?))", args };
+    }));
   }
 
   /** Writes what the handlers decided. If that fails, it is kept for the next call. */
@@ -110,9 +120,9 @@ export class SqlJobQueue<T> implements JobQueue<T> {
     return Number(rows[0]?.n ?? 0);
   }
 
-  private toMessage(id: string, body: T, attempts: number): QueueMessage<T> {
+  private toMessage(id: string, body: T, attempts: number, until: number): QueueMessage<T> {
     let settled = false;
-    this.held.set(id, attempts);
+    this.held.set(id, { attempts, ends: [until] });
     const settle = (sql: string, args: SqlStatement["args"]) => {
       if (settled) throw new Error("queue message settled twice");
       settled = true;

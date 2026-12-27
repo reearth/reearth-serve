@@ -150,6 +150,58 @@ describe("SqlJobQueue", () => {
     expect(await queue.depth()).toBe(0);
   });
 
+  test("a renewal that reaches the database after the retry does not put the retry off", async () => {
+    const { db, queue, advance } = fixture();
+    await queue.send({ id: "a" });
+    const [message] = await queue.receive();
+    advance(300);
+    const batch = db.batch.bind(db);
+    let release!: () => void;
+    const busy = new Promise<void>((resolve) => { release = resolve; });
+    vi.spyOn(db, "batch").mockImplementationOnce(async (statements) => { await busy; return batch(statements); });
+    const renewal = queue.renew();
+    message.retry({ delaySeconds: 60 });
+    await queue.flush();
+    release();
+    await renewal;
+
+    advance(60);
+    expect(await queue.receive()).toHaveLength(1);
+  });
+
+  test.each([["was written", true], ["was not written", false]])("a renewal without an answer that %s does not stop the next one", async (_, written) => {
+    const { db, queue, advance } = fixture({ leaseSeconds: 60 });
+    await queue.send({ id: "a" });
+    await queue.receive();
+    advance(40);
+    const batch = db.batch.bind(db);
+    vi.spyOn(db, "batch").mockImplementationOnce(async (statements) => {
+      if (written) await batch(statements);
+      throw new Error("no answer");
+    });
+    await expect(queue.renew()).rejects.toThrow("no answer");
+    advance(10);
+    await queue.renew();
+
+    advance(55);
+    expect(await queue.receive()).toEqual([]);
+  });
+
+  test("a holder that lost its message does not renew the lease of the next one", async () => {
+    const { db, queue, now, advance } = fixture({ leaseSeconds: 60 });
+    const rival = new SqlJobQueue<Msg>(db, "extraction", { leaseSeconds: 60, now });
+    await queue.send({ id: "a" });
+    await queue.receive();
+    advance(60);
+    expect(await rival.receive()).toHaveLength(1);
+    await queue.renew();
+    advance(30);
+    await queue.renew();
+
+    advance(30);
+    expect(await rival.receive()).toHaveLength(1);
+  });
+
   test("a message that is never settled is given up after its attempts", async () => {
     const { queue, advance } = fixture({ maxAttempts: 2, leaseSeconds: 60 });
     await queue.send({ id: "a" });
