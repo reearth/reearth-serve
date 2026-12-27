@@ -3,10 +3,22 @@
 // invisible, `retry` redelivers with a higher attempt count, and a message
 // that exhausts its attempts stops coming back (ADR-012 §4).
 import { describe, expect, test, vi } from "vitest";
+import type { SqlClient } from "../../core/sql/port";
 import { createSqliteClient, DOMAIN_MIGRATIONS, NODE_MIGRATIONS } from "../memory/sqlite-node";
+import { retryDelaySeconds } from "../../core/extraction/backoff";
 import { SqlJobQueue } from "./queue";
 
 type Msg = { id: string };
+
+/** Lets the next renewal reach the database only when the returned function is called. */
+function holdUpRenewal(db: SqlClient, queue: SqlJobQueue<Msg>): () => Promise<void> {
+  const batch = db.batch.bind(db);
+  let release!: () => void;
+  const busy = new Promise<void>((resolve) => { release = resolve; });
+  vi.spyOn(db, "batch").mockImplementationOnce(async (statements) => { await busy; return batch(statements); });
+  const renewal = queue.renew();
+  return () => { release(); return renewal; };
+}
 
 function fixture(options: { maxAttempts?: number; leaseSeconds?: number } = {}) {
   const db = createSqliteClient(":memory:", [DOMAIN_MIGRATIONS, NODE_MIGRATIONS]);
@@ -155,18 +167,65 @@ describe("SqlJobQueue", () => {
     await queue.send({ id: "a" });
     const [message] = await queue.receive();
     advance(300);
-    const batch = db.batch.bind(db);
-    let release!: () => void;
-    const busy = new Promise<void>((resolve) => { release = resolve; });
-    vi.spyOn(db, "batch").mockImplementationOnce(async (statements) => { await busy; return batch(statements); });
-    const renewal = queue.renew();
+    const arrive = holdUpRenewal(db, queue);
     message.retry({ delaySeconds: 60 });
     await queue.flush();
-    release();
-    await renewal;
+    await arrive();
 
     advance(60);
     expect(await queue.receive()).toHaveLength(1);
+  });
+
+  test.each([["the end of the lease", 0], ["the first of two ends in a row", 1]])("a late renewal does not put off a retry that is due at %s", async (_, renewals) => {
+    const { db, queue, advance } = fixture();
+    const delaySeconds = retryDelaySeconds(6);
+    await queue.send({ id: "a" });
+    const [message] = await queue.receive();
+    advance(0.001 * renewals);
+    for (let i = 0; i < renewals; i++) await queue.renew();
+    advance(25 * 60 - delaySeconds - 0.001 * renewals);
+    const arrive = holdUpRenewal(db, queue);
+    message.retry({ delaySeconds });
+    await queue.flush();
+    await arrive();
+
+    advance(delaySeconds - 1);
+    expect(await queue.receive()).toEqual([]);
+    advance(2);
+    expect(await queue.receive()).toHaveLength(1);
+  });
+
+  test("a renewal that arrives after a later one does not put off a retry", async () => {
+    const { db, queue, advance } = fixture();
+    await queue.send({ id: "a" });
+    const [message] = await queue.receive();
+    advance(5 * 60);
+    const arrive = holdUpRenewal(db, queue);
+    advance(5 * 60);
+    await queue.renew();
+    message.retry({ delaySeconds: 15 * 60 });
+    await queue.flush();
+    await arrive();
+
+    advance(15 * 60 + 1);
+    expect(await queue.receive()).toHaveLength(1);
+  });
+
+  test("renewals stay small, however long a message is held", async () => {
+    const { db, queue, advance } = fixture();
+    await queue.send({ id: "a" });
+    await queue.receive();
+    const batch = vi.spyOn(db, "batch");
+    const sizeAfter = async (renewals: number) => {
+      for (let i = 0; i < renewals; i++) {
+        advance(5 * 60);
+        await queue.renew();
+      }
+      return JSON.stringify(batch.mock.lastCall).length;
+    };
+    expect(await sizeAfter(20)).toBe(await sizeAfter(20));
+    advance(25 * 60 - 1);
+    expect(await queue.receive()).toEqual([]);
   });
 
   test.each([["was written", true], ["was not written", false]])("a renewal without an answer that %s does not stop the next one", async (_, written) => {

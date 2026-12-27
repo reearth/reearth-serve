@@ -38,7 +38,8 @@ export class SqlJobQueue<T> implements JobQueue<T> {
   private readonly pending = new Set<SqlStatement>();
   /**
    * The messages that a handler of this process works on, by their ID. `ends`
-   * holds each end of the lease that was sent to the database, answered or not.
+   * holds the ends of the lease that the row may have: each one that was sent to
+   * the database, answered or not, until a later one is written.
    */
   private readonly held = new Map<string, { attempts: number; ends: number[] }>();
 
@@ -92,15 +93,20 @@ export class SqlJobQueue<T> implements JobQueue<T> {
   /**
    * Starts the lease of every message that is still being handled anew. It only
    * replaces an end of that lease, because it may reach the database after the
-   * retry that set the row's time.
+   * retry that set the row's time. A retry takes no such end as its time.
    */
   async renew(): Promise<void> {
-    const until = this.now() + this.leaseMs;
-    await this.db.batch([...this.held].map(([id, { attempts, ends }]) => {
+    const now = this.now();
+    const until = now + this.leaseMs;
+    const held = [...this.held];
+    await this.db.batch(held.map(([id, { attempts, ends }]) => {
       const args = [until, id, attempts, JSON.stringify(ends)];
       ends.push(until);
       return { sql: "UPDATE queue_messages SET available_at = ? WHERE id = ? AND attempts = ? AND available_at IN (SELECT value FROM json_each(?))", args };
     }));
+    // The rows have this end or a later one. An end that is not over yet stays,
+    // because an earlier renewal may still look for it when a retry picks its time.
+    for (const [, claim] of held) claim.ends = claim.ends.filter((end) => end >= now);
   }
 
   /** Writes what the handlers decided. If that fails, it is kept for the next call. */
@@ -122,7 +128,8 @@ export class SqlJobQueue<T> implements JobQueue<T> {
 
   private toMessage(id: string, body: T, attempts: number, until: number): QueueMessage<T> {
     let settled = false;
-    this.held.set(id, { attempts, ends: [until] });
+    const claim = { attempts, ends: [until] };
+    this.held.set(id, claim);
     const settle = (sql: string, args: SqlStatement["args"]) => {
       if (settled) throw new Error("queue message settled twice");
       settled = true;
@@ -140,11 +147,9 @@ export class SqlJobQueue<T> implements JobQueue<T> {
           this.bury(body, attempts);
           return;
         }
-        settle("UPDATE queue_messages SET available_at = ? WHERE id = ? AND attempts = ?", [
-          this.now() + (options?.delaySeconds ?? 0) * 1000,
-          id,
-          attempts,
-        ]);
+        let due = this.now() + (options?.delaySeconds ?? 0) * 1000;
+        while (claim.ends.includes(due)) due++;
+        settle("UPDATE queue_messages SET available_at = ? WHERE id = ? AND attempts = ?", [due, id, attempts]);
       },
     };
   }
