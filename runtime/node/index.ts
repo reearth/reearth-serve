@@ -29,17 +29,17 @@ import type { NodeConfig, Side } from "./config";
 import { withBodyRead } from "./request-body";
 
 /**
- * The password limiter keys on `CF-Connecting-IP`, else `X-Forwarded-For`. On
- * Workers the edge overwrites the first; a Node process reachable directly
- * would take either from the client. So unless `TRUST_PROXY=true` says a proxy
- * in front sets them, both are replaced by the socket's own address.
+ * Writes the client's address to `X-Forwarded-For`, whose first entry the
+ * password limiter reads. It is the socket's own address, unless a setting names
+ * the proxies in front. `CF-Connecting-IP` belongs to the edge of Workers, and
+ * this runtime removes it from every request. With `TRUST_PROXY=true` a proxy
+ * has replaced `X-Forwarded-For` already, and this is not called.
  *
  * Most proxies append to `X-Forwarded-For` what they saw and keep what the client
  * sent. With `TRUSTED_PROXY_HOPS`, the entry that the outermost trusted proxy
  * appended is the client, counted from the end.
  */
 function pinClientIp(request: Request, env: HttpBindings | undefined, hops: number): void {
-  request.headers.delete("CF-Connecting-IP");
   const forwarded = request.headers.get("X-Forwarded-For")?.split(",").map((entry) => entry.trim()) ?? [];
   const address = (hops > 0 && forwarded.at(-hops)) || env?.incoming.socket.remoteAddress;
   if (address) request.headers.set("X-Forwarded-For", address);
@@ -66,6 +66,7 @@ export function createNodeHandler(
   const { storage, archives } = runtime.deps;
   const baseHost = apexHost(runtime.config.baseUrl);
   const smallBodies = new SmallBodies();
+  let toldAboutCloudflare = false;
   const app = createApp({ ...runtime.deps, storage: OpenBodies.recordedBy(storage), archives: { ...archives, storage } });
 
   const answer = async (request: Request, env: HttpBindings | undefined): Promise<Response> => {
@@ -81,7 +82,13 @@ export function createNodeHandler(
 
   return async (request: Request, env?: HttpBindings): Promise<Response> => {
     const throughProxy = side !== "internal";
-    if (!throughProxy || !runtime.config.trustProxy) pinClientIp(request, env, throughProxy ? runtime.config.trustedProxyHops : 0);
+    const trustProxy = throughProxy && runtime.config.trustProxy;
+    if (trustProxy && !toldAboutCloudflare && request.headers.has("CF-Connecting-IP")) {
+      toldAboutCloudflare = true;
+      console.warn("CF-Connecting-IP is ignored. Behind Cloudflare, set TRUSTED_PROXY_HOPS=1 instead of TRUST_PROXY=true, plus one for each further proxy that appends to X-Forwarded-For");
+    }
+    request.headers.delete("CF-Connecting-IP");
+    if (!trustProxy) pinClientIp(request, env, throughProxy ? runtime.config.trustedProxyHops : 0);
     const url = new URL(request.url);
     const path = decoded(url.pathname);
 
