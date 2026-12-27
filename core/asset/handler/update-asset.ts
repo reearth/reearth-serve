@@ -25,7 +25,7 @@ export function registerUpdateAssetRoute(app: Hono<AppEnv>) {
         "`{\"access\":\"public\"}` removes either. Setting or " +
         "changing the password invalidates every outstanding auth cookie. `{\"spa\":true}` makes " +
         "an extensionless miss inside the archive serve its root `index.html` with status 200. " +
-        "`expiresAt` is in Unix milliseconds, and 0 means never. An asset without a project can expire sooner, not later.",
+        "`expiresAt` is a whole number of Unix milliseconds, and 0 means never. An asset without a project can expire sooner, not later.",
       responses: {
         200: jsonResponse("Updated asset", assetResponseSchema),
         400: jsonError("Protection, the SPA fallback or a later expiry is not available for this asset"),

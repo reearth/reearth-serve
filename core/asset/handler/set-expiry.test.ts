@@ -21,6 +21,21 @@ async function assets(expiresAt: number) {
   };
 }
 
+describe("the expiry of an asset of a project", () => {
+  // Node cannot read a larger number back from the database.
+  test.each([2 ** 53, -(2 ** 53), 1.5])("cannot be %d, which is not a safe integer", async (expiresAt) => {
+    const f = await assets(EXPIRES);
+    expect((await f.project({ expiresAt })).status).toBe(400);
+    expect(f.row(ASSET_ID).expiresAt).toBe(EXPIRES);
+  });
+
+  test("can be the largest safe integer", async () => {
+    const f = await assets(EXPIRES);
+    expect((await f.project({ expiresAt: Number.MAX_SAFE_INTEGER })).status).toBe(200);
+    expect(f.row(ASSET_ID).expiresAt).toBe(Number.MAX_SAFE_INTEGER);
+  });
+});
+
 describe("the expiry of an asset without a project", () => {
   test.each([
     ["later", EXPIRES + 1],
