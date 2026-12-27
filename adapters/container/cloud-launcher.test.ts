@@ -62,7 +62,7 @@ function launcher(options: Partial<CloudLauncherOptions> = {}): CloudContainerLa
   const environments = new RunEnvironments({ grants: new RunGrantCodec("x".repeat(32)), callbackUrl: "http://serve:8788", archiveIndex: false });
   return new CloudContainerLauncher({
     service: cloud, environments, storage, leases, phaseOf: async () => "running",
-    extractorMemoryMiB: 2048, maxRunning: 2, thumbnailTimeoutSeconds: 10, now: () => cloud.now, pollMs: 0, ...options,
+    extractorMemoryMiB: 2048, maxRunning: 2, thumbnailTimeoutSeconds: 10, now: () => (cloud.now += 20), pollMs: 0, ...options,
   });
 }
 
@@ -150,6 +150,45 @@ test("a server that counted for too long starts nothing", async () => {
   });
   await expect(launcher({ maxRunning: 1 }).launchArchiveExtractor(archive("j2"))).rejects.toThrow("no capacity: another server");
   expect([...cloud.runs.values()].map(({ subject }) => subject)).toEqual(["j1"]);
+});
+
+test.each([61, 121])("a server that learns after %i seconds that it holds the lease starts nothing", async (seconds) => {
+  const extend = leases.extendLease.bind(leases);
+  vi.spyOn(leases, "extendLease").mockImplementationOnce(async (...lease) => {
+    const extended = await extend(...lease);
+    cloud.now += seconds * SECOND;
+    if (seconds > 120) await launcher({ maxRunning: 1 }).launchArchiveExtractor(archive("j1"));
+    return extended;
+  });
+  await expect(launcher({ maxRunning: 1 }).launchArchiveExtractor(archive("j2"))).rejects.toThrow("no capacity: another server");
+  expect([...cloud.runs.values()].map(({ subject }) => subject)).toEqual(seconds > 120 ? ["j1"] : []);
+});
+
+test("the lease outlasts the latest start that is allowed, also for a server whose clock is ahead", async () => {
+  const extend = leases.extendLease.bind(leases);
+  vi.spyOn(leases, "extendLease").mockImplementationOnce(async (...lease) => {
+    const extended = await extend(...lease);
+    cloud.now += 60 * SECOND;
+    return extended;
+  });
+  const start = cloud.start.bind(cloud);
+  let taken: boolean | undefined;
+  vi.spyOn(cloud, "start").mockImplementationOnce(async (...run) => {
+    cloud.now += 30 * SECOND;
+    cloud.now += 29 * SECOND;
+    taken = await leases.takeLease("run-start:extract", "a server 29 seconds ahead", 120);
+    cloud.now -= 29 * SECOND;
+    return start(...run);
+  });
+  await launcher({ now: () => cloud.now }).launchArchiveExtractor(archive("j1"));
+  expect([cloud.runs.size, taken]).toEqual([1, false]);
+});
+
+test("a launch gives the lease back, whether it starts a run or not", async () => {
+  for (const id of ["j1", "j2"]) {
+    await launcher({ maxRunning: 1 }).launchArchiveExtractor(archive(id)).catch(() => {});
+    expect(await leases.takeLease("run-start:extract", id, 0)).toBe(true);
+  }
 });
 
 test("a launch succeeds although the lease cannot be given back", async () => {

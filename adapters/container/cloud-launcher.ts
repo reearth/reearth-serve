@@ -2,6 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { ArchiveExtractorParams, IntegrityVerifierOutcome, IntegrityVerifierParams, ThumbnailGeneratorParams } from "../../core/container/port";
 import { ThumbnailTimeout } from "../../core/thumbnail/port";
 import type { ThumbnailSize } from "../../core/thumbnail/sizes";
+import { CALL_TIMEOUT_MS } from "./cloud-api";
 import { hashInProcess } from "./integrity";
 import type { LauncherParts, Leases, RunLauncher } from "./launcher";
 import { requireReported, RunWatch } from "./run-watch";
@@ -10,8 +11,12 @@ import { thumbnailResult } from "./thumbnails";
 
 const EXTRACTION_LIMIT_MS = 24 * 60 * 60 * 1000;
 const POLL_MS = 3000;
-/** Longer than starting a run takes when the cloud answers as late as it may. */
 const START_LEASE_SECONDS = 120;
+/** For servers whose clocks differ. */
+const CLOCK_MARGIN_MS = 30 * 1000;
+/** After this much of the lease, a start that takes as long as a call may could outlast it. */
+const START_WITHIN_MS = START_LEASE_SECONDS * 1000 - CALL_TIMEOUT_MS - CLOCK_MARGIN_MS;
+/** Both waits are approximate: a question that is under way is not cut short. */
 const LEASE_WAIT_MS = 10 * 1000;
 const LISTED_WAIT_MS = 6 * 1000;
 
@@ -130,7 +135,11 @@ export class CloudContainerLauncher implements RunLauncher {
     return started;
   }
 
-  /** The runs of all servers count together, so only one of them counts and starts at a time. */
+  /**
+   * The runs of all servers count together, so they take turns at counting and
+   * starting. That holds as far as their clocks agree, no server pauses during
+   * the call that starts the run, and the cloud lists the run in time.
+   */
   async #startUnderLease(kind: RunKind, subject: string, env: RunEnvironment): Promise<string | null> {
     const { leases, service, phaseOf, maxRunning } = this.#options;
     const key = `run-start:${kind}`;
@@ -145,7 +154,9 @@ export class CloudContainerLauncher implements RunLauncher {
         return null;
       }
       if (active.length >= maxRunning) throw new Error(`no capacity: ${active.length} containers are running`);
-      if (!(await leases.extendLease(key, token, START_LEASE_SECONDS))) throw new Error("no capacity: another server may have started a run");
+      const extendedAt = this.#now();
+      const extended = await leases.extendLease(key, token, START_LEASE_SECONDS);
+      if (!extended || this.#now() - extendedAt > START_WITHIN_MS) throw new Error("no capacity: another server may have started a run");
       try {
         return await service.start(kind, subject, env);
       } finally {
@@ -161,7 +172,7 @@ export class CloudContainerLauncher implements RunLauncher {
     }
   }
 
-  /** False when the time is over before the answer is yes. */
+  /** False when an answer that comes after `limitMs` is still no. */
   async #waitFor(limitMs: number, ask: () => Promise<boolean>): Promise<boolean> {
     const deadline = this.#now() + limitMs;
     while (!(await ask())) {
