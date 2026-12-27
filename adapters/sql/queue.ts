@@ -38,8 +38,8 @@ export class SqlJobQueue<T> implements JobQueue<T> {
   private readonly pending = new Set<SqlStatement>();
   /**
    * The messages that a handler of this process works on, by their ID. `ends`
-   * holds the ends of the lease that the row may have: each one that was sent to
-   * the database, answered or not, until a later one is written.
+   * holds each end of the lease that was sent to the database, answered or not. It
+   * goes once it is over and a later one is written.
    */
   private readonly held = new Map<string, { attempts: number; ends: number[] }>();
 
