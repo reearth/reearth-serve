@@ -139,10 +139,12 @@ export class R2PresignedUrlGenerator implements PresignedUrlGenerator {
     const url = this.objectUrl(key);
     url.searchParams.set("uploadId", uploadId);
 
-    const res = await this.client.fetch(url, { method: "DELETE" });
+    // Without the retries of `client.fetch`: the cleanup counts its calls, and tries again in its next run.
+    const res = await fetch(await this.client.sign(url, { method: "DELETE" }));
 
     if (!res.ok) {
       const text = await res.text();
+      if (res.status === 404 && text.includes("NoSuchUpload")) return;
       throw new Error(`AbortMultipartUpload failed (${res.status}): ${text}`);
     }
   }

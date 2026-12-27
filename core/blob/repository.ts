@@ -32,6 +32,9 @@ export interface BlobRef {
 /** An object the sweep has to delete. */
 export type Sweepable = Pick<BlobRef, "key" | "state">;
 
+/** A session's reserved key, and when the links that write it expired. */
+export type ExpiredUpload = { key: string; expiredAt: number };
+
 /**
  * The ledger of stored originals (ADR-017 §3, §5).
  *
@@ -74,6 +77,12 @@ export interface BlobRefStore {
    * index of a classic zip goes with it, whether or not the caller knows of one.
    */
   giveUp(keys: string[], rowId: string, now: number): Promise<void>;
+  /**
+   * The sessions that still hold room under a quota although their links
+   * expired at `before` or earlier, in no order. Direct uploads are not among
+   * them: they hold none, and may take longer than that.
+   */
+  listExpiredUploads(before: number, limit: number): Promise<ExpiredUpload[]>;
   /**
    * Take objects nothing references out of use: a row at zero references since
    * `zeroBefore` or earlier becomes `deleting`. Returns the keys taken. A key

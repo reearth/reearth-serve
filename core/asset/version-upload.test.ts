@@ -537,8 +537,10 @@ describe("what a first upload's session also checks", () => {
     const id = await upload("second.txt", text("second"));
     expect(await swept(keyOf(id, "second.txt"))).toBe(true);
     await put(keyOf(id, "second.txt"), text("second"));
+    const { expiresAt } = (await deps.uploadSessions.find(id))!;
     expect((await finish(id)).status).toBe(404);
     expect(await deps.versions.count(ASSET)).toBe(0);
+    expect((await deps.blobRefs.find(keyOf(id, "second.txt")))?.zeroSince).toBe(expiresAt);
     expect(await swept(keyOf(id, "second.txt"))).toBe(true);
   });
 
@@ -831,7 +833,7 @@ describe("what goes wrong on the way out", () => {
       return assemble(...args);
     });
     expect((await finish(uploadId, [{ partNumber: 1, etag: "a" }, { partNumber: 2, etag: "b" }])).status).toBe(404);
-    expect(await swept(keyOf(uploadId, "big.bin"))).toBe(true);
+    expect(await storage.head(keyOf(uploadId, "big.bin"))).toBeNull();
     expect(await deps.uploadSessions.find(uploadId)).toBeNull();
   });
 

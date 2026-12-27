@@ -68,7 +68,9 @@ export function registerUpdateAssetRoute(app: Hono<AppEnv>) {
         if (!result.ok) return c.json({ error: result.error }, result.status);
       }
 
-      const updated = (await updateAsset(metadata, versions, id, body)) ? await enrichAssetWithVersion(versions, id) : null;
+      const result = await updateAsset(metadata, versions, id, body);
+      if (result && !result.ok) return c.json({ error: result.error }, result.status);
+      const updated = result && await enrichAssetWithVersion(versions, id);
       if (!updated) return c.json(NOT_UPDATED, 404);
       return c.json({ asset: toAssetResponse(updated) });
     },

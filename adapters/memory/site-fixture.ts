@@ -98,6 +98,7 @@ export async function siteFixture(options: SiteFixtureOptions = {}) {
       async increment() {},
       async decrement() {},
       async admit() {},
+      async admitSession() { return null; },
     },
     auth: {
       issuer: ISSUER,

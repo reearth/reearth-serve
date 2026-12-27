@@ -11,7 +11,7 @@ import { detectArchiveFormat } from "../../core/asset/model";
 import type { BlobAdoption, OriginalSource } from "../../core/asset/repository";
 import { containerIndexKey } from "../../core/asset/usecase/shared";
 import { BLOB_GRACE_MS, BLOB_PREFIX, type BlobRefKey, type ClassicKey, type Retirement } from "../../core/blob/model";
-import type { BlobRef, BlobRefStore, BlobState, Sweepable } from "../../core/blob/repository";
+import type { BlobRef, BlobRefStore, BlobState, ExpiredUpload, Sweepable } from "../../core/blob/repository";
 import type { Row, SqlClient, SqlStatement, SqlValue } from "../../core/sql/port";
 import { NO_QUOTAS, type ReservedRoom, type StorageQuotas } from "../../core/usage/quota";
 import { queryAll, queryFirst } from "./helpers";
@@ -340,6 +340,10 @@ export class SqlBlobRefStore implements BlobRefStore {
   async giveUp(keys: string[], rowId: string, now: number): Promise<void> {
     const objects = keys.flatMap((key) => [key, unclaimedIndexKey(key)]).filter((key) => key !== undefined);
     await this.db.batch(objects.map((key) => retire({ key, since: now }, now, noRow(rowId))));
+  }
+
+  listExpiredUploads(before: number, limit: number): Promise<ExpiredUpload[]> {
+    return this.holds.expired(before, limit);
   }
 
   /**

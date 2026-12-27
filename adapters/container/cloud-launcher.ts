@@ -2,14 +2,29 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { ArchiveExtractorParams, IntegrityVerifierOutcome, IntegrityVerifierParams, ThumbnailGeneratorParams } from "../../core/container/port";
 import { ThumbnailTimeout } from "../../core/thumbnail/port";
 import type { ThumbnailSize } from "../../core/thumbnail/sizes";
+import { CALL_TIMEOUT_MS } from "./cloud-api";
 import { hashInProcess } from "./integrity";
-import type { LauncherParts, RunLauncher } from "./launcher";
+import type { LauncherParts, Leases, RunLauncher } from "./launcher";
 import { requireReported, RunWatch } from "./run-watch";
 import type { RunEnvironment } from "./run-env";
 import { thumbnailResult } from "./thumbnails";
 
 const EXTRACTION_LIMIT_MS = 24 * 60 * 60 * 1000;
 const POLL_MS = 3000;
+/** Both waits are approximate: a question that is under way is not cut short. */
+const LEASE_WAIT_MS = 10 * 1000;
+const LISTED_WAIT_MS = 6 * 1000;
+
+const START_LEASE_SECONDS = 120;
+/** The most calls that `RunService.start` makes: one for fresh credentials and the start itself. */
+export const CALLS_PER_START = 2;
+/** For what the server does itself before, between and after those calls, such as signing. */
+const OWN_WORK_MS = 4 * 1000;
+/** How far the clocks of two servers may be apart. */
+const CLOCK_MARGIN_MS = 30 * 1000;
+/** What the lease has to cover from the moment a start begins until every server can count the run. */
+const START_NEEDS_MS = CALLS_PER_START * CALL_TIMEOUT_MS + OWN_WORK_MS + LISTED_WAIT_MS + CLOCK_MARGIN_MS;
+const START_WITHIN_MS = START_LEASE_SECONDS * 1000 - START_NEEDS_MS;
 
 export type RunKind = "extract" | "thumbnail";
 
@@ -30,6 +45,7 @@ export interface RunService {
 
 export type CloudLauncherOptions = LauncherParts & {
   service: RunService;
+  leases: Leases;
   extractorMemoryMiB: number;
   maxRunning: number;
   /** Null leaves large images without thumbnails. */
@@ -120,16 +136,56 @@ export class CloudContainerLauncher implements RunLauncher {
 
   /** The new run's ID, or null when one for the same subject goes on already. */
   #start(kind: RunKind, subject: string, env: RunEnvironment): Promise<string | null> {
-    const started = this.#starting.then(async () => {
-      const active = await this.#options.service.active(kind);
-      if (active.some((run) => run.subject === subject)) {
-        if (kind === "extract") requireReported(await this.#options.phaseOf(subject));
-        return null;
-      }
-      if (active.length >= this.#options.maxRunning) throw new Error(`no capacity: ${active.length} containers are running`);
-      return this.#options.service.start(kind, subject, env);
-    });
+    const started = this.#starting.then(() => this.#startUnderLease(kind, subject, env));
     this.#starting = started.catch(() => {});
     return started;
+  }
+
+  /**
+   * The runs of all servers count together, so they take turns at counting and
+   * starting. That holds while a start keeps within `START_NEEDS_MS`. A pause of
+   * the server, a cloud that goes on with a call after its timeout or lists the
+   * run later, and clocks further apart can each break it.
+   */
+  async #startUnderLease(kind: RunKind, subject: string, env: RunEnvironment): Promise<string | null> {
+    const { leases, service, phaseOf, maxRunning } = this.#options;
+    const key = `run-start:${kind}`;
+    const token = crypto.randomUUID();
+    try {
+      if (!(await this.#waitFor(LEASE_WAIT_MS, () => leases.takeLease(key, token, START_LEASE_SECONDS)))) {
+        throw new Error("no capacity: another server is starting a run");
+      }
+      const active = await service.active(kind);
+      if (active.some((run) => run.subject === subject)) {
+        if (kind === "extract") requireReported(await phaseOf(subject));
+        return null;
+      }
+      if (active.length >= maxRunning) throw new Error(`no capacity: ${active.length} containers are running`);
+      const extendedAt = this.#now();
+      const extended = await leases.extendLease(key, token, START_LEASE_SECONDS);
+      if (!extended || this.#now() - extendedAt > START_WITHIN_MS) throw new Error("no capacity: another server may have started a run");
+      try {
+        return await service.start(kind, subject, env);
+      } finally {
+        // The next count has to see the run. A start that failed without an answer may have made one too.
+        await this.#waitFor(LISTED_WAIT_MS, async () => {
+          const runs = await service.active(kind).catch(() => []);
+          return runs.some((run) => run.subject === subject);
+        });
+      }
+    } finally {
+      // Also after a take that failed, because the database may have written it.
+      await leases.releaseLease(key, token).catch((e: unknown) => console.error("Could not release the lease for starting a run; it ends by itself:", e));
+    }
+  }
+
+  /** False when an answer that comes after `limitMs` is still no. */
+  async #waitFor(limitMs: number, ask: () => Promise<boolean>): Promise<boolean> {
+    const deadline = this.#now() + limitMs;
+    while (!(await ask())) {
+      if (this.#now() >= deadline) return false;
+      await sleep(this.#options.pollMs ?? POLL_MS);
+    }
+    return true;
   }
 }

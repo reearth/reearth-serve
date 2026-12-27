@@ -77,13 +77,14 @@ export function presignedUrlContract(create: () => PresignedFixture | Promise<Pr
       expect(await readText(file!.body)).toBe("aend");
     });
 
-    test("an aborted upload stores nothing and cannot be completed", async () => {
+    test("an aborted upload stores nothing, cannot be completed, and can be aborted again", async () => {
       const key = unique();
       const uploadId = await fixture.generator.createMultipartUpload(key, "text/plain");
       const part = await putPart(key, uploadId, 1, bytes("part"));
       await fixture.generator.abortMultipartUpload(key, uploadId);
       await expect(fixture.generator.completeMultipartUpload(key, uploadId, [part])).rejects.toThrow();
       expect(await fixture.storage.head(key)).toBeNull();
+      await fixture.generator.abortMultipartUpload(key, uploadId);
     });
   });
 }
