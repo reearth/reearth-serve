@@ -369,9 +369,9 @@ describe("the declared hash", () => {
     const res = await finish(id);
     expect(res.status).toBe(422);
     expect(await res.json()).toMatchObject({ code: "checksum_mismatch" });
+    expect(await (await finish(id)).json()).toMatchObject({ code: "checksum_mismatch" });
     expect(await swept(keyOf(id, "d.bin"))).toBe(true);
     expect(await deps.versions.count(ASSET)).toBe(0);
-    expect(await deps.uploadSessions.find(id)).toBeNull();
   });
 
   test("unconfirmed, the version is pending until its own job settles it", async () => {
@@ -432,7 +432,6 @@ describe("what a first upload's session also checks", () => {
     });
     expect((await finish(id)).status).toBe(400);
     expect(await deps.versions.count(ASSET)).toBe(0);
-    expect(await deps.uploadSessions.find(id)).toBeNull();
     expect(await swept(keyOf(id, "d.json"))).toBe(true);
   });
 
