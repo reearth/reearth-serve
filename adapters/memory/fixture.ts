@@ -27,6 +27,7 @@ import { MemoryCustomHostnames } from "./custom-hostnames";
 import { SimpleAuthorizer } from "../../core/auth/permissions";
 import type { MemberStore } from "../../core/member/repository";
 import type { Tenancy, TenantScope } from "../../core/tenancy/port";
+import { withServiceClients } from "../../core/tenancy/service-clients";
 import { createArchiveCache } from "../../core/archive";
 import { NO_ARCHIVE_SETTINGS } from "../../core/asset/archive-settings";
 
@@ -639,11 +640,9 @@ export function memberTenancy(members: MemberStore): Tenancy {
     authorizer: new SimpleAuthorizer(),
     admin: null,
   };
-  return {
-    async enter(caller) {
-      return { user: caller ? { id: caller.sub, sub: caller.sub } : null, scope };
-    },
-  };
+  return withServiceClients({
+    enter: async (caller) => ({ user: caller && { id: caller.sub, sub: caller.sub }, scope }),
+  });
 }
 
 if (import.meta.vitest) {
