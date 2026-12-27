@@ -156,8 +156,8 @@ test("a server that counted for too long starts nothing", async () => {
 });
 
 test.each([
-  [24_000, ["j2"]],
-  [24_001, []],
+  [20_000, ["j2"]],
+  [20_001, []],
   [121_000, ["j1"]],
 ])("a server that learns after %i ms that it holds the lease leaves these runs: %j", async (ms, runs) => {
   const extend = leases.extendLease.bind(leases);
@@ -174,7 +174,7 @@ test.each([
 test.each([
   ["credentials are fetched again before the start", { extension: 40, start: 27 + 27, listing: 1 }, "j2"],
   ["the cloud lists the run a little later", { extension: 60, start: 29.5, listing: 3 }, "j2"],
-  ["each step takes as long as it may", { extension: 24, start: 30 + 30, listing: 6 }, "j1"],
+  ["each step takes as long as it may", { extension: 20, start: 30 + 4 + 30, listing: 6 }, "j1"],
 ])("two servers with clocks 30 seconds apart start one run for one place when %s", async (_, seconds, expected) => {
   const ahead = new SqlKeyValue(db, { now: () => cloud.now + 30 * SECOND - 1 });
   let ownClock = 0;

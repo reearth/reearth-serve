@@ -251,8 +251,9 @@ limit. They take turns: a server counts and starts under a lease of two minutes 
 - Right before the start, the server takes the lease for another two minutes. It starts
   nothing when another server has held the lease since, or when too little of it is
   left once the answer is there. What is left has to cover fresh credentials and the
-  start, with 30 seconds for each call, six seconds until the cloud lists the run, and
-  30 seconds between the clocks of two servers. So the answer may take 24 seconds.
+  start, with 30 seconds for each call, four seconds for the server's own work, six
+  seconds until the cloud lists the run, and 30 seconds between the clocks of two
+  servers. So the answer may take 20 seconds.
 - It gives the lease back when the cloud lists the new run, or after about six seconds.
 - A server that finds the lease taken asks again for about ten seconds. It then refuses,
   as it does when all places are taken, and the message is tried again while it has
@@ -261,10 +262,13 @@ limit. They take turns: a server counts and starts under a lease of two minutes 
 - If a server stops while it holds the lease, no run of that kind starts until the rest
   of that lease is over, about two minutes at most.
 
-The limit is not a strict bound. More runs are possible when a server pauses during a
-start, when the cloud goes on with a call that got no answer in time, when it lists a
-new run later than the wait, or when clocks are further apart. ECS does not promise when
-its list shows a new task. Docker lists a container as soon as it exists, so there the
+The limit is not a strict bound. It assumes that no more than 64 seconds pass from the
+answer of the lease until the cloud has accepted the start, the server's own work
+included. A server that stands still for longer can still start one run too many. More
+runs are also possible when the cloud goes on with a call that got no answer in time,
+when its list shows the next server a new run later than the wait or than the first
+server saw it, or when clocks are further apart. ECS does not promise when its list
+shows a new task. Docker lists a container as soon as it exists, so there the
 server counts without a lease. That takes one server for each Docker host.
 
 Left as they are, with the reason:

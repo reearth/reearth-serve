@@ -18,10 +18,12 @@ const LISTED_WAIT_MS = 6 * 1000;
 const START_LEASE_SECONDS = 120;
 /** The most calls that `RunService.start` makes: one for fresh credentials and the start itself. */
 export const CALLS_PER_START = 2;
+/** For what the server does itself before, between and after those calls, such as signing. */
+const OWN_WORK_MS = 4 * 1000;
 /** How far the clocks of two servers may be apart. */
 const CLOCK_MARGIN_MS = 30 * 1000;
 /** What the lease has to cover from the moment a start begins until every server can count the run. */
-const START_NEEDS_MS = CALLS_PER_START * CALL_TIMEOUT_MS + LISTED_WAIT_MS + CLOCK_MARGIN_MS;
+const START_NEEDS_MS = CALLS_PER_START * CALL_TIMEOUT_MS + OWN_WORK_MS + LISTED_WAIT_MS + CLOCK_MARGIN_MS;
 const START_WITHIN_MS = START_LEASE_SECONDS * 1000 - START_NEEDS_MS;
 
 export type RunKind = "extract" | "thumbnail";
