@@ -51,7 +51,7 @@ export function registerRemoveMemberRoute(app: Hono<AppEnv>) {
       const result = await members.remove(target, self);
       if (result === "not_found") return notFoundResponse(c, "member_not_found");
       if (result === "last_owner") return problem(c, "last_owner", "Cannot remove the last owner");
-      if (result === "changed") return problem(c, "membership_changed", "The membership changed meanwhile. Try again.");
+      if (result === "changed") return problem(c, "concurrent_change", "The membership changed meanwhile. Try again.");
       return c.body(null, 204);
     },
   );

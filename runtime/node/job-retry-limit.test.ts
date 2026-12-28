@@ -116,7 +116,7 @@ describe("starting a failed job again", () => {
     for (let i = 0; i < 4; i++) {
       const res = await post(path);
       expect(res.status).toBe(409);
-      if (path === "/jobs/a1/retry") expect(await res.json()).toEqual(withDetail("The job changed meanwhile", 409, "job_changed"));
+      if (path === "/jobs/a1/retry") expect(await res.json()).toEqual(withDetail("The job changed meanwhile", 409, "concurrent_change"));
     }
     for (const spy of lost) spy.mockRestore();
     expect((await post(path)).ok).toBe(true);

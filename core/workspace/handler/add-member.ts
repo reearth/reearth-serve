@@ -51,7 +51,7 @@ export function registerAddMemberRoute(app: Hono<AppEnv>) {
 
       const member = await addMember(members, self, body.userId, body.role);
       if (member === "already_exists") return problem(c, "member_exists", "Member already exists");
-      if (member === "changed") return problem(c, "membership_changed", "The membership changed meanwhile. Try again.");
+      if (member === "changed") return problem(c, "concurrent_change", "The membership changed meanwhile. Try again.");
       return c.json({ member }, 201);
     },
   );

@@ -41,7 +41,7 @@ export function registerDeleteRoute(app: Hono<AppEnv>) {
         return notFoundResponse(c, "workspace_not_found");
       }
       if (result === "changed") {
-        return problem(c, "membership_changed", "The membership changed meanwhile. Try again.");
+        return problem(c, "concurrent_change", "The membership changed meanwhile. Try again.");
       }
       if (result === "has_projects") {
         return problem(c, "workspace_not_empty", "Workspace still has projects");

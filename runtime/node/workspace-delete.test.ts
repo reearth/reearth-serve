@@ -106,7 +106,7 @@ test.each<[string, (f: World) => Promise<unknown>]>([
     });
     const res = await f.deleteWorkspace();
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual(withDetail("The membership changed meanwhile. Try again.", 409, "membership_changed"));
+    expect(await res.json()).toEqual(withDetail("The membership changed meanwhile. Try again.", 409, "concurrent_change"));
     expect(await f.stored()).toEqual(left);
     expect((await f.deleteWorkspace("u2")).status).toBe(withProject ? 409 : 204);
   }

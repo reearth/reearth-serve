@@ -10,7 +10,7 @@ import { withServiceClients } from "../tenancy/service-clients";
 import type { Role } from "../../shared/api";
 
 const MEMBERS = "/api/v1/workspaces/w/members";
-const CHANGED = withDetail("The membership changed meanwhile. Try again.", 409, "membership_changed");
+const CHANGED = withDetail("The membership changed meanwhile. Try again.", 409, "concurrent_change");
 
 type Step = () => Promise<unknown>;
 
@@ -248,7 +248,7 @@ test.each([
   ["PATCH", "PATCH"],
   ["DELETE", "PATCH"],
 ])("concurrent %s and %s leave one owner", async (first, second) => {
-  for (const { targets, refusal } of [{ targets: [2, 1], refusal: "membership_changed" }, { targets: [1, 2], refusal: "last_owner" }]) {
+  for (const { targets, refusal } of [{ targets: [2, 1], refusal: "concurrent_change" }, { targets: [1, 2], refusal: "last_owner" }]) {
     const { change, stored } = await concurrentSetup(["owner", "owner"]);
     const results = await Promise.all([change(1, targets[0], first), change(2, targets[1], second)]);
     expect(results.filter(r => r.ok)).toHaveLength(1);

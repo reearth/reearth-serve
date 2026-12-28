@@ -120,7 +120,7 @@ jobRoutes.post("/:id/retry",
     const refuseOrSave = async () => {
       const start = await startOver(c.get("requestLimits"), job.id, () => jobs.replace(job, restarted));
       if (start.ok) return null;
-      return start.reason === "limited" ? tooManyStarts(c, start.retryAfterSeconds) : problem(c, "job_changed", "The job changed meanwhile");
+      return start.reason === "limited" ? tooManyStarts(c, start.retryAfterSeconds) : problem(c, "concurrent_change", "The job changed meanwhile");
     };
 
     if (job.type === VERIFICATION_JOB_TYPE) {
