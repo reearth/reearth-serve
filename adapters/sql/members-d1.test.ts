@@ -7,7 +7,7 @@ import type { Member } from "../../core/member/model";
 import { D1SqlClient } from "../cloudflare/sql";
 import { DOMAIN_MIGRATIONS } from "../memory/sqlite-node";
 import { SqlMemberStore } from "./members";
-import { SqlWorkspaceStore } from "./stores";
+import { SqlProjectStore, SqlStorageUsageStore, SqlWorkspaceStore } from "./stores";
 
 // A simulation of the Workers runtime: it needs longer than the default on a busy machine.
 vi.setConfig({ testTimeout: 60_000 });
@@ -51,4 +51,25 @@ test("D1 writes a membership only while the roles that were read are still true 
   expect(await store.updateRole(editor, "owner", owner)).toMatchObject({ userId: "b", role: "owner", createdAt: 2 });
   expect(await store.remove(owner, owner)).toBe("removed");
   expect(await store.list("w")).toMatchObject([{ userId: "b", role: "owner" }]);
+});
+
+test("D1 deletes a workspace with its rows only without projects and while the caller has the role", async () => {
+  const sql = new D1SqlClient(platform.env.DB);
+  const [store, members, projects, usage] = [
+    new SqlWorkspaceStore(sql), new SqlMemberStore(sql, null), new SqlProjectStore(sql), new SqlStorageUsageStore(sql),
+  ];
+  const stored = async () => [await store.find("d"), await members.list("d"), await usage.get("workspace:d")];
+  const owner: Member = { workspaceId: "d", userId: "a", role: "owner", createdAt: 1, updatedAt: 1 };
+  await store.create({ id: "d", name: "D", createdAt: 1, updatedAt: 1 }, "a");
+  await usage.increment("workspace:d", 10, 1);
+  await projects.save({ id: "p", name: "P", createdAt: 1, updatedAt: 1, ownerId: "a", workspaceId: "d" });
+  const before = await stored();
+
+  expect(await store.delete("d", owner)).toBe("has_projects");
+  await sql.execute("DELETE FROM projects");
+  expect(await store.delete("d", { ...owner, role: "admin" })).toBe("changed");
+  expect(await stored()).toEqual(before);
+  expect(await store.delete("d", owner)).toBe("deleted");
+  expect(await stored()).toEqual([null, [], null]);
+  expect(await store.delete("d", owner)).toBe("not_found");
 });

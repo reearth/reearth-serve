@@ -4,8 +4,8 @@ import { siteFixture, token, USER } from "../../adapters/memory/site-fixture";
 import { createApp } from "../../core/app";
 import type { MemberStore } from "../../core/member/repository";
 import type { Deps } from "../../core/types";
-import type { Role } from "../../shared/api";
 import { workspaceUsageScope } from "../../core/usage/scope";
+import type { Role } from "../../shared/api";
 import { buildNodeRuntime } from "./deps";
 
 const WORKSPACE = "ws-doomed";
@@ -55,7 +55,7 @@ async function setup() {
       return write(...args);
     };
   };
-  return { deps, workspaces, members, createProject, deleteWorkspace, changeMember, addMember, projects, stored, beforeNextWrite };
+  return { deps, workspaces, createProject, deleteWorkspace, changeMember, addMember, projects, stored, beforeNextWrite };
 }
 
 type World = Awaited<ReturnType<typeof setup>>;
@@ -80,6 +80,7 @@ test.each<[string, (f: World) => Promise<unknown>]>([
   ["when a member was just added", (f) => f.addMember("u3")],
 ])("a workspace without projects is deleted with its members and usage %s", async (_, step) => {
   const f = await setup();
+  await f.createProject(NEIGHBOR);
   const neighbor = await f.stored(NEIGHBOR);
   f.beforeNextWrite(() => step(f));
   expect((await f.deleteWorkspace()).status).toBe(204);
@@ -145,7 +146,7 @@ test("a project created after its workspace is deleted answers 404 and is not wr
 test("a project without a workspace, or in a workspace an external directory owns, needs no workspace row", async () => {
   const f = await setup();
   expect((await f.createProject()).status).toBe(201);
-  await f.workspaces.delete(WORKSPACE);
+  await f.workspaces.delete(WORKSPACE, OWNER);
   const members: MemberStore = { find: async () => OWNER, list: async () => [OWNER], listForCaller: async () => [OWNER] };
   const external: Deps = {
     ...f.deps,
