@@ -16,7 +16,7 @@ export function registerCreateRoute(app: Hono<AppEnv>) {
         201: jsonResponse("Workspace created", workspaceResponseSchema),
         400: jsonError("Bad request"),
         401: jsonError("Authentication required"),
-        405: jsonError("Workspaces are managed by an external directory"),
+        405: jsonError("Workspaces are managed by an external directory, or the caller is a service client"),
       },
     }),
     zValidator("json", createWorkspaceBodySchema),

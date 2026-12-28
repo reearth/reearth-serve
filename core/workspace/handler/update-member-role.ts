@@ -22,7 +22,7 @@ export function registerUpdateMemberRoleRoute(app: Hono<AppEnv>) {
         401: jsonError("Authentication required"),
         403: jsonError("Forbidden"),
         404: jsonError("Member not found"),
-        405: jsonError("Members are managed by an external directory"),
+        405: jsonError("Members are managed by an external directory, or the caller is a service client"),
       },
     }),
     zValidator("param", workspaceMemberParamSchema),

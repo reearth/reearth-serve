@@ -1,4 +1,4 @@
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import type { HttpBindings } from "@hono/node-server";
 import { BearerCredential } from "../../core/auth/types";
 import { hashPassword } from "../../core/access/password";
@@ -43,6 +43,8 @@ function wrongAttempt(
 }
 
 describe("the Node runtime's client IP (ADR-013 B7)", () => {
+  afterEach(() => vi.restoreAllMocks());
+
   test("a forged CF-Connecting-IP or X-Forwarded-For does not buy a fresh rate-limit bucket", async () => {
     const handler = await protectedHandler();
     for (let i = 0; i < RATE_LIMIT_PER_IP; i++) {
@@ -81,11 +83,40 @@ describe("the Node runtime's client IP (ADR-013 B7)", () => {
     expect(() => buildNodeRuntime(env)).toThrow("TRUSTED_PROXY_HOPS");
   });
 
-  test("TRUST_PROXY=true keeps the forwarded headers", async () => {
-    const handler = await protectedHandler({ TRUST_PROXY: "true" });
-    for (let i = 0; i <= RATE_LIMIT_PER_IP; i++) {
-      expect((await wrongAttempt(handler, i)).status).toBe(401);
-    }
+  describe("with TRUST_PROXY=true", () => {
+    test("the first entry of X-Forwarded-For is the client", async () => {
+      const handler = await protectedHandler({ TRUST_PROXY: "true" });
+      const attempt = async (client: string, last: string) => (await wrongAttempt(handler, 0, { "X-Forwarded-For": `${client}, ${last}` })).status;
+      for (let i = 0; i <= RATE_LIMIT_PER_IP; i++) expect(await attempt(`203.0.113.${i}`, "10.0.0.1")).toBe(401);
+      for (let i = 1; i < RATE_LIMIT_PER_IP; i++) expect(await attempt("203.0.113.0", `10.0.1.${i}`)).toBe(401);
+      expect(await attempt("203.0.113.0", "10.0.1.99")).toBe(429);
+    });
+
+    test("CF-Connecting-IP is dropped, and the log says so once without the address", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const handler = await protectedHandler({ TRUST_PROXY: "true" });
+      const attempt = (i: number) => wrongAttempt(handler, i, { "X-Forwarded-For": "203.0.113.1" });
+      for (let i = 0; i < RATE_LIMIT_PER_IP; i++) expect((await attempt(i)).status).toBe(401);
+      expect((await attempt(RATE_LIMIT_PER_IP)).status).toBe(429);
+      const lines = warn.mock.calls.map((args) => args.join(" ")).filter((line) => line.includes("CF-Connecting-IP"));
+      expect(lines).toEqual([expect.stringContaining("TRUSTED_PROXY_HOPS")]);
+      expect(lines[0]).not.toContain("198.51.100.");
+    });
+  });
+
+  test("the internal port drops CF-Connecting-IP", async () => {
+    const request = new Request("http://localhost:8789/internal/cron", { method: "POST", headers: { "CF-Connecting-IP": "198.51.100.1" } });
+    await createNodeHandler(buildNodeRuntime({ TRUST_PROXY: "true" }), "internal")(request);
+    expect(request.headers.has("CF-Connecting-IP")).toBe(false);
+  });
+
+  test("nothing is logged about CF-Connecting-IP when the header is absent or no proxy is trusted", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const health = (headers: Record<string, string>) => new Request("http://localhost:8788/api/v1/health", { headers });
+    await createNodeHandler(buildNodeRuntime({ TRUST_PROXY: "true" }))(health({ "X-Forwarded-For": "203.0.113.1" }));
+    await createNodeHandler(buildNodeRuntime({}))(health({ "CF-Connecting-IP": "198.51.100.1" }));
+    await createNodeHandler(buildNodeRuntime({ TRUST_PROXY: "true" }), "internal")(health({ "CF-Connecting-IP": "198.51.100.1" }));
+    expect(warn.mock.calls.flat().join("\n")).not.toContain("CF-Connecting-IP");
   });
 });
 

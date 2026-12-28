@@ -1,6 +1,7 @@
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import { CALLS_PER_START } from "../container/cloud-launcher";
 import { CloudRunRuns } from "./cloud-run";
 import { parseCloudRunJobs } from "./launcher";
 import { serviceAccountToken } from "./token";
@@ -48,6 +49,12 @@ test("starts an execution with the environment of the run", async () => {
     headers: { authorization: "Bearer token" },
     input: { overrides: { taskCount: 1, containerOverrides: [{ env: [{ name: "JOB_ID", value: "j1" }, { name: "RUN_SUBJECT", value: "j1" }] }] } },
   });
+});
+
+test("a start with a fresh token takes no more calls than the launcher plans for", async () => {
+  answers = [[200, { access_token: "t", expires_in: 3599 }], [200, { metadata: { name: EXECUTION } }]];
+  await new CloudRunRuns({ extract: JOB }, serviceAccountToken(origin), origin).start("extract", "j1", {});
+  expect(calls).toHaveLength(CALLS_PER_START);
 });
 
 test("a refusal does not repeat the environment", async () => {

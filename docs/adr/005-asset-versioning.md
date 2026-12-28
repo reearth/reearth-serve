@@ -1,6 +1,6 @@
 # ADR-005: Asset Versioning
 
-- **Status:** Accepted (partially implemented; presigned overwrite and data migration pending). The [amendment of 2026-12-24](#proposed-amendment-2026-12-24-the-original-upload-is-version-0) is Proposed
+- **Status:** Accepted, with the [amendment of 2026-12-24](#proposed-amendment-2026-12-24-the-original-upload-is-version-0). Built. Version 0 is off until a deployment sets `ORIGINAL_VERSIONS=on`
 - **Date:** 2026-03-25
 - **Deciders:** @rot1024
 
@@ -9,7 +9,7 @@
 Everything this ADR describes is built:
 
 - Asset versions, and the presigned upload of a new version.
-- The amendment of 2026-12-24: the original upload is version 0. The text below describes it as built, which differs from the first proposal in how version 0 is stored (see [Version 0 as a Row](#version-0-as-a-row-in-asset_versions)). It is off until `ORIGINAL_VERSIONS` is set.
+- The amendment of 2026-12-24: the original upload is version 0. The text below describes it as built, which differs from the first proposal in how version 0 is stored (see [Version 0 as a Row](#version-0-as-a-row-in-asset_versions)). It is off until a deployment sets `ORIGINAL_VERSIONS=on`.
 
 No existing row is migrated to a version numbered 1, as an earlier text planned. Version 0 replaces that.
 
@@ -22,7 +22,7 @@ Users need the ability to "overwrite" an asset's content while keeping the same 
 - Replacing a GeoJSON dataset with fresh data
 - Correcting an uploaded file without breaking downstream consumers (Re:Earth Visualizer, embedded maps, external links)
 
-The ROADMAP (Phase 8) and the domain model already define the `Asset → Version → File` relationship. This ADR specifies the concrete design for implementing asset versioning.
+The ROADMAP (Phase 3) and the domain model already define the `Asset → Version → File` relationship. This ADR specifies the concrete design for implementing asset versioning.
 
 ## Decision
 
@@ -155,11 +155,11 @@ POST /api/v1/assets/uploads/:uploadId/complete
 
 The upload session carries the `assetId`, and completing it adds a version to that asset instead of creating an asset.
 
-- **Permission.** The caller needs the permission to upload to the asset when the session starts, and again on the asset as it is when the session completes. A caller who has lost it, and one who never had it, get the 404 of a session that does not exist. This is decided before the request body is read.
+- **Permission.** The caller needs the permission to upload to the asset when the session starts, and again on the asset as it is when the session completes. A completion without it answers the 404 of a session that does not exist, and decides this before it looks at the list of parts. A start on an asset the caller may not upload to answers 404 too. It checks the form of its request body first, so a malformed body answers 400 whoever sends it.
 - **Concurrency.** Any number of sessions may be open for one asset. The upload ID becomes the version's ID. The version's number is assigned at completion, so numbers follow the order of completion.
 - **One version per session.** The session's key is reserved in the ledger of stored originals (ADR-017 §5) before any URL is handed out, and the write that adds the version uses the reservation up. A repeated completion, also after the session has ended, and concurrent ones answer with that version, to a caller who may complete the session. After the version was deleted, by a user or because its hash was wrong, a completion is a 404. The sweep deletes what a refused, abandoned or never completed upload left, and bytes sent once more to the URL of a version that was deleted, on its own or with its asset. The parts of an unfinished multipart upload are left to the store's abort policy, and so is a session whose URLs have expired: it cannot be assembled any more. Under a storage quota the cleanup aborts it (ADR-004).
 - **Declared hash.** A single PUT must declare `sha256`, as a first upload's must (ADR-017 §2). The signature binds the header that carries the hash, so whoever holds the URL cannot leave it out or change it. A store that checks the body against that header then takes no other bytes after completion either, which matters for a version that is served as unchanging. The S3 server the tests run against does, and so does R2 (checked on a real bucket on 2026-12-25). The URL is also signed to create only. A multipart upload may leave it out, because its part URLs stop working at completion. A declared hash the store confirms makes the version `verified`. Otherwise the version is `pending` and a job of its own checks it, and a mismatch deletes that version only. With storage by hash off (`BLOB_STORAGE_ENABLED`) there is no such job, and a version whose hash the store did not confirm has neither `sha256` nor `integrity`, as for a first upload. Content labelled gzip that is not gzip is refused with 400.
-- **Declared size.** A completion that finds more bytes than the declared `size` answers 422 and adds no version, as for a first upload (ADR-017, Implementation status). A later completion of that session gets the same answer, or a 404 once its record is gone. It never adds a version.
+- **Declared size.** A completion that finds more bytes than the declared `size` allows answers 422 and adds no version, as for a first upload (ADR-017, Implementation status). A later completion of that session gets the same answer, or a 404 once its record is gone. It never adds a version. A file uploaded as gzip may take `size + ceil(size / 7) + 1024` bytes, because a file that does not compress grows a little.
 - **Caching and entity tag.** While a declared hash is still being checked, no file or thumbnail at the version's own URL is cached as immutable, because a mismatch deletes the version. The version keeps the entity tag its own upload got, also when it is moved to a blob that already holds the bytes (ADR-017 §4). A release that does not know versions uploaded this way loses that tag when it updates the version's extraction status, and shows it as `storeEtag` in its answers about the version. It is the tag file responses already send.
 - **Events.** Completion records `asset.version.created` in the write that adds the version (ADR-007). A refused, failed or repeated completion records nothing.
 - **First upload still pending.** While the asset's first upload is being checked against its declared hash, starting and completing answer 409 `upload_under_verification`, as a direct upload does.
@@ -187,7 +187,7 @@ Updates mutable asset fields. Supported fields: `description`, `userMeta`, `acti
 | `GET` | `/api/v1/assets/:id/versions/:versionId` | Get version metadata |
 | `PATCH` | `/api/v1/assets/:id/versions/:versionId` | Update version fields (`userMeta`) |
 | `DELETE` | `/api/v1/assets/:id/versions/:versionId` | Delete a specific version |
-| `PUT` | `/api/v1/assets/:id/active-version` | Set the active version (`{ "versionId": "..." }` or `null` for latest) |
+| `PUT` | `/api/v1/assets/:id/active-version` | Set the active version (`{ "versionId": "..." }`, or `{ "versionId": null }` for latest) |
 
 Updating version user_meta:
 
@@ -206,7 +206,7 @@ The asset metadata response is extended:
   "createdAt": 1710000000000,
   "expiresAt": 0,
   "projectId": "proj-1",
-  "activeVersionId": null,
+  "activeVersionId": "ver-xyz",
   "description": "PLATEAU 2026 building dataset",
   "userMeta": { "department": "urban-planning" },
   "currentVersion": {
@@ -224,7 +224,7 @@ The asset metadata response is extended:
 }
 ```
 
-`currentVersion` is the resolved version (active if set, otherwise latest). `versionCount` is the number of versions, with version 0 once the asset has one.
+`activeVersionId` is `null` while no version is pinned. `currentVersion` is the resolved version (active if set, otherwise latest). `versionCount` is the number of versions, with version 0 once the asset has one.
 
 ### Asset Deletion
 
@@ -280,7 +280,7 @@ original archive (eukarya-inc/compliance#258 REL-09). The contract is now:
 
 ### Version 0: the original upload
 
-Proposed on 2026-12-24.
+Proposed on 2026-12-24 and accepted on 2026-12-27. A deployment turns it on with `ORIGINAL_VERSIONS=on`.
 
 An asset's original upload is its version 0, for assets that exist and for new ones. Before this, an overwritten asset's original was missing from the version list and could not be made active again. Deleting every later version was the only way back to it.
 

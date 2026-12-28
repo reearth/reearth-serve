@@ -131,6 +131,7 @@ export function buildNodeRuntime(env: Env = process.env, database?: SqlClient, p
     ? config.containerLauncher.create({
       environments: new RunEnvironments({ grants, callbackUrl: config.containerCallbackUrl, archiveIndex: needsArchiveIndex(config.archiveSettings) }),
       storage,
+      leases: kv,
       phaseOf: (jobId) => phaseOf(jobs, jobId, Date.now()),
     })
     : null;

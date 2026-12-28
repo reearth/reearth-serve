@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { ASSET_ID, SINGLE_FILE_ID } from "../../../adapters/memory/fixture";
 import { siteFixture } from "../../../adapters/memory/site-fixture";
 
@@ -15,6 +15,7 @@ async function assets(expiresAt: number) {
   const patch = (id: string, headers: Record<string, string>, body: object) =>
     f.app.request(`/api/v1/assets/${id}`, { method: "PATCH", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(body) });
   return {
+    metadata: f.metadata,
     row: (id: string) => f.metadata.assets.get(id)!,
     demo: (body: object) => patch(SINGLE_FILE_ID, { "X-Session-Id": SESSION }, body),
     project: (body: object) => patch(ASSET_ID, f.auth, body),
@@ -59,6 +60,52 @@ describe("the expiry of an asset without a project", () => {
     expect((await f.demo({ expiresAt: 0 })).status).toBe(200);
     expect((await f.demo({ expiresAt: EXPIRES })).status).toBe(200);
     expect(f.row(SINGLE_FILE_ID).expiresAt).toBe(EXPIRES);
+  });
+
+  describe("while another request changes the asset", () => {
+    /** Runs `change` after the request has read the asset and before it writes. */
+    const beforeTheWrite = (f: Awaited<ReturnType<typeof assets>>, change: () => unknown, afterwards = () => {}) => {
+      const update = f.metadata.update.bind(f.metadata);
+      vi.spyOn(f.metadata, "update").mockImplementationOnce(async (...args) => {
+        await change();
+        const written = await update(...args);
+        afterwards();
+        return written;
+      });
+    };
+    const move = (f: Awaited<ReturnType<typeof assets>>, expiresAt: number) =>
+      f.metadata.assets.set(SINGLE_FILE_ID, { ...f.row(SINGLE_FILE_ID), expiresAt });
+
+    test("cannot be moved later than what that request set", async () => {
+      const f = await assets(EXPIRES);
+      let first = 0;
+      beforeTheWrite(f, async () => { first = (await f.demo({ expiresAt: EXPIRES - 2000 })).status; });
+      const res = await f.demo({ expiresAt: EXPIRES - 1000, description: "after" });
+      expect([first, res.status]).toEqual([200, 400]);
+      expect(await res.json()).toEqual({ error: "An asset without a project can expire sooner, not later" });
+      expect(f.row(SINGLE_FILE_ID)).toMatchObject({ expiresAt: EXPIRES - 2000, description: "before" });
+    });
+
+    test.each([["no later", EXPIRES - 2000], ["sooner", EXPIRES - 3000]])("can be set to %s than what that request set", async (_, expiresAt) => {
+      const f = await assets(EXPIRES);
+      let first = 0;
+      beforeTheWrite(f, async () => { first = (await f.demo({ expiresAt: EXPIRES - 2000 })).status; });
+      expect([(await f.demo({ expiresAt })).status, first]).toEqual([200, 200]);
+      expect(f.row(SINGLE_FILE_ID).expiresAt).toBe(expiresAt);
+    });
+
+    test("answers 404 when the asset is gone", async () => {
+      const f = await assets(EXPIRES);
+      beforeTheWrite(f, () => f.metadata.delete(SINGLE_FILE_ID));
+      expect((await f.demo({ expiresAt: EXPIRES - 1000 })).status).toBe(404);
+    });
+
+    test("is set when the asset allows it again by the second look", async () => {
+      const f = await assets(EXPIRES);
+      beforeTheWrite(f, () => move(f, EXPIRES - 2000), () => move(f, EXPIRES));
+      expect((await f.demo({ expiresAt: EXPIRES - 1000 })).status).toBe(200);
+      expect(f.row(SINGLE_FILE_ID).expiresAt).toBe(EXPIRES - 1000);
+    });
   });
 });
 
