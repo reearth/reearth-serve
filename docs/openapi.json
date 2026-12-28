@@ -4586,7 +4586,7 @@
             }
           },
           "400": {
-            "description": "Malformed JSON (`invalid_json`), an invalid Content-Type or body field (`invalid_request`), or a password-protected asset (`asset_password_protected`)",
+            "description": "Malformed JSON (`invalid_json`), an invalid Content-Type or field including a `versionId` that conflicts with the URL (`invalid_request`), or a password-protected asset (`asset_password_protected`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4596,7 +4596,14 @@
             }
           },
           "404": {
-            "$ref": "#/components/responses/AssetNotFound"
+            "description": "Asset not found (`asset_not_found`) or the requested `versionId` does not belong to this asset (`version_not_found`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"

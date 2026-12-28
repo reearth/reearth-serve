@@ -69,8 +69,8 @@ export function registerSignedUrlsRoute(app: Hono<AppEnv>) {
       ].join("\n"),
       responses: {
         200: jsonResponse("The token and a URL template for it", signedUrlSchema, signedUrlExamples),
-        400: jsonError("Malformed JSON (`invalid_json`), an invalid Content-Type or body field (`invalid_request`), or a password-protected asset (`asset_password_protected`)"),
-        404: jsonError("Asset not found"),
+        400: jsonError("Malformed JSON (`invalid_json`), an invalid Content-Type or field including a `versionId` that conflicts with the URL (`invalid_request`), or a password-protected asset (`asset_password_protected`)"),
+        404: jsonError("Asset not found (`asset_not_found`) or the requested `versionId` does not belong to this asset (`version_not_found`)"),
         501: jsonError("Delivery tokens are not configured (`delivery_tokens_unavailable`)"),
       },
     }),
