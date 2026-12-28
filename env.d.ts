@@ -32,6 +32,8 @@ interface Env {
   // Old name of EXTERNAL_DIRECTORY_URL
   ACCOUNTS_URL?: string;
   REQUIRE_EXTERNAL_DIRECTORY?: string;
+  // Comma-separated workspace ids to admit from the external directory.
+  ADMITTED_WORKSPACES?: string;
   // Logs each authorization decision that takes at least this many milliseconds
   // (ADR-016). Unset logs none, "0" logs all.
   AUTHORIZATION_SLOW_LOG_MS?: string;

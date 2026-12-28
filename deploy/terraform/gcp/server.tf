@@ -101,7 +101,8 @@ resource "google_cloud_run_v2_service" "server" {
 
       resources {
         limits = { cpu = tostring(var.server.cpu), memory = "${var.server.memory}Mi" }
-        # All work happens within a request, so only those are billed.
+        # All work happens within a request, so only those are billed
+        # (`runsBetweenRequests` in runtime/gcp/platform.ts).
         cpu_idle = true
       }
 
