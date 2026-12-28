@@ -659,7 +659,7 @@ export const ERROR_CODES = {
   limit_reached: 409, name_taken: 409,
   cursor_ahead: 400, webhooks_unavailable: 501, webhook_url_refused: 400, webhook_disabled: 409,
   unknown_upstream: 400, bucket_not_empty: 409, bucket_without_upstream: 409,
-  project_without_workspace: 400, storage_api_unavailable: 503,
+  project_without_workspace: 400, storage_api_unavailable: 501,
   site_hosts_unavailable: 501, asset_without_project: 400, asset_not_archive: 400,
   name_invalid: 400, name_reserved: 400, name_released: 409,
   domain_not_verified: 409, previews_unavailable: 400, not_custom_domain: 400,
