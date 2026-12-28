@@ -906,14 +906,13 @@ ledger has a confirmed one. Code: `cli/transfer.ts` (uploads), `cli/hash.ts`
     waiting means the first upload failed verification and was deleted, and the
     CLI says that.
   - `blob_unavailable`: retried at once, up to twice.
-- `file sync`: the file listing's entry for a single-file asset carries
-  `sha256`, `integrity` and `contentEncoding`. Sync compares by SHA-256 when the
-  hash is `verified` and the file is not stored gzipped (the hash names the
-  stored bytes; the download is decompressed). A size mismatch decides without
-  reading the local file. Otherwise the CLI compares the listing's MD5 or
-  the CRC-32 and size of an entry read in place. For a gzip-stored entry,
-  a local copy with the gzip signature is downloaded again even if the hash
-  matches. Without a comparable hash the CLI downloads without reading the local file.
+- `file sync` compares size and verified SHA-256 for an unencoded file.
+  Otherwise it compares the listing's MD5 or the CRC-32 and size of a zip
+  entry read in place. Without a comparable hash it downloads the file.
+  For gzip storage, a match with the verified SHA-256 identifies the stored
+  bytes and forces a download. A different SHA-256 lets the ordinary MD5
+  or CRC-32 comparison decide, even for a tile that is itself gzip.
+  Only without a verified SHA-256 does the local gzip signature force a download.
 
 **Hashes of extracted entries (done).** The extractor hashes each entry's
 upload as the storage client reads it, so no entry is read twice or held in
@@ -1063,11 +1062,10 @@ an original uses, and the file listing passes them on.
   a version uploaded right after such an upload may need a longer `--wait`.
 - Files over 1 GiB are uploaded by the CLI without gzip: compressing them
   would take another full pass to learn the size before the parts are cut.
-- `file sync` cannot use the SHA-256 of a gzip-stored file (it names the
-  compressed bytes, and the download is decompressed), nor compare an entry
-  whose manifest line has none. The CLI tries MD5 or CRC-32 and downloads
-  the file if neither is available. If the entry is stored with gzip and
-  its plain contents are also gzip, the signature causes a download on every sync.
+- A gzip-stored file's SHA-256 cannot prove the decoded content is unchanged.
+  `file sync` can download a single file every time when the listed MD5
+  describes the stored bytes. An extracted gzip tile with a matching plain
+  MD5 still downloads every time if the manifest lacks a verified SHA-256.
 - A blob's object metadata (`Content-Type`, `Content-Encoding`) is whatever its
   first writer sent. `/files` does not read it, but readers that go through
   the S3 API (the extractor and the verifier) get it with the bytes.

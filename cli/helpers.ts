@@ -420,12 +420,12 @@ export async function downloadFile(
 
 const fileId = ({ dev, ino }: BigIntStats) => `${dev}:${ino}`;
 
-function targetId(path: string): string | undefined {
+export function targetId(path: string): string | undefined {
   try {
     return fileId(statSync(path, { bigint: true }));
   } catch (error) {
     if (error instanceof Error && "code" in error) {
-      if (error.code === "ENOENT" || error.code === "ENOTDIR" || error.code === "ELOOP") return undefined;
+      if (error.code === "ENOENT" || error.code === "ENOTDIR" || error.code === "ELOOP" || error.code === "ENAMETOOLONG") return undefined;
     }
     throw error;
   }
@@ -440,17 +440,18 @@ export function extraLocalFiles(dir: string, listed: ReadonlySet<string>): strin
   }
 
   const results: string[] = [];
-  const walk = (d: string) => {
+  const walk = (d: string, prefix: string) => {
     for (const entry of readdirSync(d, { withFileTypes: true })) {
       const full = join(d, entry.name);
-      if (entry.isDirectory()) walk(full);
-      else if (!entry.isSymbolicLink()) {
+      const name = prefix + entry.name;
+      if (entry.isDirectory()) walk(full, name + "/");
+      else if (!entry.isSymbolicLink() && !listed.has(name)) {
         const id = fileId(lstatSync(full, { bigint: true }));
         if (!needed.has(id)) results.push(full);
       }
     }
   };
-  walk(dir);
+  walk(dir, "");
   return results;
 }
 

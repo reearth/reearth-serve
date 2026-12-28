@@ -735,9 +735,11 @@ With `--json`, a failure exits with code 1 and writes one line to standard outpu
 - `verification_stopped` (that verification ran out of retries): the CLI stops at once and prints the job to run again with `job retry <id>`.
 - `blob_unavailable` (a concurrent change on the server kept the upload from being stored): the CLI uploads again at once, up to twice.
 
-`file sync` skips a file only when it can compare hashes. It checks the size and verified SHA-256 when the stored bytes match the form downloaded to disk. For a gzip-encoded entry, it downloads the file again if the local copy starts with the gzip signature. Otherwise it can compare the listing's `md5:` hash or, for a zip entry read in place, its `crc32:` hash and size. A multipart ETag is not an MD5. If the CLI cannot use a verified SHA-256 and `hash` is missing or uses an unknown scheme, it downloads the file even when the sizes match.
+`file sync` compares the size and verified SHA-256 of an unencoded file. Otherwise it checks the listing's MD5 or, for a zip entry read in place, its CRC-32 and size. Without a comparable hash, it downloads the file again.
 
-`file sync --delete` keeps listed files, their hard links and all symbolic links, even dangling ones. It removes other files in the destination, including the target of an unlisted symbolic link if no listed path points to that file.
+For a gzip-encoded file, the verified SHA-256 identifies the compressed bytes in storage. If the local copy matches that hash, sync downloads the file again to get the decoded content. Otherwise a matching MD5 or CRC-32 can let sync skip a tile that is itself gzip. Without a verified SHA-256, a local gzip signature causes a download on every sync. A single file whose MD5 describes the compressed bytes can also download every time.
+
+With a nonempty listing, `file sync --delete` keeps listed files and their hard links as they are after the downloads. A replacement is a new file, so a hard link to the old one can be removed. All symbolic links stay, even dangling ones, but an unlisted link does not protect its target. If the destination argument is an empty string or joining its path would select a different folder, `--delete` refuses before fetching the list. Give the folder directly, or use `.` for the current directory.
 
 ## Roadmap
 

@@ -486,3 +486,44 @@ test.each([404, 409, 503])("delete preserves HTTP %i errors in both modes", { ti
   expect(await cli("asset", "delete", "a")).toEqual({ code: 1, stdout: "", stderr: `Error: ${error}\n` });
   expect(await failure("asset", "delete", "a", "--json")).toEqual({ ok: false, status, code: "refused", error });
 });
+
+test.each(["both", "original", "joined"])("sync refuses different destinations before listing (folders present: %s)", { timeout: 60_000 }, async which => {
+  const dir = mkdtempSync(join(configDir, "sync-"));
+  mkdirSync(join(dir, "sub/deep"), { recursive: true });
+  symlinkSync("sub/deep", join(dir, "alias"), "dir");
+  const folders = { original: join(dir, "sub/real"), joined: join(dir, "real") };
+  for (const [name, path] of Object.entries(folders)) {
+    if (which !== "both" && name !== which) continue;
+    mkdirSync(path);
+    writeFileSync(join(path, name), name);
+  }
+  reply = { status: 200, body: "new file", files: ["note"] };
+  const dest = dir + "/alias/../real";
+  const result = await failure("file", "sync", "a", dest, "--delete", "--json");
+  expect(result.error).toContain(dest);
+  expect(result.error).toContain("give the folder directly");
+  expect(requests).toEqual([]);
+  for (const [name, path] of Object.entries(folders)) {
+    if (which !== "both" && name !== which) expect(lstatSync(path, { throwIfNoEntry: false })).toBeUndefined();
+    else expect(readdirSync(path)).toEqual([name]);
+  }
+});
+
+test.each([200, 404])("sync rejects an empty destination but accepts a dot with HTTP %i", { timeout: 60_000 }, async status => {
+  const cwd = mkdtempSync(join(configDir, "cwd-"));
+  writeFileSync(join(cwd, "extra"), "keep");
+  reply = { status, body: "new file", files: ["note"] };
+  const env = { ...process.env, REEARTH_SERVE_CONFIG_DIR: configDir, REEARTH_SERVE_ENDPOINT: origin };
+  const run = (dest: string) => new Promise<{ code: unknown; stdout: string; stderr: string }>(done => {
+    const args = ["--import", join(process.cwd(), "node_modules/tsx/dist/loader.mjs"), join(process.cwd(), "cli/index.ts")];
+    execFile(process.execPath, [...args, "--json", "file", "sync", "a", dest, "--delete"], { cwd, env },
+      (error, stdout, stderr) => done({ code: error?.code ?? 0, stdout, stderr }));
+  });
+  const denied = await run("");
+  expect(denied).toMatchObject({ code: 1, stderr: "" });
+  expect(JSON.parse(denied.stdout)).toMatchObject({ ok: false, error: expect.stringMatching(/"".*give the folder directly/) });
+  expect(requests).toEqual([]);
+  expect(readdirSync(cwd)).toEqual(["extra"]);
+  expect((await run(".")).code).toBe(0);
+  expect(readdirSync(cwd)).toEqual(status === 200 ? ["note"] : []);
+});

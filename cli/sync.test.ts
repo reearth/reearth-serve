@@ -25,7 +25,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function serve(entries: (Omit<FileEntry, "hash"> & { hash?: string | null })[], bodies: Record<string, string | number>): Promise<string> {
+async function serve(entries: (Omit<FileEntry, "hash"> & { hash?: string | null })[], bodies: Record<string, string | number | Buffer>): Promise<string> {
   server = createServer((req, res) => {
     if (req.url === `/api/v1/assets/${ASSET}/files`) {
       res.setHeader("Content-Type", "application/x-ndjson");
@@ -172,18 +172,34 @@ test("sync skips cleanup when a 404 leaves no destination", async () => {
   expect(existsSync(dest)).toBe(false);
 });
 
-test("sync cleans the same destination it downloads to when a link precedes ..", async () => {
+test("sync without --delete still downloads to the joined path", async () => {
   const dir = folder();
-  for (const name of ["out", "else"]) {
-    mkdirSync(join(dir, name, "dst"), { recursive: true });
-    writeFileSync(join(dir, name, "dst/spare"), name);
+  mkdirSync(join(dir, "sub/deep"), { recursive: true });
+  mkdirSync(join(dir, "sub/real"));
+  symlinkSync("sub/deep", join(dir, "alias"), "dir");
+  const endpoint = await serve([entry("note")], { note: "note" });
+  await sync(endpoint, dir + "/alias/../real");
+  expect(readFileSync(join(dir, "real/note"), "utf8")).toBe("note");
+  expect(existsSync(join(dir, "sub/real/note"))).toBe(false);
+});
+
+test.each(["present", "absent"])("sync allows equivalent destination forms when both are %s", async state => {
+  const dir = folder();
+  if (state === "present") {
+    mkdirSync(join(dir, "sub"));
+    mkdirSync(join(dir, "new"));
   }
-  mkdirSync(join(dir, "else/sub"));
-  symlinkSync("../else/sub", join(dir, "out/link"), "dir");
-  expect((await syncDelete(dir + "/out/link/../dst")).deleted).toBe(1);
-  expect(readFileSync(join(dir, "out/dst/note"), "utf8")).toBe("note");
-  expect(existsSync(join(dir, "out/dst/spare"))).toBe(false);
-  expect(readFileSync(join(dir, "else/dst/spare"), "utf8")).toBe("else");
+  await syncDelete(dir + "/sub/../new");
+  expect(readFileSync(join(dir, "new/note"), "utf8")).toBe("note");
+});
+
+test("a listed name too long for the disk does not block cleanup after a 404", async () => {
+  const dir = folder();
+  writeFileSync(join(dir, "extra"), "old");
+  const endpoint = await serve([entry("x".repeat(300))], {});
+  const logs = await run(endpoint, ["sync", ASSET, dir, "--delete"], true);
+  expect(JSON.parse(logs[0])).toMatchObject({ unavailable: 1, deleted: 1 });
+  expect(existsSync(join(dir, "extra"))).toBe(false);
 });
 
 test("after a 404 the next sync can create a listed folder where a file was", async () => {
@@ -281,7 +297,8 @@ permissionTest.each(["folder", "unlisted link", "listed link"])("cleanup with an
 });
 
 permissionTest.each([
-  [undefined, "edit"], ["unknown:123", "edit"], ["md5:tag-2", "edit"], ["crc32:bad", "edit"], ["crc32:3610a686", "old"],
+  [undefined, "edit"], ["unknown:123", "edit"], ["md5:" + "A".repeat(32), "edit"], ["md5:abc", "edit"],
+  ["md5:tag-2", "edit"], ["crc32:bad", "edit"], ["crc32:3610a686", "old"],
 ] as const)("sync replaces a write-only gzip entry with hash %s", async (hash, bytes) => {
   const dir = folder();
   const file = join(dir, "note");
@@ -318,4 +335,25 @@ test("sync replaces gzip bytes and skips the plain archive entry on the next run
   await sync(endpoint, dir);
   expect(readFileSync(join(dir, "single"), "utf8")).toBe(plain);
   expect(JSON.parse((await sync(endpoint, dir, true))[0])).toMatchObject({ downloaded: 1, skipped: 3, unavailable: 0 });
+});
+
+test("sync skips a downloaded gzip tile but replaces stored copies of tiles and single files", async () => {
+  const dir = folder();
+  const plain = Buffer.from("tile".repeat(300));
+  const tile = gzipSync(plain, { level: 0 });
+  const stored = gzipSync(tile);
+  const listing = (path: string, bytes: Buffer, md5: Buffer) => ({
+    ...entry(path), size: tile.length, contentEncoding: "gzip", integrity: "verified" as const,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+    hash: "md5:" + createHash("md5").update(md5).digest("hex"),
+  });
+  const endpoint = await serve([listing("map.pbf", stored, tile), listing("single", tile, tile)], { "map.pbf": tile, single: plain });
+  const localTile = join(dir, "map.pbf");
+  const single = join(dir, "single");
+  writeFileSync(localTile, stored);
+  writeFileSync(single, tile);
+  expect(JSON.parse((await sync(endpoint, dir, true))[0])).toMatchObject({ downloaded: 2, skipped: 0 });
+  expect(readFileSync(localTile)).toEqual(tile);
+  expect(readFileSync(single)).toEqual(plain);
+  expect(JSON.parse((await sync(endpoint, dir, true))[0])).toMatchObject({ downloaded: 1, skipped: 1 });
 });

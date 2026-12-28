@@ -1,3 +1,4 @@
+import { createHash, type Hash } from "node:crypto";
 import { existsSync, openAsBlob, readFileSync, statSync } from "node:fs";
 import { GZIP_SIGNATURE_LENGTH, startsLikeGzip } from "../core/asset/compression";
 import type { FileEntry } from "../shared/api";
@@ -27,23 +28,29 @@ import { crc32 } from "./zip";
 export async function isUnchanged(entry: FileEntry, localPath: string): Promise<boolean> {
   if (!existsSync(localPath)) return false;
   const localSize = statSync(localPath).size;
-  if (entry.sha256 && entry.integrity === "verified" && !entry.contentEncoding) {
+  const verified = entry.integrity === "verified" ? entry.sha256 : undefined;
+  if (verified && !entry.contentEncoding) {
     if (localSize !== entry.size) return false;
-    return (await sha256File(localPath)) === entry.sha256;
+    return (await sha256File(localPath)) === verified;
   }
   const hash = entry.hash ?? "";
   const md5 = /^md5:[0-9a-f]{32}$/.test(hash);
   const crc = /^crc32:[0-9a-f]{8}$/.test(hash) && localSize === entry.size;
   if (!md5 && !crc) return false;
 
-  // A single file's MD5 can describe the compressed bytes, while sync writes plain bytes.
-  if (entry.contentEncoding === "gzip") {
+  // A downloaded tile can itself be gzip. Only the stored digest identifies the outer layer.
+  const gzip = entry.contentEncoding === "gzip";
+  const localSha = gzip && verified ? createHash("sha256") : undefined;
+  if (gzip && !verified) {
     const file = await openAsBlob(localPath);
     if (startsLikeGzip(new Uint8Array(await file.slice(0, GZIP_SIGNATURE_LENGTH).arrayBuffer()))) return false;
   }
-  return (md5 ? await md5File(localPath) : crc32Of(localPath)) === hash;
+  const local = md5 ? await md5File(localPath, localSha) : crc32Of(localPath, localSha);
+  return local === hash && (!localSha || localSha.digest("hex") !== verified);
 }
 
-function crc32Of(path: string): string {
-  return `crc32:${crc32(readFileSync(path)).toString(16).padStart(8, "0")}`;
+function crc32Of(path: string, secondHash?: Hash): string {
+  const bytes = readFileSync(path);
+  secondHash?.update(bytes);
+  return `crc32:${crc32(bytes).toString(16).padStart(8, "0")}`;
 }

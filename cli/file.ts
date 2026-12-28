@@ -20,6 +20,7 @@ import {
   resolveSitePassword,
   SITE_PASSWORD_ENV,
   streamNdjson,
+  targetId,
   unservable,
   unservableSummary,
 } from "./helpers";
@@ -238,10 +239,14 @@ export function registerFileCommands(program: Command, file: Command) {
     .description("Sync asset files to a local directory (SHA-256 / MD5 / CRC-32)")
     .argument("<asset-id>", "Asset ID")
     .argument("<dest-dir>", "Local destination directory")
-    .option("--delete", "Remove extra files but keep symbolic links")
+    .option("--delete", "Remove extra local files, keeping symbolic links and hard links to listed files")
     .option("-c, --concurrency <n>", "Max concurrent downloads", parseConcurrency, 4)
     .option("--password", PASSWORD_FLAG_HELP)
     .action(async (assetId: string, destDir: string, cmdOpts: { delete?: boolean; concurrency: number } & PasswordOpt) => {
+      const destination = join(destDir);
+      if (cmdOpts.delete && destDir !== destination && targetId(destDir) !== targetId(destination)) {
+        throw new Error(`Ambiguous destination ${JSON.stringify(destDir)}. For --delete, give the folder directly.`);
+      }
       const opts = program.opts<{ endpoint: string; json: boolean }>();
       const auth = downloadAuth(await resolveSitePassword(cmdOpts.password));
 
@@ -260,7 +265,6 @@ export function registerFileCommands(program: Command, file: Command) {
         console.log(`Syncing ${remoteFiles.length} file(s) (${formatBytes(totalSize)}) ...`);
       }
 
-      const destination = join(destDir);
       const remotePaths = new Set<string>();
       const toDownload: typeof remoteFiles = [];
       let skipped = 0;
