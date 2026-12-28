@@ -170,9 +170,11 @@ and decoding again would turn `a%252Fb` into `a/b`.
   decoding (`//a`, `%2Fa`) is refused, so an asset path never starts
   with `/`.
 
-The storage key is built from this output, so the token match and the
-storage read use the same string. The mint route normalizes `prefix` with
-the same segment rules.
+For an archive entry, the token match and the storage key use this output,
+the same string. The mint route normalizes `prefix` with the same segment
+rules. An uploaded filename may hold a literal `%2F`, which no prefix can
+name. Such a file needs the empty prefix. A `versionId` then limits the
+token to that file; without one, the token covers later versions too.
 
 **Off by default.** With `DELIVERY_TOKEN_KEYS` unset,
 `Deps.deliveryTokens` is `null` and the mint route answers `501`.
@@ -240,7 +242,8 @@ neither covers `tiles-old/a`.
 
 For a single file or either thumbnail form, Serve matches the source
 filename of the version it serves, whatever the request path. For an
-archive, Serve matches the decoded request path. A `_redirects` rewrite, the
+archive, Serve matches the decoded request path, and on the host for
+object reads the archive's filename (ADR-019). A `_redirects` rewrite, the
 SPA fallback and `404.html` serve what the site maps under a covered
 path, so a rewrite rule opens its target to tokens for its source.
 
