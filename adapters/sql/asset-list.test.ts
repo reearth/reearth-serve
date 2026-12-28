@@ -30,8 +30,14 @@ test("the pages of a project's list give every asset once, newest first, and by 
   expect(pages).toEqual([["e", "d"], ["c", "b"], ["a"]]);
 });
 
-test("a page of a project's list starts at its place in the index, and does not sort the project", async () => {
+test.each([
+  ["project", scope, []],
+  ["workspace", { kind: "workspace", workspaceId: "w1" } as const, ["USE TEMP B-TREE FOR ORDER BY"]],
+  ["user", { kind: "visible", workspaceIds: ["w1"], ownerId: "u1" } as const, ["USE TEMP B-TREE FOR ORDER BY"]],
+])("a page of the list of a %s reads each project from its place in the index", async (_, scope, sorts) => {
   const { sql, assets } = await project({ a: 1, b: 2, c: 3 });
+  await sql.execute("INSERT INTO workspaces (id, name, created_at, updated_at) VALUES ('w1', 'W', 1, 1)", []);
+  await sql.execute("UPDATE projects SET workspace_id = 'w1'", []);
   const asked = vi.spyOn(sql, "execute");
   const { cursor } = await assets.list({ scope, limit: 1 });
   await assets.list({ scope, limit: 1, cursor });
@@ -39,9 +45,10 @@ test("a page of a project's list starts at its place in the index, and does not 
   for (const file of readdirSync(DOMAIN_MIGRATIONS.dir).filter((name) => name.endsWith(".sql")).sort()) {
     planner.exec(readFileSync(join(DOMAIN_MIGRATIONS.dir, file), "utf8"));
   }
-  const plans = asked.mock.calls.map(([text]) => planner.prepare(`EXPLAIN QUERY PLAN ${text}`).all().map(({ detail }) => detail));
+  const plans = asked.mock.calls.map(([text]) =>
+    planner.prepare(`EXPLAIN QUERY PLAN ${text}`).all().map(({ detail }) => String(detail)).filter((step) => /\bassets\b|ORDER BY/.test(step)));
   expect(plans).toEqual([
-    ["SEARCH assets USING INDEX idx_assets_project_created (project_id=?)"],
-    ["SEARCH assets USING INDEX idx_assets_project_created (project_id=? AND created_at<?)"],
+    ["SEARCH assets USING INDEX idx_assets_project_created (project_id=?)", ...sorts],
+    ["SEARCH assets USING INDEX idx_assets_project_created (project_id=? AND created_at<?)", ...sorts],
   ]);
 });
