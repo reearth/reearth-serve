@@ -404,6 +404,52 @@ describe("a cached zip while the upload URL is valid", () => {
     expect(head.mock.calls.filter(([k]) => k === key)).toHaveLength(1);
   });
 
+  test("a reload shared with an earlier zip cannot answer for a newer tag", async () => {
+    const f = await cached(make("c.txt", "old"));
+    function gate() {
+      let open!: () => void;
+      const opened = new Promise<void>(resolve => { open = resolve; });
+      return { open, opened };
+    }
+    const checking = gate(), resume = gate();
+    const head = f.storage.head.bind(f.storage);
+    const heads = vi.spyOn(f.storage, "head").mockImplementationOnce(async name => {
+      checking.open();
+      await resume.opened;
+      return head(name);
+    });
+    const first = files(f);
+    await checking.opened;
+
+    await put(f.storage, key, make("b.txt", "mid"));
+    const captured = gate(), release = gate();
+    const get = f.storage.get.bind(f.storage);
+    const reads = vi.spyOn(f.storage, "get").mockImplementationOnce(async (...args) => {
+      const file = await get(...args);
+      captured.open();
+      await release.opened;
+      return file;
+    });
+    const second = listing(f);
+    await captured.opened;
+
+    await put(f.storage, key, make("c.txt", "new"));
+    const load = f.deps.archives.load.bind(f.deps.archives);
+    vi.spyOn(f.deps.archives, "load").mockImplementationOnce((...args) => {
+      const joined = load(...args);
+      release.open();
+      return joined;
+    });
+    resume.open();
+    const res = await first;
+    expect((await second).map(e => e.path)).toEqual(["b.txt", "pad"]);
+    expect(res.status).toBe(500);
+    await expectProblem(res, 500, "internal_error");
+    expect((await listing(f)).map(e => e.path)).toEqual(["c.txt", "pad"]);
+    expect(heads).toHaveBeenCalledTimes(2);
+    expect(reads).toHaveBeenCalledTimes(2);
+  });
+
   test("a directory redirect shares the tag check for the missing name", async () => {
     const f = await cached(make("docs/index.html", "home"));
     const head = vi.spyOn(f.storage, "head");

@@ -189,6 +189,17 @@ describe("the file list", () => {
     expect(head).not.toHaveBeenCalled();
   });
 
+  test("an empty first page with a cursor cannot establish that the legacy version folder is empty", async () => {
+    const f = await overwritten({ status: "extracting", createdAt: BEFORE, archiveFormat: "tar" });
+    const scan = vi.spyOn(f.storage, "list").mockResolvedValueOnce({ keys: [], cursor: "next" });
+    const get = vi.spyOn(f.storage, "get");
+    const res = await f.app.request(`/api/v1/assets/${ASSET_ID}/files`, { headers: f.auth });
+    expect(res.status).toBe(409);
+    await expectProblem(res, 409, "files_not_ready");
+    expect(scan).toHaveBeenCalledOnce();
+    expect(get).not.toHaveBeenCalled();
+  });
+
   test("an empty legacy version folder uses only the original manifest", async () => {
     const f = await overwritten({ status: "pending", createdAt: BEFORE, archiveFormat: "tar" });
     await f.storage.deleteMany((await f.storage.list(`${VERSION_ROOT}/files/`)).keys);

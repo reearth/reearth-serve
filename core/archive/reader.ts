@@ -115,9 +115,9 @@ export interface ArchiveReader {
 }
 
 /**
- * Open an original for in-place reads. A warm open costs no storage reads, but
- * for one HEAD with "metadata" while an upload URL may still replace the
- * original. With "entry" the caller reads bytes, and their answer has the tag.
+ * Open an original for in-place reads. A warm "metadata" open checks a cached
+ * directory with one HEAD while an upload URL may still replace the original.
+ * An "entry" open leaves the tag check to the caller.
  * A cold one with a container index reads the index head and then a page per
  * lookup. Without one a tar is read whole, and a zip costs one tail read, plus
  * one central directory read when the directory lies outside the last MiB, or
@@ -146,6 +146,10 @@ export async function openArchive(deps: ArchiveDeps, source: ArchiveSource, use:
     if (current.etag && built.view.etag && current.etag !== built.view.etag) {
       evict();
       built = await load();
+      if (built.ok && built.view.etag && built.view.etag !== current.etag) {
+        evict();
+        throw new Error("The archive changed while its directory was reloading");
+      }
     }
   }
   if (!built.ok) return built;

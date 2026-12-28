@@ -72,7 +72,7 @@ export function registerListFilesRoute(app: Hono<AppEnv>) {
     for (const layout of layouts.filter((l) => l.archive)) {
       if (layouts.length > 1 && layout === layouts[0]) {
         const own = await storage.list(`${layout.root}/files/`, { limit: 1 });
-        if (own.keys.length) break;
+        if (own.keys.length || own.cursor !== undefined) break;
         continue;
       }
       if (inPlace) {
