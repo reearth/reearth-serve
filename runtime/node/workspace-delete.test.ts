@@ -47,7 +47,7 @@ async function setup() {
   };
   const projects = () => deps.projects.list({ kind: "workspace", workspaceId: WORKSPACE }, { limit: 1 });
   const stored = async (id = WORKSPACE) => ({
-    workspace: await scope.workspaces.find(id), members: await members.list(id), usage: await usage.get(workspaceUsageScope(id)),
+    workspace: await scope.workspaces.find(id), members: (await members.list(id, { limit: 200 })).members, usage: await usage.get(workspaceUsageScope(id)),
   });
   /** Runs `step` right before the write of the next deletion. */
   const beforeNextWrite = (step: () => Promise<unknown>) => {
@@ -169,7 +169,7 @@ test("a project without a workspace, or in a workspace an external directory own
   const f = await setup();
   expect((await f.createProject()).status).toBe(201);
   await f.workspaces.delete(WORKSPACE, OWNER);
-  const members: MemberStore = { find: async () => OWNER, list: async () => [OWNER], listForCaller: async () => [OWNER] };
+  const members: MemberStore = { find: async () => OWNER, list: async () => ({ members: [OWNER] }), listForCaller: async () => [OWNER] };
   const external: Deps = {
     ...f.deps,
     tenancy: {

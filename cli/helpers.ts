@@ -277,6 +277,20 @@ export async function apiGet<T>(endpoint: string, path: string): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+export async function apiList<T, K extends string>(endpoint: string, path: string, key: K): Promise<T[]> {
+  const items: T[] = [];
+  const seen = new Set<string>();
+  let next = path;
+  for (;;) {
+    const page = await apiGet<Record<K, T[]> & { cursor?: string }>(endpoint, next);
+    for (const item of page[key]) items.push(item);
+    if (page.cursor === undefined) return items;
+    if (seen.has(page.cursor)) throw new Error("The server repeated a list cursor.");
+    seen.add(page.cursor);
+    next = path + "?" + new URLSearchParams({ cursor: page.cursor });
+  }
+}
+
 export async function apiPost<T>(endpoint: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { ...(await commonHeaders()) };
   if (body) headers["Content-Type"] = "application/json";

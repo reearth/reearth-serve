@@ -65,7 +65,7 @@ async function memberStore(...members: Required<Member>[]): Promise<SqlMemberSto
 describe("SqlWorkspaceStore", () => {
   const workspace = (id: string) => ({ id, name: `Name of ${id}`, createdAt: 100, updatedAt: 200 });
   const stored = async (sql: SqlClient, id: string) => [
-    await new SqlWorkspaceStore(sql).find(id), await new SqlMemberStore(sql, null).list(id), await new SqlStorageUsageStore(sql).get(`workspace:${id}`),
+    await new SqlWorkspaceStore(sql).find(id), (await new SqlMemberStore(sql, null).list(id, { limit: 200 })).members, await new SqlStorageUsageStore(sql).get(`workspace:${id}`),
   ];
 
   test("create, find", async () => {
@@ -74,7 +74,7 @@ describe("SqlWorkspaceStore", () => {
     const members = new SqlMemberStore(sql, null);
     await store.create(workspace("ws1"), "u1");
     expect(await store.find("ws1")).toEqual(workspace("ws1"));
-    expect(await members.list("ws1")).toEqual([member("u1", "owner", { workspaceId: "ws1", createdAt: 100, updatedAt: 200 })]);
+    expect((await members.list("ws1", { limit: 200 })).members).toEqual([member("u1", "owner", { workspaceId: "ws1", createdAt: 100, updatedAt: 200 })]);
     expect(await store.find("nope")).toBeNull();
   });
 
@@ -122,7 +122,7 @@ describe("SqlWorkspaceStore", () => {
     await store.create(workspace("w"), "a");
     await expect(store.create({ ...workspace("w"), name: "Other" }, "b")).rejects.toThrow(/UNIQUE constraint failed/);
     expect(await store.find("w")).toEqual(workspace("w"));
-    expect((await new SqlMemberStore(sql, null).list("w")).map((m) => m.userId)).toEqual(["a"]);
+    expect((await new SqlMemberStore(sql, null).list("w", { limit: 200 })).members.map((m) => m.userId)).toEqual(["a"]);
   });
 
   test("a workspace is not created over a membership that exists already", async () => {
@@ -131,7 +131,7 @@ describe("SqlWorkspaceStore", () => {
     await seed(sql, member("a", "editor"));
     await expect(store.create(workspace("w"), "a")).rejects.toThrow(/UNIQUE constraint failed/);
     expect(await store.find("w")).toBeNull();
-    expect(await new SqlMemberStore(sql, null).list("w")).toEqual([member("a", "editor")]);
+    expect((await new SqlMemberStore(sql, null).list("w", { limit: 200 })).members).toEqual([member("a", "editor")]);
   });
 
   test("findMany reads the ones that exist, each once", async () => {
@@ -146,7 +146,7 @@ describe("SqlMemberStore", () => {
   const [a, b, c] = ["a", "b", "c"].map((userId) => member(userId, "owner"));
   const editor = member("e", "editor");
   const byUser = async (store: SqlMemberStore, workspaceId: string) =>
-    (await store.list(workspaceId)).sort((m, n) => m.userId.localeCompare(n.userId));
+    (await store.list(workspaceId, { limit: 200 })).members.sort((m, n) => m.userId.localeCompare(n.userId));
 
   test("an addition leaves a membership that exists already alone", async () => {
     const store = await memberStore(a, b);
@@ -166,7 +166,7 @@ describe("SqlMemberStore", () => {
         : store.updateRole(target, "editor", caller);
       const results = await Promise.all([change(a, by[0], first), change(b, by[1], second)]);
       expect(results.filter(r => r === refusal)).toHaveLength(1);
-      expect((await store.list("w")).filter(m => m.role === "owner")).toHaveLength(1);
+      expect((await store.list("w", { limit: 200 })).members.filter(m => m.role === "owner")).toHaveLength(1);
     }
   });
 
@@ -248,7 +248,7 @@ describe("SqlMemberStore", () => {
 
     expect(await store.find("w", "u2")).toEqual(added);
     expect(await store.find("w", "u3")).toBeNull();
-    expect(await store.list("w")).toEqual([owner, added]);
+    expect((await store.list("w", { limit: 200 })).members).toEqual([owner, added]);
     expect(await store.listForCaller()).toEqual([owner, elsewhere]);
 
     expect(await store.remove(added, owner)).toBe("removed");

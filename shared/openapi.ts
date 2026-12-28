@@ -41,7 +41,10 @@ export const workspaceResponseSchema = component("WorkspaceResponse", z.object({
 export const workspaceDetailResponseSchema = component("WorkspaceDetailResponse", z.object({ workspace: workspaceSchema.extend(storageUsageField) }));
 
 export const memberResponseSchema = component("MemberResponse", z.object({ member: memberSchema }));
-export const memberListResponseSchema = component("MemberListResponse", z.object({ members: z.array(memberSchema) }));
+export const memberListResponseSchema = component("MemberListResponse", z.object({
+  members: z.array(memberSchema),
+  cursor: z.string().optional(),
+}));
 
 export const meResponseSchema = component("MeResponse", z.object({
   user: z.object({ sub: z.string(), email: z.string().optional(), name: z.string().optional() }),
@@ -118,7 +121,8 @@ export const scopedListQuerySchema = paginationQuerySchema.extend({
   projectId: z.string().optional(),
 });
 
-export const projectListQuerySchema = pageQuery({ default: 200, max: 200 }).extend({
+export const memberListQuerySchema = pageQuery({ default: 200, max: 200 });
+export const projectListQuerySchema = memberListQuerySchema.extend({
   workspaceId: z.string().optional(),
 });
 

@@ -609,3 +609,21 @@ test("project list reports a later error or a repeated cursor without printing a
   expect(await failure("project", "list", "--json")).toEqual({ ok: false, error: expect.stringMatching(/cursor/i) });
   expect(requests).toHaveLength(2);
 });
+
+test("workspace member list prints every page together and accepts a single page", { timeout: 60_000 }, async () => {
+  writeFileSync(join(configDir, "config.json"), JSON.stringify({ defaultWorkspace: "w" }));
+  const members = Array.from({ length: 205 }, (_, i) => ({ userId: String(i), role: "viewer", createdAt: 1 }));
+  reply = { status: 200, body: JSON.stringify({ members: members.slice(0, 200), cursor: "+/8=" }) };
+  nextPage = { status: 200, body: JSON.stringify({ members: members.slice(200) }) };
+  const result = await cli("workspace", "member", "list", "--json");
+  expect(result.code).toBe(0);
+  expect(requests).toEqual(["GET /api/v1/workspaces/w/members", "GET /api/v1/workspaces/w/members?cursor=%2B%2F8%3D"]);
+  expect(JSON.parse(result.stdout)).toEqual({ members });
+  requests = [];
+  expect((await cli("workspace", "member", "list")).stdout).toBe(
+    members.map(m => m.userId + "  viewer  (joined 1970-01-01T00:00:00.001Z)\n").join(""));
+  requests = [];
+  reply = { status: 200, body: JSON.stringify({ members }) };
+  expect(JSON.parse((await cli("workspace", "member", "list", "--json")).stdout)).toEqual({ members });
+  expect(requests).toHaveLength(1);
+});

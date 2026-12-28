@@ -256,7 +256,7 @@ Prepare the bucket as follows:
 
 ### Public API (`/api/v1`)
 
-Assets, versions, jobs and webhook deliveries accept `limit` from 1 to 100 (default 20). Projects accept 1 to 200 and default to 200. Use decimal digits without leading zeros. Omit `cursor` on the first request. If the response includes a `cursor`, send it as a URL-encoded query parameter with the same filters. Stop when the response has no cursor. Empty or invalid values return `400 invalid_request`.
+Assets, versions, jobs and webhook deliveries accept `limit` from 1 to 100 (default 20). Projects and local workspace members accept 1 to 200 and default to 200. Use decimal digits without leading zeros. Omit `cursor` on the first request. If the response includes a `cursor`, send it as a URL-encoded query parameter with the same filters. Stop when the response has no cursor. Empty or invalid values return `400 invalid_request`.
 
 A request body that is not a file holds at most 2 MiB (2,097,152 bytes); a larger one answers 413. The limit counts the bytes that arrive, whatever `Content-Length` says. It holds for the internal API and the event exporter too, and not for the two routes that take a file, `POST /api/v1/assets` and `POST /api/v1/assets/:id`. The largest bodies are metadata, of which D1 stores at most 2,000,000 bytes in one value, and the list of 10,000 upload parts, about 700 KB. JSON that escapes or indents its text counts with the escapes and spaces.
 
@@ -308,7 +308,7 @@ A request body that is not a file holds at most 2 MiB (2,097,152 bytes); a large
 | `POST` | `/api/v1/workspaces` | Create workspace |
 | `GET` | `/api/v1/workspaces/:id` | Get workspace, with its `storageUsage` (`null` while nothing has been counted) |
 | `DELETE` | `/api/v1/workspaces/:id` | Delete workspace |
-| `GET` | `/api/v1/workspaces/:id/members` | List workspace members |
+| `GET` | `/api/v1/workspaces/:id/members` | List members by joining time, then user ID. An external directory returns all members without a cursor regardless of `limit`, and an empty page for a valid `cursor` |
 | `POST` | `/api/v1/workspaces/:id/members` | Add member |
 | `PATCH` | `/api/v1/workspaces/:id/members/:userId` | Update member role |
 | `DELETE` | `/api/v1/workspaces/:id/members/:userId` | Remove member |
@@ -720,7 +720,7 @@ npm run cli -- workspace create <name>
 npm run cli -- workspace show <id>              # with its storage usage
 npm run cli -- workspace delete <id>
 npm run cli -- workspace use <id>               # set default workspace
-npm run cli -- workspace member list
+npm run cli -- workspace member list            # Fetch all pages
 npm run cli -- workspace member add <userId> --role editor
 npm run cli -- workspace member update <userId> --role admin
 npm run cli -- workspace member remove <userId>

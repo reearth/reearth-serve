@@ -1,7 +1,7 @@
 import type { Command } from "commander";
 import { PATHS } from "../shared/paths";
 import type { StorageUsage } from "../shared/api";
-import { ApiError, CliError, apiGet, apiPost, apiDelete, formatStorageUsage, output } from "./helpers";
+import { ApiError, CliError, apiGet, apiList, apiPost, apiDelete, formatStorageUsage, output } from "./helpers";
 import { loadConfig, saveConfig } from "./config";
 
 interface Project {
@@ -34,17 +34,7 @@ export function registerProjectCommands(
     .description("List your projects")
     .action(async () => {
       const opts = program.opts<{ endpoint: string; json: boolean }>();
-      const projects: Project[] = [];
-      const seen = new Set<string>();
-      let path = PATHS.projects;
-      for (;;) {
-        const page = await apiGet<{ projects: Project[]; cursor?: string }>(opts.endpoint, path);
-        projects.push(...page.projects);
-        if (page.cursor === undefined) break;
-        if (seen.has(page.cursor)) throw new Error("The server repeated a project list cursor.");
-        seen.add(page.cursor);
-        path = PATHS.projects + "?" + new URLSearchParams({ cursor: page.cursor });
-      }
+      const projects: Project[] = await apiList(opts.endpoint, PATHS.projects, "projects");
       if (opts.json) {
         output({ projects }, true);
       } else {
