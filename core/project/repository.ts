@@ -2,7 +2,7 @@ import type { Project } from "./model";
 
 export type ProjectListScope =
   | { kind: "workspace"; workspaceId: string }
-  | { kind: "created"; ownerId: string | null; memberOf: readonly string[] };
+  | { kind: "created"; ownerId: string; withoutWorkspace: boolean; memberOf: readonly string[] };
 
 export type DeleteProjectResult = "deleted" | "has_assets";
 

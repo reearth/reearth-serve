@@ -6,5 +6,6 @@ import { objectionsOfCloud, type Platform } from "../node/platform";
 export const AWS: Platform = {
   launchers: { ecs: (env) => setUpEcsLauncher(env, taskRoleCredentials(env)) },
   storeCredentials: taskRoleCredentials,
+  runsBetweenRequests: true,
   objections: objectionsOfCloud,
 };
