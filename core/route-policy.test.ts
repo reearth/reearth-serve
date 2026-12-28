@@ -4,6 +4,7 @@ import { describe, expect, test, vi } from "vitest";
 import type { Hono } from "hono";
 import { findTargetHandler } from "hono/utils/handler";
 import { SignJWT, type JWTVerifyGetKey } from "jose";
+import { admitOnly, AdmittedAuthorizer } from "./tenancy/admitted";
 import { createApp, siteApp } from "./app";
 import { gcsApp } from "./compat/gcs/app";
 import { s3App } from "./compat/s3/app";
@@ -33,7 +34,7 @@ vi.mock("hono", async (importOriginal) => {
 
 type Caller = "anonymous" | "other tenant" | "token for another asset";
 type Expectation = "refused" | "scoped";
-type ClassRule = { callers: Partial<Record<Caller, Expectation>>; viewer: boolean } | null;
+type ClassRule = { callers: Partial<Record<Caller, Expectation>> & { "other tenant": Expectation }; viewer: boolean } | null;
 
 const CLASSES = {
   public: null,
@@ -178,14 +179,19 @@ async function send(app: Hono<never>, call: Call): Promise<Response> {
   return { status: res.status, text: await res.text() };
 }
 
+function appsFor(deps: Deps): Record<Surface, Hono<never>> {
+  const api = createApp(deps) as unknown as Hono<never>;
+  return { api, site: siteApp(deps) as unknown as Hono<never>, gcs: api, s3: api };
+}
+
 async function world() {
   const deps = runtimeDeps();
-  const app = createApp(deps) as unknown as Hono<never>;
+  const apps = appsFor(deps);
   const owner = await bearer("owner");
   const other = await bearer("other-tenant");
   const viewer = await bearer("viewer");
   const as = async (headers: Headers, call: Call, expected: number) => {
-    const res = await send(app, { ...call, headers: { ...headers, ...call.headers } });
+    const res = await send(apps.api, { ...call, headers: { ...headers, ...call.headers } });
     if (res.status !== expected) throw new Error(`seed ${call.method} ${call.path}: ${res.status} ${res.text}`);
     return JSON.parse(res.text);
   };
@@ -238,9 +244,10 @@ async function world() {
     owner,
     viewer,
   };
+  const admitted = new Set(["unrelated"]);
   return {
-    credentials,
-    apps: { api: app, site: siteApp(deps) as unknown as Hono<never>, gcs: app, s3: app } satisfies Record<Surface, Hono<never>>,
+    credentials, apps,
+    offList: appsFor({ ...deps, tenancy: admitOnly(deps.tenancy, admitted), serviceAuthorizer: new AdmittedAuthorizer(admitted) }),
     ids: { workspace, project, archive, file, version, job, host, bucket, credential, uploadSession, webhook, member: "member" },
   };
 }
@@ -408,13 +415,17 @@ describe("route policy probe", () => {
     const w = await world();
     const app = w.apps[surface];
     const call = probe.call(w.ids);
-    const as = (headers: Headers) => send(app, { ...call, headers: { ...headers, ...call.headers } });
+    const as = (headers: Headers, target = app) => send(target, { ...call, headers: { ...headers, ...call.headers } });
 
     const checks: { caller: Caller | "viewer"; broke: string; met: boolean; res: Response }[] = [];
     for (const [caller, expectation] of Object.entries(rule.callers) as [Caller, Expectation][]) {
       const res = await as(w.credentials[caller]);
       checks.push({ caller, broke: BROKEN[expectation], met: meets(expectation, res, w.ids), res });
     }
+    const offList = await as(w.credentials.owner, w.offList[surface]);
+    const expected = rule.callers["other tenant"];
+    expect(meets(expected, offList, w.ids), `owner off the list ${BROKEN[expected]} ${route}: ${offList.status}`).toBe(true);
+
     const control = probe.owner;
     if (rule.viewer && control.kind !== "no-credential") {
       const res = await as(w.credentials.viewer);
