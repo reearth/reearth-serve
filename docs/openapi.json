@@ -8657,7 +8657,7 @@
             }
           },
           "301": {
-            "description": "A directory without its trailing slash; `Location` adds it. An archive's `_redirects` rules may also answer `302`, `307` or `308`",
+            "description": "A directory without its trailing slash, or a permanent redirect from the archive's `_redirects` rules",
             "headers": {
               "X-Content-Type-Options": {
                 "description": "`nosniff`, on every `/files` response",
@@ -8690,7 +8690,48 @@
                 }
               },
               "Location": {
-                "description": "The same path with a trailing slash",
+                "description": "Target path on the same origin",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "302": {
+            "description": "Temporary redirect from the archive's `_redirects` rules",
+            "headers": {
+              "X-Content-Type-Options": {
+                "description": "`nosniff`, on every `/files` response",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Access-Control-Allow-Origin": {
+                "description": "`*`, or the request's `Origin` for a cookie-authorized read from Serve's own origin or one listed in `CREDENTIALED_ORIGINS`",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Access-Control-Allow-Credentials": {
+                "description": "`true`, only alongside an echoed `Origin`",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Access-Control-Expose-Headers": {
+                "description": "`WWW-Authenticate, Retry-After`, on every `/files` response",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Vary": {
+                "description": "`Accept-Encoding` for a gzip-stored file; `Cookie, Authorization, Origin` for a password asset; `Authorization, X-Serve-Token, Origin` for a restricted asset",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "description": "Target path on the same origin",
                 "schema": {
                   "type": "string"
                 }
@@ -8744,6 +8785,88 @@
               },
               "Content-Disposition": {
                 "description": "`inline; filename=\"<name>\"` on a site host, and on the apex for an inline type (images, text/plain, text/csv, JSON, GeoJSON, glTF, vector tiles, octet-stream, MP4/WebM, MP3/Ogg); `attachment; filename=\"<name>\"` for every other type. Not sent on thumbnails",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "307": {
+            "description": "Temporary redirect preserving the method",
+            "headers": {
+              "X-Content-Type-Options": {
+                "description": "`nosniff`, on every `/files` response",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Access-Control-Allow-Origin": {
+                "description": "`*`, or the request's `Origin` for a cookie-authorized read from Serve's own origin or one listed in `CREDENTIALED_ORIGINS`",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Access-Control-Allow-Credentials": {
+                "description": "`true`, only alongside an echoed `Origin`",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Access-Control-Expose-Headers": {
+                "description": "`WWW-Authenticate, Retry-After`, on every `/files` response",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Vary": {
+                "description": "`Accept-Encoding` for a gzip-stored file; `Cookie, Authorization, Origin` for a password asset; `Authorization, X-Serve-Token, Origin` for a restricted asset",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "description": "Target path on the same origin",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "308": {
+            "description": "Permanent redirect preserving the method",
+            "headers": {
+              "X-Content-Type-Options": {
+                "description": "`nosniff`, on every `/files` response",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Access-Control-Allow-Origin": {
+                "description": "`*`, or the request's `Origin` for a cookie-authorized read from Serve's own origin or one listed in `CREDENTIALED_ORIGINS`",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Access-Control-Allow-Credentials": {
+                "description": "`true`, only alongside an echoed `Origin`",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Access-Control-Expose-Headers": {
+                "description": "`WWW-Authenticate, Retry-After`, on every `/files` response",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Vary": {
+                "description": "`Accept-Encoding` for a gzip-stored file; `Cookie, Authorization, Origin` for a password asset; `Authorization, X-Serve-Token, Origin` for a restricted asset",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "description": "Target path on the same origin",
                 "schema": {
                   "type": "string"
                 }
@@ -8931,6 +9054,11 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }

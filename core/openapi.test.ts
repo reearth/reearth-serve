@@ -569,6 +569,7 @@ describe("OpenAPI document", () => {
     const spec = await loadSpec();
     const op = spec.paths["/files/{id}/{path}"]?.get;
     expect(op).toBeDefined();
+    expect(op.responses[404]).toHaveProperty(["content", "text/html"]);
     expect(op.responses[500]).toMatchObject({ content: {
       "text/plain": { schema: { type: "string" } },
       "application/json": { schema: { $ref: "#/components/schemas/Error" } },
@@ -577,7 +578,7 @@ describe("OpenAPI document", () => {
     expect(paramsOf(spec, op).map((p) => `${p.in}:${p.name}`)).toEqual(
       expect.arrayContaining(["path:id", "path:path", "query:thumb", "header:Range", "header:Accept-Encoding", "header:If-None-Match"]),
     );
-    expect(Object.keys(op.responses).sort()).toEqual(["200", "206", "301", "304", "400", "401", "403", "404", "412", "416", "429", "500", "501", "502", "503"]);
+    expect(Object.keys(op.responses).sort()).toEqual(["200", "206", "301", "302", "304", "307", "308", "400", "401", "403", "404", "412", "416", "429", "500", "501", "502", "503"]);
   });
 });
 

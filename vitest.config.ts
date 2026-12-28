@@ -58,6 +58,7 @@ export default defineConfig({
       {
         test: {
           name: "e2e",
+          setupFiles: ["e2e/answers.setup.ts"],
           env,
           include: ["e2e/**/*.test.ts"],
           exclude: ["e2e/directory*.test.ts"],
