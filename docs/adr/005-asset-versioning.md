@@ -177,7 +177,9 @@ PATCH /api/v1/assets/:id
 }
 ```
 
-Updates mutable asset fields. Supported fields: `description`, `userMeta`, `activeVersionId`, `expiresAt`. Returns the updated asset. Every field is checked before the first write, so an invalid one leaves the asset as it was. `expiresAt` is a whole number of Unix milliseconds from -(2^53 - 1) to 2^53 - 1, and 0 means never. Anything else answers `400`. A project's asset can get any expiry. An asset without a project can only expire sooner than it already does: a later time, or 0, answers `400`.
+Updates mutable asset fields. Supported fields include `description`, `userMeta`, `activeVersionId`, `expiresAt`, and `access`. Returns the updated asset. Every field is checked before the first write, so an invalid one leaves the asset as it was. `expiresAt` is a whole number of Unix milliseconds from -(2^53 - 1) to 2^53 - 1, and 0 means never. Anything else answers `400`. A project's asset can get any expiry. An asset without a project can only expire sooner than it already does: a later time, or 0, answers `400`.
+
+When a request changes `access` and other fields, Serve writes the access mode first, in a separate write. If the second write fails, the request returns an error and the new access mode stays in effect.
 
 #### Version Management
 
