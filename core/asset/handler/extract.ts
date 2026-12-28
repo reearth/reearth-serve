@@ -24,9 +24,9 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
       responses: {
         200: jsonResponse("Existing extraction job", jobResponseSchema),
         201: jsonResponse("Extraction job created", jobResponseSchema),
-        400: jsonError("Invalid request (`invalid_request`) or the asset is not an archive (`asset_not_archive`)"),
+        400: jsonError("The asset is not an archive (`asset_not_archive`)"),
         404: jsonError("Asset not found"),
-        409: jsonError("The archive was already extracted (`already_extracted`), its first upload was deleted (`original_deleted`), or its job changed (`job_changed`)"),
+        409: jsonError("The asset or its job changed during the request (`concurrent_change`), the archive was already extracted (`already_extracted`), or the first upload was deleted (`original_deleted`)"),
         429: tooManyStartsSpec("extraction job"),
       },
     }),
@@ -88,7 +88,9 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
     if (!start.ok) {
       const current = await jobs.find(id);
       if (current && isOpen(current)) return c.json({ job: current });
-      return start.reason === "limited" ? tooManyStarts(c, start.retryAfterSeconds) : problem(c, "job_changed", "The job changed meanwhile");
+      return start.reason === "limited"
+        ? tooManyStarts(c, start.retryAfterSeconds)
+        : problem(c, "concurrent_change", "The asset or its job changed meanwhile. Send the request again.");
     }
 
     // Enqueue

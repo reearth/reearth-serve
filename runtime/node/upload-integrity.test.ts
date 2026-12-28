@@ -53,8 +53,10 @@ test.each([
   ["X-Filename", "invalid_format", { "X-Filename": "../a", "Content-Length": "1" }, "x"],
   ["Content-Length", "invalid_type", { "X-Filename": "a" }, "x"],
   ["Content-Length", "invalid_format", { "X-Filename": "a", "Content-Length": "bad" }, "x"],
+  ["Content-Length", "invalid_format", { "X-Filename": "a", "Content-Length": "-1" }, "x"],
+  ["Content-Length", "invalid_format", { "X-Filename": "a", "Content-Length": "0" }, "x"],
   ["body", "invalid_type", { "X-Filename": "a", "Content-Length": "1" }, undefined],
-] as const)("%s identifies the field and reports %s", async (field, code, headers, body) => {
+] as const)("%s identifies the field and reports %s for %j", async (field, code, headers, body) => {
   const res = await app.request("/api/v1/assets", { method: "POST", headers, body });
   const problem = await expectProblem(res, 400, "invalid_request", field);
   expect(problem).toMatchObject({ errors: [{ code }] });
@@ -75,7 +77,8 @@ describe("POST /api/v1/assets with X-Content-SHA256", () => {
     const before = storage().size;
     for (const value of ["abc", "g".repeat(64), "a".repeat(65)]) {
       const res = await upload("/api/v1/assets", bytes("hello"), "a.txt", { "X-Content-SHA256": value });
-      await expectProblem(res, 400, "invalid_request", "X-Content-SHA256");
+      const problem = await expectProblem(res, 400, "invalid_request", "X-Content-SHA256");
+      expect(problem).toMatchObject({ errors: [{ code: "invalid_format" }] });
     }
     expect(storage().size).toBe(before);
     expect(await assetCount()).toBe(1);
@@ -149,7 +152,8 @@ describe("POST /api/v1/assets/:id (new version) with X-Content-SHA256", () => {
 
   test("a malformed header is 400", async () => {
     const res = await upload(`/api/v1/assets/${assetId}`, bytes("v2"), "a.txt", { "X-Content-SHA256": "nope" });
-    await expectProblem(res, 400, "invalid_request", "X-Content-SHA256");
+    const problem = await expectProblem(res, 400, "invalid_request", "X-Content-SHA256");
+    expect(problem).toMatchObject({ errors: [{ code: "invalid_format" }] });
   });
 
   test("without a declaration the version records the computed hash", async () => {

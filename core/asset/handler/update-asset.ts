@@ -1,10 +1,11 @@
-import { notFoundResponse, problem } from "../../errors";
+import { invalidField, notFoundResponse, problem } from "../../errors";
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { param, jsonBody } from "../../request";
 import type { AppEnv } from "../../types";
 import { toAssetResponse } from "../response";
 import { canActivate, getAssetMetadata, updateAsset, setAssetAccess, checkSpaChange, checkExpiryChange, enrichAssetWithVersion } from "../usecase";
+import type { SetAccessInput } from "../usecase/set-access";
 import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
 import { assetResponseSchema, idParamSchema, updateAssetBodySchema } from "../../../shared/openapi";
 import { jsonError, jsonResponse } from "../../openapi";
@@ -55,9 +56,10 @@ export function registerUpdateAssetRoute(app: Hono<AppEnv>) {
       }
 
       if (body.access !== undefined) {
-        const input = body.access === "password"
-          ? { access: body.access, password: body.password! }
-          : { access: body.access };
+        let input: SetAccessInput;
+        if (body.access !== "password") input = { access: body.access };
+        else if (body.password !== undefined) input = { access: "password", password: body.password };
+        else return invalidField("password", "access \"password\" requires a password");
         if (!(await canActivate(versions, id, body.activeVersionId))) return notFoundResponse(c, "version_not_found");
         const result = await setAssetAccess(metadata, existing, input, {
           signingSecret: c.get("signingSecret"),

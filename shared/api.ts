@@ -648,7 +648,7 @@ export const signedUrlSchema = component("SignedUrl", z.object({
 export const ERROR_CODES = {
   project_required: 400,
   content_length_mismatch: 400, not_gzip: 400, asset_password_protected: 400, asset_not_archive: 400, asset_without_project: 400,
-  already_extracted: 409, original_deleted: 409, job_changed: 409, last_version: 409, extraction_running: 409,
+  already_extracted: 409, original_deleted: 409, concurrent_change: 409, last_usable_version: 409, extraction_in_progress: 409,
   storage_capacity_exceeded: 413, declared_size_exceeded: 422,
   presigned_uploads_unavailable: 501, delivery_tokens_unavailable: 501,
   password_protection_unavailable: 503, upload_cancel_unconfirmed: 503,

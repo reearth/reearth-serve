@@ -20,7 +20,7 @@ export function registerDeleteVersionRoute(app: Hono<AppEnv>) {
       responses: {
         204: { description: "Version deleted" },
         404: jsonError("Not found"),
-        409: jsonError("The asset's last version (`last_version`) or a first upload still being extracted (`extraction_running`)"),
+        409: jsonError("No other version can take its place yet (`last_usable_version`), or extraction of the first upload is queued or running (`extraction_in_progress`)"),
       },
     }),
     param(versionParamSchema),
@@ -42,8 +42,10 @@ export function registerDeleteVersionRoute(app: Hono<AppEnv>) {
       try {
         deleted = await deleteVersion(versions, c.get("writes"), id, versionId, { storage, pendingCleanup, usageScopes: usageScopes(access.project) });
       } catch (e) {
-        if (e instanceof LastVersionError) return problem(c, "last_version", "This is the asset's last version; delete the asset instead");
-        if (e instanceof OriginalInUseError) return problem(c, "extraction_running", "The archive is still being extracted");
+        if (e instanceof LastVersionError) {
+          return problem(c, "last_usable_version", "No other version of this asset can take its place yet. Delete the asset, or wait until a later version is verified.");
+        }
+        if (e instanceof OriginalInUseError) return problem(c, "extraction_in_progress", "Extraction of the first upload is queued or running.");
         throw e;
       }
       if (!deleted) {

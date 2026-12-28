@@ -808,7 +808,7 @@ describe("a session adds its version once", () => {
     for (const body of [{ size: 1 }, { size: 1, partCount: 1 }]) {
       const refused = await begin(body);
       const problem = await expectProblem(refused, 400, "invalid_request", "sha256");
-      expect(problem).toMatchObject({ errors: [{ detail: expect.stringContaining("sha256 is required") }] });
+      expect(problem).toMatchObject({ errors: [{ code: "invalid_type", detail: expect.stringContaining("sha256 is required") }] });
     }
     const signed = vi.spyOn(presigned, "generatePutUrl");
     expect((await begin({ size: 1, sha256: "0".repeat(64) })).status).toBe(201);

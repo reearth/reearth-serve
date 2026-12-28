@@ -208,7 +208,7 @@ describe("an extract request for an asset that changes meanwhile", () => {
       const updatedAt = Date.now();
       vi.setSystemTime(updatedAt + offset);
       between(() => handleScheduled(runtime.deps));
-      await expectProblem(await extract(), 409, "job_changed");
+      await expectProblem(await extract(), 409, "concurrent_change");
       expect(await state()).toEqual(["completed", "ready"]);
       expect((await runtime.deps.jobs.find("a1"))?.updatedAt).toBe(updatedAt + advance);
       expect((await runtime.deps.metadata.find("a1"))?.fileCount).toBe(3);
@@ -258,7 +258,7 @@ describe("an extract request for an asset that changes meanwhile", () => {
     else await runtime.deps.jobs.save({ ...(await runtime.deps.jobs.find("a1"))!, status: "failed" });
     const before = await runtime.deps.jobs.find("a1");
     deleteBeforeSave();
-    await expectProblem(await extract(), 409, "job_changed");
+    await expectProblem(await extract(), 409, "concurrent_change");
     expect(await runtime.deps.jobs.find("a1")).toEqual(before);
     expect(sent).toEqual([]);
   });

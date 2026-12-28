@@ -4060,7 +4060,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "The asset's last version (`last_version`) or a first upload still being extracted (`extraction_running`)",
+            "description": "No other version can take its place yet (`last_usable_version`), or extraction of the first upload is queued or running (`extraction_in_progress`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4505,7 +4505,7 @@
             }
           },
           "400": {
-            "description": "Invalid request (`invalid_request`) or the asset is not an archive (`asset_not_archive`)",
+            "description": "The asset is not an archive (`asset_not_archive`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4518,7 +4518,7 @@
             "$ref": "#/components/responses/AssetNotFound"
           },
           "409": {
-            "description": "The archive was already extracted (`already_extracted`), its first upload was deleted (`original_deleted`), or its job changed (`job_changed`)",
+            "description": "The asset or its job changed during the request (`concurrent_change`), the archive was already extracted (`already_extracted`), or the first upload was deleted (`original_deleted`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7824,9 +7824,9 @@
     "asset_without_project": 400,
     "already_extracted": 409,
     "original_deleted": 409,
-    "job_changed": 409,
-    "last_version": 409,
-    "extraction_running": 409,
+    "concurrent_change": 409,
+    "last_usable_version": 409,
+    "extraction_in_progress": 409,
     "storage_capacity_exceeded": 413,
     "declared_size_exceeded": 422,
     "presigned_uploads_unavailable": 501,
