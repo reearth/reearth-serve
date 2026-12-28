@@ -1,6 +1,7 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { inspect } from "node:util";
 import { describe, expect, test, vi } from "vitest";
+import { InvalidPartsError } from "../../core/asset/repository";
 import { S3Client, type S3ClientOptions } from "./client";
 import { parseS3Config } from "./config";
 import { errorXml, fakeStore, SECRET } from "./fake-store";
@@ -140,6 +141,33 @@ describe("signing many URLs", () => {
 });
 
 describe("completing an upload", () => {
+  test.each([
+    [400, "InvalidPart"], [400, "InvalidPartOrder"], [400, "EntityTooSmall"], [200, "InvalidPart"],
+  ] as const)("recognizes rejected parts in a %i %s response", async (status, code) => {
+    const store = await fakeStore((_, res) => void res.writeHead(status).end(errorXml(code)));
+    const urls = new S3PresignedUrlGenerator(store.client);
+    await expect(urls.completeMultipartUpload("a", "id", [])).rejects.toBeInstanceOf(InvalidPartsError);
+  });
+
+  test.each([
+    [400, errorXml("InvalidPartNumber")], [503, errorXml("InvalidPart")], [200, "unreadable"],
+    [400, "<CompleteMultipartUploadResult/>"],
+  ] as const)("keeps other store failures separate (%i %s)", async (status, body) => {
+    const store = await fakeStore((_, res) => void res.writeHead(status).end(body));
+    const urls = new S3PresignedUrlGenerator(store.client);
+    const error = await urls.completeMultipartUpload("a", "id", []).catch((e) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(error.name).not.toBe("InvalidPartsError");
+    expect(error.message).not.toContain("it broke");
+  });
+
+  test("a transport error is rethrown unchanged", async () => {
+    const { client } = await fakeStore((_, res) => void res.end());
+    const failure = Object.assign(new Error("timeout"), { status: 400, code: "InvalidPart" });
+    vi.spyOn(client, "sendForText").mockRejectedValueOnce(failure);
+    await expect(new S3PresignedUrlGenerator(client).completeMultipartUpload("a", "id", [])).rejects.toBe(failure);
+  });
+
   test("sends the parts in order and leaves the caller's list alone", async () => {
     let body = "";
     const store = await fakeStore(async (req, res) => {
