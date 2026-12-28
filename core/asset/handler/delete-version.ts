@@ -1,3 +1,4 @@
+import { notFoundResponse } from "../../errors";
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { param } from "../../request";
@@ -29,7 +30,7 @@ export function registerDeleteVersionRoute(app: Hono<AppEnv>) {
       const { id, versionId } = c.req.valid("param");
 
       const access = await authorizeAsset(accessCtx(c), await getAssetMetadata(metadata, id), "delete_asset");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "asset_not_found" });
       const asset = access.value;
 
       const storage = c.get("storage");
@@ -46,7 +47,7 @@ export function registerDeleteVersionRoute(app: Hono<AppEnv>) {
         throw e;
       }
       if (!deleted) {
-        return c.json({ error: "Version not found" }, 404);
+        return notFoundResponse(c, "version_not_found");
       }
 
       return c.body(null, 204);

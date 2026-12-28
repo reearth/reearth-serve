@@ -1,3 +1,4 @@
+import { problem } from "../../errors";
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { jsonBody } from "../../request";
@@ -26,7 +27,7 @@ export function registerCreateRoute(app: Hono<AppEnv>) {
 
       const user = c.get("user");
       if (!user) {
-        return c.json({ error: "Authentication required" }, 401);
+        return problem(c, "authentication_required", "Authentication required");
       }
 
       const body = c.req.valid("json");

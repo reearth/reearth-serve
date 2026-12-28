@@ -275,7 +275,9 @@ describe("directory and decision failures", () => {
     logged.mockRestore();
     expect(res.status).toBe(503);
     expect(res.headers.get("Retry-After")).toBe("5");
-    expect(await res.json()).toEqual(withDetail("Authorization service unavailable"));
+    const body = await res.json();
+    expect(body).toEqual(withDetail("Authorization service unavailable", res.status));
+    expect(body).toHaveProperty("code", "authorization_unavailable");
   });
 
   test("with an external directory, a project needs a workspace and none is saved without one", async () => {

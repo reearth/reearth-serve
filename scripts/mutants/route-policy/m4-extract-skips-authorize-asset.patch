@@ -2,18 +2,27 @@ Extraction starts without checking who owns the asset.
 kills: core/route-policy.test.ts POST /api/v1/assets/:id/extract -- other tenant reached POST /api/v1/assets/:id/extract:
 
 diff --git a/core/asset/handler/extract.ts b/core/asset/handler/extract.ts
-index 00bbebee..0c67a501 100644
+index ef7f4d2a..b8e89bd6 100644
 --- a/core/asset/handler/extract.ts
 +++ b/core/asset/handler/extract.ts
+@@ -5,7 +5,7 @@
+ import { originalKey } from "../../blob/model";
+ import { getAssetMetadata } from "../usecase";
+ import { extractionCompleted } from "../model";
+-import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
++import { notFoundResponse } from "../../errors";
+ import { denyAnonymousUpload } from "./shared";
+ import { jobResponseSchema, idParamSchema } from "../../../shared/openapi";
+ import { jsonError, jsonResponse } from "../../openapi";
 @@ -42,9 +42,8 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
      // Read before the asset: a run that ends in between then shows in the
      // asset, or makes the save below fail.
      const existingJob = await jobs.find(id);
 -    const access = await authorizeAsset(accessCtx(c), await getAssetMetadata(metadata, id), "extract_asset");
--    if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
+-    if (!access.ok) return deniedResponse(c, access, { notFound: "asset_not_found" });
 -    const asset = access.value;
 +    const asset = await getAssetMetadata(metadata, id);
-+    if (!asset) return c.json({ error: "Asset not found" }, 404);
++    if (!asset) return notFoundResponse(c, "asset_not_found");
  
      if (asset.originalDeleted) return c.json({ error: "The asset's first upload was deleted" }, 400);
  

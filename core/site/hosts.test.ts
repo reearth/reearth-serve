@@ -648,7 +648,7 @@ describe("asset deletion and the cleanup cron", () => {
       { hosts: siteHosts, suffix: SUFFIX },
       { asset, hostname: "flood-map", userId: USER },
     );
-    expect(result).toEqual({ ok: false, status: 404, error: "Asset not found" });
+    expect(result).toEqual({ ok: false, code: "asset_not_found", detail: "Asset not found" });
     expect(siteHosts.hosts.size).toBe(0);
   });
 });

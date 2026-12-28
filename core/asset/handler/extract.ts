@@ -43,7 +43,7 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
     // asset, or makes the save below fail.
     const existingJob = await jobs.find(id);
     const access = await authorizeAsset(accessCtx(c), await getAssetMetadata(metadata, id), "extract_asset");
-    if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
+    if (!access.ok) return deniedResponse(c, access, { notFound: "asset_not_found" });
     const asset = access.value;
 
     if (asset.originalDeleted) return c.json({ error: "The asset's first upload was deleted" }, 400);
