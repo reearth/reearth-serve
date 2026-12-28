@@ -33,8 +33,6 @@ import {
   versionStatusChanged, versionUpdated,
 } from "./event-drafts";
 
-export { SqlMemberStore } from "./members";
-
 // Meta keys: fields stored in the JSON `meta` column instead of dedicated columns.
 // `hosting` is ADR-013 C3's parsed `_headers` / `_redirects` — system metadata
 // in the ADR-005 sense, which is exactly what this column is for, so it needs

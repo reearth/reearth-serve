@@ -5,11 +5,11 @@
 import { describe, expect, test, vi } from "vitest";
 import { createSqliteClient } from "../memory/sqlite-node";
 import { addMember } from "../../core/member/usecase";
+import { SqlMemberStore } from "./members";
 import type { SqlClient } from "../../core/sql/port";
 import {
   SqlCleanupPendingStore,
   SqlJobStore,
-  SqlMemberStore,
   SqlMetadataStore,
   SqlProjectStore,
   SqlStorageUsageStore,

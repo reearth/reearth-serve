@@ -1,7 +1,8 @@
 import { expect, onTestFinished, test, vi } from "vitest";
 import { siteFixture, token } from "../../adapters/memory/site-fixture";
 import { createSqliteClient } from "../../adapters/memory/sqlite-node";
-import { SqlMemberStore, SqlWorkspaceStore } from "../../adapters/sql/stores";
+import { SqlMemberStore } from "../../adapters/sql/members";
+import { SqlWorkspaceStore } from "../../adapters/sql/stores";
 import { LocalTenancy } from "../../adapters/sql/tenancy";
 import { createApp } from "../app";
 import { SimpleAuthorizer } from "../auth/permissions";

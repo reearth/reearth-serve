@@ -2,7 +2,8 @@ import type { Authorizer } from "../../core/auth/authorizer";
 import type { AuthUser, UserCaller } from "../../core/auth/types";
 import type { SqlClient } from "../../core/sql/port";
 import type { Tenancy, TenantScope } from "../../core/tenancy/port";
-import { SqlMemberStore, SqlWorkspaceStore } from "./stores";
+import { SqlMemberStore } from "./members";
+import { SqlWorkspaceStore } from "./stores";
 
 export class LocalTenancy implements Tenancy<UserCaller> {
   private readonly workspaces: SqlWorkspaceStore;
