@@ -1,4 +1,3 @@
-import { createHash, type Hash } from "node:crypto";
 import { existsSync, openAsBlob, readFileSync, statSync } from "node:fs";
 import { GZIP_SIGNATURE_LENGTH, startsLikeGzip } from "../core/asset/compression";
 import type { FileEntry } from "../shared/api";
@@ -38,19 +37,17 @@ export async function isUnchanged(entry: FileEntry, localPath: string): Promise<
   const crc = /^crc32:[0-9a-f]{8}$/.test(hash) && localSize === entry.size;
   if (!md5 && !crc) return false;
 
-  // A downloaded tile can itself be gzip. Only the stored digest identifies the outer layer.
-  const gzip = entry.contentEncoding === "gzip";
-  const localSha = gzip && verified ? createHash("sha256") : undefined;
-  if (gzip && !verified) {
-    const file = await openAsBlob(localPath);
-    if (startsLikeGzip(new Uint8Array(await file.slice(0, GZIP_SIGNATURE_LENGTH).arrayBuffer()))) return false;
-  }
-  const local = md5 ? await md5File(localPath, localSha) : crc32Of(localPath, localSha);
-  return local === hash && (!localSha || localSha.digest("hex") !== verified);
+  const local = md5 ? await md5File(localPath) : crc32Of(localPath);
+  if (local !== hash) return false;
+  if (entry.contentEncoding !== "gzip") return true;
+
+  // A decoded tile can itself be gzip. Only the stored digest identifies the outer layer.
+  const file = await openAsBlob(localPath);
+  const start = await file.slice(0, GZIP_SIGNATURE_LENGTH).arrayBuffer();
+  if (!startsLikeGzip(new Uint8Array(start))) return true;
+  return !!verified && (await sha256File(localPath)) !== verified;
 }
 
-function crc32Of(path: string, secondHash?: Hash): string {
-  const bytes = readFileSync(path);
-  secondHash?.update(bytes);
-  return `crc32:${crc32(bytes).toString(16).padStart(8, "0")}`;
+function crc32Of(path: string): string {
+  return `crc32:${crc32(readFileSync(path)).toString(16).padStart(8, "0")}`;
 }

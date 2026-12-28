@@ -737,9 +737,11 @@ With `--json`, a failure exits with code 1 and writes one line to standard outpu
 
 `file sync` compares the size and verified SHA-256 of an unencoded file. Otherwise it checks the listing's MD5 or, for a zip entry read in place, its CRC-32 and size. Without a comparable hash, it downloads the file again.
 
-For a gzip-encoded file, the verified SHA-256 identifies the compressed bytes in storage. If the local copy matches that hash, sync downloads the file again to get the decoded content. Otherwise a matching MD5 or CRC-32 can let sync skip a tile that is itself gzip. Without a verified SHA-256, a local gzip signature causes a download on every sync. A single file whose MD5 describes the compressed bytes can also download every time.
+For files stored with gzip, sync can skip an unchanged gzip tile when the listing includes a verified SHA-256 and a matching MD5. Without a verified SHA-256, it downloads the tile every time. A single file can also download every time if its MD5 describes the compressed bytes.
 
-With a nonempty listing, `file sync --delete` keeps listed files and their hard links as they are after the downloads. A replacement is a new file, so a hard link to the old one can be removed. All symbolic links stay, even dangling ones, but an unlisted link does not protect its target. If the destination argument is an empty string or joining its path would select a different folder, `--delete` refuses before fetching the list. Give the folder directly, or use `.` for the current directory.
+With a nonempty listing, `file sync --delete` removes extra local files. After the downloads, it keeps listed files and all hard links to them. A replacement is a new file, so a hard link to the old one can be removed. All symbolic links stay, even dangling ones, but an unlisted link does not protect its target.
+
+Before fetching the list, `--delete` refuses an empty destination argument. It also refuses if a symbolic link before `..` makes it unclear which folder is meant and at least one of the two folders exists. Give the folder directly, or use `.` for the current directory.
 
 ## Roadmap
 

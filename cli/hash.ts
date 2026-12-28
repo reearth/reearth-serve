@@ -1,4 +1,4 @@
-import { createHash, type Hash } from "node:crypto";
+import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 
 /** SHA-256 of zero bytes. */
@@ -17,15 +17,12 @@ export async function hashFile(
   path: string,
   algorithm: "sha256" | "md5",
   onProgress?: (bytesRead: number) => void,
-  secondHash?: Hash,
 ): Promise<string> {
   const hash = createHash(algorithm);
   let read = 0;
   for await (const chunk of createReadStream(path, { highWaterMark: 1024 * 1024 })) {
-    const bytes = chunk as Buffer;
-    hash.update(bytes);
-    secondHash?.update(bytes);
-    read += bytes.byteLength;
+    hash.update(chunk as Buffer);
+    read += (chunk as Buffer).byteLength;
     onProgress?.(read);
   }
   return hash.digest("hex");
@@ -36,8 +33,8 @@ export function sha256File(path: string, onProgress?: (bytesRead: number) => voi
 }
 
 /** The `md5:<hex>` form the file listing's `hash` uses. */
-export async function md5File(path: string, secondHash?: Hash): Promise<string> {
-  return `md5:${await hashFile(path, "md5", undefined, secondHash)}`;
+export async function md5File(path: string): Promise<string> {
+  return `md5:${await hashFile(path, "md5")}`;
 }
 
 /**

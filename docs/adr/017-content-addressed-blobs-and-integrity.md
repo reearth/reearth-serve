@@ -909,10 +909,11 @@ ledger has a confirmed one. Code: `cli/transfer.ts` (uploads), `cli/hash.ts`
 - `file sync` compares size and verified SHA-256 for an unencoded file.
   Otherwise it compares the listing's MD5 or the CRC-32 and size of a zip
   entry read in place. Without a comparable hash it downloads the file.
-  For gzip storage, a match with the verified SHA-256 identifies the stored
-  bytes and forces a download. A different SHA-256 lets the ordinary MD5
-  or CRC-32 comparison decide, even for a tile that is itself gzip.
-  Only without a verified SHA-256 does the local gzip signature force a download.
+  For gzip storage, a matching MD5 or CRC-32 is enough unless the local
+  file starts with the gzip signature. In that case, sync downloads again
+  if the verified SHA-256 is missing or matches the local file. A match
+  identifies the compressed bytes in storage. A different SHA-256 lets
+  sync skip a decoded tile that is itself gzip.
 
 **Hashes of extracted entries (done).** The extractor hashes each entry's
 upload as the storage client reads it, so no entry is read twice or held in
