@@ -389,8 +389,9 @@ describe("X-Content-SHA256 (ADR-017 §2)", () => {
   });
 
   test("extracted entries, SPA/404 pages and thumbnails carry no hash", async () => {
-    const { app, storage } = await fixture();
+    const { app, storage, metadata, geojson } = await fixture();
     await seedNotFoundPage(storage);
+    metadata.assets.set(SINGLE_FILE_ID, { ...metadata.assets.get(SINGLE_FILE_ID)!, sha256: sha256Hex(geojson), integrity: "verified" });
     const thumb = new TextEncoder().encode("RIFF");
     await storage.put(legacyThumbKey(SINGLE_FILE_ID, thumbnailFilename("md")), toStream(thumb), "image/webp", thumb.byteLength);
 

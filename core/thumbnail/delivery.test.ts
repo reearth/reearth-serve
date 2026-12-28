@@ -86,8 +86,13 @@ describe("access is checked before the tag", () => {
       const denied = await get(f, ASSET_ID, {}, form);
       expect([denied.status, await denied.text()]).toEqual([refusal.status, body]);
       expect(denied.headers.get("WWW-Authenticate")).toBe(refusal.headers.get("WWW-Authenticate"));
-      expect((await get(f, ASSET_ID, proof, form)).status).toBe(400);
+      const invalid = await get(f, ASSET_ID, proof, form);
+      expect(invalid.status).toBe(400);
+      if (access === "restricted") expect(invalid.headers.get("Cache-Control")).toBe("no-store");
     }
+    const missing = await get(f, ASSET_ID, proof, "/photo.png?thumb=xs");
+    expect(missing.status).toBe(404);
+    expect(missing.headers.get("Cache-Control")).toContain(access === "password" ? "private" : "no-store");
     for (const id of [ASSET_ID, VERSION_ID]) {
       for (const tag of [etag, "*"]) {
         const refused = await get(f, id, { "If-None-Match": tag });

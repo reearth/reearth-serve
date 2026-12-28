@@ -379,8 +379,8 @@ With `COMPAT_OBJECTS_HOST` set, `https://{bucket}.<host>/{key}` and `https://<ho
 | `GET` | `/files/:id` / `/files/:id/` | Single-file asset: the file. Archive asset: its `index.html` |
 | `GET` | `/files/:id/dir/` | `dir/index.html` from an archive (`/files/:id/dir` redirects here with 301) |
 | `HEAD` | any of the above | Headers only |
-| `GET` | `/files/:id/_thumbs/:size.webp` | Image thumbnail (`xs`/`sm`/`md`/`lg`) |
-| `GET` | `/files/:id/:filename?thumb=:size` | Same thumbnail, accessed via query parameter |
+| `GET` | `/files/:id/_thumbs/:size.webp` | Thumbnail of a single file (`xs`/`sm`/`md`/`lg`). An archive serves its own entry at this path. |
+| `GET` | `/files/:id/:filename?thumb=:size` | Same thumbnail for a single file. On an archive, `thumb` is an ordinary query parameter. |
 | `POST` | `/files/:id/_serve/auth` | Password form of a protected asset (`/_serve/auth` on a site host) — sets the cookie and redirects back |
 
 When a response carries an upload's own stored bytes (the single file, or an archive fetched by its filename; whole, ranged, or gzip passed through) and the upload is `integrity: "verified"` and was not replaced since, it sends `X-Content-SHA256: <hex>`, listed in `Access-Control-Expose-Headers`. Extracted entries, decompressed bodies, thumbnails and `404.html` pages carry none, nor do assets uploaded before ADR-017.
