@@ -1,6 +1,6 @@
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
-import { validator as zValidator } from "hono-openapi";
+import { param } from "../../request";
 import type { AppEnv } from "../../types";
 import { accessCtx, authorizeWorkspace, deniedResponse } from "../../auth/access";
 import { requireTenancyAdmin } from "../../tenancy/middleware";
@@ -21,7 +21,7 @@ export function registerDeleteRoute(app: Hono<AppEnv>) {
         409: jsonError("Workspace still has projects, or the membership changed meanwhile"),
       },
     }),
-    zValidator("param", idParamSchema),
+    param(idParamSchema),
     async (c) => {
       const admin = requireTenancyAdmin(c);
       if (admin instanceof Response) return admin;

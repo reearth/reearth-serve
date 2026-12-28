@@ -1,5 +1,6 @@
 import type { Context, Hono, MiddlewareHandler } from "hono";
-import { describeRoute, validator as zValidator } from "hono-openapi";
+import { describeRoute } from "hono-openapi";
+import { param, query, jsonBody } from "../request";
 import type { z } from "zod";
 import { accessCtx, authorizeProject, deniedResponse } from "../auth/access";
 import { actorOf, type Actor } from "../event/model";
@@ -67,7 +68,7 @@ export function registerProjectWebhookRoutes(app: Hono<AppEnv>, get: (c: Context
         404: jsonError("Project not found"),
       },
     }),
-    zValidator("param", idParamSchema),
+    param(idParamSchema),
     async (c) => {
       const webhooks = await service(c).list(c.req.valid("param").id);
       return c.json({ webhooks: webhooks.map(toEndpointDto) });
@@ -89,8 +90,8 @@ export function registerProjectWebhookRoutes(app: Hono<AppEnv>, get: (c: Context
         409: jsonError("The project has the maximum number of webhooks"),
       },
     }),
-    zValidator("param", idParamSchema),
-    zValidator("json", createWebhookBodySchema),
+    param(idParamSchema),
+    jsonBody(createWebhookBodySchema),
     async (c) => {
       const { url, events, description } = c.req.valid("json");
       const created = await service(c).create(c.req.valid("param").id, { url, events, description: description || null }, webhookActor(c));
@@ -111,7 +112,7 @@ export function registerProjectWebhookRoutes(app: Hono<AppEnv>, get: (c: Context
         404: jsonError(NOT_FOUND),
       },
     }),
-    zValidator("param", webhookParamSchema),
+    param(webhookParamSchema),
     async (c) => {
       const { id, webhookId } = c.req.valid("param");
       const webhook = await service(c).find(id, webhookId);
@@ -131,8 +132,8 @@ export function registerProjectWebhookRoutes(app: Hono<AppEnv>, get: (c: Context
         404: jsonError(NOT_FOUND),
       },
     }),
-    zValidator("param", webhookParamSchema),
-    zValidator("json", updateWebhookBodySchema),
+    param(webhookParamSchema),
+    jsonBody(updateWebhookBodySchema),
     async (c) => {
       const { id, webhookId } = c.req.valid("param");
       const { description, ...rest } = c.req.valid("json");
@@ -154,7 +155,7 @@ export function registerProjectWebhookRoutes(app: Hono<AppEnv>, get: (c: Context
         404: jsonError(NOT_FOUND),
       },
     }),
-    zValidator("param", webhookParamSchema),
+    param(webhookParamSchema),
     async (c) => {
       const { id, webhookId } = c.req.valid("param");
       return await service(c).delete(id, webhookId, webhookActor(c)) ? c.body(null, 204) : notFound(c);
@@ -173,7 +174,7 @@ export function registerProjectWebhookRoutes(app: Hono<AppEnv>, get: (c: Context
         404: jsonError(NOT_FOUND),
       },
     }),
-    zValidator("param", webhookParamSchema),
+    param(webhookParamSchema),
     async (c) => {
       const { id, webhookId } = c.req.valid("param");
       const rotated = await service(c).rotateSecret(id, webhookId, webhookActor(c));
@@ -188,8 +189,8 @@ export function registerProjectWebhookRoutes(app: Hono<AppEnv>, get: (c: Context
       description: "Queues a made-up event of the given type, marked `test: true` in its body. It never enters the event log. Admin or above.",
       responses: { 202: jsonResponse("Delivery queued", webhookDeliveryResponseSchema), ...manualResponses },
     }),
-    zValidator("param", webhookParamSchema),
-    zValidator("json", testWebhookBodySchema),
+    param(webhookParamSchema),
+    jsonBody(testWebhookBodySchema),
     async (c) => {
       const { id, webhookId } = c.req.valid("param");
       if (!await service(c).find(id, webhookId)) return notFound(c);
@@ -210,8 +211,8 @@ export function registerProjectWebhookRoutes(app: Hono<AppEnv>, get: (c: Context
         404: jsonError(NOT_FOUND),
       },
     }),
-    zValidator("param", webhookParamSchema),
-    zValidator("query", webhookDeliveryQuerySchema),
+    param(webhookParamSchema),
+    query(webhookDeliveryQuerySchema),
     async (c) => {
       const { id, webhookId } = c.req.valid("param");
       const { status, limit, cursor } = c.req.valid("query");
@@ -230,8 +231,8 @@ export function registerProjectWebhookRoutes(app: Hono<AppEnv>, get: (c: Context
         "of this project are left out. `filter` takes the events whose newest delivery to this webhook failed. Admin or above.",
       responses: { 202: jsonResponse("Deliveries queued", webhookReplayResponseSchema), ...manualResponses },
     }),
-    zValidator("param", webhookParamSchema),
-    zValidator("json", replayWebhookBodySchema),
+    param(webhookParamSchema),
+    jsonBody(replayWebhookBodySchema),
     async (c) => {
       const { id, webhookId } = c.req.valid("param");
       const { eventIds, filter } = c.req.valid("json");

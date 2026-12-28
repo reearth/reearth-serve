@@ -1,6 +1,6 @@
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
-import { validator as zValidator } from "hono-openapi";
+import { param } from "../../request";
 import type { AppEnv } from "../../types";
 import type { Context } from "hono";
 import { invalidRequest, problem } from "../../errors";
@@ -95,7 +95,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
         413: jsonError("The request body is too large, or the upload exceeds a storage quota. The session stays open, so completing it again works once space is freed."),
       },
     }),
-    zValidator("param", idParamSchema),
+    param(idParamSchema),
     async (c) => {
     const sessions = c.get("uploadSessions");
     const writes = c.get("writes");

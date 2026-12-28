@@ -1,6 +1,6 @@
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
-import { validator as zValidator } from "hono-openapi";
+import { param } from "../../request";
 import type { AppEnv } from "../../types";
 import { getAssetMetadata, deleteVersion } from "../usecase";
 import type { AssetVersion } from "../model";
@@ -22,7 +22,7 @@ export function registerDeleteVersionRoute(app: Hono<AppEnv>) {
         409: jsonError("The asset's last version, or a first upload that is still being extracted"),
       },
     }),
-    zValidator("param", versionParamSchema),
+    param(versionParamSchema),
     async (c) => {
       const metadata = c.get("metadata");
       const versions = c.get("versions");

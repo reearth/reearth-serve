@@ -1,5 +1,6 @@
 import type { Context, Hono } from "hono";
-import { describeRoute, validator as zValidator } from "hono-openapi";
+import { describeRoute } from "hono-openapi";
+import { param, jsonBody } from "../request";
 import { compatBucketParamSchema, compatImportSummarySchema, queueCompatImportsBodySchema } from "../../shared/compat";
 import { accessCtx, authorizeProject, deniedResponse } from "../auth/access";
 import { jsonError, jsonResponse } from "../openapi";
@@ -30,7 +31,7 @@ export function registerImportRoutes(app: Hono<AppEnv>) {
         404: jsonError("Project or bucket not found"),
       },
     }),
-    zValidator("param", compatBucketParamSchema),
+    param(compatBucketParamSchema),
     async (c) => {
       const { id, bucket: raw } = c.req.valid("param");
       const bucket = await administered(c, id, raw);
@@ -55,8 +56,8 @@ export function registerImportRoutes(app: Hono<AppEnv>) {
         409: jsonError("The bucket has no upstream"),
       },
     }),
-    zValidator("param", compatBucketParamSchema),
-    zValidator("json", queueCompatImportsBodySchema),
+    param(compatBucketParamSchema),
+    jsonBody(queueCompatImportsBodySchema),
     async (c) => {
       const { id, bucket: raw } = c.req.valid("param");
       const bucket = await administered(c, id, raw);

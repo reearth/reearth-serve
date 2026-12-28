@@ -1,6 +1,6 @@
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
-import { validator as zValidator } from "hono-openapi";
+import { param } from "../../request";
 import type { AppEnv } from "../../types";
 import { toVersionResponse } from "../response";
 import { getAssetMetadata, uploadVersion } from "../usecase";
@@ -41,7 +41,7 @@ export function registerUploadVersionRoute(app: Hono<AppEnv>) {
         422: jsonError("Declared SHA-256 does not match the uploaded bytes; nothing was stored"),
       },
     }),
-    zValidator("param", idParamSchema),
+    param(idParamSchema),
     async (c) => {
       const denied = denyAnonymousUpload(c);
       if (denied) return denied;

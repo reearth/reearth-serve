@@ -1,6 +1,6 @@
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
-import { validator as zValidator } from "hono-openapi";
+import { jsonBody } from "../../request";
 import type { AppEnv } from "../../types";
 import { createWorkspace } from "../usecase";
 import { requireTenancyAdmin } from "../../tenancy/middleware";
@@ -19,7 +19,7 @@ export function registerCreateRoute(app: Hono<AppEnv>) {
         405: jsonError("Workspaces are managed by an external directory, or the caller is a service client"),
       },
     }),
-    zValidator("json", createWorkspaceBodySchema),
+    jsonBody(createWorkspaceBodySchema),
     async (c) => {
       const admin = requireTenancyAdmin(c);
       if (admin instanceof Response) return admin;

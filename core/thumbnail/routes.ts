@@ -1,5 +1,6 @@
 import type { Context, Hono } from "hono";
-import { describeRoute, validator as zValidator } from "hono-openapi";
+import { describeRoute } from "hono-openapi";
+import { param } from "../request";
 import { denyAnonymousUpload } from "../asset/handler/shared";
 import type { AssetMetadata, AssetVersion } from "../asset/model";
 import { accessCtx, authorizeAsset, deniedResponse } from "../auth/access";
@@ -30,7 +31,7 @@ export function registerThumbnailRoutes(app: Hono<AppEnv>) {
       description: "For the active version, or the latest when none is set. The marker is then on that version, or on the asset when it has none. Overwrites the thumbnails that exist.",
       responses: responses("asset", "Asset not found"),
     }),
-    zValidator("param", idParamSchema),
+    param(idParamSchema),
     async (c) => {
       const asset = await authorized(c, c.req.valid("param").id);
       if (asset instanceof Response) return asset;
@@ -45,7 +46,7 @@ export function registerThumbnailRoutes(app: Hono<AppEnv>) {
       description: "Overwrites the thumbnails that exist.",
       responses: responses("version", "Asset or version not found"),
     }),
-    zValidator("param", versionParamSchema),
+    param(versionParamSchema),
     async (c) => {
       const { id, versionId } = c.req.valid("param");
       const asset = await authorized(c, id);

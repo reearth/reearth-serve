@@ -1,6 +1,6 @@
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
-import { validator as zValidator } from "hono-openapi";
+import { param, jsonBody } from "../../request";
 import type { AppEnv } from "../../types";
 import { toAssetResponse } from "../response";
 import { canActivate, getAssetMetadata, updateAsset, setAssetAccess, checkSpaChange, checkExpiryChange, enrichAssetWithVersion } from "../usecase";
@@ -33,8 +33,8 @@ export function registerUpdateAssetRoute(app: Hono<AppEnv>) {
         503: jsonError("SIGNING_SECRET not configured (access `password` only)"),
       },
     }),
-    zValidator("param", idParamSchema),
-    zValidator("json", updateAssetBodySchema),
+    param(idParamSchema),
+    jsonBody(updateAssetBodySchema),
     async (c) => {
       const metadata = c.get("metadata");
       const versions = c.get("versions");

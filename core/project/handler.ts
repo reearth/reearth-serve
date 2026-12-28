@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
-import { validator as zValidator } from "hono-openapi";
+import { param, query, jsonBody } from "../request";
 import type { AppEnv } from "../types";
 import { createProject, listProjects } from "./usecase";
 import { accessCtx, authorizeProject, authorizeWorkspace, deniedResponse, ownerIdOf } from "../auth/access";
@@ -38,7 +38,7 @@ projectRoutes.get("/",
       404: jsonError("Workspace not found"),
     },
   }),
-  zValidator("query", projectListQuerySchema),
+  query(projectListQuerySchema),
   async (c) => {
     const user = c.get("user");
     if (!user) {
@@ -72,7 +72,7 @@ projectRoutes.post("/",
       404: jsonError("Workspace not found"),
     },
   }),
-  zValidator("json", createProjectBodySchema),
+  jsonBody(createProjectBodySchema),
   async (c) => {
     const user = c.get("user");
     if (!user) {
@@ -111,7 +111,7 @@ projectRoutes.get("/:id",
       404: jsonError("Project not found"),
     },
   }),
-  zValidator("param", idParamSchema),
+  param(idParamSchema),
   async (c) => {
     const user = c.get("user");
     if (!user) {
@@ -140,7 +140,7 @@ projectRoutes.delete("/:id",
       409: jsonError("Project still has assets"),
     },
   }),
-  zValidator("param", idParamSchema),
+  param(idParamSchema),
   async (c) => {
     const user = c.get("user");
     if (!user) {
