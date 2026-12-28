@@ -82,7 +82,7 @@ projectRoutes.post("/",
 
     const body = c.req.valid("json");
     if (!body.workspaceId && !c.get("tenancy").admin) {
-      return c.json({ error: "workspaceId is required" }, 400);
+      return problem(c, "workspace_required", "workspaceId is required");
     }
     if (body.workspaceId) {
       const access = await authorizeWorkspace(accessCtx(c), body.workspaceId, "create_project");
@@ -151,7 +151,7 @@ projectRoutes.delete("/:id",
     const access = await authorizeProject(accessCtx(c), c.req.valid("param").id, "delete");
     if (!access.ok) return deniedResponse(c, access, { notFound: "project_not_found" });
     if ((await c.get("projects").delete(access.value.id)) === "has_assets") {
-      return c.json({ error: "Project still has assets" }, 409);
+      return problem(c, "project_not_empty", "Project still has assets");
     }
     return c.body(null, 204);
   },

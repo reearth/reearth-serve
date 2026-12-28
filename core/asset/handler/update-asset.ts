@@ -29,7 +29,7 @@ export function registerUpdateAssetRoute(app: Hono<AppEnv>) {
         200: jsonResponse("Updated asset", assetResponseSchema),
         400: jsonError("Invalid JSON (`invalid_json`) or fields (`invalid_request`), or the change requires an archive (`asset_not_archive`) or a project (`asset_without_project`)"),
         404: jsonError("Asset or version not found"),
-        503: jsonError("Password protection is unavailable (`password_protection_unavailable`) or authorization is unavailable (`authorization_unavailable`)"),
+        501: jsonError("Password protection is not configured (`password_protection_unavailable`)"),
       },
     }),
     param(idParamSchema),
@@ -59,7 +59,7 @@ export function registerUpdateAssetRoute(app: Hono<AppEnv>) {
         let input: SetAccessInput;
         if (body.access !== "password") input = { access: body.access };
         else if (body.password !== undefined) input = { access: "password", password: body.password };
-        else return invalidField("password", "access \"password\" requires a password");
+        else return invalidField(c, "password", "access \"password\" requires a password");
         if (!(await canActivate(versions, id, body.activeVersionId))) return notFoundResponse(c, "version_not_found");
         const result = await setAssetAccess(metadata, existing, input, {
           signingSecret: c.get("signingSecret"),

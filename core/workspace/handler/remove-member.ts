@@ -16,17 +16,16 @@ export function registerRemoveMemberRoute(app: Hono<AppEnv>) {
       summary: "Remove member from workspace",
       responses: {
         204: { description: "Member removed" },
-        400: jsonError("Bad request"),
         401: jsonError("Authentication required"),
         403: jsonError("Forbidden"),
         404: jsonError("Workspace or member not found"),
         405: jsonError("Members are managed by an external directory, or the caller is a service client"),
-        409: jsonError("The membership changed meanwhile"),
+        409: jsonError("The last owner must remain, or the membership changed meanwhile"),
       },
     }),
     param(workspaceMemberParamSchema),
     async (c) => {
-      const admin = requireTenancyAdmin(c);
+      const admin = requireTenancyAdmin(c, "");
       if (admin instanceof Response) return admin;
 
       const user = c.get("user");
@@ -51,8 +50,8 @@ export function registerRemoveMemberRoute(app: Hono<AppEnv>) {
 
       const result = await members.remove(target, self);
       if (result === "not_found") return notFoundResponse(c, "member_not_found");
-      if (result === "last_owner") return c.json({ error: "Cannot remove the last owner" }, 400);
-      if (result === "changed") return c.json({ error: "The membership changed meanwhile. Try again." }, 409);
+      if (result === "last_owner") return problem(c, "last_owner", "Cannot remove the last owner");
+      if (result === "changed") return problem(c, "concurrent_change", "The membership changed meanwhile. Try again.");
       return c.body(null, 204);
     },
   );

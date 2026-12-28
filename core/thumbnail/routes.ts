@@ -1,4 +1,4 @@
-import { notFoundResponse } from "../errors";
+import { notFoundResponse, problem } from "../errors";
 import type { Context, Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { param } from "../request";
@@ -74,6 +74,6 @@ async function respond(c: Context<AppEnv>, asset: AssetMetadata, version: AssetV
     requestLimits: c.get("requestLimits"),
   }, asset, version);
   if (result.ok) return c.json({ assetId: asset.id, ...(version && { versionId: version.id }), requestedAt: result.requestedAt }, 202);
-  if (result.status === 429) c.header("Retry-After", String(result.retryAfterSeconds));
-  return c.json({ error: result.error }, result.status);
+  if (result.code === "rate_limited") c.header("Retry-After", String(result.retryAfterSeconds));
+  return problem(c, result.code, result.detail);
 }

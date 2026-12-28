@@ -121,13 +121,33 @@ describe("refusals, in the ADR's order", () => {
     await expectProblem(await mint(ASSET_ID, body), 400, "asset_password_protected");
   });
 
-  test("a versionId that is not a version of the asset, or differs from the URL's, is 400", async () => {
+  test("missing versions and versions of another asset return identical 404 responses", async () => {
+    const { mint } = await mintFixture();
+    const missing = await mint(SINGLE_FILE_ID, { versionId: "ffffffffffffffff" });
+    const foreign = await mint(SINGLE_FILE_ID, { versionId: VERSION_ID });
+    for (const res of [missing, foreign]) {
+      expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
+      await expectProblem(res.clone(), 404, "version_not_found");
+    }
+    expect(await foreign.arrayBuffer()).toEqual(await missing.arrayBuffer());
+  });
+
+  test("the caller needs access before the server looks up the requested version", async () => {
+    const { mint, versions } = await mintFixture();
+    const find = vi.spyOn(versions, "find");
+    const stranger = { Authorization: `Bearer ${await token("stranger")}` };
+    const res = await mint(SINGLE_FILE_ID, { versionId: VERSION_ID }, stranger);
+    await expectProblem(res, 404, "asset_not_found");
+    expect(find).not.toHaveBeenCalled();
+  });
+
+  test("a different version of the same asset conflicts with the URL", async () => {
     const { mint, versions } = await mintFixture();
     const other = "ffffffffffffffff";
-    await expectProblem(await mint(ASSET_ID, { versionId: other }), 400, "invalid_request", "versionId");
-    await expectProblem(await mint(SINGLE_FILE_ID, { versionId: VERSION_ID }), 400, "invalid_request", "versionId");
     versions.versions.set(other, { ...versions.versions.get(VERSION_ID)!, id: other, version: 2 });
-    await expectProblem(await mint(VERSION_ID, { versionId: other }), 400, "invalid_request", "versionId");
+    const res = await mint(VERSION_ID, { versionId: other });
+    expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
+    await expectProblem(res, 400, "invalid_request", "versionId");
   });
 });
 

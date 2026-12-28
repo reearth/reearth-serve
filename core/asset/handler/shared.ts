@@ -102,19 +102,19 @@ export function parseDirectUploadHeaders(c: Context<AppEnv>):
   // A client sending no body at all may omit Content-Length; with a declared
   // hash that is the same request as `Content-Length: 0`.
   const contentLength = c.req.header("Content-Length") ?? (sha256 && sha256 !== "invalid" && !rawBody ? "0" : undefined);
-  if (!filename) return invalidField("X-Filename", "X-Filename is required", "invalid_type");
-  if (!contentLength) return invalidField("Content-Length", "Content-Length is required", "invalid_type");
-  if (!isSafeFilename(filename)) return invalidField("X-Filename", "Invalid X-Filename", "invalid_format");
+  if (!filename) return invalidField(c, "X-Filename", "X-Filename is required", "invalid_type");
+  if (!contentLength) return invalidField(c, "Content-Length", "Content-Length is required", "invalid_type");
+  if (!isSafeFilename(filename)) return invalidField(c, "X-Filename", "Invalid X-Filename", "invalid_format");
 
   const size = parseInt(contentLength, 10);
   if (isNaN(size) || size < 0 || (size === 0 && !sha256)) {
-    return invalidField("Content-Length", "Invalid Content-Length", "invalid_format");
+    return invalidField(c, "Content-Length", "Invalid Content-Length", "invalid_format");
   }
   if (sha256 === "invalid") {
-    return invalidField(CONTENT_SHA256_HEADER, "Expected 64 hex characters", "invalid_format");
+    return invalidField(c, CONTENT_SHA256_HEADER, "X-Content-SHA256 must be 64 hex characters", "invalid_format");
   }
   const body = rawBody ?? (size === 0 ? emptyBody() : null);
-  if (!body) return invalidField("body", "Missing request body", "invalid_type");
+  if (!body) return invalidField(c, "body", "Missing request body", "invalid_type");
   return { filename, size, sha256, body };
 }
 

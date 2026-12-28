@@ -512,7 +512,7 @@ describe("deleting the original", () => {
     const res = await send("DELETE", `/api/v1/assets/${A}/versions/${id}`);
     const problem = await expectProblem(res, 409, "last_usable_version");
     expect(problem).toMatchObject({
-      detail: "A later version must be verified before you can delete this version, or you can delete the asset.",
+      detail: "Another usable version must remain. To withdraw the files for good, delete the asset.",
     });
   }
 
@@ -720,7 +720,9 @@ describe("files of version 0", () => {
     expect((await send("POST", `/api/v1/jobs/${A}/retry`)).status).toBe(200);
     await deps.jobs.save({ id: A, assetId: A, sessionId: SESSION, type: "archive-extraction", status: "failed", createdAt: 1, updatedAt: 1 });
     await send("DELETE", `/api/v1/assets/${A}/versions/${(await originalOf()).id}`);
-    expect((await send("POST", `/api/v1/jobs/${A}/retry`)).status).toBe(400);
+    const refused = await send("POST", `/api/v1/jobs/${A}/retry`);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ code: "nothing_to_run" });
     expect((await deps.jobs.find(A))?.status).toBe("failed");
   });
 

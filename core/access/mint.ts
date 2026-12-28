@@ -4,7 +4,7 @@
  * The route does the I/O and answers the checks in the ADR's order.
  */
 
-import type { Refusal } from "../errors";
+import { notFoundRefusal, type Refusal } from "../errors";
 import type { AssetMetadata, AssetVersion } from "../asset/model";
 import { accessModeOf } from "./resolve";
 import { toAssetPath, type AssetPath, type UnixSeconds, type UnsignedClaims } from "./token";
@@ -40,7 +40,7 @@ export function planMint(input: MintInput): MintPlan {
     return { ok: false, code: "asset_password_protected", detail: "delivery tokens do not open password-protected assets" };
   }
   if (bodyVersion && bodyVersion.found?.assetId !== asset.id) {
-    return { ok: false, field: "versionId", detail: "versionId is not a version of this asset" };
+    return notFoundRefusal("version_not_found");
   }
   if (bodyVersion && urlVersionId !== null && bodyVersion.id !== urlVersionId) {
     return { ok: false, field: "versionId", detail: "versionId differs from the version ID in the URL" };
