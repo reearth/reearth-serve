@@ -87,7 +87,7 @@ export function registerProjectWebhookRoutes(app: Hono<AppEnv>, get: (c: Context
         201: jsonResponse("Webhook created", webhookSecretResponseSchema),
         400: jsonError("Bad request"),
         ...guardResponses,
-        404: jsonError("Project not found"),
+        404: jsonError(NOT_FOUND),
         409: jsonError("The project has the maximum number of webhooks"),
       },
     }),

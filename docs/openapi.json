@@ -6042,7 +6042,7 @@
             "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "$ref": "#/components/responses/ProjectNotFound"
+            "$ref": "#/components/responses/ProjectOrWebhookNotFound"
           },
           "409": {
             "description": "The project has the maximum number of webhooks",
