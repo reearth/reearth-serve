@@ -25,6 +25,10 @@ globalThis.fetch = async (input, init) => {
   const res = await request(input, init);
   const req = input instanceof Request ? input : undefined;
   const headers = new Headers(init?.headers ?? req?.headers);
+  const asked = new URL(req?.url ?? String(input));
+  if (res.redirected && asked.origin === endpoint.origin && asked.pathname.startsWith("/api/v1/")) {
+    pending.push(Promise.resolve(`${asked.pathname}: undocumented redirect`));
+  }
   await observe(new URL(res.url), headers.get("Host"), (init?.method ?? req?.method ?? "GET").toUpperCase(),
     res.status, res.headers.get("Content-Type"), () => res.clone(), init?.signal ?? req?.signal);
   return res;

@@ -56,6 +56,11 @@ test.each([
   expect(issue).not.toContain(secret);
 });
 
+test("an undocumented key that is no field name is not quoted", async () => {
+  const issue = await json({ items: [], [`https://files.test/?token=${secret}`]: true });
+  expect(issue).toBe("GET /api/v1/items/{id} 200 $.*: undocumented field");
+});
+
 test("accepts either union branch, values at their limits and arbitrary JSON in a free object", async () => {
   const limits = { size: 0, depth: 8, expiresAt: 1, method: "PUT", errors: [""], parts: 5, labels: { any: "text" } };
   const body = { items: [null, { ...valid, ...limits, depth: 1 }, { ...valid, ...limits, data: { nested: [null, { extra: true }] } }] };
@@ -67,6 +72,7 @@ test("checks every line of NDJSON and never quotes malformed input", async () =>
   const first = JSON.stringify(valid) + "\n";
   expect(await lines(first + first)).toBeUndefined();
   expect(await lines(first + "{}")).toContain("line 2");
+  expect(await lines(first + JSON.stringify(valid))).toContain("line 2: expected a line break");
   const issue = await lines(first + secret);
   expect(issue).toContain("line 2");
   expect(issue).not.toContain(secret);

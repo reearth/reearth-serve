@@ -98,7 +98,8 @@ export function answerChecker(doc: Document) {
       for (const [key, field] of Object.entries(value)) {
         const named = schema.properties && Object.hasOwn(schema.properties, key);
         const child = named ? schema.properties![key] : schema.additionalProperties;
-        if (child === false || (schema.properties && child === undefined)) return at + "." + key + ": undocumented field";
+        // A key can hold data when the server is at fault, so only one that reads as a field name is shown.
+        if (child === false || (schema.properties && child === undefined)) return `${at}.${/^[a-z]\w{0,39}$/i.test(key) ? key : "*"}: undocumented field`;
         if (typeof child === "object") {
           const issue = mismatch(field, child, named ? at + "." + key : at + ".*");
           if (issue) return issue;
@@ -151,7 +152,7 @@ export function answerChecker(doc: Document) {
             return issue;
           }
         }
-        if (done) return tail ? line(tail, `line ${index + 1} $`) : undefined;
+        if (done) return tail ? line(tail, `line ${index + 1} $`) ?? `${at} line ${index + 1}: expected a line break at its end` : undefined;
       }
     }
     if (type === "application/json" || type?.endsWith("+json")) return line(await copy().text(), "$");
