@@ -5,7 +5,7 @@ import { siteFixture } from "../../../adapters/memory/site-fixture";
 import type { MemoryFileStorage } from "../../../adapters/memory/storage";
 import { writeZip } from "../../../adapters/memory/zip";
 import { toArchivePath } from "../../archive";
-import { entryLines } from "./list-files";
+import { entryLines, filterNdjsonByPrefix } from "./list-files";
 
 const FIXTURES = new URL("../../../scripts/fixtures/zip/data/", import.meta.url);
 const zipBytes = (name: string) => new Uint8Array(readFileSync(new URL(name, FIXTURES)));
@@ -166,4 +166,58 @@ test("a client that leaves part way ends the read of the archive", async () => {
   expect(ended).toBe(false);
   await lines.cancel();
   expect(ended).toBe(true);
+});
+
+describe("the filter of a stored list", () => {
+  const line = (path: string) => JSON.stringify({ path, size: 1, contentType: "text/plain" });
+  const [a, b, c, d] = [line("dir/a.txt"), line("other/dir/b.txt"), line("dir/日本.txt"), line("dir/d.txt")];
+  const broken = '{"path":"dir/broken';
+  const noPath = '{"size":1}';
+  const stored = [a, "", b, broken, noPath, c, d].join("\n");
+  const inBlocksOf = (text: string, size: number) =>
+    Array.from({ length: Math.ceil(text.length / size) }, (_, i) => text.slice(i * size, (i + 1) * size));
+
+  async function filtered(blocks: string[], prefix: string, onPath?: (path: string) => void) {
+    const pieces: string[] = [];
+    const source = new ReadableStream<string>({
+      start(controller) {
+        for (const block of blocks) controller.enqueue(block);
+        controller.close();
+      },
+    });
+    await source.pipeThrough(filterNdjsonByPrefix(prefix, onPath)).pipeTo(new WritableStream({ write: (piece) => void pieces.push(piece) }));
+    return pieces;
+  }
+
+  test.each([
+    ["everything as stored, broken lines too, without the empty ones", "", false, [a, b, broken, noPath, c, d], []],
+    ["the readable lines under a prefix", "dir/", false, [a, c, d], []],
+    ["the readable lines, when somebody asks for the paths", "", true, [a, b, c, d], ["dir/a.txt", "other/dir/b.txt", "dir/日本.txt", "dir/d.txt"]],
+    ["both a prefix and the paths under it", "dir/", true, [a, c, d], ["dir/a.txt", "dir/日本.txt", "dir/d.txt"]],
+    ["nothing, for a prefix that no path has", "none/", true, [], []],
+  ])("gives %s, wherever the blocks end", async (_, prefix, asks, lines, paths) => {
+    const want = lines.map((l) => `${l}\n`).join("");
+    for (const text of [stored, `${stored}\n`]) {
+      for (let size = 1; size <= text.length; size++) {
+        const told: string[] = [];
+        const pieces = await filtered(inBlocksOf(text, size), prefix, asks ? (path) => told.push(path) : undefined);
+        expect([size, pieces.join(""), told]).toEqual([size, want, paths]);
+      }
+    }
+  });
+
+  test("hands on the lines of a block as one piece, and no empty piece", async () => {
+    const lines = Array.from({ length: 1000 }, (_, i) => `${line(`dir/${i}`)}\n`).join("");
+    expect(await filtered([lines, `${b}\n`, lines], "dir/")).toEqual([lines, lines]);
+    expect(await filtered([lines, lines], "")).toEqual([lines, lines]);
+  });
+
+  test("a client that leaves part way ends the read of the stored list", async () => {
+    const cancel = vi.fn();
+    const source = new ReadableStream<string>({ pull: (controller) => controller.enqueue(`${a}\n`), cancel });
+    const reader = source.pipeThrough(filterNdjsonByPrefix("")).getReader();
+    expect((await reader.read()).value).toBe(`${a}\n`);
+    await reader.cancel("left");
+    expect(cancel).toHaveBeenCalledWith("left");
+  });
 });
