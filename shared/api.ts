@@ -471,7 +471,7 @@ export const uploadPartSchema = component("UploadPart", z.object({
 
 // --- Job ---
 
-export const jobSchema = component("Job", z.object({
+const storedJobSchema = z.object({
   id: z.string(),
   assetId: z.string(),
   type: jobTypeSchema,
@@ -501,7 +501,21 @@ export const jobSchema = component("Job", z.object({
   sessionId: z.string().optional(),
   projectId: z.string().optional(),
   versionId: z.string().optional(),
-}));
+});
+
+const jobTime = z.number().describe("Unix time in milliseconds.");
+export const jobSchema = component("Job", storedJobSchema.extend({
+  createdAt: jobTime,
+  updatedAt: jobTime,
+  startedAt: jobTime.optional(),
+  completedAt: jobTime.optional().describe("End of a completed or failed job, in Unix milliseconds."),
+  failureClass: failureClassSchema.optional().describe("Impact of the failure. Only present on failed jobs."),
+  error: z.string().max(80).optional().describe("One short reason for failure or a count of entries omitted from a completed extraction."),
+  lastRun: z.object({
+    startedAt: jobTime,
+    endedAt: jobTime.optional().describe("End reported by the run, in Unix milliseconds. Absent while the job is pending or running."),
+  }).optional().describe("The most recent container run to report."),
+}).brand<"JobResponse">());
 
 // --- File entry (archive manifest) ---
 
@@ -718,7 +732,8 @@ export type AssetUploadResult = z.infer<typeof assetUploadResultSchema>;
 export type PresignedUploadResult = z.infer<typeof presignedUploadResultSchema>;
 export type MultipartUploadResult = z.infer<typeof multipartUploadResultSchema>;
 export type UploadPart = z.infer<typeof uploadPartSchema>;
-export type Job = z.infer<typeof jobSchema>;
+export type Job = z.infer<typeof storedJobSchema>;
+export type JobResponse = z.infer<typeof jobSchema>;
 export type CreateUploadSessionBody = z.infer<typeof createUploadSessionBodySchema>;
 export type CompleteUploadBody = z.infer<typeof completeUploadBodySchema>;
 export type UpdateJobStatusBody = z.infer<typeof updateJobStatusBodySchema>;

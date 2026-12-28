@@ -124,6 +124,7 @@
         ]
       },
       "FailureClass": {
+        "description": "Impact of the failure. Only present on failed jobs.",
         "type": "string",
         "enum": [
           "missing-feature",
@@ -1070,19 +1071,25 @@
             "$ref": "#/components/schemas/FailureClass"
           },
           "createdAt": {
-            "type": "number"
+            "type": "number",
+            "description": "Unix time in milliseconds."
           },
           "updatedAt": {
-            "type": "number"
+            "type": "number",
+            "description": "Unix time in milliseconds."
           },
           "completedAt": {
+            "description": "End of a completed or failed job, in Unix milliseconds.",
             "type": "number"
           },
           "startedAt": {
-            "type": "number"
+            "type": "number",
+            "description": "Unix time in milliseconds."
           },
           "error": {
-            "type": "string"
+            "description": "One short reason for failure or a count of entries omitted from a completed extraction.",
+            "type": "string",
+            "maxLength": 80
           },
           "totalFiles": {
             "type": "number"
@@ -1107,12 +1114,15 @@
             "type": "number"
           },
           "lastRun": {
+            "description": "The most recent container run to report.",
             "type": "object",
             "properties": {
               "startedAt": {
-                "type": "number"
+                "type": "number",
+                "description": "Unix time in milliseconds."
               },
               "endedAt": {
+                "description": "End reported by the run, in Unix milliseconds. Absent while the job is pending or running.",
                 "type": "number"
               }
             },
@@ -3620,7 +3630,7 @@
                 "examples": {
                   "archive": {
                     "summary": "Archive queued for extraction",
-                    "description": "Archives get `status: pending` and a `jobId`; poll `GET /api/v1/jobs/{id}` (or the asset) until `ready`. Its entries are then served at `/files/{id}/{entry path}`.",
+                    "description": "Archives get `status: pending` and a `jobId`; poll `GET /api/v1/jobs/{id}` until `job.status` is `completed` or `failed`. Read extracted entries at `/files/{id}/{entry path}`.",
                     "value": {
                       "asset": {
                         "id": "8f3a2c1d9b7e4f60",
@@ -3813,7 +3823,7 @@
                 "examples": {
                   "archive": {
                     "summary": "Archive queued for extraction",
-                    "description": "Archives get `status: pending` and a `jobId`; poll `GET /api/v1/jobs/{id}` (or the asset) until `ready`. Its entries are then served at `/files/{id}/{entry path}`.",
+                    "description": "Archives get `status: pending` and a `jobId`; poll `GET /api/v1/jobs/{id}` until `job.status` is `completed` or `failed`. Read extracted entries at `/files/{id}/{entry path}`.",
                     "value": {
                       "asset": {
                         "id": "8f3a2c1d9b7e4f60",
@@ -5296,7 +5306,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Job"
+                  "$ref": "#/components/schemas/JobResponse"
                 }
               }
             }
@@ -5328,7 +5338,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Job"
+                  "$ref": "#/components/schemas/JobResponse"
                 }
               }
             }

@@ -101,7 +101,7 @@ is accepted now:
    that extraction missed answers "not found" (`404`), even though the zip
    still contains it. There is no fallback to the zip. An extraction can
    finish with some entries failed, and the job's error then gives their
-   number and the first one. A finished extraction cannot be started again,
+   count. A finished extraction cannot be started again,
    so the way to get a missed file served is to upload the archive again.
 
 The second limit is an exception to the invariant: once extraction has
@@ -477,7 +477,7 @@ verification that ADR-017 §2 runs after a presigned multipart upload. It
 is size-proportional, and it does not gate reads, because a `pending`
 version is servable, so it does not fill the bottom-left cell. Its failure
 deletes the version, which is neither a missing feature nor a slower read.
-Each job therefore carries a failure class:
+Serve stores the failure class on the job. The API returns `failureClass` only when the job has failed.
 
 | Failure class | Jobs | A failure means | Handling |
 |---------------|------|-----------------|----------|

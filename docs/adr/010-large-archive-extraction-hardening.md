@@ -220,7 +220,7 @@ A zip's entry count is checked from its central directory, before any entry is
 read. Every other violation aborts listing at the entry that causes it. No
 entry list is kept, and the job reports `failed` with a message that names the
 variable, for example `archive exceeds extraction limits: more than 1000000
-entries (MAX_ARCHIVE_ENTRIES)`. The status update also
+entries (MAX_ARCHIVE_ENTRIES)`. The API returns `Archive exceeds MAX_ARCHIVE_ENTRIES`. The status update also
 carries `permanent: true`, because another run would stop at the same cap. The
 cleanup cron does not run such a job again. A manual retry
 (`POST /api/v1/jobs/:id/retry`) still does, with a full set of retries, for use
@@ -230,10 +230,10 @@ large to read in place (over 128 MiB). That zip is `failed`, and so is a refused
 archive of another format, unless `SERVE_ALL_ARCHIVES_ON_ARRIVAL` is on and it
 can be read in place.
 
-When a job runs out of cron retries for another reason, its error becomes
+When a job runs out of cron retries for another reason, its stored error becomes
 `Max retries (5) exceeded; last reported error: ` followed by the last message
 it reported. A later run may have ended without reporting an error, so the
-message can describe an earlier run.
+message can describe an earlier run. The API returns only `Max retries (5) exceeded`.
 
 Extracting a tar or tar.gz reads the archive's headers again, so each pass
 admits every entry against a new budget. An archive that changed after it was
@@ -272,9 +272,8 @@ from its list by the same rule.
 The path and the message of each error are cut to 1 KiB. The cut removes the
 middle, because a message names the path first and the reason last, and leaves a
 mark with the number of bytes removed. The size of a checkpoint therefore depends on neither
-the number of failures nor the length of the paths. The job's error reports the
-total and the error of the first failed entry in archive order, so it is bounded
-too.
+the number of failures nor the length of the paths. The stored job error includes the
+total and the first failed entry in archive order. The API returns only the counts.
 
 The log that is stored next to the archive keeps its first and last 1 MiB, with
 a line between them that gives the number of bytes dropped. Lines about single

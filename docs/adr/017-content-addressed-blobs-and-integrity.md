@@ -209,7 +209,7 @@ shows it to the uploader**. The time an upload takes can (see below).
   scheme, so replacing the tag with a SHA-256 would make them miss changes
   of the same size. A missing or unknown `hash` triggers a download
   only when the current CLI cannot use a verified SHA-256.
-- **No text names the key.** A job's error can quote the store's client or the
+- **No text names the key.** A stored job error can quote the store's client or the
   extractor's log. The extractor and the verifier take the key out of every
   error before they cut, save or report it.
 - **What a client sees never depends on the ledger.** A presigned URL names
@@ -683,8 +683,8 @@ not vouch for is now hashed once by Serve.
   computed hash. A mismatch → the asset is deleted through the ordinary
   `deleteAsset` use case (rows, bytes, extracted output, usage counters, site
   hosts released), the archive's extraction job is closed, and the
-  verification job ends `failed` with both hashes in `error` and its retry
-  count past the budget, so nothing re-runs it. A mismatch is final. A read
+  verification job ends `failed` with its retry count past the budget.
+  The stored error keeps both hashes. The API returns `SHA-256 mismatch`. A mismatch is final. A read
   error is transient: the job fails with budget left and the cron re-runs it;
   if it runs out of retries the upload stays `pending` and servable and no
   `status` is touched. `failed` is therefore never written to a row: a
