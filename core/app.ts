@@ -311,12 +311,14 @@ const COMPAT_SURFACES: Record<CompatHost["kind"], Surface> = {
 
 type CompatServe = (host: CompatHost, req: Request) => Response | Promise<Response>;
 
-/** A host that refuses a request before its app sees it still answers as that host, not as the API. */
+/** A host that refuses a request, or fails, before its app sees it still answers as that host, not as the API. */
 function notingSurface(serve: CompatServe): CompatServe {
   return async (host, req) => {
-    const response = await serve(host, req);
-    currentTimes()?.answeredBy({ surface: COMPAT_SURFACES[host.kind], pattern: "/*" });
-    return response;
+    try {
+      return await serve(host, req);
+    } finally {
+      currentTimes()?.answeredBy({ surface: COMPAT_SURFACES[host.kind], pattern: "/*" });
+    }
   };
 }
 

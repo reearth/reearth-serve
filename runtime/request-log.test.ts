@@ -19,6 +19,8 @@ import { issueCredential } from "../core/compat/credential";
 import type { BucketName } from "../core/compat/model";
 import { buildDeps } from "../adapters/cloudflare/cloudflare-deps";
 import { createArchiveCache } from "../core/archive";
+import { SYSTEM_ACTOR } from "../core/event/model";
+import type { SealedSecret } from "../core/webhook/secret";
 import { logged } from "../core/request-log/log";
 import { SURFACES, WAITS, waiting, type Surface } from "../core/request-log/times";
 import worker from "./cloudflare/index";
@@ -166,7 +168,7 @@ beforeAll(async () => {
     lost = url;
     throw new Error(`${MARK} did not answer`);
   });
-  for (const level of ["log", "info", "debug"] as const) vi.spyOn(console, level).mockImplementation((line: unknown) => { written.push(String(line)); });
+  for (const level of ["log", "info", "debug", "dir"] as const) vi.spyOn(console, level).mockImplementation((line: unknown) => { written.push(String(line)); });
   for (const level of ["warn", "error"] as const) vi.spyOn(console, level).mockImplementation((...parts: unknown[]) => { errors.push(parts.map(String).join(" ")); });
 });
 afterAll(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -221,6 +223,10 @@ async function casesOf(w: World, runtime: Runtime): Promise<Record<Surface, Case
         ...(runtime === "node" ? { surface: "none", route: "none" } : { route: "/api/v1/*" }),
         send: api("/api/v1/workspaces", { method: "POST", body: MARK.repeat(MAX_BODY_BYTES / MARK.length + 1), headers: { ...user, ...JSON_BODY } }),
       },
+      ...(runtime === "node" ? [
+        { name: "the scheduled run without its setting", status: 503, surface: "none" as const, route: "none", send: api(`/internal/cron${query}`, { method: "POST" }) },
+        { name: "a web page", status: 404, surface: "none" as const, route: "none", send: api(`/${MARK}`) },
+      ] : []),
       { name: "an unknown host", status: 404, route: "/*", send: to(`${MARK}.example`)(`/${MARK}`) },
       { name: "a database that fails", status: 500, route: "/api/v1/assets/:id", send: failing(api(`/api/v1/assets/${ids.open}`, { headers: user })) },
     ],
@@ -234,6 +240,8 @@ async function casesOf(w: World, runtime: Runtime): Promise<Record<Surface, Case
       { name: "an object", status: 200, route: "/files/:id", send: objects(`/${MARK}/${MARK}-a.txt${query}`) },
       { name: "a part of an object", status: 206, route: "/files/:id", send: objects(`/${MARK}/${MARK}-a.txt`, { headers: RANGE }) },
       { name: "no such object", status: 404, route: "/files/:id", send: objects(`/${MARK}/none`) },
+      { name: "no bucket", status: 404, route: "/*", send: to(`ab.${SETTINGS.COMPAT_OBJECTS_HOST}`)(`/${MARK}`) },
+      { name: "a database that fails", status: 500, route: "/*", send: failing(objects(`/${MARK}/${MARK}-a.txt`)) },
       { name: "a method that the host has not", status: 405, route: "/*", send: objects(`/${MARK}/${MARK}-a.txt`, { method: "DELETE" }) },
     ],
     gcs: [
@@ -288,7 +296,8 @@ describe.each(RUNTIMES)("one line for each request on %s", (runtime) => {
       for (const pattern of new Set(Object.keys(routes).map((route) => route.slice(route.indexOf(" ") + 1)))) {
         const path = pattern.replace(/:\w+(\{[^}]*\})?|\*/g, MARK);
         for (const method of ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", MARK.toUpperCase()]) {
-          const { lines } = await w.ask({ method, host: hosts[surface], path, headers: surface === "api" ? w.user : {} });
+          const { status, lines } = await w.ask({ method, host: hosts[surface], path, headers: surface === "api" ? w.user : {} });
+          if (status < 500) expect.soft(errors, `${method} ${surface} ${path}`).toEqual([]);
           expect.soft(lines.map(faultsOf), `${method} ${surface} ${path}: ${lines.join()}`).toEqual([[]]);
         }
       }
@@ -384,6 +393,21 @@ describe("the ports of both runtimes are counted", () => {
     const line = JSON.parse(written.slice(from).find((text) => text.includes('"event":"request"'))!) as Line;
     expect(WAITS.filter((each) => line[each].calls > 0)).toEqual([kind]);
     expect(line[kind].calls).toBe(1);
+  });
+
+  test.each(RUNTIMES)("%s: the wake of an event", async (runtime) => {
+    // The sender itself would look up the receiver's address.
+    const send = vi.spyOn(WebhookWaker.prototype, "send").mockResolvedValue();
+    const { projects, metadata, webhooks } = build[runtime]();
+    await projects.save({ id: "p", name: "p", ownerId: "u", createdAt: 1, updatedAt: 1 });
+    await metadata.save({ id: "a", projectId: "p", filename: "a.txt", contentType: "text/plain", size: 5, createdAt: 1, expiresAt: 0, type: "file", status: "ready" }, 3600);
+    await webhooks!.store.create({
+      id: "w", projectId: "p", url: "https://hooks.example.test/", description: null, events: ["*"], secret: "sealed" as SealedSecret,
+    }, SYSTEM_ACTOR);
+    const from = written.length;
+    await logged({ method: "PATCH" }, async () => { await metadata.setProtection("a", { access: "restricted" }); return new Response(); });
+    send.mockRestore();
+    expect(JSON.parse(written[from])).toMatchObject({ queue: { calls: 1 } });
   });
 
   test("the webhook sender of Node is not part of the request that woke it", async () => {
