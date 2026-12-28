@@ -41,7 +41,9 @@ const manualResponses = {
 };
 
 /** Adds the routes to the app mounted at `/api/v1/projects`. `get` answers null while webhooks are off. */
-export function registerProjectWebhookRoutes(app: Hono<AppEnv>, get: (c: Context<AppEnv>) => WebhookService | null): void {
+export function registerProjectWebhookRoutes(
+  app: Hono<AppEnv>, get: (c: Context<AppEnv>) => WebhookService | null, guards = app,
+): void {
   // Ahead of the validators, so a caller without access learns nothing from a 400.
   const guard: MiddlewareHandler<AppEnv> = async (c, next) => {
     if (!get(c)) return problem(c, "webhooks_unavailable", OFF);
@@ -50,7 +52,7 @@ export function registerProjectWebhookRoutes(app: Hono<AppEnv>, get: (c: Context
     if (!access.ok) return deniedResponse(c, access, { notFound: "project_not_found", forbiddenAs: 403 });
     await next();
   };
-  app.use("/:id/webhooks/*", guard);
+  guards.use("/:id/webhooks/*", guard);
 
   const service = (c: Context<AppEnv>): WebhookService => {
     const found = get(c);

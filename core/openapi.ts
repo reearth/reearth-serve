@@ -157,7 +157,7 @@ const OPENAPI_DOCUMENTATION: GenerateSpecOptions["documentation"] = {
   info: {
     title: "Serve API",
     version: "1.0.0",
-    description: "Spatial Data Delivery API",
+    description: "Spatial Data Delivery API. Except for health and documentation, /api/v1 rejects unknown query parameters and rejects If-Match and Idempotency-Key on writes with 400 invalid_request.",
   },
   servers: [{ url: "/" }],
   tags: [

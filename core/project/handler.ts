@@ -17,6 +17,7 @@ import { WebhookService } from "../webhook/service";
 import { jsonError, jsonResponse } from "../openapi";
 import { projectUsageScope } from "../usage/scope";
 
+export const projectGuards = new Hono<AppEnv>();
 export const projectRoutes = new Hono<AppEnv>();
 
 // Site hosts across the project (ADR-013 B6). Registered from core/site so the
@@ -27,7 +28,7 @@ registerProjectEventRoutes(projectRoutes, (c) => c.get("eventLog").store);
 registerProjectWebhookRoutes(projectRoutes, (c) => {
   const webhooks = c.get("webhooks");
   return webhooks && new WebhookService(webhooks);
-});
+}, projectGuards);
 
 projectRoutes.get("/",
   describeRoute({
