@@ -3179,6 +3179,16 @@
           }
         }
       },
+      "MembershipChanged": {
+        "description": "The membership changed meanwhile",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
       "ProjectNotFound": {
         "description": "Project not found",
         "content": {
@@ -6703,7 +6713,7 @@
             "$ref": "#/components/responses/WorkspacesManagedExternally"
           },
           "409": {
-            "description": "Workspace still has projects",
+            "description": "Workspace still has projects, or the membership changed meanwhile",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6853,6 +6863,9 @@
           "405": {
             "$ref": "#/components/responses/MembersManagedExternally"
           },
+          "409": {
+            "$ref": "#/components/responses/MembershipChanged"
+          },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
@@ -6903,6 +6916,9 @@
           },
           "405": {
             "$ref": "#/components/responses/MembersManagedExternally"
+          },
+          "409": {
+            "$ref": "#/components/responses/MembershipChanged"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
