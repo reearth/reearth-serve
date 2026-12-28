@@ -13,21 +13,21 @@ import type {
 } from "../../core/asset/repository";
 import type { Job, JobType } from "../../core/job/model";
 import type { JobStore } from "../../core/job/repository";
+import type { Member } from "../../core/member/model";
 import type { Project } from "../../core/project/model";
 import type { DeleteProjectResult, ProjectListScope, ProjectStore } from "../../core/project/repository";
 import type { Workspace } from "../../core/workspace/model";
 import { WorkspaceGone, type DeleteWorkspaceResult, type WorkspaceAdmin, type WorkspaceStore } from "../../core/workspace/repository";
-import type { Member } from "../../core/member/model";
-import type { MemberAdmin, MemberStore } from "../../core/member/repository";
 import { MAX_RETRIES } from "../../core/job/retry-budget";
 import { NO_QUOTAS, type StorageQuotas } from "../../core/usage/quota";
 import { workspaceUsageScope } from "../../core/usage/scope";
 import { admitSession, admitUsage } from "./usage";
 import type { Row, SqlClient, SqlResult, SqlValue } from "../../core/sql/port";
 import { compatDeleteByProject } from "./compat";
+import { CALLER_HAS_ROLE } from "./members";
 import { storageKey } from "../../core/asset/usecase/shared";
 import { CLEANUP_REQUEUE, EXPIRED } from "./cleanup";
-import { originalUserMetaSteps, VERSION_ROWS } from "./original-versions";
+import { ORIGINAL_GONE, originalUserMetaSteps, VERSION_ROWS } from "./original-versions";
 import { rowToModel, modelToRow, encodeCursor, decodeCursor, queryAll, queryFirst } from "./helpers";
 import { EventRecorder } from "./events";
 import {
@@ -59,7 +59,6 @@ const JOB_META_KEYS = [
 // Cap unbounded list results so a runaway workspace/project doesn't ship the
 // whole table on every request. Real pagination on these endpoints is tracked
 // for a future change; for now we hard-cap to keep the API safe.
-const MEMBER_LIST_LIMIT = 200;
 const PROJECT_LIST_LIMIT = 200;
 
 // Workspace ids travel as one JSON parameter so D1's 100-parameter limit never
@@ -92,13 +91,14 @@ function buildScopeClause(scope: ListScope): { clause: string; binds: SqlValue[]
 export class SqlWorkspaceStore implements WorkspaceStore, WorkspaceAdmin {
   constructor(private db: SqlClient) {}
 
-  async save(workspace: Workspace): Promise<void> {
-    const row = modelToRow(workspace as unknown as Record<string, unknown>);
-    await this.db.execute(
-      `INSERT OR REPLACE INTO workspaces (id, name, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4)`,
-      [row.id, row.name, row.created_at, row.updated_at] as SqlValue[],
-    );
+  async create({ id, name, createdAt, updatedAt }: Required<Workspace>, ownerId: string): Promise<void> {
+    await this.db.batch([
+      { sql: "INSERT INTO workspaces (id, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?4)", args: [id, name, createdAt, updatedAt] },
+      {
+        sql: "INSERT INTO members (workspace_id, user_id, role, created_at, updated_at) VALUES (?1, ?2, 'owner', ?3, ?4)",
+        args: [id, ownerId, createdAt, updatedAt],
+      },
+    ]);
   }
 
   async find(id: string): Promise<Workspace | null> {
@@ -111,67 +111,27 @@ export class SqlWorkspaceStore implements WorkspaceStore, WorkspaceAdmin {
     return rows.map((r) => rowToModel<Workspace>(r));
   }
 
-  async delete(id: string): Promise<DeleteWorkspaceResult> {
-    const hasProjects = "EXISTS (SELECT 1 FROM projects WHERE workspace_id = ?1)";
-    const [, , , left] = await this.db.batch([
-      { sql: `DELETE FROM members WHERE workspace_id = ?1 AND NOT ${hasProjects}`, args: [id] },
-      { sql: `DELETE FROM storage_usage WHERE scope = ?2 AND NOT ${hasProjects}`, args: [id, workspaceUsageScope(id)] },
-      { sql: `DELETE FROM workspaces WHERE id = ?1 AND NOT ${hasProjects}`, args: [id] },
-      { sql: `SELECT ${hasProjects} AS has_projects`, args: [id] },
+  async delete(id: string, by: Member): Promise<DeleteWorkspaceResult> {
+    // Older releases can have left members and projects without their workspace. They stay.
+    if (!(await this.find(id))) return "not_found";
+    const exists = "EXISTS (SELECT 1 FROM workspaces WHERE id = ?1)";
+    const scope = workspaceUsageScope(id);
+    const args = [id, scope, by.userId, by.role];
+    // The workspace goes first: its condition needs the row of the caller, which goes with the members.
+    const [workspace, , , left] = await this.db.batch([
+      {
+        sql: `DELETE FROM workspaces WHERE id = ?1 AND ${CALLER_HAS_ROLE}
+                AND NOT EXISTS (SELECT 1 FROM projects WHERE workspace_id = ?1)`,
+        args,
+      },
+      { sql: `DELETE FROM storage_usage WHERE scope = ?2 AND NOT ${exists}`, args: [id, scope] },
+      { sql: `DELETE FROM members WHERE workspace_id = ?1 AND NOT ${exists}`, args: [id] },
+      { sql: `SELECT ${exists} AS workspace_exists, ${CALLER_HAS_ROLE} AS caller_has_role`, args },
     ]);
-    return Number(left.rows[0].has_projects) ? "has_projects" : "deleted";
-  }
-}
-
-// ---------------------------------------------------------------------------
-// SqlMemberStore
-// ---------------------------------------------------------------------------
-
-export class SqlMemberStore implements MemberStore, MemberAdmin {
-  constructor(private db: SqlClient, private callerId: string | null) {}
-
-  async save(member: Member): Promise<void> {
-    const row = modelToRow(member as unknown as Record<string, unknown>);
-    await this.db.execute(
-      `INSERT OR REPLACE INTO members (workspace_id, user_id, role, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5)`,
-      [row.workspace_id, row.user_id, row.role, row.created_at, row.updated_at] as SqlValue[],
-    );
-  }
-
-  async find(workspaceId: string, userId: string): Promise<Member | null> {
-    const row = await queryFirst(
-      this.db,
-      "SELECT * FROM members WHERE workspace_id = ?1 AND user_id = ?2",
-      [workspaceId, userId],
-    );
-    return row ? rowToModel<Member>(row) : null;
-  }
-
-  async list(workspaceId: string): Promise<Member[]> {
-    const rows = await queryAll(
-      this.db,
-      "SELECT * FROM members WHERE workspace_id = ?1 ORDER BY created_at LIMIT ?2",
-      [workspaceId, MEMBER_LIST_LIMIT],
-    );
-    return rows.map((r) => rowToModel<Member>(r));
-  }
-
-  async listForCaller(): Promise<Member[]> {
-    if (this.callerId === null) return [];
-    const rows = await queryAll(
-      this.db,
-      "SELECT * FROM members WHERE user_id = ?1 ORDER BY created_at",
-      [this.callerId],
-    );
-    return rows.map((r) => rowToModel<Member>(r));
-  }
-
-  async delete(workspaceId: string, userId: string): Promise<void> {
-    await this.db.execute(
-      "DELETE FROM members WHERE workspace_id = ?1 AND user_id = ?2",
-      [workspaceId, userId],
-    );
+    if (workspace.rowsAffected) return "deleted";
+    const { workspace_exists, caller_has_role } = left.rows[0];
+    if (!workspace_exists) return "not_found";
+    return caller_has_role ? "has_projects" : "changed";
   }
 }
 
@@ -208,9 +168,9 @@ export class SqlProjectStore implements ProjectStore {
       : await queryAll(
         this.db,
         `SELECT * FROM projects WHERE owner_id = ?1
-           AND (workspace_id IS NULL OR workspace_id IN (SELECT value FROM json_each(?2)))
-           ORDER BY created_at DESC LIMIT ?3`,
-        [scope.ownerId, JSON.stringify(scope.memberOf), PROJECT_LIST_LIMIT],
+           AND ((?2 AND workspace_id IS NULL) OR workspace_id IN (SELECT value FROM json_each(?3)))
+           ORDER BY created_at DESC LIMIT ?4`,
+        [scope.ownerId, Number(scope.withoutWorkspace), JSON.stringify(scope.memberOf), PROJECT_LIST_LIMIT],
       );
     return rows.map((r) => rowToModel<Project>(r));
   }
@@ -387,7 +347,7 @@ export class SqlJobStore implements JobStore {
            AND j.type = 'archive-extraction'
            AND j.version_id IS NULL
            AND a.status IN ('pending', 'extracting')
-           AND a.original_deleted_at IS NULL
+           AND NOT ${ORIGINAL_GONE}
          ORDER BY j.updated_at ASC
          LIMIT ?1`,
       [limit],

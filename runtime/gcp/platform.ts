@@ -5,5 +5,7 @@ import { objectionsOfCloud, type Platform } from "../node/platform";
 export const GOOGLE_CLOUD: Platform = {
   launchers: { "cloud-run": setUpCloudRunLauncher },
   storeCredentials: null,
+  // `cpu_idle` in deploy/terraform/gcp/server.tf.
+  runsBetweenRequests: false,
   objections: objectionsOfCloud,
 };

@@ -30,8 +30,6 @@ import {
   applySiteHeaders, siteRedirect, siteRedirectResponse, targetFilePath,
 } from "./site-routing";
 import { errorResponseSchema } from "../../shared";
-import { thumbnailSizeSchema } from "../../shared/api";
-import { schemaRef } from "../openapi";
 import { parseRange, resolveRange, sliceStream, withLength, withLengthOnceEnded, type RangeRequest } from "./stream";
 import { archiveFallback, fileSource, hasIndex, isRefused, locate, type Located, type Lookup } from "./locate";
 import { CONTENT_SHA256_HEADER } from "../asset/integrity";
@@ -224,9 +222,7 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   const storage = c.get("storage");
   const id = c.req.param("id");
 
-  // `serve_token` leaves the query here, before anything reads it, and the
-  // storage key is built from the same parsed path a token is matched on
-  // (ADR-014 §4).
+  // Strip `serve_token` before anything else reads the query (ADR-014 §4).
   const delivery = readDeliveryRequest(c.req.raw, id);
 
   // Errors raised before the asset is known carry no proof, so they take the
@@ -239,18 +235,18 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   if (delivery.path === null) return refuse(c.json({ error: "Invalid path" }, 400));
   const rules = hostRules(c);
 
-  // Thumbnail dispatch (query parameter or _thumbs/ path).
-  const thumb = detectThumbRequest(delivery.path, delivery.url.searchParams.get("thumb") ?? undefined);
-  if (thumb === "invalid") return refuse(c.json({ error: "Invalid thumbnail size" }, 400));
-
   // Resolve asset + version
   const resolved = await versions.findServed(id);
   if (!resolved) {
-    return rules.refusals === "missing-object" ? missingObject(c) : refuse(c.json({ error: "File not found" }, 404));
+    if (rules.refusals === "missing-object") return missingObject(c);
+    return refuse(c.json({ error: "File not found" }, 404, { "Cache-Control": "no-store" }));
   }
 
   const { asset, version } = resolved;
-  const filePath: AssetPath = rules.path === "own-file" ? (version?.filename ?? asset.filename) as AssetPath : delivery.path;
+  const src = fileSource({ storage, archives: c.get("archives"), archiveSettings: c.get("archiveSettings") }, asset, version);
+  const [own] = src.layouts;
+  const filename = own.filename as AssetPath;
+  const filePath = rules.path === "own-file" ? filename : delivery.path;
 
   // The access check (ADR-013 B7, ADR-014 §5), before any storage I/O and
   // before the thumbnail branch: a protected asset's thumbnail is as much of a
@@ -261,9 +257,7 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
     request: delivery.request,
     carry: delivery.carry,
     versionId: version?.id ?? null,
-    // Both thumbnail forms stand for the file they were made from. Filenames
-    // are single validated segments, so the name is already an asset path.
-    matchPath: thumb ? (version?.filename ?? asset.filename) as AssetPath : filePath,
+    matchPath: own.archive ? filePath : filename,
   }, accessDeps(c, asset, id));
   const granted = rules.refusals === "missing-object"
     ? await grantOrMissingObject(c, asset, check)
@@ -295,11 +289,14 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   const preview = sitePreview(c.req.header(SITE_PREVIEW_HEADER));
   const pinned = version !== null && id === version.id && preview !== "latest";
 
-  if (thumb) {
-    return decorate(await serveThumbnail(storage, asset, version, thumb, cacheControlFor({ pinned: pinned && isSettled(version), contentType: THUMBNAIL_CONTENT_TYPE }, policy), conditionsOf(c.req.raw)));
+  if (!own.archive) {
+    const thumb = detectThumbRequest(delivery.path, delivery.url.searchParams.get("thumb") ?? undefined);
+    if (thumb === "invalid") return decorate(c.json({ error: "Invalid thumbnail size" }, 400));
+    if (thumb) {
+      return decorate(await serveThumbnail(storage, asset, version, thumb, cacheControlFor({ pinned: pinned && isSettled(version), contentType: THUMBNAIL_CONTENT_TYPE }, policy), conditionsOf(c.req.raw)));
+    }
   }
 
-  const src = fileSource({ storage, archives: c.get("archives"), archiveSettings: c.get("archiveSettings") }, asset, version);
   const servesSite = rules.siteFeatures && src.layouts.some((l) => l.archive);
 
   // `_headers` / `_redirects` (ADR-013 C3).
@@ -401,7 +398,6 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   // ETag and content type of its stored copy. The original itself stays as it
   // is. After that, an original that was not readable this time may still hold
   // the path that something else answered for.
-  const [own] = src.layouts;
   const settled = !own.archive || servePath === own.filename
     || (extractionCompleted(version ?? asset) && !(fellBack && src.missed));
   const immutable = pinned && isSettled(version) && settled;
@@ -500,8 +496,8 @@ fileRoutes.get("/:id/:path{.+}",
     description: [
       "Permalink for an asset's file. `id` is an asset ID (serves the active version, or the latest when none is set) or a version ID (serves that version).",
       "",
-      "For a single-file asset `path` is its filename; for an archive it is the entry path inside the archive and may contain `/`. A zip entry is served from the original as soon as the upload completes, before extraction.",
-      "`_thumbs/{size}.webp` (or `?thumb={size}` on any path) serves a generated WebP thumbnail.",
+      "A single file answers at any valid `path`. For an archive, `path` names the archive itself or an entry inside it and may contain `/`. A zip entry is served from the original as soon as the upload completes, before extraction.",
+      "For a single file, `_thumbs/{size}.webp` or `?thumb={size}` on any path serves a generated WebP thumbnail. Archives keep their own `_thumbs/` paths and `thumb` queries.",
       "",
       "Gzip-stored files are sent as-is with `Content-Encoding: gzip` when the request has `Accept-Encoding: gzip` and no `Range`; otherwise they are decompressed on the fly. A `Range` that starts more than 64 MiB in, or whose `If-Range` does not hold, counts as none here.",
       "",
@@ -511,7 +507,7 @@ fileRoutes.get("/:id/:path{.+}",
       "Here, on the shared origin, only types a browser shows without running script are `inline`; HTML, SVG, XML, JavaScript, PDF and every other type download as an `attachment` with `Content-Security-Policy: sandbox`. A hosted site renders on its site host only.",
       "",
       "A public asset needs no credentials. A password-protected asset accepts the viewer cookie the password form sets, or `Authorization: Basic` with the password (the username is ignored); without either it answers `401`, and repeated wrong passwords from one client answer `429`.",
-      "A restricted asset accepts a delivery token from `POST /api/v1/assets/{id}/signed-urls`, as the `serve_token` query parameter or the `X-Serve-Token` header, when it names this asset, its version is unset or the one served, and its prefix covers `path` (for a thumbnail, the source filename). Two different tokens answer `400`. A token that does not cover the read answers `403` unless a bearer is sent, which then decides.",
+      "A restricted asset accepts a delivery token from `POST /api/v1/assets/{id}/signed-urls`, as the `serve_token` query parameter or the `X-Serve-Token` header, when it names this asset, its version is unset or the one served, and its prefix covers the read. Serve matches the prefix against the source filename for a single file or thumbnail and against the decoded request path for an archive. Two different tokens answer `400`. A token that does not cover the read answers `403` unless a bearer is sent, which then decides.",
       "It also accepts `Authorization: Bearer <OIDC access token>` from a project member who holds `read_asset`, on the apex host only. Without a valid proof it answers `401`; a caller who may not read it gets `404`, the same answer as a missing asset. Its misses and redirects are `no-store`. Public and password assets ignore delivery tokens.",
       "CORS: `Access-Control-Allow-Origin: *`, except that a cookie-authorized read from Serve's own origin or one in `CREDENTIALED_ORIGINS` gets its `Origin` echoed with `Access-Control-Allow-Credentials: true`.",
     ].join("\n"),
@@ -521,7 +517,7 @@ fileRoutes.get("/:id/:path{.+}",
     parameters: [
       { name: "id", in: "path", required: true, schema: { type: "string" }, description: "Asset ID or version ID" },
       { name: "path", in: "path", required: true, schema: { type: "string" }, description: "Filename, or a path inside an extracted archive (may contain `/`, sent raw or escaped as `%2F`). Decoded once; a `.` or `..` segment, a backslash, NUL, or a `%2F` left after decoding answers 400" },
-      { name: "thumb", in: "query", required: false, schema: schemaRef(thumbnailSizeSchema), description: "Serve the WebP thumbnail of this size instead of the file. Any other value → 400" },
+      { name: "thumb", in: "query", required: false, schema: { type: "string" }, description: "Archives accept any value. For a single file, choose `xs`, `sm`, `md` or `lg` for the WebP thumbnail. Any other value returns 400 after access is granted." },
       { name: "Range", in: "header", required: false, schema: { type: "string", pattern: "^bytes=(\\d+-\\d*|-\\d+)$" }, description: "Single byte range, `bytes=<start>-`, `bytes=<start>-<end>` or `bytes=-<n>` for the last n bytes. Multi-range forms are ignored" },
       { name: "Accept-Encoding", in: "header", required: false, schema: { type: "string" }, description: "If it accepts `gzip`, gzip-stored files are passed through compressed when there is no `Range`" },
       { name: "If-Match", in: "header", required: false, schema: { type: "string" }, description: "One or more entity tags, or `*`. Compared strongly against the `ETag`; no match answers `412`" },
@@ -677,6 +673,7 @@ interface ServeOptions extends ReadConditions {
 const SERVICE_GRANT: ServiceGrant = { proof: "service" };
 
 export interface DeliveryTarget {
+  notModified?: boolean;
   object: OpenObject;
   quotedEtag: string;
   farRange: ServeOptions["farRange"];
@@ -697,7 +694,7 @@ async function locateSentAs(object: OpenObject, quotedEtag: string, { range, ifR
   return object.locate({ range: null, ifRange: undefined });
 }
 
-export async function deliverObject(request: Request, { object, quotedEtag, farRange }: DeliveryTarget): Promise<Response | null> {
+export async function deliverObject(request: Request, { object, quotedEtag, farRange, notModified }: DeliveryTarget): Promise<Response | null> {
   const conditions = conditionsOf(request);
   const located = await locateSentAs(object, quotedEtag, conditions);
   if (!located) return null;
@@ -705,6 +702,7 @@ export async function deliverObject(request: Request, { object, quotedEtag, farR
   const policy = deliveryPolicy(SERVICE_GRANT, toUnixSeconds(Date.now()));
   const res = await sendLocated(located, {
     ...conditions,
+    ...(notModified && { ifMatch: undefined, ifNoneMatch: "*" }),
     // GCS answers an object stored as gzip whole whatever the Range (decompressive transcoding), and its clients expect that.
     ...(object.info.contentEncoding === "gzip" && { range: null, rangeHeader: undefined }),
     cacheControl: cacheControlFor({ pinned: false, contentType: sentMediaType(located.mediaType) }, policy),

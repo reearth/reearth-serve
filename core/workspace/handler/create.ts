@@ -30,7 +30,7 @@ export function registerCreateRoute(app: Hono<AppEnv>) {
       }
 
       const body = c.req.valid("json");
-      const workspace = await createWorkspace(admin.workspaces, admin.members, body.name, user.id);
+      const workspace = await createWorkspace(admin.workspaces, body.name, user.id);
       return c.json({ workspace }, 201);
     },
   );

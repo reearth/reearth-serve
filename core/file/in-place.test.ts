@@ -282,6 +282,7 @@ describe("a zip uploaded over an earlier upload", () => {
     f.metadata.assets.set(ASSET_ID, { ...f.metadata.assets.get(ASSET_ID)!, type: undefined, filename: "first.txt", contentType: "text/plain" });
     await f.storage.put(`${FIRST}/first.txt`, new Blob([text("first") as BlobPart]).stream(), "text/plain", 5);
     expect(await (await f.get("index.html")).text()).toContain("in place");
+    expect(await (await f.get("index.html?thumb=md")).text()).toContain("in place");
     for (const path of ["missing.txt", "first.txt", "missing/"]) expect((await f.get(path)).status, path).toBe(404);
   });
 

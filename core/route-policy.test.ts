@@ -7,6 +7,7 @@ import { findTargetHandler } from "hono/utils/handler";
 import { SignJWT, type JWTVerifyGetKey } from "jose";
 import { problemMiddleware } from "./error-bridge";
 import { checkApiErrors } from "./errors.testing";
+import { admitOnly, AdmittedAuthorizer } from "./tenancy/admitted";
 import { createApp, siteApp } from "./app";
 import { gcsApp } from "./compat/gcs/app";
 import { s3App } from "./compat/s3/app";
@@ -36,7 +37,7 @@ vi.mock("hono", async (importOriginal) => {
 
 type Caller = "anonymous" | "other tenant" | "token for another asset";
 type Expectation = "refused" | "scoped";
-type ClassRule = { callers: Partial<Record<Caller, Expectation>>; viewer: boolean } | null;
+type ClassRule = { callers: Partial<Record<Caller, Expectation>> & { "other tenant": Expectation }; viewer: boolean } | null;
 
 const CLASSES = {
   public: null,
@@ -181,14 +182,19 @@ async function send(app: Hono<never>, call: Call): Promise<Response> {
   return { status: res.status, text: await res.text() };
 }
 
+function appsFor(deps: Deps): Record<Surface, Hono<never>> {
+  const api = createApp(deps) as unknown as Hono<never>;
+  return { api, site: siteApp(deps) as unknown as Hono<never>, gcs: api, s3: api };
+}
+
 async function world() {
   const deps = runtimeDeps();
-  const app = createApp(deps) as unknown as Hono<never>;
+  const apps = appsFor(deps);
   const owner = await bearer("owner");
   const other = await bearer("other-tenant");
   const viewer = await bearer("viewer");
   const as = async (headers: Headers, call: Call, expected: number) => {
-    const res = await send(app, { ...call, headers: { ...headers, ...call.headers } });
+    const res = await send(apps.api, { ...call, headers: { ...headers, ...call.headers } });
     if (res.status !== expected) throw new Error(`seed ${call.method} ${call.path}: ${res.status} ${res.text}`);
     return JSON.parse(res.text);
   };
@@ -241,9 +247,13 @@ async function world() {
     owner,
     viewer,
   };
+  const limited = (id: string) => {
+    const admitted = new Set([id]);
+    return appsFor({ ...deps, tenancy: admitOnly(deps.tenancy, admitted), serviceAuthorizer: new AdmittedAuthorizer(admitted) });
+  };
   return {
-    credentials,
-    apps: { api: app, site: siteApp(deps) as unknown as Hono<never>, gcs: app, s3: app } satisfies Record<Surface, Hono<never>>,
+    credentials, apps,
+    offList: limited("unrelated"), onList: limited(workspace),
     ids: { workspace, project, archive, file, version, job, host, bucket, credential, uploadSession, webhook, member: "member" },
   };
 }
@@ -395,6 +405,25 @@ function meets(expectation: Expectation, res: Response, ids: Ids): boolean {
   return !(reached && seededIds(ids).some((id) => res.text.includes(id)));
 }
 
+function expectOffList({ path }: Call, expected: Expectation, res: Response, ids: Ids) {
+  if (expected === "refused") {
+    expect(REFUSALS, "owner off the list").toContain(res.status);
+    return;
+  }
+  if (path === "/api/v1/me" || path === "/api/v1/projects") {
+    expect(res.status).toBe(200);
+    expect(JSON.parse(res.text)).toEqual(path === "/api/v1/me" ? { user: { sub: "owner" }, workspaces: [] } : { projects: [] });
+    return;
+  }
+  if (path.includes(ids.project) || path.includes(ids.workspace)) {
+    expect(res.status).toBe(404);
+    return;
+  }
+  expect(res.status).toBeGreaterThanOrEqual(200);
+  expect(res.status).toBeLessThan(300);
+  expect(meets("scoped", res, ids)).toBe(true);
+}
+
 function meetsControl(control: Exclude<OwnerControl, { kind: "no-credential" }>, status: number): boolean {
   return control.kind === "succeeds" ? status >= 200 && status < 300 : status === control.status;
 }
@@ -412,13 +441,14 @@ describe("route policy probe", () => {
     const w = await world();
     const app = w.apps[surface];
     const call = probe.call(w.ids);
-    const as = (headers: Headers) => send(app, { ...call, headers: { ...headers, ...call.headers } });
+    const as = (headers: Headers, target = app) => send(target, { ...call, headers: { ...headers, ...call.headers } });
 
     const checks: { caller: Caller | "viewer"; broke: string; met: boolean; res: Response }[] = [];
     for (const [caller, expectation] of Object.entries(rule.callers) as [Caller, Expectation][]) {
       const res = await as(w.credentials[caller]);
       checks.push({ caller, broke: BROKEN[expectation], met: meets(expectation, res, w.ids), res });
     }
+
     const control = probe.owner;
     if (rule.viewer && control.kind !== "no-credential") {
       const res = await as(w.credentials.viewer);
@@ -436,13 +466,26 @@ describe("route policy probe", () => {
       expect(met, `${caller} ${broke} ${route}: ${res.status} ${res.text.slice(0, 200)}`).toBe(true);
     }
 
+    const asOwner = (apps: World["apps"]) => as(w.credentials.owner, apps[surface]);
+    const offList = await asOwner(w.offList);
     if (control.kind === "no-credential") {
       const anonymous = checks.find((check) => check.caller === "anonymous");
       expect(anonymous?.res.status, `${route} never reached its credential check`).toBe(control.anonymous);
+      const status = surface === "s3" ? 400 : 401;
+      expect([offList.status, (await asOwner(w.onList)).status]).toEqual([status, status]);
       return;
     }
-    const owner = await as(w.credentials.owner);
-    expect(meetsControl(control, owner.status), `owner control for ${route}: ${owner.status} ${owner.text.slice(0, 200)}`).toBe(true);
+
+    if (call.method !== "GET" && call.path.startsWith("/api/v1/workspaces")) {
+      expect(offList.status).toBe(405);
+      expect(meetsControl(control, (await asOwner(w.apps)).status), "local owner control").toBe(true);
+      expect((await asOwner(w.onList)).status).toBe(405);
+      return;
+    }
+
+    expectOffList(call, rule.callers["other tenant"], offList, w.ids);
+    const owner = await asOwner(w.onList);
+    expect(meetsControl(control, owner.status), `owner on the list for ${route}: ${owner.status} ${owner.text.slice(0, 200)}`).toBe(true);
   });
 });
 

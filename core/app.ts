@@ -351,6 +351,7 @@ function injectDeps(
     c.set("writes", recording.writes);
     c.set("storageUsage", deps.storageUsage);
     c.set("pendingCleanup", deps.pendingCleanup);
+    c.set("afterAnswer", deps.afterAnswer);
     c.set("blobRefs", deps.blobRefs);
     c.set("anonymousUploadEnabled", deps.anonymousUploadEnabled);
     c.set("blobStorageEnabled", deps.blobStorageEnabled);

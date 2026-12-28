@@ -4,7 +4,6 @@ import { param, jsonBody } from "../../request";
 import type { AppEnv } from "../../types";
 import { accessCtx, authorizeWorkspace, deniedResponse } from "../../auth/access";
 import { canManageRole } from "../../auth/permissions";
-import { updateMemberRole } from "../../member/usecase";
 import { requireTenancyAdmin } from "../../tenancy/middleware";
 import {
   memberResponseSchema, workspaceMemberParamSchema, updateMemberBodySchema,
@@ -23,6 +22,7 @@ export function registerUpdateMemberRoleRoute(app: Hono<AppEnv>) {
         403: jsonError("Forbidden"),
         404: jsonError("Member not found"),
         405: jsonError("Members are managed by an external directory, or the caller is a service client"),
+        409: jsonError("The membership changed meanwhile"),
       },
     }),
     param(workspaceMemberParamSchema),
@@ -52,15 +52,11 @@ export function registerUpdateMemberRoleRoute(app: Hono<AppEnv>) {
         return c.json({ error: "Forbidden" }, 403);
       }
 
-      try {
-        const member = await updateMemberRole(members, workspaceId, targetUserId, body.role);
-        if (!member) {
-          return c.json({ error: "Member not found" }, 404);
-        }
-        return c.json({ member });
-      } catch (e) {
-        return c.json({ error: (e as Error).message }, 400);
-      }
+      const result = await members.updateRole(target, body.role, self);
+      if (result === "not_found") return c.json({ error: "Member not found" }, 404);
+      if (result === "last_owner") return c.json({ error: "Cannot demote the last owner" }, 400);
+      if (result === "changed") return c.json({ error: "The membership changed meanwhile. Try again." }, 409);
+      return c.json({ member: result });
     },
   );
 }

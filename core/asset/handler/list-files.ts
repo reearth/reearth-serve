@@ -3,7 +3,7 @@ import { describeRoute } from "hono-openapi";
 import { resolver } from "hono-openapi";
 import { param, query } from "../../request";
 import type { AppEnv } from "../../types";
-import { archiveSource, manifestKey, servedLayouts, type Layout } from "../layout";
+import { archiveSource, manifestKey, originalReplaced, servedLayouts, type Layout } from "../layout";
 import { PathSet } from "../path-set";
 import { openArchive, type ArchiveDeps, type ArchiveReader, type ArchiveSource } from "../../archive";
 import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
@@ -49,6 +49,7 @@ export function registerListFilesRoute(app: Hono<AppEnv>) {
       const layout = layouts[0];
       if (prefix && !layout.filename.startsWith(prefix)) return ndjson("");
       const head = await storage.head(layout.originalKey);
+      const replaced = head && originalReplaced(layout, head.etag);
       const etag = head && (layout.etag ?? head.etag);
       const hash = etag ? `md5:${etag.replace(/"/g, "")}` : undefined;
       // The ledger's hash of the stored bytes (ADR-017), with its integrity
@@ -59,8 +60,8 @@ export function registerListFilesRoute(app: Hono<AppEnv>) {
         path: layout.filename, size: layout.size, contentType: storedMediaType(layout.contentType),
         ...(layout.contentEncoding && { contentEncoding: layout.contentEncoding }),
         ...(hash && { hash }),
-        ...(layout.sha256 && { sha256: layout.sha256 }),
-        ...(layout.integrity && { integrity: layout.integrity }),
+        ...(!replaced && layout.sha256 && { sha256: layout.sha256 }),
+        ...(!replaced && layout.integrity && { integrity: layout.integrity }),
       };
       return ndjson(JSON.stringify(entry) + "\n");
     }
@@ -149,46 +150,36 @@ export function entryLines(
   });
 }
 
-/** `onPath` is told every path that passes the filter. */
+/**
+ * `onPath` is told every path that passes the filter. The lines of one chunk go
+ * on as one chunk: a chunk per line is most of the cost of a long list.
+ */
 export function filterNdjsonByPrefix(prefix: string, onPath?: (path: string) => void): TransformStream<string, string> {
-  let buffer = "";
+  const passes = (line: string): boolean => {
+    if (!line) return false;
+    if (!prefix && !onPath) return true;
+    try {
+      const { path } = JSON.parse(line) as { path: string };
+      if (!path.startsWith(prefix)) return false;
+      onPath?.(path);
+      return true;
+    } catch {
+      return false; // a malformed line is left out
+    }
+  };
+  const handOn = (lines: string[], controller: TransformStreamDefaultController<string>) => {
+    const passed = lines.filter(passes);
+    if (passed.length > 0) controller.enqueue(passed.join("\n") + "\n");
+  };
+  let rest = "";
   return new TransformStream({
     transform(chunk, controller) {
-      buffer += chunk;
-      const lines = buffer.split("\n");
-      buffer = lines.pop()!; // keep incomplete last line
-      for (const line of lines) {
-        if (!line) continue;
-        if (!prefix && !onPath) {
-          controller.enqueue(line + "\n");
-          continue;
-        }
-        try {
-          const entry = JSON.parse(line) as { path: string };
-          if (entry.path.startsWith(prefix)) {
-            controller.enqueue(line + "\n");
-            onPath?.(entry.path);
-          }
-        } catch {
-          // skip malformed lines
-        }
-      }
+      const lines = (rest + chunk).split("\n");
+      rest = lines.pop()!;
+      handOn(lines, controller);
     },
     flush(controller) {
-      if (!buffer) return;
-      if (!prefix && !onPath) {
-        controller.enqueue(buffer + "\n");
-        return;
-      }
-      try {
-        const entry = JSON.parse(buffer) as { path: string };
-        if (entry.path.startsWith(prefix)) {
-          controller.enqueue(buffer + "\n");
-          onPath?.(entry.path);
-        }
-      } catch {
-        // skip
-      }
+      handOn([rest], controller);
     },
   });
 }

@@ -239,6 +239,10 @@ describe("OpenAPI document", () => {
   test("publishes the error codes and the stated upload encoding", async () => {
     const spec = await loadSpec() as unknown as { components: { schemas: Record<string, { properties?: Record<string, unknown>; enum?: string[] }> } };
     expect(spec.components.schemas.Error.properties).toHaveProperty("code");
+    const types = spec.components.schemas.EventType.enum;
+    expect(types).toEqual(expect.arrayContaining(["asset.access_changed", "asset.active_version_changed"]));
+    expect(types).not.toContain("asset.access.changed");
+    expect(types).not.toContain("asset.active_version.changed");
     expect(spec.components.schemas.ErrorCode.enum).toEqual(["checksum_mismatch", "upload_under_verification", "verification_stopped", "blob_unavailable"]);
     expect(spec.components.schemas.CreateUploadSessionRequest.properties).toHaveProperty("contentEncoding");
     expect(spec.components.schemas.UploadEncoding.enum).toEqual(["gzip", "identity"]);
@@ -258,6 +262,18 @@ describe("OpenAPI document", () => {
     ["/api/v1/workspaces/{id}/members/{userId}", "delete"],
   ])("%s %s declares 405 for an external directory", async (path, method) => {
     expect((await loadSpec()).paths[path][method].responses).toHaveProperty("405");
+  });
+
+  test.each([
+    ["/api/v1/workspaces/{id}/members", "post"],
+    ["/api/v1/workspaces/{id}/members/{userId}", "patch"],
+    ["/api/v1/workspaces/{id}/members/{userId}", "delete"],
+  ])("%s %s declares 409 with an error body", async (path, method) => {
+    type Response = { $ref?: string; content?: Record<string, { schema: unknown }> };
+    const spec = await loadSpec() as Spec & { components: { responses: Record<string, Response> } };
+    const declared = spec.paths[path][method].responses["409"] as Response | undefined;
+    const response = declared?.$ref ? spec.components.responses[declared.$ref.split("/").pop()!] : declared;
+    expect(response?.content?.["application/problem+json"].schema).toEqual({ $ref: "#/components/schemas/Problem" });
   });
 
   test("every route that binds the caller declares 503, and no other route does", async () => {

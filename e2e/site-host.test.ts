@@ -62,7 +62,7 @@ function get(
  * itself (`/site.zip`) is what the host serves — enough to tell "the site is
  * being served" from "it is not".
  */
-async function claimedSite(token: string, projectId: string, prefix = "e2e-site") {
+async function claimedSite(token: string, projectId: string, prefix = "e2e-site", minLength = 0) {
   const suffix = SUFFIX ?? "";
   const zip = new TextEncoder().encode("PK\x03\x04 not really a zip");
   const upload = await fetch(`${BASE}/api/v1/assets`, {
@@ -80,7 +80,7 @@ async function claimedSite(token: string, projectId: string, prefix = "e2e-site"
   if (upload.status !== 201) throw new Error(`upload failed: ${upload.status}`);
   const assetId = (await upload.json() as { asset: { id: string } }).asset.id;
 
-  const name = `${prefix}-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4)}`;
+  const name = `${prefix}-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4)}`.padEnd(minLength, "x");
   const claimed = await fetch(`${BASE}/api/v1/assets/${assetId}/hosts`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
@@ -118,6 +118,8 @@ describe.skipIf(!SUFFIX)("site hosts", () => {
       "index.html": "<!doctype html><title>arrived</title>",
       "404.html": "<!doctype html><title>missing</title>",
       "docs/index.html": "<!doctype html><title>docs</title>",
+      "_thumbs/a.webp": "custom",
+      "_thumbs/xs.webp": "small",
       "_headers": "/index.html\n  X-Site-Rule: in-place\n",
       "_redirects": "/old /docs/ 301\n",
     });
@@ -129,19 +131,24 @@ describe.skipIf(!SUFFIX)("site hosts", () => {
     const root = await get(host, "/");
     expect(root.status).toBe(200);
     expect(root.body).toBe("<!doctype html><title>arrived</title>");
-    expect((await get(host, "/index.html")).headers["x-site-rule"]).toBe("in-place");
+    expect((await get(host, "/_thumbs/a.webp")).body).toBe("custom");
+    expect((await get(host, "/_thumbs/xs.webp")).body).toBe("small");
+    const page = await get(host, "/index.html?thumb=x");
+    expect(page.body).toBe(root.body);
+    expect(page.headers["x-site-rule"]).toBe("in-place");
 
-    const docs = await get(host, "/docs");
+    const docs = await get(host, "/docs?thumb=md");
     expect(docs.status).toBe(301);
+    expect(docs.headers.location).toBe("/docs/?thumb=md");
     expect((await get(host, "/docs/")).body).toBe("<!doctype html><title>docs</title>");
 
-    const missing = await get(host, "/nope.png");
+    const missing = await get(host, "/nope.png?thumb=x");
     expect(missing.status).toBe(404);
     expect(missing.body).toBe("<!doctype html><title>missing</title>");
 
-    const moved = await get(host, "/old");
+    const moved = await get(host, "/old?thumb=x");
     expect(moved.status).toBe(301);
-    expect(moved.headers.location).toContain("/docs/");
+    expect(moved.headers.location).toBe("/docs/?thumb=x");
     expect((await get(host, "/_redirects")).status).toBe(404);
   });
 
@@ -312,7 +319,8 @@ describe.skipIf(!SUFFIX)("site hosts", () => {
   test("v{n}-- and latest-- serve their versions once previews are on", async () => {
     const token = await signToken();
     const projectId = await createProjectForAuth(token, "e2e-site-previews");
-    const { assetId, name } = await claimedSite(token, projectId, "e2e-prev");
+    const { assetId, name } = await claimedSite(token, projectId, "e2e-prev", 50);
+    expect(name).toHaveLength(50);
 
     const uploadVersion = async (text: string) => {
       const body = new TextEncoder().encode(text);

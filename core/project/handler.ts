@@ -53,8 +53,9 @@ projectRoutes.get("/",
       const list = await listProjects(projects, { kind: "workspace", workspaceId });
       return c.json({ projects: list });
     }
+    if (user.clientId) return c.json({ projects: [] });
     const memberOf = (await c.get("tenancy").members.listForCaller()).map((m) => m.workspaceId);
-    const list = await listProjects(projects, { kind: "created", ownerId: ownerIdOf(user), memberOf });
+    const list = await listProjects(projects, { kind: "created", ownerId: user.id, withoutWorkspace: ownerIdOf(user) !== null, memberOf });
     return c.json({ projects: list });
   },
 );

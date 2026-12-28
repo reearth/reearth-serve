@@ -5,7 +5,7 @@
  */
 import { describe, expect, test, vi } from "vitest";
 import {
-  ASSET_ID, DOCS_HTML, fixture, INDEX_HTML, memberTenancy, protect, SINGLE_FILE_ID, VERSION_ID,
+  ASSET_ID, DOCS_HTML, fixture, INDEX_HTML, memberTenancy, protect, seedImageVersion, SINGLE_FILE_ID, VERSION_ID,
 } from "../../adapters/memory/fixture";
 import { siteFixture, SUFFIX, token, type SiteFixtureOptions } from "../../adapters/memory/site-fixture";
 import type { MemberStore } from "../member/repository";
@@ -106,7 +106,8 @@ describe("without a valid bearer", () => {
 
   test.each([
     ["a version-ID URL", `/files/${VERSION_ID}/index.html`, "GET"],
-    ["a thumbnail query", `/files/${ASSET_ID}?thumb=md`, "GET"],
+    ["a thumbnail query", `/files/${SINGLE_FILE_ID}?thumb=md`, "GET"],
+    ["an unknown thumbnail size", `/files/${SINGLE_FILE_ID}?thumb=x`, "GET"],
     ["a HEAD request", `/files/${ASSET_ID}`, "HEAD"],
   ])("%s is refused the same way, without reading storage", async (_, path, method) => {
     const { app, storage } = await restrictedFixture();
@@ -126,13 +127,14 @@ describe("without a valid bearer", () => {
 });
 
 describe("a verified caller", () => {
-  test("a non-member gets the status and body a missing asset gets", async () => {
+  test("a non-member gets the same status, headers and body as for a missing asset", async () => {
     const { app } = await restrictedFixture();
     const stranger = { Authorization: `Bearer ${await token("stranger")}` };
     const res = await app.request(`/files/${ASSET_ID}`, { headers: stranger });
     const missing = await app.request("/files/0000000000000000", { headers: stranger });
     expectRefusal(res, 404);
     expect(missing.status).toBe(404);
+    expect(Object.fromEntries(res.headers)).toEqual(Object.fromEntries(missing.headers));
     expect(await res.json()).toEqual(await missing.json());
   });
 
@@ -201,7 +203,8 @@ describe("a verified caller", () => {
   });
 
   test("the thumbnail follows its asset", async () => {
-    const { app, auth, storage } = await restrictedFixture();
+    const { app, auth, storage, versions } = await restrictedFixture();
+    seedImageVersion(versions);
     const webp = new TextEncoder().encode("RIFF");
     await storage.put(
       versionThumbKey(ASSET_ID, VERSION_ID, thumbnailFilename("md")),

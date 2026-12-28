@@ -108,13 +108,12 @@ describe("spa: true", () => {
     expect(res.headers.get("Cache-Control")).toBe(PINNED_CACHE_CONTROL);
   });
 
-  test("thumbnail requests are untouched", async () => {
-    const { app } = await spaFixture();
-    for (const path of [`/files/${ASSET_ID}/_thumbs/md.webp`, `/files/${ASSET_ID}?thumb=md`]) {
-      const res = await app.request(path);
-      expect(res.status).toBe(404);
-      expect(await res.json()).toEqual({ error: "Thumbnail not available" });
-    }
+  test("a site handles thumb queries and missing files in _thumbs", async () => {
+    const { app } = await spaFixture({ notFoundPage: true });
+    const shell = await app.request(`/files/${ASSET_ID}/about?thumb=x`);
+    expect([shell.status, await shell.text()]).toEqual([200, INDEX_HTML]);
+    const missing = await app.request(`/files/${ASSET_ID}/_thumbs/md.webp`);
+    expect([missing.status, await missing.text()]).toEqual([404, NOT_FOUND_HTML]);
   });
 
   test("a single-file asset has no shell to fall back to", async () => {

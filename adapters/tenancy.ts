@@ -2,6 +2,7 @@ import type { KeyValue } from "../core/kv/port";
 import type { SqlClient } from "../core/sql/port";
 import type { UserCaller } from "../core/auth/types";
 import type { Tenancy } from "../core/tenancy/port";
+import { admitOnly, AdmittedAuthorizer, parseAdmittedWorkspaces, type AdmittedWorkspaces } from "../core/tenancy/admitted";
 import { withServiceClients } from "../core/tenancy/service-clients";
 import { CerbosAuthorizer, type Authorizer } from "../core/auth/authorizer";
 import { logSlowDecisions, type OnDecision } from "../core/auth/decision-log";
@@ -11,7 +12,7 @@ import { LocalTenancy } from "./sql/tenancy";
 type Backend =
   | { kind: "local" }
   | { kind: "cerbos"; endpoint: string }
-  | { kind: "external"; origin: string; issuer: string };
+  | { kind: "external"; origin: string; issuer: string; admitted?: AdmittedWorkspaces };
 
 export type TenancyConfig = Backend & {
   /** Log each authorization decision that takes at least this long. Absent is off. */
@@ -34,6 +35,7 @@ type TenancyEnv = {
   /** The old name of `EXTERNAL_DIRECTORY_URL`. */
   ACCOUNTS_URL?: string;
   REQUIRE_EXTERNAL_DIRECTORY?: string;
+  ADMITTED_WORKSPACES?: string;
   OIDC_ISSUER_URL?: string;
   OIDC_AUDIENCE?: string;
   AUTHORIZATION_SLOW_LOG_MS?: string;
@@ -55,6 +57,7 @@ function parseSlowDecisionMs(raw: unknown): number | null {
 }
 
 function parseBackend(env: TenancyEnv): Backend {
+  const admitted = parseAdmittedWorkspaces(env.ADMITTED_WORKSPACES);
   const endpoint = env.CERBOS_ENDPOINT;
   const required = env.REQUIRE_EXTERNAL_DIRECTORY !== undefined;
   if (required && env.REQUIRE_EXTERNAL_DIRECTORY !== "true") throw new Error('REQUIRE_EXTERNAL_DIRECTORY must be "true" or unset');
@@ -80,8 +83,10 @@ function parseBackend(env: TenancyEnv): Backend {
         logOnce("warn", `OIDC_AUDIENCE is not set, so Serve accepts tokens issued for other applications and sends them to ${origin}. EXTERNAL_DIRECTORY_URL requires it`);
       }
     }
-    return { kind: "external", origin, issuer };
+    if (admitted) logOnce("log", `Tenancy: ${admitted.size} workspaces admitted, from ADMITTED_WORKSPACES`);
+    return { kind: "external", origin, issuer, ...(admitted && { admitted }) };
   }
+  if (admitted) throw new Error("ADMITTED_WORKSPACES needs EXTERNAL_DIRECTORY_URL");
   if (required) throw new Error("REQUIRE_EXTERNAL_DIRECTORY is true, but EXTERNAL_DIRECTORY_URL is not set");
   if (!endpoint) {
     logOnce("log", "Tenancy: local directory");
@@ -119,7 +124,8 @@ function httpUrl(value: string): URL | null {
 }
 
 export function buildTenancy(config: TenancyConfig, deps: { sql: SqlClient; kv: KeyValue }): Tenancy {
-  const tenancy = withServiceClients(buildBackend(config, deps), serviceAuthorizer(config));
+  const clients = withServiceClients(buildBackend(config, deps), serviceAuthorizer(config));
+  const tenancy = config.kind === "external" && config.admitted ? admitOnly(clients, config.admitted) : clients;
   return config.slowDecisionMs === undefined ? tenancy : observed(tenancy, logSlowDecisions(config.slowDecisionMs));
 }
 
@@ -144,6 +150,7 @@ function buildBackend(config: Backend, deps: { sql: SqlClient; kv: KeyValue }): 
 }
 
 export function serviceAuthorizer(config: TenancyConfig): Authorizer {
+  if (config.kind === "external" && config.admitted) return new AdmittedAuthorizer(config.admitted);
   return config.kind === "cerbos" ? new CerbosAuthorizer(config.endpoint) : new SimpleAuthorizer();
 }
 

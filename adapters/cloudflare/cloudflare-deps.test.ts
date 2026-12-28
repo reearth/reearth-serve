@@ -34,6 +34,17 @@ describe("buildDeps", () => {
     expect([...auth.serviceClients!.values()]).toEqual([{ id: "svc-a", sub: "svc-a@clients", workspaces: ["ws1"], role: "viewer" }]);
   });
 
+  test("a program reaches only admitted workspaces in its entry", async () => {
+    const { auth, tenancy } = buildDeps({
+      ...env, OIDC_ISSUER_URL: "https://idp.example.test/", OIDC_AUDIENCE: "serve",
+      EXTERNAL_DIRECTORY_URL: "https://directory.example.test", ADMITTED_WORKSPACES: "ws1",
+      SERVICE_CLIENTS: '{"svc-a":{"sub":"svc-a@clients","workspaces":["ws1","ws2"],"role":"viewer"}}',
+    }, archives);
+    const { scope } = await tenancy.enter({ kind: "service", client: auth.serviceClients!.get("svc-a")! });
+    expect((await scope.members.listForCaller()).map((m) => m.workspaceId)).toEqual(["ws1"]);
+    expect(await scope.members.find("ws2", "service:svc-a")).toBeNull();
+  });
+
   test("a SIGNING_SECRET under 32 characters is not used", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const secretOf = (SIGNING_SECRET: string) => buildDeps({ ...env, SIGNING_SECRET }, archives).signingSecret;

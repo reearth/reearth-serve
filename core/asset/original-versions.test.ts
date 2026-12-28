@@ -627,7 +627,11 @@ test("the original's own URL is cached for good only once the URL that uploaded 
   await run("on");
   await put(`assets/${A}/_thumbs/${thumbnailFilename("sm")}`, "thumb");
   const file = `/files/${(await originalOf()).id}/f.txt`;
-  const cached = () => Promise.all([file, `${file}?thumb=sm`].map(async (url) => (await get(url)).headers.get("Cache-Control")));
+  const cached = () => Promise.all([[file, "first"], [`${file}?thumb=sm`, "thumb"]].map(async ([url, body]) => {
+    const res = await get(url);
+    expect([res.status, await res.text()]).toEqual([200, body]);
+    return res.headers.get("Cache-Control");
+  }));
   expect(await cached()).toEqual(Array(2).fill("public, max-age=0, must-revalidate"));
   await sql.execute("UPDATE assets SET created_at = created_at - 86400001");
   expect(await cached()).toEqual(Array(2).fill("public, max-age=31536000, immutable"));
@@ -649,19 +653,18 @@ test("a deleted version's number is not given to the next upload", async () => {
 });
 
 describe("files of version 0", () => {
-  test("an extracted archive serves its files, listing and thumbnail from the asset's own prefix", async () => {
+  test("an extracted archive serves its files, listing and original from the asset's own prefix", async () => {
     await seedAsset({ filename: "s.zip", type: "archive", status: "ready", archiveFormat: "zip", fileCount: 1 });
     await put(`assets/${A}/files/index.html`, "<p>first");
     await put(`assets/${A}/_archive/_manifest.jsonl`, '{"path":"index.html","size":8,"contentType":"text/html"}\n');
-    await put(`assets/${A}/_thumbs/${thumbnailFilename("sm")}`, "thumb");
     const before = await Promise.all([`/files/${A}/index.html`, `/api/v1/assets/${A}/files`].map(async (p) => (await get(p)).text()));
     await run("on");
     const { id } = await originalOf();
     expect(await Promise.all([`/files/${A}/index.html`, `/api/v1/assets/${A}/files`].map(async (p) => (await get(p)).text()))).toEqual(before);
     const page = await get(`/files/${id}/index.html`);
     expect([page.status, await page.text()]).toEqual([200, "<p>first"]);
-    const thumb = await get(`/files/${id}/s.zip?thumb=sm`);
-    expect([thumb.status, await thumb.text()]).toEqual([200, "thumb"]);
+    const original = await get(`/files/${id}/s.zip?thumb=sm`);
+    expect([original.status, await original.text()]).toEqual([200, "first"]);
   });
 
   test("a job of a deleted original cannot be retried", async () => {

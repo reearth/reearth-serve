@@ -71,7 +71,7 @@ export interface ObjectLayer {
   list(bucket: string, query: ListQuery): Promise<Result<ListPage>>;
   put(bucket: string, key: ObjectKey, meta: PutMeta, body: SizedBody, commit?: UploadCommit): Promise<Result<ObjectInfo>>;
   admitsOverwrite(bucket: string, key: ObjectKey, meta: PutMeta): Promise<Result<void>>;
-  delete(bucket: string, key: ObjectKey): Promise<Result<void>>;
+  delete(bucket: string, key: ObjectKey, check?: (info: ObjectInfo) => CompatError | null): Promise<Result<void>>;
   /** `stored` is false for an object that only the bucket's upstream has. */
   grant(bucket: string, key: ObjectKey): Promise<Result<ObjectGrant & { stored: boolean }>>;
   changeGrant(bucket: string, key: ObjectKey, authorizedRequest: () => Promise<Result<GrantRequest>>): Promise<Result<ObjectGrant>>;
@@ -511,9 +511,9 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
     }
   }
 
-  async function removeAsset(asset: AssetMetadata, scopes: string[]): Promise<void> {
+  async function removeAsset(asset: AssetMetadata, scopes: string[], ifCurrent?: string): Promise<void> {
     await deleteAsset(deps.writes, deps.storage, asset, {
-      usageScopes: scopes,
+      usageScopes: scopes, ifCurrent,
       pendingCleanup: deps.pendingCleanup,
       siteHosts: siteHostDepsFrom(deps),
     });
@@ -639,7 +639,7 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
       return refused ? fail(refused) : { ok: true, value: undefined };
     },
 
-    async delete(raw, key) {
+    async delete(raw, key, check) {
       const auth = await authorized(raw, "delete_asset");
       if (!auth.ok) return auth;
       const { bucket, project } = auth.value;
@@ -647,6 +647,20 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
         if (bucket.upstream !== null) await compat.tombstones.add(bucket.name, buried(bucket.mount, key), now());
       };
       let target = await deletable(bucket, key);
+      if (check && !target) {
+        const { inFolder } = await bindingsAt(deps, bucket, key);
+        const found = await resolve(bucket, key);
+        if (!found.ok) return found;
+        if (found.value?.kind === "entry") return fail({ code: "not_implemented", what: "conditional archive entry deletion" });
+        if (found.value) return fail({ code: "busy" });
+        const hit = await askUpstream(deps, bucket, key, null);
+        if (!hit.ok) return hit;
+        if (!hit.value) return fail({ code: "no_such_key" });
+        const error = check(hit.value.info);
+        if (error) return fail(error);
+        const added = await compat.tombstones.addIfUnbound(bucket, key, inFolder?.binding.assetId ?? null, now());
+        return added ? { ok: true, value: undefined } : fail({ code: "busy" });
+      }
       if (!target) {
         // An import cannot bind the key after this, and one that bound it just before is found now.
         await bury();
@@ -655,6 +669,24 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
       if (!target) return { ok: true, value: undefined };
       const { key: row } = target;
       return leased(bucket, row, async () => {
+        if (check) {
+          const found = await resolve(bucket, key);
+          if (!found.ok) return found;
+          const live = found.value;
+          if (!live) return fail({ code: "no_such_key" });
+          if (live.kind !== "file" || live.binding.key !== row) return fail({ code: "busy" });
+          const info = await describe(bucket, live);
+          if (!info) return fail({ code: "no_such_key" });
+          const error = check(info);
+          if (error) return fail(error);
+          try {
+            await removeAsset(live.asset, scopesOf(project), refOf(live));
+          } catch (e) {
+            if (e instanceof NotCurrent) return fail({ code: "precondition_failed" });
+            throw e;
+          }
+          return { ok: true, value: undefined };
+        }
         const held = await deletable(bucket, key);
         if (held && held.key !== row) return fail({ code: "busy" });
         // Before the object goes, so that a delete cut short leaves the upstream's hidden.

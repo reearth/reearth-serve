@@ -26,7 +26,7 @@ import { PATHS } from "../shared/paths";
 import type {
   AssetMetadata, AssetUploadResult, AssetVersion, ErrorCode, MultipartUploadResult, PresignedUploadResult, UploadEncoding,
 } from "../shared/api";
-import { adoptSessionId, commonHeaders, formatBytes } from "./helpers";
+import { adoptSessionId, ApiError, CliError, apiError as failure, commonHeaders, formatBytes } from "./helpers";
 import { progressLine, sha256Bytes, sha256File } from "./hash";
 
 const MIB = 1024 * 1024;
@@ -49,28 +49,8 @@ export function shouldCompress(filename: string, size: number): boolean {
   return isCompressiblePath(filename);
 }
 
-/** A failed request, with the server's machine-readable `code` when it sent one. */
-export class UploadError extends Error {
-  constructor(message: string, readonly status: number, readonly code?: ErrorCode) {
-    super(message);
-    this.name = "UploadError";
-  }
-}
-
-export function hasCode(e: unknown, code: ErrorCode): e is UploadError {
-  return e instanceof UploadError && e.code === code;
-}
-
-async function failure(res: Response, what: string): Promise<UploadError> {
-  const text = await res.text();
-  let code: ErrorCode | undefined;
-  try {
-    const parsed = JSON.parse(text) as { code?: unknown };
-    if (typeof parsed.code === "string") code = parsed.code as ErrorCode;
-  } catch {
-    // not JSON: no code
-  }
-  return new UploadError(`${what} failed (${res.status}): ${text}`, res.status, code);
+function hasCode(e: unknown, code: ErrorCode): e is ApiError {
+  return e instanceof ApiError && e.code === code;
 }
 
 /** What the transfer functions need from the outside world; tests replace it. */
@@ -209,7 +189,7 @@ async function onceVerified<T>(
       return await send(caller);
     } catch (e) {
       if (!hasCode(e, "upload_under_verification")) throw e;
-      await waitForVerification(endpoint, assetId, deadline, waitMs, deps, caller);
+      await waitForVerification(endpoint, assetId, deadline, waitMs, deps, caller, e);
     }
   }
 }
@@ -237,13 +217,14 @@ async function waitForVerification(
   waitMs: number,
   deps: TransferDeps,
   caller: Caller,
+  pending: ApiError,
 ): Promise<void> {
-  const stillPending = () => new Error(
-    `The first upload of asset ${assetId} is still being verified against its declared SHA-256 ` +
-    `(integrity: pending)${waitMs > 0 ? ` after waiting ${Math.round(waitMs / 60_000)} min` : ""}. ` +
-    `A version can be added once it is verified; check with \`asset show ${assetId}\` and run this command again.`,
-  );
-  if (deps.now() >= deadline) throw stillPending();
+  if (deps.now() >= deadline) {
+    const message = `The first upload of asset ${assetId} is still being verified against its declared SHA-256 ` +
+      `(integrity: pending)${waitMs > 0 ? ` after waiting ${Math.round(waitMs / 60_000)} min` : ""}. ` +
+      `A version can be added once it is verified; check with \`asset show ${assetId}\` and run this command again.`;
+    throw new CliError(message, pending.fields);
+  }
   deps.log(`The first upload of asset ${assetId} is still being verified (integrity: pending); waiting up to ${Math.max(1, Math.round((deadline - deps.now()) / 60_000))} min...`);
   let delay = VERIFICATION_POLL_MIN_MS;
   for (;;) {
@@ -255,11 +236,11 @@ async function waitForVerification(
     const res = await fetch(`${endpoint}${PATHS.asset(assetId)}`, { headers });
     adoptSessionId(res, headers);
     if (res.status === 404) {
-      await res.text().catch(() => {});
-      throw new Error(
+      const gone = await failure(res);
+      const message =
         `Asset ${assetId} is gone: its first upload failed verification (the stored bytes did not match ` +
-        "their declared SHA-256) and was deleted, so there is nothing to add a version to. Upload the file again as a new asset.",
-      );
+        "their declared SHA-256) and was deleted, so there is nothing to add a version to. Upload the file again as a new asset.";
+      throw new CliError(message, gone.fields);
     }
     if (!res.ok) throw await failure(res, "Checking the asset");
     const { asset } = await res.json() as { asset: AssetMetadata };
@@ -303,7 +284,7 @@ async function uploadPartWithRetry(url: string, data: Uint8Array, signal: AbortS
     }
     if (attempt === retries) {
       const body = await res.text();
-      throw new Error(`Part upload failed (${res.status}): ${body}`);
+      throw new CliError(`Part upload failed (${res.status}): ${body}`, { status: res.status });
     }
   }
   throw new Error("Unreachable");
@@ -329,7 +310,8 @@ async function putWithRetry(url: string, headers: Record<string, string>, data: 
     });
     if (res?.ok || (res?.status === 412 && mayBeStored)) return;
     if (res && (last || !mayRetryPut(res.status))) {
-      throw new Error(`Direct upload to storage failed (${res.status}): ${await res.text()}\nTo send the file through the server instead, use --direct.`);
+      const message = `Direct upload to storage failed (${res.status}): ${await res.text()}\nTo send the file through the server instead, use --direct.`;
+      throw new CliError(message, { status: res.status });
     }
     if (!res || res.status >= 500) mayBeStored = true;
     await res?.body?.cancel().catch(() => {});
@@ -411,8 +393,11 @@ async function runSession<T>(endpoint: string, path: string, u: SessionUpload, d
   const owner = initRes.headers.get("X-Session-Id") ?? asked["X-Session-Id"];
   if (initRes.status === 501) return null;
   // A server without this route answers 404 too, but not with this API's error body.
-  if (initRes.status === 404 && !(initRes.headers.get("Content-Type") ?? "").includes("application/json")) return null;
-  if (!initRes.ok) throw await failure(initRes, "Upload session creation");
+  if (!initRes.ok) {
+    const error = await failure(initRes, "Upload session creation");
+    if (error.status === 404 && !error.refusal) return null;
+    throw error;
+  }
 
   const session = await initRes.json() as PresignedUploadResult | MultipartUploadResult;
   return cancelUnlessDone(

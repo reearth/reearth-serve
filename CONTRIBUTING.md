@@ -193,7 +193,23 @@ CI runs on push/PR to `main`:
 - Go lint + tests for containers
 - Migration checks (`npm run db:check`)
 
-Deployment is triggered on push to `main`, once the `CI` job passes, which needs every other check to succeed, via `scripts/deploy.sh`:
+To compare the API locally, install oasdiff 1.46.0 and run both checks from the repository root after `npm run openapi:update`.
+
+```sh
+git fetch --no-tags origin main
+base=$(mktemp)
+git show FETCH_HEAD:docs/openapi.json > "$base"
+oasdiff breaking "$base" docs/openapi.json
+node --experimental-strip-types scripts/openapi-changes.ts "$base" docs/openapi.json
+rm "$base"
+```
+
+An oasdiff exit code of 1 indicates findings. The OpenAPI job reports possible breaking changes in the run summary and runs independently of the required `CI` job.
+
+The report can miss a removed `anyOf` alternative, a schema replaced by a plain object, or a narrower range of response values.
+Check the diff for these changes and for changes to server addresses or the meaning of a field, even when the report finds nothing.
+
+Deployment is triggered on push to `main`, once the `CI` job passes, via `scripts/deploy.sh`:
 1. `deploy.sh build` builds the code. This step does not get `CLOUDFLARE_API_TOKEN`
 2. `deploy.sh deploy` applies the D1 migrations (`--remote`) and deploys the build to Cloudflare Workers
 
@@ -252,6 +268,7 @@ Set via `npx wrangler secret put <NAME>`:
 | `EXTERNAL_DIRECTORY_URL` | No | Optional adapter setting. Takes workspaces, members and decisions from an external directory; see [`adapters/external-directory/README.md`](./adapters/external-directory/README.md). Excludes `CERBOS_ENDPOINT` and needs `OIDC_ISSUER_URL` and `OIDC_AUDIENCE`. An invalid or blank value stops Node at startup; on Workers every `/api/` and `/files` request answers `500`. |
 | `ACCOUNTS_URL` | No | Old name of `EXTERNAL_DIRECTORY_URL`, still accepted with a warning. See [Renaming `ACCOUNTS_URL`](./adapters/external-directory/README.md#renaming-accounts_url) |
 | `REQUIRE_EXTERNAL_DIRECTORY` | No | `"true"` makes a missing external directory setting a config error, so a lost secret does not select the local directory. Releases that do not know this setting ignore it |
+| `ADMITTED_WORKSPACES` | No | Comma-separated workspace ids. Requires `EXTERNAL_DIRECTORY_URL`. People, programs and service keys can use only [listed workspaces](./docs/external-directory/README.md#limiting-serve-to-named-workspaces). Unset admits all workspaces. |
 
 \* Required for presigned URL uploads and archive extraction containers.
 
