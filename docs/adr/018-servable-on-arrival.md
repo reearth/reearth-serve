@@ -106,19 +106,15 @@ is accepted now:
 The second limit is an exception to the invariant: once extraction has
 finished, its output decides whether an entry can be served.
 
-While Serve reads an archive in place, its entries take precedence over
-the manifest. After extraction, `SERVE_MISSED_ENTRIES_FROM_ORIGINAL` adds
-entries from the original. If the reader refuses a zip or an archive without
-a recorded index, Serve uses the manifest when available. Before extraction
-reports completion, a refused zip can list stored entries while `/files`
-still returns `404` for them.
+In-place entries take precedence over the manifest. After extraction, with `SERVE_MISSED_ENTRIES_FROM_ORIGINAL`
+on, Serve checks the original before sending the manifest and appends missed entries. If the reader refuses a
+zip or an archive without a recorded index, Serve uses the manifest when available. Before extraction reports
+completion, a refused zip can list stored entries while `/files` still returns `404` for them.
 
-A readable list returns `200` even with no matches. A refused non-zip archive
-with a recorded index returns `409` even with a manifest because the index
-may recover. An unavailable list returns `409 files_not_ready` while a job
-is pending or running, including automatic and manual retries, and
-`409 files_not_readable` otherwise. An unrecovered storage error before
-streaming returns `500`. Clients must discard interrupted lists.
+A readable list returns `200` even with no matches. An unavailable list returns `409`. A refused indexed non-zip archive
+also returns `409` despite a manifest because the index may recover. The code is `files_not_ready` for pending or running jobs,
+including automatic and manual retries, and `files_not_readable` otherwise. Unrecovered storage errors before streaming return `500`.
+If a read fails during streaming or the last line is cut short, Serve breaks the connection. Discard partial lists.
 
 #### Settings
 

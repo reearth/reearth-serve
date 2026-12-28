@@ -273,15 +273,15 @@ describe("after extraction", () => {
     const server = serve({ port: 0, hostname: "127.0.0.1",
       fetch: req => f.app.request(new URL(req.url).pathname, { headers: f.auth }),
     });
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now());
     try {
       await once(server, "listening");
       const address = server.address();
       if (!address || typeof address === "string") throw new Error("Expected a TCP listener");
-      const env = { ...process.env, REEARTH_SERVE_ENDPOINT: `http://127.0.0.1:${address.port}` };
-      const args = ["--import", "tsx", "cli/index.ts", "--json", "file", "sync", ASSET_ID, dir, "--delete"];
+      const args = ["--import", "tsx", "cli/index.ts", "--endpoint", `http://127.0.0.1:${address.port}`, "--json", "file", "sync", ASSET_ID, dir, "--delete"];
       const sync = async () => {
         const result = await new Promise<{ code: unknown; stdout: string }>(done =>
-          execFile(process.execPath, args, { env }, (err, stdout) => done({ code: err?.code ?? 0, stdout })));
+          execFile(process.execPath, args, (err, stdout) => done({ code: err?.code ?? 0, stdout })));
         expect(result.code).toBe(1);
         for (const path of paths) expect(readFileSync(join(dir, path), "utf8")).toBe(path);
         return JSON.parse(result.stdout);
@@ -290,13 +290,10 @@ describe("after extraction", () => {
       else expect((await sync()).error).toContain("File list interrupted");
       await f.put(INDEX, bytesOf("sparse.tar.index"));
       expect(await sync()).toMatchObject({ status: 409, code: "files_not_readable" });
-      const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61_000);
-      try {
-        expect((await f.list()).map(e => e.path)).toEqual(paths);
-      } finally {
-        now.mockRestore();
-      }
+      now.mockReturnValue(Date.now() + 61_000);
+      expect((await f.list()).map(e => e.path)).toEqual(paths);
     } finally {
+      now.mockRestore();
       server.close();
       rmSync(dir, { recursive: true, force: true });
     }
