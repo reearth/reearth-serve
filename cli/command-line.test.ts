@@ -74,7 +74,8 @@ async function failure(...args: string[]) {
 }
 
 test.each([
-  ["asset --json", "Missing command"],
+  ["asset --json", "Missing or unknown command"],
+  ["help nope --json", "Missing or unknown command"],
   ["--json asset show", "missing required argument"],
   ["asset show id extra --json", "too many arguments"],
   ["unknown --json", "unknown command"],
@@ -101,6 +102,32 @@ test.each([
   expect(requests).toEqual([]);
 });
 
+test.each([
+  ["asset protect a --password=example", "unknown option '--password'"],
+  ["upload note --password=example", "unknown option '--password'"],
+  ["asset show a --other=example=more", "unknown option '--other'"],
+  ["asset protect a --password example", "too many arguments"],
+  ["file sync a . -c example", "concurrency"],
+  ["file thumb a --size example", "Invalid size"],
+  ["webhook update wh --project p --events example", "--events"],
+  ["asset update a --user-meta example", "--user-meta"],
+  ["asset version update a v --user-meta example", "--user-meta"],
+])("%s omits option values in both modes", { timeout: 60_000 }, async (args, message) => {
+  for (const flags of [[], ["--json"]]) {
+    const { code, stdout, stderr } = await cli(...args.split(" "), ...flags);
+    expect(code).toBe(1);
+    expect(stdout + stderr).not.toContain("example");
+    if (flags.length) {
+      expect(stderr).toBe("");
+      expect(JSON.parse(stdout)).toEqual({ ok: false, error: expect.stringContaining(message) });
+    } else {
+      expect(stdout).toBe("");
+      expect(stderr).toContain(message);
+    }
+  }
+  expect(requests).toEqual([]);
+});
+
 test("the endpoint can consume a separator or a flag as its value", { timeout: 60_000 }, async () => {
   expect(await failure("--endpoint", "--", "health", "--json")).toEqual({ ok: false, error: expect.any(String) });
   for (const args of [["--endpoint", "--json", "asset", "show"], ["unknown", "--", "--json"], ["--endpoint"]]) {
@@ -115,14 +142,17 @@ test.each(["upload", "asset upload"])("%s only tries a direct POST for a missing
   const direct = command === "upload" ? "POST /api/v1/assets" : "POST /api/v1/assets/a";
   const session = direct + "/uploads";
   const problem = { detail: "Gone", code: "asset_not_found" };
-  for (const body of [{ error: "Gone" }, problem, { ...problem, errors: null }, { ...problem, errors: [{}] }]) {
+  for (const body of [
+    { error: "Gone" }, { error: "Asset not found", code: null }, { error: "Gone", code: 42 },
+    problem, { ...problem, errors: null }, { ...problem, errors: [{}] },
+  ]) {
     requests = [];
     reply = { status: 404, body: JSON.stringify(body) };
     const result = await failure(...args, "--json");
     expect(requests.filter(r => r.startsWith("POST "))).toEqual([session]);
     expect(result).toEqual({
-      ok: false, status: 404, error: "Upload session creation failed (404): Gone",
-      ...("code" in body ? { code: body.code } : {}),
+      ok: false, status: 404, error: "Upload session creation failed (404): " + ("error" in body ? body.error : problem.detail),
+      ...("detail" in body ? { code: problem.code } : {}),
     });
   }
   requests = [];
@@ -157,6 +187,24 @@ test("an unhealthy answer is a failure in either mode", { timeout: 60_000 }, asy
   reply = { status: 200, body: '{"ok":false,"anonymousUploadEnabled":true}' };
   expect(await cli("health")).toEqual({ code: 1, stdout: "UNHEALTHY\n", stderr: "" });
   expect(await failure("health", "--json")).toEqual(JSON.parse(reply.body));
+});
+
+test("an HTTP failure from health reports the refusal", { timeout: 60_000 }, async () => {
+  reply = { status: 503, body: '{"detail":"Unavailable","code":"unhealthy"}' };
+  expect(await failure("health", "--json")).toEqual({
+    ok: false, status: 503, code: "unhealthy", error: "503: Unavailable",
+  });
+});
+
+test.each([200, 500])("a closed stdout pipe preserves the exit code for HTTP %i", { timeout: 60_000 }, async (status) => {
+  reply = { status, body: JSON.stringify(status === 200 ? { ok: true } : { error: "Unavailable" }) };
+  const env = { ...process.env, REEARTH_SERVE_CONFIG_DIR: configDir, REEARTH_SERVE_ENDPOINT: origin };
+  const result = await new Promise(resolve => {
+    const child = execFile(process.execPath, ["--import", "tsx", "cli/index.ts", "health", "--json"], { env },
+      (error, _stdout, stderr) => resolve({ code: error?.code ?? 0, stderr }));
+    child.stdout?.destroy();
+  });
+  expect(result).toEqual({ code: status === 200 ? 0 : 1, stderr: "" });
 });
 
 test("a broken file list ends with an error line", { timeout: 60_000 }, async () => {

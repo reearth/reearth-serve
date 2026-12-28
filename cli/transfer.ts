@@ -26,7 +26,7 @@ import { PATHS } from "../shared/paths";
 import type {
   AssetMetadata, AssetUploadResult, AssetVersion, ErrorCode, MultipartUploadResult, PresignedUploadResult, UploadEncoding,
 } from "../shared/api";
-import { adoptSessionId, ApiError, apiError as failure, commonHeaders, formatBytes } from "./helpers";
+import { adoptSessionId, ApiError, CliError, apiError as failure, commonHeaders, formatBytes } from "./helpers";
 import { progressLine, sha256Bytes, sha256File } from "./hash";
 
 const MIB = 1024 * 1024;
@@ -220,10 +220,10 @@ async function waitForVerification(
   pending: ApiError,
 ): Promise<void> {
   if (deps.now() >= deadline) {
-    pending.message = `The first upload of asset ${assetId} is still being verified against its declared SHA-256 ` +
+    const message = `The first upload of asset ${assetId} is still being verified against its declared SHA-256 ` +
       `(integrity: pending)${waitMs > 0 ? ` after waiting ${Math.round(waitMs / 60_000)} min` : ""}. ` +
       `A version can be added once it is verified; check with \`asset show ${assetId}\` and run this command again.`;
-    throw pending;
+    throw new CliError(message, pending.fields);
   }
   deps.log(`The first upload of asset ${assetId} is still being verified (integrity: pending); waiting up to ${Math.max(1, Math.round((deadline - deps.now()) / 60_000))} min...`);
   let delay = VERIFICATION_POLL_MIN_MS;
@@ -237,10 +237,10 @@ async function waitForVerification(
     adoptSessionId(res, headers);
     if (res.status === 404) {
       const gone = await failure(res);
-      gone.message =
+      const message =
         `Asset ${assetId} is gone: its first upload failed verification (the stored bytes did not match ` +
         "their declared SHA-256) and was deleted, so there is nothing to add a version to. Upload the file again as a new asset.";
-      throw gone;
+      throw new CliError(message, gone.fields);
     }
     if (!res.ok) throw await failure(res, "Checking the asset");
     const { asset } = await res.json() as { asset: AssetMetadata };
@@ -284,7 +284,7 @@ async function uploadPartWithRetry(url: string, data: Uint8Array, signal: AbortS
     }
     if (attempt === retries) {
       const body = await res.text();
-      throw new ApiError(res.status, undefined, body, "Part upload");
+      throw new CliError(`Part upload failed (${res.status}): ${body}`, { status: res.status });
     }
   }
   throw new Error("Unreachable");
@@ -310,7 +310,8 @@ async function putWithRetry(url: string, headers: Record<string, string>, data: 
     });
     if (res?.ok || (res?.status === 412 && mayBeStored)) return;
     if (res && (last || !mayRetryPut(res.status))) {
-      throw new ApiError(res.status, undefined, `${await res.text()}\nTo send the file through the server instead, use --direct.`, "Direct upload to storage");
+      const message = `Direct upload to storage failed (${res.status}): ${await res.text()}\nTo send the file through the server instead, use --direct.`;
+      throw new CliError(message, { status: res.status });
     }
     if (!res || res.status >= 500) mayBeStored = true;
     await res?.body?.cancel().catch(() => {});
