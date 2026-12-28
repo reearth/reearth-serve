@@ -208,8 +208,7 @@ describe("Asset Versioning", () => {
     });
     expect(res.status).toBe(200);
     const body = await res.json() as any;
-    // activeVersionId should be cleared (null in JSON)
-    expect(body.asset.activeVersionId).toBeNull();
+    expect(body.asset).not.toHaveProperty("activeVersionId");
     // currentVersion should be latest (v2)
     expect(body.asset.currentVersion.version).toBe(2);
   });

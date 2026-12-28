@@ -49,7 +49,8 @@ interface AssetLedgerFields extends StorageFields {
 }
 
 export type AssetVersion = ApiAssetVersion & StorageFields;
-export type AssetMetadata = Omit<ApiAssetMetadata, "currentVersion"> & AssetLedgerFields & {
+export type AssetMetadata = Omit<ApiAssetMetadata, "currentVersion" | "expiresAt"> & AssetLedgerFields & {
+  expiresAt: number;
   currentVersion?: AssetVersion;
 };
 

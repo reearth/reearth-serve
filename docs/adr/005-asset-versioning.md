@@ -201,19 +201,28 @@ PATCH /api/v1/assets/:id/versions/:versionId
 
 #### Asset Metadata Response
 
-The asset metadata response is extended:
+Asset and version responses omit unset fields, including in `currentVersion`. They preserve empty strings, counts of zero, `false` and all values inside `userMeta`, including `null`.
+
+A missing `expiresAt` means the asset never expires. The stored value for this is 0. Earlier negative values also mean never. A positive expiry stays in the response even after that time has passed.
+
+This asset has a pinned version and no expiry.
 
 ```json
 {
   "id": "asset-abc",
+  "filename": "data.geojson",
+  "contentType": "application/geo+json",
+  "size": 42300,
+  "access": "public",
+  "spa": false,
   "createdAt": 1710000000000,
-  "expiresAt": 0,
   "projectId": "proj-1",
   "activeVersionId": "ver-xyz",
   "description": "PLATEAU 2026 building dataset",
   "userMeta": { "department": "urban-planning" },
   "currentVersion": {
     "id": "ver-xyz",
+    "assetId": "asset-abc",
     "version": 3,
     "filename": "data.geojson",
     "contentType": "application/geo+json",
@@ -227,7 +236,7 @@ The asset metadata response is extended:
 }
 ```
 
-`activeVersionId` is `null` while no version is pinned. `currentVersion` is the resolved version (active if set, otherwise latest). `versionCount` is the number of versions, with version 0 once the asset has one.
+The response omits `activeVersionId` while no version is pinned. Send `{ "versionId": null }` to the active version endpoint to clear a pin. `currentVersion` is the resolved version (active if set, otherwise latest). `versionCount` is the number of versions, with version 0 once the asset has one.
 
 ### Asset Deletion
 

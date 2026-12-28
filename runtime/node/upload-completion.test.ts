@@ -5,7 +5,8 @@
 // file would be public. Two ways lead there: a session that is still readable
 // after it was used, and a completion that overlaps the delete.
 import { createHash } from "node:crypto";
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, expectTypeOf, test, vi } from "vitest";
+import type { z } from "zod";
 import { siteFixture, token } from "../../adapters/memory/site-fixture";
 import { errorXml, fakeStore } from "../../adapters/s3/fake-store";
 import { S3PresignedUrlGenerator } from "../../adapters/s3/presigned";
@@ -13,6 +14,10 @@ import { versionStorageKey } from "../../core/asset/usecase/shared";
 import { expectProblem } from "../../core/errors.testing";
 import { createApp } from "../../core/app";
 import type { AssetUploadResult } from "../../shared/api";
+import {
+  assetListResponseSchema, assetResponseSchema, completedUploadResponseSchema, uploadResultResponseSchema,
+  versionListResponseSchema, versionResponseSchema, versionUploadResultResponseSchema,
+} from "../../shared/openapi";
 import { buildNodeRuntime, type NodeRuntime } from "./deps";
 
 const BODY = "the client's bytes";
@@ -356,11 +361,12 @@ describe("project upload results", () => {
     const first = await finish("editor", id);
     expect(projects).toHaveBeenCalledTimes(1);
     expect(first.status).toBe(201);
-    const reply = await first.json() as AssetUploadResult;
+    const reply = await checked(first, completedUploadResponseSchema);
+    expect(reply).not.toHaveProperty("asset.expiresAt");
     expect(reply).toMatchObject({ siteUrl: expect.stringContaining(id), url: expect.stringContaining("my%20file.tar") });
     const repeat = await finish("u1", id);
     expect(repeat.status).toBe(201);
-    expect(await repeat.json()).toMatchObject(reply);
+    expect(await checked(repeat, completedUploadResponseSchema)).toStrictEqual(reply);
     expect(projects).toHaveBeenCalledTimes(3);
     vi.spyOn(uploadSessions, "find").mockResolvedValueOnce(session);
     const stale = await finish("u1", id);
@@ -464,4 +470,76 @@ describe("multipart completion", () => {
     const res = await call("POST", `/api/v1/assets/uploads/${id}/complete`, { parts: [{ partNumber: 1, etag: "a" }] });
     expect(res.status).toBe(201);
   });
+});
+
+async function checked<T>(response: Response, schema: z.ZodType<T>) {
+  const body: unknown = await response.json();
+  expect(response.ok).toBe(true);
+  const parsed = schema.parse(body);
+  // A schema may strip unknown keys, even on a nested version.
+  expect(parsed).toStrictEqual(body);
+  return parsed;
+}
+
+test("asset and version uploads, reads and changes match their API schemas", async () => {
+  await start("false");
+  const { deps } = runtime;
+  await deps.projects.save({ id: "p1", ownerId: "owner", name: "P", createdAt: 1, updatedAt: 1 });
+  app = createApp({ ...deps, auth: (await siteFixture()).deps.auth });
+  const headers = { Authorization: `Bearer ${await token("owner")}`, "X-Project-Id": "p1" };
+  const upload = (path: string) => app.request(path, {
+    method: "POST", body: BODY,
+    headers: { ...headers, "Content-Type": "text/plain", "Content-Length": String(BODY.length), "X-Filename": "f.txt" },
+  });
+  const send = (path: string, method = "GET", body?: object) => app.request(path, {
+    method, headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  const root = "/api/v1/assets";
+  const { asset } = await checked(await upload(root), uploadResultResponseSchema);
+  expectTypeOf(asset.expiresAt).toEqualTypeOf<number | undefined>();
+  expect(asset).not.toHaveProperty("expiresAt");
+  expect(assetResponseSchema.safeParse({ asset: { ...asset, expiresAt: 0 } }).success).toBe(false);
+  expect(asset).toMatchObject({ access: "public", spa: false });
+  const stored = (await deps.metadata.find(asset.id))!;
+  expectTypeOf(stored.expiresAt).toEqualTypeOf<number>();
+  expect(stored.expiresAt).toBe(0);
+  const path = root + "/" + asset.id;
+  expect((await checked(await send(root), assetListResponseSchema)).assets).toEqual([asset]);
+  const initial = await checked(await send(path), assetResponseSchema);
+  expect(initial.asset.currentVersion?.version).toBe(0);
+  const { version } = await checked(await upload(path), versionUploadResultResponseSchema);
+  const versions = path + "/versions";
+  const item = versions + "/" + version.id;
+  expect((await checked(await send(item), versionResponseSchema)).version).toEqual(version);
+  expect((await checked(await send(versions), versionListResponseSchema)).versions).toContainEqual(version);
+  const detail = await checked(await send(path), assetResponseSchema);
+  expect(detail.asset.currentVersion).toEqual(version);
+  const userMeta = { a: null, b: [null, { c: null, d: false }], count: 0, label: "" };
+  const updated = await checked(await send(item, "PATCH", { userMeta }), versionResponseSchema);
+  expect(updated.version.userMeta).toStrictEqual(userMeta);
+  const changed = await checked(await send(path, "PATCH", { userMeta, description: "", access: "restricted" }), assetResponseSchema);
+  expect(changed.asset).toMatchObject({ access: "restricted", description: "", userMeta, currentVersion: { userMeta } });
+  const active = (versionId: string | null) => send(path + "/active-version", "PUT", { versionId });
+  expect((await checked(await active(version.id), assetResponseSchema)).asset.activeVersionId).toBe(version.id);
+  expect((await checked(await active(null), assetResponseSchema)).asset).not.toHaveProperty("activeVersionId");
+  for (const expiresAt of [1, Date.now() + 100_000, 0, -1]) {
+    const result = await checked(await send(path, "PATCH", { expiresAt }), assetResponseSchema);
+    if (expiresAt > 0) expect(result.asset.expiresAt).toBe(expiresAt);
+    else expect(result.asset).not.toHaveProperty("expiresAt");
+    expect((await deps.metadata.find(asset.id))?.expiresAt).toBe(expiresAt);
+  }
+});
+
+test("first and repeated completions match the same upload schema for assets and versions", async () => {
+  await start("false");
+  const parent = await openSession();
+  await put(parent);
+  const first = await checked(await complete(parent), completedUploadResponseSchema);
+  expect(first).toMatchObject({ asset: { sessionId: caller, expiresAt: expect.any(Number) } });
+  expect(await checked(await complete(parent), completedUploadResponseSchema)).toStrictEqual(first);
+  const id = await openSession(undefined, parent);
+  await runtime.deps.storage.put(versionStorageKey(parent, id, "f.txt"), new Blob([BODY]).stream(), "text/plain", BODY.length);
+  const version = await checked(await complete(id), completedUploadResponseSchema);
+  expect(version).toMatchObject({ version: { id, assetId: parent } });
+  expect(await checked(await complete(id), completedUploadResponseSchema)).toStrictEqual(version);
 });

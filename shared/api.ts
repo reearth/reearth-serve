@@ -299,7 +299,7 @@ export const assetMetadataSchema = component("Asset", z.object({
   contentType: z.string(),
   size: z.number(),
   createdAt: z.number(),
-  expiresAt: z.number(),
+  expiresAt: z.number().positive().optional().describe("Unix time in milliseconds. Omitted when the asset never expires."),
   contentEncoding: z.string().optional(),
   originalSize: z.number().optional(),
   type: assetTypeSchema.optional(),

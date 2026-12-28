@@ -25,23 +25,35 @@ function containerResponse(container: ContainerMeta | undefined): { container?: 
   return { container: "index" in container ? { ...container, index: ZIP_INDEX_FORMAT } : container };
 }
 
+// Nulls inside userMeta belong to the caller.
+function omitNulls<T extends object>(fields: T): T {
+  for (const key in fields) {
+    if (fields[key] === null) delete fields[key];
+  }
+  return fields;
+}
+
 export function toVersionResponse(version: AssetVersion): ApiAssetVersion {
   const { blobKey: _blobKey, storeEtag: _storeEtag, ...rest } = version;
-  return { ...rest, contentType: storedMediaType(version.contentType), ...containerResponse(version.container) };
+  return omitNulls({ ...rest, contentType: storedMediaType(version.contentType), ...containerResponse(version.container) });
 }
 
 export function toAssetResponse(asset: AssetMetadata): ApiAssetMetadata {
-  const { blobKey: _blobKey, storeEtag: _storeEtag, originalDeleted, currentVersion, ...rest } = asset;
+  const { blobKey: _blobKey, storeEtag: _storeEtag, originalDeleted, currentVersion, expiresAt, ...rest } = asset;
   if (originalDeleted) {
     delete rest.integrity;
     delete rest.thumbnails;
   }
-  return {
+  return omitNulls<ApiAssetMetadata>({
+    // A new upload has not yet passed through the stored row defaults.
+    access: "public",
+    spa: false,
     ...rest,
+    ...(expiresAt > 0 && { expiresAt }),
     contentType: storedMediaType(asset.contentType),
     ...containerResponse(asset.container),
     ...(currentVersion && { currentVersion: toVersionResponse(currentVersion) }),
-  };
+  });
 }
 
 /** An upload result (`{ asset, url, siteUrl? }`) with its asset projected. */

@@ -691,7 +691,9 @@
             "type": "number"
           },
           "expiresAt": {
-            "type": "number"
+            "description": "Unix time in milliseconds. Omitted when the asset never expires.",
+            "type": "number",
+            "exclusiveMinimum": 0
           },
           "contentEncoding": {
             "type": "string"
@@ -832,8 +834,7 @@
           "filename",
           "contentType",
           "size",
-          "createdAt",
-          "expiresAt"
+          "createdAt"
         ]
       },
       "AssetUploadResponse": {
