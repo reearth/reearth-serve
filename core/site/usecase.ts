@@ -428,8 +428,9 @@ async function provisionCertificate(deps: SiteHostDeps, hostname: string): Promi
 }
 
 /**
- * A fixed-window counter over the `KeyValue` port: `limit` attempts per
- * project and hostname per hour, so one project cannot use up another's.
+ * A counter over the `KeyValue` port: `limit` attempts per project and
+ * hostname, so one project cannot use up another's. It starts again an hour
+ * after the last counted attempt.
  * Deliberately minimal: it is a brake on a loop, not a defence against a
  * distributed attacker, and the port has no atomic increment to build anything
  * stronger on (ADR-012 §2).

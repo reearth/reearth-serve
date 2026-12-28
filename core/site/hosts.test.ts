@@ -85,7 +85,7 @@ describe("POST /assets/:id/hosts", () => {
     // 404, not 403: the same answer the rest of the asset API gives, so it
     // does not confirm the asset to someone who may not act on it.
     expect(denied.status).toBe(404);
-    expect(await denied.json()).toMatchObject({ code: "asset_not_found", detail: "Asset not found" });
+    expect(await denied.json()).toEqual(withDetail("Asset not found", denied.status, "asset_not_found"));
     expect(lookup).not.toHaveBeenCalled();
     expect(viewer.siteHosts.hosts.size).toBe(0);
 
@@ -114,21 +114,21 @@ describe("POST /assets/:id/hosts", () => {
       body: JSON.stringify({ hostname: "flood-map" }),
     });
     expect(res.status).toBe(400);
-    expect(await res.json()).toMatchObject({ code: "asset_without_project", detail: SITE_HOST_ERRORS.projectRequired });
+    expect(await res.json()).toEqual(withDetail(SITE_HOST_ERRORS.projectRequired, res.status, "asset_without_project"));
   });
 
   test("a single-file asset has no site, so it cannot be named", async () => {
     const { app, auth } = await siteFixture();
     const res = await claim(app, auth, { hostname: "some-geojson" }, SINGLE_FILE_ID);
     expect(res.status).toBe(400);
-    expect(await res.json()).toMatchObject({ code: "asset_not_archive", detail: SITE_HOST_ERRORS.archiveRequired });
+    expect(await res.json()).toEqual(withDetail(SITE_HOST_ERRORS.archiveRequired, res.status, "asset_not_archive"));
   });
 
   test("claiming is unavailable where the server has no site-host suffix", async () => {
     const { app, auth } = await siteFixture({ suffix: undefined });
     const res = await claim(app, auth, { hostname: "flood-map" });
     expect(res.status).toBe(503);
-    expect(await res.json()).toMatchObject({ code: "site_hosts_unavailable", detail: SITE_HOST_ERRORS.notEnabled });
+    expect(await res.json()).toEqual(withDetail(SITE_HOST_ERRORS.notEnabled, res.status, "site_hosts_unavailable"));
     // Reading still works — enabling the feature later must not lose rows.
     expect((await app.request(`/api/v1/assets/${ASSET_ID}/hosts`, { headers: auth })).status).toBe(200);
   });
@@ -157,7 +157,7 @@ describe("POST /assets/:id/hosts", () => {
     expect((await claim(app, auth, { hostname: "flood-map" })).status).toBe(201);
     const again = await claim(app, auth, { hostname: "flood-map" });
     expect(again.status).toBe(409);
-    expect(await again.json()).toMatchObject({ code: "name_taken", detail: NAME_ERRORS.taken });
+    expect(await again.json()).toEqual(withDetail(NAME_ERRORS.taken, again.status, "name_taken"));
   });
 
   test.each(["free", "active", "disabled", "cooldown", "expired", "same project", "verified custom"] as const)(
@@ -228,7 +228,7 @@ describe("POST /assets/:id/hosts", () => {
     }
     const over = await claim(app, auth, { hostname: "one-too-many" });
     expect(over.status).toBe(409);
-    expect(await over.json()).toMatchObject({ code: "limit_reached", detail: SITE_HOST_ERRORS.quota });
+    expect(await over.json()).toEqual(withDetail(SITE_HOST_ERRORS.quota, over.status, "limit_reached"));
 
     // Releasing one frees a slot even though the row is still held.
     await app.request(`/api/v1/assets/${ASSET_ID}/hosts/site-number-0${SUFFIX}`, {
@@ -465,7 +465,7 @@ describe("PATCH /assets/:id/hosts/:hostname", () => {
 
     const res = await patch(app, auth, { disabled: false });
     expect(res.status).toBe(409);
-    expect(await res.json()).toMatchObject({ code: "name_released", detail: SITE_HOST_ERRORS.released });
+    expect(await res.json()).toEqual(withDetail(SITE_HOST_ERRORS.released, res.status, "name_released"));
     // Still released: the 410 page, not the site.
     expect(siteHosts.hosts.get(`flood-map${SUFFIX}`)?.releasedAt).toEqual(expect.any(Number));
     expect((await app.request(...site("flood-map"))).status).toBe(410);

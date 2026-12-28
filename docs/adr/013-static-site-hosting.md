@@ -636,10 +636,11 @@ domain, API and CLI are shared with B2 and B3.
   running verify again. **One matching TXT record among the domain's many is
   the proof** — a real domain has SPF and other vendors' records at the same
   name. Lookups are limited to 10 per project and hostname per hour through
-  the `KeyValue` port; a fixed-window counter, deliberately minimal, since
-  the port has no atomic increment to build anything stronger on.
-  At the limit, claim and verify return `429 rate_limited` with
-  `Retry-After: 3600`. The counter does not store the remaining time.
+  the `KeyValue` port. The counter is deliberately minimal, since the port
+  has no atomic increment to build anything stronger on. It starts again one
+  hour after the last counted lookup. At the limit, claim and verify return
+  `429 rate_limited` with `Retry-After: 3600`, the longest wait, because the
+  counter does not store the remaining time.
 - **A provider outage never blocks the domain.** The TXT check is what
   verification *means*, so a `provision` that throws stores `pending` and the
   single-row `GET` retries `status` while it is not `active`; a `deprovision`

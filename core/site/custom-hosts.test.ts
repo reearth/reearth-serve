@@ -391,14 +391,17 @@ describe("a domain another project claimed", () => {
 
 describe("POST /assets/:id/hosts/:hostname/verify", () => {
   test("without the record the domain stays unverified and the 409 repeats it", async () => {
-    const { app, auth, siteHosts, customHostnames } = await registered({ publish: false });
+    const { app, auth, siteHosts, customHostnames, claimed } = await registered({ publish: false });
 
     const res = await verify(app, auth);
     expect(res.status).toBe(409);
-    const body = await res.json() as { detail: string } & SiteHostVerification;
-    expect(body).toMatchObject({ code: "domain_not_verified", detail: CUSTOM_HOST_ERRORS.unverified });
-    expect(body.verification.record).toBe(VERIFY_RECORD);
-    expect(body.cname.target).toBe("example.test");
+    expect(res.headers.has("Retry-After")).toBe(false);
+    expect(claimed.verification?.record).toBe(VERIFY_RECORD);
+    expect(claimed.cname?.target).toBe("example.test");
+    expect(await res.json()).toEqual({
+      title: "Conflict", status: 409, code: "domain_not_verified", detail: CUSTOM_HOST_ERRORS.unverified,
+      verification: claimed.verification, cname: claimed.cname,
+    });
 
     expect(siteHosts.hosts.get(CUSTOM)?.verifiedAt).toBeNull();
     expect(customHostnames.provisioned).toEqual([]);
@@ -457,7 +460,8 @@ describe("POST /assets/:id/hosts/:hostname/verify", () => {
     });
     const res = await verify(app, auth, `flood-map${SUFFIX}`);
     expect(res.status).toBe(400);
-    expect(await res.json()).toMatchObject({ code: "not_custom_domain", detail: CUSTOM_HOST_ERRORS.notCustom });
+    expect(res.headers.has("Retry-After")).toBe(false);
+    expect(await res.json()).toEqual(withDetail(CUSTOM_HOST_ERRORS.notCustom, res.status, "not_custom_domain"));
   });
 
   test("a hostname nobody registered here is a 404", async () => {
@@ -482,7 +486,7 @@ describe("POST /assets/:id/hosts/:hostname/verify", () => {
     const blocked = await verify(app, auth);
     expect(blocked.status).toBe(429);
     expect(blocked.headers.get("Retry-After")).toBe(String(VERIFY_ATTEMPT_WINDOW_SECONDS));
-    expect(await blocked.json()).toMatchObject({ code: "rate_limited", detail: CUSTOM_HOST_ERRORS.rateLimited });
+    expect(await blocked.json()).toEqual(withDetail(CUSTOM_HOST_ERRORS.rateLimited, blocked.status, "rate_limited"));
   });
 
   test("a provisioner that is down still verifies the domain", async () => {
@@ -685,7 +689,7 @@ describe("previews are not a thing on a custom domain", () => {
       },
     );
     expect(res.status).toBe(400);
-    expect(await res.json()).toMatchObject({ code: "previews_unavailable", detail: CUSTOM_HOST_ERRORS.previews });
+    expect(await res.json()).toEqual(withDetail(CUSTOM_HOST_ERRORS.previews, res.status, "previews_unavailable"));
     expect(siteHosts.hosts.get(CUSTOM)?.previews).toBe(false);
   });
 
