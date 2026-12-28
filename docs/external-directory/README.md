@@ -82,7 +82,7 @@ People see only their listed workspaces. Someone outside all of them can sign in
 
 To add or remove a workspace without a release, update the whole list. On Workers, run `wrangler secret put ADMITTED_WORKSPACES` and enter the new list. Keep a readable copy because you cannot read the secret back. On Node, change the setting and restart. Check the workspace count in the log.
 
-**Keep the last id in the list.** The list cannot be empty. To stop access to the last workspace, [deactivate it in the directory](#deactivating-a-workspace), revoke its keys and remove it from program entries. Never unset the list for this. Unsetting it or rolling back to a release that ignores it admits every workspace again.
+**Keep the last id in the list.** The list cannot be empty. To stop access to the last workspace, [deactivate it in the directory](#deactivating-a-workspace), revoke its keys and remove it from program entries. While its id stays in the list, queued imports can still finish. To stop them, clear the `upstream` of its buckets before you deactivate the workspace. Never unset the list for this. Unsetting it or rolling back to a release that ignores it admits every workspace again.
 
 Removing a workspace blocks access on the next request under the new settings. It does not revoke keys or remove program entries. Published files and sites, webhooks and running jobs continue. Serve refuses queued imports after asking the source for the object. Issued delivery tokens still work for up to 7 days. An existing upload URL still accepts bytes, but the caller cannot complete the upload.
 
