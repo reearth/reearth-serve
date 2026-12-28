@@ -293,7 +293,7 @@ A request body that is not a file holds at most 2 MiB (2,097,152 bytes); a large
 | `GET` | `/api/v1/jobs/:id` | Get extraction job status |
 | `POST` | `/api/v1/jobs/:id/retry` | Retry a failed job, at most three times an hour together with `/extract`. `409` when it is completed, nothing is left to run or it changed meanwhile, `429` with `Retry-After` past the limit |
 | `GET` | `/api/v1/me` | Get current user info + every workspace the user belongs to |
-| `GET` | `/api/v1/projects` | List projects you created, or all projects in a workspace with `?workspaceId=` |
+| `GET` | `/api/v1/projects` | List projects you created that have no workspace or are in a workspace you still belong to. With `?workspaceId=`, list all projects in that workspace. Service clients must send `workspaceId` or they get an empty list. |
 | `POST` | `/api/v1/projects` | Create project |
 | `GET` | `/api/v1/projects/:id` | Get project, with its `storageUsage` (`null` while nothing has been counted) |
 | `DELETE` | `/api/v1/projects/:id` | Delete project (409 while it still has an asset) |
@@ -750,7 +750,7 @@ npm run --silent cli -- --json asset show <id>  # --silent keeps the npm banner 
 
 With `--json`, a failure exits with code 1 and writes one line to standard output with `ok: false`, an `error` message and, when available, `status`, `code` and field `errors`. If `file ls` fails partway through, that line follows the files already listed. A failed `health` check prints the server's response only for HTTP 200 with `ok: false`. HTTP errors use the usual failure line.
 
-Serve renamed `asset.access.changed` to `asset.access_changed` and `asset.active_version.changed` to `asset.active_version_changed`, as described in the [webhook upgrade instructions](./docs/adr/007-webhooks-and-event-log.md#renaming-asset-events).
+Use `asset.access_changed` and `asset.active_version_changed` in event and webhook commands. The old names and their prefixes are no longer accepted. See the [webhook upgrade instructions](./docs/adr/007-webhooks-and-event-log.md#renaming-asset-events).
 
 `login` opens the browser and waits up to five minutes for the answer on `http://localhost:18920/callback`, so register that URL with the provider. `--audience` is the API audience to request: set it to the server's `OIDC_AUDIENCE`. Some providers, such as Auth0, return an opaque access token without it, and `login` then fails and saves nothing. `REEARTH_SERVE_OIDC_ISSUER`, `REEARTH_SERVE_CLIENT_ID` and `REEARTH_SERVE_OIDC_AUDIENCE` work in place of the flags, and a successful login saves all three values for the next one. When the provider lists the `offline_access` scope, `login` requests it and the CLI renews the access token by itself. The tokens are stored in `~/.config/reearth-serve/credentials.json`, readable by you only.
 

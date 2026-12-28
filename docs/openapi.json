@@ -6712,7 +6712,7 @@
           "Projects"
         ],
         "summary": "List projects",
-        "description": "List projects you created or, with workspaceId, all projects in that workspace. Newest first, then by descending ID. Unlike assets and jobs, the default and maximum page size is 200.",
+        "description": "List projects you created that have no workspace or are in a workspace you still belong to. With workspaceId, list all projects in that workspace. Service clients must send workspaceId or they get an empty list. Newest first, then by descending ID. Unlike assets and jobs, the default and maximum page size is 200.",
         "responses": {
           "200": {
             "description": "Project list",

@@ -4,7 +4,9 @@ import { paginationQuerySchema } from "../../shared/openapi";
 // the same string the Worker sends to D1, so a syntax or column mistake fails
 // here rather than in production (ADR-012 §3).
 import { describe, expect, test, vi } from "vitest";
-import { createSqliteClient } from "../memory/sqlite-node";
+import { DatabaseSync } from "node:sqlite";
+import { createSqliteClient, DOMAIN_MIGRATIONS, NodeSqlClient } from "../memory/sqlite-node";
+import { readMigrations } from "./ledger";
 import { SqlMemberStore } from "./members";
 import type { SqlClient } from "../../core/sql/port";
 import {
@@ -257,6 +259,29 @@ describe("SqlMemberStore", () => {
 });
 
 describe("SqlProjectStore", () => {
+  test.each([
+    ["workspace", { kind: "workspace", workspaceId: "w" }],
+    ["owner", { kind: "created", ownerId: "u", withoutWorkspace: true, memberOf: ["w"] }],
+  ] as const)("project pages seek in the %s index without sorting", async (key, scope) => {
+    const planner = new DatabaseSync(":memory:");
+    for (const { sql } of readMigrations([DOMAIN_MIGRATIONS])) planner.exec(sql);
+    const client = new NodeSqlClient(planner);
+    const asked = vi.spyOn(client, "execute");
+    const store = new SqlProjectStore(client);
+    await store.list(scope, { limit: 2 });
+    await store.list(scope, { limit: 2, cursor: { position: 1, id: "p" } });
+    const plans = asked.mock.calls.map(([sql]) =>
+      planner.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map(row => String(row.detail)).join("\n"));
+    for (const plan of plans) {
+      expect(plan).toContain(`SEARCH projects USING INDEX idx_projects_${key}_created`);
+      expect(plan).not.toContain("ORDER BY");
+    }
+    expect(plans[1]).toMatch(/created_at.*</);
+    const indexes = planner.prepare("PRAGMA index_list(projects)").all().map(row => row.name);
+    expect(indexes).not.toContain("idx_projects_" + key);
+    planner.close();
+  });
+
   test("save, find, list by owner and workspace, delete", async () => {
     const store = new SqlProjectStore(db());
     await store.save({ id: "p1", name: "P1", createdAt: 100, updatedAt: 100, ownerId: "u1", workspaceId: "ws1" });

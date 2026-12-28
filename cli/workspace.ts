@@ -135,7 +135,7 @@ export function registerWorkspaceCommands(
     .action(async () => {
       const opts = program.opts<{ endpoint: string; json: boolean }>();
       const wsId = requireWorkspace();
-      const members: Member[] = await apiList(opts.endpoint, PATHS.workspaceMembers(wsId), "members");
+      const members = await apiList(opts.endpoint, PATHS.workspaceMembers(wsId), "member", (m: Member) => m.userId);
       if (opts.json) {
         output({ members }, true);
       } else {

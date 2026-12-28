@@ -34,7 +34,7 @@ export function registerProjectCommands(
     .description("List your projects")
     .action(async () => {
       const opts = program.opts<{ endpoint: string; json: boolean }>();
-      const projects: Project[] = await apiList(opts.endpoint, PATHS.projects, "projects");
+      const projects = await apiList(opts.endpoint, PATHS.projects, "project", (p: Project) => p.id);
       if (opts.json) {
         output({ projects }, true);
       } else {

@@ -277,16 +277,23 @@ export async function apiGet<T>(endpoint: string, path: string): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-export async function apiList<T, K extends string>(endpoint: string, path: string, key: K): Promise<T[]> {
+export async function apiList<T, K extends "project" | "member">(
+  endpoint: string, path: string, kind: K, idOf: (item: T) => string,
+): Promise<T[]> {
+  const key = `${kind}s` as const;
   const items: T[] = [];
-  const seen = new Set<string>();
+  const seenIds = new Set<string>();
   let next = path;
   for (;;) {
-    const page = await apiGet<Record<K, T[]> & { cursor?: string }>(endpoint, next);
-    for (const item of page[key]) items.push(item);
+    const page = await apiGet<Record<typeof key, T[]> & { cursor?: string }>(endpoint, next);
+    for (const item of page[key]) {
+      const id = idOf(item);
+      if (seenIds.has(id)) throw new Error(`The server listed a ${kind} twice. Try again.`);
+      seenIds.add(id);
+      items.push(item);
+    }
     if (page.cursor === undefined) return items;
-    if (seen.has(page.cursor)) throw new Error("The server repeated a list cursor.");
-    seen.add(page.cursor);
+    if (page[key].length === 0) throw new Error("The server returned an empty page with a cursor. Try again.");
     next = path + "?" + new URLSearchParams({ cursor: page.cursor });
   }
 }

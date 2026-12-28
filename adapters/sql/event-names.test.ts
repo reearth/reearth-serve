@@ -4,7 +4,7 @@ import { expect, test } from "vitest";
 import { insertEvents } from "../memory/event-fixture";
 import { createSqliteClient, DOMAIN_MIGRATIONS } from "../memory/sqlite-node";
 
-test("event names change once and pending tests keep their spelling until senders upgrade", async () => {
+test("0024 leaves test deliveries and filters for 0025, which also converts later writes", async () => {
   const db = createSqliteClient();
   const oldAccess = "asset.access.changed";
   const oldActive = "asset.active_version.changed";
@@ -16,6 +16,7 @@ test("event names change once and pending tests keep their spelling until sender
     { before: [oldAccess], after: [access] },
     { before: ["asset.active_version.*"], after: [active] },
     { before: [oldActive], after: [active] },
+    { before: [oldAccess, active, active, access, "*"], after: [access, active, active, "*"] },
     { before: [similar, access, access], after: [similar, access, access] },
     {
       before: ["asset.*", access, access, similar, oldActive, "asset.active_version.*", oldAccess, "asset.*", "asset.active_version.changed.extra"],
@@ -58,17 +59,17 @@ test("event names change once and pending tests keep their spelling until sender
   }
 
   const renamed = (name: unknown) => name === oldAccess ? access : name === oldActive ? active : name;
-  async function verify(sql: string, afterDeploy: boolean) {
+  async function verify(sql: string, finishRename: boolean) {
     const expected = await snapshot();
     for (const row of expected.events) row.type = renamed(row.type);
     for (const row of expected.deliveries) {
-      if (afterDeploy || row.kind !== "test") row.event_type = renamed(row.event_type);
+      if (finishRename || row.kind !== "test") row.event_type = renamed(row.event_type);
     }
-    if (afterDeploy) {
+    if (finishRename) {
       for (const row of expected.endpoints) row.events = JSON.stringify(subscriptions[Number(row.id)].after);
     }
     const statements = sql.trim().split(/;\s*$/m).filter(Boolean).map(sql => ({ sql }));
-    const writes = afterDeploy ? [2, 32, 5] : [2, 16];
+    const writes = finishRename ? [2, 32, 6] : [2, 16];
     for (const counts of [writes, writes.map(() => 0)]) {
       const changes = await db.batch(statements);
       expect(await snapshot()).toEqual(expected);
@@ -79,6 +80,5 @@ test("event names change once and pending tests keep their spelling until sender
   await seed(100);
   await verify(readFileSync(join(DOMAIN_MIGRATIONS.dir, "0024_event_names.sql"), "utf8"), false);
   await seed(200);
-  const adr = readFileSync(new URL("../../docs/adr/007-webhooks-and-event-log.md", import.meta.url), "utf8");
-  await verify(adr.split("```sql\n")[1].split("```")[0], true);
+  await verify(readFileSync(join(DOMAIN_MIGRATIONS.dir, "0025_finish_event_names.sql"), "utf8"), true);
 });
