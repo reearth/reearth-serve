@@ -3,41 +3,59 @@ import { MAX_RESTARTS, MAX_RETRIES } from "./retry-budget";
 
 const limits = [`Max retries (${MAX_RETRIES}) exceeded`, `Stopped after ${MAX_RESTARTS} restarts`];
 
-// Reports can contain paths, store diagnostics and a log tail. Only fixed
-// reasons and the counts of older partial extractions belong in the API.
-function reason({ status, type, error }: Job): string | undefined {
-  if (!error) return;
-  if (status === "completed") return /^\d{1,19} of \d{1,19} entries failed to extract/.exec(error)?.[0];
-  if (status !== "failed") return;
-  for (const limit of limits) if (error.startsWith(limit)) return limit;
-  if (error.startsWith("SHA-256 mismatch:") || error === "upload rejected: SHA-256 mismatch") return "SHA-256 mismatch";
-  if (error === "asset no longer exists") return "Asset no longer exists";
-  if (error === "version no longer exists") return "Version no longer exists";
-  if (error.startsWith("nothing left to run:")) return "Nothing left to run";
-  if (error.startsWith("the stored object is missing")) return "Stored object is missing";
-  if (type === "integrity-verification") return "Integrity verification failed";
-  if (type === "integrity-backfill") return "Integrity backfill failed";
-  const [diagnostic] = error.split("\n", 1);
-  if (diagnostic.includes("no file could be extracted")) return "No file could be extracted";
-  const cause = diagnostic.replace(/^phase A \(list entries\): (?:failed to list entries: )?|^phase B \(extract\): /, "");
-  if (cause === "failed to read 7z header: archive is not supported: 7z encryption") return "Archive is encrypted";
-  if (cause === "failed to read 7z header: 7z archive is cut short, or is one volume of several") return "Archive is incomplete or split across volumes";
-  if (damagedArchive(cause)) return "Archive is damaged or invalid";
-  if (diagnostic.includes("archive is not supported")) return "Archive is not supported";
-  const cap = /\((MAX_ARCHIVE_ENTRIES|MAX_EXTRACTED_BYTES|MAX_COMPRESSION_RATIO|MAX_DECODER_MEMORY_BYTES)\)/.exec(diagnostic);
+const damaged = "Archive is damaged or invalid";
+const sevenZipLimit = "Archive exceeds a limit for 7z";
+const archiveReasons: [RegExp, string][] = [
+  [/^failed to read 7z header: archive is not supported: 7z encryption$/, "Archive is encrypted"],
+  [/^failed to read 7z header: 7z archive is cut short, or is one volume of several$/, "Archive is incomplete or split across volumes"],
+  [/^failed to read 7z header: archive exceeds extraction limits: (7z header of \d+ bytes|a 7z folder has \d+ coders), more than \d+$/, sevenZipLimit],
+  [/^failed to read 7z header: archive exceeds extraction limits: a file name is longer than \d+ characters$/, sevenZipLimit],
+  [/^failed to read 7z header: (not a 7z archive|(?:start |decoded )?header checksum mismatch|invalid 7z header: )/, damaged],
+  [/^failed to read zip central directory: zip: not a valid zip file$/, damaged],
+  [/^failed to create gzip reader: gzip: invalid header$/, damaged],
+  [/^failed to read tar header at index \d+: (archive\/tar: invalid tar header|xz: |flate: corrupt input before offset )/, damaged],
+  [/^failed to read tar header at index \d+: bzip2 data invalid: (bad magic value|(?:block|file) checksum mismatch)/, damaged],
+  [/^failed to read tar header at index \d+: (gzip: invalid checksum|invalid input: magic number mismatch|CRC check failed)$/, damaged],
+  [/^failed to read (7z header|tar header at index \d+): archive is not supported: /, "Archive is not supported"],
+];
+
+// A stopped run can quote an entry name after its own reason.
+function archiveReason(line: string): string {
+  if (line.startsWith("phase B (extract): retry limit reached: ")) return "Stopped for now after repeated errors";
+  if (line.startsWith("phase B (extract): the storage refuses uploads: ")) return "Stopped for now because the storage refused files";
+  if (line.startsWith("phase C (finalize): no file could be extracted; ")) return "No file could be extracted";
+
+  const cause = /^(?:phase A \(list entries\): (?:failed to list entries: )?|phase B \(extract\): )(.+)$/.exec(line)?.[1];
+  if (!cause) return "Archive extraction failed";
+  for (const [pattern, reason] of archiveReasons) if (pattern.test(cause)) return reason;
+
+  const limit = /^(?:failed to read (?:7z header|tar header at index \d+): )?archive exceeds extraction limits: (.+)$/.exec(cause)?.[1];
+  if (!limit) return "Archive extraction failed";
+  if (/^more than \d+ (entries|coders in one 7z) \(MAX_ARCHIVE_ENTRIES\)$/.test(limit)) return "Archive exceeds MAX_ARCHIVE_ENTRIES";
+  if (/^the archive needs more than \d+ bytes of decoder memory \(MAX_DECODER_MEMORY_BYTES\)$/.test(limit)) return "Archive exceeds MAX_DECODER_MEMORY_BYTES";
+  if (/^entry \d+ declares more than \d+ bytes \(MAX_EXTRACTED_BYTES\)$/.test(limit)) return "Archive exceeds MAX_EXTRACTED_BYTES";
+  const cap = /^(?:entries expand to more than \d+ bytes, the cap for a \d+-byte archive|(?:tar stream decompresses to|7z filters read) more than \d+ bytes) \((MAX_EXTRACTED_BYTES|MAX_COMPRESSION_RATIO)\)$/.exec(limit);
   return cap ? `Archive exceeds ${cap[1]}` : "Archive extraction failed";
 }
 
-function damagedArchive(cause: string): boolean {
-  if (cause === "failed to read zip central directory: zip: not a valid zip file") return true;
-  if (/^failed to read 7z header: (?:not a 7z archive|(?:start |decoded )?header checksum mismatch|invalid 7z header: )/.test(cause)) return true;
-  if (cause === "failed to create gzip reader: gzip: invalid header") return true;
-  const tar = /^failed to read tar header at index \d+: (.*)$/.exec(cause)?.[1];
-  if (!tar) return false;
-  return tar.startsWith("archive/tar: invalid tar header") || tar.startsWith("xz: ") ||
-    tar.startsWith("bzip2 data invalid: bad magic value") || /^bzip2 data invalid: (block|file) checksum mismatch$/.test(tar) ||
-    tar.startsWith("flate: corrupt input before offset ") || tar === "gzip: invalid checksum" ||
-    tar === "invalid input: magic number mismatch" || tar === "CRC check failed";
+function reason({ status, type, error }: Job): string | undefined {
+  if (status === "completed" && type === "archive-extraction") return /^\d{1,19} of \d{1,19} entries failed to extract/.exec(error ?? "")?.[0];
+  if (status !== "failed") return;
+  if (type !== "archive-extraction" && type !== "integrity-verification" && type !== "integrity-backfill") return "Job failed";
+  if (!error) return;
+  for (const limit of limits) if (error.startsWith(limit)) return limit;
+  if (error === "nothing left to run: the asset or version is gone, or already settled") return "Nothing left to run";
+  if (type === "archive-extraction") {
+    if (error === "upload rejected: SHA-256 mismatch") return "SHA-256 mismatch";
+    return archiveReason(error.split(/[\r\n\u2028\u2029]/, 1)[0]);
+  }
+  if (error === "asset no longer exists") return "Asset no longer exists";
+  if (error === "version no longer exists") return "Version no longer exists";
+  if (type === "integrity-backfill") {
+    return error === "the stored object is missing; no hash recorded" ? "Stored object is missing" : "Integrity backfill failed";
+  }
+  return /^SHA-256 mismatch: declared [a-fA-F0-9]{64}, stored bytes hash to [a-fA-F0-9]{64}$/.test(error)
+    ? "SHA-256 mismatch" : "Integrity verification failed";
 }
 
 export function toJobResponse(job: Job): JobResponse {

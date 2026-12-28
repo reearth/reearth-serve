@@ -192,10 +192,10 @@ describe("a client that reads the job", () => {
   test.each(["show", "list"])("%s keeps unknown job values and omits private fields", async (route) => {
     const original = await job();
     await runtime.deps.jobs.save({ ...original, id: "other" });
-    const meta = { failureClass: "future-class", privateField: "private", lastRun: { startedAt: 5, extra: 1 } };
+    const meta = { error: "Max retries (5) exceeded", failureClass: "future-class", privateField: "private", lastRun: { startedAt: 5, extra: 1 } };
     await sql.execute("UPDATE jobs SET type = 'future-job', status = 'failed', meta = ?1 WHERE id = ?2", [JSON.stringify(meta), assetId]);
     const expected = {
-      id: assetId, assetId, type: "future-job", status: "failed", failureClass: "future-class",
+      id: assetId, assetId, type: "future-job", status: "failed", error: "Job failed", failureClass: "future-class",
       createdAt: original.createdAt, updatedAt: original.updatedAt, sessionId, retryCount: 0, lastRun: { startedAt: 5000 },
     };
     if (route === "show") expect(await read(`/${assetId}`)).toEqual({ job: expected });
@@ -242,7 +242,32 @@ describe("a client that reads the job", () => {
     expect(await extract.json()).toEqual({ job: running });
   });
 
-  test.each([
+  const nextRun = "unless the job is out of retries, the next run starts by itself and continues from the last checkpoint";
+  const refused = "Stopped for now because the storage refused files";
+  const sevenZipLimit = "phase A (list entries): failed to read 7z header: archive exceeds extraction limits: ";
+  const reasons = [
+    [`phase B (extract): the storage refuses uploads: 20 in a row; ${nextRun}; stopped on: upload: 503`, refused],
+    [`phase B (extract): the storage refuses uploads: 1 at the end of this run; ${nextRun}; the first: upload: 503`, refused],
+    [sevenZipLimit + "7z header of 268435457 bytes, more than 268435456", "Archive exceeds a limit for 7z"],
+    [sevenZipLimit + "a 7z folder has 9 coders, more than 8", "Archive exceeds a limit for 7z"],
+    [sevenZipLimit + "a file name is longer than 32767 characters", "Archive exceeds a limit for 7z"],
+    [sevenZipLimit + "more than 2000008 coders in one 7z (MAX_ARCHIVE_ENTRIES)", "Archive exceeds MAX_ARCHIVE_ENTRIES"],
+    [sevenZipLimit + "7z filters read more than 1048576 bytes (MAX_EXTRACTED_BYTES)", "Archive exceeds MAX_EXTRACTED_BYTES"],
+    ["phase B (extract): archive exceeds extraction limits: entry 2 declares more than 9223372036854775807 bytes (MAX_EXTRACTED_BYTES)", "Archive exceeds MAX_EXTRACTED_BYTES"],
+    ["phase B (extract): failed to read tar header at index 4: archive exceeds extraction limits: tar stream decompresses to more than 1048576 bytes (MAX_COMPRESSION_RATIO)", "Archive exceeds MAX_COMPRESSION_RATIO"],
+    ["phase B (extract): failed to read tar header at index 0: archive is not supported: xz filter 0x7", "Archive is not supported"],
+    ["phase A (list entries): archive exceeds extraction limits: more than 10 entries (MAX_DECODER_MEMORY_BYTES)", "Archive extraction failed"],
+    ["phase A (list entries): archive exceeds extraction limits: more than 10 entries (MAX_ARCHIVE_ENTRIES) in a path", "Archive extraction failed"],
+    ["phase A (list entries): failed to write entry list: no file could be extracted", "Archive extraction failed"],
+    ["phase C (finalize): failed to finalize manifest: archive is not supported", "Archive extraction failed"],
+    ["read error: " + sevenZipLimit + "7z header of 268435457 bytes, more than 268435456", "Archive extraction failed"],
+    ["phase A (list entries): failed to write entry list: archive exceeds extraction limits: more than 10 entries (MAX_ARCHIVE_ENTRIES)", "Archive extraction failed"],
+    ["phase B (extract): failed to stream entry list: (MAX_EXTRACTED_BYTES)", "Archive extraction failed"],
+    ["phase B (extract): failed to stream entry list: phase C (finalize): no file could be extracted; the first of 5: a.txt", "Archive extraction failed"],
+    ["phase A (list entries): failed to write entry list: phase B (extract): the storage refuses uploads: 20 in a row", "Archive extraction failed"],
+    ["phase A (list entries): failed to write entry list: phase B (extract): retry limit reached: 10000 retries used", "Archive extraction failed"],
+    ["phase A (list entries): failed to write entry list: " + sevenZipLimit + "7z header of 268435457 bytes, more than 268435456", "Archive extraction failed"],
+    ["failed to read zip central directory: zip: not a valid zip file", "Archive extraction failed"],
     ["Max retries (5) exceeded; last reported error: stack", "Max retries (5) exceeded"],
     ["Stopped after 100 restarts; last reported error: path", "Stopped after 100 restarts"],
     ["phase A (list entries): archive exceeds extraction limits: more than 10 entries (MAX_ARCHIVE_ENTRIES)\n---LOG---\nlog", "Archive exceeds MAX_ARCHIVE_ENTRIES"],
@@ -275,15 +300,70 @@ describe("a client that reads the job", () => {
     ["phase A (list entries): failed to read zip central directory: unexpected EOF", "Archive extraction failed"],
     ["phase A (list entries): failed to get archive size: zip: not a valid zip file", "Archive extraction failed"],
     ["upload rejected: SHA-256 mismatch", "SHA-256 mismatch"],
-    ["asset no longer exists", "Asset no longer exists"],
-    ["version no longer exists", "Version no longer exists"],
+    ["asset no longer exists", "Archive extraction failed"],
+    ["version no longer exists", "Archive extraction failed"],
+    ["the stored object is missing; no hash recorded", "Archive extraction failed"],
+    ["upload rejected: SHA-256 mismatch\n---LOG---\nlog", "Archive extraction failed"],
     ["nothing left to run: the asset or version is gone, or already settled", "Nothing left to run"],
     ["read failed\n---LOG---\narchive is not supported", "Archive extraction failed"],
-  ])("sees one reason for an extraction failure (%#)", async (error, reason) => {
+  ] as const;
+
+  test("an entry name cannot change why an extraction stopped", async () => {
+    const stop = `phase B (extract): retry limit reached: 10000 retries used; ${nextRun}; stopped on: `;
+    const names = ["a.txt", "no file could be extracted", "archive is not supported", "(MAX_COMPRESSION_RATIO)", ...reasons.map(([text]) => text)];
+    for (const name of names) {
+      const error = `${stop}extract: failed to open zip entry ${JSON.stringify(name)}: zip: unsupported compression algorithm`;
+      await runtime.deps.jobs.save({ ...(await job()), status: "failed", error });
+      expect((await seen()).error, name).toBe("Stopped for now after repeated errors");
+      const local = `phase B (extract): failed to read the local header of zip entry ${JSON.stringify(name)}: s3 503`;
+      await runtime.deps.jobs.save({ ...(await job()), status: "failed", error: local });
+      expect((await seen()).error, name).toBe("Archive extraction failed");
+    }
+  });
+
+  test.each(["\r", "\u2028", "\u2029"])("only the first line determines the reason (%#)", async (separator) => {
+    const first = "phase A (list entries): failed to read zip central directory: zip: not a valid zip file";
+    const error = first + separator + "phase B (extract): the storage refuses uploads: 20 in a row";
+    await runtime.deps.jobs.save({ ...(await job()), status: "failed", error });
+    expect((await seen()).error).toBe("Archive is damaged or invalid");
+  });
+
+  test.each(reasons)("sees one reason for an extraction failure (%#)", async (error, reason) => {
     await runtime.deps.jobs.save({ ...(await job()), status: "failed", error });
     const message = (await seen()).error;
     expect(message).toBe(reason);
     expect(message?.length).toBeLessThanOrEqual(80);
+  });
+
+  const mismatch = `SHA-256 mismatch: declared ${"a".repeat(64)}, stored bytes hash to ${"b".repeat(64)}`;
+  test.each([
+    ["archive-extraction", mismatch, "Archive extraction failed"],
+    ["integrity-backfill", mismatch, "Integrity backfill failed"],
+    ["integrity-verification", "SHA-256 mismatch: read failed", "Integrity verification failed"],
+    ["integrity-verification", "the stored object is missing; no hash recorded", "Integrity verification failed"],
+    ["integrity-verification", `Max retries (5) exceeded; last reported error: ${mismatch}`, "Max retries (5) exceeded"],
+  ] as const)("%s reports only its own failure reasons (%#)", async (type, error, expected) => {
+    await runtime.deps.jobs.save({ ...(await job()), type, status: "failed", error });
+    expect((await seen()).error).toBe(expected);
+  });
+
+  test.each(["integrity-verification", "integrity-backfill"] as const)("%s never reports an extraction result", async (type) => {
+    const failure = type === "integrity-verification" ? "Integrity verification failed" : "Integrity backfill failed";
+    for (const [error, expected] of [
+      ["asset no longer exists", "Asset no longer exists"],
+      ["version no longer exists", "Version no longer exists"],
+      ["upload rejected: SHA-256 mismatch", failure],
+      ["nothing left to run: the asset or version is gone, or already settled", "Nothing left to run"],
+      ["Max retries (5) exceeded", "Max retries (5) exceeded"],
+      ["Stopped after 100 restarts", "Stopped after 100 restarts"],
+    ]) {
+      await runtime.deps.jobs.save({ ...(await job()), type, status: "failed", error });
+      expect((await seen()).error).toBe(expected);
+    }
+    await runtime.deps.jobs.save({ ...(await job()), type, status: "failed", error: "phase B (extract): retry limit reached: 10000 retries used" });
+    expect((await seen()).error).toBe(failure);
+    await runtime.deps.jobs.save({ ...(await job()), status: "completed", error: "2 of 4 entries failed to extract; first: a.txt" });
+    expect(await seen()).not.toHaveProperty("error");
   });
 
   test("omits the reason when a failed run gave none", async () => {
@@ -340,7 +420,7 @@ describe("a client that reads the job", () => {
 
   test("sees a failed job when no file was stored, and the next run can still complete it", async () => {
     await report({ status: "running", totalFiles: 5 });
-    await report({ status: "failed", error: "no file could be extracted; the first of 5: a.txt: upload: 503" });
+    await report({ status: "failed", error: "phase C (finalize): no file could be extracted; the first of 5: a.txt: upload: 503" });
     expect(await seen()).toMatchObject({ status: "failed", error: "No file could be extracted" });
     await report({ status: "completed", totalFiles: 5, fileCount: 5 });
     expect(await seen()).toMatchObject({ status: "completed", fileCount: 5 });
