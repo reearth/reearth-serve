@@ -725,9 +725,6 @@
           "integrity": {
             "$ref": "#/components/schemas/Integrity"
           },
-          "sessionId": {
-            "type": "string"
-          },
           "projectId": {
             "type": "string"
           },

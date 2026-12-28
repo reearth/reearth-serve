@@ -560,9 +560,9 @@ test("first and repeated completions match the same upload schema for assets and
   const parent = await openSession();
   await put(parent);
   const first = await checked(await complete(parent), completedUploadResponseSchema);
-  expect(first).toMatchObject({ asset: { sessionId: caller, expiresAt: expect.any(Number) } });
+  expect(first).toMatchObject({ asset: { expiresAt: expect.any(Number) } });
   const list = await checked(await call("GET", "/api/v1/assets"), assetListResponseSchema);
-  expect(list.assets).toEqual([expect.objectContaining({ id: parent, sessionId: caller, expiresAt: expect.any(Number) })]);
+  expect(list.assets).toEqual([expect.objectContaining({ id: parent, expiresAt: expect.any(Number) })]);
   expect(await checked(await complete(parent), completedUploadResponseSchema)).toStrictEqual(first);
   const id = await openSession(undefined, parent);
   await runtime.deps.storage.put(versionStorageKey(parent, id, "f.txt"), new Blob([BODY]).stream(), "text/plain", BODY.length);

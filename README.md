@@ -55,7 +55,9 @@ curl -X POST http://localhost:5173/api/v1/assets \
 When calling with `Authorization: Bearer <jwt>`, add
 `X-Project-Id: <projectId>` — authenticated uploads must be project-scoped
 and the caller needs `create_asset` on that project (see [Authorization](#authorization)). Anonymous
-(demo-mode) uploads omit both headers and are tracked by `X-Session-Id`.
+(demo-mode) uploads omit both headers and are tracked by `X-Session-Id`. Read
+that ID from the response header of the first upload and keep it secret.
+Asset and version responses do not include it.
 
 **Asset and version responses.** Unset fields are left out, including in `currentVersion`. A missing `expiresAt` means the asset never expires. A missing `activeVersionId` means no version is pinned. Values inside `userMeta` stay as sent, including `null`.
 

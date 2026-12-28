@@ -316,7 +316,6 @@ export const assetMetadataSchema = component("Asset", z.object({
    */
   sha256: z.string().optional(),
   integrity: integritySchema.optional(),
-  sessionId: z.string().optional(),
   projectId: z.string().optional(),
   activeVersionId: z.string().optional(),
   description: z.string().optional(),
