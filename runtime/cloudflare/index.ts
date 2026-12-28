@@ -65,6 +65,7 @@ export default {
       if (surface !== "other" || url.pathname.startsWith("/api/") || url.pathname.startsWith("/files")) {
         const deps = buildDeps(env, buildingBeyondRequest(archives, (work) => ctx.waitUntil(work)));
         deps.auth.waitUntil = (work) => ctx.waitUntil(work);
+        deps.afterAnswer = (work) => ctx.waitUntil(work);
         const app = createApp(deps);
         dispatching = true;
         return await app.fetch(request, env, ctx);

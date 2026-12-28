@@ -82,8 +82,7 @@ export async function doUpload(filePath: string, opts: UploadOptions): Promise<v
   try {
     statSync(filePath);
   } catch {
-    console.error(`Error: File not found: ${filePath}`);
-    process.exit(1);
+    throw new Error(`File not found: ${filePath}`);
   }
 
   const packed = await zipToTemp(filePath);
@@ -96,9 +95,7 @@ export async function doUpload(filePath: string, opts: UploadOptions): Promise<v
 
 async function uploadAndConfigure(filePath: string, opts: UploadOptions): Promise<void> {
   if (await shouldBlockAnonymousUpload(opts.endpoint)) {
-    console.error("Error: Anonymous upload is disabled on this server.");
-    console.error("Please log in first: reearth-serve login");
-    process.exit(1);
+    throw new Error("Anonymous upload is disabled on this server. Please log in first: reearth-serve login");
   }
 
   const fileName = basename(filePath);
@@ -113,8 +110,7 @@ async function uploadAndConfigure(filePath: string, opts: UploadOptions): Promis
       (u) => uploadViaSession(opts.endpoint, u),
     );
     if (!large) {
-      console.error("Error: Server does not support presigned uploads; file is too large for direct upload.");
-      process.exit(1);
+      throw new Error("Server does not support presigned uploads; file is too large for direct upload.");
     }
     await finish(large, opts);
     return;
@@ -159,8 +155,7 @@ export async function doUploadVersion(assetId: string, filePath: string, opts: V
   try {
     statSync(filePath);
   } catch {
-    console.error(`Error: File not found: ${filePath}`);
-    process.exit(1);
+    throw new Error(`File not found: ${filePath}`);
   }
   const data = await sendVersion(assetId, filePath, opts);
   if (opts.json) {
@@ -184,8 +179,7 @@ async function sendVersion(assetId: string, filePath: string, opts: VersionUploa
       (u) => uploadVersionViaSession(endpoint, assetId, u, waitMs),
     );
     if (!large) {
-      console.error("Error: Server does not support presigned uploads; file is too large for direct upload.");
-      process.exit(1);
+      throw new Error("Server does not support presigned uploads; file is too large for direct upload.");
     }
     return large;
   }

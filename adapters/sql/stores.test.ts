@@ -101,7 +101,7 @@ describe("SqlProjectStore", () => {
     await store.save({ id: "solo", name: "S", createdAt: 100, updatedAt: 100, ownerId: "u1" });
     await store.save({ id: "other", name: "O", createdAt: 400, updatedAt: 400, ownerId: "u2", workspaceId: "ws1" });
 
-    const created = await store.list({ kind: "created", ownerId: "u1", memberOf: ["ws1"] });
+    const created = await store.list({ kind: "created", ownerId: "u1", withoutWorkspace: true, memberOf: ["ws1"] });
     expect(created.map((p) => p.id)).toEqual(["kept", "solo"]);
   });
 });
@@ -463,6 +463,21 @@ describe("SqlJobStore", () => {
     await jobs.save(job({ id: "j2", assetId: "a2", status: "completed" }));
 
     expect((await jobs.listStuckAssets(10)).map((j) => j.id)).toEqual(["j1"]);
+  });
+
+  test("listStuckAssets skips a deleted original even after an older release rewrites the asset", async () => {
+    const sql = db();
+    const jobs = new SqlJobStore(sql);
+    await new SqlMetadataStore(sql).save(asset({ status: "extracting", integrity: "verified", sha256: "a".repeat(64) }), 3600);
+    await jobs.save(job({ status: "completed" }));
+    expect(await jobs.listStuckAssets(10)).toHaveLength(1);
+
+    await sql.execute("UPDATE assets SET original_deleted_at = 1, size = 0, sha256 = NULL WHERE id = 'a1'");
+    expect(await jobs.listStuckAssets(10)).toEqual([]);
+
+    const columns = "id, filename, content_type, size, created_at, expires_at, status, integrity, sha256";
+    await sql.execute(`INSERT OR REPLACE INTO assets (${columns}) SELECT ${columns} FROM assets WHERE id = 'a1'`);
+    expect(await jobs.listStuckAssets(10)).toEqual([]);
   });
 });
 

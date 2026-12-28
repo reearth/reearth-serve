@@ -27,7 +27,7 @@ import type { Row, SqlClient, SqlResult, SqlValue } from "../../core/sql/port";
 import { compatDeleteByProject } from "./compat";
 import { storageKey } from "../../core/asset/usecase/shared";
 import { CLEANUP_REQUEUE, EXPIRED } from "./cleanup";
-import { originalUserMetaSteps, VERSION_ROWS } from "./original-versions";
+import { ORIGINAL_GONE, originalUserMetaSteps, VERSION_ROWS } from "./original-versions";
 import { rowToModel, modelToRow, encodeCursor, decodeCursor, queryAll, queryFirst } from "./helpers";
 import { EventRecorder } from "./events";
 import {
@@ -208,9 +208,9 @@ export class SqlProjectStore implements ProjectStore {
       : await queryAll(
         this.db,
         `SELECT * FROM projects WHERE owner_id = ?1
-           AND (workspace_id IS NULL OR workspace_id IN (SELECT value FROM json_each(?2)))
-           ORDER BY created_at DESC LIMIT ?3`,
-        [scope.ownerId, JSON.stringify(scope.memberOf), PROJECT_LIST_LIMIT],
+           AND ((?2 AND workspace_id IS NULL) OR workspace_id IN (SELECT value FROM json_each(?3)))
+           ORDER BY created_at DESC LIMIT ?4`,
+        [scope.ownerId, Number(scope.withoutWorkspace), JSON.stringify(scope.memberOf), PROJECT_LIST_LIMIT],
       );
     return rows.map((r) => rowToModel<Project>(r));
   }
@@ -387,7 +387,7 @@ export class SqlJobStore implements JobStore {
            AND j.type = 'archive-extraction'
            AND j.version_id IS NULL
            AND a.status IN ('pending', 'extracting')
-           AND a.original_deleted_at IS NULL
+           AND NOT ${ORIGINAL_GONE}
          ORDER BY j.updated_at ASC
          LIMIT ?1`,
       [limit],
