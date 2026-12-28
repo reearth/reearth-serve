@@ -1,4 +1,5 @@
 import type { JobQueue } from "../../core/queue/port";
+import { outside } from "../../core/request-log/times";
 import type { WebhookWake } from "../../core/webhook/deliver";
 
 /**
@@ -15,7 +16,8 @@ export class WebhookWaker implements JobQueue<WebhookWake> {
   constructor(private readonly deliver: (woken: () => Promise<void>) => Promise<unknown>) {}
 
   async send(_wake: WebhookWake, options?: { delaySeconds?: number }): Promise<void> {
-    setTimeout(() => void this.run(), (options?.delaySeconds ?? 0) * 1000).unref();
+    // A timer keeps the request that set it, and the sender is not part of that request.
+    setTimeout(() => void outside(() => this.run()), (options?.delaySeconds ?? 0) * 1000).unref();
   }
 
   private async run(): Promise<void> {

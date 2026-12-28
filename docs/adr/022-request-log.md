@@ -58,7 +58,11 @@ They would tell a caller why a request was refused, such as whether an asset exi
 - The S3-compatible API has one route, `/*`. Its operations differ only by `method`.
 - A Worker's clock moves only when it waits for I/O. `ms` there does not hold processor time.
 - A `put` of an upload lasts as long as its body takes to arrive, so `store.ms` of an upload is mostly the client's connection.
-- Not in the line: the time to send the body, the calls that a body makes while it is sent (a long file list reads its index then), work that goes on after the answer (a delete clears the stored files then; a call that began before the line was written still counts), requests to other services such as an external directory, and the web pages, which these apps do not serve. On Node, the scheduled run at `/internal/cron` has a line without the calls that empty the queues and sweep the key-value table.
+- Not in the line: the time to send the body, the calls that a body makes while it is sent (a long file list reads its index then), work that goes on after the answer (a delete clears the stored files then; a call that began before the line was written still counts), requests to other services such as an external directory, the web pages, which these apps do not serve, and on Node the object store calls that a container makes through Serve.
+- An object that comes from an upstream store has the route of the lookup in Serve that came first. The time of the upstream is in `ms` only.
+- A request that waits for the archive index that another request is reading shows that wait in `ms` only.
+- On Node, a request to the public port from a container has no line. It is refused before Serve handles it.
+- On Node, the scheduled run at `/internal/cron` has a line without the calls that empty the queues and sweep the key-value table.
 - The line does not replace the logs of the platform. On Cloudflare the platform's own entry for a request, with its address, stays until an operator turns it off.
 - `event`, `ms` and the names of the fields are what an operator's queries depend on. Changing one is a breaking change of the log.
 

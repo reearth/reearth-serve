@@ -143,12 +143,13 @@ export function buildNodeRuntime(env: Env = process.env, database?: SqlClient, p
     : null;
 
   const waker = new WebhookWaker(async (woken) => { if (webhooks) await deliverDue(webhooks, WEBHOOK_BUDGET, woken); });
+  const wakes = ports.queue(waker);
   const webhookSettings = parseWebhookSettings(env);
-  const recorder = new EventRecorder(sql, { webhooks: webhookSettings !== null, wake: () => waker.send({ kind: "webhook-wake" }) });
+  const recorder = new EventRecorder(sql, { webhooks: webhookSettings !== null, wake: () => wakes.send({ kind: "webhook-wake" }) });
   const stores = recordingStores(sql, recorder, { assignOriginals: config.originalVersions === "on", quotas: config.storageQuotas });
   const webhooks: WebhookDeps | null = buildWebhooks(webhookSettings, {
     sql, events: recorder, siteHosts: stores.siteHosts, hosts: config,
-    transport: (allowed) => new NodeWebhookTransport(new SystemAddressResolver(allowed), allowed), wake: waker,
+    transport: (allowed) => new NodeWebhookTransport(new SystemAddressResolver(allowed), allowed), wake: wakes,
   });
 
   const inline = inlineLimits(config.thumbnailMaxMegapixels);

@@ -25,7 +25,7 @@ class Tally {
   }
 
   at(now: number): Wait {
-    return { calls: this.#calls, ms: this.#ms + (this.#open > 0 ? now - this.#since : 0) };
+    return { calls: this.#calls, ms: Math.round(this.#ms + (this.#open > 0 ? now - this.#since : 0)) };
   }
 }
 
@@ -38,19 +38,22 @@ export interface Route {
   pattern: string;
 }
 
+/** A clock that cannot go back. */
+const clock = () => performance.now();
+
 /** What one request waited for, and which route answered it. */
 export class RequestTimes {
-  readonly #started = Date.now();
+  readonly #started = clock();
   readonly #waits: Record<WaitKind, Tally> = { db: new Tally(), store: new Tally(), kv: new Tally(), queue: new Tally() };
   #route: Route | null = null;
 
   async during<T>(kind: WaitKind, call: () => Promise<T>): Promise<T> {
     const tally = this.#waits[kind];
-    tally.begin(Date.now());
+    tally.begin(clock());
     try {
       return await call();
     } finally {
-      tally.end(Date.now());
+      tally.end(clock());
     }
   }
 
@@ -60,9 +63,9 @@ export class RequestTimes {
   }
 
   soFar(): { ms: number; route: Route | null } & Record<WaitKind, Wait> {
-    const now = Date.now();
+    const now = clock();
     const { db, store, kv, queue } = this.#waits;
-    return { ms: now - this.#started, route: this.#route, db: db.at(now), store: store.at(now), kv: kv.at(now), queue: queue.at(now) };
+    return { ms: Math.round(now - this.#started), route: this.#route, db: db.at(now), store: store.at(now), kv: kv.at(now), queue: queue.at(now) };
   }
 }
 
@@ -72,6 +75,9 @@ const current = new AsyncLocalStorage<RequestTimes>();
 export const currentTimes = (): RequestTimes | undefined => current.getStore();
 
 export const within = <T>(times: RequestTimes, work: () => T): T => current.run(times, work);
+
+/** Runs work that a request starts and does not wait for, so that its calls are not counted. */
+export const outside = <T>(work: () => T): T => current.exit(work);
 
 /** Runs `call`, and counts it when it belongs to a request that is being logged. */
 export function waiting<T>(kind: WaitKind, call: () => Promise<T>): Promise<T> {

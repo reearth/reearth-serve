@@ -15,7 +15,7 @@ const settled = () => new Promise((resolve) => setImmediate(resolve));
 beforeEach(() => {
   now = 1_000;
   lines = [];
-  vi.spyOn(Date, "now").mockImplementation(() => now);
+  vi.spyOn(performance, "now").mockImplementation(() => now);
   vi.spyOn(console, "log").mockImplementation((line: string) => { lines.push(JSON.parse(line)); });
 });
 afterEach(() => { vi.restoreAllMocks(); });
@@ -139,6 +139,11 @@ describe("the words of a line", () => {
     await logged({ method: "GET", location }, () => new Response());
     expect(lines[0].at).toBe(word);
   });
+});
+
+test("a line that cannot be written does not cost the answer", async () => {
+  vi.mocked(console.log).mockImplementation(() => { throw new Error("no output"); });
+  expect(await (await logged({ method: "GET" }, () => new Response("ok"))).text()).toBe("ok");
 });
 
 test("REQUEST_LOG is on, unset or an error", () => {
