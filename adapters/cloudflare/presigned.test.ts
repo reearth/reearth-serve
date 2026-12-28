@@ -1,3 +1,4 @@
+import { errorXml, fakeStore } from "../s3/fake-store";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { R2PresignedUrlGenerator } from "./presigned";
 
@@ -56,6 +57,28 @@ describe("R2PresignedUrlGenerator checksum (ADR-017 §2)", () => {
 
 describe("R2PresignedUrlGenerator.completeMultipartUpload", () => {
   afterEach(() => void vi.unstubAllGlobals());
+
+  test.each([
+    [400, "InvalidPart"], [400, "InvalidPartOrder"], [400, "EntityTooSmall"], [200, "InvalidPart"],
+  ] as const)("recognizes rejected parts in a %i %s response", async (status, code) => {
+    const store = await fakeStore((_, res) => void res.writeHead(status).end(errorXml(code)));
+    const urls = new R2PresignedUrlGenerator({ endpoint: store.config.endpoint, accessKeyId: "test", secretAccessKey: "test", bucket: "bkt" });
+    await expect(urls.completeMultipartUpload("a", "id", [])).rejects.toMatchObject({ name: "InvalidPartsError" });
+  });
+
+  test.each([
+    [400, errorXml("InvalidPartNumber")], [503, errorXml("InvalidPart")], [200, "unreadable"],
+    [400, "<Error><Code>InvalidPart</Code>"], [200, "<Other><Code>InvalidPart</Code></Other>"],
+  ] as const)("keeps other store failures separate (%i %s)", async (status, body) => {
+    // Make the signed client's retry delays deterministic.
+    using random = vi.spyOn(Math, "random").mockReturnValue(0);
+    const store = await fakeStore((_, res) => void res.writeHead(status).end(body));
+    const urls = new R2PresignedUrlGenerator({ endpoint: store.config.endpoint, accessKeyId: "test", secretAccessKey: "test", bucket: "bkt" });
+    const error = await urls.completeMultipartUpload("a", "id", []).catch((e) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(error.name).not.toBe("InvalidPartsError");
+    expect(error.message).not.toContain("it broke");
+  });
 
   async function sentFor(etag: string): Promise<string> {
     const fetch = vi.fn(async (_: Request) => new Response("<CompleteMultipartUploadResult/>"));

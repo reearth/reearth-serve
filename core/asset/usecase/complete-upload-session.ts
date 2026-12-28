@@ -451,7 +451,7 @@ if (import.meta.vitest) {
     const result = await completeUploadSession(sessions, writes, metadata, st, presigned, (await sessions.find(session.uploadId))!, 3600, "https://example.com", undefined, { blobRefs });
     expect(result?.asset).toBe(existing);
     expect(writes.createAsset).not.toHaveBeenCalled();
-    expect(sessions.delete).toHaveBeenCalledOnce();
+    expect(sessions.delete).not.toHaveBeenCalled();
   });
 
   // --- ADR-017 §2: integrity at completion ---

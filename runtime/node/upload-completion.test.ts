@@ -7,6 +7,9 @@
 import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { siteFixture, token } from "../../adapters/memory/site-fixture";
+import { errorXml, fakeStore } from "../../adapters/s3/fake-store";
+import { S3PresignedUrlGenerator } from "../../adapters/s3/presigned";
+import { versionStorageKey } from "../../core/asset/usecase/shared";
 import { createApp } from "../../core/app";
 import { buildNodeRuntime, type NodeRuntime } from "./deps";
 
@@ -17,7 +20,7 @@ let app: ReturnType<typeof createApp>;
 let caller: string;
 
 async function start(blobStorage: string) {
-  runtime = buildNodeRuntime({ ANONYMOUS_UPLOAD_ENABLED: "true", BLOB_STORAGE_ENABLED: blobStorage });
+  runtime = buildNodeRuntime({ ANONYMOUS_UPLOAD_ENABLED: "true", ORIGINAL_VERSIONS: "on", BLOB_STORAGE_ENABLED: blobStorage });
   runtime.deps.presignedUrls = {
     generatePutUrl: async (key) => ({ url: `https://store.example/${key}`, headers: {} }),
     createMultipartUpload: async () => "mp-1",
@@ -44,8 +47,8 @@ const put = (id: string) =>
 const complete = (id: string) => call("POST", `/api/v1/assets/uploads/${id}/complete`);
 const publicRead = async (id: string) => (await app.fetch(new Request(`http://localhost/files/${id}/f.txt`))).status;
 
-async function openSession(partCount?: number): Promise<string> {
-  const res = await call("POST", "/api/v1/assets/uploads", {
+async function openSession(partCount?: number, assetId?: string): Promise<string> {
+  const res = await call("POST", assetId ? `/api/v1/assets/${assetId}/uploads` : "/api/v1/assets/uploads", {
     filename: "f.txt", contentType: "text/plain", size: BODY.length, contentEncoding: "identity", ...(partCount && { partCount }),
     sha256: createHash("sha256").update(BODY).digest("hex"),
   });
@@ -176,5 +179,223 @@ describe("the caller of a completion", () => {
     expect((await as({})).status).toBe(404);
     expect(await runtime.deps.metadata.find(id)).toBeNull();
     expect((await as({ "X-Session-Id": caller })).status).toBe(201);
+  });
+});
+
+async function missing(res: Response) {
+  expect(res.status).toBe(404);
+  return { headers: [...res.headers], bytes: new Uint8Array(await res.arrayBuffer()) };
+}
+
+describe("repeating a completed upload", () => {
+  beforeEach(() => start("true"));
+
+  test("one asset lookup on completion, then one after a version miss, with no further writes", async () => {
+    const id = await openSession();
+    await put(id);
+    const { metadata, versions, writes, uploadSessions } = runtime.deps;
+    const assets = vi.spyOn(metadata, "find");
+    const version = vi.spyOn(versions, "find");
+    const write = vi.spyOn(writes, "createAsset");
+    const remove = vi.spyOn(uploadSessions, "delete");
+    const first = await complete(id);
+    expect(first.status).toBe(201);
+    expect([assets.mock.calls.length, version.mock.calls.length]).toEqual([1, 0]);
+    const repeat = await complete(id);
+    expect([assets.mock.calls.length, version.mock.calls.length]).toEqual([2, 1]);
+    expect(repeat.status).toBe(201);
+    expect(await repeat.json()).toEqual(await first.json());
+    expect(write).toHaveBeenCalledOnce();
+    expect(remove).toHaveBeenCalledOnce();
+
+    app = createApp({ ...runtime.deps, anonymousUploadEnabled: false });
+    expect(await missing(await complete(id))).toEqual(await missing(await complete("0".repeat(16))));
+  });
+
+  test("a different anonymous session and a deleted asset look like a missing session", async () => {
+    const id = await openSession();
+    await put(id);
+    expect((await complete(id)).status).toBe(201);
+    const owner = caller;
+    caller = "";
+    await openSession();
+    expect(await missing(await complete(id))).toEqual(await missing(await complete("0".repeat(16))));
+    caller = owner;
+    await restrictAndDelete(id);
+    expect(await missing(await complete(id))).toEqual(await missing(await complete("0".repeat(16))));
+  });
+
+  test("a direct upload ID gives its owner the asset, and the URL follows the surviving version", async () => {
+    const upload = async (path: string, body: string, filename: string) => {
+      const response = await app.fetch(new Request(`http://localhost/api/v1/assets${path}`, {
+        method: "POST", body, headers: {
+          "X-Filename": filename, "Content-Length": String(body.length), ...(caller && { "X-Session-Id": caller }),
+        },
+      }));
+      expect(response.status).toBe(201);
+      caller ||= response.headers.get("X-Session-Id") ?? "";
+      return response.json() as Promise<{ asset: { id: string } }>;
+    };
+    const { asset } = await upload("", "first", "first.txt");
+    const id = asset.id;
+    const original = (await runtime.deps.versions.findByAssetAndNumber(id, 0))!;
+    expect((await complete(original.id)).status).toBe(404);
+    expect((await complete(id)).status).toBe(201);
+    await upload(`/${id}`, "second", "second.txt");
+    expect((await call("DELETE", `/api/v1/assets/${id}/versions/${original.id}`)).status).toBe(204);
+    const get = await call("GET", `/api/v1/assets/${id}`);
+    expect(get.status).toBe(200);
+    const result = await complete(id);
+    expect(result.status).toBe(201);
+    const reply = await result.json() as { asset: object; url: string };
+    expect(await get.json()).toMatchObject({ asset: reply.asset });
+    expect(reply.url).toContain("/first.txt");
+    expect(await (await call("GET", new URL(reply.url).pathname)).text()).toBe("second");
+  });
+
+  test("two simultaneous completions return one asset and one expiry", async () => {
+    const id = await openSession();
+    await put(id);
+    const { writes } = runtime.deps;
+    const write = writes.createAsset.bind(writes);
+    let faster: Response | undefined;
+    vi.spyOn(writes, "createAsset").mockImplementationOnce(async (input) => {
+      faster = await complete(id);
+      return write(input);
+    });
+    const slower = await complete(id);
+    expect([faster?.status, slower.status]).toEqual([201, 201]);
+    expect(await slower.json()).toEqual(await faster!.json());
+  });
+});
+
+describe("project upload results", () => {
+  const request = async (user: string, path: string, method = "POST", body?: object) =>
+    app.fetch(new Request(`http://localhost/api/v1/assets/${path}`, {
+      method, headers: {
+        ...(user && { Authorization: `Bearer ${await token(user)}` }), "X-Project-Id": "p1",
+        ...(body && { "Content-Type": "application/json" }),
+      },
+      ...(body && { body: JSON.stringify(body) }),
+    }));
+  const finish = (user: string, id: string) => request(user, `uploads/${id}/complete`);
+  const unknown = "0".repeat(16);
+  let id: string;
+
+  beforeEach(async () => {
+    await start("false");
+    const { deps, members } = await siteFixture();
+    for (const role of ["editor", "viewer"] as const) {
+      await members.save({ workspaceId: "ws1", userId: role, role, createdAt: 0, updatedAt: 0 });
+    }
+    const { scope } = await deps.tenancy.enter(null);
+    vi.spyOn(scope.authorizer, "check").mockImplementation(async ({ principal, action }) =>
+      principal.id !== "editor" || action !== "read_asset");
+    await runtime.deps.projects.save((await deps.projects.find("p1"))!);
+    app = createApp({ ...runtime.deps, auth: deps.auth, tenancy: deps.tenancy, siteHostSuffix: ".example.test" });
+    const opened = await request("u1", "uploads", "POST", {
+      filename: "my file.tar", size: BODY.length, contentEncoding: "identity",
+      sha256: createHash("sha256").update(BODY).digest("hex"),
+    });
+    expect(opened.status).toBe(201);
+    id = (await opened.json() as { uploadId: string }).uploadId;
+    await runtime.deps.storage.put(`assets/${id}/my file.tar`, new Blob([BODY]).stream(), "application/x-tar", BODY.length);
+  });
+
+  test("another member with both permissions gets the same archive and URLs", async () => {
+    const first = await finish("editor", id);
+    expect(first.status).toBe(201);
+    const reply = await first.json();
+    expect(reply).toMatchObject({ siteUrl: expect.stringContaining(id), url: expect.stringContaining("my%20file.tar") });
+    const repeat = await finish("u1", id);
+    expect(repeat.status).toBe(201);
+    expect(await repeat.json()).toEqual(reply);
+    for (const user of ["viewer", "outside", ""]) {
+      expect(await missing(await finish(user, id))).toEqual(await missing(await finish(user, unknown)));
+    }
+  });
+
+  test.each(["gone", "readable", "concurrent"])("creation alone cannot read a restricted result, session %s", async (state) => {
+    const { metadata, uploadSessions, writes } = runtime.deps;
+    const session = await uploadSessions.find(id);
+    async function restrict() {
+      expect((await finish("u1", id)).status).toBe(201);
+      await metadata.setProtection(id, { access: "restricted" });
+      expect((await request("editor", id, "GET")).status).toBe(404);
+    }
+    if (state === "concurrent") {
+      const write = writes.createAsset.bind(writes);
+      vi.spyOn(writes, "createAsset").mockImplementationOnce(async (input) => {
+        await restrict();
+        return write(input);
+      });
+    } else {
+      await restrict();
+      if (state === "readable") vi.spyOn(uploadSessions, "find").mockResolvedValueOnce(session);
+    }
+    const remove = vi.spyOn(uploadSessions, "delete");
+    expect(await missing(await finish("editor", id))).toEqual(await missing(await finish("editor", unknown)));
+    expect(remove).toHaveBeenCalledTimes(state === "concurrent" ? 1 : 0);
+  });
+});
+
+describe("multipart completion", () => {
+  beforeEach(() => start("false"));
+
+  test.each(["asset", "version"])("the %s session and its reservation survive a rejected part", async (kind) => {
+    const parent = kind === "version" ? await openSession() : undefined;
+    if (parent) {
+      await put(parent);
+      expect((await complete(parent)).status).toBe(201);
+    }
+    const id = await openSession(2, parent);
+    const key = parent ? versionStorageKey(parent, id, "f.txt") : `assets/${id}/f.txt`;
+    const { blobRefs, uploadSessions, presignedUrls, storage } = runtime.deps;
+    const session = await uploadSessions.find(id);
+    const reservation = await blobRefs.find(key);
+    expect(reservation?.state).toBe("uploading");
+    const { client } = await fakeStore(async (req, res) => {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      if (body.includes("<ETag>wrong</ETag>")) return void res.writeHead(400).end(errorXml("InvalidPart"));
+      await storage.put(key, new Blob([BODY]).stream(), "text/plain", BODY.length);
+      res.end("<CompleteMultipartUploadResult/>");
+    });
+    const store = new S3PresignedUrlGenerator(client);
+    presignedUrls!.completeMultipartUpload = store.completeMultipartUpload.bind(store);
+    const finish = (etag: string) => call("POST", `/api/v1/assets/uploads/${id}/complete`, {
+      parts: [{ partNumber: 1, etag }, { partNumber: 2, etag: "b" }],
+    });
+    const denied = await finish("wrong");
+    expect(denied.status).toBe(400);
+    const problem = await denied.json();
+    expect(problem).toMatchObject({ code: "invalid_parts", status: 400 });
+    expect(JSON.stringify(problem)).not.toContain("it broke");
+    expect(await uploadSessions.find(id)).toEqual(session);
+    expect(await blobRefs.find(key)).toEqual(reservation);
+    expect((await finish("a")).status).toBe(201);
+  });
+
+  test.each([[400, "Unknown"], [503, "InvalidPart"]] as const)("a %i %s stays a server failure", async (status, code) => {
+    const id = await openSession(2);
+    const { client } = await fakeStore((_, res) => void res.writeHead(status).end(errorXml(code)));
+    const store = new S3PresignedUrlGenerator(client);
+    runtime.deps.presignedUrls!.completeMultipartUpload = store.completeMultipartUpload.bind(store);
+    const res = await call("POST", `/api/v1/assets/uploads/${id}/complete`, { parts: [{ partNumber: 1, etag: "a" }] });
+    expect(res.status).toBe(500);
+    expect(await res.json()).toMatchObject({ code: "internal_error" });
+    expect(await runtime.deps.uploadSessions.find(id)).not.toBeNull();
+  });
+
+  test("an object assembled despite a part error completes normally", async () => {
+    const id = await openSession(2);
+    const { client } = await fakeStore(async (_, res) => {
+      await put(id);
+      res.writeHead(400).end(errorXml("InvalidPart"));
+    });
+    const store = new S3PresignedUrlGenerator(client);
+    runtime.deps.presignedUrls!.completeMultipartUpload = store.completeMultipartUpload.bind(store);
+    const res = await call("POST", `/api/v1/assets/uploads/${id}/complete`, { parts: [{ partNumber: 1, etag: "a" }] });
+    expect(res.status).toBe(201);
   });
 });

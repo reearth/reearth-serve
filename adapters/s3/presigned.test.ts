@@ -140,6 +140,26 @@ describe("signing many URLs", () => {
 });
 
 describe("completing an upload", () => {
+  test.each([
+    [400, "InvalidPart"], [400, "InvalidPartOrder"], [400, "EntityTooSmall"], [200, "InvalidPart"],
+  ] as const)("recognizes rejected parts in a %i %s response", async (status, code) => {
+    const store = await fakeStore((_, res) => void res.writeHead(status).end(errorXml(code)));
+    const urls = new S3PresignedUrlGenerator(store.client);
+    await expect(urls.completeMultipartUpload("a", "id", [])).rejects.toMatchObject({ name: "InvalidPartsError" });
+  });
+
+  test.each([
+    [400, errorXml("InvalidPartNumber")], [503, errorXml("InvalidPart")], [200, "unreadable"],
+    [400, "<Error><Code>InvalidPart</Code>"], [200, "<Other><Code>InvalidPart</Code></Other>"],
+  ] as const)("keeps other store failures separate (%i %s)", async (status, body) => {
+    const store = await fakeStore((_, res) => void res.writeHead(status).end(body));
+    const urls = new S3PresignedUrlGenerator(store.client);
+    const error = await urls.completeMultipartUpload("a", "id", []).catch((e) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(error.name).not.toBe("InvalidPartsError");
+    expect(error.message).not.toContain("it broke");
+  });
+
   test("sends the parts in order and leaves the caller's list alone", async () => {
     let body = "";
     const store = await fakeStore(async (req, res) => {
