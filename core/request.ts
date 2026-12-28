@@ -13,8 +13,10 @@ const issues = z.array(z.object({
   keys: z.array(z.string()).optional(),
 }));
 
+type QuerySchema = z.ZodObject | z.ZodPipe<z.ZodObject>;
+
 function validate<T extends "param" | "query" | "json">(target: T) {
-  return <S extends z.ZodObject>(schema: S) => validator(target, schema, (result) => {
+  return <S extends T extends "query" ? QuerySchema : z.ZodObject>(schema: S) => validator(target, schema, (result) => {
     if (!result.success) return invalidRequest(issues.parse(result.error));
   });
 }
@@ -24,9 +26,10 @@ export const jsonBody = validate("json");
 
 const queryNames = new WeakMap<object, Set<string>>();
 
-export function query<S extends z.ZodObject>(schema: S) {
+export function query<S extends QuerySchema>(schema: S) {
   const handler = validate("query")(schema);
-  queryNames.set(handler, new Set(Object.keys(schema.shape)));
+  const input = schema instanceof z.ZodObject ? schema : schema.in;
+  queryNames.set(handler, new Set(Object.keys(input.shape)));
   return handler;
 }
 

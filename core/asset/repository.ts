@@ -1,3 +1,4 @@
+import type { Page } from "../page";
 import type { AssetMetadata, AssetVersion, StoredFile, UploadSession, UploadPart } from "./model";
 import type { Job } from "../job/model";
 import type { SiteHost } from "../site/repository";
@@ -78,10 +79,8 @@ export type ListScope =
   | { kind: "workspace"; workspaceId: string }
   | { kind: "visible"; workspaceIds: readonly string[]; ownerId: string | null };
 
-export interface ListOptions {
+export interface ListOptions extends Partial<Page> {
   scope: ListScope;
-  limit?: number;
-  cursor?: string;
 }
 
 export interface MetadataStore {
@@ -148,7 +147,7 @@ export interface VersionStore {
    */
   save(version: AssetVersion): Promise<AssetVersion>;
   find(id: string): Promise<AssetVersion | null>;
-  findByAssetId(assetId: string, options?: { limit?: number; cursor?: string }): Promise<ListResult<AssetVersion>>;
+  findByAssetId(assetId: string, options?: Page): Promise<ListResult<AssetVersion>>;
   findLatest(assetId: string): Promise<AssetVersion | null>;
   /**
    * By the ID of an asset or of a version. For a version's ID, `version` is

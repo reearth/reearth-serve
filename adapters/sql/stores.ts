@@ -28,7 +28,8 @@ import { CALLER_HAS_ROLE } from "./members";
 import { storageKey } from "../../core/asset/usecase/shared";
 import { CLEANUP_REQUEUE, EXPIRED } from "./cleanup";
 import { ORIGINAL_GONE, originalUserMetaSteps, VERSION_ROWS } from "./original-versions";
-import { rowToModel, modelToRow, encodeCursor, decodeCursor, queryAll, queryFirst } from "./helpers";
+import { encodeCursor, type Page } from "../../core/page";
+import { rowToModel, modelToRow, queryAll, queryFirst } from "./helpers";
 import { EventRecorder } from "./events";
 import {
   activeVersionChanged, assetAccessChanged, assetDeleted, assetStatusChanged, assetUpdated, versionCreated, versionDeleted,
@@ -256,13 +257,10 @@ export class SqlJobStore implements JobStore {
     let bindIdx = binds.length + 1;
 
     let cursorClause = "";
-    if (options.cursor) {
-      const decoded = decodeCursor(options.cursor);
-      if (decoded) {
-        cursorClause = ` AND (created_at < ?${bindIdx} OR (created_at = ?${bindIdx} AND id < ?${bindIdx + 1}))`;
-        binds.push(decoded.createdAt, decoded.id);
-        bindIdx += 2;
-      }
+    if (options.after) {
+      cursorClause = ` AND (created_at < ?${bindIdx} OR (created_at = ?${bindIdx} AND id < ?${bindIdx + 1}))`;
+      binds.push(options.after.position, options.after.id);
+      bindIdx += 2;
     }
 
     const sql = `SELECT * FROM jobs WHERE ${clause}${cursorClause} ORDER BY created_at DESC, id DESC LIMIT ?${bindIdx}`;
@@ -271,9 +269,8 @@ export class SqlJobStore implements JobStore {
     const rows = await queryAll(this.db, sql, binds);
     const hasMore = rows.length > limit;
     const items = rows.slice(0, limit).map(rowToJob);
-    const cursor = hasMore && items.length > 0
-      ? encodeCursor(items[items.length - 1].createdAt, items[items.length - 1].id)
-      : undefined;
+    const last = items[items.length - 1];
+    const cursor = hasMore && last ? encodeCursor({ position: last.createdAt, id: last.id }) : undefined;
 
     return { items, cursor };
   }
@@ -582,13 +579,10 @@ export class SqlMetadataStore implements MetadataStore {
     let bindIdx = binds.length + 1;
 
     let cursorClause = "";
-    if (options.cursor) {
-      const decoded = decodeCursor(options.cursor);
-      if (decoded) {
-        cursorClause = ` AND (created_at < ?${bindIdx} OR (created_at = ?${bindIdx} AND id < ?${bindIdx + 1}))`;
-        binds.push(decoded.createdAt, decoded.id);
-        bindIdx += 2;
-      }
+    if (options.after) {
+      cursorClause = ` AND (created_at < ?${bindIdx} OR (created_at = ?${bindIdx} AND id < ?${bindIdx + 1}))`;
+      binds.push(options.after.position, options.after.id);
+      bindIdx += 2;
     }
 
     const sql = `SELECT * FROM assets WHERE ${clause}${cursorClause} ORDER BY created_at DESC, id DESC LIMIT ?${bindIdx}`;
@@ -597,9 +591,8 @@ export class SqlMetadataStore implements MetadataStore {
     const rows = await queryAll(this.db, sql, binds);
     const hasMore = rows.length > limit;
     const items = rows.slice(0, limit).map((r) => parseAssetRow(r));
-    const cursor = hasMore && items.length > 0
-      ? encodeCursor(items[items.length - 1].createdAt, items[items.length - 1].id)
-      : undefined;
+    const last = items[items.length - 1];
+    const cursor = hasMore && last ? encodeCursor({ position: last.createdAt, id: last.id }) : undefined;
 
     return { items, cursor };
   }
@@ -767,7 +760,7 @@ export class SqlVersionStore implements VersionStore {
     return parseVersionRow(row);
   }
 
-  async findByAssetId(assetId: string, options?: { limit?: number; cursor?: string }): Promise<ListResult<AssetVersion>> {
+  async findByAssetId(assetId: string, options?: Page): Promise<ListResult<AssetVersion>> {
     const limit = options?.limit ?? 20;
     const binds: SqlValue[] = [assetId];
     let bindIdx = 2;
@@ -775,13 +768,10 @@ export class SqlVersionStore implements VersionStore {
 
     // The cursor's number is the version's, the order of the list. Uploads
     // finish in any order, so `created_at` can disagree with it.
-    if (options?.cursor) {
-      const decoded = decodeCursor(options.cursor);
-      if (decoded) {
-        cursorCondition = ` AND version < ?${bindIdx}`;
-        binds.push(decoded.createdAt);
-        bindIdx += 1;
-      }
+    if (options?.after) {
+      cursorCondition = ` AND version < ?${bindIdx}`;
+      binds.push(options.after.position);
+      bindIdx += 1;
     }
 
     const sql = `SELECT * FROM ${VERSION_ROWS} WHERE asset_id = ?1${cursorCondition} ORDER BY version DESC LIMIT ?${bindIdx}`;
@@ -790,9 +780,8 @@ export class SqlVersionStore implements VersionStore {
     const rows = await queryAll(this.db, sql, binds);
     const hasMore = rows.length > limit;
     const items = rows.slice(0, limit).map((r) => parseVersionRow(r));
-    const cursor = hasMore && items.length > 0
-      ? encodeCursor(items[items.length - 1].version, items[items.length - 1].id)
-      : undefined;
+    const last = items[items.length - 1];
+    const cursor = hasMore && last ? encodeCursor({ position: last.version, id: last.id }) : undefined;
 
     return { items, cursor };
   }

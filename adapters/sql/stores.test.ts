@@ -1,3 +1,4 @@
+import { paginationQuerySchema } from "../../shared/openapi";
 // The repository layer, exercised against a real SQLite engine
 // (`adapters/memory/sqlite-node.ts`) instead of a hand-written D1 mock. The SQL is
 // the same string the Worker sends to D1, so a syntax or column mistake fails
@@ -318,7 +319,7 @@ describe("SqlMetadataStore", () => {
     expect(page1.items.map((a) => a.id)).toEqual(["a3", "a2"]);
     expect(page1.cursor).toBeDefined();
 
-    const page2 = await store.list({ scope: { kind: "project", projectId: "p1" }, limit: 2, cursor: page1.cursor });
+    const page2 = await store.list({ scope: { kind: "project", projectId: "p1" }, ...paginationQuerySchema.parse({ limit: "2", cursor: page1.cursor }) });
     expect(page2.items.map((a) => a.id)).toEqual(["a1"]);
     expect(page2.cursor).toBeUndefined();
   });

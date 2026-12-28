@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Serve API",
-    "description": "Spatial Data Delivery API. Except for health and documentation, /api/v1 rejects unknown query parameters and rejects If-Match and Idempotency-Key on writes with 400 invalid_request.",
+    "description": "Spatial Data Delivery API. Except for health and documentation, /api/v1 rejects unknown query parameters and rejects If-Match and Idempotency-Key on writes with 400 invalid_request. For lists other than events, pass each returned cursor with the same filters until a response omits it. Follow this rule even for lists that fit on one page today. Rows added or deleted between requests may appear or be missing.",
     "version": "1.0.0"
   },
   "servers": [
@@ -3034,17 +3034,19 @@
         "in": "query",
         "name": "limit",
         "schema": {
-          "type": "string"
+          "type": "string",
+          "pattern": "^[1-9]\\d*$"
         },
-        "description": "Page size. Default 20, maximum 100."
+        "description": "Page size from 1 to 100 in decimal digits without leading zeros. Default 20."
       },
       "Cursor": {
         "in": "query",
         "name": "cursor",
         "schema": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 128
         },
-        "description": "Opaque cursor from the previous page's `cursor`; omit for the first page."
+        "description": "Omit for the first page. Pass the previous page's cursor unchanged until a page has no cursor."
       },
       "WorkspaceFilter": {
         "in": "query",

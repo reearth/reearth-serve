@@ -1,3 +1,4 @@
+import { pageQuery, withPage } from "../core/page";
 import { z } from "zod";
 import {
   assetMetadataSchema, assetUploadResultSchema, assetVersionSchema, jobSchema,
@@ -108,15 +109,11 @@ export const siteHostParamSchema = z.object({ id: z.string(), hostname: z.string
 
 // --- Query schemas ---
 
-export const paginationQuerySchema = z.object({
-  limit: z.string().optional().describe("Page size. Default 20, maximum 100."),
-  cursor: z.string().optional().describe("Opaque cursor from the previous page's `cursor`; omit for the first page."),
-});
-
-export const scopedListQuerySchema = paginationQuerySchema.extend({
+export const paginationQuerySchema = pageQuery({ default: 20, max: 100 });
+export const scopedListQuerySchema = paginationQuerySchema.in.extend({
   workspaceId: z.string().optional(),
   projectId: z.string().optional(),
-});
+}).transform(withPage);
 
 export const projectListQuerySchema = z.object({
   workspaceId: z.string().optional(),

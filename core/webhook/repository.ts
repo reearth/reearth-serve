@@ -1,3 +1,4 @@
+import type { Page } from "../page";
 import type { Actor, EndpointField, EventFilter, EventRecord, EventType } from "../event/model";
 import type { DeliveryError, DeliveryKind, WebhookDelivery, WebhookEndpoint } from "./model";
 import type { SealedSecret, SecretOwner } from "./secret";
@@ -52,6 +53,7 @@ export type Settlement =
     gone: boolean;
   };
 
+export type DeliveryQuery = Page & { status?: DeliveryStatus };
 export type DeliveryStatus = "pending" | "succeeded" | "failed";
 
 export type ManualRefusal = "disabled" | "rate_limited" | "not_found";
@@ -70,7 +72,7 @@ export interface WebhookStore {
   /** Nothing is sent from then on; `deleteOrphans` deletes its deliveries. False when there was nothing to delete. */
   delete(projectId: string, id: string, actor: Actor): Promise<boolean>;
 
-  listDeliveries(projectId: string, endpointId: string, query: { status?: DeliveryStatus; limit: number; cursor?: string }): Promise<ListedDelivery>;
+  listDeliveries(projectId: string, endpointId: string, query: DeliveryQuery): Promise<ListedDelivery>;
   createTest(endpoint: SecretOwner, delivery: { eventId: string; eventType: EventType }): Promise<WebhookDelivery | ManualRefusal>;
   /** All of the selected events, or none. Event IDs of another project are left out. */
   replay(endpoint: SecretOwner, selection: ReplaySelection): Promise<WebhookDelivery[] | ManualRefusal>;

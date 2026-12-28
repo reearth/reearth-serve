@@ -47,31 +47,30 @@ jobRoutes.get("/",
     const jobs = c.get("jobs");
     const user = c.get("user");
     const sessionId = c.get("sessionId");
-    const { limit: limitStr, cursor, workspaceId, projectId } = c.req.valid("query");
-    const limit = Math.min(parseInt(limitStr || "20", 10), 100);
+    const { workspaceId, projectId, ...page } = c.req.valid("query");
 
     if (!user) {
       if (!sessionId) return c.json({ jobs: [], cursor: undefined });
-      const result = await jobs.list({ limit, cursor, scope: { kind: "session", sessionId } });
+      const result = await jobs.list({ ...page, scope: { kind: "session", sessionId } });
       return c.json({ jobs: result.items, cursor: result.cursor });
     }
 
     if (projectId) {
       const access = await authorizeProject(accessCtx(c), projectId, "read_job");
       if (!access.ok) return deniedResponse(c, access, { notFound: "project_not_found" });
-      const result = await jobs.list({ limit, cursor, scope: { kind: "project", projectId } });
+      const result = await jobs.list({ ...page, scope: { kind: "project", projectId } });
       return c.json({ jobs: result.items, cursor: result.cursor });
     }
 
     if (workspaceId) {
       const access = await authorizeWorkspace(accessCtx(c), workspaceId, "read");
       if (!access.ok) return deniedResponse(c, access, { notFound: "workspace_not_found" });
-      const result = await jobs.list({ limit, cursor, scope: { kind: "workspace", workspaceId } });
+      const result = await jobs.list({ ...page, scope: { kind: "workspace", workspaceId } });
       return c.json({ jobs: result.items, cursor: result.cursor });
     }
 
     const workspaceIds = (await c.get("tenancy").members.listForCaller()).map((m) => m.workspaceId);
-    const result = await jobs.list({ limit, cursor, scope: { kind: "visible", workspaceIds, ownerId: ownerIdOf(user) } });
+    const result = await jobs.list({ ...page, scope: { kind: "visible", workspaceIds, ownerId: ownerIdOf(user) } });
     return c.json({ jobs: result.items, cursor: result.cursor });
   },
 );

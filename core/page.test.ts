@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, test } from "vitest";
+import { z } from "zod";
 import { createSqliteClient } from "../adapters/memory/sqlite-node";
 import { buildNodeRuntime } from "../runtime/node/deps";
 import { createApp } from "./app";
@@ -9,10 +10,15 @@ const { deps } = buildNodeRuntime({
   BASE_URL: "http://localhost",
   WEBHOOK_SECRET_KEYS: JSON.stringify({ active: "k", keys: { k: Buffer.alloc(32, 9).toString("base64") } }),
 }, db);
-const app = createApp({
-  ...deps,
-  tenancy: { enter: async () => ({ ...await deps.tenancy.enter(null, { readAhead: false }), user: { id: "u", sub: "u" } }) },
-});
+
+function asUser(id: string) {
+  return createApp({
+    ...deps,
+    tenancy: { enter: async () => ({ ...await deps.tenancy.enter(null, { readAhead: false }), user: { id, sub: id } }) },
+  });
+}
+
+const app = asUser("u");
 
 beforeAll(async () => {
   await db.execute("INSERT INTO projects (id, name, owner_id, created_at, updated_at) VALUES ('p', 'P', 'u', 1, 1)");
@@ -48,22 +54,52 @@ describe.each([
 
   test("cursor accepts only a complete page position", async () => {
     for (const cursor of ["", "!", previous + " ", btoa("1:"), btoa("1"), btoa("1.5:id"), btoa("-1:id"),
-      btoa("01:id"), btoa("9007199254740992:id"), btoa("1:" + "a".repeat(200))]) {
+      btoa("01:id"), btoa("1:id").replace(/=+$/, ""), btoa("9007199254740992:id"), btoa("1:" + "a".repeat(200))]) {
       await expectProblem(await get(String(new URLSearchParams({ cursor }))), 400, "invalid_request", "cursor");
     }
   });
 
-  test("a saved cursor resumes the list and the last page omits it", async () => {
-    const first = await (await get("limit=100")).json();
-    expect(first[name]).toHaveLength(100);
-    expect(first.cursor).toBe(previous);
-    const next = await (await get("cursor=" + encodeURIComponent(previous))).json();
-    expect(next[name]).toHaveLength(20);
-    expect(next[name][0].id).toBe("i150");
-    const last = await (await get("limit=100&cursor=" + encodeURIComponent(next.cursor))).json();
-    expect(last[name]).toHaveLength(100);
-    const end = await (await get("limit=100&cursor=" + encodeURIComponent(last.cursor))).json();
-    expect(end[name]).toHaveLength(30);
-    expect(end).not.toHaveProperty("cursor");
+  test("a cursor can mark the start of the numbering", async () => {
+    const res = await get("cursor=" + encodeURIComponent(btoa("0:id")));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ [name]: [] });
   });
+
+  test("a saved cursor resumes the list and the last page omits it", async () => {
+    const page = z.object({ cursor: z.string().optional() }).catchall(z.array(z.object({ id: z.string() })));
+    const ids: string[] = [];
+    const query = new URLSearchParams({ limit: "100" });
+    for (const count of [100, 20, 100, 30]) {
+      const res = await get(query.toString());
+      expect(res.status).toBe(200);
+      const body = page.parse(await res.json());
+      expect(body[name]).toHaveLength(count);
+      ids.push(...body[name].map(({ id }) => id));
+      if (ids.length === 100) {
+        expect(body.cursor).toBe(previous);
+        query.delete("limit");
+      } else {
+        query.set("limit", "100");
+      }
+      if (ids.length === 250) expect(body).not.toHaveProperty("cursor");
+      if (body.cursor) query.set("cursor", body.cursor);
+    }
+    expect(ids).toEqual(Array.from({ length: 250 }, (_, i) => "i" + String(250 - i).padStart(3, "0")));
+  });
+});
+
+test("a query error treats hidden and absent resources alike", async () => {
+  const other = asUser("other");
+  for (const [hidden, missing, status] of [
+    ["assets?projectId=p&", "assets?projectId=missing&", 400],
+    ["jobs?projectId=p&", "jobs?projectId=missing&", 400],
+    ["assets/i001/versions?", "assets/missing/versions?", 400],
+    ["projects/p/webhooks/w/deliveries?", "projects/missing/webhooks/w/deliveries?", 404],
+  ] as const) {
+    const get = (path: string) => other.request("/api/v1/" + path + "limit=0");
+    const a = await get(hidden);
+    const b = await get(missing);
+    expect([a.status, b.status]).toEqual([status, status]);
+    expect(await a.text()).toBe(await b.text());
+  }
 });
