@@ -243,7 +243,7 @@ describe("OpenAPI document", () => {
     expect(types).toEqual(expect.arrayContaining(["asset.access_changed", "asset.active_version_changed"]));
     expect(types).not.toContain("asset.access.changed");
     expect(types).not.toContain("asset.active_version.changed");
-    expect(spec.components.schemas.ErrorCode.enum).toEqual(["checksum_mismatch", "upload_under_verification", "verification_stopped", "blob_unavailable"]);
+    expect(spec.components.schemas.ErrorCode.enum).toEqual(["invalid_parts", "checksum_mismatch", "upload_under_verification", "verification_stopped", "blob_unavailable"]);
     expect(spec.components.schemas.CreateUploadSessionRequest.properties).toHaveProperty("contentEncoding");
     expect(spec.components.schemas.UploadEncoding.enum).toEqual(["gzip", "identity"]);
     expect(spec.components.schemas.FileEntry.properties).toHaveProperty("sha256");

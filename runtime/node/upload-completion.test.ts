@@ -312,6 +312,8 @@ describe("project upload results", () => {
   });
 
   test("another member with both permissions gets the same archive and URLs", async () => {
+    const { uploadSessions } = runtime.deps;
+    const session = await uploadSessions.find(id);
     const projects = vi.spyOn(runtime.deps.projects, "find");
     const queue = vi.spyOn(runtime.deps.extractionQueue!, "send");
     const first = await finish("editor", id);
@@ -323,6 +325,10 @@ describe("project upload results", () => {
     expect(repeat.status).toBe(201);
     expect(await repeat.json()).toMatchObject(reply);
     expect(projects).toHaveBeenCalledTimes(3);
+    vi.spyOn(uploadSessions, "find").mockResolvedValueOnce(session);
+    const stale = await finish("u1", id);
+    expect(stale.status).toBe(201);
+    expect(await stale.json()).toMatchObject({ siteUrl: reply.siteUrl });
     expect(queue).toHaveBeenCalledOnce();
     expect(await runtime.deps.storageUsage.get("project:p1")).toMatchObject({ assetCount: 1, totalSize: BODY.length });
     for (const user of ["viewer", "outside", ""]) {

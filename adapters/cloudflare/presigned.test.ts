@@ -1,5 +1,7 @@
-import { errorXml, fakeStore } from "../s3/fake-store";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { InvalidPartsError } from "../../core/asset/repository";
+import { S3Error } from "../s3/error";
+import { errorXml, fakeStore } from "../s3/fake-store";
 import { R2PresignedUrlGenerator } from "./presigned";
 
 const generator = new R2PresignedUrlGenerator({
@@ -63,20 +65,22 @@ describe("R2PresignedUrlGenerator.completeMultipartUpload", () => {
   ] as const)("recognizes rejected parts in a %i %s response", async (status, code) => {
     const store = await fakeStore((_, res) => void res.writeHead(status).end(errorXml(code)));
     const urls = new R2PresignedUrlGenerator({ endpoint: store.config.endpoint, accessKeyId: "test", secretAccessKey: "test", bucket: "bkt" });
-    await expect(urls.completeMultipartUpload("a", "id", [])).rejects.toMatchObject({ name: "InvalidPartsError" });
+    await expect(urls.completeMultipartUpload("a", "id", [])).rejects.toBeInstanceOf(InvalidPartsError);
   });
 
   test.each([
-    [400, errorXml("InvalidPartNumber")], [503, errorXml("InvalidPart")], [200, "unreadable"],
-    [400, "<CompleteMultipartUploadResult/>"],
-  ] as const)("keeps other store failures separate (%i %s)", async (status, body) => {
+    [404, errorXml("NoSuchUpload"), "NoSuchUpload"], [403, errorXml("AccessDenied"), "AccessDenied"],
+    [200, errorXml("InternalError"), "InternalError"], [503, errorXml("InvalidPart"), "InvalidPart"],
+    [400, errorXml("InvalidPartNumber"), "InvalidPartNumber"], [400, errorXml("bad code"), undefined],
+    [200, "unreadable", undefined], [400, "<CompleteMultipartUploadResult/>", undefined],
+  ] as const)("retains only a plain store code on failure (%i %s)", async (status, body, code) => {
     // Make the signed client's retry delays deterministic.
     using random = vi.spyOn(Math, "random").mockReturnValue(0);
     const store = await fakeStore((_, res) => void res.writeHead(status).end(body));
     const urls = new R2PresignedUrlGenerator({ endpoint: store.config.endpoint, accessKeyId: "test", secretAccessKey: "test", bucket: "bkt" });
     const error = await urls.completeMultipartUpload("a", "id", []).catch((e) => e);
-    expect(error).toBeInstanceOf(Error);
-    expect(error.name).not.toBe("InvalidPartsError");
+    expect(error).toBeInstanceOf(S3Error);
+    expect(error).toMatchObject({ operation: "CompleteMultipartUpload", status, code });
     expect(error.message).not.toContain("it broke");
   });
 

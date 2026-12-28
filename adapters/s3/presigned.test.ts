@@ -1,6 +1,7 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { inspect } from "node:util";
 import { describe, expect, test, vi } from "vitest";
+import { InvalidPartsError } from "../../core/asset/repository";
 import { S3Client, type S3ClientOptions } from "./client";
 import { parseS3Config } from "./config";
 import { errorXml, fakeStore, SECRET } from "./fake-store";
@@ -145,7 +146,7 @@ describe("completing an upload", () => {
   ] as const)("recognizes rejected parts in a %i %s response", async (status, code) => {
     const store = await fakeStore((_, res) => void res.writeHead(status).end(errorXml(code)));
     const urls = new S3PresignedUrlGenerator(store.client);
-    await expect(urls.completeMultipartUpload("a", "id", [])).rejects.toMatchObject({ name: "InvalidPartsError" });
+    await expect(urls.completeMultipartUpload("a", "id", [])).rejects.toBeInstanceOf(InvalidPartsError);
   });
 
   test.each([
