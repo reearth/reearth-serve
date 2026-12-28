@@ -720,7 +720,7 @@ npm run cli -- logout
 
 # Global options
 npm run cli -- --endpoint https://example.com upload myfile.geojson
-npm run cli -- --json asset show <id>           # JSON output
+npm run --silent cli -- --json asset show <id>  # --silent keeps the npm banner out of script output
 ```
 
 With `--json`, a failure exits with code 1 and writes one line to standard output with `ok: false`, an `error` message and, when available, `status`, `code` and field `errors`. If `file ls` fails partway through, that line follows the files already listed. An unhealthy `health` check also exits with code 1 and prints the server's JSON response.

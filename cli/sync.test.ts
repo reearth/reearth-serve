@@ -52,6 +52,22 @@ async function run(endpoint: string, args: string[], json = false): Promise<stri
 const sync = (endpoint: string, dest: string, json = false) => run(endpoint, ["sync", ASSET, dest], json);
 const copyAll = (endpoint: string, dest: string, json = false) => run(endpoint, ["cp", "-r", ASSET, dest], json);
 
+test.each(["0", "-1", "1.5", "2x", "1e2", "9007199254740992"])("concurrency %s is invalid before listing files", async (value) => {
+  const endpoint = await serve([], {});
+  for (const args of [["cp", "-r"], ["sync"]]) {
+    await expect(run(endpoint, [...args, ASSET, ".", "-c", value])).rejects.toThrow(/concurrency/);
+  }
+});
+
+test("copy and sync accept one download at a time", async () => {
+  const endpoint = await serve([{ path: "one", size: 1, contentType: "text/plain" }], { one: "1" });
+  for (const args of [["cp", "-r"], ["sync"]]) {
+    const dest = mkdtempSync(join(tmpdir(), "serve-one-"));
+    await run(endpoint, [...args, ASSET, dest, "--concurrency", "1"]);
+    expect(readFileSync(join(dest, "one"), "utf8")).toBe("1");
+  }
+});
+
 const crc = (hex: string) => `crc32:${hex}`;
 
 test("an entry /files cannot serve yet is reported as not yet available, and the rest still sync", async () => {

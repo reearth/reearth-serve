@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -9,7 +9,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 let configDir: string;
 let server: Server;
 let origin: string;
-let requests: (string | undefined)[];
+let requests: string[];
 let reply: { status: number; body: string };
 
 beforeEach(async () => {
@@ -17,7 +17,11 @@ beforeEach(async () => {
   requests = [];
   reply = { status: 404, body: "" };
   server = createServer((req, res) => {
-    requests.push(req.url);
+    requests.push(`${req.method} ${req.url}`);
+    if (req.url === "/part") {
+      res.writeHead(403).end("Part refused");
+      return;
+    }
     res.writeHead(reply.status).end(reply.body);
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
@@ -45,7 +49,7 @@ test("`npm run cli -- <command> --option` passes the options to the CLI", { time
   const { stderr } = await cli("login", "--issuer", origin, "--client-id", "cli", "--audience", "api");
 
   expect(stderr).toContain(`Failed to fetch OIDC configuration from ${origin}`);
-  expect(requests).toEqual(["/.well-known/openid-configuration"]);
+  expect(requests).toEqual(["GET /.well-known/openid-configuration"]);
 });
 
 test("an API error is one line and a failed exit", { timeout: 60_000 }, async () => {
@@ -81,6 +85,12 @@ test.each([
   ["project show --json", "No project"],
   ["workspace show --json", "No workspace"],
   ["workspace member list --json", "No default workspace"],
+  ["workspace member add user --role viewer --json", "No default workspace"],
+  ["workspace member remove user --json", "No default workspace"],
+  ["workspace member update user --role admin --json", "No default workspace"],
+  ["file cp -r a . -c -1 --json", "concurrency"],
+  ["--json file sync a . -c -1", "concurrency"],
+  ["--json --endpoint", "argument missing"],
   ["whoami --json", "Not logged in"],
   ["upload missing --json", "File not found"],
   ["asset upload id missing --json", "File not found"],
@@ -89,6 +99,52 @@ test.each([
 ])("%s reports one local error", { timeout: 60_000 }, async (args, message) => {
   expect(await failure(...args.split(" "))).toEqual({ ok: false, error: expect.stringContaining(message) });
   expect(requests).toEqual([]);
+});
+
+test("the endpoint can consume a separator or a flag as its value", { timeout: 60_000 }, async () => {
+  expect(await failure("--endpoint", "--", "health", "--json")).toEqual({ ok: false, error: expect.any(String) });
+  for (const args of [["--endpoint", "--json", "asset", "show"], ["unknown", "--", "--json"], ["--endpoint"]]) {
+    expect(await cli(...args)).toMatchObject({ code: 1, stdout: "", stderr: expect.stringMatching(/^error: [^\n]+\n$/) });
+  }
+});
+
+test.each(["upload", "asset upload"])("%s only tries a direct POST for a missing route", { timeout: 60_000 }, async (command) => {
+  const file = join(configDir, "note.txt");
+  writeFileSync(file, "note");
+  const args = command === "upload" ? ["upload", file] : ["asset", "upload", "a", file];
+  const direct = command === "upload" ? "POST /api/v1/assets" : "POST /api/v1/assets/a";
+  const session = direct + "/uploads";
+  const problem = { detail: "Gone", code: "asset_not_found" };
+  for (const body of [{ error: "Gone" }, problem, { ...problem, errors: null }, { ...problem, errors: [{}] }]) {
+    requests = [];
+    reply = { status: 404, body: JSON.stringify(body) };
+    const result = await failure(...args, "--json");
+    expect(requests.filter(r => r.startsWith("POST "))).toEqual([session]);
+    expect(result).toEqual({
+      ok: false, status: 404, error: "Upload session creation failed (404): Gone",
+      ...("code" in body ? { code: body.code } : {}),
+    });
+  }
+  requests = [];
+  reply.body = JSON.stringify({ detail: "Missing route" });
+  await failure(...args, "--json");
+  expect(requests.filter(r => r.startsWith("POST "))).toEqual([session, direct]);
+});
+
+test("a refused multipart upload reports the part status", { timeout: 60_000 }, async () => {
+  const file = join(configDir, "part.txt");
+  writeFileSync(file, "part");
+  reply = { status: 201, body: JSON.stringify({ uploadId: "u", parts: [{ partNumber: 1, url: origin + "/part" }] }) };
+  expect(await failure("asset", "upload", "a", file, "--json")).toEqual({
+    ok: false, status: 403, error: "Part upload failed (403): Part refused",
+  });
+});
+
+test("file cp reports a refused download with its status", { timeout: 60_000 }, async () => {
+  reply = { status: 403, body: "Forbidden" };
+  expect(await failure("file", "cp", "a:note.txt", join(configDir, "download"), "--json")).toEqual({
+    ok: false, status: 403, error: "Download failed (403): " + origin + "/files/a/note.txt",
+  });
 });
 
 test("a thumbnail failure includes its URL", { timeout: 60_000 }, async () => {

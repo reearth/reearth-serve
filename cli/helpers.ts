@@ -147,9 +147,13 @@ export class CliError extends Error {
   }
 }
 
-export async function printError(e: unknown, json: boolean): Promise<void> {
+export function errorText(e: unknown): string {
   const parts = e instanceof Error ? [e.message, e.cause instanceof Error ? e.cause.message : ""] : [String(e)];
-  const error = parts.filter(Boolean).join(": ").replace(/[\s\p{Cc}]+/gu, " ").trim();
+  return parts.filter(Boolean).join(": ").replace(/[\s\p{Cc}]+/gu, " ").trim();
+}
+
+export async function printError(e: unknown, json: boolean): Promise<void> {
+  const error = errorText(e);
   const fields = e instanceof CliError ? e.fields : {};
   const line = json ? JSON.stringify({ ok: false, error, ...fields }) : `Error: ${error}`;
   const stream = json ? process.stdout : process.stderr;
@@ -161,7 +165,7 @@ export async function printError(e: unknown, json: boolean): Promise<void> {
 const fieldError = z.object({ field: z.string(), code: z.string().optional(), detail: z.string() });
 type Refusal = { detail: string; code?: string; errors?: z.infer<typeof fieldError>[] };
 const refusal: z.ZodType<Refusal> = z.union([
-  z.object({ detail: z.string(), code: z.string(), errors: z.array(fieldError).optional() }),
+  z.object({ detail: z.string(), code: z.string(), errors: z.array(fieldError).optional().catch(undefined) }),
   z.object({ error: z.string(), code: z.string().optional() }).transform(({ error, code }) => ({ detail: error, code })),
   z.object({ error: z.array(z.object({
     path: z.array(z.union([z.string(), z.number()])).default([]), code: z.string().optional(), message: z.string(),
