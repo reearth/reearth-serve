@@ -162,12 +162,13 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
     const object = opened.value;
     const missing = () => compatErrorResponse(surface, { code: "no_such_key" }, `${bucket}/${key}`);
     const error = violated(conditions.value, object.info, true);
-    if (error === "not_modified") return c.body(null, 304, { "Cache-Control": "private, no-cache" });
-    if (error) return compatErrorResponse(surface, error, `${bucket}/${key}`);
+    if (error && error !== "not_modified") return compatErrorResponse(surface, error, `${bucket}/${key}`);
+    if (metadata && error === "not_modified") return c.body(null, 304, { "Cache-Control": "private, no-cache" });
     if (metadata) return c.json(objectResource(object.info, apiOrigin));
     const res = await deliverObject(c.req.raw, {
       object,
       quotedEtag: etagHeader(object.info),
+      notModified: error === "not_modified",
       // The Go client fails on a 200 to its range. A signed URL works for anyone who has the link, so it is bounded like a public read.
       farRange: c.get("signedObjectPath") === undefined ? "part" : "whole",
     });

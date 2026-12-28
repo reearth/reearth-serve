@@ -29,7 +29,7 @@ export class MemoryCompatStore implements CompatStore {
 
   readonly accessKeys = new MemoryAccessKeyStore((bucket) => this.buckets.get(bucket)?.projectId);
   readonly parts = new MemoryUploadPartStore(this.uploads);
-  readonly tombstones = new MemoryTombstoneStore((bucket, key) => this.bindings.get(rowKey(bucket, key)));
+  readonly tombstones = new MemoryTombstoneStore((bucket, key) => this.bindings.get(rowKey(bucket, key)), this.buckets);
   readonly notices = new MemoryNoticeStore();
   readonly imports = new MemoryImportStore((bucket, key, token, assetId) => {
     const row = this.bindings.get(rowKey(bucket, key));

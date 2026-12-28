@@ -12,12 +12,17 @@ const idOf = (bucket: string, key: string) => `${bucket}\0${key}`;
 export class MemoryTombstoneStore implements TombstoneStore {
   readonly rows = new Map<string, { bucket: string; deletedAt: number }>();
 
-  constructor(private readonly binding: (bucket: string, key: string) => { assetId: string | null } | undefined) {}
+  constructor(
+    private readonly binding: (bucket: string, key: string) => { assetId: string | null } | undefined,
+    private readonly buckets: ReadonlyMap<string, CompatBucket>,
+  ) {}
 
-  async addIfUnbound({ name, mount }: CompatBucket, key: ObjectKey, folderAsset: string | null, now: number): Promise<boolean> {
+  async addIfUnbound({ name, mount, upstream }: CompatBucket, key: ObjectKey, folderAsset: string | null, now: number): Promise<boolean> {
     const place = placeOf(mount, key);
     if (this.binding(name, key) || this.hides(name, hiding(mount, key))) return false;
-    if (place && (this.binding(name, place.folder)?.assetId ?? null) !== folderAsset) return false;
+    if (upstream === null || this.buckets.get(name)?.upstream !== upstream) return false;
+    const folder = place && this.binding(name, place.folder);
+    if (folder ? folder.assetId === null || folder.assetId !== folderAsset : folderAsset !== null) return false;
     await this.add(name, buried(mount, key), now);
     return true;
   }

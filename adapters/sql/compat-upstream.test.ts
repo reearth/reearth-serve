@@ -64,6 +64,14 @@ describe.each([["sql", sqlStore], ["memory", memoryStore]])("the upstream's rows
   }
   const terms = { upstream: "old", unless: [{ scope: "object" as const, key: "assets/aa/bb/city.zip" }], verifiedBy: "md5" as const, now: 5 };
 
+  test.each(["changed upstream", "claimed folder"])("an upstream delete refuses a %s", async (change) => {
+    const { store } = await made();
+    if (change === "changed upstream") await store.updateBucket("p1", media, { upstream: "new" });
+    else await claimedStep(store);
+    expect(await store.tombstones.addIfUnbound(bucket(), k("assets/aa/bb/city.zip"), null, 5)).toBe(false);
+    expect(await store.tombstones.covers(media, terms.unless)).toBe(false);
+  });
+
   test("an upstream tombstone requires the key and its mount to stay unbound", async () => {
     const { store } = await made();
     const key = k("assets/aa/bb/city.zip");

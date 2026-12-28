@@ -442,8 +442,14 @@ describe("object reads", () => {
       expect((await get(`generation=${g}&ifGenerationMatch=${g}&ifGenerationNotMatch=0`)).status).toBe(200);
       expect((await get("generation=1")).status).toBe(404);
       expect((await get("ifGenerationMatch=0")).status).toBe(412);
-      const same = await get(`ifGenerationNotMatch=${g}`);
+      const same = await get(`ifGenerationNotMatch=${g}`, { "If-Match": '"other"' });
       expect([same.status, await same.text()]).toEqual([304, ""]);
+      if (base === path + "?") expect(same.headers.has("ETag")).toBe(false);
+      else {
+        const cached = await get("", { "If-None-Match": "*" });
+        expect(cached.status).toBe(304);
+        expect(Object.fromEntries(same.headers)).toEqual(Object.fromEntries(cached.headers));
+      }
       expect((await get("ifMetagenerationMatch=1")).status).toBe(501);
       expect((await get("ifMetagenerationNotMatch=")).status).toBe(501);
       expect((await get("", { "x-goog-if-generation-match": "1" }, "HEAD")).status).toBe(412);

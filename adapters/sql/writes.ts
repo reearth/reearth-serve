@@ -191,7 +191,7 @@ export class SqlAtomicWrites implements AtomicWrites {
     );
     if (cleanupPrefix) statements.push({ sql: CLEANUP_PENDING_ADD_SQL, args: [cleanupPrefix, queuedAt ?? now] });
     const results = await this.events.batch([siteHostsReleasedWithAsset(asset.id), assetDeleted(asset.id), ...statements]).catch(async (e: unknown) => {
-      if (current && await queryFirst(this.db, `SELECT 1 WHERE NOT ${current.sql}`, current.args)) throw new NotCurrent();
+      if (current && String(e).includes("NOT NULL constraint failed: assets.filename")) throw new NotCurrent();
       const needed = ifExpiredAt !== undefined
         && await queryFirst(this.db, `SELECT 1 FROM assets WHERE ${STILL_NEEDED}`, [asset.id, ifExpiredAt]).catch(() => null);
       throw needed ? new AssetStillNeeded() : e;

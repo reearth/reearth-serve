@@ -26,14 +26,15 @@ export class SqlTombstoneStore implements TombstoneStore {
     );
   }
 
-  async addIfUnbound({ name, mount }: CompatBucket, key: ObjectKey, folderAsset: string | null, now: number): Promise<boolean> {
+  async addIfUnbound({ name, mount, upstream }: CompatBucket, key: ObjectKey, folderAsset: string | null, now: number): Promise<boolean> {
     const result = await this.db.execute(
       `INSERT OR IGNORE INTO compat_tombstones (bucket, key, scope, deleted_at)
          SELECT ?1, json_extract(value, '$.key'), json_extract(value, '$.scope'), ?3 FROM json_each(?2)
-         WHERE NOT EXISTS (SELECT 1 FROM compat_bindings WHERE bucket = ?1 AND key = ?4)
+         WHERE NOT EXISTS (SELECT 1 FROM compat_bindings WHERE bucket = ?1 AND (key = ?4 OR (key = ?5 AND asset_id IS NULL)))
            AND (SELECT asset_id FROM compat_bindings WHERE bucket = ?1 AND key = ?5) IS ?6
+           AND EXISTS (SELECT 1 FROM compat_buckets WHERE name = ?1 AND upstream = ?8)
            AND NOT ${covered("?1", "?7")}`,
-      [name, JSON.stringify(buried(mount, key)), now, key, placeOf(mount, key)?.folder ?? null, folderAsset, JSON.stringify(hiding(mount, key))],
+      [name, JSON.stringify(buried(mount, key)), now, key, placeOf(mount, key)?.folder ?? null, folderAsset, JSON.stringify(hiding(mount, key)), upstream],
     );
     return result.rowsAffected > 0;
   }

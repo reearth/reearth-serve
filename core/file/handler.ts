@@ -677,6 +677,7 @@ interface ServeOptions extends ReadConditions {
 const SERVICE_GRANT: ServiceGrant = { proof: "service" };
 
 export interface DeliveryTarget {
+  notModified?: boolean;
   object: OpenObject;
   quotedEtag: string;
   farRange: ServeOptions["farRange"];
@@ -697,7 +698,7 @@ async function locateSentAs(object: OpenObject, quotedEtag: string, { range, ifR
   return object.locate({ range: null, ifRange: undefined });
 }
 
-export async function deliverObject(request: Request, { object, quotedEtag, farRange }: DeliveryTarget): Promise<Response | null> {
+export async function deliverObject(request: Request, { object, quotedEtag, farRange, notModified }: DeliveryTarget): Promise<Response | null> {
   const conditions = conditionsOf(request);
   const located = await locateSentAs(object, quotedEtag, conditions);
   if (!located) return null;
@@ -705,6 +706,7 @@ export async function deliverObject(request: Request, { object, quotedEtag, farR
   const policy = deliveryPolicy(SERVICE_GRANT, toUnixSeconds(Date.now()));
   const res = await sendLocated(located, {
     ...conditions,
+    ...(notModified && { ifMatch: undefined, ifNoneMatch: "*" }),
     // GCS answers an object stored as gzip whole whatever the Range (decompressive transcoding), and its clients expect that.
     ...(object.info.contentEncoding === "gzip" && { range: null, rangeHeader: undefined }),
     cacheControl: cacheControlFor({ pinned: false, contentType: sentMediaType(located.mediaType) }, policy),
