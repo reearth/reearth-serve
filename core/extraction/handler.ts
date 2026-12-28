@@ -6,7 +6,7 @@ import type { Job } from "../job/model";
 import type { Deps } from "../types";
 import type { QueueMessage } from "../queue/port";
 import { touchPendingJob } from "../job/usecase";
-import { handleVerificationQueue, isVerificationMessage, type VerificationMessage } from "../integrity/verification";
+import { handleVerificationQueue, isClosed, isVerificationMessage, type VerificationMessage } from "../integrity/verification";
 import { handleVersionVerificationQueue, isVersionVerification } from "../asset/version-verification";
 import { handleBackfillQueue, isBackfillMessage, type BackfillMessage } from "../integrity/backfill";
 
@@ -125,7 +125,9 @@ async function handleExtractionMessages(
       // A queue may deliver twice, and the first run may have finished since.
       // The archive may be deleted too; the cron then closes the job.
       const job = await deps.jobs.find(jobId);
-      const params = job && job.status !== "completed" ? await extractionMessageForJob(job, deps.metadata, deps.versions) : null;
+      const params = job?.type === "archive-extraction" && !isClosed(job)
+        ? await extractionMessageForJob(job, deps.metadata, deps.versions)
+        : null;
       if (!params) {
         message.ack();
         continue;

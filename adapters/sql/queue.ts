@@ -133,7 +133,7 @@ export class SqlJobQueue<T> implements JobQueue<T> {
     const settle = (sql: string, args: SqlStatement["args"]) => {
       if (settled) throw new Error("queue message settled twice");
       settled = true;
-      this.held.delete(id);
+      if (this.held.get(id) === claim) this.held.delete(id);
       this.pending.add({ sql, args });
     };
     const remove = () => settle("DELETE FROM queue_messages WHERE id = ? AND attempts = ?", [id, attempts]);

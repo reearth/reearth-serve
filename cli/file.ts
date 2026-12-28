@@ -8,7 +8,9 @@ import {
   apiGet,
   apiPost,
   basicAuthHeader,
+  CliError,
   collectFiles,
+  DownloadFailed,
   downloadAuth,
   downloadFile,
   formatBytes,
@@ -36,6 +38,14 @@ type PasswordOpt = { password?: boolean };
 
 const PASSWORD_FLAG_HELP =
   `Prompt for the site password of a protected asset (or set ${SITE_PASSWORD_ENV})`;
+
+function parseConcurrency(value: string): number {
+  const count = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(count) || count < 1) {
+    throw new Error("--concurrency takes a whole number of 1 or more");
+  }
+  return count;
+}
 
 export function registerFileCommands(program: Command, file: Command) {
   file
@@ -91,9 +101,9 @@ export function registerFileCommands(program: Command, file: Command) {
     .argument("<dest>", "Local destination path or directory (with -r)")
     .option("-r, --recursive", "Recursively download all files under the given prefix")
     .option("-f, --force", "Overwrite existing local files")
-    .option("-c, --concurrency <n>", "Max concurrent downloads (with -r)", "4")
+    .option("-c, --concurrency <n>", "Max concurrent downloads (with -r)", parseConcurrency, 4)
     .option("--password", PASSWORD_FLAG_HELP)
-    .action(async (src: string, dest: string, cmdOpts: { recursive?: boolean; force?: boolean; concurrency: string } & PasswordOpt) => {
+    .action(async (src: string, dest: string, cmdOpts: { recursive?: boolean; force?: boolean; concurrency: number } & PasswordOpt) => {
       const opts = program.opts<{ endpoint: string; json: boolean }>();
       const { assetId, filePath } = parseSrc(src);
       const force = !!cmdOpts.force;
@@ -136,8 +146,7 @@ export function registerFileCommands(program: Command, file: Command) {
           }
         }
 
-        const concurrency = parseInt(cmdOpts.concurrency, 10) || 4;
-        const workers = Array.from({ length: Math.min(concurrency, files.length) }, () => worker());
+        const workers = Array.from({ length: Math.min(cmdOpts.concurrency, files.length) }, () => worker());
         await Promise.all(workers);
 
         if (opts.json) {
@@ -157,12 +166,7 @@ export function registerFileCommands(program: Command, file: Command) {
       }
 
       if (!force && existsSync(dest)) {
-        if (opts.json) {
-          output({ ok: false, error: "File exists (use -f to overwrite)" }, true);
-        } else {
-          console.error(`Error: ${dest} already exists (use -f to overwrite)`);
-        }
-        process.exit(1);
+        throw new Error(`${dest} already exists (use -f to overwrite)`);
       }
 
       const url = `${opts.endpoint}${PATHS.file(assetId, downloadPath)}`;
@@ -198,10 +202,7 @@ export function registerFileCommands(program: Command, file: Command) {
 
       const validSizes = ["xs", "sm", "md", "lg"];
       if (!validSizes.includes(cmdOpts.size)) {
-        const msg = `Invalid size: ${cmdOpts.size}. Use one of: ${validSizes.join(", ")}`;
-        if (opts.json) output({ ok: false, error: msg }, true);
-        else console.error(`Error: ${msg}`);
-        process.exit(1);
+        throw new Error(`Invalid size: ${cmdOpts.size}. Use one of: ${validSizes.join(", ")}`);
       }
 
       const url = `${opts.endpoint}/files/${encodeURIComponent(assetId)}/_thumbs/${cmdOpts.size}.webp`;
@@ -214,23 +215,18 @@ export function registerFileCommands(program: Command, file: Command) {
 
       const dest = cmdOpts.output ?? `${assetId}_${cmdOpts.size}.webp`;
       if (!cmdOpts.force && existsSync(dest)) {
-        const msg = `${dest} already exists (use -f to overwrite)`;
-        if (opts.json) output({ ok: false, error: msg }, true);
-        else console.error(`Error: ${msg}`);
-        process.exit(1);
+        throw new Error(`${dest} already exists (use -f to overwrite)`);
       }
 
       try {
         await downloadFile(url, dest, true);
       } catch (e) {
         const message = e instanceof Error ? e.message : String(e);
-        const isNotFound = message.includes("(404)");
-        const msg = isNotFound
+        const status = e instanceof DownloadFailed ? e.status : undefined;
+        const msg = status === 404
           ? `Thumbnail not available (generation may still be in progress, source may be smaller than ${cmdOpts.size}, or asset is not an image)`
           : message;
-        if (opts.json) output({ ok: false, error: msg, url }, true);
-        else console.error(`Error: ${msg}\n  ${url}`);
-        process.exit(1);
+        throw new CliError(opts.json ? msg : `${msg}  ${url}`, { status, url });
       }
 
       if (opts.json) output({ ok: true, url, dest, size: cmdOpts.size }, true);
@@ -243,11 +239,10 @@ export function registerFileCommands(program: Command, file: Command) {
     .argument("<asset-id>", "Asset ID")
     .argument("<dest-dir>", "Local destination directory")
     .option("--delete", "Remove local files not present in the remote asset")
-    .option("-c, --concurrency <n>", "Max concurrent downloads", "4")
+    .option("-c, --concurrency <n>", "Max concurrent downloads", parseConcurrency, 4)
     .option("--password", PASSWORD_FLAG_HELP)
-    .action(async (assetId: string, destDir: string, cmdOpts: { delete?: boolean; concurrency: string } & PasswordOpt) => {
+    .action(async (assetId: string, destDir: string, cmdOpts: { delete?: boolean; concurrency: number } & PasswordOpt) => {
       const opts = program.opts<{ endpoint: string; json: boolean }>();
-      const concurrency = parseInt(cmdOpts.concurrency, 10) || 4;
       const auth = downloadAuth(await resolveSitePassword(cmdOpts.password));
 
       const remoteFiles = await collectFiles(opts.endpoint, PATHS.assetFiles(assetId), await auth());
@@ -305,7 +300,7 @@ export function registerFileCommands(program: Command, file: Command) {
       }
 
       if (toDownload.length > 0) {
-        const workers = Array.from({ length: Math.min(concurrency, toDownload.length) }, () => worker());
+        const workers = Array.from({ length: Math.min(cmdOpts.concurrency, toDownload.length) }, () => worker());
         await Promise.all(workers);
       }
 
