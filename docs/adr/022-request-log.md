@@ -53,7 +53,8 @@ They would tell a caller why a request was refused, such as whether an asset exi
 ## Consequences
 
 - A middleware that answers gives its own pattern. A bad token on the API has the route `/*`, and an unknown API path has `/api/v1/*`.
-- A request to an unknown site host has the surface `api` and the route `/*`. A request that a storage host refuses before its app sees it has the surface of that host and the route `/*`.
+- A request to a site host that is answered, or fails, before the site app sees it has the surface `api` and the route `/*`. Examples are an unknown site, a disabled site and a lookup that fails. A request that a storage host refuses, or fails, before its app sees it has the surface of that host and the route `/*`.
+- On Node, a body that is too large is refused before any app sees it, so its line has `none` for both.
 - On Cloudflare, a request that fails because a setting is wrong has no line. The error log names the setting.
 - The S3-compatible API has one route, `/*`. Its operations differ only by `method`.
 - A Worker's clock moves only when it waits for I/O. `ms` there does not hold processor time.

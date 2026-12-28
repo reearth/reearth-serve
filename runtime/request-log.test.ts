@@ -282,6 +282,7 @@ describe.each(RUNTIMES)("one line for each request on %s", (runtime) => {
       const { status, lines } = await c.send();
       expect.soft(status, c.name).toBe(c.status);
       if (status < 500) expect.soft(errors, c.name).toEqual([]);
+      if (status === 500) expect.soft(errors, c.name).not.toEqual([]);
       expect.soft(lines, c.name).toHaveLength(1);
       expect.soft(faultsOf(lines[0]), `${c.name}: ${lines[0]}`).toEqual([]);
       expect.soft(JSON.parse(lines[0]), c.name).toMatchObject({
