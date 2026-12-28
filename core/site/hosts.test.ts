@@ -127,7 +127,7 @@ describe("POST /assets/:id/hosts", () => {
   test("claiming is unavailable where the server has no site-host suffix", async () => {
     const { app, auth } = await siteFixture({ suffix: undefined });
     const res = await claim(app, auth, { hostname: "flood-map" });
-    expect(res.status).toBe(503);
+    expect(res.status).toBe(501);
     expect(await res.json()).toEqual(withDetail(SITE_HOST_ERRORS.notEnabled, res.status, "site_hosts_unavailable"));
     // Reading still works — enabling the feature later must not lose rows.
     expect((await app.request(`/api/v1/assets/${ASSET_ID}/hosts`, { headers: auth })).status).toBe(200);

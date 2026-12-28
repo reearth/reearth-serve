@@ -143,7 +143,7 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
         404: jsonError("Asset not found"),
         409: jsonError("Name taken, on cooldown, or project name limit reached"),
         429: jsonError("Too many verification attempts. Retry-After gives the wait in seconds."),
-        503: jsonError("Site hosts are not enabled on this server"),
+        501: jsonError("Site hosts are not enabled on this server"),
       },
     }),
     param(idParamSchema),

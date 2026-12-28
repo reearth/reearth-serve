@@ -4218,7 +4218,7 @@
           "429": {
             "$ref": "#/components/responses/VerificationLimit"
           },
-          "503": {
+          "501": {
             "description": "Site hosts are not enabled on this server",
             "content": {
               "application/problem+json": {
@@ -4227,6 +4227,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/TenancyUnavailable"
           }
         },
         "parameters": [
@@ -7819,7 +7822,7 @@
   },
   "x-error-codes": {
     "project_required": 400,
-    "site_hosts_unavailable": 503,
+    "site_hosts_unavailable": 501,
     "asset_without_project": 400,
     "asset_not_archive": 400,
     "name_invalid": 400,

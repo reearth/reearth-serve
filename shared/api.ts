@@ -647,7 +647,7 @@ export const signedUrlSchema = component("SignedUrl", z.object({
 
 export const ERROR_CODES = {
   project_required: 400,
-  site_hosts_unavailable: 503, asset_without_project: 400, asset_not_archive: 400,
+  site_hosts_unavailable: 501, asset_without_project: 400, asset_not_archive: 400,
   name_invalid: 400, name_reserved: 400, name_taken: 409, name_released: 409, limit_reached: 409,
   domain_not_verified: 409, previews_unavailable: 400, not_custom_domain: 400, rate_limited: 429,
   authentication_required: 401, invalid_token: 401, unknown_account: 401, invalid_session: 401,

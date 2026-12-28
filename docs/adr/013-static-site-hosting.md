@@ -380,7 +380,7 @@ addressed through it.
   withholds `siteUrl` from one). A demo asset returns `400 asset_without_project`
   and a single file in a project returns `400 asset_not_archive`.
 - **Claiming needs `SITE_HOST_SUFFIX`.** Rows store the full host, so with no
-  suffix configured, `POST` answers `503 site_hosts_unavailable`.
+  suffix configured, `POST` answers `501 site_hosts_unavailable`.
   Reading and listing work with or without a suffix.
 - The authorization action is `manage_hosts` in ADR-016's `POLICY`
   (`core/auth/permissions.ts`), at `editor`, the bar the ADR names. It is a
