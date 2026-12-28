@@ -21,6 +21,12 @@ test("query errors name distinct parameters in order and bound the answer", asyn
   expect(JSON.stringify(body)).not.toContain("private-value");
 });
 
+test("method-specific API routes have no wildcard that can match another operation", () => {
+  const wildcards = api().routes.filter(({ method, path }) =>
+    method !== "ALL" && path.startsWith("/api/v1/") && path.includes("*"));
+  expect(wildcards.map(({ method, path }) => `${method} ${path}`)).toEqual([]);
+});
+
 test("only the first matching operation determines the accepted names", async () => {
   const app = api();
   const routes = new Hono();

@@ -23,11 +23,21 @@ import { SIGNING_SECRET } from "../adapters/memory/fixture";
 
 // hono keeps app.use and route handlers in one list; only the use() calls tell them apart.
 const useHandlers = vi.hoisted(() => new WeakSet<object>());
+const terminalHandlers = vi.hoisted(() => new WeakSet<object>());
 vi.mock("hono", async (importOriginal) => {
   const hono = await importOriginal<typeof import("hono")>();
+  const { METHODS } = await import("hono/router");
   class RecordingHono extends hono.Hono {
     constructor(...args: ConstructorParameters<typeof hono.Hono>) {
       super(...args);
+      for (const method of [...METHODS, "on", "all"] as const) {
+        const register = this[method];
+        Object.assign(this, { [method]: (...args: unknown[]) => {
+          const last = args.at(-1);
+          if (typeof last === "function") terminalHandlers.add(last);
+          return Reflect.apply(register, this, args);
+        } });
+      }
       const use = this.use;
       this.use = ((...handlers: unknown[]) => {
         for (const h of handlers) if (typeof h === "function") useHandlers.add(h);
@@ -150,6 +160,16 @@ const policy = readPolicy();
 
 describe("route policy snapshot", () => {
   const registered = registeredRoutes();
+  test("each API operation has one terminal handler for a specific method", () => {
+    const terminals = [];
+    for (const { path, method, handler } of createApp(runtimeDeps()).routes) {
+      if (!path.startsWith("/api/v1/") || !terminalHandlers.has(findTargetHandler(handler))) continue;
+      expect(method, path).not.toBe("ALL");
+      terminals.push(`${method} ${path}`);
+    }
+    expect(terminals.sort()).toEqual(registered.api.filter((key) => key.includes(" /api/v1/")));
+  });
+
   for (const surface of Object.keys(registered) as Surface[]) {
     test(`${surface}: every registered route has a class, and every class a route`, () => {
       const declared = Object.keys(policy[surface] ?? {}).sort();
@@ -696,7 +716,7 @@ test("the webhook guard preserves denials on the collection and its children", a
   }
 });
 
-test("each webhook request checks permission once, after the body limit", async () => {
+test("the body limit runs before webhook permission checks", async () => {
   const { apps, credentials, ids } = await world();
   const headers = credentials.owner;
   const check = vi.spyOn(access, "authorizeProject");
@@ -706,17 +726,29 @@ test("each webhook request checks permission once, after the body limit", async 
     expectProblem(await send(apps.api, { method: "POST", path, body }), 401, "authentication_required");
     expectProblem(await send(apps.api, { method: "POST", path, headers, body }), 413, "body_too_large");
     expect(check).not.toHaveBeenCalled();
-    for (const { route } of operations.filter(({ route }) => route.includes("/webhooks"))) {
-      const call = PROBES.api[route].call(ids);
-      check.mockClear();
-      const res = await send(apps.api, { ...call, headers, path: call.path + "?extra=x" });
-      expect(check).toHaveBeenCalledExactlyOnceWith(expect.anything(), ids.project, "manage_webhooks");
-      expect(res.status, route).toBe(400);
-    }
   } finally {
     check.mockRestore();
   }
 });
+
+test.each(operations.filter(({ route }) => route.includes("/webhooks")))(
+  "each webhook request checks permission once for $route", async ({ route, op }) => {
+    const { apps, credentials, ids } = await world();
+    const call = PROBES.api[route].call(ids);
+    const success = Object.keys(op.responses).find((code) => code.startsWith("2"));
+    const check = vi.spyOn(access, "authorizeProject");
+    try {
+      for (const [path, status] of [[call.path + "?extra=x", 400], [call.path, Number(success)]] as const) {
+        check.mockClear();
+        const res = await send(apps.api, { ...call, path, headers: credentials.owner });
+        expect(res.status).toBe(status);
+        expect(check).toHaveBeenCalledExactlyOnceWith(expect.anything(), ids.project, "manage_webhooks");
+      }
+    } finally {
+      check.mockRestore();
+    }
+  },
+);
 
 test("refused writes leave an asset unchanged and create no anonymous session", async () => {
   const { apps, credentials, ids, deps } = await world(true);
