@@ -22,6 +22,16 @@ test("complete settings raise nothing", () => {
   expect(checkSettings(COMPLETE)).toEqual({ errors: [], warnings: [] });
 });
 
+test.each([
+  [{ EXTERNAL_DIRECTORY_URL: "https://dir.test", ADMITTED_WORKSPACES: "private-id,*" }, "ADMITTED_WORKSPACES"],
+  [{ ADMITTED_WORKSPACES: "private-id" }, "ADMITTED_WORKSPACES needs EXTERNAL_DIRECTORY_URL"],
+  [{ ADMITTED_WORKSPACES: "private-id", CERBOS_ENDPOINT: "https://pdp.test" }, "ADMITTED_WORKSPACES needs EXTERNAL_DIRECTORY_URL"],
+])("rejects invalid workspace settings %o without printing ids", (settings, message) => {
+  const env = { ...COMPLETE, ...settings };
+  expect(() => loadConfig(env)).toThrow(message);
+  expect(() => loadConfig(env)).not.toThrow(/private-id/);
+});
+
 test("every mistake is reported at once, without the values", () => {
   const { errors } = checkSettings({
     ...COMPLETE,
