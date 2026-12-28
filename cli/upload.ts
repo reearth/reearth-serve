@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { lookup } from "./mime";
 import { PATHS } from "../shared/paths";
-import { apiPatch, apiPost, formatAsset, freshCredentials, output, promptPasswordTwice, SITE_PASSWORD_ENV } from "./helpers";
+import { apiPatch, apiPost, freshCredentials, output, promptPasswordTwice, SITE_PASSWORD_ENV } from "./helpers";
 import type { AssetMetadata, AssetUploadResult, SiteHost } from "../shared/api";
 import { zipDirectory } from "./zip";
 import {
@@ -203,7 +203,6 @@ async function finish(result: AssetUploadResult, opts: UploadOptions): Promise<v
     output({ ...result, ...configured }, true);
   } else {
     printUrls(result, configured.namedSiteUrl);
-    if (configured.asset) console.log(formatAsset(configured.asset));
   }
 }
 

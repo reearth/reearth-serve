@@ -203,7 +203,7 @@ test.each(["upload", "asset upload"])("%s only tries a direct POST for a missing
 test.each([
   ["upload", "--site"], ["upload", "--password"], ["upload", "--site --password"],
   ["asset create", "--site"], ["asset create", "--password"], ["asset create", "--site --password"],
-])("%s with %s prints the configured asset and the upload URLs", { timeout: 60_000 }, async (command, flags) => {
+])("%s with %s prints only URLs in text and the configured asset in JSON", { timeout: 60_000 }, async (command, flags) => {
   vi.stubEnv("REEARTH_SERVE_SITE_PASSWORD", "test-site-only");
   onTestFinished(() => { vi.unstubAllEnvs(); });
   const file = join(configDir, "map.zip");
@@ -240,10 +240,7 @@ test.each([
   const text = await cli(...args);
   expect(text.code).toBe(0);
   const lines = [urls.url, "Site: " + urls.siteUrl, ...(named ? ["Named site: " + namedSiteUrl] : [])];
-  expect(text.stdout.split("\n").slice(0, lines.length)).toEqual(lines);
-  expect(text.stdout).toContain("Status:       " + patched.status);
-  expect(text.stdout).toContain("Access:       " + patched.access);
-  expect(text.stdout).toContain("SPA:          " + (patched.spa ? "on" : "off"));
+  expect(text.stdout).toBe(lines.join("\n") + "\n");
 });
 
 test("a refused site change stops the upload command before it claims a name", { timeout: 60_000 }, async () => {

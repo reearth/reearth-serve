@@ -40,7 +40,7 @@ npm run cli -- upload ./dist --site --name my-map
 
 `upload <dir>` zips the directory (stored, not deflated) into a temp file and uploads that as `<dirname>.zip`, so the whole path from a build output to a URL is one command. `--site` turns on the SPA fallback, `--name <slug>` claims a named site host, and `--password` prompts for a shared password — all three need a project, so run `project use <id>` first.
 
-After `--site` or `--password` succeeds, the CLI prints the configured asset after the URLs. With `--json`, the asset and URLs share one object.
+By default, `upload` and `asset create` print only the URLs. With `--json`, the result includes the URLs and the asset with any settings applied by `--site` or `--password`.
 
 ### Upload a file (API)
 
