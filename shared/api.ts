@@ -651,12 +651,14 @@ export const ERROR_CODES = {
   body_incomplete: 400, body_timeout: 408, body_too_large: 413, server_busy: 503, internal_error: 500,
 } as const satisfies Record<string, number>;
 
+export const MAX_FIELD_ERRORS = 20;
+
 export const problemSchema = component("Problem", z.object({
   title: z.string(),
   status: z.number().int(),
-  code: z.string().describe("A stable reason for programs. New codes can appear."),
+  code: z.string().describe("Only codes listed in x-error-codes are stable. New codes can appear."),
   detail: z.string(),
-  errors: z.array(z.object({ field: z.string(), code: z.string(), detail: z.string() })).optional(),
+  errors: z.array(z.object({ field: z.string(), code: z.string(), detail: z.string() })).max(MAX_FIELD_ERRORS).optional(),
 }));
 
 export const errorResponseSchema = component("Error", z.object({

@@ -186,7 +186,7 @@ When the cleanup job deletes an expired asset, it decrements the asset's scopes 
 
 ### Project/Workspace Deletion
 
-A project is deleted only when it has no asset left. While it has one, expired or not, `DELETE /api/v1/projects/:id` answers `409 {"error":"Project still has assets"}` and changes nothing. The check and the deletes are one atomic write, and an asset is created only while its project exists, checked in the same atomic write as its row. An upload that ends after its project was deleted fails and creates no asset, job or usage. A version is written the same way, only while its asset exists, so a version upload that ends after its asset was deleted fails and adds no version, job or usage. A storage compatibility bucket is created only while its project exists.
+A project is deleted only when it has no asset left. While it has one, expired or not, `DELETE /api/v1/projects/:id` answers `409` with the problem detail `Project still has assets` and changes nothing. The check and the deletes are one atomic write, and an asset is created only while its project exists, checked in the same atomic write as its row. An upload that ends after its project was deleted fails and creates no asset, job or usage. A version is written the same way, only while its asset exists, so a version upload that ends after its asset was deleted fails and adds no version, job or usage. A storage compatibility bucket is created only while its project exists.
 
 What happens to the rest of the project:
 

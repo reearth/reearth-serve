@@ -1348,12 +1348,13 @@
           },
           "code": {
             "type": "string",
-            "description": "A stable reason for programs. New codes can appear."
+            "description": "Only codes listed in x-error-codes are stable. New codes can appear."
           },
           "detail": {
             "type": "string"
           },
           "errors": {
+            "maxItems": 20,
             "type": "array",
             "items": {
               "type": "object",
@@ -1783,12 +1784,13 @@
           },
           "code": {
             "type": "string",
-            "description": "A stable reason for programs. New codes can appear."
+            "description": "Only codes listed in x-error-codes are stable. New codes can appear."
           },
           "detail": {
             "type": "string"
           },
           "errors": {
+            "maxItems": 20,
             "type": "array",
             "items": {
               "type": "object",

@@ -14,12 +14,13 @@ import { BlockList, isIP } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { serve, type Http2Bindings, type HttpBindings, type ServerType } from "@hono/node-server";
 import { createApp } from "../../core/app";
-import { generalProblem, isApiRequest, problemResponse } from "../../core/errors";
+import { generalProblem } from "../../core/error-bridge";
+import { problemResponse } from "../../core/errors";
 import { ERROR_CODES } from "../../shared/api";
 import { takesFile } from "../../core/body-limit";
 import { GATEWAY_PATH } from "../../adapters/object-gateway/address";
-import { apexHost, isSiteHost } from "../../core/site/middleware";
-import { classifyCompatHost } from "../../core/compat/hosts";
+import { apexHost } from "../../core/site/middleware";
+import { requestSurface } from "../../core/request-surface";
 import { PUBLIC_SUFFIX_OVERRIDE_NOTICE } from "../../core/site/isolation";
 import { openNodeRuntime, type NodeRuntime } from "./deps";
 import { runCron } from "./cron";
@@ -60,6 +61,15 @@ function decoded(pathname: string): string {
 }
 
 const isInternalPath = (path: string) => path.startsWith("/internal/") || path.startsWith("/api/internal/");
+
+function nodeSurface(request: Request, url: URL, runtime: NodeRuntime) {
+  // Load balancers and Docker probe by address, which the app would take for a site.
+  if (url.pathname === "/api/v1/health" && isIP(url.hostname.replace(/^\[|\]$/g, ""))) {
+    const host = apexHost(runtime.config.baseUrl);
+    if (host) request.headers.set("Host", host);
+  }
+  return requestSurface(request, runtime.deps);
+}
 
 export function createNodeHandler(
   runtime: NodeRuntime,
@@ -102,11 +112,6 @@ export function createNodeHandler(
       if (baseHost) request.headers.set("Host", baseHost);
     }
 
-    // Load balancers and Docker probe by address, which the app would take for a site.
-    if (baseHost && url.pathname === "/api/v1/health" && isIP(url.hostname.replace(/^\[|\]$/g, ""))) {
-      request.headers.set("Host", baseHost);
-    }
-
     // Site hosts (ADR-013 B1) serve files at every path, so they are decided
     // before the API-only guard below — and before /internal/cron, which must
     // not be reachable from a hosted origin.
@@ -116,9 +121,9 @@ export function createNodeHandler(
     // goes to the app and the app's middleware does the `site_hosts` lookup. A
     // host with no row gets the middleware's plain-text 404; the health check,
     // the docs and the API stay reachable on the apex alone.
-    const host = request.headers.get("Host") ?? url.host;
-    const compat = classifyCompatHost(host, { api: runtime.deps.compatApiHost, objects: runtime.deps.compatObjectsHost, s3: runtime.deps.compatS3?.host });
-    const site = isSiteHost(host, { baseUrl: runtime.deps.baseUrl, suffix: runtime.deps.siteHostSuffix });
+    const surface = nodeSurface(request, url, runtime);
+    const compat = surface === "storage";
+    const site = surface === "site";
     if (side === "public" && !compat && !site && isInternalPath(path)) return json({ error: "Not found" }, 404);
 
     // Files stream through. The compatibility layer limits the bodies it holds, but for this one.
@@ -126,7 +131,7 @@ export function createNodeHandler(
     if (!streams) {
       const small = await smallBodies.read(request);
       if ("refusal" in small) {
-        return !compat && !site && isApiRequest(request)
+        return surface === "api"
           ? problemResponse(small.code, small.refusal)
           : json({ error: small.refusal }, ERROR_CODES[small.code]);
       }
@@ -142,7 +147,7 @@ export function createNodeHandler(
       return cron(request, runtime);
     }
 
-    if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/files") || isApiRequest(request)) {
+    if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/files") || surface === "api") {
       return answer(request, env);
     }
 
@@ -216,13 +221,7 @@ function answersOf(handler: ReturnType<typeof createNodeHandler>, runtime?: Node
     const overHttp2 = incoming instanceof Http2ServerRequest;
     // HTTP/2 carries the host outside the headers.
     if (overHttp2) request.headers.set("Host", incoming.authority);
-    const api = () => {
-      if (!runtime || !isApiRequest(request)) return false;
-      const host = request.headers.get("Host") ?? new URL(request.url).host;
-      const { compatApiHost, compatObjectsHost, compatS3, baseUrl, siteHostSuffix } = runtime.deps;
-      return !classifyCompatHost(host, { api: compatApiHost, objects: compatObjectsHost, s3: compatS3?.host }) &&
-        !isSiteHost(host, { baseUrl, suffix: siteHostSuffix });
-    };
+    const api = () => runtime && nodeSurface(request, new URL(request.url), runtime) === "api";
     if (refused && isListed(incoming.socket.remoteAddress, refused)) {
       return api() ? generalProblem(403, "Forbidden") : json({ error: "Forbidden" }, 403);
     }
@@ -231,7 +230,7 @@ function answersOf(handler: ReturnType<typeof createNodeHandler>, runtime?: Node
       return api() ? problemResponse("internal_error", "Internal server error.") : json({ error: "Internal server error" }, 500);
     });
     // An unread body holds up nothing else there, unlike on an HTTP/1.1 connection.
-    if (!overHttp2) return withBodyRead(response, incoming, api);
+    if (!overHttp2) return withBodyRead(response, incoming);
     // A header that HTTP/2 forbids.
     response.headers.delete("Connection");
     return response;

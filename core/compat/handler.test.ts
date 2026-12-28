@@ -1,3 +1,4 @@
+import { withDetail } from "../errors.testing";
 import { describe, expect, test, vi } from "vitest";
 import { PROJECT_ID, siteFixture } from "../../adapters/memory/site-fixture";
 import { MemoryCompatStore } from "../../adapters/memory/compat";
@@ -142,7 +143,7 @@ describe("compat management routes", () => {
     for (let i = 0; i < 19; i++) expect((await call("POST", "/compat/buckets", { name: `media-${i}` })).status).toBe(201);
     const last = await Promise.all(["media-a", "media-b"].map((name) => call("POST", "/compat/buckets", { name })));
     expect(last.map((res) => res.status).sort()).toEqual([201, 400]);
-    expect(await last.find((res) => res.status === 400)!.json()).toEqual({ error: "Project has reached its limit of 20 buckets" });
+    expect(await last.find((res) => res.status === 400)!.json()).toEqual(withDetail("Project has reached its limit of 20 buckets"));
   });
 
   test("a bucket defaults new objects to restricted unless it is created or changed to public, and shows its default", async () => {

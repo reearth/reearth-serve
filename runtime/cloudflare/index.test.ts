@@ -1,3 +1,4 @@
+import * as cloudflare from "../../adapters/cloudflare/cloudflare-deps";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import worker from "./index";
 
@@ -77,4 +78,55 @@ test("a configuration failure on site and storage hosts keeps the host response"
   } finally {
     log.mockRestore();
   }
+});
+
+describe("Worker failures before a response", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const env = { BASE_URL: "https://api.example.test", ASSET_TTL_SECONDS: "3600" };
+  const send = (settings: object, path: string, method = "GET") => worker.fetch(
+    new Request(env.BASE_URL + path, { method }) as unknown as Parameters<typeof worker.fetch>[0],
+    { ...env, ...settings } as Env, ctx,
+  );
+
+  test.each([true, false])("a malformed site suffix returns 500 with REQUIRE_EXTERNAL_DIRECTORY=%s", async (required) => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const settings = {
+      SITE_HOST_SUFFIX: "sites.example.org", SITE_REGISTRABLE_DOMAIN: "example.org",
+      REQUIRE_EXTERNAL_DIRECTORY: String(required),
+    };
+    const res = await send(settings, "/api/v1/health");
+    expect(res.status).toBe(500);
+    expect(await res.json()).toMatchObject({ code: "internal_error", detail: "Server misconfigured" });
+    expect(await (await send(settings, "/files/a")).json()).toEqual({ error: "Server misconfigured" });
+    const head = await send(settings, "/api/v1/health", "HEAD");
+    expect(head.headers.get("Content-Type")).toBe("application/problem+json");
+    expect(head.body).toBeNull();
+    expect(log).toHaveBeenCalled();
+  });
+
+  test("an app construction failure returns a configuration error", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const build = cloudflare.buildDeps;
+    vi.spyOn(cloudflare, "buildDeps").mockImplementationOnce((...args) => ({
+      ...build(...args), siteHostSuffix: "sites.example.org",
+    }));
+    const res = await send({}, "/api/v1/health");
+    expect(res.status).toBe(500);
+    expect(await res.json()).toMatchObject({ code: "internal_error", detail: "Server misconfigured" });
+  });
+
+  test("a rejected dispatch gives the caller a fixed message", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const build = cloudflare.buildDeps;
+    vi.spyOn(cloudflare, "buildDeps").mockImplementation((...args) => {
+      const deps = build(...args);
+      deps.tenancy.enter = () => Promise.reject("private");
+      return deps;
+    });
+    const res = await send({}, "/api/v1/me");
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ status: 500, title: "Internal Server Error", code: "internal_error", detail: "Internal server error." });
+    expect(await (await send({}, "/files/a")).json()).toEqual({ error: "Internal server error" });
+  });
 });

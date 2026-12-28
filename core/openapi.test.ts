@@ -308,7 +308,18 @@ test("only REST errors use Problem, with an open list of codes", async () => {
     components: { responses: Record<string, Reply>; schemas: Record<string, { required: string[]; properties: Record<string, unknown> }> };
   };
   expect(spec).toHaveProperty("x-error-codes", ERROR_CODES);
+  expect(spec).toHaveProperty("x-error-codes", expect.objectContaining({
+    checksum_mismatch: 422, upload_under_verification: 409, verification_stopped: 409, blob_unavailable: 409,
+    route_not_found: 404, method_not_allowed: 405, invalid_json: 400, invalid_request: 400,
+    body_incomplete: 400, body_timeout: 408, body_too_large: 413, server_busy: 503, internal_error: 500,
+  }));
   const problem = spec.components.schemas.Problem;
+  expect(problem.properties.errors).toMatchObject({
+    type: "array", maxItems: 20, items: { required: expect.arrayContaining(["field", "code", "detail"]) },
+  });
+  const verification = spec.components.schemas.SiteHostVerificationFailed;
+  expect(verification.required).toEqual(expect.arrayContaining(problem.required));
+  expect(verification.properties).toMatchObject(problem.properties);
   expect(problem.required.sort()).toEqual(["code", "detail", "status", "title"]);
   expect(problem.properties.code).toMatchObject({ type: "string" });
   expect(problem.properties.code).not.toHaveProperty("enum");

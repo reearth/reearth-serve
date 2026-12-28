@@ -53,6 +53,7 @@ test("API errors across every route class", async () => {
   try {
     await checkApiErrors((path, init) => fetch(BASE + path, init), owner, project);
   } finally {
-    await fetch(BASE + "/api/v1/projects/" + project, { method: "DELETE", headers: owner });
+    const removed = await fetch(BASE + "/api/v1/projects/" + project, { method: "DELETE", headers: owner });
+    expect(removed.ok).toBe(true);
   }
 }, 60000);

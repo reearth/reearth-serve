@@ -125,6 +125,18 @@ describe("the body of a completion", () => {
     method: "POST", body, headers: { "Content-Type": "application/json", "X-Session-Id": caller },
   }));
 
+  test("a long list of invalid upload parts returns the first 20 field errors", async () => {
+    const id = await openSession(2);
+    const res = await send(id, JSON.stringify({ parts: Array(10000).fill(null) }));
+    expect(res.status).toBe(400);
+    const bytes = await res.arrayBuffer();
+    const body = JSON.parse(new TextDecoder().decode(bytes));
+    expect(body.code).toBe("invalid_request");
+    expect(body.errors).toHaveLength(20);
+    expect(body.errors.map((e: { field: string }) => e.field)).toEqual(Array.from({ length: 20 }, (_, i) => `parts.${i}`));
+    expect(bytes.byteLength).toBeLessThan(4096);
+  });
+
   test.each([
     ["no JSON", "{", null], ["nothing", "", null], ["null", "null", ""], ["a list", "[]", ""],
     ["parts that are no list", '{"parts":"abc"}', "parts"], ["an empty part", '{"parts":[null]}', "parts.0"],

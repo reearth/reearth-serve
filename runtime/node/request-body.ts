@@ -1,4 +1,3 @@
-import { problemResponse } from "../../core/errors";
 import type { HttpBindings } from "@hono/node-server";
 
 type Incoming = HttpBindings["incoming"];
@@ -25,7 +24,7 @@ const NEVER_A_BODY = new Set([204, 205, 304]);
  * answer says `Connection: close`, and the connection stays readable for a
  * moment: closing it while the client still sends can lose the answer.
  */
-export async function withBodyRead(response: Response, incoming: Incoming, api?: () => boolean): Promise<Response> {
+export async function withBodyRead(response: Response, incoming: Incoming): Promise<Response> {
   if (await discard(incoming, KEEP_OPEN)) return response;
 
   const linger = () => {
@@ -52,9 +51,7 @@ export async function withBodyRead(response: Response, incoming: Incoming, api?:
       length = await collect(reader, held, SHORT_REFUSAL);
     } catch (e) {
       console.error("Failed to read an error response:", e);
-      const failure = api?.() ? problemResponse("internal_error", "Internal server error.")
-        : Response.json({ error: "Internal server error" }, { status: 500 });
-      return withBodyRead(failure, incoming);
+      return withBodyRead(Response.json({ error: "Internal server error" }, { status: 500 }), incoming);
     }
     if (length !== null) headers.set("Content-Length", String(length));
   }

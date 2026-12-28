@@ -58,7 +58,7 @@ test("an HTTP exception keeps its status and omits unexpected text", async () =>
   const res = await app.request("/api/v1/exception");
   expect(res.status).toBe(418);
   expect(res.headers.get("Content-Type")).toBe("application/problem+json");
-  expect(await res.text()).not.toContain("private");
+  expect(await res.json()).toEqual({ title: "Request Failed", status: 418, code: "http_418", detail: "The request failed." });
 });
 
 test("a successful stream reaches the caller untouched", async () => {
@@ -126,4 +126,33 @@ test("a method refusal names exactly the methods that answer the path", async ()
   const res = await api().request("/api/v1/health", { method: "PUT" });
   expect(res.headers.get("Allow")).toBe("GET, HEAD");
   expect(await res.json()).toMatchObject({ status: 405, code: "method_not_allowed" });
+});
+
+test("a conflicting upload code cannot change an exception's HTTP status", async () => {
+  const app = api();
+  app.get("/api/v1/upload", () => {
+    const res = Response.json({ error: "Conflict", code: "checksum_mismatch" }, { status: 409 });
+    throw new HTTPException(409, { res });
+  });
+  const res = await app.request("/api/v1/upload");
+  expect(res.status).toBe(409);
+  expect(await res.json()).toMatchObject({ status: 409, code: "conflict", detail: "Conflict" });
+});
+
+test("only HTTP 400 parsing failures are invalid JSON", async () => {
+  const app = api();
+  const message = "Malformed JSON in request body";
+  app.get("/api/v1/other", () => { throw new HTTPException(409, { message }); });
+  app.get("/api/v1/plain", () => {
+    throw Object.assign(new Error(message), { status: 400, getResponse: () => new Response(null, { status: 400 }) });
+  });
+  app.get("/api/v1/issues", (c) => c.json({
+    success: false, error: [{ path: ["name"], code: "invalid_type", message: "Wrong type" }],
+  }, 409));
+  for (const path of ["other", "plain", "issues"]) {
+    const res = await app.request("/api/v1/" + path);
+    const status = path === "plain" ? 400 : 409;
+    expect(res.status).toBe(status);
+    expect(await res.json()).toMatchObject({ status, code: status === 400 ? "bad_request" : "conflict" });
+  }
 });

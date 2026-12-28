@@ -1,7 +1,11 @@
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { describeRoute } from "hono-openapi";
 import { Scalar } from "@scalar/hono-api-reference";
-import { missingRoute, problemMiddleware } from "./errors";
+import { HTTPException } from "hono/http-exception";
+import { matchedRoutes } from "hono/route";
+import { isApiRequest, problem } from "./errors";
+import { requestSurface } from "./request-surface";
+import { problemMiddleware } from "./error-bridge";
 import { assetRoutes } from "./asset/handler";
 import { SIGNED_URLS_PATH, signedUrlCors } from "./asset/handler/signed-urls";
 import { deliverUpstream, fileRoutes } from "./file/handler";
@@ -51,12 +55,16 @@ export function createApp(deps: Deps) {
     const tenancyError = tenancyErrorResponse(err, c);
     if (tenancyError) return tenancyError;
     if (err instanceof QuotaExceeded) return c.json({ error: err.message }, 413);
+    const api = requestSurface(c.req.raw, deps) === "api";
+    if (api && err instanceof HTTPException && err.status === 400 && err.message === "Malformed JSON in request body") {
+      return problem(c, "invalid_json", "Malformed JSON in request body.");
+    }
     if ("getResponse" in err) {
       const res = err.getResponse();
       return c.newResponse(res.body, res);
     }
     console.error(err);
-    return c.text("Internal Server Error", 500);
+    return api ? problem(c, "internal_error", "Internal server error.") : c.text("Internal Server Error", 500);
   });
 
   const site = siteApp(deps);
@@ -186,6 +194,19 @@ export function createApp(deps: Deps) {
   app.get("/api/v1/docs", Scalar({ url: "/api/v1/doc" }));
 
   return app;
+}
+
+function missingRoute(app: Hono<AppEnv>, c: Context<AppEnv>) {
+  if (!isApiRequest(c.req.raw)) return c.text("404 Not Found", 404);
+  const methods = new Set(app.routes.map((route) => route.method));
+  methods.delete("ALL");
+  const allow = [...methods].filter((method) =>
+    app.router.match(method, c.req.path)[0].some(([[, route]]) => route.method === method));
+  if (!allow.length) return problem(c, "route_not_found", "Route not found.");
+  if (allow.includes("GET")) allow.push("HEAD");
+  if (matchedRoutes(c).some((route) => route.path === SIGNED_URLS_PATH)) allow.push("OPTIONS");
+  c.header("Allow", allow.sort().join(", "));
+  return problem(c, "method_not_allowed", "This route does not accept that method.");
 }
 
 let cachedSpec: ReturnType<typeof buildSpec> | undefined;

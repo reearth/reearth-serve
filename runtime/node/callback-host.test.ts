@@ -190,6 +190,8 @@ describe("a port of its own for containers", () => {
     await open(jobs);
     const blocked = await send({ method: "GET", target: "/api/%761/health" }, BASE_HOST);
     expect(blocked.status).toBe(403);
+    const probe = await send({ method: "GET", target: "/api/v1/health" }, "192.0.2.10");
+    expect(JSON.parse(probe.body)).toMatchObject({ code: "forbidden", status: 403 });
     expect(JSON.parse((await send({ method: "GET", target: "/api/v1/health" }, "host.sites.example.net")).body)).toEqual({ error: "Forbidden" });
     expect(JSON.parse(blocked.body)).toEqual({ title: "Forbidden", status: 403, code: "forbidden", detail: "Forbidden" });
     expect(JSON.parse((await send({ method: "GET", target: "/files/a" }, BASE_HOST)).body)).toEqual({ error: "Forbidden" });

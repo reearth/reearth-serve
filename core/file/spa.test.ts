@@ -12,6 +12,7 @@ import {
   SINGLE_FILE_ID, VERSION_ID,
 } from "../../adapters/memory/fixture";
 import { siteFixture, SUFFIX } from "../../adapters/memory/site-fixture";
+import { withDetail } from "../errors.testing";
 import { checkSpaChange } from "../asset/usecase";
 import type { AssetMetadata } from "../asset/model";
 import { looksLikeAssetPath } from "./locate";
@@ -310,9 +311,7 @@ describe("PATCH /api/v1/assets/:id { spa }", () => {
     const { app, auth } = await siteFixture();
     const res = await patchAsset(app, auth, SINGLE_FILE_ID, { spa: true });
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({
-      error: "SPA fallback is available for site (archive) assets only",
-    });
+    expect(await res.json()).toEqual(withDetail("SPA fallback is available for site (archive) assets only"));
   });
 
   test("turning it off is allowed on any asset", async () => {
