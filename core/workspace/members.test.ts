@@ -309,22 +309,24 @@ test.each([1, 7, 200, undefined])("members with the same joining time appear onc
   }
 });
 
-test("member cursors preserve empty and Unicode IDs and use joining time before ID", async () => {
+test("member cursors preserve empty IDs, whitespace and Unicode in joining order", async () => {
   const { db, request } = await setup(["owner"]);
-  const ids = ["", "é", "🌍".repeat(255), "字".repeat(300), "1"];
-  for (const [i, user] of ids.slice(0, -1).entries()) {
-    await db.execute("INSERT INTO members (workspace_id, user_id, role, created_at, updated_at) VALUES ('w', ?1, 'viewer', ?2, 0)", [user, i === 3 ? 2 : 1]);
+  const rows = [
+    [1, ""], [1, " a "], [1, "0\nx"], [1, "é"], [1, "🌍".repeat(255)], [2, "字".repeat(300)], [3, "1"],
+  ] as const;
+  for (const [joined, id] of rows.slice(0, -1)) {
+    await db.execute("INSERT INTO members (workspace_id, user_id, role, created_at, updated_at) VALUES ('w', ?1, 'viewer', ?2, 0)", [id, joined]);
   }
   await db.execute("UPDATE members SET created_at = 3 WHERE user_id = '1'");
   const params = new URLSearchParams({ limit: "1" });
-  for (const [i, id] of ids.entries()) {
+  for (const [i, [joined, id]] of rows.entries()) {
     const res = await request(1, "GET", MEMBERS + "?" + params);
     expect(res.status).toBe(200);
     const page = await res.json() as MemberPage;
     expect(page.members.map(m => m.userId)).toEqual([id]);
-    if (i === ids.length - 1) expect(page.cursor).toBeUndefined();
+    if (i === rows.length - 1) expect(page.cursor).toBeUndefined();
     else {
-      expect(page.cursor).toBe(Buffer.from((i === 3 ? "2:" : "1:") + id).toString("base64"));
+      expect(page.cursor).toBe(Buffer.from(`${joined}:${id}`).toString("base64"));
       params.set("cursor", page.cursor!);
     }
   }

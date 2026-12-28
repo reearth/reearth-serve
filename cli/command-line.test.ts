@@ -650,11 +650,11 @@ test("workspace member list prints every page together and accepts a single page
   expect(requests).toHaveLength(1);
 });
 
-test("workspace member list rejects a repeated user even if the role changed", { timeout: 60_000 }, async () => {
+test("workspace member list rejects a nonadjacent repeat even if the role changed", { timeout: 60_000 }, async () => {
   writeFileSync(join(configDir, "config.json"), JSON.stringify({ defaultWorkspace: "w" }));
   pages = [
-    { status: 200, body: JSON.stringify({ members: [{ userId: "u", role: "viewer" }], cursor: "next" }) },
-    { status: 200, body: JSON.stringify({ members: [{ userId: "u", role: "editor" }] }) },
+    { status: 200, body: JSON.stringify({ members: [{ userId: "a", role: "viewer" }, { userId: "b", role: "viewer" }], cursor: "next" }) },
+    { status: 200, body: JSON.stringify({ members: [{ userId: "a", role: "editor" }] }) },
   ];
   expect(await cli("workspace", "member", "list")).toEqual({
     code: 1, stdout: "", stderr: "Error: The server listed a member twice. Try again.\n",
