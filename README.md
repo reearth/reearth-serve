@@ -489,7 +489,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H 'content-type: application/jso
 
 - **Mint.** `POST /api/v1/assets/:id/signed-urls` with `{ prefix?, versionId?, expiresIn? }`. `id` is an asset ID or a version ID; a version ID, or `versionId` in the body, pins the token and the template to that version. `expiresIn` is 60 to 604 800 seconds, 3 600 by default and at most for a [program](#programs), and `expiresAt` is Unix milliseconds. `prefix` is a decoded path (one leading `/` is stripped; `.`, `..`, backslashes and NUL are refused). The caller needs `read_asset`. Answers: `501` when `DELIVERY_TOKEN_KEYS` is unset, `400` for a bad body, `404` without access, `400` for a password-protected asset or a `versionId` of another asset. Every response, preflights and auth refusals included, carries `Access-Control-Allow-Origin: *`.
 - **Carry.** The `serve_token` query parameter (no preflight, and Cesium and PMTiles copy it to every child request) or the `X-Serve-Token` header (kept out of URLs and logs). Tokens open restricted assets only; a public or password asset ignores them.
-- **Match.** A prefix covers a path at a segment boundary: `tiles` covers `tiles` and `tiles/a`, `tiles/` covers `tiles/a` but not `tiles`, and neither covers `tiles-old/a`. The path is the request path decoded once, the same string the storage key is built from; `..`, a backslash or a double-encoded `%252F` answer `400`. A thumbnail is matched on its source file's name. Redirects Serve builds inside the asset (a directory's trailing slash, `_redirects`) keep a query token.
+- **Match.** A prefix covers a path at a segment boundary: `tiles` covers `tiles` and `tiles/a`, `tiles/` covers `tiles/a` but not `tiles`, and neither covers `tiles-old/a`. For a single file or a thumbnail, Serve matches the source filename of the version it serves, whatever the URL path. For an archive, Serve matches the request path decoded once. In both cases, `..`, a backslash or a double-encoded `%252F` answer `400`. Redirects Serve builds inside the asset (a directory's trailing slash, `_redirects`) keep a query token.
 - **Response.** `Access-Control-Allow-Origin: *` without credentials, `Cache-Control: private` with `max-age` no longer than the token's remaining life (`immutable` only at a version-ID URL), and `Referrer-Policy: no-referrer`.
 - **Key rotation, in two deploys.** `DELIVERY_TOKEN_KEYS` holds at most two keys. Add the new key as the inactive one and deploy, so every instance can verify it. Then make it active and deploy. Wait the longest token life (7 days at most) and remove the old key. To revoke a leaked key, remove it at once; every token it signed stops working, and clients mint again.
 
@@ -674,7 +674,7 @@ npm run cli -- file thumb <id> --size xs        # download xs thumbnail (default
 npm run cli -- file thumb <id> --size md --url  # print URL without downloading
 npm run cli -- file thumb <id> --regenerate     # generate all sizes again, for the active version
 npm run cli -- file thumb <id> --regenerate --version-id <vid>   # for this version
-npm run cli -- file cp -r <id>:. ./out --password   # protected asset: prompts, then sends Basic
+npm run cli -- file cp -r <id> ./out --password   # protected asset: prompts, then sends Basic
 REEARTH_SERVE_SITE_PASSWORD=… npm run cli -- file sync <id> ./local   # same, non-interactive
 # Without a password, `file cp` and `file sync` send your login token, which opens a restricted asset
 
@@ -720,8 +720,10 @@ npm run cli -- logout
 
 # Global options
 npm run cli -- --endpoint https://example.com upload myfile.geojson
-npm run cli -- --json asset show <id>           # JSON output
+npm run --silent cli -- --json asset show <id>  # --silent keeps the npm banner out of script output
 ```
+
+With `--json`, a failure exits with code 1 and writes one line to standard output with `ok: false`, an `error` message and, when available, `status`, `code` and field `errors`. If `file ls` fails partway through, that line follows the files already listed. A failed `health` check prints the server's response only for HTTP 200 with `ok: false`. HTTP errors use the usual failure line.
 
 `login` opens the browser and waits up to five minutes for the answer on `http://localhost:18920/callback`, so register that URL with the provider. `--audience` is the API audience to request: set it to the server's `OIDC_AUDIENCE`. Some providers, such as Auth0, return an opaque access token without it, and `login` then fails and saves nothing. `REEARTH_SERVE_OIDC_ISSUER`, `REEARTH_SERVE_CLIENT_ID` and `REEARTH_SERVE_OIDC_AUDIENCE` work in place of the flags, and a successful login saves all three values for the next one. When the provider lists the `offline_access` scope, `login` requests it and the CLI renews the access token by itself. The tokens are stored in `~/.config/reearth-serve/credentials.json`, readable by you only.
 

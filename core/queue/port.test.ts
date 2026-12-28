@@ -129,15 +129,23 @@ describe("enqueueThumbnail over a JobQueue", () => {
   });
 });
 
-const jobsWith = (status: Job["status"] | null) =>
-  ({ find: async (id: string) => status && { id, assetId: "a1", status } }) as unknown as Deps["jobs"];
+const jobsWith = (status: Job["status"] | null, fields: Partial<Job> = {}) =>
+  ({ find: async (id: string) => status && { id, assetId: "a1", type: "archive-extraction", status, ...fields } }) as unknown as Deps["jobs"];
 
 describe("handleQueue (extraction consumer)", () => {
-  test.each(["completed", null] as const)("acks a message without a launch when its job is %s", async (status) => {
+  test.each([
+    ["completed", jobsWith("completed")],
+    ["missing", jobsWith(null)],
+    ["out of retries", jobsWith("failed", { retryCount: 6 })],
+    ["a hash check", jobsWith("pending", { type: "integrity-verification" })],
+  ] as const)("acks a message without a launch when its job is %s", async (_, jobs) => {
     const queue = new MemoryJobQueue<ExtractionMessage>();
     await queue.send(extraction);
     const launchArchiveExtractor = vi.fn(async () => {});
-    await handleQueue(queue.receive(), deps({ containers: launcher({ launchArchiveExtractor }), jobs: jobsWith(status) }));
+    const [message] = queue.receive();
+    const ack = vi.spyOn(message, "ack");
+    await handleQueue([message], deps({ containers: launcher({ launchArchiveExtractor }), jobs }));
+    expect(ack).toHaveBeenCalledOnce();
     expect(launchArchiveExtractor).not.toHaveBeenCalled();
     expect(queue.size).toBe(0);
   });
@@ -153,7 +161,7 @@ describe("handleQueue (extraction consumer)", () => {
     const store = { find: async () => row } as never;
     await handleQueue(queue.receive(), deps({
       containers: launcher({ launchArchiveExtractor }),
-      jobs: { find: async () => ({ id: "j1", assetId: "a1", versionId, status: "pending" }) } as unknown as Deps["jobs"],
+      jobs: jobsWith("pending", { versionId }),
       ...(versionId ? { versions: store } : { metadata: store }),
     }));
     expect(launchArchiveExtractor).not.toHaveBeenCalled();
@@ -191,7 +199,7 @@ describe("handleQueue (extraction consumer)", () => {
     const launchArchiveExtractor = vi.fn(async () => {});
     await handleQueue(queue.receive(), deps({
       containers: launcher({ launchArchiveExtractor }),
-      jobs: { find: async (id: string) => ({ id, assetId: "a1", versionId, status: "pending" }) } as unknown as Deps["jobs"],
+      jobs: jobsWith("pending", { versionId }),
     }));
     expect(launchArchiveExtractor.mock.calls).toEqual([[{ assetId: "a1", archiveFilename: "x.zip", archiveFormat: "zip", ...launched }]]);
   });
@@ -201,7 +209,7 @@ describe("handleQueue (extraction consumer)", () => {
     const queue = new MemoryJobQueue<ExtractionMessage>({ now: () => now });
     await queue.send(extraction);
 
-    const job = { id: "j1", assetId: "a1", status: "pending", updatedAt: 0 } as Job;
+    const job = { id: "j1", assetId: "a1", type: "archive-extraction", status: "pending", updatedAt: 0 } as Job;
     const saved: Job[] = [];
     const failing = deps({
       containers: launcher({
@@ -245,8 +253,8 @@ describe("handleQueue (extraction consumer)", () => {
     await queue.send({ ...extraction, jobId: "j1", versionId: "v1" });
 
     const jobs = new Map<string, Job>([
-      ["a1", { id: "a1", assetId: "a1", status: "pending", updatedAt: 0 } as Job],
-      ["j1", { id: "j1", assetId: "a1", versionId: "v1", status: "pending", updatedAt: 0 } as Job],
+      ["a1", { id: "a1", assetId: "a1", type: "archive-extraction", status: "pending", updatedAt: 0 } as Job],
+      ["j1", { id: "j1", assetId: "a1", versionId: "v1", type: "archive-extraction", status: "pending", updatedAt: 0 } as Job],
     ]);
     vi.spyOn(console, "error").mockImplementation(() => {});
 
