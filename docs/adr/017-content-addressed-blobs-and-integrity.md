@@ -911,8 +911,9 @@ ledger has a confirmed one. Code: `cli/transfer.ts` (uploads), `cli/hash.ts`
   hash is `verified` and the file is not stored gzipped (the hash names the
   stored bytes; the download is decompressed). A size mismatch decides without
   reading the local file. Otherwise the CLI compares the listing's MD5 or
-  the CRC-32 and size of an entry read in place. Without a comparable hash
-  it downloads the file even when the sizes match.
+  the CRC-32 and size of an entry read in place. For a gzip-stored entry,
+  a local copy with the gzip signature is downloaded again even if the hash
+  matches. Without a comparable hash the CLI downloads without reading the local file.
 
 **Hashes of extracted entries (done).** The extractor hashes each entry's
 upload as the storage client reads it, so no entry is read twice or held in
@@ -1065,7 +1066,8 @@ an original uses, and the file listing passes them on.
 - `file sync` cannot use the SHA-256 of a gzip-stored file (it names the
   compressed bytes, and the download is decompressed), nor compare an entry
   whose manifest line has none. The CLI tries MD5 or CRC-32 and downloads
-  the file if neither is available.
+  the file if neither is available. If the entry is stored with gzip and
+  its plain contents are also gzip, the signature causes a download on every sync.
 - A blob's object metadata (`Content-Type`, `Content-Encoding`) is whatever its
   first writer sent. `/files` does not read it, but readers that go through
   the S3 API (the extractor and the verifier) get it with the bytes.

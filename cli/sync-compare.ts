@@ -26,19 +26,22 @@ import { crc32 } from "./zip";
  */
 export async function isUnchanged(entry: FileEntry, localPath: string): Promise<boolean> {
   if (!existsSync(localPath)) return false;
-  // A single file's MD5 can describe the compressed bytes, while sync writes plain bytes.
-  if (entry.contentEncoding === "gzip") {
-    const file = await openAsBlob(localPath);
-    if (startsLikeGzip(new Uint8Array(await file.slice(0, GZIP_SIGNATURE_LENGTH).arrayBuffer()))) return false;
-  }
   const localSize = statSync(localPath).size;
   if (entry.sha256 && entry.integrity === "verified" && !entry.contentEncoding) {
     if (localSize !== entry.size) return false;
     return (await sha256File(localPath)) === entry.sha256;
   }
-  if (entry.hash?.startsWith("md5:")) return (await md5File(localPath)) === entry.hash;
-  if (entry.hash?.startsWith("crc32:")) return localSize === entry.size && crc32Of(localPath) === entry.hash;
-  return false;
+  const hash = entry.hash ?? "";
+  const md5 = /^md5:[0-9a-f]{32}$/.test(hash);
+  const crc = /^crc32:[0-9a-f]{8}$/.test(hash) && localSize === entry.size;
+  if (!md5 && !crc) return false;
+
+  // A single file's MD5 can describe the compressed bytes, while sync writes plain bytes.
+  if (entry.contentEncoding === "gzip") {
+    const file = await openAsBlob(localPath);
+    if (startsLikeGzip(new Uint8Array(await file.slice(0, GZIP_SIGNATURE_LENGTH).arrayBuffer()))) return false;
+  }
+  return (md5 ? await md5File(localPath) : crc32Of(localPath)) === hash;
 }
 
 function crc32Of(path: string): string {

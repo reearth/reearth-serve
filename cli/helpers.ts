@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import {
-  accessSync, constants, createWriteStream, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, readdirSync, readlinkSync, realpathSync, renameSync, unlinkSync,
+  accessSync, constants, createWriteStream, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, renameSync, unlinkSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { dirname, join } from "node:path";
 import { Writable } from "node:stream";
 import { z } from "zod";
 import type { AssetMetadata, AssetVersion, FileEntry, Job, StorageUsage } from "../shared/api";
@@ -432,31 +432,17 @@ export function extraLocalFiles(dir: string, listed: ReadonlySet<string>): strin
   const root = realLocation(dir);
   if (!root) return [];
   const needed = new Set<string>();
-  const paths = new Set<string>();
-  for (const name of listed) paths.add(join(root, name));
-  for (const path of paths) {
-    if (path === root) continue;
-    paths.add(dirname(path));
-    const real = realLocation(path);
-    if (!real) continue;
-    needed.add(real);
-    if (lstatSync(path).isSymbolicLink()) {
-      // In a target like alias/../note, the filesystem must follow alias before applying "..".
-      const target = readlinkSync(path);
-      paths.add(isAbsolute(target) ? target : dirname(path) + sep + target);
-    }
+  for (const name of listed) {
+    const real = realLocation(join(dir, name));
+    if (real) needed.add(real);
   }
 
   const results: string[] = [];
   const walk = (d: string) => {
     for (const entry of readdirSync(d, { withFileTypes: true })) {
       const full = join(d, entry.name);
-      if (entry.isDirectory()) {
-        walk(full);
-      } else if (!listed.has(relative(root, full).split(sep).join("/"))) {
-        const real = realLocation(full);
-        if (!real || !needed.has(real)) results.push(full);
-      }
+      if (entry.isDirectory()) walk(full);
+      else if (!entry.isSymbolicLink() && !needed.has(full)) results.push(full);
     }
   };
   walk(root);

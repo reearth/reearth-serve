@@ -238,7 +238,7 @@ export function registerFileCommands(program: Command, file: Command) {
     .description("Sync asset files to a local directory (SHA-256 / MD5 / CRC-32)")
     .argument("<asset-id>", "Asset ID")
     .argument("<dest-dir>", "Local destination directory")
-    .option("--delete", "Remove local files not present in the remote asset")
+    .option("--delete", "Remove extra files but keep symbolic links")
     .option("-c, --concurrency <n>", "Max concurrent downloads", parseConcurrency, 4)
     .option("--password", PASSWORD_FLAG_HELP)
     .action(async (assetId: string, destDir: string, cmdOpts: { delete?: boolean; concurrency: number } & PasswordOpt) => {
@@ -260,13 +260,14 @@ export function registerFileCommands(program: Command, file: Command) {
         console.log(`Syncing ${remoteFiles.length} file(s) (${formatBytes(totalSize)}) ...`);
       }
 
+      const destination = join(destDir);
       const remotePaths = new Set<string>();
       const toDownload: typeof remoteFiles = [];
       let skipped = 0;
 
       for (const entry of remoteFiles) {
         remotePaths.add(entry.path);
-        const localPath = join(destDir, entry.path);
+        const localPath = join(destination, entry.path);
 
         if (await isUnchanged(entry, localPath)) {
           skipped++;
@@ -283,7 +284,7 @@ export function registerFileCommands(program: Command, file: Command) {
       async function worker() {
         while (queue.length > 0) {
           const entry = queue.shift()!;
-          const localPath = join(destDir, entry.path);
+          const localPath = join(destination, entry.path);
           const url = `${opts.endpoint}${PATHS.file(assetId, entry.path)}`;
           try {
             await downloadFile(url, localPath, true, await auth());
@@ -306,7 +307,7 @@ export function registerFileCommands(program: Command, file: Command) {
 
       let deleted = 0;
       if (cmdOpts.delete) {
-        for (const file of extraLocalFiles(destDir, remotePaths)) {
+        for (const file of extraLocalFiles(destination, remotePaths)) {
           rmSync(file);
           deleted++;
         }
