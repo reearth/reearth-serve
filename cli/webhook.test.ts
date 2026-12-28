@@ -118,7 +118,7 @@ describe("listen", () => {
 
   it("goes on from the same place after the server failed, and stops when it is refused", async () => {
     const answers: (EventListResponse | Error)[] = [
-      { events: [], cursor: "c1" }, new Error("503: down"), new TypeError("fetch failed"), new Error("429: slow down"), new Error("403: Forbidden"),
+      { events: [], cursor: "c1" }, new Error("503: service\n  down\t\u001b"), new TypeError("fetch failed"), new Error("429: slow down"), new Error("403: Forbidden"),
     ];
     const asked: string[] = [];
     const warnings: string[] = [];
@@ -134,6 +134,7 @@ describe("listen", () => {
     })).rejects.toThrow("403");
     expect(asked).toEqual(["latest", "c1", "c1", "c1", "c1"]);
     expect(warnings).toHaveLength(3);
+    expect(warnings[0]).toBe("Reading events failed, trying again: 503: service down");
   });
 });
 
@@ -154,7 +155,7 @@ describe("commands", () => {
 
   it("refuses an unknown event type before it asks the server", async () => {
     const api = await serve(() => ({ status: 500 }));
-    await expect(run(api.url, "webhook", "create", "--project", "p1", "--url", webhook.url, "--events", "asset.dirty")).rejects.toThrow("asset.dirty");
+    await expect(run(api.url, "webhook", "create", "--project", "p1", "--url", webhook.url, "--events", "asset.dirty")).rejects.toThrow("Unknown event type: asset.dirty");
     expect(api.got).toHaveLength(0);
   });
 
