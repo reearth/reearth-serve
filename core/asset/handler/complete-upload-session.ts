@@ -100,10 +100,10 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
       responses: {
         201: jsonResponse("Upload completed", completedUploadResponseSchema, assetUploadResultExamples),
         400: jsonError("Malformed JSON (`invalid_json`), an invalid body field (`invalid_request`), rejected parts (`invalid_parts`), or invalid gzip data (`not_gzip`). Invalid gzip data ends the upload."),
-        404: jsonError("Upload session not found, the caller may not complete it, or the file has not arrived"),
+        404: jsonError("Upload session not found, the caller may not complete it, or the file has not arrived (`upload_not_found`)"),
         409: jsonError("Version session: the asset's first upload is still being verified (`code: upload_under_verification`; complete again later), or that verification has stopped (`code: verification_stopped`)"),
         422: jsonError("The uploaded bytes do not match the declared SHA-256 (`checksum_mismatch`), or there are more of them than the declared size (`declared_size_exceeded`). No asset or version was created"),
-        413: jsonError("The request body is too large, or the upload exceeds a storage quota. The session stays open, so completing it again works once space is freed."),
+        413: jsonError("The request body is too large, or the upload exceeds a storage quota (`body_too_large`, `storage_quota_exceeded`). The session stays open, so completing it again works once space is freed."),
       },
     }),
     param(idParamSchema),

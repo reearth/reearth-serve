@@ -3666,7 +3666,7 @@
             }
           },
           "404": {
-            "description": "Upload session not found, the caller may not complete it, or the file has not arrived",
+            "description": "Upload session not found, the caller may not complete it, or the file has not arrived (`upload_not_found`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3686,7 +3686,7 @@
             }
           },
           "413": {
-            "description": "The request body is too large, or the upload exceeds a storage quota. The session stays open, so completing it again works once space is freed.",
+            "description": "The request body is too large, or the upload exceeds a storage quota (`body_too_large`, `storage_quota_exceeded`). The session stays open, so completing it again works once space is freed.",
             "content": {
               "application/problem+json": {
                 "schema": {
