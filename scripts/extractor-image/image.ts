@@ -2,7 +2,7 @@
 import { execFile, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import http from "node:http";
+import type http from "node:http";
 import https from "node:https";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
@@ -16,6 +16,7 @@ import { parseS3Config } from "../../adapters/s3/config";
 import { S3FileStorage } from "../../adapters/s3/storage";
 import { createArchiveCache } from "../../core/archive";
 import type { ArchiveExtractorParams } from "../../core/container/port";
+import { callbackServer, type StatusCall } from "./callbacks";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
 const HOST = "host.docker.internal";
@@ -29,15 +30,6 @@ const INSTANCES: Record<string, { cpus: number; memoryMiB: number }> = {
 const execute = promisify(execFile);
 const docker = async (...args: string[]) => (await execute("docker", args, { maxBuffer: 64 << 20 })).stdout.trim();
 
-export interface StatusCall {
-  jobId: string;
-  authorized: boolean;
-  body: {
-    status: string; fileCount?: number; totalFiles?: number; failedFiles?: number; error?: string; permanent?: boolean;
-    container?: { index: string; pack?: string; entryCount: number; rootPrefix: string; format: string };
-  };
-}
-
 /** Object storage as the Worker is told about it. */
 export interface Store { endpoint: string; id: string; secret: string }
 
@@ -49,7 +41,7 @@ export interface Run {
   peakMiB: number;
   peakProcessMiB: number;
   calls: StatusCall[];
-  /** Requests that are neither a status call nor a check for the asset. */
+  /** Refused requests other than status calls. */
   unknownRequests: string[];
   health?: number;
   log: string;
@@ -69,20 +61,7 @@ export async function startStand(settings: Record<string, string>, dir: string) 
   const keys = { id: randomBytes(10).toString("hex"), secret: randomBytes(20).toString("hex") };
   const certificates = path.join(dir, "certificates");
   makeCertificate(certificates, s3);
-  const calls: StatusCall[] = [];
-  const unknownRequests: string[] = [];
-
-  const server = http.createServer((req, res) => {
-    const chunks: Buffer[] = [];
-    req.on("data", (chunk: Buffer) => chunks.push(chunk));
-    req.on("end", () => {
-      const authorized = req.headers.authorization === `Bearer ${secret}`;
-      const status = /^\/api\/internal\/jobs\/([^/]+)\/status$/.exec(req.url ?? "");
-      if (req.method === "POST" && status) calls.push({ jobId: status[1], authorized, body: JSON.parse(Buffer.concat(chunks).toString()) });
-      else if (req.method !== "GET" || !/^\/api\/internal\/assets\/[^/]+\/exists$/.test(req.url ?? "")) unknownRequests.push(`${req.method} ${req.url}`);
-      res.writeHead(authorized ? 200 : 401, { "Content-Type": "application/json" }).end("{}");
-    });
-  });
+  const { server, calls, unknownRequests, addJob } = callbackServer(secret);
   await listen(server);
   const refusals: string[] = [];
   const refusing = https.createServer({ cert: readFileSync(path.join(certificates, "cert.pem")), key: readFileSync(path.join(certificates, "key.pem")) }, (req, res) => {
@@ -161,6 +140,7 @@ export async function startStand(settings: Record<string, string>, dir: string) 
 
     const extract = async (params: ArchiveExtractorParams, limitSeconds: number, from: Store = store): Promise<Run> => {
       const environment = await environmentOf(params, from);
+      addJob(params);
       const [firstCall, firstUnknown, started] = [calls.length, unknownRequests.length, Date.now()];
       const id = await docker("run", "--detach", "--network", network, "--add-host", `${HOST}:host-gateway`, "--publish", "127.0.0.1::8080",
         "--volume", `${certificates}/cert.pem:/test-cert.pem:ro`, "--env", "SSL_CERT_FILE=/test-cert.pem",
