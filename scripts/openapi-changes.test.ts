@@ -1,9 +1,27 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test } from "vitest";
 import { compareExtensions } from "./openapi-changes";
 
 const spec = { openapi: "3.1.0" };
 const codes = { ...spec, "x-error-codes": { name_taken: 409, invalid: 400 } };
 const list = (values: unknown) => ({ "x-extensible-enum": values });
+
+test("the CLI prints a value removed between two OpenAPI files", ({ onTestFinished }) => {
+  const dir = mkdtempSync(join(tmpdir(), "openapi-changes-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const base = join(dir, "base.json");
+  const head = join(dir, "head.json");
+  const document = (values: string[]) => JSON.stringify({ ...spec, components: { schemas: { Status: list(values) } } });
+  writeFileSync(base, document(["pending", "ready"]));
+  writeFileSync(head, document(["ready"]));
+
+  const args = ["--experimental-strip-types", "scripts/openapi-changes.ts", base, head];
+  const stdout = execFileSync(process.execPath, args, { encoding: "utf8" });
+  expect(stdout).toBe('/components/schemas/Status/x-extensible-enum removed "pending"\n');
+});
 
 test("reports values removed from nested lists by JSON Pointer, including array positions", () => {
   const base = { ...spec, paths: { "/a~b": [list(["old", "kept"]), list(["other"])] } };

@@ -320,14 +320,9 @@ jobs:
         run: |
           echo '## OpenAPI changes since main' >> "$GITHUB_STEP_SUMMARY"
           git fetch --no-tags --depth=1 origin "$BASE"
-          file=$(git ls-tree --name-only FETCH_HEAD -- docs/openapi.json)
-          if [[ -z "$file" ]]; then
-            echo 'Nothing to compare. Main has no docs/openapi.json yet.' >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
           git show FETCH_HEAD:docs/openapi.json > "$RUNNER_TEMP/main.json"
 
-          curl --fail --silent --show-error --location --proto '=https' --retry 2 \
+          curl --fail --silent --show-error --location --proto '=https' --retry 2 --connect-timeout 15 --max-time 60 \
             https://github.com/oasdiff/oasdiff/releases/download/v1.46.0/oasdiff_1.46.0_linux_amd64.tar.gz \
             -o "$RUNNER_TEMP/oasdiff.tar.gz"
           echo "f426537c8798109d096d2b72e63b02bfcc1de03f3b732c215032b872f76b39c9  $RUNNER_TEMP/oasdiff.tar.gz" | sha256sum -c -
@@ -335,7 +330,7 @@ jobs:
 
           # Exit 1 means findings only when oasdiff produced a nonempty report.
           rc=0
-          "$RUNNER_TEMP/oasdiff" breaking --allow-external-refs=false --format json \
+          "$RUNNER_TEMP/oasdiff" breaking --config .oasdiff.yaml --allow-external-refs=false --format json \
             "$RUNNER_TEMP/main.json" docs/openapi.json > "$RUNNER_TEMP/report.json" || rc=$?
           jq -se --argjson rc "$rc" '
             length == 1 and (.[0] | type == "array" and ($rc == 0 or ($rc == 1 and length > 0)))

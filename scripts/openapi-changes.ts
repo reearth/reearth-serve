@@ -10,7 +10,7 @@ function extensions(document: unknown) {
     throw new Error("Expected an OpenAPI document");
   }
 
-  // Set the top-level x-error-codes extension to ERROR_CODES from shared/api.ts, e.g. {"name_taken": 409}.
+  // The top-level x-error-codes map gives the HTTP status for each error code, e.g. {"name_taken": 409}.
   const statuses = document["x-error-codes"];
   const codes = new Map<string, number>();
   if (statuses !== undefined) {
