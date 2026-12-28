@@ -286,6 +286,16 @@ describe("a client that reads the job", () => {
     ["phase A (list entries): failed to read zip central directory: zip: not a valid zip file", "Archive is damaged or invalid"],
     ["phase A (list entries): failed to list entries: failed to create gzip reader: gzip: invalid header", "Archive is damaged or invalid"],
     ["phase A (list entries): failed to list entries: failed to read tar header at index 0: archive/tar: invalid tar header", "Archive is damaged or invalid"],
+    ...["phase A (list entries): failed to list entries", "phase B (extract)"].flatMap((phase) => {
+      const header = `${phase}: failed to read tar header at index 0: `;
+      return [
+        [header + "bzip2 data invalid: invalid compression level", "Archive is damaged or invalid"],
+        [header + "gzip: invalid header", "Archive is damaged or invalid"],
+        [header + "frame size exceeded", "Archive is damaged or invalid"],
+        [header + "frame size does not match size on stream", "Archive is damaged or invalid"],
+        [header + "archive/tar: header field too long", "Archive extraction failed"],
+      ] as const;
+    }),
     ["phase B (extract): failed to read tar header at index 10: gzip: invalid checksum", "Archive is damaged or invalid"],
     ["phase A (list entries): failed to list entries: failed to read tar header at index 0: bzip2 data invalid: bad magic value", "Archive is damaged or invalid"],
     ["phase B (extract): failed to read tar header at index 2: bzip2 data invalid: file checksum mismatch", "Archive is damaged or invalid"],

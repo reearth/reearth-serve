@@ -14,8 +14,8 @@ const archiveReasons: [RegExp, string][] = [
   [/^failed to read zip central directory: zip: not a valid zip file$/, damaged],
   [/^failed to create gzip reader: gzip: invalid header$/, damaged],
   [/^failed to read tar header at index \d+: (archive\/tar: invalid tar header|xz: |flate: corrupt input before offset )/, damaged],
-  [/^failed to read tar header at index \d+: bzip2 data invalid: (bad magic value|(?:block|file) checksum mismatch)/, damaged],
-  [/^failed to read tar header at index \d+: (gzip: invalid checksum|invalid input: magic number mismatch|CRC check failed)$/, damaged],
+  [/^failed to read tar header at index \d+: bzip2 data invalid: (bad magic value|invalid compression level$|(?:block|file) checksum mismatch)/, damaged],
+  [/^failed to read tar header at index \d+: (gzip: invalid (?:header|checksum)|invalid input: magic number mismatch|CRC check failed|frame size (?:exceeded|does not match size on stream))$/, damaged],
   [/^failed to read (7z header|tar header at index \d+): archive is not supported: /, "Archive is not supported"],
 ];
 
