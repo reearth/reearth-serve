@@ -72,7 +72,7 @@ export function registerCreateUploadSessionRoute(app: Hono<AppEnv>) {
       }
 
       const body = c.req.valid("json");
-      if (lacksHash(body)) return invalidField("sha256", HASH_REQUIRED, "invalid_type");
+      if (lacksHash(body)) return invalidField(c, "sha256", HASH_REQUIRED, "invalid_type");
 
       const sessions = c.get("uploadSessions");
       const ttlSeconds = c.get("ttlSeconds");
@@ -144,7 +144,7 @@ export function registerCreateVersionUploadSessionRoute(app: Hono<AppEnv>) {
       }
 
       const { skipExtraction, ...file } = c.req.valid("json");
-      if (lacksHash(file)) return invalidField("sha256", HASH_REQUIRED, "invalid_type");
+      if (lacksHash(file)) return invalidField(c, "sha256", HASH_REQUIRED, "invalid_type");
       const room = await admitDeclared(c, access.project, file);
       const result = await createUploadSession(c.get("uploadSessions"), presignedUrls, file, c.get("ttlSeconds"), {
         assetId: asset.id, sessionId: asset.sessionId, projectId: asset.projectId, skipExtraction, blobRefs: c.get("blobRefs"),

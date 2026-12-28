@@ -59,7 +59,7 @@ export function registerUpdateAssetRoute(app: Hono<AppEnv>) {
         let input: SetAccessInput;
         if (body.access !== "password") input = { access: body.access };
         else if (body.password !== undefined) input = { access: "password", password: body.password };
-        else return invalidField("password", "access \"password\" requires a password");
+        else return invalidField(c, "password", "access \"password\" requires a password");
         if (!(await canActivate(versions, id, body.activeVersionId))) return notFoundResponse(c, "version_not_found");
         const result = await setAssetAccess(metadata, existing, input, {
           signingSecret: c.get("signingSecret"),

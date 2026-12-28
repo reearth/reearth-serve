@@ -1,3 +1,4 @@
+import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { expect, test, vi } from "vitest";
 import { buildNodeRuntime } from "../runtime/node/deps";
@@ -5,7 +6,7 @@ import { createApp } from "./app";
 import { QuotaExceeded } from "./usage/quota";
 import { TenancyUnavailableError, UnknownAccountError } from "./tenancy/port";
 import { withDetail } from "./errors.testing";
-import { problem } from "./errors";
+import { invalidField, problem } from "./errors";
 
 function api() {
   return createApp(buildNodeRuntime({ BASE_URL: "http://localhost" }).deps);
@@ -222,6 +223,19 @@ test("a repeated limit names the query field and omits its values", async () => 
   expect(JSON.parse(text)).toEqual({
     title: "Bad Request", status: 400, code: "invalid_request", detail: "Request validation failed.",
     errors: [{ field: "limit", code: "invalid_type", detail: expect.any(String) }],
+  });
+});
+
+test("one invalid field gives its reason as the detail and keeps the response headers", async () => {
+  const app = new Hono().get("/", (c) => {
+    c.header("X-Session-Id", "s1");
+    return invalidField(c, "cursor", "Invalid cursor");
+  });
+  const res = await app.request("/");
+  expect(res.headers.get("X-Session-Id")).toBe("s1");
+  expect(await res.json()).toEqual({
+    title: "Bad Request", status: 400, code: "invalid_request", detail: "Invalid cursor",
+    errors: [{ field: "cursor", code: "invalid_value", detail: "Invalid cursor" }],
   });
 });
 

@@ -59,8 +59,8 @@ export function isApiRequest(request: Request) {
   return /^\/api\/v1(?:\/|$)/.test(getPath(request));
 }
 
-export function invalidField(field: string, message: string, code = "custom") {
-  return invalidRequest([{ path: [field], code, message }]);
+export function invalidField(c: Context, field: string, detail: string, code = "invalid_value"): Response {
+  return problem(c, "invalid_request", detail, { errors: [{ field, code, detail }] });
 }
 
 export function invalidRequest(issues: { path: PropertyKey[]; code: string; message: string }[]) {

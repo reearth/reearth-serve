@@ -49,7 +49,7 @@ const JSON_CONTENT_TYPE = /^application\/([a-z-.]+\+)?json(;\s*[a-zA-Z0-9-]+=([^
 const refuseNonJsonBody: MiddlewareHandler<AppEnv> = async (c, next) => {
   const type = c.req.header("Content-Type");
   if ((!type || !JSON_CONTENT_TYPE.test(type)) && (await c.req.text()) !== "") {
-    return invalidField("Content-Type", "The body must be JSON (Content-Type: application/json)", "invalid_format");
+    return invalidField(c, "Content-Type", "The body must be JSON (Content-Type: application/json)", "invalid_format");
   }
   await next();
 };
@@ -84,7 +84,7 @@ export function registerSignedUrlsRoute(app: Hono<AppEnv>) {
       const { id } = c.req.valid("param");
       const body = c.req.valid("json");
       const prefix = mintPrefix(body.prefix ?? "");
-      if (prefix === null) return invalidField("prefix", "Invalid prefix");
+      if (prefix === null) return invalidField(c, "prefix", "Invalid prefix");
 
       const resolved = await c.get("versions").findServed(id);
       const access = await authorizeAsset(accessCtx(c), resolved?.asset ?? null, "read_asset");
@@ -103,7 +103,7 @@ export function registerSignedUrlsRoute(app: Hono<AppEnv>) {
         byServiceClient: c.get("user")?.clientId !== undefined,
         now,
       });
-      if (!plan.ok) return "field" in plan ? invalidField(plan.field, plan.detail) : problem(c, plan.code, plan.detail);
+      if (!plan.ok) return "field" in plan ? invalidField(c, plan.field, plan.detail) : problem(c, plan.code, plan.detail);
 
       const token = await tokens.sign(plan.claims, now);
       return c.json(mintResponse(token, plan.claims, c.get("baseUrl")), 200);
