@@ -4,6 +4,7 @@
  * The route does the I/O and answers the checks in the ADR's order.
  */
 
+import type { Refusal } from "../errors";
 import type { AssetMetadata, AssetVersion } from "../asset/model";
 import { accessModeOf } from "./resolve";
 import { toAssetPath, type AssetPath, type UnixSeconds, type UnsignedClaims } from "./token";
@@ -28,23 +29,24 @@ export interface MintInput {
   now: UnixSeconds;
 }
 
-export type MintPlan = { ok: true; claims: UnsignedClaims } | { ok: false; error: string };
+export type MintPlan = { ok: true; claims: UnsignedClaims } | Refusal
+  | { ok: false; field: "versionId" | "expiresIn"; detail: string };
 
 export function planMint(input: MintInput): MintPlan {
   const { asset, urlVersionId, bodyVersion } = input;
   // Any member could otherwise mint a 7-day link that skips the password
   // (ADR-014 alternative K).
   if (accessModeOf(asset) === "password") {
-    return { ok: false, error: "delivery tokens do not open password-protected assets" };
+    return { ok: false, code: "asset_password_protected", detail: "delivery tokens do not open password-protected assets" };
   }
   if (bodyVersion && bodyVersion.found?.assetId !== asset.id) {
-    return { ok: false, error: "versionId is not a version of this asset" };
+    return { ok: false, field: "versionId", detail: "versionId is not a version of this asset" };
   }
   if (bodyVersion && urlVersionId !== null && bodyVersion.id !== urlVersionId) {
-    return { ok: false, error: "versionId differs from the version ID in the URL" };
+    return { ok: false, field: "versionId", detail: "versionId differs from the version ID in the URL" };
   }
   if (input.byServiceClient && input.expiresIn > SERVICE_CLIENT_MAX_EXPIRES_IN) {
-    return { ok: false, error: `a service client's delivery token lasts at most ${SERVICE_CLIENT_MAX_EXPIRES_IN} seconds` };
+    return { ok: false, field: "expiresIn", detail: `a service client's delivery token lasts at most ${SERVICE_CLIENT_MAX_EXPIRES_IN} seconds` };
   }
   return {
     ok: true,

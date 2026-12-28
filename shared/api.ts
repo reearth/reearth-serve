@@ -125,7 +125,7 @@ export const uploadEncodingSchema = enumComponent("UploadEncoding", z.enum(["gzi
  * `blob_claimed` code that P5 briefly defined is gone; it was never released.
  */
 export const errorCodeSchema = enumComponent("ErrorCode", z.enum([
-  "invalid_parts", "checksum_mismatch", "upload_under_verification", "verification_stopped", "blob_unavailable",
+  "checksum_mismatch", "upload_under_verification", "verification_stopped", "blob_unavailable",
 ]));
 
 // --- Role ---
@@ -647,6 +647,11 @@ export const signedUrlSchema = component("SignedUrl", z.object({
 
 export const ERROR_CODES = {
   project_required: 400,
+  content_length_mismatch: 400, not_gzip: 400, asset_password_protected: 400, asset_not_archive: 400, asset_without_project: 400,
+  already_extracted: 409, original_deleted: 409, concurrent_change: 409, last_usable_version: 409, extraction_in_progress: 409,
+  storage_capacity_exceeded: 413, declared_size_exceeded: 422,
+  presigned_uploads_unavailable: 501, delivery_tokens_unavailable: 501,
+  password_protection_unavailable: 503, upload_cancel_unconfirmed: 503,
   authentication_required: 401, invalid_token: 401, unknown_account: 401, invalid_session: 401,
   permission_denied: 403, address_blocked: 403,
   asset_not_found: 404, version_not_found: 404, upload_not_found: 404, project_not_found: 404,

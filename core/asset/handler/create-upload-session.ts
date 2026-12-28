@@ -1,4 +1,4 @@
-import { problem } from "../../errors";
+import { invalidField, problem } from "../../errors";
 import type { Context, Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { param, jsonBody } from "../../request";
@@ -19,7 +19,7 @@ import type { Project } from "../../project/model";
 import type { CreateUploadSessionBody } from "../../../shared/api";
 import { jsonError, jsonResponse, projectIdHeaderParam, schemaRef } from "../../openapi";
 
-const HASH_REQUIRED = { error: "sha256 is required for an upload in one part. Without it, send the file in the request body instead" };
+const HASH_REQUIRED = "sha256 is required for an upload in one part. Without it, send the file in the request body instead";
 
 /**
  * A single PUT's URL outlives the completion. A store that checks the body
@@ -55,11 +55,11 @@ export function registerCreateUploadSessionRoute(app: Hono<AppEnv>) {
       },
       responses: {
         201: jsonResponse("Upload session created", uploadSessionResponseSchema, uploadSessionExamples),
-        400: jsonError("Bad request (invalid body, no `sha256` for a single PUT, or X-Project-Id missing for an authenticated caller)"),
+        400: jsonError("Invalid JSON (`invalid_json`), invalid fields including a missing single PUT hash (`invalid_request`), or missing X-Project-Id (`project_required`)"),
         401: jsonError("Anonymous upload disabled, or invalid token / session ID"),
         404: jsonError("Project not found"),
         413: jsonError("The request body is too large, or the declared size exceeds a storage quota"),
-        501: jsonError("Presigned uploads not available"),
+        501: jsonError("Presigned uploads not available (`presigned_uploads_unavailable`)"),
       },
     }),
     async (c) => {
@@ -68,11 +68,11 @@ export function registerCreateUploadSessionRoute(app: Hono<AppEnv>) {
 
       const presignedUrls = c.get("presignedUrls");
       if (!presignedUrls) {
-        return c.json({ error: "Presigned URL uploads not available. Use POST /api/v1/assets for direct upload." }, 501);
+        return problem(c, "presigned_uploads_unavailable", "Presigned uploads are unavailable. Use POST /api/v1/assets for direct upload.");
       }
 
       const body = c.req.valid("json");
-      if (lacksHash(body)) return c.json(HASH_REQUIRED, 400);
+      if (lacksHash(body)) return invalidField("sha256", HASH_REQUIRED, "invalid_type");
 
       const sessions = c.get("uploadSessions");
       const ttlSeconds = c.get("ttlSeconds");
@@ -117,12 +117,12 @@ export function registerCreateVersionUploadSessionRoute(app: Hono<AppEnv>) {
       },
       responses: {
         201: jsonResponse("Upload session for a new version created", uploadSessionResponseSchema, uploadSessionExamples),
-        400: jsonError("Bad request (invalid body, or no `sha256` for a single PUT)"),
+        400: jsonError("Invalid JSON (`invalid_json`) or invalid fields including a missing single PUT hash (`invalid_request`)"),
         401: jsonError("Anonymous upload disabled, or invalid token / session ID"),
         404: jsonError("Asset not found"),
         409: jsonError("The asset's first upload is still being verified against its declared SHA-256 (`code: upload_under_verification`), or that verification has stopped (`code: verification_stopped`)"),
         413: jsonError("The request body is too large, or a version of the declared size exceeds a storage quota"),
-        501: jsonError("Presigned uploads not available; upload the version with `POST /api/v1/assets/{id}`"),
+        501: jsonError("Presigned uploads not available (`presigned_uploads_unavailable`); upload the version with `POST /api/v1/assets/{id}`"),
       },
     }),
     async (c) => {
@@ -136,15 +136,15 @@ export function registerCreateVersionUploadSessionRoute(app: Hono<AppEnv>) {
 
       const presignedUrls = c.get("presignedUrls");
       if (!presignedUrls) {
-        return c.json({ error: "Presigned URL uploads not available. Use POST /api/v1/assets/{id} for direct upload." }, 501);
+        return problem(c, "presigned_uploads_unavailable", "Presigned uploads are unavailable. Use POST /api/v1/assets/{id} for direct upload.");
       }
       if (asset.integrity === "pending" && asset.sha256) {
         const known = uploadErrorResponse(await waitingOrStopped(c.get("jobs"), new UploadUnderVerificationError(asset.id)))!;
-        return c.json(known.body, known.status);
+        return problem(c, known.code, known.detail);
       }
 
       const { skipExtraction, ...file } = c.req.valid("json");
-      if (lacksHash(file)) return c.json(HASH_REQUIRED, 400);
+      if (lacksHash(file)) return invalidField("sha256", HASH_REQUIRED, "invalid_type");
       const room = await admitDeclared(c, access.project, file);
       const result = await createUploadSession(c.get("uploadSessions"), presignedUrls, file, c.get("ttlSeconds"), {
         assetId: asset.id, sessionId: asset.sessionId, projectId: asset.projectId, skipExtraction, blobRefs: c.get("blobRefs"),

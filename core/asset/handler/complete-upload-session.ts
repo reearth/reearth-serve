@@ -99,10 +99,10 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
       },
       responses: {
         201: jsonResponse("Upload completed", completedUploadResponseSchema, assetUploadResultExamples),
-        400: jsonError("Invalid request body, rejected parts (`invalid_parts`), or invalid gzip data. Invalid gzip data ends the upload."),
+        400: jsonError("Malformed JSON (`invalid_json`), an invalid body field (`invalid_request`), rejected parts (`invalid_parts`), or invalid gzip data (`not_gzip`). Invalid gzip data ends the upload."),
         404: jsonError("Upload session not found, the caller may not complete it, or the file has not arrived"),
         409: jsonError("Version session: the asset's first upload is still being verified (`code: upload_under_verification`; complete again later), or that verification has stopped (`code: verification_stopped`)"),
-        422: jsonError("The uploaded bytes do not match the declared SHA-256, or there are more of them than the declared size. No asset or version was created"),
+        422: jsonError("The uploaded bytes do not match the declared SHA-256 (`checksum_mismatch`), or there are more of them than the declared size (`declared_size_exceeded`). No asset or version was created"),
         413: jsonError("The request body is too large, or the upload exceeds a storage quota. The session stays open, so completing it again works once space is freed."),
       },
     }),
@@ -124,7 +124,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
       } catch (error) {
         const e = await waitingOrStopped(c.get("jobs"), error);
         const known = uploadErrorResponse(e);
-        if (known) return c.json(known.body, known.status);
+        if (known) return problem(c, known.code, known.detail);
         throw e;
       }
     }
@@ -145,7 +145,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
       result = await completeUploadSession(sessions, writes, c.get("metadata"), storage, presignedUrls, session, ttlSeconds, baseUrl, parts, { sessionId, extractionQueue, verificationQueue: c.get("verificationQueue"), thumbnailQueue, usageScopes: usageScopes(project), siteHostSuffix: c.get("siteHostSuffix"), archives: c.get("archives"), archiveSettings: c.get("archiveSettings"), blobRefs: c.get("blobRefs"), blobStorage: c.get("blobStorageEnabled"), storageUsage: c.get("storageUsage") });
     } catch (e) {
       const known = uploadErrorResponse(e);
-      if (known) return c.json(known.body, known.status);
+      if (known) return problem(c, known.code, known.detail);
       throw e;
     }
     if (!result) {

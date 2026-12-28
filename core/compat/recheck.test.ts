@@ -100,7 +100,7 @@ async function setRestricted(deps: Deps) {
   const bound = await deps.compat.findBinding(BUCKET, KEY) as { assetId: string };
   const asset = await deps.metadata.find(bound.assetId);
   const set = await setAssetAccess(deps.metadata, asset!, { access: "restricted" }, { signingSecret: undefined });
-  if (!set.ok) throw new Error(set.error);
+  if (!set.ok) throw new Error(set.detail);
 }
 
 type Setup = Awaited<ReturnType<typeof setup>>;

@@ -1,4 +1,4 @@
-import { notFoundRefusal, problem, type Refusal } from "../../errors";
+import { invalidField, notFoundRefusal, problem, type Refusal } from "../../errors";
 import type { Context } from "hono";
 import type { AppEnv } from "../../types";
 import { accessCtx, authorizeProject } from "../../auth/access";
@@ -94,29 +94,28 @@ export function uploadScope(
  * (ADR-017 §4).
  */
 export function parseDirectUploadHeaders(c: Context<AppEnv>):
-  | { ok: true; filename: string; size: number; sha256: string | undefined; body: ReadableStream<Uint8Array> }
-  | { ok: false; error: string } {
+  | { filename: string; size: number; sha256: string | undefined; body: ReadableStream<Uint8Array> }
+  | Response {
   const filename = c.req.header("X-Filename");
   const sha256 = parseSha256Header(c.req.header(CONTENT_SHA256_HEADER));
   const rawBody = c.req.raw.body;
   // A client sending no body at all may omit Content-Length; with a declared
   // hash that is the same request as `Content-Length: 0`.
   const contentLength = c.req.header("Content-Length") ?? (sha256 && sha256 !== "invalid" && !rawBody ? "0" : undefined);
-  if (!filename || !contentLength) {
-    return { ok: false, error: "Missing required headers: X-Filename, Content-Length" };
-  }
-  if (!isSafeFilename(filename)) return { ok: false, error: "Invalid X-Filename" };
+  if (!filename) return invalidField("X-Filename", "X-Filename is required", "invalid_type");
+  if (!contentLength) return invalidField("Content-Length", "Content-Length is required", "invalid_type");
+  if (!isSafeFilename(filename)) return invalidField("X-Filename", "Invalid X-Filename", "invalid_format");
 
   const size = parseInt(contentLength, 10);
   if (isNaN(size) || size < 0 || (size === 0 && !sha256)) {
-    return { ok: false, error: "Invalid Content-Length" };
+    return invalidField("Content-Length", "Invalid Content-Length", "invalid_format");
   }
   if (sha256 === "invalid") {
-    return { ok: false, error: `Invalid ${CONTENT_SHA256_HEADER}: expected 64 hex characters` };
+    return invalidField(CONTENT_SHA256_HEADER, "Expected 64 hex characters", "invalid_format");
   }
   const body = rawBody ?? (size === 0 ? emptyBody() : null);
-  if (!body) return { ok: false, error: "Missing request body" };
-  return { ok: true, filename, size, sha256, body };
+  if (!body) return invalidField("body", "Missing request body", "invalid_type");
+  return { filename, size, sha256, body };
 }
 
 function emptyBody(): ReadableStream<Uint8Array> {

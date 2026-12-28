@@ -1,4 +1,4 @@
-import { withDetail } from "../../errors.testing";
+import { expectProblem, withDetail } from "../../errors.testing";
 import { describe, expect, test, vi } from "vitest";
 import { ASSET_ID, SINGLE_FILE_ID } from "../../../adapters/memory/fixture";
 import { siteFixture } from "../../../adapters/memory/site-fixture";
@@ -39,6 +39,11 @@ describe("the expiry of an asset of a project", () => {
 });
 
 describe("the expiry of an asset without a project", () => {
+  test.each([{ spa: true }, { access: "restricted" }])("refuses project settings %j", async (settings) => {
+    const f = await assets(EXPIRES);
+    await expectProblem(await f.demo(settings), 400, "asset_without_project");
+  });
+
   test.each([
     ["later", EXPIRES + 1],
     ["never", 0],
@@ -46,7 +51,7 @@ describe("the expiry of an asset without a project", () => {
   ])("cannot be moved to %s, and nothing else in the request is changed", async (_, expiresAt) => {
     const f = await assets(EXPIRES);
     const res = await f.demo({ expiresAt, description: "after" });
-    expect(res.status).toBe(400);
+    await expectProblem(res, 400, "asset_without_project");
     expect(f.row(SINGLE_FILE_ID)).toMatchObject({ expiresAt: EXPIRES, description: "before" });
   });
 
@@ -83,7 +88,7 @@ describe("the expiry of an asset without a project", () => {
       beforeTheWrite(f, async () => { first = (await f.demo({ expiresAt: EXPIRES - 2000 })).status; });
       const res = await f.demo({ expiresAt: EXPIRES - 1000, description: "after" });
       expect([first, res.status]).toEqual([200, 400]);
-      expect(await res.json()).toEqual(withDetail("An asset without a project can expire sooner, not later"));
+      expect(await expectProblem(res, 400, "asset_without_project")).toEqual(withDetail("An asset without a project can expire sooner, not later"));
       expect(f.row(SINGLE_FILE_ID)).toMatchObject({ expiresAt: EXPIRES - 2000, description: "before" });
     });
 
