@@ -262,6 +262,23 @@ const USED_AS_CLASSIC =
      FROM json_each(?1) k JOIN asset_versions v ON v.id = json_extract(k.value, '$.version')
      WHERE COALESCE(v.blob_key, '') = ''`;
 
+/**
+ * Whether the row that the classic key of the `blob_refs` row at hand is made
+ * from is there. Unlike `USED_AS_CLASSIC` this holds for a row with a blob too.
+ */
+const HAS_ROW = `(
+  EXISTS (SELECT 1 FROM assets a
+           WHERE a.id = ${segment("substr(blob_refs.key, 8)")}
+             AND blob_refs.key = 'assets/' || a.id || '/' || a.filename AND a.original_deleted_at IS NULL)
+  OR EXISTS (SELECT 1 FROM asset_versions v
+           WHERE v.id = ${segment("substr(blob_refs.key, instr(blob_refs.key, '/v/') + 3)")}
+             AND blob_refs.key = 'assets/' || v.asset_id || '/v/' || v.id || '/' || v.filename))`;
+
+/** The part of `path` before its first slash. Both are SQL. */
+function segment(path: string): string {
+  return `substr(${path}, 1, instr(${path}, '/') - 1)`;
+}
+
 // How many rows name the blob of the `blob_refs` row at hand.
 const ROWS_NAMING =
   `((SELECT COUNT(*) FROM assets WHERE blob_key = blob_refs.key) + (SELECT COUNT(*) FROM asset_versions WHERE blob_key = blob_refs.key))`;
@@ -354,6 +371,26 @@ export class SqlBlobRefStore implements BlobRefStore {
 
   listExpiredUploads(before: number, limit: number): Promise<ExpiredUpload[]> {
     return this.holds.expired(before, limit);
+  }
+
+  async listResent(before: number, limit: number): Promise<string[]> {
+    // The record was written at `updated_at`, by a delete before the link was over at `zero_since`.
+    const rows = await queryAll(
+      this.db,
+      `SELECT key FROM blob_refs
+         WHERE state = 'retired' AND ref_count = 0 AND zero_since <= ?1 AND updated_at < zero_since AND key LIKE 'assets/%'
+           AND NOT ${HAS_ROW} AND ${ROWS_NAMING} = 0
+         ORDER BY RANDOM() LIMIT ?2`,
+      [before, limit],
+    );
+    return rows.map((row) => String(row.key));
+  }
+
+  async resentDeleted(keys: string[], now: number): Promise<void> {
+    await this.db.execute(
+      "UPDATE blob_refs SET updated_at = ?2 WHERE key IN (SELECT value FROM json_each(?1))",
+      [JSON.stringify(keys), now],
+    );
   }
 
   /**

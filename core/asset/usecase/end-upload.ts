@@ -8,10 +8,8 @@ import type { BlobRefStore } from "../../blob/repository";
 import type { SubrequestBudget } from "../../cleanup/usecase";
 import type { UploadSession } from "../model";
 import type { FileStorage, PresignedUrlGenerator, UploadSessionStore } from "../repository";
+import { LINK_GRACE_MS } from "./create-upload-session";
 import { storageKey, versionStorageKey } from "./shared";
-
-/** For the last bytes of a transfer that began before its link expired. */
-const LINK_GRACE_MS = 60 * 60 * 1000;
 
 export interface EndUploadDeps {
   sessions: UploadSessionStore;

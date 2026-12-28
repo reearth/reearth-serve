@@ -10,20 +10,27 @@ import type { BlobRefStore } from "../../blob/repository";
 // complete call needs) expire mid-transfer. 2 MiB/s is a deliberately
 // conservative floor; the cap keeps capability URLs from living for days.
 // R2 itself allows presigned expiry up to 7 days.
-const MIN_UPLOAD_EXPIRY_SECONDS = 3600; // 1 hour
+/**
+ * How long the URL of a single upload lives, and the least for one in parts.
+ * It does not grow with the declared size: until it is over, the URL can bring
+ * back a file that was completed and deleted. S3 and R2 take at most 5 GB in one request.
+ */
+export const SINGLE_UPLOAD_EXPIRY_SECONDS = 3600; // 1 hour
+/** For the last bytes of a transfer that began before its link expired. */
+export const LINK_GRACE_MS = 60 * 60 * 1000;
 /**
  * How much longer than its URLs a session is kept: until the sweep is due to
  * take its key. `endExpiredUploads` needs the ID of a multipart upload until then.
  */
 export const SESSION_KEPT_SECONDS = 25 * 3600;
 /** No URL of a session outlives this. */
-export const MAX_UPLOAD_EXPIRY_SECONDS = 24 * 3600; // 24 hours
+const MAX_UPLOAD_EXPIRY_SECONDS = 24 * 3600; // 24 hours
 const ASSUMED_UPLOAD_BYTES_PER_SECOND = 2 * 1024 * 1024;
 
 export function uploadExpirySeconds(size: number): number {
   return Math.min(
     MAX_UPLOAD_EXPIRY_SECONDS,
-    Math.max(MIN_UPLOAD_EXPIRY_SECONDS, Math.ceil(size / ASSUMED_UPLOAD_BYTES_PER_SECOND)),
+    Math.max(SINGLE_UPLOAD_EXPIRY_SECONDS, Math.ceil(size / ASSUMED_UPLOAD_BYTES_PER_SECOND)),
   );
 }
 
@@ -59,7 +66,8 @@ export async function createUploadSession(
 ): Promise<PresignedUploadResult | MultipartUploadResult> {
   const id = generateId();
   const now = Date.now();
-  const urlExpirySeconds = uploadExpirySeconds(Math.min(params.size, options?.room ?? params.size));
+  const inParts = (params.partCount ?? 1) > 1;
+  const urlExpirySeconds = inParts ? uploadExpirySeconds(Math.min(params.size, options?.room ?? params.size)) : SINGLE_UPLOAD_EXPIRY_SECONDS;
   const contentType = storedMediaType(params.contentType);
   const compress = gzippedByClient(params);
   const sha256 = params.sha256?.toLowerCase();

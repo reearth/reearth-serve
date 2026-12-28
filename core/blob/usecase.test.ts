@@ -13,8 +13,8 @@ import type { AssetMetadata } from "../asset/model";
 import { storeDirectUpload } from "./direct-upload";
 import { BLOB_GRACE_MS, newBlobRef, type BlobRefKey } from "./model";
 import {
-  abandonUpload, blobScopeFor, BlobUnavailableError, ORPHAN_CURSOR_KEY, ORPHAN_PAGE_SIZE, placeDirectUpload,
-  placementKey, sharingFailure, SWEEP_PER_STATE, SWEEP_RESERVE, SWEEP_ROUNDS, sweepBlobs,
+  abandonUpload, blobScopeFor, BlobUnavailableError, deleteResent, ORPHAN_CURSOR_KEY, ORPHAN_PAGE_SIZE, placeDirectUpload,
+  placementKey, RESENT_RESERVE, sharingFailure, SWEEP_PER_STATE, SWEEP_RESERVE, SWEEP_ROUNDS, sweepBlobs,
 } from "./usecase";
 
 const sha = (n: number) => n.toString(16).padStart(2, "0").repeat(32);
@@ -400,5 +400,59 @@ describe("sweepBlobs: orphan reconciliation", () => {
 
     const rest = await sweep();
     expect(result.orphans.length + rest.orphans.length).toBe(10);
+  });
+});
+
+describe("deleting what arrives after a delete", () => {
+  const OVER = NOW + 2 * 3600_000;
+  async function deletedEarly(count: number): Promise<void> {
+    for (let i = 0; i < count; i++) {
+      const { key, rowId } = classicKey(`s${i}`);
+      await refs.reserve({ key, rowId }, NOW + i);
+      await refs.giveUp([key], rowId, NOW - 1);
+      await putObject(key);
+    }
+  }
+  const left = async () => (await storage.list("assets/")).keys.length;
+
+  test("a run takes 50 with three calls, and the next one the rest", async () => {
+    await deletedEarly(60);
+    const budget = new SubrequestBudget(1000);
+    expect(await deleteResent({ blobRefs: refs, storage }, budget, OVER)).toBe(50);
+    expect([await left(), budget.spent]).toEqual([10, 3]);
+    expect(await deleteResent({ blobRefs: refs, storage }, budget, OVER)).toBe(10);
+    expect(await left()).toBe(0);
+  });
+
+  test("keys that the store refuses do not keep the others from their turn", async () => {
+    await deletedEarly(60);
+    for (const method of ["warn", "error"] as const) vi.spyOn(console, method).mockImplementation(() => {});
+    vi.spyOn(storage, "deleteMany").mockRejectedValue(new Error("503"));
+    const del = storage.delete.bind(storage);
+    vi.spyOn(storage, "delete").mockImplementation(async (key) => {
+      if (Number(key.split("/")[1]!.slice(1)) < 50) throw new Error("locked");
+      await del(key);
+    });
+    for (let run = 0; run < 20; run++) await deleteResent({ blobRefs: refs, storage }, new SubrequestBudget(1000), OVER);
+    expect(await left()).toBe(50);
+    vi.restoreAllMocks();
+  });
+
+  test("the share kept for it covers a few when the store does not delete many together, and one that it refuses is tried again", async () => {
+    await deletedEarly(7);
+    for (const method of ["warn", "error"] as const) vi.spyOn(console, method).mockImplementation(() => {});
+    vi.spyOn(storage, "deleteMany").mockRejectedValue(new Error("503"));
+    vi.spyOn(storage, "delete").mockRejectedValueOnce(new Error("locked"));
+    const run = async (calls: number) => {
+      const budget = new SubrequestBudget(calls);
+      return [await deleteResent({ blobRefs: refs, storage }, budget, OVER), budget.spent];
+    };
+    expect(await run(RESENT_RESERVE)).toEqual([4, RESENT_RESERVE]);
+    expect(await run(1)).toEqual([0, 1]);
+    expect(await run(2)).toEqual([0, 1]);
+    expect(await refs.listResent(OVER, 10)).toHaveLength(3);
+    expect(await run(RESENT_RESERVE)).toEqual([3, 6]);
+    expect(await left()).toBe(0);
+    vi.restoreAllMocks();
   });
 });

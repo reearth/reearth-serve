@@ -282,6 +282,13 @@ describe("the life of a link", () => {
     await open({ filename: "a.json", size: 1024 ** 4, partCount: 2, contentEncoding: "gzip" });
     expect(lifetimes).toEqual([24 * 3600, 24 * 3600]);
   });
+
+  test.each([undefined, 1])("of a single file is an hour, whatever size it declares: %s part", async (partCount) => {
+    await start({});
+    await runtime.deps.projects.save({ id: "a", name: "a", createdAt: 1, updatedAt: 1, ownerId: "u1" });
+    expect((await open({ filename: "a.bin", size: 1024 ** 4, partCount, sha256: zeros(1) })).status).toBe(201);
+    expect(lifetimes).toEqual([3600]);
+  });
 });
 
 describe("an upload whose project or asset is deleted", () => {
@@ -734,6 +741,108 @@ describe("the room of an upload that is over", () => {
   });
 });
 
+describe("a file that is sent again after its asset was deleted", () => {
+  type Way = "asset" | "version" | "first version" | "stored already";
+  const ways: [Way, string][] = (["asset", "version", "first version", "stored already"] as const).flatMap((way): [Way, string][] =>
+    way === "stored already" ? [[way, "true"]] : [[way, "false"], [way, "true"]]);
+  let began: number;
+
+  async function finished(way: Way, blobStorage: string) {
+    await start({ STORAGE_QUOTA_WORKSPACE_BYTES: "100", BLOB_STORAGE_ENABLED: blobStorage, ORIGINAL_VERSIONS: "on" });
+    const { workspace } = (await call("POST", "/workspaces", JSON.stringify({ name: "W" }), { ...owner, ...JSON_TYPE })).body;
+    for (const id of ["a", "b"]) await runtime.deps.projects.save({ id, name: id, createdAt: 1, updatedAt: 1, ownerId: "u1", workspaceId: workspace.id });
+    began = Date.now();
+    const parent = way === "version" ? (await direct(1, "a")).body.asset.id : null;
+    if (way === "stored already") {
+      const { status } = await call("POST", "/assets", new Uint8Array(30), {
+        ...owner, "X-Project-Id": "b", "Content-Type": "application/octet-stream", "Content-Length": "30", "X-Filename": "f.bin", "X-Content-SHA256": zeros(30),
+      });
+      expect(status).toBe(201);
+    }
+    const { uploadId } = !parent ? (await open(single(30))).body
+      : (await call("POST", `/assets/${parent}/uploads`, JSON.stringify(single(30)), { ...owner, ...JSON_TYPE })).body;
+    const key = parent ? `assets/${parent}/v/${uploadId}/p.bin` : `assets/${uploadId}/p.bin`;
+    const send = () => runtime.deps.storage.put(key, body(30), "application/octet-stream", 30, { sha256: zeros(30) });
+    await send();
+    expect((await complete(uploadId)).status).toBe(201);
+    const remove = async () => {
+      if (way === "first version") {
+        expect((await call("POST", `/assets/${uploadId}`, new Uint8Array(1), { ...owner, "Content-Type": "application/octet-stream", "Content-Length": "1", "X-Filename": "f.bin" })).status).toBe(201);
+      }
+      const first = way === "first version" && (await call("GET", `/assets/${uploadId}/versions`)).body.versions.at(-1).id;
+      const path = first ? `/assets/${uploadId}/versions/${first}` : parent ? `/assets/${parent}/versions/${uploadId}` : `/assets/${uploadId}`;
+      expect((await call("DELETE", path)).status).toBe(204);
+    };
+    const there = async () => (await stored()).includes(key);
+    return { key, send, remove, there };
+  }
+
+  test.each(ways)("is deleted an hour after its link, and one that arrives later by the sweep: %s, stored by hash: %s", async (way, blobStorage) => {
+    const { key, send, remove, there } = await finished(way, blobStorage);
+    await remove();
+    expect(await there()).toBe(false);
+    await send();
+    await cleanAt(began + 2 * HOUR - MINUTE);
+    expect(await there()).toBe(true);
+    await cleanAt(began + 2 * HOUR + MINUTE);
+    expect(await there()).toBe(false);
+    await send();
+    await cleanAt(began + 26 * HOUR);
+    expect(await there()).toBe(false);
+    expect(await runtime.deps.blobRefs.find(key)).toBeNull();
+  });
+
+  test("is looked for once, and not at all when the link was over before the delete", async () => {
+    for (const [minutes, looks] of [[30, 1], [61, 0]]) {
+      const { key, remove } = await finished("asset", "false");
+      vi.setSystemTime(began + minutes * MINUTE);
+      await remove();
+      const { storage } = runtime.deps;
+      const deleted: string[] = [];
+      const deleteMany = storage.deleteMany!.bind(storage);
+      vi.spyOn(storage as Required<typeof storage>, "deleteMany").mockImplementation(async (keys) => {
+        deleted.push(...keys);
+        return deleteMany(keys);
+      });
+      for (const hours of [2.1, 2.2, 3, 12, 20]) await cleanAt(began + hours * HOUR);
+      expect(deleted.filter((k) => k === key)).toHaveLength(looks);
+    }
+  });
+
+  test("is looked for again when the store did not delete it", async () => {
+    const { send, remove, there } = await finished("asset", "false");
+    await remove();
+    await send();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { storage } = runtime.deps;
+    const broken = [vi.spyOn(storage, "delete"), vi.spyOn(storage as Required<typeof storage>, "deleteMany")].map((spy) => spy.mockRejectedValue(new Error("503")));
+    await cleanAt(began + 2 * HOUR + MINUTE);
+    for (const spy of broken) spy.mockRestore();
+    expect(await there()).toBe(true);
+    await cleanAt(began + 2 * HOUR + 2 * MINUTE);
+    expect(await there()).toBe(false);
+  });
+
+  test("the file stays for its readers while an asset that now uses a stored copy is there", async () => {
+    const { there } = await finished("stored already", "true");
+    await cleanAt(began + 24 * HOUR);
+    expect(await there()).toBe(true);
+    await cleanAt(began + 26 * HOUR);
+    expect(await there()).toBe(false);
+  });
+
+  test("the file stays when a release without the ledger has recorded it", async () => {
+    const { key, send, remove, there } = await finished("asset", "false");
+    const id = key.split("/")[1]!;
+    const row = (await runtime.deps.metadata.find(id))!;
+    await remove();
+    await send();
+    await runtime.deps.metadata.save(row, 0);
+    for (const hours of [2.1, 27]) await cleanAt(began + hours * HOUR);
+    expect(await there()).toBe(true);
+  });
+});
+
 describe("anonymous uploads", () => {
   test("one session takes at most a quarter of their quota", async () => {
     await start({ STORAGE_QUOTA_ANONYMOUS_BYTES: "400" });
@@ -748,13 +857,13 @@ describe("anonymous uploads", () => {
   test("a link lives no longer than the room of one session takes", async () => {
     const GIB = 1024 ** 3;
     await start({ STORAGE_QUOTA_ANONYMOUS_BYTES: String(100 * GIB) });
-    const compressed = (size: number) => open({ filename: "a.json", size: size * GIB, partCount: 1, contentEncoding: "gzip", sha256: zeros(1) }, null);
+    const compressed = (size: number) => open({ filename: "a.json", size: size * GIB, partCount: 2, contentEncoding: "gzip" }, null);
     await compressed(1000);
-    expect(lifetimes).toEqual([25 * 512]);
+    expect(lifetimes).toEqual([25 * 512, 25 * 512]);
     for (const size of [25, 25, 24]) await open({ filename: "a.bin", size: size * GIB, partCount: 2 }, null);
     lifetimes = [];
     await compressed(1000);
-    expect(lifetimes).toEqual([3600]);
+    expect(lifetimes).toEqual([3600, 3600]);
   });
 
   test("the smallest quota has room for one session", async () => {

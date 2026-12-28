@@ -338,13 +338,30 @@ otherwise have the sweep delete an object in use.
   is refused.
 - **Deleting an asset** retires its classic key in the same batch, with a
   grace period that starts no earlier than the last possible expiry of a URL
-  for it. Until then a client can still put an object there. The classic keys of
-  its versions are retired the same way, except those of versions older than
-  two days: a write that began before the URL expired has had a day to end.
+  for it, an hour after the upload began. Until then a client can still put an
+  object there. The URLs of an upload in parts can live longer, but write
+  nothing once the parts are joined. The classic keys of its versions are
+  retired the same way, except those of versions older than 25 hours: a write
+  that began before the URL expired has had a day to end.
   Deleting a version from 1 on at a classic key retires it too, with the same
   start of the grace period, and so does deleting version 0 (ADR-005). The
   sweep spares the key of an asset row that has no blob, except when version 0
   of that asset was deleted.
+- **An object that arrives after the delete** is not counted by any quota
+  (ADR-004), so it does not wait for the sweep. The cleanup deletes the object
+  from an hour after the URL expired (`deleteResent`), and keeps the record for
+  the sweep, which takes what a very slow write brings in later. When the URL
+  expired is worked out from the row: an hour after its `createdAt`, which for a
+  version is its completion. A key is done after one delete that worked, and a
+  key that was retired after its URL had expired by then is not looked at. A
+  run takes up to 50 keys in no fixed order, so keys that the store refuses do
+  not hold up the others, but a long list takes several runs. Keys whose row is
+  there are skipped, also when that row has a blob by now: a reader may still
+  have the object open.
+- **URLs signed by an older release** can live up to 24 hours for a single upload
+  with a declared size above 7 GiB. For a day after the upgrade, what arrives
+  through one after the look above is left to the sweep, and a write that ends
+  after the sweep leaves an object without a record.
 - **A failed row write** does not delete anything, because the write may have
   been applied or may still arrive. The upload gives its keys up instead: the
   ledger refuses while the row exists, and once the keys are given up the row
@@ -1022,8 +1039,8 @@ an original uses, and the file listing passes them on.
   at completion. Swapping the bytes back and forth around that check can still
   leave the uploader's own file with the tag of other bytes.
 - Adoption keeps two copies of the bytes, the blob and the retired classic
-  object, until a day after the upload's last URL could have expired: at most
-  two days of double storage.
+  object, until a day after the switch, or after the upload's URL expired when
+  that is later.
 - The commit of a resumable or multipart upload (ADR-019) whose row write reports an error decides
   by reading the row back whether to keep its bytes. A write that arrives after
   that check leaves a row without bytes, and a failed delete there leaves bytes
@@ -1037,8 +1054,8 @@ an original uses, and the file listing passes them on.
   leave an object at a classic key with no record of it. Under `blobs/` the
   listing finds such an object; under `assets/` nothing does.
 - An asset deleted soon after a direct upload, with each of its versions
-  from the last two days at a classic key, and any version from 1 on deleted at one, leaves a `retired` record for a
-  key that no URL was ever issued for. The sweep drops it within two days,
+  from the last 25 hours at a classic key, and any version from 1 on deleted at one, leaves a `retired` record for a
+  key that no URL was ever issued for. The sweep drops it about a day later,
   or later when more is deleted than its rounds can take.
 - The CLI's wait for a pending first upload is 30 minutes by default. Hashing
   a 250 GiB upload can take about that long once the container is running, so
