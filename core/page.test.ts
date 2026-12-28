@@ -1,12 +1,13 @@
 import { beforeAll, describe, expect, test } from "vitest";
 import { z } from "zod";
-import { createSqliteClient } from "../adapters/memory/sqlite-node";
+import { createSqliteClient, DOMAIN_MIGRATIONS, NODE_MIGRATIONS } from "../adapters/memory/sqlite-node";
 import { buildNodeRuntime } from "../runtime/node/deps";
 import { createApp } from "./app";
+import { BearerCredential } from "./auth/types";
 import { expectProblem } from "./errors.testing";
 import { LEFT_OUT_PERIOD_MS } from "./webhook/model";
 
-const db = createSqliteClient();
+const db = createSqliteClient(":memory:", [DOMAIN_MIGRATIONS, NODE_MIGRATIONS]);
 const { deps } = buildNodeRuntime({
   BASE_URL: "http://localhost",
   WEBHOOK_SECRET_KEYS: JSON.stringify({ active: "k", keys: { k: Buffer.alloc(32, 9).toString("base64") } }),
@@ -15,7 +16,7 @@ const { deps } = buildNodeRuntime({
 function asUser(id: string) {
   return createApp({
     ...deps,
-    tenancy: { enter: async () => ({ ...await deps.tenancy.enter(null, { readAhead: false }), user: { id, sub: id } }) },
+    tenancy: { enter: () => deps.tenancy.enter({ kind: "user", sub: id, credential: new BearerCredential("fixture") }) },
   });
 }
 
@@ -37,6 +38,58 @@ beforeAll(async () => {
   }
 });
 
+describe("pages with tied creation times", () => {
+  const scoped = asUser("scoped");
+  const member = asUser("member");
+  const session = createApp(deps);
+  const sessionId = "0123456789abcdef";
+
+  beforeAll(async () => {
+    const now = Date.now();
+    await deps.sessions.save({ id: sessionId, createdAt: now, expiresAt: now + 3_600_000 }, 3600);
+    await db.execute("INSERT INTO workspaces (id, name, created_at, updated_at) VALUES ('ws', 'WS', 1, 1)");
+    await db.execute(`INSERT INTO members (workspace_id, user_id, role, created_at, updated_at)
+      VALUES ('ws', 'scoped', 'viewer', 1, 1), ('ws', 'member', 'viewer', 1, 1)`);
+    await db.execute(`INSERT INTO projects (id, name, owner_id, workspace_id, created_at, updated_at)
+      VALUES ('q', 'Q', 'owner', 'ws', 1, 1), ('outside', 'Other', 'scoped', NULL, 1, 1)`);
+    await db.execute(`INSERT INTO assets (id, filename, content_type, size, created_at, expires_at, project_id, session_id)
+      VALUES ('q:1', 'f', 'text/plain', 1, 1, 0, 'q', NULL), ('q:2', 'f', 'text/plain', 1, 1, 0, 'q', NULL),
+             ('s:1', 'f', 'text/plain', 1, 1, 0, NULL, ?1), ('s:2', 'f', 'text/plain', 1, 1, 0, NULL, ?1),
+             ('other', 'f', 'text/plain', 1, 2, 0, 'outside', NULL)`, [sessionId]);
+    await db.execute(`INSERT INTO jobs (id, asset_id, type, status, created_at, updated_at, project_id, session_id)
+      SELECT id, id, 'extract', 'completed', created_at, created_at, project_id, session_id FROM assets
+      WHERE project_id IN ('q', 'outside') OR session_id = ?1`, [sessionId]);
+    await db.execute("UPDATE webhook_deliveries SET state = 'succeeded' WHERE id IN ('i003', 'i005')");
+  });
+
+  test.each([
+    ...["assets", "jobs"].flatMap((name) => [
+      { name, scope: "project", api: scoped, filter: "projectId=q", first: "q:2", last: "q:1" },
+      { name, scope: "workspace", api: scoped, filter: "workspaceId=ws", first: "q:2", last: "q:1" },
+      { name, scope: "member", api: member, filter: "", first: "q:2", last: "q:1" },
+      { name, scope: "session", api: session, filter: "", first: "s:2", last: "s:1" },
+    ]),
+    { name: "deliveries", scope: "status", api: app, filter: "status=succeeded", first: "i005", last: "i003" },
+  ])("$name by $scope", async ({ name, scope, api, filter, first, last }) => {
+    const headers = scope === "session" ? { "X-Session-Id": sessionId } : undefined;
+    const path = name === "deliveries" ? "projects/p/webhooks/w/deliveries" : name;
+    const params = new URLSearchParams(filter);
+    params.set("limit", "1");
+    const get = () => api.request(`/api/v1/${path}?${params}`, { headers });
+    const start = await get();
+    expect(start.status).toBe(200);
+    const body = await start.json();
+    expect(body).toMatchObject({ [name]: [{ id: first }] });
+    const { cursor } = z.object({ cursor: z.string() }).parse(body);
+    params.set("cursor", cursor);
+    const end = await get();
+    expect(end.status).toBe(200);
+    const page = await end.json();
+    expect(page).toMatchObject({ [name]: [{ id: last }] });
+    expect(page).not.toHaveProperty("cursor");
+  });
+});
+
 describe.each([
   ["assets", "assets", "MTAxMTppMTUx"],
   ["versions", "assets/i001/versions", "MTUxOmkxNTE="],
@@ -54,10 +107,19 @@ describe.each([
   });
 
   test("cursor accepts only a complete page position", async () => {
-    for (const cursor of ["", "!", previous + " ", btoa("1:"), btoa("1"), btoa("1.5:id"), btoa("-1:id"),
+    for (const cursor of ["", "!", previous + " ", btoa("1:"), btoa("1"), btoa("1.5:id"), btoa("-1:id"), btoa("+1:id"),
       btoa("01:id"), btoa("1:id").replace(/=+$/, ""), btoa("9007199254740992:id")]) {
       await expectProblem(await get(String(new URLSearchParams({ cursor }))), 400, "invalid_request", "cursor");
     }
+  });
+
+  test("cursor requires canonical padding bits", async () => {
+    const canonical = btoa("1:id");
+    const cursor = "MTppZB==";
+    expect(atob(cursor)).toBe(atob(canonical));
+    expect(cursor).toHaveLength(canonical.length);
+    expect((await get("cursor=" + encodeURIComponent(canonical))).status).toBe(200);
+    await expectProblem(await get("cursor=" + encodeURIComponent(cursor)), 400, "invalid_request", "cursor");
   });
 
   test("cursor accepts up to 1024 characters", async () => {
