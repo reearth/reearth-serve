@@ -1,10 +1,13 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { gzipSync } from "node:zlib";
 import { describe, expect, test, vi } from "vitest";
-import { ASSET_ID, VERSION_ID } from "../../../adapters/memory/fixture";
+import { ASSET_ID, SINGLE_FILE_ID, VERSION_ID } from "../../../adapters/memory/fixture";
 import { siteFixture } from "../../../adapters/memory/site-fixture";
 import type { MemoryFileStorage } from "../../../adapters/memory/storage";
 import { writeZip } from "../../../adapters/memory/zip";
 import { toArchivePath } from "../../archive";
+import type { AssetMetadata } from "../model";
 import { entryLines, filterNdjsonByPrefix } from "./list-files";
 
 const FIXTURES = new URL("../../../scripts/fixtures/zip/data/", import.meta.url);
@@ -24,6 +27,66 @@ async function listing(f: Listed, query = "") {
   expect(res.headers.get("Content-Type")).toContain("application/x-ndjson");
   return (await res.text()).split("\n").filter(Boolean).map((line) => JSON.parse(line));
 }
+
+describe("GET /api/v1/assets/:id/files for a single file", () => {
+  const original = gzipSync("first");
+  const sha256 = createHash("sha256").update(original).digest("hex");
+  const md5 = (bytes: Buffer) => `md5:${createHash("md5").update(bytes).digest("hex")}`;
+  const entry = { path: "data.txt", size: original.length, contentType: "text/plain", contentEncoding: "gzip" };
+  const key = `assets/${SINGLE_FILE_ID}/${entry.path}`;
+  const verified = { ...entry, hash: md5(original), sha256, integrity: "verified" };
+
+  async function upload(row: Partial<AssetMetadata> = {}) {
+    const f = await siteFixture();
+    const store = (path: string, bytes: Buffer<ArrayBuffer>) =>
+      f.storage.put(path, new Blob([bytes]).stream(), entry.contentType, bytes.length, { contentEncoding: "gzip" });
+    await store(row.blobKey ?? key, original);
+    f.metadata.assets.set(SINGLE_FILE_ID, {
+      ...f.metadata.assets.get(SINGLE_FILE_ID)!, filename: entry.path, size: entry.size,
+      contentType: entry.contentType, contentEncoding: "gzip", sha256, integrity: "verified",
+      storeEtag: (await f.storage.head(key))?.etag, ...row,
+    });
+    const line = async () => {
+      const res = await f.app.request(`/api/v1/assets/${SINGLE_FILE_ID}/files`, { headers: f.auth });
+      expect(res.status).toBe(200);
+      return res.text();
+    };
+    return { line, store, storage: f.storage };
+  }
+
+  test("a replaced file lists the current MD5 without the upload's SHA-256 or integrity", async () => {
+    const f = await upload();
+    const replacement = gzipSync("other");
+    await f.store(key, replacement);
+    expect(await f.line()).toBe(JSON.stringify({ ...entry, hash: md5(replacement) }) + "\n");
+  });
+
+  test("an unchanged file keeps its verified hash", async () => {
+    const f = await upload();
+    expect(await f.line()).toBe(JSON.stringify(verified) + "\n");
+  });
+
+  test("a file without a recorded tag keeps its verified hash", async () => {
+    const f = await upload({ storeEtag: undefined });
+    expect(await f.line()).toBe(JSON.stringify(verified) + "\n");
+  });
+
+  test("a file moved to a blob keeps its upload tag and verified hash", async () => {
+    const f = await upload({ blobKey: `blobs/w1/${sha256}/one`, storeEtag: '"multipart-2"' });
+    expect(await f.line()).toBe(JSON.stringify({ ...verified, hash: "md5:multipart-2" }) + "\n");
+  });
+
+  test("a pending file keeps its declared hash", async () => {
+    const f = await upload({ integrity: "pending" });
+    expect(await f.line()).toBe(JSON.stringify({ ...verified, integrity: "pending" }) + "\n");
+  });
+
+  test("a missing object lists the recorded hash without an MD5", async () => {
+    const f = await upload();
+    await f.storage.delete(key);
+    expect(await f.line()).toBe(JSON.stringify({ ...entry, sha256, integrity: "verified" }) + "\n");
+  });
+});
 
 async function unextracted(name: string) {
   const f = await siteFixture();
@@ -134,7 +197,10 @@ describe("GET /api/v1/assets/:id/files when the active version cannot be listed 
 
 test("an extracted archive's manifest still answers first, byte for byte", async () => {
   const f = await unextracted("deflate.zip");
-  const manifest = '{"path":"a.txt","size":6600,"contentType":"text/plain; charset=utf-8","hash":"md5:00112233445566778899aabbccddeeff"}\n';
+  const manifest = JSON.stringify({
+    path: "a.txt", size: 6600, contentType: "text/plain; charset=utf-8",
+    hash: "md5:00112233445566778899aabbccddeeff", sha256: "a".repeat(64), integrity: "verified",
+  }) + "\n";
   await f.storage.put(`assets/${ASSET_ID}/v/${VERSION_ID}/_archive/_manifest.jsonl`, new Blob([manifest]).stream(), "application/x-ndjson", manifest.length);
   const res = await f.app.request(`/api/v1/assets/${ASSET_ID}/files`, { headers: f.auth });
   expect(await res.text()).toBe(manifest);
