@@ -80,7 +80,7 @@ test("a creator sees only projects, assets and jobs in admitted workspaces", asy
   const { deps, call } = await start("local", "viewer", "owner");
   const { admin } = (await deps.tenancy.enter(null)).scope;
   for (const workspaceId of ["ws1", "ws2"]) {
-    await admin!.members.save({ workspaceId, userId: "owner", role: "owner", createdAt: 0, updatedAt: 0 });
+    await admin!.workspaces.create({ id: workspaceId, name: workspaceId, createdAt: 0, updatedAt: 0 }, "owner");
   }
   const headers = { Authorization: `Bearer ${await tokenOf({ sub: "owner" })}` };
   const get = (path: string) => call("GET", `/api/v1/${path}`, undefined, headers);
@@ -178,7 +178,10 @@ test("off the list, a program's token has what somebody gave its subject as a pe
   const { deps, upload, list, client } = await start("local", "viewer");
   const person = { kind: "user" as const, sub: SUBJECT, credential: new BearerCredential("unused") };
   const { admin } = (await deps.tenancy.enter(person)).scope;
-  await admin!.members.save({ workspaceId: "ws1", userId: SUBJECT, role: "editor", createdAt: 0, updatedAt: 0 });
+  const row = { createdAt: 0, updatedAt: 0 };
+  await admin!.workspaces.create({ id: "ws1", name: "W", ...row }, "owner");
+  const owner = { workspaceId: "ws1", userId: "owner", role: "owner" as const, ...row };
+  await admin!.members.insert({ ...owner, userId: SUBJECT, role: "editor" }, owner);
   expect((await upload("p1")).status).toBe(404);
   list([]);
   expect((await upload("p1")).status).toBe(201);
