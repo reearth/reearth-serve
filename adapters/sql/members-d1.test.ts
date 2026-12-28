@@ -62,7 +62,8 @@ test("D1 deletes a workspace with its rows only without projects and while the c
   const owner: Member = { workspaceId: "d", userId: "a", role: "owner", createdAt: 1, updatedAt: 1 };
   await store.create({ id: "d", name: "D", createdAt: 1, updatedAt: 1 }, "a");
   await usage.increment("workspace:d", 10, 1);
-  await projects.save({ id: "p", name: "P", createdAt: 1, updatedAt: 1, ownerId: "a", workspaceId: "d" });
+  const project = { id: "p", name: "P", createdAt: 1, updatedAt: 1, ownerId: "a", workspaceId: "d" };
+  await projects.save(project);
   const before = await stored();
 
   expect(await store.delete("d", owner)).toBe("has_projects");
@@ -72,4 +73,14 @@ test("D1 deletes a workspace with its rows only without projects and while the c
   expect(await store.delete("d", owner)).toBe("deleted");
   expect(await stored()).toEqual([null, [], null]);
   expect(await store.delete("d", owner)).toBe("not_found");
+
+  await store.create({ id: "d", name: "D", createdAt: 1, updatedAt: 1 }, "a");
+  await usage.increment("workspace:d", 10, 1);
+  await sql.execute("DELETE FROM workspaces WHERE id = 'd'");
+  const withoutWorkspace = await stored();
+  for (const withProject of [false, true]) {
+    if (withProject) await projects.save(project);
+    expect(await store.delete("d", owner)).toBe("not_found");
+    expect(await stored()).toEqual(withoutWorkspace);
+  }
 });

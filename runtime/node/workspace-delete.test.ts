@@ -1,6 +1,7 @@
 // Deleting a workspace through the real app, on the SQL stores.
 import { expect, test } from "vitest";
 import { siteFixture, token, USER } from "../../adapters/memory/site-fixture";
+import { createSqliteClient, DOMAIN_MIGRATIONS, NODE_MIGRATIONS } from "../../adapters/memory/sqlite-node";
 import { createApp } from "../../core/app";
 import type { MemberStore } from "../../core/member/repository";
 import type { Deps } from "../../core/types";
@@ -15,7 +16,8 @@ const OWNER = { workspaceId: WORKSPACE, userId: USER, role: "owner" as const, cr
 
 async function setup() {
   const site = await siteFixture();
-  const { deps: nodeDeps } = buildNodeRuntime({ SIGNING_SECRET: "x".repeat(32) });
+  const sql = createSqliteClient(":memory:", [DOMAIN_MIGRATIONS, NODE_MIGRATIONS]);
+  const { deps: nodeDeps } = buildNodeRuntime({ SIGNING_SECRET: "x".repeat(32) }, sql);
   const { scope } = await nodeDeps.tenancy.enter(null);
   const { workspaces } = scope.admin!;
   const { members } = scope;
@@ -46,16 +48,16 @@ async function setup() {
   const stored = async (id = WORKSPACE) => ({
     workspace: await scope.workspaces.find(id), members: await members.list(id), usage: await usage.get(workspaceUsageScope(id)),
   });
-  /** Runs `step` between the check and the write of the next deletion. */
+  /** Runs `step` right before the write of the next deletion. */
   const beforeNextWrite = (step: () => Promise<unknown>) => {
-    const write = workspaces.delete.bind(workspaces);
-    workspaces.delete = async (...args) => {
-      workspaces.delete = write;
+    const write = sql.batch.bind(sql);
+    sql.batch = async (statements) => {
+      sql.batch = write;
       await step();
-      return write(...args);
+      return write(statements);
     };
   };
-  return { deps, workspaces, createProject, deleteWorkspace, changeMember, addMember, projects, stored, beforeNextWrite };
+  return { sql, deps, workspaces, call, createProject, deleteWorkspace, changeMember, addMember, projects, stored, beforeNextWrite };
 }
 
 type World = Awaited<ReturnType<typeof setup>>;
@@ -116,6 +118,25 @@ test("of two deletions at the same time one answers 404", async () => {
   expect(res.status).toBe(404);
   expect(await res.json()).toEqual({ error: "Workspace not found" });
   expect(await f.stored()).toEqual(GONE);
+});
+
+test.each([
+  ["with a project", true],
+  ["without a project", false],
+])("members and usage %s stay as they are when their workspace does not exist", async (_, withProject) => {
+  const f = await setup();
+  const { project } = await (await f.createProject(WORKSPACE)).json() as { project: { id: string } };
+  if (!withProject) expect((await f.call("DELETE", `/projects/${project.id}`)).status).toBe(204);
+  await f.sql.execute("DELETE FROM workspaces WHERE id = ?1", [WORKSPACE]);
+  const before = [await f.stored(), await f.projects()];
+  const res = await f.deleteWorkspace();
+  expect(res.status).toBe(404);
+  expect(await res.json()).toEqual({ error: "Workspace not found" });
+  expect([await f.stored(), await f.projects()]).toEqual(before);
+  if (withProject) {
+    expect((await f.call("GET", `/projects/${project.id}`)).status).toBe(200);
+    expect((await f.call("DELETE", `/projects/${project.id}`)).status).toBe(204);
+  }
 });
 
 test("a project created while its workspace is being deleted keeps the workspace", async () => {

@@ -63,6 +63,9 @@ async function memberStore(...members: Required<Member>[]): Promise<SqlMemberSto
 
 describe("SqlWorkspaceStore", () => {
   const workspace = (id: string) => ({ id, name: `Name of ${id}`, createdAt: 100, updatedAt: 200 });
+  const stored = async (sql: SqlClient, id: string) => [
+    await new SqlWorkspaceStore(sql).find(id), await new SqlMemberStore(sql, null).list(id), await new SqlStorageUsageStore(sql).get(`workspace:${id}`),
+  ];
 
   test("create, find", async () => {
     const sql = db();
@@ -79,25 +82,37 @@ describe("SqlWorkspaceStore", () => {
     const store = new SqlWorkspaceStore(sql);
     const projects = new SqlProjectStore(sql);
     const usage = new SqlStorageUsageStore(sql);
-    const stored = async (id: string) =>
-      [await store.find(id), await new SqlMemberStore(sql, null).list(id), await usage.get(`workspace:${id}`)];
     for (const [id, owner] of [["w", "a"], ["other", "x"]]) {
       await store.create(workspace(id), owner);
       await usage.increment(`workspace:${id}`, 10, 1);
     }
     await seed(sql, member("e", "editor"));
     await projects.save({ id: "p", name: "P", createdAt: 1, updatedAt: 1, ownerId: "a", workspaceId: "w" });
-    const [before, other] = [await stored("w"), await stored("other")];
+    const [before, other] = [await stored(sql, "w"), await stored(sql, "other")];
 
     expect(await store.delete("w", member("a", "owner"))).toBe("has_projects");
     await projects.delete("p");
     for (const caller of ["gone", "e", "x"]) expect(await store.delete("w", member(caller, "owner"))).toBe("changed");
-    expect(await stored("w")).toEqual(before);
+    expect(await stored(sql, "w")).toEqual(before);
 
     expect(await store.delete("w", member("a", "owner"))).toBe("deleted");
-    expect(await stored("w")).toEqual([null, [], null]);
+    expect(await stored(sql, "w")).toEqual([null, [], null]);
     expect(await store.delete("w", member("a", "owner"))).toBe("not_found");
-    expect(await stored("other")).toEqual(other);
+    expect(await stored(sql, "other")).toEqual(other);
+  });
+
+  test("a deletion leaves members, usage and projects alone when the workspace does not exist", async () => {
+    const sql = db();
+    await seed(sql, member("a", "owner"), member("e", "editor"));
+    await new SqlStorageUsageStore(sql).increment("workspace:w", 10, 1);
+    const before = await stored(sql, "w");
+    const projects = new SqlProjectStore(sql);
+    for (const withProject of [false, true]) {
+      if (withProject) await projects.save({ id: "p", name: "P", createdAt: 1, updatedAt: 1, ownerId: "a", workspaceId: "w" });
+      expect(await new SqlWorkspaceStore(sql).delete("w", member("a", "owner"))).toBe("not_found");
+      expect(await stored(sql, "w")).toEqual(before);
+    }
+    expect(await projects.find("p")).not.toBeNull();
   });
 
   test("a workspace that exists already keeps its name and members", async () => {
