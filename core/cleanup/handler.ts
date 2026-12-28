@@ -269,8 +269,8 @@ function reachedLimit(job: Job, retryCount: number): string | null {
   return null;
 }
 
-function limitError(message: string, lastError?: string): string {
-  if (!lastError) return message;
+function limitError(message: string, lastError: unknown): string {
+  if (typeof lastError !== "string" || !lastError) return message;
   return lastError.startsWith(message) ? lastError : `${message}; last reported error: ${lastError}`;
 }
 
