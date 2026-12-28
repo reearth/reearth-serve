@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   accessSync, constants, createWriteStream, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, readdirSync, readlinkSync, realpathSync, renameSync, unlinkSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { Writable } from "node:stream";
 import { z } from "zod";
 import type { AssetMetadata, AssetVersion, FileEntry, Job, StorageUsage } from "../shared/api";
@@ -327,16 +327,13 @@ export async function apiPut<T>(endpoint: string, path: string, body?: unknown):
 
 export async function apiDelete(endpoint: string, path: string): Promise<void> {
   const headers = await commonHeaders();
-  const res = await fetch(`${endpoint}${path}`, { method: "DELETE", headers, redirect: "manual" });
+  const res = await fetch(`${endpoint}${path}`, { method: "DELETE", headers });
   adoptSessionId(res, headers);
 
-  if (res.status === 204) return;
-  const message = "Deletion is not confirmed";
-  if (res.status >= 400) {
-    const error = await apiError(res);
-    throw new CliError(`${message}: ${error.message}`, error.fields);
+  if (!res.ok) throw await apiError(res);
+  if (res.status !== 204) {
+    throw new CliError(`Deletion is not confirmed: expected HTTP 204, received ${res.status}`, { status: res.status });
   }
-  throw new CliError(`${message}: expected HTTP 204, received ${res.status}`, { status: res.status });
 }
 
 // --- File helpers ---
@@ -424,18 +421,21 @@ function realLocation(path: string): string | undefined {
   try {
     return realpathSync.native(path);
   } catch (error) {
-    if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR")) return undefined;
+    if (error instanceof Error && "code" in error) {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR" || error.code === "ELOOP") return undefined;
+    }
     throw error;
   }
 }
 
 export function extraLocalFiles(dir: string, listed: ReadonlySet<string>): string[] {
-  if (!lstatSync(resolve(dir), { throwIfNoEntry: false })?.isDirectory()) return [];
-  dir = realpathSync.native(dir);
+  const root = realLocation(dir);
+  if (!root) return [];
   const needed = new Set<string>();
   const paths = new Set<string>();
-  for (const name of listed) paths.add(join(dir, name));
+  for (const name of listed) paths.add(join(root, name));
   for (const path of paths) {
+    if (path === root) continue;
     paths.add(dirname(path));
     const real = realLocation(path);
     if (!real) continue;
@@ -448,18 +448,18 @@ export function extraLocalFiles(dir: string, listed: ReadonlySet<string>): strin
   }
 
   const results: string[] = [];
-  function walk(d: string) {
+  const walk = (d: string) => {
     for (const entry of readdirSync(d, { withFileTypes: true })) {
       const full = join(d, entry.name);
       if (entry.isDirectory()) {
         walk(full);
-      } else if (!listed.has(relative(dir, full).split(sep).join("/"))) {
+      } else if (!listed.has(relative(root, full).split(sep).join("/"))) {
         const real = realLocation(full);
         if (!real || !needed.has(real)) results.push(full);
       }
     }
-  }
-  walk(dir);
+  };
+  walk(root);
   return results;
 }
 

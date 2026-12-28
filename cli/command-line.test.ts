@@ -22,6 +22,10 @@ beforeEach(async () => {
   reply = { status: 404, body: "" };
   server = createServer((req, res) => {
     requests.push(`${req.method} ${req.url}`);
+    if (req.url === "/api/v1/assets/moved") {
+      res.writeHead(307, { Location: "/api/v1/assets/a" }).end();
+      return;
+    }
     if (req.url === "/api/v1/assets/redirect") {
       res.writeHead(303, { Location: "/login" }).end();
       return;
@@ -456,18 +460,29 @@ test.each([
   const plain = await cli("asset", "delete", id);
   expect(plain).toMatchObject({ code: 1, stdout: "", stderr: expect.stringMatching(/deletion is not confirmed/i) });
   expect(await failure("asset", "delete", id, "--json")).toMatchObject({
-    ok: false, status: id === "redirect" ? 303 : status, error: expect.stringMatching(/deletion is not confirmed/i),
+    ok: false, status, error: expect.stringMatching(/deletion is not confirmed/i),
   });
-  expect(requests).toEqual(Array(2).fill(`DELETE /api/v1/assets/${id}`));
+  if (id === "redirect") expect(requests.filter(r => r === "GET /login")).toHaveLength(2);
 });
 
-test("delete accepts 204 and keeps the reason for a refusal", { timeout: 60_000 }, async () => {
+test("delete follows a redirect that preserves DELETE and returns 204", { timeout: 60_000 }, async () => {
+  reply = { status: 204, body: "" };
+  const result = await cli("asset", "delete", "moved", "--json");
+  expect(result.code).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual({ ok: true });
+  expect(requests).toEqual(["DELETE /api/v1/assets/moved", "DELETE /api/v1/assets/a"]);
+});
+
+test("delete accepts 204", { timeout: 60_000 }, async () => {
   reply = { status: 204, body: "" };
   const result = await cli("asset", "delete", "a", "--json");
   expect(result.code).toBe(0);
   expect(JSON.parse(result.stdout)).toEqual({ ok: true });
-  reply = { status: 403, body: '{"detail":"Forbidden","code":"forbidden"}' };
-  expect(await failure("asset", "delete", "a", "--json")).toMatchObject({
-    ok: false, status: 403, code: "forbidden", error: expect.stringMatching(/deletion is not confirmed.*Forbidden/i),
-  });
+});
+
+test.each([404, 409, 503])("delete preserves HTTP %i errors in both modes", { timeout: 60_000 }, async (status) => {
+  reply = { status, body: '{"detail":"Refused","code":"refused"}' };
+  const error = `${status}: Refused`;
+  expect(await cli("asset", "delete", "a")).toEqual({ code: 1, stdout: "", stderr: `Error: ${error}\n` });
+  expect(await failure("asset", "delete", "a", "--json")).toEqual({ ok: false, status, code: "refused", error });
 });

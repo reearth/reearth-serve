@@ -209,13 +209,43 @@ test("sync keeps the path to an unavailable file and only unlinks unrelated fold
   expect(readFileSync(join(outside, "extra"), "utf8")).toBe("extra");
 });
 
-test("sync does not walk a destination that is itself a directory link", async () => {
+test("sync has nothing to delete when no download created the destination", async () => {
+  const dest = join(mkdtempSync(join(tmpdir(), "sync-")), "missing");
+  const endpoint = await serve([{ path: "later", size: 1, contentType: "text/plain" }], {});
+  const logs = await run(endpoint, ["sync", ASSET, dest, "--delete"], true);
+  expect(JSON.parse(logs[0])).toMatchObject({ unavailable: 1, deleted: 0 });
+  expect(existsSync(dest)).toBe(false);
+});
+
+test("sync cleans the folder named by the destination link", async () => {
   const dir = mkdtempSync(join(tmpdir(), "sync-"));
   const outside = mkdtempSync(join(tmpdir(), "outside-"));
   symlinkSync(outside, join(dir, "dest"), "dir");
   writeFileSync(join(outside, "extra"), "extra");
-  expect((await syncDelete(join(dir, "dest"), "note")).deleted).toBe(0);
-  expect(readFileSync(join(outside, "extra"), "utf8")).toBe("extra");
+  expect((await syncDelete(join(dir, "dest"), "note")).deleted).toBe(1);
+  expect(lstatSync(join(dir, "dest")).isSymbolicLink()).toBe(true);
+  expect(readFileSync(join(outside, "note"), "utf8")).toBe("note");
+  expect(existsSync(join(outside, "extra"))).toBe(false);
+});
+
+test("sync removes unlisted link cycles", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sync-"));
+  symlinkSync("self", join(dir, "self"));
+  symlinkSync("b", join(dir, "a"));
+  symlinkSync("a", join(dir, "b"));
+  expect((await syncDelete(dir, "note")).deleted).toBe(3);
+  for (const name of ["self", "a", "b"]) {
+    expect(lstatSync(join(dir, name), { throwIfNoEntry: false })).toBeUndefined();
+  }
+});
+
+test("sync removes unused links to the destination and its parent", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sync-"));
+  symlinkSync(".", join(dir, "here"), "dir");
+  symlinkSync("..", join(dir, "parent"), "dir");
+  expect((await syncDelete(dir, "note")).deleted).toBe(2);
+  expect(existsSync(join(dir, "here"))).toBe(false);
+  expect(existsSync(join(dir, "parent"))).toBe(false);
 });
 
 test.each(["absolute", "relative"])("sync keeps directory links in %s targets", async (kind) => {
