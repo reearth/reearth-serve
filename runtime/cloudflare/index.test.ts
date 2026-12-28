@@ -68,7 +68,12 @@ describe("the cleanup trigger", () => {
 test("a configuration failure on site and storage hosts keeps the host response", async () => {
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
   try {
-    for (const settings of [{ SITE_HOST_SUFFIX: ".sites.example.org" }, { COMPAT_GCS_HOST: "host.example.org" }]) {
+    for (const settings of [
+      { SITE_HOST_SUFFIX: ".sites.example.org" },
+      { COMPAT_GCS_HOST: "host.example.org" },
+      { COMPAT_OBJECTS_HOST: "host.example.org" },
+      { COMPAT_S3_HOST: "host.example.org" },
+    ]) {
       const env = { BASE_URL: "https://api.example.test", REQUIRE_EXTERNAL_DIRECTORY: "true", ...settings } as unknown as Env;
       const request = new Request("https://host.example.org/api/v1/health") as unknown as Parameters<typeof worker.fetch>[0];
       const res = await worker.fetch(request, env, ctx);
@@ -128,5 +133,9 @@ describe("Worker failures before a response", () => {
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ status: 500, title: "Internal Server Error", code: "internal_error", detail: "Internal server error." });
     expect(await (await send({}, "/files/a")).json()).toEqual({ error: "Internal server error" });
+    const head = await send({}, "/api/v1/me", "HEAD");
+    expect(head.status).toBe(500);
+    expect(head.headers.get("Content-Type")).toBe("application/problem+json");
+    expect(head.body).toBeNull();
   });
 });
