@@ -1,4 +1,6 @@
 import { finaliseArchive } from "../core/asset/usecase/finalise-archive";
+import { createHash } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -113,6 +115,44 @@ async function withSync(f: Awaited<ReturnType<typeof siteFixture>>, check: (dir:
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+test.each([
+  ["single upload", 0], ["multipart upload", 0], ["multipart without SHA-256", 1],
+  ["client-compressed file", 1], ["compressed archive entry", 0],
+] as const)("sync downloads an unchanged %s only when needed", { timeout: 60_000 }, async (kind, second) => {
+  const f = await siteFixture();
+  const plain = Buffer.from("the same bytes".repeat(100));
+  const archived = kind === "compressed archive entry";
+  const compressed = archived || kind === "client-compressed file";
+  const bytes = compressed ? gzipSync(plain) : plain;
+  const contentEncoding = compressed ? "gzip" : undefined;
+  const contentType = "text/plain";
+  const root = `assets/${ASSET_ID}` + (archived ? `/v/${VERSION_ID}` : "");
+  const key = root + (archived ? "/files" : "") + "/note.txt";
+  const { sha256 } = await f.storage.put(key, new Response(bytes).body!, contentType, bytes.length, { contentEncoding });
+  if (archived) {
+    const hash = "md5:" + createHash("md5").update(plain).digest("hex");
+    const line = JSON.stringify({ path: "note.txt", size: plain.length, contentType, contentEncoding, hash, sha256, integrity: "verified" }) + "\n";
+    await f.storage.put(`${root}/_archive/_manifest.jsonl`, new Response(line).body!, "application/x-ndjson", line.length);
+  } else {
+    f.versions.versions.delete(VERSION_ID);
+    if (kind.startsWith("multipart")) f.storage.setMultipartEtag(key, 2);
+    Object.assign(f.metadata.assets.get(ASSET_ID)!, {
+      type: "file", filename: "note.txt", size: bytes.length, contentType, contentEncoding,
+      storeEtag: (await f.storage.head(key))!.etag,
+      ...(kind !== "multipart without SHA-256" && { sha256, integrity: "verified" }),
+    });
+  }
+  await withSync(f, async (dir, sync) => {
+    const get = vi.spyOn(f.storage, "get");
+    for (const count of [1, second]) {
+      get.mockClear();
+      await sync();
+      expect(get.mock.calls.filter(([path]) => path === key)).toHaveLength(count);
+      expect(readFileSync(join(dir, "note.txt"))).toEqual(plain);
+    }
+  });
+});
 
 test("a legacy version syncs only when one folder can supply the list", { timeout: 60_000 }, async () => {
   const f = await siteFixture();
