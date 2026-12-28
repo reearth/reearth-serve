@@ -1,10 +1,11 @@
 import type { AssetMetadata, AssetVersion } from "../asset/model";
 import { isOriginal } from "../asset/usecase/shared";
 import { originalKey } from "../blob/model";
+import type { Refusal } from "../errors";
 import type { LimitRule } from "../limits/port";
 import { takeAll } from "../limits/usecase";
 import type { ContextDeps } from "../types";
-import { planByBytes, planThumbnails, type Refusal } from "./plan";
+import { planByBytes, planThumbnails, type Refusal as PlanRefusal } from "./plan";
 import type { ThumbnailGenerators, ThumbnailTarget } from "./port";
 
 /** Enough for one generation to finish, so requests rarely overlap unless the first is still being retried, and short enough to try again by hand. */
@@ -26,8 +27,8 @@ export type RegenerateDeps = Pick<ContextDeps, "storage" | "thumbnailQueue" | "t
 
 export type RegenerateResult =
   | { ok: true; target: ThumbnailTarget; requestedAt: number }
-  | { ok: false; status: 409 | 422 | 501 | 503; error: string }
-  | { ok: false; status: 429; error: string; retryAfterSeconds: number };
+  | (Refusal & { code: "source_missing" | "thumbnail_unsupported" | "thumbnails_unavailable" | "thumbnail_queue_unavailable" })
+  | (Refusal & { code: "rate_limited"; retryAfterSeconds: number });
 
 /** The caller has authorized `update_asset`; `version` is null only for a first upload without a version 0. */
 export async function regenerateThumbnails(
@@ -41,15 +42,15 @@ export async function regenerateThumbnails(
 
   const byRow = planThumbnails(row, generators);
   if (byRow.engine === null) return refused(byRow);
-  if (!queue) return { ok: false, status: 501, error: "Thumbnail generation is not available on this server" };
+  if (!queue) return { ok: false, code: "thumbnails_unavailable", detail: "Thumbnail generation is not available on this server" };
 
   const target: ThumbnailTarget = { assetId: asset.id, ...(version && !isOriginal(version) && { versionId: version.id }) };
   // Before the source is read, so that a request over a limit costs no read.
   const taken = await takeAll(requestLimits, limitRules(asset, target), now);
   if (!taken.ok) {
     return {
-      ok: false, status: 429, retryAfterSeconds: taken.retryAfterSeconds,
-      error: "Too many thumbnail requests; wait for Retry-After",
+      ok: false, code: "rate_limited", retryAfterSeconds: taken.retryAfterSeconds,
+      detail: "Too many thumbnail requests; wait for Retry-After",
     };
   }
   // Nothing was started, so the caller may try again at once. If this fails
@@ -73,7 +74,7 @@ export async function regenerateThumbnails(
   } catch (e) {
     console.error(`Failed to enqueue thumbnail regeneration for ${row.id}:`, e);
     await giveBack();
-    return { ok: false, status: 503, error: "The thumbnail queue did not accept the request; try again" };
+    return { ok: false, code: "thumbnail_queue_unavailable", detail: "The thumbnail queue did not accept the request; try again" };
   }
   return { ok: true, target, requestedAt: now };
 }
@@ -83,13 +84,13 @@ async function checkSource(
   storage: RegenerateDeps["storage"], key: string, row: AssetMetadata | AssetVersion, generators: ThumbnailGenerators,
 ): Promise<RegenerateResult | null> {
   const head = await storage.get(key, { offset: 0, length: HEADER_BYTES });
-  if (!head) return { ok: false, status: 409, error: "The source file is missing from storage" };
+  if (!head) return { ok: false, code: "source_missing", detail: "The source file is missing from storage" };
   const plan = planByBytes({ ...row, size: head.size }, generators, await new Response(head.body).arrayBuffer());
   return plan.engine === null ? refused(plan) : null;
 }
 
-function refused(plan: Refusal): RegenerateResult {
-  return { ok: false, status: plan.refusal === "unsupported" ? 422 : 501, error: plan.message };
+function refused(plan: PlanRefusal): RegenerateResult {
+  return { ok: false, code: plan.refusal === "unsupported" ? "thumbnail_unsupported" : "thumbnails_unavailable", detail: plan.message };
 }
 
 function limitRules(asset: AssetMetadata, { assetId, versionId }: ThumbnailTarget): LimitRule[] {

@@ -13,4 +13,4 @@ index f1559b56..bf116495 100644
 +    const access = await authorizeProject(accessCtx(c), c.req.valid("param").id, "read");
      if (!access.ok) return deniedResponse(c, access, { notFound: "project_not_found" });
      if ((await c.get("projects").delete(access.value.id)) === "has_assets") {
-       return c.json({ error: "Project still has assets" }, 409);
+       return problem(c, "project_not_empty", "Project still has assets");
