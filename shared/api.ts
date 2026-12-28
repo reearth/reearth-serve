@@ -504,7 +504,11 @@ const storedJobSchema = z.object({
 });
 
 const jobTime = z.number().describe("Unix time in milliseconds.");
-export const jobSchema = component("Job", storedJobSchema.extend({
+export const jobSchema = component("Job", storedJobSchema.omit({
+  sessionId: true, retryFileCount: true, retryExtractedSize: true,
+}).extend({
+  status: jobStatusSchema.describe("A `completed` job has finished. A `failed` job can restart automatically or by hand. A late report can still complete an extraction."),
+  retryCount: z.number().optional().describe("Retry counter for the current job. Progress can reset it. It does not tell you whether a failure is final."),
   createdAt: jobTime,
   updatedAt: jobTime,
   startedAt: jobTime.optional(),
@@ -732,7 +736,8 @@ export type AssetUploadResult = z.infer<typeof assetUploadResultSchema>;
 export type PresignedUploadResult = z.infer<typeof presignedUploadResultSchema>;
 export type MultipartUploadResult = z.infer<typeof multipartUploadResultSchema>;
 export type UploadPart = z.infer<typeof uploadPartSchema>;
-export type Job = z.infer<typeof storedJobSchema>;
+export type StoredJob = z.infer<typeof storedJobSchema>;
+export type Job = z.input<typeof jobSchema>;
 export type JobResponse = z.infer<typeof jobSchema>;
 export type CreateUploadSessionBody = z.infer<typeof createUploadSessionBodySchema>;
 export type CompleteUploadBody = z.infer<typeof completeUploadBodySchema>;

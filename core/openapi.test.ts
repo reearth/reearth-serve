@@ -81,8 +81,9 @@ describe("OpenAPI document", () => {
     }
   });
 
-  test("leaves the length of job reasons open", async () => {
+  test("omits private job fields and leaves the length of reasons open", async () => {
     const { components } = await loadSpec();
+    for (const key of ["sessionId", "retryFileCount", "retryExtractedSize"]) expect(components.schemas.Job).not.toHaveProperty(`properties.${key}`);
     expect(components.schemas.Job).not.toHaveProperty("properties.error.maxLength");
   });
 

@@ -101,7 +101,7 @@ describe("starting a failed job again", () => {
       answers.push(res.status);
       if (res.ok) {
         expect(await res.json()).toEqual({ job: {
-          id: "check", assetId: "a1", sessionId: SESSION, type, status: "pending",
+          id: "check", assetId: "a1", type, status: "pending",
           createdAt: 1, updatedAt: Date.now(), retryCount: 0, restarts: 0,
         } });
       }

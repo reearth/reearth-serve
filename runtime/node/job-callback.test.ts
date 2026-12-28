@@ -1,9 +1,10 @@
 // What a status report from the extractor may change on a job and its asset.
 import { beforeEach, describe, expect, expectTypeOf, test, vi } from "vitest";
 import { createSqliteClient, DOMAIN_MIGRATIONS, NODE_MIGRATIONS, type NodeSqlClient } from "../../adapters/memory/sqlite-node";
+import { handleScheduled } from "../../core/cleanup/handler";
 import { createApp } from "../../core/app";
 import { extractionGrant, RunGrantCodec, startOf } from "../../core/container/grant";
-import type { Job, JobResponse } from "../../shared/api";
+import type { Job, JobResponse, StoredJob } from "../../shared/api";
 import { jobResponseSchema, jobListResponseSchema } from "../../shared/openapi";
 import { buildNodeRuntime, type NodeRuntime } from "./deps";
 
@@ -186,7 +187,8 @@ describe("a client that reads the job", () => {
   };
 
   test("a stored job requires conversion before use as a response", () => {
-    expectTypeOf<Job>().not.toExtend<JobResponse>();
+    expectTypeOf<StoredJob>().not.toExtend<JobResponse>();
+    expectTypeOf<Extract<keyof Job, "sessionId" | "retryFileCount" | "retryExtractedSize">>().toBeNever();
   });
 
   test.each(["show", "list"])("%s keeps unknown job values and omits private fields", async (route) => {
@@ -196,16 +198,56 @@ describe("a client that reads the job", () => {
     await sql.execute("UPDATE jobs SET type = 'future-job', status = 'failed', meta = ?1 WHERE id = ?2", [JSON.stringify(meta), assetId]);
     const expected = {
       id: assetId, assetId, type: "future-job", status: "failed", error: "Job failed", failureClass: "future-class",
-      createdAt: original.createdAt, updatedAt: original.updatedAt, sessionId, retryCount: 0, lastRun: { startedAt: 5000 },
+      createdAt: original.createdAt, updatedAt: original.updatedAt, retryCount: 0, lastRun: { startedAt: 5000 },
     };
     if (route === "show") expect(await read(`/${assetId}`)).toEqual({ job: expected });
     else expect(await read("")).toEqual({ jobs: expect.arrayContaining([expected, expect.objectContaining({ id: "other" })]) });
+  });
+
+  test.each(["show", "list"])("%s omits a non-text error without losing the job", async (route) => {
+    await runtime.deps.jobs.save({ ...(await job()), id: "other" });
+    await sql.execute("UPDATE jobs SET status = 'failed', meta = ?1 WHERE id = ?2", [JSON.stringify({ error: { message: "old" } }), assetId]);
+    const jobs = route === "show"
+      ? [jobResponseSchema.parse(await read(`/${assetId}`)).job]
+      : jobListResponseSchema.parse(await read("")).jobs;
+    if (route === "list") expect(jobs).toContainEqual(expect.objectContaining({ id: "other" }));
+    expect(jobs).toContainEqual(expect.objectContaining({ id: assetId, status: "failed" }));
+    for (const item of jobs) expect(item).not.toHaveProperty("error");
+  });
+
+  test("show, list, retry and extract omit session and retry markers", async () => {
+    const privateFields = { sessionId, retryFileCount: 1, retryExtractedSize: 2 };
+    await runtime.deps.jobs.save({ ...(await job()), ...privateFields, status: "failed" });
+    const start = async (path: string) => {
+      const res = await app.request(path, { method: "POST", headers: { "X-Session-Id": sessionId } });
+      expect(res.status).toBe(200);
+      return res.json();
+    };
+    const check = (answer: unknown, path: string) => {
+      expect(answer).toHaveProperty(`${path}.id`, assetId);
+      for (const key of Object.keys(privateFields)) expect(answer).not.toHaveProperty(`${path}.${key}`);
+    };
+    check(await read(`/${assetId}`), "job");
+    check(await read(""), "jobs.0");
+    check(await start(`/api/v1/jobs/${assetId}/retry`), "job");
+    check(await start(`/api/v1/assets/${assetId}/extract`), "job");
+    expect(await job()).toMatchObject(privateFields);
   });
 
   const signedRun = async () => {
     const grant = extractionGrant({ jobId: assetId, assetId, archiveKey: "archive", archiveFilename: "a.zip", archiveFormat: "zip" }, Date.now());
     return { token: await new RunGrantCodec(SECRET).bearer(grant), startedAt: startOf(grant) * 1000 };
   };
+
+  test("a silent extraction can complete after cleanup stops retrying", async () => {
+    const { token } = await signedRun();
+    expect((await post({ status: "running" }, assetId, token)).status).toBe(200);
+    await runtime.deps.jobs.save({ ...(await job()), updatedAt: 1, retryCount: 5 });
+    await handleScheduled(runtime.deps);
+    expect(await seen()).toMatchObject({ status: "failed", retryCount: 6 });
+    expect((await post({ status: "completed", fileCount: 1 }, assetId, token)).status).toBe(200);
+    expect(await seen()).toMatchObject({ status: "completed", retryCount: 6 });
+  });
 
   test("sees the signed start in milliseconds and only the current result after retry", async () => {
     const { token, startedAt } = await signedRun();
@@ -227,7 +269,7 @@ describe("a client that reads the job", () => {
     expect(retry.status).toBe(200);
     const pending = await seen();
     expect(await retry.json()).toEqual({ job: pending });
-    expect(pending).toMatchObject({ status: "pending", retryCount: 0, restarts: 0, sessionId });
+    expect(pending).toMatchObject({ status: "pending", retryCount: 0, restarts: 0 });
     expect((await job()).lastRun).toEqual(stored.lastRun);
     expect((await post({ status: "completed" }, assetId, token)).status).toBe(409);
 
@@ -397,14 +439,14 @@ describe("a client that reads the job", () => {
 
   test("keeps job progress and both end times when a signed run completes", async () => {
     const { token, startedAt } = await signedRun();
-    await runtime.deps.jobs.save({ ...(await job()), retryFileCount: 1, retryExtractedSize: 2, versionId: "" });
+    await runtime.deps.jobs.save({ ...(await job()), fileCount: 1, extractedSize: 2, versionId: "" });
     expect((await post({ status: "running" }, assetId, token)).status).toBe(200);
     expect((await seen()).lastRun).toEqual({ startedAt });
     expect((await post({ status: "completed" }, assetId, token)).status).toBe(200);
     const stored = await job();
     const completed = await seen();
     expect(completed).toMatchObject({
-      retryFileCount: 1, retryExtractedSize: 2, startedAt: stored.startedAt, completedAt: stored.completedAt,
+      fileCount: 1, extractedSize: 2, startedAt: stored.startedAt, completedAt: stored.completedAt,
       lastRun: { startedAt, endedAt: stored.lastRun?.endedAt },
     });
     expect(completed).not.toHaveProperty("versionId");

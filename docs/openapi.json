@@ -1065,7 +1065,8 @@
               "running",
               "completed",
               "failed"
-            ]
+            ],
+            "description": "A `completed` job has finished. A `failed` job can restart automatically or by hand. A late report can still complete an extraction."
           },
           "failureClass": {
             "$ref": "#/components/schemas/FailureClass"
@@ -1104,12 +1105,7 @@
             "type": "number"
           },
           "retryCount": {
-            "type": "number"
-          },
-          "retryFileCount": {
-            "type": "number"
-          },
-          "retryExtractedSize": {
+            "description": "Retry counter for the current job. Progress can reset it. It does not tell you whether a failure is final.",
             "type": "number"
           },
           "lastRun": {
@@ -1132,9 +1128,6 @@
           "restarts": {
             "description": "How often the server has started the job over. It stops at 100. A retry by hand counts from 0 again.",
             "type": "number"
-          },
-          "sessionId": {
-            "type": "string"
           },
           "projectId": {
             "type": "string"
@@ -3629,7 +3622,7 @@
                 "examples": {
                   "archive": {
                     "summary": "Archive queued for extraction",
-                    "description": "Archives get `status: pending` and a `jobId`; poll `GET /api/v1/jobs/{id}` until `job.status` is `completed` or `failed`. Read extracted entries at `/files/{id}/{entry path}`.",
+                    "description": "Use the archive's `jobId` to poll `GET /api/v1/jobs/{id}` until `job.status` is `completed` or your deadline passes. A `failed` job may restart automatically. Check `failedFiles` for missing entries and read extracted files at `/files/{id}/{entry path}`.",
                     "value": {
                       "asset": {
                         "id": "8f3a2c1d9b7e4f60",
@@ -3822,7 +3815,7 @@
                 "examples": {
                   "archive": {
                     "summary": "Archive queued for extraction",
-                    "description": "Archives get `status: pending` and a `jobId`; poll `GET /api/v1/jobs/{id}` until `job.status` is `completed` or `failed`. Read extracted entries at `/files/{id}/{entry path}`.",
+                    "description": "Use the archive's `jobId` to poll `GET /api/v1/jobs/{id}` until `job.status` is `completed` or your deadline passes. A `failed` job may restart automatically. Check `failedFiles` for missing entries and read extracted files at `/files/{id}/{entry path}`.",
                     "value": {
                       "asset": {
                         "id": "8f3a2c1d9b7e4f60",

@@ -1,4 +1,5 @@
-import { jobSchema, type Job, type JobResponse } from "../../shared/api";
+import { jobSchema, type JobResponse } from "../../shared/api";
+import type { Job } from "./model";
 import { MAX_RESTARTS, MAX_RETRIES } from "./retry-budget";
 
 const limits = [`Max retries (${MAX_RETRIES}) exceeded`, `Stopped after ${MAX_RESTARTS} restarts`];
@@ -38,7 +39,8 @@ function archiveReason(line: string): string {
   return cap ? `Archive exceeds ${cap[1]}` : "Archive extraction failed";
 }
 
-function reason({ status, type, error }: Job): string | undefined {
+function reason({ status, type, error: storedError }: Job): string | undefined {
+  const error = typeof storedError === "string" ? storedError : undefined;
   if (status === "completed" && type === "archive-extraction") return /^\d{1,19} of \d{1,19} entries failed to extract/.exec(error ?? "")?.[0];
   if (status !== "failed") return;
   if (type !== "archive-extraction" && type !== "integrity-verification" && type !== "integrity-backfill") return "Job failed";
