@@ -17,17 +17,16 @@ site hosts; two-deploy key rotation; and a client contract.
 
 ## Context
 
-File delivery (`/files/{id}/…`) is URL-as-capability: knowing an asset ID
-grants download, and nothing is checked at request time. ROADMAP Phase 2
-calls this "file-layer access control (URL visibility)", and it has served
+Before ADR-013 B7 and this ADR, file delivery (`/files/{id}/…`) was
+URL-as-capability only: knowing an asset ID granted download, and nothing was
+checked at request time. This is still so for a `public` asset. It has served
 the public-data use case well: PLATEAU tilesets, open GeoJSON, hosted
-sites anyone may open. Three demands now need something stronger, and they
+sites anyone may open. Three demands needed something stronger, and they
 are one problem wearing three coats:
 
 1. **Private datasets.** A project uploads data that only its members, its
-   viewer scenes and its pipelines may read. Today the only protection is
-   that the ID is unguessable, which stops working the moment a URL is
-   pasted into a ticket.
+   viewer scenes and its pipelines may read. An ID that nobody can guess was the only protection, and it
+   stops working the moment a URL is pasted into a ticket.
 2. **Password-protected sites.** A staging build or an internal dashboard
    behind a shared password. ADR-013 B7 designs this for browsers and
    leaves the general mechanism to this ADR.
@@ -67,19 +66,14 @@ payment. A partner sells; Serve enforces what was sold.
 
 ### 1. Access modes
 
-`access` on the asset (the `hosting.access` field of ADR-013 B7 is this
-field; B7 names it from the hosting side):
-
-> **Implemented since ADR-013 B7:** the flat `access` field exists on the
-> asset row and the API with `public` and `password`; `restricted` is still
-> this ADR's to add. Setting `password` is currently limited to archive
-> (site) assets; general asset protection is this ADR's work.
+`access` on the asset, the same field as in ADR-013 B7. All three modes are
+built:
 
 | Mode | Who may read | Proof accepted |
 |------|--------------|----------------|
 | `public` (default) | anyone with the URL | none |
 | `password` | anyone with the shared password | cookie or `Authorization: Basic` (ADR-013 B7) |
-| `restricted` | project members who hold `read_asset` under ADR-016's policy | delivery token (§4) or OIDC bearer |
+| `restricted` | project members who hold `read_asset` under ADR-016's policy, and anyone with a delivery token that covers the file | OIDC bearer on the API host, or delivery token (§4) on every host |
 
 Modes are exclusive. `password` is kept as its own mode rather than
 modelled as "a grant to whoever knows a secret" because its proof, threat
@@ -104,8 +98,8 @@ a later ADR (Follow-up 3).
 
 ### 3. Machine credentials (deferred)
 
-API keys wait for a later ADR (Follow-up 4). ADR-016's service identity
-covers machine callers that hold an OIDC client.
+API keys wait for a later ADR (Follow-up 4). ADR-016 decision 11 covers programs
+that can get a token from the OIDC provider, and says how much of that is built.
 
 ### 4. Signed URLs: proof inside the link
 
@@ -295,8 +289,7 @@ One function, `resolveAccess(asset, request)`, before any storage I/O:
 
 > **Implemented since ADR-013 B7:** `resolveAccess` exists in
 > `core/access/resolve.ts`, is called from the file handler before any
-> storage I/O, and decides steps 1 and 2 below. Step 3 is this ADR's to add
-> to the same switch.
+> storage I/O, and decides all three steps below.
 
 1. `public` → allow. Zero extra I/O; the common path is untouched.
 2. `password` → ADR-013 B7 (cookie, then Basic).
@@ -490,26 +483,34 @@ skips the password.
 
 ## Follow-ups
 
-1. `restricted` with OIDC bearer and membership (§5 step 3.2). Unlocks
-   demand 1 for CLI users.
-2. Delivery tokens (§4), `asset sign`, and a viewer integration note.
-3. **Grants** (later ADR). An `asset_grants` row says "this principal may
+1. ~~`restricted` with OIDC bearer and membership (§5 step 3.2)~~: done.
+2. ~~Delivery tokens (§4), `asset sign`, and a viewer integration note~~:
+   done.
+
+Items 3 to 6 are not part of this ADR. A later ADR decides each one when its
+case comes up. The outlines are ideas for that ADR, not decisions.
+
+3. **Grants**, when somebody outside a workspace must read a restricted
+   asset for longer than a delivery token lasts. An `asset_grants` row says "this principal may
    read this target until this time". The target is an asset or a
-   project; the principal is an OIDC subject, a verified email (so the
-   OIDC middleware must check `email_verified`), or an API key.
+   project; the principal is an OIDC subject, a verified email (the
+   caller already carries `email_verified`, and a grant must require it), or
+   an API key.
    `expires_at` is planned and `revoked_at` is an act, and both are
    events. The `Authorizer` port evaluates grants, and `CerbosAuthorizer`
    receives them as resource attributes. A grant-bound token names its
    grant, and the handler re-checks it, so revoking the grant kills
    outstanding tokens.
-4. **API keys** (later ADR). Workspace-scoped, with a role and an optional
+4. **API keys**, when a program must call Serve and cannot get a token from
+   the OIDC provider (ADR-016 decision 11). Workspace-scoped, with a role and an optional
    project list, stored as `SHA-256(key)`, sent as a bearer and told from
    a JWT by prefix, created and revoked by workspace `admin`+.
-5. **Storefront integration** (later ADR). Batch and project grants, the
+5. **Storefront integration**, when a partner sells datasets. Batch and project grants, the
    purchase, delivery and refund flow, and grant webhook types. Serve holds
    no money and no catalogue; a grant's `ref` column is the only trace of
    the partner's order model.
-6. **Restricted site cookie.** B7's `members` mode on site hosts: the
+6. **Restricted site cookie**, when a site needs sign-in for its visitors.
+   B7's `members` mode on site hosts: the
    `401` page offers sign-in, and the OIDC return on the site host mints
    the cookie.
 7. Per-principal transfer metering (with ROADMAP Phase 6). `resolveAccess`

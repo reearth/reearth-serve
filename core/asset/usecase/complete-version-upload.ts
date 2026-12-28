@@ -9,10 +9,11 @@ import type { ExtractionMessage } from "../../extraction/handler";
 import { storedMediaType } from "../../file/media-type";
 import type { JobQueue } from "../../queue/port";
 import type { ThumbnailMessage } from "../../thumbnail/queue";
-import { DeclaredSizeExceededError, UploadUnderVerificationError } from "../integrity";
+import { UploadUnderVerificationError } from "../integrity";
 import { newVersionVerificationJob, versionVerificationMessage, type VersionVerificationMessage } from "../version-verification";
+import { closeUpload, endUpload, openUpload } from "./end-upload";
 import { finaliseArchive } from "./finalise-archive";
-import { endRefusedSession, inspectUpload, uploadedObject } from "./session-object";
+import { earlierRefusal, inspectUpload, rememberRefusal, uploadedObject } from "./session-object";
 import { versionRoot, versionStorageKey } from "./shared";
 import { enqueueVersionWork, versionRows, versionUploadResult, type UploadVersionResult } from "./version-row";
 
@@ -70,7 +71,8 @@ export async function completeVersionUpload(
     await sessions.delete(session.id);
     return answer(existing);
   }
-  if (session.oversized) throw new DeclaredSizeExceededError();
+  const refused = earlierRefusal(session);
+  if (refused) throw refused;
   if (asset.integrity === "pending" && asset.sha256) throw new UploadUnderVerificationError(asset.id);
 
   const key = versionStorageKey(asset.id, session.id, session.filename);
@@ -87,7 +89,7 @@ export async function completeVersionUpload(
       return answer(written);
     }
     if (!(e instanceof AssetGone) && reserved) throw e;
-    await abandonVersionUpload(deps, session);
+    await endUpload(deps, openUpload(session));
     return null;
   };
 
@@ -101,14 +103,14 @@ export async function completeVersionUpload(
 
   const { integrity, refusal } = await inspectUpload(storage, session, key, head, deps.blobStorage);
   if (refusal) {
-    // As for a first upload: giving the key up stops any other completion, and the sweep deletes the object.
-    await blobRefs.giveUp([key], session.id, urlsEnd(session));
+    // As for a first upload: closing it stops any other completion.
+    const closed = await closeUpload(deps, openUpload(session));
     const faster = await alreadyWritten();
     if (faster) {
       await sessions.delete(session.id);
       return answer(faster);
     }
-    await endRefusedSession(sessions, session, refusal);
+    if (closed) await rememberRefusal(sessions, session, refusal);
     throw refusal;
   }
   // As for a first upload, before the index of a zip is written.
@@ -168,20 +170,6 @@ export async function completeVersionUpload(
   }
   await sessions.delete(session.id);
   return answer(committed);
-}
-
-/** End a session whose asset or version was deleted before these bytes arrived. The sweep deletes what it uploaded. */
-export async function abandonVersionUpload(
-  deps: Pick<CompleteVersionUploadDeps, "sessions" | "blobRefs" | "presignedUrls">, session: VersionUploadSession,
-): Promise<void> {
-  const key = versionStorageKey(session.assetId, session.id, session.filename);
-  if (session.s3UploadId) {
-    // Fails for an upload that was already completed, whose object is given up below.
-    await deps.presignedUrls?.abortMultipartUpload(key, session.s3UploadId)
-      .catch((e: unknown) => console.warn(`Could not abort the multipart upload of ${key}:`, e));
-  }
-  await deps.blobRefs.giveUp([key], session.id, urlsEnd(session));
-  await deps.sessions.delete(session.id);
 }
 
 /** Until then a URL of the session can write its key again. */

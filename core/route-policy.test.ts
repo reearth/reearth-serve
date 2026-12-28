@@ -283,6 +283,7 @@ const PROBES: Record<Surface, Record<string, Probe>> = {
       (i) => ({ "X-Filename": "x.txt", "Content-Length": "5", "Content-Type": "text/plain", "X-Project-Id": i.project })),
     "POST /api/v1/assets/uploads": req("POST", () => "/api/v1/assets/uploads", () => ({ filename: "x.txt", size: 5, sha256: "0".repeat(64) }), (i) => ({ "X-Project-Id": i.project })),
     "POST /api/v1/assets/uploads/:id/complete": req("POST", (i) => `/api/v1/assets/uploads/${i.uploadSession}/complete`),
+    "DELETE /api/v1/assets/uploads/:id": req("DELETE", (i) => `/api/v1/assets/uploads/${i.uploadSession}`),
     "GET /api/v1/assets/:id": get((i) => `/api/v1/assets/${i.file}`),
     "PATCH /api/v1/assets/:id": req("PATCH", (i) => `/api/v1/assets/${i.file}`, () => ({ description: "changed" })),
     "DELETE /api/v1/assets/:id": req("DELETE", (i) => `/api/v1/assets/${i.file}`),

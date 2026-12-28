@@ -293,9 +293,9 @@ export interface SessionUpload {
   source: ByteSource;
 }
 
-async function uploadPartWithRetry(url: string, data: Uint8Array, retries = 2): Promise<string> {
+async function uploadPartWithRetry(url: string, data: Uint8Array, signal: AbortSignal, retries = 2): Promise<string> {
   for (let attempt = 0; attempt <= retries; attempt++) {
-    const res = await fetch(url, { method: "PUT", body: data as BodyInit });
+    const res = await fetch(url, { method: "PUT", body: data as BodyInit, signal });
     if (res.ok) {
       const etag = res.headers.get("ETag");
       if (!etag) throw new Error("Missing ETag in part upload response");
@@ -319,12 +319,12 @@ const mayRetryPut = (status: number) => (status >= 500 && status !== 501) || sta
  * as "the bytes arrived"; the completion checks them where it knows their hash.
  * Any other 412 means that somebody else used the URL.
  */
-async function putWithRetry(url: string, headers: Record<string, string>, data: Uint8Array, deps: TransferDeps): Promise<void> {
+async function putWithRetry(url: string, headers: Record<string, string>, data: Uint8Array, deps: TransferDeps, signal: AbortSignal): Promise<void> {
   let mayBeStored = false;
   for (let attempt = 0; ; attempt++) {
     const last = attempt === PUT_RETRY_DELAYS_MS.length;
-    const res = await fetch(url, { method: "PUT", headers, body: data as BodyInit }).catch((e: unknown) => {
-      if (last) throw e;
+    const res = await fetch(url, { method: "PUT", headers, body: data as BodyInit, signal }).catch((e: unknown) => {
+      if (last || signal.aborted) throw e;
       return null;
     });
     if (res?.ok || (res?.status === 412 && mayBeStored)) return;
@@ -338,16 +338,52 @@ async function putWithRetry(url: string, headers: Record<string, string>, data: 
 }
 
 /** `owner` is the anonymous session that started the upload. Another command may have signed in since, or saved another session. */
-async function complete<T>(endpoint: string, uploadId: string, caller: Caller, owner: string | undefined, parts?: { partNumber: number; etag: string }[]): Promise<T> {
-  const headers = owner ? { "X-Session-Id": owner } : await caller();
+const ownerHeaders = async (caller: Caller, owner: string | undefined): Promise<Record<string, string>> => (owner ? { "X-Session-Id": owner } : caller());
+
+async function complete<T>(endpoint: string, uploadId: string, caller: Caller, owner: string | undefined, signal: AbortSignal, parts?: { partNumber: number; etag: string }[]): Promise<T> {
+  const headers = await ownerHeaders(caller, owner);
   const res = await fetch(`${endpoint}${PATHS.completeUpload(uploadId)}`, {
     method: "POST",
     headers: { ...(parts && { "Content-Type": "application/json" }), ...headers },
     ...(parts && { body: JSON.stringify({ parts }) }),
+    signal,
   });
   adoptSessionId(res, headers);
   if (!res.ok) throw await failure(res, "Upload completion");
   return res.json() as Promise<T>;
+}
+
+const CANCEL_TIMEOUT_MS = 5000;
+
+/**
+ * Runs `upload`, and cancels the session when that fails or Ctrl-C stops it, so
+ * that it does not hold room under a quota for longer than it must. The server
+ * ends such a session later by itself, so a failed cancel is not reported.
+ */
+async function cancelUnlessDone<T>(cancel: (signal: AbortSignal) => Promise<unknown>, upload: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const interrupted = new AbortController();
+  let cancelled: Promise<unknown> | undefined;
+  const cancelOnce = () => cancelled ??= within(CANCEL_TIMEOUT_MS, cancel).catch(() => {});
+  // Once: a second Ctrl-C ends the command at once.
+  const stop = () => {
+    interrupted.abort();
+    void cancelOnce().then(() => process.exit(130));
+  };
+  process.once("SIGINT", stop);
+  try {
+    return await upload(interrupted.signal);
+  } catch (e) {
+    await cancelOnce();
+    throw e;
+  } finally {
+    process.off("SIGINT", stop);
+  }
+}
+
+/** `run`, given up after `ms` also while it waits for something that takes no signal. */
+function within<T>(ms: number, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const signal = AbortSignal.timeout(ms);
+  return Promise.race([run(signal), new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)))]);
 }
 
 /**
@@ -379,6 +415,17 @@ async function runSession<T>(endpoint: string, path: string, u: SessionUpload, d
   if (!initRes.ok) throw await failure(initRes, "Upload session creation");
 
   const session = await initRes.json() as PresignedUploadResult | MultipartUploadResult;
+  return cancelUnlessDone(
+    async (signal) => fetch(`${endpoint}${PATHS.upload(session.uploadId)}`, { method: "DELETE", headers: await ownerHeaders(caller, owner), signal }),
+    (signal) => sendAndComplete<T>(endpoint, session, u, deps, caller, owner, signal),
+  );
+}
+
+async function sendAndComplete<T>(
+  endpoint: string, session: PresignedUploadResult | MultipartUploadResult, u: SessionUpload, deps: TransferDeps, caller: Caller, owner: string | undefined,
+  signal: AbortSignal,
+): Promise<T> {
+  const { source } = u;
   // A server that predates stated encodings decides for itself; if it decided
   // otherwise, the declared hash names other bytes than it expects.
   const answered = session.contentEncoding ?? "identity";
@@ -401,17 +448,17 @@ async function runSession<T>(endpoint: string, path: string, u: SessionUpload, d
       const results = await Promise.all(batch.map(async (part) => {
         const start = (part.partNumber - 1) * PART_SIZE;
         const chunk = await source.read(start, Math.min(PART_SIZE, source.size - start));
-        return { partNumber: part.partNumber, etag: await uploadPartWithRetry(part.url, chunk) };
+        return { partNumber: part.partNumber, etag: await uploadPartWithRetry(part.url, chunk, signal) };
       }));
       etags.push(...results);
       if (showProgress) process.stderr.write(`\ruploaded ${Math.min(i + MAX_CONCURRENCY, parts.length)}/${parts.length} parts`);
     }
     if (showProgress) process.stderr.write("\n");
-    return complete(endpoint, session.uploadId, caller, owner, etags);
+    return complete(endpoint, session.uploadId, caller, owner, signal, etags);
   }
 
-  await putWithRetry(session.url, session.headers, await source.read(0, source.size), deps);
-  return complete(endpoint, session.uploadId, caller, owner);
+  await putWithRetry(session.url, session.headers, await source.read(0, source.size), deps, signal);
+  return complete(endpoint, session.uploadId, caller, owner, signal);
 }
 
 /**

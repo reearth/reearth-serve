@@ -37,8 +37,9 @@ describe.each([
     const f = await twoAssets();
     const update = f.metadata.update.bind(f.metadata);
     f.metadata.update = async (...args) => {
-      await update(...args);
+      const written = await update(...args);
       f.metadata.assets.delete(ASSET_ID);
+      return written;
     };
     expect((await send(f, VERSION_ID)).status).toBe(404);
     expect(f.metadata.assets.has(ASSET_ID)).toBe(false);

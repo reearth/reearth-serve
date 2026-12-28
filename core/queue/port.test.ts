@@ -8,11 +8,16 @@ import type { Deps } from "../types";
 import type { ContainerLauncher } from "../container/port";
 import type { Job } from "../job/model";
 
-// The consumers below only ever touch `containers` and `jobs`;
+// The consumers below only ever touch `containers`, `jobs` and the archives' rows;
 // everything else stays absent on purpose, so a handler that starts reaching
 // for another dependency fails here instead of in production.
 function deps(partial: Partial<Deps>): Deps {
-  return { metadata: { find: async () => null }, ...partial } as Deps;
+  const archive = { filename: "x.zip", archiveFormat: "zip" };
+  return {
+    metadata: { find: async (id: string) => ({ ...archive, id }) },
+    versions: { find: async (id: string) => ({ ...archive, id, assetId: "a1" }) },
+    ...partial,
+  } as unknown as Deps;
 }
 
 function launcher(overrides: Partial<ContainerLauncher> = {}): ContainerLauncher {
@@ -137,6 +142,24 @@ describe("handleQueue (extraction consumer)", () => {
     expect(queue.size).toBe(0);
   });
 
+  test.each([
+    ["asset", undefined, null],
+    ["version", "v1", null],
+    ["asset's original file", undefined, { archiveFormat: "zip", originalDeleted: true }],
+  ])("acks a message without a launch when the %s is gone", async (_, versionId, row) => {
+    const queue = new MemoryJobQueue<ExtractionMessage>();
+    await queue.send({ ...extraction, jobId: "j1", versionId });
+    const launchArchiveExtractor = vi.fn(async () => {});
+    const store = { find: async () => row } as never;
+    await handleQueue(queue.receive(), deps({
+      containers: launcher({ launchArchiveExtractor }),
+      jobs: { find: async () => ({ id: "j1", assetId: "a1", versionId, status: "pending" }) } as unknown as Deps["jobs"],
+      ...(versionId ? { versions: store } : { metadata: store }),
+    }));
+    expect(launchArchiveExtractor).not.toHaveBeenCalled();
+    expect(queue.size).toBe(0);
+  });
+
   test("acks a message whose extractor launched", async () => {
     const queue = new MemoryJobQueue<ExtractionMessage>();
     await queue.send(extraction);
@@ -157,6 +180,20 @@ describe("handleQueue (extraction consumer)", () => {
     expect(launched).toHaveLength(1);
     expect(queue.receive()).toEqual([]);
     expect(queue.size).toBe(0);
+  });
+
+  test.each([
+    ["a version's job, not named in the message", { jobId: "j1" }, "v1", { jobId: "j1", versionId: "v1", archiveKey: "assets/a1/v/v1/x.zip" }],
+    ["an asset's own job, with a version in the message", { versionId: "v1", archiveKey: "assets/a1/v/v1/x.zip" }, undefined, { jobId: "a1", archiveKey: "assets/a1/x.zip" }],
+  ])("launches what the job names: %s", async (_, body, versionId, launched) => {
+    const queue = new MemoryJobQueue<ExtractionMessage>();
+    await queue.send({ ...extraction, ...body });
+    const launchArchiveExtractor = vi.fn(async () => {});
+    await handleQueue(queue.receive(), deps({
+      containers: launcher({ launchArchiveExtractor }),
+      jobs: { find: async (id: string) => ({ id, assetId: "a1", versionId, status: "pending" }) } as unknown as Deps["jobs"],
+    }));
+    expect(launchArchiveExtractor.mock.calls).toEqual([[{ assetId: "a1", archiveFilename: "x.zip", archiveFormat: "zip", ...launched }]]);
   });
 
   test("retries with the backoff schedule and touches the pending job", async () => {

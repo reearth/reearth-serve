@@ -75,9 +75,9 @@ export type NodeConfig = {
    */
   http2: boolean;
   /**
-   * `TRUST_PROXY=true`: a reverse proxy in front sets `X-Forwarded-For` (or
-   * `CF-Connecting-IP`). Otherwise the runtime replaces both with the socket
-   * address before the app runs.
+   * `TRUST_PROXY=true`: a reverse proxy in front replaces `X-Forwarded-For`.
+   * Otherwise the runtime replaces it before the app runs, with the entry that
+   * `trustedProxyHops` counts to, or with the socket address when that is 0.
    */
   trustProxy: boolean;
   /** `TRUSTED_PROXY_HOPS`: how many proxies in front append to `X-Forwarded-For`, whatever a client sends in it. */

@@ -8,6 +8,7 @@
  * whichever it is, ends its hold, and a row left behind blocks nothing.
  */
 import type { SqlClient, SqlResult, SqlStatement } from "../../core/sql/port";
+import type { ExpiredUpload } from "../../core/blob/repository";
 import { limitedScopes, QuotaExceeded, type LimitedScope, type ReservedRoom, type StorageQuotas } from "../../core/usage/quota";
 import { queryAll, queryFirst } from "./helpers";
 
@@ -15,7 +16,7 @@ import { queryAll, queryFirst } from "./helpers";
 const UNFINISHED = `(
   EXISTS (SELECT 1 FROM compat_uploads INDEXED BY idx_compat_uploads_unfinished
            WHERE id = h.upload AND json_extract(phase, '$.state') IN ('open', 'committing'))
-  OR EXISTS (SELECT 1 FROM blob_refs WHERE key = h.upload AND state = 'uploading'))`;
+  OR EXISTS (SELECT 1 FROM blob_refs WHERE key = h.upload AND state IN ('uploading', 'cancelled', 'deleting')))`;
 
 /** What the upload ?1 has stored: its parts, or the bytes received in order. */
 const STORED = `COALESCE((
@@ -40,9 +41,12 @@ export function heldBeside(scope: string, except?: string): string {
 
 const usedBytes = (scope: string) => `COALESCE((SELECT total_size FROM storage_usage WHERE scope = ${scope}), 0)`;
 
-/** The room that is left in each of the limited scopes ?1. The LIMIT keeps SQLite from adding it up again at each use of `room`. */
+/** One of them holds at most this part of the anonymous quota, rounded up, so that several can be open at once. */
+const ANONYMOUS_SESSION_PART = 4;
+
+/** The room that is left for one more session in each of the limited scopes ?1. The LIMIT keeps SQLite from adding it up again at each use of `room`. */
 const ROOM_LEFT = `
-  SELECT scope, bytes - CASE WHEN scope = 'anonymous' THEN MAX(used, held) ELSE used + held END AS room
+  SELECT scope, CASE WHEN scope = 'anonymous' THEN MIN(bytes - MAX(used, held), (bytes + ${ANONYMOUS_SESSION_PART - 1}) / ${ANONYMOUS_SESSION_PART}) ELSE bytes - used - held END AS room
     FROM (SELECT l.scope, l.bytes, ${usedBytes("l.scope")} AS used, ${heldBytes("l.scope")} AS held
             FROM (SELECT json_extract(value, '$.scope') AS scope, json_extract(value, '$.limit') AS bytes FROM json_each(?1)) AS l) LIMIT -1`;
 
@@ -55,6 +59,13 @@ export async function scopeWithoutRoom(db: SqlClient, limited: LimitedScope[], s
   );
   const used = new Map(rows.map((row) => [row.scope, Number(row.used)]));
   return limited.find(({ scope, limit }) => (used.get(scope) ?? 0) + size > limit) ?? null;
+}
+
+/** The bytes that one more session can hold in each of `limited`. */
+export async function sessionRooms(db: SqlClient, limited: LimitedScope[]): Promise<(LimitedScope & { room: number })[]> {
+  const rows = await queryAll(db, ROOM_LEFT, [JSON.stringify(limited)]);
+  const rooms = new Map(rows.map((row) => [row.scope, Number(row.room)]));
+  return limited.map((l) => ({ ...l, room: rooms.get(l.scope)! }));
 }
 
 /** How the errors of SQLite, D1 and libSQL name the column that refused. */
@@ -99,6 +110,40 @@ export class UploadHolds {
         args: [JSON.stringify(limited), key, room.exact ? room.bytes : 1, room.bytes],
       },
     ];
+  }
+
+  /**
+   * For the batch in which the sweep takes the keys that `keys` selects from
+   * ?1, before it does. A `retired` key holds nothing any more, and its row
+   * would count again once the key is `deleting`. Runs without a quota too,
+   * since one can be set before the object is deleted.
+   */
+  dropRetired(keys: string, param: string): SqlStatement {
+    return {
+      sql: `DELETE FROM upload_holds WHERE upload IN (SELECT key FROM blob_refs WHERE key IN (${keys}) AND state = 'retired')`,
+      args: [param],
+    };
+  }
+
+  private get unlimited(): boolean {
+    return Object.values(this.quotas).every((quota) => quota === null);
+  }
+
+  /**
+   * The reserved keys that hold room and whose links expired at `before` or
+   * earlier. In no order, so that uploads that cannot be ended yet do not keep
+   * the others waiting.
+   */
+  async expired(before: number, limit: number): Promise<ExpiredUpload[]> {
+    if (this.unlimited) return [];
+    const rows = await queryAll(
+      this.db,
+      `SELECT key, zero_since FROM blob_refs
+         WHERE state IN ('uploading', 'cancelled') AND ref_count = 0 AND zero_since <= ?1 AND EXISTS (SELECT 1 FROM upload_holds WHERE upload = blob_refs.key)
+         ORDER BY RANDOM() LIMIT ?2`,
+      [before, limit],
+    );
+    return rows.map((row) => ({ key: String(row.key), expiredAt: Number(row.zero_since) }));
   }
 
   /**
