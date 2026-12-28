@@ -888,9 +888,10 @@ every URL form, cookie/Basic proof, `private` caching, credentialed CORS
   action, so `owner`/`admin`/`editor` may protect and a `viewer` may not.
 - **`resolveAccess(asset, request, deps)`** lives in `core/access/resolve.ts`
   and is called from `core/file/handler.ts` before any storage I/O, once, for
-  every path that serves bytes — files, index resolution, directory
-  redirects, thumbnails (`_thumbs/` and `?thumb=`), ranges, `HEAD` — and
-  therefore for every host form, since they all end in that handler. `public`
+  every path that serves bytes. This includes files, index resolution, directory
+  redirects, single-file thumbnails (`_thumbs/` and `?thumb=`), ranges and
+  `HEAD`. All host forms use this handler. On archives, the site owns
+  `_thumbs/` and the `thumb` query parameter. `public`
   costs one string comparison on a row already loaded and no extra store
   read; the unit suite asserts that with a counting fake.
 - **The browser heuristic.** A request whose `Accept` contains `text/html` is
@@ -1018,7 +1019,7 @@ every URL form, cookie/Basic proof, `private` caching, credentialed CORS
   and `public` as public, `restricted` as restricted (ADR-014) and any other
   value as `password`, so a mode this build does not know is challenged
   rather than served.
-- **A mode or password change is an event** (`asset.access.changed`,
+- **A mode or password change is an event** (`asset.access_changed`,
   ADR-007). A new password on a protected asset is one too.
 - **`upload --password`** protects a site as it is uploaded (C2).
 

@@ -30,8 +30,6 @@ import {
   applySiteHeaders, siteRedirect, siteRedirectResponse, targetFilePath,
 } from "./site-routing";
 import { errorResponseSchema } from "../../shared";
-import { thumbnailSizeSchema } from "../../shared/api";
-import { schemaRef } from "../openapi";
 import { parseRange, resolveRange, sliceStream, withLength, withLengthOnceEnded, type RangeRequest } from "./stream";
 import { archiveFallback, fileSource, hasIndex, isRefused, locate, type Located, type Lookup } from "./locate";
 import { CONTENT_SHA256_HEADER } from "../asset/integrity";
@@ -237,10 +235,6 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   if (delivery.path === null) return refuse(c.json({ error: "Invalid path" }, 400));
   const rules = hostRules(c);
 
-  // Thumbnail dispatch (query parameter or _thumbs/ path).
-  const thumb = detectThumbRequest(delivery.path, delivery.url.searchParams.get("thumb") ?? undefined);
-  if (thumb === "invalid") return refuse(c.json({ error: "Invalid thumbnail size" }, 400));
-
   // Resolve asset + version
   const resolved = await versions.findServed(id);
   if (!resolved) {
@@ -263,7 +257,7 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
     request: delivery.request,
     carry: delivery.carry,
     versionId: version?.id ?? null,
-    matchPath: thumb || !own.archive ? filename : filePath,
+    matchPath: own.archive ? filePath : filename,
   }, accessDeps(c, asset, id));
   const granted = rules.refusals === "missing-object"
     ? await grantOrMissingObject(c, asset, check)
@@ -295,8 +289,12 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   const preview = sitePreview(c.req.header(SITE_PREVIEW_HEADER));
   const pinned = version !== null && id === version.id && preview !== "latest";
 
-  if (thumb) {
-    return decorate(await serveThumbnail(storage, asset, version, thumb, cacheControlFor({ pinned: pinned && isSettled(version), contentType: THUMBNAIL_CONTENT_TYPE }, policy), conditionsOf(c.req.raw)));
+  if (!own.archive) {
+    const thumb = detectThumbRequest(delivery.path, delivery.url.searchParams.get("thumb") ?? undefined);
+    if (thumb === "invalid") return decorate(c.json({ error: "Invalid thumbnail size" }, 400));
+    if (thumb) {
+      return decorate(await serveThumbnail(storage, asset, version, thumb, cacheControlFor({ pinned: pinned && isSettled(version), contentType: THUMBNAIL_CONTENT_TYPE }, policy), conditionsOf(c.req.raw)));
+    }
   }
 
   const servesSite = rules.siteFeatures && src.layouts.some((l) => l.archive);
@@ -499,7 +497,7 @@ fileRoutes.get("/:id/:path{.+}",
       "Permalink for an asset's file. `id` is an asset ID (serves the active version, or the latest when none is set) or a version ID (serves that version).",
       "",
       "A single file answers at any valid `path`. For an archive, `path` names the archive itself or an entry inside it and may contain `/`. A zip entry is served from the original as soon as the upload completes, before extraction.",
-      "`_thumbs/{size}.webp` (or `?thumb={size}` on any path) serves a generated WebP thumbnail.",
+      "For a single file, `_thumbs/{size}.webp` or `?thumb={size}` on any path serves a generated WebP thumbnail. Archives keep their own `_thumbs/` paths and `thumb` queries.",
       "",
       "Gzip-stored files are sent as-is with `Content-Encoding: gzip` when the request has `Accept-Encoding: gzip` and no `Range`; otherwise they are decompressed on the fly. A `Range` that starts more than 64 MiB in, or whose `If-Range` does not hold, counts as none here.",
       "",
@@ -519,7 +517,7 @@ fileRoutes.get("/:id/:path{.+}",
     parameters: [
       { name: "id", in: "path", required: true, schema: { type: "string" }, description: "Asset ID or version ID" },
       { name: "path", in: "path", required: true, schema: { type: "string" }, description: "Filename, or a path inside an extracted archive (may contain `/`, sent raw or escaped as `%2F`). Decoded once; a `.` or `..` segment, a backslash, NUL, or a `%2F` left after decoding answers 400" },
-      { name: "thumb", in: "query", required: false, schema: schemaRef(thumbnailSizeSchema), description: "Serve the WebP thumbnail of this size instead of the file. Any other value → 400" },
+      { name: "thumb", in: "query", required: false, schema: { type: "string" }, description: "Archives accept any value. For a single file, choose `xs`, `sm`, `md` or `lg` for the WebP thumbnail. Any other value returns 400 after access is granted." },
       { name: "Range", in: "header", required: false, schema: { type: "string", pattern: "^bytes=(\\d+-\\d*|-\\d+)$" }, description: "Single byte range, `bytes=<start>-`, `bytes=<start>-<end>` or `bytes=-<n>` for the last n bytes. Multi-range forms are ignored" },
       { name: "Accept-Encoding", in: "header", required: false, schema: { type: "string" }, description: "If it accepts `gzip`, gzip-stored files are passed through compressed when there is no `Range`" },
       { name: "If-Match", in: "header", required: false, schema: { type: "string" }, description: "One or more entity tags, or `*`. Compared strongly against the `ETag`; no match answers `412`" },

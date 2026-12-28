@@ -52,7 +52,7 @@ test("asset writes", async () => {
   expect(await events()).toEqual([["asset.updated", { fields: ["description", "userMeta"] }]]);
   await stores.metadata.update("a1", { activeVersionId: "v9" });
   await stores.metadata.update("a1", { activeVersionId: "v9" });
-  expect(await events()).toEqual([["asset.active_version.changed", { from: null, to: "v9" }]]);
+  expect(await events()).toEqual([["asset.active_version_changed", { from: null, to: "v9" }]]);
   await stores.writes.createVersion({ version: version({ id: "v1" }) });
   expect(await events()).toMatchObject([["asset.version.created", {}]]);
   await stores.metadata.update("a1", { activeVersionId: "v1" });
@@ -60,7 +60,7 @@ test("asset writes", async () => {
   await expect(stores.writes.createVersion({ version: version({ id: "v2" }), replaces: "a1" })).rejects.toThrow(NotCurrent);
   expect(await events()).toEqual([]);
   await stores.writes.createVersion({ version: version({ id: "v2" }), replaces: "v1" });
-  expect(await events()).toMatchObject([["asset.version.created", {}], ["asset.active_version.changed", { from: "v1", to: null }]]);
+  expect(await events()).toMatchObject([["asset.version.created", {}], ["asset.active_version_changed", { from: "v1", to: null }]]);
   await stores.metadata.update("gone", { description: "x" });
   expect(await events()).toEqual([]);
 
@@ -95,10 +95,10 @@ test("access changes, with a new password counted as one", async () => {
   expect(await stores.metadata.setAccessIfStill("a1", "public", "restricted")).toBe(false);
   expect(await stores.metadata.setAccessIfStill("a1", "restricted", "public")).toBe(true);
   expect(await events()).toEqual([
-    ["asset.access.changed", { from: "public", to: "password" }],
-    ["asset.access.changed", { from: "password", to: "password" }],
-    ["asset.access.changed", { from: "password", to: "restricted" }],
-    ["asset.access.changed", { from: "restricted", to: "public" }],
+    ["asset.access_changed", { from: "public", to: "password" }],
+    ["asset.access_changed", { from: "password", to: "password" }],
+    ["asset.access_changed", { from: "password", to: "restricted" }],
+    ["asset.access_changed", { from: "restricted", to: "public" }],
   ]);
 });
 

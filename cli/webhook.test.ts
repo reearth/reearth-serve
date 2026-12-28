@@ -116,6 +116,27 @@ describe("listen", () => {
     expect(sent).toEqual(["evt_1", "evt_3"]);
   });
 
+  it("forwards once when both spellings match", async () => {
+    const stop = new AbortController();
+    const sent: string[] = [];
+    await listen(["asset.access.*", "asset.active_version_changed", "asset.active_version.*"], {
+      page: async (cursor) => {
+        if (cursor === "end") stop.abort();
+        return { cursor: "end", events: [
+          { ...event("a"), type: "asset.access_changed" },
+          { ...event("b"), type: "asset.active_version.changed" },
+          event("c"),
+        ] };
+      },
+      forward: async ({ id }) => {
+        sent.push(id);
+        return { ok: true, result: "200", durationMs: 1 };
+      },
+      report: () => {}, warn: () => {}, signal: stop.signal,
+    });
+    expect(sent).toEqual(["a", "b"]);
+  });
+
   it("goes on from the same place after the server failed, and stops when it is refused", async () => {
     const answers: (EventListResponse | Error)[] = [
       { events: [], cursor: "c1" }, new Error("503: service\n  down\t\u001b"), new TypeError("fetch failed"), new Error("429: slow down"), new Error("403: Forbidden"),

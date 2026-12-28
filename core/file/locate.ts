@@ -1,6 +1,6 @@
 import { openArchive, toArchivePath, type ArchiveCache, type ArchiveDeps, type ArchiveOpenFailure, type ArchivePath, type ArchiveSource } from "../archive";
 import type { ArchiveSettings } from "../asset/archive-settings";
-import { entryKey, servedLayouts, type Layout, type ServedLayouts } from "../asset/layout";
+import { entryKey, originalReplaced, servedLayouts, type Layout, type ServedLayouts } from "../asset/layout";
 import type { AssetMetadata, AssetVersion, StoredFile } from "../asset/model";
 import type { FileStorage } from "../asset/repository";
 import { readStoredType, type StoredType } from "./media-type";
@@ -97,7 +97,7 @@ export async function locateMain(storage: FileStorage, layout: Layout): Promise<
   const tagged = (file: StoredFile) => (layout.etag ? { ...file, etag: layout.etag } : file);
   const file = await storage.get(key);
   if (!file) return null;
-  const replaced = layout.completedEtag !== undefined && file.etag !== layout.completedEtag;
+  const replaced = originalReplaced(layout, file.etag);
   return {
     file: tagged(file),
     mediaType: readStoredType(layout.contentType),

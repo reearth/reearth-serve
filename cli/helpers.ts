@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import {
-  accessSync, constants, createWriteStream, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, unlinkSync,
+  accessSync, constants, createWriteStream, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, statSync, unlinkSync,
+  type BigIntStats,
 } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { dirname, join } from "node:path";
 import { Writable } from "node:stream";
 import { z } from "zod";
 import type { AssetMetadata, AssetVersion, FileEntry, Job, StorageUsage } from "../shared/api";
@@ -330,8 +331,9 @@ export async function apiDelete(endpoint: string, path: string): Promise<void> {
   const res = await fetch(`${endpoint}${path}`, { method: "DELETE", headers });
   adoptSessionId(res, headers);
 
-  if (!res.ok) {
-    throw await apiError(res);
+  if (!res.ok) throw await apiError(res);
+  if (res.status !== 204) {
+    throw new CliError(`Deletion is not confirmed: expected HTTP 204, received ${res.status}`, { status: res.status });
   }
 }
 
@@ -416,20 +418,40 @@ export async function downloadFile(
   return true;
 }
 
-export function listLocalFiles(dir: string): string[] {
+const fileId = ({ dev, ino }: BigIntStats) => `${dev}:${ino}`;
+
+export function targetId(path: string): string | undefined {
+  try {
+    return fileId(statSync(path, { bigint: true }));
+  } catch (error) {
+    if (error instanceof Error && "code" in error) {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR" || error.code === "ELOOP" || error.code === "ENAMETOOLONG") return undefined;
+    }
+    throw error;
+  }
+}
+
+export function extraLocalFiles(dir: string, listed: ReadonlySet<string>): string[] {
+  if (!targetId(dir)) return [];
+  const needed = new Set<string>();
+  for (const name of listed) {
+    const id = targetId(join(dir, name));
+    if (id) needed.add(id);
+  }
+
   const results: string[] = [];
-  if (!existsSync(dir)) return results;
-  function walk(d: string) {
+  const walk = (d: string, prefix: string) => {
     for (const entry of readdirSync(d, { withFileTypes: true })) {
       const full = join(d, entry.name);
-      if (entry.isDirectory()) {
-        walk(full);
-      } else {
-        results.push(relative(dir, full));
+      const name = prefix + entry.name;
+      if (entry.isDirectory()) walk(full, name + "/");
+      else if (!entry.isSymbolicLink() && !listed.has(name)) {
+        const id = fileId(lstatSync(full, { bigint: true }));
+        if (!needed.has(id)) results.push(full);
       }
     }
-  }
-  walk(dir);
+  };
+  walk(dir, "");
   return results;
 }
 

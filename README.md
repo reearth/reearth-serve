@@ -13,7 +13,7 @@ Asset hosting built on Cloudflare Workers + R2 + D1 — upload any file or a 200
 - 🚀 **Presigned URL Uploads** — Large files (>100MB) bypass the Worker body size limit via presigned URLs for direct-to-R2 uploads with automatic multipart splitting.
 - 🗜️ **Gzip Compression** — The CLI compresses compressible files (JSON, GeoJSON, CSV, 3D Tiles, glTF, MVT, etc.) locally before upload. The compressible-extension list comes from [`@reearth/compressible`](https://github.com/reearth/compressible) (curated from jshttp/mime-db). On download, gzip-stored files are decompressed on-the-fly. Range requests on compressed files are also supported, except that a range starting more than 64 MiB into the file gets `200` with the whole file, because gzip decodes only from its start.
 - 🔐 **Authentication & RBAC** — JWT-based authentication via any OIDC-compliant IdP, with workspace-scoped role-based access control (owner/admin/editor/viewer). Optional Cerbos PDP integration for policy-based authorization.
-- 🖼️ **Image Thumbnails** — Uploaded JPEG/PNG/WebP/GIF images get up to four WebP thumbnails generated asynchronously, none larger than the image (`xs` 64px, `sm` 128px, `md` 512px, `lg` 1280px). A request reads the stored file and resizes nothing. `xs` is sized to fit comfortably inside CesiumJS's TextureAtlas on mobile (≈800 unique billboards on a 2048 atlas). Images up to 1024 × 1024 pixels (and 4 MiB) run through jSquash WASM in the Worker; larger ones, GIFs and WebP other than plain lossy go to a libvips container. Accessible via `/files/:id/_thumbs/:size.webp` or `?thumb=:size` on any asset URL. See [ADR-009](./docs/adr/009-image-thumbnail-generation.md).
+- 🖼️ **Image Thumbnails** — Uploaded JPEG/PNG/WebP/GIF images get up to four WebP thumbnails generated asynchronously, none larger than the image (`xs` 64px, `sm` 128px, `md` 512px, `lg` 1280px). A request reads the stored file and resizes nothing. `xs` is sized to fit comfortably inside CesiumJS's TextureAtlas on mobile (≈800 unique billboards on a 2048 atlas). Images up to 1024 × 1024 pixels (and 4 MiB) run through jSquash WASM in the Worker; larger ones, GIFs and WebP other than plain lossy go to a libvips container. Accessible via `/files/:id/_thumbs/:size.webp` or `?thumb=:size` on a single-file URL. See [ADR-009](./docs/adr/009-image-thumbnail-generation.md).
 
 ## Quick Start
 
@@ -271,7 +271,7 @@ A request body that is not a file holds at most 2 MiB (2,097,152 bytes); a large
 | `PATCH` | `/api/v1/assets/:id/versions/:vid` | Update version (`userMeta`) |
 | `DELETE` | `/api/v1/assets/:id/versions/:vid` | Delete a specific version |
 | `PUT` | `/api/v1/assets/:id/active-version` | Set active version (`{"versionId":"…"}`, or `{"versionId":null}` for latest) |
-| `GET` | `/api/v1/assets/:id/files` | List files of the active version (NDJSON stream, `?prefix=` filter; a single-file asset's entry carries its `sha256` and `integrity`). A zip is listed from its own central directory as soon as the upload completes |
+| `GET` | `/api/v1/assets/:id/files` | List files of the active version (NDJSON stream, `?prefix=` filter). A single file lists its recorded `sha256` and `integrity` when present and omits them if the object's tag differs from its recorded completion tag, unless the file has moved to a shared blob. A zip is listed from its own central directory as soon as the upload completes |
 | `DELETE` | `/api/v1/assets/:id` | Delete asset and all versions |
 | `POST` | `/api/v1/assets/uploads` | Create presigned upload session (`sha256` required unless multipart) |
 | `POST` | `/api/v1/assets/:id/uploads` | Create presigned upload session for a new version of an asset (`sha256` required unless multipart) |
@@ -393,8 +393,8 @@ With `COMPAT_OBJECTS_HOST` set, `https://{bucket}.<host>/{key}` and `https://<ho
 | `GET` | `/files/:id` / `/files/:id/` | Single-file asset: the file. Archive asset: its `index.html` |
 | `GET` | `/files/:id/dir/` | `dir/index.html` from an archive (`/files/:id/dir` redirects here with 301) |
 | `HEAD` | any of the above | Headers only |
-| `GET` | `/files/:id/_thumbs/:size.webp` | Image thumbnail (`xs`/`sm`/`md`/`lg`) |
-| `GET` | `/files/:id/:filename?thumb=:size` | Same thumbnail, accessed via query parameter |
+| `GET` | `/files/:id/_thumbs/:size.webp` | Thumbnail of a single file (`xs`/`sm`/`md`/`lg`). An archive serves its own entry at this path. |
+| `GET` | `/files/:id/:filename?thumb=:size` | Same thumbnail for a single file. On an archive, `thumb` is an ordinary query parameter. |
 | `POST` | `/files/:id/_serve/auth` | Password form of a protected asset (`/_serve/auth` on a site host) — sets the cookie and redirects back |
 
 When a response carries an upload's own stored bytes (the single file, or an archive fetched by its filename; whole, ranged, or gzip passed through) and the upload is `integrity: "verified"` and was not replaced since, it sends `X-Content-SHA256: <hex>`, listed in `Access-Control-Expose-Headers`. Extracted entries, decompressed bodies, thumbnails and `404.html` pages carry none, nor do assets uploaded before ADR-017.
@@ -684,8 +684,8 @@ npm run cli -- file cp -r <id>:tiles/ ./out     # recursive download
 npm run cli -- file cp -rf <id>:tiles/ ./out    # recursive + overwrite
 npm run cli -- file sync <id> ./local           # SHA-256 / MD5 / CRC-32 comparison
 npm run cli -- file sync --delete <id> ./local  # sync + remove extra local files
-npm run cli -- file thumb <id> --size xs        # download xs thumbnail (default md)
-npm run cli -- file thumb <id> --size md --url  # print URL without downloading
+npm run cli -- file thumb <image-id> --size xs        # download xs thumbnail (default md)
+npm run cli -- file thumb <image-id> --size md --url  # print URL without downloading
 npm run cli -- file thumb <id> --regenerate     # generate all sizes again, for the active version
 npm run cli -- file thumb <id> --regenerate --version-id <vid>   # for this version
 npm run cli -- file cp -r <id> ./out --password   # protected asset: prompts, then sends Basic
@@ -718,6 +718,8 @@ npm run cli -- workspace member remove <userId>
 
 # Event log and webhooks, of the default project or --project <id>
 # Without WEBHOOK_SECRET_KEYS on the server, all but `event list`, `webhook listen` and `webhook trigger --forward-to` answer 501
+npm run cli -- event list --type asset.access_changed
+npm run cli -- event list --type asset.active_version_changed
 npm run cli -- event list --type "asset.version.*"
 npm run cli -- webhook create --url https://hooks.example.com/serve --events "asset.*"   # prints the signing secret once
 npm run cli -- webhook list                     # also get, update, enable, disable, delete, rotate-secret
@@ -739,6 +741,8 @@ npm run --silent cli -- --json asset show <id>  # --silent keeps the npm banner 
 
 With `--json`, a failure exits with code 1 and writes one line to standard output with `ok: false`, an `error` message and, when available, `status`, `code` and field `errors`. If `file ls` fails partway through, that line follows the files already listed. A failed `health` check prints the server's response only for HTTP 200 with `ok: false`. HTTP errors use the usual failure line.
 
+Serve renamed `asset.access.changed` to `asset.access_changed` and `asset.active_version.changed` to `asset.active_version_changed`, as described in the [webhook upgrade instructions](./docs/adr/007-webhooks-and-event-log.md#renaming-asset-events).
+
 `login` opens the browser and waits up to five minutes for the answer on `http://localhost:18920/callback`, so register that URL with the provider. `--audience` is the API audience to request: set it to the server's `OIDC_AUDIENCE`. Some providers, such as Auth0, return an opaque access token without it, and `login` then fails and saves nothing. `REEARTH_SERVE_OIDC_ISSUER`, `REEARTH_SERVE_CLIENT_ID` and `REEARTH_SERVE_OIDC_AUDIENCE` work in place of the flags, and a successful login saves all three values for the next one. When the provider lists the `offline_access` scope, `login` requests it and the CLI renews the access token by itself. The tokens are stored in `~/.config/reearth-serve/credentials.json`, readable by you only.
 
 **Hashes on upload.** Every CLI upload declares the SHA-256 of the bytes it sends (`X-Content-SHA256` on a direct upload, `sha256` on an upload session), and the store verifies it on a direct upload, and on a single presigned `PUT` if it supports that. When the answer to a single `PUT` is lost, the CLI sends it again, and takes a 412 to mean that the file arrived. The store does not check a multipart upload: with `BLOB_STORAGE_ENABLED` on a job verifies it afterwards, with it off nothing does (see [ADR-017](./docs/adr/017-content-addressed-blobs-and-integrity.md)). The hash is computed before the first request. A file of up to 1 GiB is read into memory and hashed there; a larger one is streamed from disk twice, once to hash it (with a `hashing …` progress line) and once to upload it. The CLI decides whether to gzip a file and says so (`Content-Encoding`, or `contentEncoding` on a session), and the hash covers the gzipped bytes; files over 1 GiB are sent as they are. Every upload sends the whole file: the server never says whether the workspace already has those bytes.
@@ -749,7 +753,13 @@ With `--json`, a failure exits with code 1 and writes one line to standard outpu
 - `verification_stopped` (that verification ran out of retries): the CLI stops at once and prints the job to run again with `job retry <id>`.
 - `blob_unavailable` (a concurrent change on the server kept the upload from being stored): the CLI uploads again at once, up to twice.
 
-`file sync` skips a file only when it can compare hashes. It checks the size and verified SHA-256 when the stored bytes match the form downloaded to disk. Otherwise it tries the listing's `md5:` hash or, for a zip entry read in place, its `crc32:` hash and size. A multipart ETag is not an MD5. If the CLI cannot use a verified SHA-256 and `hash` is missing or uses an unknown scheme, it downloads the file even when the sizes match.
+`file sync` compares the size and verified SHA-256 of an unencoded file. Otherwise it checks the listing's MD5 or, for a zip entry read in place, its CRC-32 and size. Without a comparable hash, it downloads the file again.
+
+For files stored with gzip, sync can skip an unchanged gzip tile when the listing includes a verified SHA-256 and a matching MD5. Without a verified SHA-256, it downloads the tile every time. A single file can also download every time if its MD5 describes the compressed bytes.
+
+With a nonempty listing, `file sync --delete` removes extra local files. After the downloads, it keeps listed files and all hard links to them. A replacement is a new file, so a hard link to the old one can be removed. All symbolic links stay, even dangling ones, but an unlisted link does not protect its target.
+
+Before fetching the list, `--delete` refuses an empty destination argument. It also refuses if a symbolic link before `..` makes it unclear which folder is meant and at least one of the two folders exists. Give the folder directly, or use `.` for the current directory.
 
 ## Roadmap
 

@@ -1,5 +1,5 @@
 import type { Actor, EndpointField, EventType } from "../../core/event/model";
-import { SYSTEM_ACTOR } from "../../core/event/model";
+import { currentEventName, SYSTEM_ACTOR } from "../../core/event/model";
 import type { Row, SqlClient, SqlStatement, SqlValue } from "../../core/sql/port";
 import {
   DISABLE_AFTER_FAILURES, DISABLE_AFTER_MS, ENDPOINTS_PER_PROJECT, MANUAL_DELIVERIES_PER_MINUTE, MAX_REPLAY,
@@ -188,7 +188,7 @@ export class SqlWebhookStore implements WebhookStore {
       endpointId: String(row.endpoint_id),
       projectId: String(row.project_id),
       eventId: String(row.event_id),
-      eventType: row.event_type as EventType,
+      eventType: currentEventName(String(row.event_type)) as EventType,
       kind: row.kind as DeliveryKind,
       attempts: Number(row.attempts),
       createdAt: Number(row.created_at),
@@ -433,7 +433,7 @@ function parseDelivery(row: Row): WebhookDelivery {
     endpointId: String(row.endpoint_id),
     projectId: String(row.project_id),
     eventId: String(row.event_id),
-    eventType: row.event_type as EventType,
+    eventType: currentEventName(String(row.event_type)) as EventType,
     kind: row.kind as DeliveryKind,
     replay: Number(row.replay),
     state: row.state as DeliveryState,

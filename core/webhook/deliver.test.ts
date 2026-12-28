@@ -43,6 +43,25 @@ function signedWith(sent: Sent, secret: string): boolean {
 }
 
 describe("a delivery", () => {
+  test.each([
+    ["asset.access.changed", "asset.access_changed", { from: "public", to: "restricted" }],
+    ["asset.active_version.changed", "asset.active_version_changed", { from: null, to: "0000000000000001" }],
+  ] as const)("a pending %s test and its retry carry the complete sample", async (old, type, change) => {
+    const owner = await w.addEndpoint("p1", HOOK);
+    await w.service.test(owner, "asset.created");
+    await w.db.execute("UPDATE webhook_deliveries SET event_type = ?1", [old]);
+    w.transport.answer = () => ({ status: 500, retryAfter: null });
+    await deliverDue(w.deps, BUDGET);
+    const [row] = await deliveries();
+    vi.setSystemTime(Number(row.next_attempt_at));
+    await deliverDue(w.deps, BUDGET);
+    expect(w.transport.sent).toHaveLength(2);
+    for (const sent of w.transport.sent) {
+      expect(sent.headers["webhook-id"]).toBe(row.id);
+      expect(JSON.parse(sent.body)).toMatchObject({ type, test: true, data: { assetId: "0000000000000000", ...change } });
+    }
+  });
+
   test("carries the event, signed, and succeeds on any 2xx", async () => {
     const { secret } = await w.addEndpoint("p1", HOOK);
     const [eventId] = await w.addEvents("p1");
