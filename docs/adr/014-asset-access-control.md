@@ -84,7 +84,7 @@ Mode is settable on **project assets only**: `PATCH /api/v1/assets/:id`
 refuses `restricted` elsewhere. `restricted` applies to single files and
 archives; `password` stays limited to archives (ADR-013 B7). Demo-mode
 assets are always `public` (no owner, no project, one-hour TTL). Changing
-the mode is an `asset.access.changed` event (ADR-007).
+the mode is an `asset.access_changed` event (ADR-007).
 
 **Derived assets** (ADR-006) default to the most restrictive mode among
 their sources at creation and record that they inherited it; an explicit

@@ -1,4 +1,4 @@
-import { newActorId, SYSTEM_ACTOR, EVENT_SCHEMA_VERSION, type Actor, type EventType } from "../../core/event/model";
+import { newActorId, SYSTEM_ACTOR, EVENT_RENAMES, EVENT_SCHEMA_VERSION, type Actor, type EventType } from "../../core/event/model";
 import { LEFT_OUT_PERIOD_MS, MAX_OPEN_DELIVERIES_PER_PROJECT } from "../../core/webhook/model";
 import type { SqlClient, SqlResult, SqlStatement, SqlValue } from "../../core/sql/port";
 
@@ -129,10 +129,16 @@ function binder(initial: SqlValue[]) {
 }
 
 /** SQL twin of `matchesFilter` in `core/event/model.ts`. */
+const alternateName = `CASE e.type ${Array.from(EVENT_RENAMES, ([old, current]) =>
+  `WHEN '${old}' THEN '${current}' WHEN '${current}' THEN '${old}'`).join(" ")} END`;
+
+function matchesName(name: string): string {
+  return `f.value = ${name} OR (substr(f.value, -2) = '.*' AND substr(${name}, 1, length(f.value) - 1) = substr(f.value, 1, length(f.value) - 1))`;
+}
+
 export const ENDPOINT_WANTS_EVENT_SQL =
   `EXISTS (SELECT 1 FROM json_each(w.events) f
-            WHERE f.value = '*' OR f.value = e.type
-               OR (substr(f.value, -2) = '.*' AND substr(e.type, 1, length(f.value) - 1) = substr(f.value, 1, length(f.value) - 1)))`;
+            WHERE f.value = '*' OR ${matchesName("e.type")} OR ${matchesName(alternateName)})`;
 
 /**
  * One pending delivery for each endpoint that wants an event. The limit is looked at

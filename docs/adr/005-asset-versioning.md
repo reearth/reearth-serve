@@ -318,7 +318,7 @@ Version 0 leaves the events of any other version ([ADR-007](./007-webhooks-and-e
 
 - `asset.version.created` when an asset gets one, by its upload or from the cron.
 - `asset.version.updated` when its `userMeta` changes.
-- `asset.version.deleted` when it is deleted or taken back with `undo`, and `asset.active_version.changed` if it was the active version.
+- `asset.version.deleted` when it is deleted or taken back with `undo`, and `asset.active_version_changed` if it was the active version.
 
 A change of its status is a change of the asset's, so it is `asset.status_changed` only. A refused delete and a repeated run leave no event, and neither does an asset without a project.
 

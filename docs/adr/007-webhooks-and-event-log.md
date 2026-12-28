@@ -63,8 +63,8 @@ An event is a fact about a change that was committed.
 | `asset.updated` | `assetId`, `fields` |
 | `asset.deleted` | `assetId` |
 | `asset.status_changed` | `assetId`, `from`, `to` |
-| `asset.access.changed` | `assetId`, `from`, `to` |
-| `asset.active_version.changed` | `assetId`, `from`, `to` (version IDs, or null) |
+| `asset.access_changed` | `assetId`, `from`, `to` |
+| `asset.active_version_changed` | `assetId`, `from`, `to` (version IDs, or null) |
 | `asset.version.created` | `assetId`, `versionId`, `version`, `size`, `contentType`, `status` |
 | `asset.version.updated` | `assetId`, `versionId`, `version`, `fields` |
 | `asset.version.status_changed` | `assetId`, `versionId`, `version`, `from`, `to` |
@@ -100,6 +100,61 @@ An event is a fact about a change that was committed.
 - **Demo assets write no events.** They have no project, and nobody could read
   the log.
 - **A filter** is an exact type, a prefix such as `asset.version.*`, or `*`.
+
+**Renaming asset events.** Migration 0024 changes the two event names below
+before the new release serves. Exported files keep their original names.
+The old release still writes dotted names. Its filtered lists can skip
+renamed rows, even with `asset.*`. Resume from the cursor saved before
+deployment. Unfiltered lists show the stored names. Keep subscriptions
+on the dotted names until all writers use the new release.
+
+Old senders use the stored event type on every attempt and keep the delivery
+ID. A replay gets a new ID. Test deliveries keep their dotted names until
+old senders stop so they can still build samples. The new release sends
+the current names and matches either spelling in filters.
+
+After all old writers and senders stop, run these statements in order.
+Repeat before retiring support for old filters. To roll back, stop writers
+and senders and restore the dotted names in all three tables before
+restarting the old release.
+
+```sql
+UPDATE events
+SET type = CASE type
+  WHEN 'asset.access.changed' THEN 'asset.access_changed'
+  WHEN 'asset.active_version.changed' THEN 'asset.active_version_changed'
+END
+WHERE type IN ('asset.access.changed', 'asset.active_version.changed');
+
+UPDATE webhook_deliveries
+SET event_type = CASE event_type
+  WHEN 'asset.access.changed' THEN 'asset.access_changed'
+  WHEN 'asset.active_version.changed' THEN 'asset.active_version_changed'
+END
+WHERE event_type IN ('asset.access.changed', 'asset.active_version.changed');
+
+UPDATE webhook_endpoints
+SET events = (
+  WITH mapped AS (
+    SELECT key, value, CASE
+      WHEN value IN ('asset.access.changed', 'asset.access.*') THEN 'asset.access_changed'
+      WHEN value IN ('asset.active_version.changed', 'asset.active_version.*') THEN 'asset.active_version_changed'
+      ELSE value END AS name
+    FROM json_each(webhook_endpoints.events)
+  ), positions AS (
+    SELECT key, name, min(key) OVER same_name AS first_key,
+           max(name <> value) OVER same_name AS renamed
+    FROM mapped WINDOW same_name AS (PARTITION BY name)
+  )
+  SELECT json_group_array(name) FROM (
+    SELECT name FROM positions WHERE NOT renamed OR key = first_key ORDER BY key
+  )
+)
+WHERE EXISTS (
+  SELECT 1 FROM json_each(webhook_endpoints.events)
+  WHERE value IN ('asset.access.changed', 'asset.active_version.changed', 'asset.access.*', 'asset.active_version.*')
+);
+```
 
 **Actors.** `user`, `service` and `system`. A `service` is a compatibility
 credential, by its ID, or a program that `SERVICE_CLIENTS` lists

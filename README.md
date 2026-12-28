@@ -704,6 +704,8 @@ npm run cli -- workspace member remove <userId>
 
 # Event log and webhooks, of the default project or --project <id>
 # Without WEBHOOK_SECRET_KEYS on the server, all but `event list`, `webhook listen` and `webhook trigger --forward-to` answer 501
+npm run cli -- event list --type asset.access_changed
+npm run cli -- event list --type asset.active_version_changed
 npm run cli -- event list --type "asset.version.*"
 npm run cli -- webhook create --url https://hooks.example.com/serve --events "asset.*"   # prints the signing secret once
 npm run cli -- webhook list                     # also get, update, enable, disable, delete, rotate-secret

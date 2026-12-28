@@ -1016,7 +1016,7 @@ every URL form, cookie/Basic proof, `private` caching, credentialed CORS
   and `public` as public, `restricted` as restricted (ADR-014) and any other
   value as `password`, so a mode this build does not know is challenged
   rather than served.
-- **A mode or password change is an event** (`asset.access.changed`,
+- **A mode or password change is an event** (`asset.access_changed`,
   ADR-007). A new password on a protected asset is one too.
 - **`upload --password`** protects a site as it is uploaded (C2).
 
