@@ -302,8 +302,8 @@ export interface AtomicWrites {
    * the answer is false once the job has another state or is gone. Null
    * stands for no job: then the answer is false once there is one.
    *
-   * `needsOriginal` is for a job that is about to read the asset's first
-   * upload: the answer is also false once the asset or that file is gone.
+   * With `needsOriginal`, the write also requires the asset and its first
+   * upload to still exist. Otherwise nothing is written and the answer is false.
    */
   saveJob(input: { job: Job; asset?: AssetMetadata; version?: AssetVersion } & (
     | { seen?: Pick<Job, "status" | "updatedAt"> | null; needsOriginal?: undefined }

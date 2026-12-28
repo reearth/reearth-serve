@@ -33,12 +33,12 @@ export interface Layout {
   completedEtag?: string;
 }
 
-/** The version's own layout first. The asset's follows only where a version's files may still lie there. */
+/** An old archive version can also read entries under the asset's prefix if the first upload was an archive. */
 export function assetLayouts(asset: AssetMetadata, version: AssetVersion | null): Layout[] {
   const legacy = layoutOf(assetRoot(asset.id), asset);
   if (!version || isOriginal(version)) return [legacy];
   const own = layoutOf(versionRoot(asset.id, version.id), version);
-  return mayShareAssetPrefix(version) ? [own, legacy] : [own];
+  return legacy.archive && mayShareAssetPrefix(version) ? [own, legacy] : [own];
 }
 
 export interface ServedLayouts {
