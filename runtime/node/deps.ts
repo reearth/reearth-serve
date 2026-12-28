@@ -172,8 +172,8 @@ export function buildNodeRuntime(env: Env = process.env, database?: SqlClient, p
     requestLimits: new SqlRequestLimits(sql),
     storageUsage: new SqlStorageUsageStore(sql, config.storageQuotas),
     pendingCleanup: new SqlCleanupPendingStore(sql),
-    // The process outlives the request. What a stop cuts off is still queued.
-    afterAnswer: () => {},
+    // The work goes on in the process. What a stop cuts off is still queued.
+    afterAnswer: platform.runsBetweenRequests ? () => {} : undefined,
     blobRefs: new SqlBlobRefStore(sql, config.storageQuotas),
     anonymousUploadEnabled: config.anonymousUploadEnabled,
     blobStorageEnabled: config.blobStorageEnabled,

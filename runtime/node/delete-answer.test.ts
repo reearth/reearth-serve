@@ -4,7 +4,10 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { SignJWT, type JWTVerifyGetKey } from "jose";
 import { createApp } from "../../core/app";
 import { handleScheduled } from "../../core/cleanup/handler";
+import { AWS } from "../aws/platform";
+import { GOOGLE_CLOUD } from "../gcp/platform";
 import { buildNodeRuntime, type NodeRuntime } from "./deps";
+import { PLAIN_NODE } from "./platform";
 
 const SECRET = new TextEncoder().encode("a-test-secret-that-is-long-enough-32");
 const ISSUER = "https://issuer.example.test/";
@@ -89,7 +92,10 @@ test("files that the store does not delete after the answer stay queued, and the
   expect([await stored(), await queued()]).toEqual([[], []]);
 });
 
-test("a runtime that cannot work after the answer deletes the files before it", async () => {
+test("a server that gets no processor time between requests deletes the files before the answer", async () => {
+  const env = { BASE_URL: "https://localhost", SIGNING_SECRET: "x".repeat(32) };
+  const worksOn = [PLAIN_NODE, AWS, GOOGLE_CLOUD].map((platform) => buildNodeRuntime(env, undefined, { ...platform, storeCredentials: null }).deps.afterAnswer !== undefined);
+  expect(worksOn).toEqual([true, true, false]);
   runtime.deps.afterAnswer = undefined;
   expect((await call("DELETE", `/api/v1/assets/${id}`)).status).toBe(204);
   expect([await stored(), await queued()]).toEqual([[], []]);
