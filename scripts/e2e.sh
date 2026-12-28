@@ -19,9 +19,8 @@ fi
 . scripts/e2e-servers.sh
 
 cleanup() {
-  set +e # writing to a closed terminal fails, and must not end the cleanup
-  stop_server "dev server" "${DEV_PID:-}"
-  stop_server "mock OIDC server" "${OIDC_PID:-}"
+  set +e
+  stop_servers "${DEV_PID:-}" "${OIDC_PID:-}"
   # Restore wrangler.jsonc
   if [ -n "${WRANGLER_BACKUP}" ] && [ -f "${WRANGLER_BACKUP}" ]; then
     mv "${WRANGLER_BACKUP}" "${WRANGLER_CONFIG}"
@@ -39,7 +38,7 @@ echo "Starting mock OIDC server on port ${MOCK_OIDC_PORT}..."
 MOCK_OIDC_PORT="${MOCK_OIDC_PORT}" npx tsx e2e/mock-oidc.ts < /dev/null &
 OIDC_PID=$!
 
-wait_ready "mock OIDC server" "$OIDC_PID" "http://localhost:${MOCK_OIDC_PORT}/.well-known/openid-configuration" 10
+wait_ready "mock OIDC server" "$OIDC_PID" "$MOCK_OIDC_PORT" /.well-known/openid-configuration 10
 
 OIDC_ISSUER="http://localhost:${MOCK_OIDC_PORT}/"
 
@@ -96,8 +95,7 @@ DEV_PID=$!
 
 # The dev server builds the container images before it listens, which takes
 # minutes without a Docker cache.
-wait_ready "dev server" "$DEV_PID" "${ENDPOINT}/api/v1/health" 600
-require_running "mock OIDC server" "$OIDC_PID"
+wait_ready "dev server" "$DEV_PID" "$PORT" /api/v1/health 600
 
 echo "Running E2E tests..."
 E2E_ORIGINAL_VERSIONS="${ORIGINAL_VERSIONS}" \

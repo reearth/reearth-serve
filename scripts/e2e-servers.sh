@@ -1,11 +1,11 @@
 # Sourced by the scripts that start servers for the end-to-end tests.
 
-# Each background command gets a process group of its own, so that stop_server
+# Each background command gets a process group of its own, so that stop_servers
 # also stops the children of npm and npx, which can outlive them. Such a group
 # stops when it reads the terminal, so give it an empty input.
 set -m
 
-# refuse_taken <name> <port>: the tests must not run against another server.
+# refuse_taken <name> <port>
 refuse_taken() {
   if (exec 3<> "/dev/tcp/localhost/$2") 2>/dev/null; then
     echo "Port $2 for $1 is already in use. Stop whatever listens there or pick another port." >&2
@@ -13,44 +13,42 @@ refuse_taken() {
   fi
 }
 
-require_running() {
-  if ! kill -0 "$2" 2>/dev/null; then
-    echo "$1 exited unexpectedly." >&2
-    exit 1
-  fi
-}
-
-# wait_ready <name> <pid> <url> <seconds>
+# wait_ready <name> <pid> <port> <path> <seconds>: the port has to belong to the
+# group of <pid>, so that the tests never run against another server.
 wait_ready() {
-  local deadline=$((SECONDS + $4))
-  echo "Waiting for $1 at $3..."
-  while true; do
-    require_running "$1" "$2"
-    if curl -sf "$3" > /dev/null 2>&1; then
+  local url="http://localhost:$3$4" deadline=$((SECONDS + $5))
+  echo "Waiting for $1 at $url..."
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    if ! kill -0 "$2" 2>/dev/null; then
+      echo "$1 exited unexpectedly." >&2
+      exit 1
+    fi
+    if lsof -nP -a -g "$2" -iTCP:"$3" -sTCP:LISTEN > /dev/null && curl -sf --max-time 5 "$url" > /dev/null; then
       echo "$1 is ready."
       return
     fi
-    if [ "$SECONDS" -ge "$deadline" ]; then
-      echo "$1 did not become ready within $4 seconds." >&2
-      exit 1
-    fi
     sleep 0.5
   done
+  echo "$1 did not become ready within $5 seconds." >&2
+  exit 1
 }
 
-# stop_server <name> <pid>: returns when the whole group is gone, so its port is free.
-stop_server() {
-  if [ -z "$2" ]; then return; fi
-  echo "Stopping $1 (PID $2)..."
-  kill -- "-$2" 2>/dev/null || true
-  local deadline=$((SECONDS + 15))
-  while kill -0 -- "-$2" 2>/dev/null; do
-    if [ "$SECONDS" -ge "$deadline" ]; then
-      echo "$1 did not stop within 15 seconds, killing it." >&2
-      kill -KILL -- "-$2" 2>/dev/null || true
-      deadline=$((SECONDS + 15))
-    fi
-    sleep 0.1
+# stop_servers <pid>...: returns when the groups are gone, so their ports are
+# free. For an EXIT trap after `set +e`; it prints nothing before the servers
+# are stopped, because writing to a closed terminal fails.
+stop_servers() {
+  local signal pid deadline live
+  for signal in TERM KILL; do
+    for pid in "$@"; do kill -s "$signal" -- "-$pid" 2>/dev/null; done
+    deadline=$((SECONDS + 15))
+    while [ "$SECONDS" -lt "$deadline" ]; do
+      live=""
+      for pid in "$@"; do
+        if kill -0 -- "-$pid" 2>/dev/null; then live="$live $pid"; fi
+      done
+      if [ -z "$live" ]; then return; fi
+      sleep 0.1
+    done
   done
-  wait "$2" 2>/dev/null || true
+  echo "These process groups did not stop:$live" >&2
 }

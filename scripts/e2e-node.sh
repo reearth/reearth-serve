@@ -44,9 +44,8 @@ COMPAT_SECRET_KEYS="${COMPAT_SECRET_KEYS:-$E2E_COMPAT_SECRET_KEYS}"
 . scripts/e2e-servers.sh
 
 cleanup() {
-  stop_server "Node runtime" "${SERVER_PID:-}"
-  stop_server "mock OIDC server" "${OIDC_PID:-}"
-  stop_server "mock DoH resolver" "${DOH_PID:-}"
+  set +e
+  stop_servers "${SERVER_PID:-}" "${OIDC_PID:-}" "${DOH_PID:-}"
 }
 trap cleanup EXIT
 
@@ -58,7 +57,7 @@ echo "Starting mock OIDC server on port ${MOCK_OIDC_PORT}..."
 MOCK_OIDC_PORT="${MOCK_OIDC_PORT}" npx tsx e2e/mock-oidc.ts < /dev/null &
 OIDC_PID=$!
 
-wait_ready "mock OIDC server" "$OIDC_PID" "http://localhost:${MOCK_OIDC_PORT}/.well-known/openid-configuration" 10
+wait_ready "mock OIDC server" "$OIDC_PID" "$MOCK_OIDC_PORT" /.well-known/openid-configuration 10
 
 OIDC_ISSUER="http://localhost:${MOCK_OIDC_PORT}/"
 
@@ -66,7 +65,7 @@ echo "Starting mock DoH resolver on port ${MOCK_DOH_PORT}..."
 MOCK_DOH_PORT="${MOCK_DOH_PORT}" npx tsx e2e/mock-doh.ts < /dev/null &
 DOH_PID=$!
 
-wait_ready "mock DoH resolver" "$DOH_PID" "http://localhost:${MOCK_DOH_PORT}/dns-query?name=x&type=TXT" 10
+wait_ready "mock DoH resolver" "$DOH_PID" "$MOCK_DOH_PORT" "/dns-query?name=x&type=TXT" 10
 
 DOH_URL="http://localhost:${MOCK_DOH_PORT}/dns-query"
 
@@ -98,9 +97,7 @@ COMPAT_SECRET_KEYS="${COMPAT_SECRET_KEYS}" \
   npm run start:node < /dev/null &
 SERVER_PID=$!
 
-wait_ready "Node runtime" "$SERVER_PID" "${ENDPOINT}/api/v1/health" 30
-require_running "mock OIDC server" "$OIDC_PID"
-require_running "mock DoH resolver" "$DOH_PID"
+wait_ready "Node runtime" "$SERVER_PID" "$PORT" /api/v1/health 30
 
 echo "Running E2E tests against the Node runtime..."
 # Features this run does not have: presigned uploads need an S3-compatible
