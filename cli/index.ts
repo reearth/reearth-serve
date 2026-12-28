@@ -551,7 +551,6 @@ program
 
 function argumentErrorText(error: CommanderError): string {
   if (error.code === "commander.help") return "Missing or unknown command";
-  if (error.code === "commander.invalidArgument") return "Invalid argument";
   const text = error.message.replace(/^error: /, "");
   return error.code === "commander.unknownOption" ? text.replace(/=.*/s, "'") : text;
 }

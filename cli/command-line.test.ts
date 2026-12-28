@@ -108,8 +108,6 @@ test.each([
   ["asset show a --other=example=more", "unknown option '--other'"],
   ["asset protect a --password example", "too many arguments"],
   ["file sync a . -c example", "concurrency"],
-  ["file thumb a --size example", "Invalid size"],
-  ["webhook update wh --project p --events example", "--events"],
   ["asset update a --user-meta example", "--user-meta"],
   ["asset version update a v --user-meta example", "--user-meta"],
 ])("%s omits option values in both modes", { timeout: 60_000 }, async (args, message) => {
@@ -125,6 +123,16 @@ test.each([
       expect(stderr).toContain(message);
     }
   }
+  expect(requests).toEqual([]);
+});
+
+test.each([
+  ["file thumb a --size large", "Invalid size: large. Use one of: xs, sm, md, lg"],
+  ["webhook update wh --project p --events asset.created,asset.dirty", "Unknown event type: asset.dirty"],
+])("%s identifies the invalid choice in both modes", { timeout: 60_000 }, async (args, message) => {
+  const command = args.split(" ");
+  expect(await cli(...command)).toEqual({ code: 1, stdout: "", stderr: `Error: ${message}\n` });
+  expect(await failure(...command, "--json")).toEqual({ ok: false, error: message });
   expect(requests).toEqual([]);
 });
 
