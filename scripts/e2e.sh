@@ -6,6 +6,7 @@ ENDPOINT="http://localhost:${PORT}"
 INTERNAL_API_SECRET="${INTERNAL_API_SECRET:-e2e-internal-secret}"
 EVENT_ERASURE_SECRET="${EVENT_ERASURE_SECRET:-e2e-event-erasure-secret-32-chars}"
 MOCK_OIDC_PORT="${MOCK_OIDC_PORT:-18999}"
+ORIGINAL_VERSIONS="${ORIGINAL_VERSIONS:-on}"
 WRANGLER_CONFIG="wrangler.toml"
 WRANGLER_BACKUP=""
 
@@ -89,6 +90,7 @@ OIDC_AUDIENCE = \"e2e-audience\"
 # exercise the feature rather than its fail-closed 503.
 {
   echo 'ANONYMOUS_UPLOAD_ENABLED = "true"'
+  echo "ORIGINAL_VERSIONS = \"${ORIGINAL_VERSIONS}\""
   echo "BLOB_STORAGE_ENABLED = \"${BLOB_STORAGE_ENABLED:-true}\""
   echo 'ANONYMOUS_UPLOAD_IN_PRODUCTION = "true"'
   echo "INTERNAL_API_SECRET = \"${INTERNAL_API_SECRET}\""
@@ -132,6 +134,7 @@ if ! curl -sf "${ENDPOINT}/api/v1/health" > /dev/null 2>&1; then
 fi
 
 echo "Running E2E tests..."
+E2E_ORIGINAL_VERSIONS="${ORIGINAL_VERSIONS}" \
 E2E_ENDPOINT="${ENDPOINT}" \
 E2E_MOCK_OIDC="http://localhost:${MOCK_OIDC_PORT}" \
 E2E_INTERNAL_API_SECRET="${INTERNAL_API_SECRET}" \

@@ -1,5 +1,6 @@
 import { request as httpRequest } from "node:http";
 export const BASE = process.env.E2E_ENDPOINT ?? "http://localhost:8787";
+export const ORIGINAL_VERSIONS = process.env.E2E_ORIGINAL_VERSIONS === "on";
 export const MOCK_OIDC = process.env.E2E_MOCK_OIDC ?? "http://localhost:18999";
 
 /**

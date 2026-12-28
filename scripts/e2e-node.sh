@@ -8,6 +8,7 @@
 set -euo pipefail
 
 PORT="${E2E_PORT:-8788}"
+ORIGINAL_VERSIONS="${ORIGINAL_VERSIONS:-on}"
 ENDPOINT="http://localhost:${PORT}"
 MOCK_OIDC_PORT="${MOCK_OIDC_PORT:-18998}"
 # Mock DNS-over-HTTPS resolver, so custom-domain verification (ADR-013 B5) can
@@ -105,6 +106,7 @@ SIGNING_SECRET="${SIGNING_SECRET}" \
 DELIVERY_TOKEN_KEYS="${DELIVERY_TOKEN_KEYS}" \
 WEBHOOK_SECRET_KEYS="${WEBHOOK_SECRET_KEYS}" \
 ANONYMOUS_UPLOAD_ENABLED="true" \
+ORIGINAL_VERSIONS="${ORIGINAL_VERSIONS}" \
 BLOB_STORAGE_ENABLED="${BLOB_STORAGE_ENABLED:-true}" \
 OIDC_ISSUER_URL="${OIDC_ISSUER}" \
 OIDC_AUDIENCE="e2e-audience" \
@@ -147,6 +149,7 @@ echo "Running E2E tests against the Node runtime..."
 # E2E_NODE_RUNTIME marks what only this runtime shows end to end: under
 # wrangler dev the Vite dev server answers preflights itself, and a
 # client-sent CF-Connecting-IP passes through where the edge would overwrite it.
+E2E_ORIGINAL_VERSIONS="${ORIGINAL_VERSIONS}" \
 E2E_ENDPOINT="${ENDPOINT}" \
 E2E_MOCK_OIDC="http://localhost:${MOCK_OIDC_PORT}" \
 E2E_INTERNAL_API_SECRET="${INTERNAL_API_SECRET}" \
