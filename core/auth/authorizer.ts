@@ -69,8 +69,18 @@ function effectOf(body: unknown, action: string): string {
 }
 
 if (import.meta.vitest) {
-  const { test, expect, describe, afterEach, vi } = import.meta.vitest;
+  const { test, expect, describe, afterEach, onTestFinished, vi } = import.meta.vitest;
   const { createServer } = await import("node:http");
+
+  async function listen(handler: import("node:http").RequestListener) {
+    const server = createServer(handler);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    onTestFinished(async () => {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    });
+    return `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  }
 
   const req: AuthzRequest = {
     principal: { id: "u1", role: "editor" },
@@ -82,20 +92,23 @@ if (import.meta.vitest) {
   describe("CerbosAuthorizer", () => {
     afterEach(() => vi.unstubAllGlobals());
 
+    test("a redirect makes the decision unavailable without contacting the target", async () => {
+      let requests = 0;
+      const target = await listen((_, res) => {
+        requests++;
+        res.end('{"results":[{"actions":{"read":"EFFECT_ALLOW"}}]}');
+      });
+      const endpoint = await listen((_, res) => res.writeHead(307, { Location: target }).end());
+      await expect.soft(new CerbosAuthorizer(endpoint).check(req)).rejects.toBeInstanceOf(TenancyUnavailableError);
+      expect(requests).toBe(0);
+    });
+
     test("a body that stalls past the timeout makes the decision unavailable", async () => {
-      const server = createServer((_, res) => {
+      const endpoint = await listen((_, res) => {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.write('{"results":');
       });
-      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-      const { port } = server.address() as { port: number };
-      try {
-        await expect(new CerbosAuthorizer(`http://127.0.0.1:${port}`, 50).check(req))
-          .rejects.toBeInstanceOf(TenancyUnavailableError);
-      } finally {
-        server.closeAllConnections();
-        await new Promise((resolve) => server.close(resolve));
-      }
+      await expect(new CerbosAuthorizer(endpoint, 50).check(req)).rejects.toBeInstanceOf(TenancyUnavailableError);
     });
 
     test.each([
