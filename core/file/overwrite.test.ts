@@ -2,7 +2,7 @@
  * What an overwritten archive serves (ADR-005 Version Resolution): a version's
  * own files, on every URL form and access mode.
  */
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { ASSET_ID, INDEX_HTML, protect, seedHosting, VERSION_ID } from "../../adapters/memory/fixture";
 import { siteFixture, SUFFIX } from "../../adapters/memory/site-fixture";
 import type { AssetVersion } from "../asset/model";
@@ -177,20 +177,25 @@ describe("the file list", () => {
     await expectProblem(res, 409, code);
   });
 
-  test("a legacy version lists both locations with version precedence across storage pages", async () => {
-    const f = await overwritten({ status: "extracting", createdAt: BEFORE });
-    await put(f, `${VERSION_ROOT}/_archive/_manifest.jsonl`, manifest("index.html"));
-    const page = f.storage.list.bind(f.storage);
-    f.storage.list = (prefix, options) => page(prefix, { ...options, limit: 1 });
-    const rows = (await list(f)).trim().split("\n").map(line => JSON.parse(line));
-    expect(rows.map(e => e.path).sort()).toEqual(["404.html", "assets/app.js", "dir/index.html", "docs/index.html", "first-only.txt", "index.html"]);
-    expect(rows.find(e => e.path === "404.html").size).toBe("first error page".length);
+  test.each(["pending", "extracting", "failed"] as const)("checks only the first key for a legacy version in state %s", async status => {
+    const f = await overwritten({ status, createdAt: BEFORE, archiveFormat: "tar" });
+    const scan = vi.spyOn(f.storage, "list");
+    const get = vi.spyOn(f.storage, "get");
+    const head = vi.spyOn(f.storage, "head");
+    const res = await f.app.request(`/api/v1/assets/${ASSET_ID}/files?prefix=absent`, { headers: f.auth });
+    await expectProblem(res, 409, status === "failed" ? "files_not_readable" : "files_not_ready");
+    expect(scan.mock.calls).toEqual([[`${VERSION_ROOT}/files/`, { limit: 1 }]]);
+    expect(get).not.toHaveBeenCalled();
+    expect(head).not.toHaveBeenCalled();
   });
 
-  test("a missing object during a legacy listing interrupts the response", async () => {
-    const f = await overwritten({ status: "failed", createdAt: BEFORE });
-    f.storage.head = async () => null;
-    await expect(list(f)).rejects.toThrow();
+  test("an empty legacy version folder uses only the original manifest", async () => {
+    const f = await overwritten({ status: "pending", createdAt: BEFORE, archiveFormat: "tar" });
+    await f.storage.deleteMany((await f.storage.list(`${VERSION_ROOT}/files/`)).keys);
+    await put(f, `${VERSION_ROOT}/_archive/_manifest.jsonl`, "");
+    const get = vi.spyOn(f.storage, "get");
+    expect(await list(f)).toBe(manifest("index.html", "first-only.txt"));
+    expect(get.mock.calls).toEqual([[`${FIRST_ROOT}/_archive/_manifest.jsonl`]]);
   });
 
   test("names the single file that replaced an archive", async () => {

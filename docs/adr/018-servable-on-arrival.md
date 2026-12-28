@@ -106,8 +106,9 @@ is accepted now:
 The second limit is an exception to the invariant: once extraction has
 finished, its output decides whether an entry can be served.
 
-Older archive versions served from both extraction folders (ADR-005) list both, version first.
-Serve checks stored keys as well as manifests because files can appear before the extraction reports completion.
+A legacy version can serve files from two extraction folders (ADR-005). Before reading a manifest,
+Serve checks for one file in the version folder, regardless of the requested prefix. If it finds one,
+the list returns `409` because neither manifest covers both folders. Otherwise the older manifest applies.
 
 In-place entries take precedence over the manifest. After extraction, with `SERVE_MISSED_ENTRIES_FROM_ORIGINAL`
 on, Serve checks the original before sending the manifest and appends missed entries. If the reader refuses a

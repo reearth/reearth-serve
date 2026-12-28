@@ -138,7 +138,7 @@ describe("before extraction", () => {
     if (kind === "asset") f.versions.versions.delete(VERSION_ID);
     const row = kind === "asset" ? asset : f.row();
     const id = kind === "asset" ? ASSET_ID : "job1";
-    Object.assign(row, { archiveFormat: "tar", jobId: id, status: "failed", fileCount: undefined });
+    Object.assign(row, { archiveFormat: "tar", jobId: id, status: "failed", fileCount: undefined, createdAt: Date.UTC(2026, 11, 1) });
     Object.assign(f.jobs.job, { id, versionId: kind === "asset" ? undefined : VERSION_ID, projectId: asset.projectId, status: "failed" });
     await expectProblem(await f.requestList(), 409, "files_not_readable");
     const retry = await f.app.request(`/api/v1/jobs/${id}/retry`, { method: "POST", headers: f.auth });
@@ -155,6 +155,16 @@ describe("before extraction", () => {
     await f.put(kind === "asset" ? `assets/${ASSET_ID}/_archive/_manifest.jsonl` : `${ROOT}/_archive/_manifest.jsonl`, new Uint8Array());
     expect(await f.list()).toEqual([]);
     expect(find).not.toHaveBeenCalled();
+  });
+
+  test("a failed legacy extraction with files waits while a retry is open", async () => {
+    const f = await arrive(TAR, { settings: NO_ARCHIVE_SETTINGS, status: "failed" });
+    Object.assign(f.row(), { createdAt: Date.UTC(2026, 10, 7), jobId: f.jobs.job.id });
+    await f.put(`${ROOT}/files/retried.txt`, new Uint8Array(1));
+    await f.put(`assets/${ASSET_ID}/_archive/_manifest.jsonl`, new Uint8Array());
+    await expectProblem(await f.requestList(), 409, "files_not_ready");
+    f.jobs.job.status = "failed";
+    await expectProblem(await f.requestList(), 409, "files_not_readable");
   });
 
   test("a file served while its archive is still being extracted is not kept for good", async () => {
