@@ -5,9 +5,9 @@
  */
 import { describe, expect, test, vi } from "vitest";
 import {
-  ASSET_ID, DOCS_HTML, INDEX_HTML, protect, SINGLE_FILE_ID, seedEntry, seedHosting, VERSION_ID,
+  ASSET_ID, DOCS_HTML, INDEX_HTML, protect, SINGLE_FILE_ID, seedEntry, seedHosting, seedImageVersion, VERSION_ID,
 } from "../../adapters/memory/fixture";
-import { siteFixture, SUFFIX } from "../../adapters/memory/site-fixture";
+import { SITE_URLS, siteFixture, SUFFIX } from "../../adapters/memory/site-fixture";
 import { WebCryptoDeliveryTokenCodec } from "../../adapters/webcrypto/delivery-token";
 import { versionThumbKey } from "../asset/usecase/shared";
 import { originalKey } from "../blob/model";
@@ -158,8 +158,24 @@ describe("a token that covers the read", () => {
     }
   });
 
+  test.each(["", "&thumb=md", "&thumb=x"])("a site token covers the same folder with query %s", async (query) => {
+    const { app } = await tokenFixture();
+    const docs = await mint({ prefix: "docs/" });
+    const zip = await mint({ prefix: "site.zip" });
+    for (const { base, headers } of SITE_URLS) {
+      const read = (path: string, token: string) =>
+        app.request(`${base}/${path}?${q(token)}${query}`, { headers });
+      const page = await read("docs/index.html", docs);
+      expect.soft(page.status, base).toBe(200);
+      expect.soft(await page.text(), base).toBe(DOCS_HTML);
+      expect.soft((await read("index.html", docs)).status, base).toBe(403);
+      expect.soft((await read("docs/index.html", zip)).status, base).toBe(403);
+    }
+  });
+
   test("the thumbnail is matched on the source filename", async () => {
-    const { app, storage } = await tokenFixture();
+    const { app, storage, versions } = await tokenFixture();
+    seedImageVersion(versions);
     const webp = new TextEncoder().encode("RIFF");
     await storage.put(
       versionThumbKey(ASSET_ID, VERSION_ID, thumbnailFilename("md")),
@@ -167,7 +183,7 @@ describe("a token that covers the read", () => {
       "image/webp",
       webp.byteLength,
     );
-    const file = await mint({ prefix: "site.zip" });
+    const file = await mint({ prefix: "photo.png" });
     for (const path of ["_thumbs/md.webp", "anything?thumb=md"]) {
       const res = await app.request(`/files/${ASSET_ID}/${path}${path.includes("?") ? "&" : "?"}${q(file)}`);
       expect(res.status, path).toBe(200);

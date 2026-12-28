@@ -13,7 +13,7 @@ Asset hosting built on Cloudflare Workers + R2 + D1 — upload any file or a 200
 - 🚀 **Presigned URL Uploads** — Large files (>100MB) bypass the Worker body size limit via presigned URLs for direct-to-R2 uploads with automatic multipart splitting.
 - 🗜️ **Gzip Compression** — The CLI compresses compressible files (JSON, GeoJSON, CSV, 3D Tiles, glTF, MVT, etc.) locally before upload. The compressible-extension list comes from [`@reearth/compressible`](https://github.com/reearth/compressible) (curated from jshttp/mime-db). On download, gzip-stored files are decompressed on-the-fly. Range requests on compressed files are also supported, except that a range starting more than 64 MiB into the file gets `200` with the whole file, because gzip decodes only from its start.
 - 🔐 **Authentication & RBAC** — JWT-based authentication via any OIDC-compliant IdP, with workspace-scoped role-based access control (owner/admin/editor/viewer). Optional Cerbos PDP integration for policy-based authorization.
-- 🖼️ **Image Thumbnails** — Uploaded JPEG/PNG/WebP/GIF images get up to four WebP thumbnails generated asynchronously, none larger than the image (`xs` 64px, `sm` 128px, `md` 512px, `lg` 1280px). A request reads the stored file and resizes nothing. `xs` is sized to fit comfortably inside CesiumJS's TextureAtlas on mobile (≈800 unique billboards on a 2048 atlas). Images up to 1024 × 1024 pixels (and 4 MiB) run through jSquash WASM in the Worker; larger ones, GIFs and WebP other than plain lossy go to a libvips container. Accessible via `/files/:id/_thumbs/:size.webp` or `?thumb=:size` on any asset URL. See [ADR-009](./docs/adr/009-image-thumbnail-generation.md).
+- 🖼️ **Image Thumbnails** — Uploaded JPEG/PNG/WebP/GIF images get up to four WebP thumbnails generated asynchronously, none larger than the image (`xs` 64px, `sm` 128px, `md` 512px, `lg` 1280px). A request reads the stored file and resizes nothing. `xs` is sized to fit comfortably inside CesiumJS's TextureAtlas on mobile (≈800 unique billboards on a 2048 atlas). Images up to 1024 × 1024 pixels (and 4 MiB) run through jSquash WASM in the Worker; larger ones, GIFs and WebP other than plain lossy go to a libvips container. Accessible via `/files/:id/_thumbs/:size.webp` or `?thumb=:size` on a single-file URL. See [ADR-009](./docs/adr/009-image-thumbnail-generation.md).
 
 ## Quick Start
 
@@ -381,8 +381,8 @@ With `COMPAT_OBJECTS_HOST` set, `https://{bucket}.<host>/{key}` and `https://<ho
 | `GET` | `/files/:id` / `/files/:id/` | Single-file asset: the file. Archive asset: its `index.html` |
 | `GET` | `/files/:id/dir/` | `dir/index.html` from an archive (`/files/:id/dir` redirects here with 301) |
 | `HEAD` | any of the above | Headers only |
-| `GET` | `/files/:id/_thumbs/:size.webp` | Image thumbnail (`xs`/`sm`/`md`/`lg`) |
-| `GET` | `/files/:id/:filename?thumb=:size` | Same thumbnail, accessed via query parameter |
+| `GET` | `/files/:id/_thumbs/:size.webp` | Thumbnail of a single file (`xs`/`sm`/`md`/`lg`). An archive serves its own entry at this path. |
+| `GET` | `/files/:id/:filename?thumb=:size` | Same thumbnail for a single file. On an archive, `thumb` is an ordinary query parameter. |
 | `POST` | `/files/:id/_serve/auth` | Password form of a protected asset (`/_serve/auth` on a site host) — sets the cookie and redirects back |
 
 When a response carries an upload's own stored bytes (the single file, or an archive fetched by its filename; whole, ranged, or gzip passed through) and the upload is `integrity: "verified"` and was not replaced since, it sends `X-Content-SHA256: <hex>`, listed in `Access-Control-Expose-Headers`. Extracted entries, decompressed bodies, thumbnails and `404.html` pages carry none, nor do assets uploaded before ADR-017.
@@ -672,8 +672,8 @@ npm run cli -- file cp -r <id>:tiles/ ./out     # recursive download
 npm run cli -- file cp -rf <id>:tiles/ ./out    # recursive + overwrite
 npm run cli -- file sync <id> ./local           # SHA-256 / MD5 / CRC-32 comparison
 npm run cli -- file sync --delete <id> ./local  # sync + remove extra local files
-npm run cli -- file thumb <id> --size xs        # download xs thumbnail (default md)
-npm run cli -- file thumb <id> --size md --url  # print URL without downloading
+npm run cli -- file thumb <image-id> --size xs        # download xs thumbnail (default md)
+npm run cli -- file thumb <image-id> --size md --url  # print URL without downloading
 npm run cli -- file thumb <id> --regenerate     # generate all sizes again, for the active version
 npm run cli -- file thumb <id> --regenerate --version-id <vid>   # for this version
 npm run cli -- file cp -r <id> ./out --password   # protected asset: prompts, then sends Basic
