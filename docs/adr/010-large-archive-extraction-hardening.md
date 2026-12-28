@@ -83,8 +83,8 @@ number as `failedFiles`, which the extractor sends with the completion. A job
 that completed before that was recorded has only the `error`. The asset has no such field: it is `ready`, with the number of files
 that were stored.
 
-A run that stored none of the files fails (`no file could be extracted; the
-first of N: …`). It resets the checkpoint, so the next run that the cron starts
+A run that stored none of the files fails. The API returns `No file could be extracted`.
+The stored error includes the first failure. The extractor resets the checkpoint, so the next run that the cron starts
 extracts the archive again, up to the usual number of retries. This includes an
 archive whose entries are all refused for good, such as encrypted ones: errors
 are not classified (follow-up 2026-12-24). An archive that

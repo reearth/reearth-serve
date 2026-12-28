@@ -1,7 +1,9 @@
 // What a status report from the extractor may change on a job and its asset.
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, expectTypeOf, test, vi } from "vitest";
+import { createSqliteClient, DOMAIN_MIGRATIONS, NODE_MIGRATIONS, type NodeSqlClient } from "../../adapters/memory/sqlite-node";
 import { createApp } from "../../core/app";
 import { extractionGrant, RunGrantCodec, startOf } from "../../core/container/grant";
+import type { Job, JobResponse } from "../../shared/api";
 import { jobResponseSchema, jobListResponseSchema } from "../../shared/openapi";
 import { buildNodeRuntime, type NodeRuntime } from "./deps";
 
@@ -9,6 +11,7 @@ const SECRET = "test-secret";
 const MINUTE = 60_000;
 
 let runtime: NodeRuntime;
+let sql: NodeSqlClient;
 let app: ReturnType<typeof createApp>;
 let assetId: string;
 let sessionId: string;
@@ -34,7 +37,8 @@ async function inProject(expiresAt: number): Promise<void> {
 }
 
 beforeEach(async () => {
-  runtime = buildNodeRuntime({ INTERNAL_API_SECRET: SECRET, ANONYMOUS_UPLOAD_ENABLED: "true" });
+  sql = createSqliteClient(":memory:", [DOMAIN_MIGRATIONS, NODE_MIGRATIONS]);
+  runtime = buildNodeRuntime({ INTERNAL_API_SECRET: SECRET, ANONYMOUS_UPLOAD_ENABLED: "true" }, sql);
   app = createApp(runtime.deps);
   const res = await app.fetch(new Request("http://localhost/api/v1/assets", {
     method: "POST",
@@ -181,6 +185,23 @@ describe("a client that reads the job", () => {
     return one;
   };
 
+  test("a stored job requires conversion before use as a response", () => {
+    expectTypeOf<Job>().not.toExtend<JobResponse>();
+  });
+
+  test.each(["show", "list"])("%s keeps unknown job values and omits private fields", async (route) => {
+    const original = await job();
+    await runtime.deps.jobs.save({ ...original, id: "other" });
+    const meta = { failureClass: "future-class", privateField: "private", lastRun: { startedAt: 5, extra: 1 } };
+    await sql.execute("UPDATE jobs SET type = 'future-job', status = 'failed', meta = ?1 WHERE id = ?2", [JSON.stringify(meta), assetId]);
+    const expected = {
+      id: assetId, assetId, type: "future-job", status: "failed", failureClass: "future-class",
+      createdAt: original.createdAt, updatedAt: original.updatedAt, sessionId, retryCount: 0, lastRun: { startedAt: 5000 },
+    };
+    if (route === "show") expect(await read(`/${assetId}`)).toEqual({ job: expected });
+    else expect(await read("")).toEqual({ jobs: expect.arrayContaining([expected, expect.objectContaining({ id: "other" })]) });
+  });
+
   const signedRun = async () => {
     const grant = extractionGrant({ jobId: assetId, assetId, archiveKey: "archive", archiveFilename: "a.zip", archiveFormat: "zip" }, Date.now());
     return { token: await new RunGrantCodec(SECRET).bearer(grant), startedAt: startOf(grant) * 1000 };
@@ -224,20 +245,45 @@ describe("a client that reads the job", () => {
   test.each([
     ["Max retries (5) exceeded; last reported error: stack", "Max retries (5) exceeded"],
     ["Stopped after 100 restarts; last reported error: path", "Stopped after 100 restarts"],
-    ["phase A: archive exceeds extraction limits: more than 10 entries (MAX_ARCHIVE_ENTRIES)\n---LOG---\nlog", "Archive exceeds MAX_ARCHIVE_ENTRIES"],
-    ["archive exceeds extraction limits: bytes (MAX_EXTRACTED_BYTES)", "Archive exceeds MAX_EXTRACTED_BYTES"],
-    ["archive exceeds extraction limits: ratio (MAX_COMPRESSION_RATIO)", "Archive exceeds MAX_COMPRESSION_RATIO"],
-    ["archive exceeds extraction limits: decoder (MAX_DECODER_MEMORY_BYTES)", "Archive exceeds MAX_DECODER_MEMORY_BYTES"],
-    ["phase C (finalize): no file could be extracted; the first of 5: a.txt: upload: 503", "no file could be extracted"],
-    ["archive is not supported: detail", "Archive is not supported"],
+    ["phase A (list entries): archive exceeds extraction limits: more than 10 entries (MAX_ARCHIVE_ENTRIES)\n---LOG---\nlog", "Archive exceeds MAX_ARCHIVE_ENTRIES"],
+    ["phase A (list entries): failed to list entries: archive exceeds extraction limits: entries expand to more than 4096 bytes, the cap for a 512-byte archive (MAX_EXTRACTED_BYTES)", "Archive exceeds MAX_EXTRACTED_BYTES"],
+    ["phase A (list entries): failed to list entries: archive exceeds extraction limits: entries expand to more than 1073741824 bytes, the cap for a 512-byte archive (MAX_COMPRESSION_RATIO)", "Archive exceeds MAX_COMPRESSION_RATIO"],
+    ["phase A (list entries): failed to list entries: failed to read tar header at index 0: archive exceeds extraction limits: the archive needs more than 67108864 bytes of decoder memory (MAX_DECODER_MEMORY_BYTES)", "Archive exceeds MAX_DECODER_MEMORY_BYTES"],
+    ["phase C (finalize): no file could be extracted; the first of 5: a.txt: upload: 503", "No file could be extracted"],
+    ["phase A (list entries): failed to read 7z header: archive is not supported: 7z PPMd", "Archive is not supported"],
+    ["phase A (list entries): failed to read 7z header: archive is not supported: 7z encryption\n---LOG---\nlog", "Archive is encrypted"],
+    ["phase A (list entries): failed to read 7z header: 7z archive is cut short, or is one volume of several", "Archive is incomplete or split across volumes"],
+    ["phase A (list entries): failed to read 7z header: start header checksum mismatch", "Archive is damaged or invalid"],
+    ["phase A (list entries): failed to read 7z header: header checksum mismatch", "Archive is damaged or invalid"],
+    ["phase A (list entries): failed to read 7z header: decoded header checksum mismatch", "Archive is damaged or invalid"],
+    ["phase A (list entries): failed to read 7z header: invalid 7z header: unexpected end", "Archive is damaged or invalid"],
+    ["phase A (list entries): failed to read 7z header: not a 7z archive", "Archive is damaged or invalid"],
+    ["phase A (list entries): failed to read zip central directory: zip: not a valid zip file", "Archive is damaged or invalid"],
+    ["phase A (list entries): failed to list entries: failed to create gzip reader: gzip: invalid header", "Archive is damaged or invalid"],
+    ["phase A (list entries): failed to list entries: failed to read tar header at index 0: archive/tar: invalid tar header", "Archive is damaged or invalid"],
+    ["phase B (extract): failed to read tar header at index 10: gzip: invalid checksum", "Archive is damaged or invalid"],
+    ["phase A (list entries): failed to list entries: failed to read tar header at index 0: bzip2 data invalid: bad magic value", "Archive is damaged or invalid"],
+    ["phase B (extract): failed to read tar header at index 2: bzip2 data invalid: file checksum mismatch", "Archive is damaged or invalid"],
+    ["phase B (extract): failed to read tar header at index 2: bzip2 data invalid: block checksum mismatch", "Archive is damaged or invalid"],
+    ["phase A (list entries): failed to list entries: failed to read tar header at index 0: bzip2 data invalid: deprecated randomized files", "Archive extraction failed"],
+    ["phase A (list entries): failed to list entries: failed to read tar header at index 0: flate: corrupt input before offset 12", "Archive is damaged or invalid"],
+    ["phase A (list entries): failed to list entries: failed to read tar header at index 0: xz: no stream header", "Archive is damaged or invalid"],
+    ["phase A (list entries): failed to list entries: failed to read tar header at index 0: invalid input: magic number mismatch", "Archive is damaged or invalid"],
+    ["phase B (extract): failed to read tar header at index 3: CRC check failed", "Archive is damaged or invalid"],
+    ["phase A (list entries): failed to list entries: failed to read tar header at index 0: unexpected EOF", "Archive extraction failed"],
+    ["phase A (list entries): failed to list entries: failed to create gzip reader: EOF", "Archive extraction failed"],
+    ["phase A (list entries): failed to read zip central directory: unexpected EOF", "Archive extraction failed"],
+    ["phase A (list entries): failed to get archive size: zip: not a valid zip file", "Archive extraction failed"],
     ["upload rejected: SHA-256 mismatch", "SHA-256 mismatch"],
-    ["asset no longer exists", "asset no longer exists"],
-    ["version no longer exists", "version no longer exists"],
+    ["asset no longer exists", "Asset no longer exists"],
+    ["version no longer exists", "Version no longer exists"],
     ["nothing left to run: the asset or version is gone, or already settled", "Nothing left to run"],
     ["read failed\n---LOG---\narchive is not supported", "Archive extraction failed"],
   ])("sees one reason for an extraction failure (%#)", async (error, reason) => {
     await runtime.deps.jobs.save({ ...(await job()), status: "failed", error });
-    expect((await seen()).error).toBe(reason);
+    const message = (await seen()).error;
+    expect(message).toBe(reason);
+    expect(message?.length).toBeLessThanOrEqual(80);
   });
 
   test("omits the reason when a failed run gave none", async () => {
@@ -248,6 +294,9 @@ describe("a client that reads the job", () => {
   test("keeps the count from an older partial extraction and omits stale errors on success", async () => {
     await runtime.deps.jobs.save({ ...(await job()), status: "completed", error: "2 of 5 entries failed to extract; first: file" });
     expect((await seen()).error).toBe("2 of 5 entries failed to extract");
+    const largest = "9".repeat(19);
+    await runtime.deps.jobs.save({ ...(await job()), error: `${largest} of ${largest} entries failed to extract; first: file` });
+    expect((await seen()).error).toBe(`${largest} of ${largest} entries failed to extract`);
     await runtime.deps.jobs.save({ ...(await job()), error: "1 of " + "9".repeat(4000) + " entries failed to extract" });
     expect(await seen()).not.toHaveProperty("error");
     await runtime.deps.jobs.save({ ...(await job()), error: "9".repeat(4000) + " of 9 entries failed to extract" });
@@ -292,7 +341,7 @@ describe("a client that reads the job", () => {
   test("sees a failed job when no file was stored, and the next run can still complete it", async () => {
     await report({ status: "running", totalFiles: 5 });
     await report({ status: "failed", error: "no file could be extracted; the first of 5: a.txt: upload: 503" });
-    expect(await seen()).toMatchObject({ status: "failed", error: "no file could be extracted" });
+    expect(await seen()).toMatchObject({ status: "failed", error: "No file could be extracted" });
     await report({ status: "completed", totalFiles: 5, fileCount: 5 });
     expect(await seen()).toMatchObject({ status: "completed", fileCount: 5 });
     expect(await seen()).not.toHaveProperty("error");

@@ -510,7 +510,7 @@ export const jobSchema = component("Job", storedJobSchema.extend({
   startedAt: jobTime.optional(),
   completedAt: jobTime.optional().describe("End of a completed or failed job, in Unix milliseconds."),
   failureClass: failureClassSchema.optional().describe("Impact of the failure. Only present on failed jobs."),
-  error: z.string().max(80).optional().describe("One short reason for failure or a count of entries omitted from a completed extraction."),
+  error: z.string().optional().describe("One short reason for failure or a count of entries omitted from a completed extraction."),
   lastRun: z.object({
     startedAt: jobTime,
     endedAt: jobTime.optional().describe("End reported by the run, in Unix milliseconds. Absent while the job is pending or running."),

@@ -81,6 +81,11 @@ describe("OpenAPI document", () => {
     }
   });
 
+  test("leaves the length of job reasons open", async () => {
+    const { components } = await loadSpec();
+    expect(components.schemas.Job).not.toHaveProperty("properties.error.maxLength");
+  });
+
   test("names the shared schemas as components", async () => {
     const { components } = await loadSpec();
     for (const name of ["Asset", "AssetVersion", "FileEntry", "Error", "Job", "Project", "Workspace", "Member"]) {

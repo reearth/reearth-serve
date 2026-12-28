@@ -1088,8 +1088,7 @@
           },
           "error": {
             "description": "One short reason for failure or a count of entries omitted from a completed extraction.",
-            "type": "string",
-            "maxLength": 80
+            "type": "string"
           },
           "totalFiles": {
             "type": "number"
