@@ -16,7 +16,7 @@ export function registerDeleteVersionRoute(app: Hono<AppEnv>) {
     describeRoute({
       tags: ["Versions"],
       summary: "Delete a specific version",
-      description: "Version 0 is the asset's first upload. Deleting the last later version makes the asset serve it again. The last usable version cannot be deleted. A version pending verification does not count as usable.",
+      description: "Version 0 is the asset's first upload. Deleting the last later version makes the asset serve it again. The last usable version cannot be deleted; to withdraw files for good, delete the asset. A version does not count as usable while its declared SHA-256 is still being verified.",
       responses: {
         204: { description: "Version deleted" },
         404: jsonError("Not found"),
@@ -43,7 +43,7 @@ export function registerDeleteVersionRoute(app: Hono<AppEnv>) {
         deleted = await deleteVersion(versions, c.get("writes"), id, versionId, { storage, pendingCleanup, usageScopes: usageScopes(access.project) });
       } catch (e) {
         if (e instanceof LastVersionError) {
-          return problem(c, "last_usable_version", "A later version must be verified before you can delete this version, or you can delete the asset.");
+          return problem(c, "last_usable_version", "Another usable version must remain. To withdraw the files for good, delete the asset.");
         }
         if (e instanceof OriginalInUseError) return problem(c, "extraction_in_progress", "Extraction of the first upload is queued or running.");
         throw e;

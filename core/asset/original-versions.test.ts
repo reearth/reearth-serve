@@ -512,7 +512,7 @@ describe("deleting the original", () => {
     const res = await send("DELETE", `/api/v1/assets/${A}/versions/${id}`);
     const problem = await expectProblem(res, 409, "last_usable_version");
     expect(problem).toMatchObject({
-      detail: "A later version must be verified before you can delete this version, or you can delete the asset.",
+      detail: "Another usable version must remain. To withdraw the files for good, delete the asset.",
     });
   }
 

@@ -3321,7 +3321,7 @@
         }
       },
       "TenancyUnavailable": {
-        "description": "Authorization service unavailable",
+        "description": "Authorization service unavailable (`authorization_unavailable`)",
         "headers": {
           "Retry-After": {
             "description": "Seconds to wait before retrying",
@@ -4051,7 +4051,7 @@
           "Versions"
         ],
         "summary": "Delete a specific version",
-        "description": "Version 0 is the asset's first upload. Deleting the last later version makes the asset serve it again. The last usable version cannot be deleted. A version pending verification does not count as usable.",
+        "description": "Version 0 is the asset's first upload. Deleting the last later version makes the asset serve it again. The last usable version cannot be deleted; to withdraw files for good, delete the asset. A version does not count as usable while its declared SHA-256 is still being verified.",
         "responses": {
           "204": {
             "description": "Version deleted"
