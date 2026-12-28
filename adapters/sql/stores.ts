@@ -17,8 +17,6 @@ import type { Project } from "../../core/project/model";
 import type { DeleteProjectResult, ProjectListScope, ProjectStore } from "../../core/project/repository";
 import type { Workspace } from "../../core/workspace/model";
 import { WorkspaceGone, type DeleteWorkspaceResult, type WorkspaceAdmin, type WorkspaceStore } from "../../core/workspace/repository";
-import type { Member } from "../../core/member/model";
-import type { MemberAdmin, MemberStore } from "../../core/member/repository";
 import { MAX_RETRIES } from "../../core/job/retry-budget";
 import { NO_QUOTAS, type StorageQuotas } from "../../core/usage/quota";
 import { workspaceUsageScope } from "../../core/usage/scope";
@@ -59,7 +57,6 @@ const JOB_META_KEYS = [
 // Cap unbounded list results so a runaway workspace/project doesn't ship the
 // whole table on every request. Real pagination on these endpoints is tracked
 // for a future change; for now we hard-cap to keep the API safe.
-const MEMBER_LIST_LIMIT = 200;
 const PROJECT_LIST_LIMIT = 200;
 
 // Workspace ids travel as one JSON parameter so D1's 100-parameter limit never
@@ -92,13 +89,14 @@ function buildScopeClause(scope: ListScope): { clause: string; binds: SqlValue[]
 export class SqlWorkspaceStore implements WorkspaceStore, WorkspaceAdmin {
   constructor(private db: SqlClient) {}
 
-  async save(workspace: Workspace): Promise<void> {
-    const row = modelToRow(workspace as unknown as Record<string, unknown>);
-    await this.db.execute(
-      `INSERT OR REPLACE INTO workspaces (id, name, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4)`,
-      [row.id, row.name, row.created_at, row.updated_at] as SqlValue[],
-    );
+  async create({ id, name, createdAt, updatedAt }: Required<Workspace>, ownerId: string): Promise<void> {
+    await this.db.batch([
+      { sql: "INSERT INTO workspaces (id, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?4)", args: [id, name, createdAt, updatedAt] },
+      {
+        sql: "INSERT INTO members (workspace_id, user_id, role, created_at, updated_at) VALUES (?1, ?2, 'owner', ?3, ?4)",
+        args: [id, ownerId, createdAt, updatedAt],
+      },
+    ]);
   }
 
   async find(id: string): Promise<Workspace | null> {
@@ -120,58 +118,6 @@ export class SqlWorkspaceStore implements WorkspaceStore, WorkspaceAdmin {
       { sql: `SELECT ${hasProjects} AS has_projects`, args: [id] },
     ]);
     return Number(left.rows[0].has_projects) ? "has_projects" : "deleted";
-  }
-}
-
-// ---------------------------------------------------------------------------
-// SqlMemberStore
-// ---------------------------------------------------------------------------
-
-export class SqlMemberStore implements MemberStore, MemberAdmin {
-  constructor(private db: SqlClient, private callerId: string | null) {}
-
-  async save(member: Member): Promise<void> {
-    const row = modelToRow(member as unknown as Record<string, unknown>);
-    await this.db.execute(
-      `INSERT OR REPLACE INTO members (workspace_id, user_id, role, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5)`,
-      [row.workspace_id, row.user_id, row.role, row.created_at, row.updated_at] as SqlValue[],
-    );
-  }
-
-  async find(workspaceId: string, userId: string): Promise<Member | null> {
-    const row = await queryFirst(
-      this.db,
-      "SELECT * FROM members WHERE workspace_id = ?1 AND user_id = ?2",
-      [workspaceId, userId],
-    );
-    return row ? rowToModel<Member>(row) : null;
-  }
-
-  async list(workspaceId: string): Promise<Member[]> {
-    const rows = await queryAll(
-      this.db,
-      "SELECT * FROM members WHERE workspace_id = ?1 ORDER BY created_at LIMIT ?2",
-      [workspaceId, MEMBER_LIST_LIMIT],
-    );
-    return rows.map((r) => rowToModel<Member>(r));
-  }
-
-  async listForCaller(): Promise<Member[]> {
-    if (this.callerId === null) return [];
-    const rows = await queryAll(
-      this.db,
-      "SELECT * FROM members WHERE user_id = ?1 ORDER BY created_at",
-      [this.callerId],
-    );
-    return rows.map((r) => rowToModel<Member>(r));
-  }
-
-  async delete(workspaceId: string, userId: string): Promise<void> {
-    await this.db.execute(
-      "DELETE FROM members WHERE workspace_id = ?1 AND user_id = ?2",
-      [workspaceId, userId],
-    );
   }
 }
 

@@ -394,7 +394,7 @@ const KNOWN_AS = "CASE version WHEN 0 THEN asset_id ELSE id END";
  * Holds while the asset serves `replaces`, and still once `versionId` is
  * written over it, so every statement of one batch sees one answer.
  */
-export function replacing(assetId: string, replaces: string, versionId: string): SqlGuard {
+export function replacing(assetId: string, replaces: string, versionId: string | null): SqlGuard {
   return (first) => ({
     sql: `(EXISTS (SELECT 1 FROM asset_versions WHERE id = ?${first + 2}) OR EXISTS (
         SELECT 1 FROM assets AS a WHERE a.id = ?${first} AND ?${first + 1} = COALESCE(

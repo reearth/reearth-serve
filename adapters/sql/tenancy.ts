@@ -2,7 +2,8 @@ import type { Authorizer } from "../../core/auth/authorizer";
 import type { AuthUser, UserCaller } from "../../core/auth/types";
 import type { SqlClient } from "../../core/sql/port";
 import type { Tenancy, TenantScope } from "../../core/tenancy/port";
-import { SqlMemberStore, SqlWorkspaceStore } from "./stores";
+import { SqlMemberStore } from "./members";
+import { SqlWorkspaceStore } from "./stores";
 
 export class LocalTenancy implements Tenancy<UserCaller> {
   private readonly workspaces: SqlWorkspaceStore;
@@ -38,11 +39,13 @@ if (import.meta.vitest) {
 
   async function seeded(memberships: number) {
     const sql = createSqliteClient();
-    const writer = new SqlMemberStore(sql, null);
+    const workspaces = new SqlWorkspaceStore(sql);
+    const members = new SqlMemberStore(sql, null);
     for (let i = 0; i < memberships; i++) {
-      await writer.save({ workspaceId: `ws${i}`, userId: "u1", role: "viewer", createdAt: i, updatedAt: i });
+      const joined = { workspaceId: `ws${i}`, createdAt: i, updatedAt: i };
+      await workspaces.create({ id: joined.workspaceId, name: "W", createdAt: i, updatedAt: i }, "u2");
+      await members.insert({ ...joined, userId: "u1", role: "viewer" }, { ...joined, userId: "u2", role: "owner" });
     }
-    await writer.save({ workspaceId: "ws0", userId: "u2", role: "owner", createdAt: 0, updatedAt: 0 });
     return new LocalTenancy(sql, new SimpleAuthorizer());
   }
 
