@@ -48,8 +48,9 @@ export function registerAddMemberRoute(app: Hono<AppEnv>) {
         return c.json({ error: "Forbidden" }, 403);
       }
 
-      const member = await addMember(members, workspaceId, body.userId, body.role);
+      const member = await addMember(members, self, body.userId, body.role);
       if (member === "already_exists") return c.json({ error: "Member already exists" }, 409);
+      if (member === "changed") return c.json({ error: "The membership changed meanwhile. Try again." }, 409);
       return c.json({ member }, 201);
     },
   );

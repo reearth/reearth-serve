@@ -39,11 +39,13 @@ if (import.meta.vitest) {
 
   async function seeded(memberships: number) {
     const sql = createSqliteClient();
-    const writer = new SqlMemberStore(sql, null);
+    const workspaces = new SqlWorkspaceStore(sql);
+    const members = new SqlMemberStore(sql, null);
     for (let i = 0; i < memberships; i++) {
-      await writer.insert({ workspaceId: `ws${i}`, userId: "u1", role: "viewer", createdAt: i, updatedAt: i });
+      const joined = { workspaceId: `ws${i}`, createdAt: i, updatedAt: i };
+      await workspaces.create({ id: joined.workspaceId, name: "W", createdAt: i, updatedAt: i }, "u2");
+      await members.insert({ ...joined, userId: "u1", role: "viewer" }, { ...joined, userId: "u2", role: "owner" });
     }
-    await writer.insert({ workspaceId: "ws0", userId: "u2", role: "owner", createdAt: 0, updatedAt: 0 });
     return new LocalTenancy(sql, new SimpleAuthorizer());
   }
 

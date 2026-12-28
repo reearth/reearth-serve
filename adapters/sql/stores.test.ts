@@ -4,7 +4,6 @@
 // here rather than in production (ADR-012 §3).
 import { describe, expect, test, vi } from "vitest";
 import { createSqliteClient } from "../memory/sqlite-node";
-import { addMember } from "../../core/member/usecase";
 import { SqlMemberStore } from "./members";
 import type { SqlClient } from "../../core/sql/port";
 import {
@@ -18,6 +17,8 @@ import {
 } from "./stores";
 import type { AssetMetadata } from "../../core/asset/model";
 import type { Job } from "../../core/job/model";
+import type { Member } from "../../core/member/model";
+import type { Role } from "../../shared/api";
 
 function db(): SqlClient {
   return createSqliteClient();
@@ -43,40 +44,75 @@ const job = (over: Partial<Job> = {}): Job => ({
   ...over,
 });
 
+const member = (userId: string, role: Role, over: Partial<Member> = {}): Required<Member> => ({
+  workspaceId: "w", userId, role, createdAt: 1, updatedAt: 1, ...over,
+});
+
+async function seed(sql: SqlClient, ...members: Required<Member>[]): Promise<void> {
+  await sql.batch(members.map((m) => ({
+    sql: "INSERT INTO members (workspace_id, user_id, role, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+    args: [m.workspaceId, m.userId, m.role, m.createdAt, m.updatedAt],
+  })));
+}
+
+async function memberStore(...members: Required<Member>[]): Promise<SqlMemberStore> {
+  const sql = db();
+  await seed(sql, ...members);
+  return new SqlMemberStore(sql, null);
+}
+
 describe("SqlWorkspaceStore", () => {
-  test("save, find, delete", async () => {
-    const store = new SqlWorkspaceStore(db());
-    const ws = { id: "ws1", name: "Test", createdAt: 100, updatedAt: 100 };
-    await store.save(ws);
-    expect(await store.find("ws1")).toMatchObject(ws);
+  const workspace = (id: string) => ({ id, name: `Name of ${id}`, createdAt: 100, updatedAt: 200 });
+
+  test("create, find, delete", async () => {
+    const sql = db();
+    const store = new SqlWorkspaceStore(sql);
+    const members = new SqlMemberStore(sql, null);
+    await store.create(workspace("ws1"), "u1");
+    expect(await store.find("ws1")).toEqual(workspace("ws1"));
+    expect(await members.list("ws1")).toEqual([member("u1", "owner", { workspaceId: "ws1", createdAt: 100, updatedAt: 200 })]);
     expect(await store.find("nope")).toBeNull();
     await store.delete("ws1");
     expect(await store.find("ws1")).toBeNull();
+    expect(await members.list("ws1")).toEqual([]);
+  });
+
+  test("a workspace that exists already keeps its name and members", async () => {
+    const sql = db();
+    const store = new SqlWorkspaceStore(sql);
+    await store.create(workspace("w"), "a");
+    await expect(store.create({ ...workspace("w"), name: "Other" }, "b")).rejects.toThrow(/UNIQUE constraint failed/);
+    expect(await store.find("w")).toEqual(workspace("w"));
+    expect((await new SqlMemberStore(sql, null).list("w")).map((m) => m.userId)).toEqual(["a"]);
+  });
+
+  test("a workspace is not created over a membership that exists already", async () => {
+    const sql = db();
+    const store = new SqlWorkspaceStore(sql);
+    await seed(sql, member("a", "editor"));
+    await expect(store.create(workspace("w"), "a")).rejects.toThrow(/UNIQUE constraint failed/);
+    expect(await store.find("w")).toBeNull();
+    expect(await new SqlMemberStore(sql, null).list("w")).toEqual([member("a", "editor")]);
   });
 
   test("findMany reads the ones that exist, each once", async () => {
     const store = new SqlWorkspaceStore(db());
-    for (const id of ["ws1", "ws2", "ws3"]) await store.save({ id, name: id, createdAt: 100, updatedAt: 100 });
+    for (const id of ["ws1", "ws2", "ws3"]) await store.create(workspace(id), "u1");
     expect((await store.findMany(["ws3", "nope", "ws1", "ws3"])).map((ws) => ws.id).sort()).toEqual(["ws1", "ws3"]);
     expect(await store.findMany([])).toEqual([]);
   });
 });
 
 describe("SqlMemberStore", () => {
-  test("a delayed addition preserves the membership of the remaining owner", async () => {
-    const store = new SqlMemberStore(db(), null);
-    const owner = { workspaceId: "w", userId: "b", role: "owner", createdAt: 1, updatedAt: 1 } as const;
-    await store.insert({ ...owner, userId: "a" });
-    const insert = store.insert.bind(store);
-    vi.spyOn(store, "insert").mockImplementationOnce(async (member) => {
-      await insert(owner);
-      expect(await store.remove("w", "a")).toBe("removed");
-      return insert(member);
-    });
+  const [a, b, c] = ["a", "b", "c"].map((userId) => member(userId, "owner"));
+  const editor = member("e", "editor");
+  const byUser = async (store: SqlMemberStore, workspaceId: string) =>
+    (await store.list(workspaceId)).sort((m, n) => m.userId.localeCompare(n.userId));
 
-    const result = await addMember(store, "w", "b", "editor");
-    expect(await store.list("w")).toEqual([owner]);
-    expect(result).toBe("already_exists");
+  test("an addition leaves a membership that exists already alone", async () => {
+    const store = await memberStore(a, b);
+    expect(await store.insert(member("b", "editor"), a)).toBe("already_exists");
+    expect(await byUser(store, "w")).toEqual([a, b]);
   });
 
   test.each([
@@ -84,59 +120,92 @@ describe("SqlMemberStore", () => {
     ["demote", "demote"],
     ["remove", "demote"],
   ])("concurrent %s and %s leave one owner", async (first, second) => {
-    const store = new SqlMemberStore(db(), null);
-    for (const userId of ["a", "b"]) {
-      await store.insert({ workspaceId: "w", userId, role: "owner", createdAt: 0, updatedAt: 0 });
+    for (const { by, refusal } of [{ by: [a, b], refusal: "last_owner" }, { by: [b, a], refusal: "changed" }]) {
+      const store = await memberStore(a, b);
+      const change = (target: Member, caller: Member, action: string) => action === "remove"
+        ? store.remove(target, caller)
+        : store.updateRole(target, "editor", caller);
+      const results = await Promise.all([change(a, by[0], first), change(b, by[1], second)]);
+      expect(results.filter(r => r === refusal)).toHaveLength(1);
+      expect((await store.list("w")).filter(m => m.role === "owner")).toHaveLength(1);
     }
-    const change = (user: string, action: string) => action === "remove"
-      ? store.remove("w", user)
-      : store.updateRole("w", user, "editor");
-    const results = await Promise.all([change("a", first), change("b", second)]);
-    expect(results.filter(r => r === "last_owner")).toHaveLength(1);
-    expect((await store.list("w")).filter(m => m.role === "owner")).toHaveLength(1);
   });
 
   test("only an owner in the same workspace counts", async () => {
-    const store = new SqlMemberStore(db(), null);
-    const owner = { workspaceId: "w", userId: "a", role: "owner", createdAt: 1, updatedAt: 1 } as const;
-    await store.insert(owner);
-    await store.insert({ ...owner, userId: "b", role: "editor" });
-    await store.insert({ ...owner, workspaceId: "other", userId: "c" });
-    await store.insert({ ...owner, workspaceId: "other", role: "viewer" });
+    const elsewhere = [member("a", "viewer", { workspaceId: "other" }), member("c", "owner", { workspaceId: "other" })];
+    const store = await memberStore(a, member("b", "editor"), ...elsewhere);
 
-    expect(await store.remove("w", "a")).toBe("last_owner");
-    expect(await store.updateRole("w", "a", "admin")).toBe("last_owner");
-    expect(await store.find("w", "a")).toEqual(owner);
-    expect(await store.remove("w", "c")).toBe("not_found");
-    expect(await store.updateRole("w", "c", "editor")).toBe("not_found");
-    expect((await store.find("other", "c"))?.role).toBe("owner");
-    expect((await store.find("other", "a"))?.role).toBe("viewer");
+    expect(await store.remove(a, a)).toBe("last_owner");
+    expect(await store.updateRole(a, "admin", a)).toBe("last_owner");
+    expect(await store.remove(c, a)).toBe("not_found");
+    expect(await store.updateRole(c, "editor", a)).toBe("not_found");
+    expect(await byUser(store, "w")).toEqual([a, member("b", "editor")]);
+    expect(await byUser(store, "other")).toEqual(elsewhere);
+  });
+
+  test("a change reaches one member of one workspace", async () => {
+    const elsewhere = [member("a", "owner", { workspaceId: "other" }), member("b", "owner", { workspaceId: "other" })];
+    const store = await memberStore(a, b, c, ...elsewhere);
+    expect(await store.updateRole(b, "admin", a)).toMatchObject({ userId: "b", role: "admin", createdAt: 1 });
+    expect(await store.remove(c, a)).toBe("removed");
+    expect(await byUser(store, "w")).toMatchObject([a, { userId: "b", role: "admin" }]);
+    expect(await byUser(store, "other")).toEqual(elsewhere);
+  });
+
+  test.each<[string, Member]>([
+    ["left", member("gone", "owner")],
+    ["has another role by now", member("e", "owner")],
+    ["is an owner of another workspace only", member("x", "owner")],
+  ])("a caller who %s changes nothing", async (_, caller) => {
+    const elsewhere = member("x", "owner", { workspaceId: "other" });
+    const store = await memberStore(a, b, editor, elsewhere);
+    expect(await store.insert(member("new", "owner"), caller)).toBe("changed");
+    expect(await store.insert(member("b", "viewer"), caller)).toBe("changed");
+    expect(await store.remove(a, caller)).toBe("changed");
+    expect(await store.updateRole(editor, "owner", caller)).toBe("changed");
+    expect(await store.remove(member("gone", "owner"), caller)).toBe("changed");
+    expect(await byUser(store, "w")).toEqual([a, b, editor]);
+    expect(await byUser(store, "other")).toEqual([elsewhere]);
+  });
+
+  test("a member whose role is not the one that was read stays as it is", async () => {
+    const admin = member("admin", "admin");
+    const store = await memberStore(a, admin);
+    const asRead = member("a", "editor");
+    expect(await store.remove(asRead, admin)).toBe("changed");
+    expect(await store.updateRole(asRead, "viewer", admin)).toBe("changed");
+    expect(await store.updateRole(asRead, "admin", admin)).toBe("changed");
+    expect(await byUser(store, "w")).toEqual([a, admin]);
+
+    const withoutOwner = await memberStore(admin, editor);
+    expect(await withoutOwner.remove(member("e", "owner"), admin)).toBe("changed");
+    expect(await byUser(withoutOwner, "w")).toEqual([admin, editor]);
   });
 
   test("a non-owner can change role and leave without an owner present", async () => {
-    const store = new SqlMemberStore(db(), null);
-    await store.insert({ workspaceId: "w", userId: "a", role: "editor", createdAt: 1, updatedAt: 1 });
-    expect(await store.updateRole("w", "a", "admin")).toMatchObject({ role: "admin" });
-    expect(await store.remove("w", "a")).toBe("removed");
+    const admin = member("a", "admin");
+    const store = await memberStore(admin, editor);
+    expect(await store.updateRole(editor, "viewer", admin)).toMatchObject({ role: "viewer" });
+    expect(await store.remove(admin, admin)).toBe("removed");
     expect(await store.find("w", "a")).toBeNull();
   });
 
   test("insert, find, list, listForCaller, remove", async () => {
-    const store = new SqlMemberStore(db(), "u1");
-    const m1 = { workspaceId: "ws1", userId: "u1", role: "owner" as const, createdAt: 100, updatedAt: 100 };
-    const m2 = { workspaceId: "ws1", userId: "u2", role: "editor" as const, createdAt: 200, updatedAt: 200 };
-    const m3 = { workspaceId: "ws2", userId: "u1", role: "viewer" as const, createdAt: 300, updatedAt: 300 };
-    await store.insert(m1);
-    await store.insert(m2);
-    await store.insert(m3);
+    const sql = db();
+    const store = new SqlMemberStore(sql, "u1");
+    const owner = member("u1", "owner", { createdAt: 100, updatedAt: 100 });
+    const elsewhere = member("u1", "viewer", { workspaceId: "ws2", createdAt: 300, updatedAt: 300 });
+    await seed(sql, owner, elsewhere);
+    const added = member("u2", "editor", { createdAt: 200, updatedAt: 201 });
+    expect(await store.insert(added, owner)).toBe("inserted");
 
-    expect(await store.find("ws1", "u1")).toMatchObject(m1);
-    expect(await store.find("ws1", "u3")).toBeNull();
-    expect((await store.list("ws1")).map((m) => m.userId).sort()).toEqual(["u1", "u2"]);
-    expect((await store.listForCaller()).map((m) => m.workspaceId).sort()).toEqual(["ws1", "ws2"]);
+    expect(await store.find("w", "u2")).toEqual(added);
+    expect(await store.find("w", "u3")).toBeNull();
+    expect(await store.list("w")).toEqual([owner, added]);
+    expect(await store.listForCaller()).toEqual([owner, elsewhere]);
 
-    expect(await store.remove("ws1", "u2")).toBe("removed");
-    expect(await store.find("ws1", "u2")).toBeNull();
+    expect(await store.remove(added, owner)).toBe("removed");
+    expect(await store.find("w", "u2")).toBeNull();
   });
 });
 

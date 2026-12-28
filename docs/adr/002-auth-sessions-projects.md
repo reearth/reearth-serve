@@ -218,7 +218,7 @@ Member {
 }
 ```
 
-When a workspace is created, the creator is automatically added as `owner`. The last owner cannot be removed or demoted. The SQL statement that removes a member or changes a role checks this rule as part of the write.
+A workspace is stored together with its creator as `owner`, both or neither. The last owner cannot be removed or demoted. The SQL statement that removes a member or changes a role checks this rule as part of the write. That statement, and the one that adds a member, also require that the roles of the caller and of the member are still the ones the request was allowed with. Otherwise nothing is written and the answer is 409.
 
 ### Role Model & Permission Table
 

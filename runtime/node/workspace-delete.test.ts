@@ -2,21 +2,22 @@
 import { expect, test } from "vitest";
 import { siteFixture, USER } from "../../adapters/memory/site-fixture";
 import { createApp } from "../../core/app";
+import type { MemberStore } from "../../core/member/repository";
 import type { Deps } from "../../core/types";
 import { buildNodeRuntime } from "./deps";
 
 const WORKSPACE = "ws-doomed";
+const OWNER = { workspaceId: WORKSPACE, userId: USER, role: "owner" as const, createdAt: 0, updatedAt: 0 };
 
 async function setup() {
   const site = await siteFixture();
   const { deps: nodeDeps } = buildNodeRuntime({ SIGNING_SECRET: "x".repeat(32) });
   const { scope } = await nodeDeps.tenancy.enter(null);
-  const { workspaces, members } = scope.admin!;
+  const { workspaces } = scope.admin!;
+  const { members } = scope;
   const deps: Deps = { ...nodeDeps, auth: site.deps.auth };
-  await workspaces.save({ id: WORKSPACE, name: "W", createdAt: 0, updatedAt: 0 });
-  for (const userId of [USER, "u2"]) {
-    await members.insert({ workspaceId: WORKSPACE, userId, role: "owner", createdAt: 0, updatedAt: 0 });
-  }
+  await workspaces.create({ id: WORKSPACE, name: "W", createdAt: 0, updatedAt: 0 }, USER);
+  await scope.admin!.members.insert({ ...OWNER, userId: "u2" }, OWNER);
   const call = async (method: string, path: string, body?: unknown, to = deps) =>
     createApp(to).fetch(new Request(`https://example.test/api/v1${path}`, {
       method, headers: { ...site.auth, "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined,
@@ -85,13 +86,13 @@ test("a project without a workspace, or in a workspace an external directory own
   const f = await setup();
   expect((await f.createProject()).status).toBe(201);
   await f.workspaces.delete(WORKSPACE);
-  await f.members.insert({ workspaceId: WORKSPACE, userId: USER, role: "owner", createdAt: 0, updatedAt: 0 });
+  const members: MemberStore = { find: async () => OWNER, list: async () => [OWNER], listForCaller: async () => [OWNER] };
   const external: Deps = {
     ...f.deps,
     tenancy: {
       enter: async (caller) => {
         const entered = await f.deps.tenancy.enter(caller);
-        return { ...entered, scope: { ...entered.scope, admin: null } };
+        return { ...entered, scope: { ...entered.scope, members, admin: null } };
       },
     },
   };

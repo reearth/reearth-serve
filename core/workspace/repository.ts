@@ -17,7 +17,8 @@ export type DeleteWorkspaceResult = "deleted" | "has_projects";
 
 export interface WorkspaceAdmin {
   find(id: string): Promise<Workspace | null>;
-  save(workspace: Workspace): Promise<void>;
+  /** Store a new workspace and its first owner, all or nothing. */
+  create(workspace: Required<Workspace>, ownerId: string): Promise<void>;
   /** Remove the workspace and its members, all or nothing. A workspace that still has a project is left alone. */
   delete(id: string): Promise<DeleteWorkspaceResult>;
 }

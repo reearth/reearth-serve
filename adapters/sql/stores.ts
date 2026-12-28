@@ -89,13 +89,14 @@ function buildScopeClause(scope: ListScope): { clause: string; binds: SqlValue[]
 export class SqlWorkspaceStore implements WorkspaceStore, WorkspaceAdmin {
   constructor(private db: SqlClient) {}
 
-  async save(workspace: Workspace): Promise<void> {
-    const row = modelToRow(workspace as unknown as Record<string, unknown>);
-    await this.db.execute(
-      `INSERT OR REPLACE INTO workspaces (id, name, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4)`,
-      [row.id, row.name, row.created_at, row.updated_at] as SqlValue[],
-    );
+  async create({ id, name, createdAt, updatedAt }: Required<Workspace>, ownerId: string): Promise<void> {
+    await this.db.batch([
+      { sql: "INSERT INTO workspaces (id, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?4)", args: [id, name, createdAt, updatedAt] },
+      {
+        sql: "INSERT INTO members (workspace_id, user_id, role, created_at, updated_at) VALUES (?1, ?2, 'owner', ?3, ?4)",
+        args: [id, ownerId, createdAt, updatedAt],
+      },
+    ]);
   }
 
   async find(id: string): Promise<Workspace | null> {

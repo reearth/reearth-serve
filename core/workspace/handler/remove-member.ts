@@ -20,6 +20,7 @@ export function registerRemoveMemberRoute(app: Hono<AppEnv>) {
         403: jsonError("Forbidden"),
         404: jsonError("Member not found"),
         405: jsonError("Members are managed by an external directory, or the caller is a service client"),
+        409: jsonError("The membership changed meanwhile"),
       },
     }),
     zValidator("param", workspaceMemberParamSchema),
@@ -47,9 +48,10 @@ export function registerRemoveMemberRoute(app: Hono<AppEnv>) {
         return c.json({ error: "Forbidden" }, 403);
       }
 
-      const result = await members.remove(workspaceId, targetUserId);
+      const result = await members.remove(target, self);
       if (result === "not_found") return c.json({ error: "Member not found" }, 404);
       if (result === "last_owner") return c.json({ error: "Cannot remove the last owner" }, 400);
+      if (result === "changed") return c.json({ error: "The membership changed meanwhile. Try again." }, 409);
       return c.body(null, 204);
     },
   );

@@ -139,15 +139,17 @@ test.each(["DELETE", "PATCH"])("%s returns 404 if the member leaves before the w
   expect(await find(2)).toBeUndefined();
 });
 
-test.each<[string, Role]>([
-  ["DELETE", "viewer"],
-  ["PATCH", "viewer"],
-  ["PATCH", "owner"],
-])("%s to %s asks to try again if the member left and is back", async (method, role) => {
-  const { change, stored, remove, add, aroundNextWrite } = await setup(["owner", "editor", "owner"]);
+test.each<[string, number, Role, Role[]]>([
+  ["DELETE", 2, "viewer", ["owner", "editor", "owner"]],
+  ["PATCH", 2, "viewer", ["owner", "editor", "owner"]],
+  ["PATCH", 2, "owner", ["owner", "editor", "owner"]],
+  ["DELETE", 2, "viewer", ["admin", "editor"]],
+  ["PATCH", 1, "owner", ["owner"]],
+])("%s of member %i to %s among %j asks to try again if the member left and is back", async (method, target, role, roles) => {
+  const { change, stored, remove, add, aroundNextWrite } = await setup(roles);
   const members = await stored();
-  aroundNextWrite(() => remove(2), () => add(2, "editor"));
-  const res = await change(1, 2, method, role);
+  aroundNextWrite(() => remove(target), () => add(target, roles[target - 1]));
+  const res = await change(1, target, method, role);
   expect(res.status).toBe(409);
   expect(await res.json()).toEqual(CHANGED);
   expect(await stored()).toEqual(members);
