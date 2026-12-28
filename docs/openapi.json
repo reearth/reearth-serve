@@ -4445,7 +4445,7 @@
           "Assets"
         ],
         "summary": "List files in asset (NDJSON stream)",
-        "description": "Returns a stream of newline-delimited JSON (`application/x-ndjson`): one `FileEntry` object per line, each terminated by `\\n`. The schema below describes a single line. Read the body line by line rather than as one JSON document.",
+        "description": "Returns a stream of newline-delimited JSON (`application/x-ndjson`): one `FileEntry` object per line, each terminated by `\\n`. The schema below describes a single line. An empty archive or a prefix with no matches returns an empty stream. A zip can be listed before extraction finishes. If the stream breaks, discard the partial list.",
         "responses": {
           "200": {
             "description": "NDJSON stream of file entries",
@@ -4476,6 +4476,16 @@
           },
           "404": {
             "$ref": "#/components/responses/AssetNotFound"
+          },
+          "409": {
+            "description": "No list is available. Extraction is pending or running (`files_not_ready`), or the archive cannot be listed after extraction finished, failed or was skipped (`files_not_readable`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -7864,6 +7874,8 @@
     "content_length_mismatch": 400,
     "not_gzip": 400,
     "asset_password_protected": 400,
+    "files_not_ready": 409,
+    "files_not_readable": 409,
     "already_extracted": 409,
     "original_deleted": 409,
     "last_usable_version": 409,

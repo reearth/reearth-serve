@@ -89,9 +89,8 @@ is accepted now:
 
 1. **Only zip is served before extraction**, unless
    `SERVE_ALL_ARCHIVES_ON_ARRIVAL` is on. An archive in any other format
-   waits for its extraction. Until that finishes, its file list is empty and
-   an entry answers `404` unless the extractor has already written it. If the
-   extraction fails, it stays that way. The uploaded archive itself can still
+   waits for extraction to produce a file list. An entry answers `404` unless
+   the extractor has already written it. The uploaded archive itself can still
    be downloaded. An entry of a zip that cannot be read in place, such
    as a damaged one, answers `404` until the extraction finishes. In a zip, an
    entry that is encrypted, or compressed with a method other than store and
@@ -106,6 +105,13 @@ is accepted now:
 
 The second limit is an exception to the invariant: once extraction has
 finished, its output decides whether an entry can be served.
+
+A readable list returns `200`, even before extraction finishes or when no
+entries match. Without a list, Serve returns `409` with `files_not_ready` while
+extraction is pending or running and `files_not_readable` after it finishes,
+fails or is skipped. If a read fails after streaming starts, Serve breaks
+the connection. This includes an incomplete manifest entry and a failure
+to list missed entries from the original. Clients must discard partial lists.
 
 #### Settings
 
@@ -154,10 +160,7 @@ downloaded.
 A zip in which very many entries are replaced by later ones of the same name
 can take several reads of its central directory to list. When it could take
 more than four, which one more read finds out, Serve does not list it in place.
-Its file list stays empty until the extraction finishes, and stays that way if
-the extraction fails, while its entries are still served. With
-`SERVE_MISSED_ENTRIES_FROM_ORIGINAL`, the list of such a zip after extraction
-leaves out the missed entries. An ordinary zip, however large, is listed in one
+Its entries are still served. An ordinary zip, however large, is listed in one
 read, after the one or two that open it.
 
 ADR-015 §3 already states the narrow form of this ("the original is always

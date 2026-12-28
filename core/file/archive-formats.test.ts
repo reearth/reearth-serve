@@ -15,6 +15,7 @@ import type { ArchiveFormat, ContainerMeta } from "../asset/model";
 import type { AtomicWrites } from "../asset/repository";
 import type { Job } from "../job/model";
 import type { JobStore } from "../job/repository";
+import { expectProblem } from "../errors.testing";
 import { parseRedirects } from "../site/rules";
 
 const DATA = new URL("../../scripts/fixtures/tar/data/", import.meta.url);
@@ -98,8 +99,9 @@ async function arrive({ name, format, container }: Fixture, { settings = ARRIVAL
   });
   const get = (path: string, headers?: Record<string, string>) =>
     f.app.request(`/files/${ASSET_ID}/${path.split("/").map(encodeURIComponent).join("/")}`, { headers });
+  const requestList = () => f.app.request(`/api/v1/assets/${ASSET_ID}/files`, { headers: f.auth });
   const list = async () => {
-    const res = await f.app.request(`/api/v1/assets/${ASSET_ID}/files`, { headers: f.auth });
+    const res = await requestList();
     expect(res.status).toBe(200);
     return (await res.text()).split("\n").filter(Boolean).map((line) => JSON.parse(line) as { path: string; size: number; hash: string });
   };
@@ -109,7 +111,7 @@ async function arrive({ name, format, container }: Fixture, { settings = ARRIVAL
     body: JSON.stringify(body),
   });
   const row = () => f.versions.versions.get(VERSION_ID)!;
-  return { ...f, jobs, put, get, list, report, row, archiveKeys: [originalKey, INDEX, PACK] };
+  return { ...f, jobs, put, get, list, requestList, report, row, archiveKeys: [originalKey, INDEX, PACK] };
 }
 
 const listed = (name: string) => golden(name).map((e) => ({ path: e.path, size: e.size, hash: `crc32:${e.crc32}` }));
@@ -154,7 +156,7 @@ describe("before extraction", () => {
   test("an archive that only its pack can answer for waits for the pack", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const f = await arrive(PACKED_TAR, { withIndex: false });
-    expect(await f.list()).toEqual([]);
+    await expectProblem(await f.requestList(), 409, "files_not_ready");
     expect((await f.get("before.txt")).status).toBe(404);
     warn.mockRestore();
   });
@@ -173,7 +175,7 @@ describe("before extraction", () => {
   test.each(ALL)("$name waits for its extraction while the setting is off, index or not", async (fixture) => {
     const f = await arrive(fixture, { settings: { ...MISSED, moreFormats: true } });
     const get = vi.spyOn(f.storage, "get");
-    expect(await f.list()).toEqual([]);
+    await expectProblem(await f.requestList(), 409, "files_not_ready");
     expect((await f.get(golden(fixture.name)[0].path)).status).toBe(404);
     expect(get.mock.calls.filter(([key]) => f.archiveKeys.includes(key))).toEqual([]);
   });

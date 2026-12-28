@@ -659,6 +659,7 @@ export const ERROR_CODES = {
   name_invalid: 400, name_reserved: 400, name_released: 409,
   domain_not_verified: 409, previews_unavailable: 400, not_custom_domain: 400,
   content_length_mismatch: 400, not_gzip: 400, asset_password_protected: 400,
+  files_not_ready: 409, files_not_readable: 409,
   already_extracted: 409, original_deleted: 409, last_usable_version: 409, extraction_in_progress: 409,
   storage_capacity_exceeded: 413, declared_size_exceeded: 422,
   presigned_uploads_unavailable: 501, delivery_tokens_unavailable: 501,

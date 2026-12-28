@@ -9,6 +9,7 @@ import { openArchive, type ArchiveDeps, type ArchiveReader, type ArchiveSource }
 import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
 import { fileListExamples } from "../../openapi-examples";
 import { fileEntrySchema, idParamSchema, fileListQuerySchema } from "../../../shared/openapi";
+import { problem } from "../../errors";
 import { jsonError } from "../../openapi";
 import { storedMediaType } from "../../file/media-type";
 
@@ -17,10 +18,11 @@ export function registerListFilesRoute(app: Hono<AppEnv>) {
     describeRoute({
       tags: ["Assets"],
       summary: "List files in asset (NDJSON stream)",
-      description: "Returns a stream of newline-delimited JSON (`application/x-ndjson`): one `FileEntry` object per line, each terminated by `\\n`. The schema below describes a single line. Read the body line by line rather than as one JSON document.",
+      description: "Returns a stream of newline-delimited JSON (`application/x-ndjson`): one `FileEntry` object per line, each terminated by `\\n`. The schema below describes a single line. An empty archive or a prefix with no matches returns an empty stream. A zip can be listed before extraction finishes. If the stream breaks, discard the partial list.",
       responses: {
         200: { description: "NDJSON stream of file entries", content: { "application/x-ndjson": { schema: resolver(fileEntrySchema), examples: fileListExamples } } },
         404: jsonError("Asset not found"),
+        409: jsonError("No list is available. Extraction is pending or running (`files_not_ready`), or the archive cannot be listed after extraction finished, failed or was skipped (`files_not_readable`)."),
       },
     }),
     param(idParamSchema),
@@ -81,7 +83,10 @@ export function registerListFilesRoute(app: Hono<AppEnv>) {
       const lines = source && (await linesInPlace(archiveDeps, source, prefix));
       if (lines) return ndjson(lines);
     }
-    return ndjson("");
+    const { status } = served?.version ?? asset;
+    return status === "pending" || status === "extracting"
+      ? problem(c, "files_not_ready", "The file list is not ready. Try again after extraction.")
+      : problem(c, "files_not_readable", "The archive cannot be listed.");
   });
 }
 
@@ -106,20 +111,22 @@ function followedBy(
   first: ReadableStream<Uint8Array>,
   openNext: () => Promise<ReadableStream<Uint8Array> | null>,
 ): ReadableStream<Uint8Array> {
-  let reader: ReadableStreamDefaultReader<Uint8Array> | null = first.getReader();
+  let reader = first.getReader();
   let opened = false;
   return new ReadableStream({
     async pull(controller) {
-      while (reader) {
+      for (;;) {
         const { done, value } = await reader.read();
         if (!done) return controller.enqueue(value);
-        reader = opened ? null : ((await openNext())?.getReader() ?? null);
+        if (opened) return controller.close();
+        const next = await openNext();
+        if (!next) throw new Error("Cannot complete the file list");
+        reader = next.getReader();
         opened = true;
       }
-      controller.close();
     },
     async cancel(reason) {
-      await reader?.cancel(reason);
+      await reader.cancel(reason);
     },
   });
 }
@@ -157,15 +164,16 @@ export function entryLines(
 export function filterNdjsonByPrefix(prefix: string, onPath?: (path: string) => void): TransformStream<string, string> {
   const passes = (line: string): boolean => {
     if (!line) return false;
-    if (!prefix && !onPath) return true;
+    let path: unknown;
     try {
-      const { path } = JSON.parse(line) as { path: string };
-      if (!path.startsWith(prefix)) return false;
-      onPath?.(path);
-      return true;
+      path = JSON.parse(line).path;
     } catch {
-      return false; // a malformed line is left out
+      throw new Error("Invalid file list entry");
     }
+    if (typeof path !== "string") throw new Error("Invalid file list entry");
+    if (!path.startsWith(prefix)) return false;
+    onPath?.(path);
+    return true;
   };
   const handOn = (lines: string[], controller: TransformStreamDefaultController<string>) => {
     const passed = lines.filter(passes);
