@@ -5789,7 +5789,7 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
-          "503": {
+          "501": {
             "description": "The host of the chosen protocol is not configured",
             "content": {
               "application/problem+json": {
@@ -5798,6 +5798,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/TenancyUnavailable"
           }
         },
         "parameters": [
@@ -7807,7 +7810,7 @@
     "bucket_not_empty": 409,
     "bucket_without_upstream": 409,
     "project_without_workspace": 400,
-    "storage_api_unavailable": 503,
+    "storage_api_unavailable": 501,
     "authentication_required": 401,
     "invalid_token": 401,
     "unknown_account": 401,
