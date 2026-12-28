@@ -187,7 +187,7 @@ them to a local D1.
 
 ### CI/CD
 
-CI runs on push/PR to `main`:
+CI runs on every pull request and on push to `main`:
 - TypeScript type check + unit tests
 - Production build
 - Go lint + tests for containers
