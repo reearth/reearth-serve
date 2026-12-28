@@ -76,7 +76,7 @@ export function registerFileCommands(program: Command, file: Command) {
             console.log("No files (extraction may be in progress)");
             return;
           }
-          const maxSize = Math.max(...files.map((f) => formatBytes(f.size).length));
+          const maxSize = files.reduce((width, f) => Math.max(width, formatBytes(f.size).length), 0);
           for (const f of files) {
             const size = formatBytes(f.size).padStart(maxSize);
             console.log(`${size}  ${f.contentType.padEnd(30)}  ${f.path}`);
