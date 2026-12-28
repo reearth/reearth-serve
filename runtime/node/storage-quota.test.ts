@@ -1,3 +1,4 @@
+import { withDetail } from "../../core/errors.testing";
 import { gzipSync } from "node:zlib";
 // Storage quotas and usage in the API through the real routes
 // and SQLite stores (ADR-004).
@@ -104,7 +105,7 @@ const takeRoom = (size: number) => runtime.deps.storageUsage.increment("project:
 /** Runs the sweep as it will run once refused bytes have waited out their grace period. */
 const sweepLater = () =>
   sweepBlobs(runtime.deps, new SubrequestBudget(1000), Date.now() + BLOB_GRACE_MS + 60_000);
-const REFUSED = { status: 413, body: { error: "Storage quota exceeded for this project" } };
+const REFUSED = { status: 413, body: withDetail("Storage quota exceeded for this project") };
 
 describe("uploads against a project quota of 100 bytes", () => {
   beforeEach(() => start({ STORAGE_QUOTA_PROJECT_BYTES: "100" }));
@@ -420,14 +421,14 @@ test("the anonymous quota is shared by every anonymous session", async () => {
   await start({ STORAGE_QUOTA_ANONYMOUS_BYTES: "100" });
   const anonymous = () => call("POST", "/assets", new Uint8Array(60), { "Content-Length": "60", "X-Filename": "f.bin" });
   expect((await anonymous()).status).toBe(201);
-  expect(await anonymous()).toMatchObject({ status: 413, body: { error: "Storage quota exceeded for anonymous uploads" } });
+  expect(await anonymous()).toMatchObject({ status: 413, body: withDetail("Storage quota exceeded for anonymous uploads") });
 });
 
 test("anonymous sessions have a limit of their own, so that they cannot use up the room of others", async () => {
   await start({ STORAGE_QUOTA_ANONYMOUS_BYTES: "100" });
   const open = (size: number) => call("POST", "/assets/uploads", JSON.stringify({ filename: "p.bin", size, sha256: zeros(size) }), { "Content-Type": "application/json" });
   const send = (size: number) => call("POST", "/assets", new Uint8Array(size), { "Content-Length": String(size), "X-Filename": "f.bin" });
-  const REFUSED_ANONYMOUS = { status: 413, body: { error: "Storage quota exceeded for anonymous uploads" } };
+  const REFUSED_ANONYMOUS = { status: 413, body: withDetail("Storage quota exceeded for anonymous uploads") };
   for (let i = 0; i < 4; i++) expect((await open(22)).status).toBe(201);
   expect(await open(13)).toMatchObject(REFUSED_ANONYMOUS);
   expect((await send(60)).status).toBe(201);
@@ -455,8 +456,7 @@ test("a session that cannot be saved gives its room back", async () => {
   await start({ STORAGE_QUOTA_PROJECT_BYTES: "100" });
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.spyOn(runtime.deps.uploadSessions, "save").mockRejectedValueOnce(new Error("down"));
-  // The answer is a server error in plain text.
-  await expect(openSession({ filename: "p.bin", size: 60 })).rejects.toThrow("Internal S");
+  expect(await openSession({ filename: "p.bin", size: 60 })).toMatchObject({ status: 500, body: { code: "internal_error" } });
   expect((await openSession({ filename: "p.bin", size: 60 })).status).toBe(201);
 });
 
@@ -465,7 +465,7 @@ test("the workspace quota adds up its projects", async () => {
   const { workspace } = (await call("POST", "/workspaces", JSON.stringify({ name: "W" }), { ...owner, "Content-Type": "application/json" })).body;
   for (const id of ["a", "b"]) await runtime.deps.projects.save({ id, name: id, createdAt: 1, updatedAt: 1, ownerId: "u1", workspaceId: workspace.id });
   expect((await upload(60, { project: "a" })).status).toBe(201);
-  expect(await upload(60, { project: "b" })).toMatchObject({ status: 413, body: { error: "Storage quota exceeded for this workspace" } });
+  expect(await upload(60, { project: "b" })).toMatchObject({ status: 413, body: withDetail("Storage quota exceeded for this workspace") });
 
   expect((await call("GET", `/workspaces/${workspace.id}`)).body.workspace.storageUsage).toMatchObject({ totalSize: 60, assetCount: 1 });
   const hidden = await call("GET", `/workspaces/${workspace.id}`, undefined, stranger);

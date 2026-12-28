@@ -1,6 +1,11 @@
-import { createWriteStream, existsSync, mkdirSync, readdirSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { randomUUID } from "node:crypto";
+import {
+  accessSync, constants, createWriteStream, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, statSync, unlinkSync,
+  type BigIntStats,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import { Writable } from "node:stream";
+import { z } from "zod";
 import type { AssetMetadata, AssetVersion, FileEntry, Job, StorageUsage } from "../shared/api";
 import { loadConfig, loadCredentials, loadStoredCredentials, loadOrCreateSessionId, loadSessionId, saveSessionId } from "./config";
 import { refreshAccessToken } from "./auth";
@@ -17,6 +22,11 @@ export function output(data: unknown, json: boolean) {
   }
 }
 
+export function formatExpiry(at: number | null | undefined): string {
+  if (at == null || at <= 0) return "never";
+  return new Date(at).toISOString();
+}
+
 export function formatAsset(asset: AssetMetadata): string {
   const lines = [
     `ID:           ${asset.id}`,
@@ -24,7 +34,7 @@ export function formatAsset(asset: AssetMetadata): string {
     `Content-Type: ${asset.contentType}`,
     `Size:         ${formatBytes(asset.size)}`,
     `Created:      ${new Date(asset.createdAt).toISOString()}`,
-    `Expires:      ${new Date(asset.expiresAt).toISOString()}`,
+    `Expires:      ${formatExpiry(asset.expiresAt)}`,
   ];
   if (asset.contentEncoding) lines.push(`Encoding:     ${asset.contentEncoding}`);
   if (asset.originalSize) lines.push(`Original:     ${formatBytes(asset.originalSize)}`);
@@ -94,8 +104,8 @@ export function formatJob(job: Job): string {
     `Updated:   ${new Date(job.updatedAt).toISOString()}`,
   ];
   if (job.failureClass) lines.push(`Failure class: ${job.failureClass}`);
-  if (job.startedAt) lines.push(`Started:   ${new Date(job.startedAt).toISOString()}`);
-  if (job.completedAt) lines.push(`Completed: ${new Date(job.completedAt).toISOString()}`);
+  if (job.startedAt != null) lines.push(`Started:   ${new Date(job.startedAt).toISOString()}`);
+  if (job.completedAt != null) lines.push(`Completed: ${new Date(job.completedAt).toISOString()}`);
   if (job.totalFiles) {
     const pct = job.fileCount ? Math.round((job.fileCount / job.totalFiles) * 100) : 0;
     lines.push(`Progress:  ${job.fileCount ?? 0}/${job.totalFiles} files (${pct}%)`);
@@ -135,30 +145,64 @@ export function parseDuration(value: string, flag: string): number {
   return Number(match[1]) * DURATION_UNITS[match[2] || "s"];
 }
 
-/** Print a failure as one line. Text from a server may hold line breaks or control characters. */
-export function printError(e: unknown): void {
+export class CliError extends Error {
+  constructor(message: string, readonly fields: Record<string, unknown>) {
+    super(message);
+  }
+}
+
+export function errorText(e: unknown): string {
   const parts = e instanceof Error ? [e.message, e.cause instanceof Error ? e.cause.message : ""] : [String(e)];
-  console.error(`Error: ${parts.filter(Boolean).join(": ").replace(/[\s\p{Cc}]+/gu, " ").trim()}`);
+  return parts.filter(Boolean).join(": ").replace(/[\s\p{Cc}]+/gu, " ").trim();
+}
+
+export async function printError(e: unknown, json: boolean): Promise<void> {
+  const error = errorText(e);
+  const fields = e instanceof CliError ? e.fields : {};
+  const line = json ? JSON.stringify({ ok: false, error, ...fields }) : `Error: ${error}`;
+  const stream = json ? process.stdout : process.stderr;
+  await new Promise<void>(done => stream.write(line + "\n", () => done()));
 }
 
 // --- HTTP helpers ---
 
-/** A refusal from the API. `reason` is the `error` field of the body, or the body itself. */
-export class ApiError extends Error {
-  constructor(readonly status: number, readonly reason: string) {
-    super(`${status}: ${reason}`);
+const fieldError = z.object({ field: z.string(), code: z.string().optional(), detail: z.string() });
+type Refusal = { detail: string; code?: string; errors?: z.infer<typeof fieldError>[] };
+const refusal: z.ZodType<Refusal> = z.union([
+  z.object({ detail: z.string(), code: z.string(), errors: z.array(fieldError).optional().catch(undefined) }),
+  z.object({ error: z.string(), code: z.string().optional().catch(undefined) }).transform(({ error, code }) => ({ detail: error, code })),
+  z.object({ error: z.array(z.object({
+    path: z.array(z.union([z.string(), z.number()])).default([]), code: z.string().optional(), message: z.string(),
+  })) }).transform(({ error }) => ({
+    detail: "", errors: error.map(({ path, code, message }) => ({ field: path.join("."), code, detail: message })),
+  })),
+  z.object({ success: z.literal(false), error: z.array(z.unknown()) }).transform(() => ({ detail: "Invalid request" })),
+]);
+
+export class ApiError extends CliError {
+  constructor(readonly status: number, readonly refusal: Refusal | undefined, text: string, what?: string) {
+    const errors = refusal?.errors;
+    const messages = errors?.map(({ field, detail }) => field ? `${field}: ${detail}` : detail).join("; ");
+    const reason = refusal ? [refusal.detail, messages].filter(Boolean).join(": ") : text;
+    super(what ? `${what} failed (${status}): ${reason}` : `${status}: ${reason}`, {
+      status, code: refusal?.code, errors: errors?.length ? errors : undefined,
+    });
+  }
+
+  get code() {
+    return this.refusal?.code;
   }
 }
 
-async function apiError(res: Response): Promise<ApiError> {
+export async function apiError(res: Response, what?: string): Promise<ApiError> {
   const text = await res.text();
+  let body: unknown;
   try {
-    const { error } = JSON.parse(text) as { error?: unknown };
-    if (typeof error === "string") return new ApiError(res.status, error);
+    body = JSON.parse(text);
   } catch {
-    // Not JSON, such as an error page from a proxy.
+    // A proxy may send an error page.
   }
-  return new ApiError(res.status, text);
+  return new ApiError(res.status, refusal.safeParse(body).data, text, what);
 }
 
 const TOKEN_REFRESH_BUFFER_MS = 60 * 1000; // refresh 60s before expiry
@@ -287,8 +331,9 @@ export async function apiDelete(endpoint: string, path: string): Promise<void> {
   const res = await fetch(`${endpoint}${path}`, { method: "DELETE", headers });
   adoptSessionId(res, headers);
 
-  if (!res.ok) {
-    throw await apiError(res);
+  if (!res.ok) throw await apiError(res);
+  if (res.status !== 204) {
+    throw new CliError(`Deletion is not confirmed: expected HTTP 204, received ${res.status}`, { status: res.status });
   }
 }
 
@@ -302,9 +347,9 @@ export function parseSrc(src: string): { assetId: string; filePath: string | nul
   return { assetId: src.slice(0, colonIdx), filePath: src.slice(colonIdx + 1) };
 }
 
-export class DownloadFailed extends Error {
+export class DownloadFailed extends CliError {
   constructor(readonly status: number, url: string) {
-    super(`Download failed (${status}): ${url}`);
+    super(`Download failed (${status}): ${url}`, { status });
   }
 }
 
@@ -324,6 +369,18 @@ export function unservableSummary(counts: Record<Unservable, number>): string[] 
   return parts;
 }
 
+const openDownloads = new Set<string>();
+
+process.once("exit", () => {
+  for (const path of openDownloads) {
+    try {
+      unlinkSync(path);
+    } catch {
+      // Keep the original failure and try the remaining files.
+    }
+  }
+});
+
 export async function downloadFile(
   url: string,
   dest: string,
@@ -342,25 +399,59 @@ export async function downloadFile(
   }
 
   mkdirSync(dirname(dest), { recursive: true });
-  const ws = createWriteStream(dest);
+  const current = lstatSync(dest, { throwIfNoEntry: false });
+  let path = dest;
+  let fd: number | undefined;
+  if (current?.isFile()) {
+    accessSync(dest, constants.W_OK);
+    path = join(dirname(dest), `.serve-${randomUUID()}`);
+    fd = openSync(path, "wx", 0o600);
+    openDownloads.add(path);
+    fchmodSync(fd, current.mode & 0o777);
+  }
+  const ws = createWriteStream(path, { fd });
   await res.body.pipeTo(Writable.toWeb(ws) as WritableStream<Uint8Array>);
-  return true; // downloaded
+  if (fd !== undefined) {
+    renameSync(path, dest);
+    openDownloads.delete(path);
+  }
+  return true;
 }
 
-export function listLocalFiles(dir: string): string[] {
+const fileId = ({ dev, ino }: BigIntStats) => `${dev}:${ino}`;
+
+export function targetId(path: string): string | undefined {
+  try {
+    return fileId(statSync(path, { bigint: true }));
+  } catch (error) {
+    if (error instanceof Error && "code" in error) {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR" || error.code === "ELOOP" || error.code === "ENAMETOOLONG") return undefined;
+    }
+    throw error;
+  }
+}
+
+export function extraLocalFiles(dir: string, listed: ReadonlySet<string>): string[] {
+  if (!targetId(dir)) return [];
+  const needed = new Set<string>();
+  for (const name of listed) {
+    const id = targetId(join(dir, name));
+    if (id) needed.add(id);
+  }
+
   const results: string[] = [];
-  if (!existsSync(dir)) return results;
-  function walk(d: string) {
+  const walk = (d: string, prefix: string) => {
     for (const entry of readdirSync(d, { withFileTypes: true })) {
       const full = join(d, entry.name);
-      if (entry.isDirectory()) {
-        walk(full);
-      } else {
-        results.push(relative(dir, full));
+      const name = prefix + entry.name;
+      if (entry.isDirectory()) walk(full, name + "/");
+      else if (!entry.isSymbolicLink() && !listed.has(name)) {
+        const id = fileId(lstatSync(full, { bigint: true }));
+        if (!needed.has(id)) results.push(full);
       }
     }
-  }
-  walk(dir);
+  };
+  walk(dir, "");
   return results;
 }
 
@@ -431,20 +522,20 @@ export async function promptPassword(label: string): Promise<string> {
   if (!process.stdin.isTTY) {
     throw new Error(`${label} requires a terminal; set ${SITE_PASSWORD_ENV} instead`);
   }
-  const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: true });
+  const rl = createInterface({ input: process.stdin, output: process.stderr, terminal: true });
   try {
     return await new Promise<string>((resolve) => {
       const onKeypress = (chunk: Buffer | string) => {
         // Re-print the prompt without the characters readline just echoed.
         const text = String(chunk);
         if (text !== "\r" && text !== "\n") {
-          process.stdout.write(`\r[2K${label}: `);
+          process.stderr.write(`\r[2K${label}: `);
         }
       };
       process.stdin.on("data", onKeypress);
       rl.question(`${label}: `, (answer) => {
         process.stdin.off("data", onKeypress);
-        process.stdout.write("\n");
+        process.stderr.write("\n");
         resolve(answer);
       });
     });

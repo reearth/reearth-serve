@@ -2,7 +2,7 @@ import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { resolver, validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../../types";
-import { archiveSource, manifestKey, servedLayouts, type Layout } from "../layout";
+import { archiveSource, manifestKey, originalReplaced, servedLayouts, type Layout } from "../layout";
 import { PathSet } from "../path-set";
 import { openArchive, type ArchiveDeps, type ArchiveReader, type ArchiveSource } from "../../archive";
 import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
@@ -48,6 +48,7 @@ export function registerListFilesRoute(app: Hono<AppEnv>) {
       const layout = layouts[0];
       if (prefix && !layout.filename.startsWith(prefix)) return ndjson("");
       const head = await storage.head(layout.originalKey);
+      const replaced = head && originalReplaced(layout, head.etag);
       const etag = head && (layout.etag ?? head.etag);
       const hash = etag ? `md5:${etag.replace(/"/g, "")}` : undefined;
       // The ledger's hash of the stored bytes (ADR-017), with its integrity
@@ -58,8 +59,8 @@ export function registerListFilesRoute(app: Hono<AppEnv>) {
         path: layout.filename, size: layout.size, contentType: storedMediaType(layout.contentType),
         ...(layout.contentEncoding && { contentEncoding: layout.contentEncoding }),
         ...(hash && { hash }),
-        ...(layout.sha256 && { sha256: layout.sha256 }),
-        ...(layout.integrity && { integrity: layout.integrity }),
+        ...(!replaced && layout.sha256 && { sha256: layout.sha256 }),
+        ...(!replaced && layout.integrity && { integrity: layout.integrity }),
       };
       return ndjson(JSON.stringify(entry) + "\n");
     }

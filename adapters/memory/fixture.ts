@@ -341,6 +341,13 @@ export const SIGNING_SECRET = "test-signing-secret-at-least-32-bytes-long";
  */
 export const TEST_ITERATIONS = 1000;
 
+export function seedImageVersion(versions: MemoryVersionStore) {
+  versions.versions.set(VERSION_ID, {
+    id: VERSION_ID, assetId: ASSET_ID, version: 1, createdAt: 0,
+    type: "file", filename: "photo.png", contentType: "image/png", size: 100, status: "ready",
+  });
+}
+
 /** Protect a seeded asset with `password`, the way the PATCH endpoint would. */
 export async function protect(
   metadata: MemoryMetadataStore,
@@ -546,7 +553,8 @@ export async function fixture(overrides?: Partial<Deps>) {
         if (parent?.activeVersionId === version.id) metadata.assets.set(parent.id, { ...parent, activeVersionId: undefined });
         return versions.versions.delete(version.id);
       },
-      async deleteAsset({ asset, releasedAt }) {
+      async deleteAsset({ asset, releasedAt, ifCurrent }) {
+        if (ifCurrent !== undefined && ifCurrent !== servedBy(asset.id)) throw new NotCurrent();
         metadata.assets.delete(asset.id);
         for (const [id, v] of versions.versions) if (v.assetId === asset.id) versions.versions.delete(id);
         compat.dropAsset(asset);

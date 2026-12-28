@@ -63,7 +63,7 @@ export function assetStatusChanged(id: string, to: string | null): EventDraft {
 /** Before the update. A new password on a protected asset is a change too, with `from` equal to `to`. */
 export function assetAccessChanged(id: string, to: "public" | "password" | "restricted", guard = "1 = 1"): EventDraft {
   return {
-    ...asset, type: "asset.access.changed",
+    ...asset, type: "asset.access_changed",
     data: "json_object('assetId', a.id, 'from', COALESCE(a.access, 'public'), 'to', ?2)",
     from: `${FROM_ASSET} AND (COALESCE(a.access, 'public') <> ?2 OR ?2 = 'password') AND ${guard}`, args: [id, to],
   };
@@ -72,7 +72,7 @@ export function assetAccessChanged(id: string, to: "public" | "password" | "rest
 /** Before the update. */
 export function activeVersionChanged(id: string, to: string | null): EventDraft {
   return {
-    ...asset, type: "asset.active_version.changed",
+    ...asset, type: "asset.active_version_changed",
     data: "json_object('assetId', a.id, 'from', a.active_version_id, 'to', ?2)",
     from: `${FROM_ASSET} AND a.active_version_id IS NOT ?2`, args: [id, to],
   };

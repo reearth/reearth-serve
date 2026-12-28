@@ -105,19 +105,18 @@ export const uploadEncodingSchema = enumComponent("UploadEncoding", z.enum(["gzi
 
 /**
  * A machine-readable reason on an error response, for the errors a client
- * acts on differently (ADR-017 P5). Most errors carry none; the message in
- * `error` is for people and may change, the code does not.
+ * acts on differently (ADR-017 P5). The detail is for people and may change.
  *
  * - `checksum_mismatch` (422) — the declared SHA-256 does not match the bytes;
  *   nothing was stored. An empty body with a declared hash other than the
  *   hash of zero bytes gets this too: there is no hash-only upload. Labelled
- *   gzip, an empty body answers 400 without a code instead.
+ *   gzip, an empty body answers 400 instead.
  * - `upload_under_verification` (409) — a new version while the asset's
  *   declared first upload is still `integrity: pending`. Retry once the
  *   asset's `integrity` is `verified`; if the asset is gone, the first upload
  *   was rejected.
  * - `verification_stopped` (409): the same, but the verification has run out
- *   of retries. Retry the job that `error` names; waiting does not help.
+ *   of retries. Retry the job that `detail` names; waiting does not help.
  * - `blob_unavailable` (409) — a direct upload could not be stored because of
  *   a concurrent change on the server; nothing was stored. Retry at once.
  *
@@ -520,7 +519,7 @@ export const fileEntrySchema = component("FileEntry", z.object({
    * listed in place. When `contentEncoding` is set the hash is of the encoded
    * bytes, not of what a decompressing client ends up with.
    */
-  sha256: z.string().optional(),
+  sha256: z.string().optional().describe("Recorded SHA-256 of the stored bytes. For a single file, omitted with `integrity` if the object's current tag differs from its recorded completion tag, unless the file has moved to a shared blob."),
   integrity: integritySchema.optional(),
 }));
 
@@ -646,6 +645,22 @@ export const signedUrlSchema = component("SignedUrl", z.object({
 
 // --- Error response ---
 
+export const ERROR_CODES = {
+  checksum_mismatch: 422, upload_under_verification: 409, verification_stopped: 409, blob_unavailable: 409,
+  route_not_found: 404, method_not_allowed: 405, invalid_json: 400, invalid_request: 400,
+  body_incomplete: 400, body_timeout: 408, body_too_large: 413, server_busy: 503, internal_error: 500,
+} as const satisfies Record<string, number>;
+
+export const MAX_FIELD_ERRORS = 20;
+
+export const problemSchema = component("Problem", z.object({
+  title: z.string(),
+  status: z.number().int(),
+  code: z.string().describe("Only codes listed in x-error-codes are stable. New codes can appear."),
+  detail: z.string(),
+  errors: z.array(z.object({ field: z.string(), code: z.string(), detail: z.string() })).max(MAX_FIELD_ERRORS).optional(),
+}));
+
 export const errorResponseSchema = component("Error", z.object({
   error: z.string(),
   code: errorCodeSchema.optional(),
@@ -685,7 +700,7 @@ export type CreateUploadSessionBody = z.infer<typeof createUploadSessionBodySche
 export type CompleteUploadBody = z.infer<typeof completeUploadBodySchema>;
 export type UpdateJobStatusBody = z.infer<typeof updateJobStatusBodySchema>;
 export type ErrorResponse = z.infer<typeof errorResponseSchema>;
-export type ErrorCode = z.infer<typeof errorCodeSchema>;
+export type ErrorCode = keyof typeof ERROR_CODES;
 export type UploadEncoding = z.infer<typeof uploadEncodingSchema>;
 export type FileEntry = z.infer<typeof fileEntrySchema>;
 export type UpdateAssetBody = z.infer<typeof updateAssetBodySchema>;

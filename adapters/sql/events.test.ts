@@ -5,7 +5,7 @@ import { MAX_OPEN_DELIVERIES_PER_PROJECT } from "../../core/webhook/model";
 import { EVENT_TYPES, isEventFilter, matchesFilter } from "../../core/event/model";
 import { eventReads } from "./event-reads-fixture";
 import { EventRecorder, ENDPOINT_WANTS_EVENT_SQL } from "./events";
-import { assetCreated, assetDeleted, assetStatusChanged, eventContentType, siteHostTaken } from "./event-drafts";
+import { activeVersionChanged, assetAccessChanged, assetCreated, assetDeleted, assetStatusChanged, eventContentType, siteHostTaken } from "./event-drafts";
 
 let db: SqlClient;
 beforeEach(() => { db = createSqliteClient(":memory:", [DOMAIN_MIGRATIONS]); });
@@ -120,6 +120,34 @@ describe("EventRecorder", () => {
     }
     expect(await all("SELECT id FROM events")).toHaveLength(1);
   });
+});
+
+test("each matching subscription gets one delivery even when several filters match", async () => {
+  await addEndpoint("all", "p1", ["*", "asset.*"]);
+  await addEndpoint("access", "p1", ["asset.access.changed", "asset.access.*", "asset.access_changed"]);
+  await addEndpoint("active", "p1", ["asset.active_version.*"]);
+  const recorder = new EventRecorder(db, { webhooks: true });
+  await recorder.batch([insertAsset("a1", "p1"), assetAccessChanged("a1", "restricted"), activeVersionChanged("a1", "v1")]);
+  expect((await all("SELECT endpoint_id, event_type FROM webhook_deliveries ORDER BY endpoint_id, event_type"))
+    .map(row => [row.endpoint_id, row.event_type])).toEqual([
+    ["access", "asset.access_changed"], ["active", "asset.active_version_changed"],
+    ["all", "asset.access_changed"], ["all", "asset.active_version_changed"],
+  ]);
+});
+
+test.each(["access", "active_version"])("SQL and local filters match both %s names", async (field) => {
+  const old = `asset.${field}.changed`;
+  const current = `asset.${field}_changed`;
+  for (const filter of [old, current, `asset.${field}.*`]) {
+    expect(isEventFilter(filter)).toBe(true);
+    for (const type of [old, current, "asset.created"]) {
+      const { rows } = await db.execute(
+        `SELECT ${ENDPOINT_WANTS_EVENT_SQL} AS wants FROM (SELECT ?1 AS type) e, (SELECT ?2 AS events) w`, [type, JSON.stringify([filter])],
+      );
+      expect(matchesFilter(filter, type)).toBe(type !== "asset.created");
+      expect(Boolean(rows[0].wants)).toBe(type !== "asset.created");
+    }
+  }
 });
 
 test("the SQL filter and the TypeScript filter agree on every type", async () => {

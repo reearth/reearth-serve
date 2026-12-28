@@ -54,6 +54,7 @@ They would tell a caller why a request was refused, such as whether an asset exi
 
 - A middleware that answers gives its own pattern. A bad token on the API has the route `/*`, and an unknown API path has `/api/v1/*`.
 - A request that is answered before its app is chosen, such as one to an unknown site host, has the surface `api` and the route `/*`.
+- On Cloudflare, a request that fails because a setting is wrong has no line. The error log names the setting.
 - The S3-compatible API has one route, `/*`. Its operations differ only by `method`.
 - A Worker's clock moves only when it waits for I/O. `ms` there does not hold processor time.
 - A `put` of an upload lasts as long as its body takes to arrive, so `store.ms` of an upload is mostly the client's connection.

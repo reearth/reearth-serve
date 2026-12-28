@@ -171,7 +171,7 @@ describe("new versions while the first upload is verified", () => {
 
   test("says so when the first upload was rejected and the asset is gone", async () => {
     fakeServer((req) => (req.method === "GET" ? { status: 404, json: { error: "Asset not found" } } : conflict("upload_under_verification")));
-    await expect(uploadVersionDirect("http://srv", "a1", p(), 60_000, deps())).rejects.toThrow(/failed verification/);
+    await expect(uploadVersionDirect("http://srv", "a1", p(), 60_000, deps())).rejects.toMatchObject({ fields: { status: 404 }, message: expect.stringMatching(/failed verification/) });
   });
 
   const viaSession = () => {
@@ -262,7 +262,9 @@ describe("new versions while the first upload is verified", () => {
 
   test("a zero wait fails at once without polling", async () => {
     const requests = fakeServer(() => conflict("upload_under_verification"));
-    await expect(uploadVersionDirect("http://srv", "a1", p(), 0, deps())).rejects.toThrow(/still being verified/);
+    await expect(uploadVersionDirect("http://srv", "a1", p(), 0, deps())).rejects.toMatchObject({
+      fields: { status: 409, code: "upload_under_verification" }, message: expect.stringMatching(/still being verified/),
+    });
     expect(requests).toHaveLength(1);
   });
 });
@@ -462,7 +464,9 @@ describe("upload sessions", () => {
     test.each([[[403]], [[412]], [[501]], [[429, 412]], [[409, 412]]])("is an error, and is not sent again: %j", async (answers) => {
       const { length } = answers;
       const requests = store(answers);
-      await expect(uploadViaSession("http://srv", p(), deps())).rejects.toThrow(/failed \((403|412|501)\)/);
+      await expect(uploadViaSession("http://srv", p(), deps())).rejects.toMatchObject({
+        fields: { status: answers.at(-1) }, message: expect.stringMatching(/failed \((403|412|501)\)/),
+      });
       expect(sent(requests)).toHaveLength(1 + length);
     });
   });
@@ -532,6 +536,23 @@ describe("versions through a session", () => {
 
   test("a 404 that is not this API's means the server has no such route", async () => {
     fakeServer(() => ({ status: 404, headers: { "Content-Type": "text/plain" } }));
+    expect(await uploadVersionViaSession("http://srv", "a1", upload(), 0, deps())).toBeNull();
+  });
+
+  test.each([400, 401, 403, 404, 409, 413, 422, 429, 500, 503])("both API formats refuse the session with %i", async (status) => {
+    for (const json of [{ error: "Refused", code: "denied" }, { detail: "Refused", code: "denied" }]) {
+      const requests = fakeServer(() => ({ status, json, headers: { "Content-Type": "text/plain" } }));
+      await expect(uploadVersionViaSession("http://srv", "a1", upload(), 0, deps())).rejects.toMatchObject({
+        status, code: "denied", message: `Upload session creation failed (${status}): Refused`,
+      });
+      expect(requests).toHaveLength(1);
+    }
+  });
+
+  test("only an unrecognized 404 allows direct upload", async () => {
+    fakeServer(() => ({ status: 500, json: { message: "Server error" } }));
+    await expect(uploadVersionViaSession("http://srv", "a1", upload(), 0, deps())).rejects.toMatchObject({ status: 500 });
+    fakeServer(() => ({ status: 404, json: { message: "Route missing" } }));
     expect(await uploadVersionViaSession("http://srv", "a1", upload(), 0, deps())).toBeNull();
   });
 

@@ -1,5 +1,5 @@
-import { describe, expect, test } from "vitest";
-import { ASSET_ID, protect, VERSION_ID } from "../../adapters/memory/fixture";
+import { describe, expect, test, vi } from "vitest";
+import { ASSET_ID, protect, seedImageVersion, VERSION_ID } from "../../adapters/memory/fixture";
 import { siteFixture } from "../../adapters/memory/site-fixture";
 import { versionThumbKey } from "../asset/usecase/shared";
 import { put } from "../../runtime/node/thumbnail-fixture";
@@ -11,6 +11,7 @@ const write = (f: Fixture, text: string) =>
 
 async function thumbnailed() {
   const f = await siteFixture({ role: "viewer" });
+  seedImageVersion(f.versions);
   await write(f, "first");
   return f;
 }
@@ -22,14 +23,25 @@ describe.each([
   ["an asset URL", ASSET_ID, "public, max-age=0, must-revalidate"],
   ["a version URL", VERSION_ID, "public, max-age=31536000, immutable"],
 ])("at %s", (_, id, cacheControl) => {
-  test.each(["/_thumbs/md.webp", "/site.zip?thumb=md"])("%s has a tag, and a matching one answers 304 without a body", async (form) => {
+  test.each(["/_thumbs/md.webp", "/photo.png?thumb=md", "/_thumbs/xs.webp?thumb=md"])("%s has a tag, and a matching one answers 304 without a body", async (form) => {
     const f = await thumbnailed();
+    const find = vi.spyOn(f.versions, "findServed");
+    const read = vi.spyOn(f.storage, "get");
+    const head = vi.spyOn(f.storage, "head");
     const full = await get(f, id, {}, form);
+    expect(find).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(head).not.toHaveBeenCalled();
     expect(full.status).toBe(200);
     expect(await full.text()).toBe("first");
     expect(full.headers.get("Cache-Control")).toBe(cacheControl);
     const etag = full.headers.get("ETag")!;
     expect(etag).toMatch(/^"[^"]+"$/);
+
+    const headersOnly = await f.app.request(`/files/${id}${form}`, { method: "HEAD" });
+    expect([headersOnly.status, await headersOnly.text()]).toEqual([200, ""]);
+    expect(headersOnly.headers.get("Content-Length")).toBe("5");
+    expect(Object.fromEntries(headersOnly.headers)).toEqual(Object.fromEntries(full.headers));
 
     const same = await get(f, id, { "If-None-Match": `"other", W/${etag}` }, form);
     expect(same.status).toBe(304);
@@ -72,6 +84,20 @@ describe("access is checked before the tag", () => {
     else await f.metadata.setProtection(ASSET_ID, { access });
     const proof = access === "password" ? { Authorization: `Basic ${btoa("v:pw")}` } : f.auth;
 
+    const refusal = await get(f, ASSET_ID, {}, "/photo.png");
+    expect(refusal.status).toBe(401);
+    const body = await refusal.text();
+    for (const form of ["/photo.png?thumb=x", "/_thumbs/a.webp", "/_thumbs/md.webp?thumb="]) {
+      const denied = await get(f, ASSET_ID, {}, form);
+      expect([denied.status, await denied.text()]).toEqual([refusal.status, body]);
+      expect(denied.headers.get("WWW-Authenticate")).toBe(refusal.headers.get("WWW-Authenticate"));
+      const invalid = await get(f, ASSET_ID, proof, form);
+      expect(invalid.status).toBe(400);
+      if (access === "restricted") expect(invalid.headers.get("Cache-Control")).toBe("no-store");
+    }
+    const missing = await get(f, ASSET_ID, proof, "/photo.png?thumb=xs");
+    expect(missing.status).toBe(404);
+    expect(missing.headers.get("Cache-Control")).toContain(access === "password" ? "private" : "no-store");
     for (const id of [ASSET_ID, VERSION_ID]) {
       for (const tag of [etag, "*"]) {
         const refused = await get(f, id, { "If-None-Match": tag });

@@ -1,3 +1,4 @@
+import { withDetail } from "../core/errors.testing";
 import { decodeJwt } from "jose";
 import { afterEach, beforeAll, describe, expect, test } from "vitest";
 import { BASE, signToken, uploadFile, uploadFileWithAuth } from "./helpers";
@@ -34,7 +35,7 @@ const createProject = (caller: Caller, workspace = workspaceId) =>
 const claimHost = (caller: Caller, assetId: string | undefined) =>
   serve(caller, "POST", `/assets/${assetId}/hosts`, { hostname: `h-${Date.now()}` });
 
-const UNAVAILABLE = { status: 503, body: { error: "Authorization service unavailable" } };
+const UNAVAILABLE = { status: 503, body: withDetail("Authorization service unavailable") };
 
 describe("Serve with an external directory", () => {
   let project = "";
@@ -96,7 +97,7 @@ describe("Serve with an external directory", () => {
     expect((await createProject(admin)).status).toBe(201);
     expect((await createProject(editor)).status).toBe(403);
     expect(await serve(owner, "POST", "/projects", { name: "ownerless" })).toMatchObject({
-      status: 400, body: { error: "workspaceId is required" },
+      status: 400, body: withDetail("workspaceId is required"),
     });
   });
 
@@ -141,7 +142,7 @@ describe("Serve with an external directory", () => {
   test("a valid token the directory refuses answers the neutral 401", async () => {
     for (const caller of [fixture.unknown, fixture.disabled]) {
       expect(await serve(caller, "GET", "/me")).toMatchObject({
-        status: 401, body: { error: "No directory user is linked to this identity" },
+        status: 401, body: withDetail("No directory user is linked to this identity"),
       });
     }
   });

@@ -1,3 +1,4 @@
+import { withDetail } from "../../core/errors.testing";
 // Deleting a project through the real app, on the SQL stores and on the memory ones.
 import { createHash } from "node:crypto";
 import { describe, expect, test } from "vitest";
@@ -33,7 +34,7 @@ const presignedUrls: PresignedUrlGenerator = {
 async function sqlDeps(): Promise<Deps> {
   const { deps } = buildNodeRuntime({ SIGNING_SECRET: "x".repeat(32) });
   const { scope } = await deps.tenancy.enter(null);
-  await scope.admin!.members.save({ workspaceId: WORKSPACE_ID, userId: USER, role: "owner", createdAt: 0, updatedAt: 0 });
+  await scope.admin!.workspaces.create({ id: WORKSPACE_ID, name: "W", createdAt: 0, updatedAt: 0 }, USER);
   return { ...deps, auth: (await siteFixture()).deps.auth, presignedUrls };
 }
 
@@ -122,7 +123,7 @@ describe.each([["sql", sqlDeps], ["memory", memoryDeps]] as const)("project dele
     const refused = await f.deleteProject();
 
     expect(refused.status).toBe(409);
-    expect(await refused.json()).toEqual({ error: "Project still has assets" });
+    expect(await refused.json()).toEqual(withDetail("Project still has assets"));
     expect((await f.call("GET", `/api/v1/projects/${PROJECT}`)).status).toBe(200);
     expect((await f.assets()).map((a) => a.id)).toEqual([asset.id]);
     expect(await f.deps.compat.listBuckets(PROJECT)).toHaveLength(1);
@@ -149,7 +150,7 @@ describe.each([["sql", sqlDeps], ["memory", memoryDeps]] as const)("project dele
     const res = await f.upload();
     expect(deleted()).toBe(204);
     expect(res.status).toBe(404);
-    expect(await res.json()).toEqual({ error: "Project not found" });
+    expect(await res.json()).toEqual(withDetail("Project not found"));
     await f.expectNothingLeft();
   });
 
@@ -206,7 +207,7 @@ describe.each([["sql", sqlDeps], ["memory", memoryDeps]] as const)("project dele
     const res = await f.call("POST", `/api/v1/assets/${asset.id}`, BYTES, { "X-Filename": "b.zip", "Content-Length": String(BYTES.length) });
     expect(deleted()).toBe(204);
     expect(res.status).toBe(404);
-    expect(await res.json()).toEqual({ error: "Asset not found" });
+    expect(await res.json()).toEqual(withDetail("Asset not found"));
     expect((await f.deps.versions.findByAssetId(asset.id)).items).toEqual([]);
     expect(f.queued).toEqual([]);
     await f.expectNothingLeft();
@@ -317,7 +318,7 @@ describe.each([["sql", sqlDeps], ["memory", memoryDeps]] as const)("project dele
     });
     expect(deleted).toBe(204);
     expect(res.status).toBe(404);
-    expect(await res.json()).toEqual({ error: "Project not found" });
+    expect(await res.json()).toEqual(withDetail("Project not found"));
     await f.deps.projects.save({ id: "other", name: "O", createdAt: 0, updatedAt: 0, ownerId: USER, workspaceId: WORKSPACE_ID });
     expect(await insertBucket({ ...late, projectId: "other" })).toBe(true);
     expect(await insertBucket({ ...late, projectId: "other" })).toBe(false);

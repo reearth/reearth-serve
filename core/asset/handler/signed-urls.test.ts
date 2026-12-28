@@ -1,3 +1,4 @@
+import { withDetail } from "../../errors.testing";
 /**
  * `POST /api/v1/assets/{id}/signed-urls` through the real app (ADR-014 §4
  * Mint): the check order, the response, and the route's CORS.
@@ -101,7 +102,7 @@ describe("refusals, in the ADR's order", () => {
     for (const id of [ASSET_ID, "0000000000000000"]) {
       const res = await mint(id, {}, stranger);
       expect(res.status).toBe(404);
-      expect(await res.json()).toEqual({ error: "Asset not found" });
+      expect(await res.json()).toEqual(withDetail("Asset not found"));
     }
   });
 

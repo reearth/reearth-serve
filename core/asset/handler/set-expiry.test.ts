@@ -1,3 +1,4 @@
+import { withDetail } from "../../errors.testing";
 import { describe, expect, test, vi } from "vitest";
 import { ASSET_ID, SINGLE_FILE_ID } from "../../../adapters/memory/fixture";
 import { siteFixture } from "../../../adapters/memory/site-fixture";
@@ -82,7 +83,7 @@ describe("the expiry of an asset without a project", () => {
       beforeTheWrite(f, async () => { first = (await f.demo({ expiresAt: EXPIRES - 2000 })).status; });
       const res = await f.demo({ expiresAt: EXPIRES - 1000, description: "after" });
       expect([first, res.status]).toEqual([200, 400]);
-      expect(await res.json()).toEqual({ error: "An asset without a project can expire sooner, not later" });
+      expect(await res.json()).toEqual(withDetail("An asset without a project can expire sooner, not later"));
       expect(f.row(SINGLE_FILE_ID)).toMatchObject({ expiresAt: EXPIRES - 2000, description: "before" });
     });
 

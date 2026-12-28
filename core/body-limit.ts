@@ -1,5 +1,6 @@
 import type { Context, MiddlewareHandler } from "hono";
 import { readCapped } from "./compat/gcs/multipart";
+import { isApiRequest, problem } from "./errors";
 import type { AppEnv } from "./types";
 
 /**
@@ -38,9 +39,13 @@ export const limitedBody: MiddlewareHandler<AppEnv> = async (c, next) => {
   try {
     read = await readBody(c.req.raw, MAX_BODY_BYTES);
   } catch {
-    return c.json({ error: "The request body ended early" }, 400);
+    const error = "The request body ended early";
+    return isApiRequest(c.req.raw) ? problem(c, "body_incomplete", error) : c.json({ error }, 400);
   }
-  if (!read) return c.json({ error: `The request body is larger than ${MAX_BODY_BYTES} bytes` }, 413);
+  if (!read) {
+    const error = `The request body is larger than ${MAX_BODY_BYTES} bytes`;
+    return isApiRequest(c.req.raw) ? problem(c, "body_too_large", error) : c.json({ error }, 413);
+  }
   c.req.raw = new Request(c.req.raw, { body: read });
   await next();
 };

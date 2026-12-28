@@ -17,6 +17,7 @@
  */
 
 import type { Hono } from "hono";
+import { jsonError } from "../openapi";
 import { describeRoute, resolver, validator as zValidator } from "hono-openapi";
 import type { Context } from "hono";
 import type { AppEnv, Deps } from "../types";
@@ -31,7 +32,7 @@ import {
 import { customHostInstructions, type CustomHostInstructions } from "./custom";
 import type { SiteHost as SiteHostDto } from "../../shared/api";
 import {
-  claimSiteHostBodySchema, errorResponseSchema, idParamSchema,
+  claimSiteHostBodySchema, idParamSchema,
   siteHostListResponseSchema, siteHostParamSchema, siteHostResponseSchema,
   siteHostVerificationFailedSchema, updateSiteHostBodySchema,
 } from "../../shared/openapi";
@@ -104,7 +105,7 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
       description: "Named hosts (ADR-013 B2) currently pointing at this asset. Released names are not listed.",
       responses: {
         200: { description: "Host list", content: { "application/json": { schema: resolver(siteHostListResponseSchema) } } },
-        404: { description: "Asset not found", content: { "application/json": { schema: resolver(errorResponseSchema) } } },
+        404: jsonError("Asset not found"),
       },
     }),
     zValidator("param", idParamSchema),
@@ -131,9 +132,9 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
         "Project archive assets only; editor or above; 20 active names per project.",
       responses: {
         201: { description: "Host claimed", content: { "application/json": { schema: resolver(siteHostResponseSchema) } } },
-        400: { description: "Invalid, reserved, taken, on cooldown, or claimed by another project and not proven yet", content: { "application/json": { schema: resolver(errorResponseSchema) } } },
-        404: { description: "Asset not found", content: { "application/json": { schema: resolver(errorResponseSchema) } } },
-        503: { description: "Site hosts are not enabled on this server", content: { "application/json": { schema: resolver(errorResponseSchema) } } },
+        400: jsonError("Invalid, reserved, taken, on cooldown, or claimed by another project and not proven yet"),
+        404: jsonError("Asset not found"),
+        503: jsonError("Site hosts are not enabled on this server"),
       },
     }),
     zValidator("param", idParamSchema),
@@ -171,7 +172,7 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
         "not active yet, the status is refreshed from the provider before answering.",
       responses: {
         200: { description: "The host", content: { "application/json": { schema: resolver(siteHostResponseSchema) } } },
-        404: { description: "Asset or host not found", content: { "application/json": { schema: resolver(errorResponseSchema) } } },
+        404: jsonError("Asset or host not found"),
       },
     }),
     zValidator("param", siteHostParamSchema),
@@ -205,10 +206,10 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
         "status.",
       responses: {
         200: { description: "Verified", content: { "application/json": { schema: resolver(siteHostResponseSchema) } } },
-        400: { description: "Not a custom domain", content: { "application/json": { schema: resolver(errorResponseSchema) } } },
-        404: { description: "Asset or host not found", content: { "application/json": { schema: resolver(errorResponseSchema) } } },
-        409: { description: "The verification record was not found", content: { "application/json": { schema: resolver(siteHostVerificationFailedSchema) } } },
-        429: { description: "Too many verification attempts", content: { "application/json": { schema: resolver(errorResponseSchema) } } },
+        400: jsonError("Not a custom domain"),
+        404: jsonError("Asset or host not found"),
+        409: { description: "The verification record was not found", content: { "application/problem+json": { schema: resolver(siteHostVerificationFailedSchema) } } },
+        429: jsonError("Too many verification attempts"),
       },
     }),
     zValidator("param", siteHostParamSchema),
@@ -251,9 +252,9 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
         "cannot be updated.",
       responses: {
         200: { description: "Host updated", content: { "application/json": { schema: resolver(siteHostResponseSchema) } } },
-        400: { description: "Neither field was given, or previews were asked for on a custom domain", content: { "application/json": { schema: resolver(errorResponseSchema) } } },
-        404: { description: "Asset or host not found", content: { "application/json": { schema: resolver(errorResponseSchema) } } },
-        409: { description: "The name has been released", content: { "application/json": { schema: resolver(errorResponseSchema) } } },
+        400: jsonError("Neither field was given, or previews were asked for on a custom domain"),
+        404: jsonError("Asset or host not found"),
+        409: jsonError("The name has been released"),
       },
     }),
     zValidator("param", siteHostParamSchema),
@@ -291,7 +292,7 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
         "verified has no cooldown.",
       responses: {
         204: { description: "Host released" },
-        404: { description: "Asset or host not found", content: { "application/json": { schema: resolver(errorResponseSchema) } } },
+        404: jsonError("Asset or host not found"),
       },
     }),
     zValidator("param", siteHostParamSchema),
@@ -315,8 +316,8 @@ export function registerProjectHostRoutes(app: Hono<AppEnv>) {
       summary: "List site hosts of a project",
       responses: {
         200: { description: "Hosts in the project", content: { "application/json": { schema: resolver(siteHostListResponseSchema) } } },
-        401: { description: "Authentication required", content: { "application/json": { schema: resolver(errorResponseSchema) } } },
-        404: { description: "Project not found", content: { "application/json": { schema: resolver(errorResponseSchema) } } },
+        401: jsonError("Authentication required"),
+        404: jsonError("Project not found"),
       },
     }),
     zValidator("param", idParamSchema),

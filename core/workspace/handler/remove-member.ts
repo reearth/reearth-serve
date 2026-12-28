@@ -4,7 +4,6 @@ import { validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../../types";
 import { accessCtx, authorizeWorkspace, deniedResponse } from "../../auth/access";
 import { canManageRole } from "../../auth/permissions";
-import { removeMember } from "../../member/usecase";
 import { requireTenancyAdmin } from "../../tenancy/middleware";
 import { workspaceMemberParamSchema } from "../../../shared/openapi";
 import { jsonError } from "../../openapi";
@@ -21,6 +20,7 @@ export function registerRemoveMemberRoute(app: Hono<AppEnv>) {
         403: jsonError("Forbidden"),
         404: jsonError("Member not found"),
         405: jsonError("Members are managed by an external directory, or the caller is a service client"),
+        409: jsonError("The membership changed meanwhile"),
       },
     }),
     zValidator("param", workspaceMemberParamSchema),
@@ -48,15 +48,11 @@ export function registerRemoveMemberRoute(app: Hono<AppEnv>) {
         return c.json({ error: "Forbidden" }, 403);
       }
 
-      try {
-        const removed = await removeMember(members, workspaceId, targetUserId);
-        if (!removed) {
-          return c.json({ error: "Member not found" }, 404);
-        }
-        return c.body(null, 204);
-      } catch (e) {
-        return c.json({ error: (e as Error).message }, 400);
-      }
+      const result = await members.remove(target, self);
+      if (result === "not_found") return c.json({ error: "Member not found" }, 404);
+      if (result === "last_owner") return c.json({ error: "Cannot remove the last owner" }, 400);
+      if (result === "changed") return c.json({ error: "The membership changed meanwhile. Try again." }, 409);
+      return c.body(null, 204);
     },
   );
 }

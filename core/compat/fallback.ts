@@ -117,8 +117,8 @@ function importsByItself(bucket: CompatBucket, key: ObjectKey): boolean {
   return place === null || (place.name !== "" && !place.name.includes("/"));
 }
 
-/** Ask the upstream for a key that names nothing in Serve, and queue its import when it has it. */
-export async function askUpstream(deps: FallbackDeps, bucket: CompatBucket, key: ObjectKey, now: number): Promise<Result<UpstreamHit | null>> {
+/** Ask the upstream for a key that names nothing in Serve, and queue its import unless a delete is checking it (null time). */
+export async function askUpstream(deps: FallbackDeps, bucket: CompatBucket, key: ObjectKey, now: number | null): Promise<Result<UpstreamHit | null>> {
   const upstream = upstreamOf(deps, bucket);
   if (upstream === "off") return { ok: true, value: null };
   const admitted = await admit(deps, bucket, key);
@@ -146,7 +146,7 @@ export async function askUpstreamPublicly(deps: FallbackDeps, bucket: CompatBuck
 }
 
 async function headed(
-  deps: FallbackDeps, upstream: Upstream, bucket: CompatBucket, key: ObjectKey, { archives }: Admitted, now: number,
+  deps: FallbackDeps, upstream: Upstream, bucket: CompatBucket, key: ObjectKey, { archives }: Admitted, now: number | null,
 ): Promise<Result<UpstreamHit | null>> {
   const head = await upstream.head(key);
   if (!head.ok) {
@@ -154,7 +154,7 @@ async function headed(
     return UNAVAILABLE;
   }
   if (!head.value) return { ok: true, value: null };
-  const imported = archives.length === 0 && importsByItself(bucket, key);
+  const imported = now !== null && archives.length === 0 && importsByItself(bucket, key);
   if (imported) {
     await deps.compat.imports.enqueue(bucket.name, [key], now, false).catch((e) => console.error(`compat: an import in ${bucket.name} was not queued:`, e));
   }

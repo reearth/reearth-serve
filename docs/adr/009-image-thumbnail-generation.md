@@ -209,7 +209,7 @@ The cost is that most photos use the container, which is slower to start and is 
 
 ### 5. Delivery
 
-Two access patterns are supported, both resolving to the same R2 objects under `_thumbs/`.
+Serve resolves the ID and checks access before interpreting either thumbnail form. An unknown ID returns `404`. Both forms select the same R2 object when the served version or unversioned asset is a single file. For an archive, `_thumbs/` is an ordinary directory and `thumb` is an ordinary query parameter, even on the archive's own URL.
 
 #### 5a. Canonical path
 
@@ -227,12 +227,9 @@ GET /files/:assetId/:filename?thumb=xs
 GET /files/:versionId/:filename?thumb=md
 ```
 
-Adding `?thumb=xs|sm|md|lg` to *any* existing file URL returns the thumbnail instead of the original. This lets consumers that already hold an asset URL (Re:Earth Visualizer scene definitions, embedded references in external systems, hardcoded URLs in user content) opt into thumbnails without URL rewriting.
+On a single file, `?thumb=xs|sm|md|lg` takes precedence over the path. Serve matches a delivery token against the source filename and returns the thumbnail as `image/webp`.
 
-Behavior:
-- The query parameter is read before the file path. When present, it wins over the path, the thumbnail of the resolved version is served, and `Content-Type` is `image/webp`.
-- Invalid values (`?thumb=foo`, `?thumb=2xl`) → 400.
-- The filename in the URL is not checked. The ID is resolved and the access mode applied as for the original, so the parameter reaches nothing the caller could not already read.
+- After access is granted, an unknown size in either form returns `400`. A valid size with no thumbnail returns `404`.
 - Query string is included in the CDN cache key (Cloudflare default behavior, no extra config needed).
 
 #### Cache headers

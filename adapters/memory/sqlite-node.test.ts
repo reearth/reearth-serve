@@ -120,6 +120,21 @@ describe("createSqliteClient migration ledger", () => {
     expect((await second.execute("SELECT value FROM kv WHERE key = ?1", ["k"])).rows).toEqual([{ value: "v" }]);
   });
 
+  test("a later boot renames stored events and records the migration once", async () => {
+    const path = join(tempDir(), "events.sqlite");
+    const old = copyOf(DOMAIN_MIGRATIONS);
+    const file = "0024_event_names.sql";
+    rmSync(join(old.dir, file));
+    await createSqliteClient(path, [old]).execute(`INSERT INTO events
+      (id, type, schema_version, project_id, timestamp, actor_type, data)
+      VALUES ('e1', 'asset.active_version.changed', 1, 'p1', 1, 'system', '{}')`);
+    for (let i = 0; i < 2; i++) {
+      const db = createSqliteClient(path);
+      expect((await db.execute("SELECT type FROM events")).rows).toEqual([{ type: "asset.active_version_changed" }]);
+      expect((await ledger(db)).filter(name => name === `domain/${file}`)).toHaveLength(1);
+    }
+  });
+
   test("a later boot applies only the files added since", async () => {
     const path = join(tempDir(), "serve.sqlite");
     const source = copyOf(NODE_MIGRATIONS);

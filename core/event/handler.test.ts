@@ -76,6 +76,31 @@ describe("listing", () => {
     expect(cursor).toBeUndefined();
   });
 
+  test.each(["access", "active_version"])("follows both spellings of %s across pages", async (field) => {
+    const old = `asset.${field}.changed`;
+    const current = `asset.${field}_changed`;
+    await insertEvents(db, [
+      { id: "first", type: old, at: AT }, { id: "other", at: AT }, { id: "second", type: current, at: AT },
+    ]);
+    const { list } = await client();
+    for (const type of [old, current, `asset.${field}.*`]) {
+      const desc = { type, order: "desc", limit: "1" };
+      const latest = await list(desc);
+      expect(latest.events).toMatchObject([{ id: "second", type: current }]);
+      expect(latest.cursor).toBeDefined();
+      const earlier = await list({ ...desc, cursor: latest.cursor! });
+      expect(earlier.events).toMatchObject([{ id: "first", type: current }]);
+      expect(earlier.cursor).toBeUndefined();
+
+      const query = { type, order: "asc", limit: "1" };
+      const first = await list(query);
+      expect(first.events).toMatchObject([{ id: "first", type: current }]);
+      const next = await list({ ...query, cursor: first.cursor! });
+      expect(next.events).toMatchObject([{ id: "second", type: current }]);
+      expect(ids(await list({ ...query, cursor: next.cursor! }))).toEqual([]);
+    }
+  });
+
   test("filters by type, prefix, asset and time", async () => {
     await insertEvents(db, [
       { id: "e1", type: "asset.created", asset: "a1", at: AT }, { id: "e2", type: "asset.version.created", asset: "a2", at: AT + 1000 },

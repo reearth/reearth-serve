@@ -32,7 +32,7 @@ export interface RestrictedRead {
   assetId: string;
   /** The version the URL resolved to. */
   versionId: string | null;
-  /** The request path, or the source filename for a thumbnail. */
+  /** The source filename for single files and thumbnails, otherwise the archive request path. */
   matchPath: AssetPath;
   carry: TokenCarry;
   authorization: string | null;

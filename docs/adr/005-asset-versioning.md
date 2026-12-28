@@ -125,7 +125,7 @@ When serving files at `/files/:id/:filename`:
 
 A version serves only its own files, and the rules and file list that go with them, whatever its status. A path it does not hold is not found. A zip that can be read in place holds its entries from the upload until its extraction finishes. From then on it holds what was extracted, as any other archive does. Two settings of [ADR-018](./018-servable-on-arrival.md) change that: other archives are then read in place as well, and an entry that extraction left out is read from the original.
 
-The one exception is an archive version uploaded before 2026-11-08 whose status is `pending`, `extracting` or `failed`. Before the 2026-11-05 amendment a version's files were extracted under the asset's prefix and its status never left `pending`, so a path it does not hold is read from there, and its URL is not cached as immutable. A zip is read in place until its extraction finishes ([ADR-018](./018-servable-on-arrival.md)), so it answers for itself even then. Retrying its extraction job extracts the archive under the version's own prefix, and the exception ends for it at `ready`. A deployment that took the amendment later retries the jobs of the archive versions it extracted before then.
+The one exception is an archive version uploaded before 2026-11-08 whose status is `pending`, `extracting` or `failed`, and only if the first upload was also an archive. Before the 2026-11-05 amendment a version's files were extracted under the asset's prefix and its status never left `pending`, so a path it does not hold is read from there, and its URL is not cached as immutable. A zip is read in place until its extraction finishes ([ADR-018](./018-servable-on-arrival.md)), so it answers for itself even then. Retrying its extraction job extracts the archive under the version's own prefix, and the exception ends for it at `ready`. A deployment that took the amendment later retries the jobs of the archive versions it extracted before then.
 
 Deleting every later version makes the asset serve its own prefix again: the original upload, and any files of versions extracted there before the amendment. Where version 0 is gone, the last later version cannot be deleted ([rule 7](#rules)). Deleting the asset withdraws them all.
 
@@ -177,7 +177,9 @@ PATCH /api/v1/assets/:id
 }
 ```
 
-Updates mutable asset fields. Supported fields: `description`, `userMeta`, `activeVersionId`, `expiresAt`. Returns the updated asset. Every field is checked before the first write, so an invalid one leaves the asset as it was. `expiresAt` is a whole number of Unix milliseconds from -(2^53 - 1) to 2^53 - 1, and 0 means never. Anything else answers `400`. A project's asset can get any expiry. An asset without a project can only expire sooner than it already does: a later time, or 0, answers `400`.
+Updates mutable asset fields. Supported fields include `description`, `userMeta`, `activeVersionId`, `expiresAt`, and `access`. Returns the updated asset. Every field is checked before the first write, so an invalid one leaves the asset as it was. `expiresAt` is a whole number of Unix milliseconds from -(2^53 - 1) to 2^53 - 1, and 0 means never. Anything else answers `400`. A project's asset can get any expiry. An asset without a project can only expire sooner than it already does: a later time, or 0, answers `400`.
+
+When a request changes `access` and other fields, Serve writes the access mode first, in a separate write. If the second write fails, the request returns an error and the new access mode stays in effect.
 
 #### Version Management
 
@@ -318,7 +320,7 @@ Version 0 leaves the events of any other version ([ADR-007](./007-webhooks-and-e
 
 - `asset.version.created` when an asset gets one, by its upload or from the cron.
 - `asset.version.updated` when its `userMeta` changes.
-- `asset.version.deleted` when it is deleted or taken back with `undo`, and `asset.active_version.changed` if it was the active version.
+- `asset.version.deleted` when it is deleted or taken back with `undo`, and `asset.active_version_changed` if it was the active version.
 
 A change of its status is a change of the asset's, so it is `asset.status_changed` only. A refused delete and a repeated run leave no event, and neither does an asset without a project.
 

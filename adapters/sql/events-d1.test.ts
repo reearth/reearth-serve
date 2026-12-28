@@ -123,3 +123,25 @@ test("a part without room under a quota is refused as such, and counts for nothi
   await expect(usage.admit(["project:p9"], 41)).rejects.toMatchObject({ kind: "project" });
   await usage.admit(["project:p9"], 40);
 }, 60_000);
+
+test("the event rename is safe to repeat on D1", async () => {
+  const { DB } = platform.env;
+  await DB.batch([
+    DB.prepare(`INSERT INTO events (id, type, schema_version, project_id, timestamp, actor_type, data)
+                VALUES ('legacy', 'asset.access.changed', 1, 'p2', 1, 'system', '{}')`),
+    DB.prepare(`INSERT INTO webhook_deliveries
+                (id, endpoint_id, project_id, event_id, event_type, kind, state, next_attempt_at, created_at, updated_at)
+                VALUES ('due', 'w2', 'p2', 'legacy', 'asset.access.changed', 'event', 'pending', 0, 1, 1)`),
+  ]);
+  for (let i = 0; i < 2; i++) {
+    await migrate(["0024_event_names.sql"]);
+    expect(await DB.prepare("SELECT type FROM events WHERE id = 'legacy'").first("type")).toBe("asset.access_changed");
+    expect(await DB.prepare("SELECT event_type FROM webhook_deliveries WHERE id = 'due'").first("event_type")).toBe("asset.access_changed");
+  }
+  const adr = readFileSync(new URL("../../docs/adr/007-webhooks-and-event-log.md", import.meta.url), "utf8");
+  const statements = adr.split("```sql\n")[1].split("```")[0].trim().split(/;\s*$/m).filter(Boolean);
+  await DB.prepare(`UPDATE webhook_endpoints SET events = '["asset.*","asset.access.*","asset.access.changed"]' WHERE id = 'wh_1'`).run();
+  await DB.batch(statements.map(sql => DB.prepare(sql)));
+  expect(await DB.prepare("SELECT events FROM webhook_endpoints WHERE id = 'wh_1'").first("events"))
+    .toBe('["asset.*","asset.access_changed"]');
+});

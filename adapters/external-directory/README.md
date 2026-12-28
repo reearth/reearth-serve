@@ -25,7 +25,7 @@ Set `EXTERNAL_DIRECTORY_URL` to the directory's base URL, the origin that serves
 | `CERBOS_ENDPOINT` | D1 or SQLite | the operator's Cerbos PDP |
 | `EXTERNAL_DIRECTORY_URL` | the external directory, read-only in Serve | the external directory, service `serve` |
 
-These values are config errors. Node exits at startup with a message that names the setting. On Workers every `/api/` and `/files` request answers `500 {"error":"Server misconfigured"}` and the log names the setting.
+These values are config errors. Node exits at startup with a message that names the setting. On Workers the log names the setting. The REST API answers `500` with code `internal_error` and detail `Server misconfigured`. Other `/api/` and `/files` requests answer `500 {"error":"Server misconfigured"}`.
 
 - Both `EXTERNAL_DIRECTORY_URL` and `CERBOS_ENDPOINT`.
 - `EXTERNAL_DIRECTORY_URL` without `OIDC_ISSUER_URL`. The directory decides only for a caller that presents a token.
@@ -53,10 +53,10 @@ A person's request that is decided in one workspace or project costs two calls, 
 With an external directory:
 
 - A workspace or a member whose directory role has no Serve role, such as `limited`, is dropped. So is an integration member, and so is a deactivated workspace (`deleted_at` set).
-- Workspace create and delete and the member routes answer `405 {"error":"Workspaces and members are managed by an external directory"}`.
-- `POST /api/v1/projects` without `workspaceId` answers `400 {"error":"workspaceId is required"}`.
+- Workspace create and delete and the member routes answer `405` with the problem detail `Workspaces and members are managed by an external directory`.
+- `POST /api/v1/projects` without `workspaceId` answers `400` with the problem detail `workspaceId is required`.
 - Workspaces and members have no `updatedAt`, and members have no `createdAt`.
-- A directory `401` answers `401 {"error":"No directory user is linked to this identity"}`. A timeout, an answer other than `200` or a body Serve cannot parse answers `503 {"error":"Authorization service unavailable"}` with `Retry-After: 5`. Serve never logs a directory response body.
+- A directory `401` answers `401` with the problem detail `No directory user is linked to this identity`. A timeout, an answer other than `200` or a body Serve cannot parse answers `503` with the problem detail `Authorization service unavailable` and `Retry-After: 5`. Serve never logs a directory response body.
 - An external directory starts on fresh Serve data. Projects created under the local directory keep a `sub` in `owner_id` and become unreachable. The same holds for a move to another directory or issuer. Stored projects keep the workspace ids of the old directory, and a workspace of the new directory that has the same id would get them.
 
 ### Renaming `ACCOUNTS_URL`

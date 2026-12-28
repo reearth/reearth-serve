@@ -338,13 +338,15 @@ are the same table, so one resolver serves both.
 
 **Validation** at creation:
 
-- DNS label: 3–63 characters, `[a-z0-9-]`, no leading/trailing hyphen.
-  Lowercased on input.
+- DNS label: 3–50 characters, `[a-z0-9-]`, no leading/trailing hyphen.
+  Lowercased on input. The limit leaves room in the 63-character DNS label
+  for `latest--` or `v{n}--` with up to ten digits.
 - **No `--` anywhere.** IDNA already forbids it at positions 3–4; B4 uses
   `--` as the preview separator, so it must never appear inside a name.
-- **Not ID-shaped.** A name matching `^[0-9a-f]{16}$` is rejected, which is
-  what lets the resolver test the ID shape first without ever consulting
-  the table (B6).
+- **Hex names.** Serve reserves labels made up of 16 or more hexadecimal
+  digits. The resolver still treats exactly 16 as an ID (B6).
+- **Existing names** that are too long or hex by these rules keep working.
+  Releasing one is final, because nobody can claim it again.
 - **Not reserved.** A static list in code: `www api app admin dashboard
   login auth files static assets cdn mail ftp ns1 ns2 status docs help
   support latest serve`. It holds generic words only, no product or company
@@ -388,7 +390,7 @@ addressed through it.
   rather than confirming the asset exists.
 - `hostname` is accepted as either the bare label or the full host, and
   reported as the full host.
-- Validation order is shape first, then reserved. ID-shaped and `v{n}` names
+- Validation order is shape first, then reserved. Long hex and `v{n}` names
   report `name is reserved` rather than the format error: they are
   well-formed labels the system has taken for itself.
 
@@ -699,7 +701,7 @@ disable|enable <id> <name>` or `<id> --all`, `asset host update <id> <name>
 --previews on|off`; `upload --site --name <slug>` claims in one step and
 prints the site URL. Errors are specific: `name is reserved`, `name is
 taken`, `name was recently released and is on cooldown until …`, `name
-must be 3–63 lowercase letters, digits or hyphens and may not contain
+must be 3–50 lowercase letters, digits or hyphens and may not contain
 "--"`, and for a custom domain that another project claimed without
 verifying it, the TXT record to publish before claiming again (B5).
 
@@ -886,9 +888,10 @@ every URL form, cookie/Basic proof, `private` caching, credentialed CORS
   action, so `owner`/`admin`/`editor` may protect and a `viewer` may not.
 - **`resolveAccess(asset, request, deps)`** lives in `core/access/resolve.ts`
   and is called from `core/file/handler.ts` before any storage I/O, once, for
-  every path that serves bytes — files, index resolution, directory
-  redirects, thumbnails (`_thumbs/` and `?thumb=`), ranges, `HEAD` — and
-  therefore for every host form, since they all end in that handler. `public`
+  every path that serves bytes. This includes files, index resolution, directory
+  redirects, single-file thumbnails (`_thumbs/` and `?thumb=`), ranges and
+  `HEAD`. All host forms use this handler. On archives, the site owns
+  `_thumbs/` and the `thumb` query parameter. `public`
   costs one string comparison on a row already loaded and no extra store
   read; the unit suite asserts that with a counting fake.
 - **The browser heuristic.** A request whose `Accept` contains `text/html` is
@@ -1016,7 +1019,7 @@ every URL form, cookie/Basic proof, `private` caching, credentialed CORS
   and `public` as public, `restricted` as restricted (ADR-014) and any other
   value as `password`, so a mode this build does not know is challenged
   rather than served.
-- **A mode or password change is an event** (`asset.access.changed`,
+- **A mode or password change is an event** (`asset.access_changed`,
   ADR-007). A new password on a protected asset is one too.
 - **`upload --password`** protects a site as it is uploaded (C2).
 

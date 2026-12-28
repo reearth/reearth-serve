@@ -1,3 +1,4 @@
+import { withDetail } from "../errors.testing";
 // Presigned upload of a new version (ADR-005), through the HTTP routes and
 // the real SQL stores. The store that signs URLs is replaced by one that lets
 // the test put bytes where a client would.
@@ -444,7 +445,7 @@ describe("what a first upload's session also checks", () => {
     await storage.put(keyOf(uploadId, "d.bin"), new Blob([body]).stream(), "text/plain", stored, contentEncoding === "gzip" ? { contentEncoding } : undefined);
     return uploadId;
   }
-  const tooLarge = { error: "The uploaded file is larger than its declared size; nothing was stored" };
+  const tooLarge = withDetail("The uploaded file is larger than its declared size; nothing was stored");
 
   test.each([true, false])("more bytes than declared are refused each time, and nothing is kept (blob storage %s)", async (enabled) => {
     deps.blobStorageEnabled = enabled;
@@ -804,7 +805,7 @@ describe("a session adds its version once", () => {
     for (const body of [{ size: 1 }, { size: 1, partCount: 1 }]) {
       const refused = await begin(body);
       expect(refused.status).toBe(400);
-      expect(await refused.json()).toEqual({ error: expect.stringContaining("sha256 is required") });
+      expect(await refused.json()).toEqual(withDetail(expect.stringContaining("sha256 is required")));
     }
     const signed = vi.spyOn(presigned, "generatePutUrl");
     expect((await begin({ size: 1, sha256: "0".repeat(64) })).status).toBe(201);
