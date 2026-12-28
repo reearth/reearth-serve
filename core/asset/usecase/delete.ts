@@ -187,6 +187,18 @@ if (import.meta.vitest) {
     expect(siteHosts.provisioner.deprovision).toHaveBeenCalledExactlyOnceWith("maps.example.com");
   });
 
+  test("deleteAsset settles the names before it leaves the files for after the answer", async () => {
+    const writes = mockWrites();
+    writes.deleteAsset.mockResolvedValueOnce({ releasedSiteHosts: [released({ kind: "custom", verifiedAt: 5 })] });
+    const siteHosts = siteHostDepsMock();
+    const settled = () => [siteHosts.cache.delete.mock.calls.length, siteHosts.provisioner.deprovision.mock.calls.length];
+    const afterAnswer = vi.fn(() => { expect(settled()).toEqual([1, 1]); });
+
+    await deleteAsset(writes, mockStorageWithKeys([]), asset, { siteHosts, afterAnswer });
+
+    expect(afterAnswer).toHaveBeenCalledOnce();
+  });
+
   // compliance#258 REL-11: nothing about the names may change before the write commits.
   test("deleteAsset leaves site hosts alone when the row write fails", async () => {
     const writes = mockWrites();
