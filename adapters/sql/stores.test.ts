@@ -4,6 +4,7 @@
 // here rather than in production (ADR-012 §3).
 import { describe, expect, test, vi } from "vitest";
 import { createSqliteClient } from "../memory/sqlite-node";
+import { removeMember, updateMemberRole } from "../../core/member/usecase";
 import type { SqlClient } from "../../core/sql/port";
 import {
   SqlCleanupPendingStore,
@@ -62,6 +63,22 @@ describe("SqlWorkspaceStore", () => {
 });
 
 describe("SqlMemberStore", () => {
+  test.each([
+    ["remove", "remove"],
+    ["demote", "demote"],
+    ["remove", "demote"],
+  ])("concurrent %s and %s leave one owner", async (first, second) => {
+    const store = new SqlMemberStore(db(), null);
+    for (const userId of ["a", "b"]) {
+      await store.save({ workspaceId: "w", userId, role: "owner", createdAt: 0, updatedAt: 0 });
+    }
+    const change = (user: string, action: string) => action === "remove"
+      ? removeMember(store, "w", user)
+      : updateMemberRole(store, "w", user, "editor");
+    await Promise.all([change("a", first), change("b", second)]);
+    expect((await store.list("w")).filter(m => m.role === "owner")).toHaveLength(1);
+  });
+
   test("save, find, list, listForCaller, delete", async () => {
     const store = new SqlMemberStore(db(), "u1");
     const m1 = { workspaceId: "ws1", userId: "u1", role: "owner" as const, createdAt: 100, updatedAt: 100 };

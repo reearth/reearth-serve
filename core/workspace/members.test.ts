@@ -1,0 +1,89 @@
+import { expect, test } from "vitest";
+import { siteFixture, token } from "../../adapters/memory/site-fixture";
+import { createSqliteClient } from "../../adapters/memory/sqlite-node";
+import { SqlMemberStore, SqlWorkspaceStore } from "../../adapters/sql/stores";
+import { LocalTenancy } from "../../adapters/sql/tenancy";
+import { createApp } from "../app";
+import { SimpleAuthorizer } from "../auth/permissions";
+import type { Role } from "../../shared/api";
+
+async function setup(count: number, authorizer = new SimpleAuthorizer()) {
+  const db = createSqliteClient();
+  const members = new SqlMemberStore(db, null);
+  await new SqlWorkspaceStore(db).save({ id: "w", name: "W", createdAt: 0, updatedAt: 0 });
+  for (let i = 1; i <= count; i++) {
+    const role = i === 1 || i === count ? "owner" : "editor";
+    await members.save({ workspaceId: "w", userId: String(i), role, createdAt: i, updatedAt: i });
+  }
+  const { deps } = await siteFixture({ deps: { tenancy: new LocalTenancy(db, authorizer) } });
+  const app = createApp(deps);
+  const change = async (caller: number | null, target: number, method: string, role: Role = "editor") =>
+    app.request(`/api/v1/workspaces/w/members/${target}`, {
+      method,
+      headers: {
+        "Content-Type": "application/json",
+        ...(caller && { Authorization: `Bearer ${await token(String(caller))}` }),
+      },
+      body: method === "PATCH" ? JSON.stringify({ role }) : undefined,
+    });
+  return { members, change };
+}
+
+test.each(["DELETE", "PATCH"])("%s accepts either owner among 205 members", async (method) => {
+  for (const [caller, target] of [[1, 205], [205, 1]]) {
+    const { members, change } = await setup(205);
+    const res = await change(caller, target, method);
+    const member = await members.find("w", String(target));
+    expect(res.status).toBe(method === "DELETE" ? 204 : 200);
+    if (method === "DELETE") {
+      expect(member).toBeNull();
+    } else {
+      expect(member).toMatchObject({ role: "editor", createdAt: target, updatedAt: expect.any(Number) });
+      expect(member!.updatedAt).toBeGreaterThan(target);
+      expect(await res.json()).toEqual({ member });
+    }
+    expect((await members.find("w", String(caller)))?.role).toBe("owner");
+  }
+});
+
+test.each(["DELETE", "PATCH"])("%s checks sign-in, membership and the last owner", async (method) => {
+  const { change } = await setup(1);
+  expect((await change(null, 1, method)).status).toBe(401);
+  const missing = await change(1, 2, method);
+  expect(missing.status).toBe(404);
+  expect(await missing.json()).toEqual({ error: "Member not found" });
+  const refused = await change(1, 1, method);
+  expect(refused.status).toBe(400);
+  expect(await refused.json()).toEqual({
+    error: method === "DELETE" ? "Cannot remove the last owner" : "Cannot demote the last owner",
+  });
+});
+
+test("the only owner can stay an owner", async () => {
+  const { change } = await setup(1);
+  const res = await change(1, 1, "PATCH", "owner");
+  expect(res.status).toBe(200);
+  expect(await res.json()).toMatchObject({ member: { role: "owner" } });
+});
+
+test.each([
+  ["DELETE", "DELETE"],
+  ["PATCH", "PATCH"],
+  ["DELETE", "PATCH"],
+])("concurrent %s and %s leave one owner", async (first, second) => {
+  let release!: () => void;
+  const bothAuthorized = new Promise<void>(resolve => { release = resolve; });
+  let waiting = false;
+  const { change, members } = await setup(2, {
+    async check() {
+      if (waiting) release();
+      waiting = true;
+      await bothAuthorized;
+      return true;
+    },
+  });
+  const results = await Promise.all([change(1, 2, first), change(2, 1, second)]);
+  expect(results.filter(r => r.ok)).toHaveLength(1);
+  expect(results.find(r => !r.ok)?.status).toBe(400);
+  expect((await members.list("w")).filter(m => m.role === "owner")).toHaveLength(1);
+});
