@@ -6,7 +6,7 @@ import { uniqueSymbol, type HandlerUniqueProperty } from "hono-openapi";
 import { findTargetHandler } from "hono/utils/handler";
 import { SignJWT, type JWTVerifyGetKey } from "jose";
 import { problemMiddleware } from "./error-bridge";
-import { checkApiErrors } from "./errors.testing";
+import { checkApiErrors, withDetail } from "./errors.testing";
 import { admitOnly, AdmittedAuthorizer } from "./tenancy/admitted";
 import { createApp, siteApp } from "./app";
 import { gcsApp } from "./compat/gcs/app";
@@ -435,7 +435,9 @@ const missingIds = (ids: Ids) => ({
 function expectProblem(res: Response, status: number, code: string) {
   expect(res.status, res.text).toBe(status);
   expect(res.headers["content-type"]).toBe("application/problem+json");
-  expect(JSON.parse(res.text)).toMatchObject({ status, code });
+  const body = JSON.parse(res.text);
+  expect(body).toEqual(withDetail(expect.any(String), res.status));
+  expect(body).toHaveProperty("code", code);
 }
 
 test("another session's assets, jobs and uploads answer like missing ones", async () => {
@@ -538,6 +540,12 @@ describe("route policy probe", () => {
 
     const gap = KNOWN_GAPS[`${surface} ${route}`];
     for (const { caller, broke, met, res } of checks) {
+      if (gap?.caller === caller) {
+        expect(TODAY <= gap.until, `known gap on ${route} expired ${gap.until}`).toBe(true);
+        expect(met, `${route} now holds for ${caller}; drop its KNOWN_GAPS entry`).toBe(false);
+      } else {
+        expect(met, `${caller} ${broke} ${route}: ${res.status} ${res.text.slice(0, 200)}`).toBe(true);
+      }
       if (call.path.startsWith("/api/v1/")) {
         if (res.status === 401) expectProblem(res, 401, "authentication_required");
         if (res.status === 403) {
@@ -552,12 +560,6 @@ describe("route policy probe", () => {
           expectProblem(res, 404, kind + "_not_found");
         }
       }
-      if (gap?.caller === caller) {
-        expect(TODAY <= gap.until, `known gap on ${route} expired ${gap.until}`).toBe(true);
-        expect(met, `${route} now holds for ${caller}; drop its KNOWN_GAPS entry`).toBe(false);
-        continue;
-      }
-      expect(met, `${caller} ${broke} ${route}: ${res.status} ${res.text.slice(0, 200)}`).toBe(true);
     }
 
     const asOwner = (apps: World["apps"]) => as(w.credentials.owner, apps[surface]);

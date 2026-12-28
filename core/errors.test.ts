@@ -28,7 +28,9 @@ test("a wrong method still goes through sign-in and HEAD has no body", async () 
   const path = "/api/v1/assets/absent/signed-urls";
   const refused = await app.request(path, { method: "PUT", headers: { "X-Session-Id": "invalid" } });
   expect(refused.status).toBe(401);
-  expect(await refused.json()).toMatchObject({ code: "invalid_session", status: refused.status });
+  const body = await refused.json();
+  expect(body).toEqual(withDetail(expect.any(String), refused.status));
+  expect(body).toHaveProperty("code", "invalid_session");
   expect(refused.headers.has("Allow")).toBe(false);
   expect(refused.headers.get("Access-Control-Allow-Origin")).toBe("*");
   expect(refused.headers.get("Access-Control-Expose-Headers")).toBe("Retry-After");
@@ -248,7 +250,9 @@ test.each([
       expect(res.headers.get("Retry-After")).toBe(status === 503 ? "5" : null);
       if (url === "/api/v1/me") {
         expect(res.headers.get("Content-Type")).toBe("application/problem+json");
-        expect(await res.json()).toMatchObject({ code, detail, status });
+        const body = await res.json();
+        expect(body).toEqual(withDetail(detail, res.status));
+        expect(body).toHaveProperty("code", code);
       } else {
         expect(await res.text(), url).toBe(JSON.stringify({ error: detail }));
       }

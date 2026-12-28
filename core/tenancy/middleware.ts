@@ -53,6 +53,7 @@ export function tenancyErrorResponse(err: Error, c: Context<AppEnv>, api: boolea
 if (import.meta.vitest) {
   const { test, expect, vi, describe } = import.meta.vitest;
   const { Hono } = await import("hono");
+  const { withDetail } = await import("../errors.testing");
   const { BearerCredential } = await import("../auth/types");
   const { withServiceClients } = await import("./service-clients");
 
@@ -111,7 +112,9 @@ if (import.meta.vitest) {
       const res = await appWith(fakeTenancy({ fail: new UnknownAccountError() })).request("/api/v1/me");
       expect(res.status).toBe(401);
       expect(res.headers.has("Retry-After")).toBe(false);
-      expect(await res.json()).toMatchObject({ status: res.status, code: "unknown_account", detail: "No directory user is linked to this identity" });
+      const body = await res.json();
+      expect(body).toEqual(withDetail("No directory user is linked to this identity", res.status));
+      expect(body).toHaveProperty("code", "unknown_account");
     });
 
     test("an unreachable directory answers 503 with Retry-After", async () => {
@@ -119,7 +122,9 @@ if (import.meta.vitest) {
       const res = await appWith(fakeTenancy({ fail: new TenancyUnavailableError("down") })).request("/api/v1/me");
       expect(res.status).toBe(503);
       expect(res.headers.get("Retry-After")).toBe("5");
-      expect(await res.json()).toMatchObject({ status: res.status, code: "authorization_unavailable", detail: "Authorization service unavailable" });
+      const body = await res.json();
+      expect(body).toEqual(withDetail("Authorization service unavailable", res.status));
+      expect(body).toHaveProperty("code", "authorization_unavailable");
     });
 
     test("health never enters the directory with the caller", async () => {

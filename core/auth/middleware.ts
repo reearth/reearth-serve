@@ -118,6 +118,7 @@ export function authMiddleware(config: AuthConfig) {
 if (import.meta.vitest) {
   const { test, expect, describe, beforeAll, beforeEach, vi } = import.meta.vitest;
   const { Hono } = await import("hono");
+  const { withDetail } = await import("../errors.testing");
   const { generateKeyPair, SignJWT, exportJWK, createLocalJWKSet } = await import("jose");
   const { resetJWKSCache } = await import("./jwks");
 
@@ -319,7 +320,10 @@ if (import.meta.vitest) {
       .setIssuer(TEST_ISSUER).setExpirationTime("1h").sign(privateKey);
     for (const authorization of [`Bearer ${noSub}`, "Bearer nope", "Basic abc"]) {
       const res = await app.request("/api/v1/me", { headers: { Authorization: authorization } });
-      expect(await res.json()).toMatchObject({ code: "invalid_token", status: 401 });
+      expect(res.status).toBe(401);
+      const body = await res.json();
+      expect(body).toEqual(withDetail(expect.any(String), res.status));
+      expect(body).toHaveProperty("code", "invalid_token");
     }
     const bodyOf = async (authorization: string) =>
       (await app.request("/test", { headers: { Authorization: authorization } })).json();
