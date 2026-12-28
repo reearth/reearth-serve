@@ -83,7 +83,7 @@ describe("thumbnail routing", () => {
     const find = vi.spyOn(versions, "findServed");
     const get = vi.spyOn(storage, "get");
     const head = vi.spyOn(storage, "head");
-    for (const { base, headers } of SITE_URLS) {
+    for (const { base, headers } of [...SITE_URLS, { base: `/files/${VERSION_ID}`, headers: {} }]) {
       const res = await app.request(`${base}/${path}`, { headers });
       expect(res.status).toBe(200);
       expect(await res.text()).toBe(expected);

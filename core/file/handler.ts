@@ -30,8 +30,6 @@ import {
   applySiteHeaders, siteRedirect, siteRedirectResponse, targetFilePath,
 } from "./site-routing";
 import { errorResponseSchema } from "../../shared";
-import { thumbnailSizeSchema } from "../../shared/api";
-import { schemaRef } from "../openapi";
 import { parseRange, resolveRange, sliceStream, withLength, withLengthOnceEnded, type RangeRequest } from "./stream";
 import { archiveFallback, fileSource, hasIndex, isRefused, locate, type Located, type Lookup } from "./locate";
 import { CONTENT_SHA256_HEADER } from "../asset/integrity";
@@ -519,7 +517,7 @@ fileRoutes.get("/:id/:path{.+}",
     parameters: [
       { name: "id", in: "path", required: true, schema: { type: "string" }, description: "Asset ID or version ID" },
       { name: "path", in: "path", required: true, schema: { type: "string" }, description: "Filename, or a path inside an extracted archive (may contain `/`, sent raw or escaped as `%2F`). Decoded once; a `.` or `..` segment, a backslash, NUL, or a `%2F` left after decoding answers 400" },
-      { name: "thumb", in: "query", required: false, schema: schemaRef(thumbnailSizeSchema), description: "For a single file, select the WebP thumbnail size. An unknown size returns 400 after access is granted. Archives accept any value." },
+      { name: "thumb", in: "query", required: false, schema: { type: "string" }, description: "Archives accept any value. For a single file, choose `xs`, `sm`, `md` or `lg` for the WebP thumbnail. Any other value returns 400 after access is granted." },
       { name: "Range", in: "header", required: false, schema: { type: "string", pattern: "^bytes=(\\d+-\\d*|-\\d+)$" }, description: "Single byte range, `bytes=<start>-`, `bytes=<start>-<end>` or `bytes=-<n>` for the last n bytes. Multi-range forms are ignored" },
       { name: "Accept-Encoding", in: "header", required: false, schema: { type: "string" }, description: "If it accepts `gzip`, gzip-stored files are passed through compressed when there is no `Range`" },
       { name: "If-Match", in: "header", required: false, schema: { type: "string" }, description: "One or more entity tags, or `*`. Compared strongly against the `ETag`; no match answers `412`" },

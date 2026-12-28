@@ -627,7 +627,11 @@ test("the original's own URL is cached for good only once the URL that uploaded 
   await run("on");
   await put(`assets/${A}/_thumbs/${thumbnailFilename("sm")}`, "thumb");
   const file = `/files/${(await originalOf()).id}/f.txt`;
-  const cached = () => Promise.all([file, `${file}?thumb=sm`].map(async (url) => (await get(url)).headers.get("Cache-Control")));
+  const cached = () => Promise.all([[file, "first"], [`${file}?thumb=sm`, "thumb"]].map(async ([url, body]) => {
+    const res = await get(url);
+    expect([res.status, await res.text()]).toEqual([200, body]);
+    return res.headers.get("Cache-Control");
+  }));
   expect(await cached()).toEqual(Array(2).fill("public, max-age=0, must-revalidate"));
   await sql.execute("UPDATE assets SET created_at = created_at - 86400001");
   expect(await cached()).toEqual(Array(2).fill("public, max-age=31536000, immutable"));

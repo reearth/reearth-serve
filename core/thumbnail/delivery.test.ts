@@ -23,7 +23,7 @@ describe.each([
   ["an asset URL", ASSET_ID, "public, max-age=0, must-revalidate"],
   ["a version URL", VERSION_ID, "public, max-age=31536000, immutable"],
 ])("at %s", (_, id, cacheControl) => {
-  test.each(["/_thumbs/md.webp", "/photo.png?thumb=md"])("%s has a tag, and a matching one answers 304 without a body", async (form) => {
+  test.each(["/_thumbs/md.webp", "/photo.png?thumb=md", "/_thumbs/xs.webp?thumb=md"])("%s has a tag, and a matching one answers 304 without a body", async (form) => {
     const f = await thumbnailed();
     const find = vi.spyOn(f.versions, "findServed");
     const read = vi.spyOn(f.storage, "get");
@@ -37,6 +37,11 @@ describe.each([
     expect(full.headers.get("Cache-Control")).toBe(cacheControl);
     const etag = full.headers.get("ETag")!;
     expect(etag).toMatch(/^"[^"]+"$/);
+
+    const headersOnly = await f.app.request(`/files/${id}${form}`, { method: "HEAD" });
+    expect([headersOnly.status, await headersOnly.text()]).toEqual([200, ""]);
+    expect(headersOnly.headers.get("Content-Length")).toBe("5");
+    expect(Object.fromEntries(headersOnly.headers)).toEqual(Object.fromEntries(full.headers));
 
     const same = await get(f, id, { "If-None-Match": `"other", W/${etag}` }, form);
     expect(same.status).toBe(304);
@@ -82,7 +87,7 @@ describe("access is checked before the tag", () => {
     const refusal = await get(f, ASSET_ID, {}, "/photo.png");
     expect(refusal.status).toBe(401);
     const body = await refusal.text();
-    for (const form of ["/photo.png?thumb=x", "/_thumbs/a.webp"]) {
+    for (const form of ["/photo.png?thumb=x", "/_thumbs/a.webp", "/_thumbs/md.webp?thumb="]) {
       const denied = await get(f, ASSET_ID, {}, form);
       expect([denied.status, await denied.text()]).toEqual([refusal.status, body]);
       expect(denied.headers.get("WWW-Authenticate")).toBe(refusal.headers.get("WWW-Authenticate"));
