@@ -1,0 +1,67 @@
+# ADR-022: One Log Line per Request
+
+- **Status:** Proposed
+- **Date:** 2026-12-28
+- **Related:** ADR-012 (portability), ADR-014 (asset access control), ADR-016 (external directory)
+
+## Context
+
+An operator cannot see how long each type of request takes, or what it waits for. The logs that a platform writes by itself hold the address of each request. An address of Serve names an asset, a file, a bucket or a site, and it can carry a delivery token. So it is of little use for counting by type, and it is a risk to keep.
+
+`AUTHORIZATION_SLOW_LOG_MS` (ADR-016) shows the time of one kind of decision only.
+
+## Decision
+
+With `REQUEST_LOG` set to `"true"`, Serve writes one line of JSON for each request, on Cloudflare and on Node. Unset writes none. Any other value is a configuration error.
+
+```json
+{"event":"request","surface":"api","route":"/api/v1/assets/:id","method":"GET","status":"2xx","ms":212,"db":{"calls":3,"ms":180},"store":{"calls":0,"ms":0},"kv":{"calls":1,"ms":12},"queue":{"calls":0,"ms":0},"at":"SIN"}
+```
+
+| Field | Value |
+|---|---|
+| `surface` | `api`, `site`, `objects`, `gcs`, `s3`, or `none` when no app of Serve saw the request |
+| `route` | The pattern that the code registered for the handler that answered, or `none` |
+| `method` | One of the seven methods that Serve knows, or `other` |
+| `status` | The class of the status, `1xx` to `5xx` |
+| `ms` | The time until the response headers were ready |
+| `db`, `store`, `kv`, `queue` | How many calls the request made to the database, the object store, the key-value store and the queues, and for how long at least one of them was open |
+| `at` | On Cloudflare, the three-letter code of the location that took the request |
+
+### 1. The line is closed
+
+Every field is a number or a word from a fixed list. No field can hold a path, an ID, a name, a header, a host, an address, a user or the text of an error. A value outside its list becomes `other` or `none`, or is left out. A new field must keep this rule.
+
+The route is the registered pattern, never the address with parts removed. Removing parts fails open: an address of a new shape would be logged as it is.
+
+`runtime/request-log.test.ts` holds the rule. It puts one word into everything that a caller can choose, sends the types of request on both runtimes, and fails when a line holds that word or anything outside the lists.
+
+### 2. Calls are counted at the ports
+
+`adapters/measured.ts` wraps the ports of ADR-012, and each composition root applies it once. The stores above the ports do not know of it. When the setting is off, the ports are not wrapped.
+
+A batch is one call. Calls that overlap count their common time once, so the time of a kind is never more than the time of the request. On Node the key-value store and the queues are tables. They still count as `kv` and `queue`, so a line means the same on both runtimes.
+
+### 3. A request finds its own times through `AsyncLocalStorage`
+
+Node shares its stores between requests, so a store cannot tell which request called it. Both runtimes have `AsyncLocalStorage`.
+
+### 4. The times are not in a response header
+
+They would tell a caller why a request was refused, such as whether an asset exists.
+
+## Consequences
+
+- A middleware that answers gives its own pattern. A bad token on the API has the route `/*`, and an unknown API path has `/api/v1/*`.
+- A request that is answered before its app is chosen, such as one to an unknown site host, has the surface `api` and the route `/*`.
+- The S3-compatible API has one route, `/*`. Its operations differ only by `method`.
+- A Worker's clock moves only when it waits for I/O. `ms` there does not hold processor time.
+- A `put` of an upload lasts as long as its body takes to arrive, so `store.ms` of an upload is mostly the client's connection.
+- Not in the line: the time to send the body, work that goes on after the answer, requests to other services such as an external directory, and the web pages, which these apps do not serve. On Node, the scheduled run at `/internal/cron` has a line without the calls that empty the queues and sweep the key-value table.
+- The line does not replace the logs of the platform. On Cloudflare the platform's own entry for a request, with its address, stays until an operator turns it off.
+- `event`, `ms` and the names of the fields are what an operator's queries depend on. Changing one is a breaking change of the log.
+
+## Alternatives
+
+- **Timing in each store class.** About twenty places, and a new store would be missing from the line without anyone noticing.
+- **The platform's own logs or traces.** They hold the address, and Node has none.
