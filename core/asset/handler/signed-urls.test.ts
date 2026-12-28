@@ -1,4 +1,4 @@
-import { withDetail } from "../../errors.testing";
+import { expectProblem, withDetail } from "../../errors.testing";
 /**
  * `POST /api/v1/assets/{id}/signed-urls` through the real app (ADR-014 §4
  * Mint): the check order, the response, and the route's CORS.
@@ -67,14 +67,14 @@ describe("a member", () => {
 describe("refusals, in the ADR's order", () => {
   test("no codec is 501 before the body or the caller is looked at", async () => {
     const { mint } = await mintFixture({ deps: { deliveryTokens: null } });
-    expect((await mint(ASSET_ID, { expiresIn: 1 }, {})).status).toBe(501);
+    await expectProblem(await mint(ASSET_ID, { expiresIn: 1 }, {}), 501, "delivery_tokens_unavailable");
   });
 
   test("an invalid body is 400 before the caller is looked at", async () => {
     const { mint } = await mintFixture();
     const stranger = { Authorization: `Bearer ${await token("stranger")}` };
     for (const body of [{ expiresIn: 59 }, { expiresIn: 604_801 }, { expiresIn: 60.5 }, { prefix: "tiles/../x" }, { prefix: "a\\b" }]) {
-      expect((await mint(ASSET_ID, body, stranger)).status, JSON.stringify(body)).toBe(400);
+      await expectProblem(await mint(ASSET_ID, body, stranger), 400, "invalid_request", "prefix" in body ? "prefix" : "expiresIn");
     }
     expect((await mint(ASSET_ID, { expiresIn: 60 })).status).toBe(200);
     expect((await mint(ASSET_ID, { expiresIn: 604_800 })).status).toBe(200);
@@ -87,7 +87,7 @@ describe("refusals, in the ADR's order", () => {
       headers: { ...auth, "Content-Type": "text/plain" },
       body: JSON.stringify({ prefix: "tiles/" }),
     });
-    expect(res.status).toBe(400);
+    await expectProblem(res, 400, "invalid_json");
   });
 
   test("no body at all mints with the defaults", async () => {
@@ -109,14 +109,16 @@ describe("refusals, in the ADR's order", () => {
   test("a password asset is 400", async () => {
     const { mint, metadata } = await mintFixture();
     await protect(metadata, ASSET_ID, "correct-horse-battery");
-    expect((await mint(ASSET_ID, {})).status).toBe(400);
+    await expectProblem(await mint(ASSET_ID, {}), 400, "asset_password_protected");
   });
 
   test("a versionId that is not a version of the asset, or differs from the URL's, is 400", async () => {
-    const { mint } = await mintFixture();
-    expect((await mint(ASSET_ID, { versionId: "ffffffffffffffff" })).status).toBe(400);
-    expect((await mint(SINGLE_FILE_ID, { versionId: VERSION_ID })).status).toBe(400);
-    expect((await mint(VERSION_ID, { versionId: "ffffffffffffffff" })).status).toBe(400);
+    const { mint, versions } = await mintFixture();
+    const other = "ffffffffffffffff";
+    await expectProblem(await mint(ASSET_ID, { versionId: other }), 400, "invalid_request", "versionId");
+    await expectProblem(await mint(SINGLE_FILE_ID, { versionId: VERSION_ID }), 400, "invalid_request", "versionId");
+    versions.versions.set(other, { ...versions.versions.get(VERSION_ID)!, id: other, version: 2 });
+    await expectProblem(await mint(VERSION_ID, { versionId: other }), 400, "invalid_request", "versionId");
   });
 });
 

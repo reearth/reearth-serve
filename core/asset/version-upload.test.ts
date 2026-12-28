@@ -1,4 +1,4 @@
-import { withDetail } from "../errors.testing";
+import { expectProblem, withDetail } from "../errors.testing";
 // Presigned upload of a new version (ADR-005), through the HTTP routes and
 // the real SQL stores. The store that signs URLs is replaced by one that lets
 // the test put bytes where a client would.
@@ -435,7 +435,7 @@ describe("what a first upload's session also checks", () => {
       const found = await head(key);
       return found && { ...found, contentEncoding: "gzip" };
     });
-    expect((await finish(id)).status).toBe(400);
+    await expectProblem(await finish(id), 400, "not_gzip");
     expect(await deps.versions.count(ASSET)).toBe(0);
     expect(await swept(keyOf(id, "d.json"))).toBe(true);
   });
@@ -456,8 +456,7 @@ describe("what a first upload's session also checks", () => {
     const id = await store(10, 11);
     const refuse = async () => {
       const res = await finish(id);
-      expect(res.status).toBe(422);
-      expect(await res.json()).toEqual(tooLarge);
+      expect(await expectProblem(res, 422, "declared_size_exceeded")).toEqual(tooLarge);
     };
     await refuse();
     await refuse();
@@ -808,16 +807,22 @@ describe("a session adds its version once", () => {
     });
     for (const body of [{ size: 1 }, { size: 1, partCount: 1 }]) {
       const refused = await begin(body);
-      expect(refused.status).toBe(400);
-      expect(await refused.json()).toEqual(withDetail(expect.stringContaining("sha256 is required")));
+      const problem = await expectProblem(refused, 400, "invalid_request", "sha256");
+      expect(problem).toMatchObject({ errors: [{ detail: expect.stringContaining("sha256 is required") }] });
     }
     const signed = vi.spyOn(presigned, "generatePutUrl");
     expect((await begin({ size: 1, sha256: "0".repeat(64) })).status).toBe(201);
     expect(signed.mock.calls[0][3]).toEqual({ sha256: "0".repeat(64), createOnly: true });
     expect((await begin({ size: 8, partCount: 2 })).status).toBe(201);
-    // An older client that sends no hash uploads directly when it gets a 501.
+  });
+
+  test.each(["/api/v1/assets/uploads", `/api/v1/assets/${ASSET}/uploads`])("a client can fall back to direct upload on %s", async (path) => {
     deps.presignedUrls = null;
-    expect((await begin({ size: 1 })).status).toBe(501);
+    await deps.sessions.save({ id: SESSION, createdAt: 1 } as never, 3600);
+    const res = await app.request(path, {
+      method: "POST", headers: { ...anonymous, "Content-Type": "application/json" }, body: JSON.stringify({ filename: "x.txt", size: 1 }),
+    });
+    await expectProblem(res, 501, "presigned_uploads_unavailable");
   });
 
   test("a size that is not a whole number of bytes is refused", async () => {

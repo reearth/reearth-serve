@@ -59,6 +59,10 @@ export function isApiRequest(request: Request) {
   return /^\/api\/v1(?:\/|$)/.test(getPath(request));
 }
 
+export function invalidField(field: string, message: string, code = "custom") {
+  return invalidRequest([{ path: [field], code, message }]);
+}
+
 export function invalidRequest(issues: { path: PropertyKey[]; code: string; message: string }[]) {
   const errors = issues.slice(0, MAX_FIELD_ERRORS).map(({ path, code, message }) => ({ field: path.join("."), code, detail: message }));
   return problemResponse("invalid_request", "Request validation failed.", { errors });

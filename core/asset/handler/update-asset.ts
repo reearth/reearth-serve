@@ -5,7 +5,6 @@ import { param, jsonBody } from "../../request";
 import type { AppEnv } from "../../types";
 import { toAssetResponse } from "../response";
 import { canActivate, getAssetMetadata, updateAsset, setAssetAccess, checkSpaChange, checkExpiryChange, enrichAssetWithVersion } from "../usecase";
-import type { SetAccessInput } from "../usecase/set-access";
 import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
 import { assetResponseSchema, idParamSchema, updateAssetBodySchema } from "../../../shared/openapi";
 import { jsonError, jsonResponse } from "../../openapi";
@@ -27,9 +26,9 @@ export function registerUpdateAssetRoute(app: Hono<AppEnv>) {
         "`expiresAt` is a whole number of Unix milliseconds, and 0 means never. An asset without a project can expire sooner, not later.",
       responses: {
         200: jsonResponse("Updated asset", assetResponseSchema),
-        400: jsonError("Protection, the SPA fallback or a later expiry is not available for this asset"),
+        400: jsonError("Invalid JSON (`invalid_json`) or fields (`invalid_request`), or the change requires an archive (`asset_not_archive`) or a project (`asset_without_project`)"),
         404: jsonError("Asset or version not found"),
-        503: jsonError("SIGNING_SECRET not configured (access `password` only)"),
+        503: jsonError("Password protection is unavailable (`password_protection_unavailable`) or authorization is unavailable (`authorization_unavailable`)"),
       },
     }),
     param(idParamSchema),
@@ -48,27 +47,26 @@ export function registerUpdateAssetRoute(app: Hono<AppEnv>) {
       // Every check comes before the first write, which is that of the access mode.
       if (body.spa !== undefined) {
         const check = checkSpaChange(existing, body.spa);
-        if (!check.ok) return c.json({ error: check.error }, check.status);
+        if (!check.ok) return problem(c, check.code, check.detail);
       }
       if (body.expiresAt !== undefined) {
         const check = checkExpiryChange(existing, body.expiresAt);
-        if (!check.ok) return c.json({ error: check.error }, check.status);
+        if (!check.ok) return problem(c, check.code, check.detail);
       }
 
       if (body.access !== undefined) {
-        let input: SetAccessInput;
-        if (body.access !== "password") input = { access: body.access };
-        else if (body.password !== undefined) input = { access: "password", password: body.password };
-        else return c.json({ error: "access \"password\" requires a password" }, 400);
+        const input = body.access === "password"
+          ? { access: body.access, password: body.password! }
+          : { access: body.access };
         if (!(await canActivate(versions, id, body.activeVersionId))) return notFoundResponse(c, "version_not_found");
         const result = await setAssetAccess(metadata, existing, input, {
           signingSecret: c.get("signingSecret"),
         });
-        if (!result.ok) return c.json({ error: result.error }, result.status);
+        if (!result.ok) return problem(c, result.code, result.detail);
       }
 
       const result = await updateAsset(metadata, versions, id, body);
-      if (result && !result.ok) return "code" in result ? problem(c, result.code, result.detail) : c.json({ error: result.error }, result.status);
+      if (result && !result.ok) return problem(c, result.code, result.detail);
       const updated = result && await enrichAssetWithVersion(versions, id);
       if (!updated) return notFoundResponse(c, "asset_not_found");
       return c.json({ asset: toAssetResponse(updated) });

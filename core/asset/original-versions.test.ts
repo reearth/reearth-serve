@@ -1,3 +1,4 @@
+import { expectProblem } from "../errors.testing";
 /**
  * The original upload as version 0 (ADR-005): what the change does to rows an
  * older release wrote, what that release makes of the result, and the way back.
@@ -83,6 +84,11 @@ const send = (method: string, path: string, body?: unknown, h: Record<string, st
   app.request(path, { method, headers: { ...h, "Content-Type": "application/json" }, ...(body !== undefined && { body: JSON.stringify(body) }) });
 const used = async () => deps.storageUsage.get("anonymous");
 const keys = async () => (await storage.list(`assets/${A}/`)).keys.sort();
+
+test("a single file cannot be extracted", async () => {
+  await seedAsset();
+  await expectProblem(await send("POST", `/api/v1/assets/${A}/extract`), 400, "asset_not_archive");
+});
 
 describe("the setting", () => {
   test.each([[undefined, "off"], ["", "off"], ["off", "off"], ["on", "on"], ["undo", "undo"]])("%s reads as %s", (value, mode) => {
@@ -506,7 +512,7 @@ describe("deleting the original", () => {
     await run("on");
     const v0 = await originalOf();
     const before = [await rows(), await used(), await keys()];
-    expect(await remove(v0.id)).toBe(409);
+    await expectProblem(await send("DELETE", `/api/v1/assets/${A}/versions/${v0.id}`), 409, "last_version");
     expect([await rows(), await used(), await keys()]).toEqual(before);
 
     await seedVersion(V1);
@@ -536,11 +542,11 @@ describe("deleting the original", () => {
     await deps.jobs.save(job);
     await run("on");
     const { id } = await originalOf();
-    expect(await remove(id)).toBe(409);
+    await expectProblem(await send("DELETE", `/api/v1/assets/${A}/versions/${id}`), 409, "extraction_running");
     await deps.jobs.save({ ...job, status: "failed" });
     expect(await remove(id)).toBe(204);
     expect(await extractionMessageForJob(job, deps.metadata, deps.versions)).toBeNull();
-    expect((await send("POST", `/api/v1/assets/${A}/extract`)).status).toBe(400);
+    await expectProblem(await send("POST", `/api/v1/assets/${A}/extract`), 409, "original_deleted");
   });
 
   test("with no version 0, the last later version still goes and the original is served", async () => {

@@ -1,4 +1,4 @@
-import { notFoundResponse } from "../../errors";
+import { notFoundResponse, problem } from "../../errors";
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { param } from "../../request";
@@ -34,10 +34,10 @@ export function registerUploadVersionRoute(app: Hono<AppEnv>) {
       },
       responses: {
         201: jsonResponse("Version created", versionUploadResultResponseSchema),
-        400: jsonError("Bad request"),
+        400: jsonError("Invalid headers or body (`invalid_request`) or invalid gzip data (`not_gzip`)"),
         401: jsonError("Anonymous upload disabled, or invalid token / session ID"),
         404: jsonError("Asset not found"),
-        413: jsonError("Upload exceeds storage capacity or a storage quota"),
+        413: jsonError("Upload exceeds storage capacity (`storage_capacity_exceeded`) or a storage quota (`storage_quota_exceeded`)"),
         409: jsonError("The asset's first upload is still being verified against its declared SHA-256 (`code: upload_under_verification`) or that verification ran out of retries (`code: verification_stopped`; retry the job the message names), or a concurrent change on the server kept the upload from being stored (`code: blob_unavailable`; upload again)"),
         422: jsonError("Declared SHA-256 does not match the uploaded bytes; nothing was stored"),
       },
@@ -58,7 +58,7 @@ export function registerUploadVersionRoute(app: Hono<AppEnv>) {
       const asset = access.value;
 
       const parsed = parseDirectUploadHeaders(c);
-      if (!parsed.ok) return c.json({ error: parsed.error }, 400);
+      if (parsed instanceof Response) return parsed;
       const { filename, size, sha256, body } = parsed;
 
       const contentEncoding = c.req.header("Content-Encoding") || undefined;
@@ -83,9 +83,9 @@ export function registerUploadVersionRoute(app: Hono<AppEnv>) {
         if (e instanceof Error && e.message.includes("exceeds storage capacity")) return "over-capacity" as const;
         throw e;
       });
-      if (typeof result === "object" && result && "status" in result) return c.json(result.body, result.status);
+      if (typeof result === "object" && result && "code" in result) return problem(c, result.code, result.detail);
       if (result === "over-capacity") {
-        return c.json({ error: "Upload exceeds storage capacity" }, 413);
+        return problem(c, "storage_capacity_exceeded", "Upload exceeds storage capacity");
       }
 
       if (!result) {

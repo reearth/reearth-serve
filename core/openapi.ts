@@ -139,7 +139,7 @@ const sharedErrorResponses = {
   ProjectOrBucketNotFound: "Project or bucket not found",
   WorkspaceNotFound: "Workspace not found",
   ScopeNotAccessible: "Scope not accessible",
-  StorageCapacityExceeded: "Upload exceeds storage capacity or a storage quota",
+  StorageCapacityExceeded: "Upload exceeds storage capacity (`storage_capacity_exceeded`) or a storage quota (`storage_quota_exceeded`)",
   ChecksumMismatch: "Declared SHA-256 does not match the uploaded bytes; nothing was stored",
   MembersManagedExternally: "Members are managed by an external directory, or the caller is a service client",
   WorkspacesManagedExternally: "Workspaces are managed by an external directory, or the caller is a service client",
