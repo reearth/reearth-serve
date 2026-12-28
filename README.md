@@ -325,9 +325,9 @@ An error that Serve answers under `/api/v1` uses `application/problem+json` (RFC
 
 The OpenAPI document lists stable `code` values in `x-error-codes`. The `title` and `detail` may change.
 Handle an unfamiliar code by its HTTP status. The `errors` array lists at most 20 validation errors in the order reported.
+Each entry has a dot-separated `field` path, a `code`, and a `detail`. A `HEAD` response has no body.
 
 JSON request bodies under `/api/v1` reject unknown fields, including those inside objects and array items. For example, `{"acess":"restricted"}` returns `400 invalid_request` with `field` set to `acess` and `code` set to `unrecognized_keys`. Each unknown name has its own entry, truncated to 128 characters. Nested fields use paths such as `parts.0.size`. Keys inside `userMeta` are unrestricted. A new member's `userId` can have at most 255 characters.
-Each entry has a dot-separated `field` path, a `code`, and a `detail`. A `HEAD` response has no body.
 
 ### Internal API (`/api/internal`)
 
