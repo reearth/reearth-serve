@@ -81,6 +81,11 @@ jobs:
           cache-dependency-path: e2e/compat-*/go.sum
       - run: npm ci
       - run: npm run test:e2e:node
+      - name: Test versioning and events with server defaults
+        run: npm run test:e2e:node -- e2e/versioning.test.ts e2e/events.test.ts
+        env:
+          ORIGINAL_VERSIONS: "off"
+          BLOB_STORAGE_ENABLED: "false"
 
   e2e-workers:
     name: E2E / Workers runtime
