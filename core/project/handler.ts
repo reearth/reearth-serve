@@ -72,7 +72,7 @@ projectRoutes.post("/",
     summary: "Create a project",
     responses: {
       201: jsonResponse("Project created", projectResponseSchema),
-      400: jsonError("Bad request"),
+      400: jsonError("This directory requires a workspace for the project (`workspace_required`)"),
       401: jsonError("Authentication required"),
       403: jsonError("Forbidden"),
       404: jsonError("Workspace not found"),

@@ -331,7 +331,7 @@ To wait for extraction, poll `GET /api/v1/jobs/{id}` with the archive's `jobId` 
 
 The OpenAPI document requires a bearer token for `/me`, projects and workspaces. Assets and jobs also allow anonymous sessions. Without a bearer token, a malformed `X-Session-Id` returns `401 invalid_session` even on routes that require sign-in. Health needs no credentials. File delivery (`/files/{id}/{path}`) has its own access rules.
 
-Sizes, counts and timestamps use `int64` in the document. If an older asset has a fractional `expiresAt`, the response rounds it up to the next millisecond. The stored expiry and cleanup time stay the same.
+Sizes, counts and numeric timestamps use `int64` in the document. Asset responses round positive fractional expiry times up to the next millisecond and cap them at 9007199254740991. Asset and version responses omit `originalSize` unless it is a nonnegative safe integer. Stored values and cleanup times stay the same.
 
 Response fields marked with `x-extensible-enum` can gain new values, so clients must accept values they do not recognize. Request enums stay closed. Use `enumComponent()` for a request list and `responseEnum()` for a response list. For example, `Role` lists the roles a client can send and `RoleValue` lists the roles it can expect to receive. Only request schemas use `x-enum-varnames` to prefix Go constants such as `RoleOwner`.
 

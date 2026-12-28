@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { expect } from "vitest";
 import type { Deps } from "./types";
 import type { Session, SessionStore } from "./session/repository";
 import type { TenantScope } from "./tenancy/port";
@@ -47,14 +48,21 @@ type Operation = {
   security?: unknown[];
   parameters?: (Parameter | { $ref: string })[];
   requestBody?: { required?: boolean; content: Record<string, unknown> };
-  responses: Record<string, unknown>;
+  responses: Record<string, { description: string } | { $ref: string }>;
 };
+
+const requiresAnonymousUploads = new Set([
+  "POST /api/v1/assets", "POST /api/v1/assets/:id",
+  "POST /api/v1/assets/uploads", "POST /api/v1/assets/:id/uploads",
+  "POST /api/v1/assets/:id/extract", "POST /api/v1/assets/:id/thumbnails",
+  "POST /api/v1/assets/:id/versions/:versionId/thumbnails",
+]);
 
 export function routeContracts() {
   const doc: {
     security: unknown[];
     paths: Record<string, Record<string, Operation>>;
-    components: { parameters: Record<string, Parameter> };
+    components: { parameters: Record<string, Parameter>; responses: Record<string, { description: string }> };
   } = JSON.parse(readFileSync(new URL("../docs/openapi.json", import.meta.url), "utf8"));
 
   const operations = Object.entries(doc.paths)
@@ -67,5 +75,16 @@ export function routeContracts() {
     return op.parameters?.map((p) => "$ref" in p ? doc.components.parameters[p.$ref.split("/").pop()!] : p) ?? [];
   }
 
-  return { doc, operations, parameters };
+  function expectDeclared(route: string, res: { status: number; text: string }, anonymousUploadsDisabled = false) {
+    if (anonymousUploadsDisabled && requiresAnonymousUploads.has(route)) expect(res.status, route).toBe(401);
+    const operation = operations.find((entry) => entry.route === route);
+    const response = operation?.op.responses[res.status];
+    expect(response, route + " " + res.status).toBeDefined();
+    if (response && [400, 401, 403].includes(res.status)) {
+      const declared = "$ref" in response ? doc.components.responses[response.$ref.split("/").pop()!] : response;
+      expect(declared.description, route + " " + res.status).toContain("`" + JSON.parse(res.text).code + "`");
+    }
+  }
+
+  return { doc, operations, parameters, expectDeclared };
 }

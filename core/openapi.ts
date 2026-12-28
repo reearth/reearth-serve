@@ -1,7 +1,7 @@
 import type { Hono } from "hono";
 import { generateSpecs, resolver, type DescribeRouteOptions, type GenerateSpecOptions } from "hono-openapi";
 import type { z } from "zod";
-import { declareMiddlewareErrors, middlewareErrors } from "./openapi-middleware";
+import { declareMiddlewareErrors, publishedTexts } from "./openapi-middleware";
 import type { AppEnv } from "./types";
 import { ERROR_CODES, problemSchema, contentEncodingHeaderSchema, openApiComponentSchemas, skipExtractionHeaderSchema } from "../shared/api";
 import { compatBucketParamSchema } from "../shared/compat";
@@ -126,11 +126,11 @@ export const uploadCapacityDescription =
  * with the matching description.
  */
 const sharedErrorResponses = {
-  BadRequest: middlewareErrors.BadRequest,
+  BadRequest: "Bad request",
   UnsupportedMediaType: "The request body must be JSON (`unsupported_media_type`)",
-  Unauthorized: middlewareErrors.Unauthorized,
-  UploadUnauthorized: middlewareErrors.UploadUnauthorized,
-  Forbidden: middlewareErrors.Forbidden,
+  Unauthorized: "Authentication required",
+  UploadUnauthorized: "Anonymous upload disabled, or invalid token / session ID",
+  Forbidden: "Forbidden",
   NotFound: "Not found",
   AssetNotFound: "Asset not found",
   AssetOrHostNotFound: "Asset or host not found",
@@ -151,9 +151,9 @@ const sharedErrorResponses = {
   VerificationLimit: "Too many verification attempts. Retry-After gives the wait in seconds.",
   WebhookDisabled: "The webhook is disabled",
   WebhookManualLimit: "More than 100 test and replay deliveries in the project within a minute",
-  WebhookChangeUnavailable: middlewareErrors.WebhookChangeUnavailable,
+  WebhookChangeUnavailable: "The server is busy, access could not be checked, or the host of a given url could not be looked up. The code says which",
   WebhooksNotConfigured: "Webhooks are not configured on this server",
-} satisfies Record<string, string | { route: string; description: string }>;
+} satisfies Record<string, string>;
 
 const OPENAPI_DOCUMENTATION: GenerateSpecOptions["documentation"] = {
   info: {
@@ -241,13 +241,13 @@ export async function buildSpec(app: Hono<AppEnv>): ReturnType<typeof generateSp
       ...components,
       schemas: { ...components.schemas, ...schemas },
       parameters: { ...components.parameters, ...parameters },
-      responses: { ...components.responses, ...sharedResponses("description") },
+      responses: { ...components.responses, ...sharedResponses({ ...sharedErrorResponses, ...publishedTexts }) },
     },
   } as GenerateSpecOptions["documentation"];
 
   const spec = await generateSpecs(app, { documentation });
   refShared(spec, "parameters", parameters);
-  refShared(spec, "responses", sharedResponses("route"));
+  refShared(spec, "responses", sharedResponses(sharedErrorResponses));
   declareMiddlewareErrors(spec);
   return Object.assign(spec, { "x-error-codes": ERROR_CODES });
 }
@@ -286,12 +286,10 @@ async function sharedParameters(): Promise<Record<string, Parameter>> {
 }
 
 /** `components.responses`, in the shape hono-openapi emits `jsonError()` in. */
-function sharedResponses(key: "route" | "description"): Record<string, unknown> {
+function sharedResponses(texts: Record<string, string>): Record<string, unknown> {
   const content = { "application/problem+json": { schema: schemaRef(problemSchema) } };
   return Object.fromEntries(
-    Object.entries(sharedErrorResponses).map(([name, text]) => [
-      name, { description: typeof text === "string" ? text : text[key], content },
-    ]),
+    Object.entries(texts).map(([name, description]) => [name, { description, content }]),
   );
 }
 

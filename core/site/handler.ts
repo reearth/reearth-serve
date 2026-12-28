@@ -215,7 +215,7 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
         "status.",
       responses: {
         200: { description: "Verified", content: { "application/json": { schema: resolver(siteHostResponseSchema) } } },
-        400: jsonError("Not a custom domain"),
+        400: jsonError("Not a custom domain (`not_custom_domain`)"),
         404: jsonError("Asset or host not found"),
         409: { description: "The verification record was not found", content: { "application/problem+json": { schema: resolver(siteHostVerificationFailedSchema) } } },
         429: jsonError("Too many verification attempts. Retry-After gives the wait in seconds."),

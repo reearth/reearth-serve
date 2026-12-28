@@ -37,7 +37,7 @@ export function component<T extends z.ZodType>(ref: string, schema: T, meta: Rec
 
 /**
  * A named request enum. `x-enum-varnames` prefixes each Go constant with the
- * type name (`RoleOwner`, `UploadEncodingGzip`); oapi-codegen otherwise emits
+ * type name (`RoleOwner`, `ContentEncodingGzip`); oapi-codegen otherwise emits
  * bare `Owner` / `Pending` constants unless two enums happen to collide.
  */
 export function enumComponent<T extends z.ZodEnum>(ref: string, schema: T): T {
@@ -311,7 +311,7 @@ export const assetMetadataSchema = component("Asset", z.object({
   contentType: z.string(),
   size: int64Schema,
   createdAt: int64Schema,
-  expiresAt: int64Schema.positive().optional().describe("Unix time in milliseconds. Fractional expiry times on older assets are rounded up. Omitted when the asset never expires."),
+  expiresAt: int64Schema.positive().optional().describe("Unix time in milliseconds. Positive fractions are rounded up. The displayed time is capped at 9007199254740991. Omitted when the asset never expires."),
   contentEncoding: z.string().optional(),
   originalSize: int64Schema.optional(),
   type: assetTypeSchema.optional(),

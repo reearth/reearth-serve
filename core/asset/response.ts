@@ -25,8 +25,10 @@ function containerResponse(container: ContainerMeta | undefined): { container?: 
   return { container: "index" in container ? { ...container, index: ZIP_INDEX_FORMAT } : container };
 }
 
-// Nulls inside userMeta belong to the caller.
-function omitNulls<T extends object>(fields: T): T {
+function responseFields<T extends { originalSize?: number }>(fields: T): T {
+  const size = fields.originalSize;
+  if (size !== undefined && (!Number.isSafeInteger(size) || size < 0)) delete fields.originalSize;
+  // Nulls inside userMeta belong to the caller.
   for (const key in fields) {
     if (fields[key] === null) delete fields[key];
   }
@@ -35,7 +37,7 @@ function omitNulls<T extends object>(fields: T): T {
 
 export function toVersionResponse(version: AssetVersion): ApiAssetVersion {
   const { blobKey: _blobKey, storeEtag: _storeEtag, ...rest } = version;
-  return omitNulls({ ...rest, contentType: storedMediaType(version.contentType), ...containerResponse(version.container) });
+  return responseFields({ ...rest, contentType: storedMediaType(version.contentType), ...containerResponse(version.container) });
 }
 
 export function toAssetResponse(asset: AssetMetadata): ApiAssetMetadata {
@@ -44,12 +46,12 @@ export function toAssetResponse(asset: AssetMetadata): ApiAssetMetadata {
     delete rest.integrity;
     delete rest.thumbnails;
   }
-  return omitNulls<ApiAssetMetadata>({
+  return responseFields<ApiAssetMetadata>({
     // A new upload has not yet passed through the stored row defaults.
     access: "public",
     spa: false,
     ...rest,
-    ...(expiresAt > 0 && { expiresAt: Math.ceil(expiresAt) }),
+    ...(expiresAt > 0 && { expiresAt: Math.min(Math.ceil(expiresAt), Number.MAX_SAFE_INTEGER) }),
     contentType: storedMediaType(asset.contentType),
     ...containerResponse(asset.container),
     ...(currentVersion && { currentVersion: toVersionResponse(currentVersion) }),
@@ -69,10 +71,29 @@ if (import.meta.vitest) {
     [0.5, 1],
     [0.25, 1],
     [42, 42],
-  ])("asset responses round expiry %s up to a whole millisecond", (expiresAt, expected) => {
+    [1e19, Number.MAX_SAFE_INTEGER],
+  ])("asset responses show stored expiry %s as %s milliseconds", (expiresAt, expected) => {
     const asset: AssetMetadata = { id: "a", filename: "a", contentType: "text/plain", size: 1, createdAt: 0, expiresAt };
     expect(toAssetResponse(asset).expiresAt).toBe(expected);
     expect(asset.expiresAt).toBe(expiresAt);
+  });
+
+  test("a negative expiry is omitted", () => {
+    expect(toAssetResponse({ id: "a", filename: "a", contentType: "text/plain", size: 1, createdAt: 0, expiresAt: -0.5 }))
+      .not.toHaveProperty("expiresAt");
+  });
+
+  test.each([-1, 0.5, 2 ** 53, 1e19, NaN, 0, Number.MAX_SAFE_INTEGER])("original size hint %s in asset and version responses", (originalSize) => {
+    const fields = { filename: "a", contentType: "text/plain", size: 1, createdAt: 0, originalSize };
+    const version = { ...fields, id: "v", assetId: "a", version: 1 };
+    const asset = { ...fields, id: "a", expiresAt: 0, currentVersion: version };
+    const shown = toAssetResponse(asset);
+    for (const item of [shown, shown.currentVersion, toVersionResponse(version)]) {
+      if (originalSize === 0 || originalSize === Number.MAX_SAFE_INTEGER) expect(item).toHaveProperty("originalSize", originalSize);
+      else expect(item).not.toHaveProperty("originalSize");
+    }
+    expect(asset.originalSize).toBe(originalSize);
+    expect(version.originalSize).toBe(originalSize);
   });
 
   test("responses name the format of a container index and not its key", () => {
