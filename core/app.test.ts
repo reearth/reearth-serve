@@ -327,4 +327,16 @@ describe("directory and decision failures", () => {
       expect(res.headers.get("Allow")).toBe(clientId ? "" : allow);
     });
   });
+
+  test("a workspace write without sign-in lists no method, as reading needs sign-in too", async () => {
+    const directory = signedInTenancy(async () => false);
+    const app = createApp(fakeDeps({
+      tenancy: { enter: async (...args) => ({ ...await directory.enter(...args), user: null }) },
+    }));
+    const res = await app.request("/api/v1/workspaces/w", { method: "DELETE" });
+    expect(res.status).toBe(405);
+    expect(await res.json()).toMatchObject({ code: "managed_externally" });
+    expect(res.headers.get("Allow")).toBe("");
+    expect((await app.request("/api/v1/workspaces/w")).status).toBe(401);
+  });
 });

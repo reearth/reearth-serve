@@ -33,9 +33,9 @@ export function tenancyMiddleware(tenancy: Tenancy) {
 export function requireTenancyAdmin(c: Context<AppEnv>, allow: "" | "GET, HEAD"): TenancyAdmin | Response {
   const { admin } = c.get("tenancy");
   if (admin) return admin;
-  const service = c.get("user")?.clientId;
-  c.header("Allow", service ? "" : allow);
-  return service
+  const user = c.get("user");
+  c.header("Allow", user && !user.clientId ? allow : "");
+  return user?.clientId
     ? problem(c, "not_for_service_clients", "A service client cannot manage workspaces or members")
     : problem(c, "managed_externally", "Workspaces and members are managed by an external directory");
 }
