@@ -238,7 +238,8 @@ async function reconcileStuckAssets({ metadata, jobs, storage, writes }: Deps): 
     if (job.extractedSize !== undefined) asset.extractedSize = job.extractedSize;
     asset.hosting = (await hostingOnExtractionComplete(storage, job)) ?? asset.hosting;
 
-    if (await writes.saveJob({ job: { ...job, updatedAt: Date.now() }, asset, seen: job })) {
+    const updatedAt = Math.max(Date.now(), job.updatedAt + 1);
+    if (await writes.saveJob({ job: { ...job, updatedAt }, asset, seen: job, needsOriginal: true })) {
       console.log(`Reconciled stuck asset ${asset.id}: ready (job ${job.id} already completed)`);
     }
   }

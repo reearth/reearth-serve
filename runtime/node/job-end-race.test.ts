@@ -1,6 +1,6 @@
 // Two writers of one job's state, where the second one read the state before
 // the first one wrote it.
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createApp } from "../../core/app";
 import { handleScheduled } from "../../core/cleanup/handler";
 import { touchPendingJob } from "../../core/job/usecase";
@@ -176,9 +176,11 @@ describe("an extract request for an asset that changes meanwhile", () => {
 
   describe("when the cron repairs an asset whose job already completed", () => {
     beforeEach(async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
       const job = (await runtime.deps.jobs.find("a1"))!;
-      await runtime.deps.jobs.save({ ...job, status: "completed", fileCount: 3, updatedAt: Date.now() - 1000 });
+      await runtime.deps.jobs.save({ ...job, status: "completed", fileCount: 3, updatedAt: Date.now() });
     });
+    afterEach(() => void vi.useRealTimers());
 
     test("a new extraction stays pending", async ({ onTestFinished }) => {
       const log = vi.spyOn(console, "log");
@@ -190,6 +192,7 @@ describe("an extract request for an asset that changes meanwhile", () => {
     });
 
     test("a new extraction that finishes keeps its file count", async () => {
+      vi.setSystemTime(Date.now() + 1);
       between(async () => {
         expect((await extract()).status).toBe(201);
         expect(await report({ status: "running" })).toBe(200);
@@ -200,12 +203,27 @@ describe("an extract request for an asset that changes meanwhile", () => {
       expect((await runtime.deps.metadata.find("a1"))?.fileCount).toBe(5);
     });
 
-    test("a request that read the job before the repair gets a conflict", async () => {
+    test.each([[0, 1], [1000, 1000], [-1, 1]])("a request that read the job before repair gets a conflict with a clock offset of %i ms", async (offset, advance) => {
+      const updatedAt = Date.now();
+      vi.setSystemTime(updatedAt + offset);
       between(() => handleScheduled(runtime.deps));
       expect((await extract()).status).toBe(409);
       expect(await state()).toEqual(["completed", "ready"]);
+      expect((await runtime.deps.jobs.find("a1"))?.updatedAt).toBe(updatedAt + advance);
       expect((await runtime.deps.metadata.find("a1"))?.fileCount).toBe(3);
       expect(sent).toEqual([]);
+    });
+
+    test("deleting the asset before the repair leaves the job unchanged and logs no repair", async ({ onTestFinished }) => {
+      const job = await runtime.deps.jobs.find("a1");
+      const log = vi.spyOn(console, "log");
+      onTestFinished(() => log.mockRestore());
+      vi.setSystemTime(Date.now() + 1);
+      deleteBeforeSave();
+      await handleScheduled(runtime.deps);
+      expect(await runtime.deps.metadata.find("a1")).toBeNull();
+      expect(await runtime.deps.jobs.find("a1")).toEqual(job);
+      expect(log).not.toHaveBeenCalledWith(expect.stringContaining("Reconciled stuck asset a1"));
     });
   });
 
