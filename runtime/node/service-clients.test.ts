@@ -203,5 +203,7 @@ test("a delivery token that a program mints lasts an hour at most", async () => 
   const mint = (body: object) => call("POST", "/api/v1/assets/asset-p1/signed-urls", body);
   expect((await mint({})).status).toBe(200);
   expect((await mint({ expiresIn: 3600 })).status).toBe(200);
-  expect(await mint({ expiresIn: 3601 })).toEqual({ status: 400, body: withDetail("a service client's delivery token lasts at most 3600 seconds") });
+  expect(await mint({ expiresIn: 3601 })).toMatchObject({
+    status: 400, body: { status: 400, code: "invalid_request", errors: [{ field: "expiresIn", detail: "a service client's delivery token lasts at most 3600 seconds" }] },
+  });
 });

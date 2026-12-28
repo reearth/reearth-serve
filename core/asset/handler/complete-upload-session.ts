@@ -117,7 +117,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
       } catch (error) {
         const e = await waitingOrStopped(c.get("jobs"), error);
         const known = uploadErrorResponse(e);
-        if (known) return c.json(known.body, known.status);
+        if (known) return problem(c, known.code, known.detail);
         throw e;
       }
     }
@@ -138,7 +138,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
       result = await completeUploadSession(sessions, writes, c.get("metadata"), storage, presignedUrls, session, ttlSeconds, baseUrl, parts, { sessionId, extractionQueue, verificationQueue: c.get("verificationQueue"), thumbnailQueue, usageScopes: usageScopes(project), siteHostSuffix: c.get("siteHostSuffix"), archives: c.get("archives"), archiveSettings: c.get("archiveSettings"), blobRefs: c.get("blobRefs"), blobStorage: c.get("blobStorageEnabled"), storageUsage: c.get("storageUsage") });
     } catch (e) {
       const known = uploadErrorResponse(e);
-      if (known) return c.json(known.body, known.status);
+      if (known) return problem(c, known.code, known.detail);
       throw e;
     }
     if (!result) {
