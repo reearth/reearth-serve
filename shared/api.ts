@@ -657,7 +657,7 @@ export const ERROR_CODES = {
   job_completed: 409, nothing_to_run: 409, concurrent_change: 409, rate_limited: 429,
   thumbnails_unavailable: 501, thumbnail_unsupported: 422, source_missing: 409, thumbnail_queue_unavailable: 503,
   limit_reached: 409, name_taken: 409,
-  cursor_ahead: 400, webhooks_unavailable: 501, webhook_url_refused: 400, webhook_disabled: 409,
+  cursor_ahead: 400, webhooks_unavailable: 501, webhook_url_refused: 400, host_lookup_failed: 503, webhook_disabled: 409,
   unknown_upstream: 400, bucket_not_empty: 409, bucket_without_upstream: 409,
   project_without_workspace: 400, storage_api_unavailable: 501,
   site_hosts_unavailable: 501, asset_without_project: 400, asset_not_archive: 400,

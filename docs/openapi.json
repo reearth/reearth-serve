@@ -3418,6 +3418,16 @@
           }
         }
       },
+      "WebhookChangeUnavailable": {
+        "description": "The server is busy, access could not be checked, or the host of a given url could not be looked up. The code says which",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
       "WebhooksNotConfigured": {
         "description": "Webhooks are not configured on this server",
         "content": {
@@ -6312,7 +6322,7 @@
             "$ref": "#/components/responses/WebhooksNotConfigured"
           },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WebhookChangeUnavailable"
           }
         },
         "parameters": [
@@ -6419,7 +6429,7 @@
             "$ref": "#/components/responses/WebhooksNotConfigured"
           },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WebhookChangeUnavailable"
           }
         },
         "parameters": [
@@ -8129,6 +8139,7 @@
     "cursor_ahead": 400,
     "webhooks_unavailable": 501,
     "webhook_url_refused": 400,
+    "host_lookup_failed": 503,
     "webhook_disabled": 409,
     "unknown_upstream": 400,
     "bucket_not_empty": 409,
