@@ -1,7 +1,9 @@
 import {
   type ImportAttempt, type ImportCheck, type ImportSettlement, type ImportStep, type ImportStore, type Tombstone, type TombstoneStore,
 } from "../../core/compat/import-store";
-import type { BucketName, ObjectKey } from "../../core/compat/model";
+import { placeOf } from "../../core/compat/mount-rule";
+import { buried, hiding } from "../../core/compat/tombstones";
+import type { BucketName, CompatBucket, ObjectKey } from "../../core/compat/model";
 import type { NewNotice, Notice, NoticeOutcome, NoticeSettlement, NoticeStore } from "../../core/compat/notice-store";
 import type { BindingKey, ClaimToken } from "../../core/compat/repository";
 
@@ -10,6 +12,15 @@ const idOf = (bucket: string, key: string) => `${bucket}\0${key}`;
 export class MemoryTombstoneStore implements TombstoneStore {
   readonly rows = new Map<string, { bucket: string; deletedAt: number }>();
 
+  constructor(private readonly binding: (bucket: string, key: string) => { assetId: string | null } | undefined) {}
+
+  async addIfUnbound({ name, mount }: CompatBucket, key: ObjectKey, folderAsset: string | null, now: number): Promise<boolean> {
+    const place = placeOf(mount, key);
+    if (this.binding(name, key) || this.hides(name, hiding(mount, key))) return false;
+    if (place && (this.binding(name, place.folder)?.assetId ?? null) !== folderAsset) return false;
+    await this.add(name, buried(mount, key), now);
+    return true;
+  }
   bury(bucket: string, { scope, key }: Tombstone, now: number): void {
     const id = `${idOf(bucket, key)}\0${scope}`;
     if (!this.rows.has(id)) this.rows.set(id, { bucket, deletedAt: now });

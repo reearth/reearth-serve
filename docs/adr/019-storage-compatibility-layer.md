@@ -409,8 +409,9 @@ that caches already hold.
 `objects.patch` merges the names it is given and drops one set to `null`;
 `objects.update` replaces them all. Both need `update_asset`. The bytes, the
 generation, the hashes, the access mode and the times stay as they are. Two
-edits at once both land, since the merge is one conditional write. `generation`
-and `ifGenerationMatch` are honoured. Serve keeps no metageneration, reports it
+edits at once both land, since the merge is one conditional write. Reads,
+metadata edits and deletes apply `generation`, `ifGenerationMatch` and
+`ifGenerationNotMatch` together. Serve keeps no metageneration, reports it
 as 1 and answers `501` to a condition on it. A field Serve cannot change
 (`contentType`, `cacheControl`, `acl`, and the rest) answers `501` when it asks
 for something other than what the object has, so nothing is dropped in silence.
@@ -1038,6 +1039,13 @@ its time and ETag, and changes once it is imported.
   and queues its import, so that a retry finds an object to change. Once that
   import has failed or was skipped the answer is `409`, as it is for a file
   extracted from an archive, which is never imported by itself.
+
+A conditional delete checks the generation under the key lease. The same
+batch that removes the asset and records its tombstones requires that
+version to still be live, or the delete answers 412 and changes nothing.
+For an upstream object, Serve checks without queuing an import and records
+the tombstone only while the key is unbound. This write cannot be atomic
+with changes at the upstream itself.
 
 **Deletes hold.** A delete in a bucket with an upstream leaves a tombstone, so
 the upstream's copy does not come back. It is written before the binding goes

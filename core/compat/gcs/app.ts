@@ -11,6 +11,7 @@ import { parseObjectKey, type ExactHashes, type ObjectKey, type PutMeta, type Si
 import { resumableUploads, type Chunk, type DeclaredHashes, type UploadStatus } from "../upload";
 import { aclRoutes } from "./acl-routes";
 import { xGoogAclOf, combineAcl, isAclName, predefinedAclOf, resourceAclOf, unreadAcl, type AclParse } from "./acl";
+import { conditionsOf, violated } from "./conditions";
 import { copyRoutes } from "./copy-routes";
 import { metadataRoutes } from "./metadata-routes";
 import { JWKS_PATH, publicKeySet } from "../notice-config";
@@ -58,7 +59,7 @@ function listQueryOf(c: Context<GcsEnv>): ListQuery | null {
 
 const UNSUPPORTED_PRECONDITIONS = ["ifGenerationNotMatch", "ifMetagenerationMatch", "ifMetagenerationNotMatch"];
 
-function generationQuery(c: Context<GcsEnv>, name: "ifGenerationMatch" | "generation"): { ok: true; value: number | null } | { ok: false } {
+function generationQuery(c: Context<GcsEnv>, name: "ifGenerationMatch"): { ok: true; value: number | null } | { ok: false } {
   const raw = queryOf(c, name);
   if (raw === null) return { ok: true, value: null };
   return /^\d+$/.test(raw) ? { ok: true, value: Number(raw) } : { ok: false };
@@ -153,14 +154,17 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
     return c.json(listResource(result.value, apiOrigin));
   });
 
-  async function readObject(c: Context<GcsEnv>, surface: GcsSurface, bucket: string, key: ObjectKey): Promise<Response> {
-    const generation = generationQuery(c, "generation");
-    if (!generation.ok) return gcsError(surface, "invalid", "Invalid generation.");
+  async function readObject(c: Context<GcsEnv>, surface: GcsSurface, bucket: string, key: ObjectKey, metadata = false): Promise<Response> {
+    const conditions = conditionsOf(c);
+    if (!conditions.ok) return compatErrorResponse(surface, conditions.error);
     const opened = await layerOf(c).open(bucket, key);
     if (!opened.ok) return compatErrorResponse(surface, opened.error, `${bucket}/${key}`);
     const object = opened.value;
     const missing = () => compatErrorResponse(surface, { code: "no_such_key" }, `${bucket}/${key}`);
-    if (generation.value !== null && generation.value !== object.info.generation) return missing();
+    const error = violated(conditions.value, object.info, true);
+    if (error === "not_modified") return c.body(null, 304, { "Cache-Control": "private, no-cache" });
+    if (error) return compatErrorResponse(surface, error, `${bucket}/${key}`);
+    if (metadata) return c.json(objectResource(object.info, apiOrigin));
     const res = await deliverObject(c.req.raw, {
       object,
       quotedEtag: etagHeader(object.info),
@@ -180,16 +184,15 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
     const bucket = c.req.param("bucket");
     const key = parseObjectKey(c.req.param("object"));
     if (!key) return gcsError("json", "invalid", "Invalid object name.");
-    if (queryOf(c, "alt") === "media") return readObject(c, "json", bucket, key);
-    const result = await layerOf(c).head(bucket, key);
-    if (!result.ok) return compatErrorResponse("json", result.error, `${bucket}/${key}`);
-    return c.json(objectResource(result.value, apiOrigin));
+    return readObject(c, "json", bucket, key, queryOf(c, "alt") !== "media");
   });
 
   app.delete("/storage/v1/b/:bucket/o/:object", async (c) => {
     const key = parseObjectKey(c.req.param("object"));
     if (!key) return gcsError("json", "invalid", "Invalid object name.");
-    const result = await layerOf(c).delete(c.req.param("bucket"), key);
+    const conditions = conditionsOf(c);
+    if (!conditions.ok) return compatErrorResponse("json", conditions.error);
+    const result = await layerOf(c).delete(c.req.param("bucket"), key, conditions.value && ((info) => violated(conditions.value, info)));
     if (!result.ok) return compatErrorResponse("json", result.error);
     return c.body(null, 204);
   });

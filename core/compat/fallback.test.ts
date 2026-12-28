@@ -237,6 +237,16 @@ describe("a delete holds", () => {
     expect((await f.get(PHOTO)).status).toBe(404);
   });
 
+  test("a binding without an asset has no generation to delete", async () => {
+    const f = await fallenBack({ mounted: false });
+    await f.put(PHOTO, "old");
+    const binding = await f.compat.findBinding(media, PHOTO as ObjectKey);
+    f.metadata.assets.delete(binding!.assetId);
+    expect((await f.json("DELETE", PHOTO, { query: "?ifGenerationNotMatch=0" })).status).toBe(404);
+    expect(await f.compat.findBinding(media, PHOTO as ObjectKey)).toEqual(binding);
+    expect(f.compat.tombstones.rows.size).toBe(0);
+  });
+
   test("a mounted file bound during the upstream check stays visible", async () => {
     photo();
     const f = await fallenBack();

@@ -109,13 +109,30 @@ test.each([null, "old"])("an unconditional delete stays within its SQL budget (u
 });
 
 describe.each(STORES)("a conditional delete (%s)", (_, mk) => {
-  test("a REST overwrite before the delete commits keeps the new version and its bytes", async () => {
+  test("the generation is read after acquiring the lease", async () => {
+    const deps = await mk();
+    const c = await client(deps);
+    const lease = deps.compat.lease.bind(deps.compat);
+    vi.spyOn(deps.compat, "lease").mockImplementationOnce(async (...args) => {
+      await c.rest("changed");
+      return lease(...args);
+    });
+    const check = vi.fn(() => ({ code: "precondition_failed" } as const));
+    expect(await c.layer.delete(BUCKET, KEY, check)).toEqual(PRECONDITION_FAILED);
+    expect(check).toHaveBeenCalledWith(await c.live());
+  });
+
+  test.each(["REST", "lease takeover"])("a %s overwrite before the delete commits keeps the new version and its bytes", async (writer) => {
     const deps = await mk();
     await deps.compat.updateBucket("p1", BUCKET, { upstream: "old" });
-    const c = await client(deps);
+    const c = await client(deps, mk !== memoryDeps);
     const remove = deps.writes.deleteAsset.bind(deps.writes);
     vi.spyOn(deps.writes, "deleteAsset").mockImplementationOnce(async (input) => {
-      await c.rest("changed");
+      if (writer === "REST") await c.rest("changed");
+      else {
+        c.clock.now += HOLD_STALE_MS + 1;
+        written(await c.put("changed"));
+      }
       return remove(input);
     });
     expect(await c.layer.delete(BUCKET, KEY, () => null)).toEqual(PRECONDITION_FAILED);

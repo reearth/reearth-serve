@@ -58,14 +58,18 @@ func metadata(ctx context.Context, client *storage.Client, cfg config) error {
 		return err
 	}
 	var apiErr *googleapi.Error
-	if err := stale.Delete(ctx); !errors.As(err, &apiErr) || apiErr.Code != http.StatusPreconditionFailed {
-		return fmt.Errorf("stale delete: want 412, got %v", err)
+	if err := stale.Delete(ctx); err == nil {
+		return errors.New("stale delete succeeded")
+	} else if !errors.As(err, &apiErr) || apiErr.Code != http.StatusPreconditionFailed {
+		return fmt.Errorf("stale delete: want 412, got %w", err)
 	}
 	if err := obj.If(storage.Conditions{GenerationMatch: before.Generation}).Delete(ctx); err != nil {
 		return fmt.Errorf("matched delete: %w", err)
 	}
-	if _, err := obj.Attrs(ctx); !errors.Is(err, storage.ErrObjectNotExist) {
-		return fmt.Errorf("after delete: want missing object, got %v", err)
+	if _, err := obj.Attrs(ctx); err == nil {
+		return errors.New("deleted object still exists")
+	} else if !errors.Is(err, storage.ErrObjectNotExist) {
+		return fmt.Errorf("after delete: want missing object, got %w", err)
 	}
 	return nil
 }

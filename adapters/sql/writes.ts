@@ -166,9 +166,12 @@ export class SqlAtomicWrites implements AtomicWrites {
     return { results, generation: Number(issued) };
   }
 
-  async deleteAsset({ asset, usageScopes, cleanupPrefix, queuedAt, releasedAt, ifExpiredAt }: Parameters<AtomicWrites["deleteAsset"]>[0]) {
+  async deleteAsset({ asset, usageScopes, cleanupPrefix, queuedAt, releasedAt, ifExpiredAt, ifCurrent }: Parameters<AtomicWrites["deleteAsset"]>[0]) {
     const now = Date.now();
     const statements: SqlStatement[] = ifExpiredAt === undefined ? [] : [{ sql: REQUIRE_EXPIRED_SQL, args: [asset.id, ifExpiredAt] }];
+    const current = ifCurrent === undefined ? null : replacing(asset.id, ifCurrent, null)(1);
+    // A NULL filename aborts the batch even when the asset itself has gone.
+    if (current) statements.push({ sql: `INSERT INTO assets (id, filename) SELECT ?1, NULL WHERE NOT ${current.sql}`, args: current.args });
     statements.push(...(usageScopes ?? []).map((scope) => ({
       sql: USAGE_DECREMENT_FOR_ASSET_SQL,
       args: [scope, asset.id, now],
@@ -188,6 +191,7 @@ export class SqlAtomicWrites implements AtomicWrites {
     );
     if (cleanupPrefix) statements.push({ sql: CLEANUP_PENDING_ADD_SQL, args: [cleanupPrefix, queuedAt ?? now] });
     const results = await this.events.batch([siteHostsReleasedWithAsset(asset.id), assetDeleted(asset.id), ...statements]).catch(async (e: unknown) => {
+      if (current && await queryFirst(this.db, `SELECT 1 WHERE NOT ${current.sql}`, current.args)) throw new NotCurrent();
       const needed = ifExpiredAt !== undefined
         && await queryFirst(this.db, `SELECT 1 FROM assets WHERE ${STILL_NEEDED}`, [asset.id, ifExpiredAt]).catch(() => null);
       throw needed ? new AssetStillNeeded() : e;

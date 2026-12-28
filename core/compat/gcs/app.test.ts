@@ -130,6 +130,7 @@ describe("objects", () => {
     for (const [query, status] of [
       ["generation=5", 404], ["ifGenerationMatch=0", 412], [`ifGenerationNotMatch=${g}`, 412],
       ["ifMetagenerationMatch=", 501], ["ifMetagenerationNotMatch=1", 501],
+      ["generation=9223372036854775808", 400], ["generation=12345678901234567890", 400],
       ["generation=", 400], ["ifGenerationMatch=-1", 400], ["ifGenerationNotMatch=1.5", 400],
       [`ifGenerationMatch=${g}&ifGenerationMatch=2`, 400], [`generation=${g}&ifGenerationMatch=2`, 412],
     ] as const) expect((await del(query)).status, query).toBe(status);
@@ -138,6 +139,15 @@ describe("objects", () => {
     expect((await del(match)).status).toBe(404);
     await put();
     expect((await del(match)).status).toBe(412);
+  });
+
+  test("object conditions require a credential", async () => {
+    const f = await compatFixture();
+    const path = "/storage/v1/b/media/o/k";
+    for (const [method, url] of [["GET", path], ["GET", path + "?alt=media"], ["HEAD", "/media/k"],
+      ["GET", "/download" + path], ["DELETE", path], ["PUT", path], ["PATCH", path]]) {
+      expect((await onApi(f, url, { method, headers: { "x-goog-if-generation-match": "0" } })).status).toBe(401);
+    }
   });
 
   test("a multipart write is described, listed and deleted the way the Go client reads it", async () => {

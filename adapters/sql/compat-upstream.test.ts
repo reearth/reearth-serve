@@ -77,6 +77,7 @@ describe.each([["sql", sqlStore], ["memory", memoryStore]])("the upstream's rows
     await store.deleteBinding(media, key, "a2");
     expect(await bury()).toBe(true);
     expect(await bury()).toBe(false);
+    expect(await store.tombstones.addIfUnbound(bucket(), k("assets/aa/bb/city/a"), null, 6)).toBe(false);
   });
 
   test("a bucket keeps its upstream until it is changed, and a patch leaves out what it does not name", async () => {
