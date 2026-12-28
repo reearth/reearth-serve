@@ -84,6 +84,14 @@ describe("listing", () => {
     ]);
     const { list } = await client();
     for (const type of [old, current, `asset.${field}.*`]) {
+      const desc = { type, order: "desc", limit: "1" };
+      const latest = await list(desc);
+      expect(latest.events).toMatchObject([{ id: "second", type: current }]);
+      expect(latest.cursor).toBeDefined();
+      const earlier = await list({ ...desc, cursor: latest.cursor! });
+      expect(earlier.events).toMatchObject([{ id: "first", type: current }]);
+      expect(earlier.cursor).toBeUndefined();
+
       const query = { type, order: "asc", limit: "1" };
       const first = await list(query);
       expect(first.events).toMatchObject([{ id: "first", type: current }]);

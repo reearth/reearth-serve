@@ -241,19 +241,21 @@ describe("deliveries", () => {
 });
 
 describe("replay", () => {
-  test("an older event keeps its ID and uses the current name on delivery and replay", async () => {
+  test.each(["access", "active_version"])("an older %s event keeps its ID and uses the current name on delivery and replay", async (field) => {
+    const old = `asset.${field}.changed`;
+    const current = `asset.${field}_changed`;
     const { webhook } = await create();
     const path = `p1/webhooks/${webhook.id}`;
     const [id] = await w.addEvents("p1");
-    await w.db.execute("UPDATE events SET type = 'asset.access.changed' WHERE id = ?1", [id]);
-    await w.db.execute("UPDATE webhook_deliveries SET event_type = 'asset.access.changed'");
+    await w.db.execute("UPDATE events SET type = ?1 WHERE id = ?2", [old, id]);
+    await w.db.execute("UPDATE webhook_deliveries SET event_type = ?1", [old]);
     const replay = await call("POST", path + "/replay", { eventIds: [id] });
-    expect(replay.body.deliveries).toMatchObject([{ eventType: "asset.access_changed", kind: "replay" }]);
+    expect(replay.body.deliveries).toMatchObject([{ eventType: current, kind: "replay" }]);
     expect((await call("GET", path + "/deliveries")).body.deliveries.map((d: Json) => d.eventType))
-      .toEqual(["asset.access_changed", "asset.access_changed"]);
+      .toEqual([current, current]);
     await deliverDue(w.deps, BUDGET);
     expect(w.transport.sent.map(sent => JSON.parse(sent.body))).toMatchObject([
-      { id, type: "asset.access_changed" }, { id, type: "asset.access_changed" },
+      { id, type: current }, { id, type: current },
     ]);
   });
 

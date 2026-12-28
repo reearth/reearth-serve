@@ -6,52 +6,79 @@ import { createSqliteClient, DOMAIN_MIGRATIONS } from "../memory/sqlite-node";
 
 test("event names change once and pending tests keep their spelling until senders upgrade", async () => {
   const db = createSqliteClient();
-  const names = ["asset.access.changed", "asset.active_version.changed", "asset.access.changed.extra"];
-  const current = ["asset.access_changed", "asset.active_version_changed", names[2]];
-  await insertEvents(db, names.map((type, i) => ({ type, id: String(i), at: 1 })));
-  for (const kind of ["event", "replay", "test"]) {
-    await db.execute(`INSERT INTO webhook_deliveries
-      (id, endpoint_id, project_id, event_id, event_type, kind, state, attempts, next_attempt_at, created_at, updated_at)
-      SELECT ?1 || id, ?1, project_id, id, type, ?1, 'pending', 1, 2, 1, 1 FROM events`, [kind]);
-  }
-  const filters = [
-    "asset.*", "asset.access.*", "asset.access.changed.extra", "asset.access_changed", "asset.active_version.changed",
-    "asset.active_version.*", "asset.access.changed", "asset.*", "asset.active_version.changed.extra",
+  const oldAccess = "asset.access.changed";
+  const oldActive = "asset.active_version.changed";
+  const access = "asset.access_changed";
+  const active = "asset.active_version_changed";
+  const similar = "asset.access.changed.extra";
+  const subscriptions = [
+    { before: ["asset.access.*"], after: [access] },
+    { before: [oldAccess], after: [access] },
+    { before: ["asset.active_version.*"], after: [active] },
+    { before: [oldActive], after: [active] },
+    { before: [similar, access, access], after: [similar, access, access] },
+    {
+      before: ["asset.*", access, access, similar, oldActive, "asset.active_version.*", oldAccess, "asset.*", "asset.active_version.changed.extra"],
+      after: ["asset.*", access, similar, active, "asset.*", "asset.active_version.changed.extra"],
+    },
   ];
-  await db.execute(`INSERT INTO webhook_endpoints (id, project_id, url, events, secret, created_at, updated_at)
-    VALUES ('wh', 'p1', 'https://x.test', ?1, 's', 1, 1)`, [JSON.stringify(filters)]);
-  const subscriptions = async () => JSON.parse(String((await db.execute("SELECT events FROM webhook_endpoints WHERE id = 'wh'")).rows[0].events));
-  const types = async (kind: string) => (await db.execute(
-    "SELECT event_type FROM webhook_deliveries WHERE kind = ?1 AND attempts = 1 AND state = 'pending' ORDER BY id", [kind],
-  )).rows.map(row => row.event_type);
-  const apply = (sql: string) => db.batch(sql.trim().split(/;\s*$/m).filter(Boolean).map(sql => ({ sql })));
-  const migration = readFileSync(join(DOMAIN_MIGRATIONS.dir, "0024_event_names.sql"), "utf8");
-  for (let i = 0; i < 2; i++) {
-    const changes = await apply(migration);
-    if (i === 1) expect(changes.map(r => r.rowsAffected)).toEqual([0, 0]);
-    expect((await db.execute("SELECT type FROM events ORDER BY seq")).rows.map(row => row.type)).toEqual(current);
-    expect(await types("event")).toEqual(current);
-    expect(await types("replay")).toEqual(current);
-    expect(await types("test")).toEqual(names);
-    expect(await subscriptions()).toEqual(filters);
+  for (const [i, { before }] of subscriptions.entries()) {
+    await db.execute(`INSERT INTO webhook_endpoints (id, project_id, url, events, description, secret, created_at, updated_at)
+      VALUES (?1, 'p1', 'https://x.test', ?2, ?3, 's', 10, 20)`, [String(i), JSON.stringify(before), oldAccess]);
   }
 
+  async function seed(at: number) {
+    await insertEvents(db, [oldAccess, oldActive, similar, access, active].map((type, i) => ({
+      type, id: `e${at + i}`, at: at + i, asset: `a${i}`,
+    })));
+    for (const kind of ["event", "replay", "test"]) {
+      await db.execute(`INSERT INTO webhook_deliveries
+        (id, endpoint_id, project_id, event_id, event_type, kind, replay, state, attempts, next_attempt_at,
+         lease_token, lease_until, http_status, created_at, updated_at)
+        SELECT ?1 || id || state, endpoint, project_id, CASE WHEN ?1 = 'test' THEN 'test-' || id ELSE id END,
+               type, ?1, ?1 = 'replay', state, attempts, timestamp + 60,
+               CASE WHEN state = 'sending' THEN 'lease' END, CASE WHEN state = 'sending' THEN ?2 END,
+               status, timestamp + 1, timestamp + 2
+          FROM events CROSS JOIN (
+            SELECT 'pending' AS state, '0' AS endpoint, 2 AS attempts, 503 AS status
+            UNION ALL SELECT 'sending', '1', 3, NULL
+            UNION ALL SELECT 'succeeded', '2', 1, 200
+            UNION ALL SELECT 'dead', '3', 5, 500
+          ) WHERE timestamp >= ?3`, [kind, Date.now() + 60_000, at]);
+    }
+  }
+
+  async function snapshot() {
+    const [events, deliveries, endpoints] = await db.batch([
+      { sql: "SELECT * FROM events ORDER BY seq" },
+      { sql: "SELECT * FROM webhook_deliveries ORDER BY id" },
+      { sql: "SELECT * FROM webhook_endpoints ORDER BY id" },
+    ]);
+    return { events: events.rows, deliveries: deliveries.rows, endpoints: endpoints.rows };
+  }
+
+  const renamed = (name: unknown) => name === oldAccess ? access : name === oldActive ? active : name;
+  async function verify(sql: string, afterDeploy: boolean) {
+    const expected = await snapshot();
+    for (const row of expected.events) row.type = renamed(row.type);
+    for (const row of expected.deliveries) {
+      if (afterDeploy || row.kind !== "test") row.event_type = renamed(row.event_type);
+    }
+    if (afterDeploy) {
+      for (const row of expected.endpoints) row.events = JSON.stringify(subscriptions[Number(row.id)].after);
+    }
+    const statements = sql.trim().split(/;\s*$/m).filter(Boolean).map(sql => ({ sql }));
+    const writes = afterDeploy ? [2, 32, 5] : [2, 16];
+    for (const counts of [writes, writes.map(() => 0)]) {
+      const changes = await db.batch(statements);
+      expect(await snapshot()).toEqual(expected);
+      expect(changes.map(r => r.rowsAffected)).toEqual(counts);
+    }
+  }
+
+  await seed(100);
+  await verify(readFileSync(join(DOMAIN_MIGRATIONS.dir, "0024_event_names.sql"), "utf8"), false);
+  await seed(200);
   const adr = readFileSync(new URL("../../docs/adr/007-webhooks-and-event-log.md", import.meta.url), "utf8");
-  const repeat = adr.split("```sql\n")[1].split("```")[0];
-  const singles = ["asset.access.*", names[0], "asset.active_version.*", names[1], names[2]];
-  for (const [i, value] of singles.entries()) {
-    await db.execute(`INSERT INTO webhook_endpoints (id, project_id, url, events, secret, created_at, updated_at)
-      SELECT ?1, project_id, url, ?2, secret, 1, 1 FROM webhook_endpoints WHERE id = 'wh'`, [String(i), JSON.stringify([value])]);
-  }
-  await db.execute("UPDATE events SET type = ?1 WHERE id = '0'", [names[0]]);
-  await db.execute("UPDATE webhook_deliveries SET event_type = ?1 WHERE event_id = '1'", [names[1]]);
-  for (let i = 0; i < 2; i++) {
-    const changes = await apply(repeat);
-    expect(changes.map(r => r.rowsAffected)).toEqual(i === 0 ? [1, 4, 5] : [0, 0, 0]);
-    const { rows } = await db.execute("SELECT events FROM webhook_endpoints WHERE id <> 'wh' ORDER BY id");
-    expect(rows.map(row => JSON.parse(String(row.events)))).toEqual([[current[0]], [current[0]], [current[1]], [current[1]], [names[2]]]);
-    expect((await db.execute("SELECT type FROM events ORDER BY seq")).rows.map(row => row.type)).toEqual(current);
-    for (const kind of ["event", "replay", "test"]) expect(await types(kind)).toEqual(current);
-    expect(await subscriptions()).toEqual(["asset.*", current[0], names[2], current[1], "asset.*", "asset.active_version.changed.extra"]);
-  }
+  await verify(adr.split("```sql\n")[1].split("```")[0], true);
 });

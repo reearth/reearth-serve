@@ -101,22 +101,34 @@ An event is a fact about a change that was committed.
   the log.
 - **A filter** is an exact type, a prefix such as `asset.version.*`, or `*`.
 
-**Renaming asset events.** Migration 0024 changes the two event names below
-before the new release serves. Exported files keep their original names.
-The old release still writes dotted names. Its filtered lists can skip
-renamed rows, even with `asset.*`. Resume from the cursor saved before
-deployment. Unfiltered lists show the stored names. Keep subscriptions
-on the dotted names until all writers use the new release.
+#### Renaming asset events
 
-Old senders use the stored event type on every attempt and keep the delivery
-ID. A replay gets a new ID. Test deliveries keep their dotted names until
-old senders stop so they can still build samples. The new release sends
-the current names and matches either spelling in filters.
+Migration 0024 renames `asset.access.changed` to `asset.access_changed` and
+`asset.active_version.changed` to `asset.active_version_changed`. Exported files
+keep their original names.
 
-After all old writers and senders stop, run these statements in order.
-Repeat before retiring support for old filters. To roll back, stop writers
-and senders and restore the dotted names in all three tables before
-restarting the old release.
+1. Before deployment, count affected events, deliveries (including tests)
+   and subscriptions. Save the cursors of readers following the event list.
+   Prepare receivers for both spellings, even on retries of one delivery ID.
+   Upgrade the CLI wherever `webhook listen` runs. Old listeners filter locally
+   and can skip renamed events. Recover missed events from the log.
+2. Deploy. Until all old writers and senders have stopped, keep the old names
+   in subscriptions. An old writer creates no delivery for a subscription with
+   only the new name. Later updates cannot recover it. Send no test events of
+   either type during this window. Old senders omit the data for new names.
+3. Once all writers and senders have upgraded, run the three statements below
+   in order and count again. The third keeps only the first occurrence of each
+   name it converts, even if the target already appeared several times.
+   Other values keep their order and repeats.
+4. Resume readers from the saved cursors and deduplicate by event ID. Old
+   filtered lists can skip renamed rows, even with `asset.*`. Use only the new
+   names for the test route and `webhook trigger`. Subscriptions accept both.
+5. If you skip the statements, the new release still matches old filters and
+   shows the new names. Old spellings can remain in all three tables. Run the
+   statements before support for the old names ends.
+6. To roll back, pause writers and senders, restore dotted names in all three
+   tables and start the old release. Run the statements after the next upgrade
+   because migration 0024 runs only once.
 
 ```sql
 UPDATE events
@@ -156,7 +168,9 @@ WHERE EXISTS (
 );
 ```
 
-**Actors.** `user`, `service` and `system`. A `service` is a compatibility
+#### Actors
+
+An actor is a `user`, a `service` or the `system`. A `service` is a compatibility
 credential, by its ID, or a program that `SERVICE_CLIENTS` lists
 ([ADR-016](016-external-directory-authorization.md) decision 11), as
 `client:<clientId>`. A user
