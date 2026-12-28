@@ -148,46 +148,36 @@ export function entryLines(
   });
 }
 
-/** `onPath` is told every path that passes the filter. */
+/**
+ * `onPath` is told every path that passes the filter. The lines of one chunk go
+ * on as one chunk: a chunk per line is most of the cost of a long list.
+ */
 export function filterNdjsonByPrefix(prefix: string, onPath?: (path: string) => void): TransformStream<string, string> {
-  let buffer = "";
+  const passes = (line: string): boolean => {
+    if (!line) return false;
+    if (!prefix && !onPath) return true;
+    try {
+      const { path } = JSON.parse(line) as { path: string };
+      if (!path.startsWith(prefix)) return false;
+      onPath?.(path);
+      return true;
+    } catch {
+      return false; // a malformed line is left out
+    }
+  };
+  const handOn = (lines: string[], controller: TransformStreamDefaultController<string>) => {
+    const passed = lines.filter(passes);
+    if (passed.length > 0) controller.enqueue(passed.join("\n") + "\n");
+  };
+  let rest = "";
   return new TransformStream({
     transform(chunk, controller) {
-      buffer += chunk;
-      const lines = buffer.split("\n");
-      buffer = lines.pop()!; // keep incomplete last line
-      for (const line of lines) {
-        if (!line) continue;
-        if (!prefix && !onPath) {
-          controller.enqueue(line + "\n");
-          continue;
-        }
-        try {
-          const entry = JSON.parse(line) as { path: string };
-          if (entry.path.startsWith(prefix)) {
-            controller.enqueue(line + "\n");
-            onPath?.(entry.path);
-          }
-        } catch {
-          // skip malformed lines
-        }
-      }
+      const lines = (rest + chunk).split("\n");
+      rest = lines.pop()!;
+      handOn(lines, controller);
     },
     flush(controller) {
-      if (!buffer) return;
-      if (!prefix && !onPath) {
-        controller.enqueue(buffer + "\n");
-        return;
-      }
-      try {
-        const entry = JSON.parse(buffer) as { path: string };
-        if (entry.path.startsWith(prefix)) {
-          controller.enqueue(buffer + "\n");
-          onPath?.(entry.path);
-        }
-      } catch {
-        // skip
-      }
+      handOn([rest], controller);
     },
   });
 }
