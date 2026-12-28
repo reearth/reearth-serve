@@ -9,6 +9,7 @@ import { openArchive, type ArchiveDeps, type ArchiveReader, type ArchiveSource }
 import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
 import { fileListExamples } from "../../openapi-examples";
 import { fileEntrySchema, idParamSchema, fileListQuerySchema } from "../../../shared/openapi";
+import { isOpen } from "../../job/model";
 import { problem } from "../../errors";
 import { jsonError } from "../../openapi";
 import { storedMediaType } from "../../file/media-type";
@@ -18,11 +19,11 @@ export function registerListFilesRoute(app: Hono<AppEnv>) {
     describeRoute({
       tags: ["Assets"],
       summary: "List files in asset (NDJSON stream)",
-      description: "Returns a stream of newline-delimited JSON (`application/x-ndjson`): one `FileEntry` object per line, each terminated by `\\n`. The schema below describes a single line. An empty archive or a prefix with no matches returns an empty stream. A zip can be listed before extraction finishes. If the stream breaks, discard the partial list.",
+      description: "Returns a stream of newline-delimited JSON (`application/x-ndjson`): one `FileEntry` object per line, each terminated by `\\n`. The schema below describes a single line. A readable list with no matching entries returns an empty stream. While Serve reads an archive in place, its entries take precedence over the extraction manifest. If the reader refuses the original, Serve uses the manifest when available. After extraction, enabling missed entries also checks the original. If the original opens but cannot be listed, even an unmatched prefix returns 409. A storage exception before streaming returns 500. Discard any partial list if the stream breaks.",
       responses: {
         200: { description: "NDJSON stream of file entries", content: { "application/x-ndjson": { schema: resolver(fileEntrySchema), examples: fileListExamples } } },
         404: jsonError("Asset not found"),
-        409: jsonError("No list is available. Extraction is pending or running (`files_not_ready`), or the archive cannot be listed after extraction finished, failed or was skipped (`files_not_readable`)."),
+        409: jsonError("No list is available. Extraction is pending or running (`files_not_ready`), or it finished, failed or was skipped (`files_not_readable`). If cleanup or a manual retry restarts a failed extraction, the code returns to `files_not_ready` while the job is open."),
       },
     }),
     param(idParamSchema),
@@ -69,8 +70,13 @@ export function registerListFilesRoute(app: Hono<AppEnv>) {
     }
 
     for (const layout of layouts.filter((l) => l.archive)) {
+      if (inPlace) {
+        const original = await listingReader(archiveDeps, inPlace);
+        if (original === "unlistable") break;
+        if (original) return ndjson(entryLines(original, prefix));
+      }
       const manifest = await storage.get(manifestKey(layout));
-      const source = manifest ? missed : layout === layouts[0] ? (inPlace ?? missed ?? zipSource(layout)) : null;
+      const source = missed ?? (!manifest && !inPlace && layout === layouts[0] ? zipSource(layout) : null);
       const reader = source && await listingReader(archiveDeps, source).catch(async error => {
         await manifest?.body.cancel();
         throw error;
@@ -90,8 +96,10 @@ export function registerListFilesRoute(app: Hono<AppEnv>) {
       }
       if (reader) return ndjson(entryLines(reader, prefix));
     }
-    const { status } = served?.version ?? asset;
-    return status === "pending" || status === "extracting"
+    const { status, jobId } = served?.version ?? asset;
+    const waiting = status === "pending" || status === "extracting";
+    const job = !waiting && jobId ? await c.get("jobs").find(jobId) : null;
+    return waiting || (job && isOpen(job))
       ? problem(c, "files_not_ready", "The file list is not ready. Try again after extraction.")
       : problem(c, "files_not_readable", "The archive cannot be listed.");
   });
@@ -115,10 +123,12 @@ function followedBy(
 ): ReadableStream<Uint8Array> {
   let reader = first.getReader();
   let opened = false;
+  let cancelled = false;
   return new ReadableStream({
     async pull(controller) {
       for (;;) {
         const { done, value } = await reader.read();
+        if (cancelled) return;
         if (!done) return controller.enqueue(value);
         if (opened) return controller.close();
         reader = openNext().getReader();
@@ -126,6 +136,7 @@ function followedBy(
       }
     },
     async cancel(reason) {
+      cancelled = true;
       await reader.cancel(reason);
     },
   });

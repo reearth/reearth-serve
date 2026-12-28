@@ -172,6 +172,7 @@ test("a zip with too many replaced entries waits for extraction to list, and sti
   const bytes = writeZip([1, 2].flatMap((size) => names.map((name) => ({ name, data: new Uint8Array(size) }))));
   f.versions.versions.set(VERSION_ID, { ...f.versions.versions.get(VERSION_ID)!, size: bytes.byteLength });
   await put(f.storage, `assets/${ASSET_ID}/v/${VERSION_ID}/deflate.zip`, bytes);
+  await put(f.storage, `assets/${ASSET_ID}/v/${VERSION_ID}/_archive/_manifest.jsonl`, new Uint8Array());
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   await expectProblem(await files(f), 409, "files_not_ready");
   expect(warn).toHaveBeenCalledWith(expect.stringContaining("too many replaced entries"));
@@ -181,6 +182,15 @@ test("a zip with too many replaced entries waits for extraction to list, and sti
 }, 60_000);
 
 describe("GET /api/v1/assets/:id/files for the served version", () => {
+  test("a missing in-place zip checks the manifest without reopening the zip", async () => {
+    const f = await unextracted("deflate.zip");
+    const root = `assets/${ASSET_ID}/v/${VERSION_ID}`;
+    await f.storage.delete(`${root}/deflate.zip`);
+    const get = vi.spyOn(f.storage, "get");
+    await expectProblem(await files(f), 409, "files_not_ready");
+    expect(get.mock.calls.map(([key]) => key)).toEqual([`${root}/deflate.zip`, `${root}/_archive/_manifest.jsonl`]);
+  });
+
   test("a skipped tar has no readable list even while the first upload is pending", async () => {
     const f = await siteFixture();
     f.metadata.assets.get(ASSET_ID)!.status = "pending";
@@ -212,7 +222,7 @@ describe("GET /api/v1/assets/:id/files for the served version", () => {
   test.each(["manifest", "original"])("a store failure reading the %s is a server error", async part => {
     const f = await unextracted("deflate.zip");
     const get = vi.spyOn(f.storage, "get");
-    if (part === "original") get.mockResolvedValueOnce(null);
+    if (part === "manifest") f.versions.versions.get(VERSION_ID)!.status = "ready";
     get.mockRejectedValueOnce(new Error("store unavailable"));
     const res = await files(f);
     expect(res.status).toBe(500);
@@ -250,15 +260,16 @@ describe("GET /api/v1/assets/:id/files for the served version", () => {
   });
 });
 
-test("an extracted archive's manifest still answers first, byte for byte", async () => {
+test("a zip switches to its manifest when extraction finishes", async () => {
   const f = await unextracted("deflate.zip");
   const manifest = JSON.stringify({
     path: "a.txt", size: 6600, contentType: "text/plain; charset=utf-8",
     hash: "md5:00112233445566778899aabbccddeeff", sha256: "a".repeat(64), integrity: "verified",
   }) + "\n";
   await f.storage.put(`assets/${ASSET_ID}/v/${VERSION_ID}/_archive/_manifest.jsonl`, new Blob([manifest]).stream(), "application/x-ndjson", manifest.length);
-  const res = await f.app.request(`/api/v1/assets/${ASSET_ID}/files`, { headers: f.auth });
-  expect(await res.text()).toBe(manifest);
+  expect(await listing(f)).toHaveLength(golden("deflate.zip").length);
+  f.versions.versions.get(VERSION_ID)!.status = "ready";
+  expect(await (await files(f)).text()).toBe(manifest);
 });
 
 test("a listing that fails part way breaks off, and does not end as a complete one", async () => {

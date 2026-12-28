@@ -106,16 +106,23 @@ is accepted now:
 The second limit is an exception to the invariant: once extraction has
 finished, its output decides whether an entry can be served.
 
+While an archive is served in place, its entries take precedence over a
+published manifest until the extraction reports completion. If the reader
+refuses the original, Serve uses the manifest when available.
+
 A readable list returns `200`, even before extraction finishes or when no
 entries match. Without a list, Serve returns `409` with `files_not_ready` while
 extraction is pending or running and `files_not_readable` after it finishes,
-fails or is skipped. If a read fails after streaming starts, Serve breaks
-the connection. This includes an incomplete final entry and a failure while
-reading missed entries. Clients must discard partial lists.
+fails or is skipped. If cleanup or a manual retry restarts a failed extraction,
+an unavailable list returns `files_not_ready` again while the job is open.
+If a read fails after streaming starts, Serve breaks the connection. This
+includes an incomplete final entry and a failure while reading missed entries.
+Clients must discard partial lists.
 
 With `SERVE_MISSED_ENTRIES_FROM_ORIGINAL` on, Serve checks the original
 before sending the manifest. If the archive reader refuses the original,
-only extracted entries can be served, so the manifest alone is complete.
+Serve returns the manifest alone. For the same version and refusal,
+`/files` serves only extracted entries.
 A storage exception at this point returns `500`.
 
 #### Settings
@@ -166,9 +173,9 @@ A zip in which very many entries are replaced by later ones of the same name
 can take several reads of its central directory to list. When it could take
 more than four, which one more read finds out, Serve does not list it in place.
 Its entries are still served. With `SERVE_MISSED_ENTRIES_FROM_ORIGINAL` on,
-listing such a zip after extraction returns `409 files_not_readable` because
-the manifest alone can omit a served entry. An ordinary zip is listed in one
-read, after the one or two that open it.
+listing such a zip after extraction returns `409 files_not_readable` even
+for a prefix with no matches. The manifest alone can omit a served entry.
+An ordinary zip is listed in one read, after the one or two that open it.
 
 ADR-015 §3 already states the narrow form of this ("the original is always
 servable"). This ADR extends it from the original file to the entries

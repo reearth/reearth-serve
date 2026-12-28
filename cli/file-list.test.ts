@@ -10,17 +10,23 @@ import { writeZip } from "../adapters/memory/zip";
 import { siteFixture } from "../adapters/memory/site-fixture";
 import { NO_ARCHIVE_SETTINGS } from "../core/asset/archive-settings";
 
-test.each(["pending", "failed", "interrupted", "failed second read", "damaged line"] as const)(
-  "file commands leave the destination alone when the list is %s", { timeout: 60_000 }, async state => {
+test.each(["extracting", "pending", "failed", "interrupted", "failed second read", "damaged line"] as const)(
+  "sync --delete keeps local files when the archive is %s", { timeout: 60_000 }, async state => {
     const f = await siteFixture({ deps: { archiveSettings: { ...NO_ARCHIVE_SETTINGS, missedFromOriginal: state === "failed second read" } } });
     const version = f.versions.versions.get(VERSION_ID)!;
-    const streaming = state !== "pending" && state !== "failed";
+    const streaming = state !== "pending" && state !== "failed" && state !== "extracting";
     const count = state === "interrupted" ? 100_000 : 3;
-    const zip = writeZip([{ name: "missed.txt", data: new Uint8Array(1) }]);
+    const zip = writeZip([{ name: "extra", data: new TextEncoder().encode("keep") }, { name: "listed", data: new Uint8Array(1) }]);
     f.versions.versions.set(VERSION_ID, {
-      ...version, archiveFormat: "zip", filename: "site.zip", size: streaming ? zip.length : 100,
+      ...version, archiveFormat: "zip", filename: "site.zip", size: zip.length,
       status: streaming ? "ready" : state, fileCount: streaming ? count : undefined,
     });
+    if (state === "extracting") {
+      const root = `assets/${ASSET_ID}/v/${VERSION_ID}`;
+      const line = '{"path":"listed","size":1,"contentType":"text/plain"}\n';
+      await f.storage.put(`${root}/site.zip`, new Response(new Uint8Array(zip)).body!, "application/zip", zip.length);
+      await f.storage.put(`${root}/_archive/_manifest.jsonl`, new Response(line).body!, "application/x-ndjson", line.length);
+    }
     if (streaming) {
       const lines = Array.from({ length: count }, (_, i) => JSON.stringify({ path: String(i), size: 1, contentType: "text/plain" }) + "\n");
       if (state === "damaged line") lines[1] = '{"path":\n';
@@ -69,6 +75,12 @@ test.each(["pending", "failed", "interrupted", "failed second read", "damaged li
         const args = ["--import", "tsx", "cli/index.ts", "--json", "file", ...command];
         const result = await new Promise<{ code: unknown; stdout: string }>(done =>
           execFile(process.execPath, args, { env }, (err, stdout) => done({ code: err?.code ?? 0, stdout })));
+        if (state === "extracting") {
+          expect(result.code).toBe(0);
+          expect(JSON.parse(result.stdout)).toMatchObject({ deleted: 0, skipped: 1, downloaded: 1 });
+          expect(readFileSync(extra, "utf8")).toBe("keep");
+          return;
+        }
         expect(result.code, result.stdout).toBe(1);
         const failure = JSON.parse(result.stdout.trim().split("\n").at(-1)!);
         if (state === "damaged line") expect(failure.error).toMatch(/JSON/i);

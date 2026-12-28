@@ -132,6 +132,42 @@ describe("an entry that a finished extraction left out", () => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
+  test.each(["extracting", "failed"] as const)("lists the in-place %s zip even with a published manifest", async status => {
+    for (const settings of [NO_ARCHIVE_SETTINGS, ON]) {
+      const f = await extracted(settings);
+      const version = f.versions.versions.get(VERSION_ID)!;
+      f.versions.versions.set(VERSION_ID, { ...version, status, fileCount: undefined });
+      const get = vi.spyOn(f.storage, "get");
+      expect(paths((await f.list()).body).sort()).toEqual(["docs/index.html", "index.html", "secret.txt", "tiles/0.bin"]);
+      expect(paths((await f.list("?prefix=tiles/")).body)).toEqual(["tiles/0.bin"]);
+      expect(get.mock.calls.some(([key]) => key.endsWith("_manifest.jsonl"))).toBe(false);
+      expect(await (await f.get("tiles/0.bin")).text()).toBe("missed tile");
+      const gone = await extracted(settings);
+      gone.versions.versions.get(VERSION_ID)!.status = status;
+      await gone.storage.delete(ORIGINAL);
+      expect(paths((await gone.list()).body)).toEqual(["index.html"]);
+    }
+  });
+
+  test("cancelling during the manifest leaves the original iterator unopened", async () => {
+    const f = await extracted(ON);
+    const entries = vi.fn(() => (async function* () {})());
+    vi.spyOn(f.deps.archives, "load").mockImplementation(async (_, build) => {
+      const result = await build();
+      if (result.ok) result.view.entries = entries;
+      return result;
+    });
+    const chunk = text('{"path":"index.html","size":1,"contentType":"text/html"}\n');
+    const body = new ReadableStream({ start(controller) { controller.enqueue(chunk); } });
+    vi.spyOn(f.storage, "get").mockResolvedValueOnce({ body, size: 2 * chunk.length, contentType: "application/x-ndjson" });
+    const reader = (await f.request()).body!.getReader();
+    expect((await reader.read()).value).toEqual(chunk);
+    const pending = reader.read();
+    await reader.cancel();
+    await pending;
+    expect(entries).not.toHaveBeenCalled();
+  });
+
   test("is listed after the extracted files, once, and by prefix", async () => {
     const f = await extracted(ON, ["index.html", "secret.txt"]);
     const { body, manifest } = await f.list();

@@ -127,6 +127,31 @@ async function expectEveryEntry(f: Awaited<ReturnType<typeof arrive>>, name: str
 }
 
 describe("before extraction", () => {
+  test.each(["asset", "version"])("a failed %s waits for its queued extraction retry", async kind => {
+    const f = await arrive(TAR, { settings: NO_ARCHIVE_SETTINGS, status: "failed" });
+    const asset = f.metadata.assets.get(ASSET_ID)!;
+    if (kind === "asset") f.versions.versions.delete(VERSION_ID);
+    const row = kind === "asset" ? asset : f.row();
+    const id = kind === "asset" ? ASSET_ID : "job1";
+    Object.assign(row, { archiveFormat: "tar", jobId: id, status: "failed", fileCount: undefined });
+    Object.assign(f.jobs.job, { id, versionId: kind === "asset" ? undefined : VERSION_ID, projectId: asset.projectId, status: "failed" });
+    await expectProblem(await f.requestList(), 409, "files_not_readable");
+    const retry = await f.app.request(`/api/v1/jobs/${id}/retry`, { method: "POST", headers: f.auth });
+    expect(retry.status).toBe(200);
+    expect(f.jobs.job.status).toBe("pending");
+    expect(row.status).toBe("failed");
+    await expectProblem(await f.requestList(), 409, "files_not_ready");
+    f.jobs.job.status = "running";
+    await expectProblem(await f.requestList(), 409, "files_not_ready");
+    const find = vi.spyOn(f.jobs, "find");
+    row.status = "extracting";
+    await expectProblem(await f.requestList(), 409, "files_not_ready");
+    row.status = "failed";
+    await f.put(kind === "asset" ? `assets/${ASSET_ID}/_archive/_manifest.jsonl` : `${ROOT}/_archive/_manifest.jsonl`, new Uint8Array());
+    expect(await f.list()).toEqual([]);
+    expect(find).not.toHaveBeenCalled();
+  });
+
   test("a file served while its archive is still being extracted is not kept for good", async () => {
     const f = await arrive(TAR, { settings: NO_ARCHIVE_SETTINGS, withIndex: false });
     f.versions.versions.set(VERSION_ID, { ...f.row(), status: "extracting", createdAt: Date.UTC(2026, 11, 1) });
