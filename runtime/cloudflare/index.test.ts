@@ -14,7 +14,7 @@ vi.mock("virtual:react-router/server-build", () => ({}));
 const oidc = { OIDC_ISSUER_URL: "https://idp.example.test/", OIDC_AUDIENCE: "serve" };
 const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
 
-describe("a Worker with an invalid directory setting", () => {
+describe("a Worker with an invalid directory or service client setting", () => {
   afterEach(() => vi.restoreAllMocks());
 
   test.each([
@@ -23,6 +23,9 @@ describe("a Worker with an invalid directory setting", () => {
     ["names with different origins",
       { ...oidc, EXTERNAL_DIRECTORY_URL: "https://a.test", ACCOUNTS_URL: "https://b.test" }, "different origins"],
     ["no audience", { OIDC_ISSUER_URL: oidc.OIDC_ISSUER_URL, EXTERNAL_DIRECTORY_URL: "https://a.test" }, "OIDC_AUDIENCE"],
+    ["a service client without a role", { ...oidc, SERVICE_CLIENTS: '{"svc-a":{"sub":"s","workspaces":["ws1"]}}' }, "SERVICE_CLIENTS: client svc-a: role"],
+    ["an invalid workspace id", { ...oidc, EXTERNAL_DIRECTORY_URL: "https://a.test", ADMITTED_WORKSPACES: "private-id,*" }, "ADMITTED_WORKSPACES"],
+    ["a list without a directory", { ...oidc, ADMITTED_WORKSPACES: "private-id" }, "ADMITTED_WORKSPACES needs EXTERNAL_DIRECTORY_URL"],
     ["a required directory that is missing", { ...oidc, REQUIRE_EXTERNAL_DIRECTORY: "true" }, "REQUIRE_EXTERNAL_DIRECTORY"],
   ])("%s answers 500 on the API and file routes, and the log says why", async (_, settings, logged) => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -34,6 +37,7 @@ describe("a Worker with an invalid directory setting", () => {
       expect(res.status).toBe(500);
       expect(await res.json()).toEqual({ error: "Server misconfigured" });
       expect(String(error.mock.calls[0]?.[0])).toContain(logged);
+      expect(String(error.mock.calls)).not.toContain("private-id");
     }
   });
 });

@@ -13,6 +13,8 @@ export type Platform = {
   launchers: Record<string, (env: Env) => LauncherSetup>;
   /** Null when `OBJECT_STORE_*` holds the key. */
   storeCredentials: ((env: Env) => CredentialSource) | null;
+  /** False where the process gets no processor time once its requests are answered. */
+  runsBetweenRequests: boolean;
   /** Why the server must not start here, although each setting is valid. */
   objections(config: NodeConfig): string[];
 };
@@ -20,6 +22,7 @@ export type Platform = {
 export const PLAIN_NODE: Platform = {
   launchers: { docker: setUpDockerLauncher },
   storeCredentials: null,
+  runsBetweenRequests: true,
   objections: () => [],
 };
 

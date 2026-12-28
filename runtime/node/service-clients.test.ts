@@ -1,7 +1,8 @@
 import { SignJWT, type JWTVerifyGetKey } from "jose";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { admitOnly } from "../../core/tenancy/admitted";
 import { createApp } from "../../core/app";
-import type { ServiceClient } from "../../core/auth/types";
+import { BearerCredential, type ServiceClient } from "../../core/auth/types";
 import { buildNodeRuntime } from "./deps";
 
 const ISSUER = "https://issuer.example.test/";
@@ -14,10 +15,12 @@ const tokenOf = (claims: { sub: string; azp?: string }) =>
 
 afterEach(() => vi.unstubAllGlobals());
 
+const SECRET_KEYS = JSON.stringify({ active: "k1", keys: { k1: Buffer.alloc(32, 9).toString("base64") } });
 const MODES = {
   local: {},
   cerbos: { CERBOS_ENDPOINT: "http://pdp.example.test" },
-  external: { OIDC_AUDIENCE: "serve", EXTERNAL_DIRECTORY_URL: "https://directory.example.test" },
+  external: { EXTERNAL_DIRECTORY_URL: "https://directory.example.test" },
+  admitted: { EXTERNAL_DIRECTORY_URL: "https://directory.example.test", ADMITTED_WORKSPACES: "ws1" },
 };
 type Mode = keyof typeof MODES;
 
@@ -34,19 +37,21 @@ function stubServices() {
   return asked;
 }
 
-async function start(mode: Mode, role: ServiceClient["role"]) {
+async function start(mode: Mode, role: ServiceClient["role"], ownerId = `service:${CLIENT_ID}`) {
   const asked = stubServices();
-  const { deps } = buildNodeRuntime({ BASE_URL: ORIGIN, OIDC_ISSUER_URL: ISSUER, ...MODES[mode] });
-  const client: ServiceClient = { id: CLIENT_ID, sub: SUBJECT, workspaces: ["ws1"], role };
-  const signIn = (clients: ServiceClient[]) => {
-    deps.auth = { issuer: ISSUER, jwks: (async () => TOKEN_SECRET) as unknown as JWTVerifyGetKey, serviceClients: new Map(clients.map((c) => [c.id, c])) };
-  };
-  signIn([client]);
+  const entry = { sub: SUBJECT, workspaces: mode === "admitted" ? ["ws1", "ws2"] : ["ws1"], role };
+  const { deps } = buildNodeRuntime({
+    BASE_URL: ORIGIN, OIDC_ISSUER_URL: ISSUER, OIDC_AUDIENCE: "serve", DELIVERY_TOKEN_KEYS: SECRET_KEYS,
+    SERVICE_CLIENTS: JSON.stringify({ [CLIENT_ID]: entry }), ...MODES[mode],
+  });
+  deps.auth.jwks = (async () => TOKEN_SECRET) as unknown as JWTVerifyGetKey;
+  const client: ServiceClient = { id: CLIENT_ID, ...entry };
+  const list = (clients: ServiceClient[]) => { deps.auth.serviceClients = new Map(clients.map((c) => [c.id, c])); };
 
-  const row = { createdAt: 0, updatedAt: 0, ownerId: "owner" };
+  const row = { createdAt: 0, updatedAt: 0, ownerId };
   await deps.projects.save({ id: "p1", name: "Mine", workspaceId: "ws1", ...row });
   await deps.projects.save({ id: "p2", name: "Other", workspaceId: "ws2", ...row });
-  await deps.projects.save({ id: "p3", name: "Nobody's", ...row, ownerId: `service:${CLIENT_ID}` });
+  await deps.projects.save({ id: "p3", name: "Nobody's", ...row });
   for (const projectId of ["p1", "p2", "p3"]) {
     const asset = { filename: "a.txt", contentType: "text/plain", size: 1, createdAt: 0, expiresAt: 0, type: "file" as const, status: "ready" as const };
     await deps.metadata.save({ ...asset, id: `asset-${projectId}`, projectId }, 3600);
@@ -66,10 +71,29 @@ async function start(mode: Mode, role: ServiceClient["role"]) {
     return { status: res.status, body: res.headers.get("Content-Type")?.includes("json") ? JSON.parse(text) : text };
   };
   const upload = (projectId: string) => call("POST", "/api/v1/assets", "b", { "X-Project-Id": projectId, "X-Filename": "b.txt", "Content-Length": "1" });
-  return { deps, asked, call, upload, signIn, client };
+  return { deps, asked, call, upload, list, client };
 }
 
 const idsOf = (rows: { id: string }[]) => rows.map((row) => row.id);
+
+test("a creator sees only projects, assets and jobs in admitted workspaces", async () => {
+  const { deps, call } = await start("local", "viewer", "owner");
+  const { admin } = (await deps.tenancy.enter(null)).scope;
+  for (const workspaceId of ["ws1", "ws2"]) {
+    await admin!.members.save({ workspaceId, userId: "owner", role: "owner", createdAt: 0, updatedAt: 0 });
+  }
+  const headers = { Authorization: `Bearer ${await tokenOf({ sub: "owner" })}` };
+  const get = (path: string) => call("GET", `/api/v1/${path}`, undefined, headers);
+  for (const limited of [false, true]) {
+    if (limited) deps.tenancy = admitOnly(deps.tenancy, new Set(["ws1"]));
+    expect((await get("projects/p3")).status).toBe(limited ? 404 : 200);
+    for (const [path, prefix] of [["projects", ""], ["assets", "asset-"], ["jobs", "job-"]]) {
+      const { body } = await get(path);
+      expect(idsOf(body[path]).sort()).toEqual((limited ? ["p1"] : ["p1", "p2", "p3"]).map((id) => prefix + id));
+    }
+  }
+});
+
 const MODE_NAMES = Object.keys(MODES) as Mode[];
 
 describe.each(MODE_NAMES)("a program with the %s setting", (mode) => {
@@ -140,12 +164,40 @@ test("a program sees itself, with no workspace", async () => {
 });
 
 test("a program that is taken off the list, or moved to another workspace, has lost its rights at the next request", async () => {
-  const { call, upload, signIn, client } = await start("local", "editor");
+  const { call, upload, list, client } = await start("local", "editor");
   expect((await call("GET", "/api/v1/projects/p1")).status).toBe(200);
   for (const clients of [[], [{ ...client, workspaces: ["ws2"] }]]) {
-    signIn(clients);
+    list(clients);
     expect((await call("GET", "/api/v1/projects/p1")).status).toBe(404);
     expect((await call("GET", "/files/asset-p1/a.txt")).status).toBe(404);
     expect((await upload("p1")).status).toBe(404);
   }
+});
+
+test("off the list, a program's token has what somebody gave its subject as a person, and on the list it has not", async () => {
+  const { deps, upload, list, client } = await start("local", "viewer");
+  const person = { kind: "user" as const, sub: SUBJECT, credential: new BearerCredential("unused") };
+  const { admin } = (await deps.tenancy.enter(person)).scope;
+  await admin!.members.save({ workspaceId: "ws1", userId: SUBJECT, role: "editor", createdAt: 0, updatedAt: 0 });
+  expect((await upload("p1")).status).toBe(404);
+  list([]);
+  expect((await upload("p1")).status).toBe(201);
+  list([client]);
+  expect((await upload("p1")).status).toBe(404);
+});
+
+test("an event names the program that caused it, under an id no compatibility credential can have", async () => {
+  const { deps, upload } = await start("local", "editor");
+  const assetId = (await upload("p1")).body.asset.id;
+  const events = await deps.eventLog.store.list({ projectId: "p1", assetId, order: "asc", limit: 10 });
+  expect(events.length).toBeGreaterThan(0);
+  for (const { type, actor } of events) expect(actor, type).toEqual({ type: "service", id: "client:svc-a" });
+});
+
+test("a delivery token that a program mints lasts an hour at most", async () => {
+  const { call } = await start("local", "viewer");
+  const mint = (body: object) => call("POST", "/api/v1/assets/asset-p1/signed-urls", body);
+  expect((await mint({})).status).toBe(200);
+  expect((await mint({ expiresIn: 3600 })).status).toBe(200);
+  expect(await mint({ expiresIn: 3601 })).toEqual({ status: 400, body: { error: "a service client's delivery token lasts at most 3600 seconds" } });
 });

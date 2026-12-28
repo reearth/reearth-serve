@@ -172,6 +172,8 @@ export function buildNodeRuntime(env: Env = process.env, database?: SqlClient, p
     requestLimits: new SqlRequestLimits(sql),
     storageUsage: new SqlStorageUsageStore(sql, config.storageQuotas),
     pendingCleanup: new SqlCleanupPendingStore(sql),
+    // The work goes on in the process. What a stop cuts off is still queued.
+    afterAnswer: platform.runsBetweenRequests ? () => {} : undefined,
     blobRefs: new SqlBlobRefStore(sql, config.storageQuotas),
     anonymousUploadEnabled: config.anonymousUploadEnabled,
     blobStorageEnabled: config.blobStorageEnabled,
@@ -206,6 +208,7 @@ export function buildNodeRuntime(env: Env = process.env, database?: SqlClient, p
       issuer: config.oidcIssuerUrl,
       audience: config.oidcAudience,
       jwksCache: kv,
+      serviceClients: config.serviceClients,
     },
     tenancy: buildTenancy(config.tenancy, { sql, kv }),
     containers: launcher ?? new UnavailableContainerLauncher(storage),

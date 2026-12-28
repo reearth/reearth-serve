@@ -22,6 +22,16 @@ test("complete settings raise nothing", () => {
   expect(checkSettings(COMPLETE)).toEqual({ errors: [], warnings: [] });
 });
 
+test.each([
+  [{ EXTERNAL_DIRECTORY_URL: "https://dir.test", ADMITTED_WORKSPACES: "private-id,*" }, "ADMITTED_WORKSPACES"],
+  [{ ADMITTED_WORKSPACES: "private-id" }, "ADMITTED_WORKSPACES needs EXTERNAL_DIRECTORY_URL"],
+  [{ ADMITTED_WORKSPACES: "private-id", CERBOS_ENDPOINT: "https://pdp.test" }, "ADMITTED_WORKSPACES needs EXTERNAL_DIRECTORY_URL"],
+])("rejects invalid workspace settings %o without printing ids", (settings, message) => {
+  const env = { ...COMPLETE, ...settings };
+  expect(() => loadConfig(env)).toThrow(message);
+  expect(() => loadConfig(env)).not.toThrow(/private-id/);
+});
+
 test("every mistake is reported at once, without the values", () => {
   const { errors } = checkSettings({
     ...COMPLETE,
@@ -33,15 +43,16 @@ test("every mistake is reported at once, without the values", () => {
     THUMBNAIL_MAX_MEGAPIXELS: "many",
     STORAGE_QUOTA_PROJECT_BYTES: "1 GB",
     EVENT_LIVE_DAYS: "1",
+    SERVICE_CLIENTS: "hunter2",
     COMPAT_UPSTREAMS: "hunter2",
     COMPAT_SECRET_KEYS: "hunter2",
     COMPAT_ARCHIVE_NOTICE: "hunter2",
   });
   const all = errors.join("\n");
-  for (const name of ["OBJECT_STORE_BUCKET", "DATABASE_URL", "CONTAINER_LAUNCHER", "DELIVERY_TOKEN_KEYS", "THUMBNAIL_MAX_MEGAPIXELS", "STORAGE_QUOTA_PROJECT_BYTES", "EVENT_LIVE_DAYS", "COMPAT_UPSTREAMS", "COMPAT_SECRET_KEYS", "COMPAT_ARCHIVE_NOTICE"]) {
+  for (const name of ["OBJECT_STORE_BUCKET", "DATABASE_URL", "CONTAINER_LAUNCHER", "DELIVERY_TOKEN_KEYS", "THUMBNAIL_MAX_MEGAPIXELS", "STORAGE_QUOTA_PROJECT_BYTES", "EVENT_LIVE_DAYS", "SERVICE_CLIENTS", "COMPAT_UPSTREAMS", "COMPAT_SECRET_KEYS", "COMPAT_ARCHIVE_NOTICE"]) {
     expect(all).toContain(name);
   }
-  expect(errors).toHaveLength(10);
+  expect(errors).toHaveLength(11);
   expect(all).not.toMatch(/hunter2|secret-key-value|podman/);
   expect(checkSettings({ ...COMPLETE, COMPAT_GCS_HOST: "https://gcs", THUMBNAIL_MAX_MEGAPIXELS: "many" }).errors).toHaveLength(2);
 });

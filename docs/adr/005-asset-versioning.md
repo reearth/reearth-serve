@@ -230,7 +230,7 @@ The asset metadata response is extended:
 
 ### Asset Deletion
 
-One write deletes the `assets` row and its `asset_versions` rows, subtracts their sizes from the usage counters, releases their blob references and records the prefix `assets/{assetId}/` in `cleanup_pending`. The objects are deleted afterwards, by the request as far as its budget goes and by the scheduled job for the rest.
+One write deletes the `assets` row and its `asset_versions` rows, subtracts their sizes from the usage counters, releases their blob references and records the prefix `assets/{assetId}/` in `cleanup_pending`. The request is answered then. The objects are deleted afterwards, by the request as far as its budget goes and by the scheduled job for the rest. The delete of a single version, and one that the storage API, an import or a failed hash check makes, waits for its objects first. So does every delete on Google Cloud Run, which gives the server no processor time between requests.
 
 Deleting a single version (`DELETE /api/v1/assets/:id/versions/:versionId`) works the same way with the version's own prefix. Version 0 has no prefix of its own, see [rule 7](#rules). If the deleted version was active, `activeVersionId` is reset to `NULL` (latest).
 

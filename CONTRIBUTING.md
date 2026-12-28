@@ -234,6 +234,7 @@ Set via `npx wrangler secret put <NAME>`:
 | `R2_SCOPED_CREDENTIALS` | No | `"true"` gives each run of the archive extractor temporary R2 credentials for its own objects (ADR-012 §2). Unset or `"false"` ⇒ it gets the key above. Any other value ⇒ no such run starts. A var, set in `wrangler.toml` |
 | `OIDC_ISSUER_URL` | No | OIDC Issuer URL for JWT authentication |
 | `OIDC_AUDIENCE` | No | JWT audience claim for token validation |
+| `SERVICE_CLIENTS` | No | Programs that may sign in with a client-credentials token of the OIDC provider, as JSON; see [Programs](./README.md#programs). A listed program needs `OIDC_ISSUER_URL` and `OIDC_AUDIENCE`. Not a secret. An invalid value stops Node at startup; on Workers every `/api/` and `/files` request answers `500`. |
 | `CERBOS_ENDPOINT` | No | Cerbos PDP endpoint URL (http or https) for authorization; starting policies in `docs/examples/cerbos/`. An outage answers 503 with `Retry-After: 5`. An invalid value stops Node at startup; on Workers every `/api/` and `/files` request answers `500`. |
 | `SIGNING_SECRET` | No‡ | HMAC key for the viewer-authentication cookie of password-protected sites (ADR-013 B7), not used for delivery tokens (ADR-014 §4). Also signs GCS access tokens (ADR-019). At least 32 random characters: a shorter one is not used, which is logged. A secret (`wrangler secret put SIGNING_SECRET`), not a var |
 | `DELIVERY_TOKEN_KEYS` | No | Delivery token key ring, `{"active":"<kid>","keys":{"<kid>":"<base64 secret>"}}`, at most two keys of 32 bytes or more. Generate a secret with `openssl rand -base64 32`. An invalid value stops Node at startup; on Workers every `/api/` and `/files` request answers `500`. |
@@ -251,6 +252,7 @@ Set via `npx wrangler secret put <NAME>`:
 | `EXTERNAL_DIRECTORY_URL` | No | Optional adapter setting. Takes workspaces, members and decisions from an external directory; see [`adapters/external-directory/README.md`](./adapters/external-directory/README.md). Excludes `CERBOS_ENDPOINT` and needs `OIDC_ISSUER_URL` and `OIDC_AUDIENCE`. An invalid or blank value stops Node at startup; on Workers every `/api/` and `/files` request answers `500`. |
 | `ACCOUNTS_URL` | No | Old name of `EXTERNAL_DIRECTORY_URL`, still accepted with a warning. See [Renaming `ACCOUNTS_URL`](./adapters/external-directory/README.md#renaming-accounts_url) |
 | `REQUIRE_EXTERNAL_DIRECTORY` | No | `"true"` makes a missing external directory setting a config error, so a lost secret does not select the local directory. Releases that do not know this setting ignore it |
+| `ADMITTED_WORKSPACES` | No | Comma-separated workspace ids. Requires `EXTERNAL_DIRECTORY_URL`. People, programs and service keys can use only [listed workspaces](./docs/external-directory/README.md#limiting-serve-to-named-workspaces). Unset admits all workspaces. |
 
 \* Required for presigned URL uploads and archive extraction containers.
 

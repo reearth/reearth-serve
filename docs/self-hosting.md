@@ -27,7 +27,12 @@ Traffic out of AWS and Google Cloud costs money, unlike on Cloudflare.
 You can use an existing libSQL database or S3-compatible store instead.
 
 Serve never answers without an identity provider unless you allow anonymous
-upload. Set `OIDC_ISSUER_URL` and `OIDC_AUDIENCE`, or nobody can sign in.
+upload. Set `OIDC_ISSUER_URL` and `OIDC_AUDIENCE`, or nobody can sign in. To let
+programs sign in too, add `SERVICE_CLIENTS` (see
+[Programs](../README.md#programs)). With Terraform it goes into `settings`, as
+`jsonencode({...})`.
+
+With `EXTERNAL_DIRECTORY_URL`, set [`ADMITTED_WORKSPACES`](./external-directory/README.md#limiting-serve-to-named-workspaces) to a comma-separated list of workspace ids to limit Serve to those workspaces.
 
 ## One machine with Docker
 
