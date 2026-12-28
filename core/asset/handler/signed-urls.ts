@@ -1,5 +1,6 @@
 import type { Context, Hono, MiddlewareHandler } from "hono";
-import { describeRoute, validator as zValidator } from "hono-openapi";
+import { describeRoute } from "hono-openapi";
+import { param, jsonBody } from "../../request";
 import type { AppEnv } from "../../types";
 import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
 import { mintPrefix, mintResponse, planMint } from "../../access/mint";
@@ -73,9 +74,9 @@ export function registerSignedUrlsRoute(app: Hono<AppEnv>) {
       },
     }),
     async (c, next) => (c.get("deliveryTokens") ? next() : tokensOff(c)),
-    zValidator("param", idParamSchema),
+    param(idParamSchema),
     refuseNonJsonBody,
-    zValidator("json", createSignedUrlBodySchema),
+    jsonBody(createSignedUrlBodySchema),
     async (c) => {
       const tokens = c.get("deliveryTokens");
       if (!tokens) return tokensOff(c);

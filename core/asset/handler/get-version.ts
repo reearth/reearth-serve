@@ -1,6 +1,6 @@
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
-import { validator as zValidator } from "hono-openapi";
+import { param } from "../../request";
 import type { AppEnv } from "../../types";
 import { toVersionResponse } from "../response";
 import { getAssetMetadata, getVersion } from "../usecase";
@@ -18,7 +18,7 @@ export function registerGetVersionRoute(app: Hono<AppEnv>) {
         404: jsonError("Not found"),
       },
     }),
-    zValidator("param", versionParamSchema),
+    param(versionParamSchema),
     async (c) => {
       const metadata = c.get("metadata");
       const versions = c.get("versions");

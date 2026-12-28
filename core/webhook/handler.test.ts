@@ -118,6 +118,16 @@ test("the secret is answered on create and rotate only, and is not stored in the
   for (const sealed of Object.values(stored[0])) expect(answers).not.toContain(sealed);
 });
 
+test("a webhook with many invalid events names the first 20 fields in order", async () => {
+  const { status, body, headers } = await call("POST", "p1/webhooks", { url: HOOK, events: Array(21).fill(null) }, "owner");
+  expect(status).toBe(400);
+  expect(headers.get("Content-Type")).toBe("application/problem+json");
+  expect(body).toMatchObject({ status: 400, code: "invalid_request" });
+  expect(body.errors).toEqual(Array.from({ length: 20 }, (_, i) => ({
+    field: `events.${i}`, code: "invalid_type", detail: expect.any(String),
+  })));
+});
+
 test.each<[string, object]>([
   ["no url", { events: ["*"] }], ["no events", { url: HOOK }], ["an empty list of events", { url: HOOK, events: [] }],
   ["an unknown event", { url: HOOK, events: ["asset.exploded"] }], ["http", { url: "http://hooks.example.com/", events: ["*"] }],

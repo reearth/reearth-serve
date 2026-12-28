@@ -1,6 +1,7 @@
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
-import { resolver, validator as zValidator } from "hono-openapi";
+import { resolver } from "hono-openapi";
+import { param, query } from "../../request";
 import type { AppEnv } from "../../types";
 import { archiveSource, manifestKey, originalReplaced, servedLayouts, type Layout } from "../layout";
 import { PathSet } from "../path-set";
@@ -22,8 +23,8 @@ export function registerListFilesRoute(app: Hono<AppEnv>) {
         404: jsonError("Asset not found"),
       },
     }),
-    zValidator("param", idParamSchema),
-    zValidator("query", fileListQuerySchema),
+    param(idParamSchema),
+    query(fileListQuerySchema),
     async (c) => {
       const storage = c.get("storage");
       const { id } = c.req.valid("param");

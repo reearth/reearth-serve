@@ -1,6 +1,6 @@
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
-import { validator as zValidator } from "hono-openapi";
+import { param } from "../../request";
 import type { AppEnv } from "../../types";
 import { originalKey } from "../../blob/model";
 import { getAssetMetadata } from "../usecase";
@@ -29,7 +29,7 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
         429: tooManyStartsSpec("extraction job"),
       },
     }),
-    zValidator("param", idParamSchema),
+    param(idParamSchema),
     async (c) => {
       const denied = denyAnonymousUpload(c);
       if (denied) return denied;

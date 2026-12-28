@@ -1,6 +1,6 @@
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
-import { validator as zValidator } from "hono-openapi";
+import { query } from "../../request";
 import type { AppEnv } from "../../types";
 import { toAssetResponse } from "../response";
 import { accessCtx, authorizeProject, authorizeWorkspace, deniedResponse, ownerIdOf } from "../../auth/access";
@@ -18,7 +18,7 @@ export function registerListRoute(app: Hono<AppEnv>) {
         404: jsonError("Scope not accessible"),
       },
     }),
-    zValidator("query", scopedListQuerySchema),
+    query(scopedListQuerySchema),
     async (c) => {
       const metadata = c.get("metadata");
       const sessionId = c.get("sessionId");

@@ -1,16 +1,9 @@
 import type { Context, MiddlewareHandler } from "hono";
-import { z } from "zod";
 import { ERROR_CODES, errorResponseSchema, siteHostVerificationSchema, type SiteHostVerification } from "../shared/api";
-import { invalidRequest, problemJson, problemResponse } from "./errors";
+import { problemJson, problemResponse } from "./errors";
 import type { AppEnv } from "./types";
 
 const legacy = errorResponseSchema.extend(siteHostVerificationSchema.partial().shape);
-const validation = z.object({
-  success: z.literal(false),
-  error: z.array(z.object({
-    path: z.array(z.union([z.string(), z.number()])), code: z.string(), message: z.string(),
-  })),
-});
 
 const generalCodes: Record<number, string> = {
   400: "bad_request", 401: "unauthorized", 403: "forbidden", 404: "not_found", 408: "request_timeout",
@@ -38,8 +31,6 @@ async function convert(c: Context<AppEnv>) {
         ? problemResponse(code, error, extra)
         : generalProblem(status, error, extra);
     }
-    const parsed = validation.safeParse(body);
-    if (status === 400 && parsed.success) return invalidRequest(parsed.data.error);
   }
   return generalProblem(status, "The request failed.");
 }

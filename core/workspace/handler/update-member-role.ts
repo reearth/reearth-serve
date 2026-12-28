@@ -1,6 +1,6 @@
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
-import { validator as zValidator } from "hono-openapi";
+import { param, jsonBody } from "../../request";
 import type { AppEnv } from "../../types";
 import { accessCtx, authorizeWorkspace, deniedResponse } from "../../auth/access";
 import { canManageRole } from "../../auth/permissions";
@@ -25,8 +25,8 @@ export function registerUpdateMemberRoleRoute(app: Hono<AppEnv>) {
         409: jsonError("The membership changed meanwhile"),
       },
     }),
-    zValidator("param", workspaceMemberParamSchema),
-    zValidator("json", updateMemberBodySchema),
+    param(workspaceMemberParamSchema),
+    jsonBody(updateMemberBodySchema),
     async (c) => {
       const admin = requireTenancyAdmin(c);
       if (admin instanceof Response) return admin;
