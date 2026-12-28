@@ -40,9 +40,9 @@ if (import.meta.vitest) {
     const sql = createSqliteClient();
     const writer = new SqlMemberStore(sql, null);
     for (let i = 0; i < memberships; i++) {
-      await writer.save({ workspaceId: `ws${i}`, userId: "u1", role: "viewer", createdAt: i, updatedAt: i });
+      await writer.insert({ workspaceId: `ws${i}`, userId: "u1", role: "viewer", createdAt: i, updatedAt: i });
     }
-    await writer.save({ workspaceId: "ws0", userId: "u2", role: "owner", createdAt: 0, updatedAt: 0 });
+    await writer.insert({ workspaceId: "ws0", userId: "u2", role: "owner", createdAt: 0, updatedAt: 0 });
     return new LocalTenancy(sql, new SimpleAuthorizer());
   }
 

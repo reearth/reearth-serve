@@ -33,7 +33,7 @@ const presignedUrls: PresignedUrlGenerator = {
 async function sqlDeps(): Promise<Deps> {
   const { deps } = buildNodeRuntime({ SIGNING_SECRET: "x".repeat(32) });
   const { scope } = await deps.tenancy.enter(null);
-  await scope.admin!.members.save({ workspaceId: WORKSPACE_ID, userId: USER, role: "owner", createdAt: 0, updatedAt: 0 });
+  await scope.admin!.members.insert({ workspaceId: WORKSPACE_ID, userId: USER, role: "owner", createdAt: 0, updatedAt: 0 });
   return { ...deps, auth: (await siteFixture()).deps.auth, presignedUrls };
 }
 

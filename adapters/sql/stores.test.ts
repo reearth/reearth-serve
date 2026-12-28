@@ -66,12 +66,12 @@ describe("SqlMemberStore", () => {
   test("a delayed addition preserves the membership of the remaining owner", async () => {
     const store = new SqlMemberStore(db(), null);
     const owner = { workspaceId: "w", userId: "b", role: "owner", createdAt: 1, updatedAt: 1 } as const;
-    await store.save({ ...owner, userId: "a" });
-    const save = store.save.bind(store);
-    vi.spyOn(store, "save").mockImplementationOnce(async (member) => {
-      await save(owner);
+    await store.insert({ ...owner, userId: "a" });
+    const insert = store.insert.bind(store);
+    vi.spyOn(store, "insert").mockImplementationOnce(async (member) => {
+      await insert(owner);
       expect(await store.remove("w", "a")).toBe("removed");
-      return save(member);
+      return insert(member);
     });
 
     const result = await addMember(store, "w", "b", "editor");
@@ -86,7 +86,7 @@ describe("SqlMemberStore", () => {
   ])("concurrent %s and %s leave one owner", async (first, second) => {
     const store = new SqlMemberStore(db(), null);
     for (const userId of ["a", "b"]) {
-      await store.save({ workspaceId: "w", userId, role: "owner", createdAt: 0, updatedAt: 0 });
+      await store.insert({ workspaceId: "w", userId, role: "owner", createdAt: 0, updatedAt: 0 });
     }
     const change = (user: string, action: string) => action === "remove"
       ? store.remove("w", user)
@@ -99,10 +99,10 @@ describe("SqlMemberStore", () => {
   test("only an owner in the same workspace counts", async () => {
     const store = new SqlMemberStore(db(), null);
     const owner = { workspaceId: "w", userId: "a", role: "owner", createdAt: 1, updatedAt: 1 } as const;
-    await store.save(owner);
-    await store.save({ ...owner, userId: "b", role: "editor" });
-    await store.save({ ...owner, workspaceId: "other", userId: "c" });
-    await store.save({ ...owner, workspaceId: "other", role: "viewer" });
+    await store.insert(owner);
+    await store.insert({ ...owner, userId: "b", role: "editor" });
+    await store.insert({ ...owner, workspaceId: "other", userId: "c" });
+    await store.insert({ ...owner, workspaceId: "other", role: "viewer" });
 
     expect(await store.remove("w", "a")).toBe("last_owner");
     expect(await store.updateRole("w", "a", "admin")).toBe("last_owner");
@@ -115,20 +115,20 @@ describe("SqlMemberStore", () => {
 
   test("a non-owner can change role and leave without an owner present", async () => {
     const store = new SqlMemberStore(db(), null);
-    await store.save({ workspaceId: "w", userId: "a", role: "editor", createdAt: 1, updatedAt: 1 });
+    await store.insert({ workspaceId: "w", userId: "a", role: "editor", createdAt: 1, updatedAt: 1 });
     expect(await store.updateRole("w", "a", "admin")).toMatchObject({ role: "admin" });
     expect(await store.remove("w", "a")).toBe("removed");
     expect(await store.find("w", "a")).toBeNull();
   });
 
-  test("save, find, list, listForCaller, remove", async () => {
+  test("insert, find, list, listForCaller, remove", async () => {
     const store = new SqlMemberStore(db(), "u1");
     const m1 = { workspaceId: "ws1", userId: "u1", role: "owner" as const, createdAt: 100, updatedAt: 100 };
     const m2 = { workspaceId: "ws1", userId: "u2", role: "editor" as const, createdAt: 200, updatedAt: 200 };
     const m3 = { workspaceId: "ws2", userId: "u1", role: "viewer" as const, createdAt: 300, updatedAt: 300 };
-    await store.save(m1);
-    await store.save(m2);
-    await store.save(m3);
+    await store.insert(m1);
+    await store.insert(m2);
+    await store.insert(m3);
 
     expect(await store.find("ws1", "u1")).toMatchObject(m1);
     expect(await store.find("ws1", "u3")).toBeNull();

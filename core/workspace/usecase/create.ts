@@ -14,7 +14,7 @@ export async function createWorkspace(
   await workspaces.save(workspace);
 
   // Creator becomes owner
-  await members.save({
+  await members.insert({
     workspaceId: id,
     userId,
     role: "owner",
@@ -35,7 +35,7 @@ if (import.meta.vitest) {
       delete: vi.fn(async () => "deleted" as const),
     };
     const ms: MemberAdmin = {
-      save: vi.fn(async () => {}),
+      insert: vi.fn(async () => true),
       find: vi.fn(async () => null),
       list: vi.fn(async () => []),
       remove: vi.fn(),
@@ -47,7 +47,7 @@ if (import.meta.vitest) {
     expect(result.name).toBe("Test WS");
     expect(result.id).toHaveLength(16);
     expect(ws.save).toHaveBeenCalledOnce();
-    expect(ms.save).toHaveBeenCalledWith(expect.objectContaining({
+    expect(ms.insert).toHaveBeenCalledWith(expect.objectContaining({
       workspaceId: result.id,
       userId: "user-1",
       role: "owner",

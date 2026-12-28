@@ -1,7 +1,7 @@
 import type { Member } from "../../core/member/model";
 import type { MemberAdmin, MemberChangeRefusal, MemberStore } from "../../core/member/repository";
-import type { SqlClient, SqlValue } from "../../core/sql/port";
-import { modelToRow, queryAll, queryFirst, rowToModel } from "./helpers";
+import type { SqlClient } from "../../core/sql/port";
+import { queryAll, queryFirst, rowToModel } from "./helpers";
 
 const MEMBER_LIST_LIMIT = 200;
 
@@ -12,13 +12,14 @@ const CAN_LOSE_ROLE = `role <> 'owner' OR EXISTS (
 export class SqlMemberStore implements MemberStore, MemberAdmin {
   constructor(private db: SqlClient, private callerId: string | null) {}
 
-  async save(member: Member): Promise<void> {
-    const row = modelToRow(member as unknown as Record<string, unknown>);
-    await this.db.execute(
-      `INSERT OR REPLACE INTO members (workspace_id, user_id, role, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5)`,
-      [row.workspace_id, row.user_id, row.role, row.created_at, row.updated_at] as SqlValue[],
+  async insert(member: Member): Promise<boolean> {
+    const { rowsAffected } = await this.db.execute(
+      `INSERT INTO members (workspace_id, user_id, role, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (workspace_id, user_id) DO NOTHING`,
+      [member.workspaceId, member.userId, member.role, member.createdAt, member.updatedAt],
     );
+    return rowsAffected > 0;
   }
 
   async find(workspaceId: string, userId: string): Promise<Member | null> {

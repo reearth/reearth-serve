@@ -15,7 +15,7 @@ async function setup() {
   const deps: Deps = { ...nodeDeps, auth: site.deps.auth };
   await workspaces.save({ id: WORKSPACE, name: "W", createdAt: 0, updatedAt: 0 });
   for (const userId of [USER, "u2"]) {
-    await members.save({ workspaceId: WORKSPACE, userId, role: "owner", createdAt: 0, updatedAt: 0 });
+    await members.insert({ workspaceId: WORKSPACE, userId, role: "owner", createdAt: 0, updatedAt: 0 });
   }
   const call = async (method: string, path: string, body?: unknown, to = deps) =>
     createApp(to).fetch(new Request(`https://example.test/api/v1${path}`, {
@@ -85,7 +85,7 @@ test("a project without a workspace, or in a workspace an external directory own
   const f = await setup();
   expect((await f.createProject()).status).toBe(201);
   await f.workspaces.delete(WORKSPACE);
-  await f.members.save({ workspaceId: WORKSPACE, userId: USER, role: "owner", createdAt: 0, updatedAt: 0 });
+  await f.members.insert({ workspaceId: WORKSPACE, userId: USER, role: "owner", createdAt: 0, updatedAt: 0 });
   const external: Deps = {
     ...f.deps,
     tenancy: {

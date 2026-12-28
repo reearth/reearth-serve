@@ -157,7 +157,7 @@ test("off the list, a program's token has what somebody gave its subject as a pe
   const { deps, upload, list, client } = await start("local", "viewer");
   const person = { kind: "user" as const, sub: SUBJECT, credential: new BearerCredential("unused") };
   const { admin } = (await deps.tenancy.enter(person)).scope;
-  await admin!.members.save({ workspaceId: "ws1", userId: SUBJECT, role: "editor", createdAt: 0, updatedAt: 0 });
+  await admin!.members.insert({ workspaceId: "ws1", userId: SUBJECT, role: "editor", createdAt: 0, updatedAt: 0 });
   expect((await upload("p1")).status).toBe(404);
   list([]);
   expect((await upload("p1")).status).toBe(201);

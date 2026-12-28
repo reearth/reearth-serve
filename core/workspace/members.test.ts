@@ -14,21 +14,23 @@ async function setup(count: number, authorizer = new SimpleAuthorizer()) {
   await new SqlWorkspaceStore(db).save({ id: "w", name: "W", createdAt: 0, updatedAt: 0 });
   for (let i = 1; i <= count; i++) {
     const role = i === 1 || i === count ? "owner" : "editor";
-    await members.save({ workspaceId: "w", userId: String(i), role, createdAt: i, updatedAt: i });
+    await members.insert({ workspaceId: "w", userId: String(i), role, createdAt: i, updatedAt: i });
   }
   const tenancy = withServiceClients(new LocalTenancy(db, authorizer), authorizer);
   const { deps } = await siteFixture({ deps: { tenancy } });
   const app = createApp(deps);
-  const change = async (caller: number | null, target: number, method: string, role: Role = "editor") =>
-    app.request(`/api/v1/workspaces/w/members${method === "POST" ? "" : "/" + target}`, {
+  const change = async (caller: number | null, target: number, method: string, role: Role = "editor") => {
+    const path = "/api/v1/workspaces/w/members";
+    const body = method === "POST" ? { userId: String(target), role } : { role };
+    return app.request(method === "POST" ? path : `${path}/${target}`, {
       method,
       headers: {
         "Content-Type": "application/json",
         ...(caller && { Authorization: `Bearer ${await token(String(caller))}` }),
       },
-      body: method === "POST" ? JSON.stringify({ userId: String(target), role })
-        : method === "PATCH" ? JSON.stringify({ role }) : undefined,
+      body: method === "DELETE" ? undefined : JSON.stringify(body),
     });
+  };
   return { members, change, db };
 }
 
