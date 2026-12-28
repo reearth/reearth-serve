@@ -106,24 +106,19 @@ is accepted now:
 The second limit is an exception to the invariant: once extraction has
 finished, its output decides whether an entry can be served.
 
-While an archive is served in place, its entries take precedence over a
-published manifest until the extraction reports completion. If the reader
-refuses the original, Serve uses the manifest when available.
+While Serve reads an archive in place, its entries take precedence over
+the manifest. After extraction, `SERVE_MISSED_ENTRIES_FROM_ORIGINAL` adds
+entries from the original. If the reader refuses a zip or an archive without
+a recorded index, Serve uses the manifest when available. Before extraction
+reports completion, a refused zip can list stored entries while `/files`
+still returns `404` for them.
 
-A readable list returns `200`, even before extraction finishes or when no
-entries match. Without a list, Serve returns `409` with `files_not_ready` while
-extraction is pending or running and `files_not_readable` after it finishes,
-fails or is skipped. If cleanup or a manual retry restarts a failed extraction,
-an unavailable list returns `files_not_ready` again while the job is open.
-If a read fails after streaming starts, Serve breaks the connection. This
-includes an incomplete final entry and a failure while reading missed entries.
-Clients must discard partial lists.
-
-With `SERVE_MISSED_ENTRIES_FROM_ORIGINAL` on, Serve checks the original
-before sending the manifest. If the archive reader refuses the original,
-Serve returns the manifest alone. For the same version and refusal,
-`/files` serves only extracted entries.
-A storage exception at this point returns `500`.
+A readable list returns `200` even with no matches. A refused non-zip archive
+with a recorded index returns `409` even with a manifest because the index
+may recover. An unavailable list returns `409 files_not_ready` while a job
+is pending or running, including automatic and manual retries, and
+`409 files_not_readable` otherwise. An unrecovered storage error before
+streaming returns `500`. Clients must discard interrupted lists.
 
 #### Settings
 

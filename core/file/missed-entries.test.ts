@@ -92,6 +92,7 @@ describe("an entry that a finished extraction left out", () => {
     "missing", "not-zip", "multi-disk", "encoded-original", "corrupt", "too-large", "ambiguous", "not-indexed",
   ] satisfies OpenRefusal[])("lists exactly the served paths when the original is refused (%s)", async reason => {
     const f = await extracted(ON);
+    f.versions.versions.get(VERSION_ID)!.container = { index: "zip.index", directory: { offset: 0, size: 1 }, rootPrefix: "" };
     vi.spyOn(f.deps.archives, "load").mockResolvedValue({ ok: false, reason });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
@@ -158,13 +159,15 @@ describe("an entry that a finished extraction left out", () => {
       return result;
     });
     const chunk = text('{"path":"index.html","size":1,"contentType":"text/html"}\n');
-    const body = new ReadableStream({ start(controller) { controller.enqueue(chunk); } });
+    const cancel = vi.fn();
+    const body = new ReadableStream({ start(controller) { controller.enqueue(chunk); }, cancel });
     vi.spyOn(f.storage, "get").mockResolvedValueOnce({ body, size: 2 * chunk.length, contentType: "application/x-ndjson" });
     const reader = (await f.request()).body!.getReader();
     expect((await reader.read()).value).toEqual(chunk);
     const pending = reader.read();
     await reader.cancel();
     await pending;
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
     expect(entries).not.toHaveBeenCalled();
   });
 

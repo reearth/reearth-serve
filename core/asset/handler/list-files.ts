@@ -19,7 +19,7 @@ export function registerListFilesRoute(app: Hono<AppEnv>) {
     describeRoute({
       tags: ["Assets"],
       summary: "List files in asset (NDJSON stream)",
-      description: "Returns a stream of newline-delimited JSON (`application/x-ndjson`): one `FileEntry` object per line, each terminated by `\\n`. The schema below describes a single line. A readable list with no matching entries returns an empty stream. While Serve reads an archive in place, its entries take precedence over the extraction manifest. If the reader refuses the original, Serve uses the manifest when available. After extraction, enabling missed entries also checks the original. If the original opens but cannot be listed, even an unmatched prefix returns 409. A storage exception before streaming returns 500. Discard any partial list if the stream breaks.",
+      description: "Returns a stream of newline-delimited JSON (`application/x-ndjson`): one `FileEntry` object per line, each terminated by `\\n`. The schema below describes a single line. A readable list with no matches returns an empty stream. In-place entries take precedence over the manifest. After extraction, Serve checks the original if missed entries are enabled. If the reader refuses a zip or an archive without a recorded index, Serve can use the manifest alone. Refusal of another indexed format or an open reader unable to list returns 409 even for an unmatched prefix. An unrecovered storage error before streaming returns 500. Discard interrupted lists.",
       responses: {
         200: { description: "NDJSON stream of file entries", content: { "application/x-ndjson": { schema: resolver(fileEntrySchema), examples: fileListExamples } } },
         404: jsonError("Asset not found"),
@@ -114,7 +114,7 @@ async function listingReader(deps: ArchiveDeps, source: ArchiveSource): Promise<
   const opened = await openArchive(deps, source);
   if (opened.ok && await opened.reader.listable()) return opened.reader;
   console.warn(`list-files: ${source.key} is not listable in place (${opened.ok ? "too many replaced entries" : opened.reason})`);
-  return opened.ok ? "unlistable" : null;
+  return opened.ok || (source.index && source.format) ? "unlistable" : null;
 }
 
 function followedBy(

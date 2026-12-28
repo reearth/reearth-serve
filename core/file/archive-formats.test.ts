@@ -2,7 +2,12 @@
  * Archives other than zip, read from their original: with each setting on and
  * off, through the real routes, on the fixtures the extractor indexed.
  */
-import { readFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { serve } from "@hono/node-server";
 import { crc32, gzipSync } from "node:zlib";
 import { describe, expect, test, vi } from "vitest";
 import { ASSET_ID, protect, VERSION_ID } from "../../adapters/memory/fixture";
@@ -234,6 +239,68 @@ describe("after extraction", () => {
     await f.put(`${ROOT}/_archive/_manifest.jsonl`, new TextEncoder().encode(`${JSON.stringify({ path: FIRST, size: 9, contentType: "text/plain", hash: "md5:00" })}\n`));
     return f;
   }
+
+  test("a finished tar lists the original when its manifest is absent", async () => {
+    const f = await arrive(TAR, { settings: MISSED, status: "ready" });
+    expect(await f.list()).toEqual(listed(TAR.name).map(e => expect.objectContaining(e)));
+  });
+
+  test.each(["pending", "ready"] as const)("a %s repacked tar needs its recorded index for a complete list", async status => {
+    const f = await arrive(PACKED_TAR, { settings: { ...MISSED, allOnArrival: true }, status });
+    await f.put(`${ROOT}/_archive/_manifest.jsonl`, new Uint8Array());
+    await f.storage.delete(INDEX);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await expectProblem(await f.requestList(), 409, status === "pending" ? "files_not_ready" : "files_not_readable");
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/list-files: .*ambiguous/));
+      f.row().container = undefined;
+      expect(await f.list()).toEqual([]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test.each(["sync", "GET"])("sync --delete keeps missed files after %s reads a damaged page", { timeout: 60000 }, async first => {
+    const f = await arrive(PACKED_TAR, { settings: MISSED, status: "ready" });
+    const index = Buffer.from(bytesOf("sparse.tar.index"));
+    index[index.indexOf("before.txt")] ^= 1;
+    await f.put(INDEX, index);
+    await f.put(`${ROOT}/_archive/_manifest.jsonl`, new TextEncoder().encode('{"path":"after.txt","size":1,"contentType":"text/plain"}\n'));
+    await f.put(`${ROOT}/files/after.txt`, new Uint8Array(1));
+    const dir = mkdtempSync(join(tmpdir(), "serve-list-"));
+    const paths = golden(PACKED_TAR.name).map(e => e.path);
+    for (const path of paths) writeFileSync(join(dir, path), path);
+    const server = serve({ port: 0, hostname: "127.0.0.1",
+      fetch: req => f.app.request(new URL(req.url).pathname, { headers: f.auth }),
+    });
+    try {
+      await once(server, "listening");
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Expected a TCP listener");
+      const env = { ...process.env, REEARTH_SERVE_ENDPOINT: `http://127.0.0.1:${address.port}` };
+      const args = ["--import", "tsx", "cli/index.ts", "--json", "file", "sync", ASSET_ID, dir, "--delete"];
+      const sync = async () => {
+        const result = await new Promise<{ code: unknown; stdout: string }>(done =>
+          execFile(process.execPath, args, { env }, (err, stdout) => done({ code: err?.code ?? 0, stdout })));
+        expect(result.code).toBe(1);
+        for (const path of paths) expect(readFileSync(join(dir, path), "utf8")).toBe(path);
+        return JSON.parse(result.stdout);
+      };
+      if (first === "GET") expect((await f.get("before.txt")).status).toBe(404);
+      else expect((await sync()).error).toContain("File list interrupted");
+      await f.put(INDEX, bytesOf("sparse.tar.index"));
+      expect(await sync()).toMatchObject({ status: 409, code: "files_not_readable" });
+      const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61_000);
+      try {
+        expect((await f.list()).map(e => e.path)).toEqual(paths);
+      } finally {
+        now.mockRestore();
+      }
+    } finally {
+      server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   test("a missed entry of a tar.gz is read from the original only while its own setting is on", async () => {
     const on = await extractedFirstOnly(MISSED);
