@@ -285,12 +285,13 @@ test("a caller cannot write the marker", async () => {
   const { id, app, session } = await setup();
   const forged = { generatedAt: 1, sizes: ["lg"] };
   const { version } = (await upload(app, `/api/v1/assets/${id}`, session, png(5, 5), { headers: { "X-Thumbnails": JSON.stringify(forged) } })).body;
-  const patch = (path: string) => app.request(`/api/v1/assets/${path}`, {
-    method: "PATCH", headers: { "X-Session-Id": session, "Content-Type": "application/json" },
-    body: JSON.stringify({ thumbnails: forged, meta: { thumbnails: forged }, userMeta: { thumbnails: forged } }),
+  const patch = (path: string, body: object) => app.request(`/api/v1/assets/${path}`, {
+    method: "PATCH", headers: { "X-Session-Id": session, "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
   for (const [path, key] of [[id, "asset"], [`${id}/versions/${version.id}`, "version"]]) {
-    const res = await patch(path);
+    expect((await patch(path, { thumbnails: forged })).status).toBe(400);
+    expect((await patch(path, { meta: { thumbnails: forged } })).status).toBe(400);
+    const res = await patch(path, { userMeta: { thumbnails: forged } });
     expect(res.status).toBe(200);
     const row = (await res.json() as Record<string, Record<string, unknown>>)[key];
     expect(row.thumbnails).toBeUndefined();
