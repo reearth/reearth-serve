@@ -98,6 +98,7 @@ COMPAT_SECRET_KEYS="${COMPAT_SECRET_KEYS}" \
 SERVER_PID=$!
 
 wait_ready "Node runtime" "$SERVER_PID" "$PORT" /api/v1/health 30
+require_servers "$OIDC_PID" "$MOCK_OIDC_PORT" "$DOH_PID" "$MOCK_DOH_PORT" "$SERVER_PID" "$PORT"
 
 echo "Running E2E tests against the Node runtime..."
 # Features this run does not have: presigned uploads need an S3-compatible

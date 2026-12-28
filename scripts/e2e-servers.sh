@@ -13,8 +13,13 @@ refuse_taken() {
   fi
 }
 
-# wait_ready <name> <pid> <port> <path> <seconds>: the port has to belong to the
-# group of <pid>, so that the tests never run against another server.
+# holds_port <pid> <port>: whether <pid> runs and its group listens on the port,
+# so that the tests never run against another server.
+holds_port() {
+  kill -0 "$1" 2>/dev/null && lsof -nP -a -g "$1" -iTCP:"$2" -sTCP:LISTEN > /dev/null
+}
+
+# wait_ready <name> <pid> <port> <path> <seconds>
 wait_ready() {
   local url="http://localhost:$3$4" deadline=$((SECONDS + $5))
   echo "Waiting for $1 at $url..."
@@ -23,7 +28,7 @@ wait_ready() {
       echo "$1 exited unexpectedly." >&2
       exit 1
     fi
-    if lsof -nP -a -g "$2" -iTCP:"$3" -sTCP:LISTEN > /dev/null && curl -sf --max-time 5 "$url" > /dev/null; then
+    if holds_port "$2" "$3" && curl -sf --max-time 5 "$url" > /dev/null; then
       echo "$1 is ready."
       return
     fi
@@ -31,6 +36,18 @@ wait_ready() {
   done
   echo "$1 did not become ready within $5 seconds." >&2
   exit 1
+}
+
+# require_servers <pid> <port>...: for the moment before the tests, because a
+# server can exit while the next one starts.
+require_servers() {
+  while [ "$#" -gt 0 ]; do
+    if ! holds_port "$1" "$2"; then
+      echo "The server on port $2 is gone." >&2
+      exit 1
+    fi
+    shift 2
+  done
 }
 
 # stop_servers <pid>...: returns when the groups are gone, so their ports are

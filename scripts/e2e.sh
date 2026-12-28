@@ -96,6 +96,7 @@ DEV_PID=$!
 # The dev server builds the container images before it listens, which takes
 # minutes without a Docker cache.
 wait_ready "dev server" "$DEV_PID" "$PORT" /api/v1/health 600
+require_servers "$OIDC_PID" "$MOCK_OIDC_PORT" "$DEV_PID" "$PORT"
 
 echo "Running E2E tests..."
 E2E_ORIGINAL_VERSIONS="${ORIGINAL_VERSIONS}" \
