@@ -44,28 +44,60 @@ test("a wrong method still goes through sign-in and HEAD has no body", async () 
 
 test("a handler can keep its headers and give extra fields", async () => {
   const app = api();
-  const verification = { type: "TXT", record: "example", value: "test" };
+  const verification = { type: "TXT" as const, record: "example", value: "test" };
   const cname = { target: "site.example" };
   app.get("/api/v1/host", (c) => {
     c.header("X-Session-Id", "session");
     c.header("WWW-Authenticate", "Bearer");
     c.header("Content-Length", "10");
-    return c.json({ error: "Verify", verification, cname }, 409);
+    return problem(c, "domain_not_verified", "Verify", { verification, cname });
   });
   const host = await app.request("/api/v1/host");
   expect(host.headers.get("X-Session-Id")).toBe("session");
   expect(host.headers.get("WWW-Authenticate")).toBe("Bearer");
   expect(host.headers.has("Content-Length")).toBe(false);
-  expect(await host.json()).toEqual({ title: "Conflict", status: 409, code: expect.any(String), detail: "Verify", verification, cname });
+  expect(await host.json()).toEqual({ title: "Conflict", status: 409, code: "domain_not_verified", detail: "Verify", verification, cname });
 });
 
-test("an HTTP exception keeps its status and omits unexpected text", async () => {
+test.each([
+  new HTTPException(418, { message: "private" }),
+  new HTTPException(400, { message: "private" }),
+  new HTTPException(409, { message: "Malformed JSON in request body" }),
+  new HTTPException(409, { message: "Invalid Content-Type" }),
+  new HTTPException(400, { res: new Response('{"error":"private"}', { status: 400 }) }),
+  new HTTPException(400, { res: new Response("{", { status: 400, headers: { "Content-Type": "application/json" } }) }),
+  new HTTPException(409, { res: Response.json({ code: "checksum_mismatch", error: "private" }, { status: 409 }) }),
+  Object.assign(new Error("Malformed JSON in request body"), { status: 400, getResponse: () => new Response(null, { status: 400 }) }),
+])("an unrecognized exception returns a generic problem (%#)", async (error) => {
   const app = api();
-  app.get("/api/v1/exception", () => { throw new HTTPException(418, { message: "private" }); });
+  app.get("/api/v1/exception", () => { throw error; });
   const res = await app.request("/api/v1/exception");
-  expect(res.status).toBe(418);
+  expect(res.status).toBe(500);
   expect(res.headers.get("Content-Type")).toBe("application/problem+json");
-  expect(await res.json()).toEqual({ title: "Request Failed", status: 418, code: "http_418", detail: "The request failed." });
+  expect(await res.json()).toEqual({ title: "Internal Server Error", status: 500, code: "internal_error", detail: "Internal server error." });
+});
+
+test("an exception keeps its response headers without a stale body length", async () => {
+  const app = api();
+  app.get("/api/v1/exception", () => {
+    const headers = { "Retry-After": "60", "Content-Length": "7", "Content-Encoding": "gzip" };
+    throw new HTTPException(503, { res: new Response("private", { status: 503, headers }) });
+  });
+  const res = await app.request("/api/v1/exception");
+  expect(res.headers.get("Retry-After")).toBe("60");
+  expect(res.headers.has("Content-Length")).toBe(false);
+  expect(res.headers.has("Content-Encoding")).toBe(false);
+  expect(await res.json()).toMatchObject({ status: 500, code: "internal_error" });
+});
+
+test("a redirect returned by a library keeps its location", async () => {
+  const app = api();
+  app.get("/api/v1/moved", () => {
+    throw Object.assign(new Error(), { getResponse: () => Response.redirect("https://example.test/") });
+  });
+  const res = await app.request("/api/v1/moved");
+  expect(res.status).toBe(302);
+  expect(res.headers.get("Location")).toBe("https://example.test/");
 });
 
 test("a successful stream reaches the caller untouched", async () => {
@@ -119,7 +151,7 @@ test.each([
   ["blob_unavailable", 409, "Conflict"],
 ] as const)("an upload refusal keeps %s and its HTTP status", async (code, status, title) => {
   const app = api();
-  app.get("/api/v1/upload", (c) => c.json({ code, error: "Upload refused." }, status));
+  app.get("/api/v1/upload", (c) => problem(c, code, "Upload refused."));
   const res = await app.request("/api/v1/upload");
   expect(res.status).toBe(status);
   expect(res.headers.get("Content-Type")).toBe("application/problem+json");
@@ -140,13 +172,6 @@ test("a problem keeps its fields and retry delay", async () => {
 
 test("only a malformed JSON exception gets the parsing code", async () => {
   const app = api();
-  app.post("/api/v1/invalid", () => { throw new HTTPException(400, { message: "private" }); });
-  app.post("/api/v1/unexpected", () => new Response('{"error":"private"}', { status: 400 }));
-  app.post("/api/v1/broken", () => new Response("{", { status: 400, headers: { "Content-Type": "application/json" } }));
-  for (const path of ["invalid", "unexpected", "broken"]) {
-    const res = await app.request("/api/v1/" + path, { method: "POST" });
-    expect(await res.json()).toEqual({ status: 400, title: "Bad Request", code: "bad_request", detail: "The request failed." });
-  }
   const malformed = await app.request("/api/v1/assets/uploads", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{" });
   expect(await malformed.json()).toMatchObject({ status: 400, code: "invalid_json" });
 });
@@ -164,35 +189,6 @@ test("a method refusal names exactly the methods that answer the path", async ()
   const res = await api().request("/api/v1/health", { method: "PUT" });
   expect(res.headers.get("Allow")).toBe("GET, HEAD");
   expect(await res.json()).toMatchObject({ status: 405, code: "method_not_allowed" });
-});
-
-test("a conflicting upload code cannot change an exception's HTTP status", async () => {
-  const app = api();
-  app.get("/api/v1/upload", () => {
-    const res = Response.json({ error: "Conflict", code: "checksum_mismatch" }, { status: 409 });
-    throw new HTTPException(409, { res });
-  });
-  const res = await app.request("/api/v1/upload");
-  expect(res.status).toBe(409);
-  expect(await res.json()).toMatchObject({ status: 409, code: "conflict", detail: "Conflict" });
-});
-
-test("only HTTP 400 parsing failures are invalid JSON", async () => {
-  const app = api();
-  const message = "Malformed JSON in request body";
-  app.get("/api/v1/other", () => { throw new HTTPException(409, { message }); });
-  app.get("/api/v1/plain", () => {
-    throw Object.assign(new Error(message), { status: 400, getResponse: () => new Response(null, { status: 400 }) });
-  });
-  app.get("/api/v1/issues", (c) => c.json({
-    success: false, error: [{ path: ["name"], code: "invalid_type", message: "Wrong type" }],
-  }, 409));
-  for (const path of ["other", "plain", "issues"]) {
-    const res = await app.request("/api/v1/" + path);
-    const status = path === "plain" ? 400 : 409;
-    expect(res.status).toBe(status);
-    expect(await res.json()).toMatchObject({ status, code: status === 400 ? "bad_request" : "conflict" });
-  }
 });
 
 test("a deeply nested invalid body returns only a short validation problem", async () => {

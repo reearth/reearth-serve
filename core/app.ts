@@ -5,7 +5,6 @@ import { HTTPException } from "hono/http-exception";
 import { matchedRoutes } from "hono/route";
 import { isApiRequest, notFoundResponse, problem, requestError } from "./errors";
 import { requestSurface } from "./request-surface";
-import { problemMiddleware } from "./error-bridge";
 import { assetRoutes } from "./asset/handler";
 import { SIGNED_URLS_PATH, signedUrlCors } from "./asset/handler/signed-urls";
 import { deliverUpstream, fileRoutes } from "./file/handler";
@@ -57,12 +56,15 @@ export function createApp(deps: Deps) {
     const tenancyError = tenancyErrorResponse(err, c, api);
     if (tenancyError) return tenancyError;
     if (err instanceof QuotaExceeded) return requestError(c, "storage_quota_exceeded", err.message, api);
-    if (api && err instanceof HTTPException && err.status === 400 && err.message === "Malformed JSON in request body") {
-      return problem(c, "invalid_json", "Malformed JSON in request body.");
+    if (api && err instanceof HTTPException && err.status === 400) {
+      if (err.message === "Malformed JSON in request body") return problem(c, "invalid_json", "Malformed JSON in request body.");
+      if (err.message === "Invalid Content-Type") return problem(c, "unsupported_media_type", "Send JSON with Content-Type: application/json.");
     }
     if ("getResponse" in err) {
       const res = err.getResponse();
-      return c.newResponse(res.body, res);
+      if (!api || res.status < 400) return c.newResponse(res.body, res);
+      for (const [name, value] of res.headers) c.header(name, value);
+      return problem(c, "internal_error", "Internal server error.");
     }
     console.error(err);
     return api ? problem(c, "internal_error", "Internal server error.") : c.text("Internal Server Error", 500);
@@ -100,7 +102,6 @@ export function createApp(deps: Deps) {
       : undefined,
   }));
 
-  app.use("/api/v1/*", problemMiddleware);
   app.notFound((c) => missingRoute(app, c));
 
   // Ahead of sign-in and sessions, so a probe asks nothing of any store.
