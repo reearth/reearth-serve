@@ -735,7 +735,9 @@ With `--json`, a failure exits with code 1 and writes one line to standard outpu
 - `verification_stopped` (that verification ran out of retries): the CLI stops at once and prints the job to run again with `job retry <id>`.
 - `blob_unavailable` (a concurrent change on the server kept the upload from being stored): the CLI uploads again at once, up to twice.
 
-`file sync` skips a file only when it can compare hashes. It checks the size and verified SHA-256 when the stored bytes match the form downloaded to disk. Otherwise it tries the listing's `md5:` hash or, for a zip entry read in place, its `crc32:` hash and size. A multipart ETag is not an MD5. If the CLI cannot use a verified SHA-256 and `hash` is missing or uses an unknown scheme, it downloads the file even when the sizes match.
+`file sync` skips a file only when it can compare hashes. It checks the size and verified SHA-256 when the stored bytes match the form downloaded to disk. For a gzip-encoded entry, it downloads the file again if the local copy starts with the gzip signature. Otherwise it can compare the listing's `md5:` hash or, for a zip entry read in place, its `crc32:` hash and size. A multipart ETag is not an MD5. If the CLI cannot use a verified SHA-256 and `hash` is missing or uses an unknown scheme, it downloads the file even when the sizes match.
+
+`file sync --delete` keeps listed files, their targets and the links needed to reach them. It skips linked directories during cleanup. A link to a listed file can stay even if the link itself is absent from the list.
 
 ## Roadmap
 

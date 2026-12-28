@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, openAsBlob, readFileSync, statSync } from "node:fs";
+import { GZIP_SIGNATURE_LENGTH, startsLikeGzip } from "../core/asset/compression";
 import type { FileEntry } from "../shared/api";
 import { md5File, sha256File } from "./hash";
 import { crc32 } from "./zip";
@@ -25,6 +26,11 @@ import { crc32 } from "./zip";
  */
 export async function isUnchanged(entry: FileEntry, localPath: string): Promise<boolean> {
   if (!existsSync(localPath)) return false;
+  // A single file's MD5 can describe the compressed bytes, while sync writes plain bytes.
+  if (entry.contentEncoding === "gzip") {
+    const file = await openAsBlob(localPath);
+    if (startsLikeGzip(new Uint8Array(await file.slice(0, GZIP_SIGNATURE_LENGTH).arrayBuffer()))) return false;
+  }
   const localSize = statSync(localPath).size;
   if (entry.sha256 && entry.integrity === "verified" && !entry.contentEncoding) {
     if (localSize !== entry.size) return false;

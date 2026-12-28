@@ -13,8 +13,8 @@ import {
   DownloadFailed,
   downloadAuth,
   downloadFile,
+  extraLocalFiles,
   formatBytes,
-  listLocalFiles,
   output,
   parseSrc,
   resolveSitePassword,
@@ -306,13 +306,9 @@ export function registerFileCommands(program: Command, file: Command) {
 
       let deleted = 0;
       if (cmdOpts.delete) {
-        const localFiles = listLocalFiles(destDir);
-        for (const localRel of localFiles) {
-          const normalized = localRel.split("\\").join("/");
-          if (!remotePaths.has(normalized)) {
-            rmSync(join(destDir, localRel));
-            deleted++;
-          }
+        for (const file of extraLocalFiles(destDir, remotePaths)) {
+          rmSync(file);
+          deleted++;
         }
       }
 

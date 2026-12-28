@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import {
-  accessSync, constants, createWriteStream, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, unlinkSync,
+  accessSync, constants, createWriteStream, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, readdirSync, readlinkSync, realpathSync, renameSync, unlinkSync,
 } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Writable } from "node:stream";
 import { z } from "zod";
 import type { AssetMetadata, AssetVersion, FileEntry, Job, StorageUsage } from "../shared/api";
@@ -327,12 +327,16 @@ export async function apiPut<T>(endpoint: string, path: string, body?: unknown):
 
 export async function apiDelete(endpoint: string, path: string): Promise<void> {
   const headers = await commonHeaders();
-  const res = await fetch(`${endpoint}${path}`, { method: "DELETE", headers });
+  const res = await fetch(`${endpoint}${path}`, { method: "DELETE", headers, redirect: "manual" });
   adoptSessionId(res, headers);
 
-  if (!res.ok) {
-    throw await apiError(res);
+  if (res.status === 204) return;
+  const message = "Deletion is not confirmed";
+  if (res.status >= 400) {
+    const error = await apiError(res);
+    throw new CliError(`${message}: ${error.message}`, error.fields);
   }
+  throw new CliError(`${message}: expected HTTP 204, received ${res.status}`, { status: res.status });
 }
 
 // --- File helpers ---
@@ -416,16 +420,42 @@ export async function downloadFile(
   return true;
 }
 
-export function listLocalFiles(dir: string): string[] {
+function realLocation(path: string): string | undefined {
+  try {
+    return realpathSync.native(path);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR")) return undefined;
+    throw error;
+  }
+}
+
+export function extraLocalFiles(dir: string, listed: ReadonlySet<string>): string[] {
+  if (!lstatSync(resolve(dir), { throwIfNoEntry: false })?.isDirectory()) return [];
+  dir = realpathSync.native(dir);
+  const needed = new Set<string>();
+  const paths = new Set<string>();
+  for (const name of listed) paths.add(join(dir, name));
+  for (const path of paths) {
+    paths.add(dirname(path));
+    const real = realLocation(path);
+    if (!real) continue;
+    needed.add(real);
+    if (lstatSync(path).isSymbolicLink()) {
+      // In a target like alias/../note, the filesystem must follow alias before applying "..".
+      const target = readlinkSync(path);
+      paths.add(isAbsolute(target) ? target : dirname(path) + sep + target);
+    }
+  }
+
   const results: string[] = [];
-  if (!existsSync(dir)) return results;
   function walk(d: string) {
     for (const entry of readdirSync(d, { withFileTypes: true })) {
       const full = join(d, entry.name);
       if (entry.isDirectory()) {
         walk(full);
-      } else {
-        results.push(relative(dir, full));
+      } else if (!listed.has(relative(dir, full).split(sep).join("/"))) {
+        const real = realLocation(full);
+        if (!real || !needed.has(real)) results.push(full);
       }
     }
   }
