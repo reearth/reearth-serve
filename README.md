@@ -293,7 +293,7 @@ A request body that is not a file holds at most 2 MiB (2,097,152 bytes); a large
 | `GET` | `/api/v1/jobs/:id` | Get extraction job status |
 | `POST` | `/api/v1/jobs/:id/retry` | Retry a failed job, at most three times an hour together with `/extract`. `409` when it is completed, nothing is left to run or it changed meanwhile, `429` with `Retry-After` past the limit |
 | `GET` | `/api/v1/me` | Get current user info + every workspace the user belongs to |
-| `GET` | `/api/v1/projects` | List projects you created, or all projects in a workspace with `?workspaceId=` |
+| `GET` | `/api/v1/projects` | List projects you created that have no workspace or are in a workspace you still belong to. With `?workspaceId=`, list all projects in that workspace. Service clients must send `workspaceId` or they get an empty list. |
 | `POST` | `/api/v1/projects` | Create project |
 | `GET` | `/api/v1/projects/:id` | Get project, with its `storageUsage` (`null` while nothing has been counted) |
 | `DELETE` | `/api/v1/projects/:id` | Delete project (409 while it still has an asset) |

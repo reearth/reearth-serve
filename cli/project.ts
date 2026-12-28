@@ -35,14 +35,17 @@ export function registerProjectCommands(
     .action(async () => {
       const opts = program.opts<{ endpoint: string; json: boolean }>();
       const projects: Project[] = [];
-      const seen = new Set<string>();
+      const seenIds = new Set<string>();
       let path = PATHS.projects;
       for (;;) {
         const page = await apiGet<{ projects: Project[]; cursor?: string }>(opts.endpoint, path);
-        projects.push(...page.projects);
+        for (const project of page.projects) {
+          if (seenIds.has(project.id)) throw new Error("The server listed a project twice. Try again.");
+          seenIds.add(project.id);
+          projects.push(project);
+        }
         if (page.cursor === undefined) break;
-        if (seen.has(page.cursor)) throw new Error("The server repeated a project list cursor.");
-        seen.add(page.cursor);
+        if (page.projects.length === 0) throw new Error("The server returned an empty page with a cursor. Try again.");
         path = PATHS.projects + "?" + new URLSearchParams({ cursor: page.cursor });
       }
       if (opts.json) {
