@@ -7,7 +7,6 @@ import { SimpleAuthorizer } from "../auth/permissions";
 import type { AppEnv } from "../types";
 import { deliverDue } from "./deliver";
 import { registerProjectWebhookRoutes } from "./handler";
-import type { LookupError } from "./transport";
 import { webhookUpkeep } from "./housekeeping";
 
 const START = Date.UTC(2026, 11, 24);
@@ -94,7 +93,10 @@ describe.each(ROUTES)("%s webhooks%s", (method, path, body) => {
   test("answers 501 while webhooks are off, and an unknown webhook is 404", async () => {
     if (path) expect((await call(method, `p1/webhooks${path.replace(":wh", "wh_none")}`, body)).status).toBe(404);
     on = false;
-    for (const user of [null, "admin"]) expect((await call(method, `p1/webhooks${path.replace(":wh", "wh_1")}`, body, user)).status).toBe(501);
+    for (const user of [null, "admin"]) {
+      expect(await call(method, `p1/webhooks${path.replace(":wh", "wh_1")}`, body, user))
+        .toMatchObject({ status: 501, body: { code: "webhooks_unavailable" } });
+    }
   });
 });
 
@@ -143,17 +145,26 @@ test.each<[string, object]>([
   }
 });
 
-test.each<LookupError>(["refused_address", "dns"])("a host whose address check says %s is refused, on create and on update", async (problem) => {
+test.each([
+  [null, "http://hooks.example.com/", "url must be https on the default port, with a public host name that is not this server's own"],
+  ["refused_address", "https://new.example.com/", "The host of url has no address, or one that webhooks may not be sent to"],
+  ["dns", "https://new.example.com/", "Looking up the host of url failed. Try again"],
+] as const)("a refused URL gives the same reason on create and update (%s)", async (problem, url, detail) => {
   const { webhook } = await create();
   w.transport.problem = problem;
-  expect((await call("POST", "p1/webhooks", { url: HOOK, events: ["*"] })).status).toBe(400);
-  expect((await call("PATCH", `p1/webhooks/${webhook.id}`, { url: "https://new.example.com/" })).status).toBe(400);
+  const created = await call("POST", "p1/webhooks", { url, events: ["*"] });
+  const updated = await call("PATCH", `p1/webhooks/${webhook.id}`, { url });
+  for (const res of [created, updated]) {
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ title: "Bad Request", status: 400, code: "webhook_url_refused", detail });
+  }
   expect((await call("PATCH", `p1/webhooks/${webhook.id}`, { description: "no new URL, so no check" })).status).toBe(200);
 });
 
 test("a project has at most 20 webhooks, also when they are created at once", async () => {
   const made = await Promise.all(Array.from({ length: 25 }, () => call("POST", "p1/webhooks", { url: HOOK, events: ["*"] })));
   expect(made.map((r) => r.status).sort()).toEqual([...new Array(20).fill(201), ...new Array(5).fill(409)]);
+  for (const r of made) if (r.status === 409) expect(r.body.code).toBe("limit_reached");
   expect(await w.rows("SELECT id FROM events WHERE type = 'webhook.created'")).toHaveLength(20);
   expect((await call("POST", "p2/webhooks", { url: HOOK, events: ["*"] })).status).toBe(201);
 });
@@ -313,10 +324,14 @@ describe("replay", () => {
     const path = `p1/webhooks/${webhook.id}`;
     expect((await call("POST", `${path}/replay`, { eventIds: ids.slice(0, 101) })).status).toBe(400);
     expect((await call("POST", `${path}/replay`, { eventIds: ids.slice(0, 99) })).body.deliveries).toHaveLength(99);
-    expect((await call("POST", `${path}/replay`, { eventIds: ids.slice(0, 2) })).status).toBe(429);
+    const replay = await call("POST", `${path}/replay`, { eventIds: ids.slice(0, 2) });
+    expect(replay.status).toBe(429);
     const last = await Promise.all([1, 2, 3].map(() => call("POST", `${path}/test`, { type: "asset.created" })));
     expect(last.map((r) => r.status).sort()).toEqual([202, 429, 429]);
-    expect(last.find((r) => r.status === 429)!.headers.get("retry-after")).toBe("60");
+    for (const r of [replay, ...last.filter((r) => r.status === 429)]) {
+      expect(r.body.code).toBe("rate_limited");
+      expect(r.headers.get("retry-after")).toBe("60");
+    }
     expect(await w.rows("SELECT id FROM webhook_deliveries WHERE kind <> 'event'")).toHaveLength(100);
     expect((await call("POST", `p2/webhooks/${elsewhere.webhook.id}/test`, { type: "asset.created" })).status).toBe(202);
     vi.setSystemTime(START + MINUTE);
@@ -328,8 +343,9 @@ describe("replay", () => {
     const [id] = await w.addEvents("p1");
     const path = `p1/webhooks/${webhook.id}`;
     await call("PATCH", path, { enabled: false });
-    expect((await call("POST", `${path}/replay`, { eventIds: [id] })).status).toBe(409);
-    expect((await call("POST", `${path}/test`, { type: "asset.created" })).status).toBe(409);
+    const disabled = { status: 409, body: { code: "webhook_disabled" } };
+    expect(await call("POST", `${path}/replay`, { eventIds: [id] })).toMatchObject(disabled);
+    expect(await call("POST", `${path}/test`, { type: "asset.created" })).toMatchObject(disabled);
     expect(await w.rows("SELECT id FROM webhook_deliveries WHERE kind <> 'event'")).toEqual([]);
   });
 

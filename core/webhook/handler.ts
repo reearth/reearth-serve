@@ -44,7 +44,7 @@ const manualResponses = {
 export function registerProjectWebhookRoutes(app: Hono<AppEnv>, get: (c: Context<AppEnv>) => WebhookService | null): void {
   // Ahead of the validators, so a caller without access learns nothing from a 400.
   const guard: MiddlewareHandler<AppEnv> = async (c, next) => {
-    if (!get(c)) return c.json({ error: OFF }, 501);
+    if (!get(c)) return problem(c, "webhooks_unavailable", OFF);
     if (!c.get("user")) return problem(c, "authentication_required", "Authentication required");
     const access = await authorizeProject(accessCtx(c), c.req.param("id") ?? "", "manage_webhooks");
     if (!access.ok) return deniedResponse(c, access, { notFound: "project_not_found", forbiddenAs: 403 });
@@ -97,8 +97,8 @@ export function registerProjectWebhookRoutes(app: Hono<AppEnv>, get: (c: Context
       const { url, events, description } = c.req.valid("json");
       const created = await service(c).create(c.req.valid("param").id, { url, events, description: description || null }, webhookActor(c));
       if (created.ok) return noStore(c).json({ webhook: toEndpointDto(created.value.endpoint), secret: created.value.secret }, 201);
-      if (created.reason === "too_many") return c.json({ error: `A project can have at most ${ENDPOINTS_PER_PROJECT} webhooks` }, 409);
-      return c.json({ error: URL_ERRORS[created.reason] }, 400);
+      if (created.reason === "too_many") return problem(c, "limit_reached", `A project can have at most ${ENDPOINTS_PER_PROJECT} webhooks`);
+      return problem(c, "webhook_url_refused", URL_ERRORS[created.reason]);
     },
   );
 
@@ -141,7 +141,7 @@ export function registerProjectWebhookRoutes(app: Hono<AppEnv>, get: (c: Context
       const patch = description === undefined ? rest : { ...rest, description: description || null };
       const updated = await service(c).update(id, webhookId, patch, webhookActor(c));
       if (updated.ok) return c.json({ webhook: toEndpointDto(updated.value) });
-      return updated.reason === "not_found" ? notFound(c) : c.json({ error: URL_ERRORS[updated.reason] }, 400);
+      return updated.reason === "not_found" ? notFound(c) : problem(c, "webhook_url_refused", URL_ERRORS[updated.reason]);
     },
   );
 
@@ -261,9 +261,9 @@ function noStore(c: Context<AppEnv>): Context<AppEnv> {
 }
 
 function manualRefusal(c: Context<AppEnv>, reason: ManualRefusal) {
-  if (reason === "disabled") return c.json({ error: "The webhook is disabled" }, 409);
+  if (reason === "disabled") return problem(c, "webhook_disabled", "The webhook is disabled");
   c.header("Retry-After", "60");
-  return c.json({ error: "Too many test and replay deliveries; try again in a minute" }, 429);
+  return problem(c, "rate_limited", "Too many test and replay deliveries; try again in a minute");
 }
 
 function pageSize(limit: string | undefined): number {

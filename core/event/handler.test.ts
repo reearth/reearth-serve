@@ -135,11 +135,29 @@ describe("listing", () => {
 
   test.each<Record<string, string>>([
     { limit: "0" }, { limit: "201" }, { limit: "-1" }, { limit: "ten" }, { limit: "1.5" }, { after: "yesterday" }, { before: "1767225600000" },
-    { order: "up" }, { type: "asset" }, { type: "nope.*" }, { type: "asset.%" }, { cursor: "latest" }, { cursor: "x" }, { cursor: "" },
+    { order: "up" }, { type: "nope.*" }, { type: "asset.%" }, { cursor: "" },
     { cursor: btoa("desc:-1") }, { cursor: btoa("desc:1 OR 1=1") }, { cursor: btoa("desc:9999999999999999") }, { cursor: encodeEventCursor("asc", 3) },
     { cursor: encodeEventCursor("desc", 3), order: "asc" },
   ])("%j is a 400", async (query) => {
     expect((await (await client()).get(query)).status).toBe(400);
+  });
+
+  test.each([
+    ["type", "asset", "Unknown event type"],
+    ["cursor", "latest", "cursor=latest needs order=asc"],
+    ["cursor", "x", "Invalid cursor"],
+  ])("reports the invalid field for %s=%s", async (field, value, detail) => {
+    const res = await (await client()).get({ [field]: value });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({
+      code: "invalid_request", detail, errors: [{ field, code: "invalid_value", detail }],
+    });
+  });
+
+  test("a follower ahead of a restored log must start again", async () => {
+    const res = await (await client()).get({ cursor: encodeEventCursor("asc", 1), order: "asc" });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ code: "cursor_ahead" });
   });
 
   test("a cursor taken from another project, or made up, shows only the project of the route", async () => {

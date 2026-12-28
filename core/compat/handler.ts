@@ -1,4 +1,4 @@
-import { notFoundResponse, problem } from "../errors";
+import { invalidField, notFoundResponse, problem } from "../errors";
 import type { Context, Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { param, jsonBody } from "../request";
@@ -89,11 +89,11 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
         "`defaultObjectAccess` is the access a new object gets when its write names no ACL; it is `restricted` unless set to `public`. A project holds at most 20 buckets. Admin or above.",
       responses: {
         201: jsonResponse("Bucket created", compatBucketResponseSchema),
-        400: jsonError("Bad request, or the project has reached its limit of buckets"),
+        400: jsonError("Bad request"),
         401: jsonError("Authentication required"),
         403: jsonError("Forbidden"),
         404: jsonError("Project not found"),
-        409: jsonError("Bucket name is taken"),
+        409: jsonError("Bucket name is taken or the project has reached its limit of buckets"),
       },
     }),
     param(idParamSchema),
@@ -105,17 +105,17 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
 
       const body = c.req.valid("json");
       const name = parseNewBucketName(body.name);
-      if (!name) return c.json({ error: "Invalid bucket name" }, 400);
+      if (!name) return invalidField(c, "name", "Invalid bucket name");
       const bucket = {
         name, projectId: access.value.id, mount: body.mount ?? null, createdAt: Date.now(),
         defaultObjectAccess: body.defaultObjectAccess ?? "restricted", upstream: body.upstream ?? null,
       };
-      if (!mayName(c, bucket.upstream, access.value.id)) return c.json({ error: UNKNOWN_UPSTREAM }, 400);
+      if (!mayName(c, bucket.upstream, access.value.id)) return problem(c, "unknown_upstream", UNKNOWN_UPSTREAM);
       try {
-        if (!await c.get("compat").insertBucket(bucket)) return c.json({ error: "Bucket name is taken" }, 409);
+        if (!await c.get("compat").insertBucket(bucket)) return problem(c, "name_taken", "Bucket name is taken");
       } catch (e) {
         if (e instanceof ProjectGone) return notFoundResponse(c, "project_not_found");
-        if (e instanceof BucketQuotaReached) return c.json({ error: `Project has reached its limit of ${BUCKET_QUOTA} buckets` }, 400);
+        if (e instanceof BucketQuotaReached) return problem(c, "limit_reached", `Project has reached its limit of ${BUCKET_QUOTA} buckets`);
         throw e;
       }
       logDefaultAccess(name, access.value.id, null, bucket.defaultObjectAccess);
@@ -151,7 +151,7 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
 
       const name = parseBucketName(bucket);
       const { defaultObjectAccess, upstream } = c.req.valid("json");
-      if (!mayName(c, upstream ?? null, access.value.id)) return c.json({ error: UNKNOWN_UPSTREAM }, 400);
+      if (!mayName(c, upstream ?? null, access.value.id)) return problem(c, "unknown_upstream", UNKNOWN_UPSTREAM);
       const updated = name ? await c.get("compat").updateBucket(access.value.id, name, { defaultObjectAccess, upstream }) : null;
       if (!name || !updated) return notFoundResponse(c, "bucket_not_found");
       const { previous } = updated;
@@ -186,7 +186,7 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
       const name = parseBucketName(bucket);
       const result = name ? await c.get("compat").deleteBucket(access.value.id, name, Date.now()) : "absent";
       if (result === "absent") return notFoundResponse(c, "bucket_not_found");
-      if (result === "not_empty") return c.json({ error: "Bucket is not empty" }, 409);
+      if (result === "not_empty") return problem(c, "bucket_not_empty", "Bucket is not empty");
       return c.body(null, 204);
     },
   );
@@ -244,9 +244,9 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
       const access = await authorizeProject(accessCtx(c),c.req.valid("param").id, "manage_compat");
       if (!access.ok) return deniedResponse(c, access, { notFound: "project_not_found", forbiddenAs: 403 });
 
-      if (!access.value.workspaceId) return c.json({ error: "Credentials need a project in a workspace" }, 400);
+      if (!access.value.workspaceId) return problem(c, "project_without_workspace", "Credentials need a project in a workspace");
       const body = c.req.valid("json");
-      if (!isServiceRole(body.role)) return c.json({ error: "role must be viewer or editor" }, 400);
+      if (!isServiceRole(body.role)) return invalidField(c, "role", "role must be viewer or editor");
       const name = parseBucketName(body.bucket);
       const bucket = name ? await c.get("compat").findBucket(name) : null;
       if (!bucket || bucket.projectId !== access.value.id) return notFoundResponse(c, "bucket_not_found");
@@ -257,7 +257,7 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
 
       if (body.protocol === "s3") {
         const s3 = c.get("compatS3");
-        if (!s3) return c.json({ error: "The S3 API is not configured" }, 503);
+        if (!s3) return problem(c, "storage_api_unavailable", "The S3 API is not configured");
         const { key, secretAccessKey } = await issueAccessKey(binding, s3.secrets);
         if (!await c.get("compat").accessKeys.insert(key)) return notFoundResponse(c, "bucket_not_found");
         logCredential("compat_credential_issued", { ...issued, id: key.id, protocol: "s3" });
@@ -267,7 +267,7 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
       }
 
       const apiOrigin = compatApiOrigin(c.get("compatApiHost"), c.get("baseUrl"));
-      if (!apiOrigin) return c.json({ error: "Storage compatibility API is not configured" }, 503);
+      if (!apiOrigin) return problem(c, "storage_api_unavailable", "Storage compatibility API is not configured");
 
       const { credential, keyFile } = await issueCredential({ ...binding, apiOrigin });
       if (!await c.get("compat").insertCredential(credential)) return notFoundResponse(c, "bucket_not_found");
