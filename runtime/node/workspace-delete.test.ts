@@ -69,7 +69,7 @@ test("a workspace with a project is not deleted and keeps its members", async ()
   const before = await f.stored();
   const refused = await f.deleteWorkspace();
   expect(refused.status).toBe(409);
-  expect(await refused.json()).toEqual(withDetail("Workspace still has projects"));
+  expect(await refused.json()).toEqual(withDetail("Workspace still has projects", 409, "workspace_not_empty"));
   expect(await f.stored()).toEqual(before);
 });
 
@@ -106,7 +106,7 @@ test.each<[string, (f: World) => Promise<unknown>]>([
     });
     const res = await f.deleteWorkspace();
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual(withDetail("The membership changed meanwhile. Try again."));
+    expect(await res.json()).toEqual(withDetail("The membership changed meanwhile. Try again.", 409, "concurrent_change"));
     expect(await f.stored()).toEqual(left);
     expect((await f.deleteWorkspace("u2")).status).toBe(withProject ? 409 : 204);
   }
@@ -146,7 +146,7 @@ test("a project created while its workspace is being deleted keeps the workspace
   f.beforeNextWrite(async () => expect((await f.createProject(WORKSPACE)).status).toBe(201));
   const res = await f.deleteWorkspace();
   expect(res.status).toBe(409);
-  expect(await res.json()).toEqual(withDetail("Workspace still has projects"));
+  expect(await res.json()).toEqual(withDetail("Workspace still has projects", 409, "workspace_not_empty"));
   expect(await f.stored()).toEqual(before);
 });
 

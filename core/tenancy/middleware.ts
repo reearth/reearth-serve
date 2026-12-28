@@ -3,7 +3,7 @@ import { createMiddleware } from "hono/factory";
 import type { AppEnv } from "../types";
 import type { UserCaller, VerifiedCaller } from "../auth/types";
 import { TenancyUnavailableError, UnknownAccountError, type Tenancy, type TenancyAdmin } from "./port";
-import { isApiRequest, requestError } from "../errors";
+import { isApiRequest, problem, requestError } from "../errors";
 
 export const TENANCY_RETRY_AFTER_SECONDS = 5;
 
@@ -30,12 +30,14 @@ export function tenancyMiddleware(tenancy: Tenancy) {
   });
 }
 
-export function requireTenancyAdmin(c: Context<AppEnv>): TenancyAdmin | Response {
-  return c.get("tenancy").admin ?? c.json({
-    error: c.get("user")?.clientId
-      ? "A service client cannot manage workspaces or members"
-      : "Workspaces and members are managed by an external directory",
-  }, 405);
+export function requireTenancyAdmin(c: Context<AppEnv>, allow: "" | "GET, HEAD"): TenancyAdmin | Response {
+  const { admin } = c.get("tenancy");
+  if (admin) return admin;
+  const user = c.get("user");
+  c.header("Allow", user && !user.clientId ? allow : "");
+  return user?.clientId
+    ? problem(c, "not_for_service_clients", "A service client cannot manage workspaces or members")
+    : problem(c, "managed_externally", "Workspaces and members are managed by an external directory");
 }
 
 export function tenancyErrorResponse(err: Error, c: Context<AppEnv>, api: boolean): Response | null {
@@ -84,7 +86,7 @@ if (import.meta.vitest) {
     app.get("/api/v1/me", (c) => c.json({ user: c.get("user") }));
     app.get("/api/v1/health", (c) => c.json({ user: c.get("user") }));
     app.post("/api/v1/workspaces", (c) => {
-      const granted = requireTenancyAdmin(c);
+      const granted = requireTenancyAdmin(c, "");
       return granted instanceof Response ? granted : c.json({ ok: true }, 201);
     });
     app.get("/files/:id", async (c) => {
@@ -146,7 +148,7 @@ if (import.meta.vitest) {
     test("answers 405 when an external directory owns membership", async () => {
       const res = await appWith(fakeTenancy({ admin: null })).request("/api/v1/workspaces", { method: "POST" });
       expect(res.status).toBe(405);
-      expect(await res.json()).toEqual({ error: "Workspaces and members are managed by an external directory" });
+      expect(await res.json()).toEqual(withDetail("Workspaces and members are managed by an external directory", 405, "managed_externally"));
     });
 
     test("passes the admin handle through for the local directory", async () => {
