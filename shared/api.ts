@@ -648,7 +648,7 @@ export const signedUrlSchema = component("SignedUrl", z.object({
 export const ERROR_CODES = {
   project_required: 400,
   limit_reached: 409, name_taken: 409, rate_limited: 429,
-  cursor_ahead: 400, webhooks_unavailable: 501, webhook_url_refused: 400, webhook_disabled: 409,
+  cursor_ahead: 400, webhooks_unavailable: 501, webhook_url_refused: 400, host_lookup_failed: 503, webhook_disabled: 409,
   unknown_upstream: 400, bucket_not_empty: 409, bucket_without_upstream: 409,
   project_without_workspace: 400, storage_api_unavailable: 503,
   authentication_required: 401, invalid_token: 401, unknown_account: 401, invalid_session: 401,

@@ -3310,6 +3310,16 @@
           }
         }
       },
+      "WebhookLookupUnavailable": {
+        "description": "Authorization service unavailable, or looking up the host of url failed",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
       "WebhooksNotConfigured": {
         "description": "Webhooks are not configured on this server",
         "content": {
@@ -6061,7 +6071,7 @@
             "$ref": "#/components/responses/WebhooksNotConfigured"
           },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WebhookLookupUnavailable"
           }
         },
         "parameters": [
@@ -6162,7 +6172,7 @@
             "$ref": "#/components/responses/WebhooksNotConfigured"
           },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WebhookLookupUnavailable"
           }
         },
         "parameters": [
@@ -7802,6 +7812,7 @@
     "cursor_ahead": 400,
     "webhooks_unavailable": 501,
     "webhook_url_refused": 400,
+    "host_lookup_failed": 503,
     "webhook_disabled": 409,
     "unknown_upstream": 400,
     "bucket_not_empty": 409,

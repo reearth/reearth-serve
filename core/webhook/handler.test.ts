@@ -148,7 +148,6 @@ test.each<[string, object]>([
 test.each([
   [null, "http://hooks.example.com/", "url must be https on the default port, with a public host name that is not this server's own"],
   ["refused_address", "https://new.example.com/", "The host of url has no address, or one that webhooks may not be sent to"],
-  ["dns", "https://new.example.com/", "Looking up the host of url failed. Try again"],
 ] as const)("a refused URL gives the same reason on create and update (%s)", async (problem, url, detail) => {
   const { webhook } = await create();
   w.transport.problem = problem;
@@ -159,6 +158,19 @@ test.each([
     expect(res.body).toEqual({ title: "Bad Request", status: 400, code: "webhook_url_refused", detail });
   }
   expect((await call("PATCH", `p1/webhooks/${webhook.id}`, { description: "no new URL, so no check" })).status).toBe(200);
+});
+
+test("a failed lookup of the host is not a fault of the URL: 503 on create and update", async () => {
+  const { webhook } = await create();
+  w.transport.problem = "dns";
+  const url = "https://new.example.com/";
+  for (const res of [await call("POST", "p1/webhooks", { url, events: ["*"] }), await call("PATCH", `p1/webhooks/${webhook.id}`, { url })]) {
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({
+      title: "Service Unavailable", status: 503, code: "host_lookup_failed", detail: "Looking up the host of url failed. Try again",
+    });
+  }
+  expect((await call("GET", "p1/webhooks")).body.webhooks).toMatchObject([{ id: webhook.id, url: HOOK }]);
 });
 
 test("a project has at most 20 webhooks, also when they are created at once", async () => {

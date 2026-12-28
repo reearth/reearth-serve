@@ -146,6 +146,7 @@ const sharedErrorResponses = {
   ProjectOrWebhookNotFound: "Project or webhook not found",
   WebhookDisabled: "The webhook is disabled",
   WebhookManualLimit: "More than 100 test and replay deliveries in the project within a minute",
+  WebhookLookupUnavailable: "Authorization service unavailable, or looking up the host of url failed",
   WebhooksNotConfigured: "Webhooks are not configured on this server",
 } satisfies Record<string, string>;
 
