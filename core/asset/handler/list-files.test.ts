@@ -30,11 +30,12 @@ async function listing(f: Listed, query = "") {
 
 describe("GET /api/v1/assets/:id/files for a single file", () => {
   const original = gzipSync("first");
+  const replacement = gzipSync("other");
   const sha256 = createHash("sha256").update(original).digest("hex");
-  const md5 = (bytes: Buffer) => `md5:${createHash("md5").update(bytes).digest("hex")}`;
+  const md5 = (bytes: Buffer) => createHash("md5").update(bytes).digest("hex");
   const entry = { path: "data.txt", size: original.length, contentType: "text/plain", contentEncoding: "gzip" };
   const key = `assets/${SINGLE_FILE_ID}/${entry.path}`;
-  const verified = { ...entry, hash: md5(original), sha256, integrity: "verified" };
+  const verified = { ...entry, hash: `md5:${md5(original)}`, sha256, integrity: "verified" };
 
   async function upload(row: Partial<AssetMetadata> = {}) {
     const f = await siteFixture();
@@ -54,11 +55,14 @@ describe("GET /api/v1/assets/:id/files for a single file", () => {
     return { line, store, storage: f.storage };
   }
 
-  test("a replaced file lists the current MD5 without the upload's SHA-256 or integrity", async () => {
-    const f = await upload();
-    const replacement = gzipSync("other");
+  test.each<[string, Partial<AssetMetadata>]>([
+    ["a verified upload", { integrity: "verified" }],
+    ["a pending upload", { integrity: "pending" }],
+    ["a tag that differs only in case", { storeEtag: `"${md5(replacement).toUpperCase()}"` }],
+  ])("a replaced file lists the current MD5 without SHA-256 or integrity for %s", async (_, row) => {
+    const f = await upload(row);
     await f.store(key, replacement);
-    expect(await f.line()).toBe(JSON.stringify({ ...entry, hash: md5(replacement) }) + "\n");
+    expect(await f.line()).toBe(JSON.stringify({ ...entry, hash: `md5:${md5(replacement)}` }) + "\n");
   });
 
   test("an unchanged file keeps its verified hash", async () => {
