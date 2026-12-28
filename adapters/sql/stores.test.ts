@@ -294,6 +294,18 @@ describe("SqlProjectStore", () => {
     expect(await store.find("p1")).toBeNull();
   });
 
+  test("an unset workspace is left out of a found and a listed project", async () => {
+    const store = new SqlProjectStore(db());
+    const alone = { id: "alone", name: "A", createdAt: 200, updatedAt: 200, ownerId: "u1" };
+    const shared = { id: "shared", name: "S", createdAt: 100, updatedAt: 100, ownerId: "u1", workspaceId: "ws1" };
+    for (const project of [alone, shared]) {
+      await store.save(project);
+      expect(await store.find(project.id)).toStrictEqual(project);
+    }
+    const scope = { kind: "created", ownerId: "u1", withoutWorkspace: true, memberOf: ["ws1"] } as const;
+    expect(await store.list(scope, { limit: 3 })).toStrictEqual([alone, shared]);
+  });
+
   test("a created list keeps ownerless projects and drops workspaces the caller left", async () => {
     const store = new SqlProjectStore(db());
     await store.save({ id: "kept", name: "K", createdAt: 300, updatedAt: 300, ownerId: "u1", workspaceId: "ws1" });
