@@ -2,13 +2,13 @@ import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { describe, expect, test, vi } from "vitest";
 import {
-  APP_JS, ASSET_ID, DOCS_HTML, fixture, INDEX_HTML, protect, seedEntry, seedNotFoundPage,
+  APP_JS, ASSET_ID, DOCS_HTML, fixture, INDEX_HTML, protect, seedEntry, seedImageVersion, seedNotFoundPage,
   SINGLE_FILE_ID, VERSION_ID,
 } from "../../adapters/memory/fixture";
-import { siteFixture, SUFFIX } from "../../adapters/memory/site-fixture";
+import { SITE_URLS, siteFixture, SUFFIX } from "../../adapters/memory/site-fixture";
 import { writeZip } from "../../adapters/memory/zip";
 import type { AssetMetadata } from "../asset/model";
-import { versionThumbKey } from "../asset/usecase/shared";
+import { legacyThumbKey, versionThumbKey } from "../asset/usecase/shared";
 import { thumbnailFilename } from "../thumbnail/sizes";
 import { DEFAULT_CACHE_CONTROL, ENTRY_CACHE_CONTROL, PINNED_CACHE_CONTROL } from "./caching";
 
@@ -66,6 +66,42 @@ describe("index file resolution", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("Content-Length")).toBe(String(INDEX_HTML.length));
     expect(await res.text()).toBe("");
+  });
+});
+
+describe("thumbnail routing", () => {
+  test.each([
+    ["_thumbs/a.webp", "custom"],
+    ["_thumbs/xs.webp", "small"],
+    ["index.html?thumb=x", INDEX_HTML],
+    ["index.html", INDEX_HTML],
+    ["site.zip?thumb=md", "PK\x03"],
+  ])("an archive serves its own %s", async (path, expected) => {
+    const { app, storage, versions } = await siteFixture();
+    await seedEntry(storage, "_thumbs/a.webp", "custom", "image/webp");
+    await seedEntry(storage, "_thumbs/xs.webp", "small", "image/webp");
+    const find = vi.spyOn(versions, "findServed");
+    const get = vi.spyOn(storage, "get");
+    const head = vi.spyOn(storage, "head");
+    for (const { base, headers } of SITE_URLS) {
+      const res = await app.request(`${base}/${path}`, { headers });
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe(expected);
+      expect(find).toHaveBeenCalledTimes(1);
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(head).not.toHaveBeenCalled();
+      find.mockClear();
+      get.mockClear();
+    }
+  });
+
+  test("an unknown ID answers 404 for either size form", async () => {
+    const { app } = await fixture();
+    for (const path of ["photo.png?thumb=x", "_thumbs/a.webp"]) {
+      const res = await app.request(`/files/0000000000000000/${path}`);
+      expect(res.status).toBe(404);
+      expect(res.headers.get("Cache-Control")).toBe("no-store");
+    }
   });
 });
 
@@ -216,7 +252,7 @@ describe("nosniff and the inline allowlist (ADR-013 A4)", () => {
     await seedNotFoundPage(storage);
     const thumb = new TextEncoder().encode("RIFF");
     await storage.put(
-      versionThumbKey(ASSET_ID, VERSION_ID, thumbnailFilename("md")),
+      legacyThumbKey(SINGLE_FILE_ID, thumbnailFilename("md")),
       new ReadableStream({ start(c) { c.enqueue(thumb); c.close(); } }),
       "image/webp",
       thumb.byteLength,
@@ -227,9 +263,9 @@ describe("nosniff and the inline allowlist (ADR-013 A4)", () => {
       ["file", await app.request(`/files/${ASSET_ID}/index.html`), 200],
       ["range", await app.request(`/files/${ASSET_ID}/index.html`, { headers: { Range: "bytes=0-4" } }), 206],
       ["304", await app.request(`/files/${ASSET_ID}/index.html`, { headers: { "If-None-Match": etag } }), 304],
-      ["thumbnail", await app.request(`/files/${ASSET_ID}?thumb=md`), 200],
-      ["missing thumbnail", await app.request(`/files/${SINGLE_FILE_ID}?thumb=md`), 404],
-      ["invalid thumbnail", await app.request(`/files/${ASSET_ID}?thumb=huge`), 400],
+      ["thumbnail", await app.request(`/files/${SINGLE_FILE_ID}?thumb=md`), 200],
+      ["missing thumbnail", await app.request(`/files/${SINGLE_FILE_ID}?thumb=sm`), 404],
+      ["invalid thumbnail", await app.request(`/files/${SINGLE_FILE_ID}?thumb=huge`), 400],
       ["404 page", await app.request(`/files/${ASSET_ID}/nope.js`), 404],
       ["unknown asset", await app.request(`/files/0000000000000000/x`), 404],
       ["redirect", await app.request(`http://localhost/files/${ASSET_ID}/docs`), 301],
@@ -321,11 +357,12 @@ describe("X-Content-SHA256 (ADR-017 §2)", () => {
   });
 
   test("a thumbnail is checked on each use at the asset's URL, and kept for good at a version's", async () => {
-    const { app, storage } = await fixture();
+    const { app, storage, versions } = await fixture();
+    seedImageVersion(versions);
     const thumbnail = (bytes: string) =>
       storage.put(versionThumbKey(ASSET_ID, VERSION_ID, thumbnailFilename("md")), toStream(new TextEncoder().encode(bytes)), "image/webp", bytes.length);
     await thumbnail("RIFF");
-    for (const path of ["_thumbs/md.webp", "site.zip?thumb=md"]) {
+    for (const path of ["_thumbs/md.webp", "photo.png?thumb=md"]) {
       const res = await app.request(`/files/${ASSET_ID}/${path}`);
       expect(res.headers.get("Cache-Control")).toBe("public, max-age=0, must-revalidate");
       expect((await app.request(`/files/${VERSION_ID}/${path}`)).headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");
@@ -341,7 +378,8 @@ describe("X-Content-SHA256 (ADR-017 §2)", () => {
   });
 
   test("a thumbnail answers 412 when If-Match does not name its tag", async () => {
-    const { app, storage } = await fixture();
+    const { app, storage, versions } = await fixture();
+    seedImageVersion(versions);
     await storage.put(versionThumbKey(ASSET_ID, VERSION_ID, thumbnailFilename("md")), toStream(new TextEncoder().encode("RIFF")), "image/webp", 4);
     const get = (ifMatch?: string) => app.request(`/files/${ASSET_ID}?thumb=md`, { headers: { ...(ifMatch && { "If-Match": ifMatch }) } });
     const etag = (await get()).headers.get("ETag")!;
@@ -354,13 +392,13 @@ describe("X-Content-SHA256 (ADR-017 §2)", () => {
     const { app, storage } = await fixture();
     await seedNotFoundPage(storage);
     const thumb = new TextEncoder().encode("RIFF");
-    await storage.put(versionThumbKey(ASSET_ID, VERSION_ID, thumbnailFilename("md")), toStream(thumb), "image/webp", thumb.byteLength);
+    await storage.put(legacyThumbKey(SINGLE_FILE_ID, thumbnailFilename("md")), toStream(thumb), "image/webp", thumb.byteLength);
 
     const responses = [
       ["index", await app.request(`/files/${ASSET_ID}/`), 200],
       ["entry", await app.request(`/files/${ASSET_ID}/assets/app.js`, { headers: { "Accept-Encoding": "gzip" } }), 200],
       ["404 page", await app.request(`/files/${ASSET_ID}/nope.js`), 404],
-      ["thumbnail", await app.request(`/files/${ASSET_ID}?thumb=md`), 200],
+      ["thumbnail", await app.request(`/files/${SINGLE_FILE_ID}?thumb=md`), 200],
     ] as const;
     for (const [name, res, status] of responses) {
       expect(res.status, name).toBe(status);

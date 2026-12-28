@@ -341,6 +341,13 @@ export const SIGNING_SECRET = "test-signing-secret-at-least-32-bytes-long";
  */
 export const TEST_ITERATIONS = 1000;
 
+export function seedImageVersion(versions: MemoryVersionStore) {
+  versions.versions.set(VERSION_ID, {
+    id: VERSION_ID, assetId: ASSET_ID, version: 1, createdAt: 0,
+    type: "file", filename: "photo.png", contentType: "image/png", size: 100, status: "ready",
+  });
+}
+
 /** Protect a seeded asset with `password`, the way the PATCH endpoint would. */
 export async function protect(
   metadata: MemoryMetadataStore,
