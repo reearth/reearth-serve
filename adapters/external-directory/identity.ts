@@ -1,5 +1,5 @@
 import type { KeyValue } from "../../core/kv/port";
-import type { VerifiedCaller } from "../../core/auth/types";
+import type { UserCaller } from "../../core/auth/types";
 import { TenancyUnavailableError } from "../../core/tenancy/port";
 import { DIRECTORY_TIMEOUT_MS, type DirectoryClient } from "./client";
 
@@ -56,7 +56,7 @@ function remember(ids: IdentityMemory["ids"], key: string, cached: CachedId): vo
   }
 }
 
-async function lookUp(caller: VerifiedCaller, key: string, deps: IdentityDeps, memory: IdentityMemory): Promise<string> {
+async function lookUp(caller: UserCaller, key: string, deps: IdentityDeps, memory: IdentityMemory): Promise<string> {
   const now = Date.now();
   const inKv = parseCached(await deps.kv.get(key).catch(() => null));
   if (inKv && inKv.expiresAt > now) {
@@ -73,7 +73,7 @@ async function lookUp(caller: VerifiedCaller, key: string, deps: IdentityDeps, m
   return id;
 }
 
-export async function resolveDirectoryUserId(caller: VerifiedCaller, deps: IdentityDeps): Promise<string> {
+export async function resolveDirectoryUserId(caller: UserCaller, deps: IdentityDeps): Promise<string> {
   const memory = deps.memory ?? isolateMemory;
   const key = await cacheKey(caller.sub, deps.realm);
   const inMemory = memory.ids.get(key);
@@ -119,7 +119,7 @@ if (import.meta.vitest) {
   const { BearerCredential } = await import("../../core/auth/types");
   const { UnknownAccountError } = await import("../../core/tenancy/port");
 
-  const caller: VerifiedCaller = { kind: "user", sub: "idp|alice", credential: new BearerCredential("t") };
+  const caller: UserCaller = { kind: "user", sub: "idp|alice", credential: new BearerCredential("t") };
   const realm = { issuer: "https://idp.example.test/", origin: "https://directory.example.test" };
   const KEY = await cacheKey(caller.sub, realm);
   const ONE_HOUR_MS = 3_600_000;

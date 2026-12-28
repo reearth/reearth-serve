@@ -18,7 +18,7 @@ export function registerDeleteRoute(app: Hono<AppEnv>) {
         401: jsonError("Authentication required"),
         403: jsonError("Forbidden"),
         404: jsonError("Workspace not found"),
-        405: jsonError("Workspaces are managed by an external directory"),
+        405: jsonError("Workspaces are managed by an external directory, or the caller is a service client"),
         409: jsonError("Workspace still has projects"),
       },
     }),

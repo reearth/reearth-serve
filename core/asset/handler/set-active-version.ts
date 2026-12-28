@@ -30,7 +30,7 @@ export function registerSetActiveVersionRoute(app: Hono<AppEnv>) {
       if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
 
       const { versionId } = c.req.valid("json");
-      const updated = (await updateAsset(metadata, versions, id, { activeVersionId: versionId })) ? await enrichAssetWithVersion(versions, id) : null;
+      const updated = (await updateAsset(metadata, versions, id, { activeVersionId: versionId }))?.ok ? await enrichAssetWithVersion(versions, id) : null;
       if (!updated) {
         return c.json({ error: "Asset or version not found" }, 404);
       }

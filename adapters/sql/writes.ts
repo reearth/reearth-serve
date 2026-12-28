@@ -8,7 +8,7 @@ import type { SqlClient, SqlResult, SqlStatement } from "../../core/sql/port";
 import {
   ASSET_INSERT_SQL, assetCreateArgs,
   ASSET_EXPIRY_EXTEND_SQL, ASSET_EXTRACTION_UPDATE_SQL, assetExtractionUpdateArgs,
-  JOB_UPSERT_SQL, jobReplace, jobUpsertArgs,
+  JOB_UPSERT_SQL, jobUpsertArgs,
   VERSION_INSERT_SQL, versionInsertArgs, assignedVersion,
   VERSION_EXTRACTION_UPDATE_SQL, versionExtractionUpdateArgs,
   USAGE_INCREMENT_SQL, usageIncrementArgs,
@@ -17,7 +17,7 @@ import {
 } from "./stores";
 import { IN_EXTRACTION, type PendingPrefix } from "./cleanup";
 import {
-  assignOriginalStatement, deleteGuards, deleteOriginalSteps, deleteRefusal, originalsCreated, originalUserMetaEdited,
+  assignOriginalStatement, deleteGuards, deleteOriginalSteps, deleteRefusal, originalsCreated, originalUserMetaEdited, ORIGINAL_GONE,
   raiseVersionMarkStatement,
 } from "./original-versions";
 import { parseSiteHost, SITE_HOSTS_RELEASE_BY_ASSET_SQL } from "./site-hosts";
@@ -208,7 +208,7 @@ export class SqlAtomicWrites implements AtomicWrites {
     }
   }
 
-  async saveJob({ job, asset, version, seen }: Parameters<AtomicWrites["saveJob"]>[0]): Promise<boolean> {
+  async saveJob({ job, asset, version, seen, needsOriginal }: Parameters<AtomicWrites["saveJob"]>[0]): Promise<boolean> {
     const mirrors: (SqlStatement | EventDraft)[] = [];
     if (asset && job.versionId) {
       mirrors.push({ sql: ASSET_EXPIRY_EXTEND_SQL, args: [asset.id, asset.expiresAt] });
@@ -225,10 +225,11 @@ export class SqlAtomicWrites implements AtomicWrites {
       return true;
     }
     const unchanged = seen ? jobIsAsSeen(job.id, seen) : jobIsAbsent(job.id);
+    const holds = needsOriginal ? both(unchanged, originalIsThere(job.assetId)) : unchanged;
     // The job goes last, because writing it ends the state the others ask for.
     const results = await this.events.batch([
-      ...mirrors.map((step) => ("sql" in step ? updateOnlyIf(step, unchanged) : onlyIf(step, unchanged))),
-      seen ? jobReplace(seen, job) : guarded({ sql: JOB_UPSERT_SQL, args: jobUpsertArgs(job) }, unchanged),
+      ...mirrors.map((step) => ("sql" in step ? updateOnlyIf(step, holds) : onlyIf(step, holds))),
+      guarded({ sql: JOB_UPSERT_SQL, args: jobUpsertArgs(job) }, holds),
     ]);
     return results[results.length - 1].rowsAffected > 0;
   }
@@ -321,6 +322,18 @@ function jobIsAsSeen(id: string, { status, updatedAt }: Pick<Job, "status" | "up
 
 function jobIsAbsent(id: string): SqlGuard {
   return (first) => ({ sql: `NOT EXISTS (SELECT 1 FROM jobs WHERE id = ?${first})`, args: [id] });
+}
+
+function originalIsThere(assetId: string): SqlGuard {
+  return (first) => ({ sql: `EXISTS (SELECT 1 FROM assets a WHERE a.id = ?${first} AND NOT ${ORIGINAL_GONE})`, args: [assetId] });
+}
+
+function both(one: SqlGuard, other: SqlGuard): SqlGuard {
+  return (first) => {
+    const a = one(first);
+    const b = other(first + a.args.length);
+    return { sql: `${a.sql} AND ${b.sql}`, args: [...a.args, ...b.args] };
+  };
 }
 
 function rowExists(table: "projects" | "assets" | "asset_versions", id: string): SqlGuard {

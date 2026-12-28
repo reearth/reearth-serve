@@ -2,13 +2,13 @@ Extraction starts without checking who owns the asset.
 kills: core/route-policy.test.ts POST /api/v1/assets/:id/extract -- other tenant reached POST /api/v1/assets/:id/extract:
 
 diff --git a/core/asset/handler/extract.ts b/core/asset/handler/extract.ts
-index e8554954..14317a2f 100644
+index 00bbebee..0c67a501 100644
 --- a/core/asset/handler/extract.ts
 +++ b/core/asset/handler/extract.ts
-@@ -33,9 +33,8 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
-       const extractionQueue = c.get("extractionQueue");
-       const { id } = c.req.valid("param");
- 
+@@ -42,9 +42,8 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
+     // Read before the asset: a run that ends in between then shows in the
+     // asset, or makes the save below fail.
+     const existingJob = await jobs.find(id);
 -    const access = await authorizeAsset(accessCtx(c), await getAssetMetadata(metadata, id), "extract_asset");
 -    if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
 -    const asset = access.value;

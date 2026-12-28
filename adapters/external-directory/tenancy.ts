@@ -1,5 +1,5 @@
 import type { KeyValue } from "../../core/kv/port";
-import type { AuthUser, VerifiedCaller } from "../../core/auth/types";
+import type { AuthUser, UserCaller } from "../../core/auth/types";
 import type { Tenancy, TenantScope } from "../../core/tenancy/port";
 import type { DirectoryClient } from "./client";
 import { forgetDirectoryUserId, resolveDirectoryUserId, type IdentityMemory, type IdentityRealm } from "./identity";
@@ -14,10 +14,10 @@ const ANONYMOUS_SCOPE: TenantScope = {
   admin: null,
 };
 
-export class DirectoryTenancy implements Tenancy {
+export class DirectoryTenancy implements Tenancy<UserCaller> {
   constructor(private readonly deps: { client: DirectoryClient; kv: KeyValue; realm: IdentityRealm; memory?: IdentityMemory }) {}
 
-  async enter(caller: VerifiedCaller | null, options?: { readAhead: boolean }): Promise<{ user: AuthUser | null; scope: TenantScope }> {
+  async enter(caller: UserCaller | null, options?: { readAhead: boolean }): Promise<{ user: AuthUser | null; scope: TenantScope }> {
     if (!caller) return { user: null, scope: ANONYMOUS_SCOPE };
     const id = await resolveDirectoryUserId(caller, this.deps);
     const session = new DirectorySession(this.deps.client, caller.credential, id, () => forgetDirectoryUserId(caller.sub, this.deps));
@@ -43,6 +43,8 @@ if (import.meta.vitest) {
   const { DirectoryClient } = await import("./client");
   const { identityMemory } = await import("./identity");
   const { TenancyUnavailableError, UnknownAccountError } = await import("../../core/tenancy/port");
+  const { SimpleAuthorizer } = await import("../../core/auth/permissions");
+  const { withServiceClients } = await import("../../core/tenancy/service-clients");
   const { enterCaller, tenancyMiddleware } = await import("../../core/tenancy/middleware");
   const { accessCtx, authorizeAsset, authorizeProject } = await import("../../core/auth/access");
   type AppEnv = import("../../core/types").AppEnv;
@@ -52,7 +54,7 @@ if (import.meta.vitest) {
   const asset = (owner: Pick<AssetMetadata, "sessionId" | "projectId">): AssetMetadata =>
     ({ id: "a1", filename: "f.txt", contentType: "text/plain", size: 1, createdAt: 0, expiresAt: 0, ...owner });
 
-  const caller: VerifiedCaller = { kind: "user", sub: "idp|will", email: { address: "will@example.test", verified: false }, credential: new BearerCredential("t") };
+  const caller: UserCaller = { kind: "user", sub: "idp|will", email: { address: "will@example.test", verified: false }, credential: new BearerCredential("t") };
   const realm = { issuer: "https://idp.example.test/", origin: "http://directory.test" };
   const teamProject = { id: "p1", name: "P", createdAt: 0, updatedAt: 0, ownerId: "acc-alice", workspaceId: "ws1" };
   const projects: ProjectStore = {
@@ -80,7 +82,7 @@ if (import.meta.vitest) {
     return { calls, answers, client: new DirectoryClient("http://directory.test", fetchImpl) };
   }
 
-  function serve(tenancy: Tenancy) {
+  function serve(tenancy: Tenancy<UserCaller>) {
     const app = new Hono<AppEnv>();
     app.use("*", async (c, next) => {
       c.set("caller", caller);
@@ -88,7 +90,7 @@ if (import.meta.vitest) {
       c.set("sessionId", null);
       await next();
     });
-    app.use("*", tenancyMiddleware(tenancy));
+    app.use("*", tenancyMiddleware(withServiceClients(tenancy, new SimpleAuthorizer())));
     app.post("/api/v1/assets", async (c) => c.json(await authorizeProject(accessCtx(c), "p1", "create_asset")));
     app.post("/api/v1/slow-body", async (c) => {
       await c.req.text();

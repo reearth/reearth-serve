@@ -3,7 +3,7 @@ import { describeRoute } from "hono-openapi";
 import { validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../../types";
 import { toAssetResponse } from "../response";
-import { accessCtx, authorizeProject, authorizeWorkspace, deniedResponse } from "../../auth/access";
+import { accessCtx, authorizeProject, authorizeWorkspace, deniedResponse, ownerIdOf } from "../../auth/access";
 import { assetListResponseSchema, scopedListQuerySchema } from "../../../shared/openapi";
 import { jsonError, jsonResponse } from "../../openapi";
 
@@ -47,7 +47,7 @@ export function registerListRoute(app: Hono<AppEnv>) {
       }
 
       const workspaceIds = (await c.get("tenancy").members.listForCaller()).map((m) => m.workspaceId);
-      const result = await metadata.list({ limit, cursor, scope: { kind: "visible", workspaceIds, ownerId: user.id } });
+      const result = await metadata.list({ limit, cursor, scope: { kind: "visible", workspaceIds, ownerId: ownerIdOf(user) } });
       return c.json({ assets: result.items.map(toAssetResponse), cursor: result.cursor });
     },
   );

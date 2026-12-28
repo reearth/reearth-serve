@@ -1,9 +1,9 @@
 # ADR-013: Static Site Hosting from Archive Assets
 
-- **Status:** Accepted — Parts A–C implemented (B7 `members` deferred)
+- **Status:** Accepted. Parts A to C are implemented. B7's `members` mode is left to a later ADR
 - **Date:** 2026-09-11
 - **Deciders:** @rot1024
-- **Related:** ADR-014 (asset access control: `restricted` mode, grants, signed URLs, API keys)
+- **Related:** ADR-014 (asset access control: `restricted` mode, delivery tokens)
 
 ## Context
 
@@ -99,9 +99,10 @@ pulling a tileset, say — pins the version ID in the URL. That is the pinned
 row, and it is what the `v{n}--` preview hosts (B4) resolve to.
 
 **Blue/green deploys** fall out of this table plus versioning (ADR-005):
-upload the new build to the same asset (a new version, not yet served),
-check it at its version-ID URL or `v{n}--` host, then set it as the active
-version. Every asset-ID URL cuts over on the next request, and rolling back
+pin the current version as the active one, upload the new build to the same
+asset, check it at its version-ID URL or `v{n}--` host, then set it as the
+active version. Without a pinned version, the upload itself puts the new build
+live. An original upload can be pinned only when it has a version 0 (ADR-005). Every asset-ID URL cuts over on the next request, and rolling back
 is setting the previous version active again — no re-upload.
 
 ### A3. `ETag`, `If-None-Match`, `Vary`, `HEAD`
@@ -380,8 +381,6 @@ addressed through it.
   suffix configured there is no host to store: `POST` answers `503 "site
   hosts are not enabled on this server"`. Reading and listing work either
   way, so enabling the feature later does not lose rows.
-- **`kind: "custom"` is refused** with `400 "custom domains are not supported
-  yet"` until B5.
 - The authorization action is `manage_hosts` in ADR-016's `POLICY`
   (`core/auth/permissions.ts`), at `editor`, the bar the ADR names. It is a
   project action checked through `authorizeAsset`, and a caller who fails it
@@ -478,7 +477,7 @@ Same constraint here, same answer.
 
 ```
 kawasaki-flood-map.sites.example.net            active version (production)
-v3--kawasaki-flood-map.sites.example.net        version 3, pinned, immutable
+v3--kawasaki-flood-map.sites.example.net        version 3, pinned
 latest--kawasaki-flood-map.sites.example.net    newest version, ignoring the active pin
 {versionId}.sites.example.net                   B1: pinned by ID, unguessable, always on
 ```
@@ -487,12 +486,13 @@ latest--kawasaki-flood-map.sites.example.net    newest version, ignoring the act
   name; the left side is `v{n}` (the asset's per-version number, ADR-005)
   or `latest`. Anything else on the left is `404`. Names cannot contain
   `--` (B2), so the split is unambiguous.
-- **Cache.** `v{n}--` hosts are pinned (A2: immutable, one year). `v0--` is
-  pinned from 24 hours after the upload (ADR-005, rule 11).
+- **Cache.** `v{n}--` hosts are pinned, `v0--` too. A2 says how long a browser
+  may keep a file and when it must ask again, as for `v0--` in the first 24 hours
+  after the upload (ADR-005, rule 11).
   `latest--` and the bare name follow the asset (revalidating).
-- **`X-Robots-Tag: noindex`** on every preview response. The production
-  name and its previews serve the same pages; only one URL should be
-  indexed.
+- **`X-Robots-Tag: noindex`** on every file a preview serves, but not on its 404
+  page. A preview can show the same pages as the production name, and only one
+  URL should be indexed.
 - **Off by default.** Version numbers are sequential, so with previews on,
   `v1--name` shows the public site's history to anyone who guesses. For
   the target segment — a city replacing a map it no longer stands behind —
@@ -510,8 +510,7 @@ latest--kawasaki-flood-map.sites.example.net    newest version, ignoring the act
 
 - **Both forms resolve to a version ID**, not to the asset, so the file
   handler serves exactly those bytes with the layout it already has.
-  `v{n}--` is then pinned for free (A2: an ID that is a version's ID is
-  immutable). `latest--` is the exception the contract had to grow for:
+  `v{n}--` then gets the cache rules of a version's ID for free (A2). `latest--` is the exception the contract had to grow for:
   the bytes are one version's but the *host* follows the asset, so the
   response must stay revalidatable. `SiteTarget` gained
   `preview?: "pinned" | "latest"`, and the middleware passes it to the
@@ -695,8 +694,8 @@ DELETE /api/v1/assets/:id/hosts/:hostname            release (starts cooldown)
 GET    /api/v1/projects/:id/hosts                    list across the project
 ```
 
-**CLI.** `asset host add|list|remove <id> [<name>]`, `asset host
-disable|enable <id> <name> [--all]`, `asset host update <id> <name>
+**CLI.** `asset host add|remove <id> <name>`, `asset host list <id>`, `asset host
+disable|enable <id> <name>` or `<id> --all`, `asset host update <id> <name>
 --previews on|off`; `upload --site --name <slug>` claims in one step and
 prints the site URL. Errors are specific: `name is reserved`, `name is
 taken`, `name was recently released and is on cooldown until …`, `name
@@ -744,7 +743,7 @@ easy to conflate: *who* may view (a shared secret vs. named accounts),
 *where the check applies* (one hostname vs. the asset).
 
 **Where: the asset, not the name.** Protection is a property of the asset
-(`hosting.access`), enforced by the file handler on every URL form —
+(`access`), enforced by the file handler on every URL form —
 `/files/{id}/…`, `{id}.serve…`, `{name}.serve…`, `v{n}--name`, thumbnails.
 Protecting only the named host while `/files/{id}/` stays open would be
 theatre; the ID is in every `siteUrl` we print. This is the first
@@ -752,7 +751,7 @@ request-time access check on file delivery, and it replaces the handler's
 "URL-as-capability, do not add access checks" note with: capability by
 default, access mode when the asset asks for it.
 
-**Project assets only.** `hosting.access` can be set only on project
+**Project assets only.** `access` can be set only on project
 assets. Demo-mode assets (anonymous, one-hour TTL) are always `public`:
 there is no accountable owner to hold a password, no project to rate
 limit against, and nothing that lives long enough to be worth protecting.
@@ -761,7 +760,7 @@ The API rejects the field on a demo asset with `400`, and the CLI says
 
 **Modes.**
 
-| `hosting.access` | Who | Proof |
+| `access` | Who | Proof |
 |------------------|-----|-------|
 | `public` (default) | anyone with the URL | none |
 | `password` | anyone with the shared password | password form → signed cookie (browsers); `Authorization: Basic` (tools) |
@@ -832,26 +831,22 @@ trusted origin with credentials and everyone else with `*`. A
 `CREDENTIALED_ORIGINS` entry with a path, a wildcard or `null` fails at
 start. Public assets keep `*`. This is the one place protection
 changes how an asset is consumed, and the API response says so
-(`hosting.access` is visible to the caller).
+(`access` is visible to the caller).
 
 **API and CLI.**
 
 ```
-PATCH /api/v1/assets/:id   {"hosting": {"access": "password", "password": "…"}}
-PATCH /api/v1/assets/:id   {"hosting": {"access": "public"}}
+PATCH /api/v1/assets/:id   {"access": "password", "password": "…"}
+PATCH /api/v1/assets/:id   {"access": "public"}
 ```
 
 `asset protect <id> --password` (prompts; never on the command line),
 `asset protect <id> --off`, `upload --site --password`. Changing the mode
 or password is an event (ADR-007). Requires `editor` on the project.
 
-**`members` mode** is the real answer for "internal to the city" and is
-deferred until a browser can sign in on a site host. Bearer tokens from an
-OIDC issuer already work on the API host, but there is no sign-in flow yet:
-the `401` page becomes a redirect into the IdP with the site host as the
-return URL, and the cookie is minted after `authorizeAsset` passes. The
-cookie, caching and CORS rules are identical, which is why they are
-specified here rather than per mode.
+**`members` mode** would let the people of one organization open a site with
+their own account. It is not part of this ADR. A later ADR designs it when a
+site needs sign-in for its visitors. A site host has no sign-in today.
 
 **What this does not do.** It does not hide the asset's *existence*: a
 protected URL answers `401`, not `404`. It does not protect the
@@ -865,22 +860,22 @@ The general requirement — private datasets consumed by Re:Earth
 Visualizer, untiled and CLI pipelines, with member identity or machine
 credentials rather than a shared secret — changes the delivery model for
 every asset, not just hosted sites, and is deliberately left to a
-separate ADR, [ADR-014](./014-asset-access-control.md), whose `restricted` mode
-and grants also cover purchasers of sold datasets.
+separate ADR, [ADR-014](./014-asset-access-control.md). Its `restricted`
+mode is built. On the API host, members read with their login token. Anyone
+with a matching delivery token can read on the API host and on site hosts.
 The pieces B7 fixes now — access mode as an asset property enforced on
 every URL form, cookie/Basic proof, `private` caching, credentialed CORS
 — are written so that ADR can add modes without redesigning the check.
 
 **Implementation notes.**
 
-- **The field is flat `access`, not `hosting.access`.** ADR-014 §1 declares
-  the flat field canonical and says the two names are the same field; it is
-  implemented as `access` on the asset row and on `AssetMetadata`, with
+- **The field is flat `access`.** An earlier text of this ADR called it
+  `hosting.access`. It is implemented as `access` on the asset row and on `AssetMetadata`, with
   `PATCH /api/v1/assets/:id {"access": "password", "password": "…"}`. Nesting
-  it under `hosting` would have to be undone when ADR-014's `restricted`
-  lands, which applies to assets that are not sites at all.
-- **Limited to archive assets for now; general asset protection is deferred
-  to ADR-014 by decision on 2026-09-11.** Setting `password` on a single-file
+  it under `hosting` would not fit ADR-014's `restricted`, which applies to
+  assets that are not sites at all.
+- **Passwords are for archive assets only**, by decision on 2026-09-11. Any
+  project asset can be `restricted` instead (ADR-014). Setting `password` on a single-file
   asset is `400 "protection is available for site (archive) assets only"` —
   the same rule named sites already apply (B2). Unprotecting is always
   allowed, whatever the type. The field and the `resolveAccess` seam are
@@ -989,10 +984,11 @@ every URL form, cookie/Basic proof, `private` caching, credentialed CORS
   step.
 
   The IP is `CF-Connecting-IP`, else the first hop of `X-Forwarded-For`.
-  Unless `TRUST_PROXY=true`, the Node runtime deletes an incoming
-  `CF-Connecting-IP` and sets `X-Forwarded-For` to the socket address before
-  the app runs, so a client that reaches the process directly cannot pick its
-  own bucket. On Workers the edge sets `CF-Connecting-IP`.
+  On Workers the edge sets `CF-Connecting-IP`. The Node runtime always deletes
+  it, and sets `X-Forwarded-For` to the client's address before the app runs:
+  the socket address, or with `TRUSTED_PROXY_HOPS` the entry that the
+  outermost trusted proxy appended. Only with `TRUST_PROXY=true`, which is for
+  a proxy that replaces the header, does it keep `X-Forwarded-For` as it came.
 - **Successful checks are memoized.** 100 000 iterations cost tens of
   milliseconds of CPU, and a tool sending Basic pays them on every tile.
   Each isolate remembers successful checks for 300 seconds, at most 1,000
@@ -1022,8 +1018,7 @@ every URL form, cookie/Basic proof, `private` caching, credentialed CORS
   rather than served.
 - **A mode or password change is an event** (`asset.access.changed`,
   ADR-007). A new password on a protected asset is one too.
-- **Not implemented here:** `members` mode, which waits for a sign-in on
-  site hosts. `upload --password` landed with C2.
+- **`upload --password`** protects a site as it is uploaded (C2).
 
 ## Part C — Site behaviour and tooling (implemented)
 
@@ -1044,8 +1039,7 @@ general mechanism and is not a prerequisite.
 
 - **The field is a flat `spa` column, not a key in `userMeta`.** The ADR
   proposed `userMeta.hosting.spa`; B7 had already chosen a flat `access`
-  column over `hosting.access` and the same argument applies with more
-  force here. `userMeta` is **caller-owned**: `PATCH {userMeta}` replaces
+  column, and the same argument applies with more force here. `userMeta` is **caller-owned**: `PATCH {userMeta}` replaces
   the whole object, so any client that round-trips its own metadata would
   silently turn a system flag off, and nothing in the API contract would
   say it had. Migration `0007_asset_spa.sql` adds
@@ -1431,7 +1425,7 @@ case: tile viewers and data consumers rely on `404` for missing entries.
   public ones.
 - Protected assets keep `Access-Control-Allow-Origin: *` for Basic, and
   credentialed reads only from Serve's own origin and
-  `CREDENTIALED_ORIGINS`. Documented on the asset (`hosting.access`).
+  `CREDENTIALED_ORIGINS`. Documented on the asset (`access`).
 - The apex stops rendering HTML for every deployment, with or without site
   hosts: a page at `/files/{id}/` downloads. Sites render on site hosts.
 - Site hosts need a registrable domain apart from the API's, or a Public
@@ -1471,5 +1465,6 @@ case: tile viewers and data consumers rely on `404` for missing entries.
    internal-only redirect targets, `200` rewrites and `!` forcing, the
    caps, and warnings surfaced in the version API and the CLI. No
    migration.
-7. **B7** `members` access mode, once a browser can sign in on a site host.
+7. **B7** `members` access mode: a later ADR, when a site needs sign-in for its
+   visitors.
 8. ~~Migrate `S3FileStorage` to return `etag`~~: done, the adapter returns it.
