@@ -174,6 +174,41 @@ describe("an extract request for an asset that changes meanwhile", () => {
     await runtime.deps.metadata.save({ ...(await runtime.deps.metadata.find("a1"))!, type: "archive", sessionId: SESSION }, 0);
   });
 
+  describe("when the cron repairs an asset whose job already completed", () => {
+    beforeEach(async () => {
+      const job = (await runtime.deps.jobs.find("a1"))!;
+      await runtime.deps.jobs.save({ ...job, status: "completed", fileCount: 3, updatedAt: Date.now() - 1000 });
+    });
+
+    test("a new extraction stays pending", async ({ onTestFinished }) => {
+      const log = vi.spyOn(console, "log");
+      onTestFinished(() => log.mockRestore());
+      between(async () => expect((await extract()).status).toBe(201));
+      await handleScheduled(runtime.deps);
+      expect(await state()).toEqual(["pending", "pending"]);
+      expect(log).not.toHaveBeenCalledWith(expect.stringContaining("Reconciled stuck asset a1"));
+    });
+
+    test("a new extraction that finishes keeps its file count", async () => {
+      between(async () => {
+        expect((await extract()).status).toBe(201);
+        expect(await report({ status: "running" })).toBe(200);
+        expect(await report({ status: "completed", fileCount: 5 })).toBe(200);
+      });
+      await handleScheduled(runtime.deps);
+      expect(await state()).toEqual(["completed", "ready"]);
+      expect((await runtime.deps.metadata.find("a1"))?.fileCount).toBe(5);
+    });
+
+    test("a request that read the job before the repair gets a conflict", async () => {
+      between(() => handleScheduled(runtime.deps));
+      expect((await extract()).status).toBe(409);
+      expect(await state()).toEqual(["completed", "ready"]);
+      expect((await runtime.deps.metadata.find("a1"))?.fileCount).toBe(3);
+      expect(sent).toEqual([]);
+    });
+  });
+
   test("leaves an extraction as it is that completed between the two reads", async () => {
     betweenReads(() => report({ status: "completed", fileCount: 3 }));
     expect((await extract()).status).toBe(400);
