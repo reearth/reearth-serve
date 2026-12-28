@@ -143,7 +143,7 @@ export const workspaceSchema = component("Workspace", z.object({
   updatedAt: directoryTimestamp,
 }));
 
-export const createWorkspaceBodySchema = component("CreateWorkspaceRequest", z.object({
+export const createWorkspaceBodySchema = component("CreateWorkspaceRequest", z.strictObject({
   name: z.string().min(1).max(100),
 }));
 
@@ -157,12 +157,14 @@ export const memberSchema = component("Member", z.object({
   updatedAt: directoryTimestamp,
 }));
 
-export const addMemberBodySchema = component("AddMemberRequest", z.object({
-  userId: z.string(),
+export const MAX_ID_LENGTH = 255;
+
+export const addMemberBodySchema = component("AddMemberRequest", z.strictObject({
+  userId: z.string().max(MAX_ID_LENGTH),
   role: roleSchema,
 }));
 
-export const updateMemberBodySchema = component("UpdateMemberRoleRequest", z.object({
+export const updateMemberBodySchema = component("UpdateMemberRoleRequest", z.strictObject({
   role: roleSchema,
 }));
 
@@ -177,7 +179,7 @@ export const projectSchema = component("Project", z.object({
   workspaceId: z.string().optional(),
 }));
 
-export const createProjectBodySchema = component("CreateProjectRequest", z.object({
+export const createProjectBodySchema = component("CreateProjectRequest", z.strictObject({
   name: z.string().min(1).max(100),
   workspaceId: z.string().optional(),
 }));
@@ -413,7 +415,7 @@ export const siteHostVerificationSchema = z.object({
   cname: z.object({ target: z.string() }),
 });
 
-export const claimSiteHostBodySchema = component("ClaimSiteHostRequest", z.object({
+export const claimSiteHostBodySchema = component("ClaimSiteHostRequest", z.strictObject({
   /**
    * For `subdomain`: the bare label (`flood-map`) or the full host.
    * For `custom`: the whole hostname the customer owns (`map.city.example.jp`).
@@ -432,7 +434,7 @@ export const claimSiteHostBodySchema = component("ClaimSiteHostRequest", z.objec
  * Both are optional, but an empty body is a no-op the caller did not mean, so
  * at least one must be present.
  */
-export const updateSiteHostBodySchema = component("UpdateSiteHostRequest", z.object({
+export const updateSiteHostBodySchema = component("UpdateSiteHostRequest", z.strictObject({
   disabled: z.boolean().optional(),
   previews: z.boolean().optional(),
 }).refine(
@@ -464,7 +466,7 @@ export const multipartUploadResultSchema = component("MultipartUploadSession", z
   expiresAt: z.number(),
 }));
 
-export const uploadPartSchema = component("UploadPart", z.object({
+export const uploadPartSchema = component("UploadPart", z.strictObject({
   partNumber: z.number().int().min(1).max(10_000),
   etag: z.string(),
 }));
@@ -531,7 +533,7 @@ export const MAX_UPLOAD_PARTS = 10000;
 
 export const MAX_CONTENT_TYPE_LENGTH = 256;
 
-export const createUploadSessionBodySchema = component("CreateUploadSessionRequest", z.object({
+export const createUploadSessionBodySchema = component("CreateUploadSessionRequest", z.strictObject({
   filename: filenameSchema,
   contentType: z.string().max(MAX_CONTENT_TYPE_LENGTH).optional(),
   size: z.number().int().nonnegative(),
@@ -559,7 +561,7 @@ export const createUploadSessionBodySchema = component("CreateUploadSessionReque
   skipExtraction: z.boolean().optional(),
 }));
 
-export const completeUploadBodySchema = component("CompleteUploadSessionRequest", z.object({
+export const completeUploadBodySchema = component("CompleteUploadSessionRequest", z.strictObject({
   parts: z.array(uploadPartSchema).nullish(),
 }));
 
@@ -579,7 +581,7 @@ export const updateJobStatusBodySchema = z.object({
 export const PASSWORD_MIN_LENGTH = 8;
 export const PASSWORD_MAX_LENGTH = 128;
 
-export const updateAssetBodySchema = component("UpdateAssetRequest", z.object({
+export const updateAssetBodySchema = component("UpdateAssetRequest", z.strictObject({
   description: z.string().optional(),
   userMeta: z.record(z.string(), z.unknown()).optional(),
   activeVersionId: z.string().nullable().optional(),
@@ -607,13 +609,13 @@ export const updateAssetBodySchema = component("UpdateAssetRequest", z.object({
 
 // --- Version update ---
 
-export const updateVersionBodySchema = component("UpdateVersionRequest", z.object({
+export const updateVersionBodySchema = component("UpdateVersionRequest", z.strictObject({
   userMeta: z.record(z.string(), z.unknown()).optional(),
 }));
 
 // --- Set active version ---
 
-export const setActiveVersionBodySchema = component("SetActiveVersionRequest", z.object({
+export const setActiveVersionBodySchema = component("SetActiveVersionRequest", z.strictObject({
   versionId: z.string().nullable(),
 }));
 
@@ -623,7 +625,7 @@ export const SIGNED_URL_MIN_EXPIRES_IN = 60;
 export const SIGNED_URL_MAX_EXPIRES_IN = 7 * 24 * 60 * 60;
 export const SIGNED_URL_DEFAULT_EXPIRES_IN = 3600;
 
-export const createSignedUrlBodySchema = component("CreateSignedUrlRequest", z.object({
+export const createSignedUrlBodySchema = component("CreateSignedUrlRequest", z.strictObject({
   prefix: z.string().optional().meta({
     description: "Decoded path inside the asset the token covers, never percent-encoded. One leading `/` is stripped; a `.` or `..` segment, a backslash or NUL is refused. Empty or omitted covers the whole asset",
   }),

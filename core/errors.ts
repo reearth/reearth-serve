@@ -63,7 +63,20 @@ export function invalidField(c: Context, field: string, detail: string, code = "
   return problem(c, "invalid_request", detail, { errors: [{ field, code, detail }] });
 }
 
-export function invalidRequest(issues: { path: PropertyKey[]; code: string; message: string }[]) {
-  const errors = issues.slice(0, MAX_FIELD_ERRORS).map(({ path, code, message }) => ({ field: path.join("."), code, detail: message }));
+const MAX_UNKNOWN_NAME_LENGTH = 128;
+
+export function invalidRequest(issues: { path: PropertyKey[]; code: string; message: string; keys?: string[] }[]) {
+  const errors = [];
+  for (const { path, code, message, keys } of issues) {
+    if (code === "unrecognized_keys" && keys) {
+      for (const key of keys.slice(0, MAX_FIELD_ERRORS - errors.length)) {
+        const field = [...path, key.slice(0, MAX_UNKNOWN_NAME_LENGTH)].join(".");
+        errors.push({ field, code, detail: "Unknown field." });
+      }
+    } else {
+      errors.push({ field: path.join("."), code, detail: message });
+    }
+    if (errors.length === MAX_FIELD_ERRORS) break;
+  }
   return problemResponse("invalid_request", "Request validation failed.", { errors });
 }

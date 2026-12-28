@@ -275,3 +275,18 @@ test.each([
     log.mockRestore();
   }
 });
+
+test("unknown names share the validation limit and never echo values or the full list", async () => {
+  const body = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [i + "a".repeat(10000), "private-value"]));
+  const res = await api().request("/api/v1/assets/uploads", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ filename: "a", size: -1, ...body }),
+  });
+  const text = await res.text();
+  expect(text).not.toContain("private-value");
+  expect(text.length).toBeLessThan(5000);
+  expect(JSON.parse(text).errors).toMatchObject([
+    { field: "size", code: "too_small" },
+    ...Object.keys(body).slice(0, 19).map((key) => ({ field: key.slice(0, 128), code: "unrecognized_keys" })),
+  ]);
+});

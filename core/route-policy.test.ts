@@ -590,6 +590,112 @@ test("API errors across every route class", async () => {
   await checkApiErrors(async (path, init) => apps.api.request(BASE_URL + path, init), credentials.owner, ids.project);
 });
 
+type Operation = { parameters?: ({ in: string } | { $ref: string })[]; requestBody?: { content: Record<string, unknown> } };
+const doc: {
+  paths: Record<string, Record<string, Operation>>;
+  components: { parameters: Record<string, { in: string }> };
+} = JSON.parse(readFileSync(new URL("../docs/openapi.json", import.meta.url), "utf8"));
+
+const jsonRoutes = Object.entries(doc.paths).flatMap(([path, methods]) =>
+  Object.entries(methods).filter(([, op]) => op.requestBody?.content["application/json"])
+    .map(([method]) => method.toUpperCase() + " " + path.replace(/\{(\w+)\}/g, ":$1")));
+
+function jsonCall(route: string, ids: Ids) {
+  const call = PROBES.api[route].call(ids);
+  if (route.endsWith("/complete")) return { ...call, body: { parts: [{ partNumber: 1, etag: "tag" }] } };
+  if (route.endsWith("/buckets")) return { ...call, body: { name: "second-bucket", mount: { prefix: "", depth: 1, strip: "none" } } };
+  if (route === "PATCH /api/v1/assets/:id") return { ...call, body: { description: "changed", userMeta: { custom: { key: true } } } };
+  if (typeof call.body !== "object" || call.body === null) throw new Error(`Add a JSON body for ${route}`);
+  return { ...call, body: call.body };
+}
+
+test.each(jsonRoutes)("%s refuses unknown fields without changing access checks", async (route) => {
+  const { apps, credentials, ids } = await world();
+  const call = jsonCall(route, ids);
+  const extra = { ...call.body, acess: "private-value" };
+  const request = (headers: Headers, body: object, target = call) => send(apps.api, {
+    ...target, headers: { ...headers, ...target.headers }, body,
+  });
+  const invalid = { Authorization: "invalid" };
+  const denied = await request(invalid, call.body);
+  expectProblem(denied, 401, "invalid_token");
+  expect(await request(invalid, extra)).toEqual(denied);
+
+  const other = credentials["other tenant"];
+  if (route.includes("/webhooks") || route.endsWith("/complete")) {
+    const hidden = await request(other, call.body);
+    expect(hidden.status).toBe(404);
+    expect(await request(other, extra)).toEqual(hidden);
+  } else if (!route.endsWith("/workspaces")) {
+    const hidden = await request(other, extra);
+    expectProblem(hidden, 400, "invalid_request");
+    const absent = jsonCall(route, missingIds(ids));
+    expect(await request(other, { ...absent.body, acess: "private-value" }, absent)).toEqual(hidden);
+  }
+
+  const refused = await request(credentials.owner, extra);
+  expectProblem(refused, 400, "invalid_request");
+  expect(JSON.parse(refused.text).errors).toMatchObject([{ code: "unrecognized_keys", field: "acess" }]);
+  expect(refused.text).not.toContain("private-value");
+
+  for (const [name, item] of Object.entries(call.body)) {
+    if (!item || typeof item !== "object" || name === "userMeta") continue;
+    const array = Array.isArray(item);
+    const child = array ? item[0] : item;
+    if (typeof child !== "object") continue;
+    const changed = { ...child, size: 7 };
+    const nested = await request(credentials.owner, { ...call.body, [name]: array ? [changed] : changed });
+    expectProblem(nested, 400, "invalid_request");
+    expect(JSON.parse(nested.text).errors).toMatchObject([{ code: "unrecognized_keys", field: name + (array ? ".0.size" : ".size") }]);
+  }
+
+  const accepted = await request(credentials.owner, call.body);
+  if (route.endsWith("/imports")) expectProblem(accepted, 409, "bucket_without_upstream");
+  else if (route.endsWith("/test") || route.endsWith("/replay")) expect(accepted.status).toBe(202);
+  else if (call.method === "POST" && !route.endsWith("/signed-urls")) expect(accepted.status).toBe(201);
+  else expect(accepted.status).toBe(200);
+});
+
+test("upload completion bounds errors across parts and names each unknown field", async () => {
+  const { apps, credentials, ids } = await world();
+  const call = jsonCall("POST /api/v1/assets/uploads/:id/complete", ids);
+  const parts = Array.from({ length: 11 }, (_, i) => ({ partNumber: i + 1, etag: "tag", size: 4, extra: 5 }));
+  const res = await send(apps.api, { ...call, headers: credentials.owner, body: { parts: [...parts, null] } });
+  expectProblem(res, 400, "invalid_request");
+  expect(JSON.parse(res.text).errors).toMatchObject(parts.slice(0, 10).flatMap((_, i) =>
+    ["size", "extra"].map((key) => ({ field: `parts.${i}.${key}`, code: "unrecognized_keys" }))));
+});
+
+test("refused changes leave the asset, members and webhooks intact", async () => {
+  const { apps, credentials, ids } = await world();
+  const headers = credentials.owner;
+  const snapshot = async () => Promise.all([`assets/${ids.file}`, `workspaces/${ids.workspace}/members`, `projects/${ids.project}/webhooks`]
+    .map(async (path) => {
+      const res = await send(apps.api, { method: "GET", path: "/api/v1/" + path, headers });
+      expect(res.status).toBe(200);
+      return res.text;
+    }));
+  const before = await snapshot();
+  for (const route of ["PATCH /api/v1/assets/:id", "POST /api/v1/workspaces/:id/members", "PATCH /api/v1/workspaces/:id/members/:userId",
+    "POST /api/v1/projects/:id/webhooks", "PATCH /api/v1/projects/:id/webhooks/:webhookId"]) {
+    const call = jsonCall(route, ids);
+    expectProblem(await send(apps.api, { ...call, headers, body: { ...call.body, extra: true } }), 400, "invalid_request");
+  }
+  expect(await snapshot()).toEqual(before);
+});
+
+test("a new member ID has at most 255 characters", async () => {
+  const { apps, credentials, ids } = await world();
+  const add = (length: number) => send(apps.api, {
+    method: "POST", path: `/api/v1/workspaces/${ids.workspace}/members`, headers: credentials.owner,
+    body: { userId: "x".repeat(length), role: "viewer" },
+  });
+  const refused = await add(256);
+  expectProblem(refused, 400, "invalid_request");
+  expect(JSON.parse(refused.text).errors).toMatchObject([{ field: "userId", code: "too_big" }]);
+  expect((await add(255)).status).toBe(201);
+});
+
 describe("REST request validation", () => {
   const validators = createApp(runtimeDeps()).routes.flatMap(({ method, path, handler }) => {
     if (!path.startsWith("/api/v1/")) return [];
@@ -599,12 +705,6 @@ describe("REST request validation", () => {
   });
 
   test("the registered validators cover the documented inputs", () => {
-    type Parameter = { in: string };
-    type Operation = { parameters?: (Parameter | { $ref: string })[]; requestBody?: { content: Record<string, unknown> } };
-    const doc: {
-      paths: Record<string, Record<string, Operation>>;
-      components: { parameters: Record<string, Parameter> };
-    } = JSON.parse(readFileSync(new URL("../docs/openapi.json", import.meta.url), "utf8"));
     const expected: string[] = [];
     for (const [path, methods] of Object.entries(doc.paths)) {
       if (!path.startsWith("/api/v1/")) continue;

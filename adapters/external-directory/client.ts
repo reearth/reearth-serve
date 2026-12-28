@@ -2,12 +2,21 @@ import { z } from "zod";
 import type { BearerCredential } from "../../core/auth/types";
 import type { ProjectAction, WorkspaceAction } from "../../core/auth/permissions";
 import { TenancyUnavailableError, UnknownAccountError } from "../../core/tenancy/port";
+import { MAX_ID_LENGTH } from "../../shared/api";
 import { DIRECTORY_SERVICE } from "./roles";
 
 export const DIRECTORY_TIMEOUT_MS = 3000;
 export const RESOURCE_ID_FIELD = "resource_id";
 
-const meWire = z.object({ id: z.string().min(1) });
+function directoryId(kind: "user" | "workspace" | "member") {
+  return z.string().refine((id) => {
+    if (id.length <= MAX_ID_LENGTH) return true;
+    console.warn(`External directory ${kind} ID is too long (${id.length} characters)`);
+    return false;
+  });
+}
+
+const meWire = z.object({ id: directoryId("user").min(1) });
 
 const aliasWire = z.string().min(1).brand<"WorkspaceAlias">();
 
@@ -19,12 +28,12 @@ function unique(keys: (string | undefined)[]): boolean {
 }
 
 const workspaceWire = z.object({
-  id: z.string().min(1),
+  id: directoryId("workspace").min(1),
   name: z.string(),
   alias: aliasWire,
   created_at: z.iso.datetime({ offset: true }).nullish(),
   deleted_at: z.iso.datetime({ offset: true }).nullish(),
-  members: z.array(z.object({ user_id: z.string().optional(), role: z.string() }))
+  members: z.array(z.object({ user_id: directoryId("member").optional(), role: z.string() }))
     .refine((members) => unique(members.map((m) => m.user_id))),
 });
 
@@ -172,6 +181,24 @@ if (import.meta.vitest) {
     test("an empty user id makes the directory unavailable", async () => {
       const { client } = clientAnswering(async () => Response.json({ id: "" }));
       await expect(client.me(credential)).rejects.toBeInstanceOf(TenancyUnavailableError);
+    });
+
+    test.each(["user", "workspace", "member"])("an oversized %s ID rejects the entire answer and logs only its length and kind", async (kind) => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      function read(id: string) {
+        const second = { ...workspace, id: "ws2", alias: "team2" };
+        const answer = kind === "user" ? { id } : [workspace, kind === "workspace" ? { ...second, id }
+          : { ...second, members: [{ user_id: id, role: "viewer" }] }];
+        const { client } = clientAnswering(async () => Response.json(answer));
+        return kind === "user" ? client.me(credential) : client.workspacesOf(credential, "u1");
+      }
+      await read("x".repeat(255));
+      expect(warn).not.toHaveBeenCalled();
+      const id = "x".repeat(256);
+      const error = await read(id).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(TenancyUnavailableError);
+      expect(inspect(error)).not.toContain(id);
+      expect(warn).toHaveBeenCalledExactlyOnceWith(`External directory ${kind} ID is too long (256 characters)`);
     });
 
     test("workspacesOf reads the caller's workspaces unpaged and keeps user members only", async () => {
