@@ -194,7 +194,7 @@ When a request changes `access` and other fields, Serve writes the access mode f
 | `DELETE` | `/api/v1/assets/:id/versions/:versionId` | Delete a specific version |
 | `PUT` | `/api/v1/assets/:id/active-version` | Set the active version (`{ "versionId": "..." }`, or `{ "versionId": null }` for latest) |
 
-Send an object to replace a version’s `userMeta`, `null` to clear it, or omit the field to leave it unchanged. This also applies to version 0. The `asset.updated` and `asset.version.updated` events list the names of fields that changed. Clearing a field that is already unset emits no event.
+Send an object to replace a version’s `userMeta`, `null` to clear it, or omit the field to leave it unchanged. This also applies to version 0. The `asset.updated` and `asset.version.updated` events list the names of fields that changed. Repeating the same clear emits no second event.
 
 ```
 PATCH /api/v1/assets/:id/versions/:versionId
