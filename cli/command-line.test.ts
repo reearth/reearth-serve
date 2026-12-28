@@ -1,7 +1,10 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync, closeSync, constants, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync,
+  readSync, rmSync, statSync, symlinkSync, writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -10,7 +13,7 @@ let configDir: string;
 let server: Server;
 let origin: string;
 let requests: string[];
-let reply: { status: number; body: string };
+let reply: { status: number; body: string; files?: string[]; interrupt?: boolean };
 
 beforeEach(async () => {
   configDir = mkdtempSync(join(tmpdir(), "serve-cli-"));
@@ -20,6 +23,18 @@ beforeEach(async () => {
     requests.push(`${req.method} ${req.url}`);
     if (req.url === "/part") {
       res.writeHead(403).end("Part refused");
+      return;
+    }
+    if (reply.files && req.url === "/api/v1/assets/a/files") {
+      res.end(reply.files.map(path => JSON.stringify({ path, size: 8, contentType: "text/plain" })).join("\n"));
+      return;
+    }
+    if (reply.interrupt) {
+      res.writeHead(200, { "Content-Length": 8, Connection: "close" });
+      res.write("new");
+      const slow = req.url?.endsWith("slow");
+      const timer = setTimeout(() => res.end(slow ? " file" : ""), slow ? 1000 : 50);
+      res.on("close", () => clearTimeout(timer));
       return;
     }
     res.writeHead(reply.status).end(reply.body);
@@ -229,11 +244,11 @@ test.each([
   expect(signed.stdout).toContain("Expires at: " + expected);
 });
 
-test.each(["show", "retry"])("job %s prints one job envelope for either response", { timeout: 60_000 }, async (command) => {
+test.each(["job show", "job retry", "asset extract"])("%s prints one job envelope for either response", { timeout: 60_000 }, async (command) => {
   const job = { id: "j", assetId: "a", type: "archive-extraction", status: "pending", updatedAt: 0, extra: true };
   for (const body of [job, { job }]) {
     reply = { status: 200, body: JSON.stringify(body) };
-    const json = await cli("job", command, "j", "--json");
+    const json = await cli(...command.split(" "), "j", "--json");
     expect(json.code).toBe(0);
     expect(JSON.parse(json.stdout)).toEqual({ job });
   }
@@ -252,4 +267,78 @@ test.each([
     expect(result.stdout).toContain("Started:   " + new Date(at).toISOString());
     expect(result.stdout).toContain("Completed: " + new Date(at).toISOString());
   }
+});
+
+test.each(["sync", "sync --delete", "cp -f", "thumb"])("%s keeps the old file after a short response", { timeout: 60_000 }, async (command) => {
+  const dir = mkdtempSync(join(configDir, "files-"));
+  const dest = join(dir, "note");
+  writeFileSync(dest, "old file");
+  reply = { status: 200, body: "new file", files: ["note"], interrupt: true };
+  const args = command === "cp -f" ? ["cp", "-f", "a:note", dest]
+    : command === "thumb" ? ["thumb", "-f", "a", "-o", dest]
+    : [...command.split(" "), "a", dir];
+  expect(await failure("file", ...args, "--json")).toMatchObject({ ok: false });
+  expect(readFileSync(dest, "utf8")).toBe("old file");
+  expect(readdirSync(dir)).toEqual(["note"]);
+});
+
+test.each(["sync", "cp"])("%s cleans up concurrent downloads before exiting", { timeout: 60_000 }, async (command) => {
+  const dir = mkdtempSync(join(configDir, "files-"));
+  reply = { status: 200, body: "new file", files: ["note", "slow"], interrupt: true };
+  await failure("file", command, ...(command === "cp" ? ["-r"] : []), "a", dir, "--json");
+  expect(requests).toContain("GET /files/a/slow");
+  expect(readdirSync(dir)).toEqual([]);
+});
+
+test.each(["regular file", "relative symlink"])("sync replaces a %s and preserves the target mode", { timeout: 60_000 }, async (kind) => {
+  const dir = mkdtempSync(join(configDir, "files-"));
+  const link = join(dir, "note");
+  const target = kind === "regular file" ? link : join(dir, "target");
+  writeFileSync(target, "old file");
+  chmodSync(target, 0o761);
+  if (target !== link) symlinkSync("target", link);
+  reply = { status: 200, body: "new file", files: ["note"] };
+  const result = await cli("file", "sync", "a", dir, "--json");
+  expect(result.code).toBe(0);
+  expect(JSON.parse(result.stdout)).toMatchObject({ downloaded: 1, skipped: 0 });
+  expect(lstatSync(link).isSymbolicLink()).toBe(target !== link);
+  expect(readFileSync(target, "utf8")).toBe("new file");
+  expect(statSync(target).mode & 0o777).toBe(0o761);
+  expect(readdirSync(dir).sort()).toEqual(target === link ? ["note"] : ["note", "target"]);
+});
+
+test.skipIf(process.platform === "win32")("file cp writes directly to a named pipe", { timeout: 60_000 }, async () => {
+  const pipe = join(configDir, "pipe");
+  execFileSync("mkfifo", [pipe]);
+  const fd = openSync(pipe, constants.O_RDWR | constants.O_NONBLOCK);
+  try {
+    reply = { status: 200, body: "new file" };
+    expect((await cli("file", "cp", "-f", "a:note", pipe)).code).toBe(0);
+    expect(statSync(pipe).isFIFO()).toBe(true);
+    const bytes = Buffer.alloc(8);
+    expect(readSync(fd, bytes)).toBe(8);
+    expect(bytes.toString()).toBe("new file");
+  } finally {
+    closeSync(fd);
+  }
+});
+
+test("file cp follows a parent-relative link inside a linked directory", { timeout: 60_000 }, async () => {
+  const dir = join(configDir, "outer");
+  const inner = join(dir, "inner");
+  const alias = join(configDir, "alias");
+  mkdirSync(inner, { recursive: true });
+  symlinkSync(inner, alias, "dir");
+  symlinkSync("../target", join(inner, "note"));
+  reply = { status: 200, body: "new file" };
+  expect((await cli("file", "cp", "-f", "a:note", join(alias, "note"))).code).toBe(0);
+  expect(readFileSync(join(dir, "target"), "utf8")).toBe("new file");
+});
+
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("copy respects a read-only file", { timeout: 60_000 }, async () => {
+  const dest = join(configDir, "note");
+  writeFileSync(dest, "old file", { mode: 0o400 });
+  reply = { status: 200, body: "new file" };
+  await failure("file", "cp", "-f", "a:note", dest, "--json");
+  expect(readFileSync(dest, "utf8")).toBe("old file");
 });

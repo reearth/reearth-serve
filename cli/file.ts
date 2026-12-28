@@ -47,6 +47,19 @@ function parseConcurrency(value: string): number {
   return count;
 }
 
+async function runDownloads(count: number, worker: (signal: AbortSignal) => Promise<void>) {
+  const stop = new AbortController();
+  const workers = Array.from({ length: count }, () => worker(stop.signal));
+  try {
+    await Promise.all(workers);
+  } catch (error) {
+    stop.abort();
+    // The CLI exits on failure. Let each download remove its temporary file first.
+    await Promise.allSettled(workers);
+    throw error;
+  }
+}
+
 export function registerFileCommands(program: Command, file: Command) {
   file
     .command("ls")
@@ -126,14 +139,14 @@ export function registerFileCommands(program: Command, file: Command) {
         const refused = { unavailable: 0, undecodable: 0 };
         const queue = [...files];
 
-        async function worker() {
+        async function worker(signal: AbortSignal) {
           while (queue.length > 0) {
             const entry = queue.shift()!;
             const relativePath = prefix ? entry.path.slice(prefix.length).replace(/^\//, "") || entry.path.split("/").pop()! : entry.path;
             const localPath = join(dest, relativePath);
             const url = `${opts.endpoint}${PATHS.file(assetId, entry.path)}`;
             try {
-              if (await downloadFile(url, localPath, force, await auth())) downloaded++;
+              if (await downloadFile(url, localPath, force, await auth(), signal)) downloaded++;
               else skipped++;
             } catch (err) {
               const kind = unservable(err);
@@ -146,8 +159,7 @@ export function registerFileCommands(program: Command, file: Command) {
           }
         }
 
-        const workers = Array.from({ length: Math.min(cmdOpts.concurrency, files.length) }, () => worker());
-        await Promise.all(workers);
+        await runDownloads(Math.min(cmdOpts.concurrency, files.length), worker);
 
         if (opts.json) {
           output({ ok: true, count: downloaded, skipped, ...refused, dest }, true);
@@ -280,13 +292,13 @@ export function registerFileCommands(program: Command, file: Command) {
       const refused = { unavailable: 0, undecodable: 0 };
       const queue = [...toDownload];
 
-      async function worker() {
+      async function worker(signal: AbortSignal) {
         while (queue.length > 0) {
           const entry = queue.shift()!;
           const localPath = join(destDir, entry.path);
           const url = `${opts.endpoint}${PATHS.file(assetId, entry.path)}`;
           try {
-            await downloadFile(url, localPath, true, await auth());
+            await downloadFile(url, localPath, true, await auth(), signal);
             downloaded++;
           } catch (err) {
             const kind = unservable(err);
@@ -299,10 +311,7 @@ export function registerFileCommands(program: Command, file: Command) {
         }
       }
 
-      if (toDownload.length > 0) {
-        const workers = Array.from({ length: Math.min(cmdOpts.concurrency, toDownload.length) }, () => worker());
-        await Promise.all(workers);
-      }
+      await runDownloads(Math.min(cmdOpts.concurrency, toDownload.length), worker);
 
       let deleted = 0;
       if (cmdOpts.delete) {

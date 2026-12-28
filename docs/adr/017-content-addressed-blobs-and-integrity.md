@@ -207,7 +207,8 @@ shows it to the uploader**. The time an upload takes can (see below).
   `hash` and the tags of zip entries read in place are still built from it.
   Older clients compare only sizes when they do not recognize the hash
   scheme, so replacing the tag with a SHA-256 would make them miss changes
-  of the same size. The current CLI downloads files with unknown hashes.
+  of the same size. A missing or unknown `hash` triggers a download
+  only when the current CLI cannot use a verified SHA-256.
 - **No text names the key.** A job's error can quote the store's client or the
   extractor's log. The extractor and the verifier take the key out of every
   error before they cut, save or report it.

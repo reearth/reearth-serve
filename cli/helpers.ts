@@ -1,6 +1,8 @@
-import { createWriteStream, existsSync, mkdirSync, readdirSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
-import { Writable } from "node:stream";
+import { randomUUID } from "node:crypto";
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { open, rename, unlink, writeFile } from "node:fs/promises";
+import { dirname, join, relative, resolve } from "node:path";
+import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { z } from "zod";
 import type { AssetMetadata, AssetVersion, FileEntry, Job, StorageUsage } from "../shared/api";
 import { loadConfig, loadCredentials, loadStoredCredentials, loadOrCreateSessionId, loadSessionId, saveSessionId } from "./config";
@@ -369,11 +371,12 @@ export async function downloadFile(
   dest: string,
   force = false,
   headers: Record<string, string> = {},
+  signal?: AbortSignal,
 ): Promise<boolean> {
   if (!force && existsSync(dest)) {
     return false; // skipped
   }
-  const res = await fetch(url, { headers });
+  const res = await fetch(url, { headers, signal });
   if (!res.ok) {
     throw new DownloadFailed(res.status, url);
   }
@@ -381,10 +384,37 @@ export async function downloadFile(
     throw new Error("Empty response body");
   }
 
+  const body = res.body as NodeReadableStream<Uint8Array>;
   mkdirSync(dirname(dest), { recursive: true });
-  const ws = createWriteStream(dest);
-  await res.body.pipeTo(Writable.toWeb(ws) as WritableStream<Uint8Array>);
-  return true; // downloaded
+  const current = statSync(dest, { throwIfNoEntry: false });
+  if (current && !current.isFile()) {
+    await writeFile(dest, body);
+    return true;
+  }
+  if (current) {
+    dest = realpathSync.native(dest);
+    accessSync(dest, constants.W_OK);
+  } else {
+    // realpath needs the target to exist. A dangling link should create its target.
+    while (lstatSync(dest, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      dest = resolve(realpathSync.native(dirname(dest)), readlinkSync(dest));
+    }
+  }
+  const temp = join(dirname(dest), `.serve-${randomUUID()}`);
+  const file = await open(temp, "wx", current ? 0o600 : 0o666);
+  try {
+    try {
+      await writeFile(file, body);
+      if (current) await file.chmod(current.mode & 0o777);
+    } finally {
+      await file.close();
+    }
+    await rename(temp, dest);
+  } catch (error) {
+    await unlink(temp);
+    throw error;
+  }
+  return true;
 }
 
 export function listLocalFiles(dir: string): string[] {

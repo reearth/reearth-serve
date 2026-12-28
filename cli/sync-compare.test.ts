@@ -30,6 +30,10 @@ describe("isUnchanged", () => {
     expect(await isUnchanged({ ...base, sha256: "0".repeat(64), integrity: "verified", hash: md5 }, path)).toBe(false);
   });
 
+  test("a verified entry without SHA-256 can still match by MD5", async () => {
+    expect(await isUnchanged({ ...base, integrity: "verified", hash: md5 }, await localFile())).toBe(true);
+  });
+
   test("a size mismatch is changed without hashing", async () => {
     const path = await localFile();
     expect(await isUnchanged({ ...base, size: 999, sha256: sha, integrity: "verified" }, path)).toBe(false);
