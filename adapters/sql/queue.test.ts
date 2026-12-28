@@ -312,7 +312,7 @@ describe("SqlJobQueue", () => {
   });
 
   test.each(["ack", "retry"] as const)("a late %s does not touch the claim of a newer holder", async (settle) => {
-    const { queue, advance } = fixture({ leaseSeconds: 60 });
+    const { db, queue, advance } = fixture({ leaseSeconds: 60 });
     await queue.send({ id: "a" });
     const [late] = await queue.receive();
     advance(60);
@@ -323,9 +323,18 @@ describe("SqlJobQueue", () => {
     expect(await queue.receive()).toEqual([]);
     expect(await queue.depth()).toBe(1);
 
+    advance(40);
+    await queue.renew();
+    advance(30);
+    expect(await queue.receive()).toEqual([]);
+
     current.ack();
     await queue.flush();
     expect(await queue.depth()).toBe(0);
+
+    const batch = vi.spyOn(db, "batch");
+    await queue.renew();
+    expect(batch.mock.calls.flatMap(([statements]) => statements)).toEqual([]);
   });
 
   test("decisions that could not be written are written later", async () => {

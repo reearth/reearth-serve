@@ -133,6 +133,26 @@ describe.each(["pending", "extracting", "failed"] as const)("a version extracted
   });
 });
 
+test.each(["pending", "extracting", "failed"] as const)("an earlier %s archive over a single file serves only its own files", async (status) => {
+  const f = await siteFixture();
+  f.metadata.assets.set(ASSET_ID, {
+    id: ASSET_ID, filename: "first.txt", contentType: "text/plain", size: 5, createdAt: 0, expiresAt: 0,
+  });
+  f.versions.versions.set(VERSION_ID, {
+    id: VERSION_ID, assetId: ASSET_ID, version: 1, createdAt: BEFORE, status,
+    type: "archive", filename: "data.tar.gz", archiveFormat: "tar.gz", contentType: "application/gzip", size: 3,
+  });
+  await put(f, `${FIRST_ROOT}/first.txt`, "first");
+  await put(f, `${VERSION_ROOT}/data.tar.gz`, "tar");
+  for (const origin of ORIGINS.slice(0, 2)) {
+    expect(await (await get(f, origin, "data.tar.gz")).text()).toBe("tar");
+    expect(await (await get(f, origin, "index.html")).text()).toBe(INDEX_HTML);
+    for (const path of ["first.txt", "missing.txt"]) {
+      expect((await get(f, origin, path)).status, path).toBe(404);
+    }
+  }
+});
+
 test.each(["ready", undefined] as const)("an earlier version whose status is %s lets nothing stand in", async (status) => {
   const f = await overwritten({ status, createdAt: BEFORE });
   for (const origin of ORIGINS) expect((await get(f, origin, "first-only.txt")).status).toBe(404);

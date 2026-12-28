@@ -8,7 +8,7 @@ import type {
   webhookEndpointSchema, webhookListResponseSchema, webhookReplayResponseSchema, webhookResponseSchema, webhookSecretResponseSchema,
 } from "../shared/webhooks";
 import { eventsPath } from "./event";
-import { apiDelete, apiGet, apiPatch, apiPost, output } from "./helpers";
+import { apiDelete, apiGet, apiPatch, apiPost, CliError, output } from "./helpers";
 import { requireProject } from "./project-option";
 import { forward, localReceiver, LOCAL_SECRET_ENV, type Receiver } from "./webhook-forward";
 import { listen } from "./webhook-listen";
@@ -214,6 +214,11 @@ export function registerWebhookCommands(program: Command, webhook: Command): voi
         id: `evt_${crypto.randomUUID().replaceAll("-", "")}`, projectId: project ?? "local", timestamp: Date.now(),
       });
       const forwarded = await forward(receiver, payload);
+      if (!forwarded.ok && globals().json) {
+        throw new CliError(`Delivery failed: ${forwarded.result}`, {
+          event: payload, ...forwarded, status: Number(forwarded.result) || undefined,
+        });
+      }
       show({ event: payload, ...forwarded }, ({ result, durationMs }) => `${type}  ${payload.id}  -> ${result} (${durationMs} ms)`);
       if (!forwarded.ok) process.exitCode = 1;
     });

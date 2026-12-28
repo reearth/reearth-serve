@@ -66,6 +66,19 @@ describe("a token that covers the read", () => {
     }
   });
 
+  test("a folder token serves only entries of the pinned archive version", async () => {
+    const { app, versions, storage } = await tokenFixture();
+    versions.versions.set(VERSION_ID, {
+      id: VERSION_ID, assetId: SINGLE_FILE_ID, version: 1, createdAt: Date.UTC(2026, 10, 7), status: "pending",
+      type: "archive", filename: "docs.tar.gz", archiveFormat: "tar.gz", contentType: "application/gzip", size: 3,
+    });
+    await storage.put(`assets/${SINGLE_FILE_ID}/v/${VERSION_ID}/files/docs/index.html`, new Response(DOCS_HTML).body!, "text/html", DOCS_HTML.length);
+    const token = await mint({ assetId: SINGLE_FILE_ID, versionId: VERSION_ID, prefix: "docs/" });
+    const read = (path: string) => app.request(`/files/${VERSION_ID}/docs/${path}?${q(token)}`);
+    expect(await (await read("index.html")).text()).toBe(DOCS_HTML);
+    expect((await read("missing.html")).status).toBe(404);
+  });
+
   test("a pinned URL caps the year-long cache at the token's remaining life", async () => {
     const { app } = await tokenFixture();
     const res = await app.request(`/files/${VERSION_ID}/index.html?${q(await mint({ lifetime: 600 }))}`);

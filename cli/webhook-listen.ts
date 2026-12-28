@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { matchesFilter, type EventFilter, type EventPayload } from "../core/event/model";
 import { LATEST_CURSOR, type EventListResponse } from "../shared/events";
+import { errorText } from "./helpers";
 import type { EventItem } from "./event";
 import type { Forwarded } from "./webhook-forward";
 
@@ -28,7 +29,7 @@ export async function listen(filters: EventFilter[], { page, forward, report, wa
     } catch (e) {
       if (isRefusal(e)) throw e;
       failures++;
-      warn(`Reading events failed, trying again: ${e instanceof Error ? e.message : String(e)}`);
+      warn(`Reading events failed, trying again: ${errorText(e)}`);
       await pause(Math.min(pollMs * 2 ** failures, MAX_BACKOFF_MS), signal);
       continue;
     }
