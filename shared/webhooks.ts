@@ -2,15 +2,15 @@ import { z } from "zod";
 import { EVENT_TYPES, isEventFilter } from "../core/event/model";
 import { DELIVERY_ERRORS, MAX_REPLAY } from "../core/webhook/model";
 import { MAX_URL_LENGTH } from "../core/webhook/target";
-import { component, enumComponent } from "./api";
+import { component, enumComponent, responseEnum } from "./api";
 import { paginationQuerySchema } from "./openapi";
 
 const eventTypeSchema = enumComponent("EventType", z.enum(EVENT_TYPES as [typeof EVENT_TYPES[number], ...typeof EVENT_TYPES]));
-const disabledReasonSchema = enumComponent("WebhookDisabledReason", z.enum(["manual", "failures", "gone"]).describe(
+const disabledReasonSchema = responseEnum(z.enum(["manual", "failures", "gone"]).describe(
   "`manual`: turned off through the API. `failures`: 50 failed attempts in a row over at least 24 hours. `gone`: the receiver answered 410.",
-));
-const deliveryErrorSchema = enumComponent("WebhookDeliveryError", z.enum(DELIVERY_ERRORS));
-const deliveryKindSchema = enumComponent("WebhookDeliveryKind", z.enum(["event", "replay", "test"]));
+), "WebhookDisabledReason");
+const deliveryErrorSchema = responseEnum(z.enum(DELIVERY_ERRORS), "WebhookDeliveryError");
+const deliveryKindSchema = responseEnum(z.enum(["event", "replay", "test"]), "WebhookDeliveryKind");
 const deliveryStatusSchema = enumComponent("WebhookDeliveryStatus", z.enum(["pending", "succeeded", "failed"]).describe(
   "`failed` is final: no attempt is left. A failed attempt that will be repeated is `pending`.",
 ));
@@ -41,10 +41,10 @@ export const webhookEndpointSchema = component("WebhookEndpoint", z.object({
 export const webhookDeliverySchema = component("WebhookDelivery", z.object({
   id: z.string().describe("The `webhook-id` header. The same on every attempt."),
   eventId: z.string(),
-  eventType: eventTypeSchema,
+  eventType: responseEnum(eventTypeSchema, "EventTypeValue"),
   kind: deliveryKindSchema,
   replay: z.number().describe("0 for the first delivery of an event to this endpoint, then 1, 2 and so on."),
-  status: deliveryStatusSchema,
+  status: responseEnum(deliveryStatusSchema, "WebhookDeliveryStatusValue"),
   attempts: z.number(),
   nextAttemptAt: z.number().nullable(),
   httpStatus: z.number().nullable(),

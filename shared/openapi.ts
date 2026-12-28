@@ -2,7 +2,7 @@ import { pageQuery } from "../core/page";
 import { z } from "zod";
 import {
   assetMetadataSchema, assetUploadResultSchema, assetVersionSchema, jobSchema,
-  projectSchema, storageUsageSchema, workspaceSchema, memberSchema, roleSchema,
+  projectSchema, storageUsageSchema, workspaceSchema, memberSchema, roleValueSchema,
   problemSchema, fileEntrySchema,
   presignedUploadResultSchema, multipartUploadResultSchema,
   createUploadSessionBodySchema, completeUploadBodySchema,
@@ -48,7 +48,7 @@ export const memberListResponseSchema = component("MemberListResponse", z.object
 
 export const meResponseSchema = component("MeResponse", z.object({
   user: z.object({ sub: z.string(), email: z.string().optional(), name: z.string().optional() }),
-  workspaces: z.array(workspaceSchema.extend({ role: roleSchema })),
+  workspaces: z.array(workspaceSchema.extend({ role: roleValueSchema })),
 }));
 
 export const versionResponseSchema = component("VersionResponse", z.object({ version: assetVersionSchema }));
