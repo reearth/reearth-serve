@@ -3,7 +3,7 @@ import { z } from "zod";
 import {
   assetMetadataSchema, assetUploadResultSchema, assetVersionSchema, jobSchema,
   projectSchema, storageUsageSchema, workspaceSchema, memberSchema, roleSchema,
-  errorResponseSchema, problemSchema, fileEntrySchema,
+  problemSchema, fileEntrySchema,
   presignedUploadResultSchema, multipartUploadResultSchema,
   createUploadSessionBodySchema, completeUploadBodySchema,
   createProjectBodySchema, createWorkspaceBodySchema,
@@ -143,6 +143,5 @@ export {
   setActiveVersionBodySchema,
   claimSiteHostBodySchema,
   updateSiteHostBodySchema,
-  errorResponseSchema,
   fileEntrySchema,
 };
