@@ -182,6 +182,14 @@ describe("SqlMemberStore", () => {
     expect(await byUser(withoutOwner, "w")).toEqual([admin, editor]);
   });
 
+  test("an admin cannot remove or demote the last owner", async () => {
+    const admin = member("admin", "admin");
+    const store = await memberStore(a, admin);
+    expect(await store.remove(a, admin)).toBe("last_owner");
+    expect(await store.updateRole(a, "viewer", admin)).toBe("last_owner");
+    expect(await byUser(store, "w")).toEqual([a, admin]);
+  });
+
   test("a non-owner can change role and leave without an owner present", async () => {
     const admin = member("a", "admin");
     const store = await memberStore(admin, editor);

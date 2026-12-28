@@ -79,6 +79,17 @@ function concurrentSetup(roles: Role[]) {
 
 const twoOwnersAmong205 = Array.from({ length: 205 }, (_, i): Role => i === 0 || i === 204 ? "owner" : "editor");
 
+test("an addition stores the person with the requested role in the workspace of the request", async () => {
+  const { change, find } = await setup(["owner"]);
+  for (const [user, role] of [[2, "admin"], [3, "editor"], [4, "viewer"], [5, "owner"]] as const) {
+    const res = await change(1, user, "POST", role);
+    expect(res.status).toBe(201);
+    const member = await find(user);
+    expect(member).toMatchObject({ workspaceId: "w", userId: String(user), role });
+    expect(await res.json()).toEqual({ member });
+  }
+});
+
 test("concurrent additions create one membership and return one conflict", async () => {
   const { change, find } = await concurrentSetup(["owner"]);
   const results = await Promise.all([change(1, 2, "POST", "owner"), change(1, 2, "POST", "editor")]);
