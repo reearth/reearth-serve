@@ -6,7 +6,7 @@ import { isOriginal } from "./shared";
 export const OWN_PREFIX_SINCE = Date.UTC(2026, 10, 8);
 
 /** No presigned upload URL lives longer. */
-const LONGEST_UPLOAD_URL_MS = 24 * 60 * 60 * 1000;
+export const LONGEST_UPLOAD_URL_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Whether what the version's URL answers may be cached for good. Not where its

@@ -556,3 +556,73 @@ describe("many requests that find the index unusable at once", () => {
     expect(directoryReads()).toBeLessThanOrEqual(2);
   });
 });
+
+describe("a replaceable upload", () => {
+  const zip = (name: string) => writeZip([{ name, data: text("one") }]);
+
+  test.each([true, false])("a warm list follows a changed tag with index %s", async indexed => {
+    const h = await harness(zip("a.txt"));
+    if (!indexed) delete h.source.index;
+    h.source.replaceableUntil = Date.now() + 60_000;
+    expect(await allPaths(await h.open())).toEqual(["a.txt"]);
+    h.reads.length = h.heads.length = 0;
+    expect(await allPaths(await h.open())).toEqual(["a.txt"]);
+    expect(h.heads).toEqual([h.source.key]);
+    expect(h.reads).toEqual([]);
+    await put(h.memory, h.source.key, zip("b.txt"));
+    expect(await allPaths(await h.open())).toEqual(["b.txt"]);
+    expect(await bodyOf(await h.open(), "b.txt")).toBe("one");
+  });
+
+  test("a tagless original does not reuse a directory or index", async () => {
+    const h = await harness(zip("a.txt"), "a.zip", { etags: false });
+    h.source.replaceableUntil = Date.now() + 60_000;
+    expect(await allPaths(await h.open())).toEqual(["a.txt"]);
+    await put(h.memory, h.source.key, zip("b.txt"));
+    expect(await allPaths(await h.open())).toEqual(["b.txt"]);
+  });
+
+  test("a previously tagged directory is discarded if the store stops returning tags", async () => {
+    const h = await harness(zip("a.txt"));
+    h.source.replaceableUntil = Date.now() + 60_000;
+    expect(await allPaths(await h.open())).toEqual(["a.txt"]);
+    await put(h.memory, h.source.key, zip("b.txt"));
+    h.storage.head = async () => ({ size: h.source.size });
+    const get = h.storage.get;
+    h.storage.get = async (key, range) => {
+      const file = await get(key, range);
+      return file && { ...file, etag: undefined };
+    };
+    expect(await allPaths(await h.open())).toEqual(["b.txt"]);
+  });
+
+  test("a replacement of another length survives expiry without reusing the upload size", async () => {
+    const h = await harness(zip("a.txt"));
+    h.source.replaceableUntil = Date.now() + 60_000;
+    await h.open();
+    await put(h.memory, h.source.key, zip("much-longer-name.txt"));
+    expect(await allPaths(await h.open())).toEqual(["much-longer-name.txt"]);
+    h.source.replaceableUntil = Date.now() - 1;
+    expect(await allPaths(await h.open())).toEqual(["much-longer-name.txt"]);
+  });
+
+  test("a missing original cannot use the directory left by a prior read", async () => {
+    const h = await harness(zip("a.txt"));
+    h.source.replaceableUntil = Date.now() + 60_000;
+    await h.open();
+    await h.memory.delete(h.source.key);
+    await expect(h.open()).rejects.toThrow("missing");
+  });
+
+  test("the first list after expiry discards a directory from before expiry", async () => {
+    const h = await harness(zip("a.txt"));
+    h.source.replaceableUntil = Date.now() + 60_000;
+    expect(await allPaths(await h.open())).toEqual(["a.txt"]);
+    await put(h.memory, h.source.key, zip("b.txt"));
+    h.source.replaceableUntil = Date.now() - 1;
+    expect(await allPaths(await h.open())).toEqual(["b.txt"]);
+    h.reads.length = h.heads.length = 0;
+    expect(await allPaths(await h.open())).toEqual(["b.txt"]);
+    expect([h.reads, h.heads]).toEqual([[], []]);
+  });
+});

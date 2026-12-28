@@ -457,6 +457,30 @@ describe("the extractor's report", () => {
     expect((await f.get("old")).headers.get("Location")).toBe(`/files/${ASSET_ID}/newer`);
   });
 
+  test.each([false, true])("a replaceable tar rechecks a list but reads a warm entry once (index %s)", async withIndex => {
+    const f = await arrive(TAR, { withIndex });
+    const key = `assets/${ASSET_ID}/${TAR.name}`;
+    await f.put(key, bytesOf(TAR.name));
+    f.versions.versions.delete(VERSION_ID);
+    Object.assign(f.metadata.assets.get(ASSET_ID)!, {
+      filename: TAR.name, size: bytesOf(TAR.name).length, archiveFormat: "tar", status: "extracting",
+      createdAt: Date.now(), storeEtag: (await f.storage.head(key))!.etag, container: withIndex ? TAR.container : undefined,
+    });
+    const path = golden(TAR.name)[0].path;
+    expect((await f.get(path)).status).toBe(200);
+    const head = vi.spyOn(f.storage, "head");
+    const get = vi.spyOn(f.storage, "get");
+    expect((await f.get(path)).status).toBe(200);
+    expect(head).not.toHaveBeenCalled();
+    expect(get).toHaveBeenCalledTimes(1);
+    await f.list();
+    expect(head).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledTimes(1);
+    await f.put(key, tarOf("new.txt", "changed"));
+    expect((await f.list()).map(e => e.path)).toEqual(["new.txt"]);
+    expect(await (await f.get("new.txt")).text()).toBe("changed");
+  });
+
   test("reads the site rules once for requests that come together", async () => {
     const f = await arrive({ ...TAR_GZ, name: "rules.tar.gz" }, { withIndex: false }, new Uint8Array(gzipSync(tarOf("_redirects", "/old /new 301\n"))));
     const read = vi.spyOn(f.storage, "get");

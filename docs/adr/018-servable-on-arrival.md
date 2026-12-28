@@ -278,6 +278,10 @@ remotely without extraction, and Serve does so until its extraction finishes
 that issues HTTP `Range` requests is enough; ADR-001 already uses this
 adapter to read the central directory.
 
+For originals that a signed upload can still replace, a list checks the object tag before reusing a
+cached directory or mounted entry table. A changed or missing tag requires a fresh directory.
+After the upload window ends, Serve starts a separate cache entry. Shared blobs are immutable.
+
 In steady state, with the central directory cached, an entry costs one
 request. Strictly it is two, because the local file header's extra field
 may differ in length from the central directory's copy. Reading

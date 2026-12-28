@@ -2,7 +2,7 @@ import type { ArchiveSource } from "../archive";
 import { servedOnArrival, type ArchiveSettings } from "./archive-settings";
 import { originalKey } from "../blob/model";
 import { extractionCompleted, type ArchiveFormat, type AssetMetadata, type AssetVersion, type ContainerMeta, type Integrity } from "./model";
-import { mayShareAssetPrefix } from "./usecase/resolve-version";
+import { LONGEST_UPLOAD_URL_MS, mayShareAssetPrefix } from "./usecase/resolve-version";
 import { assetRoot, isOriginal, versionRoot } from "./usecase/shared";
 
 /**
@@ -31,6 +31,7 @@ export interface Layout {
   etag?: string;
   /** The tag the original had when its upload completed, where an upload URL may still replace it. */
   completedEtag?: string;
+  replaceableUntil?: number;
 }
 
 export function originalReplaced(layout: Layout, etag: string | undefined): boolean {
@@ -76,6 +77,8 @@ function layoutOf(root: string, row: AssetMetadata | AssetVersion): Layout {
     originalSize: row.originalSize,
     archive: row.type === "archive",
     archiveFormat: row.archiveFormat,
+    ...(!("version" in row) && !row.blobKey && (row.storeEtag || row.integrity !== "verified") &&
+      { replaceableUntil: row.createdAt + LONGEST_UPLOAD_URL_MS }),
     container: row.container,
     sha256: row.sha256,
     integrity: row.integrity,
@@ -98,6 +101,7 @@ export function archiveSource(layout: Layout): ArchiveSource | null {
   return {
     key: layout.originalKey,
     size: layout.size,
+    replaceableUntil: layout.replaceableUntil,
     filename: layout.filename,
     ...(format !== "zip" && { format }),
     ...(container && "index" in container && { index: container.index }),

@@ -46,6 +46,8 @@ export interface ArchiveSource {
   /** The uploaded filename, which decides whether a lone root folder is stripped. */
   filename: string;
   index?: string;
+  /** Last instant at which an upload URL can replace the original. */
+  replaceableUntil?: number;
   /** The tag the archive is known by, and its index was built under, when the object at `key` is another copy of it. */
   etag?: string;
   /** The original's format, a zip when absent. */
@@ -113,23 +115,47 @@ export interface ArchiveReader {
 }
 
 /**
- * Open a zip original for in-place reads. A warm open costs no storage reads.
+ * A warm entry read checks the tag on its range response. Directory-only reads
+ * check the original while an upload URL may still replace it.
  * A cold one with a container index reads the index head and then a page per
  * lookup. Without one a tar is read whole, and a zip costs one tail read, plus
  * one central directory read when the directory lies outside the last MiB, or
  * two when it is over 8 MiB.
  * It never reads extracted objects or the manifest.
  */
-export async function openArchive(deps: ArchiveDeps, source: ArchiveSource): Promise<OpenResult> {
-  const cacheKey = cacheKeyOf(source);
+export async function openArchive(deps: ArchiveDeps, source: ArchiveSource, use: "metadata" | "entry" = "metadata"): Promise<OpenResult> {
+  // A directory last seen before expiry cannot establish which upload won.
+  const settled = source.replaceableUntil !== undefined && Date.now() >= source.replaceableUntil;
+  const cacheKey = cacheKeyOf(source) + (settled ? "#settled" : "");
   const evict = () => deps.archives.evict(cacheKey);
-  const trusted = source.index && !deps.archives.distrusted(cacheKey) ? source : { ...source, index: undefined };
+  const current = use === "metadata" && source.replaceableUntil !== undefined && !settled
+    ? await deps.storage.head(source.key) : undefined;
+  if (current === null) {
+    evict();
+    return { ok: false, reason: "missing" };
+  }
+  const tagged = !current || !!current.etag;
+  if (!tagged) evict();
+  const trusted = {
+    ...source, size: current?.size ?? source.size,
+    index: tagged && !deps.archives.distrusted(cacheKey) ? source.index : undefined,
+  };
   let builtThisRequest = false;
-  const built = await deps.archives.load(cacheKey, () => {
+  const load = () => deps.archives.load(cacheKey, async () => {
     builtThisRequest = true;
     const storage = deps.archives.storage ?? deps.storage;
-    return isZip(source) ? buildView(storage, trusted, evict) : buildTarView(storage, trusted);
+    const build = (input: ArchiveSource) => isZip(input) ? buildView(storage, input, evict) : buildTarView(storage, input);
+    const result = await build(trusted);
+    if (result.ok || current || source.replaceableUntil === undefined) return result;
+    const head = await storage.head(source.key);
+    return head && head.size !== source.size ? build({ ...trusted, size: head.size }) : result;
   });
+  let built = await load();
+  if (current?.etag && !builtThisRequest && (!built.ok || built.view.etag !== current.etag)) {
+    evict();
+    built = await load();
+  }
+  if (!settled && source.replaceableUntil !== undefined && (!built.ok || !built.view.etag)) evict();
   if (!built.ok) return built;
   const archive: ArchiveObject = { storage: deps.storage, key: source.key, dataEnd: built.view.dataEnd, etag: built.view.etag };
   const reader = readerOver(built.view, archive, source.etag ?? built.view.etag, { builtThisRequest, evict });
@@ -140,7 +166,7 @@ export async function openArchive(deps: ArchiveDeps, source: ArchiveSource): Pro
       console.warn(`archive: index ${source.index} for ${source.key} distrusted (${reason})`);
       // An index of another format may be written again under the same name, so it gets another chance.
       deps.archives.distrust(cacheKey, isZip(source) ? fault : "unread");
-      return openArchive(deps, source);
+      return openArchive(deps, source, use);
     }),
   };
 }

@@ -1,3 +1,4 @@
+import { finaliseArchive } from "../core/asset/usecase/finalise-archive";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -158,5 +159,32 @@ test("a legacy extraction lists and syncs both locations until completion", { ti
     row.fileCount = 2;
     await check(current);
     expect((await f.app.request(`/files/${ASSET_ID}/old.txt`, { headers: f.auth })).status).toBe(404);
+  });
+});
+
+test("a zip replaced under its upload URL lists and syncs the current bytes", { timeout: 60_000 }, async () => {
+  const f = await siteFixture();
+  f.versions.versions.delete(VERSION_ID);
+  const root = `assets/${ASSET_ID}`;
+  const key = `${root}/site.zip`;
+  const replace = async (name: string) => {
+    const zip = writeZip(["a", name].map(path => ({ name: path + ".txt", data: new TextEncoder().encode(path) })));
+    await f.storage.put(key, new Response(new Uint8Array(zip)).body!, "application/zip", zip.length);
+    return zip.length;
+  };
+  const size = await replace("x");
+  const asset = f.metadata.assets.get(ASSET_ID)!;
+  const finalised = await finaliseArchive({storage: f.storage, archives: f.deps.archives}, { root, key, size, filename: "site.zip", archiveFormat: "zip" });
+  Object.assign(asset, finalised, { size, createdAt: Date.now(), storeEtag: (await f.storage.head(key))!.etag, archiveFormat: "zip", status: "extracting", fileCount: undefined });
+  expect(await replace("b")).toBe(size);
+  const manifest = ["a.txt", "b.txt"].map(path => JSON.stringify({ path, size: 1, contentType: "text/plain" }) + "\n").join("");
+  await f.storage.put(`${root}/_archive/_manifest.jsonl`, new Response(manifest).body!, "application/x-ndjson", manifest.length);
+  await withSync(f, async (dir, sync) => {
+    writeFileSync(join(dir, "b.txt"), "b");
+    await sync();
+    expect(readdirSync(dir).sort()).toEqual(["a.txt", "b.txt"]);
+    const res = await f.app.request(`/api/v1/assets/${ASSET_ID}/files?prefix=b`, { headers: f.auth });
+    expect(JSON.parse(await res.text()).path).toBe("b.txt");
+    expect(await (await f.app.request(`/files/${ASSET_ID}/b.txt`, { headers: f.auth })).text()).toBe("b");
   });
 });

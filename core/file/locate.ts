@@ -153,7 +153,7 @@ async function readOriginal(
   deps: ArchiveDeps, source: ArchiveSource, path: ArchivePath, { range, ifRange }: Asked,
 ): Promise<Lookup | "unreadable"> {
   for (let attempt = 0; attempt < 2; attempt++) {
-    const opened = await openArchive(deps, source);
+    const opened = await openArchive(deps, source, attempt === 0 ? "entry" : "metadata");
     if (!opened.ok) {
       if (!QUIET.has(opened.reason)) console.warn(`files: ${source.key} is not readable in place (${opened.reason})`);
       return "unreadable";
@@ -169,7 +169,10 @@ async function readOriginal(
         originalSize: read.originalSize,
       };
     }
-    if (read.reason === "not-found") return null;
+    if (read.reason === "not-found") {
+      if (attempt === 0 && source.replaceableUntil && Date.now() < source.replaceableUntil) continue;
+      return null;
+    }
     if (read.reason !== "changed") return REFUSALS[read.reason];
   }
   return { refused: 502, error: "The archive changed while it was being read" };
