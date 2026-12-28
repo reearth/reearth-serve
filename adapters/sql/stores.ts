@@ -112,6 +112,8 @@ export class SqlWorkspaceStore implements WorkspaceStore, WorkspaceAdmin {
   }
 
   async delete(id: string, by: Member): Promise<DeleteWorkspaceResult> {
+    // Rows of older releases can have members and projects without a workspace. They stay.
+    if (!(await this.find(id))) return "not_found";
     const exists = "EXISTS (SELECT 1 FROM workspaces WHERE id = ?1)";
     const scope = workspaceUsageScope(id);
     const args = [id, scope, by.userId, by.role];

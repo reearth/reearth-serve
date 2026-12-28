@@ -21,8 +21,9 @@ export interface WorkspaceAdmin {
   create(workspace: Required<Workspace>, ownerId: string): Promise<void>;
   /**
    * Remove the workspace, its members and its usage, all or nothing. `by` is the
-   * membership of the caller. Nothing is removed while the workspace has a
-   * project, or when the role of the caller is not the stored one (`changed`).
+   * membership of the caller. Nothing is removed when the workspace does not
+   * exist, when the role of the caller is not the stored one (`changed`), or
+   * while the workspace has a project.
    */
   delete(id: string, by: Member): Promise<DeleteWorkspaceResult>;
 }
