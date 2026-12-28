@@ -49,7 +49,7 @@ export function toAssetResponse(asset: AssetMetadata): ApiAssetMetadata {
     access: "public",
     spa: false,
     ...rest,
-    ...(expiresAt > 0 && { expiresAt }),
+    ...(expiresAt > 0 && { expiresAt: Math.ceil(expiresAt) }),
     contentType: storedMediaType(asset.contentType),
     ...containerResponse(asset.container),
     ...(currentVersion && { currentVersion: toVersionResponse(currentVersion) }),
@@ -63,6 +63,17 @@ export function toUploadResponse<T extends { asset: AssetMetadata }>(result: T):
 
 if (import.meta.vitest) {
   const { test, expect } = import.meta.vitest;
+
+  test.each([
+    [1_760_000_000_000.5, 1_760_000_000_001],
+    [0.5, 1],
+    [0.25, 1],
+    [42, 42],
+  ])("asset responses round expiry %s up to a whole millisecond", (expiresAt, expected) => {
+    const asset: AssetMetadata = { id: "a", filename: "a", contentType: "text/plain", size: 1, createdAt: 0, expiresAt };
+    expect(toAssetResponse(asset).expiresAt).toBe(expected);
+    expect(asset.expiresAt).toBe(expiresAt);
+  });
 
   test("responses name the format of a container index and not its key", () => {
     const container = (index: string) => ({ index, directory: { offset: 1, size: 2 }, rootPrefix: "" });
@@ -93,6 +104,7 @@ if (import.meta.vitest) {
       currentVersion: version,
     };
     const shown = toAssetResponse(asset);
+    expect(shown).not.toHaveProperty("expiresAt");
     expect(shown).not.toHaveProperty("blobKey");
     expect(shown.currentVersion).not.toHaveProperty("blobKey");
     expect(shown.currentVersion).not.toHaveProperty("storeEtag");

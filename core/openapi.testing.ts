@@ -3,6 +3,7 @@ import type { Deps } from "./types";
 import type { Session, SessionStore } from "./session/repository";
 import type { TenantScope } from "./tenancy/port";
 
+// OpenAPI tests serve the document with minimal dependencies. Route probes read the published file.
 class MemorySessionStore implements SessionStore {
   private readonly sessions = new Map<string, Session>();
   async save(session: Session): Promise<void> {

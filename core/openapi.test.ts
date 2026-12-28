@@ -231,7 +231,7 @@ describe("OpenAPI document", () => {
     walk(components.requestBodies, "requestBodies", "request");
     walk(components.responses, "responses", "response");
     expect(closed).toEqual(expect.arrayContaining([
-      ...sharedEnums, "UploadEncoding", "XSkipExtraction",
+      ...sharedEnums, "UploadEncoding", "ContentEncoding", "XSkipExtraction",
     ]));
     expect(open).toEqual(expect.arrayContaining([
       ...sharedEnums.map((name) => name + "Value"),
@@ -361,7 +361,7 @@ describe("OpenAPI document", () => {
     expect(op.responses).toHaveProperty("404");
   });
 
-  test("upload routes accept any Content-Encoding and share their header schemas", async () => {
+  test("upload routes share one schema per header enum", async () => {
     const spec = await loadSpec();
     const { paths, components } = spec;
     for (const path of ["/api/v1/assets", "/api/v1/assets/{id}"]) {
@@ -369,7 +369,9 @@ describe("OpenAPI document", () => {
       expect(params.find((p) => p.name === "Content-Encoding")?.schema, path).toEqual({ $ref: "#/components/schemas/ContentEncoding" });
       expect(params.find((p) => p.name === "X-Skip-Extraction")?.schema, path).toEqual({ $ref: "#/components/schemas/XSkipExtraction" });
     }
-    expect(components.schemas.ContentEncoding).toEqual({ type: "string" });
+    expect(components.schemas.ContentEncoding).toEqual({
+      type: "string", enum: ["gzip"], "x-enum-varnames": ["ContentEncodingGzip"],
+    });
     expect(components.schemas).toHaveProperty("XSkipExtraction");
   });
 
@@ -438,18 +440,14 @@ describe("OpenAPI document", () => {
     expect(response?.content?.["application/problem+json"].schema).toEqual({ $ref: "#/components/schemas/Problem" });
   });
 
-  test("sizes, counts and times are int64 apart from legacy fractional asset expiry", async () => {
+  test("sizes, counts and times are int64", async () => {
     const spec = await loadSpec();
     const small = /\.(status|partNumber|depth|schemaVersion|httpStatus|Retry-After)(\.anyOf\.0|\.schema)?$/;
     function check(node: unknown, path: string) {
       if (!node || typeof node !== "object") return;
       if ("type" in node && [node.type].flat().some((t) => t === "number" || t === "integer")) {
-        if (path === "components.schemas.Asset.properties.expiresAt") {
-          expect(node).toMatchObject({ type: "number", format: "double" });
-        } else {
-          expect([node.type].flat(), path).not.toContain("number");
-          if (!small.test(path)) expect(node, path).toHaveProperty("format", "int64");
-        }
+        expect([node.type].flat(), path).not.toContain("number");
+        if (!small.test(path)) expect(node, path).toHaveProperty("format", "int64");
       }
       for (const [key, child] of Object.entries(node)) check(child, path ? path + "." + key : key);
     }

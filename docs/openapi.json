@@ -143,7 +143,13 @@
         ]
       },
       "ContentEncoding": {
-        "type": "string"
+        "type": "string",
+        "enum": [
+          "gzip"
+        ],
+        "x-enum-varnames": [
+          "ContentEncodingGzip"
+        ]
       },
       "XSkipExtraction": {
         "type": "string",
@@ -680,10 +686,10 @@
             "format": "int64"
           },
           "expiresAt": {
-            "description": "Unix time in milliseconds. Older assets can have fractional milliseconds. Omitted when the asset never expires.",
-            "type": "number",
+            "description": "Unix time in milliseconds. Fractional expiry times on older assets are rounded up. Omitted when the asset never expires.",
+            "type": "integer",
             "exclusiveMinimum": 0,
-            "format": "double"
+            "format": "int64"
           },
           "contentEncoding": {
             "type": "string"
@@ -3377,7 +3383,7 @@
         "schema": {
           "$ref": "#/components/schemas/ContentEncoding"
         },
-        "description": "Use gzip for gzip-compressed uploads. Other nonempty values are stored as metadata without checking the encoding. An empty value is treated as absent."
+        "description": "Only `gzip` is supported. Omit this header for uncompressed bytes. Clients must not send other values."
       },
       "OriginalSizeHeader": {
         "name": "X-Original-Size",

@@ -1,6 +1,7 @@
 import type { Hono } from "hono";
 import { generateSpecs, resolver, type DescribeRouteOptions, type GenerateSpecOptions } from "hono-openapi";
 import type { z } from "zod";
+import { declareMiddlewareErrors, middlewareErrors } from "./openapi-middleware";
 import type { AppEnv } from "./types";
 import { ERROR_CODES, problemSchema, contentEncodingHeaderSchema, openApiComponentSchemas, skipExtractionHeaderSchema } from "../shared/api";
 import { compatBucketParamSchema } from "../shared/compat";
@@ -78,7 +79,7 @@ export const contentEncodingHeaderParam: ParameterSpec = {
   in: "header",
   required: false,
   schema: schemaRef(contentEncodingHeaderSchema),
-  description: "Use gzip for gzip-compressed uploads. Other nonempty values are stored as metadata without checking the encoding. An empty value is treated as absent.",
+  description: "Only `gzip` is supported. Omit this header for uncompressed bytes. Clients must not send other values.",
 };
 
 export const originalSizeHeaderParam: ParameterSpec = {
@@ -121,16 +122,15 @@ export const uploadCapacityDescription =
 // routes keep writing `idParamSchema` validators and `jsonError("…")`.
 
 /**
- * `components.responses`, by name → description. Each is a `jsonError` with
- * that description. A response used by more than one operation belongs here
- * (core/openapi.test.ts enforces it); reword one instead if it differs.
+ * Shared responses are keyed by component name. Each route uses `jsonError`
+ * with the matching description.
  */
 const sharedErrorResponses = {
-  BadRequest: "Bad request",
+  BadRequest: middlewareErrors.BadRequest,
   UnsupportedMediaType: "The request body must be JSON (`unsupported_media_type`)",
-  Unauthorized: "Authentication required",
-  UploadUnauthorized: "Anonymous upload disabled, or invalid token / session ID",
-  Forbidden: "Forbidden",
+  Unauthorized: middlewareErrors.Unauthorized,
+  UploadUnauthorized: middlewareErrors.UploadUnauthorized,
+  Forbidden: middlewareErrors.Forbidden,
   NotFound: "Not found",
   AssetNotFound: "Asset not found",
   AssetOrHostNotFound: "Asset or host not found",
@@ -151,9 +151,9 @@ const sharedErrorResponses = {
   VerificationLimit: "Too many verification attempts. Retry-After gives the wait in seconds.",
   WebhookDisabled: "The webhook is disabled",
   WebhookManualLimit: "More than 100 test and replay deliveries in the project within a minute",
-  WebhookChangeUnavailable: "The server is busy, access could not be checked, or the host of a given url could not be looked up. The code says which",
+  WebhookChangeUnavailable: middlewareErrors.WebhookChangeUnavailable,
   WebhooksNotConfigured: "Webhooks are not configured on this server",
-} satisfies Record<string, string>;
+} satisfies Record<string, string | { route: string; description: string }>;
 
 const OPENAPI_DOCUMENTATION: GenerateSpecOptions["documentation"] = {
   info: {
@@ -231,7 +231,6 @@ export async function buildSpec(app: Hono<AppEnv>): ReturnType<typeof generateSp
     Object.assign(schemas, components?.schemas);
   }
   const parameters = await sharedParameters();
-  const responses = sharedResponses();
 
   // Fresh objects each time: generateSpecs merges route components into
   // `documentation.components` in place.
@@ -242,13 +241,14 @@ export async function buildSpec(app: Hono<AppEnv>): ReturnType<typeof generateSp
       ...components,
       schemas: { ...components.schemas, ...schemas },
       parameters: { ...components.parameters, ...parameters },
-      responses: { ...components.responses, ...responses },
+      responses: { ...components.responses, ...sharedResponses("description") },
     },
   } as GenerateSpecOptions["documentation"];
 
   const spec = await generateSpecs(app, { documentation });
   refShared(spec, "parameters", parameters);
-  refShared(spec, "responses", responses);
+  refShared(spec, "responses", sharedResponses("route"));
+  declareMiddlewareErrors(spec);
   return Object.assign(spec, { "x-error-codes": ERROR_CODES });
 }
 
@@ -286,10 +286,12 @@ async function sharedParameters(): Promise<Record<string, Parameter>> {
 }
 
 /** `components.responses`, in the shape hono-openapi emits `jsonError()` in. */
-function sharedResponses(): Record<string, unknown> {
+function sharedResponses(key: "route" | "description"): Record<string, unknown> {
   const content = { "application/problem+json": { schema: schemaRef(problemSchema) } };
   return Object.fromEntries(
-    Object.entries(sharedErrorResponses).map(([name, description]) => [name, { description, content }]),
+    Object.entries(sharedErrorResponses).map(([name, text]) => [
+      name, { description: typeof text === "string" ? text : text[key], content },
+    ]),
   );
 }
 

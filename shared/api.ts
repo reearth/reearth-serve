@@ -101,8 +101,7 @@ export const jobStatusSchema = z.enum(["pending", "running", "completed", "faile
 // Upload request headers (`Content-Encoding`, `X-Skip-Extraction`). Named so
 // the header parameters of both direct-upload routes share one type
 // (oapi-codegen only reuses a parameter's type when its schema is a $ref).
-// Direct uploads recognize gzip but also store any other nonempty header value.
-export const contentEncodingHeaderSchema = component("ContentEncoding", z.enum(["gzip"]), { enum: undefined });
+export const contentEncodingHeaderSchema = enumComponent("ContentEncoding", z.enum(["gzip"]));
 export const skipExtractionHeaderSchema = enumComponent("XSkipExtraction", z.enum(["true"]));
 /**
  * The encoding a client states it will upload in an upload session
@@ -312,7 +311,7 @@ export const assetMetadataSchema = component("Asset", z.object({
   contentType: z.string(),
   size: int64Schema,
   createdAt: int64Schema,
-  expiresAt: z.number().positive().meta({ format: "double" }).optional().describe("Unix time in milliseconds. Older assets can have fractional milliseconds. Omitted when the asset never expires."),
+  expiresAt: int64Schema.positive().optional().describe("Unix time in milliseconds. Fractional expiry times on older assets are rounded up. Omitted when the asset never expires."),
   contentEncoding: z.string().optional(),
   originalSize: int64Schema.optional(),
   type: assetTypeSchema.optional(),
