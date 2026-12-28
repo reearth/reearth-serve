@@ -522,12 +522,14 @@ test("asset and version uploads, reads and changes match their API schemas", asy
   const active = (versionId: string | null) => send(path + "/active-version", "PUT", { versionId });
   expect((await checked(await active(version.id), assetResponseSchema)).asset.activeVersionId).toBe(version.id);
   expect((await checked(await active(null), assetResponseSchema)).asset).not.toHaveProperty("activeVersionId");
-  for (const expiresAt of [1, Date.now() + 100_000, 0, -1]) {
+  for (const expiresAt of [1, Date.now() + 100_000, null]) {
     const result = await checked(await send(path, "PATCH", { expiresAt }), assetResponseSchema);
-    if (expiresAt > 0) expect(result.asset.expiresAt).toBe(expiresAt);
+    if (expiresAt !== null) expect(result.asset.expiresAt).toBe(expiresAt);
     else expect(result.asset).not.toHaveProperty("expiresAt");
-    expect((await deps.metadata.find(asset.id))?.expiresAt).toBe(expiresAt);
+    expect((await deps.metadata.find(asset.id))?.expiresAt).toBe(expiresAt ?? 0);
   }
+  await deps.metadata.update(asset.id, { expiresAt: -1 });
+  expect((await checked(await send(path), assetResponseSchema)).asset).not.toHaveProperty("expiresAt");
 });
 
 test("first and repeated completions match the same upload schema for assets and versions", async () => {

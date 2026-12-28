@@ -581,11 +581,14 @@ export const updateJobStatusBodySchema = z.object({
 export const PASSWORD_MIN_LENGTH = 8;
 export const PASSWORD_MAX_LENGTH = 128;
 
+const expiryMessage = "Use a positive whole number of Unix milliseconds, or null for never.";
+const userMetaPatch = z.record(z.string(), z.unknown()).nullable().optional();
+
 export const updateAssetBodySchema = component("UpdateAssetRequest", z.strictObject({
-  description: z.string().optional(),
-  userMeta: z.record(z.string(), z.unknown()).optional(),
+  description: z.string().nullable().optional(),
+  userMeta: userMetaPatch,
   activeVersionId: z.string().nullable().optional(),
-  expiresAt: z.number().int().optional(),
+  expiresAt: z.number().int(expiryMessage).positive(expiryMessage).nullable().optional(),
   /**
    * Set the access mode (ADR-013 B7, ADR-014 §1). `password` requires
    * `password`; `public` and `restricted` forbid it, so neither can be typed
@@ -610,7 +613,7 @@ export const updateAssetBodySchema = component("UpdateAssetRequest", z.strictObj
 // --- Version update ---
 
 export const updateVersionBodySchema = component("UpdateVersionRequest", z.strictObject({
-  userMeta: z.record(z.string(), z.unknown()).optional(),
+  userMeta: userMetaPatch,
 }));
 
 // --- Set active version ---

@@ -178,7 +178,9 @@ PATCH /api/v1/assets/:id
 }
 ```
 
-Updates mutable asset fields. Supported fields include `description`, `userMeta`, `activeVersionId`, `expiresAt`, and `access`. Returns the updated asset. Every field is checked before the first write, so an invalid one leaves the asset as it was. `expiresAt` is a whole number of Unix milliseconds from -(2^53 - 1) to 2^53 - 1, and 0 means never. Anything else answers `400`. A project's asset can get any expiry. An asset without a project can only expire sooner than it already does: a later time, or 0, answers `400`.
+**Breaking change.** `expiresAt` accepts a positive whole number of Unix milliseconds up to 2^53 - 1 or `null` for never. Zero and negative numbers return `400 invalid_request`. A past time makes the asset eligible for cleanup. A project asset can have any valid expiry. A deadline on an asset without a project can only stay the same or move earlier. Serve checks the deadline again at the write.
+
+Omit a field to leave it unchanged. Send `null` to clear `description` or `userMeta`, or to unpin `activeVersionId` and use the latest version. An empty description and an empty metadata object remain values. The response omits cleared fields. Every field is checked before the first write.
 
 When a request changes `access` and other fields, Serve writes the access mode first, in a separate write. If the second write fails, the request returns an error and the new access mode stays in effect.
 
@@ -192,7 +194,7 @@ When a request changes `access` and other fields, Serve writes the access mode f
 | `DELETE` | `/api/v1/assets/:id/versions/:versionId` | Delete a specific version |
 | `PUT` | `/api/v1/assets/:id/active-version` | Set the active version (`{ "versionId": "..." }`, or `{ "versionId": null }` for latest) |
 
-Updating version user_meta:
+Send an object to replace a version’s `userMeta`, `null` to clear it, or omit the field to leave it unchanged. This also applies to version 0. The `asset.updated` and `asset.version.updated` events list the names of fields that changed. Clearing a field that is already unset emits no event.
 
 ```
 PATCH /api/v1/assets/:id/versions/:versionId
@@ -437,6 +439,9 @@ Deferred. The current design uses a single `activeVersionId` which covers the pr
 <cli> asset update asset-1 \
   --description "PLATEAU 2026 building dataset" \
   --user-meta '{"department":"urban-planning"}'
+
+# Clear the description, metadata and expiry of a project asset
+<cli> asset update asset-1 --clear-description --user-meta null --clear-expiry
 ```
 
 #### Version Management
@@ -460,6 +465,7 @@ Deferred. The current design uses a single `activeVersionId` which covers the pr
 # Update version user_meta
 <cli> asset version update asset-1 ver-xyz \
   --user-meta '{"note":"fixed projection"}'
+<cli> asset version update asset-1 ver-xyz --user-meta null
 ```
 
 ## Consequences

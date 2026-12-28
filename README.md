@@ -256,6 +256,10 @@ Prepare the bucket as follows:
 
 ### Public API (`/api/v1`)
 
+**Breaking change for asset PATCH.** For `expiresAt`, send `null` for never or a positive whole number of Unix milliseconds. Zero and negative numbers return `400 invalid_request`. A past time makes the file eligible for cleanup. An asset without a project can expire sooner, but its deadline cannot be extended or removed.
+
+Send `null` to clear an asset's `description` or an asset or version's `userMeta`. Omit a field to leave it unchanged. An empty description and `{}` for metadata remain stored values. The response omits cleared fields.
+
 **Breaking change for asset and version responses.** Unset fields are omitted, including in `currentVersion`. A missing `expiresAt` means the asset never expires. A missing `activeVersionId` means no version is pinned. Empty strings, counts of zero, `false` and any `null` values inside `userMeta` are preserved. Upload responses include the same `access` and `spa` defaults as reads.
 
 Assets, versions, jobs and webhook deliveries accept `limit` from 1 to 100 (default 20). Projects and local workspace members accept 1 to 200 and default to 200. Use decimal digits without leading zeros. Omit `cursor` on the first request. If the response includes a `cursor`, send it as a URL-encoded query parameter with the same filters. Stop when the response has no cursor. Empty or invalid values return `400 invalid_request`.
@@ -268,7 +272,7 @@ A request body that is not a file holds at most 2 MiB (2,097,152 bytes); a large
 | `POST` | `/api/v1/assets` | Upload a file (streaming) |
 | `GET` | `/api/v1/assets` | List assets (`?limit=20`) |
 | `GET` | `/api/v1/assets/:id` | Get asset metadata (includes `currentVersion`, `versionCount`) |
-| `PATCH` | `/api/v1/assets/:id` | Update asset (`description`, `userMeta`, `activeVersionId`) |
+| `PATCH` | `/api/v1/assets/:id` | Update asset (`description`, `userMeta`, `expiresAt`, `activeVersionId`) |
 | `POST` | `/api/v1/assets/:id` | Upload new version to existing asset |
 | `GET` | `/api/v1/assets/:id/versions` | List versions (newest first, paginated) |
 | `GET` | `/api/v1/assets/:id/versions/:vid` | Get version metadata |
@@ -668,6 +672,7 @@ npm run cli -- asset list
 npm run cli -- asset list --limit 50 --cursor <cursor>
 npm run cli -- asset show <id>
 npm run cli -- asset update <id> --description "My dataset" --user-meta '{"tag":"v1"}'
+npm run cli -- asset update <id> --clear-description --user-meta null --clear-expiry
 npm run cli -- asset update <id> --spa on       # SPA fallback: unknown routes get index.html
 npm run cli -- asset delete <id>
 npm run cli -- asset protect <id> --password    # prompts twice; protects a site
@@ -683,6 +688,7 @@ npm run cli -- asset versions <id>                        # list versions
 npm run cli -- asset version list <id>                    # alias for above
 npm run cli -- asset version show <id> <vid>              # version details
 npm run cli -- asset version update <id> <vid> --user-meta '{"note":"fixed"}'
+npm run cli -- asset version update <id> <vid> --user-meta null
 npm run cli -- asset version delete <id> <vid>            # delete specific version
 npm run cli -- asset set-version <id> --vid <vid>         # set active version
 npm run cli -- asset set-version <id> --latest            # reset to latest

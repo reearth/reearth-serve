@@ -24,7 +24,8 @@ export function registerUpdateAssetRoute(app: Hono<AppEnv>) {
         "`{\"access\":\"public\"}` removes either. Setting or " +
         "changing the password invalidates every outstanding auth cookie. `{\"spa\":true}` makes " +
         "an extensionless miss inside the archive serve its root `index.html` with status 200. " +
-        "`expiresAt` is a whole number of Unix milliseconds, and 0 means never. An asset without a project can expire sooner, not later.",
+        "Omit a field to keep it. Send null to clear description, userMeta or expiresAt. An empty string and an empty object remain values. " +
+        "`expiresAt` takes a positive whole number of Unix milliseconds or null for never. An asset without a project can expire sooner, not later.",
       responses: {
         200: jsonResponse("Updated asset", assetResponseSchema),
         400: jsonError("Invalid JSON (`invalid_json`) or fields (`invalid_request`), or the change requires an archive (`asset_not_archive`) or a project (`asset_without_project`)"),
@@ -43,7 +44,8 @@ export function registerUpdateAssetRoute(app: Hono<AppEnv>) {
       if (!access.ok) return deniedResponse(c, access, { notFound: "asset_not_found" });
       const existing = access.value;
 
-      const body = c.req.valid("json");
+      const { expiresAt, ...fields } = c.req.valid("json");
+      const body = { ...fields, expiresAt: expiresAt === null ? 0 : expiresAt };
 
       // Every check comes before the first write, which is that of the access mode.
       if (body.spa !== undefined) {

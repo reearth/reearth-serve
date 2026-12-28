@@ -660,3 +660,23 @@ test("workspace member list rejects a nonadjacent repeat even if the role change
     code: 1, stdout: "", stderr: "Error: The server listed a member twice. Try again.\n",
   });
 });
+
+test("asset update clears selected fields and distinguishes empty values", { timeout: 60_000 }, async () => {
+  const bodies: unknown[] = [];
+  server.prependListener("request", (req) => {
+    let text = "";
+    req.setEncoding("utf8").on("data", chunk => { text += chunk; });
+    req.on("end", () => bodies.push(JSON.parse(text)));
+  });
+  reply = { status: 200, body: '{"asset":{},"version":{}}' };
+  const update = (...args: string[]) => cli("asset", "update", "a", "--json", ...args);
+  expect((await update("--clear-description", "--user-meta", "null", "--clear-expiry")).code).toBe(0);
+  expect((await update("--description", "", "--user-meta", "{}")).code).toBe(0);
+  expect((await update("--clear-expiry")).code).toBe(0);
+  expect((await cli("asset", "version", "update", "a", "v", "--user-meta", "null", "--json")).code).toBe(0);
+  expect((await update("--description", "keep", "--clear-description")).code).toBe(1);
+  expect(bodies).toEqual([
+    { description: null, userMeta: null, expiresAt: null }, { description: "", userMeta: {} },
+    { expiresAt: null }, { userMeta: null },
+  ]);
+});
