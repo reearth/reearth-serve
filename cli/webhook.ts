@@ -46,17 +46,18 @@ export function formatWebhook(w: Webhook): string {
   ];
   // Somebody else wrote it, and a control character in it would reach the terminal.
   if (w.description) lines.push(`Description: ${w.description.replace(/[\p{Cc}\p{Bidi_Control}]/gu, "")}`);
-  if (w.failingSince !== null) lines.push(`Failing:     ${w.consecutiveFailures} in a row since ${time(w.failingSince)}`);
-  if (w.previousSecretUntil !== null) lines.push(`Old secret:  also signs until ${time(w.previousSecretUntil)}`);
+  if (w.failingSince != null) lines.push(`Failing:     ${w.consecutiveFailures} in a row since ${time(w.failingSince)}`);
+  if (w.previousSecretUntil != null) lines.push(`Old secret:  also signs until ${time(w.previousSecretUntil)}`);
   lines.push(`Created:     ${time(w.createdAt)}`);
   return lines.join("\n");
 }
 
 export function formatDelivery(d: Delivery): string {
-  const result = [d.httpStatus, d.error].filter((part) => part !== null).join(" ");
-  const next = d.nextAttemptAt === null ? "" : `  next ${time(d.nextAttemptAt)}`;
-  if (d.leftOut > 0) return `${time(d.createdAt)}  ${d.leftOut} deliveries left out until ${time(d.updatedAt)}, from ${d.eventId} on (${d.error})`;
-  return `${time(d.createdAt)}  ${d.eventType}  ${d.eventId}  ${d.status}${result && ` (${result})`}  attempts ${d.attempts}${next}`;
+  const result = [d.httpStatus, d.error].filter((part) => part != null).join(" ");
+  const suffix = result ? ` (${result})` : "";
+  const next = d.nextAttemptAt == null ? "" : `  next ${time(d.nextAttemptAt)}`;
+  if (d.leftOut > 0) return `${time(d.createdAt)}  ${d.leftOut} deliveries left out until ${time(d.updatedAt)}, from ${d.eventId} on${suffix}`;
+  return `${time(d.createdAt)}  ${d.eventType}  ${d.eventId}  ${d.status}${suffix}  attempts ${d.attempts}${next}`;
 }
 
 /** One from the environment is known already, and would end up in a log. */

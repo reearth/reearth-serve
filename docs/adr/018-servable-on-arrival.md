@@ -681,8 +681,8 @@ repacked objects and would keep the index out of finalisation.
   That is no longer true for zip, and for the other formats it depends on
   limit 1. ADR-001 and ADR-011 say so.
 - An archive that is not extracted has no per-entry MD5 (§3). `file sync`
-  has to accept `crc32:` hashes, or wait for an entry-hash job, or fall
-  back to comparing sizes.
+  compares the CRC-32 and size of a zip entry read in place. Without a
+  comparable hash it downloads the entry.
 - The gzip-only decision leaves the 20–30% zstd compression gain unused
   until 2028 at the earliest.
 
