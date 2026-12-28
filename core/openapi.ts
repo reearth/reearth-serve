@@ -127,6 +127,7 @@ export const uploadCapacityDescription =
  */
 const sharedErrorResponses = {
   BadRequest: "Bad request",
+  UnsupportedMediaType: "The request body must be JSON (`unsupported_media_type`)",
   Unauthorized: "Authentication required",
   UploadUnauthorized: "Anonymous upload disabled, or invalid token / session ID",
   Forbidden: "Forbidden",

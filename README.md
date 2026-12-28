@@ -331,6 +331,8 @@ Each entry has a dot-separated `field` path, a `code`, and a `detail`. A `HEAD` 
 
 Except for health and documentation, `/api/v1` returns `400 invalid_request` for unknown query parameters (names are case-sensitive) and for `If-Match` or `Idempotency-Key` on writes.
 
+Send JSON with `Content-Type: application/json` or `application/<name>+json`, where `<name>` contains only ASCII letters, digits, dots, hyphens and underscores. Other or missing types on nonempty JSON requests return `415 unsupported_media_type`. PATCH and PUT require a body. A write that takes no body rejects any bytes with `400 invalid_request`.
+
 JSON request bodies under `/api/v1` reject unknown fields, including those inside objects and array items. For example, `{"acess":"restricted"}` returns `400 invalid_request` with `field` set to `acess` and `code` set to `unrecognized_keys`. Each unknown name has its own entry, truncated to 128 characters. Nested fields use paths such as `parts.0.size`. Keys inside `userMeta` are unrestricted. A new member's `userId` can have at most 255 characters.
 
 ### Internal API (`/api/internal`)

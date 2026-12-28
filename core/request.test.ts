@@ -4,7 +4,7 @@ import { z } from "zod";
 import { buildNodeRuntime } from "../runtime/node/deps";
 import { createApp } from "./app";
 import { expectProblem } from "./errors.testing";
-import { query } from "./request";
+import { jsonBody, query } from "./request";
 
 const api = () => createApp(buildNodeRuntime({ BASE_URL: "http://localhost" }).deps);
 
@@ -19,6 +19,12 @@ test("query errors name distinct parameters in order and bound the answer", asyn
     field: name.startsWith(prefix) ? prefix : name, code: "unrecognized_keys", detail: "Unknown field.",
   })));
   expect(JSON.stringify(body)).not.toContain("private-value");
+});
+
+test("method-specific API routes have no wildcard that can match another operation", () => {
+  const wildcards = api().routes.filter(({ method, path }) =>
+    method !== "ALL" && path.startsWith("/api/v1/") && path.includes("*"));
+  expect(wildcards.map(({ method, path }) => `${method} ${path}`)).toEqual([]);
 });
 
 test("only the first matching operation determines the accepted names", async () => {
@@ -50,4 +56,16 @@ test("only writes reject the two headers, and HEAD validates like GET", async ()
   for (const name of ["health", "doc", "docs"]) {
     expect((await app.request("/api/v1/" + name + "?x")).status).toBe(200);
   }
+});
+
+test.each([false, true])("a body belongs only to the first operation (custom error handler: %s)", async (customError) => {
+  const app = api();
+  const routes = new Hono();
+  if (customError) routes.onError((_, c) => c.text("error", 500));
+  routes.post("/action", (c) => c.body(null, 204));
+  routes.post("/:id", jsonBody(z.object({})), (c) => c.body(null, 204));
+  app.route("/api/v1/new", routes);
+  const init = { method: "POST", body: "{}", headers: { "Content-Type": "application/json" } };
+  expect((await app.request("/api/v1/new/one", init)).status).toBe(204);
+  await expectProblem(await app.request("/api/v1/new/action", init), 400, "invalid_request", "body");
 });
