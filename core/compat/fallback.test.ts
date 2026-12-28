@@ -4,6 +4,7 @@ import { accessToken, bearer, keyFor, onApi } from "../../adapters/memory/gcs-fi
 import { MOUNT, zipOf } from "../../adapters/memory/mount-fixture";
 import { codeOf, s3Fixture } from "../../adapters/memory/s3-fixture";
 import { headersOf, upstreamServer, type UpstreamServer } from "../../adapters/memory/upstream-fixture";
+import { RequestTimes, within } from "../request-log/times";
 import { hexOf } from "./hash";
 import type { BucketName, ObjectAccess, ObjectKey } from "./model";
 
@@ -64,6 +65,17 @@ describe("a key that names nothing in Serve is read from the upstream", () => {
     }
     const again = await (await f.json("GET", PHOTO)).json() as Record<string, unknown>;
     expect([again.generation, again.etag]).toEqual([meta.generation, meta.etag]);
+  });
+
+  test("the line of a request says that the object came from the upstream", async () => {
+    photo();
+    const f = await fallenBack();
+    const copy = (key: string) => f.s3("PUT", "copy.jpg", { "x-amz-copy-source": `/media/${key}` });
+    for (const read of [f.get, f.anyone, (key: string) => f.s3("GET", key), copy]) {
+      const times = new RequestTimes();
+      expect((await within(times, async () => read(PHOTO))).status).toBe(200);
+      expect(times.soFar().about.file).toBe("upstream");
+    }
   });
 
   test("ranges reach the upstream as ranges", async () => {

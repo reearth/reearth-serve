@@ -32,6 +32,7 @@ import {
 import { errorResponseSchema } from "../../shared";
 import { parseRange, resolveRange, sliceStream, withLength, withLengthOnceEnded, type RangeRequest } from "./stream";
 import { archiveFallback, fileSource, hasIndex, isRefused, locate, type Located, type Lookup } from "./locate";
+import { currentTimes } from "../request-log/times";
 import { CONTENT_SHA256_HEADER } from "../asset/integrity";
 import {
   isThumbnailSize,
@@ -243,6 +244,7 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   }
 
   const { asset, version } = resolved;
+  currentTimes()?.isAbout({ access: accessModeOf(asset) });
   const src = fileSource({ storage, archives: c.get("archives"), archiveSettings: c.get("archiveSettings") }, asset, version);
   const [own] = src.layouts;
   const filename = own.filename as AssetPath;
@@ -618,6 +620,7 @@ async function serveThumbnail(
     });
   }
 
+  currentTimes()?.isAbout({ file: "thumbnail" });
   const headers = new Headers({ "Content-Type": THUMBNAIL_CONTENT_TYPE, "Cache-Control": cacheControl });
   const etag = representationEtag(file.etag, { transformed: false });
   if (etag) headers.set("ETag", etag);
@@ -772,6 +775,7 @@ function changedWhileReadResponse(): Response {
 
 async function sendLocated(located: Located, opts: ServeOptions): Promise<Response> {
   const { file, rangeRead, mediaType, contentEncoding, displayName, originalSize } = located;
+  currentTimes()?.isAbout({ file: located.from });
   const { clientAcceptsGzip } = opts;
   const isGzipStored = contentEncoding === "gzip";
   // A part of a gzip-stored file is cut from its decoded bytes, whose ETag is weak.

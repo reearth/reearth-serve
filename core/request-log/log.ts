@@ -1,6 +1,6 @@
 import type { MiddlewareHandler } from "hono";
 import { routePath } from "hono/route";
-import { RequestTimes, currentTimes, within, type Surface } from "./times";
+import { ACCESS_MODES, FILES, RequestTimes, currentTimes, within, type Surface } from "./times";
 
 /** Where Cloudflare can place a D1 database. */
 const REGIONS: ReadonlySet<string> = new Set(["WNAM", "ENAM", "WEUR", "EEUR", "APAC", "OC"]);
@@ -48,7 +48,7 @@ export async function logged(
 }
 
 function write(times: RequestTimes, { method, status, location }: { method: string; status: number; location: unknown }): void {
-  const { ms, route, db, store, kv, queue, directory, dbRegion } = times.soFar();
+  const { ms, route, db, store, kv, queue, directory, dbRegion, about } = times.soFar();
   console.log(JSON.stringify({
     event: "request",
     surface: route?.surface ?? "none",
@@ -56,6 +56,8 @@ function write(times: RequestTimes, { method, status, location }: { method: stri
     method: METHODS.has(method) ? method : "other",
     status: `${Math.floor(status / 100)}xx`,
     ms, db, store, kv, queue,
+    ...(about.file && FILES.includes(about.file) && { file: about.file }),
+    ...(about.access && ACCESS_MODES.includes(about.access) && { access: about.access }),
     ...(Object.keys(directory).length > 0 && { directory }),
     ...(dbRegion !== undefined && REGIONS.has(dbRegion) && { dbRegion }),
     ...(typeof location === "string" && /^[A-Z]{3}$/.test(location) && { at: location }),

@@ -2,6 +2,7 @@ import type { StoredFile } from "../asset/model";
 import { isRefused, type Refused } from "../file/locate";
 import { sliceStream, withLength } from "../file/stream";
 import { decompressStream } from "../asset/compression";
+import { currentTimes } from "../request-log/times";
 import type { OpenObject } from "./layer";
 import type { ObjectInfo } from "./model";
 
@@ -30,6 +31,7 @@ export async function openBytes(
     range: part && { kind: "from", first: part.offset, last: part.offset + part.length - 1 }, ifRange: undefined,
   });
   if (!located || isRefused(located)) return located;
+  currentTimes()?.isAbout({ file: located.from });
   const { file, rangeRead, contentEncoding, originalSize } = located;
   if (contentEncoding === "gzip" && info.contentEncoding !== "gzip") {
     if (!part || part.offset <= maxSkipped) return decoded(file, originalSize, part);
@@ -62,6 +64,7 @@ if (import.meta.vitest) {
   const TEXT = "0123456789";
   const info = { contentEncoding: null };
   const located = (text: string, range?: StoredFile["range"]) => ({
+    from: "file" as const,
     file: { body: new Blob([text]).stream(), size: TEXT.length, contentType: "text/plain", ...(range && { range }) },
     mediaType: readStoredType("text/plain"), displayName: "e.txt", originalSize: "unknown" as const,
   });

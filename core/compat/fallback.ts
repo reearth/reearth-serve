@@ -176,6 +176,7 @@ function hitOf(upstream: Upstream, bucket: CompatBucket, key: ObjectKey, object:
       const file = await fileOf(upstream, key, object, part);
       if (!file) return UNREADABLE;
       return {
+        from: "upstream",
         file,
         mediaType: readStoredType(object.contentType),
         ...(object.contentEncoding !== null && { contentEncoding: object.contentEncoding }),
