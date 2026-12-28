@@ -756,7 +756,7 @@ Serve renamed `asset.access.changed` to `asset.access_changed` and `asset.active
 - `verification_stopped` (that verification ran out of retries): the CLI stops at once and prints the job to run again with `job retry <id>`.
 - `blob_unavailable` (a concurrent change on the server kept the upload from being stored): the CLI uploads again at once, up to twice.
 
-`file sync` compares the size and verified SHA-256 of an unencoded file. Otherwise it checks the listing's `md5:` value or, for an entry read in place, its CRC-32 and size. A single file's multipart tag is omitted from `hash`. Without a comparable hash, sync downloads the file again.
+`file sync` compares the size and verified SHA-256 of an unencoded file. Otherwise it checks the listing's `md5:` value or, for an entry read in place, its CRC-32 and size. A single file's tag with a part count is not listed as `hash`. Without a comparable hash, sync downloads the file again.
 
 For files stored with gzip, sync can skip an unchanged gzip tile when the listing includes a verified SHA-256 and a matching MD5. Without a verified SHA-256, it downloads the tile every time. A single file can also download every time if its MD5 describes the compressed bytes.
 

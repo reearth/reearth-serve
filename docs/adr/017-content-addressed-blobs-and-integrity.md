@@ -205,13 +205,14 @@ shows it to the uploader**. The time an upload takes can (see below).
   to a blob, the original's `ETag` and the tags of zip entries read in place
   still use that tag. For a single file, Serve lists `hash` as `md5:<hex>`
   only when the tag contains exactly 32 hexadecimal digits, ignoring one
-  pair of surrounding quotes. Multipart and weak tags do not qualify.
+  pair of surrounding quotes. Tags with a part count and weak tags do not qualify.
   The shape is only a hint. A store can use 32 hex digits for something
-  other than an MD5. When that guess differs from the local MD5, sync
-  downloads the file again, even if the bytes are unchanged. The current CLI
+  other than an MD5. Where sync has to compare that value, a different one
+  means another download, even if the bytes are unchanged. The current CLI
   uses verified SHA-256 first when it describes the bytes on disk. Older
   clients that fall back to size alone when `hash` is absent can miss changes
-  of the same size. Upgrade those clients before the server.
+  of the same size. Those are
+  builds of the CLI from before `0e56c503` (#267). Upgrade them before the server.
 - **No text names the key.** A job's error can quote the store's client or the
   extractor's log. The extractor and the verifier take the key out of every
   error before they cut, save or report it.

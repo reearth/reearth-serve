@@ -1159,7 +1159,7 @@
             "type": "string"
           },
           "hash": {
-            "description": "For a single file, `md5:<32 hex>` only when its entity tag has the form of an MD5. Omitted for multipart tags. For an extracted entry, `md5:<32 hex>` of its uncompressed bytes when available. For an entry listed in place, `crc32:<8 hex>` and the uncompressed size are used together.",
+            "description": "For a single file, `md5:<32 hex>` only when its entity tag has the form of an MD5. Tags with a part count are left out. For an extracted entry, `md5:<32 hex>` of its uncompressed bytes when available. For an entry listed in place, `crc32:<8 hex>` and the uncompressed size are used together.",
             "type": "string"
           },
           "sha256": {

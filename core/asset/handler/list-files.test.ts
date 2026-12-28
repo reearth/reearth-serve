@@ -55,7 +55,7 @@ describe("GET /api/v1/assets/:id/files for a single file", () => {
       expect(res.status).toBe(200);
       return res.text();
     };
-    return { line, store, storage: f.storage };
+    return { line, store, storage: f.storage, versions: f.versions.versions };
   }
 
   test.each<[string, Partial<AssetMetadata>]>([
@@ -81,6 +81,23 @@ describe("GET /api/v1/assets/:id/files for a single file", () => {
   test("a multipart upload moved to a blob keeps its verified SHA-256 alone", async () => {
     const f = await upload({ blobKey: `blobs/w1/${sha256}/one`, storeEtag: `"${md5(original)}-2"` });
     expect(JSON.parse(await f.line())).toEqual({ ...entry, sha256, integrity: "verified" });
+  });
+
+  test("a file moved to a blob keeps the hash of its upload tag", async () => {
+    const f = await upload({ blobKey: `blobs/w1/${sha256}/one`, storeEtag: `"${md5(original)}"` });
+    vi.spyOn(f.storage, "head").mockResolvedValue({ size: original.length, etag: `"${md5(replacement)}-2"` });
+    expect(JSON.parse(await f.line())).toEqual(verified);
+  });
+
+  test("a later version lists the hash of its own bytes", async () => {
+    const f = await upload();
+    const { sha256: _, integrity: __, ...row } = f.versions.get(VERSION_ID)!;
+    f.versions.set(VERSION_ID, {
+      ...row, assetId: SINGLE_FILE_ID, filename: entry.path, size: replacement.length, contentType: entry.contentType,
+      contentEncoding: "gzip", type: undefined, status: undefined, archiveFormat: undefined,
+    });
+    await f.store(`assets/${SINGLE_FILE_ID}/v/${VERSION_ID}/${entry.path}`, replacement);
+    expect(JSON.parse(await f.line())).toEqual({ ...entry, size: replacement.length, hash: `md5:${md5(replacement)}` });
   });
 
   const hex = "0123456789abcdef".repeat(2);
