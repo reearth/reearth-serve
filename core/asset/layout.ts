@@ -33,6 +33,10 @@ export interface Layout {
   completedEtag?: string;
 }
 
+export function originalReplaced(layout: Layout, etag: string | undefined): boolean {
+  return layout.completedEtag !== undefined && etag !== layout.completedEtag;
+}
+
 /** An old archive version can also read entries under the asset's prefix if the first upload was an archive. */
 export function assetLayouts(asset: AssetMetadata, version: AssetVersion | null): Layout[] {
   const legacy = layoutOf(assetRoot(asset.id), asset);

@@ -410,7 +410,9 @@ longer match. No other row is affected, because a classic key is never shared.
 still has the tag recorded at completion, if one was recorded, so it does not
 send the old hash with the new bytes. The check is as strong as the store's
 entity tag, which for a single `PUT` is usually an MD5. The API still lists the row as `verified`
-with the hash of the bytes that were checked.
+with the hash of the bytes that were checked. For a single file, the file list
+omits `sha256` and `integrity` when the object's tag differs from the one
+recorded at completion.
 
 **Sessions created before reservations existed** carry no mark for one and
 are completed under a weaker check: a create never replaces an existing asset

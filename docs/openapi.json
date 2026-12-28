@@ -1163,6 +1163,7 @@
             "type": "string"
           },
           "sha256": {
+            "description": "SHA-256 of the stored bytes. Omitted along with `integrity` when a single file has been replaced since upload.",
             "type": "string"
           },
           "integrity": {

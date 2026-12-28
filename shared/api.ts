@@ -520,7 +520,7 @@ export const fileEntrySchema = component("FileEntry", z.object({
    * listed in place. When `contentEncoding` is set the hash is of the encoded
    * bytes, not of what a decompressing client ends up with.
    */
-  sha256: z.string().optional(),
+  sha256: z.string().optional().describe("SHA-256 of the stored bytes. Omitted along with `integrity` when a single file has been replaced since upload."),
   integrity: integritySchema.optional(),
 }));
 
