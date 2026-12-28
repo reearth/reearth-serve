@@ -218,7 +218,7 @@ Member {
 }
 ```
 
-A workspace is stored together with its creator as `owner`, both or neither. The last owner cannot be removed or demoted. The SQL statement that removes a member or changes a role checks this rule as part of the write. That statement, and the one that adds a member, also require that the roles of the caller and of the member are still the ones the request was allowed with. Otherwise nothing is written and the answer is 409.
+A workspace is stored together with its creator as `owner`, both or neither. The last owner cannot be removed or demoted. Adding, removing and changing a member check the roles in the statement that writes. The caller must still have the role that the request was allowed with. For a removal or a role change, the member must still have the role that was read. When an owner is removed or loses the role, another owner must remain. When nothing was written, the answer describes the memberships at that moment: 409 to try again when they changed in between, 404 when the member is gone, 400 for the last owner, and 409 for a person who is a member already.
 
 ### Role Model & Permission Table
 

@@ -5,7 +5,8 @@ import { queryAll, queryFirst, rowToModel } from "./helpers";
 
 const MEMBER_LIST_LIMIT = 200;
 
-// ?1 is the workspace, ?2 the member, ?3 the caller. ?4 and ?5 are the roles that were read for the caller and the member.
+// ?1 is the workspace, ?2 the member, ?3 the caller and ?4 the role that was read for the caller.
+// ?5 is the role that was read for the member, or the new role in an addition.
 const CALLER_HAS_ROLE = "EXISTS (SELECT 1 FROM members WHERE workspace_id = ?1 AND user_id = ?3 AND role = ?4)";
 const OTHER_OWNER = "EXISTS (SELECT 1 FROM members WHERE workspace_id = ?1 AND user_id <> ?2 AND role = 'owner')";
 const ROLES_UNCHANGED = `workspace_id = ?1 AND user_id = ?2 AND role = ?5 AND ${CALLER_HAS_ROLE}`;

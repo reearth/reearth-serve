@@ -10,8 +10,11 @@ export type MemberInsertRefusal = "already_exists" | "changed";
 export type MemberChangeRefusal = "not_found" | "last_owner" | "changed";
 
 /**
- * `by` is the membership of the caller. A write happens only while the roles in
- * `by` and `target` are still the stored ones, and answers `changed` otherwise.
+ * `by` is the membership of the caller. Every write requires that its role is
+ * still the stored one. `remove` and `updateRole` require the same of `target`,
+ * and that another owner remains when an owner is removed or loses the role.
+ * When nothing was written, the answer describes the memberships at that moment.
+ * `changed` means that they changed in between: read them again.
  */
 export interface MemberAdmin {
   find(workspaceId: string, userId: string): Promise<Member | null>;
