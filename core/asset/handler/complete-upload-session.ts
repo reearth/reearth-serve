@@ -72,7 +72,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
     describeRoute({
       tags: ["Assets"],
       summary: "Complete upload session",
-      description: "Confirm the upload and create the asset, or the version when the session came from `POST /api/v1/assets/{id}/uploads`. For multipart uploads, send parts with ETags in JSON body. Completing a version's session again returns the same version.",
+      description: "Confirm the upload and create the asset, or the version when the session came from `POST /api/v1/assets/{id}/uploads`. For multipart uploads, send parts with ETags in JSON body. Completing a version's session again returns the same version. An upload whose content is refused (`400` or `422`) cannot be completed any more. Later calls get the same answer while the server has a record of the refusal. Without one, the file is checked again if the upload is still open, and the answer is `404` if it is not. Under a storage quota, an upload in parts then gives its room back as soon as its file is deleted, and an upload of a single file from an hour after its URL expired.",
       requestBody: {
         required: false,
         description: "Only read when Content-Type is application/json. Required for multipart sessions.",
@@ -85,7 +85,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
         400: jsonError("The body is not valid, or the uploaded content is labelled gzip but is not gzip data. Such an upload is discarded"),
         404: jsonError("Upload session not found, or the caller may not complete it"),
         409: jsonError("Version session: the asset's first upload is still being verified (`code: upload_under_verification`; complete again later), or that verification has stopped (`code: verification_stopped`)"),
-        422: jsonError("The uploaded bytes do not match the declared SHA-256, or there are more of them than the declared size; nothing was stored"),
+        422: jsonError("The uploaded bytes do not match the declared SHA-256, or there are more of them than the declared size. No asset or version was created"),
         413: jsonError("The request body is too large, or the upload exceeds a storage quota. The session stays open, so completing it again works once space is freed."),
       },
     }),
