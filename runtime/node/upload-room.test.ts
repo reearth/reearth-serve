@@ -203,15 +203,16 @@ describe("an upload that nobody finishes", () => {
     await expectRoom(1000);
   });
 
-  test("does not keep the others from ending when the store fails for it, and leaves no bytes a day later", async () => {
+  test("does not keep the others from ending when the store does not delete it, and keeps its own room until then", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const began = Date.now();
     for (let i = 0; i < 2; i++) await arrive(`assets/${(await open(single(40))).body.uploadId}/p.bin`, 40);
     vi.spyOn(runtime.deps.storage, "delete").mockRejectedValueOnce(new Error("503"));
     await cleanAt(began + 2 * HOUR + MINUTE);
-    await expectRoom(100);
+    await expectRoom(60);
     expect(await stored()).toHaveLength(1);
-    await cleanAt(began + 27 * HOUR);
+    await cleanAt(began + 2 * HOUR + 2 * MINUTE);
+    await expectRoom(100);
     expect(await stored()).toEqual([]);
   });
 
@@ -416,6 +417,29 @@ describe("cancelling an upload", () => {
     await expectRoom(100 - asset.size);
   });
 
+  test.each([
+    ["asset", "one part", single(80)], ["asset", "parts", inParts(80)], ["version", "one part", single(80)], ["version", "parts", inParts(80)],
+  ])("leaves the file of an %s that a release without the ledger has recorded, sent in %s", async (target, _, file) => {
+    await startWorkspace();
+    const began = Date.now();
+    const { asset } = (await direct(1, "a")).body;
+    const { uploadId } = target === "asset" ? (await open(file)).body
+      : (await call("POST", `/assets/${asset.id}/uploads`, JSON.stringify(file), { ...owner, ...JSON_TYPE })).body;
+    const key = target === "asset" ? `assets/${uploadId}/p.bin` : `assets/${asset.id}/v/${uploadId}/p.bin`;
+    inStore.clear();
+    await arrive(key, 80);
+    const row = { id: uploadId, filename: "p.bin", contentType: "application/octet-stream", size: 80, createdAt: began };
+    const { metadata, versions } = runtime.deps;
+    if (target === "asset") await metadata.save({ ...row, projectId: "a", expiresAt: 0 }, 0);
+    else await versions.save({ ...row, assetId: asset.id, version: 2 });
+    expect(await cancel(uploadId)).toBe(204);
+    expect(await runtime.deps.blobRefs.find(key)).toMatchObject({ state: "uploading" });
+    expect(await stored()).toContain(key);
+    for (const hours of [3, 27]) await cleanAt(began + hours * HOUR);
+    expect(await stored()).toContain(key);
+    expect(await runtime.deps.blobRefs.find(key)).toBeNull();
+  });
+
   test("of a zip stops its completion that is under way, and leaves neither the zip nor its index", async () => {
     await start({});
     await runtime.deps.projects.save({ id: "a", name: "a", createdAt: 1, updatedAt: 1, ownerId: "u1" });
@@ -503,6 +527,210 @@ describe("cancelling an upload", () => {
     await expectRoom(20);
     expect(await cancel(uploadId)).toBe(204);
     await expectRoom(100);
+  });
+});
+
+describe("an upload that is refused", () => {
+  type File = { size: number; type?: { contentEncoding?: string; sha256?: string } };
+  // What is declared, what arrives, the answer, and the room that is held until then.
+  const refusals: [string, object, File, number, number][] = [
+    ["too large", {}, { size: 81 }, 422, 80],
+    ["not gzip", { contentEncoding: "gzip" }, { size: 80, type: { contentEncoding: "gzip" } }, 400, 100],
+    ["another file", { sha256: zeros(1) }, { size: 80, type: { sha256: zeros(80) } }, 422, 80],
+  ];
+  const inOne = refusals.flatMap((refusal) => (["asset", "version"] as const).map((target) => [target, ...refusal] as const));
+  // The store has no hash of a file that came in parts.
+  const parts = inOne.filter(([, name]) => name !== "another file");
+
+  beforeEach(startWorkspace);
+
+  async function send(target: "asset" | "version", declared: object, { size, type }: File) {
+    const asset = target === "version" && (await direct(1, "a")).body.asset;
+    const { status, body: { uploadId } } = !asset ? await open(declared)
+      : await call("POST", `/assets/${asset.id}/uploads`, JSON.stringify(declared), { ...owner, ...JSON_TYPE });
+    expect(status).toBe(201);
+    const key = asset ? `assets/${asset.id}/v/${uploadId}/p.bin` : `assets/${uploadId}/p.bin`;
+    await runtime.deps.storage.put(key, body(size), "application/octet-stream", size, type);
+    return { uploadId, key, used: asset ? 1 : 0, others: asset ? [`assets/${asset.id}/f.bin`] : [] };
+  }
+
+  test.each(inOne)("in one part, as %s and %s, keeps its room and its bytes until an hour after its link", async (target, _, declared, file, status, held) => {
+    const began = Date.now();
+    const { uploadId, key, used, others } = await send(target, { ...single(80), ...declared }, file);
+    const answer = await complete(uploadId);
+    expect(answer.status).toBe(status);
+    const session = await runtime.deps.uploadSessions.find(uploadId);
+    expect(await complete(uploadId)).toEqual(answer);
+    const free = Math.max(0, 100 - held - used);
+    await expectRoom(free);
+    // The right file does not help any more.
+    await runtime.deps.storage.delete(key);
+    await arrive(key, 80);
+    expect(await complete(uploadId)).toEqual(answer);
+    // Nor does a record of the session from before the refusal.
+    await runtime.deps.uploadSessions.save({ ...session!, refused: undefined }, 3600);
+    expect((await complete(uploadId)).status).not.toBe(201);
+    await cleanAt(began + 2 * HOUR - MINUTE);
+    await expectRoom(free);
+    await cleanAt(began + 2 * HOUR + MINUTE);
+    await expectRoom(100 - used);
+    expect(await stored()).toEqual(others);
+  });
+
+  test.each(parts)("in parts, as %s and %s, gives back its room and its bytes at once", async (target, _, declared, file, status) => {
+    const { uploadId, used, others } = await send(target, { ...inParts(80), ...declared }, file);
+    const answer = await complete(uploadId);
+    expect(answer.status).toBe(status);
+    expect(await stored()).toEqual(others);
+    await expectRoom(100 - used);
+    expect(await complete(uploadId)).toEqual(answer);
+  });
+
+  test.each(["asset", "version"] as const)("in parts as %s keeps its room while its bytes cannot be deleted, and a retry deletes them", async (target) => {
+    const { uploadId, used, others } = await send(target, inParts(80), { size: 81 });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const remove = vi.spyOn(runtime.deps.storage, "delete").mockRejectedValue(new Error("503"));
+    expect((await complete(uploadId)).status).toBe(422);
+    expect((await complete(uploadId)).status).toBe(422);
+    remove.mockRestore();
+    await expectRoom(20 - used);
+    expect((await complete(uploadId)).status).toBe(422);
+    await expectRoom(100 - used);
+    expect(await stored()).toEqual(others);
+  });
+
+  test.each([["one part", single(80)], ["parts", inParts(80)]])("in %s keeps its room for as long as the store does not delete it", async (_, file) => {
+    const began = Date.now();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { uploadId } = await send("asset", { ...file, contentEncoding: "gzip" }, { size: 80, type: { contentEncoding: "gzip" } });
+    const { storage } = runtime.deps;
+    const refuse = vi.spyOn(storage, "delete").mockRejectedValue(new Error("503"));
+    const refuseMany = storage.deleteMany && vi.spyOn(storage as Required<typeof storage>, "deleteMany").mockRejectedValue(new Error("503"));
+    expect((await complete(uploadId)).status).toBe(400);
+    for (const hours of [3, 27, 50]) {
+      await cleanAt(began + hours * HOUR);
+      expect((await direct(1, "b")).status).toBe(413);
+    }
+    refuse.mockRestore();
+    refuseMany?.mockRestore();
+    await cleanAt(began + 76 * HOUR);
+    await expectRoom(100);
+    expect(await stored()).toEqual([]);
+  });
+
+  test.each([["one part", single(80), 204], ["parts", inParts(80), 503]])("in %s keeps its room while the sweep cannot delete it, also when it is ended again", async (_, file, first) => {
+    const began = Date.now();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { uploadId, key } = await send("asset", { ...file, contentEncoding: "gzip" }, { size: 80, type: { contentEncoding: "gzip" } });
+    const session = (await runtime.deps.uploadSessions.find(uploadId))!;
+    const { storage } = runtime.deps;
+    const again = [vi.spyOn(storage, "delete"), vi.spyOn(storage as Required<typeof storage>, "deleteMany")].map((spy) => spy.mockRejectedValue(new Error("503")));
+    const cancel = async () => {
+      await runtime.deps.uploadSessions.save(session, HOUR);
+      return (await call("DELETE", `/assets/uploads/${uploadId}`)).status;
+    };
+    expect(await cancel()).toBe(first);
+    await cleanAt(began + 25 * HOUR + MINUTE);
+    expect(await runtime.deps.blobRefs.find(key)).toMatchObject({ state: "deleting" });
+    expect(await cancel()).toBe(503);
+    await runtime.deps.uploadSessions.save(session, HOUR);
+    expect((await complete(uploadId)).status).toBe(400);
+    expect((await direct(1, "b")).status).toBe(413);
+    for (const spy of again) spy.mockRestore();
+    expect(await cancel()).toBe(204);
+    await expectRoom(100);
+    expect(await stored()).toEqual([]);
+  });
+
+  test("keeps its room when one cleanup runs into the failed delete of another", async () => {
+    const began = Date.now();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { uploadId } = await send("asset", single(80), { size: 81 });
+    expect((await complete(uploadId)).status).toBe(422);
+    const { storage, blobRefs } = runtime.deps;
+    const broken = [vi.spyOn(storage, "delete"), vi.spyOn(storage as Required<typeof storage>, "deleteMany")].map((spy) => spy.mockRejectedValue(new Error("503")));
+    const list = blobRefs.listExpiredUploads.bind(blobRefs);
+    vi.spyOn(blobRefs, "listExpiredUploads").mockImplementationOnce(async (...args) => {
+      const due = await list(...args);
+      expect(due).toHaveLength(1);
+      await handleScheduled(runtime.deps);
+      return due;
+    });
+    await cleanAt(began + 40 * HOUR);
+    expect((await direct(21, "b")).status).toBe(413);
+    for (const spy of broken) spy.mockRestore();
+    await cleanAt(began + 40 * HOUR + MINUTE);
+    await expectRoom(100);
+    expect(await stored()).toEqual([]);
+  });
+
+  test("gets the same answer until its record is gone", async () => {
+    const began = Date.now();
+    const { uploadId } = await send("asset", inParts(80), { size: 81 });
+    const answer = await complete(uploadId);
+    vi.setSystemTime(began + 26 * HOUR - MINUTE);
+    expect(await complete(uploadId)).toEqual(answer);
+    vi.setSystemTime(began + 26 * HOUR + MINUTE);
+    expect((await complete(uploadId)).status).toBe(404);
+  });
+
+  test("leaves the version of a completion that was faster", async () => {
+    const { uploadId, key } = await send("version", single(80), { size: 80 });
+    const { storage } = runtime.deps;
+    const head = storage.head.bind(storage);
+    vi.spyOn(storage, "head").mockImplementationOnce(async (name) => {
+      expect((await complete(uploadId)).status).toBe(201);
+      return { ...(await head(name))!, size: 81 };
+    });
+    expect((await complete(uploadId)).status).toBe(201);
+    expect(await stored()).toContain(key);
+    await expectRoom(19);
+  });
+
+  test("again and again never leaves more in the store than the quota", async () => {
+    const began = Date.now();
+    const answers: number[] = [];
+    for (let i = 0; i < 4; i++) {
+      const { status, body: { uploadId } } = await open({ ...single(40), sha256: zeros(1) });
+      answers.push(status);
+      if (status !== 201) continue;
+      await runtime.deps.storage.put(`assets/${uploadId}/p.bin`, body(40), "application/octet-stream", 40, { sha256: zeros(40) });
+      expect((await complete(uploadId)).status).toBe(422);
+    }
+    expect(answers).toEqual([201, 201, 413, 413]);
+    expect(await stored()).toHaveLength(2);
+    await cleanAt(began + 2 * HOUR + MINUTE);
+    expect(await stored()).toEqual([]);
+    await expectRoom(100);
+  });
+});
+
+describe("the room of an upload that is over", () => {
+  test.each(["cancelled", "completed and deleted", "stored already"])("does not count again while the sweep takes its key: %s", async (how) => {
+    await start({ STORAGE_QUOTA_WORKSPACE_BYTES: "100", BLOB_STORAGE_ENABLED: "true" });
+    const { workspace } = (await call("POST", "/workspaces", JSON.stringify({ name: "W" }), { ...owner, ...JSON_TYPE })).body;
+    for (const id of ["a", "b"]) await runtime.deps.projects.save({ id, name: id, createdAt: 1, updatedAt: 1, ownerId: "u1", workspaceId: workspace.id });
+    const began = Date.now();
+    if (how === "stored already") {
+      const { status } = await call("POST", "/assets", new Uint8Array(30), {
+        ...owner, "X-Project-Id": "b", "Content-Type": "application/octet-stream", "Content-Length": "30", "X-Filename": "f.bin", "X-Content-SHA256": zeros(30),
+      });
+      expect(status).toBe(201);
+    }
+    const { uploadId } = (await open(how === "cancelled" ? inParts(30) : single(30))).body;
+    const key = `assets/${uploadId}/p.bin`;
+    if (how !== "cancelled") {
+      await runtime.deps.storage.put(key, body(30), "application/octet-stream", 30, { sha256: zeros(30) });
+      expect((await complete(uploadId)).status).toBe(201);
+    }
+    if (how !== "stored already") await call("DELETE", how === "cancelled" ? `/assets/uploads/${uploadId}` : `/assets/${uploadId}`);
+    expect(await runtime.deps.blobRefs.find(key)).toMatchObject({ state: "retired" });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { storage } = runtime.deps;
+    for (const spy of [vi.spyOn(storage, "delete"), vi.spyOn(storage as Required<typeof storage>, "deleteMany")]) spy.mockRejectedValue(new Error("503"));
+    await cleanAt(began + 50 * HOUR);
+    expect(await runtime.deps.blobRefs.find(key)).toMatchObject({ state: "deleting" });
+    expect((await direct(how === "stored already" ? 40 : 100, "b")).status).toBe(201);
   });
 });
 

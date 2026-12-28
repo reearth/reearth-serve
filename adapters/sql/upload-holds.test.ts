@@ -273,6 +273,8 @@ describe("the room that a presigned session holds", () => {
         : (await Promise.allSettled([complete(), sweep()])).reverse();
       expect(completed.status).toBe(first === "sweep" ? "rejected" : "fulfilled");
       expect(swept).toMatchObject({ value: first === "sweep" ? [session(id).key] : [] });
+      expect(await room(usage)).toBe(before);
+      if (first === "sweep") await blobs.finishDeleting([session(id).key], [], 3000);
       expect(await room(usage)).toBe(first === "sweep" ? before + 30 : before);
     }
   });
@@ -314,6 +316,16 @@ describe("the room that a presigned session holds", () => {
     expect(await room(usage)).toBe(100);
     await writes.createAsset({ asset: asset("a1", 60), usageScopes: SCOPES, original: { kind: "classic", key: session("a1").key } });
     expect(await room(usage)).toBe(40);
+  });
+
+  test("a deleted file does not count again when the sweep takes its key while no quota is set", async () => {
+    const { blobs, usage, writes } = stores({ project: 100 });
+    await blobs.reserve(session("a1"), 1000, reservation(30));
+    await writes.createAsset({ asset: asset("a1", 30), usageScopes: SCOPES, original: { kind: "classic", key: session("a1").key } });
+    await writes.deleteAsset({ asset: asset("a1", 30), usageScopes: SCOPES, cleanupPrefix: "assets/a1/" });
+    const { zeroSince } = (await blobs.find(session("a1").key))!;
+    expect(await stores({}).blobs.markDeleting([session("a1").key], zeroSince!, 3000)).toEqual([session("a1").key]);
+    expect(await room(usage)).toBe(100);
   });
 
   test("the expired ones are those that hold room, are open, and whose links are over", async () => {
