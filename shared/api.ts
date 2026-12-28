@@ -49,6 +49,8 @@ export function enumComponent<T extends z.ZodEnum>(ref: string, schema: T): T {
 
 // Only the document accepts future values. The server still checks the same Zod enum.
 export function responseEnum<T extends z.ZodEnum>(schema: T, ref?: string): T {
+  const requestRef = schema.meta()?.ref;
+  if (requestRef && (!ref || ref === requestRef)) throw new Error("A response enum needs a distinct component name");
   const open = schema.meta({ enum: undefined, "x-enum-varnames": undefined, "x-extensible-enum": schema.options });
   return ref ? component(ref, open) : open;
 }

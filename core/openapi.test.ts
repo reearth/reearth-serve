@@ -4,11 +4,17 @@ import { z } from "zod";
 import { createApp } from "./app";
 import { schemaRef } from "./openapi";
 import { docOnlyDeps } from "./openapi.testing";
-import { assetMetadataSchema, ERROR_CODES } from "../shared/api";
+import { ACTOR_TYPES } from "./event/model";
+import { assetMetadataSchema, certificateStatusSchema, ERROR_CODES, responseEnum, roleSchema } from "../shared/api";
 
 test("schemaRef points at a named component and rejects an unnamed schema", () => {
   expect(schemaRef(assetMetadataSchema)).toEqual({ $ref: "#/components/schemas/Asset" });
   expect(() => schemaRef(z.string())).toThrow(/component\(\)/);
+});
+
+test("a response enum cannot reuse its request component name", () => {
+  expect(() => responseEnum(roleSchema)).toThrow(/distinct/);
+  expect(() => responseEnum(roleSchema, "Role")).toThrow(/distinct/);
 });
 
 // External clients generate code from /api/v1/doc (oapi-codegen, for
@@ -243,6 +249,19 @@ describe("OpenAPI document", () => {
     });
   });
 
+  test("event order, replay status and credential role stay closed in requests", async () => {
+    const spec = await loadSpec();
+    const params = paramsOf(spec, spec.paths["/api/v1/projects/{id}/events"].get);
+    expect(params.find((p) => p.in === "query" && p.name === "order")?.schema).toEqual({
+      type: "string", enum: ["asc", "desc"],
+    });
+    const { schemas } = spec.components;
+    expect(schemas.ReplayWebhookRequest).toHaveProperty("properties.filter.properties.status", {
+      type: "string", const: "failed", "x-enum-varnames": ["ReplayWebhookRequestFilterStatusFailed"],
+    });
+    expect(schemas.IssueCompatCredentialRequest).toHaveProperty("properties.role", { $ref: "#/components/schemas/Role" });
+  });
+
   test("shared response lists advertise the same values as their request enums", async () => {
     const { schemas } = (await loadSpec()).components;
     for (const name of sharedEnums) {
@@ -250,6 +269,8 @@ describe("OpenAPI document", () => {
       expect(request, name).toHaveProperty("x-enum-varnames");
       expect(schemas[name + "Value"], name).toMatchObject({ "x-extensible-enum": request.enum });
     }
+    expect(schemas.Event).toHaveProperty("properties.actor.properties.type.x-extensible-enum", ACTOR_TYPES);
+    expect(schemas.SiteHost).toHaveProperty("properties.certificateStatus.anyOf.0.x-extensible-enum", certificateStatusSchema.options);
     expect(schemas.Job).toMatchObject({ properties: { status: { "x-extensible-enum": ["pending", "running", "completed", "failed"] } } });
     expect(schemas.Event).toMatchObject({ properties: { type: { "x-extensible-enum": (schemas.EventType as { enum: string[] }).enum } } });
   });

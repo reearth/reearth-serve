@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { EVENT_TYPES } from "../core/event/model";
+import { ACTOR_TYPES, EVENT_TYPES } from "../core/event/model";
 import { component } from "./api";
 
 export const EVENTS_DEFAULT_LIMIT = 50;
@@ -14,7 +14,7 @@ export const eventSchema = component("Event", z.object({
   timestamp: z.string().describe("ISO 8601, in UTC."),
   projectId: z.string(),
   actor: z.object({
-    type: z.string().meta({ "x-extensible-enum": ["user", "service", "system"] }),
+    type: z.string().meta({ "x-extensible-enum": ACTOR_TYPES }),
     id: z.string().nullable().describe("For a user, a random ID used only in this project's events. Null for the system."),
     userId: z.string().optional().describe("The user behind `id`. Absent once that person was erased."),
   }),

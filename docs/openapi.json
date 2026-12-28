@@ -2987,7 +2987,10 @@
             "properties": {
               "status": {
                 "type": "string",
-                "const": "failed"
+                "const": "failed",
+                "x-enum-varnames": [
+                  "ReplayWebhookRequestFilterStatusFailed"
+                ]
               },
               "after": {
                 "description": "Unix milliseconds. Only deliveries created then or later.",

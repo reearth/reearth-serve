@@ -91,7 +91,7 @@ export const testWebhookBodySchema = component("TestWebhookRequest", z.strictObj
 export const replayWebhookBodySchema = component("ReplayWebhookRequest", z.strictObject({
   eventIds: z.array(z.string().max(64)).min(1).max(MAX_REPLAY).optional(),
   filter: z.strictObject({
-    status: z.literal("failed"),
+    status: z.literal("failed").meta({ "x-enum-varnames": ["ReplayWebhookRequestFilterStatusFailed"] }),
     after: z.number().int().min(0).optional().describe("Unix milliseconds. Only deliveries created then or later."),
   }).optional(),
 }).refine((body) => (body.eventIds === undefined) !== (body.filter === undefined), { message: "give either eventIds or filter" })
