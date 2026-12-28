@@ -116,10 +116,10 @@ describe("listen", () => {
     expect(sent).toEqual(["evt_1", "evt_3"]);
   });
 
-  it("forwards each asset change once when several filters match", async () => {
+  it("forwards each asset change once, by an exact filter, a prefix or both", async () => {
     const stop = new AbortController();
     const sent: string[] = [];
-    await listen(["asset.access_changed", "asset.active_version_changed", "asset.*"], {
+    await listen(["asset.access_changed", "asset.*"], {
       page: async (cursor) => {
         if (cursor === "end") stop.abort();
         return { cursor: "end", events: [

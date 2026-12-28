@@ -112,17 +112,36 @@ converts events and deliveries left after 0024, including tests. It replaces
 each old filter with the exact current name. For each converted name it keeps
 the first occurrence. Other filters keep their order and duplicates.
 
-1. Update receivers and CLI filters. Save event cursors. Check the size of all
-   three tables against D1's statement limits before deploying.
-2. Pause webhook creates and edits. If upgrading from before 0024, also stop
-   all event writers and senders before either migration. Wait for in-flight
-   work to finish. D1 migrates before Worker deployment. Node migrates on
-   startup while older processes can still serve requests.
-3. Resume only when all instances have upgraded. If old names were written
-   during the upgrade, rerun the SQL in 0025 first. It creates no deliveries.
-   Replay missed events from the log and deduplicate by event ID.
-4. The release with 0024 reads the converted rows. If you roll back to it,
-   rerun the SQL in 0025 before upgrading again. The migration runs only once.
+**One Node server that already runs the release with migration 0024:** stop it
+and start the new release. Nothing else is needed.
+
+**Cloudflare, or several Node processes on one database:** the old release can
+still run after the migration, because D1 migrates before the Worker is
+deployed and the first new Node process migrates on startup. A webhook that is
+saved with an old filter in that time gets no more events. So pause creating
+and editing webhooks until every instance runs the new release, also when a
+deployment fails halfway. On Cloudflare, check the size of `events`,
+`webhook_deliveries` and `webhook_endpoints` against D1's statement limits
+first, because each statement reads its whole table.
+
+**From a release before 0024:**
+
+1. Save the cursor of every reader of the event list. Prepare receivers for
+   both names, also on retries of one delivery. Update the filters of
+   `webhook listen`.
+2. Stop everything that runs the old release before the first migration:
+   requests, test deliveries, scheduled work, senders and readers of the event
+   list. An old reader with a filter skips renamed events and moves its cursor
+   past them.
+3. Start the new release, then the readers from their saved cursors.
+
+**If an old process still wrote after the migration:** stop it and run the SQL of
+0025 again. This creates no missing deliveries. Start readers from the cursors
+saved before the upgrade, replay the missed events by ID, and deduplicate by
+event ID. Send affected test deliveries again, since the log has no tests.
+
+**Rollback:** the release with 0024 works with the converted rows. Run the SQL of
+0025 again before the next upgrade, because the migration runs only once.
 
 #### Actors
 
