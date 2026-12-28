@@ -260,6 +260,7 @@ export async function login(
   flags: LoginFlags,
   {
     openBrowser = open as (url: string) => Promise<unknown>,
+    progress = console.log,
     port = CALLBACK_PORT,
     timeoutMs = LOGIN_TIMEOUT_MS,
   } = {},
@@ -284,8 +285,8 @@ export async function login(
     authUrl.searchParams.set("code_challenge_method", "S256");
     if (audience) authUrl.searchParams.set("audience", audience);
 
-    console.log("Opening browser for login...");
-    console.log(`If the browser doesn't open, visit:\n  ${authUrl.toString()}`);
+    progress("Opening browser for login...");
+    progress(`If the browser doesn't open, visit:\n  ${authUrl.toString()}`);
     const [code] = await Promise.all([
       callback.code,
       openBrowser(authUrl.toString()).catch(() => console.error("Could not open a browser. Visit the address above.")),
@@ -322,17 +323,13 @@ export function logout(): void {
  */
 export function whoami(creds: Credentials | null, json: boolean): void {
   if (!creds) {
-    console.log("Not logged in.");
-    process.exitCode = 1;
-    return;
+    throw new Error("Not logged in.");
   }
 
   // Decode JWT payload (no verification — just display)
   const parts = creds.accessToken.split(".");
   if (parts.length !== 3) {
-    console.log("Invalid token format.");
-    process.exitCode = 1;
-    return;
+    throw new Error("Invalid token format.");
   }
 
   const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString()) as Record<string, unknown>;

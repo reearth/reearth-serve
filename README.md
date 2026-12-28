@@ -674,7 +674,7 @@ npm run cli -- file thumb <id> --size xs        # download xs thumbnail (default
 npm run cli -- file thumb <id> --size md --url  # print URL without downloading
 npm run cli -- file thumb <id> --regenerate     # generate all sizes again, for the active version
 npm run cli -- file thumb <id> --regenerate --version-id <vid>   # for this version
-npm run cli -- file cp -r <id>:. ./out --password   # protected asset: prompts, then sends Basic
+npm run cli -- file cp -r <id> ./out --password   # protected asset: prompts, then sends Basic
 REEARTH_SERVE_SITE_PASSWORD=… npm run cli -- file sync <id> ./local   # same, non-interactive
 # Without a password, `file cp` and `file sync` send your login token, which opens a restricted asset
 
@@ -720,8 +720,10 @@ npm run cli -- logout
 
 # Global options
 npm run cli -- --endpoint https://example.com upload myfile.geojson
-npm run cli -- --json asset show <id>           # JSON output
+npm run --silent cli -- --json asset show <id>  # --silent keeps the npm banner out of script output
 ```
+
+With `--json`, a failure exits with code 1 and writes one line to standard output with `ok: false`, an `error` message and, when available, `status`, `code` and field `errors`. If `file ls` fails partway through, that line follows the files already listed. A failed `health` check prints the server's response only for HTTP 200 with `ok: false`. HTTP errors use the usual failure line.
 
 `login` opens the browser and waits up to five minutes for the answer on `http://localhost:18920/callback`, so register that URL with the provider. `--audience` is the API audience to request: set it to the server's `OIDC_AUDIENCE`. Some providers, such as Auth0, return an opaque access token without it, and `login` then fails and saves nothing. `REEARTH_SERVE_OIDC_ISSUER`, `REEARTH_SERVE_CLIENT_ID` and `REEARTH_SERVE_OIDC_AUDIENCE` work in place of the flags, and a successful login saves all three values for the next one. When the provider lists the `offline_access` scope, `login` requests it and the CLI renews the access token by itself. The tokens are stored in `~/.config/reearth-serve/credentials.json`, readable by you only.
 

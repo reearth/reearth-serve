@@ -638,6 +638,21 @@ describe("SqlJobStore", () => {
 
     expect((await jobs.listStuckAssets(10)).map((j) => j.id)).toEqual(["j1"]);
   });
+
+  test("listStuckAssets skips a deleted original even after an older release rewrites the asset", async () => {
+    const sql = db();
+    const jobs = new SqlJobStore(sql);
+    await new SqlMetadataStore(sql).save(asset({ status: "extracting", integrity: "verified", sha256: "a".repeat(64) }), 3600);
+    await jobs.save(job({ status: "completed" }));
+    expect(await jobs.listStuckAssets(10)).toHaveLength(1);
+
+    await sql.execute("UPDATE assets SET original_deleted_at = 1, size = 0, sha256 = NULL WHERE id = 'a1'");
+    expect(await jobs.listStuckAssets(10)).toEqual([]);
+
+    const columns = "id, filename, content_type, size, created_at, expires_at, status, integrity, sha256";
+    await sql.execute(`INSERT OR REPLACE INTO assets (${columns}) SELECT ${columns} FROM assets WHERE id = 'a1'`);
+    expect(await jobs.listStuckAssets(10)).toEqual([]);
+  });
 });
 
 describe("SqlCleanupPendingStore", () => {

@@ -27,7 +27,7 @@ import { compatDeleteByProject } from "./compat";
 import { CALLER_HAS_ROLE } from "./members";
 import { storageKey } from "../../core/asset/usecase/shared";
 import { CLEANUP_REQUEUE, EXPIRED } from "./cleanup";
-import { originalUserMetaSteps, VERSION_ROWS } from "./original-versions";
+import { ORIGINAL_GONE, originalUserMetaSteps, VERSION_ROWS } from "./original-versions";
 import { rowToModel, modelToRow, encodeCursor, decodeCursor, queryAll, queryFirst } from "./helpers";
 import { EventRecorder } from "./events";
 import {
@@ -347,7 +347,7 @@ export class SqlJobStore implements JobStore {
            AND j.type = 'archive-extraction'
            AND j.version_id IS NULL
            AND a.status IN ('pending', 'extracting')
-           AND a.original_deleted_at IS NULL
+           AND NOT ${ORIGINAL_GONE}
          ORDER BY j.updated_at ASC
          LIMIT ?1`,
       [limit],
