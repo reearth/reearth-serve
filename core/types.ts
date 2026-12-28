@@ -77,6 +77,12 @@ export type ContextDeps = {
   requestLimits: RequestLimits;
   storageUsage: StorageUsageStore;
   pendingCleanup: CleanupPendingStore;
+  /**
+   * Keeps work going after the answer to a request. The work must not reject,
+   * and must be work that a later run repeats when it is cut off. Where a
+   * runtime has no such means, the request waits for it.
+   */
+  afterAnswer?: (work: Promise<void>) => void;
   /** The ledger of stored originals (ADR-017 §3, §5): reservations, references and the sweep. */
   blobRefs: BlobRefStore;
   anonymousUploadEnabled: boolean;

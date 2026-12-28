@@ -10,6 +10,7 @@ import {
 import { siteFixture, SUFFIX } from "../../adapters/memory/site-fixture";
 import { WebCryptoDeliveryTokenCodec } from "../../adapters/webcrypto/delivery-token";
 import { versionThumbKey } from "../asset/usecase/shared";
+import { originalKey } from "../blob/model";
 import { thumbnailFilename } from "../thumbnail/sizes";
 import { parseRedirects } from "../site/rules";
 import { parseDeliveryTokenKeys, toUnixSeconds, type AssetPath, type UnixSeconds } from "./token";
@@ -101,6 +102,46 @@ describe("a token that covers the read", () => {
     const child = await app.request(`/files/${ASSET_ID}/docs/?v=2&${q(await mint({ prefix: "docs" }))}`);
     expect(child.status).toBe(200);
     expect(await child.text()).toBe(DOCS_HTML);
+  });
+
+  test.each([
+    { kind: "asset", assetId: SINGLE_FILE_ID, versionId: null, name: "data.geojson" },
+    { kind: "version", assetId: ASSET_ID, versionId: VERSION_ID, name: "map 100%.geojson" },
+  ])("a single-file $kind matches the stored filename at every path", async ({ assetId, versionId, name }) => {
+    const { app, versions, storage, geojson } = await tokenFixture();
+    if (versionId) {
+      const version = {
+        id: versionId, assetId, version: 1, createdAt: 0, filename: name,
+        contentType: "application/geo+json", size: geojson.length, type: "file", status: "ready",
+      } as const;
+      versions.versions.set(versionId, version);
+      await storage.put(originalKey(version), new Response(geojson).body!, version.contentType, version.size);
+    }
+    const base = `/files/${versionId ?? assetId}/`;
+    const other = await mint({ assetId, versionId, prefix: "other/" });
+    const file = await mint({ assetId, versionId, prefix: name });
+    const all = await mint({ assetId, versionId });
+    const path = encodeURIComponent(name);
+    for (const [token, url, status] of [
+      [other, path, 403], [other, "other/zzz", 403],
+      [file, path, 200], [file, "elsewhere", 200], [file, "", 200], [all, "elsewhere", 200],
+    ] as const) {
+      const res = await app.request(`${base}${url}?${q(token)}`);
+      expect.soft(res.status, url).toBe(status);
+      if (status === 200) expect.soft(await res.text(), url).toBe(geojson);
+    }
+    expectRefusal(await app.request(base + "other/zzz", { headers: { "X-Serve-Token": other } }), 403);
+    expectRefusal(await app.request(base + path, { headers: { Cookie: `serve_token=${file}` } }), 401);
+  });
+
+  test("a prefix naming the zip covers the archive itself only", async () => {
+    const { app } = await tokenFixture();
+    const zip = await mint({ prefix: "site.zip" });
+    for (const id of [ASSET_ID, VERSION_ID]) {
+      const res = await app.request(`/files/${id}/site.zip?${q(zip)}`);
+      expect(await res.text()).toBe("PK\x03");
+      expectRefusal(await app.request(`/files/${id}/index.html?${q(zip)}`), 403);
+    }
   });
 
   test("an archive entry under an escaped slash or a literal percent sign", async () => {

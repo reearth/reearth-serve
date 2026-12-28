@@ -66,9 +66,9 @@ export async function authorizeWorkspace(
   });
 }
 
-/** A program owns no project. */
+/** Who may reach a project without a workspace by ownership. */
 export function ownerIdOf(user: AuthUser): string | null {
-  return user.clientId ? null : user.id;
+  return user.clientId || user.workspacesOnly ? null : user.id;
 }
 
 export async function authorizeProject(

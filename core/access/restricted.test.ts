@@ -126,13 +126,14 @@ describe("without a valid bearer", () => {
 });
 
 describe("a verified caller", () => {
-  test("a non-member gets the status and body a missing asset gets", async () => {
+  test("a non-member gets the same status, headers and body as for a missing asset", async () => {
     const { app } = await restrictedFixture();
     const stranger = { Authorization: `Bearer ${await token("stranger")}` };
     const res = await app.request(`/files/${ASSET_ID}`, { headers: stranger });
     const missing = await app.request("/files/0000000000000000", { headers: stranger });
     expectRefusal(res, 404);
     expect(missing.status).toBe(404);
+    expect(Object.fromEntries(res.headers)).toEqual(Object.fromEntries(missing.headers));
     expect(await res.json()).toEqual(await missing.json());
   });
 
