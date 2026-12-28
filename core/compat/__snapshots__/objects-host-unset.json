@@ -447,6 +447,7 @@
   "headers": {
    "access-control-allow-origin": "*",
    "access-control-expose-headers": "WWW-Authenticate, Retry-After",
+   "cache-control": "no-store",
    "content-type": "application/json",
    "vary": "Origin",
    "x-content-type-options": "nosniff"
@@ -458,6 +459,7 @@
   "headers": {
    "access-control-allow-origin": "*",
    "access-control-expose-headers": "WWW-Authenticate, Retry-After",
+   "cache-control": "no-store",
    "content-type": "application/json",
    "vary": "Origin",
    "x-content-type-options": "nosniff"
@@ -469,6 +471,7 @@
   "headers": {
    "access-control-allow-origin": "*",
    "access-control-expose-headers": "WWW-Authenticate, Retry-After",
+   "cache-control": "no-store",
    "content-type": "application/json",
    "vary": "Origin",
    "x-content-type-options": "nosniff"
@@ -2672,6 +2675,7 @@
   "headers": {
    "access-control-allow-origin": "*",
    "access-control-expose-headers": "WWW-Authenticate, Retry-After",
+   "cache-control": "no-store",
    "content-type": "application/json",
    "vary": "Origin",
    "x-content-type-options": "nosniff"
@@ -2683,6 +2687,7 @@
   "headers": {
    "access-control-allow-origin": "*",
    "access-control-expose-headers": "WWW-Authenticate, Retry-After",
+   "cache-control": "no-store",
    "content-type": "application/json",
    "vary": "Origin",
    "x-content-type-options": "nosniff"
@@ -4118,6 +4123,7 @@
   "headers": {
    "access-control-allow-origin": "*",
    "access-control-expose-headers": "WWW-Authenticate, Retry-After",
+   "cache-control": "no-store",
    "content-type": "application/json",
    "vary": "Origin",
    "x-content-type-options": "nosniff"
