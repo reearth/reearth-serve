@@ -18,6 +18,11 @@ export function output(data: unknown, json: boolean) {
   }
 }
 
+export function formatExpiry(at: number | null | undefined): string {
+  if (at == null || at <= 0) return "never";
+  return new Date(at).toISOString();
+}
+
 export function formatAsset(asset: AssetMetadata): string {
   const lines = [
     `ID:           ${asset.id}`,
@@ -25,7 +30,7 @@ export function formatAsset(asset: AssetMetadata): string {
     `Content-Type: ${asset.contentType}`,
     `Size:         ${formatBytes(asset.size)}`,
     `Created:      ${new Date(asset.createdAt).toISOString()}`,
-    `Expires:      ${new Date(asset.expiresAt).toISOString()}`,
+    `Expires:      ${formatExpiry(asset.expiresAt)}`,
   ];
   if (asset.contentEncoding) lines.push(`Encoding:     ${asset.contentEncoding}`);
   if (asset.originalSize) lines.push(`Original:     ${formatBytes(asset.originalSize)}`);
@@ -95,8 +100,8 @@ export function formatJob(job: Job): string {
     `Updated:   ${new Date(job.updatedAt).toISOString()}`,
   ];
   if (job.failureClass) lines.push(`Failure class: ${job.failureClass}`);
-  if (job.startedAt) lines.push(`Started:   ${new Date(job.startedAt).toISOString()}`);
-  if (job.completedAt) lines.push(`Completed: ${new Date(job.completedAt).toISOString()}`);
+  if (job.startedAt != null) lines.push(`Started:   ${new Date(job.startedAt).toISOString()}`);
+  if (job.completedAt != null) lines.push(`Completed: ${new Date(job.completedAt).toISOString()}`);
   if (job.totalFiles) {
     const pct = job.fileCount ? Math.round((job.fileCount / job.totalFiles) * 100) : 0;
     lines.push(`Progress:  ${job.fileCount ?? 0}/${job.totalFiles} files (${pct}%)`);

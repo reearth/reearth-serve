@@ -23,7 +23,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function serve(entries: FileEntry[], bodies: Record<string, string | number>): Promise<string> {
+type ListedFile = Omit<FileEntry, "hash"> & { hash?: string | number | null };
+
+async function serve(entries: ListedFile[], bodies: Record<string, string | number>): Promise<string> {
   server = createServer((req, res) => {
     if (req.url === `/api/v1/assets/${ASSET}/files`) {
       res.setHeader("Content-Type", "application/x-ndjson");
@@ -127,4 +129,15 @@ test("cp -r --json counts them", async () => {
   const endpoint = await serve(MIXED, MIXED_BODIES);
   const logs = await copyAll(endpoint, mkdtempSync(join(tmpdir(), "serve-cp-")), true);
   expect(JSON.parse(logs[0])).toMatchObject({ ok: true, count: 1, skipped: 0, unavailable: 1, undecodable: 1 });
+});
+
+test.each([undefined, null, 0, "other:123"])("sync replaces a same-size edit with hash %s", async (hash) => {
+  const entry = { path: "note.txt", size: 4, contentType: "text/plain", hash };
+  const endpoint = await serve([entry], { "note.txt": "note" });
+  const dest = mkdtempSync(join(tmpdir(), "serve-sync-"));
+  const file = join(dest, "note.txt");
+  writeFileSync(file, "edit");
+  const logs = await sync(endpoint, dest, true);
+  expect(JSON.parse(logs[0])).toMatchObject({ downloaded: 1, skipped: 0 });
+  expect(readFileSync(file, "utf8")).toBe("note");
 });

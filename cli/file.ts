@@ -228,7 +228,7 @@ export function registerFileCommands(program: Command, file: Command) {
 
   file
     .command("sync")
-    .description("Sync asset files to a local directory (SHA-256 / MD5 / size diff)")
+    .description("Sync asset files to a local directory (SHA-256 / MD5 / CRC-32)")
     .argument("<asset-id>", "Asset ID")
     .argument("<dest-dir>", "Local destination directory")
     .option("--delete", "Remove local files not present in the remote asset")

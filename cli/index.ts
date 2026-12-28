@@ -1,7 +1,7 @@
 import { Command, CommanderError } from "commander";
 import { PATHS } from "../shared/paths";
 import type { AssetMetadata, AssetVersion, CreateSignedUrlBody, Job, SignedUrl } from "../shared/api";
-import { apiGet, apiPost, apiPatch, apiPut, apiDelete, output, formatAsset, formatJob, formatVersion, formatBytes, lostFiles, freshCredentials, parseDuration, parseOnOff, printError, promptPasswordTwice } from "./helpers";
+import { apiGet, apiPost, apiPatch, apiPut, apiDelete, output, formatAsset, formatExpiry, formatJob, formatVersion, formatBytes, lostFiles, freshCredentials, parseDuration, parseOnOff, printError, promptPasswordTwice } from "./helpers";
 import { doUpload, doUploadVersion } from "./upload";
 import { registerFileCommands } from "./file";
 import { registerHostCommands } from "./host";
@@ -141,11 +141,7 @@ asset
   .action(async (id: string) => {
     const opts = program.opts<{ endpoint: string; json: boolean }>();
     const data = await apiPost<{ job: Job }>(opts.endpoint, PATHS.assetExtract(id));
-    if (opts.json) {
-      output(data, true);
-    } else {
-      console.log(formatJob(data.job));
-    }
+    printJob(data, opts.json);
   });
 
 asset
@@ -265,7 +261,7 @@ asset
       output(data, true);
     } else {
       console.log(`Token:      ${data.token}`);
-      console.log(`Expires at: ${new Date(data.expiresAt).toISOString()}`);
+      console.log(`Expires:    ${formatExpiry(data.expiresAt)}`);
       console.log(`URL:        ${data.urlTemplate}`);
       console.log("Replace {path} with a path inside the asset, or send the token as the X-Serve-Token header.");
     }
@@ -403,6 +399,13 @@ asset
     }
   });
 
+type JobResponse = Job | { job: Job };
+
+function printJob(response: JobResponse, json: boolean) {
+  const data = "job" in response ? response : { job: response };
+  output(json ? data : formatJob(data.job), json);
+}
+
 // job
 const job = program
   .command("job")
@@ -442,12 +445,8 @@ job
   .argument("<id>", "Job ID")
   .action(async (id: string) => {
     const opts = program.opts<{ endpoint: string; json: boolean }>();
-    const data = await apiGet<Job>(opts.endpoint, PATHS.job(id));
-    if (opts.json) {
-      output(data, true);
-    } else {
-      console.log(formatJob(data));
-    }
+    const data = await apiGet<JobResponse>(opts.endpoint, PATHS.job(id));
+    printJob(data, opts.json);
   });
 
 job
@@ -456,12 +455,8 @@ job
   .argument("<id>", "Job ID")
   .action(async (id: string) => {
     const opts = program.opts<{ endpoint: string; json: boolean }>();
-    const data = await apiPost<Job>(opts.endpoint, PATHS.jobRetry(id));
-    if (opts.json) {
-      output(data, true);
-    } else {
-      console.log(formatJob(data));
-    }
+    const data = await apiPost<JobResponse>(opts.endpoint, PATHS.jobRetry(id));
+    printJob(data, opts.json);
   });
 
 // file

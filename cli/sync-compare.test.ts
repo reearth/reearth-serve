@@ -49,15 +49,17 @@ describe("isUnchanged", () => {
     expect(await isUnchanged({ ...base, hash: "crc32:00000000" }, path)).toBe(false);
   });
 
-  test("an unknown hash scheme falls back to size", async () => {
+  test("an unknown hash scheme requires a download", async () => {
     const path = await localFile();
-    expect(await isUnchanged({ ...base, hash: "blake3:abc" }, path)).toBe(true);
+    expect(await isUnchanged({ ...base, hash: "blake3:abc" }, path)).toBe(false);
     expect(await isUnchanged({ ...base, hash: "blake3:abc", size: 1 }, path)).toBe(false);
   });
 
-  test("with no hash at all, size decides", async () => {
+  test("a matching size needs a comparable hash", async () => {
     const path = await localFile();
-    expect(await isUnchanged(base, path)).toBe(true);
+    expect(await isUnchanged(base, path)).toBe(false);
+    expect(await isUnchanged({ ...base, sha256: sha, integrity: "pending" }, path)).toBe(false);
+    expect(await isUnchanged({ ...base, sha256: sha, integrity: "verified", contentEncoding: "gzip" }, path)).toBe(false);
     expect(await isUnchanged({ ...base, size: 1 }, path)).toBe(false);
   });
 });

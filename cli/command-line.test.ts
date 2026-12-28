@@ -159,3 +159,41 @@ test("help and version still print text", { timeout: 60_000 }, async () => {
   expect(await cli("--json", "asset", "--help")).toMatchObject({ code: 0, stdout: expect.stringContaining("Usage:") });
   expect(await cli("--version", "--json")).toMatchObject({ code: 0, stdout: expect.stringMatching(/^\d+\./) });
 });
+
+test.each([
+  [undefined, "never"], [null, "never"], [0, "never"], [-1, "never"], [1000, "1970-01-01T00:00:01.000Z"],
+] as const)("asset and signed URL expiry at %s", { timeout: 60_000 }, async (expiresAt, expected) => {
+  reply = { status: 200, body: JSON.stringify({ asset: { id: "a", filename: "note.txt", contentType: "text/plain", createdAt: 0, size: 1, expiresAt } }) };
+  const asset = await cli("asset", "show", "a");
+  expect(asset.code).toBe(0);
+  expect(asset.stdout).toContain("Expires:      " + expected);
+  reply.body = JSON.stringify({ expiresAt, token: "example", urlTemplate: "example" });
+  const signed = await cli("asset", "sign", "a");
+  expect(signed.code).toBe(0);
+  expect(signed.stdout).toContain("Expires:    " + expected);
+});
+
+test.each(["show", "retry"])("job %s prints one job envelope for either response", { timeout: 60_000 }, async (command) => {
+  const job = { id: "j", assetId: "a", type: "archive-extraction", status: "pending", updatedAt: 0, extra: true };
+  for (const body of [job, { job }]) {
+    reply = { status: 200, body: JSON.stringify(body) };
+    const json = await cli("job", command, "j", "--json");
+    expect(json.code).toBe(0);
+    expect(JSON.parse(json.stdout)).toEqual({ job });
+  }
+});
+
+test.each([
+  ["show", undefined], ["retry", null], ["show", 0], ["retry", 1000],
+] as const)("job %s formats optional dates at %s", { timeout: 60_000 }, async (command, at) => {
+  const job = { id: "j", assetId: "a", type: "archive-extraction", status: "pending", updatedAt: 0, startedAt: at, completedAt: at };
+  reply = { status: 200, body: JSON.stringify(at == null ? { job } : job) };
+  const result = await cli("job", command, "j");
+  expect(result.code).toBe(0);
+  expect(result.stdout).toContain("Status:    pending");
+  if (at == null) expect(result.stdout).not.toMatch(/Started:|Completed:/);
+  else {
+    expect(result.stdout).toContain("Started:   " + new Date(at).toISOString());
+    expect(result.stdout).toContain("Completed: " + new Date(at).toISOString());
+  }
+});

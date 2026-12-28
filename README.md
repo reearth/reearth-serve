@@ -668,7 +668,7 @@ npm run cli -- file ls -l <id> tiles/           # detailed list with prefix filt
 npm run cli -- file cp <id>:tileset.json .       # download single file
 npm run cli -- file cp -r <id>:tiles/ ./out     # recursive download
 npm run cli -- file cp -rf <id>:tiles/ ./out    # recursive + overwrite
-npm run cli -- file sync <id> ./local           # SHA-256 / MD5 / size diff sync
+npm run cli -- file sync <id> ./local           # SHA-256 / MD5 / CRC-32 comparison
 npm run cli -- file sync --delete <id> ./local  # sync + remove extra local files
 npm run cli -- file thumb <id> --size xs        # download xs thumbnail (default md)
 npm run cli -- file thumb <id> --size md --url  # print URL without downloading
@@ -735,7 +735,7 @@ With `--json`, a failure exits with code 1 and writes one line to standard outpu
 - `verification_stopped` (that verification ran out of retries): the CLI stops at once and prints the job to run again with `job retry <id>`.
 - `blob_unavailable` (a concurrent change on the server kept the upload from being stored): the CLI uploads again at once, up to twice.
 
-`file sync` compares each file by the server's SHA-256 when the listing has one that is `verified` and the file is not stored gzipped, and skips a file whose local copy has the same size and hash. Otherwise it compares the MD5 in the listing's `hash` (the store's ETag for a single file, which is not an MD5 after a multipart upload) and, when there is none, the size. Assets stored before hashes were recorded, uploads still pending verification, and extracted archive entries listed without a SHA-256 use the MD5 or size. Local files are hashed only when a comparison needs it, by streaming.
+`file sync` skips a file only when it can compare hashes. It checks the size and verified SHA-256 when the stored bytes match the form downloaded to disk. Otherwise it tries the listing's `md5:` hash or, for a zip entry read in place, its `crc32:` hash and size. A multipart ETag is not an MD5. If the hash is missing or uses an unknown scheme, the CLI downloads the file even when the sizes match.
 
 ## Roadmap
 
