@@ -94,7 +94,7 @@ function useUp(key: string, now: number, guard: SqlGuard): SqlStatement[] {
 const ON_KNOWN_KEY =
   `ON CONFLICT(key) DO UPDATE SET
      state = 'retired', zero_since = MAX(zero_since, excluded.zero_since), updated_at = excluded.updated_at
-   WHERE state IN ('uploading', 'deleting')`;
+   WHERE state IN ('uploading', 'cancelled', 'deleting')`;
 
 /** Record an object no row uses for deletion after its grace period. */
 function retire({ key, since }: Retirement, now: number, guard: SqlGuard): SqlStatement {
@@ -295,7 +295,7 @@ function unclaimedIndexKey(key: string): string | undefined {
  */
 const RESERVATION_LATENESS_MS = 60 * 60 * 1000;
 
-const SWEEP_STATES = ["deleting", "ready", "retired", "uploading"] as const satisfies readonly BlobState[];
+const SWEEP_STATES = ["deleting", "ready", "retired", "uploading", "cancelled"] as const satisfies readonly BlobState[];
 
 export class SqlBlobRefStore implements BlobRefStore {
   private readonly holds: UploadHolds;
@@ -342,6 +342,13 @@ export class SqlBlobRefStore implements BlobRefStore {
     await this.db.batch(objects.map((key) => retire({ key, since: now }, now, noRow(rowId))));
   }
 
+  async cancel(key: string, now: number): Promise<boolean> {
+    const { rowsAffected } = await this.db.execute(
+      "UPDATE blob_refs SET state = 'cancelled', updated_at = ?2 WHERE key = ?1 AND state IN ('uploading', 'cancelled')", [key, now],
+    );
+    return rowsAffected > 0;
+  }
+
   listExpiredUploads(before: number, limit: number): Promise<ExpiredUpload[]> {
     return this.holds.expired(before, limit);
   }
@@ -363,7 +370,7 @@ export class SqlBlobRefStore implements BlobRefStore {
                 SELECT json_extract(k.value, '$.index'), 0, 'retired', r.zero_since, ?3, ?3
                   FROM json_each(?1) k JOIN blob_refs r ON r.key = json_extract(k.value, '$.key')
                  WHERE json_extract(k.value, '$.index') IS NOT NULL
-                   AND r.ref_count = 0 AND r.state = 'uploading' AND r.zero_since <= ?2 AND r.key NOT IN (${USED_AS_CLASSIC})
+                   AND r.ref_count = 0 AND r.state IN ('uploading', 'cancelled') AND r.zero_since <= ?2 AND r.key NOT IN (${USED_AS_CLASSIC})
               ON CONFLICT(key) DO NOTHING`,
         args: [sweepKeys(keys), zeroBefore, now],
       },
@@ -378,7 +385,7 @@ export class SqlBlobRefStore implements BlobRefStore {
       },
       {
         sql: `DELETE FROM blob_refs
-                WHERE key IN (${SWEEP_KEYS}) AND state IN ('uploading', 'retired') AND zero_since <= ?2
+                WHERE key IN (${SWEEP_KEYS}) AND state IN ('uploading', 'cancelled', 'retired') AND zero_since <= ?2
                   AND key IN (${USED_AS_CLASSIC})`,
         args: [sweepKeys(keys), zeroBefore],
       },

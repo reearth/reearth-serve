@@ -288,7 +288,8 @@ uses. Five rules hold at every moment:
    more after it was sent, by its own clock. Otherwise one that is executed a
    second time after the sweep would bring the key back without its object.
 2. `ready` means that the bytes are stored and their hash is confirmed. A
-   reservation is `uploading`.
+   reservation is `uploading`. One that was cancelled while its URL still
+   works is `cancelled`: no row can use it, and the sweep treats it alike.
 3. A row takes its bytes only from its own upload's `uploading` reservation
    or from a `ready` blob. The check is part of the batch that writes the row;
    when it fails, nothing of the batch is written.
@@ -304,6 +305,7 @@ uses. Five rules hold at every moment:
      │                                                              ▲
      ├── classic row written ──▶ (no record)                        │
      ├── given up, shared or adopted ──▶ retired ───────────────────┤
+     ├── cancelled while its URL works ──▶ cancelled ───────────────┤
      └── never finished ────────────────────────────────────────────┘
 ```
 

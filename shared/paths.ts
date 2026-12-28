@@ -6,6 +6,7 @@ export const PATHS = {
   assets: `${API_V1}/assets`,
   asset: (id: string) => `${API_V1}/assets/${id}`,
   uploads: `${API_V1}/assets/uploads`,
+  upload: (id: string) => `${API_V1}/assets/uploads/${id}`,
   completeUpload: (id: string) => `${API_V1}/assets/uploads/${id}/complete`,
   assetExtract: (id: string) => `${API_V1}/assets/${id}/extract`,
   assetUpload: (id: string) => `${API_V1}/assets/${id}`,
