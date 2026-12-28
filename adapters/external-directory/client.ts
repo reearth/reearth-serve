@@ -171,16 +171,29 @@ if (import.meta.vitest) {
       expect(new Headers(init.headers).get("Authorization")).toBe(`Bearer ${TOKEN}`);
     });
 
-    test("each call counts under its own name in the request that made it", async () => {
-      const { client } = clientAnswering(async (url) =>
-        Response.json(url.endsWith("/me") ? { id: "u1" } : url.endsWith("/check") ? { allowed: true } : [workspace]));
+    test("each call counts under its own name, with its time, in the request that made it", async () => {
+      let now = 0;
+      vi.spyOn(performance, "now").mockImplementation(() => now);
+      const { client } = clientAnswering(async (url) => {
+        const [ms, body] = url.endsWith("/me") ? [30, { id: "u1" }] : url.endsWith("/check") ? [20, { allowed: true }] : [50, [workspace]];
+        await Promise.resolve();
+        now += ms as number;
+        return Response.json(body);
+      });
       const times = new RequestTimes();
       await within(times, async () => {
         await client.me(credential);
         await client.workspacesOf(credential, "u1");
         for (const action of ["read", "delete"] as const) await client.checkPermission(credential, { kind: "workspace", action, workspaceAlias: "team" as WorkspaceAlias });
       });
-      expect(times.soFar().directory).toMatchObject({ me: { calls: 1 }, list: { calls: 1 }, check: { calls: 2 } });
+      expect(times.soFar().directory).toEqual({ me: { calls: 1, ms: 30 }, list: { calls: 1, ms: 50 }, check: { calls: 2, ms: 40 } });
+    });
+
+    test("a refused call counts too", async () => {
+      const { client } = clientAnswering(async () => new Response(null, { status: 401 }));
+      const times = new RequestTimes();
+      await expect(within(times, () => client.me(credential))).rejects.toBeInstanceOf(UnknownAccountError);
+      expect(times.soFar().directory).toMatchObject({ me: { calls: 1 } });
     });
 
     test("an empty user id makes the directory unavailable", async () => {

@@ -350,6 +350,15 @@ describe.each(RUNTIMES)("one line for each request on %s", (runtime) => {
     expect(JSON.parse(lines[0])).toMatchObject({ route: "/api/v1/projects", directory: { me: { calls: 1 }, list: { calls: 1 } } });
   });
 
+  test("two requests that share one look-up of their caller count it once", async () => {
+    const up = await world(runtime, { EXTERNAL_DIRECTORY_URL: `https://directory-shared-${runtime}.example.test` });
+    const from = written.length;
+    await Promise.all([1, 2].map(() => up.ask({ host: HOSTS.api, path: `/api/v1/projects?workspaceId=${MARK}-workspace`, headers: up.user })));
+    const asked = written.slice(from).map((line) => (JSON.parse(line) as Line).directory);
+    expect(asked.map((directory) => directory?.list?.calls)).toEqual([1, 1]);
+    expect(asked.map((directory) => directory?.me?.calls ?? 0).sort()).toEqual([0, 1]);
+  });
+
   test("the marks were there to be found", async () => {
     const rows = await w.sql.execute("SELECT id, filename, project_id FROM assets");
     expect(rows.rows.every((row) => holdsMark(String(row.project_id)) && holdsMark(String(row.filename)))).toBe(true);

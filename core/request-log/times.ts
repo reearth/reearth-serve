@@ -68,7 +68,7 @@ export class RequestTimes {
     this.#route ??= route;
   }
 
-  /** The place of the database, as the database itself names it. */
+  /** The place of the database, as the database itself names it. The first one stays. */
   databaseIn(region: string | undefined): void {
     this.#dbRegion ??= region;
   }
@@ -76,13 +76,14 @@ export class RequestTimes {
   soFar(): { ms: number; route: Route | null; dbRegion: string | undefined; directory: Partial<Record<DirectoryCall, Wait>> } & Record<WaitKind, Wait> {
     const now = clock();
     const of = (kind: WaitKind) => this.#tallies.get(kind)?.at(now) ?? { calls: 0, ms: 0 };
-    const asked = DIRECTORY_CALLS.flatMap((call) => {
+    const directory: Partial<Record<DirectoryCall, Wait>> = {};
+    for (const call of DIRECTORY_CALLS) {
       const tally = this.#tallies.get(`directory.${call}`);
-      return tally ? [[call, tally.at(now)]] : [];
-    });
+      if (tally) directory[call] = tally.at(now);
+    }
     return {
       ms: Math.round(now - this.#started), route: this.#route, dbRegion: this.#dbRegion,
-      db: of("db"), store: of("store"), kv: of("kv"), queue: of("queue"), directory: Object.fromEntries(asked),
+      db: of("db"), store: of("store"), kv: of("kv"), queue: of("queue"), directory,
     };
   }
 }

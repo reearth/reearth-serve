@@ -115,9 +115,16 @@ describe("the words of a line", () => {
     expect(lines[1]).not.toHaveProperty("directory");
   });
 
-  test.each([["APAC", "APAC"], ["apac", undefined], ["zqmark", undefined], [undefined, undefined]])("the region %s of the database becomes %s", async (region, word) => {
+  test.each<[string | undefined, string | undefined]>([
+    ...["WNAM", "ENAM", "WEUR", "EEUR", "APAC", "OC"].map((code): [string, string] => [code, code]), ["apac", undefined], ["zqmark", undefined], [undefined, undefined],
+  ])("the region %s of the database becomes %s", async (region, word) => {
     await logged({ method: "GET" }, () => { currentTimes()!.databaseIn(region); return new Response(); });
     expect(lines[0].dbRegion).toBe(word);
+  });
+
+  test("a later answer without a region does not take the first one away", async () => {
+    await logged({ method: "GET" }, () => { currentTimes()!.databaseIn("APAC"); currentTimes()!.databaseIn(undefined); return new Response(); });
+    expect(lines[0].dbRegion).toBe("APAC");
   });
 
   test("the route is its pattern, and an app that hands a request on does not replace it", async () => {
