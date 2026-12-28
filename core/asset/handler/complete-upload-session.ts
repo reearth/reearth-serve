@@ -1,5 +1,4 @@
 import type { Context, Hono } from "hono";
-import { HTTPException } from "hono/http-exception";
 import { describeRoute } from "hono-openapi";
 import { param } from "../../request";
 import type { AppEnv } from "../../types";
@@ -69,15 +68,7 @@ async function replayAsset(c: Context<AppEnv>, result: ReturnType<typeof assetUp
   if (!(await authorizeAsset(ctx, result.asset, "create_asset")).ok ||
       !(await authorizeAsset(ctx, result.asset, "read_asset")).ok) return nothingToComplete(c);
 
-  // The stored row also carries settings, later edits and SQL nulls absent at creation.
-  const { asset, ...urls } = toUploadResponse(result);
-  const { id, filename, contentType, size, createdAt, expiresAt, contentEncoding, originalSize, type, status,
-    archiveFormat, jobId, sha256, integrity, sessionId, projectId, container, hosting } = asset;
-  return c.json({ ...urls, asset: {
-    id, filename, contentType, size, createdAt, expiresAt, contentEncoding, originalSize,
-    type: type ?? undefined, status: status ?? undefined, archiveFormat, jobId, sha256, integrity,
-    sessionId: sessionId ?? undefined, projectId: projectId ?? undefined, container, hosting,
-  } }, 201);
+  return c.json(toUploadResponse(result), 201);
 }
 
 async function completedUpload(c: Context<AppEnv>, uploadId: string): Promise<Response> {
@@ -142,12 +133,9 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
     if (!access) return nothingToComplete(c);
     const { project } = access;
 
-    // A completed upload has no more parts to validate, even while its session is still readable.
-    const parts = async () => {
-      const body = await completionParts(c);
-      if (body instanceof Response) throw new HTTPException(400, { res: body });
-      return body.parts;
-    };
+    const body = await completionParts(c);
+    if (body instanceof Response) return body;
+    const { parts } = body;
 
     const sessionId = c.get("sessionId");
     const extractionQueue = c.get("extractionQueue");

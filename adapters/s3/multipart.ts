@@ -1,7 +1,7 @@
 import type { UploadPart } from "../../core/asset/model";
 import type { ObjectPath, S3Client } from "./client";
 import { S3Error } from "./error";
-import { completeUploadBody, completionErrorCode, elementText, errorCode, completedUploadResult } from "./xml";
+import { completeUploadBody, elementText, errorCode, rootElement } from "./xml";
 
 const MAX_RESULT_BYTES = 1024 * 1024;
 
@@ -34,8 +34,8 @@ export async function completeUpload(
   );
   // S3 sends the 200 before it assembles the object, and reports a failure in
   // the body.
-  if (!completedUploadResult(xml)) {
-    throw new S3Error({ operation, status: 200, code: completionErrorCode(xml) });
+  if (rootElement(xml) !== "CompleteMultipartUploadResult") {
+    throw new S3Error({ operation, status: 200, code: errorCode(xml) });
   }
 }
 

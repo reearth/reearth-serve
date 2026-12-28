@@ -30,15 +30,6 @@ export function errorCode(xml: string): string | undefined {
   return code && /^[A-Za-z0-9]{1,64}$/.test(code) ? code : undefined;
 }
 
-export function completedUploadResult(xml: string): boolean {
-  return /^\s*(?:<\?xml[^>]*\?>\s*)?<CompleteMultipartUploadResult\b[^>]*(?:\/>|>.*<\/CompleteMultipartUploadResult>)\s*$/s.test(xml);
-}
-
-/** An incomplete response cannot establish that the client sent bad parts. */
-export function completionErrorCode(xml: string): string | undefined {
-  return rootElement(xml) === "Error" && xml.trimEnd().endsWith("</Error>") ? errorCode(xml) : undefined;
-}
-
 export function listResult(xml: string): { keys: string[]; truncated: boolean; nextToken: string | undefined } {
   // Only a store that honoured `encoding-type=url` encodes keys and says so.
   // Decoding keys from one that ignored it would corrupt a literal `%` or `+`.

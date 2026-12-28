@@ -4,7 +4,7 @@ import { AwsV4Signer } from "aws4fetch";
 import type { CredentialSource, S3ClientConfig, S3Location } from "./config";
 import { S3Error } from "./error";
 import { isSuccess, Transport, type RequestBody, type Timeouts } from "./transport";
-import { completionErrorCode, errorCode } from "./xml";
+import { errorCode } from "./xml";
 
 const MAX_KEY_BYTES = 1024;
 const LONE_SURROGATE = /\p{Surrogate}/u;
@@ -136,8 +136,7 @@ export class S3Client {
     // The rest of a refused upload is never sent, so its connection is useless.
     if (body !== undefined) abort();
     // A HEAD response has no body to name the reason.
-    const code = method === "HEAD" && response.statusCode === 404 ? "NotFound"
-      : operation === "CompleteMultipartUpload" ? completionErrorCode(text) : errorCode(text);
+    const code = method === "HEAD" && response.statusCode === 404 ? "NotFound" : errorCode(text);
     throw new S3Error({ operation, status: response.statusCode ?? null, code });
   }
 

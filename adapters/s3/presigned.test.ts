@@ -150,9 +150,7 @@ describe("completing an upload", () => {
 
   test.each([
     [400, errorXml("InvalidPartNumber")], [503, errorXml("InvalidPart")], [200, "unreadable"],
-    [400, "<Error><Code>InvalidPart</Code>"], [200, "<Other><Code>InvalidPart</Code></Other>"],
-    [400, "<Other><Code>InvalidPart</Code></Error>"],
-    [200, "<CompleteMultipartUploadResult>"], [400, "<CompleteMultipartUploadResult/>"],
+    [400, "<CompleteMultipartUploadResult/>"],
   ] as const)("keeps other store failures separate (%i %s)", async (status, body) => {
     const store = await fakeStore((_, res) => void res.writeHead(status).end(body));
     const urls = new S3PresignedUrlGenerator(store.client);

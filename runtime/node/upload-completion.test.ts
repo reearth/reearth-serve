@@ -11,6 +11,7 @@ import { errorXml, fakeStore } from "../../adapters/s3/fake-store";
 import { S3PresignedUrlGenerator } from "../../adapters/s3/presigned";
 import { versionStorageKey } from "../../core/asset/usecase/shared";
 import { createApp } from "../../core/app";
+import type { AssetUploadResult } from "../../shared/api";
 import { buildNodeRuntime, type NodeRuntime } from "./deps";
 
 const BODY = "the client's bytes";
@@ -204,12 +205,15 @@ describe("repeating a completed upload", () => {
     const first = await complete(id);
     expect(first.status).toBe(201);
     expect([assets.mock.calls.length, version.mock.calls.length]).toEqual([1, 0]);
-    const reply = await first.json();
+    const reply = await first.json() as AssetUploadResult;
     expect(reply).toEqual({ asset: expect.any(Object), url: expect.any(String) });
     const repeat = await complete(id);
     expect([assets.mock.calls.length, version.mock.calls.length]).toEqual([2, 1]);
     expect(repeat.status).toBe(201);
-    expect(await repeat.json()).toEqual(reply);
+    const replay = await repeat.json() as { asset: object };
+    expect(replay).toMatchObject(reply);
+    expect(replay.asset).toMatchObject({ access: "public", spa: false });
+    expect(await (await call("GET", `/api/v1/assets/${id}`)).json()).toMatchObject({ asset: replay.asset });
     expect(write).toHaveBeenCalledOnce();
     expect(remove).toHaveBeenCalledOnce();
 
@@ -270,7 +274,7 @@ describe("repeating a completed upload", () => {
     });
     const slower = await complete(id);
     expect([faster?.status, slower.status]).toEqual([201, 201]);
-    expect(await slower.json()).toEqual(await faster!.json());
+    expect(await slower.json()).toMatchObject(await faster!.json() as AssetUploadResult);
   });
 });
 
@@ -313,11 +317,11 @@ describe("project upload results", () => {
     const first = await finish("editor", id);
     expect(projects).toHaveBeenCalledTimes(1);
     expect(first.status).toBe(201);
-    const reply = await first.json();
+    const reply = await first.json() as AssetUploadResult;
     expect(reply).toMatchObject({ siteUrl: expect.stringContaining(id), url: expect.stringContaining("my%20file.tar") });
     const repeat = await finish("u1", id);
     expect(repeat.status).toBe(201);
-    expect(await repeat.json()).toEqual(reply);
+    expect(await repeat.json()).toMatchObject(reply);
     expect(projects).toHaveBeenCalledTimes(3);
     expect(queue).toHaveBeenCalledOnce();
     expect(await runtime.deps.storageUsage.get("project:p1")).toMatchObject({ assetCount: 1, totalSize: BODY.length });
@@ -326,13 +330,14 @@ describe("project upload results", () => {
     }
   });
 
-  test("an unreadable completed asset stays hidden even with an invalid part list", async () => {
+  test("a readable session validates parts before looking up its completed asset", async () => {
     const { uploadSessions } = runtime.deps;
     const session = await uploadSessions.find(id);
     expect((await finish("u1", id)).status).toBe(201);
     vi.spyOn(uploadSessions, "find").mockResolvedValueOnce(session);
     const result = await request("editor", `uploads/${id}/complete`, "POST", { parts: [null] });
-    expect(await missing(result)).toEqual(await missing(await finish("editor", unknown)));
+    expect(result.status).toBe(400);
+    expect(await result.json()).toMatchObject({ code: "invalid_request" });
   });
 
   test.each(["gone", "readable", "concurrent"])("creation alone cannot read a restricted result, session %s", async (state) => {
@@ -353,9 +358,7 @@ describe("project upload results", () => {
       await restrict();
       if (state === "readable") vi.spyOn(uploadSessions, "find").mockResolvedValueOnce(session);
     }
-    const remove = vi.spyOn(uploadSessions, "delete");
     expect(await missing(await finish("editor", id))).toEqual(await missing(await finish("editor", unknown)));
-    expect(remove).toHaveBeenCalledTimes(state === "concurrent" ? 1 : 0);
   });
 });
 

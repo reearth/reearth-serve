@@ -36,7 +36,7 @@ export async function completeUploadSession(
   session: UploadSession,
   ttlSeconds: number,
   baseUrl: string,
-  parts: UploadPart[] | undefined | (() => Promise<UploadPart[] | undefined>),
+  parts: UploadPart[] | undefined,
   options: {
     sessionId?: string | null; projectId?: string | null;
     extractionQueue?: JobQueue<ExtractionMessage> | null; verificationQueue?: JobQueue<VerificationMessage> | null;
@@ -64,11 +64,12 @@ export async function completeUploadSession(
   // Writing again would count usage twice and reset the asset and its job.
   const alreadyCompleted = async () => {
     const existing = await metadata.find(id);
-    return existing && { created: false, ...assetUploadResult(existing, baseUrl, options.siteHostSuffix) };
+    if (!existing) return null;
+    await sessions.delete(id);
+    return { created: false, ...assetUploadResult(existing, baseUrl, options.siteHostSuffix) };
   };
   const completed = await alreadyCompleted();
   if (completed) return completed;
-  const submitted = typeof parts === "function" ? await parts() : parts;
   const refused = earlierRefusal(session);
   if (refused) throw refused;
 
@@ -95,7 +96,7 @@ export async function completeUploadSession(
 
   let head: Awaited<ReturnType<typeof uploadedObject>>;
   try {
-    head = await uploadedObject(storage, presignedUrls, session, key, submitted);
+    head = await uploadedObject(storage, presignedUrls, session, key, parts);
   } catch (e) {
     return recover(e);
   }
@@ -454,7 +455,7 @@ if (import.meta.vitest) {
     const result = await completeUploadSession(sessions, writes, metadata, st, presigned, (await sessions.find(session.uploadId))!, 3600, "https://example.com", undefined, { blobRefs });
     expect(result?.asset).toBe(existing);
     expect(writes.createAsset).not.toHaveBeenCalled();
-    expect(sessions.delete).not.toHaveBeenCalled();
+    expect(sessions.delete).toHaveBeenCalledOnce();
   });
 
   // --- ADR-017 §2: integrity at completion ---

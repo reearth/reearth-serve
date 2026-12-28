@@ -1,6 +1,6 @@
 import { InvalidPartsError } from "../../core/asset/repository";
 import { invalidParts } from "../s3/error";
-import { completionErrorCode, completedUploadResult } from "../s3/xml";
+import { errorCode, rootElement } from "../s3/xml";
 import { AwsClient } from "aws4fetch";
 import type { UploadPart } from "../../core/asset/model";
 import type { PresignedPut, PresignedPutOptions, PresignedUrlGenerator } from "../../core/asset/repository";
@@ -133,8 +133,8 @@ export class R2PresignedUrlGenerator implements PresignedUrlGenerator {
     });
 
     const xml = await res.text();
-    if (res.ok && completedUploadResult(xml)) return;
-    if (invalidParts(res.status, completionErrorCode(xml))) throw new InvalidPartsError();
+    if (res.ok && rootElement(xml) === "CompleteMultipartUploadResult") return;
+    if (invalidParts(res.status, errorCode(xml))) throw new InvalidPartsError();
     throw new Error(`CompleteMultipartUpload failed (${res.status})`);
   }
 
