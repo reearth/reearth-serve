@@ -936,7 +936,7 @@ every URL form, cookie/Basic proof, `private` caching, credentialed CORS
 - **`SIGNING_SECRET`** is the cookie secret. It is set in both composition
   roots. Delivery tokens have their own key ring, `DELIVERY_TOKEN_KEYS`
   (ADR-014 §4), so the two rotate apart. Unset, or under 32 characters,
-  `PATCH` to `password` is `503` and a protected asset answers `503
+  `PATCH` to `password` is `501` and a protected asset answers `503
   "SIGNING_SECRET not configured"` rather than serving its bytes, and the
   GCS token endpoint (ADR-019) answers `503` too. A short one is logged
   without its value. A visitor has a cookie signed with the secret and could
