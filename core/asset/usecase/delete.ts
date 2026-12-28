@@ -21,6 +21,8 @@ export async function deleteAsset(
     budget?: SubrequestBudget;
     /** Site-host stores; omitted where the caller has no site hosts (tests). */
     siteHosts?: SiteHostDeps;
+    /** Takes the removal of the files, for a caller whose answer does not report it. Without it, `deleteAsset` waits. */
+    afterAnswer?: (work: Promise<void>) => void;
     now?: number;
   },
 ): Promise<void> {
@@ -44,12 +46,18 @@ export async function deleteAsset(
   });
   if (options?.siteHosts) await settleReleasedSiteHosts(options.siteHosts, releasedSiteHosts);
 
-  try {
-    const budget = options?.budget ?? new SubrequestBudget(INLINE_DELETE_BUDGET);
-    const r2Result = await deleteAllR2Objects(storage, prefix, budget);
-    if (r2Result.done) await options?.pendingCleanup?.remove(prefix, queuedAt);
-  } catch (e) {
-    console.warn(`deleteAsset: inline R2 cleanup of ${prefix} failed; left to cron:`, e);
+  const removal = removeFiles();
+  if (options?.afterAnswer) options.afterAnswer(removal);
+  else await removal;
+
+  async function removeFiles(): Promise<void> {
+    try {
+      const budget = options?.budget ?? new SubrequestBudget(INLINE_DELETE_BUDGET);
+      const r2Result = await deleteAllR2Objects(storage, prefix, budget);
+      if (r2Result.done) await options?.pendingCleanup?.remove(prefix, queuedAt);
+    } catch (e) {
+      console.warn(`deleteAsset: inline R2 cleanup of ${prefix} failed; left to cron:`, e);
+    }
   }
 }
 
@@ -179,6 +187,18 @@ if (import.meta.vitest) {
     expect(siteHosts.provisioner.deprovision).toHaveBeenCalledExactlyOnceWith("maps.example.com");
   });
 
+  test("deleteAsset settles the names before it leaves the files for after the answer", async () => {
+    const writes = mockWrites();
+    writes.deleteAsset.mockResolvedValueOnce({ releasedSiteHosts: [released({ kind: "custom", verifiedAt: 5 })] });
+    const siteHosts = siteHostDepsMock();
+    const settled = () => [siteHosts.cache.delete.mock.calls.length, siteHosts.provisioner.deprovision.mock.calls.length];
+    const afterAnswer = vi.fn(() => { expect(settled()).toEqual([1, 1]); });
+
+    await deleteAsset(writes, mockStorageWithKeys([]), asset, { siteHosts, afterAnswer });
+
+    expect(afterAnswer).toHaveBeenCalledOnce();
+  });
+
   // compliance#258 REL-11: nothing about the names may change before the write commits.
   test("deleteAsset leaves site hosts alone when the row write fails", async () => {
     const writes = mockWrites();
@@ -195,7 +215,9 @@ if (import.meta.vitest) {
     writes.deleteAsset.mockRejectedValueOnce(new Error("D1 down"));
     const st = mockStorageWithKeys(["assets/a1/f.zip"]);
 
-    await expect(deleteAsset(writes, st, asset)).rejects.toThrow("D1 down");
+    const afterAnswer = vi.fn();
+    await expect(deleteAsset(writes, st, asset, { afterAnswer })).rejects.toThrow("D1 down");
     expect(st.list).not.toHaveBeenCalled();
+    expect(afterAnswer).not.toHaveBeenCalled();
   });
 }
