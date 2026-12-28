@@ -1,8 +1,8 @@
 import { createRequestHandler } from "react-router";
+import { isApiRequest, problemResponse } from "../../core/errors";
 import { createApp } from "../../core/app";
 import { buildDeps } from "../../adapters/cloudflare/cloudflare-deps";
-import { isSiteHost } from "../../core/site/middleware";
-import { classifyCompatHost } from "../../core/compat/hosts";
+import { requestSurface } from "../../core/request-surface";
 import { handleScheduled } from "../../core/cleanup/handler";
 import { handleEventSchedule } from "../../core/event/scheduled";
 import { deliverDue, type DeliveryBudget } from "../../core/webhook/deliver";
@@ -55,23 +55,28 @@ export default {
     // plain-text 404 instead of the UI, which is the right answer anyway: a
     // domain somebody pointed at us must not serve the dashboard. The UI, the
     // API, the docs and the health check remain reachable on the apex only.
-    const host = request.headers.get("Host") ?? url.host;
-    if (
-      url.pathname.startsWith("/api/") ||
-      url.pathname.startsWith("/files") ||
-      classifyCompatHost(host, { api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST, s3: env.COMPAT_S3_HOST }) ||
-      isSiteHost(host, { baseUrl: env.BASE_URL, suffix: env.SITE_HOST_SUFFIX })
-    ) {
-      let deps;
-      try {
-        deps = buildDeps(env, buildingBeyondRequest(archives, (work) => ctx.waitUntil(work)));
+    let surface: ReturnType<typeof requestSurface> | undefined;
+    let dispatching = false;
+    try {
+      surface = requestSurface(request, {
+        baseUrl: env.BASE_URL, siteHostSuffix: env.SITE_HOST_SUFFIX, compatApiHost: env.COMPAT_GCS_HOST,
+        compatObjectsHost: env.COMPAT_OBJECTS_HOST, compatS3: env.COMPAT_S3_HOST ? { host: env.COMPAT_S3_HOST } : null,
+      });
+      if (surface !== "other" || url.pathname.startsWith("/api/") || url.pathname.startsWith("/files")) {
+        const deps = buildDeps(env, buildingBeyondRequest(archives, (work) => ctx.waitUntil(work)));
         deps.auth.waitUntil = (work) => ctx.waitUntil(work);
         deps.afterAnswer = (work) => ctx.waitUntil(work);
-      } catch (err) {
-        console.error(err);
-        return Response.json({ error: "Server misconfigured" }, { status: 500 });
+        const app = createApp(deps);
+        dispatching = true;
+        return await app.fetch(request, env, ctx);
       }
-      return createApp(deps).fetch(request, env, ctx);
+    } catch (err) {
+      console.error(err);
+      const api = surface === undefined ? isApiRequest(request) : surface === "api";
+      const error = dispatching ? "Internal server error" : "Server misconfigured";
+      const response = api ? problemResponse("internal_error", dispatching ? "Internal server error." : error)
+        : Response.json({ error }, { status: 500 });
+      return request.method === "HEAD" ? new Response(null, response) : response;
     }
 
     // Everything else: React Router SSR (UI)

@@ -1,3 +1,4 @@
+import { withDetail } from "../../core/errors.testing";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createApp } from "../../core/app";
 import type { Job } from "../../core/job/model";
@@ -47,7 +48,7 @@ describe("starting a failed job again", () => {
     vi.setSystemTime(Date.now() + 10 * 60 * 1000);
     const refused = await post(path);
     expect([refused.status, refused.headers.get("Retry-After")]).toEqual([429, String(50 * 60)]);
-    expect(await refused.json()).toEqual({ error: "The job was started again too often; wait for Retry-After" });
+    expect(await refused.json()).toEqual(withDetail("The job was started again too often; wait for Retry-After"));
     expect(starts).toBe(3);
     expect((await runtime.deps.jobs.find("a1"))?.status).toBe("failed");
 

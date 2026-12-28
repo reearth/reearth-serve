@@ -2,11 +2,11 @@ import type { Hono } from "hono";
 import { generateSpecs, resolver, type DescribeRouteOptions, type GenerateSpecOptions } from "hono-openapi";
 import type { z } from "zod";
 import type { AppEnv } from "./types";
-import { contentEncodingHeaderSchema, openApiComponentSchemas, skipExtractionHeaderSchema } from "../shared/api";
+import { ERROR_CODES, problemSchema, contentEncodingHeaderSchema, openApiComponentSchemas, skipExtractionHeaderSchema } from "../shared/api";
 import { compatBucketParamSchema } from "../shared/compat";
 import { webhookParamSchema } from "../shared/webhooks";
 import {
-  errorResponseSchema, idParamSchema, scopedListQuerySchema, siteHostParamSchema, versionParamSchema,
+  idParamSchema, scopedListQuerySchema, siteHostParamSchema, versionParamSchema,
   workspaceMemberParamSchema,
 } from "../shared/openapi";
 
@@ -32,9 +32,9 @@ export function jsonResponse(
   return { description, content: { "application/json": { schema: resolver(schema), ...(examples ? { examples } : {}) } } };
 }
 
-/** JSON `Error` response. Identical ones are swapped for a `components.responses` entry. */
+/** JSON `Problem` response. Identical ones are swapped for a `components.responses` entry. */
 export function jsonError(description: string): ResponseSpec {
-  return { description, content: { "application/json": { schema: resolver(errorResponseSchema) } } };
+  return { description, content: { "application/problem+json": { schema: resolver(problemSchema) } } };
 }
 
 // --- Upload headers ---
@@ -239,7 +239,7 @@ export async function buildSpec(app: Hono<AppEnv>): ReturnType<typeof generateSp
   const spec = await generateSpecs(app, { documentation });
   refShared(spec, "parameters", parameters);
   refShared(spec, "responses", responses);
-  return spec;
+  return Object.assign(spec, { "x-error-codes": ERROR_CODES });
 }
 
 type Parameter = { $ref?: string; in?: string; name?: string; [key: string]: unknown };
@@ -276,7 +276,7 @@ async function sharedParameters(): Promise<Record<string, Parameter>> {
 
 /** `components.responses`, in the shape hono-openapi emits `jsonError()` in. */
 function sharedResponses(): Record<string, unknown> {
-  const content = { "application/json": { schema: schemaRef(errorResponseSchema) } };
+  const content = { "application/problem+json": { schema: schemaRef(problemSchema) } };
   return Object.fromEntries(
     Object.entries(sharedErrorResponses).map(([name, description]) => [name, { description, content }]),
   );

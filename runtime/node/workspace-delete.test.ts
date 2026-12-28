@@ -3,6 +3,7 @@ import { expect, test } from "vitest";
 import { siteFixture, token, USER } from "../../adapters/memory/site-fixture";
 import { createSqliteClient, DOMAIN_MIGRATIONS, NODE_MIGRATIONS } from "../../adapters/memory/sqlite-node";
 import { createApp } from "../../core/app";
+import { withDetail } from "../../core/errors.testing";
 import type { MemberStore } from "../../core/member/repository";
 import type { Deps } from "../../core/types";
 import { workspaceUsageScope } from "../../core/usage/scope";
@@ -68,7 +69,7 @@ test("a workspace with a project is not deleted and keeps its members", async ()
   const before = await f.stored();
   const refused = await f.deleteWorkspace();
   expect(refused.status).toBe(409);
-  expect(await refused.json()).toEqual({ error: "Workspace still has projects" });
+  expect(await refused.json()).toEqual(withDetail("Workspace still has projects"));
   expect(await f.stored()).toEqual(before);
 });
 
@@ -105,7 +106,7 @@ test.each<[string, (f: World) => Promise<unknown>]>([
     });
     const res = await f.deleteWorkspace();
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: "The membership changed meanwhile. Try again." });
+    expect(await res.json()).toEqual(withDetail("The membership changed meanwhile. Try again."));
     expect(await f.stored()).toEqual(left);
     expect((await f.deleteWorkspace("u2")).status).toBe(withProject ? 409 : 204);
   }
@@ -116,7 +117,7 @@ test("of two deletions at the same time one answers 404", async () => {
   f.beforeNextWrite(async () => expect((await f.deleteWorkspace("u2")).status).toBe(204));
   const res = await f.deleteWorkspace();
   expect(res.status).toBe(404);
-  expect(await res.json()).toEqual({ error: "Workspace not found" });
+  expect(await res.json()).toEqual(withDetail("Workspace not found"));
   expect(await f.stored()).toEqual(GONE);
 });
 
@@ -131,7 +132,7 @@ test.each([
   const before = [await f.stored(), await f.projects()];
   const res = await f.deleteWorkspace();
   expect(res.status).toBe(404);
-  expect(await res.json()).toEqual({ error: "Workspace not found" });
+  expect(await res.json()).toEqual(withDetail("Workspace not found"));
   expect([await f.stored(), await f.projects()]).toEqual(before);
   if (withProject) {
     expect((await f.call("GET", `/projects/${project.id}`)).status).toBe(200);
@@ -145,7 +146,7 @@ test("a project created while its workspace is being deleted keeps the workspace
   f.beforeNextWrite(async () => expect((await f.createProject(WORKSPACE)).status).toBe(201));
   const res = await f.deleteWorkspace();
   expect(res.status).toBe(409);
-  expect(await res.json()).toEqual({ error: "Workspace still has projects" });
+  expect(await res.json()).toEqual(withDetail("Workspace still has projects"));
   expect(await f.stored()).toEqual(before);
 });
 
@@ -160,7 +161,7 @@ test("a project created after its workspace is deleted answers 404 and is not wr
   const res = await f.createProject(WORKSPACE);
   expect(deleted).toBe(204);
   expect(res.status).toBe(404);
-  expect(await res.json()).toEqual({ error: "Workspace not found" });
+  expect(await res.json()).toEqual(withDetail("Workspace not found"));
   expect(await f.projects()).toEqual([]);
 });
 

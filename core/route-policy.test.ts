@@ -4,6 +4,7 @@ import { describe, expect, test, vi } from "vitest";
 import type { Hono } from "hono";
 import { findTargetHandler } from "hono/utils/handler";
 import { SignJWT, type JWTVerifyGetKey } from "jose";
+import { checkApiErrors } from "./errors.testing";
 import { admitOnly, AdmittedAuthorizer } from "./tenancy/admitted";
 import { createApp, siteApp } from "./app";
 import { gcsApp } from "./compat/gcs/app";
@@ -484,4 +485,9 @@ describe("route policy probe", () => {
     const owner = await asOwner(w.onList);
     expect(meetsControl(control, owner.status), `owner on the list for ${route}: ${owner.status} ${owner.text.slice(0, 200)}`).toBe(true);
   });
+});
+
+test("API errors across every route class", async () => {
+  const { apps, credentials, ids } = await world();
+  await checkApiErrors(async (path, init) => apps.api.request(BASE_URL + path, init), credentials.owner, ids.project);
 });

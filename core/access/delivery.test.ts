@@ -1,3 +1,4 @@
+import { withDetail } from "../errors.testing";
 /**
  * Password-protected sites end to end through the real app (ADR-013 B7):
  * the check in the file handler, the challenge, the form endpoint, the cookie,
@@ -672,7 +673,7 @@ describe("SIGNING_SECRET is required", () => {
     const { app, auth } = await siteFixture({ deps: { signingSecret: undefined } });
     const res = await patchAccess(app, auth, ASSET_ID, { access: "password", password: PASSWORD });
     expect(res.status).toBe(503);
-    expect(await res.json()).toEqual({ error: "SIGNING_SECRET not configured" });
+    expect(await res.json()).toEqual(withDetail("SIGNING_SECRET not configured"));
   });
 });
 
@@ -714,9 +715,7 @@ describe("PATCH /api/v1/assets/:id { access }", () => {
       access: "password", password: PASSWORD,
     });
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({
-      error: "protection is available for site (archive) assets only",
-    });
+    expect(await res.json()).toEqual(withDetail("protection is available for site (archive) assets only"));
   });
 
   test("a demo asset cannot be protected", async () => {

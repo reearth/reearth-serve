@@ -1336,6 +1336,55 @@
           "urlTemplate"
         ]
       },
+      "Problem": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "code": {
+            "type": "string",
+            "description": "Only codes listed in x-error-codes are stable. New codes can appear."
+          },
+          "detail": {
+            "type": "string"
+          },
+          "errors": {
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "field": {
+                  "type": "string"
+                },
+                "code": {
+                  "type": "string"
+                },
+                "detail": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "field",
+                "code",
+                "detail"
+              ]
+            }
+          }
+        },
+        "required": [
+          "title",
+          "status",
+          "code",
+          "detail"
+        ]
+      },
       "Error": {
         "type": "object",
         "properties": {
@@ -1726,11 +1775,43 @@
       "SiteHostVerificationFailed": {
         "type": "object",
         "properties": {
-          "error": {
+          "title": {
             "type": "string"
           },
+          "status": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
           "code": {
-            "$ref": "#/components/schemas/ErrorCode"
+            "type": "string",
+            "description": "Only codes listed in x-error-codes are stable. New codes can appear."
+          },
+          "detail": {
+            "type": "string"
+          },
+          "errors": {
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "field": {
+                  "type": "string"
+                },
+                "code": {
+                  "type": "string"
+                },
+                "detail": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "field",
+                "code",
+                "detail"
+              ]
+            }
           },
           "verification": {
             "type": "object",
@@ -1765,7 +1846,10 @@
           }
         },
         "required": [
-          "error",
+          "title",
+          "status",
+          "code",
+          "detail",
           "verification",
           "cname"
         ]
@@ -2999,9 +3083,9 @@
       "BadRequest": {
         "description": "Bad request",
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/Error"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -3009,9 +3093,9 @@
       "Unauthorized": {
         "description": "Authentication required",
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/Error"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -3019,9 +3103,9 @@
       "UploadUnauthorized": {
         "description": "Anonymous upload disabled, or invalid token / session ID",
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/Error"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -3029,9 +3113,9 @@
       "Forbidden": {
         "description": "Forbidden",
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/Error"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -3039,9 +3123,9 @@
       "NotFound": {
         "description": "Not found",
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/Error"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -3049,9 +3133,9 @@
       "AssetNotFound": {
         "description": "Asset not found",
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/Error"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -3059,9 +3143,9 @@
       "AssetOrHostNotFound": {
         "description": "Asset or host not found",
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/Error"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -3069,9 +3153,9 @@
       "UploadSessionNotFound": {
         "description": "Upload session not found, or the caller may not complete it",
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/Error"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -3079,9 +3163,9 @@
       "JobNotFound": {
         "description": "Job not found",
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/Error"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -3089,9 +3173,9 @@
       "MemberNotFound": {
         "description": "Member not found",
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/Error"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -3099,9 +3183,9 @@
       "MembershipChanged": {
         "description": "The membership changed meanwhile",
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/Error"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -3109,9 +3193,9 @@
       "ProjectNotFound": {
         "description": "Project not found",
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/Error"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -3119,9 +3203,9 @@
       "ProjectOrBucketNotFound": {
         "description": "Project or bucket not found",
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/Error"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -3129,9 +3213,9 @@
       "WorkspaceNotFound": {
         "description": "Workspace not found",
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/Error"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -3139,9 +3223,9 @@
       "ScopeNotAccessible": {
         "description": "Scope not accessible",
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/Error"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -3149,9 +3233,9 @@
       "StorageCapacityExceeded": {
         "description": "Upload exceeds storage capacity or a storage quota",
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/Error"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -3159,9 +3243,9 @@
       "ChecksumMismatch": {
         "description": "Declared SHA-256 does not match the uploaded bytes; nothing was stored",
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/Error"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -3169,9 +3253,9 @@
       "MembersManagedExternally": {
         "description": "Members are managed by an external directory, or the caller is a service client",
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/Error"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -3179,9 +3263,9 @@
       "WorkspacesManagedExternally": {
         "description": "Workspaces are managed by an external directory, or the caller is a service client",
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/Error"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -3189,9 +3273,9 @@
       "ProjectOrWebhookNotFound": {
         "description": "Project or webhook not found",
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/Error"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -3199,9 +3283,9 @@
       "WebhookDisabled": {
         "description": "The webhook is disabled",
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/Error"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -3209,9 +3293,9 @@
       "WebhookManualLimit": {
         "description": "More than 100 test and replay deliveries in the project within a minute",
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/Error"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -3219,9 +3303,9 @@
       "WebhooksNotConfigured": {
         "description": "Webhooks are not configured on this server",
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/Error"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -3238,9 +3322,9 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/Error"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -3248,9 +3332,9 @@
       "BodyTooLarge": {
         "description": "The request body is larger than 2097152 bytes",
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/Error"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -3425,9 +3509,9 @@
           "400": {
             "description": "Bad request (invalid body, no `sha256` for a single PUT, or X-Project-Id missing for an authenticated caller)",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -3441,9 +3525,9 @@
           "413": {
             "description": "The request body is too large, or the declared size exceeds a storage quota",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -3451,9 +3535,9 @@
           "501": {
             "description": "Presigned uploads not available",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -3564,9 +3648,9 @@
           "400": {
             "description": "The body is not valid, or the uploaded content is labelled gzip but is not gzip data. Such an upload is discarded",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -3577,9 +3661,9 @@
           "409": {
             "description": "Version session: the asset's first upload is still being verified (`code: upload_under_verification`; complete again later), or that verification has stopped (`code: verification_stopped`)",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -3587,9 +3671,9 @@
           "413": {
             "description": "The request body is too large, or the upload exceeds a storage quota. The session stays open, so completing it again works once space is freed.",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -3597,9 +3681,9 @@
           "422": {
             "description": "The uploaded bytes do not match the declared SHA-256, or there are more of them than the declared size. No asset or version was created",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -3633,9 +3717,9 @@
           "503": {
             "description": "The object store did not confirm that it ended the upload. Cancel it again later; otherwise it ends by itself after its URLs expire",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -3750,9 +3834,9 @@
           "400": {
             "description": "Bad request (missing/invalid headers, or X-Project-Id missing for an authenticated caller)",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -3766,9 +3850,9 @@
           "409": {
             "description": "The upload could not be stored because of a concurrent change; nothing was stored. Upload again (`code: blob_unavailable`)",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -3961,9 +4045,9 @@
           "409": {
             "description": "The asset's last version, or a first upload that is still being extracted",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -4081,9 +4165,9 @@
           "400": {
             "description": "Invalid, reserved, taken, on cooldown, or claimed by another project and not proven yet",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -4097,9 +4181,9 @@
           "503": {
             "description": "Site hosts are not enabled on this server",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -4178,9 +4262,9 @@
           "400": {
             "description": "Neither field was given, or previews were asked for on a custom domain",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -4191,9 +4275,9 @@
           "409": {
             "description": "The name has been released",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -4274,9 +4358,9 @@
           "400": {
             "description": "Not a custom domain",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -4287,7 +4371,7 @@
           "409": {
             "description": "The verification record was not found",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/SiteHostVerificationFailed"
                 }
@@ -4297,9 +4381,9 @@
           "429": {
             "description": "Too many verification attempts",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -4412,9 +4496,9 @@
           "409": {
             "description": "The extraction job changed meanwhile",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -4422,9 +4506,9 @@
           "429": {
             "description": "The extraction job was already started again 3 times this hour",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             },
@@ -4480,9 +4564,9 @@
           "400": {
             "description": "Invalid body or prefix, a password-protected asset, or a versionId that is not a version of this asset",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -4496,9 +4580,9 @@
           "501": {
             "description": "Delivery tokens are not configured (`DELIVERY_TOKEN_KEYS` unset)",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -4546,9 +4630,9 @@
           "401": {
             "description": "The caller is anonymous, and this server takes no anonymous uploads, so no new thumbnails for the asset either",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -4559,9 +4643,9 @@
           "409": {
             "description": "The asset's source file is missing from storage",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -4569,9 +4653,9 @@
           "422": {
             "description": "The asset gets no thumbnails: not a JPEG, PNG, WebP or GIF, an archive, stored compressed, or too large",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -4579,9 +4663,9 @@
           "429": {
             "description": "The asset was requested less than five minutes ago, or the project or session too often this hour",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             },
@@ -4597,9 +4681,9 @@
           "501": {
             "description": "This server cannot generate thumbnails, or not for this asset's image",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -4607,9 +4691,9 @@
           "503": {
             "description": "The queue did not accept the asset, or the authorization service is unavailable",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -4644,9 +4728,9 @@
           "401": {
             "description": "The caller is anonymous, and this server takes no anonymous uploads, so no new thumbnails for the version either",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -4654,9 +4738,9 @@
           "404": {
             "description": "Asset or version not found",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -4664,9 +4748,9 @@
           "409": {
             "description": "The version's source file is missing from storage",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -4674,9 +4758,9 @@
           "422": {
             "description": "The version gets no thumbnails: not a JPEG, PNG, WebP or GIF, an archive, stored compressed, or too large",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -4684,9 +4768,9 @@
           "429": {
             "description": "The version was requested less than five minutes ago, or the project or session too often this hour",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             },
@@ -4702,9 +4786,9 @@
           "501": {
             "description": "This server cannot generate thumbnails, or not for this version's image",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -4712,9 +4796,9 @@
           "503": {
             "description": "The queue did not accept the version, or the authorization service is unavailable",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -4796,9 +4880,9 @@
           "409": {
             "description": "The asset's first upload is still being verified against its declared SHA-256 (`code: upload_under_verification`) or that verification ran out of retries (`code: verification_stopped`; retry the job the message names), or a concurrent change on the server kept the upload from being stored (`code: blob_unavailable`; upload again)",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -4835,9 +4919,9 @@
           "400": {
             "description": "Protection, the SPA fallback or a later expiry is not available for this asset",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -4851,9 +4935,9 @@
           "503": {
             "description": "SIGNING_SECRET not configured (access `password` only)",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -5055,9 +5139,9 @@
           "400": {
             "description": "Bad request (invalid body, or no `sha256` for a single PUT)",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -5071,9 +5155,9 @@
           "409": {
             "description": "The asset's first upload is still being verified against its declared SHA-256 (`code: upload_under_verification`), or that verification has stopped (`code: verification_stopped`)",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -5081,9 +5165,9 @@
           "413": {
             "description": "The request body is too large, or a version of the declared size exceeds a storage quota",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -5091,9 +5175,9 @@
           "501": {
             "description": "Presigned uploads not available; upload the version with `POST /api/v1/assets/{id}`",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -5199,9 +5283,9 @@
           "400": {
             "description": "Job already completed, or nothing left to run",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -5212,9 +5296,9 @@
           "409": {
             "description": "The job changed meanwhile",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -5222,9 +5306,9 @@
           "429": {
             "description": "The job was already started again 3 times this hour",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             },
@@ -5365,9 +5449,9 @@
           "400": {
             "description": "Bad request, or the project has reached its limit of buckets",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -5384,9 +5468,9 @@
           "409": {
             "description": "Bucket name is taken",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -5495,9 +5579,9 @@
           "409": {
             "description": "Bucket is not empty",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -5590,9 +5674,9 @@
           "409": {
             "description": "The bucket has no upstream",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -5692,9 +5776,9 @@
           "404": {
             "description": "Project not found, or the bucket is not in it",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -5705,9 +5789,9 @@
           "503": {
             "description": "The host of the chosen protocol is not configured",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -5751,9 +5835,9 @@
           "404": {
             "description": "Project or credential not found",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -5960,9 +6044,9 @@
           "409": {
             "description": "The project has the maximum number of webhooks",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -6509,9 +6593,9 @@
           "409": {
             "description": "Project still has assets",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -6632,9 +6716,9 @@
           "409": {
             "description": "Workspace still has projects, or the membership changed meanwhile",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -6716,9 +6800,9 @@
           "409": {
             "description": "Conflict",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -7706,5 +7790,20 @@
         }
       }
     }
+  },
+  "x-error-codes": {
+    "checksum_mismatch": 422,
+    "upload_under_verification": 409,
+    "verification_stopped": 409,
+    "blob_unavailable": 409,
+    "route_not_found": 404,
+    "method_not_allowed": 405,
+    "invalid_json": 400,
+    "invalid_request": 400,
+    "body_incomplete": 400,
+    "body_timeout": 408,
+    "body_too_large": 413,
+    "server_busy": 503,
+    "internal_error": 500
   }
 }

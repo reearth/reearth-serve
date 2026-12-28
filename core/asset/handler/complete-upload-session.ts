@@ -3,6 +3,7 @@ import { describeRoute } from "hono-openapi";
 import { validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../../types";
 import type { Context } from "hono";
+import { invalidRequest, problem } from "../../errors";
 import type { UploadPart } from "../model";
 import { toUploadResponse, toVersionResponse } from "../response";
 import { isOriginal, usageScopes } from "../usecase/shared";
@@ -21,13 +22,18 @@ import { authorizeAssetUpload, authorizeVersionUpload } from "./upload-access";
 
 const NOTHING_TO_COMPLETE = { error: "Upload session not found or file not yet uploaded" };
 
-const INVALID_PARTS = { error: "The body must be JSON with `parts`, each with a `partNumber` and an `etag`" };
-
 /** For multipart uploads the client sends the parts with their ETags. Read only once the caller may complete the session. */
-async function completionParts(c: Context<AppEnv>): Promise<{ ok: true; parts?: UploadPart[] } | { ok: false }> {
-  if (!(c.req.header("Content-Type") ?? "").includes("application/json")) return { ok: true };
-  const body = completeUploadBodySchema.safeParse(await c.req.json().catch(() => undefined));
-  return body.success ? { ok: true, parts: body.data.parts ?? undefined } : { ok: false };
+async function completionParts(c: Context<AppEnv>): Promise<{ parts?: UploadPart[] } | Response> {
+  if (!(c.req.header("Content-Type") ?? "").includes("application/json")) return {};
+  let json: unknown;
+  try {
+    json = await c.req.json();
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    return problem(c, "invalid_json", "Malformed JSON in request body.");
+  }
+  const body = completeUploadBodySchema.safeParse(json);
+  return body.success ? { parts: body.data.parts ?? undefined } : invalidRequest(body.error.issues);
 }
 
 async function completeVersion(c: Context<AppEnv>, session: VersionUploadSession): Promise<Response> {
@@ -43,7 +49,7 @@ async function completeVersion(c: Context<AppEnv>, session: VersionUploadSession
   };
 
   const body = await completionParts(c);
-  if (!body.ok) return c.json(INVALID_PARTS, 400);
+  if (body instanceof Response) return body;
   const result = await completeVersionUpload(deps, session, asset, {
     parts: body.parts,
     usageScopes: usageScopes(project),
@@ -117,7 +123,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
     const { project } = access;
 
     const body = await completionParts(c);
-    if (!body.ok) return c.json(INVALID_PARTS, 400);
+    if (body instanceof Response) return body;
     const { parts } = body;
 
     const sessionId = c.get("sessionId");

@@ -143,7 +143,7 @@ A failed batch says nothing portable about its cause, so the store reads the row
 
 A presigned upload is checked again when it completes, with the size that arrived and without its own hold, before the index of a zip is written. The write decides, as for every upload. It can still be refused, as when the quota was lowered meanwhile.
 
-**What the caller sees.** `413` with `{"error":"Storage quota exceeded for this project"}` (or `this workspace`, or `anonymous uploads`). The GCS API answers its own `413` error body, and the S3 API `403` with the code `QuotaExceeded`. The early check refuses before anything is stored. When uploads race past it, the stored bytes of a refused direct upload have no owner, and the sweep of unowned objects deletes them a day later (ADR-017). A completion that the quota refuses keeps its session and its bytes, so completing it again works once there is room, until the session expires. A scope over its limit can still be read, deleted from and shrunk.
+**What the caller sees.** `413` with the problem detail `Storage quota exceeded for this project` (or `this workspace`, or `anonymous uploads`). The GCS API answers its own `413` error body, and the S3 API `403` with the code `QuotaExceeded`. The early check refuses before anything is stored. When uploads race past it, the stored bytes of a refused direct upload have no owner, and the sweep of unowned objects deletes them a day later (ADR-017). A completion that the quota refuses keeps its session and its bytes, so completing it again works once there is room, until the session expires. A scope over its limit can still be read, deleted from and shrunk.
 
 **Copies are refused like new bytes.** An upload whose bytes the workspace already holds counts in full, gets the same status and body, and takes no reference to the stored blob, so a quota does not reveal which files a workspace holds (ADR-017).
 
@@ -186,7 +186,7 @@ When the cleanup job deletes an expired asset, it decrements the asset's scopes 
 
 ### Project/Workspace Deletion
 
-A project is deleted only when it has no asset left. While it has one, expired or not, `DELETE /api/v1/projects/:id` answers `409 {"error":"Project still has assets"}` and changes nothing. The check and the deletes are one atomic write, and an asset is created only while its project exists, checked in the same atomic write as its row. An upload that ends after its project was deleted fails and creates no asset, job or usage. A version is written the same way, only while its asset exists, so a version upload that ends after its asset was deleted fails and adds no version, job or usage. A storage compatibility bucket is created only while its project exists.
+A project is deleted only when it has no asset left. While it has one, expired or not, `DELETE /api/v1/projects/:id` answers `409` with the problem detail `Project still has assets` and changes nothing. The check and the deletes are one atomic write, and an asset is created only while its project exists, checked in the same atomic write as its row. An upload that ends after its project was deleted fails and creates no asset, job or usage. A version is written the same way, only while its asset exists, so a version upload that ends after its asset was deleted fails and adds no version, job or usage. A storage compatibility bucket is created only while its project exists.
 
 What happens to the rest of the project:
 

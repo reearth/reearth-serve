@@ -1,3 +1,4 @@
+import { withDetail } from "../errors.testing";
 /**
  * Custom domains (ADR-013 B5), exercised through the real app: registration,
  * the TXT check, certificate provisioning, resolution on the wire and release.
@@ -102,7 +103,7 @@ describe("POST /assets/:id/hosts {kind: custom}", () => {
   test("hostname validation: a full DNS name, and never one of ours", async () => {
     const { app, auth } = await siteFixture();
     const errorFor = async (hostname: string) =>
-      (await (await claim(app, auth, hostname)).json() as { error: string }).error;
+      (await (await claim(app, auth, hostname)).json() as { detail: string }).detail;
 
     expect(await errorFor("localhost")).toBe(CUSTOM_HOST_ERRORS.format);
     expect(await errorFor("map_1.example.jp")).toBe(CUSTOM_HOST_ERRORS.format);
@@ -126,7 +127,7 @@ describe("POST /assets/:id/hosts {kind: custom}", () => {
       body: JSON.stringify({ hostname: "map.city.example.jp" }),
     });
     expect(bare.status).toBe(400);
-    expect(await bare.json()).toEqual({ error: NAME_ERRORS.format });
+    expect(await bare.json()).toEqual(withDetail(NAME_ERRORS.format));
   });
 
   test("custom domains share the project quota with names", async () => {
@@ -137,7 +138,7 @@ describe("POST /assets/:id/hosts {kind: custom}", () => {
     expect(siteHosts.hosts.size).toBe(SITE_HOST_QUOTA);
     const over = await claim(app, auth, "one-too-many.example.jp");
     expect(over.status).toBe(400);
-    expect((await over.json() as { error: string }).error).toContain("limit");
+    expect((await over.json() as { detail: string }).detail).toContain("limit");
   });
 
   test("a viewer cannot register a domain", async () => {
@@ -156,7 +157,7 @@ describe("a domain another project claimed", () => {
     f.projects.projects.set("p2", { ...f.projects.projects.get(PROJECT_ID)!, id: "p2" });
     f.metadata.assets.set(OTHER_ASSET, { ...f.metadata.assets.get(ASSET_ID)!, id: OTHER_ASSET, projectId: "p2" });
     const claimOther = () => claim(f.app, f.auth, CUSTOM, OTHER_ASSET);
-    const refusal = async () => (await (await claimOther()).json() as { error: string }).error;
+    const refusal = async () => (await (await claimOther()).json() as { detail: string }).detail;
     /** Publish the record the refusal asks for. */
     const publish = async () => {
       f.dns.set(VERIFY_RECORD, /reearth-serve-verify=[0-9a-f]{32}/.exec(await refusal())![0]);
@@ -206,7 +207,7 @@ describe("a domain another project claimed", () => {
 
     const res = await claimOther();
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: NAME_ERRORS.taken });
+    expect(await res.json()).toEqual(withDetail(NAME_ERRORS.taken));
     expect(siteHosts.hosts.get(CUSTOM)?.projectId).toBe(PROJECT_ID);
   });
 
@@ -271,7 +272,7 @@ describe("a domain another project claimed", () => {
     }
     const lookups = dns.lookups.length;
     const res = await claimOther();
-    expect(await res.json()).toEqual({ error: SITE_HOST_ERRORS.quota });
+    expect(await res.json()).toEqual(withDetail(SITE_HOST_ERRORS.quota));
     expect(dns.lookups).toHaveLength(lookups);
     expect(siteHosts.hosts.get(CUSTOM)).toEqual(row);
   });
@@ -280,7 +281,7 @@ describe("a domain another project claimed", () => {
     const { claimed, claimOther, dns, metadata, siteHosts } = await contested();
     metadata.assets.set(OTHER_ASSET, { ...metadata.assets.get(OTHER_ASSET)!, projectId: PROJECT_ID });
     dns.set(VERIFY_RECORD, claimed.verification!.value);
-    expect(await (await claimOther()).json()).toEqual({ error: NAME_ERRORS.taken });
+    expect(await (await claimOther()).json()).toEqual(withDetail(NAME_ERRORS.taken));
     expect(siteHosts.hosts.get(CUSTOM)?.assetId).toBe(ASSET_ID);
   });
 
@@ -375,8 +376,8 @@ describe("POST /assets/:id/hosts/:hostname/verify", () => {
 
     const res = await verify(app, auth);
     expect(res.status).toBe(409);
-    const body = await res.json() as { error: string } & SiteHostVerification;
-    expect(body.error).toBe(CUSTOM_HOST_ERRORS.unverified);
+    const body = await res.json() as { detail: string } & SiteHostVerification;
+    expect(body.detail).toBe(CUSTOM_HOST_ERRORS.unverified);
     expect(body.verification.record).toBe(VERIFY_RECORD);
     expect(body.cname.target).toBe("example.test");
 
@@ -437,7 +438,7 @@ describe("POST /assets/:id/hosts/:hostname/verify", () => {
     });
     const res = await verify(app, auth, `flood-map${SUFFIX}`);
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: CUSTOM_HOST_ERRORS.notCustom });
+    expect(await res.json()).toEqual(withDetail(CUSTOM_HOST_ERRORS.notCustom));
   });
 
   test("a hostname nobody registered here is a 404", async () => {
@@ -461,7 +462,7 @@ describe("POST /assets/:id/hosts/:hostname/verify", () => {
     }
     const blocked = await verify(app, auth);
     expect(blocked.status).toBe(429);
-    expect(await blocked.json()).toEqual({ error: CUSTOM_HOST_ERRORS.rateLimited });
+    expect(await blocked.json()).toEqual(withDetail(CUSTOM_HOST_ERRORS.rateLimited));
   });
 
   test("a provisioner that is down still verifies the domain", async () => {
@@ -664,7 +665,7 @@ describe("previews are not a thing on a custom domain", () => {
       },
     );
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: CUSTOM_HOST_ERRORS.previews });
+    expect(await res.json()).toEqual(withDetail(CUSTOM_HOST_ERRORS.previews));
     expect(siteHosts.hosts.get(CUSTOM)?.previews).toBe(false);
   });
 

@@ -133,7 +133,7 @@ describe("a request that cannot work says so, and is not counted", () => {
     for (let i = 0; i < 2; i++) {
       const res = await post(`${id}/thumbnails`);
       expect(res.status).toBe(status);
-      expect((await res.json() as { error: string }).error).toMatch(/thumbnail/i);
+      expect((await res.json() as { detail: string }).detail).toMatch(/thumbnail/i);
     }
     expect(await queued(queue)).toEqual([]);
   });

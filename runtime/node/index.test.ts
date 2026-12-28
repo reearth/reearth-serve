@@ -252,3 +252,32 @@ test.each([["on", 1], ["off", 0], [undefined, 0]])("ORIGINAL_VERSIONS=%s gives a
   expect(await deps.versions.count(ASSET_ID)).toBe(count);
   expect(deps.originalVersions.mode).toBe(setting ?? "off");
 });
+
+test("only public API paths return problems for a large request body", async () => {
+  const handle = createNodeHandler(buildNodeRuntime({}));
+  for (const path of ["/api/v1/projects", "/api/%761/projects", "/internal/cron", "/api/internal/jobs", "/api/v10", "/other"]) {
+    const res = await handle(new Request("http://localhost" + path, {
+      method: "POST", body: "x", headers: { "Content-Length": "3000000" },
+    }));
+    expect(res.status).toBe(413);
+    const detail = "The request body is larger than 2097152 bytes";
+    expect(await res.json()).toEqual(path.endsWith("/projects")
+      ? { title: "Content Too Large", status: 413, code: "body_too_large", detail }
+      : { error: detail });
+  }
+});
+
+test("a path decoded as an API route uses its error format", async () => {
+  const handle = createNodeHandler(buildNodeRuntime({}));
+  const res = await handle(new Request("http://localhost/%61pi/v1/missing"));
+  expect(await res.json()).toMatchObject({ status: 404, code: "route_not_found" });
+});
+
+test("a large body sent to a site stays outside the REST API", async () => {
+  const runtime = buildNodeRuntime({ BASE_URL: "https://api.example.test" });
+  const handle = createNodeHandler({ ...runtime, deps: { ...runtime.deps, siteHostSuffix: ".sites.example.org" } });
+  const res = await handle(new Request("https://map.sites.example.org/api/v1/projects", {
+    method: "POST", body: "x", headers: { "Content-Length": "3000000" },
+  }));
+  expect(await res.json()).toEqual({ error: "The request body is larger than 2097152 bytes" });
+});

@@ -895,11 +895,11 @@ ledger has a confirmed one. Code: `cli/transfer.ts` (uploads), `cli/hash.ts`
   `shouldCompress` in the CLI was not chosen: the two copies would have to agree
   forever.
 - `partCount` is computed from the bytes the CLI sends, not from the raw size.
-- Error codes. The `Error` schema has an optional `code` (`ErrorCode` in the
-  OpenAPI document): `checksum_mismatch` (422), `upload_under_verification`,
-  `verification_stopped` and `blob_unavailable` (409). One mapper (`core/asset/handler/errors.ts`) turns
-  the errors into status, message and code for all upload routes. The CLI
-  branches on the code, never on the message.
+- Upload errors use the REST API's `Problem` schema. Both `code` and `detail`
+  are required. The CLI branches on `code`. Only codes in the OpenAPI
+  document's `x-error-codes` map are stable. Uploads use `checksum_mismatch`
+  (422), `upload_under_verification`, `verification_stopped`, and
+  `blob_unavailable` (409).
 - What the CLI does with each 409:
   - `upload_under_verification`: it waits, polling `GET /api/v1/assets/{id}`
     (5 s, doubling to 60 s) rather than sending the body again, and uploads the

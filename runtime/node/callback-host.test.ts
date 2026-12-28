@@ -188,7 +188,13 @@ describe("a port of its own for containers", () => {
     const jobs = new BlockList();
     jobs.addAddress("127.0.0.1");
     await open(jobs);
-    expect((await send({ method: "GET", target: "/api/v1/health" }, BASE_HOST)).status).toBe(403);
+    const blocked = await send({ method: "GET", target: "/api/%761/health" }, BASE_HOST);
+    expect(blocked.status).toBe(403);
+    const probe = await send({ method: "GET", target: "/api/v1/health" }, "192.0.2.10");
+    expect(JSON.parse(probe.body)).toMatchObject({ code: "forbidden", status: 403 });
+    expect(JSON.parse((await send({ method: "GET", target: "/api/v1/health" }, "host.sites.example.net")).body)).toEqual({ error: "Forbidden" });
+    expect(JSON.parse(blocked.body)).toEqual({ title: "Forbidden", status: 403, code: "forbidden", detail: "Forbidden" });
+    expect(JSON.parse((await send({ method: "GET", target: "/files/a" }, BASE_HOST)).body)).toEqual({ error: "Forbidden" });
     expect((await send(cron(), CALLBACK_HOST, internalPort)).status).toBe(200);
   });
 });

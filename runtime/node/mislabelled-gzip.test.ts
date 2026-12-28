@@ -1,3 +1,4 @@
+import { withDetail } from "../../core/errors.testing";
 // A file labelled gzip is served by decoding it, so its bytes must be gzip.
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
@@ -13,7 +14,7 @@ import { buildNodeRuntime, type NodeRuntime } from "./deps";
 const TEXT = JSON.stringify({ items: Array.from({ length: 200 }, (_, id) => ({ id })) });
 const PLAIN = new TextEncoder().encode(TEXT);
 const GZIP = new Uint8Array(gzipSync(PLAIN));
-const REFUSAL = { error: "Content-Encoding is gzip, but the content is not gzip data" };
+const REFUSAL = withDetail("Content-Encoding is gzip, but the content is not gzip data");
 
 let runtime: NodeRuntime;
 let app: ReturnType<typeof createApp>;
@@ -92,7 +93,7 @@ describe("a direct upload labelled gzip", () => {
   test("that ends before its Content-Length is still refused for its length", async () => {
     const res = await upload("/api/v1/assets", GZIP, { "Content-Length": String(GZIP.length + 5) });
     expect(res.status).toBe(400);
-    expect((await res.json() as { error: string }).error).toContain("Content-Length");
+    expect((await res.json() as { detail: string }).detail).toContain("Content-Length");
   });
 
   test("leaves a plain upload without the label alone", async () => {

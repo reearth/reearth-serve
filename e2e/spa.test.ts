@@ -99,7 +99,7 @@ describe("SPA fallback flag", { skip: !mockOidcAvailable }, () => {
   test("site (archive) assets only", async () => {
     const res = await patch(plainAssetId, { spa: true });
     expect(res.status).toBe(400);
-    expect((await res.json() as { error: string }).error)
+    expect((await res.json() as { detail: string }).detail)
       .toBe("SPA fallback is available for site (archive) assets only");
   });
 

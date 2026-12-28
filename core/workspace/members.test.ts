@@ -4,12 +4,13 @@ import { createSqliteClient } from "../../adapters/memory/sqlite-node";
 import { LocalTenancy } from "../../adapters/sql/tenancy";
 import { createApp } from "../app";
 import { SimpleAuthorizer } from "../auth/permissions";
+import { withDetail } from "../errors.testing";
 import type { SqlClient } from "../sql/port";
 import { withServiceClients } from "../tenancy/service-clients";
 import type { Role } from "../../shared/api";
 
 const MEMBERS = "/api/v1/workspaces/w/members";
-const CHANGED = { error: "The membership changed meanwhile. Try again." };
+const CHANGED = withDetail("The membership changed meanwhile. Try again.");
 
 type Step = () => Promise<unknown>;
 
@@ -96,7 +97,7 @@ test("concurrent additions create one membership and return one conflict", async
   const [created, duplicate] = results.sort((a, b) => a.status - b.status);
   expect(created.status).toBe(201);
   expect(duplicate.status).toBe(409);
-  expect(await duplicate.json()).toEqual({ error: "Member already exists" });
+  expect(await duplicate.json()).toEqual(withDetail("Member already exists"));
   expect(await created.json()).toEqual({ member: await find(2) });
 });
 
@@ -108,7 +109,9 @@ test.each(["POST", "DELETE", "PATCH"])("a database failure on %s returns a gener
   await db.execute(`CREATE TRIGGER refuse BEFORE ${write} ON members BEGIN SELECT RAISE(ABORT, 'write failed'); END`);
   const res = await change(1, target, method, "viewer");
   expect(res.status).toBe(500);
-  expect(await res.text()).toBe("Internal Server Error");
+  expect(await res.json()).toEqual({
+    title: "Internal Server Error", status: 500, code: "internal_error", detail: "Internal server error.",
+  });
 });
 
 test.each(["DELETE", "PATCH"])("%s accepts either owner among 205 members", async (method) => {
@@ -133,12 +136,12 @@ test.each(["DELETE", "PATCH"])("%s checks sign-in, membership and the last owner
   expect((await change(null, 1, method)).status).toBe(401);
   const missing = await change(1, 2, method);
   expect(missing.status).toBe(404);
-  expect(await missing.json()).toEqual({ error: "Member not found" });
+  expect(await missing.json()).toEqual(withDetail("Member not found"));
   const refused = await change(1, 1, method);
   expect(refused.status).toBe(400);
-  expect(await refused.json()).toEqual({
-    error: method === "DELETE" ? "Cannot remove the last owner" : "Cannot demote the last owner",
-  });
+  expect(await refused.json()).toEqual(withDetail(
+    method === "DELETE" ? "Cannot remove the last owner" : "Cannot demote the last owner",
+  ));
 });
 
 test.each(["DELETE", "PATCH"])("%s returns 404 if the member leaves before the write", async (method) => {
@@ -146,7 +149,7 @@ test.each(["DELETE", "PATCH"])("%s returns 404 if the member leaves before the w
   aroundNextWrite(() => remove(2));
   const res = await change(1, 2, method);
   expect(res.status).toBe(404);
-  expect(await res.json()).toEqual({ error: "Member not found" });
+  expect(await res.json()).toEqual(withDetail("Member not found"));
   expect(await find(2)).toBeUndefined();
 });
 
