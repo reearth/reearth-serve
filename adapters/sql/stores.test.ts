@@ -237,7 +237,7 @@ describe("SqlProjectStore", () => {
     await store.save({ id: "solo", name: "S", createdAt: 100, updatedAt: 100, ownerId: "u1" });
     await store.save({ id: "other", name: "O", createdAt: 400, updatedAt: 400, ownerId: "u2", workspaceId: "ws1" });
 
-    const created = await store.list({ kind: "created", ownerId: "u1", memberOf: ["ws1"] });
+    const created = await store.list({ kind: "created", ownerId: "u1", withoutWorkspace: true, memberOf: ["ws1"] });
     expect(created.map((p) => p.id)).toEqual(["kept", "solo"]);
   });
 });

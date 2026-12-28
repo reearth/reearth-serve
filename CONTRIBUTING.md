@@ -252,6 +252,7 @@ Set via `npx wrangler secret put <NAME>`:
 | `EXTERNAL_DIRECTORY_URL` | No | Optional adapter setting. Takes workspaces, members and decisions from an external directory; see [`adapters/external-directory/README.md`](./adapters/external-directory/README.md). Excludes `CERBOS_ENDPOINT` and needs `OIDC_ISSUER_URL` and `OIDC_AUDIENCE`. An invalid or blank value stops Node at startup; on Workers every `/api/` and `/files` request answers `500`. |
 | `ACCOUNTS_URL` | No | Old name of `EXTERNAL_DIRECTORY_URL`, still accepted with a warning. See [Renaming `ACCOUNTS_URL`](./adapters/external-directory/README.md#renaming-accounts_url) |
 | `REQUIRE_EXTERNAL_DIRECTORY` | No | `"true"` makes a missing external directory setting a config error, so a lost secret does not select the local directory. Releases that do not know this setting ignore it |
+| `ADMITTED_WORKSPACES` | No | Comma-separated workspace ids. Requires `EXTERNAL_DIRECTORY_URL`. People, programs and service keys can use only [listed workspaces](./docs/external-directory/README.md#limiting-serve-to-named-workspaces). Unset admits all workspaces. |
 
 \* Required for presigned URL uploads and archive extraction containers.
 

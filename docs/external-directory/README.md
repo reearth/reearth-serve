@@ -72,11 +72,23 @@ Deny every service, resource or action you do not know. A missed update then bre
 
 The directory receives the access token of every signed-in user. Other services that accept the same audience accept that token too. Point the setting only at a service run by the operator of the identity provider.
 
-Service keys (ADR-019) do not go through the directory. A key keeps working after its creator leaves the workspace and after the workspace is deactivated, until somebody revokes it: a request with a key carries no user token, so Serve cannot ask the directory about its workspace. Delivery tokens (ADR-014) do not go through it either: a removed member can read a restricted file with one until it expires, at most 7 days after Serve issued it. A program that `SERVICE_CLIENTS` lists ([ADR-016](../adr/016-external-directory-authorization.md) decision 11) does not go through it at all: its rights come from its entry. When you deactivate a workspace, follow the next section.
+Service keys (ADR-019) and programs in `SERVICE_CLIENTS` ([ADR-016](../adr/016-external-directory-authorization.md) decision 11) do not use the directory. A key survives its creator leaving the workspace. Deactivating a workspace in the directory alone leaves keys and programs working. Follow [Deactivating a workspace](#deactivating-a-workspace) to stop them.
+
+## Limiting Serve to named workspaces
+
+Set `ADMITTED_WORKSPACES` to a comma-separated list of workspace ids from the external directory. Ids are case sensitive and may contain letters `A-Z` and `a-z`, digits, `_` and `-`. Serve ignores spaces around each id. A missing external directory, a blank list, an empty entry or an invalid character stops Node at startup. On Workers, the same error gives `500` on `/api/` and `/files`.
+
+People see only their listed workspaces. Someone outside all of them can sign in, sees empty lists and gets `404` for individual resources, just like someone without a workspace. Projects without a workspace are unavailable even to their creators. Programs and GCS and S3 keys follow the same list. A `SERVICE_CLIENTS` entry can name an unlisted workspace but grants no access to it.
+
+To add or remove a workspace without a release, update the whole list. On Workers, run `wrangler secret put ADMITTED_WORKSPACES` and enter the new list. Keep a readable copy because you cannot read the secret back. On Node, change the setting and restart. Check the workspace count in the log.
+
+**Keep the last id in the list.** The list cannot be empty. To stop access to the last workspace, [deactivate it in the directory](#deactivating-a-workspace), revoke its keys and remove it from program entries. While its id stays in the list, queued imports can still finish. To stop them, clear the `upstream` of its buckets before you deactivate the workspace. Never unset the list for this. Unsetting it or rolling back to a release that ignores it admits every workspace again.
+
+Removing a workspace blocks access on the next request under the new settings. It does not revoke keys or remove program entries. Published files and sites, webhooks and running jobs continue. Serve refuses queued imports after asking the source for the object. Issued delivery tokens still work for up to 7 days. An existing upload URL still accepts bytes, but the caller cannot complete the upload.
 
 ## Deactivating a workspace
 
-1. Deactivate the workspace in the directory. From then on nobody can issue a key for it, or revoke one through the API.
+1. Deactivate the workspace in the directory. Nobody can then issue or revoke its keys through the API. If you use `ADMITTED_WORKSPACES`, remove the id unless it is the last one. Keep the last id and follow the steps below for keys and programs. Never unset the list to remove the last workspace, because that admits every workspace.
 2. List its service keys, those of the GCS API (`gcs`) and those of the S3 API (`s3`). This changes nothing:
 
    ```sh
@@ -88,22 +100,23 @@ Service keys (ADR-019) do not go through the directory. A key keeps working afte
 
 3. Check the workspace and the projects in the list, then run the same command with `--revoke`. The next request with one of the keys is refused, and so are the access tokens and signed URLs of either API made with it. Running it again changes nothing. It fails when the id is not in the database, and when the database is older than the script and lacks a table of keys.
 
-4. Take the workspace out of every entry of `SERVICE_CLIENTS` that names it, and deploy. Remove an entry that has no other workspace. Until then its program keeps its access.
+4. Take the workspace out of every entry of `SERVICE_CLIENTS` that names it, and deploy. Remove an entry that has no other workspace. This prevents access if you later admit the workspace again.
 
 `--key <key id>` in place of `--workspace` selects one key. The script needs access to the database and prints ids, names and counts, never key material. A revoked key stays revoked when the workspace is restored; issue a new one then.
 
-Service keys are the only credential Serve issues that can act for a workspace. It issues no personal tokens, and a user's own access token stops working for the workspace as soon as the directory drops it. The script does not stop these:
+Service keys are the only credential Serve issues that can act for a workspace. It issues no personal tokens, and a user's own access token stops working for the workspace as soon as the directory drops it. The following continue after key revocation or removal from `ADMITTED_WORKSPACES`.
 
 - **Delivery tokens that are already signed.** Each reads restricted files until it expires, at most 7 days after it was issued. The keys in `DELIVERY_TOKEN_KEYS` belong to the whole server: removing one ends every token it signed, those of other workspaces included.
 - **Public and password-protected files, and sites.** They stay readable as before.
 - **Upload URLs that are already issued.** A client can store bytes with one for up to 24 hours. An upload that is not completed is never served, and nobody can complete it without access to the project. Until it expires, a single `PUT` URL that was issued without a declared `sha256` can also replace the bytes of the file it uploaded (see [ADR-017](../adr/017-content-addressed-blobs-and-integrity.md)).
 - **Webhooks.** An endpoint still receives the events of its project. Its secret signs what Serve sends and gives no access to Serve.
+- **Running jobs.** Jobs that already started continue.
 
 ## Moving to another directory or issuer
 
 Set `EXTERNAL_DIRECTORY_URL`, `OIDC_ISSUER_URL` and `OIDC_AUDIENCE` in one step. On Workers, `npx wrangler secret bulk` sets several secrets at once. Between separate changes, signed-in requests fail.
 
-Stored projects hold workspace and user ids of the old directory. Start on fresh Serve data, or replace every stored id with its counterpart before the switch. An id that you leave in place makes its project unreachable, or gives it to the workspace that has the same id in the new directory. Public files and service keys do not ask the directory, so they keep working until you delete or revoke them. The entries of `SERVICE_CLIENTS` hold workspace ids and subjects of the old directory and issuer, so change them in the same step.
+Stored projects hold workspace and user ids of the old directory. Start on fresh Serve data, or replace every stored id with its counterpart before the switch. An id that you leave in place makes its project unreachable, or gives it to the workspace that has the same id in the new directory. Public files stay public. Service keys keep working in admitted workspaces until you revoke them. Update the ids in `ADMITTED_WORKSPACES` and the workspace ids and subjects in `SERVICE_CLIENTS` in the same step.
 
 ## The contract suite
 
