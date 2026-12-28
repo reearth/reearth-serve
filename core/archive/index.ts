@@ -1,3 +1,4 @@
+export { contentTypeOf } from "./content-type";
 export { buildContainerIndex, CONTAINER_LIMITS, type ContainerLimits, type ContainerOutcome, type DirectorySpan } from "./container";
 export { buildingBeyondRequest, createArchiveCache, type ArchiveCache, type Built } from "./cache";
 export { allOf, chunksOf } from "./chunks";

@@ -4,8 +4,9 @@ import { resolver } from "hono-openapi";
 import { param, query } from "../../request";
 import type { AppEnv } from "../../types";
 import { archiveSource, manifestKey, originalReplaced, servedLayouts, type Layout } from "../layout";
+import type { StoredFile } from "../model";
 import { PathSet } from "../path-set";
-import { openArchive, type ArchiveDeps, type ArchiveReader, type ArchiveSource } from "../../archive";
+import { contentTypeOf, openArchive, type ArchiveDeps, type ArchiveReader, type ArchiveSource } from "../../archive";
 import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
 import { fileListExamples } from "../../openapi-examples";
 import { fileEntrySchema, idParamSchema, fileListQuerySchema } from "../../../shared/openapi";
@@ -19,7 +20,7 @@ export function registerListFilesRoute(app: Hono<AppEnv>) {
     describeRoute({
       tags: ["Assets"],
       summary: "List files in asset (NDJSON stream)",
-      description: "Returns a stream of newline-delimited JSON (`application/x-ndjson`): one `FileEntry` object per line, each terminated by `\\n`. The schema below describes a single line. A readable list with no matches returns an empty stream. In-place entries take precedence over the manifest. After extraction, Serve checks the original if missed entries are enabled. If the reader refuses a zip or an archive without a recorded index, Serve can use the manifest alone. Refusal of another indexed format or an open reader unable to list returns 409 even for an unmatched prefix. An unrecovered storage error before streaming returns 500. Discard interrupted lists.",
+      description: "Returns a stream of newline-delimited JSON (`application/x-ndjson`): one `FileEntry` object per line, each terminated by `\\n`. The schema below describes a single line. A readable list with no matches returns an empty stream. In-place entries take precedence over the manifest. A version still served from both its own and the original extraction folders lists both, with its own files first and duplicate paths omitted. After extraction, Serve checks the original if missed entries are enabled. If the reader refuses a zip or an archive without a recorded index, Serve can use the manifest alone. Refusal of another indexed format or an open reader unable to list returns 409 even for an unmatched prefix. An unrecovered storage error before streaming returns 500. Discard interrupted lists.",
       responses: {
         200: { description: "NDJSON stream of file entries", content: { "application/x-ndjson": { schema: resolver(fileEntrySchema), examples: fileListExamples } } },
         404: jsonError("Asset not found"),
@@ -86,6 +87,7 @@ export function registerListFilesRoute(app: Hono<AppEnv>) {
         break;
       }
       if (manifest) {
+        if (layouts.length > 1) return ndjson(legacyList(storage, layouts, layout, manifest, prefix));
         const extracted = reader ? new PathSet() : null;
         const stored = manifest.body
           .pipeThrough(new TextDecoderStream())
@@ -103,6 +105,74 @@ export function registerListFilesRoute(app: Hono<AppEnv>) {
       ? problem(c, "files_not_ready", "The file list is not ready. Try again after extraction.")
       : problem(c, "files_not_readable", "The archive cannot be listed.");
   });
+}
+
+/** Legacy versions can serve files from both roots, including writes made before a manifest is published. */
+function legacyList(storage: ArchiveDeps["storage"], layouts: Layout[], first: Layout, manifest: StoredFile, prefix: string) {
+  const seen = new Set<string>();
+  const take = (path: string) => {
+    if (seen.has(path)) return false;
+    seen.add(path);
+    return true;
+  };
+  const start = layouts.indexOf(first);
+  let pending: StoredFile | null = manifest;
+  let reader: ReadableStreamDefaultReader<string> | undefined;
+  let cancelled = false;
+
+  async function* blocks() {
+    for (const [index, layout] of layouts.entries()) {
+      if (index > start) pending = await storage.get(manifestKey(layout));
+      if (cancelled) return;
+      if (index >= start && pending) {
+        reader = pending.body.pipeThrough(new TextDecoderStream()).pipeThrough(filterNdjsonByPrefix(prefix, take)).getReader();
+        pending = null;
+        while (!cancelled) {
+          const block = await reader.read();
+          if (block.done) break;
+          yield block.value;
+        }
+        reader = undefined;
+      }
+      const root = `${layout.root}/files/`;
+      let cursor: string | undefined;
+      do {
+        if (cancelled) return;
+        const page = await storage.list(root + prefix, { cursor });
+        cursor = page.cursor;
+        for (const key of page.keys) {
+          if (cancelled) return;
+          const path = key.slice(root.length);
+          if (seen.has(path)) continue;
+          const head = await storage.head(key);
+          if (!head) throw new Error("An extracted file disappeared during listing");
+          seen.add(path);
+          yield JSON.stringify({ path, size: head.size, contentType: contentTypeOf(path), contentEncoding: head.contentEncoding }) + "\n";
+        }
+      } while (cursor);
+    }
+  }
+
+  const entries = blocks();
+  return new ReadableStream<string>({
+    async pull(controller) {
+      try {
+        const next = await entries.next();
+        if (cancelled) return;
+        if (next.done) controller.close();
+        else controller.enqueue(next.value);
+      } catch (error) {
+        await pending?.body.cancel();
+        throw error;
+      }
+    },
+    async cancel(reason) {
+      cancelled = true;
+      await reader?.cancel(reason);
+      await entries.return();
+      await pending?.body.cancel();
+    },
+  }).pipeThrough(new TextEncoderStream());
 }
 
 /** A zip is listed from its original whenever its manifest is gone, extracted or not. */
@@ -169,10 +239,10 @@ export function entryLines(
 }
 
 /**
- * `onPath` is told every path that passes the filter. The lines of one chunk go
+ * `onPath` can exclude a path by returning false. The lines of one chunk go
  * on as one chunk: a chunk per line is most of the cost of a long list.
  */
-export function filterNdjsonByPrefix(prefix: string, onPath?: (path: string) => void): TransformStream<string, string> {
+export function filterNdjsonByPrefix(prefix: string, onPath?: (path: string) => boolean | void): TransformStream<string, string> {
   const passes = (line: string): boolean => {
     if (!line) return false;
     let path: unknown;
@@ -183,8 +253,7 @@ export function filterNdjsonByPrefix(prefix: string, onPath?: (path: string) => 
     }
     if (typeof path !== "string") throw new Error("Invalid file list entry");
     if (!path.startsWith(prefix)) return false;
-    onPath?.(path);
-    return true;
+    return onPath?.(path) !== false;
   };
   const handOn = (lines: string[], controller: TransformStreamDefaultController<string>) => {
     const passed = lines.filter(prefix || onPath ? passes : Boolean);

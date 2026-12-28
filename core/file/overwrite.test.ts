@@ -177,11 +177,20 @@ describe("the file list", () => {
     await expectProblem(res, 409, code);
   });
 
-  test("names what lies under the asset's prefix for a version extracted there, until it has its own", async () => {
+  test("a legacy version lists both locations with version precedence across storage pages", async () => {
     const f = await overwritten({ status: "extracting", createdAt: BEFORE });
-    expect(await list(f)).toBe(manifest("index.html", "first-only.txt"));
     await put(f, `${VERSION_ROOT}/_archive/_manifest.jsonl`, manifest("index.html"));
-    expect(await list(f)).toBe(manifest("index.html"));
+    const page = f.storage.list.bind(f.storage);
+    f.storage.list = (prefix, options) => page(prefix, { ...options, limit: 1 });
+    const rows = (await list(f)).trim().split("\n").map(line => JSON.parse(line));
+    expect(rows.map(e => e.path).sort()).toEqual(["404.html", "assets/app.js", "dir/index.html", "docs/index.html", "first-only.txt", "index.html"]);
+    expect(rows.find(e => e.path === "404.html").size).toBe("first error page".length);
+  });
+
+  test("a missing object during a legacy listing interrupts the response", async () => {
+    const f = await overwritten({ status: "failed", createdAt: BEFORE });
+    f.storage.head = async () => null;
+    await expect(list(f)).rejects.toThrow();
   });
 
   test("names the single file that replaced an archive", async () => {

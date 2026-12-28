@@ -254,6 +254,7 @@ describe("GET /api/v1/assets/:id/files for the served version", () => {
 
   test("a manifest the extractor wrote under the asset's own prefix still answers", async () => {
     const f = await overFirstUpload("data.tar.gz", new Uint8Array(400), "tar.gz");
+    await f.storage.deleteMany((await f.storage.list(`assets/${ASSET_ID}/v/${VERSION_ID}/files/`)).keys);
     const manifest = '{"path":"x.txt","size":1,"contentType":"text/plain; charset=utf-8","hash":"md5:00112233445566778899aabbccddeeff"}\n';
     await f.storage.put(`assets/${ASSET_ID}/_archive/_manifest.jsonl`, new Blob([manifest]).stream(), "application/x-ndjson", manifest.length);
     expect((await listing(f)).map((e) => e.path)).toEqual(["x.txt"]);

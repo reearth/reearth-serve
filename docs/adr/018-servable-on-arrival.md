@@ -106,6 +106,9 @@ is accepted now:
 The second limit is an exception to the invariant: once extraction has
 finished, its output decides whether an entry can be served.
 
+Older archive versions served from both extraction folders (ADR-005) list both, version first.
+Serve checks stored keys as well as manifests because files can appear before the extraction reports completion.
+
 In-place entries take precedence over the manifest. After extraction, with `SERVE_MISSED_ENTRIES_FROM_ORIGINAL`
 on, Serve checks the original before sending the manifest and appends missed entries. If the reader refuses a
 zip or an archive without a recorded index, Serve uses the manifest when available. Before extraction reports

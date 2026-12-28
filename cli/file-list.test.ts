@@ -96,3 +96,67 @@ test.each(["extracting", "pending", "failed", "interrupted", "failed second read
     }
   },
 );
+
+async function withSync(f: Awaited<ReturnType<typeof siteFixture>>, check: (dir: string, sync: () => Promise<void>) => Promise<void>) {
+  const dir = mkdtempSync(join(tmpdir(), "listed-"));
+  const server = serve({ port: 0, hostname: "127.0.0.1", fetch: req => f.app.request(req.url, { headers: f.auth }) });
+  try {
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Expected a TCP listener");
+    const args = ["--import", "tsx", "cli/index.ts", "--endpoint", `http://127.0.0.1:${address.port}`, "file", "sync", ASSET_ID, dir, "--delete"];
+    await check(dir, () => new Promise((resolve, reject) =>
+      execFile(process.execPath, args, err => err ? reject(err) : resolve())));
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("a legacy extraction lists and syncs both locations until completion", { timeout: 60_000 }, async () => {
+  const f = await siteFixture();
+  const root = `assets/${ASSET_ID}`;
+  const own = `${root}/v/${VERSION_ID}`;
+  const row = f.versions.versions.get(VERSION_ID)!;
+  Object.assign(row, { createdAt: Date.UTC(2026, 10, 7), filename: "data.tar", archiveFormat: "tar", status: "failed", fileCount: undefined });
+  await f.storage.deleteMany((await f.storage.list(`${own}/files/`)).keys);
+  const put = (key: string, value: string) => f.storage.put(key, new Response(value).body!, "text/plain", value.length);
+  const line = (path: string, size: number) => JSON.stringify({ path, size, contentType: "text/plain" }) + "\n";
+  await put(`${root}/files/old.txt`, "old");
+  await put(`${root}/files/both.txt`, "first");
+  await put(`${root}/_archive/_manifest.jsonl`, line("old.txt", 3) + line("both.txt", 5));
+  await withSync(f, async (dir, sync) => {
+    const check = async (expected: Record<string, string>) => {
+      const paths = Object.keys(expected).sort();
+      for (const prefix of ["", "old", "new", "absent"]) {
+        const res = await f.app.request(`/api/v1/assets/${ASSET_ID}/files?prefix=${prefix}`, { headers: f.auth });
+        expect(res.status).toBe(200);
+        const entries = (await res.text()).split("\n").filter(Boolean).map(line => JSON.parse(line));
+        expect(entries.map(e => e.path).sort()).toEqual(paths.filter(path => path.startsWith(prefix)));
+        for (const e of entries) expect(e.size).toBe(expected[e.path].length);
+      }
+      await sync();
+      expect(readdirSync(dir).sort()).toEqual(paths);
+      for (const path of paths) {
+        const res = await f.app.request(`/files/${ASSET_ID}/${path}`, { headers: f.auth });
+        expect(await res.text()).toBe(expected[path]);
+        expect(readFileSync(join(dir, path), "utf8")).toBe(expected[path]);
+      }
+    };
+    await check({ "old.txt": "old", "both.txt": "first" });
+    row.status = "extracting";
+    await put(`${own}/files/new.txt`, "new");
+    await put(`${own}/files/both.txt`, "second");
+    const current = { "new.txt": "new", "both.txt": "second" };
+    const combined = { ...current, "old.txt": "old" };
+    await check(combined);
+    await put(`${own}/_archive/_manifest.jsonl`, line("both.txt", 6) + line("new.txt", 3));
+    await check(combined);
+    row.status = "failed";
+    await check(combined);
+    row.status = "ready";
+    row.fileCount = 2;
+    await check(current);
+    expect((await f.app.request(`/files/${ASSET_ID}/old.txt`, { headers: f.auth })).status).toBe(404);
+  });
+});
