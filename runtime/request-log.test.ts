@@ -207,7 +207,7 @@ async function casesOf(w: World, runtime: Runtime): Promise<Record<Surface, Case
       { name: "a restricted file", status: 401, route: FILE, send: api(`/files/${ids.closed}/${MARK}.txt?serve_token=${MARK}`) },
       { name: "no such file", status: 404, route: FILE, send: api(`/files/${MARK}/${MARK}`) },
       { name: "no such route", status: 404, route: "/api/v1/*", send: api(`/api/v1/${MARK}/${MARK}`, { headers: user }) },
-      { name: "a made-up method", status: 404, route: "/api/v1/*", send: api(`/api/v1/assets/${ids.open}`, { method: MARK.toUpperCase(), headers: user }) },
+      { name: "a made-up method", status: 405, route: "/api/v1/*", send: api(`/api/v1/assets/${ids.open}`, { method: MARK.toUpperCase(), headers: user }) },
       {
         name: "a body that is too large", status: 413,
         // Node refuses it before the app.
