@@ -57,7 +57,8 @@ test.each([
 
 test("GCS and S3 keys stop working when their workspace leaves the list", async () => {
   const f = await s3Fixture();
-  const headers = bearer(await accessToken(f, await keyFor(f)));
+  const key = await keyFor(f);
+  const headers = bearer(await accessToken(f, key));
   for (const ADMITTED_WORKSPACES of ["ws1", "ws2"]) {
     f.deps.serviceAuthorizer = serviceAuthorizer(parseTenancyConfig({ ...directory, ADMITTED_WORKSPACES }));
     const status = ADMITTED_WORKSPACES === "ws1" ? 200 : 403;
@@ -65,4 +66,6 @@ test("GCS and S3 keys stop working when their workspace leaves the list", async 
     const s3 = await f.send("GET", "/media?list-type=2");
     expect([gcs.status, s3.status]).toEqual([status, status]);
   }
+  const fresh = bearer(await accessToken(f, key));
+  expect((await onApi(f, "/storage/v1/b/media/o", { headers: fresh })).status).toBe(403);
 });

@@ -24,6 +24,7 @@ export function admitOnly(tenancy: Tenancy, admitted: AdmittedWorkspaces): Tenan
         user: user && { ...user, workspacesOnly: true },
         scope: {
           ...scope,
+          admin: null,
           members: {
             find: async (id, userId) => admitted.has(id) ? members.find(id, userId) : null,
             list: async (id) => admitted.has(id) ? members.list(id) : [],

@@ -82,11 +82,13 @@ People see only their listed workspaces. Someone outside all of them can sign in
 
 To add or remove a workspace without a release, update the whole list. On Workers, run `wrangler secret put ADMITTED_WORKSPACES` and enter the new list. Keep a readable copy because you cannot read the secret back. On Node, change the setting and restart. Check the workspace count in the log.
 
-Removing a workspace blocks access on the next request under the new settings. Published files and sites, webhooks and running jobs continue. Issued delivery tokens still work for up to 7 days. An existing upload URL still accepts bytes, but the caller cannot [complete the upload](#deactivating-a-workspace). It does not revoke keys or remove program entries. **Unsetting the list or rolling back to a release that ignores it admits every workspace again.**
+**Keep the last id in the list.** The list cannot be empty. To stop access to the last workspace, [deactivate it in the directory](#deactivating-a-workspace), revoke its keys and remove it from program entries. Never unset the list for this. Unsetting it or rolling back to a release that ignores it admits every workspace again.
+
+Removing a workspace blocks access on the next request under the new settings. It does not revoke keys or remove program entries. Published files and sites, webhooks and running jobs continue. Serve refuses queued imports after asking the source for the object. Issued delivery tokens still work for up to 7 days. An existing upload URL still accepts bytes, but the caller cannot complete the upload.
 
 ## Deactivating a workspace
 
-1. Deactivate the workspace in the directory. If you use `ADMITTED_WORKSPACES`, remove the workspace there too. From then on nobody can issue a key for it, or revoke one through the API.
+1. Deactivate the workspace in the directory. Nobody can then issue or revoke its keys through the API. If you use `ADMITTED_WORKSPACES`, remove the id unless it is the last one. Keep the last id and follow the steps below for keys and programs. Never unset the list to remove the last workspace, because that admits every workspace.
 2. List its service keys, those of the GCS API (`gcs`) and those of the S3 API (`s3`). This changes nothing:
 
    ```sh
