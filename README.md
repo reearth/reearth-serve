@@ -150,6 +150,7 @@ SSR on Node is out of scope, and any other path returns 404 saying so.
 | `TRUST_PROXY` | (unset) | `"true"` only behind a proxy that replaces `X-Forwarded-For`, whose first entry is then the client. For proxies that append to it, set `TRUSTED_PROXY_HOPS` to their number instead: behind Cloudflare `1`, plus one for each further proxy that appends. With neither, the client is the socket address. `CF-Connecting-IP` is always ignored |
 | `ASSET_TTL_SECONDS` | `3600` | TTL for assets that belong to no project |
 | `OIDC_ISSUER_URL` / `OIDC_AUDIENCE` | (unset) | JWT verification (JWKS from discovery `jwks_uri`, fallback `{issuer}/.well-known/jwks.json`); unset ⇒ demo mode |
+| `SERVICE_CLIENTS` | (unset) | Programs that may sign in with a client-credentials token, `{"<client id>":{"sub":"<subject>","workspaces":["<workspace id>"],"role":"viewer"}}` with role `viewer` or `editor` (see [Programs](#programs)). A listed program needs `OIDC_ISSUER_URL` and `OIDC_AUDIENCE`. Not a secret. An invalid value fails at startup; on Cloudflare it does not stop the deploy, and API and file requests then answer 500 |
 | `SITE_HOST_SUFFIX` | (unset) | Site-host suffix, e.g. `.localhost:8788` (must start with `.`, port included); unset ⇒ site hosts and custom domains off |
 | `SITE_REGISTRABLE_DOMAIN` | (unset) | Required with `SITE_HOST_SUFFIX`: the registrable domain the site hosts live under. Startup fails unless the suffix is under it and `BASE_URL` (also required then) is not, because hosts under one registrable domain are the same site to a browser |
 | `SITE_DOMAIN_IS_PUBLIC_SUFFIX` | (unset) | `"true"` skips that check, for a domain on the Public Suffix List (and for `localhost`); logged at startup |
@@ -486,7 +487,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H 'content-type: application/jso
 # → {"token":"…","expiresAt":1767312000000,"urlTemplate":"https://api.example.com/files/<assetId>/{path}?serve_token=…"}
 ```
 
-- **Mint.** `POST /api/v1/assets/:id/signed-urls` with `{ prefix?, versionId?, expiresIn? }`. `id` is an asset ID or a version ID; a version ID, or `versionId` in the body, pins the token and the template to that version. `expiresIn` is 60 to 604 800 seconds, 3 600 by default, and `expiresAt` is Unix milliseconds. `prefix` is a decoded path (one leading `/` is stripped; `.`, `..`, backslashes and NUL are refused). The caller needs `read_asset`. Answers: `501` when `DELIVERY_TOKEN_KEYS` is unset, `400` for a bad body, `404` without access, `400` for a password-protected asset or a `versionId` of another asset. Every response, preflights and auth refusals included, carries `Access-Control-Allow-Origin: *`.
+- **Mint.** `POST /api/v1/assets/:id/signed-urls` with `{ prefix?, versionId?, expiresIn? }`. `id` is an asset ID or a version ID; a version ID, or `versionId` in the body, pins the token and the template to that version. `expiresIn` is 60 to 604 800 seconds, 3 600 by default and at most for a [program](#programs), and `expiresAt` is Unix milliseconds. `prefix` is a decoded path (one leading `/` is stripped; `.`, `..`, backslashes and NUL are refused). The caller needs `read_asset`. Answers: `501` when `DELIVERY_TOKEN_KEYS` is unset, `400` for a bad body, `404` without access, `400` for a password-protected asset or a `versionId` of another asset. Every response, preflights and auth refusals included, carries `Access-Control-Allow-Origin: *`.
 - **Carry.** The `serve_token` query parameter (no preflight, and Cesium and PMTiles copy it to every child request) or the `X-Serve-Token` header (kept out of URLs and logs). Tokens open restricted assets only; a public or password asset ignores them.
 - **Match.** A prefix covers a path at a segment boundary: `tiles` covers `tiles` and `tiles/a`, `tiles/` covers `tiles/a` but not `tiles`, and neither covers `tiles-old/a`. The path is the request path decoded once, the same string the storage key is built from; `..`, a backslash or a double-encoded `%252F` answer `400`. A thumbnail is matched on its source file's name. Redirects Serve builds inside the asset (a directory's trailing slash, `_redirects`) keep a query token.
 - **Response.** `Access-Control-Allow-Origin: *` without credentials, `Cache-Control: private` with `max-age` no longer than the token's remaining life (`immutable` only at a version-ID URL), and `Referrer-Policy: no-referrer`.
@@ -608,6 +609,21 @@ Serve fails closed when Cerbos cannot decide. A timeout, a refused connection or
 Workspaces and memberships live in Serve's own D1 or SQLite directory, and Serve binds them to the caller once per request, after token verification. Health, the OpenAPI routes, `/files` and `/api/internal/*` skip that step, so a token there costs no directory lookup. The one exception is a read of a restricted asset with a bearer: the file handler verifies the token, binds the caller and checks `read_asset` itself, and a caller the directory does not know gets `404` there, not `401`.
 
 **Upgrade note.** Earlier releases sent Cerbos the kinds `asset`, `job`, `project` and `workspace`, with actions such as `create` and `read`. A policy written for those names denies every check after this release. Replace it with the policies in `docs/examples/cerbos/`.
+
+### Programs
+
+A program can call Serve with a client-credentials token from your OIDC provider. List its client in `SERVICE_CLIENTS`, with the `sub` its tokens carry, the workspaces it works in and the role `viewer` or `editor`:
+
+```json
+{ "nightly-import": { "sub": "nightly-import@clients", "workspaces": ["<workspaceId>"], "role": "editor" } }
+```
+
+- **Client.** Give the program a client of its own that only supports client credentials. Its tokens must be issued for `OIDC_AUDIENCE` and name the client in `azp`, or in `client_id` when there is no `azp`. A person's token issued through a listed client is refused.
+- **Rights.** The program uses the project, asset and job routes of its workspaces like a member with that role. It cannot create or delete projects, or see or change workspaces and members. `GET /api/v1/projects` lists projects for it only with `?workspaceId`.
+- **Traces.** Its events name it as `client:<client id>`. A delivery token it mints can ask for an hour at most.
+- **Stopping it.** Turn off the client at your OIDC provider, then remove the entry and deploy. Until it expires, a token the client still holds then counts as a person's: it has what somebody gave to that `sub` as a person, and it can create a workspace of its own unless an external directory manages them. So do not add the `sub` of a program as a member, and remove it if it is one.
+
+[ADR-016](./docs/adr/016-external-directory-authorization.md) decision 11 has the rules, and what a removed program leaves behind.
 
 ## CLI
 
