@@ -367,3 +367,95 @@ describe("the filter of a stored list", () => {
     await vi.waitFor(() => expect(cancel).toHaveBeenCalledWith("left"));
   });
 });
+
+describe("a cached zip while the upload URL is valid", () => {
+  const key = `assets/${ASSET_ID}/site.zip`;
+  const make = (name: string, body: string, flags = 0, method = 0) => writeZip([
+    { name, data: new TextEncoder().encode(body), flags, method },
+    { name: "pad", data: new Uint8Array(4 - body.length) },
+  ]);
+
+  async function cached(bytes: Uint8Array) {
+    const f = await siteFixture();
+    f.versions.versions.delete(VERSION_ID);
+    await put(f.storage, key, bytes);
+    Object.assign(f.metadata.assets.get(ASSET_ID)!, {
+      size: bytes.length, createdAt: Date.now(), storeEtag: (await f.storage.head(key))!.etag,
+      archiveFormat: "zip", status: "extracting", fileCount: undefined,
+    });
+    await listing(f);
+    return f;
+  }
+
+  test.each([
+    ["empty", make("a.txt", "")],
+    ["encrypted", make("a.txt", "old", 1)],
+    ["unsupported method", make("a.txt", "old", 0, 12)],
+    ["missing", make("b.txt", "old")],
+    ["range past the end", make("a.txt", "a")],
+  ] as const)("checks an answer without bytes once for %s", async (kind, before) => {
+    const f = await cached(before);
+    await put(f.storage, key, make("a.txt", "abcd"));
+    const head = vi.spyOn(f.storage, "head");
+    const range = kind === "range past the end";
+    const res = await f.app.request(`/files/${ASSET_ID}/a.txt`, { headers: range ? { Range: "bytes=2-3" } : {} });
+    expect(res.status).toBe(range ? 206 : 200);
+    expect(await res.text()).toBe(range ? "cd" : "abcd");
+    expect(head.mock.calls.filter(([k]) => k === key)).toHaveLength(1);
+  });
+
+  test("a directory redirect shares the tag check for the missing name", async () => {
+    const f = await cached(make("docs/index.html", "home"));
+    const head = vi.spyOn(f.storage, "head");
+    expect((await f.app.request(`/files/${ASSET_ID}/docs`)).status).toBe(301);
+    expect(head.mock.calls.filter(([k]) => k === key)).toHaveLength(1);
+  });
+
+  test.each(["direct", "shared blob", "expired", "no completion tag"])("a warm %s list needs no head", async kind => {
+    const bytes = make("a.txt", "a");
+    const f = await cached(bytes);
+    const asset = f.metadata.assets.get(ASSET_ID)!;
+    if (kind === "expired") asset.createdAt = Date.now() - 24 * 60 * 60 * 1000;
+    if (kind === "shared blob") {
+      asset.blobKey = "blobs/ws/hash/copy";
+      await put(f.storage, asset.blobKey, bytes);
+    }
+    if (kind === "direct" || kind === "no completion tag") {
+      delete asset.storeEtag;
+      asset.integrity = kind === "direct" ? "verified" : "pending";
+    }
+    await listing(f);
+    const head = vi.spyOn(f.storage, "head");
+    const get = vi.spyOn(f.storage, "get");
+    expect(await listing(f)).toHaveLength(2);
+    expect(head).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  test("an empty file with an unchanged tag answers after one check", async () => {
+    const f = await cached(make("a.txt", ""));
+    const head = vi.spyOn(f.storage, "head");
+    const res = await f.app.request(`/files/${ASSET_ID}/a.txt`);
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("");
+    expect(head.mock.calls.filter(([k]) => k === key)).toHaveLength(1);
+  });
+
+  test("a longer replacement that cannot be opened at the recorded size has no list or entry", async () => {
+    const f = await cached(make("a.txt", "old"));
+    await put(f.storage, key, make("longer.txt", "abcd"));
+    await expectProblem(await files(f), 409, "files_not_ready");
+    expect((await f.app.request(`/files/${ASSET_ID}/longer.txt`)).status).toBe(404);
+  });
+
+  test("a refused archive stays closed during a directory lookup", async () => {
+    const f = await cached(make("a.txt", "old"));
+    await put(f.storage, key, new Uint8Array(make("a.txt", "old").length));
+    await expectProblem(await files(f), 409, "files_not_ready");
+    const head = vi.spyOn(f.storage, "head");
+    const get = vi.spyOn(f.storage, "get");
+    expect((await f.app.request(`/files/${ASSET_ID}/directory`)).status).toBe(404);
+    expect(head.mock.calls.filter(([k]) => k === key)).toEqual([]);
+    expect(get.mock.calls.filter(([k]) => k === key)).toEqual([]);
+  });
+});

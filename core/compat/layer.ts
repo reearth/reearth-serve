@@ -535,11 +535,11 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
     return bound && { kind: "file", key: item.key, ...bound };
   }
 
-  async function described(raw: string, key: ObjectKey, action: ProjectAction, as = service, use: "metadata" | "entry" = "metadata"): Promise<Result<Described>> {
+  async function described(raw: string, key: ObjectKey, action: ProjectAction, as = service): Promise<Result<Described>> {
     const auth = await authorized(raw, action, as);
     if (!auth.ok) return auth;
     const { bucket } = auth.value;
-    const found = await resolveKey(deps, bucket, key, use);
+    const found = await resolve(bucket, key);
     if (found.ok && found.value) {
       const info = await describe(bucket, found.value);
       return info ? { ok: true, value: { kind: "stored", bucket, r: found.value, info } } : fail({ code: "no_such_key" });
@@ -565,7 +565,7 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
   }
 
   async function open(raw: string, key: ObjectKey): Promise<Result<OpenObject>> {
-    const found = await described(raw, key, "read_asset", service, "entry");
+    const found = await described(raw, key, "read_asset");
     if (!found.ok) return found;
     if (found.value.kind === "upstream") {
       const { info, locate } = found.value;
@@ -580,8 +580,8 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
 
   return {
     async head(raw, key) {
-      const found = await described(raw, key, "read_asset");
-      return found.ok ? { ok: true, value: found.value.info } : found;
+      const opened = await open(raw, key);
+      return opened.ok ? { ok: true, value: opened.value.info } : opened;
     },
 
     open,

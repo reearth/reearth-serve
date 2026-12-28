@@ -159,6 +159,8 @@ async function readOriginal(
       return "unreadable";
     }
     const read = await opened.reader.open(path, { range, ifRange });
+    const noBytes = read.ok ? read.originalSize === 0 : read.reason !== "changed";
+    if (noBytes && attempt === 0 && source.replaceableUntil && Date.now() < source.replaceableUntil) continue;
     if (read.ok || read.reason === "unsatisfiable") {
       const length = read.file.range?.length ?? read.file.size;
       return {
@@ -169,10 +171,7 @@ async function readOriginal(
         originalSize: read.originalSize,
       };
     }
-    if (read.reason === "not-found") {
-      if (attempt === 0 && source.replaceableUntil && Date.now() < source.replaceableUntil) continue;
-      return null;
-    }
+    if (read.reason === "not-found") return null;
     if (read.reason !== "changed") return REFUSALS[read.reason];
   }
   return { refused: 502, error: "The archive changed while it was being read" };
@@ -194,7 +193,7 @@ export async function hasIndex(src: FileSource, path: string): Promise<boolean> 
   const original = src.inPlace ?? src.missed;
   const archivePath = toArchivePath(name);
   if (!original || !archivePath) return false;
-  const opened = await openArchive(src, original);
+  const opened = await openArchive(src, original, "entry");
   if (opened.ok) return (await opened.reader.stat(archivePath)) !== null;
   return waitsForIndex(src) && extracted();
 }

@@ -60,7 +60,7 @@ export async function bindingsAt(
 }
 
 /** Exact key, then folder mount, then null (ADR-019 §2). */
-export async function resolveKey(deps: MountDeps, bucket: CompatBucket, key: ObjectKey, use: "entry" | "metadata" = "metadata"): Promise<Result<Resolved | null>> {
+export async function resolveKey(deps: MountDeps, bucket: CompatBucket, key: ObjectKey): Promise<Result<Resolved | null>> {
   const { exact, inFolder } = await bindingsAt(deps, bucket, key);
   const file = exact && await loadBound(deps, bucket, exact);
   if (file) return { ok: true, value: { kind: "file", key, ...file } };
@@ -68,7 +68,7 @@ export async function resolveKey(deps: MountDeps, bucket: CompatBucket, key: Obj
   const folder = await loadBound(deps, bucket, inFolder.binding);
   if (!folder) return { ok: true, value: null };
   if (inFolder.name === folder.asset.filename) return { ok: true, value: { kind: "file", key, ...folder } };
-  return resolveEntry(deps, bucket, folder, key, inFolder.name, use);
+  return resolveEntry(deps, bucket, folder, key, inFolder.name);
 }
 
 /**
@@ -81,18 +81,14 @@ async function isBuried(deps: Pick<Deps, "compat">, bucket: Pick<CompatBucket, "
 }
 
 async function resolveEntry(
-  deps: MountDeps, bucket: CompatBucket, folder: Bound<FolderBinding>, key: ObjectKey, name: string, use: "entry" | "metadata",
+  deps: MountDeps, bucket: CompatBucket, folder: Bound<FolderBinding>, key: ObjectKey, name: string,
 ): Promise<Result<ResolvedEntry | null>> {
   const archive = bucket.mount && mountedArchive(folder.binding.key, bucket.mount.strip, folder.asset, folder.version);
   const path = toArchivePath(name);
   if (!archive || !path) return { ok: true, value: null };
-  const opened = await openMounted(deps, archive, use);
+  const opened = await openMounted(deps, archive);
   if (!opened.ok) return opened.reason === "too-large" ? fail({ code: "not_implemented", what: TABLE_TOO_LARGE }) : { ok: true, value: null };
-  let entry = await opened.reader.stat(path);
-  if (use === "entry" && !entry && archive.source.replaceableUntil && Date.now() < archive.source.replaceableUntil) {
-    const current = await openMounted(deps, archive);
-    if (current.ok) entry = await current.reader.stat(path);
-  }
+  const entry = await opened.reader.stat(path);
   if (entry && await isBuried(deps, bucket, key)) return { ok: true, value: null };
   return { ok: true, value: entry && { kind: "entry", key, archive, entry, ...folder } };
 }
@@ -109,7 +105,7 @@ export function entryLocator(
     const archive = mountedArchive(binding.key, strip, asset, version);
     const path = toArchivePath(key.slice(binding.key.length));
     if (!archive || !path || await isBuried(deps, bucket, key)) return null;
-    const opened = await openMounted(deps, archive, "entry");
+    const opened = await openMounted(deps, archive);
     if (!opened.ok) return opened.reason === "too-large" ? { refused: 501, error: `Not implemented: ${TABLE_TOO_LARGE}` } : null;
     return locateEntry(deps, archive, path, asked);
   };

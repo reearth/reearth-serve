@@ -530,36 +530,6 @@ describe("the entry table", () => {
     expect(new Uint8Array(await new Response((await f.storage.get(tableKey(f)))!.body as ReadableStream).arrayBuffer())).toEqual(good);
   });
 
-  test("a mounted list refreshes the entry table while a signed upload can replace the original", async () => {
-    const f = await mountFixture();
-    await f.put(`${F}a.zip`, zipOf("a/x.txt"));
-    const key = `${rootOf(f)}/a.zip`;
-    Object.assign(f.assets()[0], { storeEtag: (await f.storage.head(key))!.etag, createdAt: Date.now() });
-    expect(await listed(f)).toContain(`${F}a/x.txt`);
-    const head = vi.spyOn(f.storage, "head");
-    expect(await listed(f)).toContain(`${F}a/x.txt`);
-    expect(head).toHaveBeenCalledTimes(1);
-    head.mockClear();
-    expect(await read(f, `${F}a/x.txt`)).toBe("body of a/x.txt");
-    expect(head).not.toHaveBeenCalled();
-    const other = zipOf("a/y.txt");
-    await f.storage.put(key, bodyOf(other).stream, "application/zip", other.length);
-    expect(await listed(f)).toEqual([`${F}a.zip`, `${F}a/y.txt`]);
-    expect(await read(f, `${F}a/y.txt`)).toBe("body of a/y.txt");
-  });
-
-  test.each(["HEAD", "GET"])("%s sees a replaced mounted name without a prior list", async method => {
-    const f = await mountFixture();
-    await f.put(`${F}a.zip`, zipOf("a/x.txt"));
-    const key = `${rootOf(f)}/a.zip`;
-    Object.assign(f.assets()[0], { storeEtag: (await f.storage.head(key))!.etag, createdAt: Date.now() });
-    await listed(f);
-    const other = zipOf("a/y.txt");
-    await f.storage.put(key, bodyOf(other).stream, "application/zip", other.length);
-    if (method === "HEAD") expect(await f.viewer.head(BUCKET, k(`${F}a/x.txt`))).toEqual(NO_KEY);
-    expect(await read(f, `${F}a/y.txt`)).toBe("body of a/y.txt");
-  });
-
   test("built for other bytes under the same key is not used", async () => {
     const f = await mountFixture();
     await f.put(`${F}a.zip`, zipOf("a/x.txt"));

@@ -6,7 +6,7 @@ import { isOriginal } from "./shared";
 export const OWN_PREFIX_SINCE = Date.UTC(2026, 10, 8);
 
 /** No presigned upload URL lives longer. */
-export const LONGEST_UPLOAD_URL_MS = 24 * 60 * 60 * 1000;
+export const uploadDeadline = (createdAt: number) => createdAt + 24 * 60 * 60 * 1000;
 
 /**
  * Whether what the version's URL answers may be cached for good. Not where its
@@ -17,7 +17,7 @@ export const LONGEST_UPLOAD_URL_MS = 24 * 60 * 60 * 1000;
 export function isSettled(
   version: Pick<AssetVersion, "version" | "type" | "status" | "createdAt" | "integrity" | "sha256">, now = Date.now(),
 ): boolean {
-  return !mayShareAssetPrefix(version) && !mayBeRejected(version) && !(isOriginal(version) && now < version.createdAt + LONGEST_UPLOAD_URL_MS);
+  return !mayShareAssetPrefix(version) && !mayBeRejected(version) && !(isOriginal(version) && now < uploadDeadline(version.createdAt));
 }
 
 /** Its declared hash is still being checked, and a mismatch deletes it. */

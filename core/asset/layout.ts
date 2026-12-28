@@ -2,7 +2,7 @@ import type { ArchiveSource } from "../archive";
 import { servedOnArrival, type ArchiveSettings } from "./archive-settings";
 import { originalKey } from "../blob/model";
 import { extractionCompleted, type ArchiveFormat, type AssetMetadata, type AssetVersion, type ContainerMeta, type Integrity } from "./model";
-import { LONGEST_UPLOAD_URL_MS, mayShareAssetPrefix } from "./usecase/resolve-version";
+import { mayShareAssetPrefix, uploadDeadline } from "./usecase/resolve-version";
 import { assetRoot, isOriginal, versionRoot } from "./usecase/shared";
 
 /**
@@ -77,8 +77,7 @@ function layoutOf(root: string, row: AssetMetadata | AssetVersion): Layout {
     originalSize: row.originalSize,
     archive: row.type === "archive",
     archiveFormat: row.archiveFormat,
-    ...(!("version" in row) && !row.blobKey && (row.storeEtag || row.integrity !== "verified") &&
-      { replaceableUntil: row.createdAt + LONGEST_UPLOAD_URL_MS }),
+    ...(!("version" in row) && !row.blobKey && row.storeEtag && { replaceableUntil: uploadDeadline(row.createdAt) }),
     container: row.container,
     sha256: row.sha256,
     integrity: row.integrity,

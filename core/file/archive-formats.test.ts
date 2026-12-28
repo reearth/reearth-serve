@@ -486,7 +486,9 @@ describe("the extractor's report", () => {
     await f.list();
     expect(head).toHaveBeenCalledTimes(1);
     expect(get).toHaveBeenCalledTimes(1);
-    await f.put(key, tarOf("new.txt", "changed"));
+    const replacement = new Uint8Array(bytesOf(TAR.name).length);
+    replacement.set(tarOf("new.txt", "changed"));
+    await f.put(key, replacement);
     expect((await f.list()).map(e => e.path)).toEqual(["new.txt"]);
     expect(await (await f.get("new.txt")).text()).toBe("changed");
   });

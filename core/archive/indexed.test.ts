@@ -565,6 +565,7 @@ describe("a replaceable upload", () => {
     if (!indexed) delete h.source.index;
     h.source.replaceableUntil = Date.now() + 60_000;
     expect(await allPaths(await h.open())).toEqual(["a.txt"]);
+    expect(h.heads).toEqual(indexed ? [h.source.key] : []);
     h.reads.length = h.heads.length = 0;
     expect(await allPaths(await h.open())).toEqual(["a.txt"]);
     expect(h.heads).toEqual([h.source.key]);
@@ -574,36 +575,24 @@ describe("a replaceable upload", () => {
     expect(await bodyOf(await h.open(), "b.txt")).toBe("one");
   });
 
-  test("a tagless original does not reuse a directory or index", async () => {
-    const h = await harness(zip("a.txt"), "a.zip", { etags: false });
-    h.source.replaceableUntil = Date.now() + 60_000;
-    expect(await allPaths(await h.open())).toEqual(["a.txt"]);
-    await put(h.memory, h.source.key, zip("b.txt"));
-    expect(await allPaths(await h.open())).toEqual(["b.txt"]);
-  });
-
-  test("a previously tagged directory is discarded if the store stops returning tags", async () => {
+  test("a refusal stays cached across lists and entry reads until it expires", async () => {
     const h = await harness(zip("a.txt"));
-    h.source.replaceableUntil = Date.now() + 60_000;
-    expect(await allPaths(await h.open())).toEqual(["a.txt"]);
-    await put(h.memory, h.source.key, zip("b.txt"));
-    h.storage.head = async () => ({ size: h.source.size });
-    const get = h.storage.get;
-    h.storage.get = async (key, range) => {
-      const file = await get(key, range);
-      return file && { ...file, etag: undefined };
-    };
-    expect(await allPaths(await h.open())).toEqual(["b.txt"]);
-  });
-
-  test("a replacement of another length survives expiry without reusing the upload size", async () => {
-    const h = await harness(zip("a.txt"));
-    h.source.replaceableUntil = Date.now() + 60_000;
-    await h.open();
-    await put(h.memory, h.source.key, zip("much-longer-name.txt"));
-    expect(await allPaths(await h.open())).toEqual(["much-longer-name.txt"]);
-    h.source.replaceableUntil = Date.now() - 1;
-    expect(await allPaths(await h.open())).toEqual(["much-longer-name.txt"]);
+    delete h.source.index;
+    h.source.replaceableUntil = Date.now() + 120_000;
+    await put(h.memory, h.source.key, new Uint8Array(h.source.size));
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    try {
+      await expect(h.open()).rejects.toThrow("not-zip");
+      await put(h.memory, h.source.key, zip("b.txt"));
+      h.reads.length = h.heads.length = 0;
+      await expect(h.open()).rejects.toThrow("not-zip");
+      expect(await openArchive(h, h.source, "entry")).toEqual({ ok: false, reason: "not-zip" });
+      expect([h.reads, h.heads]).toEqual([[], []]);
+      clock.mockReturnValue(Date.now() + 61_000);
+      expect(await allPaths(await h.open())).toEqual(["b.txt"]);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   test("a missing original cannot use the directory left by a prior read", async () => {

@@ -128,34 +128,25 @@ export async function openArchive(deps: ArchiveDeps, source: ArchiveSource, use:
   const settled = source.replaceableUntil !== undefined && Date.now() >= source.replaceableUntil;
   const cacheKey = cacheKeyOf(source) + (settled ? "#settled" : "");
   const evict = () => deps.archives.evict(cacheKey);
-  const current = use === "metadata" && source.replaceableUntil !== undefined && !settled
-    ? await deps.storage.head(source.key) : undefined;
-  if (current === null) {
-    evict();
-    return { ok: false, reason: "missing" };
-  }
-  const tagged = !current || !!current.etag;
-  if (!tagged) evict();
-  const trusted = {
-    ...source, size: current?.size ?? source.size,
-    index: tagged && !deps.archives.distrusted(cacheKey) ? source.index : undefined,
-  };
   let builtThisRequest = false;
-  const load = () => deps.archives.load(cacheKey, async () => {
+  const load = () => deps.archives.load(cacheKey, () => {
     builtThisRequest = true;
     const storage = deps.archives.storage ?? deps.storage;
-    const build = (input: ArchiveSource) => isZip(input) ? buildView(storage, input, evict) : buildTarView(storage, input);
-    const result = await build(trusted);
-    if (result.ok || current || source.replaceableUntil === undefined) return result;
-    const head = await storage.head(source.key);
-    return head && head.size !== source.size ? build({ ...trusted, size: head.size }) : result;
+    const trusted = source.index && !deps.archives.distrusted(cacheKey) ? source : { ...source, index: undefined };
+    return isZip(source) ? buildView(storage, trusted, evict) : buildTarView(storage, trusted);
   });
   let built = await load();
-  if (current?.etag && !builtThisRequest && (!built.ok || built.view.etag !== current.etag)) {
-    evict();
-    built = await load();
+  if (built.ok && !builtThisRequest && use === "metadata" && source.replaceableUntil !== undefined && !settled) {
+    const current = await deps.storage.head(source.key);
+    if (!current) {
+      evict();
+      return { ok: false, reason: "missing" };
+    }
+    if (current.etag && built.view.etag && current.etag !== built.view.etag) {
+      evict();
+      built = await load();
+    }
   }
-  if (!settled && source.replaceableUntil !== undefined && (!built.ok || !built.view.etag)) evict();
   if (!built.ok) return built;
   const archive: ArchiveObject = { storage: deps.storage, key: source.key, dataEnd: built.view.dataEnd, etag: built.view.etag };
   const reader = readerOver(built.view, archive, source.etag ?? built.view.etag, { builtThisRequest, evict });

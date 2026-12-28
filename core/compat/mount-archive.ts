@@ -29,7 +29,7 @@ export function mountedArchive(folder: FolderKey, strip: StripRule, asset: Asset
   if (splitObjectName(asset.filename).extension !== ".zip") return null;
   const [layout] = assetLayouts(asset, version);
   return {
-    source: { key: layout.originalKey, size: layout.size, filename: layout.filename, replaceableUntil: layout.replaceableUntil, ...(layout.etag && { etag: layout.etag }) },
+    source: { key: layout.originalKey, size: layout.size, filename: layout.filename, ...(layout.etag && { etag: layout.etag }) },
     rule: { folder, objectName: asset.filename, strip },
     tableKey: entryTableKey(layout.root),
     assetId: asset.id,
@@ -38,16 +38,16 @@ export function mountedArchive(folder: FolderKey, strip: StripRule, asset: Asset
 }
 
 /** The archive as ADR-018's reader opens it, with its names taken from the entry table. */
-export function openMounted(deps: MountDeps, archive: MountedArchive, use: "metadata" | "entry" = "metadata"): Promise<OpenResult> {
-  return openArchive({ storage: deps.storage, archives: tablesOf(deps, archive) }, archive.source, use);
+export function openMounted(deps: MountDeps, archive: MountedArchive): Promise<OpenResult> {
+  return openArchive({ storage: deps.storage, archives: tablesOf(deps, archive) }, archive.source);
 }
 
 export function tablesOf(deps: MountDeps, archive: MountedArchive): ArchiveCache {
-  const key = (source: string) => `mount:${source}#${JSON.stringify(archive.rule)}`;
+  const key = `mount:${archive.source.key}#${JSON.stringify(archive.rule)}`;
   return {
     // Requests share the build, so it must not read through a storage that gives up when one client leaves.
-    load: source => deps.archives.load(key(source), () => loadTable({ ...deps, storage: deps.archives.storage ?? deps.storage }, archive)),
-    evict: source => deps.archives.evict(key(source)),
+    load: () => deps.archives.load(key, () => loadTable({ ...deps, storage: deps.archives.storage ?? deps.storage }, archive)),
+    evict: () => deps.archives.evict(key),
     distrust: () => {},
     distrusted: () => false,
   };
