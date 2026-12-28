@@ -8,7 +8,7 @@ export async function addMember(
   role: Role,
 ): Promise<Member | "already_exists"> {
   const now = Date.now();
-  const member: Member = { workspaceId, userId, role, createdAt: now, updatedAt: now };
+  const member = { workspaceId, userId, role, createdAt: now, updatedAt: now };
   return await members.insert(member) ? member : "already_exists";
 }
 

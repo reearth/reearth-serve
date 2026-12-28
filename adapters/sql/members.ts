@@ -12,7 +12,7 @@ const CAN_LOSE_ROLE = `role <> 'owner' OR EXISTS (
 export class SqlMemberStore implements MemberStore, MemberAdmin {
   constructor(private db: SqlClient, private callerId: string | null) {}
 
-  async insert(member: Member): Promise<boolean> {
+  async insert(member: Required<Member>): Promise<boolean> {
     const { rowsAffected } = await this.db.execute(
       `INSERT INTO members (workspace_id, user_id, role, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5)
