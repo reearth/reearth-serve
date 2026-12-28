@@ -277,7 +277,7 @@ A request body that is not a file holds at most 2 MiB (2,097,152 bytes); a large
 | `POST` | `/api/v1/assets/:id/uploads` | Create presigned upload session for a new version of an asset (`sha256` required unless multipart) |
 | `POST` | `/api/v1/assets/uploads/:id/complete` | Complete upload session: answers with the new asset, or with the new version. The file may take `size` bytes, or `size + ceil(size / 7) + 1024` for a gzip upload. A larger one answers `422`, and the cleanup cron deletes it |
 | `DELETE` | `/api/v1/assets/uploads/:id` | Cancel an upload session that will not be completed. `503` when the object store did not confirm the abort of the parts |
-| `POST` | `/api/v1/assets/:id/extract` | Start archive extraction. `409` when its job changed meanwhile, `429` with `Retry-After` when it was started again three times this hour |
+| `POST` | `/api/v1/assets/:id/extract` | Start archive extraction. `409` when the archive was already extracted, its first upload was deleted, or the asset or its job changed meanwhile, `429` with `Retry-After` when it was started again three times this hour |
 | `POST` | `/api/v1/assets/:id/thumbnails` | Generate the asset's thumbnails again: of the current version, or of the asset when it has no versions. `202` when queued, `501` when this server cannot generate them |
 | `POST` | `/api/v1/assets/:id/versions/:versionId/thumbnails` | Generate one version's thumbnails again |
 | `POST` | `/api/v1/assets/:id/signed-urls` | Mint a delivery token for a restricted asset (`{ prefix?, versionId?, expiresIn? }`) |
