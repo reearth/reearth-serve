@@ -8,7 +8,9 @@ import {
   apiGet,
   apiPost,
   basicAuthHeader,
+  CliError,
   collectFiles,
+  DownloadFailed,
   downloadAuth,
   downloadFile,
   formatBytes,
@@ -157,12 +159,7 @@ export function registerFileCommands(program: Command, file: Command) {
       }
 
       if (!force && existsSync(dest)) {
-        if (opts.json) {
-          output({ ok: false, error: "File exists (use -f to overwrite)" }, true);
-        } else {
-          console.error(`Error: ${dest} already exists (use -f to overwrite)`);
-        }
-        process.exit(1);
+        throw new Error(`${dest} already exists (use -f to overwrite)`);
       }
 
       const url = `${opts.endpoint}${PATHS.file(assetId, downloadPath)}`;
@@ -198,10 +195,7 @@ export function registerFileCommands(program: Command, file: Command) {
 
       const validSizes = ["xs", "sm", "md", "lg"];
       if (!validSizes.includes(cmdOpts.size)) {
-        const msg = `Invalid size: ${cmdOpts.size}. Use one of: ${validSizes.join(", ")}`;
-        if (opts.json) output({ ok: false, error: msg }, true);
-        else console.error(`Error: ${msg}`);
-        process.exit(1);
+        throw new Error(`Invalid size: ${cmdOpts.size}. Use one of: ${validSizes.join(", ")}`);
       }
 
       const url = `${opts.endpoint}/files/${encodeURIComponent(assetId)}/_thumbs/${cmdOpts.size}.webp`;
@@ -214,23 +208,18 @@ export function registerFileCommands(program: Command, file: Command) {
 
       const dest = cmdOpts.output ?? `${assetId}_${cmdOpts.size}.webp`;
       if (!cmdOpts.force && existsSync(dest)) {
-        const msg = `${dest} already exists (use -f to overwrite)`;
-        if (opts.json) output({ ok: false, error: msg }, true);
-        else console.error(`Error: ${msg}`);
-        process.exit(1);
+        throw new Error(`${dest} already exists (use -f to overwrite)`);
       }
 
       try {
         await downloadFile(url, dest, true);
       } catch (e) {
         const message = e instanceof Error ? e.message : String(e);
-        const isNotFound = message.includes("(404)");
-        const msg = isNotFound
+        const status = e instanceof DownloadFailed ? e.status : undefined;
+        const msg = status === 404
           ? `Thumbnail not available (generation may still be in progress, source may be smaller than ${cmdOpts.size}, or asset is not an image)`
           : message;
-        if (opts.json) output({ ok: false, error: msg, url }, true);
-        else console.error(`Error: ${msg}\n  ${url}`);
-        process.exit(1);
+        throw new CliError(opts.json ? msg : `${msg}  ${url}`, { status, url });
       }
 
       if (opts.json) output({ ok: true, url, dest, size: cmdOpts.size }, true);

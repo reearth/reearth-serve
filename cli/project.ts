@@ -58,9 +58,7 @@ export function registerProjectCommands(
       const opts = program.opts<{ endpoint: string; json: boolean }>();
       const projectId = id ?? loadConfig().defaultProject;
       if (!projectId) {
-        console.error("No project specified. Pass an ID or run: reearth-serve project use <id>");
-        process.exitCode = 1;
-        return;
+        throw new Error("No project specified. Pass an ID or run: reearth-serve project use <id>");
       }
       const data = await apiGet<{ project: Project }>(opts.endpoint, PATHS.project(projectId));
       if (opts.json) {
@@ -81,8 +79,8 @@ export function registerProjectCommands(
       // Only a server with an external directory refuses a project without a workspace.
       const data = await apiPost<{ project: Project }>(opts.endpoint, PATHS.projects, { name, workspaceId })
         .catch((e: unknown) => {
-          if (e instanceof ApiError && e.status === 400 && e.reason === "workspaceId is required") {
-            throw new Error("This server needs a workspace for a new project. Pass --workspace <id> or run: reearth-serve workspace use <id>");
+          if (e instanceof ApiError && (e.code === "workspace_required" || (e.status === 400 && e.refusal?.detail === "workspaceId is required"))) {
+            e.message = "This server needs a workspace for a new project. Pass --workspace <id> or run: reearth-serve workspace use <id>";
           }
           throw e;
         });

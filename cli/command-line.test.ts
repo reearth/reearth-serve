@@ -30,11 +30,14 @@ afterEach(() => {
 });
 
 /** Run the CLI the way the README documents it. */
-function cli(...args: string[]): Promise<{ code: unknown; stderr: string }> {
-  const env = { ...process.env, REEARTH_SERVE_CONFIG_DIR: configDir };
+function cli(...args: string[]): Promise<{ code: unknown; stdout: string; stderr: string }> {
+  const env = {
+    ...process.env, REEARTH_SERVE_CONFIG_DIR: configDir, REEARTH_SERVE_ENDPOINT: origin,
+    REEARTH_SERVE_WEBHOOK_SECRET: "whsec_" + Buffer.alloc(32, 7).toString("base64"),
+  };
   return new Promise((done) => {
-    execFile("npm", ["run", "--silent", "cli", "--", ...args], { env }, (error, _stdout, stderr) =>
-      done({ code: error?.code ?? 0, stderr }));
+    execFile("npm", ["run", "--silent", "cli", "--", ...args], { env }, (error, stdout, stderr) =>
+      done({ code: error?.code ?? 0, stdout, stderr }));
   });
 }
 
@@ -48,13 +51,111 @@ test("`npm run cli -- <command> --option` passes the options to the CLI", { time
 test("an API error is one line and a failed exit", { timeout: 60_000 }, async () => {
   reply = { status: 404, body: JSON.stringify({ error: "Project not found" }) };
   expect(await cli("--endpoint", origin, "project", "show", "p1")).toEqual({
-    code: 1,
+    code: 1, stdout: "",
     stderr: "Error: 404: Project not found\n",
   });
 
   reply = { status: 502, body: "<html>\n<h1>Bad\u001b[2J gateway</h1>\n</html>" };
   expect(await cli("--endpoint", origin, "project", "show", "p1")).toEqual({
-    code: 1,
+    code: 1, stdout: "",
     stderr: "Error: 502: <html> <h1>Bad [2J gateway</h1> </html>\n",
   });
+});
+
+async function failure(...args: string[]) {
+  const result = await cli(...args);
+  expect(result).toMatchObject({ code: 1, stderr: "" });
+  expect(result.stdout).toMatch(/^[^\n]+\n$/);
+  return JSON.parse(result.stdout);
+}
+
+test.each([
+  ["asset --json", "Missing command"],
+  ["--json asset show", "missing required argument"],
+  ["asset show id extra --json", "too many arguments"],
+  ["unknown --json", "unknown command"],
+  ["asset --wrong --json", "unknown option"],
+  ["asset upload id missing --wait bad --json", "--wait"],
+  ["asset protect id --json", "pass exactly one"],
+  ["asset host disable id --json", "Give a name"],
+  ["project show --json", "No project"],
+  ["workspace show --json", "No workspace"],
+  ["workspace member list --json", "No default workspace"],
+  ["whoami --json", "Not logged in"],
+  ["upload missing --json", "File not found"],
+  ["asset upload id missing --json", "File not found"],
+  ["file thumb id --size bad --json", "Invalid size"],
+  ["file cp id:file . --json", "already exists"],
+])("%s reports one local error", { timeout: 60_000 }, async (args, message) => {
+  expect(await failure(...args.split(" "))).toEqual({ ok: false, error: expect.stringContaining(message) });
+  expect(requests).toEqual([]);
+});
+
+test("a thumbnail failure includes its URL", { timeout: 60_000 }, async () => {
+  expect(await failure("file", "thumb", "id", "--json")).toEqual({
+    ok: false, error: expect.stringContaining("Thumbnail not available"), status: 404, url: origin + "/files/id/_thumbs/md.webp",
+  });
+});
+
+test("an unhealthy answer is a failure in either mode", { timeout: 60_000 }, async () => {
+  reply = { status: 200, body: '{"ok":false,"anonymousUploadEnabled":true}' };
+  expect(await cli("health")).toEqual({ code: 1, stdout: "UNHEALTHY\n", stderr: "" });
+  expect(await failure("health", "--json")).toEqual(JSON.parse(reply.body));
+});
+
+test("a broken file list ends with an error line", { timeout: 60_000 }, async () => {
+  reply = { status: 200, body: '{"path":"a"}\n{' };
+  const result = await cli("file", "ls", "id", "--json");
+  expect(result).toMatchObject({ code: 1, stderr: "" });
+  expect(result.stdout.trim().split("\n").map(line => JSON.parse(line))).toEqual([
+    { path: "a" }, { ok: false, error: expect.any(String) },
+  ]);
+});
+
+test("the workspace hint follows the code and retains the status", { timeout: 60_000 }, async () => {
+  reply = { status: 400, body: '{"code":"workspace_required","detail":"Choose one"}' };
+  expect(await failure("project", "create", "map", "--json")).toEqual({
+    ok: false, status: 400, code: "workspace_required", error: expect.stringContaining("--workspace <id>"),
+  });
+});
+
+test("field messages include paths and omit the submitted data", { timeout: 60_000 }, async () => {
+  const errors = [{ field: "items.0", code: "too_small", detail: "Too short" }, { field: "size", code: "invalid", detail: "Invalid" }];
+  const error = "items.0: Too short; size: Invalid";
+  reply = { status: 400, body: JSON.stringify({ success: false, data: { size: "input" }, error: [
+    { path: ["items", 0], code: "too_small", message: "Too short" }, { path: ["size"], code: "invalid", message: "Invalid" },
+  ] }) };
+  expect(await failure("--json", "project", "create", "")).toEqual({ ok: false, status: 400, errors, error: "400: " + error });
+  reply.body = JSON.stringify({ success: false, data: { name: "input" }, error: [{ path: [], message: "Invalid request" }] });
+  expect(await failure("project", "create", "", "--json")).toMatchObject({ error: "400: Invalid request" });
+  reply.body = JSON.stringify({ success: false, data: { size: "input" }, error: [{ message: "Bad input" }] });
+  expect(await failure("project", "create", "", "--json")).toEqual({ ok: false, status: 400, error: "400: Bad input", errors: [{ field: "", detail: "Bad input" }] });
+  reply.body = JSON.stringify({ success: false, data: { size: "input" }, error: [{}] });
+  expect(await failure("project", "create", "", "--json")).toEqual({ ok: false, status: 400, error: "400: Invalid request" });
+  reply.body = JSON.stringify({ detail: "Invalid request", code: "validation", errors });
+  expect(await failure("project", "create", "", "--json")).toEqual({
+    ok: false, status: 400, code: "validation", errors, error: "400: Invalid request: " + error,
+  });
+});
+
+test("a pipe receives the complete refusal", { timeout: 60_000 }, async () => {
+  const detail = "x".repeat(256 * 1024);
+  reply = { status: 409, body: JSON.stringify({ detail, code: "name_taken" }) };
+  expect(await failure("asset", "show", "id", "--json")).toEqual({ ok: false, status: 409, code: "name_taken", error: "409: " + detail });
+});
+
+test("a failed local delivery keeps the event and result", { timeout: 60_000 }, async () => {
+  expect(await failure("webhook", "trigger", "asset.created", "--forward-to", origin, "--json")).toMatchObject({
+    ok: false, error: expect.stringContaining("404"), status: 404, event: { type: "asset.created" }, result: "404",
+  });
+});
+
+test("a failed connection has no HTTP status or API code", { timeout: 60_000 }, async () => {
+  await new Promise<void>(done => server.close(() => done()));
+  expect(await failure("health", "--json")).toEqual({ ok: false, error: expect.stringContaining("fetch failed") });
+});
+
+test("help and version still print text", { timeout: 60_000 }, async () => {
+  expect(await cli("--json", "asset", "--help")).toMatchObject({ code: 0, stdout: expect.stringContaining("Usage:") });
+  expect(await cli("--version", "--json")).toMatchObject({ code: 0, stdout: expect.stringMatching(/^\d+\./) });
 });

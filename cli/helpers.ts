@@ -1,6 +1,7 @@
 import { createWriteStream, existsSync, mkdirSync, readdirSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { Writable } from "node:stream";
+import { z } from "zod";
 import type { AssetMetadata, AssetVersion, FileEntry, Job, StorageUsage } from "../shared/api";
 import { loadConfig, loadCredentials, loadStoredCredentials, loadOrCreateSessionId, loadSessionId, saveSessionId } from "./config";
 import { refreshAccessToken } from "./auth";
@@ -135,30 +136,60 @@ export function parseDuration(value: string, flag: string): number {
   return Number(match[1]) * DURATION_UNITS[match[2] || "s"];
 }
 
-/** Print a failure as one line. Text from a server may hold line breaks or control characters. */
-export function printError(e: unknown): void {
+export class CliError extends Error {
+  constructor(message: string, readonly fields: Record<string, unknown>) {
+    super(message);
+  }
+}
+
+export async function printError(e: unknown, json: boolean): Promise<void> {
   const parts = e instanceof Error ? [e.message, e.cause instanceof Error ? e.cause.message : ""] : [String(e)];
-  console.error(`Error: ${parts.filter(Boolean).join(": ").replace(/[\s\p{Cc}]+/gu, " ").trim()}`);
+  const error = parts.filter(Boolean).join(": ").replace(/[\s\p{Cc}]+/gu, " ").trim();
+  const fields = e instanceof CliError ? e.fields : {};
+  const line = json ? JSON.stringify({ ok: false, error, ...fields }) : `Error: ${error}`;
+  const stream = json ? process.stdout : process.stderr;
+  await new Promise<void>(done => stream.write(line + "\n", () => done()));
 }
 
 // --- HTTP helpers ---
 
-/** A refusal from the API. `reason` is the `error` field of the body, or the body itself. */
-export class ApiError extends Error {
-  constructor(readonly status: number, readonly reason: string) {
-    super(`${status}: ${reason}`);
+const fieldError = z.object({ field: z.string(), code: z.string().optional(), detail: z.string() });
+type Refusal = { detail: string; code?: string; errors?: z.infer<typeof fieldError>[] };
+const refusal: z.ZodType<Refusal> = z.union([
+  z.object({ detail: z.string(), code: z.string(), errors: z.array(fieldError).optional() }),
+  z.object({ error: z.string(), code: z.string().optional() }).transform(({ error, code }) => ({ detail: error, code })),
+  z.object({ error: z.array(z.object({
+    path: z.array(z.union([z.string(), z.number()])).default([]), code: z.string().optional(), message: z.string(),
+  })) }).transform(({ error }) => ({
+    detail: "", errors: error.map(({ path, code, message }) => ({ field: path.join("."), code, detail: message })),
+  })),
+  z.object({ success: z.literal(false), error: z.array(z.unknown()) }).transform(() => ({ detail: "Invalid request" })),
+]);
+
+export class ApiError extends CliError {
+  constructor(readonly status: number, readonly refusal: Refusal | undefined, text: string, what?: string) {
+    const errors = refusal?.errors;
+    const messages = errors?.map(({ field, detail }) => field ? `${field}: ${detail}` : detail).join("; ");
+    const reason = refusal ? [refusal.detail, messages].filter(Boolean).join(": ") : text;
+    super(what ? `${what} failed (${status}): ${reason}` : `${status}: ${reason}`, {
+      status, code: refusal?.code, errors: errors?.length ? errors : undefined,
+    });
+  }
+
+  get code() {
+    return this.refusal?.code;
   }
 }
 
-async function apiError(res: Response): Promise<ApiError> {
+export async function apiError(res: Response, what?: string): Promise<ApiError> {
   const text = await res.text();
+  let body: unknown;
   try {
-    const { error } = JSON.parse(text) as { error?: unknown };
-    if (typeof error === "string") return new ApiError(res.status, error);
+    body = JSON.parse(text);
   } catch {
-    // Not JSON, such as an error page from a proxy.
+    // A proxy may send an error page.
   }
-  return new ApiError(res.status, text);
+  return new ApiError(res.status, refusal.safeParse(body).data, text, what);
 }
 
 const TOKEN_REFRESH_BUFFER_MS = 60 * 1000; // refresh 60s before expiry
@@ -302,9 +333,9 @@ export function parseSrc(src: string): { assetId: string; filePath: string | nul
   return { assetId: src.slice(0, colonIdx), filePath: src.slice(colonIdx + 1) };
 }
 
-export class DownloadFailed extends Error {
+export class DownloadFailed extends CliError {
   constructor(readonly status: number, url: string) {
-    super(`Download failed (${status}): ${url}`);
+    super(`Download failed (${status}): ${url}`, { status });
   }
 }
 
@@ -431,20 +462,20 @@ export async function promptPassword(label: string): Promise<string> {
   if (!process.stdin.isTTY) {
     throw new Error(`${label} requires a terminal; set ${SITE_PASSWORD_ENV} instead`);
   }
-  const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: true });
+  const rl = createInterface({ input: process.stdin, output: process.stderr, terminal: true });
   try {
     return await new Promise<string>((resolve) => {
       const onKeypress = (chunk: Buffer | string) => {
         // Re-print the prompt without the characters readline just echoed.
         const text = String(chunk);
         if (text !== "\r" && text !== "\n") {
-          process.stdout.write(`\r[2K${label}: `);
+          process.stderr.write(`\r[2K${label}: `);
         }
       };
       process.stdin.on("data", onKeypress);
       rl.question(`${label}: `, (answer) => {
         process.stdin.off("data", onKeypress);
-        process.stdout.write("\n");
+        process.stderr.write("\n");
         resolve(answer);
       });
     });

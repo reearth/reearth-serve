@@ -1,4 +1,4 @@
-import { Command } from "commander";
+import { Command, CommanderError } from "commander";
 import { PATHS } from "../shared/paths";
 import type { AssetMetadata, AssetVersion, CreateSignedUrlBody, Job, SignedUrl } from "../shared/api";
 import { apiGet, apiPost, apiPatch, apiPut, apiDelete, output, formatAsset, formatJob, formatVersion, formatBytes, lostFiles, freshCredentials, parseDuration, parseOnOff, printError, promptPasswordTwice } from "./helpers";
@@ -23,6 +23,12 @@ const program = new Command()
   .option("--endpoint <url>", "Server endpoint", DEFAULT_ENDPOINT)
   .option("--json", "Output JSON", false);
 
+// Commander can reject an argument before parsing the global options.
+const args = process.argv.slice(2);
+const end = args.indexOf("--");
+const json = args.slice(0, end < 0 ? args.length : end).includes("--json");
+if (json) program.exitOverride().configureOutput({ writeErr: () => {} });
+
 /**
  * `upload <path>`, and its `asset create` alias (ADR-013 C2).
  *
@@ -45,11 +51,10 @@ function registerUploadCommand(parent: Command, name: string, description: strin
     ) => {
       const globalOpts = program.opts<{ endpoint: string; json: boolean }>();
       if (typeof cmdOpts.password === "string") {
-        console.error(
-          "Error: --password takes no value. A password on the command line is visible in `ps`, " +
+        throw new Error(
+          "--password takes no value. A password on the command line is visible in `ps`, " +
           "in shell history and in CI logs; pass --password on its own and type it at the prompt.",
         );
-        process.exit(1);
       }
       await doUpload(path, {
         endpoint: globalOpts.endpoint,
@@ -159,8 +164,7 @@ asset
     const opts = program.opts<{ endpoint: string; json: boolean }>();
     const waitMinutes = Number(cmdOpts.wait);
     if (!Number.isFinite(waitMinutes) || waitMinutes < 0) {
-      console.error("Error: --wait takes a number of minutes (0 or more)");
-      process.exit(1);
+      throw new Error("--wait takes a number of minutes (0 or more)");
     }
     await doUploadVersion(id, file, {
       endpoint: opts.endpoint, json: opts.json, direct: cmdOpts.direct ?? false,
@@ -209,15 +213,13 @@ asset
     const opts = program.opts<{ endpoint: string; json: boolean }>();
 
     if (typeof cmdOpts.password === "string") {
-      console.error(
-        "Error: --password takes no value. A password on the command line is visible in `ps`, " +
+      throw new Error(
+        "--password takes no value. A password on the command line is visible in `ps`, " +
         "in shell history and in CI logs; run `asset protect <id> --password` and type it at the prompt.",
       );
-      process.exit(1);
     }
     if ([cmdOpts.password, cmdOpts.restricted, cmdOpts.off].filter(Boolean).length !== 1) {
-      console.error("Error: pass exactly one of --password, --restricted or --off");
-      process.exit(1);
+      throw new Error("pass exactly one of --password, --restricted or --off");
     }
 
     const body = cmdOpts.off
@@ -497,7 +499,7 @@ program
   .option("--client-id <id>", "OAuth2 client ID")
   .option("--audience <value>", "API audience to request, the server's OIDC_AUDIENCE")
   .action(async (cmdOpts: LoginFlags) => {
-    await login(cmdOpts);
+    await login(cmdOpts, { progress: json ? console.error : console.log });
   });
 
 // config
@@ -534,8 +536,9 @@ program
   .action(async () => {
     const opts = program.opts<{ endpoint: string; json: boolean }>();
     const data = await apiGet<{ ok: boolean; anonymousUploadEnabled?: boolean }>(opts.endpoint, PATHS.health);
+    if (!data.ok) process.exitCode = 1;
     if (opts.json) {
-      output(data, true);
+      console.log(JSON.stringify(data));
     } else {
       console.log(data.ok ? "OK" : "UNHEALTHY");
       if (data.anonymousUploadEnabled === false) {
@@ -544,8 +547,12 @@ program
     }
   });
 
-program.parseAsync().catch((e: unknown) => {
-  printError(e);
-  // Exit at once: a failed upload may still have other parts in flight.
+program.parseAsync().catch(async (e: unknown) => {
+  if (e instanceof CommanderError) {
+    if (e.exitCode === 0) return;
+    e.message = e.code === "commander.help" ? "Missing command" : e.message.replace(/^error: /, "");
+  }
+  await printError(e, json);
+  // A failed upload may still have other parts in flight.
   process.exit(1);
 });

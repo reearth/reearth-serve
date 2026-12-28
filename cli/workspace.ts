@@ -62,9 +62,7 @@ export function registerWorkspaceCommands(
       const opts = program.opts<{ endpoint: string; json: boolean }>();
       const workspaceId = id ?? loadConfig().defaultWorkspace;
       if (!workspaceId) {
-        console.error("No workspace specified. Pass an ID or run: reearth-serve workspace use <id>");
-        process.exitCode = 1;
-        return;
+        throw new Error("No workspace specified. Pass an ID or run: reearth-serve workspace use <id>");
       }
       const data = await apiGet<{ workspace: Workspace }>(opts.endpoint, PATHS.workspace(workspaceId));
       if (opts.json) {
@@ -133,9 +131,7 @@ export function registerWorkspaceCommands(
       const config = loadConfig();
       const wsId = config.defaultWorkspace;
       if (!wsId) {
-        console.error("No default workspace. Run: reearth-serve workspace use <id>");
-        process.exitCode = 1;
-        return;
+        throw new Error("No default workspace. Run: reearth-serve workspace use <id>");
       }
       const data = await apiGet<{ members: Member[] }>(opts.endpoint, PATHS.workspaceMembers(wsId));
       if (opts.json) {
@@ -161,9 +157,7 @@ export function registerWorkspaceCommands(
       const config = loadConfig();
       const wsId = config.defaultWorkspace;
       if (!wsId) {
-        console.error("No default workspace. Run: reearth-serve workspace use <id>");
-        process.exitCode = 1;
-        return;
+        throw new Error("No default workspace. Run: reearth-serve workspace use <id>");
       }
       const data = await apiPost<{ member: Member }>(
         opts.endpoint,
@@ -186,9 +180,7 @@ export function registerWorkspaceCommands(
       const config = loadConfig();
       const wsId = config.defaultWorkspace;
       if (!wsId) {
-        console.error("No default workspace. Run: reearth-serve workspace use <id>");
-        process.exitCode = 1;
-        return;
+        throw new Error("No default workspace. Run: reearth-serve workspace use <id>");
       }
       await apiDelete(opts.endpoint, PATHS.workspaceMember(wsId, userId));
       if (opts.json) {
@@ -208,9 +200,7 @@ export function registerWorkspaceCommands(
       const config = loadConfig();
       const wsId = config.defaultWorkspace;
       if (!wsId) {
-        console.error("No default workspace. Run: reearth-serve workspace use <id>");
-        process.exitCode = 1;
-        return;
+        throw new Error("No default workspace. Run: reearth-serve workspace use <id>");
       }
       const data = await apiPatch<{ member: Member }>(
         opts.endpoint,
