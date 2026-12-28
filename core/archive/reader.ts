@@ -115,8 +115,9 @@ export interface ArchiveReader {
 }
 
 /**
- * A warm entry read checks the tag on its range response. Directory-only reads
- * check the original while an upload URL may still replace it.
+ * Open an original for in-place reads. A warm open costs no storage reads, but
+ * for one HEAD with "metadata" while an upload URL may still replace the
+ * original. With "entry" the caller reads bytes, and their answer has the tag.
  * A cold one with a container index reads the index head and then a page per
  * lookup. Without one a tar is read whole, and a zip costs one tail read, plus
  * one central directory read when the directory lies outside the last MiB, or
