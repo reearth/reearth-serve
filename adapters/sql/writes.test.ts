@@ -10,7 +10,8 @@ import type { AssetMetadata } from "../../core/asset/model";
 import type { AssetVersion } from "../../core/asset/model";
 import type { Job } from "../../core/job/model";
 import { SqlCompatStore } from "./compat";
-import { HoldLost, ProjectGone } from "../../core/asset/repository";
+import { WriteOutcomeUnknown } from "../libsql/client";
+import { HoldLost, NotCurrent, ProjectGone } from "../../core/asset/repository";
 import type { CompatPublish, LeaseToken } from "../../core/compat/repository";
 import type { BucketName, CredentialId, ObjectKey, UploadId } from "../../core/compat/model";
 import type { SqlClient } from "../../core/sql/port";
@@ -385,6 +386,25 @@ describe("SqlAtomicWrites.saveJob", () => {
 });
 
 describe("SqlAtomicWrites.deleteAsset", () => {
+  test.each(["stale version", "lost reply", "write error"])("a conditional delete reports a %s without another read", async (failure) => {
+    const { sql, writes, assets } = await fixture();
+    await writes.createAsset({ asset });
+    const error = failure === "lost reply" ? new WriteOutcomeUnknown("timeout") : new Error("write failed");
+    const batch = sql.batch.bind(sql);
+    if (failure === "stale version") await writes.createVersion({ version });
+    else vi.spyOn(sql, "batch").mockImplementationOnce(async (steps) => {
+      if (failure === "lost reply") await batch(steps);
+      else await writes.createVersion({ version });
+      throw error;
+    });
+    const read = vi.spyOn(sql, "execute");
+    const result = writes.deleteAsset({ asset, ifCurrent: asset.id });
+    if (failure === "stale version") await expect(result).rejects.toBeInstanceOf(NotCurrent);
+    else await expect(result).rejects.toBe(error);
+    expect(read).not.toHaveBeenCalled();
+    expect(!!await assets.find(asset.id)).toBe(failure !== "lost reply");
+  });
+
   test("removes rows, decrements usage by asset plus versions, and queues the prefix", async () => {
     const f = await fixture();
     await f.writes.createAsset({ asset, usageScopes: ["project:p1"] });

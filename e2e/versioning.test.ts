@@ -3,7 +3,8 @@ import { execSync } from "node:child_process";
 import { writeFileSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { BASE, rewriteUrl, uploadFile } from "./helpers";
+import type { AssetMetadata, AssetVersion } from "../shared/api";
+import { BASE, ORIGINAL_VERSIONS, uploadFile } from "./helpers";
 
 /** Helper: fetch with session header */
 async function fetchWithSession(path: string, sessionId: string, init?: RequestInit) {
@@ -54,6 +55,15 @@ describe("Asset Versioning", () => {
     sessionId = result.sessionId!;
   });
 
+  test("GET /api/v1/assets/:id counts the original only with original versions enabled", async () => {
+    const res = await fetchWithSession(`/api/v1/assets/${assetId}`, sessionId);
+    expect(res.status).toBe(200);
+    const { asset } = await res.json() as { asset: AssetMetadata };
+    expect(asset.versionCount).toBe(ORIGINAL_VERSIONS ? 1 : 0);
+    if (ORIGINAL_VERSIONS) expect(asset.currentVersion).toMatchObject({ version: 0 });
+    else expect(asset).not.toHaveProperty("currentVersion");
+  });
+
   // --- Upload new version ---
 
   test("POST /api/v1/assets/:id uploads a new version", async () => {
@@ -91,11 +101,8 @@ describe("Asset Versioning", () => {
   test("GET /api/v1/assets/:id/versions lists versions (newest first)", async () => {
     const res = await fetchWithSession(`/api/v1/assets/${assetId}/versions`, sessionId);
     expect(res.status).toBe(200);
-    const body = await res.json() as any;
-    expect(body.versions).toHaveLength(2);
-    // Newest first
-    expect(body.versions[0].version).toBe(2);
-    expect(body.versions[1].version).toBe(1);
+    const body = await res.json() as { versions: AssetVersion[] };
+    expect(body.versions.map((v) => v.version)).toEqual(ORIGINAL_VERSIONS ? [2, 1, 0] : [2, 1]);
   });
 
   test("List versions with pagination", async () => {
@@ -156,7 +163,7 @@ describe("Asset Versioning", () => {
     const res = await fetchWithSession(`/api/v1/assets/${assetId}`, sessionId);
     expect(res.status).toBe(200);
     const body = await res.json() as any;
-    expect(body.asset.versionCount).toBe(2);
+    expect(body.asset.versionCount).toBe(ORIGINAL_VERSIONS ? 3 : 2);
     expect(body.asset.currentVersion).toBeDefined();
     // Latest version (v2) should be current since no active version is set
     expect(body.asset.currentVersion.version).toBe(2);
@@ -266,10 +273,9 @@ describe("Asset Versioning", () => {
     const getRes = await fetchWithSession(`/api/v1/assets/${assetId}/versions/${versionId1}`, sessionId);
     expect(getRes.status).toBe(404);
 
-    // Only 1 version left
     const listRes = await fetchWithSession(`/api/v1/assets/${assetId}/versions`, sessionId);
-    const listBody = await listRes.json() as any;
-    expect(listBody.versions).toHaveLength(1);
+    const listBody = await listRes.json() as { versions: AssetVersion[] };
+    expect(listBody.versions.map((v) => v.version)).toEqual(ORIGINAL_VERSIONS ? [2, 0] : [2]);
     expect(listBody.versions[0].id).toBe(versionId2);
   });
 
@@ -352,8 +358,8 @@ describe("Versioning CLI", () => {
 
   test("CLI asset versions --json outputs JSON", () => {
     const out = cli(`--json asset versions ${assetId}`);
-    const parsed = JSON.parse(out);
-    expect(parsed.versions).toHaveLength(1);
+    const parsed: { versions: AssetVersion[] } = JSON.parse(out);
+    expect(parsed.versions.map((v) => v.version)).toEqual(ORIGINAL_VERSIONS ? [1, 0] : [1]);
     expect(parsed.versions[0].id).toBe(versionId);
   });
 
