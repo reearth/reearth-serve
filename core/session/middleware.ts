@@ -1,3 +1,4 @@
+import { requestError } from "../errors";
 import { createMiddleware } from "hono/factory";
 import type { AppEnv } from "../types";
 import type { SessionStore } from "./repository";
@@ -36,7 +37,7 @@ export function sessionMiddleware(sessions: SessionStore, ttlSeconds: number) {
     const claimed = c.req.header("X-Session-Id");
     if (claimed) {
       if (!SESSION_ID_PATTERN.test(claimed)) {
-        return c.json({ error: "Invalid session ID format" }, 401);
+        return requestError(c, "invalid_session", "Invalid session ID format");
       }
       if (await sessions.find(claimed)) c.set("sessionId", claimed);
     }

@@ -57,14 +57,14 @@ jobRoutes.get("/",
 
     if (projectId) {
       const access = await authorizeProject(accessCtx(c), projectId, "read_job");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found" });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "project_not_found" });
       const result = await jobs.list({ limit, cursor, scope: { kind: "project", projectId } });
       return c.json({ jobs: result.items, cursor: result.cursor });
     }
 
     if (workspaceId) {
       const access = await authorizeWorkspace(accessCtx(c), workspaceId, "read");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Workspace not found" });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "workspace_not_found" });
       const result = await jobs.list({ limit, cursor, scope: { kind: "workspace", workspaceId } });
       return c.json({ jobs: result.items, cursor: result.cursor });
     }
@@ -89,7 +89,7 @@ jobRoutes.get("/:id",
     const jobs = c.get("jobs");
     const { id } = c.req.valid("param");
     const access = await authorizeJob(accessCtx(c), await jobs.find(id), "read_job");
-    if (!access.ok) return deniedResponse(c, access, { notFound: "Job not found" });
+    if (!access.ok) return deniedResponse(c, access, { notFound: "job_not_found" });
     return c.json(access.value);
   },
 );
@@ -113,7 +113,7 @@ jobRoutes.post("/:id/retry",
     const jobs = c.get("jobs");
     const { id } = c.req.valid("param");
     const access = await authorizeJob(accessCtx(c), await jobs.find(id), "retry_job");
-    if (!access.ok) return deniedResponse(c, access, { notFound: "Job not found" });
+    if (!access.ok) return deniedResponse(c, access, { notFound: "job_not_found" });
     const job = access.value;
     if (job.status === "completed") {
       return c.json({ error: "Job already completed" }, 400);

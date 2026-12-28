@@ -1,3 +1,4 @@
+import { problem } from "../../errors";
 import type { Context, Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { param, jsonBody } from "../../request";
@@ -78,7 +79,7 @@ export function registerCreateUploadSessionRoute(app: Hono<AppEnv>) {
 
       const projectResult = await resolveUploadProject(c);
       if (!projectResult.ok) {
-        return c.json({ error: projectResult.error }, projectResult.status);
+        return problem(c, projectResult.code, projectResult.detail);
       }
 
       const { project } = projectResult;
@@ -130,7 +131,7 @@ export function registerCreateVersionUploadSessionRoute(app: Hono<AppEnv>) {
 
       const { id } = c.req.valid("param");
       const access = await authorizeAsset(accessCtx(c), await getAssetMetadata(c.get("metadata"), id), "create_asset");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "asset_not_found" });
       const asset = access.value;
 
       const presignedUrls = c.get("presignedUrls");

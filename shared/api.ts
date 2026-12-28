@@ -646,6 +646,13 @@ export const signedUrlSchema = component("SignedUrl", z.object({
 // --- Error response ---
 
 export const ERROR_CODES = {
+  project_required: 400,
+  authentication_required: 401, invalid_token: 401, unknown_account: 401, invalid_session: 401,
+  permission_denied: 403, address_blocked: 403,
+  asset_not_found: 404, version_not_found: 404, upload_not_found: 404, project_not_found: 404,
+  workspace_not_found: 404, member_not_found: 404, job_not_found: 404, host_not_found: 404,
+  webhook_not_found: 404, bucket_not_found: 404, credential_not_found: 404,
+  storage_quota_exceeded: 413, authorization_unavailable: 503,
   checksum_mismatch: 422, upload_under_verification: 409, verification_stopped: 409, blob_unavailable: 409,
   route_not_found: 404, method_not_allowed: 405, invalid_json: 400, invalid_request: 400,
   body_incomplete: 400, body_timeout: 408, body_too_large: 413, server_busy: 503, internal_error: 500,

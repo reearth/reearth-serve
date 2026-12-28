@@ -1,3 +1,4 @@
+import { problem } from "../errors";
 import type { Context, Hono } from "hono";
 import { describeRoute, validator as zValidator } from "hono-openapi";
 import { param, query } from "../request";
@@ -34,9 +35,9 @@ export function registerProjectEventRoutes(app: Hono<AppEnv>, get: (c: Context<A
     param(idParamSchema),
     query(eventListQuerySchema),
     async (c) => {
-      if (!c.get("user")) return c.json({ error: "Authentication required" }, 401);
+      if (!c.get("user")) return problem(c, "authentication_required", "Authentication required");
       const access = await authorizeProject(accessCtx(c), c.req.valid("param").id, "manage_webhooks");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found", forbiddenAs: 403 });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "project_not_found", forbiddenAs: 403 });
 
       const { type, assetId, after, before, limit, order = "desc", cursor } = c.req.valid("query");
       if (type !== undefined && !isEventFilter(type)) return c.json({ error: "Unknown event type" }, 400);

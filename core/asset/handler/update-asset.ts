@@ -1,3 +1,4 @@
+import { notFoundResponse, problem } from "../../errors";
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { param, jsonBody } from "../../request";
@@ -8,8 +9,6 @@ import type { SetAccessInput } from "../usecase/set-access";
 import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
 import { assetResponseSchema, idParamSchema, updateAssetBodySchema } from "../../../shared/openapi";
 import { jsonError, jsonResponse } from "../../openapi";
-
-const NOT_UPDATED = { error: "Asset not found or invalid activeVersionId" };
 
 export function registerUpdateAssetRoute(app: Hono<AppEnv>) {
   app.patch("/:id",
@@ -29,7 +28,7 @@ export function registerUpdateAssetRoute(app: Hono<AppEnv>) {
       responses: {
         200: jsonResponse("Updated asset", assetResponseSchema),
         400: jsonError("Protection, the SPA fallback or a later expiry is not available for this asset"),
-        404: jsonError("Asset not found"),
+        404: jsonError("Asset or version not found"),
         503: jsonError("SIGNING_SECRET not configured (access `password` only)"),
       },
     }),
@@ -41,7 +40,7 @@ export function registerUpdateAssetRoute(app: Hono<AppEnv>) {
       const { id } = c.req.valid("param");
 
       const access = await authorizeAsset(accessCtx(c), await getAssetMetadata(metadata, id), "update_asset");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "asset_not_found" });
       const existing = access.value;
 
       const body = c.req.valid("json");
@@ -61,7 +60,7 @@ export function registerUpdateAssetRoute(app: Hono<AppEnv>) {
         if (body.access !== "password") input = { access: body.access };
         else if (body.password !== undefined) input = { access: "password", password: body.password };
         else return c.json({ error: "access \"password\" requires a password" }, 400);
-        if (!(await canActivate(versions, id, body.activeVersionId))) return c.json(NOT_UPDATED, 404);
+        if (!(await canActivate(versions, id, body.activeVersionId))) return notFoundResponse(c, "version_not_found");
         const result = await setAssetAccess(metadata, existing, input, {
           signingSecret: c.get("signingSecret"),
         });
@@ -69,9 +68,9 @@ export function registerUpdateAssetRoute(app: Hono<AppEnv>) {
       }
 
       const result = await updateAsset(metadata, versions, id, body);
-      if (result && !result.ok) return c.json({ error: result.error }, result.status);
+      if (result && !result.ok) return "code" in result ? problem(c, result.code, result.detail) : c.json({ error: result.error }, result.status);
       const updated = result && await enrichAssetWithVersion(versions, id);
-      if (!updated) return c.json(NOT_UPDATED, 404);
+      if (!updated) return notFoundResponse(c, "asset_not_found");
       return c.json({ asset: toAssetResponse(updated) });
     },
   );

@@ -1,3 +1,4 @@
+import { notFoundResponse, problem } from "../../errors";
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { param, jsonBody } from "../../request";
@@ -27,12 +28,14 @@ export function registerSetActiveVersionRoute(app: Hono<AppEnv>) {
       const { id } = c.req.valid("param");
 
       const access = await authorizeAsset(accessCtx(c), await getAssetMetadata(metadata, id), "update_asset");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "asset_not_found" });
 
       const { versionId } = c.req.valid("json");
-      const updated = (await updateAsset(metadata, versions, id, { activeVersionId: versionId }))?.ok ? await enrichAssetWithVersion(versions, id) : null;
+      const result = await updateAsset(metadata, versions, id, { activeVersionId: versionId });
+      if (result && "code" in result) return problem(c, result.code, result.detail);
+      const updated = result?.ok ? await enrichAssetWithVersion(versions, id) : null;
       if (!updated) {
-        return c.json({ error: "Asset or version not found" }, 404);
+        return notFoundResponse(c, "asset_not_found");
       }
       return c.json({ asset: toAssetResponse(updated) });
     },

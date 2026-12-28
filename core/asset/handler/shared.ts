@@ -1,3 +1,4 @@
+import { notFoundRefusal, problem, type Refusal } from "../../errors";
 import type { Context } from "hono";
 import type { AppEnv } from "../../types";
 import { accessCtx, authorizeProject } from "../../auth/access";
@@ -18,13 +19,8 @@ import { isSafeFilename } from "../../../shared/api";
 export function denyAnonymousUpload(c: Context<AppEnv>): Response | null {
   if (c.get("user")) return null;
   if (c.get("anonymousUploadEnabled")) return null;
-  return c.json(
-    {
-      error:
-        "Anonymous upload is disabled on this server. Please log in with `reearth-serve auth login` and try again.",
-    },
-    401,
-  );
+  return problem(c, "authentication_required",
+    "Anonymous upload is disabled on this server. Please log in with `reearth-serve auth login` and try again.");
 }
 
 
@@ -39,7 +35,7 @@ export async function resolveUploadProject(
   c: Context<AppEnv>,
 ): Promise<
   | { ok: true; project: Project | null }
-  | { ok: false; status: 400 | 404; error: string }
+  | Refusal
 > {
   const user = c.get("user");
   const header = c.req.header("X-Project-Id")?.trim();
@@ -49,13 +45,13 @@ export async function resolveUploadProject(
   if (!header) {
     return {
       ok: false,
-      status: 400,
-      error: "Authenticated uploads require the X-Project-Id header",
+      code: "project_required",
+      detail: "Authenticated uploads require the X-Project-Id header",
     };
   }
   const access = await authorizeProject(accessCtx(c), header, "create_asset");
   if (!access.ok) {
-    return { ok: false, status: 404, error: "Project not found" };
+    return notFoundRefusal("project_not_found");
   }
   return { ok: true, project: access.value };
 }

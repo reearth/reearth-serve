@@ -112,7 +112,10 @@ describe("uploads against a project quota of 100 bytes", () => {
 
   test("a direct upload over it is refused before anything is stored", async () => {
     const put = vi.spyOn(runtime.deps.storage, "put");
-    expect(await upload(101)).toMatchObject(REFUSED);
+    const res = await upload(101);
+    expect(res).toMatchObject(REFUSED);
+    expect(res.body).toMatchObject({ code: "storage_quota_exceeded", status: res.status });
+    expect(res.headers.get("Content-Type")).toBe("application/problem+json");
     expect(put).not.toHaveBeenCalled();
     expect((await upload(100)).status).toBe(201);
     expect(await usage()).toEqual([100, 1]);

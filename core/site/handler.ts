@@ -16,6 +16,7 @@
  * update), so a viewer can list names but not claim or release one.
  */
 
+import { notFoundResponse, problem } from "../errors";
 import type { Hono } from "hono";
 import { jsonError } from "../openapi";
 import { describeRoute, resolver } from "hono-openapi";
@@ -112,7 +113,7 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
     param(idParamSchema),
     async (c) => {
       const access = await authorizeAsset(accessCtx(c), await getAssetMetadata(c.get("metadata"), c.req.valid("param").id), "read_asset");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "asset_not_found" });
       const asset = access.value;
       const hosts = await listAssetSiteHosts(siteHostDeps(c), asset.id);
       return c.json({ hosts: hosts.map((h) => toSiteHostDto(h, c.get("baseUrl"))) });
@@ -142,7 +143,7 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
     jsonBody(claimSiteHostBodySchema),
     async (c) => {
       const access = await authorizeAsset(accessCtx(c), await getAssetMetadata(c.get("metadata"), c.req.valid("param").id), "manage_hosts");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "asset_not_found" });
       const asset = access.value;
 
       const deps = siteHostDeps(c);
@@ -153,7 +154,7 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
         kind: body.kind,
         userId: c.get("user")?.id ?? null,
       });
-      if (!result.ok) return c.json({ error: result.error }, result.status);
+      if (!result.ok) return "code" in result ? problem(c, result.code, result.detail) : c.json({ error: result.error }, result.status);
 
       const host = toSiteHostDto(result.host, c.get("baseUrl"));
       return c.json(
@@ -180,12 +181,12 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
     async (c) => {
       const { id, hostname } = c.req.valid("param");
       const access = await authorizeAsset(accessCtx(c), await getAssetMetadata(c.get("metadata"), id), "read_asset");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "asset_not_found" });
       const asset = access.value;
 
       const deps = siteHostDeps(c);
       const row = await getAssetSiteHost(deps, { assetId: asset.id, hostname });
-      if (!row) return c.json({ error: "Host not found" }, 404);
+      if (!row) return notFoundResponse(c, "host_not_found");
 
       // One provider call, and only while something is still outstanding: it
       // is what turns "pending" into "active" without the operator polling.
@@ -219,12 +220,13 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
       // Verification publishes a hostname, so it is a change to the asset's
       // site, not a read of it: the same bar as claim and release.
       const access = await authorizeAsset(accessCtx(c), await getAssetMetadata(c.get("metadata"), id), "manage_hosts");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "asset_not_found" });
       const asset = access.value;
 
       const deps = siteHostDeps(c);
       const result = await verifySiteHost(deps, { assetId: asset.id, hostname });
       if (!result.ok) {
+        if ("code" in result) return problem(c, result.code, result.detail);
         // A 409 repeats the instructions: the caller is standing at their DNS
         // console and should not have to go and fetch the record again.
         if (result.status === 409) {
@@ -265,7 +267,7 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
       // Same bar as claiming and releasing: taking a public site down is a
       // change to it, not a read of it.
       const access = await authorizeAsset(accessCtx(c), await getAssetMetadata(c.get("metadata"), id), "manage_hosts");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "asset_not_found" });
       const asset = access.value;
 
       const body = c.req.valid("json");
@@ -276,7 +278,7 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
         disabled: body.disabled,
         previews: body.previews,
       });
-      if (!result.ok) return c.json({ error: result.error }, result.status);
+      if (!result.ok) return "code" in result ? problem(c, result.code, result.detail) : c.json({ error: result.error }, result.status);
 
       const host = toSiteHostDto(result.host, c.get("baseUrl"));
       return c.json({ host, siteUrl: host.url }, 200);
@@ -300,11 +302,11 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
     async (c) => {
       const { id, hostname } = c.req.valid("param");
       const access = await authorizeAsset(accessCtx(c), await getAssetMetadata(c.get("metadata"), id), "manage_hosts");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "asset_not_found" });
       const asset = access.value;
 
       const result = await releaseSiteHost(siteHostDeps(c), { assetId: asset.id, hostname });
-      if (!result.ok) return c.json({ error: result.error }, result.status);
+      if (!result.ok) return problem(c, result.code, result.detail);
       return c.body(null, 204);
     },
   );
@@ -324,12 +326,12 @@ export function registerProjectHostRoutes(app: Hono<AppEnv>) {
     param(idParamSchema),
     async (c) => {
       const user = c.get("user");
-      if (!user) return c.json({ error: "Authentication required" }, 401);
+      if (!user) return problem(c, "authentication_required", "Authentication required");
 
       // Same visibility rule and the same 404 as GET /projects/:id, so the
       // endpoint does not confirm that a project exists.
       const access = await authorizeProject(accessCtx(c), c.req.valid("param").id, "read");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found" });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "project_not_found" });
       const project = access.value;
 
       const hosts = await listProjectSiteHosts(siteHostDeps(c), project.id);

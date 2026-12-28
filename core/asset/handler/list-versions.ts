@@ -27,7 +27,7 @@ export function registerListVersionsRoute(app: Hono<AppEnv>) {
       const { limit: limitStr, cursor } = c.req.valid("query");
 
       const access = await authorizeAsset(accessCtx(c), await getAssetMetadata(metadata, id), "read_asset");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "asset_not_found" });
       const asset = access.value;
 
       const limit = parseInt(limitStr || "20", 10);
