@@ -218,6 +218,6 @@ describe("the filter of a stored list", () => {
     const reader = source.pipeThrough(filterNdjsonByPrefix("")).getReader();
     expect((await reader.read()).value).toBe(`${a}\n`);
     await reader.cancel("left");
-    expect(cancel).toHaveBeenCalledWith("left");
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledWith("left"));
   });
 });
