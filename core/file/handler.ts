@@ -180,6 +180,7 @@ fileRoutes.post(`/:id/${AUTH_PATH_SEGMENT}`, async (c) => {
   const id = c.req.param("id");
   const served = await c.get("versions").findServed(id);
   if (!served) return c.json({ error: "File not found" }, 404);
+  currentTimes()?.isAbout({ access: accessModeOf(served.asset) });
   const res = await handleAuthSubmit(served.asset, c.req.raw, accessDeps(c, served.asset, id));
   // Null means the asset is not protected: there is no auth endpoint on a
   // public asset, and saying so would confirm the ID.
@@ -244,7 +245,8 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   }
 
   const { asset, version } = resolved;
-  currentTimes()?.isAbout({ access: accessModeOf(asset) });
+  // On the objects host, a key that names no object can resolve to the asset beside it.
+  if (c.get("deliveryHost") !== "objects") currentTimes()?.isAbout({ access: accessModeOf(asset) });
   const src = fileSource({ storage, archives: c.get("archives"), archiveSettings: c.get("archiveSettings") }, asset, version);
   const [own] = src.layouts;
   const filename = own.filename as AssetPath;

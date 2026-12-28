@@ -388,6 +388,8 @@ describe.each(RUNTIMES)("one line for each request on %s", (runtime) => {
       [`/files/${archives.extracted}/${MARK}/a.txt`, token, 200, { file: "extracted-entry", access: "restricted" }],
       [`/files/${archives.extracted}/${MARK}/a.txt`, {}, 401, { access: "restricted" }],
       [`/files/${MARK}/a.txt`, {}, 404, {}],
+      [`/files/${ids.closed}/_serve/auth`, { method: "POST" }, 404, { access: "restricted" }],
+      [`/${MARK}/${MARK}-a.txt`, { host: HOSTS.objects }, 200, { file: "file" }],
       ["/api/v1/health", {}, 200, {}],
     ];
     for (const [path, more, status, facts] of reads) {
