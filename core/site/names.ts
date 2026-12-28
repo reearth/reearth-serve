@@ -25,7 +25,7 @@ export const RESERVED_NAMES: ReadonlySet<string> = new Set([
 /** The exact error strings B6 specifies. Handlers return these verbatim. */
 export const NAME_ERRORS = {
   format:
-    'name must be 3–63 lowercase letters, digits or hyphens and may not contain "--"',
+    'name must be 3–50 lowercase letters, digits or hyphens and may not contain "--"',
   reserved: "name is reserved",
   taken: "name is taken",
 } as const;
@@ -58,21 +58,21 @@ export function toSiteName(input: string, suffix: string | undefined): string {
 /**
  * Validate a bare site name.
  *
- * ID-shaped and `v{n}` names report "name is reserved" rather than a format
+ * Long hex and `v{n}` names report "name is reserved" rather than a format
  * error: they are well-formed labels that the system has taken for itself,
  * which is what "reserved" means to the person typing one.
  */
 export function validateSiteName(input: string): NameCheck {
   const name = input.trim().toLowerCase();
 
-  if (name.length < 3 || name.length > 63) return bad(NAME_ERRORS.format);
+  if (name.length < 3 || name.length > 50) return bad(NAME_ERRORS.format);
   if (!/^[a-z0-9-]+$/.test(name)) return bad(NAME_ERRORS.format);
   if (name.startsWith("-") || name.endsWith("-")) return bad(NAME_ERRORS.format);
   // Anywhere, not just at positions 3–4 where IDNA forbids it: B4 splits on
   // the first `--`, so a name containing one would make the split ambiguous.
   if (name.includes("--")) return bad(NAME_ERRORS.format);
 
-  if (ID_LABEL.test(name)) return bad(NAME_ERRORS.reserved);
+  if (/^[0-9a-f]{16,}$/.test(name)) return bad(NAME_ERRORS.reserved);
   if (/^v[0-9]+$/.test(name)) return bad(NAME_ERRORS.reserved);
   // Hyphen-delimited parts too, so `api-v2` and `login-portal` are out. Cheap,
   // and it removes the obvious phishing shapes.
@@ -102,17 +102,17 @@ if (import.meta.vitest) {
       expect(ok("abc")).toEqual({ ok: true, name: "abc" });
       expect(ok("a1b")).toEqual({ ok: true, name: "a1b" });
       expect(ok("123")).toEqual({ ok: true, name: "123" });
-      expect(ok("a".repeat(63)).ok).toBe(true);
+      expect(ok("z".repeat(50)).ok).toBe(true);
     });
 
     test("mixed case and surrounding space, lowercased", () => {
       expect(ok("  Flood-Map ")).toEqual({ ok: true, name: "flood-map" });
     });
 
-    test("hex that is not exactly 16 characters", () => {
+    test("short hex labels and longer labels with a non-hex character", () => {
       expect(ok("3f9a1c2b4d5e6f7").ok).toBe(true);
-      expect(ok("3f9a1c2b4d5e6f701").ok).toBe(true);
-      // Sixteen characters, but `g` is not hex.
+      expect(ok("g" + "f".repeat(32)).ok).toBe(true);
+      expect(ok("f".repeat(32) + "g").ok).toBe(true);
       expect(ok("3f9a1c2b4d5e6f7g").ok).toBe(true);
     });
 
@@ -132,7 +132,7 @@ if (import.meta.vitest) {
     test("too short or too long", () => {
       expect(errorOf("ab")).toBe(NAME_ERRORS.format);
       expect(errorOf("")).toBe(NAME_ERRORS.format);
-      expect(errorOf("a".repeat(64))).toBe(NAME_ERRORS.format);
+      expect(errorOf("z".repeat(51))).toBe(NAME_ERRORS.format);
     });
 
     test("characters outside [a-z0-9-]", () => {
@@ -158,9 +158,8 @@ if (import.meta.vitest) {
   });
 
   describe("validateSiteName rejects with the reserved error", () => {
-    test("ID-shaped names", () => {
-      expect(errorOf("3f9a1c2b4d5e6f70")).toBe(NAME_ERRORS.reserved);
-      expect(errorOf("0123456789abcdef")).toBe(NAME_ERRORS.reserved);
+    test.each([16, 17, 20, 32, 50])("%i hex digits", (length) => {
+      expect(errorOf("0123456789ABCDEF".repeat(4).slice(0, length))).toBe(NAME_ERRORS.reserved);
     });
 
     test("version-shaped names", () => {

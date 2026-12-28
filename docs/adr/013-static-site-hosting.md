@@ -338,13 +338,14 @@ are the same table, so one resolver serves both.
 
 **Validation** at creation:
 
-- DNS label: 3–63 characters, `[a-z0-9-]`, no leading/trailing hyphen.
-  Lowercased on input.
+- DNS label: 3–50 characters, `[a-z0-9-]`, no leading/trailing hyphen.
+  Lowercased on input. The limit leaves room in the 63-character DNS label
+  for `latest--` or `v{n}--` with up to ten digits.
 - **No `--` anywhere.** IDNA already forbids it at positions 3–4; B4 uses
   `--` as the preview separator, so it must never appear inside a name.
-- **Not ID-shaped.** A name matching `^[0-9a-f]{16}$` is rejected, which is
-  what lets the resolver test the ID shape first without ever consulting
-  the table (B6).
+- **Hex names.** Serve reserves labels made up of 16 or more hexadecimal
+  digits. The resolver still treats exactly 16 as an ID (B6). Existing
+  names outside the new rules keep working until released.
 - **Not reserved.** A static list in code: `www api app admin dashboard
   login auth files static assets cdn mail ftp ns1 ns2 status docs help
   support latest serve`. It holds generic words only, no product or company
@@ -388,7 +389,7 @@ addressed through it.
   rather than confirming the asset exists.
 - `hostname` is accepted as either the bare label or the full host, and
   reported as the full host.
-- Validation order is shape first, then reserved. ID-shaped and `v{n}` names
+- Validation order is shape first, then reserved. Long hex and `v{n}` names
   report `name is reserved` rather than the format error: they are
   well-formed labels the system has taken for itself.
 
@@ -699,7 +700,7 @@ disable|enable <id> <name>` or `<id> --all`, `asset host update <id> <name>
 --previews on|off`; `upload --site --name <slug>` claims in one step and
 prints the site URL. Errors are specific: `name is reserved`, `name is
 taken`, `name was recently released and is on cooldown until …`, `name
-must be 3–63 lowercase letters, digits or hyphens and may not contain
+must be 3–50 lowercase letters, digits or hyphens and may not contain
 "--"`, and for a custom domain that another project claimed without
 verifying it, the TXT record to publish before claiming again (B5).
 
