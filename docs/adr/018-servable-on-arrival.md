@@ -111,7 +111,7 @@ Serve checks for one file in the version folder, regardless of the requested pre
 continuation cursor means Serve cannot confirm the folder is empty, so the list returns `409`.
 Otherwise Serve uses the older manifest if present. Extractions before the 2026-11-05 amendment
 wrote into that older folder, where files from those runs or the first upload can still be served
-without appearing in the manifest. Extracting the version again ends this overlap.
+without appearing in the manifest. This overlap ends when the version has been extracted again.
 
 In-place entries take precedence over the manifest. After extraction, with `SERVE_MISSED_ENTRIES_FROM_ORIGINAL`
 on, Serve checks the original before sending the manifest and appends missed entries. If the reader refuses a
@@ -283,13 +283,13 @@ that issues HTTP `Range` requests is enough; ADR-001 already uses this
 adapter to read the central directory.
 
 For signed uploads with a completion tag on the row, Serve checks cached directories for 24 hours
-from the start of the upload. If an older release completed the upload without recording the tag,
-the check starts with the next upload. Shared blobs need no check. Without a tag, Serve reuses
+from the start of the upload. An upload that an older release completed without recording the
+tag is not checked. Shared blobs need no check. Without a tag, Serve reuses
 the directory.
 
 Before reusing a directory for a list or an entry lookup that reads no bytes, Serve compares its
 tag with the original’s current tag from `HEAD`. A mismatch triggers one reload at the recorded
-size. If `HEAD` fails or the reloaded directory still has a different tag, the request returns
+size. If the `HEAD` request fails or the reloaded directory still has a different tag, the request returns
 `500`. A refusal other than a missing object normally stays cached for one minute.
 
 After a replacement, site rules in memory and entries read from a repacked archive can still come
