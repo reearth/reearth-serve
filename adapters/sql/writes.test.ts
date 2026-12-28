@@ -355,6 +355,27 @@ describe("SqlAtomicWrites.saveJob", () => {
     expect((await f.assets.find("a1"))?.status).toBe("pending");
   });
 
+  test.each([["a first job", null], ["a job that was seen", job]])("with needsOriginal writes %s only while the asset has its original file", async (_, seen) => {
+    const f = await fixture();
+    const write = () => f.writes.saveJob({ job: { ...job, status: "failed" }, asset: { ...asset, status: "failed" }, seen, needsOriginal: true });
+    if (seen) await f.jobs.save(seen);
+    expect(await write()).toBe(false);
+    expect((await f.jobs.find("a1"))?.status).toBe(seen?.status);
+
+    await f.writes.createAsset({ asset });
+    // The second is how a release without the column leaves a row whose original is gone.
+    for (const gone of ["original_deleted_at = 1", "original_deleted_at = NULL, integrity = 'verified', sha256 = NULL"]) {
+      await f.sql.execute(`UPDATE assets SET ${gone} WHERE id = 'a1'`);
+      expect(await write(), gone).toBe(false);
+      expect((await f.assets.find("a1"))?.status).not.toBe("failed");
+    }
+
+    await f.sql.execute("UPDATE assets SET integrity = NULL WHERE id = 'a1'");
+    expect(await write()).toBe(true);
+    expect((await f.jobs.find("a1"))?.status).toBe("failed");
+    expect((await f.assets.find("a1"))?.status).toBe("failed");
+  });
+
   test("writes the job alone when the asset is gone", async () => {
     const f = await fixture();
     await f.writes.saveJob({ job: { ...job, status: "failed" } });

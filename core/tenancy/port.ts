@@ -4,7 +4,7 @@ import type { OnDecision } from "../auth/decision-log";
 import type { WorkspaceAdmin, WorkspaceStore } from "../workspace/repository";
 import type { MemberAdmin, MemberStore } from "../member/repository";
 
-export interface Tenancy {
+export interface Tenancy<C extends VerifiedCaller = VerifiedCaller> {
   /**
    * Throws `UnknownAccountError` when the directory has no user for a valid
    * token, and `TenancyUnavailableError` when it cannot be reached.
@@ -13,7 +13,7 @@ export interface Tenancy {
    * Leave it out while the request may still wait for its client: a membership
    * must not be older than the decision by more than the request's own reads.
    */
-  enter(caller: VerifiedCaller | null, options?: { readAhead: boolean }): Promise<{ user: AuthUser | null; scope: TenantScope }>;
+  enter: (caller: C | null, options?: { readAhead: boolean }) => Promise<{ user: AuthUser | null; scope: TenantScope }>;
 }
 
 export type TenantScope = {

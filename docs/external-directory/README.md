@@ -72,7 +72,7 @@ Deny every service, resource or action you do not know. A missed update then bre
 
 The directory receives the access token of every signed-in user. Other services that accept the same audience accept that token too. Point the setting only at a service run by the operator of the identity provider.
 
-Service keys (ADR-019) do not go through the directory. A key keeps working after its creator leaves the workspace and after the workspace is deactivated, until somebody revokes it: a request with a key carries no user token, so Serve cannot ask the directory about its workspace. Delivery tokens (ADR-014) do not go through it either: a removed member can read a restricted file with one until it expires, at most 7 days after Serve issued it. When you deactivate a workspace, follow the next section.
+Service keys (ADR-019) do not go through the directory. A key keeps working after its creator leaves the workspace and after the workspace is deactivated, until somebody revokes it: a request with a key carries no user token, so Serve cannot ask the directory about its workspace. Delivery tokens (ADR-014) do not go through it either: a removed member can read a restricted file with one until it expires, at most 7 days after Serve issued it. A program that `SERVICE_CLIENTS` lists ([ADR-016](../adr/016-external-directory-authorization.md) decision 11) does not go through it at all: its rights come from its entry. When you deactivate a workspace, follow the next section.
 
 ## Deactivating a workspace
 
@@ -88,6 +88,8 @@ Service keys (ADR-019) do not go through the directory. A key keeps working afte
 
 3. Check the workspace and the projects in the list, then run the same command with `--revoke`. The next request with one of the keys is refused, and so are the access tokens and signed URLs of either API made with it. Running it again changes nothing. It fails when the id is not in the database, and when the database is older than the script and lacks a table of keys.
 
+4. Take the workspace out of every entry of `SERVICE_CLIENTS` that names it, and deploy. Remove an entry that has no other workspace. Until then its program keeps its access.
+
 `--key <key id>` in place of `--workspace` selects one key. The script needs access to the database and prints ids, names and counts, never key material. A revoked key stays revoked when the workspace is restored; issue a new one then.
 
 Service keys are the only credential Serve issues that can act for a workspace. It issues no personal tokens, and a user's own access token stops working for the workspace as soon as the directory drops it. The script does not stop these:
@@ -101,7 +103,7 @@ Service keys are the only credential Serve issues that can act for a workspace. 
 
 Set `EXTERNAL_DIRECTORY_URL`, `OIDC_ISSUER_URL` and `OIDC_AUDIENCE` in one step. On Workers, `npx wrangler secret bulk` sets several secrets at once. Between separate changes, signed-in requests fail.
 
-Stored projects hold workspace and user ids of the old directory. Start on fresh Serve data, or replace every stored id with its counterpart before the switch. An id that you leave in place makes its project unreachable, or gives it to the workspace that has the same id in the new directory. Public files and service keys do not ask the directory, so they keep working until you delete or revoke them.
+Stored projects hold workspace and user ids of the old directory. Start on fresh Serve data, or replace every stored id with its counterpart before the switch. An id that you leave in place makes its project unreachable, or gives it to the workspace that has the same id in the new directory. Public files and service keys do not ask the directory, so they keep working until you delete or revoke them. The entries of `SERVICE_CLIENTS` hold workspace ids and subjects of the old directory and issuer, so change them in the same step.
 
 ## The contract suite
 

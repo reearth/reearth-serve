@@ -1,3 +1,4 @@
+import type { Leases } from "../../adapters/container/launcher";
 import { RunEnvironments } from "../../adapters/container/run-env";
 import { LibsqlClient } from "../../adapters/libsql/client";
 import { S3Client } from "../../adapters/s3/client";
@@ -54,6 +55,9 @@ function isInternal(origin: string): boolean {
   return isLoopback(host) || !/[.:]/.test(host);
 }
 
+/** For a launcher that starts nothing. */
+const NO_LEASES: Leases = { takeLease: async () => false, extendLease: async () => false, releaseLease: async () => {} };
+
 /** Asks the database, the object store and the launcher something harmless. Resolves to what is wrong. */
 export async function checkConnections({ remoteDatabase, objectStore, containerLauncher, containerCallbackUrl, internalApiSecret }: NodeConfig): Promise<string[]> {
   const probes: Promise<string | null>[] = [];
@@ -62,7 +66,7 @@ export async function checkConnections({ remoteDatabase, objectStore, containerL
   if (storage) probes.push(problemOf(() => storage.get("assets/settings-check"), describeStoreError));
   if (containerLauncher !== "none" && storage && internalApiSecret) {
     const environments = new RunEnvironments({ grants: new RunGrantCodec(internalApiSecret), callbackUrl: containerCallbackUrl, archiveIndex: false });
-    probes.push(problemOf(() => containerLauncher.create({ environments, storage, phaseOf: async () => "running" }).check(), describeError));
+    probes.push(problemOf(() => containerLauncher.create({ environments, storage, leases: NO_LEASES, phaseOf: async () => "running" }).check(), describeError));
   }
   return (await Promise.all(probes)).filter((problem) => problem !== null);
 }

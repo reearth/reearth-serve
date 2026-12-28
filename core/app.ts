@@ -8,6 +8,7 @@ import { bodyNeedsUser, limitedBody, MAX_BODY_BYTES } from "./body-limit";
 import { jobRoutes, jobInternalRoutes } from "./job/handler";
 import { projectRoutes } from "./project/handler";
 import { registerInternalEventRoutes } from "./event/handler";
+import { actorOf } from "./event/model";
 import { workspaceRoutes } from "./workspace/handler";
 import { meRoutes } from "./me/handler";
 import { authMiddleware, verifyAccessToken } from "./auth/middleware";
@@ -305,7 +306,7 @@ function injectDeps(
 ): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
     const user = c.get("user");
-    const recording = user ? deps.recordAs({ type: "user", userId: user.id }) : deps;
+    const recording = user ? deps.recordAs(actorOf(user)) : deps;
     c.set("metadata", recording.metadata);
     c.set("versions", recording.versions);
     c.set("storage", deps.storage);

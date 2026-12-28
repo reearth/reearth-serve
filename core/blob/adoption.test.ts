@@ -166,7 +166,7 @@ describe("completeUploadSession with adoption", () => {
       projectId: "p1", usageScopes: SCOPES, blobRefs: refs, blobStorage: true,
     })).rejects.toMatchObject({ name: "ChecksumMismatchError" });
     expect(await metadata.find(created.uploadId)).toBeNull();
-    expect(await refs.find(key)).toMatchObject({ state: "retired" });
+    expect(await refs.find(key)).toMatchObject({ state: "cancelled" });
     expect(await refs.find(held.asset.blobKey!)).toMatchObject({ refCount: 1 });
   });
 });

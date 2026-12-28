@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type { AppEnv } from "../../types";
 import { registerCreateUploadSessionRoute, registerCreateVersionUploadSessionRoute } from "./create-upload-session";
 import { registerCompleteUploadSessionRoute } from "./complete-upload-session";
+import { registerCancelUploadSessionRoute } from "./cancel-upload-session";
 import { registerUploadRoute } from "./upload";
 import { registerListFilesRoute } from "./list-files";
 import { registerListRoute } from "./list";
@@ -24,6 +25,7 @@ export const assetRoutes = new Hono<AppEnv>();
 // Upload session routes (must come before /:id patterns)
 registerCreateUploadSessionRoute(assetRoutes);
 registerCompleteUploadSessionRoute(assetRoutes);
+registerCancelUploadSessionRoute(assetRoutes);
 
 // Asset list and create (POST /, GET /)
 registerUploadRoute(assetRoutes);

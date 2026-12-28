@@ -131,6 +131,7 @@ export function buildNodeRuntime(env: Env = process.env, database?: SqlClient, p
     ? config.containerLauncher.create({
       environments: new RunEnvironments({ grants, callbackUrl: config.containerCallbackUrl, archiveIndex: needsArchiveIndex(config.archiveSettings) }),
       storage,
+      leases: kv,
       phaseOf: (jobId) => phaseOf(jobs, jobId, Date.now()),
     })
     : null;
@@ -205,6 +206,7 @@ export function buildNodeRuntime(env: Env = process.env, database?: SqlClient, p
       issuer: config.oidcIssuerUrl,
       audience: config.oidcAudience,
       jwksCache: kv,
+      serviceClients: config.serviceClients,
     },
     tenancy: buildTenancy(config.tenancy, { sql, kv }),
     containers: launcher ?? new UnavailableContainerLauncher(storage),

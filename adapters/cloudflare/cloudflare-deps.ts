@@ -6,6 +6,7 @@ import {
   SqlCleanupPendingStore,
 } from "../sql/stores";
 import { R2PresignedUrlGenerator } from "./presigned";
+import { parseServiceClients } from "../../core/auth/service-clients";
 import { buildTenancy, parseTenancyConfig, serviceAuthorizer } from "../tenancy";
 import { CloudflareContainerLauncher, type ObjectStoreCredentials } from "./container";
 import { CloudflareKeyValue } from "./kv";
@@ -98,6 +99,7 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
   }
   const objectStore = r2Credentials(env);
   const tenancyConfig = parseTenancyConfig(env);
+  const serviceClients = parseServiceClients(env);
   const archiveSettings = parseArchiveSettings(env);
   const quotas = parseStorageQuotas(env);
   const compatHosts = parseCompatHosts({ api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST, s3: env.COMPAT_S3_HOST }, { baseUrl: env.BASE_URL, siteHostSuffix: env.SITE_HOST_SUFFIX });
@@ -212,6 +214,7 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
       jwksCacheTtlSeconds: env.JWKS_CACHE_TTL_SECONDS
         ? parseInt(env.JWKS_CACHE_TTL_SECONDS, 10)
         : undefined,
+      serviceClients,
     },
     tenancy: buildTenancy(tenancyConfig, { sql, kv }),
     serviceAuthorizer: serviceAuthorizer(tenancyConfig),

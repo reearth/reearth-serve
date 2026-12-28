@@ -28,6 +28,12 @@ describe("buildDeps", () => {
     expect(() => buildDeps({ ...env, [setting]: { get() {} } } as unknown as Env, archives)).toThrow(`${setting} must be a string`);
   });
 
+  test("SERVICE_CLIENTS names the programs that may sign in", () => {
+    const SERVICE_CLIENTS = '{"svc-a":{"sub":"svc-a@clients","workspaces":["ws1"],"role":"viewer"}}';
+    const { auth } = buildDeps({ ...env, OIDC_ISSUER_URL: "https://idp.example.test/", OIDC_AUDIENCE: "serve", SERVICE_CLIENTS } as unknown as Env, archives);
+    expect([...auth.serviceClients!.values()]).toEqual([{ id: "svc-a", sub: "svc-a@clients", workspaces: ["ws1"], role: "viewer" }]);
+  });
+
   test("a SIGNING_SECRET under 32 characters is not used", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const secretOf = (SIGNING_SECRET: string) => buildDeps({ ...env, SIGNING_SECRET }, archives).signingSecret;
