@@ -22,6 +22,14 @@ beforeEach(async () => {
   reply = { status: 404, body: "" };
   server = createServer((req, res) => {
     requests.push(`${req.method} ${req.url}`);
+    if (req.url === "/api/v1/assets/moved") {
+      res.writeHead(307, { Location: "/api/v1/assets/a" }).end();
+      return;
+    }
+    if (req.url === "/api/v1/assets/redirect") {
+      res.writeHead(303, { Location: "/login" }).end();
+      return;
+    }
     if (req.url === "/part") {
       res.writeHead(403).end("Part refused");
       return;
@@ -443,4 +451,79 @@ test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("copy resp
   reply = { status: 200, body: "new file" };
   await failure("file", "cp", "-f", "a:note", dest, "--json");
   expect(readFileSync(dest, "utf8")).toBe("old file");
+});
+
+test.each([
+  ["empty", 200, ""], ["accepted", 202, "{}"], ["redirect", 200, "<html>Sign in</html>"],
+] as const)("delete rejects an unconfirmed %s response in both modes", { timeout: 60_000 }, async (id, status, body) => {
+  reply = { status, body };
+  const plain = await cli("asset", "delete", id);
+  expect(plain).toMatchObject({ code: 1, stdout: "", stderr: expect.stringMatching(/deletion is not confirmed/i) });
+  expect(await failure("asset", "delete", id, "--json")).toMatchObject({
+    ok: false, status, error: expect.stringMatching(/deletion is not confirmed/i),
+  });
+  if (id === "redirect") expect(requests.filter(r => r === "GET /login")).toHaveLength(2);
+});
+
+test("delete follows a redirect that preserves DELETE and returns 204", { timeout: 60_000 }, async () => {
+  reply = { status: 204, body: "" };
+  const result = await cli("asset", "delete", "moved", "--json");
+  expect(result.code).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual({ ok: true });
+  expect(requests).toEqual(["DELETE /api/v1/assets/moved", "DELETE /api/v1/assets/a"]);
+});
+
+test("delete accepts 204", { timeout: 60_000 }, async () => {
+  reply = { status: 204, body: "" };
+  const result = await cli("asset", "delete", "a", "--json");
+  expect(result.code).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual({ ok: true });
+});
+
+test.each([404, 409, 503])("delete preserves HTTP %i errors in both modes", { timeout: 60_000 }, async (status) => {
+  reply = { status, body: '{"detail":"Refused","code":"refused"}' };
+  const error = `${status}: Refused`;
+  expect(await cli("asset", "delete", "a")).toEqual({ code: 1, stdout: "", stderr: `Error: ${error}\n` });
+  expect(await failure("asset", "delete", "a", "--json")).toEqual({ ok: false, status, code: "refused", error });
+});
+
+test.each(["both", "original", "joined"])("sync refuses different destinations before listing (folders present: %s)", { timeout: 60_000 }, async which => {
+  const dir = mkdtempSync(join(configDir, "sync-"));
+  mkdirSync(join(dir, "sub/deep"), { recursive: true });
+  symlinkSync("sub/deep", join(dir, "alias"), "dir");
+  const folders = { original: join(dir, "sub/real"), joined: join(dir, "real") };
+  for (const [name, path] of Object.entries(folders)) {
+    if (which !== "both" && name !== which) continue;
+    mkdirSync(path);
+    writeFileSync(join(path, name), name);
+  }
+  reply = { status: 200, body: "new file", files: ["note"] };
+  const dest = dir + "/alias/../real";
+  const result = await failure("file", "sync", "a", dest, "--delete", "--json");
+  expect(result.error).toContain(dest);
+  expect(result.error).toContain("give the folder directly");
+  expect(requests).toEqual([]);
+  for (const [name, path] of Object.entries(folders)) {
+    if (which !== "both" && name !== which) expect(lstatSync(path, { throwIfNoEntry: false })).toBeUndefined();
+    else expect(readdirSync(path)).toEqual([name]);
+  }
+});
+
+test.each([200, 404])("sync rejects an empty destination but accepts a dot with HTTP %i", { timeout: 60_000 }, async status => {
+  const cwd = mkdtempSync(join(configDir, "cwd-"));
+  writeFileSync(join(cwd, "extra"), "keep");
+  reply = { status, body: "new file", files: ["note"] };
+  const env = { ...process.env, REEARTH_SERVE_CONFIG_DIR: configDir, REEARTH_SERVE_ENDPOINT: origin };
+  const run = (dest: string) => new Promise<{ code: unknown; stdout: string; stderr: string }>(done => {
+    const args = ["--import", join(process.cwd(), "node_modules/tsx/dist/loader.mjs"), join(process.cwd(), "cli/index.ts")];
+    execFile(process.execPath, [...args, "--json", "file", "sync", "a", dest, "--delete"], { cwd, env },
+      (error, stdout, stderr) => done({ code: error?.code ?? 0, stdout, stderr }));
+  });
+  const denied = await run("");
+  expect(denied).toMatchObject({ code: 1, stderr: "" });
+  expect(JSON.parse(denied.stdout)).toMatchObject({ ok: false, error: expect.stringMatching(/"".*give the folder directly/) });
+  expect(requests).toEqual([]);
+  expect(readdirSync(cwd)).toEqual(["extra"]);
+  expect((await run(".")).code).toBe(0);
+  expect(readdirSync(cwd)).toEqual(status === 200 ? ["note"] : []);
 });

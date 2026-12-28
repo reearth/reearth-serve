@@ -737,7 +737,13 @@ With `--json`, a failure exits with code 1 and writes one line to standard outpu
 - `verification_stopped` (that verification ran out of retries): the CLI stops at once and prints the job to run again with `job retry <id>`.
 - `blob_unavailable` (a concurrent change on the server kept the upload from being stored): the CLI uploads again at once, up to twice.
 
-`file sync` skips a file only when it can compare hashes. It checks the size and verified SHA-256 when the stored bytes match the form downloaded to disk. Otherwise it tries the listing's `md5:` hash or, for a zip entry read in place, its `crc32:` hash and size. A multipart ETag is not an MD5. If the CLI cannot use a verified SHA-256 and `hash` is missing or uses an unknown scheme, it downloads the file even when the sizes match.
+`file sync` compares the size and verified SHA-256 of an unencoded file. Otherwise it checks the listing's MD5 or, for a zip entry read in place, its CRC-32 and size. Without a comparable hash, it downloads the file again.
+
+For files stored with gzip, sync can skip an unchanged gzip tile when the listing includes a verified SHA-256 and a matching MD5. Without a verified SHA-256, it downloads the tile every time. A single file can also download every time if its MD5 describes the compressed bytes.
+
+With a nonempty listing, `file sync --delete` removes extra local files. After the downloads, it keeps listed files and all hard links to them. A replacement is a new file, so a hard link to the old one can be removed. All symbolic links stay, even dangling ones, but an unlisted link does not protect its target.
+
+Before fetching the list, `--delete` refuses an empty destination argument. It also refuses if a symbolic link before `..` makes it unclear which folder is meant and at least one of the two folders exists. Give the folder directly, or use `.` for the current directory.
 
 ## Roadmap
 

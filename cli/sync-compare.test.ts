@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { createHash } from "node:crypto";
 import { mkdtemp, writeFile } from "node:fs/promises";
+import { gzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FileEntry } from "../shared/api";
@@ -43,6 +44,20 @@ describe("isUnchanged", () => {
     const path = await localFile();
     expect(await isUnchanged({ ...base, sha256: "0".repeat(64), integrity: "pending", hash: md5 }, path)).toBe(true);
     expect(await isUnchanged({ ...base, sha256: "0".repeat(64), integrity: "verified", contentEncoding: "gzip", hash: md5 }, path)).toBe(true);
+  });
+
+  test("a gzip signature is ambiguous until a verified digest distinguishes the stored bytes", async () => {
+    const path = await localFile();
+    const tile = gzipSync(content);
+    await writeFile(path, tile);
+    const digest = createHash("sha256").update(tile).digest("hex");
+    for (const hash of [`md5:${createHash("md5").update(tile).digest("hex")}`, `crc32:${crc32(tile).toString(16).padStart(8, "0")}`]) {
+      const file = { ...base, hash, contentEncoding: "gzip", size: tile.length };
+      expect(await isUnchanged({ ...file, sha256: digest, integrity: "verified" }, path)).toBe(false);
+      expect(await isUnchanged({ ...file, sha256: sha, integrity: "verified" }, path)).toBe(true);
+      expect(await isUnchanged({ ...file, sha256: sha, integrity: "pending" }, path)).toBe(false);
+      expect(await isUnchanged({ ...file, integrity: "verified" }, path)).toBe(false);
+    }
   });
 
   test("a zip entry listed in place compares by CRC-32 and size", async () => {

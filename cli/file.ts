@@ -13,13 +13,14 @@ import {
   DownloadFailed,
   downloadAuth,
   downloadFile,
+  extraLocalFiles,
   formatBytes,
-  listLocalFiles,
   output,
   parseSrc,
   resolveSitePassword,
   SITE_PASSWORD_ENV,
   streamNdjson,
+  targetId,
   unservable,
   unservableSummary,
 } from "./helpers";
@@ -238,10 +239,14 @@ export function registerFileCommands(program: Command, file: Command) {
     .description("Sync asset files to a local directory (SHA-256 / MD5 / CRC-32)")
     .argument("<asset-id>", "Asset ID")
     .argument("<dest-dir>", "Local destination directory")
-    .option("--delete", "Remove local files not present in the remote asset")
+    .option("--delete", "Remove extra local files, keeping symbolic links and hard links to listed files")
     .option("-c, --concurrency <n>", "Max concurrent downloads", parseConcurrency, 4)
     .option("--password", PASSWORD_FLAG_HELP)
     .action(async (assetId: string, destDir: string, cmdOpts: { delete?: boolean; concurrency: number } & PasswordOpt) => {
+      const destination = join(destDir);
+      if (cmdOpts.delete && destDir !== destination && targetId(destDir) !== targetId(destination)) {
+        throw new Error(`Ambiguous destination ${JSON.stringify(destDir)}. For --delete, give the folder directly.`);
+      }
       const opts = program.opts<{ endpoint: string; json: boolean }>();
       const auth = downloadAuth(await resolveSitePassword(cmdOpts.password));
 
@@ -266,7 +271,7 @@ export function registerFileCommands(program: Command, file: Command) {
 
       for (const entry of remoteFiles) {
         remotePaths.add(entry.path);
-        const localPath = join(destDir, entry.path);
+        const localPath = join(destination, entry.path);
 
         if (await isUnchanged(entry, localPath)) {
           skipped++;
@@ -283,7 +288,7 @@ export function registerFileCommands(program: Command, file: Command) {
       async function worker() {
         while (queue.length > 0) {
           const entry = queue.shift()!;
-          const localPath = join(destDir, entry.path);
+          const localPath = join(destination, entry.path);
           const url = `${opts.endpoint}${PATHS.file(assetId, entry.path)}`;
           try {
             await downloadFile(url, localPath, true, await auth());
@@ -306,13 +311,9 @@ export function registerFileCommands(program: Command, file: Command) {
 
       let deleted = 0;
       if (cmdOpts.delete) {
-        const localFiles = listLocalFiles(destDir);
-        for (const localRel of localFiles) {
-          const normalized = localRel.split("\\").join("/");
-          if (!remotePaths.has(normalized)) {
-            rmSync(join(destDir, localRel));
-            deleted++;
-          }
+        for (const file of extraLocalFiles(destination, remotePaths)) {
+          rmSync(file);
+          deleted++;
         }
       }
 
