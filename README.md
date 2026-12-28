@@ -256,7 +256,7 @@ Prepare the bucket as follows:
 
 ### Public API (`/api/v1`)
 
-Assets, versions, jobs and webhook deliveries accept `limit` from 1 to 100 (default 20). Use decimal digits without leading zeros. Omit `cursor` on the first request. If the response includes a `cursor`, send it as a URL-encoded query parameter with the same filters. Stop when the response has no cursor. Empty or invalid values return `400 invalid_request`.
+Assets, versions, jobs and webhook deliveries accept `limit` from 1 to 100 (default 20). Projects accept 1 to 200 and default to 200. Use decimal digits without leading zeros. Omit `cursor` on the first request. If the response includes a `cursor`, send it as a URL-encoded query parameter with the same filters. Stop when the response has no cursor. Empty or invalid values return `400 invalid_request`.
 
 A request body that is not a file holds at most 2 MiB (2,097,152 bytes); a larger one answers 413. The limit counts the bytes that arrive, whatever `Content-Length` says. It holds for the internal API and the event exporter too, and not for the two routes that take a file, `POST /api/v1/assets` and `POST /api/v1/assets/:id`. The largest bodies are metadata, of which D1 stores at most 2,000,000 bytes in one value, and the list of 10,000 upload parts, about 700 KB. JSON that escapes or indents its text counts with the escapes and spaces.
 
@@ -293,7 +293,7 @@ A request body that is not a file holds at most 2 MiB (2,097,152 bytes); a large
 | `GET` | `/api/v1/jobs/:id` | Get extraction job status |
 | `POST` | `/api/v1/jobs/:id/retry` | Retry a failed job, at most three times an hour together with `/extract`. `409` when it is completed, nothing is left to run or it changed meanwhile, `429` with `Retry-After` past the limit |
 | `GET` | `/api/v1/me` | Get current user info + every workspace the user belongs to |
-| `GET` | `/api/v1/projects` | List projects (`?workspaceId=` filter) |
+| `GET` | `/api/v1/projects` | List projects you created, or all projects in a workspace with `?workspaceId=` |
 | `POST` | `/api/v1/projects` | Create project |
 | `GET` | `/api/v1/projects/:id` | Get project, with its `storageUsage` (`null` while nothing has been counted) |
 | `DELETE` | `/api/v1/projects/:id` | Delete project (409 while it still has an asset) |
@@ -707,7 +707,7 @@ npm run cli -- job show <id>
 npm run cli -- job retry <id>
 
 # Project management
-npm run cli -- project list
+npm run cli -- project list                      # fetch every page before printing
 npm run cli -- project create <name>             # in the default workspace, when one is set
 npm run cli -- project create <name> --workspace <id>
 npm run cli -- project show <id>                 # with its storage usage

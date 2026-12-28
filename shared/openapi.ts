@@ -31,7 +31,10 @@ export const jobListResponseSchema = component("JobListResponse", z.object({
 export const projectResponseSchema = component("ProjectResponse", z.object({ project: projectSchema }));
 const storageUsageField = { storageUsage: storageUsageSchema.nullable().describe("Null while nothing has been counted.") };
 export const projectDetailResponseSchema = component("ProjectDetailResponse", z.object({ project: projectSchema.extend(storageUsageField) }));
-export const projectListResponseSchema = component("ProjectListResponse", z.object({ projects: z.array(projectSchema) }));
+export const projectListResponseSchema = component("ProjectListResponse", z.object({
+  projects: z.array(projectSchema),
+  cursor: z.string().optional(),
+}));
 
 export const workspaceResponseSchema = component("WorkspaceResponse", z.object({ workspace: workspaceSchema }));
 
@@ -115,7 +118,7 @@ export const scopedListQuerySchema = paginationQuerySchema.extend({
   projectId: z.string().optional(),
 });
 
-export const projectListQuerySchema = z.object({
+export const projectListQuerySchema = pageQuery({ default: 200, max: 200 }).extend({
   workspaceId: z.string().optional(),
 });
 

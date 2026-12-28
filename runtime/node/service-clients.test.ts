@@ -128,7 +128,9 @@ describe.each(MODE_NAMES)("a program with the %s setting", (mode) => {
       expect((await call("GET", `/api/v1/assets/asset-${id}`)).status, id).toBe(404);
       expect((await call("GET", `/files/asset-${id}/a.txt`)).status, id).toBe(404);
     }
-    expect((await call("GET", "/api/v1/projects")).body.projects).toEqual([]);
+    for (const query of ["", "?cursor=" + btoa("1:p")]) {
+      expect(await call("GET", "/api/v1/projects" + query)).toEqual({ status: 200, body: { projects: [] } });
+    }
     expect((await call("GET", "/api/v1/assets?workspaceId=ws2")).status).toBe(404);
   });
 

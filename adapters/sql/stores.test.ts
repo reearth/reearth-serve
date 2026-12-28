@@ -263,7 +263,7 @@ describe("SqlProjectStore", () => {
     await store.save({ id: "p2", name: "P2", createdAt: 200, updatedAt: 200, ownerId: "u1", workspaceId: "ws2" });
 
     expect((await store.find("p1"))?.name).toBe("P1");
-    expect((await store.list({ kind: "workspace", workspaceId: "ws1" })).map((p) => p.id)).toEqual(["p1"]);
+    expect((await store.list({ kind: "workspace", workspaceId: "ws1" }, { limit: 2 })).map((p) => p.id)).toEqual(["p1"]);
 
     await store.delete("p1");
     expect(await store.find("p1")).toBeNull();
@@ -276,7 +276,7 @@ describe("SqlProjectStore", () => {
     await store.save({ id: "solo", name: "S", createdAt: 100, updatedAt: 100, ownerId: "u1" });
     await store.save({ id: "other", name: "O", createdAt: 400, updatedAt: 400, ownerId: "u2", workspaceId: "ws1" });
 
-    const created = await store.list({ kind: "created", ownerId: "u1", withoutWorkspace: true, memberOf: ["ws1"] });
+    const created = await store.list({ kind: "created", ownerId: "u1", withoutWorkspace: true, memberOf: ["ws1"] }, { limit: 2 });
     expect(created.map((p) => p.id)).toEqual(["kept", "solo"]);
   });
 });

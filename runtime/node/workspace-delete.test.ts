@@ -45,7 +45,7 @@ async function setup() {
   const addMember = async (userId: string) => {
     expect((await call("POST", `/workspaces/${WORKSPACE}/members`, { userId, role: "editor" })).status).toBe(201);
   };
-  const projects = () => deps.projects.list({ kind: "workspace", workspaceId: WORKSPACE });
+  const projects = () => deps.projects.list({ kind: "workspace", workspaceId: WORKSPACE }, { limit: 1 });
   const stored = async (id = WORKSPACE) => ({
     workspace: await scope.workspaces.find(id), members: await members.list(id), usage: await usage.get(workspaceUsageScope(id)),
   });

@@ -6,7 +6,7 @@ import { ERROR_CODES, problemSchema, contentEncodingHeaderSchema, openApiCompone
 import { compatBucketParamSchema } from "../shared/compat";
 import { webhookParamSchema } from "../shared/webhooks";
 import {
-  idParamSchema, scopedListQuerySchema, siteHostParamSchema, versionParamSchema,
+  idParamSchema, projectListQuerySchema, scopedListQuerySchema, siteHostParamSchema, versionParamSchema,
   workspaceMemberParamSchema,
 } from "../shared/openapi";
 
@@ -270,6 +270,7 @@ async function sharedParameters(): Promise<Record<string, Parameter>> {
     ...await parametersFrom("query", scopedListQuerySchema, {
       limit: "Limit", cursor: "Cursor", workspaceId: "WorkspaceFilter", projectId: "ProjectFilter",
     }),
+    ...await parametersFrom("query", projectListQuerySchema, { limit: "ProjectLimit" }),
     // Named `…Header` so they don't collide with the `ContentEncoding` /
     // `XSkipExtraction` schemas: oapi-codegen emits a Go type for each.
     ProjectIdHeader: projectIdHeaderParam,

@@ -1538,6 +1538,9 @@
             "items": {
               "$ref": "#/components/schemas/Project"
             }
+          },
+          "cursor": {
+            "type": "string"
           }
         },
         "required": [
@@ -3061,6 +3064,15 @@
         "schema": {
           "type": "string"
         }
+      },
+      "ProjectLimit": {
+        "in": "query",
+        "name": "limit",
+        "schema": {
+          "type": "string",
+          "pattern": "^[1-9]\\d*$"
+        },
+        "description": "Page size from 1 to 200 in decimal digits without leading zeros. Default 200."
       },
       "ProjectIdHeader": {
         "name": "X-Project-Id",
@@ -6697,6 +6709,7 @@
           "Projects"
         ],
         "summary": "List projects",
+        "description": "List projects you created or, with workspaceId, all projects in that workspace. Newest first, then by descending ID. Unlike assets and jobs, the default and maximum page size is 200.",
         "responses": {
           "200": {
             "description": "Project list",
@@ -6722,6 +6735,12 @@
           }
         },
         "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectLimit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          },
           {
             "$ref": "#/components/parameters/WorkspaceFilter"
           }

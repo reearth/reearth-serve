@@ -34,16 +34,26 @@ export function registerProjectCommands(
     .description("List your projects")
     .action(async () => {
       const opts = program.opts<{ endpoint: string; json: boolean }>();
-      const data = await apiGet<{ projects: Project[] }>(opts.endpoint, PATHS.projects);
+      const projects: Project[] = [];
+      const seen = new Set<string>();
+      let path = PATHS.projects;
+      for (;;) {
+        const page = await apiGet<{ projects: Project[]; cursor?: string }>(opts.endpoint, path);
+        projects.push(...page.projects);
+        if (page.cursor === undefined) break;
+        if (seen.has(page.cursor)) throw new Error("The server repeated a project list cursor.");
+        seen.add(page.cursor);
+        path = PATHS.projects + "?" + new URLSearchParams({ cursor: page.cursor });
+      }
       if (opts.json) {
-        output(data, true);
+        output({ projects }, true);
       } else {
-        if (data.projects.length === 0) {
+        if (projects.length === 0) {
           console.log("No projects. Create one with: reearth-serve project create <name>");
           return;
         }
         const config = loadConfig();
-        for (const p of data.projects) {
+        for (const p of projects) {
           const marker = p.id === config.defaultProject ? " (default)" : "";
           console.log(`${p.id}  ${p.name}${marker}`);
         }
