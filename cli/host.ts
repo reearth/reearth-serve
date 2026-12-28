@@ -104,7 +104,7 @@ export function registerHostCommands(program: Command, asset: Command) {
 
   host
     .command("remove")
-    .description("Release a name (it answers 410; a name or verified domain is held for 30 days)")
+    .description("Release a name (it answers 410; a name or verified domain is held for 30 days). Use disable to keep the name")
     .argument("<id>", "Asset ID")
     .argument("<name>", "Name or full host to release")
     .action(async (id: string, name: string) => {
@@ -115,6 +115,7 @@ export function registerHostCommands(program: Command, asset: Command) {
       } else {
         console.log(`Released: ${name}`);
         console.log("A name or verified domain is held for 30 days before it can be claimed again.");
+        console.log("A name of more than 50 characters or of 16 or more hex digits cannot be claimed again.");
         console.log("For a custom domain, also delete its _reearth-serve-verify TXT record: while it is");
         console.log("published, this project can claim and verify the domain again.");
       }
