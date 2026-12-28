@@ -1,6 +1,6 @@
 import { decodeJwt } from "jose";
 import { afterEach, beforeAll, describe, expect, test } from "vitest";
-import { BASE, uploadFile, uploadFileWithAuth } from "./helpers";
+import { BASE, signToken, uploadFile, uploadFileWithAuth } from "./helpers";
 import { directoryControl, type Outage } from "./directory-control";
 import { loadDirectoryFixture } from "./directory-fixture";
 
@@ -191,6 +191,17 @@ describe("Serve with an external directory", () => {
       expect((await serve(owner, "GET", `/projects?workspaceId=${workspaceId}`)).body.projects).toHaveLength(before);
     },
   );
+
+  test("a program that SERVICE_CLIENTS lists works in its workspace, and the directory is not asked about it", async () => {
+    const program = { token: await signToken({ sub: "e2e-program@clients", azp: "e2e-program" }) };
+    const before = (await directory.requests()).length;
+    const { status, id } = await upload(program, project);
+    expect(status).toBe(201);
+    expect((await serve(program, "DELETE", `/assets/${id}`)).status).toBe(204);
+    expect((await serve(program, "DELETE", `/projects/${project}`)).status).toBe(404);
+    expect((await serve(program, "GET", `/workspaces/${workspaceId}/members`)).status).toBe(404);
+    expect((await directory.requests()).slice(before)).toEqual([]);
+  });
 
   test("while the directory is down, signed-in routes answer 503 and anonymous ones still work", async () => {
     const anonymous = await uploadFile(BYTES, "public.txt", "text/plain");

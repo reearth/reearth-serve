@@ -178,7 +178,7 @@ export interface QueueMessage<T> {
 }
 ```
 
-Off Cloudflare the implementation is a `queue_messages` table drained by the cron endpoint (`adapters/sql/queue.ts`). A claim is a lease of 25 minutes, renewed while the work goes on: it counts an attempt and hides the row. The cron claims one message at a time and settles it at once. `ack` deletes the row and `retry` makes it due again, both only while the claim still holds. A message whose process died comes back when the lease ends, so delivery is at least once, as on Cloudflare Queues, and consumers have to accept a message twice. For extraction, a message whose job has completed starts nothing. After its last attempt (20 for extraction, 5 for thumbnails) a message is removed and its ID is logged.
+Off Cloudflare the implementation is a `queue_messages` table drained by the cron endpoint (`adapters/sql/queue.ts`). A claim is a lease of 25 minutes, renewed while the work goes on: it counts an attempt and hides the row. The cron claims one message at a time and settles it at once. `ack` deletes the row and `retry` makes it due again, both only while the claim still holds. A renewal replaces only an end of that lease, and a retry never takes such an end as its time, which can move the retry by a few milliseconds. So a renewal that reaches the database late leaves the retry as it is, as long as the server's clock does not go back. A message whose process died comes back when the lease ends, so delivery is at least once, as on Cloudflare Queues, and consumers have to accept a message twice. For extraction, a message whose job has completed starts nothing. After its last attempt (20 for extraction, 5 for thumbnails) a message is removed and its ID is logged.
 
 The extraction and thumbnail queues carry only "launch a container / generate thumbnails, with retry and backoff". Webhook deliveries (ADR-007) keep a row of their own for what is still owed. SQS / Pub/Sub adapters fit the same port and are added when throughput demands it.
 
@@ -242,6 +242,34 @@ The Docker launcher needs the Docker socket, which is control of the machine. Th
 guide says to use a machine for Serve alone. On AWS, jobs have a cluster of their
 own, so the server's right to stop tasks does not reach itself, and it can pass on
 only the role that starts jobs. On Google Cloud, its role is limited to the jobs.
+
+`CONTAINER_MAX_RUNNING` limits the runs of each kind. On AWS and Google Cloud the
+cloud's own list of runs is the count, and all servers on one database share the
+limit. They take turns: a server counts and starts under a lease of two minutes in the
+`kv` table, one for each kind.
+
+- Right before the start, the server takes the lease for another two minutes. It starts
+  nothing when another server has held the lease since, or when too little of it is
+  left once the answer is there. What is left has to cover fresh credentials and the
+  start, with 30 seconds for each call, four seconds for the server's own work, six
+  seconds until the cloud lists the run, and 30 seconds between the clocks of two
+  servers. So the answer may take 20 seconds.
+- It gives the lease back when the cloud lists the new run, or after about six seconds.
+- A server that finds the lease taken asks again for about ten seconds. It then refuses,
+  as it does when all places are taken, and the message is tried again while it has
+  attempts left.
+- Both waits can take longer, because a call that is under way is not cut short.
+- If a server stops while it holds the lease, no run of that kind starts until the rest
+  of that lease is over, about two minutes at most.
+
+The limit is not a strict bound. It assumes that no more than 64 seconds pass from the
+answer of the lease until the cloud has accepted the start, the server's own work
+included. A server that stands still for longer can still start one run too many. More
+runs are also possible when the cloud goes on with a call that got no answer in time,
+when its list shows the next server a new run later than the wait or than the first
+server saw it, or when clocks are further apart. ECS does not promise when its list
+shows a new task. Docker lists a container as soon as it exists, so there the
+server counts without a lease. That takes one server for each Docker host.
 
 Left as they are, with the reason:
 

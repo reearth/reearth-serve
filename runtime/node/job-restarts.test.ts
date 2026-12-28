@@ -1,11 +1,12 @@
 import { beforeEach, expect, test, vi } from "vitest";
 import { createApp } from "../../core/app";
 import { handleScheduled } from "../../core/cleanup/handler";
-import { MAX_RESTARTS } from "../../core/job/retry-budget";
 import { buildNodeRuntime, type NodeRuntime } from "./deps";
 
 const SECRET = "test-secret";
 const SESSION = "0".repeat(16);
+/** What ADR-010 promises. */
+const RESTARTS = 100;
 
 let runtime: NodeRuntime;
 let app: ReturnType<typeof createApp>;
@@ -44,22 +45,22 @@ beforeEach(async () => {
 });
 
 test("a job that moves on in every run completes after many restarts", async () => {
-  await stopAfterProgress(MAX_RESTARTS);
-  expect(starts).toBe(MAX_RESTARTS);
+  await stopAfterProgress(RESTARTS);
+  expect(starts).toBe(RESTARTS);
   expect((await job()).status).toBe("pending");
   expect((await report({ status: "completed", fileCount: files })).status).toBe(200);
   expect((await job()).status).toBe("completed");
 });
 
 test("a job that never completes is not started for ever, although its runs report progress", async () => {
-  await stopAfterProgress(MAX_RESTARTS + 20);
-  expect(starts).toBe(MAX_RESTARTS);
-  expect(await job()).toMatchObject({ status: "failed", error: `Stopped after ${MAX_RESTARTS} restarts; last reported error: stopped` });
+  await stopAfterProgress(RESTARTS + 20);
+  expect(starts).toBe(RESTARTS);
+  expect(await job()).toMatchObject({ status: "failed", error: `Stopped after ${RESTARTS} restarts; last reported error: stopped` });
   expect((await runtime.deps.metadata.find("a1"))?.status).toBe("failed");
 });
 
 test.each(["/jobs/a1/retry", "/assets/a1/extract"])("POST %s gives the job its restarts back", async (path) => {
-  await stopAfterProgress(MAX_RESTARTS + 1);
+  await stopAfterProgress(RESTARTS + 1);
   expect((await post(`/api/v1${path}`, { "X-Session-Id": SESSION })).ok).toBe(true);
   starts = 0;
   await stopAfterProgress(2);

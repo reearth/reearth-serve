@@ -29,18 +29,18 @@ These values are config errors. Node exits at startup with a message that names 
 
 - Both `EXTERNAL_DIRECTORY_URL` and `CERBOS_ENDPOINT`.
 - `EXTERNAL_DIRECTORY_URL` without `OIDC_ISSUER_URL`. The directory decides only for a caller that presents a token.
-- `EXTERNAL_DIRECTORY_URL` without `OIDC_AUDIENCE`. Serve sends each caller's token to the directory, so it first checks that the token was meant for Serve.
+- `EXTERNAL_DIRECTORY_URL` without `OIDC_AUDIENCE`. Serve sends each person's token to the directory, so it first checks that the token was meant for Serve.
 - An `EXTERNAL_DIRECTORY_URL` that is blank. Remove the setting to use the local directory.
 - An `EXTERNAL_DIRECTORY_URL` that is not an http or https URL.
 - An `EXTERNAL_DIRECTORY_URL` with userinfo, a path other than `/`, a query or a fragment.
-- An `http://` `EXTERNAL_DIRECTORY_URL` whose host is not `localhost`, `127.0.0.1` or `[::1]`. Serve sends every caller's token to this host.
+- An `http://` `EXTERNAL_DIRECTORY_URL` whose host is not `localhost`, `127.0.0.1` or `[::1]`. Serve sends every person's token to this host.
 - `REQUIRE_EXTERNAL_DIRECTORY=true` with no directory setting, or any other value of `REQUIRE_EXTERNAL_DIRECTORY`. This guard is optional. Without it, a deployment that loses the setting uses the local directory.
 
 Serve logs the backend in use, the setting it came from and the directory's origin, once per process or isolate.
 
-The directory must accept Serve's tokens. Configure its issuer and audience to match `OIDC_ISSUER_URL` and `OIDC_AUDIENCE`, or every caller gets `401`.
+The directory must accept Serve's tokens. Configure its issuer and audience to match `OIDC_ISSUER_URL` and `OIDC_AUDIENCE`, or the API answers every person with `401`, and a restricted file answers `404`. A program that `SERVICE_CLIENTS` lists is the exception: Serve decides about it alone and calls no directory.
 
-Every directory call carries the caller's own token, with a 3 s timeout. Serve refuses a redirect and reads a body only from a `200` answer:
+Every directory call is for a person and carries that person's own token, with a 3 s timeout. Serve refuses a redirect and reads a body only from a `200` answer:
 
 | Call | When |
 |---|---|
@@ -48,7 +48,7 @@ Every directory call carries the caller's own token, with a 3 s timeout. Serve r
 | `GET /api/workspaces?user_id=<self>` | The start of a `GET` or `HEAD` of the API, or the first membership read of any other request. Later reads in the same request reuse it |
 | `POST /api/permissions/check` | Each decision. The body names service `serve`, the kind, the action, the workspace's current alias and, for a project, `resource_id` |
 
-A request that is decided in one workspace or project costs two calls, any other `GET` of the API costs one, and a public file read, health and an anonymous request cost none. The mapping from the token's issuer and `sub` to a directory user id is cached per directory origin, in memory (at most 10,000 entries per isolate) and then in KV, for one hour from the fetch. Concurrent lookups for one `sub` in an isolate share one `GET /api/users/me`. A request that joins another request's lookup waits at most the 3 second directory timeout and then answers `503`, since on Workers the request that started the lookup can be cancelled before it settles. A KV read failure counts as a miss and a KV write failure is logged. A `401` is never cached, and a `401` from a later call drops the cached mapping. Memberships, aliases and decisions are never cached, so a removal or an alias change in the directory takes effect on the next request.
+A person's request that is decided in one workspace or project costs two calls, any other `GET` of the API costs one, and a public file read, health and an anonymous request cost none. The mapping from the token's issuer and `sub` to a directory user id is cached per directory origin, in memory (at most 10,000 entries per isolate) and then in KV, for one hour from the fetch. Concurrent lookups for one `sub` in an isolate share one `GET /api/users/me`. A request that joins another request's lookup waits at most the 3 second directory timeout and then answers `503`, since on Workers the request that started the lookup can be cancelled before it settles. A KV read failure counts as a miss and a KV write failure is logged. A `401` is never cached, and a `401` from a later call drops the cached mapping. Memberships, aliases and decisions are never cached, so a removal or an alias change in the directory takes effect on the next request.
 
 With an external directory:
 

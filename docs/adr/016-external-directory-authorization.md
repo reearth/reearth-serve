@@ -13,7 +13,7 @@ The first version named one product as the external directory. Serve now defines
 - Decision 7: the setting is `EXTERNAL_DIRECTORY_URL`, and it also needs `OIDC_AUDIENCE`. The name it replaces is accepted for now. A later release refuses it when it is the only one set. A blank setting is a config error, where it used to mean the local directory. `REQUIRE_EXTERNAL_DIRECTORY` is new.
 - Decision 8: Serve reads a directory answer only from a `200`, not from every 2xx.
 - Decision 10: Serve publishes its policy and a contract test suite. Each directory runs the suite in its own CI and moves its own pin when a policy action is added. The follow-up on a read-only platform-wide view is dropped.
-- Decision 11 is unchanged and not built yet.
+- Decision 11 was built later, on 2026-12-27, with the changes that its text now holds: an entry also names the exact `sub`, `admin` is not a role of a program, a listed client's token for a person is refused, and a program's token is not kept.
 - Decision 12 is new. Serve calls the directory only with the token of the request it is handling.
 
 ## Context
@@ -61,9 +61,9 @@ Any new action goes in through one procedure, the policy action change.
 
 - `AuthzRequest` is a discriminated union on kind, so `{ kind: "project", action: "manage_members" }` does not compile. Every request carries `workspaceId` and `principal { id, role }`. A project request carries the project id as its resource.
 - `CerbosAuthorizer` sends kind `workspace` or `project`, the workspace or project id as the resource id, `roles: [role]` and `attr: { workspaceId }`.
-- `VerifiedCaller` is `user`, and will also be `service` once decision 11 is built. Both hold a `BearerCredential`, which keeps the token in a `#private` field and prints `[redacted]` from `toJSON`, `toString` and `util.inspect`. Handlers never see the token.
-- `AuthUser` gains `id`, the directory key. It is `sub` in the local directory and the directory's user id with an external directory. `GET /me` still returns `sub`.
-- `TenantScope` is `{ workspaces, members, authorizer, admin }`, bound to one caller, with an optional `onDecision` that receives each decision for the log ([Decision latency](#decision-latency)). Read ports and write ports are separate, and `admin: null` means another system owns membership. `members.listByUser(userId)` becomes `members.listForCaller()` with no row cap.
+- `VerifiedCaller` is `user` or `service` (decision 11). Each directory takes a `user` only, so handing it a program does not compile. A `user` holds a `BearerCredential`, which keeps the token in a `#private` field and prints `[redacted]` from `toJSON`, `toString` and `util.inspect`. Handlers never see the token.
+- `AuthUser` gains `id`. For a person it is the directory key: `sub` in the local directory and the directory's user id with an external directory. For a program it is `service:<clientId>`, and only then `clientId` is set. `GET /me` still returns `sub`.
+- `TenantScope` is `{ workspaces, members, authorizer, admin }`, bound to one caller, with an optional `onDecision` that receives each decision for the log ([Decision latency](#decision-latency)). Read ports and write ports are separate, and `admin: null` means that this caller cannot change workspaces or members: an external directory owns them, or the caller is a program (decision 11). `members.listByUser(userId)` becomes `members.listForCaller()` with no row cap.
 - `ListScope` is `session`, `project`, `workspace` or `visible`. `visible` carries the caller's workspace ids and owner id, so unscoped lists keep the caller's ownerless projects without a `members` join. SQL binds the ids as one JSON parameter through `json_each(?)`, so D1's 100-parameter limit never applies.
 - `ProjectStore.list` takes a `workspace` or `created` scope, where `created` carries `ownerId` and `memberOf`, and SQL binds `memberOf` through `json_each(?)` as it does for `visible`.
 
@@ -95,7 +95,7 @@ A project-scoped request makes two directory calls, the membership read and the 
 
 ### 6. An external directory is read-only in Serve
 
-With `admin: null`, workspace create and delete and the member routes answer `405 {"error":"Workspaces and members are managed by an external directory"}`. The directory owns those rules (owner transfer, the last owner, aliases). `POST /api/v1/projects` without `workspaceId` answers `400 {"error":"workspaceId is required"}`, so no new ownerless project is created with an external directory.
+For a person, workspace create and delete and the member routes then answer `405 {"error":"Workspaces and members are managed by an external directory"}`. The directory owns those rules (owner transfer, the last owner, aliases). `POST /api/v1/projects` without `workspaceId` answers `400 {"error":"workspaceId is required"}`, so no new ownerless project is created with an external directory.
 
 Local-directory data does not carry over. `owner_id` holds `sub`, so ownerless projects created before the switch become unreachable. A deployment starts using an external directory on fresh Serve data, and so does one that moves to a different directory or issuer, because rows hold the directory's ids.
 
@@ -109,7 +109,7 @@ Local-directory data does not carry over. `owner_id` holds `sub`, so ownerless p
 | `CERBOS_ENDPOINT` | D1 or SQLite | the operator's Cerbos PDP |
 | `EXTERNAL_DIRECTORY_URL` | the external directory, read-only in Serve | the external directory, service `serve` |
 
-`SERVICE_CLIENTS` (decision 11, not built yet) will work with any backend. These are config errors: both backends set, `EXTERNAL_DIRECTORY_URL` without `OIDC_ISSUER_URL` or `OIDC_AUDIENCE`, and a directory setting that is present but blank. `REQUIRE_EXTERNAL_DIRECTORY=true` is optional and makes a missing directory setting a config error too. Any other value of it is a config error. At first use Serve logs the backend, the setting it came from and the directory origin.
+`SERVICE_CLIENTS` (decision 11) works with any backend. These are config errors: both backends set, `EXTERNAL_DIRECTORY_URL` without `OIDC_ISSUER_URL` or `OIDC_AUDIENCE`, and a directory setting that is present but blank. `REQUIRE_EXTERNAL_DIRECTORY=true` is optional and makes a missing directory setting a config error too. Any other value of it is a config error. At first use Serve logs the backend, the setting it came from and the directory origin.
 
 `EXTERNAL_DIRECTORY_URL` replaces an older name, `ACCOUNTS_URL`. A deployment that sets only the older name keeps its external directory and logs a warning. Both names may be set to the same origin, and different origins are a config error. A later release refuses the older name when it is the only one. Serve never treats it as unset, because that would move workspaces, members and decisions to the local directory without a sign. A deployment keeps the older name until that release has settled, because an earlier release reads nothing else.
 
@@ -150,19 +150,21 @@ A directory whose policy is behind Serve's denies the new action. A directory th
 
 ### 11. Service identity
 
-This decision is accepted and not built yet. Serve does not read `SERVICE_CLIENTS` today.
+A program signs in with a client-credentials token from the deployment's OIDC issuer. Anything that needs a program as its caller uses this decision and adds no credential of its own.
 
-A machine caller is a generic OIDC client-credentials principal from the deployment's OIDC issuer. Every PR that needs a machine caller uses this contract and adds no credential of its own.
-
-- **Classification.** `authMiddleware` verifies the token with the configured issuer and audience, as for users. It then reads the client id from `azp`, or from `client_id` when `azp` is absent. If that id is a key of `SERVICE_CLIENTS`, the caller is `{ kind: "service", clientId, sub, credential }`. Every other token is a user, as before.
-- **Config.** `SERVICE_CLIENTS` is a JSON object from client id to its workspaces and role, as in `{"svc-a":{"workspaces":["<workspaceId>"],"role":"editor"}}`. The role is `viewer`, `editor` or `admin`. Unset means no service callers. A malformed value, an unknown role, `owner` or an empty `workspaces` list is a config error that names the client id (decision 8). Operators list only clients that use the client-credentials grant, because a listed client's user tokens would also act as the service.
-- **Scope.** `withServiceClients` wraps every tenancy backend. A user caller goes to the backend unchanged. A service caller gets user id `service:<clientId>`, so it never matches a `sub` in `projects.owner_id` or `members.user_id`. `members.find` returns the configured role in a configured workspace and null elsewhere. `listForCaller` returns one membership per configured workspace. `admin` is null, so workspace and member writes answer 405, and project create without `workspaceId` answers 400 as in decision 6.
-- **Per mode.** In the local and Cerbos modes the scope uses that mode's authorizer, so a Cerbos policy sees principal `service:<clientId>` with the configured role, and workspaces are read from SQL, limited to the configured ids. With an external directory the configured ids are the directory's workspace ids and the scope uses `SimpleAuthorizer`, because a machine caller has no user token to forward. The scope makes no directory call. Workspace and member read routes answer 404 to a service, and project, asset and job routes work.
-- **Role floor.** Decision 3 applies to services as to users. `owner` is not a service role, so project and workspace delete stay with people.
+- **Setting.** `SERVICE_CLIENTS` is a JSON object from OIDC client id to the client's exact `sub`, its workspaces and its role: `{"svc-a":{"sub":"svc-a@clients","workspaces":["<workspaceId>"],"role":"editor"}}`. The role is `viewer` or `editor`. Unset, empty or `{}` means that no program can sign in as one, and needs no other setting. Ids and subjects are printable ASCII without spaces. An entry with another role, an empty `workspaces` list, a missing or an unknown field is a config error that names the client id (decision 8). So is any other value that is not a JSON object, and a listed client without `OIDC_ISSUER_URL` or `OIDC_AUDIENCE`, with an error that names the setting. When a client id is written twice, JSON keeps the last one.
+- **Which token is a program's.** Serve verifies the token as it verifies a person's, on the API and on `/files`. It then reads the client id from `azp`, or from `client_id` when `azp` is absent. A listed client whose token has the listed `sub` is the program. A listed client's token with another `sub` is refused with 401, because it can belong to a person who signed in through that client. While the setting lists a client, Serve also refuses a token whose client id is not text, and one of a client that is not listed whose `sub` starts with `service:`. Every other token is a person's, as without the setting. Serve does not see how a token was obtained, so the `sub` must belong to the program alone. An issuer that names the client in another claim cannot be used for this.
+- **Scope.** `withServiceClients` wraps every directory. A program gets the user id `service:<clientId>` and one membership for each listed workspace, from the setting alone. It has no workspace or member record to read: those routes answer 404, and `GET /me` lists no workspace. Workspace and member writes answer 405. It creates no project, because that needs `admin`, and it owns none, whatever `projects.owner_id` says. A list of projects is empty without `?workspaceId`, because the plain list shows what the caller created.
+- **Who decides.** The local and Cerbos modes use that mode's authorizer, so a Cerbos policy sees principal `service:<clientId>` with the listed role. With an external directory the built-in policy decides, because the directory's contract has no way to name a program. Serve makes no directory call for a program and does not keep its token.
+- **Role floor.** Decision 3 applies to a program as to a person. Project delete, the event log, webhooks, storage compatibility keys and changes to compatibility buckets stay with people.
+- **What a program leaves behind.** An event names it as `{"type":"service","id":"client:<clientId>"}`. The prefix keeps it apart from a storage compatibility credential, which is a `service` actor too. A delivery token that it mints may ask for an hour at most, and a longer `expiresIn` answers 400. Like every token it is accepted for 30 seconds more (ADR-014 §4).
+- **Taking rights away.** A removed or lowered entry counts from the next request that runs with the new setting. After a removal, Serve treats a token that the client still holds like any token whose client is not listed: as a person's. It then has what somebody gave to that `sub` as a person, and what every signed-in person may do. In the local and Cerbos modes that includes creating a workspace and a project of its own. An external directory that does not know the `sub` refuses it. An operator therefore turns off the client at the provider first and never makes the `sub` of a program a member. Access ends when the last token has expired.
+- **What outlives it.** Delivery tokens work until they expire. An upload URL works until its own expiry, but only somebody with access to the project can complete the upload. What the program changed as an editor stays: access modes, passwords and site names. The event log shows the changes and names the program.
+- **Deactivated workspaces.** A deactivated workspace in an external directory does not stop a program, because Serve does not ask the directory about one. The operator also takes that workspace out of each entry, and removes an entry that has none left (see [the directory guide](../external-directory/README.md#deactivating-a-workspace)).
 
 ### 12. Every directory call carries the token of the request
 
-Serve calls the directory only while it handles a request with a verified token, and it forwards that token. A machine token from the same issuer is forwarded too, and the directory must refuse it when it names no user. It never names another subject, holds no client credential for the directory, and sends no header that asks the directory to act for someone.
+Serve calls the directory only while it handles a request with a verified token, and it forwards that token. The token of a listed program is never forwarded (decision 11). A machine token from the same issuer whose client is not listed is, and the directory must refuse it when it names no user. It never names another subject, holds no client credential for the directory, and sends no header that asks the directory to act for someone.
 
 - Queues, cron jobs and container callbacks work on rows that were authorized when the user made the request. They make no directory call.
 - Anonymous requests, delivery tokens and keys that Serve issued ([ADR-019](019-storage-compatibility-layer.md)) are decided in Serve.
@@ -190,7 +192,7 @@ Serve calls the directory only while it handles a request with a verified token,
 - A removal or role change in the directory takes effect on the next request.
 - A self-hoster who does not set `EXTERNAL_DIRECTORY_URL` runs a plain DAM with no directory code loaded.
 - Serve and a directory release and test on their own schedules.
-- Once decision 11 is built, machine callers work in every mode with a standard OIDC grant.
+- Programs work in every mode with a standard OIDC grant.
 
 **Negative**
 
@@ -198,7 +200,7 @@ Serve calls the directory only while it handles a request with a verified token,
 - Workspace and member writes answer 405 with an external directory.
 - The floor can be stricter than the directory. A platform-wide role grants nothing outside the caller's workspaces and nothing above the member's own role. A member with a role outside the contract is treated as a non-member.
 - Each directory mirrors `POLICY` by hand, and Serve's CI does not fail when one falls behind, except for the one directory described under Implementation reconciliation.
-- With an external directory a service caller is authorized by Serve, not by the directory. A key keeps working after the person who issued it leaves the workspace, until it is revoked. While the workspace is deactivated, only an operator can revoke it, with `npm run keys:revoke` on the database (see [the directory guide](../external-directory/README.md#deactivating-a-workspace)). Serve does not refuse such a key by itself: a request with a key carries no user token, and Serve has no other way to ask the directory about a workspace.
+- With an external directory a program or a storage compatibility key is authorized by Serve, not by the directory. A key keeps working after the person who issued it leaves the workspace, until it is revoked. While the workspace is deactivated, only an operator can revoke it, with `npm run keys:revoke` on the database (see [the directory guide](../external-directory/README.md#deactivating-a-workspace)). Serve does not refuse such a key by itself: a request with a key carries no user token, and Serve has no other way to ask the directory about a workspace.
 - A project in a deactivated workspace answers 404 to every route, delete included, until the workspace is restored.
 
 **Default-mode behaviour changes**
@@ -256,4 +258,3 @@ A Worker's clock moves only when it waits for I/O. `ms` there is the time spent 
 Code PRs that implement this ADR record each accepted deviation here.
 
 - Decision 10: Serve's CI still runs one real directory at a pinned commit, next to the suites above. The job and its scripts go away once that directory runs the contract suite in its own CI. Until then a new action in `POLICY` also needs that pin to move, or the job fails.
-- Decision 11: not implemented. No code reads `SERVICE_CLIENTS`.

@@ -95,6 +95,7 @@ OIDC_AUDIENCE = \"e2e-audience\"
   echo "EVENT_ERASURE_SECRET = \"${EVENT_ERASURE_SECRET}\""
   echo 'SIGNING_SECRET = "e2e-signing-e2e-signing-e2e-signing"'
   echo 'DELIVERY_TOKEN_KEYS = '"'"'{"active":"e2e","keys":{"e2e":"ZTJlLWRlbGl2ZXJ5LXRva2VuLWtleS0zMi1ieXRlcyE="}}'"'"''
+  echo 'SERVICE_CLIENTS = '"'"'{"e2e-program":{"sub":"e2e-program@clients","workspaces":["e2e-workspace"],"role":"editor"}}'"'"''
   echo 'WEBHOOK_SECRET_KEYS = '"'"'{"active":"e2e","keys":{"e2e":"ZTJlLXdlYmhvb2stc2VjcmV0LWtleS0zMi1ieXRlcyE="}}'"'"''
   echo "SITE_HOST_SUFFIX = \".localhost:${PORT}\""
   echo 'SITE_REGISTRABLE_DOMAIN = "localhost"'

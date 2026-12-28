@@ -2,12 +2,10 @@ import type { AssetMetadata, UploadPart, UploadSession } from "../model";
 import type { FileStorage, PresignedUrlGenerator, UploadSessionStore } from "../repository";
 import { GZIP_SIGNATURE_LENGTH, largestStoredSize, NotGzipError, peek, startsLikeGzip } from "../compression";
 import { ChecksumMismatchError, DeclaredSizeExceededError } from "../integrity";
+import { SESSION_KEPT_SECONDS } from "./create-upload-session";
 
 type Head = NonNullable<Awaited<ReturnType<FileStorage["head"]>>>;
 type Refusal = DeclaredSizeExceededError | ChecksumMismatchError | NotGzipError;
-
-/** Workers KV refuses a shorter life. */
-const MIN_SESSION_TTL_SECONDS = 60;
 
 /**
  * The object a session uploaded, or null when it is not there yet.
@@ -53,16 +51,23 @@ export async function inspectUpload(
   return { integrity, ...(refusal && { refusal }) };
 }
 
-/** End a session whose bytes were refused. Its key is given up already. */
-export async function endRefusedSession(sessions: UploadSessionStore, session: UploadSession, refusal: Refusal): Promise<void> {
-  if (!(refusal instanceof DeclaredSizeExceededError)) return sessions.delete(session.id);
-  // Kept until its URL expires, so a client that lost this answer gets it
-  // again, whatever it has stored under the URL since.
-  const secondsLeft = Math.ceil((session.expiresAt - Date.now()) / 1000);
+/** Why an earlier completion of this session refused its bytes. */
+export function earlierRefusal({ refused, sha256 }: UploadSession): Refusal | undefined {
+  switch (refused) {
+    case "size": return new DeclaredSizeExceededError();
+    case "hash": return new ChecksumMismatchError(sha256!);
+    case "gzip": return new NotGzipError();
+  }
+}
+
+/** So that a client that lost this answer gets it again, whatever it has stored under the URL since. */
+export async function rememberRefusal(sessions: UploadSessionStore, session: UploadSession, refusal: Refusal): Promise<void> {
+  const refused = refusal instanceof DeclaredSizeExceededError ? "size" : refusal instanceof ChecksumMismatchError ? "hash" : "gzip";
+  const secondsLeft = Math.ceil((session.expiresAt - Date.now()) / 1000) + SESSION_KEPT_SECONDS;
   try {
-    await sessions.save({ ...session, oversized: true }, Math.max(MIN_SESSION_TTL_SECONDS, secondsLeft));
+    await sessions.save({ ...session, refused }, secondsLeft);
   } catch (e) {
-    // The answer stands. A retry finds the size too large again.
+    // The answer stands.
     console.error("Failed to record a refused upload:", e);
   }
 }

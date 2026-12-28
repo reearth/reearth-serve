@@ -22,7 +22,7 @@ import type { MemberAdmin, MemberStore } from "../../core/member/repository";
 import { MAX_RETRIES } from "../../core/job/retry-budget";
 import { NO_QUOTAS, type StorageQuotas } from "../../core/usage/quota";
 import { workspaceUsageScope } from "../../core/usage/scope";
-import { admitUsage } from "./usage";
+import { admitSession, admitUsage } from "./usage";
 import type { Row, SqlClient, SqlResult, SqlValue } from "../../core/sql/port";
 import { compatDeleteByProject } from "./compat";
 import { storageKey } from "../../core/asset/usecase/shared";
@@ -253,7 +253,7 @@ const JOB_REPLACE_SQL =
          SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11
          WHERE EXISTS (SELECT 1 FROM jobs WHERE id = ?1 AND status = ?12 AND updated_at = ?13)`;
 
-/** Shared with the batch writer. Affects no row when the job is not as it was `seen`. */
+/** Affects no row when the job is not as it was `seen`. */
 export function jobReplace(seen: Pick<Job, "status" | "updatedAt">, next: Job): { sql: string; args: SqlValue[] } {
   return { sql: JOB_REPLACE_SQL, args: [...jobUpsertArgs(next), seen.status, seen.updatedAt] };
 }
@@ -490,6 +490,9 @@ function assetRowArgs(asset: Omit<AssetMetadata, "access">): SqlValue[] {
   ] as SqlValue[];
 }
 
+/** SQL twin of `checkExpiryChange` in `core/asset/usecase/set-expiry.ts`. */
+const expiryAllows = (to: string) => `(project_id IS NOT NULL OR expires_at <= 0 OR (${to} > 0 AND ${to} <= expires_at))`;
+
 export class SqlMetadataStore implements MetadataStore {
   constructor(private db: SqlClient, private events = EventRecorder.off(db)) {}
 
@@ -503,16 +506,22 @@ export class SqlMetadataStore implements MetadataStore {
     return parseAssetRow(row);
   }
 
-  async update(id: string, patch: { activeVersionId?: string | null; expiresAt?: number; description?: string; userMeta?: Record<string, unknown>; spa?: boolean }): Promise<void> {
+  async update(
+    id: string,
+    patch: { activeVersionId?: string | null; expiresAt?: number; description?: string; userMeta?: Record<string, unknown>; spa?: boolean },
+    options?: { checkExpiry: true },
+  ): Promise<boolean> {
     const sets: string[] = [];
     const binds: SqlValue[] = [];
     let idx = 1;
+    let allowed = "";
 
     if (patch.activeVersionId !== undefined) {
       sets.push(`active_version_id = ?${idx++}`);
       binds.push(patch.activeVersionId ?? null);
     }
     if (patch.expiresAt !== undefined) {
+      if (options?.checkExpiry) allowed = ` AND ${expiryAllows(`?${idx}`)}`;
       sets.push(`expires_at = ?${idx++}`);
       binds.push(patch.expiresAt);
     }
@@ -531,9 +540,9 @@ export class SqlMetadataStore implements MetadataStore {
       binds.push(patch.spa ? 1 : 0);
     }
 
-    if (sets.length === 0) return;
+    if (sets.length === 0) return true;
 
-    const sql = `UPDATE assets SET ${sets.join(", ")} WHERE id = ?${idx}`;
+    const sql = `UPDATE assets SET ${sets.join(", ")} WHERE id = ?${idx}${allowed}`;
     binds.push(id);
     const changes = ([
       { field: "description", column: "a.description", to: patch.description },
@@ -541,11 +550,13 @@ export class SqlMetadataStore implements MetadataStore {
       { field: "spa", column: "a.spa", to: patch.spa === undefined ? undefined : Number(patch.spa) },
       { field: "userMeta", column: "a.user_meta", to: patch.userMeta && JSON.stringify(patch.userMeta) },
     ] as const).flatMap(({ to, ...change }) => (to === undefined ? [] : [{ ...change, to }]));
-    await this.events.batch([
+    // An update that `allowed` stops is of an asset without a project, which records no events.
+    const [result] = await this.events.batch([
       ...(patch.activeVersionId !== undefined ? [activeVersionChanged(id, patch.activeVersionId)] : []),
       ...(changes.length > 0 ? [assetUpdated(id, changes)] : []),
       { sql, args: binds },
     ]);
+    return result.rowsAffected > 0;
   }
 
   async findProtection(id: string): Promise<AssetProtection | null> {
@@ -1028,6 +1039,10 @@ export class SqlStorageUsageStore implements StorageUsageStore {
 
   async admit(scopes: string[], sizeBytes: number, upload?: string): Promise<void> {
     await admitUsage(this.db, this.quotas, scopes, sizeBytes, upload);
+  }
+
+  async admitSession(scopes: string[], sizeBytes: number): Promise<number | null> {
+    return admitSession(this.db, this.quotas, scopes, sizeBytes);
   }
 
   async get(scope: string): Promise<StorageUsage | null> {

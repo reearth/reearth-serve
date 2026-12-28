@@ -76,7 +76,7 @@ export type ListScope =
   | { kind: "session"; sessionId: string }
   | { kind: "project"; projectId: string }
   | { kind: "workspace"; workspaceId: string }
-  | { kind: "visible"; workspaceIds: readonly string[]; ownerId: string };
+  | { kind: "visible"; workspaceIds: readonly string[]; ownerId: string | null };
 
 export interface ListOptions {
   scope: ListScope;
@@ -104,8 +104,21 @@ export interface MetadataStore {
     value: AccessChange,
   ): Promise<void>;
   setAccessIfStill(id: string, from: OpenAccess, to: OpenAccess): Promise<boolean>;
-  /** `spa` is ADR-013 C1's SPA fallback flag; see `core/asset/usecase/set-spa.ts`. */
-  update(id: string, patch: { activeVersionId?: string | null; expiresAt?: number; description?: string; userMeta?: Record<string, unknown>; spa?: boolean }): Promise<void>;
+  /**
+   * `spa` is ADR-013 C1's SPA fallback flag; see `core/asset/usecase/set-spa.ts`.
+   *
+   * With `checkExpiry`, the patch is written only while `checkExpiryChange`
+   * allows its `expiresAt` for the row as it is at that moment. False when
+   * nothing was written for that reason, or because the asset is gone.
+   *
+   * A patch without fields writes nothing and answers true, without looking
+   * whether the asset exists.
+   */
+  update(
+    id: string,
+    patch: { activeVersionId?: string | null; expiresAt?: number; description?: string; userMeta?: Record<string, unknown>; spa?: boolean },
+    options?: { checkExpiry: true },
+  ): Promise<boolean>;
   /**
    * Writes the fields an extraction job mirrors onto the asset (status, job
    * results, expiry) and nothing else. A no-op when the asset is gone: a
@@ -288,8 +301,14 @@ export interface AtomicWrites {
    * With `seen`, the state the new one was decided on, nothing is written and
    * the answer is false once the job has another state or is gone. Null
    * stands for no job: then the answer is false once there is one.
+   *
+   * `needsOriginal` is for a job that is about to read the asset's first
+   * upload: the answer is also false once the asset or that file is gone.
    */
-  saveJob(input: { job: Job; asset?: AssetMetadata; version?: AssetVersion; seen?: Pick<Job, "status" | "updatedAt"> | null }): Promise<boolean>;
+  saveJob(input: { job: Job; asset?: AssetMetadata; version?: AssetVersion } & (
+    | { seen?: Pick<Job, "status" | "updatedAt"> | null; needsOriginal?: undefined }
+    | { seen: Pick<Job, "status" | "updatedAt"> | null; needsOriginal: true }
+  )): Promise<boolean>;
   /**
    * The verdict of the integrity job (ADR-017 §2): the job row, and
    * `verified` with the computed hash on the asset, or on its version
@@ -371,6 +390,8 @@ export interface StorageUsageStore {
    * session reserved: what it holds itself is then not counted a second time.
    */
   admit(scopes: string[], sizeBytes: number, upload?: string): Promise<void>;
+  /** The same for a presigned session that declares `sizeBytes`. Returns the most that it can hold, null without a quota. */
+  admitSession(scopes: string[], sizeBytes: number): Promise<number | null>;
   /** `assetCount` is the number of assets added or removed: 0 for a version. */
   increment(scope: string, sizeBytes: number, assetCount: number): Promise<void>;
   decrement(scope: string, sizeBytes: number, assetCount: number): Promise<void>;
@@ -460,5 +481,6 @@ export interface PresignedUrlGenerator {
   createMultipartUpload(key: string, contentType: string, options?: { contentEncoding?: string }): Promise<string>;
   generateUploadPartUrl(key: string, uploadId: string, partNumber: number, expiresInSeconds: number): Promise<string>;
   completeMultipartUpload(key: string, uploadId: string, parts: UploadPart[]): Promise<void>;
+  /** Afterwards the store takes no more parts. An upload that is over already is no error. */
   abortMultipartUpload(key: string, uploadId: string): Promise<void>;
 }

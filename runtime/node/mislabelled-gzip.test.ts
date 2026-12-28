@@ -145,10 +145,11 @@ describe("completing a presigned upload", () => {
       const res = await complete(id);
       expect([res.status, await res.json()]).toEqual([400, REFUSAL]);
       // No other completion of this session can use the object any more.
-      expect(await runtime.deps.blobRefs.find(storageKey(id, "data.json"))).toMatchObject({ state: "retired" });
+      expect(await runtime.deps.blobRefs.find(storageKey(id, "data.json"))).toMatchObject({ state: "cancelled" });
       expect(await keptKeys()).toEqual([]);
       expect((await call("GET", `/api/v1/assets/${id}`)).status).toBe(404);
-      expect((await complete(id)).status).toBe(404);
+      const again = await complete(id);
+      expect([again.status, await again.json()]).toEqual([400, REFUSAL]);
     });
 
   test("is refused the same way for a multipart upload", async () => {
@@ -182,30 +183,30 @@ describe("completing a presigned upload", () => {
     expect(await (await read(id)).text()).toBe(TEXT);
   });
 
-  test("a second completion with better bytes is kept when it ends before the first gives the key up", async () => {
+  test("a second completion with better bytes is kept when it ends before the first closes the upload", async () => {
     const id = await begin(PLAIN, "gzip");
     const { storage, blobRefs } = runtime.deps;
     const key = storageKey(id, "data.json");
-    const giveUp = blobRefs.giveUp.bind(blobRefs);
-    vi.spyOn(blobRefs, "giveUp").mockImplementationOnce(async (...args) => {
+    const cancel = blobRefs.cancel.bind(blobRefs);
+    vi.spyOn(blobRefs, "cancel").mockImplementationOnce(async (...args) => {
       await storage.put(key, chunked(GZIP, 1 << 20), "application/json", GZIP.length, { contentEncoding: "gzip" });
       expect((await complete(id)).status).toBe(201);
-      return giveUp(...args);
+      return cancel(...args);
     });
     expect((await complete(id)).status).toBe(201);
     expect(await keptKeys()).toEqual([key]);
     expect(await (await read(id)).text()).toBe(TEXT);
   });
 
-  test("a second completion with better bytes gets no row once the first has given the key up", async () => {
+  test("a second completion with better bytes gets no row once the first has closed the upload", async () => {
     const id = await begin(PLAIN, "gzip");
     const { storage, uploadSessions } = runtime.deps;
-    const drop = uploadSessions.delete.bind(uploadSessions);
-    // The session is still readable while its delete is under way.
-    vi.spyOn(uploadSessions, "delete").mockImplementationOnce(async (session) => {
+    const save = uploadSessions.save.bind(uploadSessions);
+    // The session is still readable without the refusal while that is recorded.
+    vi.spyOn(uploadSessions, "save").mockImplementationOnce(async (...args) => {
       await storage.put(storageKey(id, "data.json"), chunked(GZIP, 1 << 20), "application/json", GZIP.length, { contentEncoding: "gzip" });
       expect((await complete(id)).status).toBe(404);
-      return drop(session);
+      return save(...args);
     });
     expect((await complete(id)).status).toBe(400);
     expect((await call("GET", `/api/v1/assets/${id}`)).status).toBe(404);

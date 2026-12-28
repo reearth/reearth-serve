@@ -39,6 +39,9 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
       const extractionQueue = c.get("extractionQueue");
       const { id } = c.req.valid("param");
 
+    // Read before the asset: a run that ends in between then shows in the
+    // asset, or makes the save below fail.
+    const existingJob = await jobs.find(id);
     const access = await authorizeAsset(accessCtx(c), await getAssetMetadata(metadata, id), "extract_asset");
     if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
     const asset = access.value;
@@ -54,7 +57,6 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
     }
 
     // If a job already exists and is pending/running, return it
-    const existingJob = await jobs.find(id);
     if (existingJob && isOpen(existingJob)) return c.json({ job: existingJob });
 
     // Create new extraction job
@@ -77,7 +79,7 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
     asset.status = "pending";
     asset.jobId = id;
     // Job row and its asset mirror in one atomic write (ADR-012 §3).
-    const save = () => c.get("writes").saveJob({ job, asset, seen: existingJob });
+    const save = () => c.get("writes").saveJob({ job, asset, seen: existingJob, needsOriginal: true });
     // The first extraction is not a repetition.
     const start: StartResult = existingJob
       ? await startOver(c.get("requestLimits"), id, save)

@@ -2,7 +2,7 @@ import type { Context, Hono, MiddlewareHandler } from "hono";
 import { describeRoute, validator as zValidator } from "hono-openapi";
 import type { z } from "zod";
 import { accessCtx, authorizeProject, deniedResponse } from "../auth/access";
-import type { Actor } from "../event/model";
+import { actorOf, type Actor } from "../event/model";
 import { jsonError, jsonResponse } from "../openapi";
 import type { AppEnv } from "../types";
 import { idParamSchema } from "../../shared/openapi";
@@ -93,7 +93,7 @@ export function registerProjectWebhookRoutes(app: Hono<AppEnv>, get: (c: Context
     zValidator("json", createWebhookBodySchema),
     async (c) => {
       const { url, events, description } = c.req.valid("json");
-      const created = await service(c).create(c.req.valid("param").id, { url, events, description: description || null }, actorOf(c));
+      const created = await service(c).create(c.req.valid("param").id, { url, events, description: description || null }, webhookActor(c));
       if (created.ok) return noStore(c).json({ webhook: toEndpointDto(created.value.endpoint), secret: created.value.secret }, 201);
       if (created.reason === "too_many") return c.json({ error: `A project can have at most ${ENDPOINTS_PER_PROJECT} webhooks` }, 409);
       return c.json({ error: URL_ERRORS[created.reason] }, 400);
@@ -137,7 +137,7 @@ export function registerProjectWebhookRoutes(app: Hono<AppEnv>, get: (c: Context
       const { id, webhookId } = c.req.valid("param");
       const { description, ...rest } = c.req.valid("json");
       const patch = description === undefined ? rest : { ...rest, description: description || null };
-      const updated = await service(c).update(id, webhookId, patch, actorOf(c));
+      const updated = await service(c).update(id, webhookId, patch, webhookActor(c));
       if (updated.ok) return c.json({ webhook: toEndpointDto(updated.value) });
       return updated.reason === "not_found" ? notFound(c) : c.json({ error: URL_ERRORS[updated.reason] }, 400);
     },
@@ -157,7 +157,7 @@ export function registerProjectWebhookRoutes(app: Hono<AppEnv>, get: (c: Context
     zValidator("param", webhookParamSchema),
     async (c) => {
       const { id, webhookId } = c.req.valid("param");
-      return await service(c).delete(id, webhookId, actorOf(c)) ? c.body(null, 204) : notFound(c);
+      return await service(c).delete(id, webhookId, webhookActor(c)) ? c.body(null, 204) : notFound(c);
     },
   );
 
@@ -176,7 +176,7 @@ export function registerProjectWebhookRoutes(app: Hono<AppEnv>, get: (c: Context
     zValidator("param", webhookParamSchema),
     async (c) => {
       const { id, webhookId } = c.req.valid("param");
-      const rotated = await service(c).rotateSecret(id, webhookId, actorOf(c));
+      const rotated = await service(c).rotateSecret(id, webhookId, webhookActor(c));
       return rotated ? noStore(c).json({ webhook: toEndpointDto(rotated.endpoint), secret: rotated.secret }) : notFound(c);
     },
   );
@@ -243,10 +243,10 @@ export function registerProjectWebhookRoutes(app: Hono<AppEnv>, get: (c: Context
   );
 }
 
-function actorOf(c: Context<AppEnv>): Actor {
+function webhookActor(c: Context<AppEnv>): Actor {
   const user = c.get("user");
   if (!user) throw new Error("webhook route reached without its guard");
-  return { type: "user", userId: user.id };
+  return actorOf(user);
 }
 
 function notFound(c: Context<AppEnv>) {

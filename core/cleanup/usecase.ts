@@ -253,7 +253,7 @@ if (import.meta.vitest) {
     return {
       save: vi.fn(),
       find: vi.fn(async (id: string) => assets.get(id) ?? null),
-      update: vi.fn(async () => {}),
+      update: vi.fn(async () => true),
       updateExtraction: vi.fn(async () => {}),
       delete: vi.fn(async (id: string) => { assets.delete(id); }),
       list: vi.fn(async () => ({ items: [], cursor: undefined })),

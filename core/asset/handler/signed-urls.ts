@@ -98,6 +98,7 @@ export function registerSignedUrlsRoute(app: Hono<AppEnv>) {
           : { id: body.versionId, found: await c.get("versions").find(body.versionId) },
         prefix,
         expiresIn: body.expiresIn,
+        byServiceClient: c.get("user")?.clientId !== undefined,
         now,
       });
       if (!plan.ok) return c.json({ error: plan.error }, 400);

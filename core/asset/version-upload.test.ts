@@ -369,9 +369,9 @@ describe("the declared hash", () => {
     const res = await finish(id);
     expect(res.status).toBe(422);
     expect(await res.json()).toMatchObject({ code: "checksum_mismatch" });
+    expect(await (await finish(id)).json()).toMatchObject({ code: "checksum_mismatch" });
     expect(await swept(keyOf(id, "d.bin"))).toBe(true);
     expect(await deps.versions.count(ASSET)).toBe(0);
-    expect(await deps.uploadSessions.find(id)).toBeNull();
   });
 
   test("unconfirmed, the version is pending until its own job settles it", async () => {
@@ -432,7 +432,6 @@ describe("what a first upload's session also checks", () => {
     });
     expect((await finish(id)).status).toBe(400);
     expect(await deps.versions.count(ASSET)).toBe(0);
-    expect(await deps.uploadSessions.find(id)).toBeNull();
     expect(await swept(keyOf(id, "d.json"))).toBe(true);
   });
 
@@ -537,8 +536,10 @@ describe("what a first upload's session also checks", () => {
     const id = await upload("second.txt", text("second"));
     expect(await swept(keyOf(id, "second.txt"))).toBe(true);
     await put(keyOf(id, "second.txt"), text("second"));
+    const { expiresAt } = (await deps.uploadSessions.find(id))!;
     expect((await finish(id)).status).toBe(404);
     expect(await deps.versions.count(ASSET)).toBe(0);
+    expect((await deps.blobRefs.find(keyOf(id, "second.txt")))?.zeroSince).toBe(expiresAt);
     expect(await swept(keyOf(id, "second.txt"))).toBe(true);
   });
 
@@ -831,7 +832,7 @@ describe("what goes wrong on the way out", () => {
       return assemble(...args);
     });
     expect((await finish(uploadId, [{ partNumber: 1, etag: "a" }, { partNumber: 2, etag: "b" }])).status).toBe(404);
-    expect(await swept(keyOf(uploadId, "big.bin"))).toBe(true);
+    expect(await storage.head(keyOf(uploadId, "big.bin"))).toBeNull();
     expect(await deps.uploadSessions.find(uploadId)).toBeNull();
   });
 
