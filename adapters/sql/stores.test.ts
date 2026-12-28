@@ -4,7 +4,6 @@
 // here rather than in production (ADR-012 §3).
 import { describe, expect, test, vi } from "vitest";
 import { createSqliteClient } from "../memory/sqlite-node";
-import { removeMember, updateMemberRole } from "../../core/member/usecase";
 import type { SqlClient } from "../../core/sql/port";
 import {
   SqlCleanupPendingStore,
@@ -73,13 +72,39 @@ describe("SqlMemberStore", () => {
       await store.save({ workspaceId: "w", userId, role: "owner", createdAt: 0, updatedAt: 0 });
     }
     const change = (user: string, action: string) => action === "remove"
-      ? removeMember(store, "w", user)
-      : updateMemberRole(store, "w", user, "editor");
-    await Promise.all([change("a", first), change("b", second)]);
+      ? store.remove("w", user)
+      : store.updateRole("w", user, "editor");
+    const results = await Promise.all([change("a", first), change("b", second)]);
+    expect(results.filter(r => r === "last_owner")).toHaveLength(1);
     expect((await store.list("w")).filter(m => m.role === "owner")).toHaveLength(1);
   });
 
-  test("save, find, list, listForCaller, delete", async () => {
+  test("only an owner in the same workspace counts", async () => {
+    const store = new SqlMemberStore(db(), null);
+    const owner = { workspaceId: "w", userId: "a", role: "owner", createdAt: 1, updatedAt: 1 } as const;
+    await store.save(owner);
+    await store.save({ ...owner, userId: "b", role: "editor" });
+    await store.save({ ...owner, workspaceId: "other", userId: "c" });
+    await store.save({ ...owner, workspaceId: "other", role: "viewer" });
+
+    expect(await store.remove("w", "a")).toBe("last_owner");
+    expect(await store.updateRole("w", "a", "admin")).toBe("last_owner");
+    expect(await store.find("w", "a")).toEqual(owner);
+    expect(await store.remove("w", "c")).toBe("not_found");
+    expect(await store.updateRole("w", "c", "editor")).toBe("not_found");
+    expect((await store.find("other", "c"))?.role).toBe("owner");
+    expect((await store.find("other", "a"))?.role).toBe("viewer");
+  });
+
+  test("a non-owner can change role and leave without an owner present", async () => {
+    const store = new SqlMemberStore(db(), null);
+    await store.save({ workspaceId: "w", userId: "a", role: "editor", createdAt: 1, updatedAt: 1 });
+    expect(await store.updateRole("w", "a", "admin")).toMatchObject({ role: "admin" });
+    expect(await store.remove("w", "a")).toBe("removed");
+    expect(await store.find("w", "a")).toBeNull();
+  });
+
+  test("save, find, list, listForCaller, remove", async () => {
     const store = new SqlMemberStore(db(), "u1");
     const m1 = { workspaceId: "ws1", userId: "u1", role: "owner" as const, createdAt: 100, updatedAt: 100 };
     const m2 = { workspaceId: "ws1", userId: "u2", role: "editor" as const, createdAt: 200, updatedAt: 200 };
@@ -93,8 +118,8 @@ describe("SqlMemberStore", () => {
     expect((await store.list("ws1")).map((m) => m.userId).sort()).toEqual(["u1", "u2"]);
     expect((await store.listForCaller()).map((m) => m.workspaceId).sort()).toEqual(["ws1", "ws2"]);
 
-    await store.delete("ws1", "u1");
-    expect(await store.find("ws1", "u1")).toBeNull();
+    expect(await store.remove("ws1", "u2")).toBe("removed");
+    expect(await store.find("ws1", "u2")).toBeNull();
   });
 });
 

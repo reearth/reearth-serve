@@ -4,7 +4,6 @@ import { validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../../types";
 import { accessCtx, authorizeWorkspace, deniedResponse } from "../../auth/access";
 import { canManageRole } from "../../auth/permissions";
-import { updateMemberRole } from "../../member/usecase";
 import { requireTenancyAdmin } from "../../tenancy/middleware";
 import {
   memberResponseSchema, workspaceMemberParamSchema, updateMemberBodySchema,
@@ -52,15 +51,10 @@ export function registerUpdateMemberRoleRoute(app: Hono<AppEnv>) {
         return c.json({ error: "Forbidden" }, 403);
       }
 
-      try {
-        const member = await updateMemberRole(members, workspaceId, targetUserId, body.role);
-        if (!member) {
-          return c.json({ error: "Member not found" }, 404);
-        }
-        return c.json({ member });
-      } catch (e) {
-        return c.json({ error: (e as Error).message }, 400);
-      }
+      const result = await members.updateRole(workspaceId, targetUserId, body.role);
+      if (result === "not_found") return c.json({ error: "Member not found" }, 404);
+      if (result === "last_owner") return c.json({ error: "Cannot demote the last owner" }, 400);
+      return c.json({ member: result });
     },
   );
 }

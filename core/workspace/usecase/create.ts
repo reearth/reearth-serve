@@ -38,7 +38,8 @@ if (import.meta.vitest) {
       save: vi.fn(async () => {}),
       find: vi.fn(async () => null),
       list: vi.fn(async () => []),
-      delete: vi.fn(async () => {}),
+      remove: vi.fn(),
+      updateRole: vi.fn(),
     };
 
     const result = await createWorkspace(ws, ms, "Test WS", "user-1");

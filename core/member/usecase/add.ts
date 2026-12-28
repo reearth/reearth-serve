@@ -26,7 +26,8 @@ if (import.meta.vitest) {
       save: vi.fn(async () => {}),
       find: vi.fn(async () => null),
       list: vi.fn(async () => []),
-      delete: vi.fn(async () => {}),
+      remove: vi.fn(),
+      updateRole: vi.fn(),
     };
 
     const member = await addMember(ms, "ws1", "user-2", "editor");
@@ -43,7 +44,8 @@ if (import.meta.vitest) {
         workspaceId: "ws1", userId: "user-2", role: "editor" as const, createdAt: 0, updatedAt: 0,
       })),
       list: vi.fn(async () => []),
-      delete: vi.fn(async () => {}),
+      remove: vi.fn(),
+      updateRole: vi.fn(),
     };
 
     await expect(addMember(ms, "ws1", "user-2", "editor")).rejects.toThrow("Member already exists");
