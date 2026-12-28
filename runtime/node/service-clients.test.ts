@@ -80,7 +80,7 @@ test("a creator sees only projects, assets and jobs in admitted workspaces", asy
   const { deps, call } = await start("local", "viewer", "owner");
   const { admin } = (await deps.tenancy.enter(null)).scope;
   for (const workspaceId of ["ws1", "ws2"]) {
-    await admin!.members.save({ workspaceId, userId: "owner", role: "owner", createdAt: 0, updatedAt: 0 });
+    await admin!.workspaces.create({ id: workspaceId, name: workspaceId, createdAt: 0, updatedAt: 0 }, "owner");
   }
   const headers = { Authorization: `Bearer ${await tokenOf({ sub: "owner" })}` };
   const get = (path: string) => call("GET", `/api/v1/${path}`, undefined, headers);
