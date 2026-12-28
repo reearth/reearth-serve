@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
-  accessSync, constants, createWriteStream, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, renameSync, unlinkSync,
+  accessSync, constants, createWriteStream, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, statSync, unlinkSync,
+  type BigIntStats,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { Writable } from "node:stream";
@@ -417,9 +418,11 @@ export async function downloadFile(
   return true;
 }
 
-function realLocation(path: string): string | undefined {
+const fileId = ({ dev, ino }: BigIntStats) => `${dev}:${ino}`;
+
+function targetId(path: string): string | undefined {
   try {
-    return realpathSync.native(path);
+    return fileId(statSync(path, { bigint: true }));
   } catch (error) {
     if (error instanceof Error && "code" in error) {
       if (error.code === "ENOENT" || error.code === "ENOTDIR" || error.code === "ELOOP") return undefined;
@@ -429,12 +432,11 @@ function realLocation(path: string): string | undefined {
 }
 
 export function extraLocalFiles(dir: string, listed: ReadonlySet<string>): string[] {
-  const root = realLocation(dir);
-  if (!root) return [];
+  if (!targetId(dir)) return [];
   const needed = new Set<string>();
   for (const name of listed) {
-    const real = realLocation(join(dir, name));
-    if (real) needed.add(real);
+    const id = targetId(join(dir, name));
+    if (id) needed.add(id);
   }
 
   const results: string[] = [];
@@ -442,10 +444,13 @@ export function extraLocalFiles(dir: string, listed: ReadonlySet<string>): strin
     for (const entry of readdirSync(d, { withFileTypes: true })) {
       const full = join(d, entry.name);
       if (entry.isDirectory()) walk(full);
-      else if (!entry.isSymbolicLink() && !needed.has(full)) results.push(full);
+      else if (!entry.isSymbolicLink()) {
+        const id = fileId(lstatSync(full, { bigint: true }));
+        if (!needed.has(id)) results.push(full);
+      }
     }
   };
-  walk(root);
+  walk(dir);
   return results;
 }
 

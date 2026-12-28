@@ -737,7 +737,7 @@ With `--json`, a failure exits with code 1 and writes one line to standard outpu
 
 `file sync` skips a file only when it can compare hashes. It checks the size and verified SHA-256 when the stored bytes match the form downloaded to disk. For a gzip-encoded entry, it downloads the file again if the local copy starts with the gzip signature. Otherwise it can compare the listing's `md5:` hash or, for a zip entry read in place, its `crc32:` hash and size. A multipart ETag is not an MD5. If the CLI cannot use a verified SHA-256 and `hash` is missing or uses an unknown scheme, it downloads the file even when the sizes match.
 
-`file sync --delete` keeps the files that listed paths resolve to and leaves all symbolic links in place, even dangling ones. It removes other files in the destination, including the target of an unlisted link if no listed path points to that file.
+`file sync --delete` keeps listed files, their hard links and all symbolic links, even dangling ones. It removes other files in the destination, including the target of an unlisted symbolic link if no listed path points to that file.
 
 ## Roadmap
 

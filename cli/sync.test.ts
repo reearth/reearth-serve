@@ -240,16 +240,18 @@ test("sync keeps unlisted links but removes unlisted files, including link targe
   expect(existsSync(join(dir, "sub/extra"))).toBe(false);
 });
 
-test("only --delete removes an unlisted hard link to an unchanged file", async () => {
+test("sync keeps a hard link to a listed file and deletes a separate copy only with --delete", async () => {
   const dir = folder();
   writeFileSync(join(dir, "note"), "hello");
-  linkSync(join(dir, "note"), join(dir, "extra"));
+  linkSync(join(dir, "note"), join(dir, "alias"));
+  writeFileSync(join(dir, "extra"), "hello");
   const endpoint = await serve([{ ...entry("note"), size: 5, hash: crc("3610a686") }], {});
   await sync(endpoint, dir);
   expect(existsSync(join(dir, "extra"))).toBe(true);
   await run(endpoint, ["sync", ASSET, dir, "--delete"]);
   expect(existsSync(join(dir, "extra"))).toBe(false);
   expect(readFileSync(join(dir, "note"), "utf8")).toBe("hello");
+  expect(readFileSync(join(dir, "alias"), "utf8")).toBe("hello");
 });
 
 const permissionTest = test.skipIf(process.platform === "win32" || process.getuid?.() === 0);
