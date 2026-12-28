@@ -576,7 +576,7 @@ describe("SqlBlobRefStore", () => {
       expect(await f.refs.find(key)).toBeNull();
 
       await f.refs.reserve({ key, rowId }, 1);
-      await f.refs.cancel(key, 1);
+      await f.refs.cancel(key, rowId, 1);
       expect(await f.refs.markDeleting([key], 1, 1)).toEqual([]);
       expect(await f.refs.find(key)).toBeNull();
 

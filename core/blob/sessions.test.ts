@@ -278,15 +278,16 @@ describe("rows the ledger was not told of", () => {
     expect(await refs.find(key)).toBeNull();
   });
 
-  test("a key given up for wrong bytes is kept if the previous release completes the session after all", async () => {
+  test("a file that was refused is kept if the previous release completes the session after all", async () => {
     const { id, key } = await create({ sha256: SHA });
     await put(key, "other bytes");
-    const giveUp = refs.giveUp.bind(refs);
-    vi.spyOn(refs, "giveUp").mockImplementationOnce(async (...args) => {
-      await giveUp(...args);
-      // Read by the other release before the key was given up, written after.
+    const cancel = refs.cancel.bind(refs);
+    vi.spyOn(refs, "cancel").mockImplementationOnce(async (...args) => {
+      const cancelled = await cancel(...args);
+      // Read by the other release before the upload was closed, written after.
       vi.spyOn(metadata, "find").mockResolvedValueOnce(null);
       await previous.completeSession(id, SCOPES);
+      return cancelled;
     });
     await expect(complete(id)).rejects.toMatchObject({ name: "ChecksumMismatchError" });
     await sweep(Date.now() + LATER);

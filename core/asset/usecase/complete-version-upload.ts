@@ -9,11 +9,11 @@ import type { ExtractionMessage } from "../../extraction/handler";
 import { storedMediaType } from "../../file/media-type";
 import type { JobQueue } from "../../queue/port";
 import type { ThumbnailMessage } from "../../thumbnail/queue";
-import { DeclaredSizeExceededError, UploadUnderVerificationError } from "../integrity";
+import { UploadUnderVerificationError } from "../integrity";
 import { newVersionVerificationJob, versionVerificationMessage, type VersionVerificationMessage } from "../version-verification";
-import { endUpload, openUpload } from "./end-upload";
+import { closeUpload, endUpload, openUpload } from "./end-upload";
 import { finaliseArchive } from "./finalise-archive";
-import { endRefusedSession, inspectUpload, uploadedObject } from "./session-object";
+import { earlierRefusal, inspectUpload, rememberRefusal, uploadedObject } from "./session-object";
 import { versionRoot, versionStorageKey } from "./shared";
 import { enqueueVersionWork, versionRows, versionUploadResult, type UploadVersionResult } from "./version-row";
 
@@ -71,7 +71,8 @@ export async function completeVersionUpload(
     await sessions.delete(session.id);
     return answer(existing);
   }
-  if (session.oversized) throw new DeclaredSizeExceededError();
+  const refused = earlierRefusal(session);
+  if (refused) throw refused;
   if (asset.integrity === "pending" && asset.sha256) throw new UploadUnderVerificationError(asset.id);
 
   const key = versionStorageKey(asset.id, session.id, session.filename);
@@ -102,14 +103,14 @@ export async function completeVersionUpload(
 
   const { integrity, refusal } = await inspectUpload(storage, session, key, head, deps.blobStorage);
   if (refusal) {
-    // As for a first upload: giving the key up stops any other completion, and the sweep deletes the object.
-    await blobRefs.giveUp([key], session.id, urlsEnd(session));
+    // As for a first upload: closing it stops any other completion.
+    const closed = await closeUpload(deps, openUpload(session));
     const faster = await alreadyWritten();
     if (faster) {
       await sessions.delete(session.id);
       return answer(faster);
     }
-    await endRefusedSession(sessions, session, refusal);
+    if (closed) await rememberRefusal(sessions, session, refusal);
     throw refusal;
   }
   // As for a first upload, before the index of a zip is written.

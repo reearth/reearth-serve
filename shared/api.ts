@@ -584,7 +584,7 @@ export const updateAssetBodySchema = component("UpdateAssetRequest", z.object({
   description: z.string().optional(),
   userMeta: z.record(z.string(), z.unknown()).optional(),
   activeVersionId: z.string().nullable().optional(),
-  expiresAt: z.number().optional(),
+  expiresAt: z.number().int().optional(),
   /**
    * Set the access mode (ADR-013 B7, ADR-014 §1). `password` requires
    * `password`; `public` and `restricted` forbid it, so neither can be typed
