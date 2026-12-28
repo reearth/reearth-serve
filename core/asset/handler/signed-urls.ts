@@ -49,7 +49,7 @@ const JSON_CONTENT_TYPE = /^application\/([a-z-.]+\+)?json(;\s*[a-zA-Z0-9-]+=([^
 const refuseNonJsonBody: MiddlewareHandler<AppEnv> = async (c, next) => {
   const type = c.req.header("Content-Type");
   if ((!type || !JSON_CONTENT_TYPE.test(type)) && (await c.req.text()) !== "") {
-    return problem(c, "invalid_json", "The body must be JSON (Content-Type: application/json)");
+    return invalidField("Content-Type", "The body must be JSON (Content-Type: application/json)", "invalid_format");
   }
   await next();
 };
@@ -69,7 +69,7 @@ export function registerSignedUrlsRoute(app: Hono<AppEnv>) {
       ].join("\n"),
       responses: {
         200: jsonResponse("The token and a URL template for it", signedUrlSchema, signedUrlExamples),
-        400: jsonError("Invalid JSON (`invalid_json`), invalid fields (`invalid_request`), or a password-protected asset (`asset_password_protected`)"),
+        400: jsonError("Malformed JSON (`invalid_json`), an invalid Content-Type or body field (`invalid_request`), or a password-protected asset (`asset_password_protected`)"),
         404: jsonError("Asset not found"),
         501: jsonError("Delivery tokens are not configured (`delivery_tokens_unavailable`)"),
       },

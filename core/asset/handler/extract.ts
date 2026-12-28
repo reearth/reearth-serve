@@ -24,9 +24,9 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
       responses: {
         200: jsonResponse("Existing extraction job", jobResponseSchema),
         201: jsonResponse("Extraction job created", jobResponseSchema),
-        400: jsonError("The asset is not an archive (`asset_not_archive`)"),
+        400: jsonError("The asset's first upload is not an archive (`asset_not_archive`)"),
         404: jsonError("Asset not found"),
-        409: jsonError("The asset or its job changed during the request (`concurrent_change`), the archive was already extracted (`already_extracted`), or the first upload was deleted (`original_deleted`)"),
+        409: jsonError("The asset or its job changed during the request (`concurrent_change`), the asset's first upload was already extracted (`already_extracted`), or the first upload was deleted (`original_deleted`)"),
         429: tooManyStartsSpec("extraction job"),
       },
     }),
@@ -50,11 +50,11 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
     if (asset.originalDeleted) return problem(c, "original_deleted", "The asset's first upload was deleted");
 
     if (asset.type !== "archive" || !asset.archiveFormat) {
-      return problem(c, "asset_not_archive", "Asset is not an archive");
+      return problem(c, "asset_not_archive", "The asset's first upload is not an archive.");
     }
 
     if (extractionCompleted(asset)) {
-      return problem(c, "already_extracted", "Archive already extracted");
+      return problem(c, "already_extracted", "The asset's first upload was already extracted.");
     }
 
     // If a job already exists and is pending/running, return it

@@ -11,7 +11,7 @@ import { usageScopes } from "../usecase/shared";
 import { versionUploadResultResponseSchema, idParamSchema } from "../../../shared/openapi";
 import { uploadErrorResponse } from "./errors";
 import { waitingOrStopped } from "../../integrity/verification";
-import { contentEncodingHeaderParam, contentLengthHeaderParam, contentSha256HeaderParam, filenameHeaderParam, jsonError, jsonResponse, originalSizeHeaderParam, skipExtractionHeaderParam } from "../../openapi";
+import { contentEncodingHeaderParam, contentLengthHeaderParam, contentSha256HeaderParam, filenameHeaderParam, jsonError, jsonResponse, originalSizeHeaderParam, skipExtractionHeaderParam, uploadCapacityDescription } from "../../openapi";
 
 export function registerUploadVersionRoute(app: Hono<AppEnv>) {
   app.post("/:id",
@@ -37,7 +37,7 @@ export function registerUploadVersionRoute(app: Hono<AppEnv>) {
         400: jsonError("Invalid headers or body (`invalid_request`) or invalid gzip data (`not_gzip`)"),
         401: jsonError("Anonymous upload disabled, or invalid token / session ID"),
         404: jsonError("Asset not found"),
-        413: jsonError("Upload exceeds storage capacity (`storage_capacity_exceeded`) or a storage quota (`storage_quota_exceeded`)"),
+        413: jsonError(uploadCapacityDescription),
         409: jsonError("The asset's first upload is still being verified against its declared SHA-256 (`code: upload_under_verification`) or that verification ran out of retries (`code: verification_stopped`; retry the job the message names), or a concurrent change on the server kept the upload from being stored (`code: blob_unavailable`; upload again)"),
         422: jsonError("Declared SHA-256 does not match the uploaded bytes; nothing was stored"),
       },

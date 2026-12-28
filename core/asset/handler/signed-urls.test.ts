@@ -80,12 +80,21 @@ describe("refusals, in the ADR's order", () => {
     expect((await mint(ASSET_ID, { expiresIn: 604_800 })).status).toBe(200);
   });
 
-  test("a body that is not JSON is 400, not a default token", async () => {
+  test("a non-JSON media type identifies the Content-Type header", async () => {
     const { app, auth } = await mintFixture();
     const res = await app.request(`/api/v1/assets/${ASSET_ID}/signed-urls`, {
       method: "POST",
       headers: { ...auth, "Content-Type": "text/plain" },
       body: JSON.stringify({ prefix: "tiles/" }),
+    });
+    const problem = await expectProblem(res, 400, "invalid_request", "Content-Type");
+    expect(problem).toMatchObject({ errors: [{ code: "invalid_format" }] });
+  });
+
+  test("broken JSON with the right media type is invalid_json", async () => {
+    const { app, auth } = await mintFixture();
+    const res = await app.request(`/api/v1/assets/${ASSET_ID}/signed-urls`, {
+      method: "POST", headers: { ...auth, "Content-Type": "application/json" }, body: "{",
     });
     await expectProblem(res, 400, "invalid_json");
   });
@@ -106,10 +115,10 @@ describe("refusals, in the ADR's order", () => {
     }
   });
 
-  test("a password asset is 400", async () => {
+  test.each([{}, { versionId: VERSION_ID }, { versionId: "ffffffffffffffff" }])("a password asset refuses a token for %j", async (body) => {
     const { mint, metadata } = await mintFixture();
     await protect(metadata, ASSET_ID, "correct-horse-battery");
-    await expectProblem(await mint(ASSET_ID, {}), 400, "asset_password_protected");
+    await expectProblem(await mint(ASSET_ID, body), 400, "asset_password_protected");
   });
 
   test("a versionId that is not a version of the asset, or differs from the URL's, is 400", async () => {

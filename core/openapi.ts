@@ -110,6 +110,9 @@ export const contentSha256HeaderParam: ParameterSpec = {
     "SHA-256 of the request body, 64 hex characters (case-insensitive; stored lowercase). The store verifies the body against it and writes nothing on a mismatch (422). Malformed → 400. Without it Serve hashes the body itself; either way the result is recorded as the asset's or version's `sha256` with `integrity: verified`. An empty body is checked against it like any other (422 unless it is the SHA-256 of zero bytes, which stores an empty file; 400 with `Content-Encoding: gzip`); there is no hash-only upload. Whether the workspace already stores the bytes never changes the response.",
 };
 
+export const uploadCapacityDescription =
+  "The server has insufficient storage space (`storage_capacity_exceeded`), or the upload exceeds a project, workspace or anonymous storage quota (`storage_quota_exceeded`).";
+
 // --- Shared parameters and responses ---
 //
 // Generated clients get one type per shared parameter / response instead of a
@@ -139,7 +142,7 @@ const sharedErrorResponses = {
   ProjectOrBucketNotFound: "Project or bucket not found",
   WorkspaceNotFound: "Workspace not found",
   ScopeNotAccessible: "Scope not accessible",
-  StorageCapacityExceeded: "Upload exceeds storage capacity (`storage_capacity_exceeded`) or a storage quota (`storage_quota_exceeded`)",
+  StorageCapacityExceeded: uploadCapacityDescription,
   ChecksumMismatch: "Declared SHA-256 does not match the uploaded bytes; nothing was stored",
   MembersManagedExternally: "Members are managed by an external directory, or the caller is a service client",
   WorkspacesManagedExternally: "Workspaces are managed by an external directory, or the caller is a service client",

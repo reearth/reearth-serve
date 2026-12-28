@@ -87,7 +87,8 @@ const keys = async () => (await storage.list(`assets/${A}/`)).keys.sort();
 
 test("a single file cannot be extracted", async () => {
   await seedAsset();
-  await expectProblem(await send("POST", `/api/v1/assets/${A}/extract`), 400, "asset_not_archive");
+  const problem = await expectProblem(await send("POST", `/api/v1/assets/${A}/extract`), 400, "asset_not_archive");
+  expect(problem).toMatchObject({ detail: "The asset's first upload is not an archive." });
 });
 
 describe("the setting", () => {
@@ -511,7 +512,7 @@ describe("deleting the original", () => {
     const res = await send("DELETE", `/api/v1/assets/${A}/versions/${id}`);
     const problem = await expectProblem(res, 409, "last_usable_version");
     expect(problem).toMatchObject({
-      detail: "No other version of this asset can take its place yet. Delete the asset, or wait until a later version is verified.",
+      detail: "A later version must be verified before you can delete this version, or you can delete the asset.",
     });
   }
 
@@ -595,6 +596,16 @@ describe("after the original was deleted", () => {
     expect((await send("DELETE", `/api/v1/assets/${A}/versions/${(await originalOf()).id}`)).status).toBe(204);
     return asset;
   }
+
+  test("extract reports a deleted first upload even if it was already extracted", async () => {
+    await deleteOriginal({ ...zip, status: "ready", fileCount: 1 });
+    await expectProblem(await send("POST", `/api/v1/assets/${A}/extract`), 409, "original_deleted");
+  });
+
+  test("extract reports a deleted first upload even if it was a single file", async () => {
+    await deleteOriginal();
+    await expectProblem(await send("POST", `/api/v1/assets/${A}/extract`), 409, "original_deleted");
+  });
 
   test("a copy of the row read before does not bring back its size or blob", async () => {
     const asset = await deleteOriginal();

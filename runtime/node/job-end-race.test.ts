@@ -230,7 +230,8 @@ describe("an extract request for an asset that changes meanwhile", () => {
 
   test("leaves an extraction as it is that completed between the two reads", async () => {
     betweenReads(() => report({ status: "completed", fileCount: 3 }));
-    await expectProblem(await extract(), 409, "already_extracted");
+    const problem = await expectProblem(await extract(), 409, "already_extracted");
+    expect(problem).toMatchObject({ detail: "The asset's first upload was already extracted." });
     expect(await runtime.deps.metadata.find("a1")).toMatchObject({ status: "ready", fileCount: 3 });
     expect((await runtime.deps.jobs.find("a1"))?.status).toBe("completed");
     expect(sent).toEqual([]);

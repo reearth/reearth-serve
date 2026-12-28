@@ -3241,7 +3241,7 @@
         }
       },
       "StorageCapacityExceeded": {
-        "description": "Upload exceeds storage capacity (`storage_capacity_exceeded`) or a storage quota (`storage_quota_exceeded`)",
+        "description": "The server has insufficient storage space (`storage_capacity_exceeded`), or the upload exceeds a project, workspace or anonymous storage quota (`storage_quota_exceeded`).",
         "content": {
           "application/problem+json": {
             "schema": {
@@ -4051,7 +4051,7 @@
           "Versions"
         ],
         "summary": "Delete a specific version",
-        "description": "Version 0 is the asset's first upload. Deleting the last later version makes the asset serve it again. The last remaining version cannot be deleted; to withdraw files for good, delete the asset.",
+        "description": "Version 0 is the asset's first upload. Deleting the last later version makes the asset serve it again. The last usable version cannot be deleted. A version pending verification does not count as usable.",
         "responses": {
           "204": {
             "description": "Version deleted"
@@ -4505,7 +4505,7 @@
             }
           },
           "400": {
-            "description": "The asset is not an archive (`asset_not_archive`)",
+            "description": "The asset's first upload is not an archive (`asset_not_archive`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4518,7 +4518,7 @@
             "$ref": "#/components/responses/AssetNotFound"
           },
           "409": {
-            "description": "The asset or its job changed during the request (`concurrent_change`), the archive was already extracted (`already_extracted`), or the first upload was deleted (`original_deleted`)",
+            "description": "The asset or its job changed during the request (`concurrent_change`), the asset's first upload was already extracted (`already_extracted`), or the first upload was deleted (`original_deleted`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4586,7 +4586,7 @@
             }
           },
           "400": {
-            "description": "Invalid JSON (`invalid_json`), invalid fields (`invalid_request`), or a password-protected asset (`asset_password_protected`)",
+            "description": "Malformed JSON (`invalid_json`), an invalid Content-Type or body field (`invalid_request`), or a password-protected asset (`asset_password_protected`)",
             "content": {
               "application/problem+json": {
                 "schema": {
