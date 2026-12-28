@@ -1,45 +1,75 @@
-import { expect, onTestFinished, test, vi } from "vitest";
+import { expect, test } from "vitest";
 import { siteFixture, token } from "../../adapters/memory/site-fixture";
 import { createSqliteClient } from "../../adapters/memory/sqlite-node";
-import { SqlMemberStore } from "../../adapters/sql/members";
-import { SqlWorkspaceStore } from "../../adapters/sql/stores";
 import { LocalTenancy } from "../../adapters/sql/tenancy";
 import { createApp } from "../app";
 import { SimpleAuthorizer } from "../auth/permissions";
+import type { SqlClient } from "../sql/port";
 import { withServiceClients } from "../tenancy/service-clients";
 import type { Role } from "../../shared/api";
 
-async function setup(count: number, authorizer = new SimpleAuthorizer()) {
+const MEMBERS = "/api/v1/workspaces/w/members";
+const CHANGED = { error: "The membership changed meanwhile. Try again." };
+
+type Step = () => Promise<unknown>;
+
+/** Members are "1", "2" and so on, with the given roles. Each joined at the time of their number. */
+async function setup(roles: Role[], authorizer = new SimpleAuthorizer()) {
   const db = createSqliteClient();
-  const members = new SqlMemberStore(db, null);
-  await new SqlWorkspaceStore(db).save({ id: "w", name: "W", createdAt: 0, updatedAt: 0 });
-  for (let i = 1; i <= count; i++) {
-    const role = i === 1 || i === count ? "owner" : "editor";
-    await members.insert({ workspaceId: "w", userId: String(i), role, createdAt: i, updatedAt: i });
-  }
-  const tenancy = withServiceClients(new LocalTenancy(db, authorizer), authorizer);
+  await db.execute("INSERT INTO workspaces (id, name, created_at, updated_at) VALUES ('w', 'W', 0, 0)");
+  await db.batch(roles.map((role, i) => ({
+    sql: "INSERT INTO members (workspace_id, user_id, role, created_at, updated_at) VALUES ('w', ?1, ?2, ?3, ?3)",
+    args: [String(i + 1), role, i + 1],
+  })));
+
+  let around: { before?: Step; after?: Step } = {};
+  const sql: SqlClient = {
+    batch: (statements) => db.batch(statements),
+    async execute(text, args) {
+      if (text.trimStart().startsWith("SELECT")) return db.execute(text, args);
+      const { before, after } = around;
+      around = {};
+      await before?.();
+      const result = await db.execute(text, args);
+      await after?.();
+      return result;
+    },
+  };
+  /** Runs `before` and `after` around the next write to a membership. */
+  const aroundNextWrite = (before: Step, after?: Step) => { around = { before, after }; };
+
+  const tenancy = withServiceClients(new LocalTenancy(sql, authorizer), authorizer);
   const { deps } = await siteFixture({ deps: { tenancy } });
   const app = createApp(deps);
-  const change = async (caller: number | null, target: number, method: string, role: Role = "editor") => {
-    const path = "/api/v1/workspaces/w/members";
-    const body = method === "POST" ? { userId: String(target), role } : { role };
-    return app.request(method === "POST" ? path : `${path}/${target}`, {
-      method,
-      headers: {
-        "Content-Type": "application/json",
-        ...(caller && { Authorization: `Bearer ${await token(String(caller))}` }),
-      },
-      body: method === "DELETE" ? undefined : JSON.stringify(body),
-    });
+  const request = async (caller: number | null, method: string, path: string, body?: object) => app.request(path, {
+    method,
+    headers: {
+      "Content-Type": "application/json",
+      ...(caller && { Authorization: `Bearer ${await token(String(caller))}` }),
+    },
+    body: body && JSON.stringify(body),
+  });
+  const change = (caller: number | null, target: number, method: string, role: Role = "editor") => {
+    if (method === "POST") return request(caller, method, MEMBERS, { userId: String(target), role });
+    return request(caller, method, `${MEMBERS}/${target}`, method === "PATCH" ? { role } : undefined);
   };
-  return { members, change, db };
+  const stored = async () => (await db.execute("SELECT * FROM members ORDER BY CAST(user_id AS INTEGER)")).rows
+    .map((row) => ({
+      workspaceId: row.workspace_id, userId: row.user_id, role: row.role, createdAt: row.created_at, updatedAt: row.updated_at,
+    }));
+  const find = async (user: number) => (await stored()).find((member) => member.userId === String(user));
+  const remove = (user: number) => db.execute("DELETE FROM members WHERE user_id = ?1", [String(user)]);
+  const add = (user: number, role: Role) => db.execute(
+    "INSERT INTO members (workspace_id, user_id, role, created_at, updated_at) VALUES ('w', ?1, ?2, ?3, ?3)", [String(user), role, user],
+  );
+  return { db, request, change, stored, find, remove, add, aroundNextWrite };
 }
 
-function concurrentSetup(count: number) {
+function concurrentSetup(roles: Role[]) {
   let release!: (allowed: boolean) => void;
   const bothAuthorized = new Promise<boolean>(resolve => { release = resolve; });
   let waiting = 0;
-  return setup(count, {
+  return setup(roles, {
     check() {
       if (++waiting === 2) release(true);
       return bothAuthorized;
@@ -47,44 +77,48 @@ function concurrentSetup(count: number) {
   });
 }
 
+const twoOwnersAmong205 = Array.from({ length: 205 }, (_, i): Role => i === 0 || i === 204 ? "owner" : "editor");
+
 test("concurrent additions create one membership and return one conflict", async () => {
-  const { change, members } = await concurrentSetup(1);
+  const { change, find } = await concurrentSetup(["owner"]);
   const results = await Promise.all([change(1, 2, "POST", "owner"), change(1, 2, "POST", "editor")]);
   const [created, duplicate] = results.sort((a, b) => a.status - b.status);
   expect(created.status).toBe(201);
   expect(duplicate.status).toBe(409);
   expect(await duplicate.json()).toEqual({ error: "Member already exists" });
-  expect(await created.json()).toEqual({ member: await members.find("w", "2") });
+  expect(await created.json()).toEqual({ member: await find(2) });
 });
 
-test("a database failure when adding a member returns a generic server error", async () => {
-  const { change, db } = await setup(1);
-  expect((await change(null, 2, "POST")).status).toBe(401);
-  await db.execute("CREATE TRIGGER refuse BEFORE INSERT ON members BEGIN SELECT RAISE(ABORT, 'insert failed'); END");
-  const res = await change(1, 2, "POST");
+test.each(["POST", "DELETE", "PATCH"])("a database failure on %s returns a generic server error", async (method) => {
+  const { change, db } = await setup(["owner", "editor"]);
+  const target = method === "POST" ? 3 : 2;
+  expect((await change(null, target, method)).status).toBe(401);
+  const write = { POST: "INSERT", DELETE: "DELETE", PATCH: "UPDATE" }[method];
+  await db.execute(`CREATE TRIGGER refuse BEFORE ${write} ON members BEGIN SELECT RAISE(ABORT, 'write failed'); END`);
+  const res = await change(1, target, method, "viewer");
   expect(res.status).toBe(500);
   expect(await res.text()).toBe("Internal Server Error");
 });
 
 test.each(["DELETE", "PATCH"])("%s accepts either owner among 205 members", async (method) => {
   for (const [caller, target] of [[1, 205], [205, 1]]) {
-    const { members, change } = await setup(205);
+    const { change, find } = await setup(twoOwnersAmong205);
     const res = await change(caller, target, method);
-    const member = await members.find("w", String(target));
+    const member = await find(target);
     expect(res.status).toBe(method === "DELETE" ? 204 : 200);
     if (method === "DELETE") {
-      expect(member).toBeNull();
+      expect(member).toBeUndefined();
     } else {
-      expect(member).toMatchObject({ role: "editor", createdAt: target, updatedAt: expect.any(Number) });
+      expect(member).toMatchObject({ role: "editor", createdAt: target });
       expect(member?.updatedAt).toBeGreaterThan(target);
       expect(await res.json()).toEqual({ member });
     }
-    expect((await members.find("w", String(caller)))?.role).toBe("owner");
+    expect((await find(caller))?.role).toBe("owner");
   }
 });
 
 test.each(["DELETE", "PATCH"])("%s checks sign-in, membership and the last owner", async (method) => {
-  const { change } = await setup(1);
+  const { change } = await setup(["owner"]);
   expect((await change(null, 1, method)).status).toBe(401);
   const missing = await change(1, 2, method);
   expect(missing.status).toBe(404);
@@ -97,26 +131,100 @@ test.each(["DELETE", "PATCH"])("%s checks sign-in, membership and the last owner
 });
 
 test.each(["DELETE", "PATCH"])("%s returns 404 if the member leaves before the write", async (method) => {
-  const { members, change } = await setup(2);
-  const find = SqlMemberStore.prototype.find;
-  const lookup = vi.spyOn(SqlMemberStore.prototype, "find").mockImplementation(async function (this: SqlMemberStore, id, user) {
-    const target = await find.call(this, id, user);
-    if (user === "2" && target) await members.remove(id, user);
-    return target;
-  });
-  onTestFinished(() => { lookup.mockRestore(); });
-
+  const { change, find, remove, aroundNextWrite } = await setup(["owner", "editor"]);
+  aroundNextWrite(() => remove(2));
   const res = await change(1, 2, method);
   expect(res.status).toBe(404);
   expect(await res.json()).toEqual({ error: "Member not found" });
-  expect(await members.find("w", "2")).toBeNull();
+  expect(await find(2)).toBeUndefined();
+});
+
+test.each<[string, Role]>([
+  ["DELETE", "viewer"],
+  ["PATCH", "viewer"],
+  ["PATCH", "owner"],
+])("%s to %s asks to try again if the member left and is back", async (method, role) => {
+  const { change, stored, remove, add, aroundNextWrite } = await setup(["owner", "editor", "owner"]);
+  const members = await stored();
+  aroundNextWrite(() => remove(2), () => add(2, "editor"));
+  const res = await change(1, 2, method, role);
+  expect(res.status).toBe(409);
+  expect(await res.json()).toEqual(CHANGED);
+  expect(await stored()).toEqual(members);
+});
+
+test.each<[string, number, Role]>([
+  ["POST", 2, "owner"],
+  ["POST", 3, "editor"],
+  ["POST", 4, "owner"],
+  ["PATCH", 2, "owner"],
+  ["PATCH", 1, "editor"],
+  ["DELETE", 1, "editor"],
+  ["DELETE", 2, "editor"],
+])("an owner who was removed or demoted changes no membership by %s of member %i as %s", async (method, target, role) => {
+  for (const loss of ["DELETE", "PATCH"]) {
+    const { change, stored, aroundNextWrite } = await setup(["owner", "owner", "owner"]);
+    let left: unknown;
+    aroundNextWrite(async () => {
+      expect((await change(1, 2, loss, "viewer")).ok).toBe(true);
+      left = await stored();
+    });
+    const res = await change(2, target, method, role);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual(CHANGED);
+    expect(await stored()).toEqual(left);
+  }
+});
+
+test.each(["DELETE", "PATCH"])("%s by an admin leaves a member alone who became an owner", async (method) => {
+  const { change, find, aroundNextWrite } = await setup(["owner", "admin", "editor"]);
+  aroundNextWrite(() => change(1, 3, "PATCH", "owner"));
+  const res = await change(2, 3, method, "viewer");
+  expect(res.status).toBe(409);
+  expect(await res.json()).toEqual(CHANGED);
+  expect((await find(3))?.role).toBe("owner");
+});
+
+test.each(["DELETE", "PATCH"])("%s keeps an owner who became the last one, and names that only while it is true", async (method) => {
+  for (const secondIsBack of [false, true]) {
+    const { change, find, remove, add, aroundNextWrite } = await setup(["owner", "owner"]);
+    aroundNextWrite(() => remove(2), secondIsBack ? () => add(2, "owner") : undefined);
+    const res = await change(1, 1, method);
+    expect(res.status).toBe(secondIsBack ? 409 : 400);
+    if (secondIsBack) expect(await res.json()).toEqual(CHANGED);
+    expect((await find(1))?.role).toBe("owner");
+  }
+});
+
+test("an addition asks to try again if the member was there and left", async () => {
+  const { change, stored, remove, add, aroundNextWrite } = await setup(["owner"]);
+  const members = await stored();
+  aroundNextWrite(() => add(2, "viewer"), () => remove(2));
+  const res = await change(1, 2, "POST");
+  expect(res.status).toBe(409);
+  expect(await res.json()).toEqual(CHANGED);
+  expect(await stored()).toEqual(members);
+});
+
+test("a deleted workspace gets no members", async () => {
+  const { change, request, stored, aroundNextWrite } = await setup(["owner"]);
+  aroundNextWrite(async () => {
+    expect((await request(1, "DELETE", "/api/v1/workspaces/w")).status).toBe(204);
+  });
+  const res = await change(1, 2, "POST", "owner");
+  expect(res.status).toBe(409);
+  expect(await res.json()).toEqual(CHANGED);
+  expect(await stored()).toEqual([]);
 });
 
 test("the only owner can stay an owner", async () => {
-  const { change } = await setup(1);
+  const { change, find } = await setup(["owner"]);
   const res = await change(1, 1, "PATCH", "owner");
   expect(res.status).toBe(200);
-  expect(await res.json()).toMatchObject({ member: { role: "owner" } });
+  const member = await find(1);
+  expect(await res.json()).toEqual({ member });
+  expect(member).toMatchObject({ role: "owner", createdAt: 1 });
+  expect(member?.updatedAt).toBeGreaterThan(1);
 });
 
 test.each([
@@ -124,9 +232,30 @@ test.each([
   ["PATCH", "PATCH"],
   ["DELETE", "PATCH"],
 ])("concurrent %s and %s leave one owner", async (first, second) => {
-  const { change, members } = await concurrentSetup(2);
-  const results = await Promise.all([change(1, 2, first), change(2, 1, second)]);
-  expect(results.filter(r => r.ok)).toHaveLength(1);
-  expect(results.find(r => !r.ok)?.status).toBe(400);
-  expect((await members.list("w")).filter(m => m.role === "owner")).toHaveLength(1);
+  for (const { targets, refusal } of [{ targets: [2, 1], refusal: 409 }, { targets: [1, 2], refusal: 400 }]) {
+    const { change, stored } = await concurrentSetup(["owner", "owner"]);
+    const results = await Promise.all([change(1, targets[0], first), change(2, targets[1], second)]);
+    expect(results.filter(r => r.ok)).toHaveLength(1);
+    expect(results.find(r => !r.ok)?.status).toBe(refusal);
+    expect((await stored()).filter(m => m.role === "owner")).toHaveLength(1);
+  }
+});
+
+test("a workspace is created together with its owner", async () => {
+  const { db, request, stored } = await setup([]);
+  const res = await request(1, "POST", "/api/v1/workspaces", { name: "New" });
+  expect(res.status).toBe(201);
+  const { workspace } = await res.json() as { workspace: { id: string; createdAt: number } };
+  const { id, createdAt } = workspace;
+  expect(workspace).toEqual({ id: expect.stringMatching(/^[0-9a-f]{16}$/), name: "New", createdAt: expect.any(Number), updatedAt: createdAt });
+  expect((await db.execute("SELECT * FROM workspaces WHERE id = ?1", [id])).rows)
+    .toMatchObject([{ name: "New", created_at: createdAt, updated_at: createdAt }]);
+  expect(await stored()).toEqual([{ workspaceId: id, userId: "1", role: "owner", createdAt, updatedAt: createdAt }]);
+});
+
+test("a workspace is not created when its owner cannot be stored", async () => {
+  const { db, request } = await setup([]);
+  await db.execute("CREATE TRIGGER refuse BEFORE INSERT ON members BEGIN SELECT RAISE(ABORT, 'write failed'); END");
+  expect((await request(1, "POST", "/api/v1/workspaces", { name: "New" })).status).toBe(500);
+  expect((await db.execute("SELECT id FROM workspaces")).rows).toEqual([{ id: "w" }]);
 });
