@@ -124,6 +124,7 @@
         ]
       },
       "FailureClass": {
+        "description": "Impact of the failure. Only present on failed jobs.",
         "type": "string",
         "enum": [
           "missing-feature",
@@ -1073,24 +1074,30 @@
               "running",
               "completed",
               "failed"
-            ]
+            ],
+            "description": "A `completed` job has finished. A `failed` job can restart automatically or by hand. A late report can still complete an extraction."
           },
           "failureClass": {
             "$ref": "#/components/schemas/FailureClass"
           },
           "createdAt": {
-            "type": "number"
+            "type": "number",
+            "description": "Unix time in milliseconds."
           },
           "updatedAt": {
-            "type": "number"
+            "type": "number",
+            "description": "Unix time in milliseconds."
           },
           "completedAt": {
+            "description": "End of a completed or failed job, in Unix milliseconds.",
             "type": "number"
           },
           "startedAt": {
-            "type": "number"
+            "type": "number",
+            "description": "Unix time in milliseconds."
           },
           "error": {
+            "description": "One short reason for failure or a count of entries omitted from a completed extraction.",
             "type": "string"
           },
           "totalFiles": {
@@ -1107,21 +1114,19 @@
             "type": "number"
           },
           "retryCount": {
-            "type": "number"
-          },
-          "retryFileCount": {
-            "type": "number"
-          },
-          "retryExtractedSize": {
+            "description": "Retry counter for the current job. Progress can reset it. It does not tell you whether a failure is final.",
             "type": "number"
           },
           "lastRun": {
+            "description": "The most recent container run to report.",
             "type": "object",
             "properties": {
               "startedAt": {
-                "type": "number"
+                "type": "number",
+                "description": "Unix time in milliseconds."
               },
               "endedAt": {
+                "description": "End reported by the run, in Unix milliseconds. Absent while the job is pending or running.",
                 "type": "number"
               }
             },
@@ -1132,9 +1137,6 @@
           "restarts": {
             "description": "How often the server has started the job over. It stops at 100. A retry by hand counts from 0 again.",
             "type": "number"
-          },
-          "sessionId": {
-            "type": "string"
           },
           "projectId": {
             "type": "string"
@@ -3731,7 +3733,7 @@
                 "examples": {
                   "archive": {
                     "summary": "Archive queued for extraction",
-                    "description": "The archive starts with `status: pending`. Use its `jobId` to poll `GET /api/v1/jobs/{id}`. When extraction succeeds, the job status is `completed` and the asset status is `ready`. Read entries at `/files/{id}/{entry path}`.",
+                    "description": "Use the archive's `jobId` to poll `GET /api/v1/jobs/{id}` until `job.status` is `completed` or your deadline passes. A `failed` job may restart automatically. Check `failedFiles` for missing entries and read extracted files at `/files/{id}/{entry path}`.",
                     "value": {
                       "asset": {
                         "id": "8f3a2c1d9b7e4f60",
@@ -3930,7 +3932,7 @@
                 "examples": {
                   "archive": {
                     "summary": "Archive queued for extraction",
-                    "description": "The archive starts with `status: pending`. Use its `jobId` to poll `GET /api/v1/jobs/{id}`. When extraction succeeds, the job status is `completed` and the asset status is `ready`. Read entries at `/files/{id}/{entry path}`.",
+                    "description": "Use the archive's `jobId` to poll `GET /api/v1/jobs/{id}` until `job.status` is `completed` or your deadline passes. A `failed` job may restart automatically. Check `failedFiles` for missing entries and read extracted files at `/files/{id}/{entry path}`.",
                     "value": {
                       "asset": {
                         "id": "8f3a2c1d9b7e4f60",
@@ -5489,7 +5491,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Job"
+                  "$ref": "#/components/schemas/JobResponse"
                 }
               }
             }
@@ -5524,7 +5526,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Job"
+                  "$ref": "#/components/schemas/JobResponse"
                 }
               }
             }
@@ -6051,7 +6053,7 @@
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
-          "503": {
+          "501": {
             "description": "The host of the chosen protocol is not configured",
             "content": {
               "application/problem+json": {
@@ -6060,6 +6062,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/TenancyUnavailable"
           }
         },
         "parameters": [
@@ -8155,7 +8160,7 @@
     "bucket_not_empty": 409,
     "bucket_without_upstream": 409,
     "project_without_workspace": 400,
-    "storage_api_unavailable": 503,
+    "storage_api_unavailable": 501,
     "site_hosts_unavailable": 501,
     "asset_without_project": 400,
     "asset_not_archive": 400,
