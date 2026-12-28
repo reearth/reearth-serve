@@ -93,6 +93,17 @@ export interface BlobRefStore {
    */
   listExpiredUploads(before: number, limit: number): Promise<ExpiredUpload[]>;
   /**
+   * The keys of deleted originals that a link could still write after the
+   * delete, once it was over at `before` or earlier, at most `limit`. Only those
+   * that `resentDeleted` has not settled, in no order, so that objects that
+   * cannot be deleted do not keep the others waiting. Not among them: a key whose row is
+   * there, also when that row has a blob by now, since a reader may still have
+   * the object open.
+   */
+  listResent(before: number, limit: number): Promise<string[]>;
+  /** The objects of `keys` were deleted after their links were over. The records stay, for the sweep. */
+  resentDeleted(keys: string[], now: number): Promise<void>;
+  /**
    * Take objects nothing references out of use: a row at zero references since
    * `zeroBefore` or earlier becomes `deleting`. Returns the keys taken. A key
    * that a row uses after all is not. The record of a classic one is dropped: a

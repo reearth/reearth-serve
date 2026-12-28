@@ -45,7 +45,7 @@ beforeEach(async () => {
   presigned = {
     generatePutUrl: vi.fn(async (key: string) => ({ url: key, headers: {} })),
     createMultipartUpload: async () => "mp",
-    generateUploadPartUrl: async (key) => key,
+    generateUploadPartUrl: vi.fn(async (key: string) => key),
     completeMultipartUpload: async (key) => { await put(key); },
     abortMultipartUpload: async () => {},
   };
@@ -99,8 +99,8 @@ describe("creating a session", () => {
 
   test("an object no completion claimed is removed a day after its URL has expired, not before", async () => {
     const size = 10 * HOUR_SECONDS * 2 * 1024 * 1024; // a ten-hour upload window
-    const { key } = await create({ size });
-    const lifetime = vi.mocked(presigned.generatePutUrl).mock.calls[0][2] * 1000;
+    const { key } = await create({ size, partCount: 2 });
+    const lifetime = vi.mocked(presigned.generateUploadPartUrl).mock.calls[0][3] * 1000;
     expect(lifetime).toBe(10 * HOUR_SECONDS * 1000);
     await put(key);
     const now = Date.now();

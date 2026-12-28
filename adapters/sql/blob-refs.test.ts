@@ -8,7 +8,7 @@ import { SqlAtomicWrites } from "./writes";
 import { SqlMetadataStore, SqlProjectStore, SqlStorageUsageStore, SqlVersionStore } from "./stores";
 import { BLOB_GRACE_MS, type BlobRefKey } from "../../core/blob/model";
 import type { OriginalSource } from "../../core/asset/repository";
-import { MAX_UPLOAD_EXPIRY_SECONDS } from "../../core/asset/usecase/create-upload-session";
+import { SINGLE_UPLOAD_EXPIRY_SECONDS } from "../../core/asset/usecase/create-upload-session";
 import type { AssetMetadata, AssetVersion } from "../../core/asset/model";
 
 const SHA = "ab".repeat(32);
@@ -308,12 +308,20 @@ describe("deleting rows with classic originals", () => {
     await f.writes.deleteAsset({ asset: { ...asset("a1"), createdAt }, cleanupPrefix: "assets/a1/" });
     const row = await f.refs.find("assets/a1/data.bin");
     expect(row).toMatchObject({ state: "retired" });
-    expect(row!.zeroSince).toBe(createdAt + MAX_UPLOAD_EXPIRY_SECONDS * 1000);
+    expect(row!.zeroSince).toBe(createdAt + SINGLE_UPLOAD_EXPIRY_SECONDS * 1000);
+  });
+
+  test("an asset deleted after its URL expired is retired from the delete on", async () => {
+    const f = await fixture();
+    await f.writes.createAsset({ asset: asset("a1") });
+    const deletedAt = Date.now();
+    await remove(f, "a1");
+    expect((await f.refs.find("assets/a1/data.bin"))!.zeroSince).toBeGreaterThanOrEqual(deletedAt);
   });
 
   test("the versions of a deleted asset are retired until their last URL expires, and nobody else's", async () => {
     const f = await fixture();
-    const lifetime = MAX_UPLOAD_EXPIRY_SECONDS * 1000;
+    const lifetime = SINGLE_UPLOAD_EXPIRY_SECONDS * 1000;
     const recent = Date.now() - 1000;
     const add = (id: string, assetId: string, createdAt: number, over: Partial<AssetVersion> = {}, original?: OriginalSource) =>
       f.writes.createVersion({ version: { ...version(id, assetId), createdAt, ...over }, original });
@@ -585,6 +593,48 @@ describe("SqlBlobRefStore", () => {
       expect(await f.refs.markDeleting([key], 1, 1)).toEqual([]);
       expect(await f.refs.find(key)).toBeNull();
     }
+  });
+
+  test("listResent: deleted originals whose link was still valid at the delete and is over now, until they are settled", async () => {
+    const f = await fixture();
+    await store(f, "with-blob");
+    for (const id of ["live", "first-gone"]) await f.assets.save(asset(id), 0);
+    for (const id of ["v-live", "v-blob"]) await f.versions.save(version(id, "live"));
+    await f.sql.execute("UPDATE asset_versions SET blob_key = ?1 WHERE id = 'v-blob'", [REF.key]);
+    await f.sql.execute("UPDATE assets SET original_deleted_at = 1 WHERE id = 'first-gone'");
+    const closed = async (key: string, since: number, givenUpAt: number) => {
+      await f.refs.reserve({ key, rowId: "x" }, since);
+      await f.refs.giveUp([key], "x", givenUpAt);
+    };
+    const due = [
+      "assets/gone/it's 100%.bin", "assets/gone/v", "assets/live/v/v-gone/data.bin", "assets/live/other.bin", "assets/first-gone/data.bin",
+      "assets/live/v/v-live/other.bin", "assets/gone/v/v-live/data.bin",
+    ];
+    const listed = async (before: number) => (await f.refs.listResent(before, 10)).sort();
+    for (const [i, key] of due.entries()) await closed(key, 1000 + i, 900);
+    for (const key of ["assets/live/data.bin", "assets/live/v/v-live/data.bin", "assets/live/v/v-blob/data.bin", "assets/with-blob/data.bin", "blobs/p_p1/x"]) {
+      await closed(key, 1000, 900);
+    }
+    await f.assets.save(asset("counted"), 0);
+    await f.sql.execute("UPDATE assets SET blob_key = 'assets/counted/kept.bin' WHERE id = 'counted'");
+    await closed("assets/counted/kept.bin", 1000, 900);
+    await f.versions.save(version("v-counted", "live"));
+    await f.sql.execute("UPDATE asset_versions SET blob_key = 'assets/live/v/kept.bin' WHERE id = 'v-counted'");
+    await closed("assets/live/v/kept.bin", 1000, 900);
+    await closed("assets/used/data.bin", 1000, 900);
+    await f.sql.execute("UPDATE blob_refs SET ref_count = 1 WHERE key = 'assets/used/data.bin'");
+    await closed("assets/over/data.bin", 1000, 1000);
+    await closed("assets/later/data.bin", 2001, 900);
+    await f.refs.reserve({ key: "assets/open/data.bin", rowId: "y" }, 1000);
+    await f.refs.reserve({ key: "assets/cancelled/data.bin", rowId: "y" }, 1000);
+    await f.refs.cancel("assets/cancelled/data.bin", "y", 900);
+
+    expect(await listed(2000)).toEqual([...due].sort());
+    expect(await listed(1001)).toEqual(due.slice(0, 2).sort());
+    expect(await f.refs.listResent(2000, 3)).toHaveLength(3);
+    await f.refs.resentDeleted(due.slice(0, 4), 2000);
+    expect(await listed(2000)).toEqual(due.slice(4).sort());
+    expect(await f.refs.find(due[0]!)).toMatchObject({ state: "retired", zeroSince: 1000 });
   });
 
   test("a classic key that no row resolves to is taken: other names, other ids, and rows that use a blob", async () => {
