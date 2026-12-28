@@ -58,10 +58,13 @@ test("only writes reject the two headers, and HEAD validates like GET", async ()
   }
 });
 
-test("a body belongs only to the operation that matches first", async () => {
+test.each([false, true])("a body belongs only to the first operation (custom error handler: %s)", async (customError) => {
   const app = api();
-  app.post("/api/v1/new/action", (c) => c.body(null, 204));
-  app.post("/api/v1/new/:id", jsonBody(z.object({})), (c) => c.body(null, 204));
+  const routes = new Hono();
+  if (customError) routes.onError((_, c) => c.text("error", 500));
+  routes.post("/action", (c) => c.body(null, 204));
+  routes.post("/:id", jsonBody(z.object({})), (c) => c.body(null, 204));
+  app.route("/api/v1/new", routes);
   const init = { method: "POST", body: "{}", headers: { "Content-Type": "application/json" } };
   expect((await app.request("/api/v1/new/one", init)).status).toBe(204);
   await expectProblem(await app.request("/api/v1/new/action", init), 400, "invalid_request", "body");

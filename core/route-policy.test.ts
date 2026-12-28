@@ -784,13 +784,15 @@ function jsonCall(route: string, ids: Ids) {
   return { ...call, body: call.body };
 }
 
+const profileJson = 'application/json; profile="urn:example:a,b"';
 const jsonTypes = [
+  profileJson, "application/json; charset=utf-8, text/plain",
   "application/json", "application/json; charset=utf-8", "Application/JSON", "application/merge-patch+json",
   "application/json;", "application/json ; charset=utf-8", "application/foo_bar+json",
 ];
 
 test.each(jsonRoutes)("%s checks the media type before parsing JSON", async (route) => {
-  const { apps, credentials, ids } = await world();
+  const { apps, credentials, ids, deps } = await world();
   const { method, path, headers, body } = jsonCall(route, ids);
   const request = (type?: string, text?: string) => apps.api.request(BASE_URL + path, {
     method, headers: { ...credentials.owner, ...headers, ...(type && { "Content-Type": type }) },
@@ -801,11 +803,12 @@ test.each(jsonRoutes)("%s checks the media type before parsing JSON", async (rou
     await expectHttpProblem(await request(type, JSON.stringify({ ...body, extra: 1 })), 400, "invalid_request", "extra");
   }
   for (const type of ["text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=test",
-    "text/plain; x=application/json", "application/jsonp", "application/json; charset=utf-8, text/plain", undefined]) {
+    "text/plain; x=application/json", "application/jsonp", "application/json, text/plain", undefined]) {
     const refused = await expectHttpProblem(await request(type, JSON.stringify(body)), 415, "unsupported_media_type");
     expect(refused).toMatchObject({ title: "Unsupported Media Type" });
   }
-  await expectHttpProblem(await request("application/json", ""), 400, "invalid_json");
+  for (const type of ["application/json", profileJson]) await expectHttpProblem(await request(type, ""), 400, "invalid_json");
+  if (route.endsWith("/complete")) expect(await deps.uploadSessions.find(ids.uploadSession)).toBeTruthy();
   for (const res of [await request(), await request("text/plain", "")]) {
     if (route.endsWith("/signed-urls")) expect(res.status).toBe(200);
     else if (route.endsWith("/complete")) expect(res.status).toBe(201);

@@ -28,7 +28,7 @@ function hasBody(c: Context) {
 // Match Hono's JSON validator, including structured suffixes and media type parameters.
 export function jsonContent(c: Context, optional = false): boolean | Response {
   const type = c.req.header("Content-Type") ?? "";
-  if (!type.includes(",") && /^application\/([\w.-]+\+)?json$/i.test(type.split(";", 1)[0].trim())) return true;
+  if (/^application\/([\w.-]+\+)?json$/i.test(type.split(";", 1)[0].trim())) return true;
   if (hasBody(c)) return problem(c, "unsupported_media_type", "Send JSON with Content-Type: application/json.");
   return optional ? false : invalidField(c, "body", "A JSON body is required.");
 }
