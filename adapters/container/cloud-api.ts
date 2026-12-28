@@ -1,4 +1,4 @@
-const TIMEOUT_MS = 30_000;
+export const CALL_TIMEOUT_MS = 30_000;
 
 /**
  * A refused or failed call to the API of a cloud. It holds no text of the
@@ -22,7 +22,7 @@ export async function callForJson(operation: string, request: Request, codeOf: (
   let response: Response;
   let body: unknown;
   try {
-    response = await fetch(request, { redirect: "error", signal: AbortSignal.timeout(TIMEOUT_MS) });
+    response = await fetch(request, { redirect: "error", signal: AbortSignal.timeout(CALL_TIMEOUT_MS) });
     const text = await response.text();
     body = text === "" ? {} : parse(text);
   } catch (e) {

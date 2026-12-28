@@ -45,7 +45,7 @@ beforeEach(async () => {
   presigned = {
     generatePutUrl: vi.fn(async (key: string) => ({ url: key, headers: {} })),
     createMultipartUpload: async () => "mp",
-    generateUploadPartUrl: async (key) => key,
+    generateUploadPartUrl: vi.fn(async (key: string) => key),
     completeMultipartUpload: async (key) => { await put(key); },
     abortMultipartUpload: async () => {},
   };
@@ -99,8 +99,8 @@ describe("creating a session", () => {
 
   test("an object no completion claimed is removed a day after its URL has expired, not before", async () => {
     const size = 10 * HOUR_SECONDS * 2 * 1024 * 1024; // a ten-hour upload window
-    const { key } = await create({ size });
-    const lifetime = vi.mocked(presigned.generatePutUrl).mock.calls[0][2] * 1000;
+    const { key } = await create({ size, partCount: 2 });
+    const lifetime = vi.mocked(presigned.generateUploadPartUrl).mock.calls[0][3] * 1000;
     expect(lifetime).toBe(10 * HOUR_SECONDS * 1000);
     await put(key);
     const now = Date.now();
@@ -278,15 +278,16 @@ describe("rows the ledger was not told of", () => {
     expect(await refs.find(key)).toBeNull();
   });
 
-  test("a key given up for wrong bytes is kept if the previous release completes the session after all", async () => {
+  test("a file that was refused is kept if the previous release completes the session after all", async () => {
     const { id, key } = await create({ sha256: SHA });
     await put(key, "other bytes");
-    const giveUp = refs.giveUp.bind(refs);
-    vi.spyOn(refs, "giveUp").mockImplementationOnce(async (...args) => {
-      await giveUp(...args);
-      // Read by the other release before the key was given up, written after.
+    const cancel = refs.cancel.bind(refs);
+    vi.spyOn(refs, "cancel").mockImplementationOnce(async (...args) => {
+      const cancelled = await cancel(...args);
+      // Read by the other release before the upload was closed, written after.
       vi.spyOn(metadata, "find").mockResolvedValueOnce(null);
       await previous.completeSession(id, SCOPES);
+      return cancelled;
     });
     await expect(complete(id)).rejects.toMatchObject({ name: "ChecksumMismatchError" });
     await sweep(Date.now() + LATER);

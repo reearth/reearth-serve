@@ -22,7 +22,7 @@ import type { MemberAdmin, MemberStore } from "../../core/member/repository";
 import { MAX_RETRIES } from "../../core/job/retry-budget";
 import { NO_QUOTAS, type StorageQuotas } from "../../core/usage/quota";
 import { workspaceUsageScope } from "../../core/usage/scope";
-import { admitUsage } from "./usage";
+import { admitSession, admitUsage } from "./usage";
 import type { Row, SqlClient, SqlResult, SqlValue } from "../../core/sql/port";
 import { compatDeleteByProject } from "./compat";
 import { storageKey } from "../../core/asset/usecase/shared";
@@ -1039,6 +1039,10 @@ export class SqlStorageUsageStore implements StorageUsageStore {
 
   async admit(scopes: string[], sizeBytes: number, upload?: string): Promise<void> {
     await admitUsage(this.db, this.quotas, scopes, sizeBytes, upload);
+  }
+
+  async admitSession(scopes: string[], sizeBytes: number): Promise<number | null> {
+    return admitSession(this.db, this.quotas, scopes, sizeBytes);
   }
 
   async get(scope: string): Promise<StorageUsage | null> {

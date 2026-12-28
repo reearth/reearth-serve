@@ -31,6 +31,7 @@ export function registerDeleteRoute(app: Hono<AppEnv>) {
       await deleteAsset(c.get("writes"), c.get("storage"), asset, {
         usageScopes: usageScopes(access.project),
         pendingCleanup: c.get("pendingCleanup"),
+        afterAnswer: c.get("afterAnswer"),
         siteHosts: siteHostDeps(c),
       });
 

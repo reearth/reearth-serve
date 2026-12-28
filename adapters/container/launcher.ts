@@ -21,10 +21,19 @@ export type LauncherParts = {
   phaseOf(jobId: string): Promise<JobPhase>;
 };
 
+/** Lets one of the servers that share a database do something at a time. `token` names the holder. */
+export interface Leases {
+  /** False while somebody else holds `key`. */
+  takeLease(key: string, token: string, seconds: number): Promise<boolean>;
+  /** Starts the lease anew. False when somebody else may have held `key` since. */
+  extendLease(key: string, token: string, seconds: number): Promise<boolean>;
+  releaseLease(key: string, token: string): Promise<void>;
+}
+
 /** The parsed settings of a launcher, waiting for the rest of the server. */
 export type LauncherSetup = {
   kind: string;
   /** The platform gives a server one port only, so `SERVE_SIDE` takes the place of `INTERNAL_PORT`. */
   onePort?: true;
-  create(parts: LauncherParts): RunLauncher;
+  create(parts: LauncherParts & { leases: Leases }): RunLauncher;
 };

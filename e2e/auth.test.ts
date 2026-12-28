@@ -118,6 +118,30 @@ describe("authentication", { skip: !mockOidcAvailable }, () => {
   });
 });
 
+describe("a program that SERVICE_CLIENTS lists", { skip: !mockOidcAvailable }, () => {
+  const call = async (token: string, method: string, path: string, body?: unknown) => {
+    const res = await fetch(`${BASE}/api/v1${path}`, {
+      method,
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json() };
+  };
+
+  test("signs in as itself, reaches no other workspace and creates none", async () => {
+    const program = await signToken({ sub: "e2e-program@clients", azp: "e2e-program" });
+    expect(await call(program, "GET", "/me")).toEqual({ status: 200, body: { user: { sub: "e2e-program@clients" }, workspaces: [] } });
+    expect(await call(program, "GET", "/projects?workspaceId=e2e-workspace")).toEqual({ status: 200, body: { projects: [] } });
+    expect((await call(program, "POST", "/workspaces", { name: "W" })).status).toBe(405);
+    const projectId = await createProjectForAuth(await signToken({ sub: "owner-user" }), "not-the-programs");
+    expect((await call(program, "GET", `/projects/${projectId}`)).status).toBe(404);
+  });
+
+  test("a person's token from the same client is refused", async () => {
+    expect((await call(await signToken({ sub: "owner-user", azp: "e2e-program" }), "GET", "/me")).status).toBe(401);
+  });
+});
+
 describe("project API (requires auth)", { skip: !mockOidcAvailable }, () => {
   test("list projects without auth → 401", async () => {
     const res = await fetch(`${BASE}/api/v1/projects`);

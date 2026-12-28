@@ -12,12 +12,15 @@ import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { UnsecuredJWT } from "jose";
 
-const saved = vi.hoisted(() => ({ session: "s1", login: null as string | null }));
+const saved = vi.hoisted(() => ({ session: "s1", login: null as string | null, wait: undefined as Promise<void> | undefined }));
 const bearer = (sub: string, exp = 0) => `Bearer ${new UnsecuredJWT({ sub, exp }).encode()}`;
 
 vi.mock("./helpers", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./helpers")>()),
-  commonHeaders: async () => (saved.login ? { Authorization: saved.login } : { "X-Session-Id": saved.session }),
+  commonHeaders: async () => {
+    await saved.wait;
+    return saved.login ? { Authorization: saved.login } : { "X-Session-Id": saved.session };
+  },
   adoptSessionId: () => {},
 }));
 
@@ -41,6 +44,7 @@ type Reply = { status: number; json?: unknown; headers?: Record<string, string> 
 function fakeServer(respond: (req: Recorded, index: number) => Reply) {
   const requests: Recorded[] = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit = {}) => {
+    init.signal?.throwIfAborted();
     const body = init.body ? new Uint8Array(await new Response(init.body).arrayBuffer()) : new Uint8Array(0);
     const req: Recorded = {
       method: init.method ?? "GET",
@@ -50,12 +54,17 @@ function fakeServer(respond: (req: Recorded, index: number) => Reply) {
     };
     requests.push(req);
     const reply = respond(req, requests.length - 1);
+    init.signal?.throwIfAborted();
     return new Response(reply.json === undefined ? null : JSON.stringify(reply.json), {
       status: reply.status, headers: { "Content-Type": "application/json", ...reply.headers },
     });
   }));
   return requests;
 }
+
+/** The calls that cancel an upload, and all others. */
+const cancels = (requests: Recorded[]) => requests.filter(({ method }) => method === "DELETE");
+const sent = (requests: Recorded[]) => requests.filter(({ method }) => method !== "DELETE");
 
 const deps = () => ({ sleep: vi.fn(async (_ms: number) => {}), log: vi.fn(), now: () => 0 });
 const assetResult = { asset: { id: "a1" }, url: "http://x/files/a1/f" };
@@ -64,6 +73,7 @@ const conflict = (code: string) => ({ status: 409, json: { error: code, code } }
 beforeEach(() => {
   saved.session = "s1";
   saved.login = null;
+  saved.wait = undefined;
   vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 });
 afterEach(() => {
@@ -333,6 +343,79 @@ describe("upload sessions", () => {
     await expect(uploadViaSession("http://srv", session(p), deps())).rejects.toThrow(/predates this CLI/);
   });
 
+  describe("are cancelled", () => {
+    const p = () => session(preparePayload("photo.png", "image/png", new Uint8Array(5000)));
+    /** Starts `u1` for the session "started", and answers its store and its completion with `status`. */
+    const serverWith = (status: (req: Recorded) => number) => fakeServer((req) => {
+      if (req.url.endsWith("/uploads")) return { status: 201, headers: { "X-Session-Id": "started" }, json: { uploadId: "u1", url: "http://store/put", method: "PUT", headers: {}, expiresAt: 0 } };
+      return { status: status(req), ...(req.method !== "DELETE" && { json: assetResult }) };
+    });
+
+    test.each([
+      ["the store refuses the file", (req: Recorded) => (req.method === "PUT" ? 403 : 204), /Direct upload to storage failed/],
+      ["the completion is refused", (req: Recorded) => (req.method === "PUT" ? 200 : req.method === "POST" ? 413 : 204), /Upload completion failed/],
+      ["the cancel call gets no answer either", (req: Recorded) => {
+        if (req.method === "DELETE") throw new TypeError("fetch failed");
+        return 403;
+      }, /Direct upload to storage failed/],
+    ])("when %s, under the session that owns it, with the first error reported", async (_, status, error) => {
+      const requests = serverWith(status);
+      await expect(uploadViaSession("http://srv", p(), deps())).rejects.toThrow(error);
+      expect(cancels(requests)).toMatchObject([{ url: "http://srv/api/v1/assets/uploads/u1", headers: { "X-Session-Id": "started" } }]);
+    });
+
+    test("not after it was completed, nor when none was started", async () => {
+      const done = serverWith((req) => (req.method === "PUT" ? 200 : 201));
+      await uploadViaSession("http://srv", p(), deps());
+      const refused = fakeServer(() => ({ status: 413, json: { error: "full" } }));
+      await expect(uploadViaSession("http://srv", p(), deps())).rejects.toThrow(/creation failed/);
+      expect([...cancels(done), ...cancels(refused)]).toEqual([]);
+      expect(process.listenerCount("SIGINT")).toBe(0);
+    });
+
+    test("once on Ctrl-C, and nothing else is sent", async () => {
+      const exit = vi.spyOn(process, "exit").mockImplementation((() => {}) as never);
+      const requests = serverWith((req) => {
+        if (req.method === "PUT") process.emit("SIGINT");
+        return req.method === "DELETE" ? 204 : 200;
+      });
+      const d = deps();
+      await expect(uploadViaSession("http://srv", p(), d)).rejects.toThrow();
+      expect(d.sleep).not.toHaveBeenCalled();
+      expect(exit).toHaveBeenCalledWith(130);
+      expect(requests.map(({ method }) => method)).toEqual(["POST", "PUT", "DELETE"]);
+      expect(process.listenerCount("SIGINT")).toBe(0);
+    });
+
+    test("without another try of a part after Ctrl-C", async () => {
+      vi.spyOn(process, "exit").mockImplementation((() => {}) as never);
+      const requests = fakeServer((req) => {
+        if (req.url.endsWith("/uploads")) return { status: 201, json: { uploadId: "u1", parts: [{ partNumber: 1, url: "http://store/p1" }], expiresAt: 0 } };
+        if (req.method === "PUT") process.emit("SIGINT");
+        return { status: req.method === "DELETE" ? 204 : 503 };
+      });
+      await expect(uploadViaSession("http://srv", p(), deps())).rejects.toThrow();
+      expect(requests.map(({ method }) => method)).toEqual(["POST", "PUT", "DELETE"]);
+    });
+
+    test("without waiting longer than the limit, also for the headers of the call", async () => {
+      const limit = new AbortController();
+      const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
+      saved.login = "Bearer t";
+      const requests = fakeServer((req) => {
+        if (req.method === "POST") return { status: 201, json: { uploadId: "u1", url: "http://store/put", method: "PUT", headers: {}, expiresAt: 0 } };
+        // Refreshing a login can take long.
+        saved.wait = new Promise(() => {});
+        return { status: 403 };
+      });
+      const failed = expect(uploadViaSession("http://srv", p(), deps())).rejects.toThrow(/Direct upload to storage failed/);
+      await vi.waitFor(() => expect(timeout).toHaveBeenCalled());
+      limit.abort();
+      await failed;
+      expect(cancels(requests)).toEqual([]);
+    });
+  });
+
   describe("the single PUT", () => {
     const p = () => session(preparePayload("photo.png", "image/png", new Uint8Array(5000)));
     const store = (answers: (number | null)[]) => fakeServer((req) => {
@@ -373,14 +456,14 @@ describe("upload sessions", () => {
     test.each([[[null, null, null], /fetch failed/], [[500, 503, 500], /failed \(500\)/]])("is sent three times at most: %j", async (answers, error) => {
       const requests = store(answers);
       await expect(uploadViaSession("http://srv", p(), deps())).rejects.toThrow(error);
-      expect(requests).toHaveLength(4);
+      expect(sent(requests)).toHaveLength(4);
     });
 
     test.each([[[403]], [[412]], [[501]], [[429, 412]], [[409, 412]]])("is an error, and is not sent again: %j", async (answers) => {
-      const sent = answers.length;
+      const { length } = answers;
       const requests = store(answers);
       await expect(uploadViaSession("http://srv", p(), deps())).rejects.toThrow(/failed \((403|412|501)\)/);
-      expect(requests).toHaveLength(1 + sent);
+      expect(sent(requests)).toHaveLength(1 + length);
     });
   });
 
@@ -400,7 +483,7 @@ describe("upload sessions", () => {
     const p = preparePayload("photo.png", "image/png", new Uint8Array(5000));
     expect(await uploadViaSession("http://srv", session(p), deps())).toEqual(assetResult);
     expect(requests.map((r) => new URL(r.url).pathname)).toEqual([
-      "/api/v1/assets/uploads", "/put", "/api/v1/assets/uploads/u1/complete",
+      "/api/v1/assets/uploads", "/put", "/api/v1/assets/uploads/u1/complete", "/api/v1/assets/uploads/u1",
       "/api/v1/assets/uploads", "/put", "/api/v1/assets/uploads/u2/complete",
     ]);
   });
@@ -460,7 +543,7 @@ describe("versions through a session", () => {
       ? { status: 201, json: { uploadId: "u1", url: "http://store/put", method: "PUT", headers: {}, expiresAt: 0 } }
       : req.method === "PUT" ? { status: 200 } : { status: 404, json: { error: "Upload session not found" } }));
     await expect(uploadVersionViaSession("http://srv", "a1", upload(), 0, deps())).rejects.toThrow(/Upload session not found/);
-    expect(requests).toHaveLength(3);
+    expect(sent(requests)).toHaveLength(3);
   });
 
   test("too few part URLs for the file: nothing is sent", async () => {
@@ -468,7 +551,7 @@ describe("versions through a session", () => {
     const requests = fakeServer(() => ({ status: 201, json: { uploadId: "u1", expiresAt: 0, parts: [{ partNumber: 1, url: "http://store/1" }] } }));
     const large = { ...upload(), originalSize: size, source: { size, read: async () => new Uint8Array(1) } };
     await expect(uploadVersionViaSession("http://srv", "a1", large, 0, deps())).rejects.toThrow(/too few/);
-    expect(requests).toHaveLength(1);
+    expect(sent(requests)).toHaveLength(1);
   });
 });
 

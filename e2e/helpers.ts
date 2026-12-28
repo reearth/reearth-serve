@@ -75,6 +75,7 @@ export async function uploadFile(
  */
 export async function signToken(claims: {
   sub?: string;
+  azp?: string;
   email?: string;
   name?: string;
   expiresIn?: string;

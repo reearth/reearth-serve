@@ -3,8 +3,12 @@ import { SERVICE_ROLES, type ServiceClient, type ServiceClients } from "./types"
 
 const SETTING = "SERVICE_CLIENTS";
 
-/** Kept for the user ids of programs. No person's `sub` may start with it. */
 const SERVICE_ID_PREFIX = "service:";
+
+/** `holderOf` refuses a person's `sub` of this form. */
+export function serviceUserId(clientId: string): string {
+  return `${SERVICE_ID_PREFIX}${clientId}`;
+}
 
 const identifier = z.string().regex(/^[\x21-\x7e]+$/, "must be printable ASCII without spaces");
 const clientSchema = z.strictObject({

@@ -288,7 +288,8 @@ uses. Five rules hold at every moment:
    more after it was sent, by its own clock. Otherwise one that is executed a
    second time after the sweep would bring the key back without its object.
 2. `ready` means that the bytes are stored and their hash is confirmed. A
-   reservation is `uploading`.
+   reservation is `uploading`. One that was cancelled or refused while
+   its URL still works is `cancelled`: no row can use it, and the sweep treats it alike.
 3. A row takes its bytes only from its own upload's `uploading` reservation
    or from a `ready` blob. The check is part of the batch that writes the row;
    when it fails, nothing of the batch is written.
@@ -304,6 +305,7 @@ uses. Five rules hold at every moment:
      │                                                              ▲
      ├── classic row written ──▶ (no record)                        │
      ├── given up, shared or adopted ──▶ retired ───────────────────┤
+     ├── cancelled while its URL works ──▶ cancelled ───────────────┤
      └── never finished ────────────────────────────────────────────┘
 ```
 
@@ -336,13 +338,30 @@ otherwise have the sweep delete an object in use.
   is refused.
 - **Deleting an asset** retires its classic key in the same batch, with a
   grace period that starts no earlier than the last possible expiry of a URL
-  for it. Until then a client can still put an object there. The classic keys of
-  its versions are retired the same way, except those of versions older than
-  two days: a write that began before the URL expired has had a day to end.
+  for it, an hour after the upload began. Until then a client can still put an
+  object there. The URLs of an upload in parts can live longer, but write
+  nothing once the parts are joined. The classic keys of its versions are
+  retired the same way, except those of versions older than 25 hours: a write
+  that began before the URL expired has had a day to end.
   Deleting a version from 1 on at a classic key retires it too, with the same
   start of the grace period, and so does deleting version 0 (ADR-005). The
   sweep spares the key of an asset row that has no blob, except when version 0
   of that asset was deleted.
+- **An object that arrives after the delete** is not counted by any quota
+  (ADR-004), so it does not wait for the sweep. The cleanup deletes the object
+  from an hour after the URL expired (`deleteResent`), and keeps the record for
+  the sweep, which takes what a very slow write brings in later. When the URL
+  expired is worked out from the row: an hour after its `createdAt`, which for a
+  version is its completion. A key is done after one delete that worked, and a
+  key that was retired after its URL had expired by then is not looked at. A
+  run takes up to 50 keys in no fixed order, so keys that the store refuses do
+  not hold up the others, but a long list takes several runs. Keys whose row is
+  there are skipped, also when that row has a blob by now: a reader may still
+  have the object open.
+- **URLs signed by an older release** can live up to 24 hours for a single upload
+  with a declared size above 7 GiB. For a day after the upgrade, what arrives
+  through one after the look above is left to the sweep, and a write that ends
+  after the sweep leaves an object without a record.
 - **A failed row write** does not delete anything, because the write may have
   been applied or may still arrive. The upload gives its keys up instead: the
   ledger refuses while the row exists, and once the keys are given up the row
@@ -358,9 +377,9 @@ otherwise have the sweep delete an object in use.
   died) records the index in the same batch, for a later round or run to delete.
   Only these two do so. A zip whose row moved to a blob is `retired` as well,
   and that row still reads its index.
-- **A session whose hash turns out wrong, or whose object is labelled gzip and
-  is not**, is given up in the same way, and
-  the sweep deletes the object. A multipart upload is not finished once its
+- **A session whose hash or size turns out wrong, or whose object is labelled
+  gzip and is not**, ends like a cancelled one (see "Implementation status"),
+  and no row can use its key from then on. A multipart upload is not finished once its
   session has expired, because its reservation may be gone.
 - **A rejected verification, an expired asset and a deleted version** remove
   rows first, with the prefix of their files queued for cleanup in the same
@@ -469,6 +488,9 @@ It does not know the ledger, however:
 - The same slower reads are left when it completes a session that this release
   was refusing at the same moment: the sweep keeps the zip that the new row
   uses, and deletes the index that was given up with it.
+  An upload in parts has no file left when its row is written between the end
+  of the refused or cancelled upload and the delete of its file, which follow
+  each other at once. A row that is there before keeps its file.
 - A completion by one release that overlaps a completion and a deletion by
   the other can write the row again after its bytes are gone. Two
   overlapping completions can count usage twice. Two instances of the
@@ -615,17 +637,18 @@ before; there is no `blobs/` layer yet.
   every store does. Completion therefore
   trusts only what the store itself reports: when `head` returns a SHA-256
   for the object (R2 `checksums.sha256`), the row is `verified` (a
-  different hash from the declared one is answered with 422 and the object is
-  left to the sweep);
+  different hash from the declared one is answered with 422);
   when it does not, the declared hash is recorded as `pending`, or not at
   all while storage by hash is off (§7).
 - Presigned uploads of any kind: a presigned URL does not limit how much a
   client stores under it, so completion compares the stored size with the
-  declared one. A larger object is answered with 422 and left to the sweep,
-  like a mismatch, and the session stays spent: until its URL expires, a retry
-  gets the same answer. The declared size of an upload labelled gzip is the
-  size before compression, so there the object may be a seventh and 1 KiB
-  larger than declared.
+  declared one. A larger object is answered with 422, like a mismatch. The
+  declared size of an upload labelled gzip is the size before compression, so
+  there the object may be a seventh and 1 KiB larger than declared.
+- A completion that refuses the object ends the upload as a cancel does
+  (ADR-004). An object that came in parts is deleted at once. A single one goes
+  with its reservation, which is `cancelled` until then. A retry gets the same
+  answer while the record of the session is there.
 - Reads: `/files` sends `X-Content-SHA256` (CORS-exposed) only when the body
   is the upload's own stored bytes (whole, ranged, or gzip passed through),
   the row is `verified`, and the object was not replaced since completion (§5);
@@ -1016,8 +1039,8 @@ an original uses, and the file listing passes them on.
   at completion. Swapping the bytes back and forth around that check can still
   leave the uploader's own file with the tag of other bytes.
 - Adoption keeps two copies of the bytes, the blob and the retired classic
-  object, until a day after the upload's last URL could have expired: at most
-  two days of double storage.
+  object, until a day after the switch, or after the upload's URL expired when
+  that is later.
 - The commit of a resumable or multipart upload (ADR-019) whose row write reports an error decides
   by reading the row back whether to keep its bytes. A write that arrives after
   that check leaves a row without bytes, and a failed delete there leaves bytes
@@ -1031,8 +1054,8 @@ an original uses, and the file listing passes them on.
   leave an object at a classic key with no record of it. Under `blobs/` the
   listing finds such an object; under `assets/` nothing does.
 - An asset deleted soon after a direct upload, with each of its versions
-  from the last two days at a classic key, and any version from 1 on deleted at one, leaves a `retired` record for a
-  key that no URL was ever issued for. The sweep drops it within two days,
+  from the last 25 hours at a classic key, and any version from 1 on deleted at one, leaves a `retired` record for a
+  key that no URL was ever issued for. The sweep drops it about a day later,
   or later when more is deleted than its rounds can take.
 - The CLI's wait for a pending first upload is 30 minutes by default. Hashing
   a 250 GiB upload can take about that long once the container is running, so

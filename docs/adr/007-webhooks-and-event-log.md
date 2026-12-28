@@ -101,7 +101,10 @@ An event is a fact about a change that was committed.
   the log.
 - **A filter** is an exact type, a prefix such as `asset.version.*`, or `*`.
 
-**Actors.** `user`, `service` (a compatibility credential) and `system`. A user
+**Actors.** `user`, `service` and `system`. A `service` is a compatibility
+credential, by its ID, or a program that `SERVICE_CLIENTS` lists
+([ADR-016](016-external-directory-authorization.md) decision 11), as
+`client:<clientId>`. A user
 is recorded by a random ID that Serve creates for each user and project, because
 the user's own ID can be the identity provider's `sub`, whose format Serve does
 not control. The table `event_actors` says who is behind the ID. The query API

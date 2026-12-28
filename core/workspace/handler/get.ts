@@ -26,6 +26,8 @@ export function registerGetRoute(app: Hono<AppEnv>) {
         return c.json({ error: "Authentication required" }, 401);
       }
 
+      if (user.clientId) return c.json({ error: "Workspace not found" }, 404);
+
       const { id } = c.req.valid("param");
       const access = await authorizeWorkspace(accessCtx(c), id, "read");
       if (!access.ok) return deniedResponse(c, access, { notFound: "Workspace not found" });

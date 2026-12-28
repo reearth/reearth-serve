@@ -1,5 +1,5 @@
 import { AssetGone, AssetStillNeeded, HoldLost, NotCurrent, ProjectGone, type AtomicWrites, type OriginalSource, type Published } from "../../core/asset/repository";
-import { MAX_UPLOAD_EXPIRY_SECONDS } from "../../core/asset/usecase/create-upload-session";
+import { SINGLE_UPLOAD_EXPIRY_SECONDS } from "../../core/asset/usecase/create-upload-session";
 import type { AssetVersion } from "../../core/asset/model";
 import { generateId } from "../../core/asset/usecase/shared";
 import type { Job } from "../../core/job/model";
@@ -30,7 +30,7 @@ import {
   blobAdoptStatements, blobReleaseForAssetStatements, blobReleaseForVersionStatements, classicRetireForVersionsStatement, classicRetireStatement, originalStatements, reservedKey,
   type SqlGuard,
 } from "./blob-refs";
-import { classicRetirement, originalKey } from "../../core/blob/model";
+import { classicRetirement, linkOver, originalKey } from "../../core/blob/model";
 import { EventRecorder, type EventDraft } from "./events";
 import {
   activeVersionChanged, assetCreated, assetDeleted, assetStatusChanged, assetUpdated, siteHostsReleasedWithAsset, versionCreated,
@@ -177,7 +177,7 @@ export class SqlAtomicWrites implements AtomicWrites {
     statements.push(
       ...blobReleaseForAssetStatements(asset.id, now),
       classicRetireStatement("assets", asset.id, classicRetirement(asset, now), now),
-      classicRetireForVersionsStatement(asset.id, MAX_UPLOAD_EXPIRY_SECONDS * 1000, now),
+      classicRetireForVersionsStatement(asset.id, SINGLE_UPLOAD_EXPIRY_SECONDS * 1000, now),
     );
     const releaseIndex = statements.length;
     statements.push(
@@ -265,8 +265,7 @@ function deleteLaterSteps(version: AssetVersion, usageScopes: string[], cleanup:
     ...blobReleaseForVersionStatements(version.id, now),
     classicRetireStatement("asset_versions", version.id, {
       key: originalKey({ ...version, blobKey: null }),
-      // A session's URL can still write the key until it expires.
-      since: Math.max(now, version.createdAt + MAX_UPLOAD_EXPIRY_SECONDS * 1000),
+      since: linkOver(version.createdAt, now),
     }, now),
     ...cleanup.map(({ prefix, queuedAt }) => ({ sql: CLEANUP_PENDING_ADD_SQL, args: [prefix, queuedAt] })),
     raiseVersionMarkStatement(version.assetId),

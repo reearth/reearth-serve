@@ -76,7 +76,7 @@ export type ListScope =
   | { kind: "session"; sessionId: string }
   | { kind: "project"; projectId: string }
   | { kind: "workspace"; workspaceId: string }
-  | { kind: "visible"; workspaceIds: readonly string[]; ownerId: string };
+  | { kind: "visible"; workspaceIds: readonly string[]; ownerId: string | null };
 
 export interface ListOptions {
   scope: ListScope;
@@ -390,6 +390,8 @@ export interface StorageUsageStore {
    * session reserved: what it holds itself is then not counted a second time.
    */
   admit(scopes: string[], sizeBytes: number, upload?: string): Promise<void>;
+  /** The same for a presigned session that declares `sizeBytes`. Returns the most that it can hold, null without a quota. */
+  admitSession(scopes: string[], sizeBytes: number): Promise<number | null>;
   /** `assetCount` is the number of assets added or removed: 0 for a version. */
   increment(scope: string, sizeBytes: number, assetCount: number): Promise<void>;
   decrement(scope: string, sizeBytes: number, assetCount: number): Promise<void>;
@@ -479,5 +481,6 @@ export interface PresignedUrlGenerator {
   createMultipartUpload(key: string, contentType: string, options?: { contentEncoding?: string }): Promise<string>;
   generateUploadPartUrl(key: string, uploadId: string, partNumber: number, expiresInSeconds: number): Promise<string>;
   completeMultipartUpload(key: string, uploadId: string, parts: UploadPart[]): Promise<void>;
+  /** Afterwards the store takes no more parts. An upload that is over already is no error. */
   abortMultipartUpload(key: string, uploadId: string): Promise<void>;
 }

@@ -30,8 +30,11 @@ export function tenancyMiddleware(tenancy: Tenancy) {
 }
 
 export function requireTenancyAdmin(c: Context<AppEnv>): TenancyAdmin | Response {
-  return c.get("tenancy").admin
-    ?? c.json({ error: "Workspaces and members are managed by an external directory" }, 405);
+  return c.get("tenancy").admin ?? c.json({
+    error: c.get("user")?.clientId
+      ? "A service client cannot manage workspaces or members"
+      : "Workspaces and members are managed by an external directory",
+  }, 405);
 }
 
 export function tenancyErrorResponse(err: Error, c: Context<AppEnv>): Response | null {
@@ -75,7 +78,7 @@ if (import.meta.vitest) {
       c.set("caller", caller);
       await next();
     });
-    app.use("*", tenancyMiddleware(withServiceClients(tenancy)));
+    app.use("*", tenancyMiddleware(withServiceClients(tenancy, { check: vi.fn() })));
     app.get("/api/v1/me", (c) => c.json({ user: c.get("user") }));
     app.get("/api/v1/health", (c) => c.json({ user: c.get("user") }));
     app.post("/api/v1/workspaces", (c) => {

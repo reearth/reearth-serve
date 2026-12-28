@@ -66,6 +66,11 @@ export async function authorizeWorkspace(
   });
 }
 
+/** A program owns no project. */
+export function ownerIdOf(user: AuthUser): string | null {
+  return user.clientId ? null : user.id;
+}
+
 export async function authorizeProject(
   ctx: AccessContext,
   projectId: string,
@@ -77,7 +82,8 @@ export async function authorizeProject(
   if (!project) return notFound;
   const { workspaceId } = project;
   if (!workspaceId) {
-    return project.ownerId === user.id ? { ok: true, value: project } : notFound;
+    const ownerId = ownerIdOf(user);
+    return ownerId !== null && project.ownerId === ownerId ? { ok: true, value: project } : notFound;
   }
   return timed<Decision<Project>>(ctx.onDecision, { kind: "project", action }, async () => {
     const member = await ctx.members.find(workspaceId, user.id);

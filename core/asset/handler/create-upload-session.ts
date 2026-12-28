@@ -29,12 +29,12 @@ function lacksHash(file: CreateUploadSessionBody): boolean {
   return !file.sha256 && (file.partCount ?? 1) === 1;
 }
 
-/** Before any URL is signed. The reservation asks again and holds the room. A file the client gzips is stored smaller than declared, so only a full scope refuses it. */
+/** Before any URL is signed. The reservation asks again and holds the room. A file the client gzips is stored smaller than declared, so only a full scope refuses it. Returns what `admitSession` does. */
 async function admitDeclared(
   c: Context<AppEnv>, project: Project | null,
   file: Parameters<typeof gzippedByClient>[0],
-): Promise<void> {
-  await c.get("storageUsage").admit(usageScopes(project), gzippedByClient(file) ? 1 : file.size);
+): Promise<number | null> {
+  return c.get("storageUsage").admitSession(usageScopes(project), gzippedByClient(file) ? 1 : file.size);
 }
 
 export function registerCreateUploadSessionRoute(app: Hono<AppEnv>) {
@@ -82,7 +82,7 @@ export function registerCreateUploadSessionRoute(app: Hono<AppEnv>) {
       }
 
       const { project } = projectResult;
-      await admitDeclared(c, project, body);
+      const room = await admitDeclared(c, project, body);
 
       const sessionId = await c.get("startSession")();
       const result = await createUploadSession(sessions, presignedUrls, {
@@ -94,7 +94,7 @@ export function registerCreateUploadSessionRoute(app: Hono<AppEnv>) {
         contentEncoding: body.contentEncoding,
       }, ttlSeconds, {
         sessionId, projectId: project?.id ?? null, blobScope: uploadScope(c, project, sessionId, body.sha256), blobRefs: c.get("blobRefs"),
-        usageScopes: usageScopes(project), ...(body.skipExtraction && { skipExtraction: true }),
+        usageScopes: usageScopes(project), room, ...(body.skipExtraction && { skipExtraction: true }),
       });
       return c.json(result, 201);
     },
@@ -144,10 +144,10 @@ export function registerCreateVersionUploadSessionRoute(app: Hono<AppEnv>) {
 
       const { skipExtraction, ...file } = c.req.valid("json");
       if (lacksHash(file)) return c.json(HASH_REQUIRED, 400);
-      await admitDeclared(c, access.project, file);
+      const room = await admitDeclared(c, access.project, file);
       const result = await createUploadSession(c.get("uploadSessions"), presignedUrls, file, c.get("ttlSeconds"), {
         assetId: asset.id, sessionId: asset.sessionId, projectId: asset.projectId, skipExtraction, blobRefs: c.get("blobRefs"),
-        usageScopes: usageScopes(access.project),
+        usageScopes: usageScopes(access.project), room,
       });
       return c.json(result, 201);
     },
