@@ -193,7 +193,20 @@ CI runs on push/PR to `main`:
 - Go lint + tests for containers
 - Migration checks (`npm run db:check`)
 
-Deployment is triggered on push to `main`, once the `CI` job passes, which needs every other check to succeed, via `scripts/deploy.sh`:
+To compare the API locally, install oasdiff 1.46.0 and run both checks from the repository root after `npm run openapi:update`.
+
+```sh
+git fetch --no-tags origin main
+base=$(mktemp)
+git show FETCH_HEAD:docs/openapi.json > "$base"
+oasdiff breaking "$base" docs/openapi.json
+node --experimental-strip-types scripts/openapi-changes.ts "$base" docs/openapi.json
+rm "$base"
+```
+
+An oasdiff exit code of 1 indicates findings. The OpenAPI job reports possible breaking changes in the run summary and runs independently of the required `CI` job.
+
+Deployment is triggered on push to `main`, once the `CI` job passes, via `scripts/deploy.sh`:
 1. `deploy.sh build` builds the code. This step does not get `CLOUDFLARE_API_TOKEN`
 2. `deploy.sh deploy` applies the D1 migrations (`--remote`) and deploys the build to Cloudflare Workers
 
