@@ -3,7 +3,6 @@ import { EVENT_TYPES, isEventFilter } from "../core/event/model";
 import { DELIVERY_ERRORS, MAX_REPLAY } from "../core/webhook/model";
 import { MAX_URL_LENGTH } from "../core/webhook/target";
 import { component, enumComponent } from "./api";
-import { withPage } from "../core/page";
 import { paginationQuerySchema } from "./openapi";
 
 const eventTypeSchema = enumComponent("EventType", z.enum(EVENT_TYPES as [typeof EVENT_TYPES[number], ...typeof EVENT_TYPES]));
@@ -99,4 +98,4 @@ export const replayWebhookBodySchema = component("ReplayWebhookRequest", z.stric
   .describe(`Either \`eventIds\` or \`filter\`. One call replays at most ${MAX_REPLAY} events, oldest first; call again for the rest.`));
 
 export const webhookParamSchema = z.object({ id: z.string(), webhookId: z.string() });
-export const webhookDeliveryQuerySchema = paginationQuerySchema.in.extend({ status: deliveryStatusSchema.optional() }).transform(withPage);
+export const webhookDeliveryQuerySchema = paginationQuerySchema.extend({ status: deliveryStatusSchema.optional() });

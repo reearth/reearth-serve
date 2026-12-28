@@ -257,9 +257,9 @@ export class SqlJobStore implements JobStore {
     let bindIdx = binds.length + 1;
 
     let cursorClause = "";
-    if (options.after) {
+    if (options.cursor) {
       cursorClause = ` AND (created_at < ?${bindIdx} OR (created_at = ?${bindIdx} AND id < ?${bindIdx + 1}))`;
-      binds.push(options.after.position, options.after.id);
+      binds.push(options.cursor.position, options.cursor.id);
       bindIdx += 2;
     }
 
@@ -579,9 +579,9 @@ export class SqlMetadataStore implements MetadataStore {
     let bindIdx = binds.length + 1;
 
     let cursorClause = "";
-    if (options.after) {
+    if (options.cursor) {
       cursorClause = ` AND (created_at < ?${bindIdx} OR (created_at = ?${bindIdx} AND id < ?${bindIdx + 1}))`;
-      binds.push(options.after.position, options.after.id);
+      binds.push(options.cursor.position, options.cursor.id);
       bindIdx += 2;
     }
 
@@ -768,9 +768,9 @@ export class SqlVersionStore implements VersionStore {
 
     // The cursor's number is the version's, the order of the list. Uploads
     // finish in any order, so `created_at` can disagree with it.
-    if (options?.after) {
+    if (options?.cursor) {
       cursorCondition = ` AND version < ?${bindIdx}`;
-      binds.push(options.after.position);
+      binds.push(options.cursor.position);
       bindIdx += 1;
     }
 

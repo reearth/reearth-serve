@@ -1,4 +1,4 @@
-import { pageQuery, withPage } from "../core/page";
+import { pageQuery } from "../core/page";
 import { z } from "zod";
 import {
   assetMetadataSchema, assetUploadResultSchema, assetVersionSchema, jobSchema,
@@ -110,10 +110,10 @@ export const siteHostParamSchema = z.object({ id: z.string(), hostname: z.string
 // --- Query schemas ---
 
 export const paginationQuerySchema = pageQuery({ default: 20, max: 100 });
-export const scopedListQuerySchema = paginationQuerySchema.in.extend({
+export const scopedListQuerySchema = paginationQuerySchema.extend({
   workspaceId: z.string().optional(),
   projectId: z.string().optional(),
-}).transform(withPage);
+});
 
 export const projectListQuerySchema = z.object({
   workspaceId: z.string().optional(),

@@ -4,6 +4,7 @@ import { createSqliteClient } from "../adapters/memory/sqlite-node";
 import { buildNodeRuntime } from "../runtime/node/deps";
 import { createApp } from "./app";
 import { expectProblem } from "./errors.testing";
+import { LEFT_OUT_PERIOD_MS } from "./webhook/model";
 
 const db = createSqliteClient();
 const { deps } = buildNodeRuntime({
@@ -54,9 +55,17 @@ describe.each([
 
   test("cursor accepts only a complete page position", async () => {
     for (const cursor of ["", "!", previous + " ", btoa("1:"), btoa("1"), btoa("1.5:id"), btoa("-1:id"),
-      btoa("01:id"), btoa("1:id").replace(/=+$/, ""), btoa("9007199254740992:id"), btoa("1:" + "a".repeat(200))]) {
+      btoa("01:id"), btoa("1:id").replace(/=+$/, ""), btoa("9007199254740992:id")]) {
       await expectProblem(await get(String(new URLSearchParams({ cursor }))), 400, "invalid_request", "cursor");
     }
+  });
+
+  test("cursor accepts up to 1024 characters", async () => {
+    const atLimit = btoa("1:" + "a".repeat(766));
+    const overLimit = btoa("1:" + "a".repeat(767));
+    expect(atLimit).toHaveLength(1024);
+    expect((await get("cursor=" + encodeURIComponent(atLimit))).status).toBe(200);
+    await expectProblem(await get("cursor=" + encodeURIComponent(overLimit)), 400, "invalid_request", "cursor");
   });
 
   test("a cursor can mark the start of the numbering", async () => {
@@ -86,6 +95,31 @@ describe.each([
     }
     expect(ids).toEqual(Array.from({ length: 250 }, (_, i) => "i" + String(250 - i).padStart(3, "0")));
   });
+});
+
+test("delivery cursors resume after a left-out delivery and a long ID", async () => {
+  const endpoint = "wh_" + "a".repeat(32);
+  const now = 1_780_000_000_000;
+  const longId = "b".repeat(200);
+  const id = `whd_left_out_${endpoint}_${Math.floor(now / LEFT_OUT_PERIOD_MS)}`;
+  await db.execute(`INSERT INTO webhook_endpoints (id, project_id, url, events, secret, created_at, updated_at)
+    VALUES (?1, 'p', 'https://example.test', '[]', 'fixture', 1, 1)`, [endpoint]);
+  await db.execute(`INSERT INTO webhook_deliveries
+    (id, endpoint_id, project_id, event_id, event_type, kind, state, next_attempt_at, error, left_out, created_at, updated_at)
+    VALUES (?1, ?2, 'p', 'e3', 'asset.created', 'event', 'dead', ?3, 'project_limit', 1, ?3, ?3),
+           (?4, ?2, 'p', 'e2', 'asset.created', 'event', 'succeeded', 2, NULL, 0, 2, 2),
+           ('older', ?2, 'p', 'e1', 'asset.created', 'event', 'succeeded', 1, NULL, 0, 1, 1)`, [id, endpoint, now, longId]);
+
+  const path = `/api/v1/projects/p/webhooks/${endpoint}/deliveries?limit=1`;
+  const page = z.object({ deliveries: z.array(z.object({ id: z.string() })), cursor: z.string() });
+  const first = page.parse(await (await app.request(path)).json());
+  expect(first.deliveries).toEqual([{ id }]);
+  expect(first.cursor).toHaveLength(92);
+  const second = page.parse(await (await app.request(path + "&cursor=" + encodeURIComponent(first.cursor))).json());
+  expect(second.deliveries).toEqual([{ id: longId }]);
+  const last = await app.request(path + "&cursor=" + encodeURIComponent(second.cursor));
+  expect(last.status).toBe(200);
+  expect(await last.json()).toMatchObject({ deliveries: [{ id: "older" }] });
 });
 
 test("a query error treats hidden and absent resources alike", async () => {

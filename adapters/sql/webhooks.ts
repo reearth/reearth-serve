@@ -108,7 +108,7 @@ export class SqlWebhookStore implements WebhookStore {
     const args: SqlValue[] = [endpointId, projectId, query.limit + 1];
     const where = ["endpoint_id = ?1", "project_id = ?2"];
     if (query.status) where.push(`CASE WHEN ${endedByDisabling()} THEN 'dead' ELSE state END IN (SELECT value FROM json_each(?${args.push(JSON.stringify(STATES[query.status]))}))`);
-    const from = query.after;
+    const from = query.cursor;
     if (from) where.push(`(created_at, id) < (?${args.push(from.position)}, ?${args.push(from.id)})`);
     const rows = await queryAll(
       this.db,

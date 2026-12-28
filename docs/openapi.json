@@ -3044,7 +3044,7 @@
         "name": "cursor",
         "schema": {
           "type": "string",
-          "maxLength": 128
+          "maxLength": 1024
         },
         "description": "Omit for the first page. Pass the previous page's cursor unchanged until a page has no cursor."
       },
