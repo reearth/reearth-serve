@@ -344,8 +344,9 @@ are the same table, so one resolver serves both.
 - **No `--` anywhere.** IDNA already forbids it at positions 3–4; B4 uses
   `--` as the preview separator, so it must never appear inside a name.
 - **Hex names.** Serve reserves labels made up of 16 or more hexadecimal
-  digits. The resolver still treats exactly 16 as an ID (B6). Existing
-  names outside the new rules keep working until released.
+  digits. The resolver still treats exactly 16 as an ID (B6).
+- **Existing names** that are too long or hex by these rules keep working.
+  Releasing one is final, because nobody can claim it again.
 - **Not reserved.** A static list in code: `www api app admin dashboard
   login auth files static assets cdn mail ftp ns1 ns2 status docs help
   support latest serve`. It holds generic words only, no product or company

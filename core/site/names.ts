@@ -133,6 +133,7 @@ if (import.meta.vitest) {
       expect(errorOf("ab")).toBe(NAME_ERRORS.format);
       expect(errorOf("")).toBe(NAME_ERRORS.format);
       expect(errorOf("z".repeat(51))).toBe(NAME_ERRORS.format);
+      expect(errorOf("a".repeat(51))).toBe(NAME_ERRORS.format);
     });
 
     test("characters outside [a-z0-9-]", () => {
