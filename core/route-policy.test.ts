@@ -1,14 +1,16 @@
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { describe, expect, test, vi } from "vitest";
-import type { Hono } from "hono";
+import { Hono } from "hono";
+import { uniqueSymbol, type HandlerUniqueProperty } from "hono-openapi";
 import { findTargetHandler } from "hono/utils/handler";
 import { SignJWT, type JWTVerifyGetKey } from "jose";
+import { problemMiddleware } from "./error-bridge";
 import { checkApiErrors } from "./errors.testing";
 import { createApp, siteApp } from "./app";
 import { gcsApp } from "./compat/gcs/app";
 import { s3App } from "./compat/s3/app";
-import type { Deps } from "./types";
+import type { AppEnv, Deps } from "./types";
 import type { PresignedUrlGenerator } from "./asset/repository";
 import { storageKey } from "./asset/usecase/shared";
 import { buildNodeRuntime } from "../runtime/node/deps";
@@ -449,9 +451,49 @@ test("API errors across every route class", async () => {
   await checkApiErrors(async (path, init) => apps.api.request(BASE_URL + path, init), credentials.owner, ids.project);
 });
 
-test("only the internal erasure endpoint uses zValidator directly", () => {
-  const direct = readdirSync(import.meta.dirname, { recursive: true, encoding: "utf8" })
-    .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts") && file !== "request.ts")
-    .flatMap((file) => readFileSync(new URL(file, import.meta.url), "utf8").match(/\bzValidator\([^)]+\)/g) ?? []);
-  expect(direct).toEqual(['zValidator("json", eraseEventsBodySchema)']);
+describe("REST request validation", () => {
+  const validators = createApp(runtimeDeps()).routes.flatMap(({ method, path, handler }) => {
+    if (!path.startsWith("/api/v1/")) return [];
+    const meta: HandlerUniqueProperty | undefined = Reflect.get(findTargetHandler(handler), uniqueSymbol);
+    if (!meta || !("target" in meta)) return [];
+    return [{ route: `${method} ${path}`, target: meta.target, handler }];
+  });
+
+  test("the registered validators cover the documented inputs", () => {
+    type Parameter = { in: string };
+    type Operation = { parameters?: (Parameter | { $ref: string })[]; requestBody?: { content: Record<string, unknown> } };
+    const doc: {
+      paths: Record<string, Record<string, Operation>>;
+      components: { parameters: Record<string, Parameter> };
+    } = JSON.parse(readFileSync(new URL("../docs/openapi.json", import.meta.url), "utf8"));
+    const expected: string[] = [];
+    for (const [path, methods] of Object.entries(doc.paths)) {
+      if (!path.startsWith("/api/v1/")) continue;
+      for (const [method, op] of Object.entries(methods)) {
+        const route = method.toUpperCase() + " " + path.replace(/\{(\w+)\}/g, ":$1");
+        if (path.includes("{")) expected.push(`${route} param`);
+        const params = op.parameters?.map((p) => "$ref" in p ? doc.components.parameters[p.$ref.split("/").pop()!] : p);
+        if (params?.some((p) => p.in === "query")) expected.push(`${route} query`);
+        // Upload completion reads parts by hand after authorizing the session.
+        if (op.requestBody?.content["application/json"] && route !== "POST /api/v1/assets/uploads/:id/complete") {
+          expected.push(`${route} json`);
+        }
+      }
+    }
+    expect(validators.length).toBeGreaterThan(0);
+    expect(validators.map(({ route, target }) => `${route} ${target}`).sort()).toEqual(expected.sort());
+  });
+
+  test.each(validators)("$route rejects an invalid $target", async ({ handler, target, route }) => {
+    const app = new Hono<AppEnv>();
+    app.use("*", problemMiddleware);
+    app.post("/", handler, (c) => c.body(null, 204));
+    const res = await app.request("/?limit=x&limit=y&prefix=x&prefix=y&workspaceId=x&workspaceId=y", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "[]",
+    });
+    const hint = target === "query" ? `Add a repeated query parameter from the schema for ${route}` : route;
+    expect(res.status, hint).toBe(400);
+    expect(res.headers.get("Content-Type")).toBe("application/problem+json");
+    expect(await res.json()).toMatchObject({ status: 400, code: "invalid_request" });
+  });
 });

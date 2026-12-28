@@ -205,10 +205,15 @@ test("a deeply nested invalid body returns only a short validation problem", asy
 });
 
 test("a repeated limit names the query field and omits its values", async () => {
-  const res = await api().request("/api/v1/assets?limit=1&limit=2");
+  const first = "first-limit-value";
+  const second = "second-limit-value";
+  const res = await api().request(`/api/v1/assets?limit=${first}&limit=${second}`);
   expect(res.status).toBe(400);
   expect(res.headers.get("Content-Type")).toBe("application/problem+json");
-  expect(await res.json()).toEqual({
+  const text = await res.text();
+  expect(text).not.toContain(first);
+  expect(text).not.toContain(second);
+  expect(JSON.parse(text)).toEqual({
     title: "Bad Request", status: 400, code: "invalid_request", detail: "Request validation failed.",
     errors: [{ field: "limit", code: "invalid_type", detail: expect.any(String) }],
   });
