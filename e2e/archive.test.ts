@@ -77,7 +77,7 @@ describe("Archive & Job", () => {
       const res = await fetch(`${BASE}/api/v1/jobs/nonexistent-job-id`);
       expect(res.status).toBe(404);
       const body = await res.json() as any;
-      expect(body.error).toContain("not found");
+      expect(body.detail).toContain("not found");
     });
 
     test("POST /api/v1/jobs/:id/retry returns 404 for non-existent job", async () => {

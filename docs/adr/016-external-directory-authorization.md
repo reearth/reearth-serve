@@ -95,7 +95,7 @@ A project-scoped request makes two directory calls, the membership read and the 
 
 ### 6. An external directory is read-only in Serve
 
-For a person, workspace create and delete and the member routes then answer `405 {"error":"Workspaces and members are managed by an external directory"}`. The directory owns those rules (owner transfer, the last owner, aliases). `POST /api/v1/projects` without `workspaceId` answers `400 {"error":"workspaceId is required"}`, so no new ownerless project is created with an external directory.
+For a person, workspace create and delete and the member routes then answer `405` with the problem detail `Workspaces and members are managed by an external directory`. The directory owns those rules (owner transfer, the last owner, aliases). `POST /api/v1/projects` without `workspaceId` answers `400` with the problem detail `workspaceId is required`, so no new ownerless project is created with an external directory.
 
 Local-directory data does not carry over. `owner_id` holds `sub`, so ownerless projects created before the switch become unreachable. A deployment starts using an external directory on fresh Serve data, and so does one that moves to a different directory or issuer, because rows hold the directory's ids.
 
@@ -117,8 +117,8 @@ The adapter lives only in `adapters/external-directory/`, and `adapters/tenancy.
 
 ### 8. Failure is closed
 
-- A directory 401 becomes `UnknownAccountError`, which answers `401 {"error":"No directory user is linked to this identity"}`.
-- A directory timeout (3 s), any status other than `200` or `401`, a redirect or a parse failure, including a malformed field such as `created_at`, becomes `TenancyUnavailableError`. A Cerbos timeout or non-2xx does too. A refused Cerbos connection, a timeout while the response body is read and a malformed decision body also answer 503, and a `CERBOS_ENDPOINT` that is not an http or https URL is a config error. `app.onError` answers `503 {"error":"Authorization service unavailable"}` with `Retry-After: 5`.
+- A directory 401 becomes `UnknownAccountError`, which answers `401` with the problem detail `No directory user is linked to this identity`.
+- A directory timeout (3 s), any status other than `200` or `401`, a redirect or a parse failure, including a malformed field such as `created_at`, becomes `TenancyUnavailableError`. A Cerbos timeout or non-2xx does too. A refused Cerbos connection, a timeout while the response body is read and a malformed decision body also answer 503, and a `CERBOS_ENDPOINT` that is not an http or https URL is a config error. `app.onError` answers `503` with the problem detail `Authorization service unavailable` with `Retry-After: 5`.
 - `DirectoryAuthorizer` denies without a call when `principal.id` differs from the session's directory user id.
 - `EXTERNAL_DIRECTORY_URL` must be an http or https origin, with no userinfo, no path other than `/`, no query and no fragment. It must use https unless its host is `localhost`, `127.0.0.1` or `[::1]`. Serve refuses redirects and reads a body only from a `200` answer.
 - A config error names the setting. Node exits non-zero at startup. On Workers, `buildDeps` reads config on every invocation, and the `fetch` handler in `runtime/cloudflare/index.ts` catches its error. Every `/api/` and `/files` request then answers `500 {"error":"Server misconfigured"}`, and the log names the setting. A queue batch or cron tick logs the same error and throws, so queue messages retry. Every ADR that adds a setting reports its config errors this way.

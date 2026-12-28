@@ -14,6 +14,8 @@ import { BlockList, isIP } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { serve, type Http2Bindings, type HttpBindings, type ServerType } from "@hono/node-server";
 import { createApp } from "../../core/app";
+import { generalProblem, isApiRequest, problemResponse } from "../../core/errors";
+import { ERROR_CODES } from "../../shared/api";
 import { takesFile } from "../../core/body-limit";
 import { GATEWAY_PATH } from "../../adapters/object-gateway/address";
 import { apexHost, isSiteHost } from "../../core/site/middleware";
@@ -123,7 +125,11 @@ export function createNodeHandler(
     const streams = compat ? path !== "/token" : !site && takesFile(request.method, path);
     if (!streams) {
       const small = await smallBodies.read(request);
-      if ("refusal" in small) return json({ error: small.refusal }, small.status);
+      if ("refusal" in small) {
+        return !compat && !site && isApiRequest(request)
+          ? problemResponse(small.code, small.refusal)
+          : json({ error: small.refusal }, ERROR_CODES[small.code]);
+      }
       request = small.request;
     }
 
@@ -136,7 +142,7 @@ export function createNodeHandler(
       return cron(request, runtime);
     }
 
-    if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/files")) {
+    if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/files") || isApiRequest(request)) {
       return answer(request, env);
     }
 
@@ -203,20 +209,29 @@ const HTTP1 = {
  * handler fails, and leaves the connection fit for the next request. Callers
  * from `refused` get no further.
  */
-function answersOf(handler: ReturnType<typeof createNodeHandler>, refused: BlockList | null = null) {
+function answersOf(handler: ReturnType<typeof createNodeHandler>, runtime?: NodeRuntime, refused?: BlockList | null) {
   return async (request: Request, env: unknown) => {
     const bindings = env as HttpBindings | Http2Bindings;
     const { incoming } = bindings;
-    if (refused && isListed(incoming.socket.remoteAddress, refused)) return json({ error: "Forbidden" }, 403);
     const overHttp2 = incoming instanceof Http2ServerRequest;
     // HTTP/2 carries the host outside the headers.
     if (overHttp2) request.headers.set("Host", incoming.authority);
+    const api = () => {
+      if (!runtime || !isApiRequest(request)) return false;
+      const host = request.headers.get("Host") ?? new URL(request.url).host;
+      const { compatApiHost, compatObjectsHost, compatS3, baseUrl, siteHostSuffix } = runtime.deps;
+      return !classifyCompatHost(host, { api: compatApiHost, objects: compatObjectsHost, s3: compatS3?.host }) &&
+        !isSiteHost(host, { baseUrl, suffix: siteHostSuffix });
+    };
+    if (refused && isListed(incoming.socket.remoteAddress, refused)) {
+      return api() ? generalProblem(403, "Forbidden") : json({ error: "Forbidden" }, 403);
+    }
     const response = await handler(request, bindings as HttpBindings).catch((e: unknown) => {
       console.error("Request failed:", e);
-      return json({ error: "Internal server error" }, 500);
+      return api() ? problemResponse("internal_error", "Internal server error.") : json({ error: "Internal server error" }, 500);
     });
     // An unread body holds up nothing else there, unlike on an HTTP/1.1 connection.
-    if (!overHttp2) return withBodyRead(response, incoming);
+    if (!overHttp2) return withBodyRead(response, incoming, api);
     // A header that HTTP/2 forbids.
     response.headers.delete("Connection");
     return response;
@@ -229,7 +244,7 @@ function answersOf(handler: ReturnType<typeof createNodeHandler>, refused: Block
  */
 export function listen(runtime: NodeRuntime, onListen: () => void, jobs: BlockList | null = null): ServerType[] {
   const { port, internalPort, loopbackOnly, http2 } = runtime.config;
-  const fetch = answersOf(createNodeHandler(runtime), jobs);
+  const fetch = answersOf(createNodeHandler(runtime), runtime, jobs);
   const internal = internalPort === null ? [] : [serve({
     fetch: answersOf(createNodeHandler(runtime, "internal")),
     port: internalPort,

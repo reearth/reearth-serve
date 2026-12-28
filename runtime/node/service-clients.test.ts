@@ -1,3 +1,4 @@
+import { withDetail } from "../../core/errors.testing";
 import { SignJWT, type JWTVerifyGetKey } from "jose";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { createApp } from "../../core/app";
@@ -115,7 +116,7 @@ describe.each(MODE_NAMES)("a program with the %s setting", (mode) => {
     expect((await call("GET", "/api/v1/workspaces/ws1")).status).toBe(404);
     expect((await call("GET", "/api/v1/workspaces/ws1/members")).status).toBe(404);
     expect(asked).toEqual([]);
-    const refused = { status: 405, body: { error: "A service client cannot manage workspaces or members" } };
+    const refused = { status: 405, body: withDetail("A service client cannot manage workspaces or members") };
     expect(await call("POST", "/api/v1/workspaces", { name: "W" })).toEqual(refused);
     expect(await call("DELETE", "/api/v1/workspaces/ws1")).toEqual(refused);
     expect(await call("POST", "/api/v1/workspaces/ws1/members", { userId: "u", role: "viewer" })).toEqual(refused);
@@ -178,5 +179,5 @@ test("a delivery token that a program mints lasts an hour at most", async () => 
   const mint = (body: object) => call("POST", "/api/v1/assets/asset-p1/signed-urls", body);
   expect((await mint({})).status).toBe(200);
   expect((await mint({ expiresIn: 3600 })).status).toBe(200);
-  expect(await mint({ expiresIn: 3601 })).toEqual({ status: 400, body: { error: "a service client's delivery token lasts at most 3600 seconds" } });
+  expect(await mint({ expiresIn: 3601 })).toEqual({ status: 400, body: withDetail("a service client's delivery token lasts at most 3600 seconds") });
 });

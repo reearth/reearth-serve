@@ -126,16 +126,19 @@ describe("the body of a completion", () => {
   }));
 
   test.each([
-    ["no JSON", "{"], ["nothing", ""], ["null", "null"], ["a list", "[]"], ["parts that are no list", '{"parts":"abc"}'], ["an empty part", '{"parts":[null]}'],
-    ["a part number that S3 does not have", '{"parts":[{"partNumber":0,"etag":"e"}]}'],
-    ["a tag that is no text", '{"parts":[{"partNumber":1,"etag":2}]}'],
-    ["a part number that is text", '{"parts":[{"partNumber":"1</PartNumber><x>","etag":"e"}]}'],
-  ])("%s is refused before the store is asked, and the upload can still be completed", async (_name, body) => {
+    ["no JSON", "{", null], ["nothing", "", null], ["null", "null", ""], ["a list", "[]", ""],
+    ["parts that are no list", '{"parts":"abc"}', "parts"], ["an empty part", '{"parts":[null]}', "parts.0"],
+    ["a part number that S3 does not have", '{"parts":[{"partNumber":0,"etag":"e"}]}', "parts.0.partNumber"],
+    ["a tag that is no text", '{"parts":[{"partNumber":1,"etag":2}]}', "parts.0.etag"],
+    ["a part number that is text", '{"parts":[{"partNumber":"1</PartNumber><x>","etag":"e"}]}', "parts.0.partNumber"],
+  ])("%s is refused before the store is asked, and the upload can still be completed", async (_name, body, field) => {
     const id = await openSession(2);
     const finish = vi.spyOn(runtime.deps.presignedUrls!, "completeMultipartUpload").mockImplementation(async () => { await put(id); });
     const refused = await send(id, body);
     expect(refused.status).toBe(400);
-    expect(await refused.json()).toEqual({ error: expect.any(String) });
+    const reason = await refused.json();
+    if (field === null) expect(reason).toMatchObject({ code: "invalid_json" });
+    else expect(reason).toMatchObject({ code: "invalid_request", errors: [expect.objectContaining({ field })] });
     expect(finish).not.toHaveBeenCalled();
     expect((await send(id, '{"parts":[{"partNumber":1,"etag":"a"},{"partNumber":2,"etag":"b"}]}')).status).toBe(201);
   });

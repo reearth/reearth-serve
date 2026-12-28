@@ -2,7 +2,7 @@ import { z } from "zod";
 import {
   assetMetadataSchema, assetUploadResultSchema, assetVersionSchema, jobSchema,
   projectSchema, storageUsageSchema, workspaceSchema, memberSchema, roleSchema,
-  errorResponseSchema, fileEntrySchema,
+  errorResponseSchema, problemSchema, fileEntrySchema,
   presignedUploadResultSchema, multipartUploadResultSchema,
   createUploadSessionBodySchema, completeUploadBodySchema,
   createProjectBodySchema, createWorkspaceBodySchema,
@@ -67,7 +67,7 @@ export const siteHostListResponseSchema = component("SiteHostList", z.object({ h
  * `409` from `POST …/hosts/:hostname/verify` (ADR-013 B5): the record was not
  * found, so the body repeats what the customer has to publish.
  */
-export const siteHostVerificationFailedSchema = component("SiteHostVerificationFailed", errorResponseSchema
+export const siteHostVerificationFailedSchema = component("SiteHostVerificationFailed", problemSchema
   .extend(siteHostVerificationSchema.shape));
 
 export const versionUploadResultResponseSchema = component("VersionUploadResponse", z.object({

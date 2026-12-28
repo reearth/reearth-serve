@@ -1,3 +1,4 @@
+import { withDetail } from "./errors.testing";
 import { describe, expect, test, vi } from "vitest";
 import { createApp } from "./app";
 import { NO_ARCHIVE_SETTINGS } from "./asset/archive-settings";
@@ -274,7 +275,7 @@ describe("directory and decision failures", () => {
     logged.mockRestore();
     expect(res.status).toBe(503);
     expect(res.headers.get("Retry-After")).toBe("5");
-    expect(await res.json()).toEqual({ error: "Authorization service unavailable" });
+    expect(await res.json()).toEqual(withDetail("Authorization service unavailable"));
   });
 
   test("with an external directory, a project needs a workspace and none is saved without one", async () => {
@@ -289,11 +290,11 @@ describe("directory and decision failures", () => {
       body: JSON.stringify({ name: "ownerless" }),
     });
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: "workspaceId is required" });
+    expect(await res.json()).toEqual(withDetail("workspaceId is required"));
     expect(save).not.toHaveBeenCalled();
   });
 
-  test("any other error keeps the plain 500", async () => {
+  test("an unexpected failure returns a fixed detail", async () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const app = createApp(fakeDeps({
       projects: projectsWith(project),
@@ -302,7 +303,7 @@ describe("directory and decision failures", () => {
     const res = await app.request("/api/v1/projects/p1");
     logged.mockRestore();
     expect(res.status).toBe(500);
-    expect(await res.text()).toBe("Internal Server Error");
+    expect(await res.json()).toEqual({ status: 500, title: "Internal Server Error", code: "internal_error", detail: "Internal server error." });
   });
 
   test("workspace writes answer 405 when an external directory owns membership", async () => {
@@ -313,7 +314,9 @@ describe("directory and decision failures", () => {
       body: JSON.stringify({ name: "W" }),
     });
     expect(res.status).toBe(405);
-    expect(await res.json()).toEqual({ error: "Workspaces and members are managed by an external directory" });
+    const body = await res.json();
+    expect(body).toEqual(withDetail("Workspaces and members are managed by an external directory"));
+    expect(body).not.toMatchObject({ code: "method_not_allowed" });
   });
 });
 

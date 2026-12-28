@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeAll } from "vitest";
-import { BASE } from "./helpers";
+import { checkApiErrors } from "../core/errors.testing";
+import { BASE, createProjectForAuth, signToken } from "./helpers";
 
 describe("Error handling", () => {
   beforeAll(async () => {
@@ -44,3 +45,14 @@ describe("Error handling", () => {
     expect(direct.status).toBe(400);
   });
 });
+
+test("API errors across every route class", async () => {
+  const token = await signToken({ sub: "error-responses" });
+  const project = await createProjectForAuth(token);
+  const owner = { Authorization: "Bearer " + token };
+  try {
+    await checkApiErrors((path, init) => fetch(BASE + path, init), owner, project);
+  } finally {
+    await fetch(BASE + "/api/v1/projects/" + project, { method: "DELETE", headers: owner });
+  }
+}, 60000);

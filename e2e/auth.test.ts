@@ -1,3 +1,4 @@
+import { withDetail } from "../core/errors.testing";
 import { describe, test, expect } from "vitest";
 import { BASE, MOCK_OIDC, createProjectForAuth, signToken, uploadFileWithAuth } from "./helpers";
 
@@ -306,7 +307,7 @@ describe("project API (requires auth)", { skip: !mockOidcAvailable }, () => {
 
       const refused = await api(ownerToken, "DELETE", `/workspaces/${ws}`);
       expect(refused.status).toBe(409);
-      expect(await refused.json()).toEqual({ error: "Workspace still has projects" });
+      expect(await refused.json()).toEqual(withDetail("Workspace still has projects"));
       expect((await api(ownerToken, "GET", `/workspaces/${ws}`)).status).toBe(200);
 
       expect((await api(ownerToken, "DELETE", `/projects/${project.id}`)).status).toBe(204);

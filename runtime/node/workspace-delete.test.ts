@@ -1,3 +1,4 @@
+import { withDetail } from "../../core/errors.testing";
 // Deleting a workspace through the real app, on the SQL stores.
 import { expect, test } from "vitest";
 import { siteFixture, USER } from "../../adapters/memory/site-fixture";
@@ -32,7 +33,7 @@ test("a workspace with a project is not deleted and keeps its members", async ()
   expect((await f.createProject(WORKSPACE)).status).toBe(201);
   const refused = await f.deleteWorkspace();
   expect(refused.status).toBe(409);
-  expect(await refused.json()).toEqual({ error: "Workspace still has projects" });
+  expect(await refused.json()).toEqual(withDetail("Workspace still has projects"));
   expect(await f.workspaces.find(WORKSPACE)).not.toBeNull();
   expect(await f.members.list(WORKSPACE)).toHaveLength(2);
 });
@@ -77,7 +78,7 @@ test("a project created after its workspace is deleted answers 404 and is not wr
   const res = await f.createProject(WORKSPACE);
   expect(deleted).toBe(204);
   expect(res.status).toBe(404);
-  expect(await res.json()).toEqual({ error: "Workspace not found" });
+  expect(await res.json()).toEqual(withDetail("Workspace not found"));
   expect(await f.projects()).toEqual([]);
 });
 

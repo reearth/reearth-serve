@@ -1,6 +1,7 @@
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { describeRoute } from "hono-openapi";
 import { Scalar } from "@scalar/hono-api-reference";
+import { missingRoute, problemMiddleware } from "./errors";
 import { assetRoutes } from "./asset/handler";
 import { SIGNED_URLS_PATH, signedUrlCors } from "./asset/handler/signed-urls";
 import { deliverUpstream, fileRoutes } from "./file/handler";
@@ -89,6 +90,9 @@ export function createApp(deps: Deps) {
       })
       : undefined,
   }));
+
+  app.use("/api/v1/*", problemMiddleware);
+  app.notFound((c) => missingRoute(app, c));
 
   // Ahead of sign-in and sessions, so a probe asks nothing of any store.
   app.get("/api/v1/health",
@@ -211,7 +215,7 @@ const TENANCY_UNAVAILABLE_RESPONSE = {
       schema: { type: "integer", const: TENANCY_RETRY_AFTER_SECONDS },
     },
   },
-  content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+  content: { "application/problem+json": { schema: { $ref: "#/components/schemas/Problem" } } },
 } as const;
 
 type Spec = Awaited<ReturnType<typeof buildSpec>>;
@@ -232,7 +236,7 @@ function declareTenancyUnavailable(spec: Spec): Spec {
 
 const BODY_TOO_LARGE_RESPONSE = {
   description: `The request body is larger than ${MAX_BODY_BYTES} bytes`,
-  content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+  content: { "application/problem+json": { schema: { $ref: "#/components/schemas/Problem" } } },
 } as const;
 
 function declareBodyTooLarge(spec: Spec): Spec {

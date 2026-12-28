@@ -28,12 +28,14 @@ describe("a Worker with an invalid directory or service client setting", () => {
   ])("%s answers 500 on the API and file routes, and the log says why", async (_, settings, logged) => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const env = { BASE_URL: "https://api.example.test", ASSET_TTL_SECONDS: "3600", ...settings } as unknown as Env;
-    for (const path of ["/api/v1/health", "/files/a1"]) {
+    for (const path of ["/api/v1/health", "/api/%761/health", "/%61pi/v1/health", "/files/a1", "/api/internal/jobs"]) {
       error.mockClear();
       const request = new Request(`https://api.example.test${path}`) as unknown as Parameters<typeof worker.fetch>[0];
       const res = await worker.fetch(request, env, ctx);
       expect(res.status).toBe(500);
-      expect(await res.json()).toEqual({ error: "Server misconfigured" });
+      expect(await res.json()).toEqual(path.startsWith("/api/internal") || path.startsWith("/files")
+        ? { error: "Server misconfigured" }
+        : { title: "Internal Server Error", status: 500, code: "internal_error", detail: "Server misconfigured" });
       expect(String(error.mock.calls[0]?.[0])).toContain(logged);
     }
   });
@@ -60,4 +62,19 @@ describe("the cleanup trigger", () => {
   test("leaves it to the cleanup trigger, not the one for events", async () => {
     expect(await run("s".repeat(31), "5-55/10 * * * *")).toEqual([]);
   });
+});
+
+test("a configuration failure on site and storage hosts keeps the host response", async () => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    for (const settings of [{ SITE_HOST_SUFFIX: ".sites.example.org" }, { COMPAT_GCS_HOST: "host.example.org" }]) {
+      const env = { BASE_URL: "https://api.example.test", REQUIRE_EXTERNAL_DIRECTORY: "true", ...settings } as unknown as Env;
+      const request = new Request("https://host.example.org/api/v1/health") as unknown as Parameters<typeof worker.fetch>[0];
+      const res = await worker.fetch(request, env, ctx);
+      expect(res.status).toBe(500);
+      expect(await res.json()).toEqual({ error: "Server misconfigured" });
+    }
+  } finally {
+    log.mockRestore();
+  }
 });

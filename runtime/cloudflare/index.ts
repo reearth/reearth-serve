@@ -1,4 +1,5 @@
 import { createRequestHandler } from "react-router";
+import { isApiRequest, problemResponse } from "../../core/errors";
 import { createApp } from "../../core/app";
 import { buildDeps } from "../../adapters/cloudflare/cloudflare-deps";
 import { isSiteHost } from "../../core/site/middleware";
@@ -56,18 +57,16 @@ export default {
     // domain somebody pointed at us must not serve the dashboard. The UI, the
     // API, the docs and the health check remain reachable on the apex only.
     const host = request.headers.get("Host") ?? url.host;
-    if (
-      url.pathname.startsWith("/api/") ||
-      url.pathname.startsWith("/files") ||
-      classifyCompatHost(host, { api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST, s3: env.COMPAT_S3_HOST }) ||
-      isSiteHost(host, { baseUrl: env.BASE_URL, suffix: env.SITE_HOST_SUFFIX })
-    ) {
+    const otherHost = () => classifyCompatHost(host, { api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST, s3: env.COMPAT_S3_HOST }) ||
+      isSiteHost(host, { baseUrl: env.BASE_URL, suffix: env.SITE_HOST_SUFFIX });
+    if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/files") || isApiRequest(request) || otherHost()) {
       let deps;
       try {
         deps = buildDeps(env, buildingBeyondRequest(archives, (work) => ctx.waitUntil(work)));
         deps.auth.waitUntil = (work) => ctx.waitUntil(work);
       } catch (err) {
         console.error(err);
+        if (isApiRequest(request) && !otherHost()) return problemResponse("internal_error", "Server misconfigured");
         return Response.json({ error: "Server misconfigured" }, { status: 500 });
       }
       return createApp(deps).fetch(request, env, ctx);

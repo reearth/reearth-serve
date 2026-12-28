@@ -4,7 +4,7 @@ import { z } from "zod";
 import { createApp } from "./app";
 import { schemaRef } from "./openapi";
 import { docOnlyDeps } from "./openapi.testing";
-import { assetMetadataSchema } from "../shared/api";
+import { assetMetadataSchema, ERROR_CODES } from "../shared/api";
 
 test("schemaRef points at a named component and rejects an unnamed schema", () => {
   expect(schemaRef(assetMetadataSchema)).toEqual({ $ref: "#/components/schemas/Asset" });
@@ -298,4 +298,32 @@ describe("OpenAPI document", () => {
     );
     expect(Object.keys(op.responses).sort()).toEqual(["200", "206", "301", "304", "400", "401", "403", "404", "412", "416", "429", "501", "502", "503"]);
   });
+});
+
+test("only REST errors use Problem, with an open list of codes", async () => {
+  const res = await createApp(docOnlyDeps()).request("/api/v1/doc");
+  type Reply = { $ref?: string; content: Record<string, { schema: { $ref: string } }> };
+  const spec = await res.json() as {
+    paths: Record<string, Record<string, { responses: Record<string, Reply> }>>;
+    components: { responses: Record<string, Reply>; schemas: Record<string, { required: string[]; properties: Record<string, unknown> }> };
+  };
+  expect(spec).toHaveProperty("x-error-codes", ERROR_CODES);
+  const problem = spec.components.schemas.Problem;
+  expect(problem.required.sort()).toEqual(["code", "detail", "status", "title"]);
+  expect(problem.properties.code).toMatchObject({ type: "string" });
+  expect(problem.properties.code).not.toHaveProperty("enum");
+  for (const [path, item] of Object.entries(spec.paths)) {
+    for (const operation of Object.values(item)) {
+      for (const [status, response] of Object.entries(operation.responses)) {
+        if (Number(status) < 400) continue;
+        const { content } = response.$ref ? spec.components.responses[response.$ref.split("/").pop()!] : response;
+        if (path.startsWith("/api/v1/")) {
+          expect(Object.keys(content), path).toEqual(["application/problem+json"]);
+          expect(content["application/problem+json"].schema.$ref).toMatch(/^#\/components\/schemas\/(Problem|SiteHostVerificationFailed)$/);
+        } else if (content?.["application/json"]) {
+          expect(content["application/json"].schema.$ref).toBe("#/components/schemas/Error");
+        }
+      }
+    }
+  }
 });

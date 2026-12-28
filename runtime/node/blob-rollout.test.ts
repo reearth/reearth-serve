@@ -239,7 +239,7 @@ test("a verification that ran out of retries says so to a new version, until its
   const { id } = await presigned("f.txt", text("first"), 2);
   const refusal = async () => {
     const res = await upload(`/api/v1/assets/${id}`, "f.txt", text("second"));
-    return { status: res.status, ...(await res.json() as { code?: string; error?: string }) };
+    return { status: res.status, ...(await res.json() as { code?: string; detail?: string }) };
   };
   const job = (await runtime.deps.jobs.findForAsset(id, "integrity-verification"))!;
   expect(await refusal()).toMatchObject({ status: 409, code: "upload_under_verification" });
@@ -249,7 +249,7 @@ test("a verification that ran out of retries says so to a new version, until its
   await runtime.deps.jobs.save({ ...job, status: "failed", retryCount: MAX_RETRIES + 1 });
   const stopped = await refusal();
   expect(stopped).toMatchObject({ status: 409, code: "verification_stopped" });
-  expect(stopped.error).toContain(job.id);
+  expect(stopped.detail).toContain(job.id);
 
   expect((await call("POST", `/api/v1/jobs/${job.id}/retry`)).status).toBe(200);
   await runCron(runtime);

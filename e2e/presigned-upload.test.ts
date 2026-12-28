@@ -66,7 +66,7 @@ describe("Presigned URL upload", () => {
     const res = await postJson("/api/v1/assets/uploads", { filename: "test.txt", contentType: "text/plain", size: 5 }, sessionId);
     expect(res.status).toBe(501);
     const body = await res.json() as any;
-    expect(body.error).toBeDefined();
+    expect(body.detail).toBeDefined();
   });
 
   test("POST /api/v1/assets/uploads validates required fields", async () => {
