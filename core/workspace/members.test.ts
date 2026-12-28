@@ -20,16 +20,48 @@ async function setup(count: number, authorizer = new SimpleAuthorizer()) {
   const { deps } = await siteFixture({ deps: { tenancy } });
   const app = createApp(deps);
   const change = async (caller: number | null, target: number, method: string, role: Role = "editor") =>
-    app.request(`/api/v1/workspaces/w/members/${target}`, {
+    app.request(`/api/v1/workspaces/w/members${method === "POST" ? "" : "/" + target}`, {
       method,
       headers: {
         "Content-Type": "application/json",
         ...(caller && { Authorization: `Bearer ${await token(String(caller))}` }),
       },
-      body: method === "PATCH" ? JSON.stringify({ role }) : undefined,
+      body: method === "POST" ? JSON.stringify({ userId: String(target), role })
+        : method === "PATCH" ? JSON.stringify({ role }) : undefined,
     });
-  return { members, change };
+  return { members, change, db };
 }
+
+function concurrentSetup(count: number) {
+  let release!: (allowed: boolean) => void;
+  const bothAuthorized = new Promise<boolean>(resolve => { release = resolve; });
+  let waiting = 0;
+  return setup(count, {
+    check() {
+      if (++waiting === 2) release(true);
+      return bothAuthorized;
+    },
+  });
+}
+
+test("concurrent additions create one membership and return one conflict", async () => {
+  const { change, members } = await concurrentSetup(1);
+  const results = await Promise.all([change(1, 2, "POST", "owner"), change(1, 2, "POST", "editor")]);
+  const [created, duplicate] = results.sort((a, b) => a.status - b.status);
+  expect(created.status).toBe(201);
+  expect(duplicate.status).toBe(409);
+  expect(await duplicate.json()).toEqual({ error: "Member already exists" });
+  expect(await created.json()).toEqual({ member: await members.find("w", "2") });
+});
+
+test("a database failure when adding a member returns a generic server error", async () => {
+  const { change, db } = await setup(1);
+  expect((await change(null, 2, "POST")).status).toBe(401);
+  await db.execute("CREATE TRIGGER refuse BEFORE INSERT ON members BEGIN SELECT RAISE(ABORT, 'insert failed'); END");
+  const res = await change(1, 2, "POST");
+  expect(res.status).toBe(500);
+  expect(await res.text()).toBe("Internal Server Error");
+});
 
 test.each(["DELETE", "PATCH"])("%s accepts either owner among 205 members", async (method) => {
   for (const [caller, target] of [[1, 205], [205, 1]]) {
@@ -89,15 +121,7 @@ test.each([
   ["PATCH", "PATCH"],
   ["DELETE", "PATCH"],
 ])("concurrent %s and %s leave one owner", async (first, second) => {
-  let release!: (allowed: boolean) => void;
-  const bothAuthorized = new Promise<boolean>(resolve => { release = resolve; });
-  let waiting = 0;
-  const { change, members } = await setup(2, {
-    check() {
-      if (++waiting === 2) release(true);
-      return bothAuthorized;
-    },
-  });
+  const { change, members } = await concurrentSetup(2);
   const results = await Promise.all([change(1, 2, first), change(2, 1, second)]);
   expect(results.filter(r => r.ok)).toHaveLength(1);
   expect(results.find(r => !r.ok)?.status).toBe(400);

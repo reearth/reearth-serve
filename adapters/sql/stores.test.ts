@@ -4,6 +4,7 @@
 // here rather than in production (ADR-012 §3).
 import { describe, expect, test, vi } from "vitest";
 import { createSqliteClient } from "../memory/sqlite-node";
+import { addMember } from "../../core/member/usecase";
 import type { SqlClient } from "../../core/sql/port";
 import {
   SqlCleanupPendingStore,
@@ -62,6 +63,22 @@ describe("SqlWorkspaceStore", () => {
 });
 
 describe("SqlMemberStore", () => {
+  test("a delayed addition preserves the membership of the remaining owner", async () => {
+    const store = new SqlMemberStore(db(), null);
+    const owner = { workspaceId: "w", userId: "b", role: "owner", createdAt: 1, updatedAt: 1 } as const;
+    await store.save({ ...owner, userId: "a" });
+    const save = store.save.bind(store);
+    vi.spyOn(store, "save").mockImplementationOnce(async (member) => {
+      await save(owner);
+      expect(await store.remove("w", "a")).toBe("removed");
+      return save(member);
+    });
+
+    const result = await addMember(store, "w", "b", "editor");
+    expect(await store.list("w")).toEqual([owner]);
+    expect(result).toBe("already_exists");
+  });
+
   test.each([
     ["remove", "remove"],
     ["demote", "demote"],
