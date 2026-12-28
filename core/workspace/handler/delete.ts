@@ -24,7 +24,7 @@ export function registerDeleteRoute(app: Hono<AppEnv>) {
     }),
     param(idParamSchema),
     async (c) => {
-      const admin = requireTenancyAdmin(c);
+      const admin = requireTenancyAdmin(c, "GET, HEAD");
       if (admin instanceof Response) return admin;
 
       const user = c.get("user");
@@ -41,10 +41,10 @@ export function registerDeleteRoute(app: Hono<AppEnv>) {
         return notFoundResponse(c, "workspace_not_found");
       }
       if (result === "changed") {
-        return c.json({ error: "The membership changed meanwhile. Try again." }, 409);
+        return problem(c, "membership_changed", "The membership changed meanwhile. Try again.");
       }
       if (result === "has_projects") {
-        return c.json({ error: "Workspace still has projects" }, 409);
+        return problem(c, "workspace_not_empty", "Workspace still has projects");
       }
 
       return c.body(null, 204);

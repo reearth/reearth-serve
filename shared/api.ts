@@ -646,7 +646,11 @@ export const signedUrlSchema = component("SignedUrl", z.object({
 // --- Error response ---
 
 export const ERROR_CODES = {
-  project_required: 400,
+  project_required: 400, workspace_required: 400,
+  project_not_empty: 409, workspace_not_empty: 409, member_exists: 409, membership_changed: 409, last_owner: 409,
+  managed_externally: 405, not_for_service_clients: 405,
+  job_completed: 409, nothing_to_run: 409, job_changed: 409, rate_limited: 429,
+  thumbnails_unavailable: 501, thumbnail_unsupported: 422, source_missing: 409, thumbnail_queue_unavailable: 503,
   authentication_required: 401, invalid_token: 401, unknown_account: 401, invalid_session: 401,
   permission_denied: 403, address_blocked: 403,
   asset_not_found: 404, version_not_found: 404, upload_not_found: 404, project_not_found: 404,

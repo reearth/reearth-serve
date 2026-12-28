@@ -23,13 +23,13 @@ export function registerUpdateMemberRoleRoute(app: Hono<AppEnv>) {
         403: jsonError("Forbidden"),
         404: jsonError("Workspace or member not found"),
         405: jsonError("Members are managed by an external directory, or the caller is a service client"),
-        409: jsonError("The membership changed meanwhile"),
+        409: jsonError("The last owner must remain, or the membership changed meanwhile"),
       },
     }),
     param(workspaceMemberParamSchema),
     jsonBody(updateMemberBodySchema),
     async (c) => {
-      const admin = requireTenancyAdmin(c);
+      const admin = requireTenancyAdmin(c, "");
       if (admin instanceof Response) return admin;
 
       const user = c.get("user");
@@ -55,8 +55,8 @@ export function registerUpdateMemberRoleRoute(app: Hono<AppEnv>) {
 
       const result = await members.updateRole(target, body.role, self);
       if (result === "not_found") return notFoundResponse(c, "member_not_found");
-      if (result === "last_owner") return c.json({ error: "Cannot demote the last owner" }, 400);
-      if (result === "changed") return c.json({ error: "The membership changed meanwhile. Try again." }, 409);
+      if (result === "last_owner") return problem(c, "last_owner", "Cannot demote the last owner");
+      if (result === "changed") return problem(c, "membership_changed", "The membership changed meanwhile. Try again.");
       return c.json({ member: result });
     },
   );

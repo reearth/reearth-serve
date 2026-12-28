@@ -211,7 +211,8 @@ describe("Archive & Job", () => {
       }
 
       const retryRes = await fetch(`${BASE}/api/v1/jobs/${version.jobId}/retry`, { method: "POST", headers });
-      expect(retryRes.status).toBe(400);
+      expect(retryRes.status).toBe(409);
+      expect(await retryRes.json()).toMatchObject({ code: "job_completed" });
     });
 
     test("Container extraction: upload ZIP, wait for extraction, verify files", { timeout: 120_000, skip: !containerAvailable }, async () => {

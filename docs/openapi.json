@@ -3191,7 +3191,7 @@
         }
       },
       "MembershipChanged": {
-        "description": "The membership changed meanwhile",
+        "description": "The last owner must remain, or the membership changed meanwhile",
         "content": {
           "application/problem+json": {
             "schema": {
@@ -5290,21 +5290,11 @@
               }
             }
           },
-          "400": {
-            "description": "Job already completed, or nothing left to run",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
           "404": {
             "$ref": "#/components/responses/JobNotFound"
           },
           "409": {
-            "description": "The job changed meanwhile",
+            "description": "Job already completed, nothing left to run, or the job changed meanwhile",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6913,9 +6903,6 @@
           "204": {
             "description": "Member removed"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -7803,6 +7790,22 @@
   },
   "x-error-codes": {
     "project_required": 400,
+    "workspace_required": 400,
+    "project_not_empty": 409,
+    "workspace_not_empty": 409,
+    "member_exists": 409,
+    "membership_changed": 409,
+    "last_owner": 409,
+    "managed_externally": 405,
+    "not_for_service_clients": 405,
+    "job_completed": 409,
+    "nothing_to_run": 409,
+    "job_changed": 409,
+    "rate_limited": 429,
+    "thumbnails_unavailable": 501,
+    "thumbnail_unsupported": 422,
+    "source_missing": 409,
+    "thumbnail_queue_unavailable": 503,
     "authentication_required": 401,
     "invalid_token": 401,
     "unknown_account": 401,

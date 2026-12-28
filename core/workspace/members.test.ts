@@ -10,7 +10,7 @@ import { withServiceClients } from "../tenancy/service-clients";
 import type { Role } from "../../shared/api";
 
 const MEMBERS = "/api/v1/workspaces/w/members";
-const CHANGED = withDetail("The membership changed meanwhile. Try again.");
+const CHANGED = withDetail("The membership changed meanwhile. Try again.", 409, "membership_changed");
 
 type Step = () => Promise<unknown>;
 
@@ -97,7 +97,7 @@ test("concurrent additions create one membership and return one conflict", async
   const [created, duplicate] = results.sort((a, b) => a.status - b.status);
   expect(created.status).toBe(201);
   expect(duplicate.status).toBe(409);
-  expect(await duplicate.json()).toEqual(withDetail("Member already exists"));
+  expect(await duplicate.json()).toEqual(withDetail("Member already exists", 409, "member_exists"));
   expect(await created.json()).toEqual({ member: await find(2) });
 });
 
@@ -138,9 +138,9 @@ test.each(["DELETE", "PATCH"])("%s checks sign-in, membership and the last owner
   expect(missing.status).toBe(404);
   expect(await missing.json()).toEqual(withDetail("Member not found"));
   const refused = await change(1, 1, method);
-  expect(refused.status).toBe(400);
+  expect(refused.status).toBe(409);
   expect(await refused.json()).toEqual(withDetail(
-    method === "DELETE" ? "Cannot remove the last owner" : "Cannot demote the last owner",
+    method === "DELETE" ? "Cannot remove the last owner" : "Cannot demote the last owner", 409, "last_owner",
   ));
 });
 
@@ -206,8 +206,8 @@ test.each(["DELETE", "PATCH"])("%s keeps an owner who became the last one, and n
     const { change, find, remove, add, aroundNextWrite } = await setup(["owner", "owner"]);
     aroundNextWrite(() => remove(2), secondIsBack ? () => add(2, "owner") : undefined);
     const res = await change(1, 1, method);
-    expect(res.status).toBe(secondIsBack ? 409 : 400);
-    if (secondIsBack) expect(await res.json()).toEqual(CHANGED);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual(secondIsBack ? CHANGED : expect.objectContaining({ code: "last_owner" }));
     expect((await find(1))?.role).toBe("owner");
   }
 });
@@ -248,11 +248,13 @@ test.each([
   ["PATCH", "PATCH"],
   ["DELETE", "PATCH"],
 ])("concurrent %s and %s leave one owner", async (first, second) => {
-  for (const { targets, refusal } of [{ targets: [2, 1], refusal: 409 }, { targets: [1, 2], refusal: 400 }]) {
+  for (const { targets, refusal } of [{ targets: [2, 1], refusal: "membership_changed" }, { targets: [1, 2], refusal: "last_owner" }]) {
     const { change, stored } = await concurrentSetup(["owner", "owner"]);
     const results = await Promise.all([change(1, targets[0], first), change(2, targets[1], second)]);
     expect(results.filter(r => r.ok)).toHaveLength(1);
-    expect(results.find(r => !r.ok)?.status).toBe(refusal);
+    const conflict = results.find(r => !r.ok)!;
+    expect(conflict.status).toBe(409);
+    expect(await conflict.json()).toHaveProperty("code", refusal);
     expect((await stored()).filter(m => m.role === "owner")).toHaveLength(1);
   }
 });
