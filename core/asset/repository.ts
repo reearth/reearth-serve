@@ -354,6 +354,8 @@ export interface AtomicWrites {
     queuedAt?: number;
     releasedAt?: number;
     ifExpiredAt?: number;
+    /** Like createVersion.replaces, throw NotCurrent unless this version is still served. */
+    ifCurrent?: string;
   }): Promise<{ releasedSiteHosts: SiteHost[] }>;
   /**
    * Change the user metadata of an asset, or of its later version `versionId`,

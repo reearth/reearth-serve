@@ -62,7 +62,7 @@ function get(
  * itself (`/site.zip`) is what the host serves — enough to tell "the site is
  * being served" from "it is not".
  */
-async function claimedSite(token: string, projectId: string, prefix = "e2e-site") {
+async function claimedSite(token: string, projectId: string, prefix = "e2e-site", minLength = 0) {
   const suffix = SUFFIX ?? "";
   const zip = new TextEncoder().encode("PK\x03\x04 not really a zip");
   const upload = await fetch(`${BASE}/api/v1/assets`, {
@@ -80,7 +80,7 @@ async function claimedSite(token: string, projectId: string, prefix = "e2e-site"
   if (upload.status !== 201) throw new Error(`upload failed: ${upload.status}`);
   const assetId = (await upload.json() as { asset: { id: string } }).asset.id;
 
-  const name = `${prefix}-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4)}`;
+  const name = `${prefix}-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4)}`.padEnd(minLength, "x");
   const claimed = await fetch(`${BASE}/api/v1/assets/${assetId}/hosts`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
@@ -312,7 +312,8 @@ describe.skipIf(!SUFFIX)("site hosts", () => {
   test("v{n}-- and latest-- serve their versions once previews are on", async () => {
     const token = await signToken();
     const projectId = await createProjectForAuth(token, "e2e-site-previews");
-    const { assetId, name } = await claimedSite(token, projectId, "e2e-prev");
+    const { assetId, name } = await claimedSite(token, projectId, "e2e-prev", 50);
+    expect(name).toHaveLength(50);
 
     const uploadVersion = async (text: string) => {
       const body = new TextEncoder().encode(text);

@@ -4,12 +4,13 @@ import { edited, type ObjectLayer } from "../layer";
 import { parseObjectKey, type CompatError, type MetadataEdit, type ObjectInfo, type Result } from "../model";
 import { isAclName, unreadAcl } from "./acl";
 import type { GcsEnv } from "./auth";
+import { conditionsOf, violated } from "./conditions";
 import { readCapped } from "./multipart";
 import { compatErrorResponse, gcsError, objectResource } from "./wire";
 
 const MAX_BODY_BYTES = 64 * 1024;
 
-const UNSUPPORTED_PARAMS = ["ifGenerationNotMatch", "ifMetagenerationMatch", "ifMetagenerationNotMatch", "predefinedAcl", "overrideUnlockedRetention"];
+const UNSUPPORTED_PARAMS = ["predefinedAcl", "overrideUnlockedRetention"];
 
 /** What a client may set on a GCS object and Serve does not keep, by the value it stands at. */
 const FIXED_FIELDS: Record<string, (info: ObjectInfo) => unknown> = {
@@ -54,23 +55,6 @@ export function metadataEditOf(method: Method, resource: Record<string, unknown>
   return refused ? invalid(refused) : { ok: true, value: edit };
 }
 
-type Conditions = { generation: number | null; ifGenerationMatch: number | null };
-
-function conditionsOf(c: Context<GcsEnv>): Result<Conditions> {
-  const unread = unreadAcl(c, { query: "predefinedAcl" }, ACL_ADVICE);
-  if (unread) return invalid(unread);
-  const unsupported = UNSUPPORTED_PARAMS.find((name) => c.req.queries(name)?.some((value) => value !== ""));
-  if (unsupported) return notImplemented(`${unsupported} on an object update`);
-  const [generation, ifGenerationMatch] = ["generation", "ifGenerationMatch"].map((name) => c.req.query(name) || null);
-  if ([generation, ifGenerationMatch].some((raw) => raw !== null && !/^\d{1,16}$/.test(raw))) return invalid("Invalid generation.");
-  return { ok: true, value: { generation: generation === null ? null : Number(generation), ifGenerationMatch: ifGenerationMatch === null ? null : Number(ifGenerationMatch) } };
-}
-
-function violated({ generation, ifGenerationMatch }: Conditions, info: ObjectInfo): CompatError | null {
-  if (generation !== null && generation !== info.generation) return { code: "no_such_key" };
-  return ifGenerationMatch !== null && ifGenerationMatch !== info.generation ? { code: "precondition_failed" } : null;
-}
-
 async function resourceOf(c: Context<GcsEnv>): Promise<Result<Record<string, unknown>>> {
   const raw = await readCapped(c.req.raw.body, MAX_BODY_BYTES);
   if (!raw) return { ok: false, error: { code: "too_large" } };
@@ -91,6 +75,10 @@ export function metadataRoutes(app: Hono<GcsEnv>, layerOf: (c: Context<GcsEnv>) 
     const key = parseObjectKey(c.req.param("object"));
     if (!key) return gcsError("json", "invalid", "Invalid object name.");
     const result = await layerOf(c).editMetadata(bucket, key, async () => {
+      const unread = unreadAcl(c, { query: "predefinedAcl" }, ACL_ADVICE);
+      if (unread) return invalid(unread);
+      const unsupported = UNSUPPORTED_PARAMS.find((name) => c.req.queries(name)?.some((value) => value !== ""));
+      if (unsupported) return notImplemented(`${unsupported} on an object update`);
       const conditions = conditionsOf(c);
       if (!conditions.ok) return conditions;
       const resource = await resourceOf(c);

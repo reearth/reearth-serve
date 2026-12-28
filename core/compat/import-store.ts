@@ -1,5 +1,5 @@
 import type { BindingKey, ClaimToken } from "./repository";
-import type { BucketName, ObjectKey } from "./model";
+import type { BucketName, CompatBucket, ObjectKey } from "./model";
 
 /**
  * A deleted key, or everything under a folder that was an archive's content.
@@ -11,6 +11,8 @@ export type Tombstone = { scope: "object" | "folder"; key: string };
 
 export interface TombstoneStore {
   add(bucket: BucketName, tombstones: Tombstone[], now: number): Promise<void>;
+  /** Hide an upstream key only while it has no binding and the folder still names the same asset. */
+  addIfUnbound(bucket: CompatBucket, key: ObjectKey, folderAsset: string | null, now: number): Promise<boolean>;
   /** Whether any of `tombstones` exists. */
   covers(bucket: BucketName, tombstones: Tombstone[]): Promise<boolean>;
   /** Those of `keys` that have an "object" tombstone. */

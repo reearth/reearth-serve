@@ -224,6 +224,47 @@ describe("a delete holds", () => {
     expect(await seen()).toEqual([404, 404, 404]);
   });
 
+  test("a conditional upstream delete queues nothing and hides only a matching object", async () => {
+    photo();
+    const f = await fallenBack();
+    const del = (g: string) => f.json("DELETE", PHOTO, { query: `?ifGenerationMatch=${g}` });
+    expect((await del("5")).status).toBe(412);
+    expect(f.queued()).toEqual([]);
+    expect(f.compat.tombstones.rows.size).toBe(0);
+    const read = await f.get(PHOTO);
+    expect(await read.text()).toBe("0123456789");
+    expect((await del(read.headers.get("x-goog-generation")!)).status).toBe(204);
+    expect((await f.get(PHOTO)).status).toBe(404);
+  });
+
+  test("a binding without an asset has no generation to delete", async () => {
+    const f = await fallenBack({ mounted: false });
+    await f.put(PHOTO, "old");
+    const binding = await f.compat.findBinding(media, PHOTO as ObjectKey);
+    f.metadata.assets.delete(binding!.assetId);
+    expect((await f.json("DELETE", PHOTO, { query: "?ifGenerationNotMatch=0" })).status).toBe(404);
+    expect(await f.compat.findBinding(media, PHOTO as ObjectKey)).toEqual(binding);
+    expect(f.compat.tombstones.rows.size).toBe(0);
+  });
+
+  test("a mounted file bound during the upstream check stays visible", async () => {
+    photo();
+    const f = await fallenBack();
+    const store = f.compat.tombstones;
+    const save = store.addIfUnbound.bind(store);
+    vi.spyOn(store, "addIfUnbound").mockImplementationOnce(async (...args) => {
+      await f.put(PHOTO, "new");
+      return save(...args);
+    });
+    expect((await f.json("DELETE", PHOTO, { query: "?ifGenerationNotMatch=0" })).status).toBe(503);
+    expect(store.rows.size).toBe(0);
+    const read = await f.get(PHOTO);
+    expect(await read.text()).toBe("new");
+    const query = `?generation=${read.headers.get("x-goog-generation")}`;
+    expect((await f.json("DELETE", PHOTO, { query })).status).toBe(204);
+    expect((await f.get(PHOTO)).status).toBe(404);
+  });
+
   test("of an archive hides the files the upstream extracted from it, and no neighbour", async () => {
     server.put("assets/aa/bb/city.zip", "zip");
     server.put("assets/aa/bb/city/a.json", "{}");
@@ -291,6 +332,42 @@ describe("an archive that Serve holds", () => {
   };
   const ZIP = "assets/aa/bb/city.zip";
   const ENTRY = "assets/aa/bb/city/a.json";
+
+  test.each(["entry", "large table", "large table after lease"])("a conditional delete refuses an archive %s", async (kind) => {
+    const f = await fallenBack();
+    if (kind === "large table after lease") await f.put(ENTRY, "own");
+    await f.put(ZIP, zipOf("a.json"));
+    if (kind !== "entry") vi.spyOn(f.deps.archives, "load").mockResolvedValueOnce({ ok: false, reason: "too-large" });
+    const lease = f.compat.lease.bind(f.compat);
+    vi.spyOn(f.compat, "lease").mockImplementationOnce(async (...args) => {
+      const held = await lease(...args);
+      const key = ENTRY as ObjectKey;
+      await f.compat.deleteBinding(media, key, (await f.compat.findBinding(media, key))!.assetId);
+      return held;
+    });
+    expect((await f.json("DELETE", ENTRY, { query: "?ifGenerationNotMatch=0" })).status).toBe(501);
+    expect(f.compat.tombstones.rows.size).toBe(0);
+  });
+
+  test.each(["new file", "changed binding", "missing generation"])("a conditional delete stops on a %s", async (kind) => {
+    const f = await fallenBack();
+    await f.put(PHOTO, "file");
+    const key = PHOTO as ObjectKey;
+    if (kind === "new file") vi.spyOn(f.compat, "findBindings").mockResolvedValueOnce([]);
+    if (kind === "missing generation") vi.spyOn(f.compat, "records").mockResolvedValueOnce(new Map());
+    if (kind === "changed binding") {
+      const lease = f.compat.lease.bind(f.compat);
+      vi.spyOn(f.compat, "lease").mockImplementationOnce(async (...args) => {
+        const held = await lease(...args);
+        await f.deps.writes.deleteAsset({ asset: [...f.metadata.assets.values()].find((a) => a.filename === "photo.jpg")! });
+        await f.put(ZIP, zipOf("a.json"));
+        await f.put(key, "replacement");
+        return held;
+      });
+    }
+    expect((await f.json("DELETE", key, { query: "?ifGenerationNotMatch=0" })).status).toBe(kind === "missing generation" ? 404 : 503);
+    expect((await f.get(key)).status).toBe(200);
+  });
 
   test("shows no entry whose key was deleted, before or after it was written, in any read or listing", async () => {
     server.put(ENTRY, "the upstream's");
@@ -460,6 +537,7 @@ describe("an upstream that cannot answer", () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     const f = await fallenBack();
     server.be((_, res) => void res.writeHead(403, { "x-amz-meta-leak": "upstream-says" }).end());
+    expect((await f.json("DELETE", PHOTO, { query: "?ifGenerationNotMatch=0" })).status).toBe(503);
     const answers = [await f.get(PHOTO), await f.s3("GET", PHOTO), await f.anyone(PHOTO)];
     expect(answers.map((r) => [r.status, r.headers.get("Retry-After")])).toEqual([[503, "1"], [503, "1"], [503, "1"]]);
     for (const res of answers) expect(await res.text()).not.toMatch(/upstream-says|127\.0\.0\.1|upstream-secret/);

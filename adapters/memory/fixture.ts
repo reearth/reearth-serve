@@ -546,7 +546,8 @@ export async function fixture(overrides?: Partial<Deps>) {
         if (parent?.activeVersionId === version.id) metadata.assets.set(parent.id, { ...parent, activeVersionId: undefined });
         return versions.versions.delete(version.id);
       },
-      async deleteAsset({ asset, releasedAt }) {
+      async deleteAsset({ asset, releasedAt, ifCurrent }) {
+        if (ifCurrent !== undefined && ifCurrent !== servedBy(asset.id)) throw new NotCurrent();
         metadata.assets.delete(asset.id);
         for (const [id, v] of versions.versions) if (v.assetId === asset.id) versions.versions.delete(id);
         compat.dropAsset(asset);
