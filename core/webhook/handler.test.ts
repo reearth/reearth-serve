@@ -189,6 +189,15 @@ test("deleting a webhook deletes its deliveries and no others", async () => {
   expect(rows).toEqual([{ endpoint_id: other.webhook.id }]);
 });
 
+test("subscription filters round-trip as written and test events use current types", async () => {
+  const events = ["asset.access.changed", "asset.active_version.changed", "asset.access.*", "asset.active_version.*", "asset.access_changed"];
+  const { webhook } = await create("p1", { url: HOOK, events });
+  const path = `p1/webhooks/${webhook.id}`;
+  expect((await call("GET", path)).body.webhook.events).toEqual(events);
+  expect((await call("POST", path + "/test", { type: "asset.access.changed" })).status).toBe(400);
+  expect((await call("POST", path + "/test", { type: "asset.access_changed" })).status).toBe(202);
+});
+
 test("a test event is sent, marked, and never logged", async () => {
   const { webhook } = await create();
   const sent = await call("POST", `p1/webhooks/${webhook.id}/test`, { type: "asset.version.created" });
@@ -232,6 +241,24 @@ describe("deliveries", () => {
 });
 
 describe("replay", () => {
+  test.each(["access", "active_version"])("an older %s event keeps its ID and uses the current name on delivery and replay", async (field) => {
+    const old = `asset.${field}.changed`;
+    const current = `asset.${field}_changed`;
+    const { webhook } = await create();
+    const path = `p1/webhooks/${webhook.id}`;
+    const [id] = await w.addEvents("p1");
+    await w.db.execute("UPDATE events SET type = ?1 WHERE id = ?2", [old, id]);
+    await w.db.execute("UPDATE webhook_deliveries SET event_type = ?1", [old]);
+    const replay = await call("POST", path + "/replay", { eventIds: [id] });
+    expect(replay.body.deliveries).toMatchObject([{ eventType: current, kind: "replay" }]);
+    expect((await call("GET", path + "/deliveries")).body.deliveries.map((d: Json) => d.eventType))
+      .toEqual([current, current]);
+    await deliverDue(w.deps, BUDGET);
+    expect(w.transport.sent.map(sent => JSON.parse(sent.body))).toMatchObject([
+      { id, type: current }, { id, type: current },
+    ]);
+  });
+
   test("makes new deliveries with new IDs, numbered in order, of this project's events only", async () => {
     const { webhook } = await create();
     const path = `p1/webhooks/${webhook.id}/replay`;

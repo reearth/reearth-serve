@@ -109,7 +109,7 @@ describe("version 0 going away", () => {
     expect(await stores.writes.deleteVersion({ version: v0 })).toBe(true);
     expect(await events()).toEqual([
       ["asset.version.deleted", ref(v0.id)],
-      ["asset.active_version.changed", { assetId: "a1", from: v0.id, to: null }],
+      ["asset.active_version_changed", { assetId: "a1", from: v0.id, to: null }],
     ]);
     expect(await stores.writes.deleteVersion({ version: v0 })).toBe(false);
     await stores.versions.update(v0.id, { userMeta: { late: true } });
@@ -144,7 +144,7 @@ describe("version 0 going away", () => {
     expect(await originals.undo(10)).toBe(1);
     expect(await events()).toEqual([
       ["asset.version.deleted", ref(v0.id)],
-      ["asset.active_version.changed", { assetId: "a1", from: v0.id, to: null }],
+      ["asset.active_version_changed", { assetId: "a1", from: v0.id, to: null }],
     ]);
     expect(await originals.undo(10)).toBe(0);
     expect(await events()).toEqual([]);
