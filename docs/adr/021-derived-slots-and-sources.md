@@ -422,7 +422,7 @@ for each of them unless somebody wants that.
 ## Tables
 
 ```sql
--- 0024
+-- In a migration of its own, with the next free number
 CREATE TABLE version_slots (
   id            TEXT PRIMARY KEY,    -- the result ID
   asset_id      TEXT NOT NULL,
@@ -449,7 +449,7 @@ CREATE INDEX idx_version_slots_results ON version_slots(id) WHERE state = 'ready
 CREATE INDEX idx_version_slots_project ON version_slots(project_id);
 CREATE INDEX idx_version_slots_workspace ON version_slots(workspace_id) WHERE workspace_id IS NOT NULL;
 
--- 0025
+-- In a migration of its own, with the next free number
 CREATE TABLE version_sources (
   version_id         TEXT NOT NULL,
   position           INTEGER NOT NULL,
@@ -462,8 +462,8 @@ CREATE TABLE version_sources (
 
 Both are new tables, so existing rows do not change. The cleanup step also
 removes the rows of `version_sources` whose `version_id` is gone, with a place of
-its own. A row whose source is gone stays. If `derivedFrom` is built first,
-the two numbers change places.
+its own. A row whose source is gone stays. Either table can be
+built first.
 
 ## Going back
 
