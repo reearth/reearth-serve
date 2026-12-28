@@ -271,7 +271,7 @@ A request body that is not a file holds at most 2 MiB (2,097,152 bytes); a large
 | `PATCH` | `/api/v1/assets/:id/versions/:vid` | Update version (`userMeta`) |
 | `DELETE` | `/api/v1/assets/:id/versions/:vid` | Delete a specific version |
 | `PUT` | `/api/v1/assets/:id/active-version` | Set active version (`{"versionId":"…"}`, or `{"versionId":null}` for latest) |
-| `GET` | `/api/v1/assets/:id/files` | List files of the active version (NDJSON stream, `?prefix=` filter). A single file lists its recorded `sha256` and `integrity` when present and omits them if the original object's tag differs from its recorded completion tag. A zip is listed from its own central directory as soon as the upload completes |
+| `GET` | `/api/v1/assets/:id/files` | List files of the active version (NDJSON stream, `?prefix=` filter). A single file lists its recorded `sha256` and `integrity` when present and omits them if the object's tag differs from its recorded completion tag, unless the file has moved to a shared blob. A zip is listed from its own central directory as soon as the upload completes |
 | `DELETE` | `/api/v1/assets/:id` | Delete asset and all versions |
 | `POST` | `/api/v1/assets/uploads` | Create presigned upload session (`sha256` required unless multipart) |
 | `POST` | `/api/v1/assets/:id/uploads` | Create presigned upload session for a new version of an asset (`sha256` required unless multipart) |
