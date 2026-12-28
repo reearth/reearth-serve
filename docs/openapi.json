@@ -3729,11 +3729,12 @@
                         "contentType": "application/zip",
                         "size": 314572800,
                         "createdAt": 1767225600000,
-                        "expiresAt": 1767312000000,
+                        "access": "public",
+                        "spa": false,
                         "type": "archive",
                         "status": "pending",
                         "archiveFormat": "zip",
-                        "jobId": "e41b9d27c06a4f8d",
+                        "jobId": "8f3a2c1d9b7e4f60",
                         "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
                         "integrity": "verified",
                         "projectId": "p_2b7c9e10"
@@ -3752,9 +3753,8 @@
                         "originalSize": 52428800,
                         "contentEncoding": "gzip",
                         "createdAt": 1767225600000,
-                        "expiresAt": 1767312000000,
-                        "type": "file",
-                        "status": "ready",
+                        "access": "public",
+                        "spa": false,
                         "sha256": "4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f640b7e4729b49fce",
                         "integrity": "verified",
                         "projectId": "p_2b7c9e10"
@@ -3928,11 +3928,12 @@
                         "contentType": "application/zip",
                         "size": 314572800,
                         "createdAt": 1767225600000,
-                        "expiresAt": 1767312000000,
+                        "access": "public",
+                        "spa": false,
                         "type": "archive",
                         "status": "pending",
                         "archiveFormat": "zip",
-                        "jobId": "e41b9d27c06a4f8d",
+                        "jobId": "8f3a2c1d9b7e4f60",
                         "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
                         "integrity": "verified",
                         "projectId": "p_2b7c9e10"
@@ -3951,9 +3952,8 @@
                         "originalSize": 52428800,
                         "contentEncoding": "gzip",
                         "createdAt": 1767225600000,
-                        "expiresAt": 1767312000000,
-                        "type": "file",
-                        "status": "ready",
+                        "access": "public",
+                        "spa": false,
                         "sha256": "4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f640b7e4729b49fce",
                         "integrity": "verified",
                         "projectId": "p_2b7c9e10"
@@ -5112,7 +5112,7 @@
           "Assets"
         ],
         "summary": "Update asset metadata",
-        "description": "Update mutable asset fields: description, userMeta, activeVersionId, expiresAt, the access mode (ADR-013 B7, ADR-014) and the SPA fallback (ADR-013 C1). `{\"access\":\"password\",\"password\":\"…\"}` protects a site (archive) asset in a project with a shared password; `{\"access\":\"restricted\"}` limits any project asset to project members who send their OIDC bearer; `{\"access\":\"public\"}` removes either. Setting or changing the password invalidates every outstanding auth cookie. `{\"spa\":true}` makes an extensionless miss inside the archive serve its root `index.html` with status 200. Omit a field to keep it. Send null to clear description, userMeta or expiresAt. An empty string and an empty object remain values. `expiresAt` takes a positive whole number of Unix milliseconds or null for never. An asset without a project can expire sooner, not later.",
+        "description": "Update mutable asset fields: description, userMeta, activeVersionId, expiresAt, the access mode (ADR-013 B7, ADR-014) and the SPA fallback (ADR-013 C1). `{\"access\":\"password\",\"password\":\"<your-password>\"}` protects a site (archive) asset in a project with a shared password; `{\"access\":\"restricted\"}` limits any project asset to project members who send their OIDC bearer; `{\"access\":\"public\"}` removes either. Setting or changing the password invalidates every outstanding auth cookie. `{\"spa\":true}` makes an extensionless miss inside the archive serve its root `index.html` with status 200. Omit a field to keep it. Send null to clear description, userMeta or expiresAt. An empty string and an empty object remain values. `expiresAt` takes a positive whole number of Unix milliseconds or null for never. An asset without a project can expire sooner, not later.",
         "responses": {
           "200": {
             "description": "Updated asset",

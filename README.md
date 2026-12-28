@@ -40,6 +40,8 @@ npm run cli -- upload ./dist --site --name my-map
 
 `upload <dir>` zips the directory (stored, not deflated) into a temp file and uploads that as `<dirname>.zip`, so the whole path from a build output to a URL is one command. `--site` turns on the SPA fallback, `--name <slug>` claims a named site host, and `--password` prompts for a shared password — all three need a project, so run `project use <id>` first.
 
+By default, `upload` and `asset create` print only the URLs. With `--json`, the result includes the URLs and the asset with any settings applied by `--site` or `--password`.
+
 ### Upload a file (API)
 
 ```bash
@@ -54,6 +56,8 @@ When calling with `Authorization: Bearer <jwt>`, add
 `X-Project-Id: <projectId>` — authenticated uploads must be project-scoped
 and the caller needs `create_asset` on that project (see [Authorization](#authorization)). Anonymous
 (demo-mode) uploads omit both headers and are tracked by `X-Session-Id`.
+
+**Asset and version responses.** Unset fields are left out, including in `currentVersion`. A missing `expiresAt` means the asset never expires. A missing `activeVersionId` means no version is pinned. Values inside `userMeta` stay as sent, including `null`.
 
 **Storage by hash.** `BLOB_STORAGE_ENABLED` decides whether bytes are stored by their hash, and it is off by default. While it is off, every upload is stored under `assets/…`, nothing is deduplicated, and a presigned upload whose hash the store did not confirm records no `sha256` and no `integrity`: a wrong hash on a multipart upload is then not noticed. What is said below about `pending` uploads, `integrity-verification` jobs, the backfill and shared bytes applies only while it is on. Before turning it on, read [Rollout in ADR-017](./docs/adr/017-content-addressed-blobs-and-integrity.md#7-rollout): from then on you can only go back to a release that reads storage by hash.
 
@@ -256,15 +260,13 @@ Prepare the bucket as follows:
 
 ### Public API (`/api/v1`)
 
-**Breaking change for asset PATCH.** For `expiresAt`, send `null` for never or a positive whole number of Unix milliseconds. Zero and negative numbers return `400 invalid_request`. A past time makes the file eligible for cleanup. An asset without a project can expire sooner, but its deadline cannot be extended or removed.
-
-Send `null` to clear an asset's `description` or an asset or version's `userMeta`. Omit a field to leave it unchanged. An empty description and `{}` for metadata remain stored values. The response omits cleared fields.
-
-**Breaking change for asset and version responses.** Unset fields are omitted, including in `currentVersion`. A missing `expiresAt` means the asset never expires. A missing `activeVersionId` means no version is pinned. Empty strings, counts of zero, `false` and any `null` values inside `userMeta` are preserved. Upload responses include the same `access` and `spa` defaults as reads.
-
 Assets, versions, jobs and webhook deliveries accept `limit` from 1 to 100 (default 20). Projects and local workspace members accept 1 to 200 and default to 200. Use decimal digits without leading zeros. Omit `cursor` on the first request. If the response includes a `cursor`, send it as a URL-encoded query parameter with the same filters. Stop when the response has no cursor. Empty or invalid values return `400 invalid_request`.
 
 A request body that is not a file holds at most 2 MiB (2,097,152 bytes); a larger one answers 413. The limit counts the bytes that arrive, whatever `Content-Length` says. It holds for the internal API and the event exporter too, and not for the two routes that take a file, `POST /api/v1/assets` and `POST /api/v1/assets/:id`. The largest bodies are metadata, of which D1 stores at most 2,000,000 bytes in one value, and the list of 10,000 upload parts, about 700 KB. JSON that escapes or indents its text counts with the escapes and spaces.
+
+**Asset and version PATCH.** Omit a field to keep its value. Send `null` to clear an asset's `description` or the `userMeta` of an asset or version. An empty description and `{}` for metadata remain values. Cleared fields are omitted from the response. Setting `activeVersionId` to `null` selects the latest version.
+
+For an asset's `expiresAt`, send `null` for never or a positive whole number of Unix milliseconds. Zero and negative numbers return `400 invalid_request`. A past time makes the file eligible for cleanup. An asset without a project can expire sooner, but its deadline cannot be extended or removed.
 
 | Method | Path | Description |
 |--------|------|-------------|

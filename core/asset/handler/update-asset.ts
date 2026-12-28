@@ -18,7 +18,7 @@ export function registerUpdateAssetRoute(app: Hono<AppEnv>) {
       description:
         "Update mutable asset fields: description, userMeta, activeVersionId, expiresAt, " +
         "the access mode (ADR-013 B7, ADR-014) and the SPA fallback (ADR-013 C1). " +
-        "`{\"access\":\"password\",\"password\":\"…\"}` protects " +
+        "`{\"access\":\"password\",\"password\":\"<your-password>\"}` protects " +
         "a site (archive) asset in a project with a shared password; `{\"access\":\"restricted\"}` " +
         "limits any project asset to project members who send their OIDC bearer; " +
         "`{\"access\":\"public\"}` removes either. Setting or " +

@@ -178,7 +178,7 @@ PATCH /api/v1/assets/:id
 }
 ```
 
-**Breaking change.** `expiresAt` accepts a positive whole number of Unix milliseconds up to 2^53 - 1 or `null` for never. Zero and negative numbers return `400 invalid_request`. A past time makes the asset eligible for cleanup. A project asset can have any valid expiry. A deadline on an asset without a project can only stay the same or move earlier. Serve checks the deadline again at the write.
+In a PATCH request, `expiresAt` accepts a positive whole number of Unix milliseconds up to 2^53 - 1 or `null` for never. Zero and negative numbers return `400 invalid_request`. A past time makes the asset eligible for cleanup. A project asset can have any valid expiry. A deadline on an asset without a project can only stay the same or move earlier. Serve checks the deadline again at the write.
 
 Omit a field to leave it unchanged. Send `null` to clear `description` or `userMeta`, or to unpin `activeVersionId` and use the latest version. An empty description and an empty metadata object remain values. The response omits cleared fields. Every field is checked before the first write.
 
@@ -205,7 +205,7 @@ PATCH /api/v1/assets/:id/versions/:versionId
 
 Asset and version responses omit unset fields, including in `currentVersion`. They preserve empty strings, counts of zero, `false` and all values inside `userMeta`, including `null`.
 
-A missing `expiresAt` means the asset never expires. The stored value for this is 0. Earlier negative values also mean never. A positive expiry stays in the response even after that time has passed.
+A missing `expiresAt` means the asset never expires. Zero and negative stored values mean never. A positive expiry stays in the response even after that time has passed.
 
 This asset has a pinned version and no expiry.
 
