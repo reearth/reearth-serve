@@ -96,7 +96,7 @@ export interface AccessRequest {
   request: Request;
   carry: TokenCarry;
   versionId: string | null;
-  /** The request path, or the source filename for a thumbnail. */
+  /** The source filename for single files and thumbnails, otherwise the archive request path. */
   matchPath: AssetPath;
 }
 

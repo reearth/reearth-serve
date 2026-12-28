@@ -39,6 +39,7 @@ export class CerbosAuthorizer implements Authorizer {
     try {
       const res = await fetch(`${this.endpoint}/api/check/resources`, {
         method: "POST",
+        redirect: "manual",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           principal: { id: req.principal.id, roles: [req.principal.role] },
