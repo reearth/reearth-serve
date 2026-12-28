@@ -23,11 +23,11 @@ const program = new Command()
   .option("--endpoint <url>", "Server endpoint", DEFAULT_ENDPOINT)
   .option("--json", "Output JSON", false);
 
-// Commander can reject an argument before parsing the global options.
-const args = process.argv.slice(2);
-const end = args.indexOf("--");
-const json = args.slice(0, end < 0 ? args.length : end).includes("--json");
-if (json) program.exitOverride().configureOutput({ writeErr: () => {} });
+program.exitOverride().configureOutput({
+  writeErr: (message) => {
+    if (!program.opts().json) process.stderr.write(message);
+  },
+});
 
 /**
  * `upload <path>`, and its `asset create` alias (ADR-013 C2).
@@ -499,7 +499,7 @@ program
   .option("--client-id <id>", "OAuth2 client ID")
   .option("--audience <value>", "API audience to request, the server's OIDC_AUDIENCE")
   .action(async (cmdOpts: LoginFlags) => {
-    await login(cmdOpts, { progress: json ? console.error : console.log });
+    await login(cmdOpts, { progress: program.opts().json ? console.error : console.log });
   });
 
 // config
@@ -548,8 +548,12 @@ program
   });
 
 program.parseAsync().catch(async (e: unknown) => {
+  const { json } = program.opts<{ json: boolean }>();
   if (e instanceof CommanderError) {
-    if (e.exitCode === 0) return;
+    if (!json || e.exitCode === 0) {
+      process.exitCode = e.exitCode;
+      return;
+    }
     e.message = e.code === "commander.help" ? "Missing command" : e.message.replace(/^error: /, "");
   }
   await printError(e, json);

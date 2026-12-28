@@ -25,6 +25,12 @@ function formatWorkspace(ws: Workspace & { role?: string; storageUsage?: Storage
   return lines.join("\n");
 }
 
+function requireWorkspace(): string {
+  const id = loadConfig().defaultWorkspace;
+  if (!id) throw new Error("No default workspace. Run: reearth-serve workspace use <id>");
+  return id;
+}
+
 function formatMember(m: Member): string {
   return `${m.userId}  ${m.role}  (joined ${timestamp(m.createdAt)})`;
 }
@@ -128,11 +134,7 @@ export function registerWorkspaceCommands(
     .description("List workspace members")
     .action(async () => {
       const opts = program.opts<{ endpoint: string; json: boolean }>();
-      const config = loadConfig();
-      const wsId = config.defaultWorkspace;
-      if (!wsId) {
-        throw new Error("No default workspace. Run: reearth-serve workspace use <id>");
-      }
+      const wsId = requireWorkspace();
       const data = await apiGet<{ members: Member[] }>(opts.endpoint, PATHS.workspaceMembers(wsId));
       if (opts.json) {
         output(data, true);
@@ -154,11 +156,7 @@ export function registerWorkspaceCommands(
     .requiredOption("--role <role>", "Role (owner, admin, editor, viewer)")
     .action(async (userId: string, cmdOpts: { role: string }) => {
       const opts = program.opts<{ endpoint: string; json: boolean }>();
-      const config = loadConfig();
-      const wsId = config.defaultWorkspace;
-      if (!wsId) {
-        throw new Error("No default workspace. Run: reearth-serve workspace use <id>");
-      }
+      const wsId = requireWorkspace();
       const data = await apiPost<{ member: Member }>(
         opts.endpoint,
         PATHS.workspaceMembers(wsId),
@@ -177,11 +175,7 @@ export function registerWorkspaceCommands(
     .argument("<userId>", "User ID to remove")
     .action(async (userId: string) => {
       const opts = program.opts<{ endpoint: string; json: boolean }>();
-      const config = loadConfig();
-      const wsId = config.defaultWorkspace;
-      if (!wsId) {
-        throw new Error("No default workspace. Run: reearth-serve workspace use <id>");
-      }
+      const wsId = requireWorkspace();
       await apiDelete(opts.endpoint, PATHS.workspaceMember(wsId, userId));
       if (opts.json) {
         output({ ok: true }, true);
@@ -197,11 +191,7 @@ export function registerWorkspaceCommands(
     .requiredOption("--role <role>", "New role (owner, admin, editor, viewer)")
     .action(async (userId: string, cmdOpts: { role: string }) => {
       const opts = program.opts<{ endpoint: string; json: boolean }>();
-      const config = loadConfig();
-      const wsId = config.defaultWorkspace;
-      if (!wsId) {
-        throw new Error("No default workspace. Run: reearth-serve workspace use <id>");
-      }
+      const wsId = requireWorkspace();
       const data = await apiPatch<{ member: Member }>(
         opts.endpoint,
         PATHS.workspaceMember(wsId, userId),
