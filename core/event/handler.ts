@@ -1,5 +1,6 @@
 import type { Context, Hono } from "hono";
 import { describeRoute, validator as zValidator } from "hono-openapi";
+import { param, query } from "../request";
 import { EVENTS_DEFAULT_LIMIT, LATEST_CURSOR, eraseEventsBodySchema, eventListQuerySchema, eventListResponseSchema } from "../../shared/events";
 import { idParamSchema } from "../../shared/openapi";
 import { accessCtx, authorizeProject, deniedResponse } from "../auth/access";
@@ -30,8 +31,8 @@ export function registerProjectEventRoutes(app: Hono<AppEnv>, get: (c: Context<A
         404: jsonError("Project not found"),
       },
     }),
-    zValidator("param", idParamSchema),
-    zValidator("query", eventListQuerySchema),
+    param(idParamSchema),
+    query(eventListQuerySchema),
     async (c) => {
       if (!c.get("user")) return c.json({ error: "Authentication required" }, 401);
       const access = await authorizeProject(accessCtx(c), c.req.valid("param").id, "manage_webhooks");

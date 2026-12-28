@@ -1,6 +1,6 @@
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
-import { validator as zValidator } from "hono-openapi";
+import { param } from "../../request";
 import type { AppEnv } from "../../types";
 import { getAssetMetadata, deleteAsset } from "../usecase";
 import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
@@ -19,7 +19,7 @@ export function registerDeleteRoute(app: Hono<AppEnv>) {
         404: jsonError("Asset not found"),
       },
     }),
-    zValidator("param", idParamSchema),
+    param(idParamSchema),
     async (c) => {
       const metadata = c.get("metadata");
       const { id } = c.req.valid("param");

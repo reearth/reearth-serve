@@ -1,5 +1,6 @@
 import type { Context, Hono } from "hono";
-import { describeRoute, validator as zValidator } from "hono-openapi";
+import { describeRoute } from "hono-openapi";
+import { param, jsonBody } from "../request";
 import type { AppEnv } from "../types";
 import { accessCtx, authorizeProject, deniedResponse } from "../auth/access";
 import { ProjectGone } from "../asset/repository";
@@ -68,7 +69,7 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
         404: jsonError("Project not found"),
       },
     }),
-    zValidator("param", idParamSchema),
+    param(idParamSchema),
     async (c) => {
       if (!c.get("user")) return c.json({ error: "Authentication required" }, 401);
       const access = await authorizeProject(accessCtx(c),c.req.valid("param").id, "read");
@@ -94,8 +95,8 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
         409: jsonError("Bucket name is taken"),
       },
     }),
-    zValidator("param", idParamSchema),
-    zValidator("json", createCompatBucketBodySchema),
+    param(idParamSchema),
+    jsonBody(createCompatBucketBodySchema),
     async (c) => {
       if (!c.get("user")) return c.json({ error: "Authentication required" }, 401);
       const access = await authorizeProject(accessCtx(c),c.req.valid("param").id, "manage_compat");
@@ -138,8 +139,8 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
         404: jsonError("Project or bucket not found"),
       },
     }),
-    zValidator("param", compatBucketParamSchema),
-    zValidator("json", updateCompatBucketBodySchema),
+    param(compatBucketParamSchema),
+    jsonBody(updateCompatBucketBodySchema),
     async (c) => {
       const user = c.get("user");
       if (!user) return c.json({ error: "Authentication required" }, 401);
@@ -174,7 +175,7 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
         409: jsonError("Bucket is not empty"),
       },
     }),
-    zValidator("param", compatBucketParamSchema),
+    param(compatBucketParamSchema),
     async (c) => {
       if (!c.get("user")) return c.json({ error: "Authentication required" }, 401);
       const { id, bucket } = c.req.valid("param");
@@ -203,7 +204,7 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
         404: jsonError("Project not found"),
       },
     }),
-    zValidator("param", idParamSchema),
+    param(idParamSchema),
     async (c) => {
       if (!c.get("user")) return c.json({ error: "Authentication required" }, 401);
       const access = await authorizeProject(accessCtx(c),c.req.valid("param").id, "manage_compat");
@@ -234,8 +235,8 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
         503: jsonError("The host of the chosen protocol is not configured"),
       },
     }),
-    zValidator("param", idParamSchema),
-    zValidator("json", issueCompatCredentialBodySchema),
+    param(idParamSchema),
+    jsonBody(issueCompatCredentialBodySchema),
     async (c) => {
       const user = c.get("user");
       if (!user) return c.json({ error: "Authentication required" }, 401);
@@ -287,7 +288,7 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
         404: jsonError("Project or credential not found"),
       },
     }),
-    zValidator("param", compatCredentialParamSchema),
+    param(compatCredentialParamSchema),
     async (c) => {
       const user = c.get("user");
       if (!user) return c.json({ error: "Authentication required" }, 401);

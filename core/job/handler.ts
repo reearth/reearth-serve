@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
-import { validator as zValidator } from "hono-openapi";
+import { param, query } from "../request";
 import type { AppEnv } from "../types";
 import { accessCtx, authorizeJob, authorizeProject, authorizeWorkspace, deniedResponse, ownerIdOf } from "../auth/access";
 import {
@@ -41,7 +41,7 @@ jobRoutes.get("/",
       404: jsonError("Scope not accessible"),
     },
   }),
-  zValidator("query", scopedListQuerySchema),
+  query(scopedListQuerySchema),
   async (c) => {
     const jobs = c.get("jobs");
     const user = c.get("user");
@@ -84,7 +84,7 @@ jobRoutes.get("/:id",
       404: jsonError("Job not found"),
     },
   }),
-  zValidator("param", idParamSchema),
+  param(idParamSchema),
   async (c) => {
     const jobs = c.get("jobs");
     const { id } = c.req.valid("param");
@@ -108,7 +108,7 @@ jobRoutes.post("/:id/retry",
       429: tooManyStartsSpec("job"),
     },
   }),
-  zValidator("param", idParamSchema),
+  param(idParamSchema),
   async (c) => {
     const jobs = c.get("jobs");
     const { id } = c.req.valid("param");

@@ -1,5 +1,5 @@
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { describe, expect, test, vi } from "vitest";
 import type { Hono } from "hono";
 import { findTargetHandler } from "hono/utils/handler";
@@ -447,4 +447,11 @@ describe("route policy probe", () => {
 test("API errors across every route class", async () => {
   const { apps, credentials, ids } = await world();
   await checkApiErrors(async (path, init) => apps.api.request(BASE_URL + path, init), credentials.owner, ids.project);
+});
+
+test("only the internal erasure endpoint uses zValidator directly", () => {
+  const direct = readdirSync(import.meta.dirname, { recursive: true, encoding: "utf8" })
+    .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts") && file !== "request.ts")
+    .flatMap((file) => readFileSync(new URL(file, import.meta.url), "utf8").match(/\bzValidator\([^)]+\)/g) ?? []);
+  expect(direct).toEqual(['zValidator("json", eraseEventsBodySchema)']);
 });

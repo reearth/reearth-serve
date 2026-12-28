@@ -1,5 +1,6 @@
 import type { Hono } from "hono";
-import { describeRoute, validator as zValidator } from "hono-openapi";
+import { describeRoute } from "hono-openapi";
+import { param } from "../../request";
 import type { AppEnv } from "../../types";
 import { endUpload, isVersionUploadSession, openUpload } from "../usecase";
 import { idParamSchema } from "../../../shared/openapi";
@@ -18,7 +19,7 @@ export function registerCancelUploadSessionRoute(app: Hono<AppEnv>) {
         503: jsonError("The object store did not confirm that it ended the upload. Cancel it again later; otherwise it ends by itself after its URLs expire"),
       },
     }),
-    zValidator("param", idParamSchema),
+    param(idParamSchema),
     async (c) => {
       const sessions = c.get("uploadSessions");
       const session = await sessions.find(c.req.valid("param").id);

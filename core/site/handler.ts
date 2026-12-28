@@ -18,7 +18,8 @@
 
 import type { Hono } from "hono";
 import { jsonError } from "../openapi";
-import { describeRoute, resolver, validator as zValidator } from "hono-openapi";
+import { describeRoute, resolver } from "hono-openapi";
+import { param, jsonBody } from "../request";
 import type { Context } from "hono";
 import type { AppEnv, Deps } from "../types";
 import { accessCtx, authorizeAsset, authorizeProject, deniedResponse } from "../auth/access";
@@ -108,7 +109,7 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
         404: jsonError("Asset not found"),
       },
     }),
-    zValidator("param", idParamSchema),
+    param(idParamSchema),
     async (c) => {
       const access = await authorizeAsset(accessCtx(c), await getAssetMetadata(c.get("metadata"), c.req.valid("param").id), "read_asset");
       if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
@@ -137,8 +138,8 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
         503: jsonError("Site hosts are not enabled on this server"),
       },
     }),
-    zValidator("param", idParamSchema),
-    zValidator("json", claimSiteHostBodySchema),
+    param(idParamSchema),
+    jsonBody(claimSiteHostBodySchema),
     async (c) => {
       const access = await authorizeAsset(accessCtx(c), await getAssetMetadata(c.get("metadata"), c.req.valid("param").id), "manage_hosts");
       if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
@@ -175,7 +176,7 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
         404: jsonError("Asset or host not found"),
       },
     }),
-    zValidator("param", siteHostParamSchema),
+    param(siteHostParamSchema),
     async (c) => {
       const { id, hostname } = c.req.valid("param");
       const access = await authorizeAsset(accessCtx(c), await getAssetMetadata(c.get("metadata"), id), "read_asset");
@@ -212,7 +213,7 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
         429: jsonError("Too many verification attempts"),
       },
     }),
-    zValidator("param", siteHostParamSchema),
+    param(siteHostParamSchema),
     async (c) => {
       const { id, hostname } = c.req.valid("param");
       // Verification publishes a hostname, so it is a change to the asset's
@@ -257,8 +258,8 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
         409: jsonError("The name has been released"),
       },
     }),
-    zValidator("param", siteHostParamSchema),
-    zValidator("json", updateSiteHostBodySchema),
+    param(siteHostParamSchema),
+    jsonBody(updateSiteHostBodySchema),
     async (c) => {
       const { id, hostname } = c.req.valid("param");
       // Same bar as claiming and releasing: taking a public site down is a
@@ -295,7 +296,7 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
         404: jsonError("Asset or host not found"),
       },
     }),
-    zValidator("param", siteHostParamSchema),
+    param(siteHostParamSchema),
     async (c) => {
       const { id, hostname } = c.req.valid("param");
       const access = await authorizeAsset(accessCtx(c), await getAssetMetadata(c.get("metadata"), id), "manage_hosts");
@@ -320,7 +321,7 @@ export function registerProjectHostRoutes(app: Hono<AppEnv>) {
         404: jsonError("Project not found"),
       },
     }),
-    zValidator("param", idParamSchema),
+    param(idParamSchema),
     async (c) => {
       const user = c.get("user");
       if (!user) return c.json({ error: "Authentication required" }, 401);

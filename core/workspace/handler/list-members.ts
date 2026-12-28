@@ -1,6 +1,6 @@
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
-import { validator as zValidator } from "hono-openapi";
+import { param } from "../../request";
 import type { AppEnv } from "../../types";
 import { listMembers } from "../../member/usecase";
 import { accessCtx, authorizeWorkspace, deniedResponse } from "../../auth/access";
@@ -18,7 +18,7 @@ export function registerListMembersRoute(app: Hono<AppEnv>) {
         404: jsonError("Workspace not found"),
       },
     }),
-    zValidator("param", idParamSchema),
+    param(idParamSchema),
     async (c) => {
       const user = c.get("user");
       if (!user) {

@@ -1,6 +1,6 @@
 import type { Context, Hono } from "hono";
 import { describeRoute } from "hono-openapi";
-import { validator as zValidator } from "hono-openapi";
+import { param, jsonBody } from "../../request";
 import type { AppEnv } from "../../types";
 import { createUploadSession, getAssetMetadata } from "../usecase";
 import { gzippedByClient } from "../compression";
@@ -39,7 +39,7 @@ async function admitDeclared(
 
 export function registerCreateUploadSessionRoute(app: Hono<AppEnv>) {
   app.post("/uploads",
-    zValidator("json", createUploadSessionBodySchema),
+    jsonBody(createUploadSessionBodySchema),
     // After the validator on purpose: hono-openapi merges route docs in
     // middleware order, so the validator's generated requestBody would
     // otherwise replace the examples below. describeRoute only calls next().
@@ -103,8 +103,8 @@ export function registerCreateUploadSessionRoute(app: Hono<AppEnv>) {
 
 export function registerCreateVersionUploadSessionRoute(app: Hono<AppEnv>) {
   app.post("/:id/uploads",
-    zValidator("param", idParamSchema),
-    zValidator("json", createUploadSessionBodySchema),
+    param(idParamSchema),
+    jsonBody(createUploadSessionBodySchema),
     // After the validators, as above.
     describeRoute({
       tags: ["Versions"],
