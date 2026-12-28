@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { accessSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
-import { open, rename, unlink, writeFile } from "node:fs/promises";
-import { dirname, join, relative, resolve } from "node:path";
-import type { ReadableStream as NodeReadableStream } from "node:stream/web";
+import {
+  accessSync, constants, createWriteStream, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, unlinkSync,
+} from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { Writable } from "node:stream";
 import { z } from "zod";
 import type { AssetMetadata, AssetVersion, FileEntry, Job, StorageUsage } from "../shared/api";
 import { loadConfig, loadCredentials, loadStoredCredentials, loadOrCreateSessionId, loadSessionId, saveSessionId } from "./config";
@@ -366,17 +367,28 @@ export function unservableSummary(counts: Record<Unservable, number>): string[] 
   return parts;
 }
 
+const openDownloads = new Set<string>();
+
+process.once("exit", () => {
+  for (const path of openDownloads) {
+    try {
+      unlinkSync(path);
+    } catch {
+      // Keep the original failure and try the remaining files.
+    }
+  }
+});
+
 export async function downloadFile(
   url: string,
   dest: string,
   force = false,
   headers: Record<string, string> = {},
-  signal?: AbortSignal,
 ): Promise<boolean> {
   if (!force && existsSync(dest)) {
     return false; // skipped
   }
-  const res = await fetch(url, { headers, signal });
+  const res = await fetch(url, { headers });
   if (!res.ok) {
     throw new DownloadFailed(res.status, url);
   }
@@ -384,35 +396,22 @@ export async function downloadFile(
     throw new Error("Empty response body");
   }
 
-  const body = res.body as NodeReadableStream<Uint8Array>;
   mkdirSync(dirname(dest), { recursive: true });
-  const current = statSync(dest, { throwIfNoEntry: false });
-  if (current && !current.isFile()) {
-    await writeFile(dest, body);
-    return true;
-  }
-  if (current) {
-    dest = realpathSync.native(dest);
+  const current = lstatSync(dest, { throwIfNoEntry: false });
+  let path = dest;
+  let fd: number | undefined;
+  if (current?.isFile()) {
     accessSync(dest, constants.W_OK);
-  } else {
-    // realpath needs the target to exist. A dangling link should create its target.
-    while (lstatSync(dest, { throwIfNoEntry: false })?.isSymbolicLink()) {
-      dest = resolve(realpathSync.native(dirname(dest)), readlinkSync(dest));
-    }
+    path = join(dirname(dest), `.serve-${randomUUID()}`);
+    fd = openSync(path, "wx", 0o600);
+    openDownloads.add(path);
+    fchmodSync(fd, current.mode & 0o777);
   }
-  const temp = join(dirname(dest), `.serve-${randomUUID()}`);
-  const file = await open(temp, "wx", current ? 0o600 : 0o666);
-  try {
-    try {
-      await writeFile(file, body);
-      if (current) await file.chmod(current.mode & 0o777);
-    } finally {
-      await file.close();
-    }
-    await rename(temp, dest);
-  } catch (error) {
-    await unlink(temp);
-    throw error;
+  const ws = createWriteStream(path, { fd });
+  await res.body.pipeTo(Writable.toWeb(ws) as WritableStream<Uint8Array>);
+  if (fd !== undefined) {
+    renameSync(path, dest);
+    openDownloads.delete(path);
   }
   return true;
 }

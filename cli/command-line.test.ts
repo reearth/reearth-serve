@@ -1,5 +1,6 @@
-import { execFile, execFileSync } from "node:child_process";
-import { createServer, type Server } from "node:http";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { createServer, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
   chmodSync, closeSync, constants, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync,
@@ -7,13 +8,13 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 let configDir: string;
 let server: Server;
 let origin: string;
 let requests: string[];
-let reply: { status: number; body: string; files?: string[]; interrupt?: boolean };
+let reply: { status: number; body: string; files?: string[]; interrupt?: true | ServerResponse[] };
 
 beforeEach(async () => {
   configDir = mkdtempSync(join(tmpdir(), "serve-cli-"));
@@ -32,9 +33,8 @@ beforeEach(async () => {
     if (reply.interrupt) {
       res.writeHead(200, { "Content-Length": 8, Connection: "close" });
       res.write("new");
-      const slow = req.url?.endsWith("slow");
-      const timer = setTimeout(() => res.end(slow ? " file" : ""), slow ? 1000 : 50);
-      res.on("close", () => clearTimeout(timer));
+      if (reply.interrupt === true) res.end();
+      else reply.interrupt.push(res);
       return;
     }
     res.writeHead(reply.status).end(reply.body);
@@ -44,6 +44,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  server.closeAllConnections();
   server.close();
   rmSync(configDir, { recursive: true, force: true });
 });
@@ -330,12 +331,55 @@ test.each(["sync", "sync --delete", "cp -f", "thumb"])("%s keeps the old file af
   expect(readdirSync(dir)).toEqual(["note"]);
 });
 
+async function waitForPartialFiles(dir: string, count: number) {
+  await vi.waitFor(() => {
+    expect(readdirSync(dir).filter(name => statSync(join(dir, name)).size === 3)).toHaveLength(count);
+  }, { timeout: 10_000 });
+}
+
 test.each(["sync", "cp"])("%s cleans up concurrent downloads before exiting", { timeout: 60_000 }, async (command) => {
   const dir = mkdtempSync(join(configDir, "files-"));
-  reply = { status: 200, body: "new file", files: ["note", "slow"], interrupt: true };
-  await failure("file", command, ...(command === "cp" ? ["-r"] : []), "a", dir, "--json");
-  expect(requests).toContain("GET /files/a/slow");
-  expect(readdirSync(dir)).toEqual([]);
+  const files = ["note", "slow"];
+  for (const name of files) writeFileSync(join(dir, name), "old file");
+  const pending: ServerResponse[] = [];
+  reply = { status: 200, body: "new file", files, interrupt: pending };
+  const result = cli("file", command, ...(command === "cp" ? ["-rf"] : []), "a", dir, "--json");
+  await waitForPartialFiles(dir, 2);
+  expect(pending).toHaveLength(2);
+  pending[0].end();
+  expect((await result).code).toBe(1);
+  expect(readdirSync(dir).sort()).toEqual(files);
+  for (const name of files) expect(readFileSync(join(dir, name), "utf8")).toBe("old file");
+});
+
+test.each([["SIGINT", 130], ["SIGTERM", 143]] as const)("a download interrupted by %s keeps the old file", { timeout: 60_000 }, async (signal, code) => {
+  const dir = mkdtempSync(join(configDir, "files-"));
+  const dest = join(dir, "note");
+  writeFileSync(dest, "old file");
+  reply = { status: 200, body: "new file", interrupt: [] };
+  const env = { ...process.env, REEARTH_SERVE_CONFIG_DIR: configDir, REEARTH_SERVE_ENDPOINT: origin };
+  const child = spawn(process.execPath, ["--import", "tsx", "cli/index.ts", "file", "cp", "-f", "a:note", dest], { env });
+  const closed = once(child, "close");
+  await waitForPartialFiles(dir, 1);
+  child.kill(signal);
+  expect(await closed).toEqual([code, null]);
+  expect(readFileSync(dest, "utf8")).toBe("old file");
+  expect(readdirSync(dir)).toEqual(["note"]);
+});
+
+test.skipIf(process.platform === "win32")("file cp writes to redirected stdout", { timeout: 60_000 }, async () => {
+  const dest = join(configDir, "output");
+  const fd = openSync(dest, "a");
+  try {
+    reply = { status: 200, body: "new file" };
+    const env = { ...process.env, REEARTH_SERVE_CONFIG_DIR: configDir, REEARTH_SERVE_ENDPOINT: origin };
+    const child = spawn(process.execPath, ["--import", "tsx", "cli/index.ts", "file", "cp", "-f", "a:note", "/dev/stdout"],
+      { env, stdio: ["ignore", fd, "pipe"] });
+    expect(await once(child, "close")).toEqual([0, null]);
+    expect(readFileSync(dest, "utf8")).toMatch(/^new file/);
+  } finally {
+    closeSync(fd);
+  }
 });
 
 test.each(["regular file", "relative symlink"])("sync replaces a %s and preserves the target mode", { timeout: 60_000 }, async (kind) => {
@@ -371,15 +415,17 @@ test.skipIf(process.platform === "win32")("file cp writes directly to a named pi
   }
 });
 
-test("file cp follows a parent-relative link inside a linked directory", { timeout: 60_000 }, async () => {
+test("file cp preserves a link whose target crosses a directory link", { timeout: 60_000 }, async () => {
   const dir = join(configDir, "outer");
   const inner = join(dir, "inner");
   const alias = join(configDir, "alias");
   mkdirSync(inner, { recursive: true });
   symlinkSync(inner, alias, "dir");
-  symlinkSync("../target", join(inner, "note"));
+  const dest = join(configDir, "note");
+  symlinkSync("alias/../target", dest);
   reply = { status: 200, body: "new file" };
-  expect((await cli("file", "cp", "-f", "a:note", join(alias, "note"))).code).toBe(0);
+  expect((await cli("file", "cp", "-f", "a:note", dest)).code).toBe(0);
+  expect(lstatSync(dest).isSymbolicLink()).toBe(true);
   expect(readFileSync(join(dir, "target"), "utf8")).toBe("new file");
 });
 

@@ -464,7 +464,11 @@ job
 // file
 const file = program
   .command("file")
-  .description("Manage asset files");
+  .description("Manage asset files")
+  .hook("preAction", () => {
+    process.once("SIGINT", () => process.exit(130));
+    process.once("SIGTERM", () => process.exit(143));
+  });
 
 registerFileCommands(program, file);
 
