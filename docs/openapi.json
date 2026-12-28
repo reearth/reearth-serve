@@ -3095,6 +3095,16 @@
           }
         }
       },
+      "MembershipChanged": {
+        "description": "The membership changed meanwhile",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
       "ProjectNotFound": {
         "description": "Project not found",
         "content": {
@@ -6769,6 +6779,9 @@
           "405": {
             "$ref": "#/components/responses/MembersManagedExternally"
           },
+          "409": {
+            "$ref": "#/components/responses/MembershipChanged"
+          },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
@@ -6819,6 +6832,9 @@
           },
           "405": {
             "$ref": "#/components/responses/MembersManagedExternally"
+          },
+          "409": {
+            "$ref": "#/components/responses/MembershipChanged"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
