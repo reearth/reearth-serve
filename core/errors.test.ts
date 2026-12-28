@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
-import { expect, test, vi } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { buildNodeRuntime } from "../runtime/node/deps";
 import { createApp } from "./app";
 import { QuotaExceeded } from "./usage/quota";
@@ -59,6 +59,12 @@ test("a handler can keep its headers and give extra fields", async () => {
   expect(await host.json()).toEqual({ title: "Conflict", status: 409, code: "domain_not_verified", detail: "Verify", verification, cname });
 });
 
+function captureErrors() {
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  onTestFinished(() => log.mockRestore());
+  return log;
+}
+
 test.each([
   new HTTPException(418, { message: "private" }),
   new HTTPException(400, { message: "private" }),
@@ -68,29 +74,48 @@ test.each([
   new HTTPException(400, { res: new Response("{", { status: 400, headers: { "Content-Type": "application/json" } }) }),
   new HTTPException(409, { res: Response.json({ code: "checksum_mismatch", error: "private" }, { status: 409 }) }),
   Object.assign(new Error("Malformed JSON in request body"), { status: 400, getResponse: () => new Response(null, { status: 400 }) }),
-])("an unrecognized exception returns a generic problem (%#)", async (error) => {
+])("an unrecognized exception is logged once and returns a generic problem (%#)", async (error) => {
+  const log = captureErrors();
   const app = api();
   app.get("/api/v1/exception", () => { throw error; });
   const res = await app.request("/api/v1/exception");
+  expect(log).toHaveBeenCalledExactlyOnceWith(error);
+  expect(log.mock.calls[0][0]).toBe(error);
   expect(res.status).toBe(500);
   expect(res.headers.get("Content-Type")).toBe("application/problem+json");
   expect(await res.json()).toEqual({ title: "Internal Server Error", status: 500, code: "internal_error", detail: "Internal server error." });
 });
 
 test("an exception keeps its response headers without a stale body length", async () => {
+  const log = captureErrors();
   const app = api();
   app.get("/api/v1/exception", () => {
     const headers = { "Retry-After": "60", "Content-Length": "7", "Content-Encoding": "gzip" };
     throw new HTTPException(503, { res: new Response("private", { status: 503, headers }) });
   });
   const res = await app.request("/api/v1/exception");
+  expect(log).toHaveBeenCalledTimes(1);
   expect(res.headers.get("Retry-After")).toBe("60");
   expect(res.headers.has("Content-Length")).toBe(false);
   expect(res.headers.has("Content-Encoding")).toBe(false);
   expect(await res.json()).toMatchObject({ status: 500, code: "internal_error" });
 });
 
-test("a redirect returned by a library keeps its location", async () => {
+test.each([
+  ["Malformed JSON in request body", 400, "invalid_json"],
+  ["Invalid Content-Type", 415, "unsupported_media_type"],
+] as const)("a recognized request error stays out of the log (%s)", async (message, status, code) => {
+  const log = captureErrors();
+  const app = api();
+  app.get("/api/v1/invalid", () => { throw new HTTPException(400, { message }); });
+  const res = await app.request("/api/v1/invalid");
+  expect(res.status).toBe(status);
+  expect(await res.json()).toMatchObject({ code });
+  expect(log).not.toHaveBeenCalled();
+});
+
+test("a redirect returned by a library keeps its location without logging an error", async () => {
+  const log = captureErrors();
   const app = api();
   app.get("/api/v1/moved", () => {
     throw Object.assign(new Error(), { getResponse: () => Response.redirect("https://example.test/") });
@@ -98,6 +123,7 @@ test("a redirect returned by a library keeps its location", async () => {
   const res = await app.request("/api/v1/moved");
   expect(res.status).toBe(302);
   expect(res.headers.get("Location")).toBe("https://example.test/");
+  expect(log).not.toHaveBeenCalled();
 });
 
 test("a successful stream reaches the caller untouched", async () => {

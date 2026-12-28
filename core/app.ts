@@ -64,7 +64,6 @@ export function createApp(deps: Deps) {
       const res = err.getResponse();
       if (!api || res.status < 400) return c.newResponse(res.body, res);
       for (const [name, value] of res.headers) c.header(name, value);
-      return problem(c, "internal_error", "Internal server error.");
     }
     console.error(err);
     return api ? problem(c, "internal_error", "Internal server error.") : c.text("Internal Server Error", 500);
